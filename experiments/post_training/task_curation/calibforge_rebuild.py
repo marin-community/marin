@@ -31,11 +31,11 @@ from harbor_config.models.task.config import EnvironmentConfig
 from shellbox.image import InlineFile, TaskResource
 from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
+    AgentMachine,
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
-    GraderMachine,
     PlainText,
     ResourceGroups,
     RewardFile,
@@ -59,6 +59,16 @@ from experiments.post_training.task_curation.calibforge_fixtures import (
     setup_script_name,
     teardown_commands,
 )
+from experiments.post_training.task_curation.calibforge_repair import (
+    REPAIR_IMPORTER_REVISION,
+    TEST_SOURCE_PATH,
+    TEST_WRAPPER_PATH,
+    VERIFIER_DEP_SETUP_COMMANDS,
+    VERIFIER_RECEIPT_PATH,
+    VERIFIER_REWARD_PATH,
+    agent_machine_test_wrapper,
+    rewrite_verifier_pip,
+)
 from experiments.post_training.task_curation.environment import dockerfile_lines
 from experiments.post_training.task_curation.environment_fidelity import (
     DEFAULT_WORKDIR,
@@ -78,6 +88,8 @@ REBUILT = "rebuilt_pending_oracle_and_admission"
 DEFERRED = "deferred"
 EXCLUDED_DECONTAMINATION = "excluded_decontamination"
 EXCLUDED_SETUP_FAILURE = "excluded_setup_failure"
+EXCLUDED_VERIFIER_FAILURE = "excluded_verifier_failure"
+EXCLUDED_PRE_SOLVED = "excluded_pre_solved"
 
 
 NORMALIZED_CPUS = 2
@@ -99,6 +111,42 @@ SETUP_FAILURES = {
     ),
 }
 """Tasks excluded from the cohort because their own setup does not complete."""
+
+VERIFIER_FAILURES = {
+    "contrastive_solver/mathematics_20260507_170244_001": (
+        "verifier_failure: tests run but the archive verifier writes no CTRF report"
+    ),
+    "contrastive_solver/model-training_20260604_144210_001": (
+        "verifier_failure: tests crash at collection, no module named torch"
+    ),
+    "contrastive_solver/software-engineering_20260603_181444_011": (
+        "verifier_failure: tests crash at collection, no module named table_format"
+    ),
+    "contrastive_solver/system-administration_20260420_020307_002": (
+        "verifier_failure: tests run but the archive verifier writes no CTRF report"
+    ),
+    "contrastive_solver/system-administration_20260606_172554_003": (
+        "verifier_failure: verifier base ships no Python interpreter for pytest"
+    ),
+    "contrastive_solver/system-administration_20260610_111702_001": (
+        "verifier_failure: verifier base ships no Python interpreter for pytest"
+    ),
+    "contrastive_solver/software-engineering_20260509_154924_024": (
+        "verifier_failure: the archive verifier runs past its own declared 600 s timeout"
+    ),
+    "multi_solver/software-engineering_20260416_020953_023": (
+        "verifier_failure: the archive verifier runs past its own declared 600 s timeout"
+    ),
+    "contrastive_solver/system-administration_20260604_194036_001": (
+        "verifier_failure: tests run but the archive verifier writes no CTRF report"
+    ),
+}
+"""Tasks excluded because their verifier fails to produce a CTRF execution receipt within budget."""
+
+PRE_SOLVED = {
+    "multi_solver/software-engineering_20260416_020953_009": "pre_solved: the untouched workspace already grades 1.0",
+}
+"""Tasks excluded because their own fixtures satisfy their verifier."""
 
 _META_COMMANDS = {"from", "cmd", "entrypoint", "label", "expose", "stopsignal", "healthcheck"}
 _INNOCUOUS_RUN = {"mkdir", "chmod", "touch", "ln", "rm"}
@@ -453,9 +501,29 @@ def _rewrite_task_toml(original: bytes | None, base_ref: str, workdir: str) -> b
 LOWERED_RUNTIME = MachineShape(cpus=NORMALIZED_CPUS, memory_mb=NORMALIZED_MEMORY_MB, storage_mb=NORMALIZED_STORAGE_MB)
 """The machine shape every lowered task declares."""
 
+DEFAULT_VERIFIER_TIMEOUT = 600.0
+"""The grader timeout when the archive's task.toml declares no verifier timeout."""
+
+
+def _native_verifier_timeout(document: dict) -> float:
+    """The archive's own verifier timeout, or the lowering's default when it declares none."""
+    declared = (document.get("verifier") or {}).get("timeout_sec")
+    if declared is None:
+        return DEFAULT_VERIFIER_TIMEOUT
+    if not isinstance(declared, (int, float)) or isinstance(declared, bool):
+        raise DeferredRebuild("requires_numeric_verifier_timeout")
+    return float(declared)
+
 
 def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
-    """Lower a rebuilt task into the rollout envelope preserving its workspace, setup and verifier."""
+    """Lower a rebuilt task into the rollout envelope preserving its workspace, setup and verifier.
+
+    The task is a workspace task graded in-place in the agent's machine (``AgentMachine``):
+    the agent works through the harness shell tool, its answer is the machine's final
+    state (including files and running services outside the working directory), and the
+    staged verifier runs behind a wrapper that preserves exit status, records the CTRF
+    executed-test receipt, and emits the trailing verifier stdout.
+    """
     with open_task_tar(task_binary) as archive:
         files = {member.name: archive.extractfile(member).read() for member in archive.getmembers() if member.isfile()}
     document = tomllib.loads(files["task.toml"].decode())
@@ -465,18 +533,33 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
     if workdir == "/":
         raise DeferredRebuild("requires_explicit_output_workspace")
     setup_script = setup_script_name((environment.get("setup") or {}).get("command", ""))
+    verifier_timeout = _native_verifier_timeout(document)
 
     def resource(path: str, content: bytes, mode: str | None = None) -> TaskResource:
         payload = base64.b64encode(content).decode()
         return TaskResource(path=path, source=InlineFile(content_base64=payload), mode=mode)
 
+    extra_setup = VERIFIER_DEP_SETUP_COMMANDS.get(task_id, ())
     requirements = EnvironmentRequirements(
+        capabilities=("shell", "filesystem"),
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=base_ref,
         working_directory=workdir,
-        setup_commands=(f"sh {SETUP_ROOT}/{setup_script}",),
+        setup_commands=(f"sh {SETUP_ROOT}/{setup_script}", *extra_setup),
     )
-    verifier = tuple(resource(path, files[path]) for path in sorted(files) if path.startswith("tests/"))
+    # Verifier resources stage under /tests, so strip the archive's tests/ prefix and
+    # stage the original test.sh as test.source.sh behind the in-place receipt wrapper.
+    verifier: list[TaskResource] = []
+    for path in sorted(files):
+        if not path.startswith("tests/"):
+            continue
+        staged = path.removeprefix("tests/")
+        if staged == TEST_WRAPPER_PATH:
+            content = rewrite_verifier_pip(files[path].decode()).encode() if extra_setup else files[path]
+            verifier.append(resource(TEST_SOURCE_PATH, content, "0755" if content.startswith(b"#!") else None))
+        else:
+            verifier.append(resource(staged, files[path]))
+    verifier.append(resource(TEST_WRAPPER_PATH, agent_machine_test_wrapper(workdir).encode(), "0755"))
     setup = tuple(
         resource(path, files[path], "0755" if files[path].startswith(b"#!") else None)
         for path in sorted(files)
@@ -486,17 +569,25 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
         id=task_id,
         context=ConversationInput(events=(TextMessage(role="user", content=files["instruction.md"].decode()),)),
         environment_requirements=requirements,
-        output_paths=(workdir,),
-        answer_type=AnswerType.TEXT,
+        answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),
         grader=ScriptGrader(
             argv=("bash", "/tests/test.sh"),
             cwd=workdir,
-            placement=GraderMachine(environment=requirements),
-            reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
+            placement=AgentMachine(),
+            answer_path=None,
+            timeout=verifier_timeout,
+            reward=FileReward(
+                files=(
+                    RewardFile(path=VERIFIER_RECEIPT_PATH, format=RewardFileFormat.JSON_METRICS),
+                    RewardFile(path=VERIFIER_REWARD_PATH, format=RewardFileFormat.NUMBER),
+                )
+            ),
         ),
-        source=Source(dataset="smartie-calibforge-rebuilt", revision="1", row=task_id, importer_revision="1"),
-        resources=ResourceGroups(verifier=verifier, all=setup),
+        source=Source(
+            dataset="smartie-calibforge-rebuilt", revision="1", row=task_id, importer_revision=REPAIR_IMPORTER_REVISION
+        ),
+        resources=ResourceGroups(verifier=tuple(verifier), all=setup),
     )
     return LoweredSpec(spec, LOWERED_RUNTIME, LOWERED_RUNTIME)
 
@@ -517,9 +608,9 @@ class TaskEvidence:
 
     def to_dict(self) -> dict:
         """The manifest row: only the fields this task's status carries."""
-        if self.status in (EXCLUDED_DECONTAMINATION,):
+        if self.status in (EXCLUDED_DECONTAMINATION, EXCLUDED_PRE_SOLVED):
             return {"task_id": self.task_id, "status": self.status}
-        if self.status in (EXCLUDED_SETUP_FAILURE, DEFERRED):
+        if self.status in (EXCLUDED_SETUP_FAILURE, EXCLUDED_VERIFIER_FAILURE, DEFERRED):
             return {"task_id": self.task_id, "status": self.status, "reason": self.reason}
         return {
             "task_id": self.task_id,
@@ -555,6 +646,12 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             continue
         if path in SETUP_FAILURES:
             evidence.append(TaskEvidence(task_id=path, status=EXCLUDED_SETUP_FAILURE, reason=SETUP_FAILURES[path]))
+            continue
+        if path in VERIFIER_FAILURES:
+            evidence.append(TaskEvidence(task_id=path, status=EXCLUDED_VERIFIER_FAILURE, reason=VERIFIER_FAILURES[path]))
+            continue
+        if path in PRE_SOLVED:
+            evidence.append(TaskEvidence(task_id=path, status=EXCLUDED_PRE_SOLVED, reason=PRE_SOLVED[path]))
             continue
         source_sha256 = hashlib.sha256(raw).hexdigest()
         try:
@@ -594,6 +691,9 @@ def _evidence_manifest(
         "excluded_sha256": hashlib.sha256(excluded.read_bytes()).hexdigest(),
         "cohort_count": len(evidence),
         "excluded_count": sum(1 for row in evidence if row.status == EXCLUDED_DECONTAMINATION),
+        "setup_failure_count": sum(1 for row in evidence if row.status == EXCLUDED_SETUP_FAILURE),
+        "verifier_failure_count": sum(1 for row in evidence if row.status == EXCLUDED_VERIFIER_FAILURE),
+        "pre_solved_count": sum(1 for row in evidence if row.status == EXCLUDED_PRE_SOLVED),
         "rebuilt_count": len(records),
         "deferred_count": sum(1 for row in evidence if row.status == DEFERRED),
         # The Atlas counter measures the snapshot identities from these refs; the

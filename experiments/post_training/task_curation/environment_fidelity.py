@@ -125,6 +125,10 @@ class UnlowerableRecipe(ValueError):
 UNSUPPORTED_DIRECTIVES = frozenset({"COPY", "ADD", "USER", "VOLUME", "ENTRYPOINT", "CMD", "ARG", "SHELL", "HEALTHCHECK"})
 
 
+_PYTHON_311_SLIM_BOOKWORM = (
+    "python:3.11-slim-bookworm@sha256:e8c69d86735f6df3efa06b324694fe51f0422785f83a3bd463052636c2421944"
+)
+
 PINNED_BASES = {
     "aweaiteam/calibforge:tb2-verifier-base-v1": (
         "aweaiteam/calibforge:tb2-verifier-base-v1@sha256:"
@@ -140,9 +144,8 @@ PINNED_BASES = {
     "python:3.12-slim-bookworm": (
         "python:3.12-slim-bookworm@sha256:0f086103b026048cc50cb5da25ec435c023c5241a83fc44daea593377abc61c4"
     ),
-    "python:3.11-slim-bookworm": (
-        "python:3.11-slim-bookworm@sha256:e8c69d86735f6df3efa06b324694fe51f0422785f83a3bd463052636c2421944"
-    ),
+    "python:3.11-slim-bookworm": _PYTHON_311_SLIM_BOOKWORM,
+    "python:3.11-slim": _PYTHON_311_SLIM_BOOKWORM,
     "python:3.10-slim": "python:3.10-slim@sha256:7b6bd969dda3ecfca0655524e338b57a8b8cd692a9362e3d55b5a3ef49b07256",
     "python:3.10-slim-bookworm": (
         "python:3.10-slim-bookworm@sha256:db6ee5170ebce0f4d165af242e8e77addc08bd9ffc37e8b1815752cf027aa4f8"

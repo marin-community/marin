@@ -43,6 +43,10 @@ REPAIR_IMPORTER_REVISION = "6"
 TB2_VERIFIER_PYTHON = "/opt/verifier/bin/python"
 TEST_WRAPPER_PATH = "test.sh"
 TEST_SOURCE_PATH = "test.source.sh"
+VERIFIER_RECEIPT_PATH = "/logs/verifier/reward.json"
+VERIFIER_REWARD_PATH = "/logs/verifier/reward.txt"
+VERIFIER_STDOUT_LOG = "/logs/verifier/test-stdout.txt"
+VERIFIER_STDOUT_TAIL_BYTES = 12288
 
 
 def _tb2_uv_install(*packages: str) -> str:
@@ -92,9 +96,9 @@ def agent_machine_test_wrapper(workdir: str) -> str:
         "set -u\n"
         f"mkdir -p {quoted_workdir} /logs/verifier\n"
         f"cd {quoted_workdir} || exit 1\n"
-        'bash "$(dirname "$0")/test.source.sh" > /logs/verifier/test-stdout.txt 2>&1\n'
+        f'bash "$(dirname "$0")/{TEST_SOURCE_PATH}" > {VERIFIER_STDOUT_LOG} 2>&1\n'
         "status=$?\n"
-        "reward=$(head -n 1 /logs/verifier/reward.txt 2>/dev/null || true)\n"
+        f"reward=$(head -n 1 {VERIFIER_REWARD_PATH} 2>/dev/null || true)\n"
         "receipt=1\n"
         'case "$reward" in\n'
         "  ''|*[[:space:]]*) receipt=0 ;;\n"
@@ -109,14 +113,14 @@ def agent_machine_test_wrapper(workdir: str) -> str:
         "    *) report=1 ;;\n"
         "  esac\n"
         '  printf \'{"reward": %s, "total": %s, "report": %s}\\n\' "$reward" "$total" "$report"'
-        " > /logs/verifier/reward.json\n"
+        f" > {VERIFIER_RECEIPT_PATH}\n"
         "fi\n"
-        "tail -c 12288 /logs/verifier/test-stdout.txt 2>/dev/null\n"
+        f"tail -c {VERIFIER_STDOUT_TAIL_BYTES} {VERIFIER_STDOUT_LOG} 2>/dev/null\n"
         'exit "$status"\n'
     )
 
 
-def _rewrite_verifier_pip(script: str) -> str:
+def rewrite_verifier_pip(script: str) -> str:
     """Replace ``"$PYTHON" -m pip install`` with ``uv pip install --python "$PYTHON"``."""
     return _PYTHON_PIP_INSTALL.sub('uv pip install --python "$PYTHON"', script)
 
@@ -124,8 +128,7 @@ def _rewrite_verifier_pip(script: str) -> str:
 def _repaired_verifier_resources(
     resources: tuple[TaskResource, ...],
     workdir: str,
-    *,
-    rewrite_pip: bool,
+    task_id: str,
 ) -> tuple[TaskResource, ...]:
     has_test_source = any(resource.path == TEST_SOURCE_PATH for resource in resources)
     if not has_test_source:
@@ -140,8 +143,8 @@ def _repaired_verifier_resources(
                 )
             )
             replaced_wrapper = True
-        elif rewrite_pip and resource.path == TEST_SOURCE_PATH:
-            rewritten = _rewrite_verifier_pip(resource_bytes(resource).decode())
+        elif task_id in VERIFIER_DEP_SETUP_COMMANDS and resource.path == TEST_SOURCE_PATH:
+            rewritten = rewrite_verifier_pip(resource_bytes(resource).decode())
             repaired.append(
                 inline_resource(TEST_SOURCE_PATH, rewritten.encode()).model_copy(update={"mode": resource.mode})
             )
@@ -173,13 +176,7 @@ def repair_calibforge_spec(lowered: LoweredSpec) -> LoweredSpec:
             ),
             "grader": grader.model_copy(update={"placement": AgentMachine()}),
             "resources": task.resources.model_copy(
-                update={
-                    "verifier": _repaired_verifier_resources(
-                        task.resources.verifier,
-                        workdir,
-                        rewrite_pip=bool(extra_setup),
-                    )
-                }
+                update={"verifier": _repaired_verifier_resources(task.resources.verifier, workdir, task.id)}
             ),
             "source": task.source.model_copy(update={"importer_revision": REPAIR_IMPORTER_REVISION}),
         }

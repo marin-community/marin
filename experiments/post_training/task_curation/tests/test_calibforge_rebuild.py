@@ -5,26 +5,48 @@
 
 import gzip
 import io
+import json
+import os
+import shlex
+import shutil
 import subprocess
 import tarfile
+from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 pytest.importorskip("harbor_config", reason="Requires the isolated vendor/harbor runtime")
 
 from shellbox.machine import CommandSemantics
+from taskcompendium.models import AgentMachine, AnswerType, ScriptGrader
+from taskcompendium.runtime.shell import ShellToolConfig, resolve_shell_tool
+from taskcompendium.runtime.staging import resource_files
 
 from experiments.post_training.task_curation.calibforge_fixtures import SETUP_ROOT
 from experiments.post_training.task_curation.calibforge_rebuild import (
+    DEFAULT_VERIFIER_TIMEOUT,
+    EXCLUDED_PRE_SOLVED,
+    EXCLUDED_SETUP_FAILURE,
+    EXCLUDED_VERIFIER_FAILURE,
+    REBUILT,
+    VERIFIER_FAILURES,
     DeferredRebuild,
+    _rebuild_cohort,
     lowered_task_spec,
     parse_instructions,
     rebuild_task,
 )
+from experiments.post_training.task_curation.calibforge_repair import (
+    TEST_SOURCE_PATH,
+    TEST_WRAPPER_PATH,
+    VERIFIER_STDOUT_TAIL_BYTES,
+)
 from experiments.post_training.task_curation.tests.task_tar_fixtures import pack_tar as native_task_bytes
 
 
-def native_task(dockerfile: str, files: dict[str, bytes] | None = None) -> bytes:
+def native_task(dockerfile: str, files: dict[str, bytes] | None = None, task_toml: bytes | None = None) -> bytes:
     """Build a gzip task tar in the native release layout."""
     members = {
         "environment/Dockerfile": dockerfile.encode(),
@@ -32,7 +54,7 @@ def native_task(dockerfile: str, files: dict[str, bytes] | None = None) -> bytes
         "tests/test.sh": b"#!/bin/bash\necho 0 > /logs/verifier/reward.txt\n",
         "tests/test_outputs.py": b"def test_placeholder():\n    assert True\n",
     }
-    members["task.toml"] = b'[task]\nid = "fixture"\n\n[environment]\nworkdir = "/app"\n'
+    members["task.toml"] = task_toml or b'[task]\nid = "fixture"\n\n[environment]\nworkdir = "/app"\n'
     for name, content in (files or {"data/input.csv": b"a,b\n1,2\n"}).items():
         members[f"environment/{name}"] = content
     return native_task_bytes(members)
@@ -117,4 +139,191 @@ def test_a_lowered_spec_stages_fixtures_through_setup_commands():
     assert requirements.command_semantics == CommandSemantics.LINUX_PROCESS
     staged = {resource.path for resource in spec.task.resources.all}
     assert staged == {"setup_files/calibforge-fixtures.tar.gz", "setup_files/calibforge-initialize.sh"}
-    assert {resource.path for resource in spec.task.resources.verifier} == {"tests/test.sh", "tests/test_outputs.py"}
+    assert {resource.path for resource in spec.task.resources.verifier} == {
+        TEST_WRAPPER_PATH,
+        TEST_SOURCE_PATH,
+        "test_outputs.py",
+    }
+
+
+def lowered_fixture_spec():
+    """A lowered spec for the standard fixture task."""
+    return lowered_task_spec("fixture", rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n")).task_binary)
+
+
+def staged_fixture() -> dict[str, bytes]:
+    """The staged verifier files of the standard fixture task, keyed by guest path."""
+    return {file.path: file.data for file in resource_files(lowered_fixture_spec().task.resources.verifier, "/tests")}
+
+
+def test_verifier_resources_stage_where_the_grader_reads_them():
+    """The graded script path must exist after staging; missing it is the exit-127 failure."""
+    task = lowered_fixture_spec().task
+    assert isinstance(task.grader, ScriptGrader)
+    assert task.grader.argv[1] in staged_fixture()
+    assert staged_fixture()[f"/tests/{TEST_SOURCE_PATH}"] == b"#!/bin/bash\necho 0 > /logs/verifier/reward.txt\n"
+
+
+def run_wrapper(
+    staged: dict[str, bytes],
+    verifier: str,
+    tmp_path: Path,
+    shadowed_bin: Path | None = None,
+) -> tuple[int, Path, str]:
+    """Run the staged in-place wrapper against a stub verifier the way the grader does."""
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    workdir = tmp_path / "app"
+    workdir.mkdir()
+    wrapper = (
+        staged["/tests/test.sh"]
+        .decode()
+        .replace("/logs/verifier", str(logs))
+        .replace(shlex.quote("/app"), shlex.quote(str(workdir)))
+    )
+    (tmp_path / TEST_WRAPPER_PATH).write_text(wrapper)
+    (tmp_path / TEST_SOURCE_PATH).write_text(verifier)
+    env = None
+    if shadowed_bin is not None:
+        shadowed_bin.mkdir()
+        marker = tmp_path / "python3-ran"
+        for tool in ("bash", "dirname", "head", "grep", "sed", "mkdir", "tail"):
+            tool_path = shutil.which(tool)
+            assert tool_path is not None
+            os.symlink(tool_path, shadowed_bin / tool)
+        (shadowed_bin / "python3").write_text(f"#!/bin/bash\nprintf x > {marker}\n")
+        (shadowed_bin / "python3").chmod(0o755)
+        env = {"PATH": str(shadowed_bin)}
+    run = subprocess.run(
+        ["bash", str(tmp_path / TEST_WRAPPER_PATH)], capture_output=True, text=True, timeout=120, env=env, cwd=workdir
+    )
+    return run.returncode, logs, run.stdout
+
+
+def test_the_wrapper_runs_its_verifier_and_writes_the_receipt(tmp_path):
+    staged = staged_fixture()
+    stub = (
+        "#!/bin/bash\n"
+        f"echo 0.5 > {tmp_path}/logs/reward.txt\n"
+        f'printf \'{{"results": {{"summary": {{"tests": 8}}}}}}\' > {tmp_path}/logs/ctrf.json\n'
+        "exit 7\n"
+    )
+    status, logs, _ = run_wrapper(staged, stub, tmp_path)
+    assert status == 7
+    assert json.loads((logs / "reward.json").read_text()) == {"reward": 0.5, "total": 8, "report": 1}
+
+
+def test_the_wrapper_writes_no_receipt_on_crash_or_unparseable_reward(tmp_path):
+    staged = staged_fixture()
+    crash_dir = tmp_path / "crash"
+    crash_dir.mkdir()
+    status, logs, _ = run_wrapper(staged, "#!/bin/bash\nexit 127\n", crash_dir)
+    assert status == 127
+    assert not (logs / "reward.json").exists()
+
+    nan_dir = tmp_path / "nan"
+    nan_dir.mkdir()
+    status, logs, _ = run_wrapper(staged, f"#!/bin/bash\nprintf 'nan\\n' > {nan_dir}/logs/reward.txt\n", nan_dir)
+    assert status == 0
+    assert not (logs / "reward.json").exists()
+
+
+def test_the_wrapper_reads_ctrf_without_python3_and_handles_missing_ctrf(tmp_path):
+    staged = staged_fixture()
+    ctrf = '{"results":{"tool":{"name":"pytest"},"summary":{"tests":41,"failed":2},"tests":[1,2,3]}}'
+    with_ctrf = tmp_path / "with_ctrf"
+    with_ctrf.mkdir()
+    stub = (
+        "#!/bin/bash\n"
+        f"echo 1.0 > {with_ctrf}/logs/reward.txt\n"
+        f"printf '%s' '{ctrf}' > {with_ctrf}/logs/ctrf.json\n"
+        "exit 0\n"
+    )
+    status, logs, _ = run_wrapper(staged, stub, with_ctrf, shadowed_bin=with_ctrf / "bin")
+    assert status == 0
+    assert not (with_ctrf / "python3-ran").exists()
+    assert json.loads((logs / "reward.json").read_text()) == {"reward": 1.0, "total": 41, "report": 1}
+
+    no_ctrf = tmp_path / "no_ctrf"
+    no_ctrf.mkdir()
+    status, logs, _ = run_wrapper(staged, f"#!/bin/bash\necho 0 > {no_ctrf}/logs/reward.txt\n", no_ctrf)
+    assert status == 0
+    assert json.loads((logs / "reward.json").read_text()) == {"reward": 0, "total": 0, "report": 0}
+
+
+def test_the_wrapper_emits_the_verifier_tail_inside_the_capture(tmp_path):
+    staged = staged_fixture()
+    noise = "apt-get: downloading package data\n" * 2000
+    summary = "==== 3 failed, 7 passed in 0.05s ====\n"
+    stub = (
+        "#!/bin/bash\n" f"printf '%s' '{noise}'\n" f"printf '%s' '{summary}'\n" f"echo 0 > {tmp_path}/logs/reward.txt\n"
+    )
+    status, logs, stdout = run_wrapper(staged, stub, tmp_path)
+    assert status == 0
+    assert len(stdout) == VERIFIER_STDOUT_TAIL_BYTES
+    assert stdout.endswith(summary)
+    assert stdout.count("apt-get") < 2000
+    assert (logs / "test-stdout.txt").read_text().endswith(summary)
+
+
+def test_a_lowered_task_advertises_shell_and_grades_in_agent_machine():
+    task = lowered_fixture_spec().task
+    assert task.environment_requirements.capabilities == ("shell", "filesystem")
+    assert resolve_shell_tool(task, ShellToolConfig()) is not None
+    assert task.answer_type == AnswerType.WORKSPACE_STATE
+    assert task.output_paths == ()
+    assert isinstance(task.grader, ScriptGrader)
+    assert task.grader.answer_path is None
+    assert isinstance(task.grader.placement, AgentMachine)
+
+
+def test_a_lowered_task_honors_archive_verifier_timeout_and_defers_nonnumeric():
+    document = b'[task]\nid = "fixture"\n\n[verifier]\ntimeout_sec = 900.0\n\n[environment]\nworkdir = "/app"\n'
+    spec = lowered_task_spec(
+        "fixture", rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n", task_toml=document)).task_binary
+    )
+    assert isinstance(spec.task.grader, ScriptGrader)
+    assert spec.task.grader.timeout == 900.0
+    default_grader = lowered_fixture_spec().task.grader
+    assert isinstance(default_grader, ScriptGrader)
+    assert default_grader.timeout == DEFAULT_VERIFIER_TIMEOUT
+
+    bad_doc = b'[task]\nid = "fixture"\n\n[verifier]\ntimeout_sec = "600"\n\n[environment]\nworkdir = "/app"\n'
+    with pytest.raises(DeferredRebuild, match="requires_numeric_verifier_timeout"):
+        lowered_task_spec(
+            "fixture", rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n", task_toml=bad_doc)).task_binary
+        )
+
+
+def test_rebuild_cohort_excludes_verifier_failures_and_pre_solved_tasks(tmp_path):
+    """The defect evidence from #105's and v3's controls excludes those tasks from the rebuilt cohort."""
+    cohort = tmp_path / "cohort.parquet"
+    verifier_failed = "contrastive_solver/mathematics_20260507_170244_001"
+    pre_solved = "multi_solver/software-engineering_20260416_020953_009"
+    setup_failed = "contrastive_solver/software-engineering_20260507_093408_007"
+    verifier_timed_out = "contrastive_solver/software-engineering_20260509_154924_024"
+    no_ctrf = "contrastive_solver/system-administration_20260604_194036_001"
+    healthy = "contrastive_solver/data-processing_20260420_020307_004"
+    payload = native_task("FROM ubuntu:24.04\nWORKDIR /app\n")
+    rows = [
+        {"path": verifier_failed, "source": verifier_failed, "task_binary": payload},
+        {"path": pre_solved, "source": pre_solved, "task_binary": payload},
+        {"path": setup_failed, "source": setup_failed, "task_binary": payload},
+        {"path": verifier_timed_out, "source": verifier_timed_out, "task_binary": payload},
+        {"path": no_ctrf, "source": no_ctrf, "task_binary": payload},
+        {"path": healthy, "source": healthy, "task_binary": payload},
+    ]
+    schema = pa.schema([("path", pa.string()), ("source", pa.string()), ("task_binary", pa.binary())])
+    pq.write_table(pa.Table.from_pylist(rows, schema=schema), cohort)
+    outcome = _rebuild_cohort(cohort, set())
+    statuses = {row.task_id: row for row in outcome.evidence}
+    assert statuses[verifier_failed].status == EXCLUDED_VERIFIER_FAILURE
+    assert statuses[verifier_failed].reason == VERIFIER_FAILURES[verifier_failed]
+    assert statuses[pre_solved].status == EXCLUDED_PRE_SOLVED
+    assert statuses[setup_failed].status == EXCLUDED_SETUP_FAILURE
+    assert statuses[verifier_timed_out].status == EXCLUDED_VERIFIER_FAILURE
+    assert statuses[verifier_timed_out].reason == VERIFIER_FAILURES[verifier_timed_out]
+    assert statuses[no_ctrf].status == EXCLUDED_VERIFIER_FAILURE
+    assert statuses[no_ctrf].reason == VERIFIER_FAILURES[no_ctrf]
+    assert statuses[healthy].status == REBUILT
+    assert [row["path"] for row in outcome.lowered] == [healthy]
