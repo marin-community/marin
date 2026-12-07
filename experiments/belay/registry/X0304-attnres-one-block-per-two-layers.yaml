@@ -27,3 +27,16 @@ trials:
   commit: 08170fed38
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+- id: t002
+  variant: AttnRes blocks of 2 layers (3/4/6/8 blocks)
+  rung: competitive-d768
+  protocol: equal_steps
+  batch: X0304
+  date: '2026-12-07'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0304
+  wandb: []
+  settings:
+    attn_res_two_layer_blocks: 'true'
+  commit: 29f7042aae
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
