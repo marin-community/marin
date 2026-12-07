@@ -86,7 +86,6 @@ def test_contract_defects_fail_closed():
 def test_difficulty_metadata_stays_in_verifier_evidence_and_out_of_the_prompt():
     task = task_of(NATIVE)
     assert prompt_of(task) == NATIVE["problem"]
-    assert "llama8b_solve_rate" not in prompt_of(task)
     assert source_evidence(task)["llama8b_solve_rate"] == 0.37
     assert task.labels["native_source"] == "number_theory"
     assert task.labels["domain"] == "Mathematics,Number Theory"
