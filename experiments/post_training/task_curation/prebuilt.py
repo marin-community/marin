@@ -55,11 +55,7 @@ class PinnedCohort(Protocol):
 
     name: str
     version: str
-    repo: str
     expected_rows: int
-
-    @property
-    def revision(self) -> str: ...
 
     @property
     def dataset(self) -> SourceReference: ...
@@ -115,17 +111,8 @@ class PrebuiltObjectCohort:
             raise ValueError(f"An object cohort requires a lowercase sha256 digest: {self.name} has {self.sha256!r}")
 
     @property
-    def repo(self) -> str:
-        """The release identity the catalog and the manifest record: the object URL itself."""
-        return self.url
-
-    @property
-    def revision(self) -> str:
-        return f"{DIGEST_PREFIX}{self.sha256}"
-
-    @property
     def dataset(self) -> SourceReference:
-        return SourceReference(self.repo, self.revision, self.url)
+        return SourceReference(self.url, f"{DIGEST_PREFIX}{self.sha256}", self.url)
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -183,6 +170,12 @@ def _row_path(row: dict) -> str:
     return str(path)
 
 
+def _cohort_reference(config: PinnedCohort) -> str:
+    """The pinned reference a row-count failure names."""
+    dataset = config.dataset
+    return f"{dataset.name}@{dataset.revision}"
+
+
 def _validated_cohort(config: PinnedCohort, directory: Path, task_from_row: Callable[[dict], TaskSpec]) -> str:
     """Download a cohort, validate every row, and return the local path."""
     local = config.download(directory)
@@ -197,7 +190,7 @@ def _validated_cohort(config: PinnedCohort, directory: Path, task_from_row: Call
             if reason is not None:
                 raise ValueError(f"{task.id}: {reason}")
     if len(seen) != config.expected_rows:
-        raise ValueError(f"{config.repo}@{config.revision} has {len(seen)} rows, expected {config.expected_rows}")
+        raise ValueError(f"{_cohort_reference(config)} has {len(seen)} rows, expected {config.expected_rows}")
     return str(local)
 
 
@@ -226,7 +219,7 @@ def import_cohort(config: PinnedCohort, directory: Path) -> str:
     local = config.download(directory)
     rows = pq.read_table(local).to_pylist()
     if len(rows) != config.expected_rows:
-        raise ValueError(f"{config.repo}@{config.revision} has {len(rows)} rows, expected {config.expected_rows}")
+        raise ValueError(f"{_cohort_reference(config)} has {len(rows)} rows, expected {config.expected_rows}")
     for row in rows:
         # A lowered row is the rollout envelope: the task spec plus its machine shapes.
         envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
@@ -330,8 +323,8 @@ def _prebuilt_artifact[ConfigT: PinnedCohort](
                 "admitted_rows": len(tasks),
                 "rejections": {},
                 "status": "completed",
-                "repo": config.repo,
-                "revision": config.revision,
+                "repo": config.dataset.name,
+                "revision": config.dataset.revision,
                 "row_count": config.expected_rows,
                 "tasks_sha256": file_sha256(tasks_path),
             }
