@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import random
+import re
 
 import click
 import fsspec
@@ -49,6 +50,14 @@ PROBE_TARGET_BYTES = 160_000_000
 PROBE_VAL_FRACTION = 0.05
 SEED = 0
 WORKERS = 16
+# Single-domain variants: (mix ingredient pattern, pool ingredient pattern). The pool names the fill-in-the-middle code
+# shards ``stack_edu_fim-<Lang>``, the mix ``stack_edu-fim_vigintile_<N>_<Lang>``.
+DOMAINS = {
+    "code": (r"^(cranecode|stack_edu-fim)", r"^(cranecode|stack_edu_fim)"),
+    "math": (r"^(dolmino-math|megamatt|tinymath|cranemath)", r"^(dolmino-math|megamatt|tinymath|cranemath)"),
+}
+DOMAIN_MIDTRAIN_BYTES = 2_500_000_000  # zst; ~0.7B tokens at the mix's ~3.4 bytes per token
+DOMAIN_PROBE_BYTES = 400_000_000
 
 
 def repo_files(repo: tuple[str, str]) -> list[tuple[str, int]]:
@@ -241,9 +250,83 @@ def stage_probe(rng: random.Random) -> None:
     logger.info("probe done: %s", dict(stats))
 
 
+def by_ingredient_bytes(files: list[tuple[str, int]], target: float, rng: random.Random, name) -> list:
+    """Shuffled files per ingredient, each ingredient contributing ``target`` times its share of the bytes."""
+    by = collections.defaultdict(list)
+    for f in files:
+        by[name(f[0])].append(f)
+    total = sum(s for _, s in files)
+    chosen = []
+    for ing in sorted(by):
+        fs = sorted(by[ing])
+        rng.shuffle(fs)
+        want, acc = target * sum(s for _, s in fs) / total, 0
+        for f in fs:
+            if acc >= want:
+                break
+            chosen.append(f)
+            acc += f[1]
+    return chosen
+
+
+def stage_domain(domain: str, rng: random.Random) -> None:
+    """``{domain}/midtrain/{train,val}`` from the mix's ``domain`` ingredients and ``{domain}/probe/{train,val}``
+    from the pool's, minus any pool document (id or exact text) in the staged domain midtrain sample."""
+    mix_pattern, pool_pattern = DOMAINS[domain]
+    root = f"{RAW_ROOT}/{domain}"
+    mix = [f for f in repo_files(DOLMINO_MIX) if re.search(mix_pattern, ingredient(f[0]).split("-", 1)[1])]
+    files = by_ingredient_bytes(mix, DOMAIN_MIDTRAIN_BYTES, rng, lambda p: ingredient(p))
+    rng.shuffle(files)
+    n_val = max(1, round(MIDTRAIN_VAL_FRACTION * len(files)))
+    logger.info("%s midtrain: %d files, %.2f GB zst", domain, len(files), sum(s for _, s in files) / 1e9)
+    copy_raw(DOLMINO_MIX, files[:n_val], f"{root}/midtrain/val")
+    copy_raw(DOLMINO_MIX, files[n_val:], f"{root}/midtrain/train")
+    ids, hashes = set(), set()
+    fs = fsspec.filesystem("s3")
+    for p in fs.glob(f"{root}/midtrain/*/*/*.jsonl.zst"):
+        with fs.open(p, "rb") as fh:
+            reader = io.TextIOWrapper(zstandard.ZstdDecompressor().stream_reader(fh), encoding="utf-8")
+            for line in reader:
+                if line.strip():
+                    doc_id, h = doc_keys(json.loads(line))
+                    ids.add(doc_id)
+                    hashes.add(h)
+    pool = [f for f in repo_files(DOLMINO_POOL) if re.search(pool_pattern, ingredient(f[0]))]
+    plan = by_ingredient_bytes(pool, DOMAIN_PROBE_BYTES, rng, lambda p: ingredient(p))
+    logger.info("%s probe: %d pool files; excluding %d midtrain documents", domain, len(plan), len(hashes))
+
+    def one(f):
+        keep, dropped = [], 0
+        for d in read_docs(fetch(DOLMINO_POOL, f[0])):
+            doc_id, h = doc_keys(d)
+            if (doc_id is not None and doc_id in ids) or h in hashes:
+                dropped += 1
+            else:
+                keep.append(d)
+        return keep, dropped
+
+    stats = collections.Counter()
+    with concurrent.futures.ThreadPoolExecutor(WORKERS) as ex:
+        for k, (docs, dropped) in enumerate(ex.map(one, plan)):
+            split = {"train": [], "val": []}
+            for d in docs:
+                key = d.get("id") or d["text"]
+                h = int.from_bytes(hashlib.blake2b(key.encode(), digest_size=8).digest(), "little")
+                split["val" if h % 10_000 < PROBE_VAL_FRACTION * 10_000 else "train"].append(d)
+            for name, part in split.items():
+                if part:
+                    write_jsonl_gz(f"{root}/probe/{name}/{k:05d}.jsonl.gz", part)
+                stats[f"{name}_docs"] += len(part)
+            stats["dropped_in_midtrain_sample"] += dropped
+    with fsspec.open(f"{root}/probe/stats.json", "w") as fh:
+        json.dump(dict(stats), fh)
+    logger.info("%s probe done: %s", domain, dict(stats))
+
+
 @click.command()
-@click.option("--part", type=click.Choice(["pretrain", "midtrain", "probe"]), required=True)
-def main(part: str) -> None:
+@click.option("--part", type=click.Choice(["pretrain", "midtrain", "probe", "domain"]), required=True)
+@click.option("--domain", type=click.Choice(sorted(DOMAINS)), default=None, help="With --part domain.")
+def main(part: str, domain: str | None) -> None:
     logging.basicConfig(level=logging.INFO)
     rng = random.Random(f"{SEED}-{part}")
     if part == "pretrain":
@@ -254,8 +337,12 @@ def main(part: str) -> None:
             json.dump(files, fh)
     elif part == "midtrain":
         stage_midtrain(rng)
-    else:
+    elif part == "probe":
         stage_probe(rng)
+    else:
+        if domain is None:
+            raise click.UsageError("--part domain needs --domain")
+        stage_domain(domain, rng)
 
 
 if __name__ == "__main__":
