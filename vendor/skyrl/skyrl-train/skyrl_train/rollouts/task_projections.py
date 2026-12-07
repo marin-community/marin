@@ -44,6 +44,7 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
 from skyrl_train.trajectory_runners.selected_topk import AlignedStudentTopK, align_student_topk
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
+    JUDGE_TIMEOUT_LOSS_MASKS_KEY,
     RESPONSE_POLICY_STEPS_KEY,
     RESPONSE_SPAN_TAGS_KEY,
     ROUTED_EXPERTS_KEY,
@@ -96,14 +97,70 @@ def rollout_loss_eligible(
     """Return execution eligibility before the final grade is available."""
     if rollout.failure is None:
         return True
-    treatment, missing_logprobs = _failure_policy(rollout, error_handling, logprobs_required)
+    treatment, carries_evidence = _trainable_evidence(rollout, error_handling, logprobs_required)
     graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
+    return carries_evidence and not treatment_excludes_from_baseline(treatment, verifier_available=graded)
+
+
+def _trainable_evidence(
+    rollout: TrainingRollout,
+    error_handling: ErrorHandlingConfig,
+    logprobs_required: bool,
+) -> tuple[ErrorTreatment, bool]:
+    """Return the record's error treatment and whether its tokens carry aligned evidence."""
+    assert rollout.failure is not None
+    treatment, missing_logprobs = _failure_policy(rollout, error_handling, logprobs_required)
     return (
+        treatment,
         bool(any(rollout.loss_mask))
-        and not treatment_excludes_from_baseline(treatment, verifier_available=graded)
         and missing_logprobs is None
-        and (not rollout.failure.diagnostics.get(TIMED_OUT_DIAGNOSTIC) or error_handling.preserve_logprobs_on_timeout)
+        and (not rollout.failure.diagnostics.get(TIMED_OUT_DIAGNOSTIC) or error_handling.preserve_logprobs_on_timeout),
     )
+
+
+def judge_unmaskable_timeout_mask(
+    rollout: TrainingRollout,
+    error_handling: ErrorHandlingConfig,
+    *,
+    logprobs_required: bool,
+) -> list[int] | None:
+    """Return the trainable mask a loop verdict may restore on a masked wall-clock timeout.
+
+    Only a failed wall-clock timeout that the run masks and whose record still
+    carries a trainable transcript with the behavior logprobs the run requests
+    qualifies; every other record returns ``None`` and stays exactly as masked
+    as before.
+    """
+    failure = rollout.failure
+    if failure is None or failure.exception_type != AGENT_TIMEOUT_ERROR:
+        return None
+    if rollout.stop_reason != TOTAL_TURN_TIMEOUT_STOP_REASON:
+        return None
+    if logprobs_required and rollout.logprobs is None:
+        return None
+    treatment, carries_evidence = _trainable_evidence(rollout, error_handling, logprobs_required)
+    if treatment is not ErrorTreatment.MASK or not carries_evidence:
+        return None
+    return list(rollout.loss_mask)
+
+
+def _judge_timeout_loss_masks(
+    rollouts: Sequence[TrainingRollout],
+    error_handling: ErrorHandlingConfig,
+    *,
+    logprobs_required: bool,
+) -> list[list[int] | None]:
+    """Return one restore mask per row for the masked timeouts a loop verdict may un-mask."""
+    return [
+        judge_unmaskable_timeout_mask(rollout, error_handling, logprobs_required=logprobs_required)
+        for rollout in rollouts
+    ]
+
+
+def masked_timeout_judging_enabled(runner_config: DictConfig) -> bool:
+    """Return whether the run judges masked wall-clock timeouts."""
+    judge = runner_config.get("loop_judge") or {}
+    return bool(judge.get("enabled", False)) and bool(judge.get("judge_masked_timeouts", False))
 
 
 def _failure_policy(
@@ -297,6 +354,11 @@ class WholeTaskProjection:
         decisions = [
             _training_decision(rollout, self.error_handling, logprobs_required=required) for rollout in rollouts
         ]
+        judge_masks = (
+            _judge_timeout_loss_masks(rollouts, self.error_handling, logprobs_required=required)
+            if masked_timeout_judging_enabled(self.runner_config)
+            else None
+        )
         classes = [row.metadata.metric_class for row in request.rows]
         metrics = [
             {key: value for key, value in rollout.metrics.items() if key in TASK_TIMING_KEYS}
@@ -312,6 +374,7 @@ class WholeTaskProjection:
             self.tokenizer,
             classes,
             metrics,
+            judge_timeout_loss_masks=judge_masks,
         )
         _attach_structural_violations(batch, rollouts, ends_attempt=[True] * len(rollouts))
         _merge_task_metrics(batch, rollouts, request)
@@ -384,6 +447,7 @@ def _training_batch(
     tokenizer: PreTrainedTokenizerBase,
     env_metric_classes: Sequence[str],
     metrics: list[dict[str, Any]],
+    judge_timeout_loss_masks: list[list[int] | None] | None = None,
 ) -> TrajectoryBatch:
     responses = [list(rollout.response_token_ids) or [MASKED_TOKEN_ID] for rollout in rollouts]
     rewards = [decision.reward.to_trainer_reward() for decision in decisions]
@@ -426,6 +490,8 @@ def _training_batch(
     _attach_policy_steps(batch, rollouts)
     _attach_span_tags(batch, rollouts)
     batch["response_turn_spans"] = [_response_turn_spans(rollout) for rollout in rollouts]
+    if judge_timeout_loss_masks is not None:
+        batch[JUDGE_TIMEOUT_LOSS_MASKS_KEY] = judge_timeout_loss_masks
     if any(metrics):
         batch["env_metrics"] = metrics
         batch["env_classes"] = list(env_metric_classes)

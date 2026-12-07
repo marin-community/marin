@@ -76,7 +76,7 @@ def test_iris_derives_durable_training_trajectory_path(math_rl_config_path):
 
 def test_iris_derives_durable_loop_judge_trace_root_when_enabled(math_rl_config_path):
     source = OmegaConf.load(math_rl_config_path)
-    OmegaConf.update(source, "generator.loop_judge.enabled", True, force_add=True)
+    _enable_loop_judging(source)
     _add_remote_judge_session(source)
     parsed = parse_rl_config(source)
     # The Marin launcher supplies the pod-local /app/experiments as experiments_dir;
@@ -94,6 +94,18 @@ def test_iris_derives_durable_loop_judge_trace_root_when_enabled(math_rl_config_
     assert cfg.generator.loop_judge.trace_root == "s3://bucket/runs/judged-run/trace_jobs/loop_judge_traces"
 
 
+def _enable_loop_judging(source, *, judge_masked_timeouts: bool | None = False) -> None:
+    """Enable judging with the launch's explicit masked-timeout policy."""
+    OmegaConf.update(source, "generator.loop_judge.enabled", True, force_add=True)
+    if judge_masked_timeouts is not None:
+        OmegaConf.update(
+            source,
+            "generator.loop_judge.judge_masked_timeouts",
+            judge_masked_timeouts,
+            force_add=True,
+        )
+
+
 def _add_remote_judge_session(source) -> None:
     """Judging needs a judge endpoint configured before the fleet starts."""
     OmegaConf.update(
@@ -104,9 +116,27 @@ def _add_remote_judge_session(source) -> None:
     )
 
 
+def test_iris_requires_an_explicit_masked_timeout_policy_when_judging(math_rl_config_path):
+    """A launch enabling the judge must state whether masked timeouts are judged."""
+    source = OmegaConf.load(math_rl_config_path)
+    _enable_loop_judging(source, judge_masked_timeouts=None)
+    _add_remote_judge_session(source)
+    parsed = parse_rl_config(source)
+    with pytest.raises(ValueError, match="judge_masked_timeouts"):
+        compose_skyrl_config(
+            parsed,
+            {
+                "job_name": "judged-run",
+                "experiments_dir": "/app/experiments",
+                "trace_jobs_root": "s3://bucket/runs/judged-run/trace_jobs",
+            },
+            _HPCStub(),
+        )
+
+
 def test_iris_requires_a_trace_jobs_root_when_judging(math_rl_config_path):
     source = OmegaConf.load(math_rl_config_path)
-    OmegaConf.update(source, "generator.loop_judge.enabled", True, force_add=True)
+    _enable_loop_judging(source)
     _add_remote_judge_session(source)
     parsed = parse_rl_config(source)
     with pytest.raises(ValueError, match="trace_jobs_root"):
@@ -116,7 +146,7 @@ def test_iris_requires_a_trace_jobs_root_when_judging(math_rl_config_path):
 def test_iris_requires_a_judge_session_when_judging(math_rl_config_path):
     """A missing endpoint must fail the launch, not the first judged failure."""
     source = OmegaConf.load(math_rl_config_path)
-    OmegaConf.update(source, "generator.loop_judge.enabled", True, force_add=True)
+    _enable_loop_judging(source)
     parsed = parse_rl_config(source)
     with pytest.raises(ValueError, match="remote_judge"):
         compose_skyrl_config(
