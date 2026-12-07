@@ -3,6 +3,7 @@
 
 """Array-first attention over Levanter's interleaved paged KV cache."""
 
+from contextlib import nullcontext
 from functools import partial
 from types import MappingProxyType
 from typing import Literal, NamedTuple
@@ -329,9 +330,10 @@ def _tpu_attention(
     if compute_dtype is not None:
         kernel_q = q.astype(compute_dtype)
         kv_pages = kv_pages.astype(compute_dtype)
-    # The upstream long-context tiles can exceed scoped VMEM with FP32 KV.
+    # Bound FP32 VMEM use and leave the upstream BF16 dot precision in place.
     fp32_cache = kv_pages.dtype == jnp.float32
-    with jax.default_matmul_precision("highest"):
+    precision = jax.default_matmul_precision("highest") if fp32_cache else nullcontext()
+    with precision:
         output = tpu_paged_attention(
             kernel_q,
             kv_pages,
