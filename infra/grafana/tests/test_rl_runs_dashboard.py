@@ -663,6 +663,41 @@ def test_the_engine_panels_select_by_metric_name_alone(store) -> None:
     }
 
 
+def test_the_latency_panel_draws_vllm_and_bridge_stages_and_nothing_without_a_count() -> None:
+    database = duckdb.connect()
+    for stream in sorted(set(_SEMANTIC_STREAM.values())):
+        database.execute(f'CREATE TABLE "{stream}"{_SCHEMA}')
+    install_finelog_dialect_macros(database)
+    # Cumulative histogram snapshots in two buckets: one more observation of `mean` seconds in the second.
+    series = (
+        ("vllm", "request_queue_time_seconds", 0.25, {"metric_source": "vllm"}),
+        ("marinskyrl", "event_loop_lag_seconds", 0.02, {"metric_source": "inference_http_bridge"}),
+        ("marinskyrl", "json_serialization_seconds", 0.004, {"metric_source": "inference_http_bridge"}),
+    )
+    rows = []
+    for bucket in (0, 1):
+        moment = WINDOW_START + timedelta(minutes=5 * bucket)
+        observations = bucket + 1
+        for service, family, mean, attributes in series:
+            for suffix, value in (("sum", mean * observations), ("count", observations)):
+                rows.append((service, f"{family}_{suffix}", value, moment, bucket, attributes))
+        rows.append(("vllm", "request_queue_time_seconds_bucket", observations, moment, bucket, {"le": "+Inf"}))
+        rows.append(("marinskyrl", "fleet_ttft_seconds_sum", 7.0 * observations, moment, bucket, {}))
+    for service, name, value, moment, seq, attributes in rows:
+        database.execute(
+            f'INSERT INTO "{_SEMANTIC_STREAM[service]}" VALUES ({", ".join("?" for _ in _COLUMNS)})',
+            _row(service=service, name=name, value=value, moment=moment, seq=seq, run_id=RUN_ID, attributes=attributes),
+        )
+
+    latency = database.execute(_panel_sql("vLLM request latency (mean by stage)")).fetchall()
+
+    assert {row[1]: row[2] for row in latency} == {
+        "request_queue_time_seconds": pytest.approx(0.25),
+        "event_loop_lag_seconds": pytest.approx(0.02),
+        "json_serialization_seconds": pytest.approx(0.004),
+    }
+
+
 def _census(database, present: frozenset[str]) -> list[dict[str, object]]:
     """Run the census the way the route does: one query per namespace the deployment holds."""
 

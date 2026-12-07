@@ -36,6 +36,14 @@ _CORE_NAMES = (
     "ray_spill_manager_objects_bytes",
 )
 
+# SkyRL's HTTP bridge publishes these latency histograms to the trainer's stream
+# (skyrl_train/inference_observability.py); the latency panel draws their means as stages.
+_HTTP_BRIDGE_LATENCY_MEAN_NAMES = tuple(
+    f"{family}_{component}"
+    for family in ("event_loop_lag_seconds", "json_serialization_seconds")
+    for component in ("sum", "count")
+)
+
 # Each engine view reads one metric family, and each family gets its own source: one source
 # over every family cannot finish inside the query deadline at the tens of millions of rows a
 # live run forwards per hour.
@@ -49,7 +57,7 @@ _ENGINE_FAMILIES = {
         "num_requests_waiting",
         "kv_cache_usage_perc",
     ),
-    "engine_latency": LATENCY_HISTOGRAM_MEAN_NAMES,
+    "engine_latency": (*LATENCY_HISTOGRAM_MEAN_NAMES, *_HTTP_BRIDGE_LATENCY_MEAN_NAMES),
     "engine_prefix_cache": (
         "prefix_cache_hits_total",
         "prefix_cache_queries_total",
