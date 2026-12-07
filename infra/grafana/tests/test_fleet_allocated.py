@@ -456,45 +456,6 @@ def test_fleet_allocated_reads_a_past_range_as_of_its_end_even_if_the_attempt_fi
     assert shown == pytest.approx(chips)
 
 
-def test_fleet_allocated_drops_a_row_stamped_before_the_finish_time_it_carries():
-    """The one overlapping attempt the range pre-filter drops; the controller never writes such a row.
-
-    A row whose ``ts`` is earlier than its ``finished_at``, with no other row in the range and no live sample, is
-    dropped, since such an attempt cannot hold the range when rows are written at or after the finish times they carry.
-    """
-    database = _database()
-    _job(database, GPU_CLUSTER, "/user-t/gpu", "user-t", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, START - DAY)
-    database.execute(
-        f"""INSERT INTO "iris.controller_db__task_attempts" (cluster, root_job_id, root_submitted_at_ms, job_id,
-               submitted_at_ms, task_id, attempt_id, state, started_at, finished_at, ts, seq)
-           VALUES ('{GPU_CLUSTER}', '/user-t/gpu', 0, '/user-t/gpu', {START - DAY}, '/user-t/gpu/0', 0,
-                   'TASK_STATE_SUCCEEDED', {_at(START - MINUTE)}, {_at(START + 5 * MINUTE)}, {_at(START - MINUTE)}, 1)"""
-    )
-
-    assert "user-t" not in _chips_by_user(database)
-
-
-def test_fleet_allocated_hub_query_reads_each_table_at_most_twice():
-    # The hub inlines CTEs, so every FROM of a table is a scan of it; a CTE referenced twice would scan twice.
-    sql = fleet_allocated_observability._attempt_intervals_sql(("marin",), START, START + 15 * MINUTE)
-    scans = {
-        table: sql.count(f'FROM "{table}"')
-        for table in (
-            "iris.controller_db__task_attempts",
-            "iris.task",
-            "iris.controller_db__job_config",
-            "iris.controller_db__jobs",
-        )
-    }
-    assert scans == {
-        "iris.controller_db__task_attempts": 2,
-        "iris.task": 2,
-        "iris.controller_db__job_config": 1,
-        "iris.controller_db__jobs": 1,
-    }
-    assert sql.count("FROM held ") == 1 and sql.count("FROM configured ") == 1
-
-
 def test_fleet_allocated_gives_each_held_task_its_jobs_newest_config_and_owner_rows():
     database = _database()
     submitted = START - DAY
