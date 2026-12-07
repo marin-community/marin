@@ -25,5 +25,6 @@ config:
   # Explicit operator emails permitted through Cloudflare Access for openbao.oa.dev.
   marin-control-plane:openbaoOperatorEmails:
     - ops@openathena.ai
+    - russell.power@openathena.ai
     - rafal.wojdyla@openathena.ai
     - louisa.huang@openathena.ai
