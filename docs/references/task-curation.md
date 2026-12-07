@@ -249,10 +249,28 @@ exclusion inputs. The selection builder excludes declared inputs by task ID,
 full conversation and whitespace-normalized final user statement, and refuses
 tasks that need a container image or a judge service.
 
-Published versions are frozen; any recipe change takes a new version.
+Published versions are frozen. Give the rebuilt recipe a new version.
+
+To rebuild a mixed selection, start with `recipes/snowball-100k-agentic.json`.
+Keep the default training selection's `heldout` entries. For a preset that
+evaluates on EvalLite, put the preset's exact EvalLite version and its
+`full_validation.parquet` URI in `exclusions`. The current `2026.11.25.1`
+exclusion is:
+
+```json
+{
+  "format": "task_spec",
+  "rows": 1500,
+  "uri": "s3://marin-us-east-02a/marin/rl-data/task-selection/eval-lite/2026.11.25.1/full_validation.parquet",
+  "version": "2026.11.25.1"
+}
+```
 
 Run the driver with an admitted `--corpus`, `--selection RECIPE.json` and
-`--run`. Use a separate `--artifact-root` for an independent rebuild.
+`--run` so the builder filters the training rows. Use a separate
+`--artifact-root` for an independent rebuild. Before launching, check the
+published `summary.json` for the expected `recipe.heldout` and
+`recipe.exclusions` entries.
 
 ### Train on a Snowball selection
 

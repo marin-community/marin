@@ -53,10 +53,14 @@ exact source revisions and row counts used by each published version.
 
 The ungated [Snowball](../snowball_rl.py) and [Mochi](../mochi_rl.py) presets
 default to `snowball-100k@2026.11.25.1` for training and
-`eval-lite@2026.11.25.1` for held-out evaluation. The published mixed selection
-`snowball-100k-agentic@2026.11.19.2` can be passed with `--tasks` to an agentic
-preset; its [experiment record](https://github.com/marin-community/marin/pull/11728)
-includes the release and run evidence.
+`eval-lite@2026.11.25.1` for held-out evaluation.
+
+The historical mixed release `snowball-100k-agentic@2026.11.19.2` contains
+100,000 one-turn tasks and 5,608 agentic tasks. It records the full EvalLite
+exclusion at `2026.11.17.1`. The current EvalLite-backed agentic presets require
+a new mixed selection built with the `2026.11.25.1` exclusion.
+See the [historical experiment record](https://github.com/marin-community/marin/pull/11728)
+and the [selection rebuild instructions](../../../docs/references/task-curation.md#rebuild-a-snowball-training-selection).
 
 The original Snowball development input contains 910 tasks with string columns
 `lowered_task_spec` (TaskSpec 0.27) and `teacher_route`. Its pinned upstream is
