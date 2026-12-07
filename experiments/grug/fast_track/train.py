@@ -29,6 +29,7 @@ import jax.numpy as jnp
 import jmp
 import levanter.callbacks as callbacks
 import levanter.tracker
+from levanter.checkpoint import CheckpointRetention
 import numpy as np
 import optax
 from fray.cluster import ResourceConfig
@@ -245,6 +246,10 @@ class GrugTrainerConfig:
     # average their gradients: the same update with 1/k of the activation memory, at some speed cost. MoE
     # capacity and routing statistics then apply per microbatch. 1: off.
     grad_accum_microbatches: int = 1
+    # Also save a temporary (rolling) checkpoint every this many steps, besides the checkpointer's time interval. A
+    # short run never reaches the 20-minute interval, so a preempted one restarted from step 0 on a new GPU trajectory
+    # (r14007, 2026-12-06). None: time interval only.
+    temporary_save_every: int | None = None
 
     # Grug builds its own compact (replica_dcn, data, expert, model) mesh instead of using
     # the Trainer's logical axis mapping; `data` absorbs whatever these two leave free.
@@ -1464,6 +1469,8 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                 if dump_dir is not None and lm_head_grad_dump_due(step, config.model.lm_head_grad_dump_every):
                     _write_lm_head_grad_dump(dump_dir, step, metrics, rec.batch)
             if checkpointer is not None:
+                if temporary_save_due(step + 1, config.trainer.temporary_save_every, stop_step):
+                    checkpointer.request_checkpoint(CheckpointRetention.TEMPORARY)
                 with callbacks.progress_event_scope(
                     state_callbacks.emit_event,
                     callbacks.ProgressEvent.CHECKPOINT_STARTED,
@@ -1687,6 +1694,12 @@ HOST_STALL_SAMPLE_THRESHOLD = 0.3
 
 
 GC_EVERY_STEPS = 50
+
+
+def temporary_save_due(step: int, every: int | None, stop_step: int) -> bool:
+    """Whether ``GrugTrainerConfig.temporary_save_every`` asks for a temporary checkpoint at ``step`` (the step the
+    checkpointer is about to save as). The last step is left to the forced final save."""
+    return bool(every) and step > 0 and step % every == 0 and step < stop_step
 
 
 @dataclasses.dataclass

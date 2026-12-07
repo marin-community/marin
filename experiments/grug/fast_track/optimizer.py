@@ -5,11 +5,13 @@ import math
 import re
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
+from jax.sharding import PartitionSpec
 from levanter.optim.config import OptimizerConfig, _convert_frac_or_steps
 from levanter.optim.util import CoefficientType
 from levanter.utils.jax_utils import leaf_key_paths
@@ -68,10 +70,48 @@ def _pin_sharding(x, ref):
     return jax.sharding.reshard(x, sharding) if sharding is not None else x
 
 
-def _scale_invariant_hyperball_updates(params, direction_updates, learning_rate):
+def orca_shaping(param):
+    """ORCA's soft-orthogonality gradient (arXiv 2610.06116, eq. orca-orth-grad), scale-matched to the sphere and
+    projected on its tangent space, in float32 (operator-optimizer directions).
+
+    Per matrix (last two axes, p = the shorter side, r = its Frobenius norm): H = (p / r^2) W W^T W - W, the paper's
+    (W W^T - I) W for W rescaled to mean squared singular value 1 (W -> W sqrt(p) / r), mapped back. It shrinks
+    singular values above r / sqrt(p) and grows those below. W W^T W = W (W^T W), so the Gram is formed on the
+    shorter side. The returned P(H) = H - W <W, H> / ||W||^2 removes the radial part over the hyperball's sphere
+    (the whole 2D matrix, or every axis after the leading layer axis)."""
+    w = param.astype(jnp.float32)
+    spec = getattr(_target_named_sharding(param), "spec", None)
+    if spec is not None:
+        # The Grams contract the matrix axes: replicate those, keep any leading (layer / expert) sharding.
+        lead = tuple(spec)[: w.ndim - 2] + (None,) * max(0, w.ndim - 2 - len(tuple(spec)))
+        w = jax.sharding.reshard(w, PartitionSpec(*lead, None, None))
+    rows, cols = w.shape[-2:]
+    if rows <= cols:
+        www = jnp.matmul(jnp.matmul(w, jnp.swapaxes(w, -1, -2)), w)
+    else:
+        www = jnp.matmul(w, jnp.matmul(jnp.swapaxes(w, -1, -2), w))
+    r2 = jnp.sum(jnp.square(w), axis=(-2, -1), keepdims=True)
+    h = (min(rows, cols) / jnp.maximum(r2, 1e-30)) * www - w
+    axes = (0, 1) if w.ndim == 2 else tuple(range(1, w.ndim))
+    radial = jnp.sum(w * h, axis=axes, keepdims=True) / jnp.maximum(jnp.sum(jnp.square(w), axis=axes, keepdims=True), 1e-30)
+    tangent = h - radial * w
+    if spec is not None:
+        tangent = jax.sharding.reshard(tangent, spec)
+    return tangent
+
+
+def _scale_invariant_hyperball_updates(params, direction_updates, learning_rate, orca_gamma=None):
     """MuonH hyperball step: move along the orthogonalized direction, then project back to the
-    parameter's Frobenius sphere (scale-invariant update). Stacked leaves take one sphere per layer."""
+    parameter's Frobenius sphere (scale-invariant update). Stacked leaves take one sphere per layer.
+
+    ``orca_gamma`` (a traced scalar, 0 after ORCA's release): the pre-retraction step also takes
+    ``learning_rate * orca_gamma * orca_shaping(param)``, beside the task step ``learning_rate * r * U / |U|``."""
     direction_updates = _match_named_sharding_to_params(direction_updates, params)
+
+    def shaped(param, step):
+        if orca_gamma is None:
+            return step
+        return step + (learning_rate * orca_gamma * orca_shaping(param)).astype(step.dtype)
 
     def scale_invariant_update(param, update):
         if update is None:
@@ -83,7 +123,7 @@ def _scale_invariant_hyperball_updates(params, direction_updates, learning_rate)
             # sum-of-squares in float32 plus a same-layout reshard of the intermediate reduces correctly.
             param_norm = jnp.sqrt(jnp.sum(jnp.square(param.astype(jnp.float32))))
             update_norm = jnp.sqrt(jnp.sum(jnp.square(update.astype(jnp.float32))))
-            new_param = param - learning_rate * update * param_norm / jnp.maximum(update_norm, 1e-10)
+            new_param = param - shaped(param, learning_rate * update * param_norm / jnp.maximum(update_norm, 1e-10))
             new_param = _pin_sharding(new_param, param)
             new_param_norm = jnp.sqrt(jnp.sum(jnp.square(new_param.astype(jnp.float32))))
             return new_param / jnp.maximum(new_param_norm, 1e-10) * param_norm - param
@@ -91,7 +131,7 @@ def _scale_invariant_hyperball_updates(params, direction_updates, learning_rate)
         axes = tuple(range(1, param.ndim))
         param_norm = jnp.sqrt(jnp.sum(jnp.square(param), axis=axes, keepdims=True))
         update_norm = jnp.sqrt(jnp.sum(jnp.square(update), axis=axes, keepdims=True))
-        new_param = param - learning_rate * update * param_norm / jnp.maximum(update_norm, 1e-10)
+        new_param = param - shaped(param, learning_rate * update * param_norm / jnp.maximum(update_norm, 1e-10))
         new_param = _pin_sharding(new_param, param)  # correct the sharded norm reduction (issue #8073)
         new_param_norm = jnp.sqrt(jnp.sum(jnp.square(new_param), axis=axes, keepdims=True))
         return new_param / jnp.maximum(new_param_norm, 1e-10) * param_norm - param
@@ -281,6 +321,13 @@ def _hold_power_schedule(peak: float, floor: float, warmup_steps: int, total_ste
     return schedule
 
 
+class OrcaState(NamedTuple):
+    """``scale_with_grug_muonh``'s state with ORCA on: the Muon state and the step count for its release."""
+
+    base: object
+    count: jax.Array
+
+
 def scale_with_grug_muonh(
     momentum: float,
     nesterov: bool,
@@ -291,9 +338,15 @@ def scale_with_grug_muonh(
     pre_norm: str,
     sparrow: bool = False,
     sparrow_scope: str = "up_g",
+    normuon_beta2: float = 0.0,
+    orca_gamma: float = 0.0,
+    orca_until: int = 0,
 ) -> optax.GradientTransformation:
     """MuonH transform for the stacked model: Newton-Schulz direction + Frobenius hyperball step.
-    ``sparrow``: the Sparrow direction (``grugmuon_stacked._grug_scale_with_muon``) instead of Muon's."""
+    ``sparrow``: the Sparrow direction (``grugmuon_stacked._grug_scale_with_muon``) instead of Muon's.
+    ``normuon_beta2`` > 0: NorMuon's per-output-unit normalization after it (``_grug_scale_with_muon``).
+    ``orca_gamma`` > 0: ORCA's shaping (``orca_shaping``) in the hyperball step while the step count is below
+    ``orca_until``, then released (gamma 0); the state then carries the count beside the Muon state."""
     muon_transform = _grug_scale_with_muon(
         momentum=momentum,
         nesterov=nesterov,
@@ -303,15 +356,33 @@ def scale_with_grug_muonh(
         pre_norm=pre_norm,
         sparrow=sparrow,
         sparrow_scope=sparrow_scope,
+        normuon_beta2=normuon_beta2,
     )
+    if orca_gamma < 0:
+        raise ValueError(f"orca_gamma must be >= 0, got {orca_gamma}")
 
-    def update_fn(updates, state, params=None):
+    if not orca_gamma:
+
+        def update_fn(updates, state, params=None):
+            if params is None:
+                raise ValueError("scale_with_grug_muonh requires params for norm-preserving updates")
+            directions, core_state = muon_transform.update(updates, state, params)
+            return _scale_invariant_hyperball_updates(params, directions, learning_rate), core_state
+
+        return optax.GradientTransformation(muon_transform.init, update_fn)
+
+    def orca_init(params):
+        return OrcaState(muon_transform.init(params), jnp.zeros([], jnp.int32))
+
+    def orca_update(updates, state, params=None):
         if params is None:
             raise ValueError("scale_with_grug_muonh requires params for norm-preserving updates")
-        directions, core_state = muon_transform.update(updates, state, params)
-        return _scale_invariant_hyperball_updates(params, directions, learning_rate), core_state
+        directions, core_state = muon_transform.update(updates, state.base, params)
+        gamma = jnp.where(state.count < orca_until, jnp.float32(orca_gamma), jnp.float32(0.0))
+        new = _scale_invariant_hyperball_updates(params, directions, learning_rate, orca_gamma=gamma)
+        return new, OrcaState(core_state, optax.safe_increment(state.count))
 
-    return optax.GradientTransformation(muon_transform.init, update_fn)
+    return optax.GradientTransformation(orca_init, orca_update)
 
 
 def muonw_step(
@@ -580,7 +651,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     gate_router_weight_decay: float = 0.02
     kda_beta_group: str = "kda_beta"
     muon_pre_norm: str = "none"
-    """MuonH momentum normalization before Newton-Schulz: ``none``, ``out`` or ``in`` (MuonEq)."""
+    """MuonH momentum normalization before Newton-Schulz: ``none``, ``out`` or ``in`` (MuonEq). With
+    ``muon_sparrow`` it applies to the Muon (non-Sparrow) matrices only."""
     muon_sparrow: bool = False
     """Operator node sparrow (2026-12-06): the Sparrow direction (arXiv 2611.31513) on the MuonH and learned-radius
     MuonH groups: ReLU^2 first-layer matrices (expert / shared w_up) take RowClip(Spectral(Row(G))), the KDA output gate
@@ -610,6 +682,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     kls_norm: str = "matrix"
     """Node kls: ``matrix`` rescales each matrix's direction to Muon's norm (MuonH's step allocation within a
     sphere); ``sphere`` keeps KL-Shampoo's own magnitudes."""
+    muon_normuon_beta2: float = 0.0
+    """Operator-optimizer directions: NorMuon (arXiv 2510.05491) on the MuonH groups, the second-moment decay of its
+    per-output-unit normalization after Newton-Schulz (paper: 0.95). 0: off."""
+    orca_gamma: float = 0.0
+    """Operator-optimizer directions: ORCA (arXiv 2610.06116) shaping strength on the MuonH groups, scale-matched to
+    the sphere (``orca_shaping``; paper: 1). 0: off."""
+    orca_fraction: float = 0.25
+    """ORCA's active window: shaping for the first floor(orca_fraction * num_train_steps) steps, then released."""
     muonh_decay_power: float | None = None
     """Decay shape of the MuonH LR after warmup: ``floor + (peak - floor) * (1 - p**power)`` over training
     progress ``p`` (modded-nanogpt MuonH records #345/#351). None keeps the shared schedule (linear = 1)."""
@@ -1047,6 +1127,14 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 elr_clg(groups, self.create_mask, self.elr_clg, self.elr_clg_geometry, num_train_steps, frac, clg_replay),
             ))
 
+        # Operator-optimizer directions: NorMuon and ORCA on the MuonH groups; empty at their defaults, so the
+        # transforms (and their states) are exactly as before.
+        direction_kw = {}
+        if self.muon_normuon_beta2:
+            direction_kw["normuon_beta2"] = self.muon_normuon_beta2
+        if self.orca_gamma:
+            direction_kw.update(orca_gamma=self.orca_gamma, orca_until=int(self.orca_fraction * num_train_steps))
+
         def sphere_step(lr):
             """The MuonH sphere step at ``lr``: Newton-Schulz direction, or KL-Shampoo's (node kls)."""
             if self.matrix_direction == "okls":
@@ -1073,6 +1161,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 pre_norm=self.muon_pre_norm,
                 sparrow=self.muon_sparrow,
                 sparrow_scope=self.muon_sparrow_scope,
+                **direction_kw,
             )
 
         def muonh_at(lr):
@@ -1449,12 +1538,19 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 raise ValueError("radial_pin pins learned log-radii; it needs radial_muonh nonsi/softcap, not frozen")
         if self.radial_pin_rho and (not self.radial_pin or not self.radial_pin_rho > 1.0):
             raise ValueError(f"radial_pin_rho bounds a pinned group: it needs radial_pin and rho > 1, got {self.radial_pin_rho}")
-        if self.muon_sparrow and self.muon_pre_norm != "none":
-            raise ValueError("muon_sparrow sets its own pre-normalization; it excludes muon_pre_norm")
         if self.muon_sparrow_scope != "up_g" and not self.muon_sparrow:
             raise ValueError(f"muon_sparrow_scope={self.muon_sparrow_scope!r} needs muon_sparrow")
         if self.muon_sparrow and self.matrix_direction != "muon":
             raise ValueError(f"muon_sparrow replaces the Newton-Schulz direction; matrix_direction={self.matrix_direction!r}")
+        if not 0.0 <= self.muon_normuon_beta2 < 1.0:
+            raise ValueError(f"muon_normuon_beta2 must be in [0, 1), got {self.muon_normuon_beta2}")
+        if self.orca_gamma < 0 or not 0.0 < self.orca_fraction <= 1.0:
+            raise ValueError(f"orca_gamma must be >= 0 and orca_fraction in (0, 1], got {self.orca_gamma}, {self.orca_fraction}")
+        directions = {"muon_pre_norm": self.muon_pre_norm != "none", "coefficient_type": self.coefficient_type != "quintic",
+                      "muon_normuon_beta2": bool(self.muon_normuon_beta2), "orca_gamma": bool(self.orca_gamma)}
+        if self.matrix_direction != "muon" and any(directions.values()):
+            on = [k for k, v in directions.items() if v]
+            raise ValueError(f"{on} act on the Newton-Schulz direction / MuonH step; matrix_direction={self.matrix_direction!r}")
         if self.radial_rho_path not in ("base", "angle"):
             raise ValueError(f"radial_rho_path must be 'base' or 'angle', got {self.radial_rho_path!r}")
         if self.radial_rho_path != "base" and self.radial_muonh is None:

@@ -31,6 +31,7 @@ import re
 import os
 import time
 from importlib import import_module
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -146,14 +147,37 @@ def _col_clip(x, limit):
     return (x32 / jnp.maximum(1.0, norm / limit)).astype(x.dtype)
 
 
+class ScaleByNorMuonState(NamedTuple):
+    """Muon's momentum plus NorMuon's per-output-unit second moment ``nu`` ([..., 1, fan_out] per matrix leaf)."""
+
+    momentum_buffer: object
+    nu: object
+
+
+def _normuon_nu_init(p):
+    """NorMuon's second-moment state for one leaf: one entry per output unit of every matrix, a scalar otherwise."""
+    if _is_matrix_stack(p):
+        return jnp.zeros_like(jnp.sum(p, axis=-2, keepdims=True), dtype=jnp.float32)
+    return jnp.zeros([], jnp.float32)
+
+
 def _grug_scale_with_muon(
-    momentum=0.95, nesterov=True, steps=5, muon_eps=1e-8, coefficient_type="quintic", pre_norm="none", sparrow=False,
+    momentum=0.95,
+    nesterov=True,
+    steps=5,
+    muon_eps=1e-8,
+    coefficient_type="quintic",
+    pre_norm="none",
+    sparrow=False,
     sparrow_scope="up_g",
+    normuon_beta2=0.0,
+    normuon_eps=1e-8,
 ):
     """Muon gradient transformation for the stacked model (2D/3D/4D leaves).
 
     ``pre_norm`` normalizes the momentum before Newton-Schulz (MuonEq, arXiv 2603.28254): ``"out"`` gives
-    every output unit's column unit norm, ``"in"`` every input unit's row.
+    every output unit's column unit norm, ``"in"`` every input unit's row. With ``sparrow`` it applies to the Muon
+    (``spectral``) leaves only; the Sparrow leaves keep their own normalization (operator-optimizer directions).
 
     ``sparrow`` (operator node sparrow, arXiv 2611.31513 Algorithm 1, the direction-normalized SparrowH of its
     appendix): per leaf (``sparrow_mode``), ``rowspec`` leaves take RowClip_r(Spectral_s(Row(G))), i.e. every output
@@ -161,15 +185,25 @@ def _grug_scale_with_muon(
     of the orthogonal factor (to norm 1 after Muon's sqrt(fan_out / fan_in) scale); ``row`` leaves take Row(G) (unit
     output columns, no Newton-Schulz); the rest are Muon unchanged. The caller's hyperball step rescales the direction,
     so only its direction matters. ``sparrow_scope`` picks the matrices (SPARROW_SCOPES).
+
+    ``normuon_beta2`` > 0 (NorMuon, arXiv 2510.05491 Algorithm 1): after the direction above, every output unit
+    (our column, the paper's row) is divided by sqrt(nu) + ``normuon_eps``, where nu is an EMA (decay
+    ``normuon_beta2``, no bias correction, as the paper) of the column's mean squared entry. The paper's scalar
+    0.2 sqrt(mn) / ||O||_F rescale is left to the caller's hyperball step, which sets the length.
     """
-    if sparrow and pre_norm != "none":
-        raise ValueError("sparrow sets its own pre-normalization; it excludes pre_norm")
+    if pre_norm not in ("none", "in", "out"):
+        raise ValueError(f"pre_norm must be none, in or out, got {pre_norm!r}")
     if sparrow_scope not in SPARROW_SCOPES:
         raise ValueError(f"sparrow_scope must be one of {SPARROW_SCOPES}, got {sparrow_scope!r}")
     steps = int(steps)
     _newton_schulz_coefficients(coefficient_type, steps)
 
+    if not 0.0 <= normuon_beta2 < 1.0:
+        raise ValueError(f"normuon_beta2 must be in [0, 1), got {normuon_beta2}")
+
     def init_fn(params):
+        if normuon_beta2:
+            return ScaleByNorMuonState(otu.tree_zeros_like(params), jax.tree.map(_normuon_nu_init, params))
         return ScaleByMuonState(momentum_buffer=otu.tree_zeros_like(params))
 
     def update_fn(updates, state, params=None):
@@ -209,7 +243,7 @@ def _grug_scale_with_muon(
             scale = jnp.sqrt(jnp.maximum(1, fan_out / fan_in))
             return updated * scale
 
-        if pre_norm != "none":
+        if pre_norm != "none" and not sparrow:
             updates = jax.tree.map(lambda x: _pre_normalize(x, pre_norm), updates, is_leaf=lambda x: x is None)
         if sparrow:
             flat, treedef = jax.tree_util.tree_flatten_with_path(updates, is_leaf=lambda x: x is None)
@@ -219,10 +253,15 @@ def _grug_scale_with_muon(
             # sharding first (as the hyperball step does; issue #8073). No mesh (CPU tests): a no-op.
             targets = [_target_named_sharding(p) for p in jax.tree.leaves(params, is_leaf=lambda x: x is None)]
             pin = lambda x, t: reshard(x, t) if t is not None and hasattr(x, "ndim") else x
-            updates = jax.tree.unflatten(
-                treedef,
-                [_pre_normalize(pin(x, t), "out") if m == "rowspec" else x for (_, x), m, t in zip(flat, modes, targets)],
-            )
+
+            def start(x, m, t):
+                if m == "rowspec":
+                    return _pre_normalize(pin(x, t), "out")
+                if m == "spectral" and pre_norm != "none":
+                    return _pre_normalize(x, pre_norm)  # the Muon leaves take pre_norm as without sparrow
+                return x
+
+            updates = jax.tree.unflatten(treedef, [start(x, m, t) for (_, x), m, t in zip(flat, modes, targets)])
         mesh = jax.sharding.get_abstract_mesh()
         if mesh.empty or not _intra_rack_axes(mesh):
             updates = jax.tree_util.tree_map_with_path(
@@ -244,6 +283,29 @@ def _grug_scale_with_muon(
                 return o
 
             updates = jax.tree.unflatten(treedef, [finish(o, g, m, t) for o, g, m, t in zip(outs, raw, modes, targets)])
+        if normuon_beta2:
+
+            def col_mean_sq(o, p):
+                # Pin to the parameter's layout first: the column mean reduces over a possibly sharded axis (#8073).
+                t = _target_named_sharding(p)
+                o = reshard(o, t) if t is not None else o
+                return jnp.mean(jnp.square(o.astype(jnp.float32)), axis=-2, keepdims=True), o
+
+            def new_nu(o, v, p):
+                if o is None or not _is_matrix_stack(o):
+                    return v
+                return normuon_beta2 * v + (1.0 - normuon_beta2) * col_mean_sq(o, p)[0]
+
+            nu = jax.tree.map(new_nu, updates, state.nu, params, is_leaf=lambda x: x is None)
+
+            def normalize(o, v, p):
+                if o is None or not _is_matrix_stack(o):
+                    return o
+                o = col_mean_sq(o, p)[1]
+                return (o.astype(jnp.float32) / (jnp.sqrt(v) + normuon_eps)).astype(o.dtype)
+
+            updates = jax.tree.map(normalize, updates, nu, params, is_leaf=lambda x: x is None)
+            return updates, ScaleByNorMuonState(buf, nu)
         return updates, ScaleByMuonState(momentum_buffer=buf)
 
     return optax.GradientTransformation(init_fn, update_fn)
@@ -347,8 +409,32 @@ def _bucketed_newton_schulz(updates, params, mesh, steps: int, eps: float, coeff
     return treedef.unflatten(out)
 
 
+_POLAR_EXPRESS_RAW = (
+    (8.28721201814563, -23.595886519098837, 17.300387312530933),
+    (4.107059111542203, -2.9478499167379106, 0.5448431082926601),
+    (3.9486908534822946, -2.908902115962949, 0.5518191394370137),
+    (3.3184196573706015, -2.488488024314874, 0.51004894012372),
+    (2.300652019954817, -1.6689039845747493, 0.4188073119525673),
+    (1.891301407787398, -1.2679958271945868, 0.37680408948524835),
+    (1.8750014808534479, -1.2500016453999487, 0.3750001645474248),
+    (1.875, -1.25, 0.375),
+)
+POLAR_EXPRESS_COEFFICIENTS = [(a / 1.01, b / 1.01**3, c / 1.01**5) for a, b, c in _POLAR_EXPRESS_RAW[:-1]] + [
+    _POLAR_EXPRESS_RAW[-1]
+]
+"""Polar Express (Amsel et al. 2025, arXiv 2505.16932, its Python listing "Polar Express of degree = 5"): the greedy
+minimax quintics for l = 1e-3, u = 1, each but the last taken at x / 1.01 (the paper's finite-precision safety
+factor). The first ``steps`` are used and the last repeats beyond eight. Full precision; levanter's
+``"polar_express"`` table is the same list rounded to four decimals. The paper also divides the input by
+1.01 ||X||_F (``_newton_schulz_start``). Five steps give singular values in [0.84, 1.12] for every input
+sigma / ||X||_F in [1e-3, 1]; the default "quintic" gives [0.98, 1.03] above 1e-2 but 0.47 at 1e-3."""
+
+
 def _newton_schulz_coefficients(coefficient_type: CoefficientType, steps: int) -> list[tuple[float, float, float]]:
-    """The per-step ``(a, b, c)``, cycling the table; ``"aol"`` must run its four steps exactly once."""
+    """The per-step ``(a, b, c)``, cycling the table; ``"aol"`` must run its four steps exactly once;
+    ``"polar_express"`` uses the paper's list, repeating its last (fixed-point) quintic."""
+    if coefficient_type == "polar_express":
+        return [POLAR_EXPRESS_COEFFICIENTS[min(i, len(POLAR_EXPRESS_COEFFICIENTS) - 1)] for i in range(steps)]
     coeffs = NEWTON_SCHULZ_COEFFICIENTS[coefficient_type]
     if coefficient_type == "aol" and steps != len(coeffs):
         raise ValueError(f"coefficient_type='aol' runs exactly {len(coeffs)} Newton-Schulz steps, got steps={steps}")
@@ -364,7 +450,9 @@ def _newton_schulz_start(X, gram, eps: float, coefficient_type: CoefficientType)
     ``D^{-1/2} A D^{-1/2}`` feeds the first iteration, so the preconditioner costs no extra matmul.
     """
     if coefficient_type != "aol":
-        X = X / (jnp.linalg.norm(X, axis=(-2, -1), keepdims=True) + eps)
+        # Polar Express divides by 1.01 ||X||_F (its listing), the other tables by ||X||_F.
+        margin = 1.01 if coefficient_type == "polar_express" else 1.0
+        X = X / (jnp.linalg.norm(X, axis=(-2, -1), keepdims=True) * margin + eps)
         return X, gram(X)
     A = gram(X)
     row_sums = jnp.sum(jnp.abs(A.astype(jnp.float32)), axis=-1)
