@@ -25,7 +25,13 @@ lowered export with authored images and corrected workspace resource paths.
 The 7,381 follow-up rows preserve the authored TaskSpecs and graders, with
 each selected workpiece's SHA-256, origin and historical confirmation evidence
 recorded in the inventory. The manifest binds the census, staging scripts and
-Parquet parts by SHA-256.
+Parquet parts by SHA-256. Its own SHA-256 is
+`f7cfe8b3495dbe3a5c4b182149125d8d56425bea7a0b0f6e8ee9a7f7114bb7d9`.
+
+The follow-up inventory contains 7,012 clean accepts. All 7,381 follow-ups
+carry confirmation evidence with at least eight solver trial entries. The
+Atlas TaskSpec schema validates 7,320 follow-ups. The other 61 preserve
+their native decision-model grader and need Atlas support for it.
 
 The private artifacts are staged for Atlas intake. A licensed source pin and
 Atlas qualification remain pending.
