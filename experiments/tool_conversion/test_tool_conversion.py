@@ -245,6 +245,14 @@ def test_conversion_rewrites_only_the_declaration_block_not_the_template_sentenc
     assert system.count(json.dumps(result.tools[-1], ensure_ascii=False)) == 1
 
 
+def test_conversion_refuses_a_declaration_it_cannot_rewrite():
+    original = trace(
+        [{"name": "execute_bash", "arguments": {"command": "printf hello"}}], ["hello"], name="execute_bash"
+    )
+    inline = original.replace("<tools>\n", "<tools>", 1).replace("\n</tools>", "</tools>", 1)
+    assert convert_trace("math", inline, "inline-declaration").disposition == Disposition.RESIDUAL
+
+
 def test_archive_receipt_binds_payload_and_refuses_overwrite(tmp_path):
 
     files = {"batch/dispositions.json": b"[]", "provenance.json": b"{}"}

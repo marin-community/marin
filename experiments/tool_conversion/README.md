@@ -79,7 +79,8 @@ The target is the `command` argument shared by Pi Bash and OpenCode Bash.
 The implementation does not translate timeout units between those harnesses.
 The converter reads JSON function declarations from `<tools>` blocks in the
 serialized system turns. A block must open and close on its own lines; the
-template sentence "within <tools> </tools> tags" is prose and stays unchanged. Their `description` fields identify notebook versus
+template sentence "within <tools> </tools> tags" is prose and stays unchanged. A
+converted trace with no such block stays residual. The declarations' `description` fields identify notebook versus
 stdout behavior; no separate declaration configuration overrides the source. Control
 mappings use the source's declared logging/completion behavior: substantive
 `submit` results, failed submissions, and nonfinal submissions remain residual.

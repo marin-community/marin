@@ -441,14 +441,18 @@ def _rewrite_declarations(
         raise ValueError("Missing declared schema for unchanged real tool")
     if "bash" in used or "bash" in definitions:
         tools.append(definitions.get("bash", BASH_TOOL))
+    rewritten = 0
     for turn in turns:
         if turn.role == "system":
             if "think-to-assistant-v1" in rules:
                 turn.body = turn.body.replace("Reasoning: /nothink", "Reasoning: /think")
-            turn.body = TOOLS_BLOCK.sub(
+            turn.body, count = TOOLS_BLOCK.subn(
                 lambda _: "<tools>\n" + "\n".join(json.dumps(t, ensure_ascii=False) for t in tools) + "\n</tools>",
                 turn.body,
             )
+            rewritten += count
+    if not rewritten:
+        raise ValueError("No tool declaration block on its own lines")
     return tools
 
 
