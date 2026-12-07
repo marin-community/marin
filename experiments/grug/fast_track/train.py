@@ -77,6 +77,16 @@ from experiments.grug.fast_track.model import (
     forward_flops_per_token,
 )
 from experiments.grug.fast_track.optimizer import GrugMoeMuonHConfig
+from experiments.grug.fast_track.sparse_bigram import (
+    BIGRAM_TABLE_LR_MULT,
+    BIGRAM_UPDATE_STEP_MISMATCH,
+    SparseBigramState,
+    SparseBigramUpdate,
+    bigram_hash_ids,
+    init_sparse_bigram_state,
+    is_bigram_update_step,
+    sparse_bigram_step,
+)
 
 # This file intentionally mirrors `experiments/grug/base/train.py` with
 # variant-specific model/loss/FLOP wiring, per the grug copy-first workflow in
@@ -622,6 +632,8 @@ class GrugTrainState:
     params: Transformer
     opt_state: optax.OptState
     pending_qb_betas: jax.Array
+    sparse_bigram: SparseBigramState | None = None
+    """``bigram_sparse_rows``: the bigram table's sparse optimizer state (``sparse_bigram``)."""
 
 
 def _apply_qb_betas(model: Transformer, qb_betas: jax.Array) -> Transformer:
@@ -647,16 +659,27 @@ def initial_state(
     mp: jmp.Policy,
     key: PRNGKeyArray,
     scale_initial_params: Callable[[Transformer], Transformer] | None = None,
+    batch_shape: tuple[int, int] | None = None,
 ) -> GrugTrainState:
+    """``batch_shape`` (``[B, S]`` of every train batch) sizes the ``bigram_sparse_rows`` gradient buffer."""
     params = mp.cast_to_param(Transformer.init(model_config, key=key))
     if scale_initial_params is not None:
         params = scale_initial_params(params)
+    sparse_bigram = None
+    if params.bigram_embed is not None:
+        if batch_shape is None:
+            raise ValueError("bigram_sparse_rows needs the train batch_shape")
+        # The table stays bf16 (the param policy would make it float32).
+        params = eqx.tree_at(lambda m: m.bigram_embed, params, params.bigram_embed.astype(jnp.bfloat16))
+        num_rows, dim = params.bigram_embed.shape
+        sparse_bigram = init_sparse_bigram_state(num_rows, *batch_shape, dim, _BATCH_AXES)
     opt_state = optimizer.init(params)
     return GrugTrainState(
         step=jax.sharding.reshard(jnp.array(0, dtype=jnp.int32), P()),
         params=params,
         opt_state=opt_state,
         pending_qb_betas=jnp.zeros((model_config.num_layers, model_config.num_experts)),
+        sparse_bigram=sparse_bigram,
     )
 
 
@@ -873,6 +896,10 @@ def _write_lm_head_grad_dump(dump_dir: str, step: int, metrics: dict, batch) -> 
     logger.info("Wrote the lm_head gradient dump to %s", path)
 
 
+_BIGRAM_ROW_GRADS_KEY = "bigram_row_grads"
+"""The metrics key of the ``bigram_sparse_rows`` row gradients, popped by the train step."""
+
+
 def _loss_and_grads(
     params,
     batch,
@@ -882,9 +909,12 @@ def _loss_and_grads(
     extra_mlp_active: jax.Array | bool = True,
     lm_head_grad_probe_site: GradProbeSite | None = None,
     lm_head_grad_clip: float | None = None,
+    bigram_grad_probe: jax.Array | None = None,
 ):
     """With ``lm_head_grad_probe_site`` the metrics also hold ``_lm_head_grad_metrics``: the per-token norms come
-    back as the gradients of zeros probes (``model.lm_head_grad_probe``) differentiated next to the params."""
+    back as the gradients of zeros probes (``model.lm_head_grad_probe``) differentiated next to the params. With
+    ``bigram_grad_probe`` (zeros ``[B, S, D]``) the metrics hold its gradient, the bigram rows'
+    (``bigram_sparse_rows``), as ``_BIGRAM_ROW_GRADS_KEY``."""
 
     def loss_fn(model, probes):
         compute_params = _cast_to_compute(mp, model)
@@ -901,19 +931,28 @@ def _loss_and_grads(
             extra_mlp_active=extra_mlp_active,
             head_grad_probe=probes.get(GradProbeSite.POST_NORM),
             pre_norm_grad_probe=probes.get(GradProbeSite.PRE_NORM),
+            bigram_grad_probe=probes.get(_BIGRAM_ROW_GRADS_KEY),
         )
         if skip is not None:
             metrics = {**metrics, "train/aux/layer_skip_frac": jnp.mean(1.0 - skip.keep.astype(jnp.float32))}
         return loss, metrics
 
-    if lm_head_grad_probe_site is None:
+    if lm_head_grad_probe_site is None and bigram_grad_probe is None:
         return jax.value_and_grad(lambda model: loss_fn(model, {}), has_aux=True)(params)
-    if lm_head_grad_probe_site == GradProbeSite.BOTH:
+    if lm_head_grad_probe_site is None:
+        sites = ()
+    elif lm_head_grad_probe_site == GradProbeSite.BOTH:
         sites = (GradProbeSite.POST_NORM, GradProbeSite.PRE_NORM)
     else:
         sites = (lm_head_grad_probe_site,)
     probes = {site: jnp.zeros_like(batch.tokens, dtype=jnp.float32) for site in sites}
+    if bigram_grad_probe is not None:
+        probes[_BIGRAM_ROW_GRADS_KEY] = bigram_grad_probe
     (loss, metrics), (grads, raw_norms) = jax.value_and_grad(loss_fn, argnums=(0, 1), has_aux=True)(params, probes)
+    if bigram_grad_probe is not None:
+        metrics = {**metrics, _BIGRAM_ROW_GRADS_KEY: raw_norms.pop(_BIGRAM_ROW_GRADS_KEY)}
+    if not sites:
+        return (loss, metrics), grads
     rms_pre = metrics.pop(FINAL_NORM_INPUT_RMS_KEY, None)
     probe_metrics = _lm_head_grad_metrics(raw_norms, rms_pre, batch, lm_head_grad_clip)
     if rms_pre is not None:
@@ -962,8 +1001,13 @@ def _make_train_step(
     lm_head_grad_probe_site: GradProbeSite | None = None,
     lm_head_grad_clip: float | None = None,
     token_embed_stats: bool = False,
+    sparse_bigram: SparseBigramUpdate | None = None,
+    sparse_bigram_apply: bool | None = None,
 ):
-    """``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
+    """``sparse_bigram``: the ``bigram_sparse_rows`` table's update rule (``sparse_bigram_step``), and
+    ``sparse_bigram_apply`` its ``apply_update``: with ``GrugModelConfig.bigram_sparse_host_update`` the training
+    loop builds one step for each value and runs the one for the step at hand (``is_bigram_update_step``).
+    ``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
     ``lm_head_grad_probe_site`` adds the per-token lm_head input-gradient stats (``_lm_head_grad_metrics``),
     ``token_embed_stats`` the ``_token_embed_stats``.
     ``grad_accum_microbatches`` > 1 averages gradients over that many microbatches
@@ -972,6 +1016,8 @@ def _make_train_step(
     z_loss = z_loss_weight if z_loss_weight > 0 else None
     if lm_head_grad_probe_site is not None and grad_accum_microbatches > 1:
         raise ValueError("lm_head_grad_probe does not support gradient accumulation")
+    if sparse_bigram is not None and grad_accum_microbatches > 1:
+        raise ValueError("bigram_sparse_rows does not support gradient accumulation")
     if watch_config is not None:
         if isinstance(watch_config.watch_targets, str):
             watch_targets = tuple(t.strip() for t in watch_config.watch_targets.split(","))
@@ -992,14 +1038,49 @@ def _make_train_step(
                 grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active
             )
         else:
+            bigram_grad_probe = None
+            if sparse_bigram is not None:
+                dim = state.params.bigram_embed.shape[-1]
+                bigram_grad_probe = jnp.zeros(
+                    (*batch.tokens.shape, dim), jnp.float32, out_sharding=P(_BATCH_AXES, None, None)
+                )
             (loss, summarized_metrics), grads = _loss_and_grads(
-                qb_params, batch, mp, z_loss, layer_skip, extra_active, lm_head_grad_probe_site, lm_head_grad_clip
+                qb_params,
+                batch,
+                mp,
+                z_loss,
+                layer_skip,
+                extra_active,
+                lm_head_grad_probe_site,
+                lm_head_grad_clip,
+                bigram_grad_probe,
             )
+        bigram_row_grads = summarized_metrics.pop(_BIGRAM_ROW_GRADS_KEY, None)
         metrics = {"train/loss": loss, **summarized_metrics}
         with jax.named_scope("opt_update"):
             updates, opt_state = optimizer.update(grads, state.opt_state, qb_params)
         with jax.named_scope("apply_updates"):
             params = optax.apply_updates(qb_params, updates)
+        sparse_bigram_state = state.sparse_bigram
+        if sparse_bigram is not None:
+            assert bigram_row_grads is not None and sparse_bigram_state is not None
+            with jax.named_scope("sparse_bigram"):
+                ids = bigram_hash_ids(batch.tokens, _segment_ids(batch), params.bigram_embed.shape[0])
+                table, sparse_bigram_state = sparse_bigram_step(
+                    params.bigram_embed,
+                    sparse_bigram_state,
+                    state.step,
+                    ids,
+                    bigram_row_grads,
+                    sparse_bigram,
+                    sparse_bigram_apply,
+                )
+                params = eqx.tree_at(lambda m: m.bigram_embed, params, table)
+            if sparse_bigram_apply is not None:
+                # The loop picked this step from its own step count; the state's count must call for the same one.
+                metrics[BIGRAM_UPDATE_STEP_MISMATCH] = (is_bigram_update_step(state.step) != sparse_bigram_apply).astype(
+                    jnp.int32
+                )
         if token_embed_stats:
             metrics.update(_token_embed_stats(qb_params.token_embed, params.token_embed))
 
@@ -1026,6 +1107,7 @@ def _make_train_step(
             # Dense blocks have no router, so the forward emits no qb_beta_per_layer; keep the
             # (zeros) pending betas -- _apply_qb_betas is already a no-op for dense.
             pending_qb_betas=metrics.get("qb_beta_per_layer", state.pending_qb_betas),
+            sparse_bigram=sparse_bigram_state,
         )
         if next_state.pending_qb_betas.shape[-1] <= _LOGGED_QB_BETA_MAX_EXPERTS:
             # Few experts (the specialization study models): log every expert's QB balancing bias.
@@ -1102,7 +1184,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
 
     optimizer = config.optimizer.build(trainer.num_train_steps)
     watch_config = trainer.watch
-    train_step_fn = _build_train_step(config, optimizer)
+    train_step_fns = _build_train_steps(config, optimizer)
 
     data_key, model_key = jax.random.split(jax.random.PRNGKey(trainer.seed), 2)
 
@@ -1138,6 +1220,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                 mp=trainer.mp,
                 key=model_rng,
                 scale_initial_params=scale_initial_params,
+                batch_shape=(batch_schedule.batch_size_at_step(0), config.model.max_seq_len),
             )
 
         state = _init_state(model_key)
@@ -1320,9 +1403,10 @@ def _run_grug_local(config: GrugRunConfig) -> None:
 
         # The step runs on the state's flat leaves (``_flat_train_step``); ``state`` is rebuilt from them each step.
         state_leaves, state_treedef = jax.tree.flatten(state)
-        train_step = _flat_train_step(train_step_fn, state_treedef)
-        # The train step's optimized HLO, set when the first step compiles it ahead of time.
-        train_step_hlo: str | None = None
+        train_steps = {key: _flat_train_step(fn, state_treedef) for key, fn in train_step_fns.items()}
+        # Each train step's optimized HLO by its ``train_steps`` key, set when the first step compiles the steps
+        # ahead of time.
+        train_step_hlos: dict[bool, str] | None = None
 
         def finish_step(rec: "_PendingStep", step_state: GrugTrainState) -> None:
             """Wait for ``rec``'s step and do its host work; ``step_state`` is the state after the step."""
@@ -1335,8 +1419,9 @@ def _run_grug_local(config: GrugRunConfig) -> None:
             duration = ready_time - rec.step_start
             if config.trainer.hlo_dump_path is not None and not hlo_written:
                 if jax.process_index() == 0:
-                    assert train_step_hlo is not None
-                    _write_train_step_hlo(train_step_hlo, config.trainer.hlo_dump_path)
+                    assert train_step_hlos is not None
+                    for bigram_update, text in train_step_hlos.items():
+                        _write_train_step_hlo(text, _train_step_hlo_path(config.trainer.hlo_dump_path, bigram_update))
                 hlo_written = True
             state_callbacks.emit_event(callbacks.ProgressEvent.TRAIN_STEP_FINISHED)
             if not math.isfinite(loss):
@@ -1372,6 +1457,12 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                         and key not in ("train/router/routing_counts_per_layer", "qb_beta_per_layer")
                     }
                 )
+                if router_metrics.get(BIGRAM_UPDATE_STEP_MISMATCH):
+                    raise RuntimeError(
+                        f"bigram_sparse_host_update: step {step} ran the train step "
+                        f"{'with' if is_bigram_update_step(step) else 'without'} the table update, "
+                        "which the state's step count does not call for"
+                    )
                 if router_metrics:
                     levanter.tracker.log(router_metrics, step=step)
                 if "train/cross_entropy_loss" in metrics:
@@ -1440,18 +1531,21 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                             iterator.this_load_time,
                         )
                     state_callbacks.emit_event(callbacks.ProgressEvent.TRAIN_STEP_STARTED)
-                    if train_step_hlo is None:
+                    if train_step_hlos is None:
                         # Compile ahead of time and run the executable directly: its HLO is then free to read.
-                        compiled_step = train_step.lower(state_leaves, batch).compile()
-                        train_step_hlo = compiled_step.as_text()
-                        logger.info(
-                            "train step HLO sha256 %s (%d chars) on process %d, device memory limit %s",
-                            hashlib.sha256(train_step_hlo.encode()).hexdigest()[:16],
-                            len(train_step_hlo),
-                            jax.process_index(),
-                            (jax.local_devices()[0].memory_stats() or {}).get("bytes_limit"),
-                        )
-                        train_step = compiled_step
+                        train_steps = _compile_train_steps(train_steps, state_leaves, batch)
+                        train_step_hlos = {key: compiled.as_text() for key, compiled in train_steps.items()}
+                        for bigram_update, text in train_step_hlos.items():
+                            logger.info(
+                                "%s HLO sha256 %s (%d chars) on process %d, device memory limit %s",
+                                "bigram update train step" if bigram_update else "train step",
+                                hashlib.sha256(text.encode()).hexdigest()[:16],
+                                len(text),
+                                jax.process_index(),
+                                (jax.local_devices()[0].memory_stats() or {}).get("bytes_limit"),
+                            )
+                    # ``current_step`` is ``state.step``: both start at the same value and advance once per step.
+                    train_step = _train_step_at(train_steps, current_step)
                     dispatch_start = time.perf_counter()
                     state_leaves, metrics, inline_watch_stats = train_step(state_leaves, batch)
                     state = jax.tree.unflatten(state_treedef, state_leaves)
@@ -1591,7 +1685,7 @@ def write_token_dump(config: GrugRunConfig, state: GrugTrainState, mesh: Mesh, b
     logger.info("Wrote the token dump to %s", path)
 
 
-def _build_train_step(config: GrugRunConfig, optimizer):
+def _build_train_step(config: GrugRunConfig, optimizer, sparse_bigram_apply: bool | None = None):
     """The train step (``_make_train_step``) of ``config``."""
     trainer = config.trainer.trainer
     return _make_train_step(
@@ -1606,6 +1700,40 @@ def _build_train_step(config: GrugRunConfig, optimizer):
         lm_head_grad_probe_site=config.model.lm_head_grad_probe_site if config.model.lm_head_grad_probe else None,
         lm_head_grad_clip=config.model.lm_head_grad_clip,
         token_embed_stats=config.model.token_embed_stats,
+        sparse_bigram=_sparse_bigram_update(config) if config.model.bigram_sparse_rows else None,
+        sparse_bigram_apply=sparse_bigram_apply,
+    )
+
+
+def _build_train_steps(config: GrugRunConfig, optimizer) -> dict[bool, Callable]:
+    """The train steps of ``config`` by whether they apply the bigram table update (``_train_step_at``): one step
+    under ``False``, and with ``GrugModelConfig.bigram_sparse_host_update`` a second under ``True``, the first then
+    only buffering the row gradients."""
+    if config.model.bigram_sparse_host_update:
+        return {apply: _build_train_step(config, optimizer, sparse_bigram_apply=apply) for apply in (False, True)}
+    return {False: _build_train_step(config, optimizer)}
+
+
+def _compile_train_steps(train_steps: dict[bool, Callable], state_leaves: list, batch) -> dict[bool, Callable]:
+    """``_build_train_steps``' flat steps (``_flat_train_step``), each compiled ahead of time for these inputs."""
+    return {key: step.lower(state_leaves, batch).compile() for key, step in train_steps.items()}
+
+
+def _train_step_at(train_steps: dict[bool, Callable], step: int) -> Callable:
+    """The one of ``_build_train_steps``' steps that runs at ``step``, the state's step count."""
+    return train_steps[True in train_steps and is_bigram_update_step(step)]
+
+
+def _sparse_bigram_update(config: GrugRunConfig) -> SparseBigramUpdate:
+    """The bigram table's rule: ``BIGRAM_TABLE_LR_MULT`` x the Adam LR schedule, the optimizer's ``beta2``/``eps``."""
+    opt = config.optimizer
+    if not isinstance(opt, GrugMoeMuonHConfig):
+        raise ValueError("bigram_sparse_rows needs GrugMoeMuonHConfig")
+    num_steps = config.trainer.trainer.num_train_steps
+    return SparseBigramUpdate(
+        learning_rate=opt.lr_scheduler(num_steps, override_lr=opt.adam_lr * BIGRAM_TABLE_LR_MULT),
+        beta2=opt.beta2,
+        epsilon=opt.epsilon,
     )
 
 
@@ -1650,6 +1778,15 @@ def _write_train_step_hlo(text: str, path: str) -> None:
     logger.info("Wrote train-step HLO (%d chars) to %s", len(text), path)
 
 
+def _train_step_hlo_path(path: str, bigram_update: bool) -> str:
+    """Where a train step's HLO goes: ``path``, or for the step with the bigram table update
+    (``is_bigram_update_step``) ``path`` with ``.bigram_update`` before its extension."""
+    if not bigram_update:
+        return path
+    root, ext = os.path.splitext(path)
+    return f"{root}.bigram_update{ext}"
+
+
 _XLA_DUMP_DIR = "/tmp/grug_xla_dump"
 _XLA_MEMORY_REPORT_SUFFIXES = ("buffer-assignment.txt", "memory-usage-report.txt")
 _XLA_MEMORY_REPORT_POLL_SECONDS = 5
@@ -1659,38 +1796,45 @@ def _xla_memory_report_flags() -> str:
     return f"--xla_dump_to={_XLA_DUMP_DIR} --xla_dump_hlo_module_re=jit_train_step --xla_dump_hlo_as_text"
 
 
-def _upload_xla_memory_reports(dest: str) -> None:
-    reports = [
+def _xla_memory_reports() -> list[str]:
+    return [
         path
         for path in glob.glob(f"{_XLA_DUMP_DIR}/*jit_train_step*")
         if path.endswith(_XLA_MEMORY_REPORT_SUFFIXES) and "after_optimizations" in path
     ]
+
+
+def _upload_xla_memory_reports(dest: str) -> None:
+    reports = _xla_memory_reports()
     for path in reports:
         with open(path, "rb") as src, fsspec.open(f"{dest.rstrip('/')}/{os.path.basename(path)}", "wb") as dst:
             dst.write(src.read())
     logger.info("uploaded %d XLA memory reports to %s", len(reports), dest)
 
 
-def _upload_xla_memory_reports_when_written(dest: str, stop: threading.Event) -> None:
+def _upload_xla_memory_reports_when_written(dest: str, stop: threading.Event, train_steps: int) -> None:
     """Upload the reports as soon as XLA writes them: a step that OOMs takes the peer processes down, and the
-    coordination service then kills this one before any end-of-run upload."""
-    while not stop.wait(_XLA_MEMORY_REPORT_POLL_SECONDS):
-        if any(
-            path.endswith(_XLA_MEMORY_REPORT_SUFFIXES) and "after_optimizations" in path
-            for path in glob.glob(f"{_XLA_DUMP_DIR}/*jit_train_step*")
-        ):
+    coordination service then kills this one before any end-of-run upload. ``train_steps`` train steps are compiled
+    one after another (``_build_train_steps``), each writing its reports: every time more reports appear they are
+    all uploaded, up to ``train_steps`` times."""
+    seen = 0
+    uploads = 0
+    while uploads < train_steps and not stop.wait(_XLA_MEMORY_REPORT_POLL_SECONDS):
+        if len(_xla_memory_reports()) > seen:
             # The dump files are written back to back; let the second one land. The dump means the backend
             # is up, so process_index no longer forces an early init.
             time.sleep(_XLA_MEMORY_REPORT_POLL_SECONDS)
+            seen = len(_xla_memory_reports())
             if jax.process_index() == 0:
                 _upload_xla_memory_reports(dest)
-            return
+            uploads += 1
 
 
 def _run_grug_local_with_memory_report(config: GrugRunConfig) -> None:
     dest = config.trainer.xla_memory_report_path
     stop = threading.Event()
-    threading.Thread(target=_upload_xla_memory_reports_when_written, args=(dest, stop), daemon=True).start()
+    train_steps = 2 if config.model.bigram_sparse_host_update else 1
+    threading.Thread(target=_upload_xla_memory_reports_when_written, args=(dest, stop, train_steps), daemon=True).start()
     try:
         _run_grug_local(config)
     finally:

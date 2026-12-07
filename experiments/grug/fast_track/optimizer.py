@@ -249,6 +249,7 @@ class EmbedOptimizer(StrEnum):
 
 
 _TOKEN_EMBED = re.compile(r"(?:^|\.)token_embed$")
+_BIGRAM_TABLE = re.compile(r"(?:^|\.)bigram_embed$")
 
 
 def _power_decay_schedule(peak: float, floor: float, warmup_steps: int, total_steps: int, power: float):
@@ -578,6 +579,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "embed2": adam_at(adam_lr),
                 "router": adam_at(adam_lr * self.router_lr_mult, decay=True),
                 "embed": embed_at(adam_lr),
+                # The bigram_sparse_rows table: the train step updates it sparsely (sparse_bigram), never optax.
+                "bigram_sparse": optax.set_to_zero(),
             }
             if self.muonc_anneal_decay:
                 matrix_decay = self.muonc_anneal_decay
@@ -660,6 +663,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 return "kda_decay"
             if re.search(r"entropy_head|skip_router", path_lower):
                 return "null_gain"
+            if _BIGRAM_TABLE.search(path_lower):
+                return "bigram_sparse"
             # AttnRes pseudo-queries are per-layer vectors (2D once stacked, which would route to MuonH).
             if "attn_res_query" in path_lower:
                 return "attn_res_query"

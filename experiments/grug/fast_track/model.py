@@ -59,6 +59,7 @@ from experiments.grug.fast_track.router_metrics import (
     reduce_router_stats,
     summarize_router_metrics,
 )
+from experiments.grug.fast_track.sparse_bigram import bigram_hash_ids
 from experiments.grug.moe.kda import chunk_kda, kda_fused
 from experiments.grug.moe.kda_prep_pallas import GateFn, GateKind, gate_log_decay
 from experiments.grug.moe.kda_state_pallas import StateGrads
@@ -481,9 +482,25 @@ class GrugModelConfig:
     hash (``random_active_k``'s ``layer``), so a token's 0, K/2 or K differs from layer to layer. Excludes
     ``random_active_experts``; ``Transformer.__call__``'s ``active_k`` overrides the draw in every layer."""
 
+    bigram_sparse_rows: int = 0
+    """A hashed bigram table (bf16) with this many full-width rows (0: off): each token reads the row of its
+    (previous token, token) hash, RMS-normed, as an extra AttnRes source ahead of the embedding. The train step
+    trains it sparsely (``sparse_bigram``): Adam with ``beta1 = 0`` and one float32 second moment per row, only on
+    the rows the tokens touched, once per ``BIGRAM_UPDATE_EVERY`` steps. Needs ``attn_res``."""
+
+    bigram_sparse_host_update: bool = False
+    """The training loop, not the train step, decides which steps update the ``bigram_sparse_rows`` table: it compiles
+    two train steps, one that only buffers the row gradients and one that also applies the buffer, and runs the one
+    for the step at hand (``is_bigram_update_step``), so neither holds a conditional around the update. Same
+    results as off, where the one train step chooses inside itself. Needs ``bigram_sparse_rows``."""
+
     def __post_init__(self) -> None:
         if self.attn_res_two_layer_blocks and self.attn_res_block_starts:
             raise ValueError("attn_res_two_layer_blocks excludes attn_res_block_starts")
+        if self.bigram_sparse_rows and not self.attn_res:
+            raise ValueError("bigram_sparse_rows needs attn_res")
+        if self.bigram_sparse_host_update and not self.bigram_sparse_rows:
+            raise ValueError("bigram_sparse_host_update needs bigram_sparse_rows")
         random_draw = self.random_active_experts or self.random_active_experts_per_layer
         if random_draw and (not self.attn_res or self.dense_mlp or self.num_experts_per_token % 2):
             raise ValueError("random_active_experts needs attn_res, routed experts and an even num_experts_per_token")
@@ -1797,7 +1814,9 @@ def _attn_res_layer(
             )
         # The leading layers' sources: the blocks rolled at layers 0, seg, ... <= the cutoff (each holds only
         # earlier layers); the partial and later blocks are later layers' work.
-        keep = sum(start <= cfg.kv_source_layers for start in attn_res_block_starts(cfg))
+        keep = int(cfg.bigram_sparse_rows > 0) + sum(
+            start <= cfg.kv_source_layers for start in attn_res_block_starts(cfg)
+        )
         return _attn_res_mix(
             blocks[:keep],
             block_logits[:keep],
@@ -1990,6 +2009,8 @@ class Transformer(eqx.Module):
     skip_adapter: DenseMLP | None  # cfg.skip_adapter_dim: the skipped tokens' readout MLP
     skip_router: Float[Array, " D"] | None  # cfg.skip_router_layers: the skip router's score
     skip_router_bias: Float[Array, ""] | None
+    bigram_embed: jax.Array | None  # cfg.bigram_sparse_rows: the hashed bigram table (bf16, sparse_bigram's)
+    bigram_norm: RMSNorm | None
     config: GrugModelConfig = eqx.field(static=True)
 
     @staticmethod
@@ -2040,6 +2061,15 @@ class Transformer(eqx.Module):
                 else None
             ),
             skip_router_bias=jnp.zeros((), jnp.float32) if cfg.skip_router_layers else None,
+            bigram_embed=(
+                reshard(
+                    _init_weight(random.fold_in(key, 11), (cfg.bigram_sparse_rows, cfg.hidden_dim), cfg.initializer_std),
+                    P(None, None),
+                ).astype(jnp.bfloat16)
+                if cfg.bigram_sparse_rows
+                else None
+            ),
+            bigram_norm=RMSNorm.init(cfg.hidden_dim, cfg.layer_norm_eps) if cfg.bigram_sparse_rows else None,
             config=cfg,
         )
 
@@ -2071,6 +2101,7 @@ class Transformer(eqx.Module):
         extra_mlp_active: jax.Array | bool = True,
         pre_norm_grad_probe: Float[Array, "B S"] | None = None,
         active_k: Float[Array, "B S"] | None = None,
+        bigram_grad_probe: Float[Array, "B S D"] | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         """``extra_mlp_active`` (traced bool) turns on the entropy-head skip of ``entropy_skip_layers``.
         ``active_k`` (a study ablation, AttnRes only) sets each token's number of contributing routed experts in
@@ -2079,7 +2110,9 @@ class Transformer(eqx.Module):
         ``pre_norm_grad_probe`` (zeros ``[B, S]``) passes the stream entering ``final_norm`` through
         ``lm_head_grad_probe`` and adds each token's RMS of it as ``FINAL_NORM_INPUT_RMS_KEY``.
         ``layer_skip`` (an eval ablation, AttnRes only) drops the listed layers' attention and MLP outputs for
-        the tokens it marks."""
+        the tokens it marks. ``bigram_grad_probe`` (zeros ``[B, S, D]``) is added to the gathered bigram rows
+        (``bigram_sparse_rows``); its gradient is the loss gradient w.r.t. each token's row, the table's own
+        gradient being stopped (``sparse_bigram``)."""
         if mask is None:
             mask = AttentionMask.causal()
 
@@ -2115,9 +2148,14 @@ class Transformer(eqx.Module):
 
         final_gate_stats: dict[str, jax.Array] = {}
         if cfg.attn_res:
+            extra_sources: tuple[jax.Array, ...] = ()
+            if self.bigram_embed is not None:
+                doc_ids = None if segment_ids is None else segment_ids[0]
+                extra_sources = (self._bigram_source(token_ids, doc_ids, bigram_grad_probe),)
             hidden, stacked_router_stats, final_gate_stats = self._attn_res_layers(
                 hidden,
                 token_ids,
+                extra_sources,
                 long_mask.with_fa4_bounds(long_lower_bounds, valid),
                 long_mask.with_fa4_bounds(short_lower_bounds, valid),
                 layer_skip,
@@ -2176,10 +2214,25 @@ class Transformer(eqx.Module):
             hidden = self.final_gated_norm(hidden)
         return hidden, router_metrics
 
+    def _bigram_source(
+        self,
+        token_ids: Int[Array, "B S"],
+        doc_ids: Int[Array, "B S"] | None,
+        grad_probe: Float[Array, "B S D"] | None,
+    ) -> Float[Array, "B S D"]:
+        """The RMS-normed bigram rows of ``bigram_sparse_rows`` (the table itself takes no gradient)."""
+        assert self.bigram_embed is not None and self.bigram_norm is not None
+        ids = bigram_hash_ids(token_ids, doc_ids, self.config.bigram_sparse_rows)
+        rows = _embedding_gather(jax.lax.stop_gradient(self.bigram_embed), ids)
+        if grad_probe is not None:
+            rows = rows + grad_probe.astype(rows.dtype)
+        return self.bigram_norm(rows)
+
     def _attn_res_layers(
         self,
         hidden: Float[Array, "B S D"],
         token_ids: Int[Array, "B S"],
+        extra_sources: tuple[jax.Array, ...],
         long_layer_mask: AttentionMask,
         short_layer_mask: AttentionMask,
         layer_skip: LayerSkip | None,
@@ -2188,8 +2241,8 @@ class Transformer(eqx.Module):
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array], dict[str, jax.Array]]:
         """Block AttnRes over the layers, unrolled so each gate reads only its valid sources.
 
-        The residual history is a Python tuple of completed block sums (the token embedding is the
-        first, rolled in at layer 0) plus the running partial; each layer in ``attn_res_block_starts`` rolls its
+        The residual history is a Python tuple of completed block sums (``extra_sources`` first, then the token
+        embedding, rolled in at layer 0) plus the running partial; each layer in ``attn_res_block_starts`` rolls its
         incoming partial into a new block. Completed blocks are immutable, so each block's logits
         against the queries of every gate that reads it (layer ``i``'s onwards and the final gate) are
         computed once when it is rolled, and each gate then only scores the partial. Blocks are shared
@@ -2221,8 +2274,11 @@ class Transformer(eqx.Module):
         stats_out: list[dict[str, jax.Array]] = []
         z_out: list[jax.Array] = []
         extra_state: dict[str, jax.Array] = {}
-        blocks: tuple[jax.Array, ...] = ()
-        block_logits: tuple[tuple[jax.Array, ...], ...] = ()
+        # Extra sources are completed blocks from the start, scored once against every gate.
+        blocks: tuple[jax.Array, ...] = extra_sources
+        block_logits: tuple[tuple[jax.Array, ...], ...] = tuple(
+            _logit_rows(_attn_res_source_logits(src, queries, eps)) for src in extra_sources
+        )
         partial: jax.Array | None = hidden
         for i, layer in enumerate(layers):
             if i in starts:
@@ -2292,7 +2348,7 @@ class Transformer(eqx.Module):
             final_stats[_ENTROPY_PRED] = extra_state["pred"]
         if "router_frac" in extra_state:
             final_stats["attn_res_skip_router_frac"] = extra_state["router_frac"]
-        # Source n is block n (the embedding is block 0); "p" is the running partial.
+        # Source n is block n (the embedding is block len(extra_sources)); "p" is the running partial.
         for gate, (mean_weights, has_partial) in sorted(weight_logs.items()):
             num_blocks = mean_weights.shape[0] - int(has_partial)
             for n in range(num_blocks):
@@ -2366,12 +2422,14 @@ class Transformer(eqx.Module):
         head_grad_probe: Float[Array, "B S"] | None = None,
         pre_norm_grad_probe: Float[Array, "B S"] | None = None,
         active_k: Float[Array, "B S"] | None = None,
+        bigram_grad_probe: Float[Array, "B S D"] | None = None,
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
         """``train_terms`` adds the training-only objectives (the entropy head's loss); evals leave it off so they
         score the plain next-token loss. ``head_grad_probe`` (zeros ``[B, S]``) passes the lm_head cross-entropy's
         input through ``lm_head_grad_probe``: its gradient is each token's input-gradient norm, and
         ``lm_head_grad_clip`` clips that gradient per token. ``pre_norm_grad_probe`` does the same at the stream
-        entering ``final_norm`` (``Transformer.__call__``). ``active_k`` is ``Transformer.__call__``'s."""
+        entering ``final_norm`` (``Transformer.__call__``). ``active_k`` and ``bigram_grad_probe`` are
+        ``Transformer.__call__``'s."""
         hidden, router_metrics = self(
             token_ids,
             mask=mask,
@@ -2379,6 +2437,7 @@ class Transformer(eqx.Module):
             extra_mlp_active=extra_mlp_active,
             pre_norm_grad_probe=pre_norm_grad_probe,
             active_k=active_k,
+            bigram_grad_probe=bigram_grad_probe,
         )
         final_norm_rms = router_metrics.pop(FINAL_NORM_INPUT_RMS_KEY, None)
         probe_metrics = {} if final_norm_rms is None else {FINAL_NORM_INPUT_RMS_KEY: final_norm_rms}
@@ -2489,7 +2548,7 @@ def _init_weight(key: PRNGKeyArray, shape: tuple[int, ...], std: float) -> Float
 
 
 # Lookup tables: a token reads one row, so they cost no matmul FLOPs.
-_EMBEDDING_TABLES = frozenset({"token_embed", "value_embed"})
+_EMBEDDING_TABLES = frozenset({"token_embed", "value_embed", "bigram_embed"})
 # Per-head or per-expert vectors stored as 2-D arrays that are added, not multiplied.
 _NON_MATMUL_PARAMS = frozenset({"dt_bias", "router_bias", "a_log"})
 
