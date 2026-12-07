@@ -3,6 +3,7 @@
 
 """Array-first attention over Levanter's interleaved paged KV cache."""
 
+from contextlib import nullcontext
 from functools import partial
 from types import MappingProxyType
 from typing import Literal, NamedTuple
@@ -20,7 +21,7 @@ from levanter.kernels.pallas.paged_attention import tpu_paged_attention, tpu_pag
 from levanter.kernels.pallas.ragged_paged_attention_v3 import ragged_paged_attention as tpu_ragged_paged_attention_v3
 from levanter.layers.kv_cache import append_kv_pages
 
-PagedAttentionImplementation = Literal["reference", "tpu", "tpu_v3"]
+PagedAttentionImplementation = Literal["reference", "tpu", "tpu_rpa_v3"]
 _TPU_QUERIES_PER_BLOCK = 128
 _TPU_KV_PAGES_PER_BLOCK = 8
 _RPA_V3_VMEM_LIMIT_BYTES = MappingProxyType(
@@ -64,17 +65,19 @@ def ragged_paged_attention_append(
         sm_scale: Query/key logit multiplier.
         sliding_window: Visible tokens per query, including the query itself.
         soft_cap: Optional tanh logit cap applied before masking.
-        implementation: Reference, upstream TPU, or BF16 TPU v3 attention.
-            By default FP32 queries and cache use the upstream kernel on supported TPUs.
-        max_fused_append_tokens: Maximum query width for fused TPU v3 writes.
-            Zero disables fusion. None uses the device limit. Enable fusion only if
-            each sequence writes a contiguous suffix of its page table into private
-            pages, matching its explicit write destinations. Prefix pages can be shared.
+        implementation: Reference, upstream TPU, or TPU RPA revision 3.
+            The default uses RPA v3 on compatible BF16 layouts on TPU v5p and v6e,
+            upstream TPU attention for FP32 on supported TPUs, and reference otherwise.
+        max_fused_append_tokens: Query width limit for fused RPA v3 writes, capped
+            by the device limit. Zero disables fusion. None uses the device limit.
+            Enable fusion only if each sequence writes a contiguous suffix of its
+            page table into private pages, matching its explicit write destinations.
+            Prefix pages can be shared.
 
     Query positions start at the cached length minus the query count. Padding
     queries produce zero. Only the KV-head axis may be sharded.
     """
-    if implementation not in (None, "tpu", "reference", "tpu_v3"):
+    if implementation not in (None, "tpu", "reference", "tpu_rpa_v3"):
         raise ValueError(f"Unknown paged attention implementation: {implementation}")
     if sliding_window is not None and sliding_window <= 0:
         raise ValueError("sliding_window must be positive")
@@ -94,18 +97,21 @@ def ragged_paged_attention_append(
         batch_info.cu_q_lens.array,
         batch_info.num_seqs,
     )
+    supports_v3_layout = (
+        q.dtype == kv_pages.dtype == jnp.bfloat16
+        and q.shape[-1] == kv_pages.shape[1] == _RPA_V3_ALIGNMENT
+        and isinstance(sm_scale, (float, int))
+    )
+    wants_v3 = implementation == "tpu_rpa_v3" or (implementation is None and supports_v3_layout)
+    use_v3 = wants_v3 and _tpu_v3_available()
+    if implementation == "tpu_rpa_v3" and not use_v3:
+        raise ValueError("tpu_rpa_v3 paged attention requires TPU v5p or v6e")
+
     backend = _reference_attention
-    if implementation == "tpu_v3":
-        if not _tpu_v3_available():
-            raise ValueError("tpu_v3 paged attention requires TPU v5p or v6e")
-        supports_v3 = (
-            q.dtype == kv_pages.dtype == jnp.bfloat16
-            and q.shape[-1] == kv_pages.shape[1] == _RPA_V3_ALIGNMENT
-            and isinstance(sm_scale, (float, int))
-        )
+    if use_v3:
         device_limit = _FUSED_KV_PREFILL_LIMITS[pltpu.get_tpu_info().chip_version]
         if (
-            supports_v3
+            supports_v3_layout
             and k is not None
             and v is not None
             and batch_info.page_size == kv_pages.shape[1]
@@ -115,7 +121,7 @@ def ragged_paged_attention_append(
             return _fused_append(
                 q, k, v, kv_pages, *metadata, sm_scale=sm_scale, sliding_window=sliding_window, soft_cap=soft_cap
             )
-        if supports_v3 and (sliding_window is None or q.shape[0] > _TPU_QUERIES_PER_BLOCK):
+        if supports_v3_layout:
             backend = _tpu_v3_attention
         else:
             backend = partial(_tpu_attention, compute_dtype=jnp.float32)
@@ -222,7 +228,9 @@ def _tpu_v3(
     decode = jnp.where(jnp.all((jnp.diff(cu_q_lens) == 1) | ~active), num_seqs, 0)
     pages = jnp.where((page_indices >= 0) & (page_indices < kv_pages.shape[0]), page_indices, 0)
     chip = pltpu.get_tpu_info().chip_version
-    decode_block = (512 if sliding_window is not None else 1024) if append else 2048
+    decode_block = 1024 if append else 2048
+    if sliding_window is not None and (append or q.shape[0] <= _TPU_QUERIES_PER_BLOCK):
+        decode_block = 512
     decode_compute_block = 512
     decode_cores = 1
     if append and sliding_window is None and q.shape[0] <= _WIDE_DECODE_MAX_TOKENS and q.shape[2] == 4:
@@ -323,8 +331,9 @@ def _reference_attention(
 def _tpu_attention(
     q, kv_pages, kv_lens, page_indices, cu_q_lens, num_seqs, *, sm_scale, sliding_window, soft_cap, compute_dtype=None
 ):
-    kv_pages_per_block = min(_TPU_KV_PAGES_PER_BLOCK, page_indices.shape[1])
-    if sliding_window is not None:
+    fp32_cache = (compute_dtype if compute_dtype is not None else kv_pages.dtype) == jnp.float32
+    kv_pages_per_block = min(_TPU_KV_PAGES_PER_BLOCK, page_indices.shape[1]) if fp32_cache else None
+    if sliding_window is not None and kv_pages_per_block is not None:
         # Drop whole tiles only so the surviving softmax accumulation order stays fixed.
         page_size = kv_pages.shape[1]
         block_tokens = page_size * kv_pages_per_block
@@ -343,8 +352,9 @@ def _tpu_attention(
     if compute_dtype is not None:
         kernel_q = q.astype(compute_dtype)
         kv_pages = kv_pages.astype(compute_dtype)
-    with jax.default_matmul_precision("highest"):
-        # The upstream long-context tiles can exceed scoped VMEM with FP32 KV.
+    # Bound FP32 VMEM use and leave the upstream BF16 dot precision in place.
+    precision = jax.default_matmul_precision("highest") if fp32_cache else nullcontext()
+    with precision:
         output = tpu_paged_attention(
             kernel_q,
             kv_pages,
@@ -355,7 +365,7 @@ def _tpu_attention(
             sm_scale=sm_scale,
             sliding_window=sliding_window,
             soft_cap=soft_cap,
-            num_queries_per_block=min(_TPU_QUERIES_PER_BLOCK, q.shape[0]),
+            num_queries_per_block=min(_TPU_QUERIES_PER_BLOCK, q.shape[0]) if fp32_cache else None,
             num_kv_pages_per_block=kv_pages_per_block,
         )
     valid = _query_metadata(q, kv_lens, cu_q_lens, num_seqs).valid
