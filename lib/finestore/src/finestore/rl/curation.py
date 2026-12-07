@@ -917,6 +917,7 @@ class SourceDeclaration(CatalogRecord):
     # The weakest review behind the admission, with the pointers that establish it.
     oversight: OversightLevel = OversightLevel.NONE
     oversight_evidence: OversightEvidence | None = None
+    replacement_source_id: str | None = None
 
 
 class QualifiedSourceDeclaration(CatalogRecord):
@@ -967,6 +968,7 @@ class QualifiedSourceDeclaration(CatalogRecord):
     # The weakest review behind the admission, with the pointers that establish it.
     oversight: OversightLevel = OversightLevel.NONE
     oversight_evidence: OversightEvidence | None = None
+    replacement_source_id: str | None = None
     derived_agentic: bool | None = None
     """Whether the measured population's final contracts need an actor; ``None`` while pending."""
 
