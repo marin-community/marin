@@ -29,6 +29,7 @@ from rolloutengine.models import (
 from rolloutengine.validation import task_machine_reason
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
+from shellbox.machine import UnsupportedMachineSpec
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import TaskSpec, VerifyitGrader, grader_environment, grades_with_judge
 from taskcompendium.task_key import parse_task_key
@@ -135,6 +136,17 @@ class RuntimeExecutor:
         try:
             result = await engine.run_task(spec, ChatModel(self.client, self.config))
             rollout, grade = result.rollout, result.grade
+        except UnsupportedMachineSpec as error:
+            grade = GradeResult(Outcome.INFRA_ERROR, None, str(error))
+            return TrialExecution(
+                TrialStatus.INFRA_ERROR,
+                None,
+                DifficultyGap.NO_QUALIFIED_MEASUREMENT_RECORDED,
+                {
+                    "grade": to_jsonable_python(grade, bytes_mode="base64"),
+                    "error": {"type": type(error).__name__, "message": str(error)},
+                },
+            )
         except GradedRolloutInterrupted as error:
             # Preserve partial transcripts, while an interrupted attempt never supplies a solver score.
             rollout = error.rollout
@@ -169,8 +181,11 @@ async def run_trials(
     trace_root: str,
     iris_job_id: str | None,
     lease_ttl: int = DEFAULT_LEASE_TTL,
+    concurrency: int = 1,
 ) -> int:
     """Publish missing trials; persist evidence only while this worker owns the cell lease."""
+    if concurrency < 1:
+        raise ValueError("concurrency must be positive")
     runtime = config.runtime.limits
     if runtime.attempt_timeout is None or runtime.attempt_timeout + runtime.cleanup_timeout >= lease_ttl:
         raise ValueError("An explicit attempt and cleanup deadline must fit within the cell lease")
@@ -178,10 +193,17 @@ async def run_trials(
     trace_path = StoragePath.parse(trace_root)
     written = 0
     with db.cell_lease(panel_id, config, str(uuid4()), iris_job_id, lease_ttl) as lease:
-        for key, attempt_idx in db.missing(panel, config):
+        pending = list(db.missing(panel, config))
+        for key, _ in pending:
             task = tasks[key]
             if task.id != parse_task_key(key).task_id:
                 raise ValueError("Task identity differs from selected panel member")
+
+        write_lock = asyncio.Lock()
+
+        async def run_one(key: str, attempt_idx: int) -> None:
+            nonlocal written
+            task = tasks[key]
             started = monotonic()
             outcome = await execute(task)
             evidence = outcome.evidence | {
@@ -193,27 +215,41 @@ async def run_trials(
             }
             data = (json.dumps(evidence, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
             digest = sha256_bytes(data)
-            uri, trace_sha = store.write_bytes_immutable(str(trace_path / f"{digest}.jsonl"), data, digest)
-            db.write_trial(
-                lease,
-                Trial(
-                    panel_id,
-                    parse_task_key(key),
-                    config.solver_id,
-                    config.fingerprint,
-                    attempt_idx,
-                    outcome.status,
-                    outcome.reward,
-                    outcome.gap,
-                    uri,
-                    trace_sha,
-                    outcome.prompt_tokens,
-                    outcome.completion_tokens,
-                    round((monotonic() - started) * 1000),
-                ),
-                lease_ttl,
+            uri, trace_sha = await asyncio.to_thread(
+                store.write_bytes_immutable, str(trace_path / f"{digest}.jsonl"), data, digest
             )
-            written += 1
+            trial = Trial(
+                panel_id,
+                parse_task_key(key),
+                config.solver_id,
+                config.fingerprint,
+                attempt_idx,
+                outcome.status,
+                outcome.reward,
+                outcome.gap,
+                uri,
+                trace_sha,
+                outcome.prompt_tokens,
+                outcome.completion_tokens,
+                round((monotonic() - started) * 1000),
+            )
+            async with write_lock:
+                db.write_trial(lease, trial, lease_ttl)
+                written += 1
+
+        if concurrency == 1:
+            for key, attempt_idx in pending:
+                await run_one(key, attempt_idx)
+        else:
+            semaphore = asyncio.Semaphore(concurrency)
+
+            async def bounded(key: str, attempt_idx: int) -> None:
+                async with semaphore:
+                    await run_one(key, attempt_idx)
+
+            async with asyncio.TaskGroup() as group:
+                for key, attempt_idx in pending:
+                    group.create_task(bounded(key, attempt_idx))
     return written
 
 
@@ -229,6 +265,7 @@ def run_with_runtime(
     trace_root: str,
     iris_job_id: str,
     judge_connection: JudgeConnection | None = None,
+    concurrency: int = 1,
 ) -> int:
     """Own machines, agent tools, grading and cleanup on the same event loop."""
 
@@ -243,6 +280,7 @@ def run_with_runtime(
                 execute=RuntimeExecutor(machines, client, config, judge_connection),
                 trace_root=trace_root,
                 iris_job_id=iris_job_id,
+                concurrency=concurrency,
             )
 
     return asyncio.run(execute())

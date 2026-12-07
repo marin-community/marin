@@ -123,6 +123,7 @@ def aggregate_cells(
             if unattempted:
                 recorded_gaps.append(GapCount(DifficultyGap.AWAITING_SCORED_COVERAGE, unattempted))
             updated = row["updated_at"]
+            updated_iso = updated if isinstance(updated, str) else updated.isoformat() if updated else None
             cells.append(
                 Cell(
                     solver.protocol_id,
@@ -136,7 +137,7 @@ def aggregate_cells(
                     missing,
                     row["mean_reward"],
                     tuple(sorted(recorded_gaps, key=lambda gap: gap.reason.name)),
-                    updated.isoformat() if updated else None,
+                    updated_iso,
                     row["recent"],
                 )
             )

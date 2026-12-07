@@ -125,6 +125,10 @@ class DifficultyDb:
 
     @classmethod
     def open(cls, dsn: str) -> "DifficultyDb":
+        if dsn.startswith("marina://"):
+            from experiments.post_training.difficulty_v2.marina_db import MarinaDifficultyDb  # noqa: PLC0415
+
+            return MarinaDifficultyDb.open(dsn)
         return cls(create_engine(dsn))
 
     def ensure_schema(self) -> None:

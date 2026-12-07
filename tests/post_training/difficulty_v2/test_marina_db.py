@@ -1,0 +1,224 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Behavioral tests for MarinaDifficultyDb enforcing Marina's single-statement HTTP SQL contract."""
+
+import asyncio
+import json
+import re
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import create_engine, insert, text
+from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
+
+from experiments.post_training.atlas_v2.db import TABLES as ATLAS_TABLES
+from experiments.post_training.atlas_v2.db import open_atlas_db
+from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY, GraderType, LockHeldError
+from experiments.post_training.atlas_v2.models import TaskSpec as AtlasTask
+from experiments.post_training.atlas_v2.storage import LocalObjectStore
+from experiments.post_training.difficulty_v2.db import DifficultyDb
+from experiments.post_training.difficulty_v2.marina_db import MarinaDifficultyDb, parse_marina_dsn
+from experiments.post_training.difficulty_v2.models import TrialStatus
+from experiments.post_training.difficulty_v2.run_trials import TrialExecution, run_trials
+from experiments.post_training.difficulty_v2.sample_panel import read_tasks, sample_panel
+from experiments.post_training.difficulty_v2.seal import seal
+from experiments.post_training.difficulty_v2.status import status
+
+ALLOWED_MARINA_COMMANDS = {
+    "ALTER",
+    "COMMENT",
+    "CREATE",
+    "DELETE",
+    "DROP",
+    "INSERT",
+    "SELECT",
+    "TRUNCATE",
+    "UPDATE",
+    "WITH",
+}
+_JSONB_COLUMNS = {"task_keys_json", "origin_json", "cell"}
+
+
+class StrictMarinaSimulator:
+    """Emulates Marina's /a/<applet_id>/query endpoint over SQLite with strict contract checks."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._conn = sqlite3.connect(str(db_path))
+        self._conn.row_factory = sqlite3.Row
+        self.recorded_sql: list[str] = []
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __call__(self, sql: str, parameters: dict[str, Any]) -> dict[str, Any]:
+        statement = sql.strip()
+        assert statement, "empty SQL statement"
+        assert ";" not in statement.rstrip(";"), f"multi-statement SQL rejected by Marina: {statement}"
+        match = re.match(r"[A-Za-z]+", statement)
+        assert (
+            match is not None and match.group(0).upper() in ALLOWED_MARINA_COMMANDS
+        ), f"disallowed Marina SQL command: {statement}"
+        command = match.group(0).upper()
+        assert not re.search(
+            r"\bRETURNING\b", statement, re.IGNORECASE
+        ), f"RETURNING is rejected by Marina HTTP /query: {statement}"
+        # Verify Marina's server-side sqlalchemy.text(sql) recognizes every bind parameter.
+        compiled_pg = text(statement).compile(dialect=postgres_dialect())
+        assert set(compiled_pg.params) == set(
+            parameters
+        ), f"Marina text() param mismatch: parsed={set(compiled_pg.params)} passed={set(parameters)} sql={statement}"
+        self.recorded_sql.append(statement)
+
+        # Normalize PostgreSQL DDL types to SQLite equivalents for in-process simulation.
+        sqlite_sql = re.sub(r"\bTIMESTAMP WITH TIME ZONE\b", "TEXT", statement)
+        sqlite_sql = re.sub(r"\bDOUBLE PRECISION\b", "REAL", sqlite_sql)
+        sqlite_sql = re.sub(r"\bJSONB\b", "TEXT", sqlite_sql)
+
+        cursor = self._conn.execute(sqlite_sql, parameters)
+        self._conn.commit()
+        if command in {"SELECT", "WITH"}:
+            columns = [desc[0] for desc in cursor.description or ()]
+            rows = []
+            for raw in cursor.fetchall():
+                row: dict[str, Any] = {}
+                for col in columns:
+                    val = raw[col]
+                    if col in _JSONB_COLUMNS and isinstance(val, str):
+                        val = json.loads(val)
+                    row[col] = val
+                rows.append(row)
+            return {"columns": columns, "rows": rows, "row_count": len(rows)}
+        return {"columns": [], "rows": [], "row_count": cursor.rowcount}
+
+
+def _seed_atlas_population(db_path: Path, store: LocalObjectStore, tasks: list[Any]) -> str:
+    open_atlas_db(str(db_path))
+    rows = [
+        AtlasTask(
+            task_id=task.id,
+            prompt="prompt",
+            grader_type=GraderType.RULE_BASED,
+            grader_config={TASKCOMPENDIUM_SPEC_KEY: task.model_dump(mode="json")},
+        ).to_row()
+        for task in tasks
+    ]
+    uri, sha = store.write_parquet_immutable("s3://regional/final/source-a.parquet", rows)
+    load_id = "load-marina-1"
+    now = datetime(2026, 12, 7, tzinfo=UTC).isoformat()
+    eng = create_engine(f"sqlite:///{db_path}")
+    with eng.begin() as conn:
+        conn.execute(
+            insert(ATLAS_TABLES["loads"]).values(
+                load_id=load_id,
+                main_commit_sha="a" * 40,
+                run_id="run-1",
+                available_sources=1,
+                pending_sources=0,
+                excluded_sources=0,
+                deprecated_sources=0,
+                total_tasks=len(tasks),
+                open_action_items_json="[]",
+                created_at=now,
+            )
+        )
+        conn.execute(
+            insert(ATLAS_TABLES["current"]).values(
+                singleton_id=1,
+                load_id=load_id,
+                previous_load_id=None,
+                flipped_by_run_id="run-1",
+                updated_at=now,
+            )
+        )
+        conn.execute(
+            insert(ATLAS_TABLES["load_sources"]).values(
+                load_id=load_id,
+                source_id="source-a",
+                status="Available",
+                final_tasks_uri=uri,
+                final_tasks_sha256=sha,
+                final_task_count=len(tasks),
+                receipts_json="{}",
+            )
+        )
+    eng.dispose()
+    return load_id
+
+
+def test_parse_marina_dsn_and_open_dispatch(monkeypatch):
+    applet_id, url = parse_marina_dsn("marina://c9742a15-fb46-4d56-bc88-aa916351ebd3?url=https://marina.example")
+    assert applet_id == "c9742a15-fb46-4d56-bc88-aa916351ebd3"
+    assert url == "https://marina.example"
+    with pytest.raises(ValueError, match="missing an applet UUID"):
+        parse_marina_dsn("marina://")
+
+    captured: list[tuple[str, str]] = []
+
+    def fake_applet_query(service_url: str, app_id: str):
+        captured.append((service_url, app_id))
+        return lambda _sql, _params: {"columns": [], "rows": [], "row_count": 0}
+
+    monkeypatch.setattr("marina.client.applet_query", fake_applet_query)
+    db = DifficultyDb.open("marina://c9742a15-fb46-4d56-bc88-aa916351ebd3?url=https://marina.example")
+    assert isinstance(db, MarinaDifficultyDb)
+    assert captured == [("https://marina.example", "c9742a15-fb46-4d56-bc88-aa916351ebd3")]
+
+
+def test_marina_difficulty_db_end_to_end_single_statement_contract(tmp_path: Path, store, tasks, solver):
+    db_path = tmp_path / "marina_sim.db"
+    load_id = _seed_atlas_population(db_path, store, tasks)
+    now_box = [datetime(2026, 12, 7, 12, 0, tzinfo=UTC)]
+    sim = StrictMarinaSimulator(db_path)
+    try:
+        db = MarinaDifficultyDb(sim, now=lambda: now_box[0])
+        db.ensure_schema()
+        # Idempotent second ensure_schema call must also succeed cleanly.
+        db.ensure_schema()
+
+        panels = sample_panel(db, store, sample_size=2, seed=0)
+        assert len(panels) == 1
+        panel = panels[0]
+
+        # Contending lease must raise LockHeldError without using RETURNING.
+        with db.cell_lease(panel.panel_id, solver, "run-owner-1", "iris-1", 600):
+            with pytest.raises(LockHeldError):
+                with db.cell_lease(panel.panel_id, solver, "run-owner-2", "iris-2", 600):
+                    pass
+
+        with db.engine.connect() as conn:
+            pin = db.sources(conn, load_id)[0]
+        loaded_tasks = read_tasks(store, pin)
+
+        async def execute(_task):
+            return TrialExecution(TrialStatus.SCORED, 1.0, None, {"grade": {"status": "graded"}}, 12, 4)
+
+        written = asyncio.run(
+            run_trials(
+                db,
+                store,
+                panel_id=panel.panel_id,
+                config=solver,
+                tasks=loaded_tasks,
+                execute=execute,
+                trace_root="s3://regional/traces",
+                iris_job_id="iris-marina-1",
+                concurrency=2,
+            )
+        )
+        assert written == 4
+
+        now_box[0] = now_box[0] + timedelta(minutes=5)
+        report = status(db, solvers=[solver], sample_size=2, seed=0, since="24h")
+        assert report["load_id"] == load_id
+        assert report["cells"][0]["state"] == "MEASURED"
+        assert report["cells"][0]["pass_rate"] == 1.0
+
+        sealed = seal(db, store, solvers=[solver], manifest_root="s3://regional/manifests", sample_size=2, seed=0)
+        assert sealed["load_id"] == load_id
+        assert len(sim.recorded_sql) > 10
+    finally:
+        sim.close()

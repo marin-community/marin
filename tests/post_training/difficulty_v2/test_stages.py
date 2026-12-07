@@ -24,7 +24,7 @@ from taskcompendium.task_key import format_task_key
 from experiments.post_training.atlas_v2.db import TABLES
 from experiments.post_training.atlas_v2.models import IntegrityError as ObjectIntegrityError
 from experiments.post_training.atlas_v2.models import LockHeldError
-from experiments.post_training.atlas_v2.storage import LocalObjectStore
+from experiments.post_training.atlas_v2.storage import BaseObjectStore, LocalObjectStore
 from experiments.post_training.difficulty_v2.cli import main
 from experiments.post_training.difficulty_v2.db import (
     LOCKS,
@@ -37,7 +37,12 @@ from experiments.post_training.difficulty_v2.db import (
     postgres_schema,
 )
 from experiments.post_training.difficulty_v2.models import SolverConfig, SourcePin, Trial, TrialStatus
-from experiments.post_training.difficulty_v2.run_trials import RuntimeExecutor, run_trials, run_with_runtime
+from experiments.post_training.difficulty_v2.run_trials import (
+    RuntimeExecutor,
+    TrialExecution,
+    run_trials,
+    run_with_runtime,
+)
 from experiments.post_training.difficulty_v2.sample_panel import panel_id, read_tasks, sample_panel
 from experiments.post_training.difficulty_v2.seal import seal
 from experiments.post_training.difficulty_v2.status import status
@@ -422,3 +427,92 @@ def test_read_tasks_filters_to_requested_panel_keys_while_verifying_population(d
     assert subset[next(iter(wanted))].id == panel.task_keys[0].task_id
     with pytest.raises(ValueError, match="Final task count differs"):
         read_tasks(store, replace(source, task_count=source.task_count + 1), only_task_keys=wanted)
+
+
+def test_sample_panel_filters_by_source_id_and_skips_missing_objects(db, store, source):
+    with db.engine.begin() as conn:
+        load_id = db.active_load(conn)
+        conn.execute(
+            insert(TABLES["load_sources"]).values(
+                load_id=load_id,
+                source_id="Legacy:unmaterialized",
+                status="Available",
+                final_tasks_uri="s3://regional/deduped/legacy/tasks.parquet",
+                final_tasks_sha256="0" * 64,
+                final_task_count=10,
+                receipts_json="{}",
+            )
+        )
+    filtered = sample_panel(db, store, sample_size=1, source_ids=[source.source_id])
+    assert [p.source_id for p in filtered] == [source.source_id]
+    with pytest.raises(ValueError, match="Unknown or non-Available"):
+        sample_panel(db, store, sample_size=1, source_ids=["NoSuch:source"])
+    skipped: list[SourcePin] = []
+    panels = sample_panel(db, store, sample_size=1, on_missing=skipped.append)
+    assert [p.source_id for p in panels] == [source.source_id]
+    assert [s.source_id for s in skipped] == ["Legacy:unmaterialized"]
+    # Corrupt hash must still raise IntegrityError even when on_missing is configured.
+    with db.engine.begin() as conn:
+        conn.execute(
+            update(TABLES["load_sources"])
+            .where(TABLES["load_sources"].c.source_id == source.source_id)
+            .values(final_tasks_sha256="f" * 64)
+        )
+    with pytest.raises(ObjectIntegrityError, match="integrity failure"):
+        sample_panel(db, store, sample_size=1, source_ids=[source.source_id], on_missing=skipped.append)
+
+
+def test_run_trials_executes_concurrently_up_to_limit(db, store, source, solver):
+    panel = sample_panel(db, store, sample_size=2)[0]
+    tasks = read_tasks(store, source)
+    in_flight = 0
+    peak_in_flight = 0
+    reached_parallel = asyncio.Event()
+
+    async def execute(_task):
+        nonlocal in_flight, peak_in_flight
+        in_flight += 1
+        peak_in_flight = max(peak_in_flight, in_flight)
+        if in_flight >= 2:
+            reached_parallel.set()
+        await asyncio.wait_for(reached_parallel.wait(), timeout=5.0)
+        in_flight -= 1
+        return TrialExecution(TrialStatus.SCORED, 1.0, None, {"grade": {"status": "graded"}})
+
+    written = asyncio.run(
+        run_trials(
+            db,
+            store,
+            panel_id=panel.panel_id,
+            config=solver,
+            tasks=tasks,
+            execute=execute,
+            trace_root="s3://regional/traces",
+            iris_job_id="iris-concurrent",
+            concurrency=2,
+        )
+    )
+    assert written == 4
+    assert peak_in_flight == 2
+
+
+def test_open_verified_file_streams_and_cleans_up_temp_file():
+    class MemoryStore(BaseObjectStore):
+        def __init__(self) -> None:
+            self.blobs: dict[str, bytes] = {}
+
+        def _read_raw_if_exists(self, uri: str) -> bytes | None:
+            return self.blobs.get(uri)
+
+        def _write_raw(self, uri: str, data: bytes) -> None:
+            self.blobs[uri] = data
+
+    mem = MemoryStore()
+    uri, digest = mem.write_bytes_immutable("s3://bucket/obj.bin", b"streamed-payload")
+    with mem.open_verified_file(uri, digest) as temp_path:
+        assert temp_path.read_bytes() == b"streamed-payload"
+        seen_path = temp_path
+    assert not seen_path.exists()
+    with pytest.raises(ObjectIntegrityError, match="integrity failure"):
+        with mem.open_verified_file(uri, "0" * 64):
+            pass

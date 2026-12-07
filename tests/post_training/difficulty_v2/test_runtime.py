@@ -149,3 +149,31 @@ def test_remote_judge_uses_the_pinned_route_without_local_gate_bias(tasks, solve
     assert outcome.reward == 1.0 and outcome.status.value == "scored"
     assert requests[0]["model"] == "fixture-judge"
     assert "a distinct answer" in json.dumps(requests[0]["messages"])
+
+
+def test_unsupported_machine_spec_records_infra_error_instead_of_crashing(tasks, solver):
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.SHELL_SIMULATOR,
+        working_directory="/workspace",
+        package_spec=PackageSpec(),
+        capabilities=("shell", "filesystem"),
+    )
+    task = tasks[0].model_copy(
+        update={
+            "grader": ScriptGrader(
+                argv=("sh", "-c", "echo 1"),
+                answer_path="/workspace/answer",
+                placement=GraderMachine(environment=environment),
+            ),
+        }
+    )
+
+    async def run():
+        async with ShellboxContext() as machines:
+            return await RuntimeExecutor(machines, Replies([{"role": "assistant", "content": "ok"}]), solver)(task)
+
+    outcome = asyncio.run(run())
+    assert outcome.status.value == "infra_error"
+    assert outcome.reward is None
+    assert outcome.gap is not None and outcome.gap.name == "NO_QUALIFIED_MEASUREMENT_RECORDED"
+    assert outcome.evidence["error"]["type"] == "UnsupportedMachineSpec"

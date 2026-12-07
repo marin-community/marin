@@ -3,10 +3,15 @@
 
 """ObjectStore adapter backed by Marin's rigging/fsspec storage layer (S3, GCS, memory, file)."""
 
+import hashlib
+from typing import BinaryIO
+
 from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.post_training.atlas_v2.storage import BaseObjectStore
+
+_STREAM_CHUNK_BYTES = 4 * 1024 * 1024
 
 
 class S3ObjectStore(BaseObjectStore):
@@ -27,6 +32,17 @@ class S3ObjectStore(BaseObjectStore):
             return None
         with fs.open(path, "rb") as fh:
             return fh.read()
+
+    def _stream_raw_to_file(self, uri: str, dest: BinaryIO) -> str | None:
+        fs, path = url_to_fs(uri)
+        if not fs.exists(path):
+            return None
+        hasher = hashlib.sha256()
+        with fs.open(path, "rb") as fh:
+            while chunk := fh.read(_STREAM_CHUNK_BYTES):
+                hasher.update(chunk)
+                dest.write(chunk)
+        return hasher.hexdigest()
 
     def _write_raw(self, uri: str, data: bytes) -> None:
         fs, path = url_to_fs(uri)

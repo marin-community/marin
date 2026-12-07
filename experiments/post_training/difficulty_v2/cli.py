@@ -33,6 +33,17 @@ def argument_parser() -> argparse.ArgumentParser:
     commands.add_parser("init", help="Create Difficulty tables without changing Atlas tables")
     sample = commands.add_parser("sample_panel")
     sample.add_argument("--region", required=True, help="Region containing the task bucket")
+    sample.add_argument(
+        "--source-id",
+        action="append",
+        dest="source_ids",
+        help="Restrict panel sampling to one or more Available source IDs",
+    )
+    sample.add_argument(
+        "--skip-missing",
+        action="store_true",
+        help="Skip Available sources whose pinned tasks parquet is not yet materialized in object storage",
+    )
     trial = commands.add_parser("run_trials")
     trial.add_argument("--panel-id", required=True)
     trial.add_argument("--region", required=True, help="Region containing the task and trace buckets")
@@ -41,7 +52,15 @@ def argument_parser() -> argparse.ArgumentParser:
     trial.add_argument("--judge-token-env")
     trial.add_argument("--timeout", type=float, required=True)
     trial.add_argument("--trace-root", required=True)
-    trial.add_argument("--shellbox-config", type=Path, required=True)
+    trial.add_argument("--concurrency", type=int, default=1, help="Maximum concurrent trial attempts per cell")
+    shellbox = trial.add_mutually_exclusive_group(required=True)
+    shellbox.add_argument("--shellbox-config", type=Path, help="JSON ShellboxConfig file")
+    shellbox.add_argument(
+        "--shellbox-backend",
+        action="append",
+        dest="shellbox_backends",
+        help="Repeatable Shellbox backend name in dispatch order (e.g. shellsim, daytona, docker, local)",
+    )
     sealing = commands.add_parser("seal")
     sealing.add_argument("--manifest-root", required=True)
     sealing.add_argument("--import-snapshot-id")
@@ -94,6 +113,11 @@ def trial_command(db: DifficultyDb, args: argparse.Namespace, config: SolverConf
             os.environ[args.judge_token_env],
             default_model=config.runtime.judge_model or "",
         )
+    deployment = (
+        ShellboxConfig.model_validate_json(args.shellbox_config.read_text())
+        if args.shellbox_config is not None
+        else ShellboxConfig.model_validate({"order": args.shellbox_backends})
+    )
     written = run_with_runtime(
         db,
         store,
@@ -105,10 +129,11 @@ def trial_command(db: DifficultyDb, args: argparse.Namespace, config: SolverConf
             only_task_keys={format_task_key(ref.source_id, ref.task_id) for ref in panel.task_keys},
         ),
         client=OpenAIChatClient(args.base_url, os.environ[args.token_env], args.timeout),
-        deployment=ShellboxConfig.model_validate_json(args.shellbox_config.read_text()),
+        deployment=deployment,
         trace_root=args.trace_root,
         iris_job_id=job_id,
         judge_connection=judge,
+        concurrency=args.concurrency,
     )
     return {"written": written}
 
@@ -135,16 +160,23 @@ def dispatch(db: DifficultyDb, args: argparse.Namespace, solvers: list[SolverCon
         )
     worker = regional_worker(args.region)
     if args.command == "sample_panel":
-        return {
+        skipped: list[str] = []
+        panels = sample_panel(
+            db,
+            S3ObjectStore.for_coreweave(),
+            sample_size=args.sample_size,
+            seed=args.seed,
+            source_ids=args.source_ids,
+            on_missing=(lambda source: skipped.append(source.source_id)) if args.skip_missing else None,
+        )
+        result: dict[str, Any] = {
             "iris_job_id": str(worker.job_id),
             "region": worker.worker_region,
-            "panels": [
-                panel.panel_id
-                for panel in sample_panel(
-                    db, S3ObjectStore.for_coreweave(), sample_size=args.sample_size, seed=args.seed
-                )
-            ],
+            "panels": [panel.panel_id for panel in panels],
         }
+        if skipped:
+            result["skipped_missing"] = skipped
+        return result
     if len(solvers) != 1:
         raise ValueError("run_trials executes exactly one solver cell")
     return trial_command(db, args, solvers[0], str(worker.job_id))

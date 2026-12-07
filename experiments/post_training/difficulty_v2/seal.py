@@ -47,7 +47,10 @@ def seal(
                 "imported_from": dict(receipt),
                 "cells": [cell.to_json(import_snapshot_id) for cell in cells],
             }
-            manifest["imported_from"]["created_at"] = receipt["created_at"].isoformat()
+            created_at = receipt["created_at"]
+            manifest["imported_from"]["created_at"] = (
+                created_at if isinstance(created_at, str) else created_at.isoformat()
+            )
         else:
             load_id = db.active_load(conn)
             sources = db.sources(conn, load_id)
