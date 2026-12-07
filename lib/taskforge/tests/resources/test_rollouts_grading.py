@@ -18,6 +18,8 @@ from rolloutengine.models import (
     TraceMode,
 )
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits, rollout_spec
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.machine import (
     ExecSetupFailed,
     ExitReason,
@@ -50,12 +52,11 @@ from taskforge.effects.issues import EnvironmentSetupFailed, OutputBudgetExhaust
 from taskforge.effects.log import EventLog
 from taskforge.harness.protocol import ToolResult as ToolReply
 from taskforge.harness.tools.grade import GradeTool
-from taskforge.lowering import GRADING_MACHINE, LoweringSettings, requirements, rollout_engine
+from taskforge.lowering import LoweringSettings, requirements, rollout_engine
 from taskforge.model.controls import Candidate
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
 from taskforge.resources.grading import GradeCandidate, GradingResource, candidate_turns, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, interruption, run_rollout
-from taskforge.resources.sandbox.factories import shellsim_factory
 from taskforge.stages.author import install_env
 
 
@@ -103,7 +104,7 @@ async def test_rollout_interruptions_select_retry_or_restart(operation: RolloutO
 
 async def test_grading_runs_real_engine_without_inference() -> None:
     spec = rollout_spec(arithmetic_task(), trace=TraceMode.MESSAGES)
-    engine = RolloutEngine({}, {"shell": ShellHarness(command_timeout=None)})
+    engine = RolloutEngine(ShellboxContext(), {"shell": ShellHarness(command_timeout=None)})
     grader = GradingResource(engine, "test-config")
     correct = await grader.grade(GradeCandidate(spec, Candidate("12")))
     incorrect = await grader.grade(GradeCandidate(spec, Candidate("9")))
@@ -241,9 +242,11 @@ print(int(staged.exists() and staged.read_text() == 'print(12)' and not Path('/w
         environment_requirements=requirements(image=None),
         output_paths=("/workspace/answer.py",),
     )
-    resource = GradingResource(rollout_engine({"shellsim": shellsim_factory()}, command_timeout=None), "test")
+    resource = GradingResource(
+        rollout_engine(ShellboxContext((ShellSimMachineFactory(),)), command_timeout=None), "test"
+    )
     ctx = Context(log=EventLog())
-    env = await ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, ctx.emit).create(
+    env = await ShellboxEnvFactory(ShellboxContext((ShellSimMachineFactory(),)), machine_runtime(), 5, ctx.emit).create(
         requirements(image=None)
     )
     try:
@@ -253,8 +256,8 @@ print(int(staged.exists() and staged.read_text() == 'print(12)' and not Path('/w
         await ctx.emit(WriteFile(PurePosixPath("/workspace/task.json"), task.model_dump_json().encode()))
         await ctx.emit(WriteFile(PurePosixPath("/workspace/answer.py"), b"print(12)"))
         await ctx.emit(WriteFile(PurePosixPath("/elsewhere/answer.py"), b"print(12)"))
-        settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
-        tool = GradeTool("/workspace/task.json", {"shellsim": shellsim_factory()}, settings)
+        settings = LoweringSettings(machine_runtime(), rollout_limits())
+        tool = GradeTool("/workspace/task.json", ShellboxContext((ShellSimMachineFactory(),)), settings)
         result = await tool(ctx, {"reply": "12", "files": [path]})
         await ctx.drain()
     finally:

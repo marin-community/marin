@@ -4,7 +4,15 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
+from shellbox.deployment import ShellboxConfig
+from skyrlrecipe.declared import shellbox_options
 from skyrlrecipe.rules import static_preference_pairs_requested
+
+
+def shellbox_configs(settings: Mapping[str, Any]) -> tuple[ShellboxConfig, ShellboxConfig]:
+    """Return training and evaluation deployments, applying overrides to evaluation."""
+    training, evaluation = shellbox_options(settings)
+    return ShellboxConfig.model_validate(training), ShellboxConfig.model_validate(evaluation)
 
 
 class BatchBuilder(StrEnum):

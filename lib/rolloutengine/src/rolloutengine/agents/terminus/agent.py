@@ -46,7 +46,7 @@ from rolloutengine.agents.terminus.tmux_session import (
     TmuxSession,
     encode_model_output,
 )
-from rolloutengine.harness.core import HarnessContext
+from rolloutengine.harness.core import HarnessContext, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import RolloutEnded
 
@@ -139,11 +139,12 @@ async def run_terminus(options: TerminusOptions, context: HarnessContext, comple
     """Run Terminus-2 on the task's instruction until it confirms completion, runs out of context, or the attempt ends.
 
     Raises:
-        ValueError: The task is not one user instruction, or it has no machine.
+        UnsupportedTask: The task is not one user instruction.
+        ValueError: The attempt has no task machine.
     """
     events = context.task.context.events
     if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
-        raise ValueError("Terminus requires one user instruction as the task context")
+        raise UnsupportedTask("Terminus requires one user instruction as the task context")
     if context.machine is None:
         raise ValueError("Terminus requires a task machine")
     session = TmuxSession(
