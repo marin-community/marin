@@ -141,20 +141,20 @@ def test_zero_first_gradient():
 
 
 def test_refresh_every_k():
-    from experiments.grug.fast_track.okls_kernel import cans_inv_sqrt
+    from experiments.grug.fast_track.okls_kernel import exact_inv_sqrt  # schedule, not root accuracy
     from experiments.grug.fast_track.okls_kernel.core import Factors, okls_update
 
     rows, m, n, k = 5, 6, 10, 3
     g0 = jax.random.normal(jax.random.key(0), (rows, m, n))
     f = Factors(*(jnp.zeros((rows, d, d)) for d in (m, n, m, n)))
     mom = jnp.zeros((rows, m, n))
-    kw = dict(beta1=B1, beta2=B2, eps=EPS, root=cans_inv_sqrt)
+    kw = dict(beta1=B1, beta2=B2, eps=EPS, root=exact_inv_sqrt)
     _, mom, f = okls_update(jnp.int32(1), g0, mom, f, **kw, refresh_every=k)  # warm start: warm roots kept
     for count in range(2, 8):
         g = jax.random.normal(jax.random.key(count), (rows, m, n))
         _, mom2, f2 = okls_update(jnp.int32(count), g, mom, f, **kw, refresh_every=k)
         for got, s, prev in ((f2.p_a, f2.s_a, f.p_a), (f2.p_b, f2.s_b, f.p_b)):
-            want = cans_inv_sqrt(s) if count % k == 0 else prev
+            want = exact_inv_sqrt(s) if count % k == 0 else prev
             np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-3, atol=1e-5, err_msg=str(count))
         assert not np.allclose(np.asarray(f2.s_a), np.asarray(f.s_a))  # the factors update every step
         mom, f = mom2, f2
