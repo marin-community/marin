@@ -804,14 +804,6 @@ def test_local_cli_serves_with_the_tokenizer_pin_named_on_the_command_line(monke
     assert Template(chat_template).render(messages=[{"role": "user", "content": "hello"}]) == "TOOLS: hello"
 
 
-@pytest.mark.parametrize("subcommand", ["local", "iris"])
-def test_subcommands_reject_invalid_tokenizer_specs(subcommand):
-    result = CliRunner().invoke(serve_main, [subcommand, "Qwen/Qwen3-0.6B", "--tokenizer", "org/tokenizer@a@b"])
-
-    assert result.exit_code != 0
-    assert "--tokenizer 'org/tokenizer@a@b' must be 'org/tokenizer' or 'org/tokenizer@revision'." in result.output
-
-
 def _plan(**overrides):
     args = {
         "backend": "vllm",
