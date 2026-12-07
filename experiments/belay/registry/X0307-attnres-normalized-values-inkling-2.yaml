@@ -4,7 +4,7 @@ name: AttnRes normalized values (Inkling 2)
 category: Depth connections
 summary: This idea was drafted by a research harness; its reasoning and sources are below.
 source: intake
-status: running
+status: done
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7472951883
@@ -46,6 +46,13 @@ trials:
     attn_res_normalize_values: 'true'
   commit: 92bd4cef3c
   priority: interactive
+  loss:
+  - 3.0246
+  delta:
+  - -0.0062
+  steps: 3028
+  baseline: belay-X0307-control 3.0308 (same commit, seed 0)
+  step_time_change: +1%
 potential:
   score: 6
   rationale: −0.0091 at equal data (speedrun); equal-time run pending; ladder and MFU not run → 6
