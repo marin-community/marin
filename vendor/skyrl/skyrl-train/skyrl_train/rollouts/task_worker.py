@@ -223,12 +223,18 @@ async def _model_turn(
 
 
 _ERROR_STOP_REASON = "error"
+FAILURE_MESSAGE_CHARS = 2_000
 
 
 def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupted) -> tuple[str, dict[str, object]]:
     """Map the interruption to a stable exception type and structured diagnostics."""
     exception_type = type(error).__name__
-    diagnostics: dict[str, object] = {TIMED_OUT_DIAGNOSTIC: isinstance(error, TimeoutError)}
+    cause = error.__cause__ if isinstance(error, MachineOperationFailed) and error.__cause__ is not None else error
+    diagnostics: dict[str, object] = {
+        TIMED_OUT_DIAGNOSTIC: isinstance(error, TimeoutError),
+        # Setup errors end with the exit result after the potentially long script.
+        "error": redact_string(str(cause))[-FAILURE_MESSAGE_CHARS:],
+    }
     if isinstance(error, MachineSetupError):
         diagnostics.update(
             setup_exit_code=error.exit_code,
@@ -334,10 +340,8 @@ def _failed_rollout(
     if grade.status == Outcome.UNAVAILABLE and interruption.operation != RolloutOperation.GRADE and rollout.steps:
         grade = fold_grades([step.transition.grade for step in rollout.steps if step.transition.grade is not None])
     grade = replace(grade, diagnostics={**interruption.grade.diagnostics, **grade.diagnostics})
-    detail = exception_type
-    if isinstance(error, MachineOperationFailed) and error.__cause__ is not None:
-        cause = error.__cause__
-        detail = f"{exception_type} ({type(cause).__name__}: {redact_string(str(cause))})"
+    cause_type = failure.cause_type or type(error).__name__
+    detail = f"{exception_type} ({cause_type}: {failure.diagnostics['error']})"
     logger.warning("Task {} interrupted during {}: {}", task.id, interruption.operation, detail)
     return replace(
         rollout,

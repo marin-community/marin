@@ -5,13 +5,17 @@
 
 from collections.abc import Sequence
 from dataclasses import replace
+from io import StringIO
 from typing import Any
 
 import pytest
+from loguru import logger
 from finestore.rl.run_records import iter_evaluation_traces
 from omegaconf import OmegaConf
 from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, RetryDisposition
 from rolloutengine.models import GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
+from rolloutengine.machines import MachineSetupError
+from shellbox.machine import ExitReason, Result
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.metric_names import MASKED_TIMEOUT_FRACTION_METRIC
 from skyrl_train.rollouts.task_projections import (
@@ -41,6 +45,50 @@ from skyrl_train.task_inputs import TrajectoryMetadata
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
+
+
+@pytest.mark.parametrize(
+    "error, expected_message",
+    [
+        (
+            RuntimeError("Snapshot size (5.84GB) exceeds maximum allowed size of 5GB"),
+            "Snapshot size (5.84GB) exceeds maximum allowed size of 5GB",
+        ),
+        (
+            MachineSetupError(
+                "set -euo pipefail\n" + "# long setup\n" * 400,
+                Result(2, b"", b"sh: 1: set: Illegal option -o pipefail", False, False, ExitReason.EXITED),
+            ),
+            "sh: 1: set: Illegal option -o pipefail",
+        ),
+    ],
+)
+def test_start_failure_message_survives_classification_and_is_logged(error, expected_message):
+    interruption = GradedRolloutInterrupted(
+        Rollout("start-failure", (), "error"), RolloutOperation.START, GradeResult(Outcome.UNAVAILABLE, None)
+    )
+    interruption.__cause__ = error
+    rollout = TrainingRollout(
+        task_id="fixture",
+        messages=(),
+        prompt_token_ids=(),
+        response_token_ids=(),
+        loss_mask=(),
+        logprobs=None,
+        grade=interruption.grade,
+        stop_reason="error",
+    )
+    log = StringIO()
+    handler = logger.add(log, format="{message}")
+    try:
+        failed = _failed_rollout(interruption, lowered_task(text_task()), rollout)
+    finally:
+        logger.remove(handler)
+    assert failed.failure is not None
+    persisted = ErrorIdentity.model_validate_json(failed.failure.model_dump_json())
+    assert persisted.exception_type == "VerifierRuntimeError"
+    assert expected_message in persisted.diagnostics["error"]
+    assert expected_message in log.getvalue()
 
 
 @pytest.mark.parametrize("cause", [None, TimeoutError, PermissionError])
