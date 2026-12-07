@@ -1,0 +1,12 @@
+id: X0304
+slug: attnres-one-block-per-two-layers
+name: AttnRes one block per two layers
+category: Depth connections
+summary: 'Track: Ladder'
+source: intake
+status: approved
+track: competitive-d512
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7467978859
+  author: ClassicLarry
+  approved_by: ClassicLarry
