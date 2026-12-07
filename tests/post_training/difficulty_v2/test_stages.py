@@ -412,3 +412,13 @@ def test_partial_solver_publication_keeps_the_full_existing_seal(db, store, sour
         seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=2)
     with db.engine.connect() as conn:
         assert conn.execute(select(SEAL_LOADS.c.snapshot_id)).scalar_one() == first["snapshot_id"]
+
+
+def test_read_tasks_filters_to_requested_panel_keys_while_verifying_population(db, store, source):
+    panel = sample_panel(db, store, sample_size=1)[0]
+    wanted = {format_task_key(ref.source_id, ref.task_id) for ref in panel.task_keys}
+    subset = read_tasks(store, source, only_task_keys=wanted)
+    assert set(subset) == wanted
+    assert subset[next(iter(wanted))].id == panel.task_keys[0].task_id
+    with pytest.raises(ValueError, match="Final task count differs"):
+        read_tasks(store, replace(source, task_count=source.task_count + 1), only_task_keys=wanted)

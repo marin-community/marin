@@ -3,9 +3,13 @@
 
 """D1: select pinned, reproducible panels from the active Atlas population."""
 
+import io
+import json
 from collections import defaultdict
+from collections.abc import Collection, Iterator
 from itertools import zip_longest
 
+import pyarrow.parquet as pq
 from sqlalchemy import select
 from taskcompendium.evaluation.corpus import TaskRow
 from taskcompendium.evaluation.selection import _candidate_rows
@@ -15,24 +19,51 @@ from taskcompendium.models import TaskSpec, task_subset
 from taskcompendium.task_key import format_task_key, parse_task_key
 
 from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY
-from experiments.post_training.atlas_v2.models import TaskSpec as AtlasTask
 from experiments.post_training.atlas_v2.storage import ObjectStore
 from experiments.post_training.difficulty_v2.db import PANELS, DifficultyDb
 from experiments.post_training.difficulty_v2.models import Panel, SourcePin
 
+_PARQUET_BATCH_SIZE = 64
 
-def read_tasks(store: ObjectStore, source: SourcePin) -> dict[str, TaskSpec]:
+
+def _iter_verified_rows(store: ObjectStore, source: SourcePin) -> Iterator[tuple[str, str]]:
+    """Stream verified (task_id, grader_config_json) pairs without materializing the full table."""
+    data = store.read_bytes_verified(source.tasks_uri, source.tasks_sha256)
+    parquet_file = pq.ParquetFile(io.BytesIO(data))
+    for batch in parquet_file.iter_batches(batch_size=_PARQUET_BATCH_SIZE, columns=["task_id", "grader_config_json"]):
+        task_ids = batch.column("task_id").to_pylist()
+        configs = batch.column("grader_config_json").to_pylist()
+        for task_id, config_json in zip(task_ids, configs, strict=True):
+            yield str(task_id), str(config_json or "{}")
+
+
+def _decode_task(source_id: str, task_id: str, config_json: str) -> TaskSpec:
+    grader_config = json.loads(config_json)
+    task = TaskSpec.model_validate(grader_config[TASKCOMPENDIUM_SPEC_KEY])
+    if task_id != task.id:
+        raise ValueError(f"Inconsistent or duplicate task identity: {format_task_key(source_id, task_id)}")
+    return task
+
+
+def read_tasks(
+    store: ObjectStore,
+    source: SourcePin,
+    *,
+    only_task_keys: Collection[str] | None = None,
+) -> dict[str, TaskSpec]:
     """Verify the pinned parquet and decode Atlas v2's canonical TaskCompendium payloads."""
-    rows = store.read_parquet_verified(source.tasks_uri, source.tasks_sha256)
+    wanted = set(only_task_keys) if only_task_keys is not None else None
+    seen: set[str] = set()
     tasks: dict[str, TaskSpec] = {}
-    for row in rows:
-        projected = AtlasTask.from_row(row)
-        task = TaskSpec.model_validate(projected.grader_config[TASKCOMPENDIUM_SPEC_KEY])
-        key = format_task_key(source.source_id, projected.task_id)
-        if projected.task_id != task.id or key in tasks:
+    for task_id, config_json in _iter_verified_rows(store, source):
+        key = format_task_key(source.source_id, task_id)
+        if key in seen:
             raise ValueError(f"Inconsistent or duplicate task identity: {key}")
-        tasks[key] = task
-    if len(tasks) != source.task_count:
+        seen.add(key)
+        if wanted is not None and key not in wanted:
+            continue
+        tasks[key] = _decode_task(source.source_id, task_id, config_json)
+    if len(seen) != source.task_count:
         raise ValueError("Final task count differs from the pinned Atlas population")
     return tasks
 
@@ -60,10 +91,17 @@ def sample_panel(db: DifficultyDb, store: ObjectStore, *, sample_size: int = 100
         if identifier in existing:
             result.append(db.panel(identifier))
             continue
-        tasks = read_tasks(store, source)
+        seen: set[str] = set()
         subsets: dict[str, list[TaskRow]] = defaultdict(list)
-        for key, task in tasks.items():
+        for task_id, config_json in _iter_verified_rows(store, source):
+            key = format_task_key(source.source_id, task_id)
+            if key in seen:
+                raise ValueError(f"Inconsistent or duplicate task identity: {key}")
+            seen.add(key)
+            task = _decode_task(source.source_id, task_id, config_json)
             subsets[task_subset(task)].append(TaskRow(key, f"{seed}:{key}", task.tags, task.labels, 0, 0))
+        if len(seen) != source.task_count:
+            raise ValueError("Final task count differs from the pinned Atlas population")
         cohorts = [
             _candidate_rows(subsets[name], CohortPolicy(order=CohortOrder.SHUFFLED), 1) for name in sorted(subsets)
         ]

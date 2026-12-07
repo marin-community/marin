@@ -13,6 +13,7 @@ from typing import Any
 from iris.cluster.client.job_info import JobInfo, get_job_info
 from marin.inference.openai_chat import OpenAIChatClient
 from shellbox.deployment import ShellboxConfig
+from taskcompendium.task_key import format_task_key
 from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
@@ -98,7 +99,11 @@ def trial_command(db: DifficultyDb, args: argparse.Namespace, config: SolverConf
         store,
         panel_id=panel.panel_id,
         config=config,
-        tasks=read_tasks(store, source),
+        tasks=read_tasks(
+            store,
+            source,
+            only_task_keys={format_task_key(ref.source_id, ref.task_id) for ref in panel.task_keys},
+        ),
         client=OpenAIChatClient(args.base_url, os.environ[args.token_env], args.timeout),
         deployment=ShellboxConfig.model_validate_json(args.shellbox_config.read_text()),
         trace_root=args.trace_root,
