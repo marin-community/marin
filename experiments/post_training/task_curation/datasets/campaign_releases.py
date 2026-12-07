@@ -20,6 +20,7 @@ to execute tasks from the screened public release alone.
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -33,11 +34,21 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
+from rigging.filesystem.storage_path import StoragePath, prefix_join
+from taskcompendium.models import TaskSpec
 
+from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
+from experiments.post_training.task_curation.prebuilt import (
+    CohortSource,
+    PrebuiltCohort,
+    StorageCohort,
+    canonical_prebuilt_pipeline,
+    import_canonical_prebuilt,
+    import_prebuilt,
+)
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -55,6 +66,10 @@ MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-
 MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 MATHTIR_DEDUP_ROWS = 1501
 CAMPAIGN_RELEASE_BUILD_PATH = "Campaign Release"
+ATLAS_QC_DROP_ROOT = "marin-us-east-02a/marin/rl-data/atlas/qc_drop"
+ATLAS_QC_EVIDENCE_ROOT = "marin-us-east-02a/marin/rl-data/atlas/qc"
+_ATLAS_GRADER_CONFIG_COLUMN = "grader_config_json"
+_ATLAS_TASK_SPEC_KEY = "taskcompendium_spec"
 
 STAGE3_IMAGE_CAVEAT = (
     "Container image material is host-local and excluded from the screened release, so this "
@@ -64,6 +79,15 @@ QUALIFICATION_IS_NOT_ADMISSION = (
     "Campaign qualification is not curation admission: use the release's own admission "
     "manifest rather than treating archived rows as approved training examples."
 )
+
+
+def read_atlas_row(row: dict) -> tuple[TaskSpec, str]:
+    """Decode an Atlas QC-drop row, whose task spec sits inside its grader envelope."""
+    envelope = json.loads(row[_ATLAS_GRADER_CONFIG_COLUMN])
+    return TaskSpec.model_validate(envelope[_ATLAS_TASK_SPEC_KEY]), row["task_id"]
+
+
+atlas_canonical_pipeline = canonical_prebuilt_pipeline(read_atlas_row)
 
 
 def _public_release(release: str, revision: str) -> SourceReference:
@@ -122,32 +146,35 @@ class _LockGraderEvidence:
 
 
 def _rebuilt_cohort(
-    config: PrebuiltCohort,
+    config: CohortSource,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[CohortSource]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
     return _cohort(import_prebuilt, config, info, lock_grader=lock_grader)
 
 
 def _canonical_cohort(
-    config: PrebuiltCohort,
+    config: CohortSource,
     info: SourceInfo,
     *,
+    pipeline: Callable[[RlDataSource[CohortSource], PipelineOptions], ArtifactStep[CampaignArtifact]] = (
+        import_canonical_prebuilt
+    ),
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[CohortSource]:
     """A cohort published as canonical task specs rather than lowered envelopes."""
-    return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
+    return _cohort(pipeline, config, info, lock_grader=lock_grader)
 
 
 def _cohort(
-    pipeline: Callable[[RlDataSource[PrebuiltCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
-    config: PrebuiltCohort,
+    pipeline: Callable[[RlDataSource[CohortSource], PipelineOptions], ArtifactStep[CampaignArtifact]],
+    config: CohortSource,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[CohortSource]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
     rows = config.expected_rows
     if lock_grader is not None:
@@ -184,6 +211,10 @@ def sources() -> list[RlDataSource]:
         MATHTIR_DEDUP_REVISION,
         huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
     )
+    atlas_cohort = "tasktrove-laion__exp_rpt_crosscodeeval-java-v3"
+    atlas_repo = str(StoragePath(ATLAS_QC_DROP_ROOT) / atlas_cohort)
+    atlas_release = "2d1bbb38-0c7a-4d1b-b833-d63a79211cdb"
+    atlas_qc_sample = "9abd49aa-c4fd-4301-a45b-a37c1cfd7627"
     return [
         RlDataSource(
             info=SourceInfo(
@@ -1251,18 +1282,15 @@ def sources() -> list[RlDataSource]:
             ),
         ),
         _canonical_cohort(
-            config=PrebuiltCohort(
-                name="tasktrove-laion__exp_rpt_crosscodeeval-java-v3",
+            config=StorageCohort(
+                name=atlas_cohort,
                 version="2026.12.07.1",
-                repo="marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__exp_rpt_crosscodeeval-java-v3",
-                revision="sha256:860072d0da8353594ed399cd472407cd2532a6a4e982e374319a77e58effd6e2",
+                repo=atlas_repo,
+                sha256="860072d0da8353594ed399cd472407cd2532a6a4e982e374319a77e58effd6e2",
                 expected_rows=2126,
-                url=(
-                    "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
-                    "tasktrove-laion__exp_rpt_crosscodeeval-java-v3/"
-                    "2d1bbb38-0c7a-4d1b-b833-d63a79211cdb/tasks.parquet"
-                ),
+                url=prefix_join(str(StoragePath(f"s3://{atlas_repo}") / atlas_release), TASKS_FILENAME),
             ),
+            pipeline=atlas_canonical_pipeline,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__exp_rpt_crosscodeeval-java-v3",
@@ -1281,10 +1309,11 @@ def sources() -> list[RlDataSource]:
                         "6 unknown, 0 bad (issue_rate=0.070)."
                     ),
                     reviewed=100,
-                    evidence_url=(
-                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
-                        "tasktrove-laion__exp_rpt_crosscodeeval-java-v3/sample/"
-                        "9abd49aa-c4fd-4301-a45b-a37c1cfd7627.parquet"
+                    evidence_url=str(
+                        StoragePath(f"s3://{ATLAS_QC_EVIDENCE_ROOT}")
+                        / atlas_cohort
+                        / "sample"
+                        / f"{atlas_qc_sample}.parquet"
                     ),
                 ),
                 daytona_snapshot_count=1,
