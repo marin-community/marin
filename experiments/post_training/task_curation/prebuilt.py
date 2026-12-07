@@ -90,10 +90,11 @@ class PrebuiltCohort:
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
 
-# Atlas v2 qc-drop rows: at 031a5471db on the unmerged benfeuer/atlas-v2-core branch (PR #12948),
-# experiments/post_training/atlas_v2/enrichment/qc_drop.py prunes defective tasks and rewrites
-# tasks.parquet, and stages/qc_review.py produces the Sample QC panels. Each row records its
-# TaskSpec under ``grader_config_json``. Import both from atlas_v2.models once #12948 lands.
+# Atlas v2 owns the qc-drop row schema read here: experiments/post_training/atlas_v2/enrichment/qc_drop.py
+# prunes defective tasks and republishes the cohort's tasks.parquet, and stages/qc_review.py produces
+# the Sample QC panels. Those modules are in PR #12948, so this importer duplicates three column names
+# until atlas_v2.models exports them.
+_ATLAS_TASK_ID_COLUMN = "task_id"
 _ATLAS_GRADER_CONFIG_COLUMN = "grader_config_json"
 _ATLAS_TASK_SPEC_KEY = "taskcompendium_spec"
 
@@ -106,8 +107,8 @@ def _sha256_digest(revision: str) -> str | None:
     return digest
 
 
-def _download_cohort(config: PrebuiltCohort) -> Path:
-    """Download the cohort and verify a direct-URL cohort against its recorded digest."""
+def _download_cohort(config: PrebuiltCohort, directory: Path) -> Path:
+    """Download the cohort into ``directory`` and verify a direct-URL cohort against its digest."""
     if config.url is None:
         return Path(
             hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
@@ -115,16 +116,14 @@ def _download_cohort(config: PrebuiltCohort) -> Path:
     expected = _sha256_digest(config.revision)
     assert expected is not None  # PrebuiltCohort refuses a URL cohort without a digest
     fs, path = url_to_fs(config.url)
-    with tempfile.NamedTemporaryFile(prefix="prebuilt-cohort-", suffix=".parquet", delete=False) as tmp:
-        local = Path(tmp.name)
-        hasher = hashlib.sha256()
-        with fs.open(path, "rb") as source:
-            while chunk := source.read(4 * 1024 * 1024):
-                hasher.update(chunk)
-                tmp.write(chunk)
+    local = directory / TASKS_FILENAME
+    hasher = hashlib.sha256()
+    with fs.open(path, "rb") as source, local.open("wb") as sink:
+        while chunk := source.read(4 * 1024 * 1024):
+            hasher.update(chunk)
+            sink.write(chunk)
     actual = hasher.hexdigest()
     if actual != expected:
-        local.unlink(missing_ok=True)
         raise ValueError(f"{config.url} sha256 mismatch: expected {expected}, got {actual}")
     return local
 
@@ -139,8 +138,17 @@ def _canonical_task_from_row(row: dict) -> TaskSpec:
     return task
 
 
+def _atlas_task_id(row: dict) -> str:
+    """The upstream ``task_id`` an Atlas qc-drop row records."""
+    task_id = row.get(_ATLAS_TASK_ID_COLUMN)
+    if not task_id:
+        raise ValueError("Atlas qc-drop row records no task_id")
+    return str(task_id)
+
+
 def _atlas_task_from_row(row: dict) -> TaskSpec:
     """The task spec an Atlas qc-drop row records under ``grader_config_json``."""
+    _atlas_task_id(row)
     return TaskSpec.model_validate(json.loads(row[_ATLAS_GRADER_CONFIG_COLUMN])[_ATLAS_TASK_SPEC_KEY])
 
 
@@ -152,12 +160,13 @@ def _row_path(row: dict) -> str:
     return str(path)
 
 
-def _validate_canonical_rows(config: PrebuiltCohort, local: Path) -> None:
-    """Validate a canonical cohort's rows, which carry both their task spec and its hash."""
+def _validated_cohort(config: PrebuiltCohort, directory: Path, task_from_row: Callable[[dict], TaskSpec]) -> str:
+    """Download a cohort, validate every row, and return the local path."""
+    local = _download_cohort(config, directory)
     seen = set()
     for batch in pq.ParquetFile(local).iter_batches(batch_size=32):
         for row in batch.to_pylist():
-            task = _canonical_task_from_row(row)
+            task = task_from_row(row)
             if task.id in seen:
                 raise ValueError(f"Duplicate published task: {task.id}")
             seen.add(task.id)
@@ -166,32 +175,37 @@ def _validate_canonical_rows(config: PrebuiltCohort, local: Path) -> None:
                 raise ValueError(f"{task.id}: {reason}")
     if len(seen) != config.expected_rows:
         raise ValueError(f"{config.repo}@{config.revision} has {len(seen)} rows, expected {config.expected_rows}")
+    return str(local)
 
 
-def _validate_atlas_rows(config: PrebuiltCohort, local: Path) -> None:
-    """Validate an Atlas cohort's rows, which name their upstream ``task_id``."""
-    seen = set()
-    for batch in pq.ParquetFile(local).iter_batches(batch_size=32):
-        for row in batch.to_pylist():
-            task = _atlas_task_from_row(row)
-            if not row.get("task_id"):
-                raise ValueError(f"Atlas row records no task_id: {task.id}")
-            if task.id in seen:
-                raise ValueError(f"Duplicate published task: {task.id}")
-            seen.add(task.id)
-            reason = missing_environment(task)
-            if reason is not None:
-                raise ValueError(f"{task.id}: {reason}")
-    if len(seen) != config.expected_rows:
-        raise ValueError(f"{config.repo}@{config.revision} has {len(seen)} rows, expected {config.expected_rows}")
+def canonical_cohort(config: PrebuiltCohort, directory: Path) -> str:
+    """Download a cohort published as canonical task specs, validating every row.
+
+    Rows carrying data this schema never defined fail validation; only their sibling-publisher
+    explicit nulls are dropped by the schema upgrade. A cohort whose size differs from the recorded
+    count fails here: admitting it would put tasks into training the published cohort never held.
+    """
+    return _validated_cohort(config, directory, _canonical_task_from_row)
 
 
-def _validate_lowered_rows(config: PrebuiltCohort, local: Path) -> None:
-    """Validate a lowered cohort's rows, each a task spec plus its machine shapes."""
+def atlas_cohort(config: PrebuiltCohort, directory: Path) -> str:
+    """Download a cohort published as Atlas qc-drop rows, validating every row."""
+    return _validated_cohort(config, directory, _atlas_task_from_row)
+
+
+def import_cohort(config: PrebuiltCohort, directory: Path) -> str:
+    """Download the pinned cohort, validate every row, and return the local path.
+
+    A row without a usable environment, or a cohort whose size differs from the
+    recorded count, fails here: admitting it would put tasks into training that the
+    published cohort never qualified.
+    """
+    local = _download_cohort(config, directory)
     rows = pq.read_table(local).to_pylist()
     if len(rows) != config.expected_rows:
         raise ValueError(f"{config.repo}@{config.revision} has {len(rows)} rows, expected {config.expected_rows}")
     for row in rows:
+        # A lowered row is the rollout envelope: the task spec plus its machine shapes.
         envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
         lowered = LoweredSpec.from_document(envelope)
         if not envelope.get("runtime"):
@@ -199,43 +213,7 @@ def _validate_lowered_rows(config: PrebuiltCohort, local: Path) -> None:
         reason = missing_environment(lowered.task)
         if reason is not None:
             raise ValueError(f"{row['path']}: {reason}")
-
-
-def _validated_download(config: PrebuiltCohort, validate: Callable[[PrebuiltCohort, Path], None]) -> str:
-    """Download a cohort, validate it, and remove a failed direct-URL download."""
-    local = _download_cohort(config)
-    try:
-        validate(config, local)
-    except BaseException:
-        if config.url is not None:
-            local.unlink(missing_ok=True)
-        raise
     return str(local)
-
-
-def canonical_cohort(config: PrebuiltCohort) -> str:
-    """Download a cohort published as canonical task specs, validating every row.
-
-    Rows carrying data this schema never defined fail validation; only their sibling-publisher
-    explicit nulls are dropped by the schema upgrade. A cohort whose size differs from the recorded
-    count fails here: admitting it would put tasks into training the published cohort never held.
-    """
-    return _validated_download(config, _validate_canonical_rows)
-
-
-def atlas_cohort(config: PrebuiltCohort) -> str:
-    """Download a cohort published as Atlas qc-drop rows, validating every row."""
-    return _validated_download(config, _validate_atlas_rows)
-
-
-def import_cohort(config: PrebuiltCohort) -> str:
-    """Download the pinned cohort, validate every row, and return the local path.
-
-    A row without a usable environment, or a cohort whose size differs from the
-    recorded count, fails here: admitting it would put tasks into training that the
-    published cohort never qualified.
-    """
-    return _validated_download(config, _validate_lowered_rows)
 
 
 @dataclass(frozen=True)
@@ -261,7 +239,7 @@ def _canonical_rows(local: Path) -> list[tuple[TaskSpec, str]]:
 
 def _atlas_rows(local: Path) -> list[tuple[TaskSpec, str]]:
     """The Atlas qc-drop tasks, keyed by the upstream ``task_id`` each row records."""
-    return [(_atlas_task_from_row(row), str(row["task_id"])) for row in _table_rows(local)]
+    return [(_atlas_task_from_row(row), _atlas_task_id(row)) for row in _table_rows(local)]
 
 
 def _table_rows(local: Path) -> list[dict]:
@@ -290,7 +268,7 @@ def import_atlas_prebuilt(
 def _prebuilt_artifact(
     source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
-    import_cohort_rows: Callable[[PrebuiltCohort], str],
+    import_cohort_rows: Callable[[PrebuiltCohort, Path], str],
     read_rows: Callable[[Path], list[tuple[TaskSpec, str]]],
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the published cohort back and admit its tasks."""
@@ -305,8 +283,8 @@ def _prebuilt_artifact(
         return PrebuiltImport(context.output_path, config, options.mode, read_rows)
 
     def run(invocation: PrebuiltImport) -> CampaignArtifact:
-        local = Path(import_cohort_rows(invocation.cohort))
-        try:
+        with tempfile.TemporaryDirectory(prefix="prebuilt-cohort-") as scratch:
+            local = Path(import_cohort_rows(invocation.cohort, Path(scratch)))
             destination = StoragePath(invocation.output_path)
             destination.mkdirs(exist_ok=True)
             tasks_path = destination / TASKS_FILENAME
@@ -342,9 +320,6 @@ def _prebuilt_artifact(
                     stages=("download", "validate"),
                 ),
             )
-        finally:
-            if invocation.cohort.url is not None:
-                local.unlink(missing_ok=True)
 
     return ArtifactStep(
         name=config.name,

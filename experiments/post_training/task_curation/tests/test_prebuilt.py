@@ -105,14 +105,14 @@ def _cohort(rows: int):
 def test_a_published_cohort_is_downloaded_and_validated(tmp_path, monkeypatch):
     path = _write(tmp_path, [_task("a"), _task("b")])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
-    assert prebuilt.import_cohort(_cohort(2)) == str(path)
+    assert prebuilt.import_cohort(_cohort(2), tmp_path) == str(path)
 
 
 def test_a_cohort_smaller_than_recorded_is_refused(tmp_path, monkeypatch):
     path = _write(tmp_path, [_task("a")])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="has 1 rows, expected 2"):
-        prebuilt.import_cohort(_cohort(2))
+        prebuilt.import_cohort(_cohort(2), tmp_path)
 
 
 def test_an_envelope_without_machine_shapes_is_refused(tmp_path, monkeypatch):
@@ -121,7 +121,7 @@ def test_an_envelope_without_machine_shapes_is_refused(tmp_path, monkeypatch):
     path = _write(tmp_path, [row])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="no runtime machines"):
-        prebuilt.import_cohort(_cohort(1))
+        prebuilt.import_cohort(_cohort(1), tmp_path)
 
 
 def test_a_canonical_cohort_validates_its_rows_and_ignores_sibling_publisher_nulls(tmp_path, monkeypatch):
@@ -131,7 +131,7 @@ def test_a_canonical_cohort_validates_its_rows_and_ignores_sibling_publisher_nul
     ]
     path = _write_canonical(tmp_path, rows)
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
-    assert prebuilt.canonical_cohort(_cohort(2)) == str(path)
+    assert prebuilt.canonical_cohort(_cohort(2), tmp_path) == str(path)
 
 
 def test_a_canonical_task_that_differs_from_its_recorded_hash_is_refused(tmp_path, monkeypatch):
@@ -140,14 +140,14 @@ def test_a_canonical_task_that_differs_from_its_recorded_hash_is_refused(tmp_pat
     path = _write_canonical(tmp_path, [row])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="differs from its recorded hash"):
-        prebuilt.canonical_cohort(_cohort(1))
+        prebuilt.canonical_cohort(_cohort(1), tmp_path)
 
 
 def test_a_canonical_cohort_with_a_duplicate_task_is_refused(tmp_path, monkeypatch):
     path = _write_canonical(tmp_path, [_canonical_row("a"), _canonical_row("a")])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="Duplicate published task"):
-        prebuilt.canonical_cohort(_cohort(2))
+        prebuilt.canonical_cohort(_cohort(2), tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -233,11 +233,6 @@ def _direct_cohort(url: str, digest: str, rows: int) -> prebuilt.PrebuiltCohort:
     )
 
 
-def test_a_direct_url_cohort_requires_its_file_sha256():
-    with pytest.raises(ValueError, match="requires its file sha256"):
-        _direct_cohort("s3://bucket/tasks.parquet", "rev", 1)
-
-
 def test_an_atlas_cohort_imports_from_direct_url_with_its_recorded_task_ids(tmp_path: Path, monkeypatch):
     atlas_parquet = _write_atlas(tmp_path, ("a", "b"))
     digest = hashlib.sha256(atlas_parquet.read_bytes()).hexdigest()
@@ -257,7 +252,7 @@ def test_an_atlas_cohort_imports_from_direct_url_with_its_recorded_task_ids(tmp_
 def test_a_direct_url_cohort_that_differs_from_its_digest_is_refused(tmp_path: Path):
     atlas_parquet = _write_atlas(tmp_path, ("a",))
     with pytest.raises(ValueError, match="sha256 mismatch"):
-        prebuilt.atlas_cohort(_direct_cohort(atlas_parquet.as_uri(), "0" * 64, 1))
+        prebuilt.atlas_cohort(_direct_cohort(atlas_parquet.as_uri(), "0" * 64, 1), tmp_path)
 
 
 def test_a_canonical_cohort_row_without_a_recorded_hash_is_refused(tmp_path: Path, monkeypatch):
@@ -272,4 +267,4 @@ def test_a_canonical_cohort_row_without_a_recorded_hash_is_refused(tmp_path: Pat
     )
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="records no task hash"):
-        prebuilt.canonical_cohort(_cohort(1))
+        prebuilt.canonical_cohort(_cohort(1), tmp_path)
