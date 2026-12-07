@@ -41,7 +41,8 @@ trials:
   batch: X0309
   date: '2026-12-07'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0309
-  wandb: []
+  wandb:
+  - belay-X0309-seed0-t
   settings:
     bigram_sparse_rows: '2097152'
     bigram_sparse_host_update: 'true'
