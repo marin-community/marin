@@ -350,11 +350,13 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
             is_ctrl = rid == ctrl
             if c and c["train"]:
                 s = np.array([t[0] for t in c["train"]])
-                l = roll([t[2] for t in c["train"]], W)
-                ntot = (b["train"][-1][0] + 1) if (b and b["train"]) else (s.max() + 1)
-                xx = s / ntot if by_fraction else s
-                # missing steps (a restart's dropped range, a fenced stretch) stay a visible hole, not a straight line
+                # missing steps (a restart's dropped range, a fenced stretch) split the curve: each stretch is
+                # smoothed on its own (a window across a hole mixes two points of training) and drawn with a gap
+                raw = np.array([t[2] for t in c["train"]], float)
                 cut = np.where(np.diff(s) > 50)[0] + 1
+                l = np.concatenate([roll(seg, W) for seg in np.split(raw, cut)])
+                ntot = c.get("steps") or (s.max() + 1)  # each run's own planned length: a running run ends before 1
+                xx = s / ntot if by_fraction else s
                 if len(cut):
                     xx = np.insert(xx.astype(float), cut, np.nan); l = np.insert(l, cut, np.nan)
                 # controls: thick and faded (dashes vanish on dense noisy curves); candidates: thin and solid on top
@@ -362,7 +364,7 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
                         zorder=1 if is_ctrl else 3, label=nm + (" (control)" if is_ctrl else ""))
     # Arms restarted into their old W&B run are read from the finishing attempt only (operator 19:45): the steps an
     # abandoned attempt left in W&B are dropped (wbread.spliced_ranges), and the control's restart point is marked.
-    sw = sorted({(hi, (b["train"][-1][0] + 1) if b and b["train"] else None) for ctl in {p[1] for p in pairs}
+    sw = sorted({(hi, b.get("steps") or ((b["train"][-1][0] + 1) if b["train"] else None)) for ctl in {p[1] for p in pairs}
                  for b in [R(ctl)] if b and not b.get("filled") for lo, hi in wb.wbread.spliced_ranges(ctl) if lo == 0})
     for k, (x, ntot) in enumerate(sw):
         if by_fraction and not ntot:
