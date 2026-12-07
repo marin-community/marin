@@ -14,6 +14,8 @@ from matplotlib.backends.backend_pdf import PdfPages
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wb
 from kernel_page import page_kernel  # noqa: E402  (OKLS kernel speed page)
+import discover  # noqa: E402  (new runs found in the campaign ledger)
+import fcntl  # noqa: E402
 
 import json  # noqa: E402
 
@@ -534,21 +536,70 @@ def page_ladder(pdf):
     pdf.savefig(fig); plt.close(fig)
 
 
+def listed_ids():
+    """Run ids already on a hand-made list (their plain names win over the automatic ones)."""
+    ids = {r for r, _ in OKLS_ARMS} | {OKLS_REF, OKLS_REF2} | {r for r, _, _ in CONTROLS}
+    for lst in [v for k, v in globals().items() if k.endswith("_PAIRS")]:  # every hand-made pair list
+        ids |= {p[0] for p in lst} | {p[1] for p in lst}
+    return ids
+
+
+def auto_pages(pdf, hand, title, fname, by_ladder_note, **kw):
+    """The hand-made pairs plus every newer run of the stream found in the ledger, one page per ladder and at most 8
+    candidates per page (a page never mixes ladders)."""
+    groups = {}
+    for p in hand:
+        groups.setdefault("8 blocks", []).append(p)
+    for lad, p in kw.pop("found"):
+        groups.setdefault(lad, []).append(p)
+    if not groups:
+        groups["8 blocks"] = []
+    n = 0
+    for lad in sorted(groups, key=lambda x: x != "8 blocks"):
+        ps = groups[lad]
+        chunks = [ps[i:i + 8] for i in range(0, len(ps), 8)] or [[]]
+        for j, chunk in enumerate(chunks):
+            suffix = f" ({j + 1}/{len(chunks)})" if len(chunks) > 1 else ""
+            name = fname if n == 0 else fname.replace(".png", f"-{n + 1}.png")
+            page_pairs(pdf, chunk, title + suffix, name, ladder=lad, note=by_ladder_note, **kw)
+            n += 1
+
+
+def found(stream=None, setting=None, device=None, exclude=None):
+    """[(ladder, pair)] for discovered candidates."""
+    lad = {a["rid"]: a["ladder"] for a in discover.arms()}
+    return [(lad[p[0]], p) for p in discover.pairs(CONTROLS, exclude or listed_ids(), stream=stream, setting=setting,
+                                                   device=device)]
+
+
 def main():
+    lock = open(OUT / ".build.lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)  # the 30-minute cron rebuild and the instrument agent never write at once
     H100 = ("Speedrun s408 on H100, 3030 steps (equal steps). Equal time is applied once each method's H100 step time is "
             "measured; a slower method then gets proportionally fewer steps.")
     with PdfPages(PDF) as pdf:
         page_status(pdf)                                                                       # 1
         page_okls(pdf)                                                                         # 2  OKLS 1/2
-        page_pairs(pdf, OKLS_V1_PAIRS, "OKLS 2/2 · OKLS on default v1 − default v1", "3-okls-vs-default.png",
-                   ylim=(-0.06, 0.12), note=H100, total_steps=3030)                            # 3  OKLS 2/2
-        page_kernel(pdf, OUT / "3k-okls-kernel-speed.png")                                    # 4  OKLS kernel speed
-        page_pairs(pdf, SPARROW_V1_PAIRS, "Sparrow 1/2 · default v1 + Sparrow − default v1 (H100)",
-                   "4-sparrow-vs-default.png", ylim=(-0.06, 0.06), note=H100, total_steps=3030)  # 4
-        page_pairs(pdf, SPARROW_PAIRS, "Sparrow 2/2 · TPU screens: with − without Sparrow", "5-sparrow-tpu.png",
-                   total_steps=3030, ylim=(-0.06, 0.06), note="Equal-step screens on TPU v4.")  # 5
-        page_pairs(pdf, DIR_V1_PAIRS, "Cheap directions · variant − default v1 (H100)", "6-directions-vs-default.png",
-                   ylim=(-0.06, 0.06), note=H100, total_steps=3030)                            # 6
+        auto_pages(pdf, OKLS_V1_PAIRS, "OKLS 2/2 · OKLS on default v1 − default v1", "3-okls-vs-default.png", H100,
+                   found=found("okls", "speedrun", "gpu"), ylim=(-0.06, 0.12), total_steps=3030)  # 3  OKLS 2/2
+        page_kernel(pdf, OUT / "3k-okls-kernel-speed.png", controls=CONTROLS)                                    # 4  OKLS kernel speed
+        auto_pages(pdf, SPARROW_V1_PAIRS, "Sparrow 1/2 · default v1 + Sparrow − default v1 (H100)",
+                   "4-sparrow-vs-default.png", H100, found=found("sparrow", "speedrun", "gpu"), ylim=(-0.06, 0.06),
+                   total_steps=3030)                                                           # 4
+        auto_pages(pdf, SPARROW_PAIRS, "Sparrow 2/2 · TPU screens: with − without Sparrow", "5-sparrow-tpu.png",
+                   "Equal-step screens on TPU v4.", found=found("sparrow", "speedrun", "tpu"), total_steps=3030,
+                   ylim=(-0.06, 0.06))                                                         # 5
+        auto_pages(pdf, DIR_V1_PAIRS, "Cheap directions · variant − default v1 (H100)", "6-directions-vs-default.png",
+                   H100, found=found("directions", "speedrun", "gpu"), ylim=(-0.06, 0.06), total_steps=3030)  # 6
+        lead = found("lead", "speedrun")
+        if lead:
+            auto_pages(pdf, [], "Lead's speedrun checks · variant − default v1", "6l-lead-vs-default.png", H100,
+                       found=lead, ylim=(-0.06, 0.06), total_steps=3030)
+        promo = [x for st in ("d512", "d768", "d1024", "d1280", "d1536") for x in found(setting=st)]
+        if promo:
+            auto_pages(pdf, [], "Promotions · candidate − default v1 at d512 and up", "6p-promotions.png",
+                       "Each candidate against default v1 at the same setting and seed; x = fraction of training.",
+                       found=promo, by_fraction=True, ylim=(-0.03, 0.03))
         page_pairs(pdf, COMBO_V1_PAIRS, "Combinations · stacked winners − default v1 (H100)", "6c-combinations.png",
                    ylim=(-0.06, 0.06), note=H100 + " The last three rows are the parts alone.", total_steps=3030)  # 6c
         page_pairs(pdf, AAE_PAIRS, "Ladder checks 1/2 · default v1 + embed LR ×4 − default v1", "7-aae.png",

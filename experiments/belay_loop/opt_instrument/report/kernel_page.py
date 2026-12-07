@@ -15,6 +15,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 import wb
+import discover
 
 BLUE, ORANGE, GRAY, GRID, LIGHT = "#1F77B4", "#FF7F0E", "#5F6368", "#B0B0B0", "#9AA0A6"
 TARGET = 5.0  # percent
@@ -30,7 +31,8 @@ KERNEL_FULL = [
     ("r14086", "r14007", "OKLS kernel bf16x3 roots/4 on default v1"),
 ]
 # okls_bench arms, oldest first
-KERNEL_BENCH = ["r14010", "r14053", "r14054"]  # r14044 was stopped (same split bug); r14054 is GB200
+# okls_bench arms are found in the ledger (discover.bench_arms): the latest finished one per hardware is shown case by
+# case, and each queued or running one as a single "waiting" row.
 SCOPES = [("okls_root", "inverse roots (CANS)", BLUE), ("okls_ema", "factor EMA", "#2CA02C"),
           ("okls_dir", "preconditioned direction", "#9467BD"), ("okls_warm", "warm start", "#8C564B"),
           ("other_okls", "other OKLS ops", "#17BECF"), ("muon_ns", "Muon Newton–Schulz", LIGHT), ("other", "other", "#DDDDDD")]
@@ -62,6 +64,9 @@ def pair_times(a, b):
 
 
 def cell_name(cell):
+    cell, _, ablate = cell.partition("!")
+    if ablate:
+        return cell_name(cell) + " without " + ablate.replace(",", ", ") + " (timing by difference)"
     if cell == "muon":
         return "Muon (default v1's update)"
     if cell == "okls":
@@ -94,7 +99,7 @@ def bench(rid):
     return "done", cells
 
 
-def page_kernel(pdf, out_png, default_rid="r14007", fallback_rid="r13914"):
+def page_kernel(pdf, out_png, default_rid="r14007", fallback_rid="r13914", controls=()):
     d, f = wb.run(default_rid), wb.run(fallback_rid)
     if d and d.get("step_time_s"):
         t_ref, ref_note = float(d["step_time_s"]), ""
@@ -103,14 +108,24 @@ def page_kernel(pdf, out_png, default_rid="r14007", fallback_rid="r13914"):
         t_ref = float(f["step_time_s"]) * (ra / rb) if f and f.get("step_time_s") and ra and rb else None
         ref_note = ", estimated while it runs"
     rows = []  # (group, label, overhead %, detail, status)
-    for okls, ctrl, name in KERNEL_FULL:
+    full = list(KERNEL_FULL)
+    known = {r for r, _, _ in full}
+    for rid, ctrl, label, _, _, _ in discover.pairs(controls, known, stream="okls", setting="speedrun", device="gpu"):
+        full.append((rid, ctrl, label.removeprefix("default v1 + ")))
+    for okls, ctrl, name in full:
         a, b = pair_times(wb.run(okls), wb.run(ctrl))
         if a and b:
             rows.append(("full", name, 100 * (a / b - 1), f"{1e3 * a:.0f} vs {1e3 * b:.0f} ms/step", "", okls))
         else:
             rows.append(("full", name, None, "", "waiting for the run to finish", okls))
     profiles = []
-    for rid in KERNEL_BENCH:
+    benches = discover.bench_arms()
+    latest = {}
+    for rid, status, dev in benches:
+        if status == "done" and (RUNS / rid / "result.json").exists():
+            latest[dev] = rid
+    pending = [(rid, status, dev) for rid, status, dev in benches if status in ("queued", "running", "submitted")]
+    for rid in sorted(latest.values()):
         state, cells = bench(rid)
         muon = next((r for c, r in cells if c == "muon" and r), None)
         hw = next((r.get("hardware") for c, r in cells if r), "H100") or "H100"
@@ -142,6 +157,10 @@ def page_kernel(pdf, out_png, default_rid="r14007", fallback_rid="r13914"):
             else:
                 rows.append((grp, lab, None, f"update {r['update_ms_median']:.1f} ms", "no Muon cell to compare", rid))
 
+    for rid, status, dev in pending:
+        _, cells = bench(rid)
+        rows.append(("bench" if dev == "h100" else "bench-other", f"next benchmark ({len(cells)} cases)", None, "",
+                     ("running" if status == "running" else f"waiting for {dev.upper()}"), rid))
     fig = plt.figure(figsize=(15, 7.2))
     a1 = fig.add_axes([0.25, 0.12, 0.43, 0.8]); a2 = fig.add_axes([0.76, 0.12, 0.22, 0.8])
     vals = [r[2] for r in rows if r[2] is not None]
