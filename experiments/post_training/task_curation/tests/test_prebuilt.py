@@ -6,7 +6,6 @@
 import hashlib
 import json
 import tempfile
-from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -178,10 +177,17 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     tmp_path, monkeypatch, mode, layout, rows, pipeline
 ):
     published = {"lowered": _write, "canonical": _write_canonical, "atlas": _write_atlas}[layout](tmp_path, rows)
-    cohort = _cohort(2)
+    cohort: prebuilt.CohortSource = _cohort(2)
     if layout == "atlas":
-        digest = hashlib.sha256(published.read_bytes()).hexdigest()
-        cohort = replace(cohort, revision=f"sha256:{digest}", url=published.as_uri(), read_row=read_atlas_row)
+        cohort = prebuilt.StorageCohort(
+            name="c",
+            version="2026.11.12.1",
+            repo="org/repo",
+            expected_rows=2,
+            url=published.as_uri(),
+            sha256=hashlib.sha256(published.read_bytes()).hexdigest(),
+            read_row=read_atlas_row,
+        )
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     else:
         monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
@@ -217,6 +223,14 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
 
 def test_a_direct_url_cohort_with_a_mismatched_digest_is_refused(tmp_path: Path):
     published = _write_atlas(tmp_path, [_atlas_row("a"), _atlas_row("b")])
-    cohort = replace(_cohort(2), revision="sha256:" + "0" * 64, url=published.as_uri(), read_row=read_atlas_row)
+    cohort = prebuilt.StorageCohort(
+        name="c",
+        version="2026.11.12.1",
+        repo="org/repo",
+        expected_rows=2,
+        url=published.as_uri(),
+        sha256="0" * 64,
+        read_row=read_atlas_row,
+    )
     with pytest.raises(ValueError):
         prebuilt.canonical_cohort(cohort)

@@ -34,12 +34,20 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.models import TaskSpec
 
+from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
+from experiments.post_training.task_curation.prebuilt import (
+    CohortSource,
+    PrebuiltCohort,
+    StorageCohort,
+    import_canonical_prebuilt,
+    import_prebuilt,
+)
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -134,32 +142,32 @@ class _LockGraderEvidence:
 
 
 def _rebuilt_cohort(
-    config: PrebuiltCohort,
+    config: CohortSource,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[CohortSource]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
     return _cohort(import_prebuilt, config, info, lock_grader=lock_grader)
 
 
 def _canonical_cohort(
-    config: PrebuiltCohort,
+    config: CohortSource,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[CohortSource]:
     """A cohort published as canonical task specs rather than lowered envelopes."""
     return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
 
 
 def _cohort(
-    pipeline: Callable[[RlDataSource[PrebuiltCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
-    config: PrebuiltCohort,
+    pipeline: Callable[[RlDataSource[CohortSource], PipelineOptions], ArtifactStep[CampaignArtifact]],
+    config: CohortSource,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[CohortSource]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
     rows = config.expected_rows
     if lock_grader is not None:
@@ -197,6 +205,7 @@ def sources() -> list[RlDataSource]:
         huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
     )
     atlas_cohort = "tasktrove-laion__exp_rpt_nemotron-junit-v6"
+    atlas_repo = f"{ATLAS_QC_DROP_ROOT}/{atlas_cohort}"
     atlas_release = "fe2fced8-d93b-4f6e-b198-f62d24545a04"
     atlas_qc_sample = "f2a235eb-d64a-441d-a4d3-e723554a951c"
     return [
@@ -1266,13 +1275,13 @@ def sources() -> list[RlDataSource]:
             ),
         ),
         _canonical_cohort(
-            config=PrebuiltCohort(
+            config=StorageCohort(
                 name=atlas_cohort,
                 version="2026.12.07.1",
-                repo=f"{ATLAS_QC_DROP_ROOT}/{atlas_cohort}",
-                revision="sha256:a24487a76b46ec78d3756fb941ad6b77d9f9324b1995a1137f2633ae8fe5f377",
+                repo=atlas_repo,
+                sha256="a24487a76b46ec78d3756fb941ad6b77d9f9324b1995a1137f2633ae8fe5f377",
                 expected_rows=434,
-                url=f"s3://{ATLAS_QC_DROP_ROOT}/{atlas_cohort}/{atlas_release}/tasks.parquet",
+                url=prefix_join(str(StoragePath(f"s3://{atlas_repo}") / atlas_release), TASKS_FILENAME),
                 read_row=read_atlas_row,
             ),
             info=SourceInfo(
@@ -1293,7 +1302,12 @@ def sources() -> list[RlDataSource]:
                         "1 unknown, 0 bad (issue_rate=0.070)."
                     ),
                     reviewed=100,
-                    evidence_url=(f"s3://{ATLAS_QC_EVIDENCE_ROOT}/{atlas_cohort}/sample/{atlas_qc_sample}.parquet"),
+                    evidence_url=str(
+                        StoragePath(f"s3://{ATLAS_QC_EVIDENCE_ROOT}")
+                        / atlas_cohort
+                        / "sample"
+                        / f"{atlas_qc_sample}.parquet"
+                    ),
                 ),
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
