@@ -5,8 +5,7 @@
 
 The baseline recipe's ladder model (384 experts, top-8, two shared experts, latent MoE at half width, qk_mult 1.3,
 SConv) with KDA local layers, MLA global layers (512-dim KV latent, Q/K norms, no QK-norm) with the Inkling
-relative-position bias, Block AttnRes with two layers per block, and ungated ReLU^2 routed and shared experts of width
-0.75 d.
+relative-position bias, Block AttnRes over 8 blocks, and ungated ReLU^2 routed and shared experts of width 0.75 d.
 Every rung trains 207 tokens per active parameter (5.456T tokens over the S7 hero's 26.333B active params).
 
 Two ladders share the model:
@@ -47,6 +46,7 @@ MODEL_SETTINGS = (
     "moe_ungated_kernel=true",
     "shared_ungated_relu2=true",
     "attn_res=true",
+    "attn_res_num_blocks=8",
     "attn_res_plain_sum=false",
     "local_mixer=kda",
     "kda_chunk_size=32",
@@ -77,31 +77,6 @@ S7N_ARGS = (
     "--opt-set",
     "muonh_decay_power=0.7",
 )
-
-
-ATTN_RES_LAYERS_PER_BLOCK = 2
-"""Block AttnRes blocks (2026-12-06, the person's ladder update): every two layers form one block, so a rung with L
-layers has L // 2 blocks. The earlier fixed 8 blocks gave uneven blocks wherever L is not a multiple of 8 (d1024: seven
-one-layer blocks, then one five-layer block; d1536: seven two-layer blocks, then six layers) and one-layer blocks at
-d512/d768. d1280 (16 layers, 8 blocks of 2) is unchanged."""
-
-
-def rung_num_layers(rung: str) -> int:
-    """The rung's layer count as the launcher builds it (a ``num_layers=`` override, else the launcher shape rounded
-    up to even, as ``launch._h100_ladder_model``)."""
-    size, _, rung_args = RUNGS[rung]
-    for a, b in zip(rung_args, rung_args[1:]):
-        if a == "--model-set" and b.startswith("num_layers="):
-            return int(b.partition("=")[2])
-    layers = launch._h100_ladder_rung(size).shape.num_layers
-    return layers + layers % 2
-
-
-def attn_res_num_blocks(rung: str) -> int:
-    layers = rung_num_layers(rung)
-    if layers % ATTN_RES_LAYERS_PER_BLOCK:
-        raise ValueError(f"{rung} has {layers} layers, not a multiple of {ATTN_RES_LAYERS_PER_BLOCK}")
-    return layers // ATTN_RES_LAYERS_PER_BLOCK
 
 
 # Rung -> (launcher size, steps at 207 tokens per active param, extra launcher args).
@@ -142,7 +117,6 @@ def recipe_args(ladder: Ladder, rung: str) -> list[str]:
         f"intermediate_dim={width}",
         f"shared_expert_intermediate_dim={width}",
         f"mla_num_heads={hidden // 128}",
-        f"attn_res_num_blocks={attn_res_num_blocks(rung)}",
     )
     for setting in settings:
         args += ["--model-set", setting]
