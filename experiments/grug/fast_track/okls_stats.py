@@ -29,10 +29,9 @@ import math
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jax import shard_map
-from jax.sharding import PartitionSpec
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 
-from experiments.grug.fast_track.law_ball import _replicated, family
+from experiments.grug.fast_track.law_ball import family
 from experiments.grug.fast_track.okls import OKLSFactors, OKLSState, _estimate_max_eigenvalue, _mm, _t
 
 POWER_STEPS = 12
@@ -146,31 +145,29 @@ def path_name(path: str) -> str:
     return ".".join(next(p for p in t if p) for t in parts) if parts else path
 
 
-def _local_stats(f: OKLSFactors, eps: float, beta2: float) -> dict:
-    """``matrix_stats`` on each device's own matrices: in a shard_map over the leaf's batch sharding (the expert axis
-    of a bank, the kernel's row axis), since explicit sharding refuses mixing a sharded factor with the unsharded
-    temporaries the stats build (r14020: 'Incompatible types for matmul ... 384@expert ... and ...'). Nothing is
-    gathered but the per-matrix scalars."""
-    mesh = jax.sharding.get_abstract_mesh()
-    sharding = getattr(jax.typeof(f.s_a), "sharding", None)
-    if mesh.empty or sharding is None:
-        return matrix_stats(f, eps, beta2)
-    spec_of = lambda x: jax.typeof(x).sharding.spec  # noqa: E731
-    specs = OKLSFactors(*(spec_of(x) for x in f))
-    full = tuple(specs.s_a) + (None,) * (f.s_a.ndim - len(tuple(specs.s_a)))
-    batch = PartitionSpec(*full[:-2])
-    keys = ("scale_a", "floor_a", "top_a", "resid_a", "scale_b", "floor_b", "top_b", "resid_b", "srank", "srank_mom",
-            "cond_a", "over_a", "floor_min_a", "cond_b", "over_b", "floor_min_b",
-            "unset")
-    run = shard_map(lambda ff: matrix_stats(ff, eps, beta2), mesh=mesh, in_specs=(specs,),
-                    out_specs={k: batch for k in keys}, check_vma=False)
-    return run(f)
+def _auto_mesh(mesh: Mesh) -> Mesh:
+    return Mesh(mesh.devices, mesh.axis_names, axis_types=(AxisType.Auto,) * len(mesh.axis_names))
 
 
 def make_okls_stats(eps: float, beta2: float):
-    @jax.jit
+    """``stats(factors)``: ``matrix_stats`` of every leaf, per-matrix arrays (sharded like the factors' batch dims).
+
+    The factors are first relabelled onto the same devices with Auto mesh axes (same specs, no data movement), so
+    that XLA's partitioner shards the batched GEMMs by itself. Under explicit sharding the stats' unsharded
+    temporaries refused to mix with sharded factors (r14020), and a shard_map over each leaf's batch sharding then
+    failed in XLA on the 8-GPU mesh (r14066: 'Invalid sharding for instruction ... bitcast'), though not on CPU."""
+    fn = jax.jit(lambda factors: [matrix_stats(f, eps, beta2) for f in factors])
+
     def stats(factors):
-        return [jax.tree.map(_replicated, _local_stats(f, eps, beta2)) for f in factors]
+        sharding = getattr(factors[0].s_a, "sharding", None) if factors else None
+        if not isinstance(sharding, NamedSharding) or sharding.mesh.size == 1:
+            return fn(factors)
+        auto = _auto_mesh(sharding.mesh)
+        moved = jax.tree.map(
+            lambda x: jax.device_put(x, NamedSharding(auto, x.sharding.spec if isinstance(x.sharding, NamedSharding)
+                                                      else PartitionSpec())), factors)
+        with jax.set_mesh(auto):
+            return fn(moved)
 
     return stats
 

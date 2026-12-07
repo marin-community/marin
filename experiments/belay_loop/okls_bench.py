@@ -165,14 +165,35 @@ def summarize_trace(trace_dir: str, calls: int) -> dict:
     return {"plane": planes[0].name, "lines": lines}
 
 
-def bench(cell: str, rung: str, steps: int, iters: int, profile: bool) -> dict:
+def okls_stats_check(config, opt_state) -> dict:
+    """The training hook's diagnostics (``okls_stats``) on this cell's state, on the real mesh: the hook failed on
+    8 GPUs while its CPU tests passed (r14020, r14066), so the bench checks it on hardware in minutes."""
+    from experiments.grug.fast_track.okls_stats import find_okls_factors, make_okls_stats, path_name, summarize
+
+    import jax
+
+    opt = config.optimizer
+    found = find_okls_factors(opt_state)
+    if not found:
+        return {"stats_ok": False, "stats_error": "no OKLS state"}
+    try:
+        t0 = time.perf_counter()
+        res = jax.device_get(make_okls_stats(float(opt.okls_eps), float(opt.okls_beta2))([f for _, f in found]))
+        row = summarize([path_name(p) for p, _ in found], res)
+        keep = {k: v for k, v in row.items() if "/fam/" not in k}
+        return {"stats_ok": True, "stats_s": time.perf_counter() - t0, "stats": keep}
+    except Exception as exc:  # noqa: BLE001
+        return {"stats_ok": False, "stats_error": repr(exc)[:3000]}
+
+
+def bench(cell: str, rung: str, steps: int, iters: int, profile: bool, stats: bool = False) -> dict:
     # ``cell!root,warm``: the kernel skips those parts (OKLS_KERNEL_ABLATE), to time each part by difference; such
     # cells give wrong directions.
     with ablation_env(cell.partition("!")[2]):
-        return _bench(cell, rung, steps, iters, profile)
+        return _bench(cell, rung, steps, iters, profile, stats)
 
 
-def _bench(cell: str, rung: str, steps: int, iters: int, profile: bool) -> dict:
+def _bench(cell: str, rung: str, steps: int, iters: int, profile: bool, stats: bool) -> dict:
     import jax
     import jax.numpy as jnp
     from haliax.partitioning import set_mesh
@@ -238,6 +259,8 @@ def _bench(cell: str, rung: str, steps: int, iters: int, profile: bool) -> dict:
                 out["profile"] = summarize_trace(trace_dir, 5)
             except Exception as exc:  # noqa: BLE001
                 out["profile"] = {"error": repr(exc)}
+        if stats:
+            out.update(okls_stats_check(config, opt_state))
         out["leaves"] = leaf_shapes(params)
     return out
 
@@ -249,12 +272,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cells", default="muon+okls", help="'+'-separated cells")
     parser.add_argument("--iters", type=int, default=20)
     parser.add_argument("--profile", default="okls", help="'+'-separated cells to profile")
+    parser.add_argument("--stats", default="", help="'+'-separated cells to run the okls_stats hook's stats on")
     args = parser.parse_args(argv)
     os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", "/tmp/jax-compilation-cache")
     results, metrics, ok = [], {}, True
     for cell in split_cells(args.cells):
         try:
-            res = bench(cell, args.rung, args.steps, args.iters, cell in split_cells(args.profile))
+            res = bench(cell, args.rung, args.steps, args.iters, cell in split_cells(args.profile),
+                        cell in split_cells(args.stats))
         except Exception as exc:  # noqa: BLE001
             import traceback
 
@@ -266,6 +291,9 @@ def main(argv: list[str] | None = None) -> int:
         for m in ("update_ms_median", "update_ms_min", "update_ms_pipelined", "first_call_s"):
             if m in res:
                 metrics[f"{key}_{m}"] = res[m]
+        if "stats_ok" in res:
+            metrics[f"{key}_stats_ok"] = float(res["stats_ok"])
+            ok = ok and res["stats_ok"]
     bad = same_program_ablations(results)
     if bad:
         print(f"ablation had no effect (same program as the base cell): {bad}", flush=True)

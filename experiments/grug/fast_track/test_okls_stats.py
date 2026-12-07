@@ -158,7 +158,8 @@ print("STATS_SHARDED_OK")
 
 
 def test_stats_on_expert_sharded_state():
-    """r14020: the hook failed on the expert-sharded factors ('Incompatible types for matmul ... 384@expert').
+    """r14020 / r14066: the hook failed on the expert-sharded factors (explicit-sharding matmul types, then an XLA
+    sharding error in a shard_map on 8 GPUs; now an Auto-mesh jit, checked on hardware by okls_bench --stats).
     On a 2-device mesh the stats of release and kernel states equal the unsharded ones."""
     import os
     import subprocess
