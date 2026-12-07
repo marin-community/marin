@@ -61,10 +61,13 @@ and values and attend to the updated cache. Omit the keys and values to attend
 to an already populated cache. The operation takes the scheduler's
 `PageBatchInfo` and returns attention output and the resulting cache.
 
-The RPA v3 kernel on TPU v5p and v6e supports fused writes. Select the v3
-backend and specify a maximum fused query width or use the device limit. The new positions must form a contiguous
-suffix in private writable pages for each sequence. For other supported calls,
-the operation writes to the explicit scheduler destinations before attention.
+TPU v5p and v6e use RPA v3 by default for BF16 queries and cache pages with
+128-wide heads, 128-token pages, and a static attention scale. Select
+`tpu_rpa_v3` to request the same kernel explicitly.
+
+Set a maximum fused query width to enable fused writes. The new positions
+must form a contiguous suffix in private writable pages for each sequence.
+The separate write path uses the scheduler's explicit destinations.
 
 Select `gpu_prefill` for Hopper prefill with BF16 or FP16 queries, 128-wide heads,
 and KV pages sized in whole key tiles. The operation appends K/V separately
