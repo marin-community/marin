@@ -1,7 +1,20 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Stage the authored contracts at a frozen rich Taskforge inventory."""
+"""Stage the authored contracts at a frozen rich Taskforge inventory.
+
+Run snapshot.py in eight shards with the intake ledger and scope-screen list.
+Fetch the census shards, run select_snapshot.py, and upload the resulting
+inventory to rich-inputs/accepted.jsonl. Run stage.py in four shards with the
+intake root that contains this inventory. The frozen rich-candidate/manifest.json
+binds that inventory and the four part receipts by digest.
+
+The shared prepare.py, publish.py, and repair_oracle.py at Marin revision
+8407b0d05c038cddd89f0f5eefd9ce3f445aba3b take the kimi cohort. They produce
+tasks.parquet and historical-quality.jsonl, verify the OpenMDW license, and
+replay the one oracle-directory repair. Atlas consumes the private pin
+open-athena/taskforge-kimi-rich-candidate-20261207@9cb77048bbada95b72441191648956315815f940.
+"""
 
 import argparse
 import hashlib
