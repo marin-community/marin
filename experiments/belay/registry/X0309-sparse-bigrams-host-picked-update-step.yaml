@@ -4,7 +4,7 @@ name: Sparse bigrams, host-picked update step
 category: Embeddings and inputs
 summary: 'Track: speedrun'
 source: intake
-status: approved
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7476797003
@@ -12,3 +12,17 @@ intake:
   approved_by: ClassicLarry
 code_commits:
 - c1e5a7207b321d740e339822596dfeab194efc85
+trials:
+- id: t001
+  variant: X0302 sparse bigrams, update step picked on host
+  rung: speedrun
+  protocol: equal_steps
+  batch: X0309
+  date: '2026-12-07'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0309
+  wandb: []
+  settings:
+    bigram_sparse_rows: '2097152'
+    bigram_sparse_host_update: 'true'
+  commit: f4d03201e5
+  priority: interactive
