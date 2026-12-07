@@ -26,6 +26,8 @@ import math
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax import shard_map
+from jax.sharding import PartitionSpec
 
 from experiments.grug.fast_track.law_ball import _replicated, family
 from experiments.grug.fast_track.okls import OKLSFactors, OKLSState, _estimate_max_eigenvalue, _mm, _t
@@ -36,7 +38,7 @@ EARLY_STEPS, EARLY_EVERY = 300, 10
 
 def _sigma1(d):
     """Largest singular value of each matrix of ``d`` (power iteration on D^T D, from a fixed vector)."""
-    v = jnp.ones(d.shape[:-2] + (d.shape[-1], 1), jnp.float32) / math.sqrt(d.shape[-1])
+    v = jnp.swapaxes(jnp.ones_like(d[..., :1, :]), -1, -2) / math.sqrt(d.shape[-1])  # (..., n, 1), d's sharding
     for _ in range(POWER_STEPS):
         v = _mm(_t(d), _mm(d, v))
         v = v / jnp.maximum(jnp.sqrt(jnp.sum(jnp.square(v), axis=(-2, -1), keepdims=True)), 1e-30)
@@ -129,10 +131,30 @@ def path_name(path: str) -> str:
     return ".".join(next(p for p in t if p) for t in parts) if parts else path
 
 
+def _local_stats(f: OKLSFactors, eps: float, beta2: float) -> dict:
+    """``matrix_stats`` on each device's own matrices: in a shard_map over the leaf's batch sharding (the expert axis
+    of a bank, the kernel's row axis), since explicit sharding refuses mixing a sharded factor with the unsharded
+    temporaries the stats build (r14020: 'Incompatible types for matmul ... 384@expert ... and ...'). Nothing is
+    gathered but the per-matrix scalars."""
+    mesh = jax.sharding.get_abstract_mesh()
+    sharding = getattr(jax.typeof(f.s_a), "sharding", None)
+    if mesh.empty or sharding is None:
+        return matrix_stats(f, eps, beta2)
+    spec_of = lambda x: jax.typeof(x).sharding.spec  # noqa: E731
+    specs = OKLSFactors(*(spec_of(x) for x in f))
+    full = tuple(specs.s_a) + (None,) * (f.s_a.ndim - len(tuple(specs.s_a)))
+    batch = PartitionSpec(*full[:-2])
+    keys = ("scale_a", "floor_a", "top_a", "resid_a", "scale_b", "floor_b", "top_b", "resid_b", "srank", "srank_mom",
+            "unset")
+    run = shard_map(lambda ff: matrix_stats(ff, eps, beta2), mesh=mesh, in_specs=(specs,),
+                    out_specs={k: batch for k in keys}, check_vma=False)
+    return run(f)
+
+
 def make_okls_stats(eps: float, beta2: float):
     @jax.jit
     def stats(factors):
-        return [jax.tree.map(_replicated, matrix_stats(f, eps, beta2)) for f in factors]
+        return [jax.tree.map(_replicated, _local_stats(f, eps, beta2)) for f in factors]
 
     return stats
 

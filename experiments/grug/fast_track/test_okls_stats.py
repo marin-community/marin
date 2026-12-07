@@ -104,3 +104,51 @@ def test_hook_logs_and_never_raises(monkeypatch):
     hook(info(20, {"no": "okls"}))  # an error stops the hook, training goes on
     hook(info(30, (None, state)))
     assert len(logged) == 1
+
+
+SHARDED = """
+import jax, numpy as np
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
+from experiments.grug.fast_track.okls import scale_with_okls
+from experiments.grug.fast_track.okls_stats import find_okls_factors, make_okls_stats
+from experiments.grug.fast_track.test_kl_shampoo import _tree
+mesh = Mesh(np.asarray(jax.devices()).reshape((1, 1, 2, 1)), ("replica_dcn", "data", "expert", "model"),
+            axis_types=(AxisType.Explicit,) * 4)
+specs = {"m2": P(None, None), "m3": P(None, None, None), "m4": P(None, "expert", None, None)}
+for impl in ("release", "kernel"):
+    tx = scale_with_okls(beta1=0.9684, beta2=0.9482, eps=1e-9, norm="sphere", exact_root=True, impl=impl)
+    params = _tree(jax.random.key(0))
+    ref_state = tx.init(params)
+    with jax.set_mesh(mesh):
+        put = lambda t: {k: jax.device_put(v, NamedSharding(mesh, specs[k])) for k, v in t.items()}
+        state = jax.jit(tx.init)(put(params))
+        for step in range(3):
+            g = jax.tree.map(lambda p: 1e-3 * jax.random.normal(jax.random.key(7 + step), p.shape), params)
+            _, state = jax.jit(tx.update)(put(g), state, put(params))
+        found = find_okls_factors(state)
+        got = jax.device_get(make_okls_stats(1e-9, 0.9482)([f for _, f in found]))
+    for step in range(3):
+        g = jax.tree.map(lambda p: 1e-3 * jax.random.normal(jax.random.key(7 + step), p.shape), params)
+        _, ref_state = jax.jit(tx.update)(g, ref_state, params)
+    want = jax.device_get(make_okls_stats(1e-9, 0.9482)([f for _, f in find_okls_factors(ref_state)]))
+    assert len(got) == len(want) and len(got) >= 2, impl
+    for a, b in zip(got, want):
+        for k in a:
+            np.testing.assert_allclose(np.asarray(a[k]), np.asarray(b[k]), rtol=2e-3, atol=1e-4 if k.startswith("resid") else 1e-12,
+                                       err_msg=f"{impl} {k}")
+print("STATS_SHARDED_OK")
+"""
+
+
+def test_stats_on_expert_sharded_state():
+    """r14020: the hook failed on the expert-sharded factors ('Incompatible types for matmul ... 384@expert').
+    On a 2-device mesh the stats of release and kernel states equal the unsharded ones."""
+    import os
+    import subprocess
+    import sys
+
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), *[".."] * 3))
+    env = {**os.environ, "XLA_FLAGS": "--xla_force_host_platform_device_count=2", "JAX_PLATFORMS": "cpu",
+           "PYTHONPATH": root + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    proc = subprocess.run([sys.executable, "-c", SHARDED], env=env, capture_output=True, text=True, timeout=550)
+    assert "STATS_SHARDED_OK" in proc.stdout, proc.stdout[-3000:] + proc.stderr[-6000:]
