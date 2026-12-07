@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+import tempfile
 from pathlib import Path
 
 import pyarrow as pa
@@ -33,6 +34,7 @@ from taskcompendium.pipeline.source_processing import SourceProcessingMode
 from experiments.post_training.task_curation import prebuilt
 from experiments.post_training.task_curation.campaign import CampaignRuntime
 from experiments.post_training.task_curation.config import PipelineOptions
+from experiments.post_training.task_curation.datasets.campaign_releases import read_atlas_row
 from experiments.post_training.task_curation.driver import _write_corpus
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
@@ -98,6 +100,17 @@ def _write(tmp_path, rows: list[dict]):
     return path
 
 
+def _atlas_row(task_id: str) -> dict:
+    spec = json.loads(_task(task_id)["lowered_task_spec"])["task"]
+    return {"task_id": task_id, "grader_config_json": json.dumps({"taskcompendium_spec": spec})}
+
+
+def _write_atlas(tmp_path, rows: list[dict]):
+    path = tmp_path / "atlas_tasks.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    return path
+
+
 def _cohort(rows: int):
     return prebuilt.PrebuiltCohort(name="c", version="2026.11.12.1", repo="org/repo", revision="rev", expected_rows=rows)
 
@@ -155,22 +168,33 @@ def test_a_canonical_cohort_with_a_duplicate_task_is_refused(tmp_path, monkeypat
     [
         ("lowered", [_task("a"), _task("b")], prebuilt.import_prebuilt),
         ("canonical", [_canonical_row("a"), _canonical_row("b")], prebuilt.import_canonical_prebuilt),
+        ("atlas", [_atlas_row("a"), _atlas_row("b")], prebuilt.import_canonical_prebuilt),
     ],
-    ids=["lowered", "canonical"],
+    ids=["lowered", "canonical", "atlas"],
 )
 @pytest.mark.parametrize("mode", [SourceProcessingMode.SAMPLE, SourceProcessingMode.FULL])
 def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     tmp_path, monkeypatch, mode, layout, rows, pipeline
 ):
-    if layout == "lowered":
-        published = _write(tmp_path, rows)
+    published = {"lowered": _write, "canonical": _write_canonical, "atlas": _write_atlas}[layout](tmp_path, rows)
+    cohort: prebuilt.CohortSource = _cohort(2)
+    if layout == "atlas":
+        cohort = prebuilt.StorageCohort(
+            name="c",
+            version="2026.11.12.1",
+            repo="org/repo",
+            expected_rows=2,
+            url=published.as_uri(),
+            sha256=hashlib.sha256(published.read_bytes()).hexdigest(),
+            read_row=read_atlas_row,
+        )
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     else:
-        published = _write_canonical(tmp_path, rows)
-    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
+        monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
     monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
     source = RlDataSource(
-        config=_cohort(2),
+        config=cohort,
         pipeline=pipeline,
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -188,49 +212,25 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     for view in ("normalize", "final"):
         rows = pq.read_table(next((destination / view).glob("*.parquet"))).to_pylist()
         assert [TaskSpec.model_validate_json(row["task_json"]).id for row in rows] == ["a", "b"]
+        assert [row["original_path"] for row in rows] == ["a", "b"]
+    if layout == "atlas":
+        assert not list(tmp_path.glob("prebuilt-cohort-*"))
 
     _write_corpus({"fixture": str(destination)}, [], str(tmp_path / "report.json"), "converted")
     corpus = json.loads((tmp_path / "corpus.json").read_text())
     assert corpus["sources"][0]["converted_rows"] == 2
 
 
-def test_canonical_cohort_reads_direct_url_with_sha256_verification(tmp_path: Path):
-    spec_rows = [json.loads(_task(tid)["lowered_task_spec"])["task"] for tid in ("a", "b")]
-    atlas_parquet = tmp_path / "atlas_tasks.parquet"
-    pq.write_table(
-        pa.Table.from_pylist(
-            [
-                {
-                    "task_id": spec["id"],
-                    "grader_config_json": json.dumps({"taskcompendium_spec": spec}),
-                }
-                for spec in spec_rows
-            ]
-        ),
-        atlas_parquet,
-    )
-    digest = hashlib.sha256(atlas_parquet.read_bytes()).hexdigest()
-    cohort = prebuilt.PrebuiltCohort(
-        name="atlas-direct",
-        version="2026.12.07.1",
-        repo="marin-us-east-02a/atlas/qc_drop/example",
-        revision=f"sha256:{digest}",
+def test_a_direct_url_cohort_with_a_mismatched_digest_is_refused(tmp_path: Path):
+    published = _write_atlas(tmp_path, [_atlas_row("a"), _atlas_row("b")])
+    cohort = prebuilt.StorageCohort(
+        name="c",
+        version="2026.11.12.1",
+        repo="org/repo",
         expected_rows=2,
-        url=atlas_parquet.as_uri(),
+        url=published.as_uri(),
+        sha256="0" * 64,
+        read_row=read_atlas_row,
     )
-    assert cohort.dataset.url == atlas_parquet.as_uri()
-    downloaded = Path(prebuilt.canonical_cohort(cohort))
-    try:
-        assert [task.id for task, _ in prebuilt._canonical_rows(downloaded)] == ["a", "b"]
-    finally:
-        downloaded.unlink(missing_ok=True)
-    bad = prebuilt.PrebuiltCohort(
-        name="atlas-direct",
-        version="2026.12.07.1",
-        repo="marin-us-east-02a/atlas/qc_drop/example",
-        revision="sha256:" + "0" * 64,
-        expected_rows=2,
-        url=atlas_parquet.as_uri(),
-    )
-    with pytest.raises(ValueError, match="sha256 mismatch"):
-        prebuilt.canonical_cohort(bad)
+    with pytest.raises(ValueError):
+        prebuilt.canonical_cohort(cohort)
