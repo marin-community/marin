@@ -210,7 +210,7 @@ def _write_atlas(tmp_path, task_ids: tuple[str, ...]) -> Path:
     return path
 
 
-def _atlas_source(cohort: prebuilt.PrebuiltCohort) -> RlDataSource:
+def _atlas_source(cohort: prebuilt.PinnedCohort) -> RlDataSource:
     return RlDataSource(
         config=cohort,
         pipeline=prebuilt.import_atlas_prebuilt,
