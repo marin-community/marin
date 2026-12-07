@@ -27,6 +27,7 @@ from marin.inference.vllm_server import (
     VllmEnvironment,
     VllmLauncherWithEnvironment,
     VllmServerHandle,
+    VllmType,
     _engine_kwargs_to_cli_args,
     _linux_process_group_status,
     _LogPump,
@@ -402,6 +403,44 @@ def test_subprocess_environment_overrides_reach_vllm():
         assert environment["GLOO_SOCKET_IFNAME"] == "eth0"
     finally:
         cache.close()
+
+
+def _prepared_environment(launcher) -> dict[str, str]:
+    cache, environment = _prepare_vllm_compilation_cache(
+        model_name_or_path="fake-model",
+        extra_cli_args=None,
+        launcher=launcher,
+        mode=VllmCompilationCacheMode.CALLER_MANAGED,
+    )
+    cache.close()
+    return environment
+
+
+@pytest.mark.parametrize(
+    ("launcher", "expected_memory_limit"),
+    [
+        pytest.param(IsolatedCudaVllm(source=VllmType.MARIN_FORK), str(16 << 30), id="marin-fork"),
+        pytest.param(IsolatedCudaVllm(version="0.34.0"), None, id="upstream"),
+    ],
+)
+def test_cuda_launcher_bounds_only_the_unbounded_fork_streamer(
+    monkeypatch: pytest.MonkeyPatch, launcher: IsolatedCudaVllm, expected_memory_limit: str | None
+) -> None:
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    monkeypatch.delenv("RUNAI_STREAMER_MEMORY_LIMIT", raising=False)
+
+    environment = _prepared_environment(launcher)
+
+    assert environment.get("RUNAI_STREAMER_MEMORY_LIMIT") == expected_memory_limit
+
+
+def test_ambient_streamer_memory_limit_wins_over_the_fork_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    monkeypatch.setenv("RUNAI_STREAMER_MEMORY_LIMIT", str(64 << 30))
+
+    environment = _prepared_environment(IsolatedCudaVllm(source=VllmType.MARIN_FORK))
+
+    assert environment["RUNAI_STREAMER_MEMORY_LIMIT"] == str(64 << 30)
 
 
 def _environment(

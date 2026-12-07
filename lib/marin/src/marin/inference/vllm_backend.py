@@ -19,6 +19,7 @@ from marin.inference.config import (
     VllmEngineConfig,
     VllmLauncherType,
     VllmSource,
+    normalize_vllm_option,
 )
 from marin.inference.model_preparation import read_tool_chat_template
 from marin.inference.vllm_server import (
@@ -177,7 +178,10 @@ class VllmBackend:
         if (
             self.config.launcher is not VllmLauncherType.TPU
             and _is_object_store_path(spec.weights)
-            and not any(arg.partition("=")[0] in {"--load-format", "--model-loader-extra-config"} for arg in loader_args)
+            and not any(
+                normalize_vllm_option(arg.partition("=")[0]) in {"--load-format", "--model-loader-extra-config"}
+                for arg in loader_args
+            )
         ):
             loader_args = ("--model-loader-extra-config", '{"distributed":true}', *loader_args)
         return [

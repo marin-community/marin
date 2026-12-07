@@ -159,6 +159,10 @@ entrypoint = sys.argv.pop(1)
 runpy.run_path(entrypoint, run_name="__main__")
 """
 _AWS_CONFIG_FILE_ENV_VAR = "AWS_CONFIG_FILE"
+_RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR = "RUNAI_STREAMER_MEMORY_LIMIT"
+# RunAI 0.16.1 (the Marin fork's streamer) reads this per loading rank and streams unbounded when
+# it is unset. A 1.07 TB export filled its 880 GiB container at 28% of loading that way.
+_MARIN_FORK_STREAMER_MEMORY_LIMIT = str(16 << 30)
 # The AWS error is terminal in RunAI Streamer 0.16.1: a failed ranged GET fails the whole read.
 # Detect it directly instead of waiting for the Python worker to emit the later libstreamer wrapper error.
 _RUNAI_STREAMER_READ_MARKERS = (
@@ -196,6 +200,10 @@ class VllmLauncher(Protocol):
         """Extra environment variables to overlay on the vLLM subprocess env."""
         ...
 
+    def default_env(self) -> dict[str, str]:
+        """Environment variables to add only when the child environment does not set them."""
+        ...
+
     def cache_identity(self) -> str:
         """Exact launcher inputs that can affect compilation."""
         ...
@@ -216,6 +224,9 @@ class VllmLauncherWithEnvironment:
         environment.update(self.environment)
         return environment
 
+    def default_env(self) -> dict[str, str]:
+        return self.launcher.default_env()
+
     def cache_identity(self) -> str:
         return self.launcher.cache_identity()
 
@@ -234,6 +245,9 @@ class PreinstalledVllm:
     def env(self) -> dict[str, str]:
         return {}
 
+    def default_env(self) -> dict[str, str]:
+        return {}
+
     def cache_identity(self) -> str:
         return f"preinstalled:{VLLM_FORK_REQUIREMENT}:{TPU_INFERENCE_FORK_REQUIREMENT}:{WORKER_PYTHON_VERSION}"
 
@@ -249,6 +263,13 @@ class VllmType(StrEnum):
 class _CudaVllmInstall:
     requirement: str
     streamer_requirement: str
+    streamer_memory_limit: str | None
+    """``RUNAI_STREAMER_MEMORY_LIMIT`` for this streamer build, or ``None`` to keep its default.
+
+    RunAI 0.16.1 applies the value to each loading rank and leaves it unbounded when unset, so the
+    Marin fork pins a bound. RunAI 0.17.1 reads it as a node total divided across the host's ranks
+    and already defaults to 40 GB, so upstream keeps that default.
+    """
     torch_backend: str
     toolchain_version: str
     torch_install_args: tuple[str, ...]
@@ -289,6 +310,7 @@ class IsolatedCudaVllm:
             return _CudaVllmInstall(
                 requirement=vllm_gpu_wheel_requirement(wheel),
                 streamer_requirement="runai-model-streamer[s3]==0.16.1",
+                streamer_memory_limit=_MARIN_FORK_STREAMER_MEMORY_LIMIT,
                 torch_backend=self.release.torch_backend,
                 toolchain_version=CUDA_TOOLCHAIN_VERSION_BY_BACKEND[self.release.torch_backend],
                 torch_install_args=(
@@ -313,6 +335,7 @@ class IsolatedCudaVllm:
         return _CudaVllmInstall(
             requirement=f"vllm[runai]=={self.version}",
             streamer_requirement="runai-model-streamer[s3]==0.17.1",
+            streamer_memory_limit=None,
             torch_backend=torch_backend,
             toolchain_version=(
                 CUDA_TOOLCHAIN_VERSION_BY_BACKEND[torch_backend]
@@ -364,6 +387,12 @@ class IsolatedCudaVllm:
             _AWS_CONFIG_FILE_ENV_VAR: _write_virtual_hosted_s3_config(),
         }
         return environment
+
+    def default_env(self) -> dict[str, str]:
+        memory_limit = self._install().streamer_memory_limit
+        if memory_limit is None:
+            return {}
+        return {_RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR: memory_limit}
 
     def cache_identity(self) -> str:
         install = self._install()
@@ -421,6 +450,9 @@ class IsolatedTpuVllm:
         # vLLM targets CUDA unless VLLM_TARGET_DEVICE is set; the uvx build subprocess
         # inherits this from the launch environment.
         return {"VLLM_TARGET_DEVICE": "tpu"}
+
+    def default_env(self) -> dict[str, str]:
+        return {}
 
     def cache_identity(self) -> str:
         return f"tpu:{self.vllm_ref}:{self.tpu_inference_ref}:{self.python_version}:{self.torch_backend}"
@@ -1161,6 +1193,8 @@ def _prepare_vllm_compilation_cache(
     mode: VllmCompilationCacheMode,
 ) -> tuple[VllmCompilationCache, dict[str, str]]:
     native_env = _vllm_env()
+    for key, value in launcher.default_env().items():
+        native_env.setdefault(key, value)
     native_env.update(launcher.env())
     cache = VllmCompilationCache.prepare(
         launcher_identity=launcher.cache_identity(),

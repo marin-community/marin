@@ -35,6 +35,9 @@ class FakeVllmLauncher:
     def env(self) -> dict[str, str]:
         return {}
 
+    def default_env(self) -> dict[str, str]:
+        return {}
+
     def cache_identity(self) -> str:
         return "fake"
 
