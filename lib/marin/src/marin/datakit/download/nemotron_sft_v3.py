@@ -10,13 +10,16 @@ from types import MappingProxyType
 
 import msgspec
 import pyarrow as pa
+import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from openai_harmony import Message
+from rigging.filesystem.factory import open_url
 from rigging.filesystem.storage_path import prefix_join
 from zephyr import counters
 from zephyr.context import ZephyrContext
-from zephyr.dataset import Dataset
+from zephyr.dataset import Dataset, ShardInfo
 from zephyr.readers import open_file
+from zephyr.worker_context import zephyr_worker_ctx
 
 from marin.datakit.chat_normalize import (
     CHAT_SCHEMA,
@@ -36,6 +39,18 @@ _RESTORED_CHAT_FAMILY = "instruction_following_chat_v3"
 _RESTORED_CHAT_PARTITION = "chat"
 _SWE_V2_FAMILY = "swe_v2"
 _SWE_V2_AGENTLESS_PARTITION = "agentless"
+_MATH_PROOFS_V1_FAMILY = "math_proofs_v1"
+_MATH_PROOFS_V1_REVISION = "97229c590831adfe96202f5cd071d444d535bf91"
+_LEAN_PARTITION = "lean"
+_UUID_FIELD = "uuid"
+_EXCLUDED_UUIDS_KEY = "excluded_uuids"
+# Failed proof attempts in the pinned Lean revision, keyed by `uuid`, from the Marin SFT data audit. The source keeps
+# every round of its prove, compile and fix loop as a row, so the failed rounds are rows too. A row is listed when
+# its proof is the failed proof that a "fix this proof" prompt of the same source quotes with its compiler errors.
+# The list applies to the pinned source revision only.
+LEAN_EXCLUSION_DATASET_ID = "Min-Li/marin-sft-data-audit"
+LEAN_EXCLUSION_REVISION = "437e11154172dba4e09e6efda005eb7bf9203c6e"
+LEAN_EXCLUSION_FILE = f"math_proofs_v1_lean/pinned_{_MATH_PROOFS_V1_REVISION[:8]}/failed_attempts.parquet"
 # The source response uses separate reasoning_content, so this wire-format request conflicts with Marin's template.
 _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
     "\n\nOutput format requirement: Please put your reasoning tokens in a separate code block, starting with <think> "
@@ -155,10 +170,10 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
                 "8e793210e175b6406c752a870f585f62de98c0d3",
                 {"high": "data/high_part*.parquet", "medium": "data/medium.parquet", "low": "data/low.parquet"},
             ),
-            "math_proofs_v1": (
+            _MATH_PROOFS_V1_FAMILY: (
                 "nvidia/Nemotron-Math-Proofs-v1",
-                "97229c590831adfe96202f5cd071d444d535bf91",
-                {"lean": "data/lean.jsonl"},
+                _MATH_PROOFS_V1_REVISION,
+                {_LEAN_PARTITION: "data/lean.jsonl"},
             ),
             "math_proofs_v2": (
                 "nvidia/Nemotron-Math-Proofs-v2",
@@ -398,7 +413,30 @@ def download_nemotron_sft_v3_step(family: str) -> StepSpec:
     )
 
 
-def _transform_chat(input_path: str, output_path: str, *, family: str, partition_name: str) -> None:
+def load_excluded_uuids(exclusion_path: str) -> frozenset[str]:
+    """Load the pinned Lean failed-attempt UUIDs from the downloaded list."""
+    with open_url(prefix_join(exclusion_path, LEAN_EXCLUSION_FILE), "rb") as source:
+        return frozenset(pq.read_table(source, columns=[_UUID_FIELD]).column(_UUID_FIELD).to_pylist())
+
+
+def _drop_excluded_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
+    """Drop the rows whose uuid is in the excluded set held in Zephyr shared data."""
+    excluded_uuids: frozenset[str] = zephyr_worker_ctx().get_shared(_EXCLUDED_UUIDS_KEY)
+    for row in rows:
+        if row[_UUID_FIELD] in excluded_uuids:
+            counters.pipeline.update_counter("nemotron_sft_v3/excluded_uuid", 1)
+            continue
+        yield row
+
+
+def _transform_chat(
+    input_path: str,
+    output_path: str,
+    *,
+    family: str,
+    partition_name: str,
+    excluded_uuids: frozenset[str] = frozenset(),
+) -> None:
     _, _, partitions = NEMOTRON_SFT_V3_REPOSITORIES[family]
     file_glob = partitions[partition_name]
     files = Dataset.from_files(prefix_join(input_path, file_glob))
@@ -409,6 +447,12 @@ def _transform_chat(input_path: str, output_path: str, *, family: str, partition
     else:
         rows = files.load_jsonl()
 
+    context = ZephyrContext(
+        name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
+    )
+    if excluded_uuids:
+        context.put(_EXCLUDED_UUIDS_KEY, excluded_uuids)
+        rows = rows.map_shard(_drop_excluded_rows)
     pipeline = rows.flat_map(
         lambda row: row_to_chat_doc(row, family=family, partition_name=partition_name)
     ).write_parquet(
@@ -416,18 +460,35 @@ def _transform_chat(input_path: str, output_path: str, *, family: str, partition
         schema=SOURCE_CHAT_SCHEMA,
         skip_existing=True,
     )
-    ZephyrContext(
-        name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
-    ).execute(pipeline)
+    context.execute(pipeline)
 
 
 def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str) -> StepSpec:
+    deps = [download]
+    exclusions = None
+    if (family, partition_name) == (_MATH_PROOFS_V1_FAMILY, _LEAN_PARTITION):
+        # As a dependency, the list download is part of the step hash.
+        exclusions = download_hf_step(
+            f"raw/nemotron_sft_v3_audit_exclusions/{family}/{partition_name}",
+            hf_dataset_id=LEAN_EXCLUSION_DATASET_ID,
+            revision=LEAN_EXCLUSION_REVISION,
+            hf_urls_glob=[LEAN_EXCLUSION_FILE],
+        )
+        deps.append(exclusions)
+
+    def transform(output_path: str) -> None:
+        _transform_chat(
+            download.output_path,
+            output_path,
+            family=family,
+            partition_name=partition_name,
+            excluded_uuids=load_excluded_uuids(exclusions.output_path) if exclusions else frozenset(),
+        )
+
     return StepSpec(
         name=f"processed-chat/nemotron_sft_v3/{family}/{partition_name}",
-        deps=[download],
-        fn=lambda output_path: _transform_chat(
-            download.output_path, output_path, family=family, partition_name=partition_name
-        ),
+        deps=deps,
+        fn=transform,
         hash_attrs={"family": family, "partition": partition_name, "version": TRANSFORM_VERSION},
     )
 
