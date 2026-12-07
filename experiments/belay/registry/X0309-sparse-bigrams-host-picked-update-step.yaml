@@ -57,7 +57,7 @@ trials:
   step_time_change: +3%
 potential:
   score: 7
-  rationale: -0.0190 at equal data (step time +4%); equal-time run pending, ladder and MFU not run -> 7
+  rationale: -0.0151 at equal time (-0.0190 equal data, step +3-4%); ladder and MFU not run -> 7
   model: claude-opus-5-5
   date: '2026-12-07'
-  inputs_digest: 1aec5b8d4ff8
+  inputs_digest: f25c83bb3cdd
