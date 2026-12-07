@@ -20,7 +20,8 @@ trials:
   batch: X0308
   date: '2026-12-07'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0308
-  wandb: []
+  wandb:
+  - belay-X0308-seed0
   settings:
     mla_attn_sink: 'true'
   commit: 29959ea5bb
