@@ -761,6 +761,37 @@ def test_local_cli_rejects_backend_specific_flags() -> None:
     assert "--max-seqs" in vllm.output
 
 
+def test_local_cli_parses_the_tokenizer_pin(monkeypatch):
+    captured: dict[str, ServedModelConfig] = {}
+
+    @contextmanager
+    def local_inference(model, _engine, **_kwargs):
+        captured["model"] = model
+        yield SimpleNamespace(
+            model=SimpleNamespace(endpoint=SimpleNamespace(base_url="http://127.0.0.1:8000/v1")),
+            check_alive=lambda: None,
+        )
+
+    monkeypatch.setattr("marin.inference.serve_cli.local_inference", local_inference)
+    monkeypatch.setattr(
+        "marin.inference.serve_cli.time", SimpleNamespace(sleep=MagicMock(side_effect=KeyboardInterrupt))
+    )
+
+    result = CliRunner().invoke(serve_main, ["local", "Qwen/Qwen3-0.6B", "--tokenizer", "org/tokenizer@pin"])
+
+    assert result.exit_code == 0, result.output
+    assert captured["model"].tokenizer == "org/tokenizer"
+    assert captured["model"].tokenizer_revision == "pin"
+
+
+@pytest.mark.parametrize("subcommand", ["local", "iris"])
+def test_subcommands_reject_invalid_tokenizer_specs(subcommand):
+    result = CliRunner().invoke(serve_main, [subcommand, "Qwen/Qwen3-0.6B", "--tokenizer", "org/tokenizer@a@b"])
+
+    assert result.exit_code != 0
+    assert "--tokenizer 'org/tokenizer@a@b' must be 'org/tokenizer' or 'org/tokenizer@revision'." in result.output
+
+
 def _plan(**overrides):
     args = {
         "backend": "vllm",
@@ -1274,12 +1305,20 @@ def test_iris_serve_served_model_name_names_the_api_model(monkeypatch):
     assert services[0].model.weights == "Qwen/Qwen3-0.6B"
 
 
-@pytest.mark.parametrize("vllm_arg", ["--vllm-arg=--served-model-name=other", "--vllm-arg=--served_model_name=other"])
-def test_iris_serve_rejects_served_model_name_in_vllm_args(monkeypatch, vllm_arg):
+@pytest.mark.parametrize(
+    ("vllm_arg", "message"),
+    [
+        ("--vllm-arg=--served-model-name=other", "Use --served-model-name, not --vllm-arg=--served-model-name."),
+        ("--vllm-arg=--served_model_name=other", "Use --served-model-name, not --vllm-arg=--served-model-name."),
+        ("--vllm-arg=--tokenizer=org/tokenizer", "Use --tokenizer, not --vllm-arg=--tokenizer."),
+        ("--vllm-arg=--tokenizer-revision=main", "Use --tokenizer, not --vllm-arg=--tokenizer-revision."),
+    ],
+)
+def test_iris_serve_rejects_vllm_args_owned_by_top_level_options(monkeypatch, vllm_arg, message):
     result, client, _services, _mint = _invoke_iris_serve(monkeypatch, vllm_arg)
 
     assert result.exit_code != 0
-    assert "Use --served-model-name, not --vllm-arg=--served-model-name." in result.output
+    assert message in result.output
     client.submit.assert_not_called()
 
 

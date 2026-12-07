@@ -63,7 +63,6 @@ from iris.cluster.types import (
 )
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import priority_band_value
-from levanter.compat.hf_checkpoints import RepoRef
 from rigging.config_discovery import find_project_root
 from rigging.connect import capability_path, proxy_path
 from rigging.secrets import resolve_secret_spec
@@ -86,6 +85,7 @@ from marin.inference.config import (
     VllmSource,
     load_vllm_metric_family_additions,
     normalize_vllm_option,
+    parse_tokenizer_spec,
 )
 from marin.inference.iris import IrisServiceConfig, run_iris_service
 from marin.inference.iris_tpu_vllm import RAY_PORTS
@@ -101,10 +101,18 @@ _GPU_WORKER_EXTRAS: tuple[str, ...] = ()
 _LEVANTER_TPU_EXTRAS = ("tpu",)
 _LEVANTER_GPU_EXTRAS = ("gpu",)
 _ENDPOINT_READY_POLL_SECONDS = 5.0
-_TOKENIZER_SPEC_USAGE = "--tokenizer {spec!r} must be 'org/tokenizer' or 'org/tokenizer@revision'."
 _BROKER_WORKER_TIMEOUT_FRACTION = 0.9
 _BROKER_LEASE_TIMEOUT_FRACTION = 0.95
 _MAX_CAPABILITY_TTL_HOURS = MAX_ENDPOINT_TOKEN_TTL_SECONDS / 3600
+
+# vLLM flags whose values belong to a top-level serving option. Passing one through
+# --vllm-arg leaves the matching ServedModelConfig field unset, so vLLM and the serving
+# worker disagree about the model name or tokenizer.
+_VLLM_ARG_OWNED_OPTIONS = {
+    "--served-model-name": "Use --served-model-name, not --vllm-arg=--served-model-name.",
+    "--tokenizer": "Use --tokenizer, not --vllm-arg=--tokenizer.",
+    "--tokenizer-revision": "Use --tokenizer, not --vllm-arg=--tokenizer-revision.",
+}
 
 # Options that only mean something to one backend, by Click parameter name. Passing one to the
 # other backend is a mistake worth failing on, but several carry non-None defaults, so only a
@@ -132,6 +140,14 @@ def reject_backend_options(backend: str, options: dict[str, str]) -> None:
     typed = [flag for name, flag in options.items() if ctx.get_parameter_source(name) == ParameterSource.COMMANDLINE]
     if typed:
         raise click.ClickException(f"{', '.join(typed)} cannot be used with --backend {backend}.")
+
+
+def parse_tokenizer_option(spec: str | None) -> tuple[str | None, str | None]:
+    """Parse a ``--tokenizer`` value, reporting an invalid spec as a CLI error."""
+    try:
+        return parse_tokenizer_spec(spec)
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
 
 
 @dataclass(frozen=True)
@@ -325,19 +341,6 @@ def _prepared_direct_service(
     except ModelPreparationError as exc:
         raise click.ClickException(str(exc)) from exc
     return replace(service, model=model, engine=engine)
-
-
-def _parse_tokenizer_spec(spec: str | None) -> tuple[str | None, str | None]:
-    """Split ``org/tokenizer@revision`` into its source and optional pinned revision."""
-    if spec is None:
-        return None, None
-    try:
-        reference = RepoRef.from_string(spec)
-    except ValueError as error:
-        raise click.ClickException(_TOKENIZER_SPEC_USAGE.format(spec=spec)) from error
-    if not reference.model_name_or_path or reference.revision == "":
-        raise click.ClickException(_TOKENIZER_SPEC_USAGE.format(spec=spec))
-    return reference.model_name_or_path, reference.revision
 
 
 def _resolve_chat_template(spec: str | None) -> str | None:
@@ -693,12 +696,13 @@ def main(
     if not no_timeout and timeout_hours <= 0:
         raise click.ClickException("--timeout-hours must be positive; use --no-timeout for a persistent endpoint.")
     server_timeout_hours = None if no_timeout else timeout_hours
-    if any(normalize_vllm_option(arg.partition("=")[0]) == "--served-model-name" for arg in vllm_args):
-        # vLLM would answer to the new name while the dashboard kept sending the old one.
-        raise click.ClickException("Use --served-model-name, not --vllm-arg=--served-model-name.")
+    for arg in vllm_args:
+        guidance = _VLLM_ARG_OWNED_OPTIONS.get(normalize_vllm_option(arg.partition("=")[0]))
+        if guidance is not None:
+            raise click.ClickException(guidance)
 
     extra_metric_families = load_vllm_metric_family_additions(vllm_metrics_config)
-    tokenizer_source, tokenizer_revision = _parse_tokenizer_spec(tokenizer)
+    tokenizer_source, tokenizer_revision = parse_tokenizer_option(tokenizer)
 
     vllm_source_enum = VllmSource.MARIN_FORK if vllm_source == "marin-fork" else VllmSource.UPSTREAM
     plan = _resolve_serving_plan(

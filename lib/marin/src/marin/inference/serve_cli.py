@@ -22,7 +22,7 @@ from marin.inference.config import (
     load_vllm_metric_family_additions,
 )
 from marin.inference.iris_cli import main as iris
-from marin.inference.iris_cli import reject_backend_options
+from marin.inference.iris_cli import parse_tokenizer_option, reject_backend_options
 from marin.inference.serve import local_inference
 from marin.inference.vllm_release import load_vllm_gpu_release
 
@@ -68,7 +68,12 @@ def main() -> None:
 )
 @click.option("--session-router", is_flag=True, help="Route stable X-Session-ID values to native DP ranks.")
 @click.option("--data-parallel-size", type=click.IntRange(min=1), default=None, help="Native DP ranks (default: 1).")
-@click.option("--tokenizer", default=None)
+@click.option(
+    "--tokenizer",
+    default=None,
+    metavar="ORG/TOKENIZER[@REVISION]",
+    help="Tokenizer to load instead of the weights directory; optionally pinned with @revision.",
+)
 @click.option("--host", default="127.0.0.1")
 @click.option("--port", type=int, default=None)
 @click.option("--dtype", default="bfloat16")
@@ -130,9 +135,12 @@ def local(
     if source is VllmSource.MARIN_FORK and launcher_type is not VllmLauncherType.CUDA:
         raise click.ClickException("--vllm-source marin-fork requires --launcher cuda")
 
+    tokenizer_source, tokenizer_revision = parse_tokenizer_option(tokenizer)
+
     model_config = ServedModelConfig(
         weights=model,
-        tokenizer=tokenizer,
+        tokenizer=tokenizer_source,
+        tokenizer_revision=tokenizer_revision,
         dtype=dtype,
         max_model_len=max_model_len,
         tensor_parallel_size=tensor_parallel_size,
