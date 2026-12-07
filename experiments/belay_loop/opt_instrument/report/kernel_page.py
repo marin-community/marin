@@ -106,6 +106,10 @@ def page_kernel(pdf, out_png, default_rid="r14007", fallback_rid="r13914"):
     for rid in KERNEL_BENCH:
         state, cells = bench(rid)
         muon = next((r for c, r in cells if c == "muon" and r), None)
+        log = RUNS / rid / "stdout.log"
+        cut = log.exists() and "command not found" in log.read_text(errors="ignore")
+        dropped = ("never ran: the launch command lost this case (shell split the case list)" if cut
+                   else "never ran: the benchmark stopped before this case")
         for cell, r in cells:
             if cell == "muon":
                 if r:
@@ -115,7 +119,7 @@ def page_kernel(pdf, out_png, default_rid="r14007", fallback_rid="r13914"):
                 continue
             lab = cell_name(cell)
             if r is None:
-                rows.append(("bench", lab, None, "", "not run (bench failed before this cell)" if state == "done" else
+                rows.append(("bench", lab, None, "", dropped if state == "done" else
                              ("waiting for H100" if state == "queued" else "running"), rid))
             elif muon and t_ref:
                 extra = r["update_ms_median"] - muon["update_ms_median"]
