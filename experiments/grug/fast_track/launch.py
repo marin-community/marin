@@ -323,10 +323,22 @@ class SExpertData:
     midtrain_start_step: int
     probe_tokens_per_batch: int
     s_only_token_frac: float = 0.0
+    domain: str | None = None
+    """A single-domain midtrain target (``sexpert_data.DOMAINS``): its midtrain and probe sets replace the full mix's."""
 
+    def train(self) -> tuple:
+        """``(pretrain, midtrain, probe)`` caches."""
+        if self.domain is None:
+            return (sexpert_data.PRETRAIN, sexpert_data.MIDTRAIN, sexpert_data.PROBE)
+        d = sexpert_data.domain_datasets(self.domain)
+        return (sexpert_data.PRETRAIN, d["midtrain"], d["probe"])
 
-_SEXPERT_TRAIN = (sexpert_data.PRETRAIN, sexpert_data.MIDTRAIN, sexpert_data.PROBE)
-_SEXPERT_VALIDATION = (sexpert_data.PROBE_VAL, sexpert_data.MIDTRAIN_VAL)
+    def validation(self) -> tuple:
+        general = (sexpert_data.PROBE_VAL, sexpert_data.MIDTRAIN_VAL)
+        if self.domain is None:
+            return general
+        d = sexpert_data.domain_datasets(self.domain)
+        return (*general, d["probe_val"], d["midtrain_val"])
 
 
 def _sexpert_data_config(
@@ -334,7 +346,7 @@ def _sexpert_data_config(
 ) -> LmDataConfig:
     """Pretrain on the Dolma 3 sample, then midtrain on the Dolmino sample from ``sexpert.midtrain_start_step``; the
     probe set rides along at zero weight for ``ProbeInjectedDataset``."""
-    pretrain, midtrain, probe = _SEXPERT_TRAIN
+    pretrain, midtrain, probe = sexpert.train()
 
     def component(item):
         return _val_component(ctx.artifact_path(item)) if ctx.is_fingerprint else ctx.resolved(item).as_component()
@@ -542,7 +554,7 @@ def build_h100_ladder_run(
         *paloma_datasets(
             tokenizer=tokenizer, tag=eval_tag, raw_prefix=_PALOMA_DETOK_RAW, version=PALOMA_DETOK_VERSION
         ).values(),
-        *(() if sexpert is None else _SEXPERT_VALIDATION),
+        *(() if sexpert is None else sexpert.validation()),
     ]
 
     def build_config(ctx: StepContext) -> GrugRunConfig:
@@ -648,7 +660,7 @@ def build_h100_ladder_run(
         artifact_type=ThroughputResult,
         run=run_grug,
         build_config=build_config,
-        deps=(*validation, *(() if sexpert is None else _SEXPERT_TRAIN)),
+        deps=(*validation, *(() if sexpert is None else sexpert.train())),
         runtime_args={"train_resources": train_resources},
         override_path=output_path,
     )
@@ -904,6 +916,12 @@ def _layer_skip_rule(
     help="S-expert study: fraction of all other tokens, drawn per step, routed like probe tokens (mask: S only).",
 )
 @click.option(
+    "--sexpert-domain",
+    type=click.Choice(sexpert_data.DOMAINS),
+    default=None,
+    help="S-expert study: midtrain on (and probe with) one domain of the Dolmino mix instead of the whole mix.",
+)
+@click.option(
     "--expert-keep-file",
     default=None,
     help="JSON list of per-layer expert-id lists: restrict routing to them (model setting expert_keep).",
@@ -1006,6 +1024,7 @@ def main(
     sexpert_midtrain_start: int | None,
     sexpert_probe_frac: float,
     sexpert_s_only_frac: float,
+    sexpert_domain: str | None,
     expert_keep_file: str | None,
     output_path: str | None,
     model_set: tuple[str, ...],
@@ -1024,6 +1043,7 @@ def main(
             midtrain_start_step=sexpert_midtrain_start,
             probe_tokens_per_batch=tokens_per_batch,
             s_only_token_frac=sexpert_s_only_frac,
+            domain=sexpert_domain,
         )
     elif sexpert_probe_frac:
         raise click.UsageError("--sexpert-probe-frac needs --sexpert-midtrain-start")
