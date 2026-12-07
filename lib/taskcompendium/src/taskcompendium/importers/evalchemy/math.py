@@ -193,8 +193,6 @@ def olympiad_task(
         else None
     )
     environment = required_grader_environment(context)
-    if judged:
-        environment = environment.model_copy(update={"capabilities": (*environment.capabilities, "network")})
     task = conversation_task(
         row,
         events=(TextMessage(role="user", content=MATH_PROMPT.format(problem=problem)),),

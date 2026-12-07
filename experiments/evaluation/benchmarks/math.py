@@ -44,6 +44,8 @@ OLYMPIADBENCH_REVISION = "c24a1391397fcfe50afaea9210d2c29066494b69"
 OLYMPIADBENCH_TEST_EN = "data/test_en-00000-of-00001.parquet"
 OLYMPIADBENCH_OE_TO_MATH_POPULATION = 675
 OLYMPIADBENCH_OE_TO_MATH_VERSION = "2026.11.28"
+# Own corpus revision for OlympiadBench conversions; bump it with any conversion change.
+OLYMPIAD_VERSION = "2026.12.06"
 
 
 def fewshot_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
@@ -170,7 +172,7 @@ def olympiad_source(*, judged: bool) -> RlDataSource[EvaluationCorpusRecipe]:
                 name="evalchemy-" + benchmark.lower(),
                 source=bundled_source("OlympiadBench", "olympiadbench.jsonl", OLYMPIAD_SHA256),
                 convert=partial(convert_olympiad, judged=judged),
-                version=scorer_revision("olympiad"),
+                version=f"{OLYMPIAD_VERSION}-{scorer_revision('olympiad')}",
                 intended_use=IntendedUse.EVAL,
                 grader=MATH_JUDGE_GRADER if judged else MATH_GRADER,
             ),

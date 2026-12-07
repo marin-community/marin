@@ -40,7 +40,7 @@ RESEARCH_METRICS = (
 
 def benchmarks() -> list[EvaluationBenchmark]:
     sources: list[RlDataSource[EvaluationCorpusRecipe]] = []
-    version = "2026.11.30"
+    version = "2026.12.06"
     for track, count, convert, metrics, scorer_revision, grader in (
         ("olympiad", 100, convert_olympiad, (Metrics.ACCURACY,), None, None),
         ("research", 60, convert_research, RESEARCH_METRICS, RESEARCH_SCORER_REVISION, JUDGE_GRADER),
