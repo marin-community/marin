@@ -248,12 +248,11 @@ def load_closed_snapshot(
 ) -> TransitionSnapshot:
     """Build a closed :class:`TransitionSnapshot` from arbitrary seeds.
 
-    Callers seed by whichever entity their path starts from — tasks, jobs,
-    and/or workers — and the snapshot closes over everything the kernel may
-    touch. Seed semantics:
+    Callers can seed by tasks, jobs, or workers. Actionable descendants are
+    strict descendants with job states outside ``CANCEL_GUARD_STATES``.
 
-    * ``seed_job_ids`` expand to their full descendant subtree; every task of
-      every job in the subtree joins the slice.
+    * ``seed_job_ids`` pull in every task of the seeded jobs and their
+      actionable descendants.
     * ``seed_worker_ids`` pull in the active tasks currently on those workers
       (the worker-failure path finalizes whatever they were running) and are
       recorded as ``active_workers`` if they still exist.
@@ -261,19 +260,17 @@ def load_closed_snapshot(
       attempts, e.g. direct-provider stale-attempt validation) and the tasks /
       attempts resolved from ``observation_uids``.
 
-    Closure invariants (every kernel-touched relation is present for *every*
-    job in the slice, not just the roots):
+    Closure invariants:
 
     * ``tasks`` covers every seed task, every task resolved from an
       observation UID, every active task on a seeded worker, and every task
-      of every job in the seeded-job subtrees.
+      of each seeded job and its actionable descendants.
     * ``attempts`` covers each task's current attempt plus ``extra_attempt_keys``
       and the attempts resolved from ``observation_uids``.
     * ``job_descendants``, ``job_state_basis``, ``all_tasks_by_job``,
-      ``job_configs``, and ``active_tasks_by_job`` cover the *full* job set:
-      the jobs of every loaded task, the seeded jobs, and the transitive
-      descendant subtree of every job already in the set. Any of them may
-      therefore act as a coscheduled-peer or cascade source.
+      ``job_configs``, and ``active_tasks_by_job`` cover the seeded jobs, the
+      jobs of every loaded task, and their actionable descendants. Each of
+      these jobs can act as a coscheduled-peer or cascade source.
     * ``active_workers`` is the subset of seeded workers that still exist.
     """
     seed_task_set: set[JobName] = set(seed_task_ids)
