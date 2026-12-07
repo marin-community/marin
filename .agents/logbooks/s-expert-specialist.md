@@ -134,3 +134,24 @@ Branch `research/s-expert-specialist` (off `marin_belay_v1_recipe`). Experiment 
   cut to 96 (-0.019), at a large general-loss cost (paloma +0.22). S-only 50% ties on math without general cost.
 - Next: seed-1 replication of mask-p10 vs e96-p10; mask-p10 at S=48 vs e48-p10; small-S sweep (e16/e24, aux st8/16/24)
   running; code round midtrains running.
+
+### 2026-12-07 05:00 - Code round + math small-S results
+Code (midtrain/probe = Dolmino code; code-probe-val; baselines sxc-e96-mid 1.2691, sxc-e96-p10-mid 1.2317):
+| run | code-probe | vs matched | paloma |
+|---|---|---|---|
+| **sxc-mask-p10-cut** | **1.2134** | **-0.018 vs e96-p10** | 3.6036 |
+| sxc-aux1-s200-cut | 1.2660 | -0.003 | 3.5817 |
+| sxc-aux01-s200-cut | 1.2703 | +0.001 | 3.6441 |
+| sxc-mask-cut | 1.2724 | +0.003 | 3.6047 |
+| sxc-aux01-cut | 1.2735 | +0.004 | 3.6364 |
+| sxc-sonly50-cut | 1.2740 | +0.005 | 3.3947 |
+| sxc-remap25-cut | 1.2747 | +0.006 | 3.4210 |
+| sxc-e384-cut96 / 48 / 192 | 1.2957 / 1.3229 / 1.2650 | +0.027 / +0.028 (e48 1.2949) / +0.018 (e192 1.2468) | |
+| sxc-e384-mid (uncut) | 1.2388 | -0.030 | 3.3411 |
+Math small S (aux 0.1 first 200 steps, cut to S of 48/24/16 vs same-size baselines): st8 1.2334 vs e48 1.2130 (+0.020),
+st16 1.2737 vs e24 1.2464 (+0.027), st24 1.2830 vs e16 1.2588 (+0.024); naive cuts 48/24/16: +0.045/+0.058/+0.055.
+- Interpretation: the 10% hard mask + cut wins on both narrow domains (math -0.019, code -0.018) vs probe-matched
+  96-expert baselines; on the full mix it loses (+0.018). At 1% probe, every steering method lands within +-0.006 of the
+  baseline on code. Smaller S does not help the 1%-aux method on math.
+- Ops: background watchers stalled (iris job list truncation with broad prefixes, then silent hangs); midtrains now
+  launched by hand and tracked with a Monitor.
