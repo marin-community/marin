@@ -563,6 +563,7 @@ class SnowballAttention(eqx.Module):
         cache_v = reshard(v[:, 0], P(None, "model", None))
         q = q.reshape(x.shape[0], cfg.num_kv_heads, cfg.num_heads // cfg.num_kv_heads, head_dim)
         q = reshard(q, P(None, "model", None, None))
+        # The scheduler assigns contiguous suffixes to exclusive writers.
         out, pages = ragged_paged_attention_append(
             q,
             cache.kv_pages.array,

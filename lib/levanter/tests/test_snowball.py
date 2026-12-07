@@ -1343,8 +1343,8 @@ def test_expert_weight_import_uses_template_placement_or_default(is_abstract, ha
 
 @pytest.mark.tpu
 @pytest.mark.skipif(not _tpu_v3_available(), reason="BF16 RPA v3 requires v5p or v6e")
-@pytest.mark.parametrize("prefill_width", [32, 64])
-def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width):
+@pytest.mark.parametrize("prefill_width,n_generations", [(32, 2), (64, 1)])
+def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_generations):
     model_shards = jax.device_count()
     cfg = _tiny_config(
         num_layers=2,
@@ -1374,16 +1374,20 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width):
                 prompt,
                 request_id=i,
                 decode_params=replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4)),
-                n_generations=1,
+                n_generations=n_generations,
             )
             for i, prompt in enumerate(prompts)
         ]
         expected = InferenceEngine.from_model_with_config(
             model.with_paged_attention("reference"), tokenizer=None, config=config
         ).generate(requests)
-        actual = InferenceEngine.from_model_with_config(
-            model.with_paged_attention("tpu_v3"), tokenizer=None, config=config
-        ).generate(requests)
+        actual = InferenceEngine.from_model_with_config(model, tokenizer=None, config=config).generate(requests)
+        if prefill_width == 64:
+            explicit = InferenceEngine.from_model_with_config(
+                model.with_paged_attention("tpu_rpa_v3"), tokenizer=None, config=config
+            ).generate(requests)
+            assert explicit.tokens == actual.tokens
+            np.testing.assert_array_equal(explicit.logprobs, actual.logprobs)
     assert actual.tokens == expected.tokens
-    assert actual.total_generated == 8
+    assert actual.total_generated == 8 * n_generations
     np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=2e-2, rtol=0)

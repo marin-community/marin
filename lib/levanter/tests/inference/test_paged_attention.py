@@ -286,22 +286,34 @@ def _jit_paged_decode(attn, x, pos_ids, cache: KvPageCache, binfo: PageBatchInfo
 
 
 @pytest.mark.tpu
-def test_attention_paged_decode_matches_full_ar():
+@pytest.mark.parametrize(
+    "dtype,page_size,pages_per_seq",
+    [
+        (jnp.float32, 4, 4),
+        pytest.param(
+            jnp.bfloat16,
+            128,
+            32,
+            marks=pytest.mark.skipif(jax.default_backend() != "tpu", reason="upstream BF16 TPU tiles"),
+        ),
+    ],
+)
+def test_attention_paged_decode_matches_full_ar(dtype, page_size, pages_per_seq):
     Pos = Axis("position", 4)
     Embed = Axis("embed", 8)
 
     cfg = AttentionConfig(Embed=Embed, num_heads=2, num_kv_heads=2, rope=None, attn_backend=AttentionBackend.VANILLA)
     attn_key, x_key = jrandom.split(jrandom.PRNGKey(0))
-    attn = Attention.init(cfg, key=attn_key)
+    attn = jax.tree.map(lambda weight: weight.astype(dtype), Attention.init(cfg, key=attn_key))
 
-    x = hax.random.normal(x_key, (Pos, Embed)) * 0.2
+    x = (hax.random.normal(x_key, (Pos, Embed)) * 0.2).astype(dtype)
     full_out = attn(x, AttentionMask.causal(), key=jrandom.PRNGKey(1))
 
-    pt = PageTable.init(max_pages=4, max_seqs=2, page_size=4, max_pages_per_seq=4)
+    pt = PageTable.init(max_pages=4, max_seqs=2, page_size=page_size, max_pages_per_seq=pages_per_seq)
     sequences = SequenceTable.init(pt.max_seqs, pt.pages_per_seq, pt.page_size)
     sequences, seq_id_arr = sequences.reserve_slot()
     seq_id = int(seq_id_arr)
-    kv_cache = attn.empty_page_cache(pt.spec(), dtype=jnp.float32)
+    kv_cache = attn.empty_page_cache(pt.spec(), dtype=dtype)
     out_chunks = []
     for i in range(Pos.size):
         # Compute pos_ids for this allocation using current seq_lens before allocation
