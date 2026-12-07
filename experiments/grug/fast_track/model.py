@@ -89,6 +89,7 @@ _OUTSTAT_PREFIX = "outstat/"
 _PROBE_MASK = "sexpert_probe_mask"
 _S_ONLY_MASK = "sexpert_s_only_mask"
 _STEER = "sexpert_steer"
+_SINK_GROUP = "sexpert_sink_group"
 _EXPERT_KEEP = "expert_keep"
 # Per-layer ``[E]`` selections of the probe tokens (logged as ``sexpert/probe_counts``).
 _SEXPERT_COUNTS = "sexpert_probe_counts"
@@ -482,6 +483,11 @@ class GrugModelConfig:
     """Weight of the summed-over-layers S-expert auxiliary loss (``SExpertMode.AUX``)."""
     sexpert_router_stopgrad: bool = True
     """The auxiliary loss reads the router logits of the stop-gradient router input, so it trains only the router."""
+    sexpert_sink_groups: int = 0
+    """Document sink experts: the non-S experts are split into this many groups (by rank among non-S experts, modulo),
+    and while steering is on each training document may route only to S plus one group, drawn per document
+    (``GrugTrainerConfig``). Document-specific learning then lands in the sink groups and what every document shares
+    in S, attention and the shared experts. 0: off."""
     expert_remap_stride: int = 0
     """Every token's selected experts are replaced by their group's first expert (``e - e % stride``) after routing:
     the router keeps choosing among all experts, but only every ``stride``-th expert runs, which trains and scores like
@@ -511,6 +517,8 @@ class GrugModelConfig:
             raise ValueError("sexpert_mode needs sexpert_stride")
         if self.expert_remap_stride < 0 or (self.expert_remap_stride and self.num_experts % self.expert_remap_stride):
             raise ValueError(f"expert_remap_stride must divide num_experts, got {self.expert_remap_stride}")
+        if self.sexpert_sink_groups < 0 or (self.sexpert_sink_groups and not self.sexpert_stride):
+            raise ValueError("sexpert_sink_groups needs sexpert_stride")
         if self.expert_remap_stride and self.expert_keep:
             raise ValueError("expert_remap_stride and expert_keep are two different cuts; pick one")
         if self.sexpert_mode == SExpertMode.AUX and self.attn_res_layer_backward != AttnResLayerBackward.SAVE:
@@ -1172,6 +1180,13 @@ def s_expert_mask(cfg: GrugModelConfig) -> np.ndarray:
     return np.arange(cfg.num_experts) % cfg.sexpert_stride == 0
 
 
+def sink_group_of_expert(cfg: GrugModelConfig) -> np.ndarray:
+    """``[E]`` int: each non-S expert's sink group (``sexpert_sink_groups``), -1 for S experts."""
+    s = s_expert_mask(cfg)
+    rank = np.cumsum(~s) - 1
+    return np.where(s, -1, rank % cfg.sexpert_sink_groups)
+
+
 def expert_keep_mask(cfg: GrugModelConfig, layer: int) -> np.ndarray | None:
     """``[E]`` bool of the experts layer ``layer`` may route to (``expert_keep``); None when all."""
     if not cfg.expert_keep:
@@ -1311,8 +1326,10 @@ class MoEMLP(eqx.Module):
         keep: Bool[Array, " E"] | None = None,
         s_only: Bool[Array, "B S"] | None = None,
         steer: jax.Array | bool = True,
+        sink_group: Int[Array, "B S"] | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
-        """``projected`` holds ``x_flat @ w`` for each of ``input_projection_weights`` when the caller computed them
+        """``sink_group`` (training, ``sexpert_sink_groups``) holds each token's document sink group.
+        ``projected`` holds ``x_flat @ w`` for each of ``input_projection_weights`` when the caller computed them
         already (fused with other projections of the same input). ``probe`` marks the S-expert study's probe tokens
         (training only): they are left out of the QB thresholds and steered toward S per ``sexpert_mode``. ``keep``
         restricts routing to those experts (``expert_keep``). ``s_only`` marks more tokens routed like probe tokens
@@ -1344,6 +1361,12 @@ class MoEMLP(eqx.Module):
             assert s_expert is not None
             excluded = steer & steered[:, None] & ~s_expert[None, :]
             biased_logits = jnp.where(excluded, _EXCLUDED_LOGIT, biased_logits)
+        expert_allowed = None
+        if sink_group is not None:
+            group = jnp.asarray(sink_group_of_expert(self.cfg))
+            token_group = reshard(sink_group.reshape(-1), P(_BATCH_AXES))
+            expert_allowed = (group[None, :] < 0) | (group[None, :] == token_group[:, None]) | ~steer
+            biased_logits = jnp.where(expert_allowed, biased_logits, _EXCLUDED_LOGIT)
         # Select top-(K+1) on biased logits; the (K+1)-th is the QB threshold alpha.
         topk_logits, selected_experts = _small_top_k(biased_logits, k + 1)
         alpha = topk_logits[:, -1:]
@@ -1371,6 +1394,7 @@ class MoEMLP(eqx.Module):
             n_bins=_QB_HIST_BINS,
             batch_axes=_BATCH_AXES,
             token_weight=None if steered is None else (~steered).astype(jnp.float32),
+            expert_allowed=expert_allowed,
         )
         if probe_flat is not None:
             assert s_expert is not None and steered is not None
@@ -1433,6 +1457,7 @@ def moe_and_shared_fused(
     keep: Bool[Array, " E"] | None = None,
     s_only: Bool[Array, "B S"] | None = None,
     steer: jax.Array | bool = True,
+    sink_group: Int[Array, "B S"] | None = None,
 ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
     """Routed MoE plus the shared SwiGLU experts with every projection of ``x`` in one GEMM.
 
@@ -1452,7 +1477,9 @@ def moe_and_shared_fused(
     ]
     w_down = jnp.concatenate([reshard(e.w_down, replicated) for e in shared], axis=0)
     parts = list(_fused_projection(x_flat, tuple(moe_weights + shared_weights)))
-    routed, stats = mlp(x, projected=parts[: len(moe_weights)], probe=probe, keep=keep, s_only=s_only, steer=steer)
+    routed, stats = mlp(
+        x, projected=parts[: len(moe_weights)], probe=probe, keep=keep, s_only=s_only, steer=steer, sink_group=sink_group
+    )
     shared_out = _shared_experts_tail(mlp.cfg, parts[len(moe_weights) :], len(shared), gated, w_down, _batch_spec())
     shared_out = _batch_reshard(rearrange(shared_out, "(b s) d -> b s d", b=b, s=s))
     return routed + shared_out, stats
@@ -1567,20 +1594,22 @@ class Block(eqx.Module):
         keep: Bool[Array, " E"] | None = None,
         s_only: Bool[Array, "B S"] | None = None,
         steer: jax.Array | bool = True,
+        sink_group: Int[Array, "B S"] | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
-        """``probe`` / ``keep`` / ``s_only`` / ``steer``: the S-expert study's inputs (``MoEMLP.__call__``)."""
+        """``probe`` / ``keep`` / ``s_only`` / ``steer`` / ``sink_group``: the S-expert study's inputs
+        (``MoEMLP.__call__``)."""
         mlp_in = self._mlp_input(h)
         stats: dict[str, jax.Array] = {}
         if isinstance(self.mlp, DenseMLP):
-            if probe is not None or keep is not None or s_only is not None:
+            if probe is not None or keep is not None or s_only is not None or sink_group is not None:
                 raise ValueError("a dense MLP has no experts to steer or keep")
             out = self.mlp(mlp_in)
         elif self.shared is not None:
             out, stats = moe_and_shared_fused(
-                self.mlp, self.shared, mlp_in, probe=probe, keep=keep, s_only=s_only, steer=steer
+                self.mlp, self.shared, mlp_in, probe=probe, keep=keep, s_only=s_only, steer=steer, sink_group=sink_group
             )
         else:
-            out, stats = self.mlp(mlp_in, probe=probe, keep=keep, s_only=s_only, steer=steer)
+            out, stats = self.mlp(mlp_in, probe=probe, keep=keep, s_only=s_only, steer=steer, sink_group=sink_group)
         if self.sconv_mlp is not None:
             out = self.sconv_mlp(out, _sconv_segment_ids(mask))
         return out, stats
@@ -1896,6 +1925,7 @@ def _attn_res_layer(
         keep=None if extras is None else extras.get(_EXPERT_KEEP),
         s_only=None if extras is None else extras.get(_S_ONLY_MASK),
         steer=True if extras is None else extras.get(_STEER, True),
+        sink_group=None if extras is None else extras.get(_SINK_GROUP),
     )
     if skip_keep is not None:
         mlp_out = mlp_out * skip_keep[..., None].astype(mlp_out.dtype)
@@ -2122,8 +2152,10 @@ class Transformer(eqx.Module):
         probe_mask: Bool[Array, "B S"] | None = None,
         s_only_mask: Bool[Array, "B S"] | None = None,
         steer: jax.Array | bool = True,
+        sink_group: Int[Array, "B S"] | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
-        """``probe_mask`` / ``s_only_mask`` / ``steer``: the S-expert study's training inputs (``MoEMLP.__call__``).
+        """``probe_mask`` / ``s_only_mask`` / ``steer`` / ``sink_group``: the S-expert study's training inputs
+        (``MoEMLP.__call__``).
         ``extra_mlp_active`` (traced bool) turns on the entropy-head skip of ``entropy_skip_layers``.
         ``pre_norm_grad_probe`` (zeros ``[B, S]``) passes the stream entering ``final_norm`` through
         ``lm_head_grad_probe`` and adds each token's RMS of it as ``FINAL_NORM_INPUT_RMS_KEY``.
@@ -2172,11 +2204,12 @@ class Transformer(eqx.Module):
                 probe_mask,
                 s_only_mask,
                 steer,
+                sink_group,
             )
         else:
             if layer_skip is not None:
                 raise ValueError("layer_skip needs attn_res")
-            if probe_mask is not None or s_only_mask is not None or cfg.expert_keep:
+            if probe_mask is not None or s_only_mask is not None or sink_group is not None or cfg.expert_keep:
                 raise ValueError("the S-expert study's probe tokens and expert_keep need attn_res")
             # One compiled Block body scanned over the stacked layers; per-layer short/long is a
             # Bool[num_layers] scan input, and the FA4 metadata is selected per layer with jnp.where.
@@ -2241,6 +2274,7 @@ class Transformer(eqx.Module):
         probe_mask: Bool[Array, "B S"] | None = None,
         s_only_mask: Bool[Array, "B S"] | None = None,
         steer: jax.Array | bool = True,
+        sink_group: Int[Array, "B S"] | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array], dict[str, jax.Array]]:
         """Block AttnRes over the layers, unrolled so each gate reads only its valid sources.
 
@@ -2309,7 +2343,9 @@ class Transformer(eqx.Module):
                 layer_extras[_PROBE_MASK] = probe_mask
             if s_only_mask is not None:
                 layer_extras[_S_ONLY_MASK] = s_only_mask
-            if probe_mask is not None or s_only_mask is not None:
+            if sink_group is not None:
+                layer_extras[_SINK_GROUP] = sink_group
+            if probe_mask is not None or s_only_mask is not None or sink_group is not None:
                 layer_extras[_STEER] = jnp.asarray(steer)
             keep_mask = expert_keep_mask(cfg, i)
             if keep_mask is not None:
@@ -2426,6 +2462,7 @@ class Transformer(eqx.Module):
         probe_mask: Bool[Array, "B S"] | None = None,
         s_only_mask: Bool[Array, "B S"] | None = None,
         steer: jax.Array | bool = True,
+        sink_group: Int[Array, "B S"] | None = None,
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
         """``train_terms`` adds the training-only objectives (the entropy head's loss); evals leave it off so they
         score the plain next-token loss. ``head_grad_probe`` (zeros ``[B, S]``) passes the lm_head cross-entropy's
@@ -2441,6 +2478,7 @@ class Transformer(eqx.Module):
             probe_mask=probe_mask,
             s_only_mask=s_only_mask,
             steer=steer,
+            sink_group=sink_group,
         )
         sexpert_aux = router_metrics.pop(_SEXPERT_AUX, None)
         sexpert_counts = router_metrics.pop(_SEXPERT_COUNTS, None)

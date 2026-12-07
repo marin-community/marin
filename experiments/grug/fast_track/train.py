@@ -256,6 +256,9 @@ class GrugTrainerConfig:
     # S-expert study: steering (sexpert_mode) acts only before this step; the probe tokens are still logged after.
     # 0: every step.
     sexpert_steer_until_step: int = 0
+    # S-expert study: this fraction of documents (drawn per step and document) route only to S for every token, like
+    # the post-cut model. Needs probe tokens.
+    s_only_doc_frac: float = 0.0
     # S-expert study: write every step's per-layer probe-token selections per expert (``[steps, layers, experts]``)
     # here, refreshed every ``PROBE_ROUTING_DUMP_EVERY`` steps and at the end. None: off.
     probe_routing_dump_path: str | None = None
@@ -411,6 +414,19 @@ _BATCH_AXES: tuple[str, ...] = ("replica_dcn", "data", "expert")
 # Seed of the per-step draw of ``GrugTrainerConfig.s_only_token_frac``'s tokens.
 _S_ONLY_SEED = 9871
 PROBE_ROUTING_DUMP_EVERY = 200
+# Upper bound on documents per packed row for the per-document draws (a row of 4096 tokens holds at most 4096).
+_MAX_SEGMENTS_PER_ROW = 4096
+
+
+def _per_document_uniform(key: jax.Array, batch) -> jax.Array:
+    """``[B, S]`` uniform draws that are constant within each document (packed segment) of each row."""
+    segments = batch.attn_mask.segment_ids[0]
+    sharding = jax.typeof(batch.tokens).sharding
+    per_doc = jax.random.uniform(key, (segments.shape[0], _MAX_SEGMENTS_PER_ROW), out_sharding=sharding)
+    index = jnp.clip(segments, 0, _MAX_SEGMENTS_PER_ROW - 1)
+    return jnp.take_along_axis(per_doc, index, axis=1)
+
+
 # On one GB200 tray, four-batch requests delivered the first data in 3.7s and sustained 3.4 batches/s.
 _TRAIN_LOADER_FETCH_BATCH_SIZE = 4
 
@@ -943,6 +959,7 @@ def _loss_and_grads(
     probe_mask: jax.Array | None = None,
     s_only_mask: jax.Array | None = None,
     steer: jax.Array | bool = True,
+    sink_group: jax.Array | None = None,
 ):
     """``probe_mask`` / ``s_only_mask`` (``[B, S]``) / ``steer``: the S-expert study's inputs (``MoEMLP.__call__``).
     With ``lm_head_grad_probe_site`` the metrics also hold ``_lm_head_grad_metrics``: the per-token norms come
@@ -966,6 +983,7 @@ def _loss_and_grads(
             probe_mask=probe_mask,
             s_only_mask=s_only_mask,
             steer=steer,
+            sink_group=sink_group,
         )
         if skip is not None:
             metrics = {**metrics, "train/aux/layer_skip_frac": jnp.mean(1.0 - skip.keep.astype(jnp.float32))}
@@ -1030,6 +1048,8 @@ def _make_train_step(
     probe_tokens_per_batch: int = 0,
     s_only_token_frac: float = 0.0,
     sexpert_steer_until_step: int = 0,
+    s_only_doc_frac: float = 0.0,
+    sink_groups: int = 0,
 ):
     """``probe_tokens_per_batch``: the S-expert study's probe tokens at the end of every batch (``probe_injection``).
     ``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
@@ -1041,7 +1061,7 @@ def _make_train_step(
     z_loss = z_loss_weight if z_loss_weight > 0 else None
     if lm_head_grad_probe_site is not None and grad_accum_microbatches > 1:
         raise ValueError("lm_head_grad_probe does not support gradient accumulation")
-    if s_only_token_frac and not probe_tokens_per_batch:
+    if (s_only_token_frac or s_only_doc_frac or sink_groups) and not probe_tokens_per_batch:
         raise ValueError("s_only_token_frac rides on the probe-token routing, so it needs probe_tokens_per_batch")
     if probe_tokens_per_batch and grad_accum_microbatches > 1:
         raise ValueError("probe tokens sit at the end of the whole batch, so they need grad_accum_microbatches=1")
@@ -1065,13 +1085,21 @@ def _make_train_step(
                 grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active
             )
         else:
-            probe_mask = s_only_mask = None
+            probe_mask = s_only_mask = sink_group = None
             if probe_tokens_per_batch:
                 probe_mask = jnp.asarray(probe_token_mask(*batch.tokens.shape, probe_tokens_per_batch))
+                key = jax.random.fold_in(jax.random.PRNGKey(_S_ONLY_SEED), state.step)
+                tok_key, doc_key, sink_key = jax.random.split(key, 3)
+                sharding = jax.typeof(batch.tokens).sharding
                 if s_only_token_frac:
-                    key = jax.random.fold_in(jax.random.PRNGKey(_S_ONLY_SEED), state.step)
-                    draw = jax.random.uniform(key, batch.tokens.shape, out_sharding=jax.typeof(batch.tokens).sharding)
+                    draw = jax.random.uniform(tok_key, batch.tokens.shape, out_sharding=sharding)
                     s_only_mask = (draw < s_only_token_frac) & ~probe_mask
+                if s_only_doc_frac:
+                    doc_mask = _per_document_uniform(doc_key, batch) < s_only_doc_frac
+                    s_only_mask = doc_mask if s_only_mask is None else s_only_mask | doc_mask
+                    s_only_mask = s_only_mask & ~probe_mask
+                if sink_groups:
+                    sink_group = jnp.floor(_per_document_uniform(sink_key, batch) * sink_groups).astype(jnp.int32)
             steer = True if not sexpert_steer_until_step else state.step < sexpert_steer_until_step
             (loss, summarized_metrics), grads = _loss_and_grads(
                 qb_params,
@@ -1085,6 +1113,7 @@ def _make_train_step(
                 probe_mask,
                 s_only_mask,
                 steer,
+                sink_group,
             )
         metrics = {"train/loss": loss, **summarized_metrics}
         with jax.named_scope("opt_update"):
@@ -1711,6 +1740,8 @@ def _build_train_step(config: GrugRunConfig, optimizer):
         probe_tokens_per_batch=config.trainer.probe_tokens_per_batch,
         s_only_token_frac=config.trainer.s_only_token_frac,
         sexpert_steer_until_step=config.trainer.sexpert_steer_until_step,
+        s_only_doc_frac=config.trainer.s_only_doc_frac,
+        sink_groups=config.model.sexpert_sink_groups,
     )
 
 

@@ -325,6 +325,7 @@ class SExpertData:
     s_only_token_frac: float = 0.0
     steer_until_step: int = 0
     """Steering acts only before this step (0: every step)."""
+    s_only_doc_frac: float = 0.0
     domain: str | None = None
     """A single-domain midtrain target (``sexpert_data.DOMAINS``): its midtrain and probe sets replace the full mix's."""
 
@@ -545,6 +546,7 @@ def build_h100_ladder_run(
         probe_tokens_per_batch=0 if sexpert is None else sexpert.probe_tokens_per_batch,
         s_only_token_frac=0.0 if sexpert is None else sexpert.s_only_token_frac,
         sexpert_steer_until_step=0 if sexpert is None else sexpert.steer_until_step,
+        s_only_doc_frac=0.0 if sexpert is None else sexpert.s_only_doc_frac,
     )
     train_resources = ResourceConfig.with_gpu(
         "H100", count=rung.gpus_per_task, cpu=H100_CPU, ram=H100_RAM, disk=H100_DISK, replicas=rung.nodes
@@ -931,6 +933,13 @@ def _layer_skip_rule(
     help="S-expert study: steer probe (and s_only) tokens only before this step; 0: every step.",
 )
 @click.option(
+    "--sexpert-s-only-doc-frac",
+    type=click.FloatRange(min=0.0, max=1.0),
+    default=0.0,
+    show_default=True,
+    help="S-expert study: fraction of documents, drawn per step, routed only to S for every token (mask mode).",
+)
+@click.option(
     "--sexpert-domain",
     type=click.Choice(sexpert_data.DOMAINS),
     default=None,
@@ -1040,6 +1049,7 @@ def main(
     sexpert_probe_frac: float,
     sexpert_s_only_frac: float,
     sexpert_steer_until: int,
+    sexpert_s_only_doc_frac: float,
     sexpert_domain: str | None,
     expert_keep_file: str | None,
     output_path: str | None,
@@ -1060,6 +1070,7 @@ def main(
             probe_tokens_per_batch=tokens_per_batch,
             s_only_token_frac=sexpert_s_only_frac,
             steer_until_step=sexpert_steer_until,
+            s_only_doc_frac=sexpert_s_only_doc_frac,
             domain=sexpert_domain,
         )
     elif sexpert_probe_frac:
