@@ -80,9 +80,8 @@ def copy_one(path: str) -> str:
             if c is not None:
                 run.summary[k] = c
     url = run.url
-    dst_path = "/".join(run.path) if hasattr(run, "path") else f"{DST_ENTITY}/{DST_PROJECT}/{run.id}"
     run.finish()
-    have = wait_for_rows(api, dst_path, rows)
+    have = wait_for_rows(api, f"{DST_ENTITY}/{DST_PROJECT}/{target}", rows)
     if have < rows:
         raise RuntimeError(f"copy of {src.id} holds {have} history rows of {rows} logged ({url})")
     return f"copied {src.id} rows={rows} -> {url}"

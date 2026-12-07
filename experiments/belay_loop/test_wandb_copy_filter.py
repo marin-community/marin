@@ -89,3 +89,53 @@ def test_pick_target_moves_off_a_partial_same_id_run():
     import pytest
     with pytest.raises(RuntimeError):
         pick_target(_Api({"x": ("finished", 5), "x-copy": ("running", 5)}), "x", 100)
+
+
+def test_copy_one_checks_the_target_it_wrote(monkeypatch):
+    """r14294: the row check looked up "/".join(run.path), but wandb's Run.path is already the string
+    "entity/project/id", so the lookup failed and three complete copies were reported as holding 0 rows."""
+    import wandb
+
+    from experiments.belay_loop import wandb_copy
+
+    looked = []
+
+    class Src:
+        id, name, group, tags, url, state = "x", "x", None, [], "https://wandb.ai/s/p/runs/x", "finished"
+        config, summary, historyLineCount = {}, {"loss": 1.0}, 2
+
+        def scan_history(self, page_size):
+            return [{"_step": 0, "loss": 2.0}, {"_step": 1, "loss": 1.0}]
+
+    class Dst:
+        state, historyLineCount = "finished", 2
+
+    class Api:
+        def __init__(self, timeout=None):
+            pass
+
+        def run(self, path):
+            if path == "s/p/x":
+                return Src()
+            looked.append(path)
+            if path == f"{wandb_copy.DST_ENTITY}/{wandb_copy.DST_PROJECT}/x" and len(looked) > 1:
+                return Dst()
+            raise ValueError("not found")
+
+    class Run:
+        path, url, id = f"{wandb_copy.DST_ENTITY}/{wandb_copy.DST_PROJECT}/x", "u", "x"
+
+        def __init__(self):
+            self.summary, self.logged = {}, []
+
+        def log(self, data, step):
+            self.logged.append(step)
+
+        def finish(self):
+            pass
+
+    monkeypatch.setattr(wandb, "Api", Api)
+    monkeypatch.setattr(wandb, "init", lambda **kw: Run())
+    monkeypatch.delenv("COPY_ID_SUFFIX", raising=False)
+    assert wandb_copy.copy_one("s/p/x").startswith("copied x rows=2")
+    assert looked[-1] == f"{wandb_copy.DST_ENTITY}/{wandb_copy.DST_PROJECT}/x"
