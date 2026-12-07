@@ -1,0 +1,20 @@
+experiment: X0305d512
+track: competitive-d512
+runs:
+  seed0:
+    seed: 0
+    variant: gated norms off + 1 extra KDA head per layer
+    flags:
+    - --model-set
+    - sublayer_gated_norm=false
+    - --model-set
+    - embed_gated_norm=false
+    - --model-set
+    - final_gated_norm=false
+    - --model-set
+    - kda_extra_heads=1
+  control:
+    seed: 0
+    variant: competitive-d512 control
+    control: true
+    shared: belay-X0281d512-seed0
