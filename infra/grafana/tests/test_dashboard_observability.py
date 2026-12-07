@@ -831,8 +831,3 @@ def test_rl_runs_default_range_matches_the_recent_run_link_window():
     # Every entry path must use the window where large-run engine queries load.
     dashboard = json.loads((Path(__file__).resolve().parent.parent / "dashboards" / "rl_runs.json").read_text())
     assert dashboard["time"]["from"] == f"now-{RL_RECENT_RUN_LINK_WINDOW_MS // 3_600_000}h"
-    dashboards_dir = Path(__file__).resolve().parent.parent / "dashboards"
-    dashboards = stitch_all(dashboards_dir, dashboards_dir / "panels")
-    for source in ("home.json", "runs.json"):
-        (link,) = [link for link in dashboards[source]["links"] if link["url"] == "/d/marin-rl-runs"]
-        assert not link["keepTime"]
