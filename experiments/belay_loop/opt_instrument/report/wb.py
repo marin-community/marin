@@ -5,6 +5,8 @@ steps, step_time_s}, cached on disk under OPT_REPORT_CACHE (default $OPT/tools/c
 refetched, others at most every 4 minutes. A resumed arm's W&B runs (and its checkpoint predecessors) are stitched by
 step; wall-clock continues across a resume (each run's _runtime is offset to the previous run's at the resume step).
 state is "finished" only when the ledger says the arm is done (W&B "finished" is also set by a paused attempt).
+Within one process each run is fetched at most once; an arm the ledger lists as queued with no progress is not looked up, and one it
+lists as failed or cancelled is final like a finished one. prefetch(rids) fetches many runs in parallel.
 """
 import json
 import os
@@ -21,14 +23,36 @@ CACHE = Path(os.environ.get("OPT_REPORT_CACHE", OPT / "tools" / "cache"))
 CACHE.mkdir(parents=True, exist_ok=True)
 
 
-def _stitched_train(runs):
+PAL = "eval/paloma/macro_loss"
+
+
+def _per_run(runs, old):
+    """{W&B path: {state, train: [[step, runtime, loss]], pal: [[step, paloma]]}} for each W&B run of an arm. A run
+    already cached and no longer running is reused as is; a running one is extended from its last cached step
+    (scan_history min_step), so a long resumed arm costs only its new steps per rebuild, not its whole history."""
+    out = {}
+    for r in runs:
+        p = "/".join(r.path)
+        o = old.get(p)
+        if o and o["state"] != "running" and r.state != "running":
+            out[p] = o
+            continue
+        tr, pa = (o["train"], o["pal"]) if o else ([], [])
+        rows = r.scan_history(keys=["_step", "train/loss", "_runtime"], page_size=10000,
+                              min_step=tr[-1][0] + 1 if tr else 0)
+        tr = tr + [[int(x["_step"]), x.get("_runtime"), x["train/loss"]] for x in rows
+                   if isinstance(x.get("train/loss"), (int, float))]
+        rows = r.scan_history(keys=["_step", PAL], page_size=10000, min_step=pa[-1][0] + 1 if pa else 0)
+        pa = pa + [[int(x["_step"]), float(x[PAL])] for x in rows if isinstance(x.get(PAL), (int, float))]
+        out[p] = dict(state=r.state, train=tr, pal=pa)
+    return out
+
+
+def _stitched_train(per_run):
     """[(step, wall_s, loss)] over runs (oldest first); a later run replaces every earlier step at or after its first
     step (calc.stitch rule: a restart from scratch drops the abandoned attempt's later steps)."""
     merged = {}
-    for r in runs:
-        rows = [(int(x["_step"]), x.get("_runtime"), x["train/loss"])
-                for x in r.scan_history(keys=["_step", "train/loss", "_runtime"], page_size=10000)
-                if isinstance(x.get("train/loss"), (int, float))]
+    for rows in per_run:
         if not rows:
             continue
         first = rows[0][0]
@@ -42,14 +66,50 @@ def _stitched_train(runs):
     return [(s, merged[s][0], merged[s][1]) for s in sorted(merged)]
 
 
+_MEMO = {}
+
+
 def run(rid, wandb_id=None):
+    if rid not in _MEMO:
+        _MEMO[rid] = _run(rid, wandb_id)
+    return _MEMO[rid]
+
+
+def prefetch(rids, workers=8):
+    """Fetch every run of `rids` once, in parallel (the report then reads them from memory)."""
+    from concurrent.futures import ThreadPoolExecutor
+    wbread.ledger()  # load once before the threads start
+    todo = sorted({r for r in rids if r and r not in _MEMO})
+
+    def one(rid):
+        try:
+            return rid, _run(rid)
+        except Exception as e:  # noqa: BLE001  (one failed lookup must not stop the report)
+            print("W&B lookup failed", rid, e)
+            return rid, None
+    with ThreadPoolExecutor(workers) as ex:
+        for rid, c in ex.map(one, todo):
+            _MEMO[rid] = c
+
+
+def _run(rid, wandb_id=None):
     path = CACHE / f"{rid.replace('/', '__')}.json"
+    status = wbread.ledger().get(rid, {}).get("status") if "/" not in rid else None
+    if status == "queued" and not (wbread.ledger().get(rid, {}).get("progress") or 0):
+        return None  # never started; a requeued arm (outage fence) keeps its history
+    old = {}
     if path.exists():
         c = json.loads(path.read_text())
-        if c.get("state") == "finished" or time.time() - c.get("fetched", 0) < 240:
+        if c.get("state") == "none" and status in ("done", "failed", "cancelled"):
+            return None  # an arm that never logged to W&B (e.g. a benchmark)
+        final = c.get("state") == "finished" or (c.get("state") == "crashed" and status in ("failed", "cancelled"))
+        if final or time.time() - c.get("fetched", 0) < 240:
             return c
+        old = c.get("per_run") or {}
     runs = wbread.wandb_runs(wandb_id or rid)
     if not runs:
+        if status in ("done", "failed", "cancelled"):
+            path.write_text(json.dumps(dict(rid=rid, state="none", fetched=time.time())))
         return None
     m = wbread.meta(rid, runs)
     last = runs[-1]
@@ -63,16 +123,27 @@ def run(rid, wandb_id=None):
     else:
         state = "running" if last.state == "running" else (status or last.state)
     summ = {k: v for k, v in dict(last.summary).items() if isinstance(v, (int, float, str)) and not k.startswith("_wandb")}
-    pal_s, pal_v = wbread.series(rid if "/" not in rid else wandb_id or rid, "eval/paloma/macro_loss", runs)
-    fp = wbread.final_paloma(rid, runs) if "/" not in rid else (pal_v[-1] if pal_v and state == "finished" else None)
+    per = _per_run(runs, old)
+    rows = [per["/".join(r.path)] for r in runs]
+    pal = wbread.stitch([{s: {PAL: v} for s, v in x["pal"]} for x in rows], [x["train"][0][0] if x["train"] else None
+                                                                             for x in rows])
+    pal_s = sorted(s for s, v in pal.items() if PAL in v)
+    pal_v = [float(pal[s][PAL]) for s in pal_s]
+    if "/" in rid:
+        fp = pal_v[-1] if pal_v and state == "finished" else None
+    elif m["paloma"] is not None:
+        fp = float(m["paloma"])
+    else:  # wbread.final_paloma without a second history scan
+        fp = pal_v[-1] if pal_s and m["steps"] and pal_s[-1] >= m["steps"] - 2 else None
     if fp is not None:
-        summ["eval/paloma/macro_loss"] = fp
+        summ[PAL] = fp
     else:
-        summ.pop("eval/paloma/macro_loss", None)
+        summ.pop(PAL, None)
     summ["steps"] = m["steps"]
     c = dict(rid=rid, project="/".join(last.path[:2]), name=last.id, display=last.display_name, state=state,
-             summary=summ, train=_stitched_train(runs), paloma=list(zip(pal_s, pal_v)), steps=m["steps"],
-             step_time_s=m["step_time_s"], anneal_start=m["anneal_start"], fetched=time.time())
+             summary=summ, train=_stitched_train([x["train"] for x in rows]), paloma=list(zip(pal_s, pal_v)),
+             steps=m["steps"], step_time_s=m["step_time_s"], anneal_start=m["anneal_start"], fetched=time.time(),
+             per_run=per)
     path.write_text(json.dumps(c))
     return c
 

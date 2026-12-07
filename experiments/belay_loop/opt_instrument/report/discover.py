@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 import wb
+import wbread
 
 CAMPAIGN = wb.OPT.parent.parent
 LEDGER = CAMPAIGN / "ledger.jsonl"
@@ -73,16 +74,23 @@ def _labels():
         return {}
 
 
+_ARMS = None
+
+
 def arms():
-    """Every training arm of the team, oldest first."""
+    """Every training arm of the team, oldest first (computed once per process from the shared ledger read: the ledger
+    is hundreds of MB, so it is parsed once, by wbread.ledger(), not once per page)."""
+    global _ARMS
+    if _ARMS is None:
+        _ARMS = _arms()
+    return _ARMS
+
+
+def _arms():
     cache = json.loads(LADDER_CACHE.read_text()) if LADDER_CACHE.exists() else {}
     names = _labels()
     out = []
-    for line in LEDGER.read_text().splitlines():
-        try:
-            d = json.loads(line)
-        except Exception:
-            continue
+    for d in wbread.ledger().values():
         rid, cmd = d.get("id", ""), d.get("command", "")
         if int(rid[1:] or 0) <= FIRST_ID or " ladder " not in f" {cmd} " or d.get("status") == "cancelled":
             continue
@@ -160,11 +168,7 @@ def pairs(controls, exclude, stream=None, setting=None, device=None):
 def bench_arms():
     """okls_bench arms (not cancelled), oldest first: [(run id, status, device)]."""
     out = []
-    for line in LEDGER.read_text().splitlines():
-        try:
-            d = json.loads(line)
-        except Exception:
-            continue
+    for d in wbread.ledger().values():
         if "experiments.belay_loop.okls_bench" in d.get("command", "") and d.get("status") != "cancelled":
             out.append((d["id"], d.get("status"), (d.get("device") or "h100").lower()))
     return out

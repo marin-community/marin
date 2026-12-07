@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wb
 from kernel_page import page_kernel  # noqa: E402  (OKLS kernel speed page)
 import discover  # noqa: E402  (new runs found in the campaign ledger)
-import fcntl  # noqa: E402
+import fcntl
+import time  # noqa: E402
 
 import json  # noqa: E402
 
@@ -575,6 +576,9 @@ def found(stream=None, setting=None, device=None, exclude=None):
 def main():
     lock = open(OUT / ".build.lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX)  # the 30-minute cron rebuild and the instrument agent never write at once
+    t0 = time.time()
+    wb.prefetch(listed_ids() | {a["rid"] for a in discover.arms()})  # benchmarks log no W&B run
+    print(f"fetched W&B runs in {time.time() - t0:.0f} s")
     H100 = ("Speedrun s408 on H100, 3030 steps (equal steps). Equal time is applied once each method's H100 step time is "
             "measured; a slower method then gets proportionally fewer steps.")
     with PdfPages(PDF) as pdf:
