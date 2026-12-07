@@ -13,7 +13,7 @@ from typing import Any
 from finestore.eval import ARCHIVE_SAMPLES_TABLE
 from finestore.reader import ReadView
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
-from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind
+from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind, TrialAggregation
 from taskcompendium.identity import canonical_sha256
 
 from evalrecords.records import (
@@ -29,7 +29,12 @@ from evalrecords.records import (
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
 
 SCORED_OUTCOMES = frozenset({"graded", "submission_failure"})
+# Bump only when earlier scores stop being comparable; it enters every benchmark's identity.
 SUMMARY_REVISION = "2026.11.08.1"
+# Bump when a stored root's summary changes but stays comparable; Evaldash then rescores every known root.
+SCORE_REVISION = "2026.12.01.1"
+# rolloutengine's stop reason for a rollout that reached a token limit.
+LENGTH_STOP_REASON = "length"
 
 
 def upgraded_protocol(payload: Any) -> Any:
@@ -136,6 +141,23 @@ def _reduce(values: list[tuple[str, float, float]], kind: SummaryKind) -> tuple[
     return mean, stderr
 
 
+def _best_trials(observations: list[tuple[str, float, float]], trials: int) -> list[tuple[str, float, float]]:
+    """One observation per item whose trials all scored, at its best trial's value."""
+    items: dict[str, tuple[float, float, int]] = {}
+    for source, value, weight in observations:
+        best, first_weight, scored = items.get(source, (value, weight, 0))
+        items[source] = (max(best, value), first_weight, scored + 1)
+    return [(source, value, weight) for source, (value, weight, scored) in items.items() if scored == trials]
+
+
+def _length_stops(prefix: str, stop_reasons: list[str | None]) -> dict[str, float]:
+    """Count the scored attempts that stopped at a token limit, when every one of them recorded a stop reason."""
+    if not stop_reasons or None in stop_reasons:
+        return {}
+    count = stop_reasons.count(LENGTH_STOP_REASON)
+    return {f"{prefix}length_stop_count": count, f"{prefix}length_stop_fraction": count / len(stop_reasons)}
+
+
 def _benchmark_summary(
     protocol: EvaluationProtocol,
     datasets: list[str],
@@ -143,7 +165,7 @@ def _benchmark_summary(
     samples: dict[tuple[str, str], dict],
     results_path: str,
 ) -> dict[str, float]:
-    """Reduce one benchmark's declared metrics, with standard errors and per-group scores."""
+    """Reduce one benchmark's declared metrics, with standard errors, per-group scores and length stops."""
     log_likelihoods = {metric.name for metric in protocol.likelihood_metrics if metric.scoring == "log_likelihood"}
     if protocol.summary is SummaryKind.PERPLEXITY and not log_likelihoods:
         raise ValueError(f"Perplexity summary requires declared log-likelihood metrics for {protocol.benchmark}")
@@ -157,6 +179,8 @@ def _benchmark_summary(
     }
     values = defaultdict(list)
     group_values = defaultdict(lambda: defaultdict(list))
+    stop_reasons: list[str | None] = []
+    group_stop_reasons: defaultdict[str, list[str | None]] = defaultdict(list)
     for attempt in attempts.values():
         if attempt["dataset"] not in datasets or attempt["outcome"] not in SCORED_OUTCOMES:
             continue
@@ -172,6 +196,11 @@ def _benchmark_summary(
             grade = json.loads(sample["grading"]["detail"])
             weights = grade["detail"].get("metric_weights", {})
         sample_groups = json.loads(sample["doc"] or "{}").get("groups", {})
+        # Result roots written before attempts recorded stop reasons have no such column.
+        stop_reason = attempt.get("stop_reason")
+        stop_reasons.append(stop_reason)
+        for group, label in sample_groups.items():
+            group_stop_reasons[f"{group}={label}"].append(stop_reason)
         for metric in protocol.metrics:
             if metric.name not in observed:
                 continue
@@ -185,6 +214,12 @@ def _benchmark_summary(
             values[metric.name].append(datum)
             for group, label in sample_groups.items():
                 group_values[f"{group}={label}"][metric.name].append(datum)
+    for metric in protocol.metrics:
+        if metric.trial_aggregation is not TrialAggregation.MAX:
+            continue
+        for metrics in (values, *group_values.values()):
+            if metric.name in metrics:
+                metrics[metric.name] = _best_trials(metrics[metric.name], protocol.trials.count)
     summary = {}
     for metric, observations in values.items():
         summary[metric], stderr = _reduce(observations, reductions[metric])
@@ -198,6 +233,9 @@ def _benchmark_summary(
     for group, group_metrics in group_values.items():
         for metric, observations in group_metrics.items():
             summary[f"{group}/{metric}"] = _reduce(observations, reductions[metric])[0]
+    summary.update(_length_stops("", stop_reasons))
+    for group, reasons in group_stop_reasons.items():
+        summary.update(_length_stops(f"{group}/", reasons))
     return summary
 
 
@@ -263,11 +301,10 @@ def _published_selection(
         benchmark=benchmark, protocol=next(iter(presets)), num_fewshot=protocol.num_fewshot, prompt_format=form
     )
     if selection is not None and (
-        selection.benchmark,
-        selection.protocol,
-        selection.num_fewshot,
-        selection.prompt_format,
-    ) != (published.benchmark, published.protocol, published.num_fewshot, published.prompt_format):
+        (selection.benchmark, selection.protocol, selection.num_fewshot, selection.prompt_format)
+        != (published.benchmark, published.protocol, published.num_fewshot, published.prompt_format)
+        or selection.trials not in (None, protocol.trials.count)
+    ):
         raise ValueError("Recorded evaluation selection differs from the published corpus protocol")
     return selection or published
 

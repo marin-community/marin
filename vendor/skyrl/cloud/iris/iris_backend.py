@@ -26,6 +26,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 import yaml
+from finestore.rl.run_records import run_records_root
 from iris.client.client import Job
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.constraints import Constraint, infer_preemptible_constraint
@@ -54,6 +55,7 @@ from marinskyrl.resource_locator import (
 from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.ray_ports import RayPort
 from marinskyrl.environment_contract import wandb_launch_environment
+from skyrlrecipe.rules import sampled_trajectory_storage_requested
 from cloud.iris.runtime_environment import (
     CHECKPOINT_EXPORT_ENTRYPOINT,
     IRIS_TASK_IMAGE,
@@ -579,13 +581,27 @@ def config_task_environment(config: DictConfig) -> dict[str, str]:
             v = int(v)
         out[str(k)] = str(v)
     if config.runtime.entrypoint != CHECKPOINT_EXPORT_ENTRYPOINT:
-        for field in ("remote_judge.api_key_env", "daytona.api_key_env", "daytona.eval_api_key_env"):
-            key_env = OmegaConf.select(config, f"skyrl.environment.task_sessions.{field}")
-            if key_env is not None:
-                value = os.environ.get(key_env)
-                if not value:
-                    raise ValueError(f"Missing credential environment variable: {key_env}")
-                out[key_env] = value
+        from marinskyrl.runtime_options import shellbox_configs  # noqa: PLC0415
+
+        sessions = OmegaConf.select(config, "skyrl.environment.task_sessions")
+        task_sessions = {} if sessions is None else OmegaConf.to_container(sessions, resolve=True)
+        assert isinstance(task_sessions, dict)
+        training, evaluation = shellbox_configs(task_sessions)
+        credential_names = [
+            *(
+                [key]
+                if (key := OmegaConf.select(config, "skyrl.environment.task_sessions.remote_judge.api_key_env"))
+                is not None
+                else []
+            ),
+            *training.credentials(),
+            *evaluation.credentials(),
+        ]
+        for key_env in dict.fromkeys(credential_names):
+            value = os.environ.get(key_env)
+            if not value:
+                raise ValueError(f"Missing credential environment variable: {key_env}")
+            out[key_env] = value
     return out
 
 
@@ -681,7 +697,9 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             flush=True,
         )
         print(f"[rl-iris] Canonical:  {storage_paths.export_root}", flush=True)
-        print(f"[rl-iris] Trajectory: {storage_paths.trajectory_root}", flush=True)
+        print(f"[rl-iris] Run records: {run_records_root(storage_paths.export_root)}", flush=True)
+        if sampled_trajectory_storage_requested(args.config.skyrl):
+            print(f"[rl-iris] Sampled trajectories: {storage_paths.trajectory_root}", flush=True)
         print(f"[rl-iris] Ray spill:  {args.ray_spill_backend.value}:{args.ray_spill_dir}", flush=True)
     print(f"[rl-iris] Rendezvous: {args.rendezvous_dir}", flush=True)
     print(f"[rl-iris] Command:    {shlex.join(command)}", flush=True)

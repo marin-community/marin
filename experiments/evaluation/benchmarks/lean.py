@@ -94,7 +94,6 @@ SOURCE_TAGS = ("eval", "lean", "theorem-proving", "single-turn", "benchmark", "l
 MINIF2F_TEST_URL = f"https://raw.githubusercontent.com/google-deepmind/miniF2F/{MINIF2F_REVISION}/MiniF2F/Test.lean"
 MINIF2F_TEST_SHA256 = "8e135204947654a6f5234ee3da830ea7b72337f33dc29229fd8be6c69ac1c0b7"
 MINIF2F_IMPORT = "import MiniF2F.ProblemImports"
-MINIF2F_POPULATION = 244
 MINIF2F_BUILTIN_PROOFS = {
     "mathd_numbertheory_66": ":=\n  rfl",
     "mathd_algebra_302": ":= by\n  norm_num [div_pow]",
@@ -111,7 +110,6 @@ MINIF2F_COMPETITION = re.compile(r"^(mathd_[a-z]+|amc12[ab]?|aime|imo|induction|
 PUTNAMBENCH_ARCHIVE_URL = f"https://codeload.github.com/trishullab/PutnamBench/tar.gz/{PUTNAMBENCH_REVISION}"
 PUTNAMBENCH_ARCHIVE_SHA256 = "e1fd7eb44b51bc24430bafdbe5635f759350653e6d80c7e5bb416eea521fa9f3"
 """The digest of GitHub's tarball of the commit, checked when the archive is fetched."""
-PUTNAMBENCH_POPULATION = 672
 PUTNAMBENCH_FILE = re.compile(r"PutnamBench-[0-9a-f]{40}/lean4/src/(?P<name>putnam_\w+)\.lean")
 PORTS: dict[str, tuple[tuple[str, str], ...]] = {
     # ``List.Chain' R l`` became ``List.IsChain R l``: every two neighbors of ``l`` are related by ``R``.
@@ -150,13 +148,11 @@ IMO_BENCH_URL = (
     f"https://raw.githubusercontent.com/google-deepmind/superhuman/{IMO_BENCH_REVISION}/imobench/lean_proof_bench_v2.csv"
 )
 IMO_BENCH_SHA256 = "ffc48aecb1290a90582c1b0634f40ea38b86c15891ce081011c5c55905e1c2f3"
-IMO_BENCH_POPULATION = 60
 IMO_BENCH_TAGS = ("eval", "lean", "theorem-proving", "single-turn", "benchmark", "license:cc-by-4.0")
 IMO_BENCH_EVIDENCE = {"problem_id": "Problem ID", "level": "Level", "category": "Category", "source": "Source"}
 """The columns kept as evidence; ``Solution`` and ``Grading guidelines`` describe the proof and stay out."""
 IMO_BENCH_THEOREM = re.compile(r"^theorem[ \t]+(?P<name>\S+)", re.MULTILINE)
 
-PROOFNET_POPULATION = 365
 PROOFNET_LEFT_OUT = frozenset({35, *REPEATED_EXERCISES})
 """ProofNet-Verified rows the training-side converter leaves out: row 35 ships its proof and row 351 repeats 168.
 The publisher counts only selected rows and allows no rejections, so these are left out before conversion."""
@@ -348,7 +344,7 @@ PROTOCOLS = {
 
 
 def lean_source(
-    info: SourceInfo, recipe: CurationRecipe, benchmark: str, population: int, group: str, protocol: str
+    info: SourceInfo, recipe: CurationRecipe, benchmark: str, group: str, protocol: str
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     sampling, trials = PROTOCOLS[protocol]
     return RlDataSource(
@@ -364,7 +360,6 @@ def lean_source(
                 metrics=(Metrics.ACCURACY,),
                 primary_metric="accuracy",
                 summary=SummaryKind.MEAN,
-                expected_population=population,
             ),
             item_builder=grouped_item(group),
             protocol_name=protocol,
@@ -384,7 +379,6 @@ def minif2f(protocol: str) -> RlDataSource[EvaluationCorpusRecipe]:
             subset="test",
             family="math-proof",
             tags=SOURCE_TAGS,
-            count=MINIF2F_POPULATION,
             notes="The 244 miniF2F test problems as Google DeepMind maintains them, without the two shipped proofs.",
         ),
         CurationRecipe(
@@ -399,7 +393,6 @@ def minif2f(protocol: str) -> RlDataSource[EvaluationCorpusRecipe]:
             grader=LEAN_KERNEL_GRADER_PACKAGES,
         ),
         "miniF2F",
-        MINIF2F_POPULATION,
         "competition",
         protocol,
     )
@@ -416,7 +409,6 @@ def putnambench(protocol: str) -> RlDataSource[EvaluationCorpusRecipe]:
             variant="answers-given",
             family="math-proof",
             tags=SOURCE_TAGS,
-            count=PUTNAMBENCH_POPULATION,
             notes="All 672 Putnam problems in Lean, with the official answers written in.",
         ),
         CurationRecipe(
@@ -435,7 +427,6 @@ def putnambench(protocol: str) -> RlDataSource[EvaluationCorpusRecipe]:
             grader=LEAN_KERNEL_GRADER_PACKAGES,
         ),
         "PutnamBench",
-        PUTNAMBENCH_POPULATION,
         "setting",
         protocol,
     )
@@ -452,7 +443,6 @@ def proofnet_verified(protocol: str) -> RlDataSource[EvaluationCorpusRecipe]:
             subset="eval",
             family="math-proof",
             tags=SOURCE_TAGS,
-            count=PROOFNET_POPULATION,
             notes="Audited ProofNet statements for Lean and Mathlib v4.34; informal proofs stay out of the prompt.",
         ),
         CurationRecipe(
@@ -471,7 +461,6 @@ def proofnet_verified(protocol: str) -> RlDataSource[EvaluationCorpusRecipe]:
             grader=LEAN_KERNEL_GRADER_PACKAGES,
         ),
         "ProofNet-Verified",
-        PROOFNET_POPULATION,
         "textbook",
         protocol,
     )
@@ -488,7 +477,6 @@ def imo_lean_proof_bench(protocol: str) -> RlDataSource[EvaluationCorpusRecipe]:
             variant="v2",
             family="math-proof",
             tags=IMO_BENCH_TAGS,
-            count=IMO_BENCH_POPULATION,
             notes="IMO-level problems in Lean, pre-IMO to IMO-hard; written solutions stay out of the prompt.",
         ),
         CurationRecipe(
@@ -506,7 +494,6 @@ def imo_lean_proof_bench(protocol: str) -> RlDataSource[EvaluationCorpusRecipe]:
             grader=LEAN_KERNEL_GRADER_PACKAGES,
         ),
         "IMO-LeanProofBench",
-        IMO_BENCH_POPULATION,
         "level",
         protocol,
     )

@@ -65,7 +65,7 @@ def simpleqa_source(benchmark: str, *, mini: bool) -> RlDataSource[EvaluationCor
             EvaluationProtocol(
                 benchmark=benchmark,
                 requires_judge=True,
-                version="2026.11.02",
+                version="2026.11.24",
                 operation=OperationKind.CHAT_GENERATION,
                 sampling=Sampling(
                     temperature=None,
@@ -123,7 +123,7 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
             EvaluationProtocol(
                 benchmark=benchmark,
                 requires_judge=True,
-                version="2026.11.13",
+                version="2026.11.28",
                 operation=OperationKind.CHAT_GENERATION,
                 # Like the reference notebook, keep each model's own sampling defaults; greedy decoding
                 # sends reasoning models such as gpt-oss into repetition loops that exhaust the cap.
@@ -131,7 +131,8 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
                     temperature=None,
                     top_p=None,
                     top_k=None,
-                    max_tokens=16384 if thinking else 2048,
+                    # Thinking-off still leaves room for models that reason at their lowest effort.
+                    max_tokens=16384,
                     stop=(),
                     chat_template_kwargs={"enable_thinking": thinking},
                 ),
