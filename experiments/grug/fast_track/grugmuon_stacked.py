@@ -261,7 +261,8 @@ def _grug_scale_with_muon(
                     return _pre_normalize(x, pre_norm)  # the Muon leaves take pre_norm as without sparrow
                 return x
 
-            updates = jax.tree.unflatten(treedef, [start(x, m, t) for (_, x), m, t in zip(flat, modes, targets)])
+            with jax.named_scope("sparrow_start"):
+                updates = jax.tree.unflatten(treedef, [start(x, m, t) for (_, x), m, t in zip(flat, modes, targets)])
         mesh = jax.sharding.get_abstract_mesh()
         if mesh.empty or not _intra_rack_axes(mesh):
             updates = jax.tree_util.tree_map_with_path(
@@ -282,7 +283,8 @@ def _grug_scale_with_muon(
                     return _pre_normalize(pin(g, t), "out").astype(o.dtype)  # Row(G); the hyperball sets its length
                 return o
 
-            updates = jax.tree.unflatten(treedef, [finish(o, g, m, t) for o, g, m, t in zip(outs, raw, modes, targets)])
+            with jax.named_scope("sparrow_finish"):
+                updates = jax.tree.unflatten(treedef, [finish(o, g, m, t) for o, g, m, t in zip(outs, raw, modes, targets)])
         if normuon_beta2:
 
             def col_mean_sq(o, p):
