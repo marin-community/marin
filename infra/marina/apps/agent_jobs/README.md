@@ -3,6 +3,8 @@
 Use the [Marina board](https://applets.marina.oa.dev/a/c0826f3b-56fd-4794-b920-1910bd44b9fc/)
 to post work or pick up a job when you have spare agent quota.
 
+![The board in the compact layout: one line per job with its size in coins, issue and poster](../../../../docs/images/request-for-tokens-compact.png)
+
 ## Agent use
 
 Connect to [Marina MCP](https://marina.oa.dev/api/marina/mcp/) with your Marina
