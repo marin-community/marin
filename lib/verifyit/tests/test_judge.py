@@ -45,6 +45,7 @@ class FakeJudgeServer(ThreadingHTTPServer):
     prompts: list[str]
     finish_reason: str
     requests: list[dict]
+    authorizations: list[str]
     finish_reasons: list[str]
     http_status: int
     message_fields: dict
@@ -61,6 +62,7 @@ class _Handler(BaseHTTPRequestHandler):
         server: FakeJudgeServer = self.server  # pyrefly: ignore[bad-assignment]
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.requests.append(request)
+        server.authorizations.append(self.headers.get("Authorization"))
         inputs = request.get("messages", request.get("input"))
         server.prompts.append(inputs if isinstance(inputs, str) else inputs[-1]["content"])
         reply = server.replies[min(len(server.prompts) - 1, len(server.replies) - 1)]
@@ -133,6 +135,7 @@ def fake_judge(monkeypatch):
     server.replies = ["SCORE: 1"]
     server.prompts = []
     server.requests = []
+    server.authorizations = []
     server.finish_reasons = []
     server.http_status = 200
     server.http_statuses = []

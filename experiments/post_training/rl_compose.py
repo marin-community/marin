@@ -79,6 +79,10 @@ from experiments.post_training.task_curation.selection import (
     GraderKind,
     curriculum_holdout_step,
 )
+from experiments.post_training.task_curation.swe_rebench_training import (
+    SWE_REBENCH_DATASET,
+    native_swe_rebench_selection,
+)
 from experiments.post_training.task_curation.swesmith_training import SWESMITH_DATASET, native_swesmith_selection
 
 REPO_ROOT = find_project_root(Path(__file__))
@@ -501,13 +505,23 @@ def _training_selection(selection: ArtifactStep, summary: dict, authored: dict) 
                 "Use its parent selection to regenerate it."
             )
         return selection
-    if unsupported := legacy - {SWESMITH_DATASET}:
+    if unsupported := legacy - {SWESMITH_DATASET, SWE_REBENCH_DATASET}:
         raise click.BadParameter(f"Unsupported training datasets with harness graders: {', '.join(sorted(unsupported))}")
-    spec_path = "environment.task_sessions.task_spec"
-    harness = get_path(authored, f"{spec_path}.harness_by_dataset.{SWESMITH_DATASET}")
-    if harness != PI_HARNESS:
-        raise click.BadParameter("SWESmith training requires the Pi harness")
-    return native_swesmith_selection(selection)
+    if legacy == {SWESMITH_DATASET, SWE_REBENCH_DATASET}:
+        raise click.BadParameter("Harness-graded datasets require separate selections")
+    # Dataset names are mapping keys, not dotted-path segments: a name may itself
+    # contain a dot, so the binding map is read by direct key.
+    backends = get_path(authored, "environment.task_sessions.task_spec.task_machine_by_backend")
+    templates = {} if backends is MISSING else dict(backends)
+    if "daytona" not in templates:
+        raise click.BadParameter("Harness-graded training requires a daytona task machine template")
+    if legacy == {SWESMITH_DATASET}:
+        harnesses = get_path(authored, "environment.task_sessions.task_spec.harness_by_dataset")
+        harness = MISSING if harnesses is MISSING else harnesses.get(SWESMITH_DATASET, MISSING)
+        if harness != PI_HARNESS:
+            raise click.BadParameter("SWESmith training requires the Pi harness")
+        return native_swesmith_selection(selection)
+    return native_swe_rebench_selection(selection)
 
 
 def _checkpoint_session_patch(config: RecipePatch) -> RecipePatch:
@@ -585,7 +599,8 @@ def run_spec(
         assert isinstance(workload, presets.Training)
         try:
             groups = preset.batch_mix.groups(
-                workload.plan.train_batch_size, set(summary.get("training_family_counts", {}))
+                workload.plan.train_batch_size,
+                set(summary.get("training_family_counts", {})) - set(preset.excluded_training_families),
             )
         except ValueError as error:
             raise click.BadParameter(str(error)) from error
@@ -670,7 +685,10 @@ def run_spec(
         config_yaml=yaml.safe_dump(SkyRLRecipe.from_document(config.to_skyrl()).to_skyrl(), sort_keys=False),
         model=model,
         model_name=model_name,
-        train_data=workload.training_data(training_selection),
+        train_data=tuple(
+            replace(source, excluded_families=preset.excluded_training_families)
+            for source in workload.training_data(training_selection)
+        ),
         validation_data=validation_data,
         evaluation_data=tuple(evaluation_data),
         topology=SkyRLTopology(

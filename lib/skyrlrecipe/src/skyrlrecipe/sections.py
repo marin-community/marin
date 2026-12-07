@@ -738,6 +738,16 @@ class ReasoningSpan(Section):
     each span goes wrong, or charges the reward when a violation has no such token."""
 
 
+class ClosureCompiler(Section):
+    enabled: bool = field(False)
+    "Failed-only token penalties; max_penalty=0 collects diagnostics without charging them."
+    markup_weight: int | float = field(0.25)
+    json_weight: int | float = field(0.25)
+    schema_weight: int | float = field(0.15)
+    stray_weight: int | float = field(0.1)
+    max_penalty: int | float = field(1.0)
+
+
 class TrajectoryRewardShaping(Section):
     schema_version: int = field(3)
     enabled: bool = field(False)
@@ -747,6 +757,7 @@ class TrajectoryRewardShaping(Section):
     overlong: Overlong = Field(default_factory=Overlong)
     successful_length: SuccessfulLength = Field(default_factory=SuccessfulLength)
     reasoning_span: ReasoningSpan = Field(default_factory=ReasoningSpan)
+    closure_compiler: ClosureCompiler = Field(default_factory=ClosureCompiler)
 
 
 class TrajectoryRetention(Section):
@@ -873,6 +884,8 @@ class RolloutWorkers(Section):
     cpus_per_worker: int = field(8)
     executor_threads: int = field(256)
     "Default thread pool for blocking task operations."
+    max_retained_trace_bytes: int = field(17179869184)
+    "Hard per-worker evidence budget; exceeding it fails the run."
     progress_timeout_seconds: int = field(21600)
     "fail a worker's requests when none of them completes for this long"
     start_interval_seconds: int | float = field(0.0)

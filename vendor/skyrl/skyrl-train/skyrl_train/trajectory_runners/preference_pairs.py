@@ -184,7 +184,7 @@ class PreferencePairTrajectoryRunner:
             "exclude_from_baseline": None,
             "pair_roles": pair_roles,
         }
-        batch = finalize_trajectory_batch(input_batch, batch, self.generator_config)
+        batch = await finalize_trajectory_batch(input_batch, batch, self.generator_config)
         if self._sink is not None:
             with rollout_phase("retain"):
                 await retain_trajectories(self._sink, input_batch, batch)

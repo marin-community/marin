@@ -67,7 +67,7 @@ def _route_rows(rows: Any, response_length: int) -> np.ndarray:
         raise ValueError("routed_experts must be nonnegative integer rows aligned with response tokens")
     maximum = int(result.max())
     dtype = np.uint8 if maximum <= 255 else np.uint16 if maximum <= 65535 else np.uint32
-    return result.astype(dtype, copy=False)
+    return result.astype(dtype, copy=True)
 
 
 # Cap on the session -> engine memo so it cannot grow unbounded across a long run.

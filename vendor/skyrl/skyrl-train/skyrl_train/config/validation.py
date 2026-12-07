@@ -135,6 +135,9 @@ def validate_training_settings(cfg: DictConfig) -> None:
         "trajectory_runner.rollout_workers.num_workers": cfg.trajectory_runner.rollout_workers.num_workers,
         "trajectory_runner.rollout_workers.cpus_per_worker": cfg.trajectory_runner.rollout_workers.cpus_per_worker,
         "trajectory_runner.rollout_workers.executor_threads": cfg.trajectory_runner.rollout_workers.executor_threads,
+        "trajectory_runner.rollout_workers.max_retained_trace_bytes": (
+            cfg.trajectory_runner.rollout_workers.max_retained_trace_bytes
+        ),
         "trajectory_runner.rollout_workers.progress_timeout_seconds": (
             cfg.trajectory_runner.rollout_workers.progress_timeout_seconds
         ),

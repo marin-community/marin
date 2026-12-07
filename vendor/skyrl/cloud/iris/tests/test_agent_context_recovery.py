@@ -116,6 +116,7 @@ async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, w
         ShellboxContext(),
         agents=agent_harnesses(agent),
         retry=RetrySettings(jitter=0),
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
     try:
@@ -165,6 +166,7 @@ async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(ag
         ShellboxContext((ShellSimMachineFactory(),)),
         agents=agent_harnesses(agent),
         retry=RetrySettings(jitter=0),
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
     try:
@@ -221,6 +223,7 @@ async def test_training_machine_limit_leaves_inline_work_unblocked(agent_harness
         agents=agent_harnesses(agent),
         concurrent_training_machine_tasks=1,
         retry=RetrySettings(jitter=0),
+        max_retained_trace_bytes=2**30,
         shutdown_timeout=5,
     )
     try:

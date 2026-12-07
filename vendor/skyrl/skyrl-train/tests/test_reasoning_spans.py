@@ -4,12 +4,14 @@
 import asyncio
 
 import pytest
+from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY
 from rolloutengine.models import ConversationRecord, ModelTurn, RolloutStep, Transition
 from taskcompendium.grading_result import GradeResult, Outcome
 from verifyit.reasoning_markup import ReasoningViolation
 
 from skyrl_train.inference_engines.base import InferenceEngineInput
-from skyrl_train.rollouts.task_projections import _attach_reasoning_violations, _step_rollouts
+from skyrl_train.config.closure_compiler import ClosureCompilerConfig
+from skyrl_train.rollouts.task_projections import _attach_structural_violations, _step_rollouts
 from skyrl_train.rollouts.training_record import (
     TrainingRollout,
     TrainingStep,
@@ -25,7 +27,17 @@ from skyrl_train.trajectory_runners.model_clients import (
 from skyrl_train.trajectory_runners.trajectory_processing import concatenate_trajectory_batches
 from skyrl_train.trajectory_runners.trajectory_reward_shaping import shape_trajectory_rewards
 
-VOCABULARY = {1: "<|start_think|>", 2: "<|end_think|>", 3: "plan", 4: "call", 5: "<|eot_id|>", 6: "</think>"}
+VOCABULARY = {
+    1: "<|start_think|>",
+    2: "<|end_think|>",
+    3: "plan",
+    4: "call",
+    5: "<|eot_id|>",
+    6: "</think>",
+    7: "<tool_call>",
+    8: '{"name":"bash","arguments":',
+    9: "}</tool_call>",
+}
 TOOL_CALL = {"id": "call-0", "type": "function", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}
 
 
@@ -58,14 +70,27 @@ class _InferenceClient:
         return {"choices": [{"message": message, "token_ids": self.response_ids, "finish_reason": self.finish_reason}]}
 
 
-def _generate(response_ids, finish_reason="tool_calls"):
-    client = DirectModelClient(_InferenceClient(response_ids, finish_reason))
+def _generate(
+    response_ids, finish_reason="tool_calls", compiler=ClosureCompilerConfig()
+):
+    client = DirectModelClient(_InferenceClient(response_ids, finish_reason), compiler)
     request = InferenceEngineInput(
         prompts=[[{"role": "user", "content": "go"}]],
         chat_completion_params=[{}],
         sampling_params={},
     )
     return asyncio.run(client.generate(request))
+
+
+def test_normal_chat_compiler_localizes_raw_failures_despite_server_parsed_content():
+    output = _generate([1, 3, 7, 8, 9, 5], "stop", ClosureCompilerConfig(enabled=True))
+    errors = output[CLOSURE_VIOLATIONS_KEY][0]
+    assert [(error["kind"], error["token_index"]) for error in errors] == [
+        ("tool_in_reasoning", 2),
+        ("json_syntax", 4),
+        ("unclosed", 5),
+    ]
+    assert output["assistant_messages"][0]["tool_calls"] == [TOOL_CALL]
 
 
 @pytest.mark.parametrize(
@@ -80,6 +105,16 @@ def _generate(response_ids, finish_reason="tool_calls"):
 def test_the_chat_transport_records_each_reply_violation(response_ids, finish_reason, violation):
     output = _generate(response_ids, finish_reason)
     assert output.get(REASONING_VIOLATIONS_KEY, [None]) == [violation]
+
+
+@pytest.mark.parametrize("model_request", [
+    InferenceEngineInput(prompt_token_ids=[[3]], sampling_params={}),
+    InferenceEngineInput(prompts=[[{"role":"assistant","content":"<think>"}]], chat_completion_params=[{"extra_body":{"continue_final_message":True}}], sampling_params={}),
+])
+def test_enabled_compiler_rejects_transports_that_previously_lost_marker_signal(model_request):
+    client = DirectModelClient(_InferenceClient([], "stop"), ClosureCompilerConfig(enabled=True))
+    with pytest.raises(ValueError, match="normal chat transport"):
+        asyncio.run(client.generate(model_request))
 
 
 def _step(violation):
@@ -245,7 +280,7 @@ def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rew
         "is_last_step": [False, True],
     }
 
-    _attach_reasoning_violations(output, _step_rollouts(rollout), ends_attempt=[False, True])
+    _attach_structural_violations(output, _step_rollouts(rollout), ends_attempt=[False, True])
     _shape(output, target="marker")
 
     assert output["reasoning_span_violations"] == violations

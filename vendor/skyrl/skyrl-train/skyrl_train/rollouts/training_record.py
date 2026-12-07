@@ -1,10 +1,18 @@
 """SkyRL training signals projected from Marin's graded attempt records."""
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from rigging.task_errors import ErrorIdentity
-from rolloutengine.models import ConversationRecord, GradedRollout, ModelRequest, ModelTurn, TaskGradeSource, TaskRolloutSpec
+from rolloutengine.models import (
+    ConversationRecord,
+    GradedRollout,
+    ModelRequest,
+    ModelTurn,
+    TaskGradeSource,
+    TaskRolloutSpec,
+)
 from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, fold_grades, step_reward
 from taskcompendium.grading_result import GradeResult, Outcome, grading_failure_identity
 from taskcompendium.models import NoGrader
@@ -44,12 +52,12 @@ class TrainingStep:
 
 @dataclass(frozen=True)
 class TrainingRollout:
-    """One trainable conversation and its task verdict, retaining every engine conversation."""
+    """One trainable conversation and its task verdict."""
 
     task_id: str
-    messages: tuple[dict[str, Any], ...]
-    prompt_token_ids: tuple[int, ...]
-    response_token_ids: tuple[int, ...]
+    messages: Sequence[dict[str, Any]]
+    prompt_token_ids: Sequence[int]
+    response_token_ids: Sequence[int]
     loss_mask: tuple[int, ...]
     logprobs: tuple[float, ...] | None
     grade: GradeResult
@@ -64,6 +72,29 @@ class TrainingRollout:
     grade_from_group: bool = False
     """Whether the cohort grader supplied the effective grade."""
     rejected_request: ModelRequest | None = None
+    earlier_reasoning_violations: int = 0
+
+
+def without_archived_evidence(rollout: TrainingRollout, *, step_wise: bool) -> TrainingRollout:
+    """Release archived conversations and token prefixes that optimization does not use."""
+    earlier = rollout.earlier_reasoning_violations + sum(
+        step.turn.reasoning_violation is not None
+        for conversation in rollout.conversations[:-1]
+        for step in conversation.steps
+    )
+    steps = rollout.steps
+    if not step_wise:
+        steps = tuple(
+            replace(step, turn=replace(step.turn, prompt_token_ids=(), logprobs=None), messages=()) for step in steps
+        )
+    return replace(
+        rollout,
+        steps=steps,
+        conversations=(),
+        outputs={},
+        rejected_request=None,
+        earlier_reasoning_violations=earlier,
+    )
 
 
 def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRollout:

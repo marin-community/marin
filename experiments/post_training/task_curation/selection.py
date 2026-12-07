@@ -103,8 +103,10 @@ AAII_CATEGORIES = MappingProxyType(
         "competitive_coding": "coding",
         "curriculum_easy": "coding",
         "math_tir": "scientific_reasoning",
+        "polaris": "scientific_reasoning",
         "reasoning_gym": "scientific_reasoning",
         "stem": "scientific_reasoning",
+        "swe_rebench": "coding",
         "terminal_pivot": "agents",
         STRUCTURAL_FAMILY: "format",
     }
@@ -174,7 +176,8 @@ class SelectionRecipe(BaseModel):
     name: str
     version: str
     sources: dict[str, str]
-    family_limits: dict[str, PositiveInt]
+    # None retains every eligible task after exclusions and deduplication.
+    family_limits: dict[str, PositiveInt | None]
     source_limits: dict[str, PositiveInt] | None = None
     heldout: tuple[HeldoutSource, ...]
     exclusions: tuple[HeldoutSource, ...] = ()
@@ -639,7 +642,7 @@ def write_training(
     destination: Path,
     *,
     excluded_digests: frozenset[str] = frozenset(),
-) -> dict[str, SourceCounts]:
+) -> tuple[dict[str, SourceCounts], Counter[str]]:
     """Sample admitted training tasks after excluding panel overlaps and duplicates."""
     heldout_keys = {key for task in heldout for key in _panel_keys(task).exclusion}
     excluded_keys = {key for task in exclusions for key in _panel_keys(task).exclusion}
@@ -650,6 +653,7 @@ def write_training(
     inputs = (*config.sources, *(SelectionInput(uri, source.family, uri) for uri, source in releases.items()))
     counts = {source.source_id: SourceCounts() for source in inputs}
     families = {source.source_id: source.family for source in inputs}
+    family_counts: Counter[str] = Counter(dict.fromkeys(config.recipe.family_limits, 0))
 
     def candidates(sources: tuple[SelectionInput, ...]) -> Iterator[Candidate]:
         seen_ids: set[str] = set()
@@ -700,17 +704,21 @@ def write_training(
             ]
         )
         for group, limit, sources in groups:
-            count, sample = seeded_sample(
-                candidates(sources), size=limit, key=lambda row: seeded_order(row.task_id, config.recipe.seed)
-            )
-            if count < limit:
-                raise ValueError(f"Selection shortfall for {group}: requested {limit}, eligible {count}")
+            if limit is None:
+                sample = sorted(candidates(sources), key=lambda row: seeded_order(row.task_id, config.recipe.seed))
+            else:
+                count, sample = seeded_sample(
+                    candidates(sources), size=limit, key=lambda row: seeded_order(row.task_id, config.recipe.seed)
+                )
+                if count < limit:
+                    raise ValueError(f"Selection shortfall for {group}: requested {limit}, eligible {count}")
             for row in sample:
                 selected_ids.add(row.task_id)
                 selected_contracts.add(row.contract)
                 counts[row.source_id].selected += 1
                 task = TaskSpec.model_validate_json(row.task_json)
                 family = families[row.source_id]
+                family_counts[family] += 1
                 yield {
                     TASK_SPEC_COLUMN: row.task_json,
                     **TaskStrata(
@@ -723,7 +731,7 @@ def write_training(
                 }
 
     write_parquet_file(selected_records(), str(destination), schema=TASK_SCHEMA)
-    return counts
+    return counts, family_counts
 
 
 def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
@@ -751,7 +759,7 @@ def prepare(config: SelectionConfig) -> None:
                 digests.update(canonical_sha256(task.model_dump(mode="json")) for task in tasks)
             else:
                 excluded.extend(tasks)
-        counts = write_training(
+        counts, training_family_counts = write_training(
             config, selection.full, tuple(excluded), directory / TRAIN_FILENAME, excluded_digests=frozenset(digests)
         )
         annotations = tuple(_manifest_records(selection.full, {task.id for task in selection.sample}))
@@ -794,7 +802,7 @@ def prepare(config: SelectionConfig) -> None:
             "sources": [asdict(source) for source in config.sources],
             "source_counts": {source: asdict(count) for source, count in counts.items()},
             "training_rows": sum(count.selected for count in counts.values()),
-            "training_family_counts": dict(sorted(config.recipe.family_limits.items())),
+            "training_family_counts": dict(sorted(training_family_counts.items())),
             "validation_rows": len(selection.sample),
             "full_validation_rows": len(selection.full),
             "validation_family_counts": selection.family_counts,

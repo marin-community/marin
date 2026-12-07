@@ -193,6 +193,16 @@ def test_plan_refuses_a_wrapper_selection_without_native_conversion(selection, d
         rl_compose.run_spec(preset, name="rejected-wrapper-selection", tasks=selection, settings=settings)
 
 
+def test_plan_refuses_a_swe_rebench_selection_without_a_task_machine(selection):
+    summary_path = Path(selection.path()) / rl_compose.SUMMARY_FILENAME
+    summary = json.loads(summary_path.read_text())
+    summary["harness_graded_datasets"] = ["ibragim-bad/SWE-rebench-V2.1"]
+    summary_path.write_text(json.dumps(summary))
+    preset = SNOWBALL.by_name["train-medium-agentic"]
+    with pytest.raises(click.BadParameter, match="SWE-rebench training requires a task machine"):
+        rl_compose.run_spec(preset, name="rejected-swe-rebench-selection", tasks=selection)
+
+
 def test_plan_binds_the_converted_swesmith_selection(selection, tmp_path):
     summary_path = Path(selection.path()) / rl_compose.SUMMARY_FILENAME
     summary = json.loads(summary_path.read_text())

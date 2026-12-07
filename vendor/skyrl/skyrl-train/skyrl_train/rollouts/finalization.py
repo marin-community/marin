@@ -14,6 +14,7 @@ from skyrl_train.trajectory_runners.types import TrajectoryBatch, TrajectoryRequ
 from skyrl_train.trajectory_runners.trajectory_reward_shaping import shape_trajectory_rewards
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback
 from skyrl_train.rollout_observability import rollout_phase
+from skyrl_train.rollouts.loop_judge import LoopJudgeCallback
 
 
 def propagate_teacher_routes(input_batch: TrajectoryRequestBatch, output: TrajectoryBatch) -> None:
@@ -65,10 +66,11 @@ def propagate_data_sources(input_batch: TrajectoryRequestBatch, output: Trajecto
         raise ValueError("output trajectory ID has no matching request source label") from error
 
 
-def finalize_trajectory_batch(
+async def finalize_trajectory_batch(
     input_batch: TrajectoryRequestBatch,
     output: TrajectoryBatch,
     config: Mapping[str, Any],
+    loop_judge: LoopJudgeCallback | None = None,
 ) -> TrajectoryBatch:
     """Attach request identity, apply rewards, and record token alignment."""
     trajectory_ids = input_batch.trajectory_ids
@@ -84,6 +86,8 @@ def finalize_trajectory_batch(
     output["rollout_metrics"] = metrics
     with rollout_phase("finalize"):
         shape_trajectory_rewards(output, config.get("trajectory_reward_shaping"))
+        if loop_judge is not None:
+            await loop_judge.apply(input_batch, output)
         add_alignment_metrics(output)
     return output
 
