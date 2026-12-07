@@ -1226,7 +1226,7 @@ def build_and_push_actor_image(
             return ""
         # Without no_push, kaniko pushed to the destination itself with its DOCKER_CONFIG
         # credential and wrote no tar: the docker-archive push would only fail on it.
-    pinned = pinned_registry_reference(f"{repository}:{tag}")
+    pinned = pinned_registry_reference(f"{repository}:{tag}", authfile=None if authfile is None else str(authfile))
     reference = f"{repository}@{pinned.rsplit('@', 1)[1]}"
     logger.info("Prepared actor image %s (base %s)", reference, base_ref)
     return reference

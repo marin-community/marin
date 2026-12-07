@@ -54,7 +54,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.output_capture import MAX_OUTPUT_FILES
 from taskcompendium.runtime.resources import inline_resource
-from taskcompendium.runtime.script_judge_service import SCRIPT_JUDGE_BASE_URL
+from taskcompendium.runtime.script_judge_service import SCRIPT_JUDGE_BASE_URL, SCRIPT_JUDGE_GUEST_KEY
 from taskcompendium.runtime.shell import ShellToolConfig
 from verifyit.grade import grade as verifyit_grade
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
@@ -270,9 +270,11 @@ class IdleHttpProcess:
     async def write(self, data):
         raise AssertionError("This grader checks connection binding without making judge requests")
 
-    async def wait_result(self):
+    stderr = b""
+
+    async def wait(self):
         await self.closed.wait()
-        return Result(0, b"", b"", False, False, ExitReason.EXITED)
+        return 0
 
     async def close(self):
         self.closed.set()
@@ -291,7 +293,7 @@ class RelayMachine:
     async def download(self, source, target):
         await self.machine.download(source, target)
 
-    async def open_process(self, command):
+    async def open_process(self, _command):
         return IdleHttpProcess()
 
     async def close(self):
@@ -3139,12 +3141,12 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
         model=source_model,
     )
     script = (
-        b'test "$VERIFYIT_JUDGE_API_KEY" = machine-local-judge-relay || exit 1\n'
-        b'test "$VERIFYIT_JUDGE_MODEL" = fixture-judge || exit 1\n'
-        + f'test "$VERIFYIT_JUDGE_BASE_URL" = {SCRIPT_JUDGE_BASE_URL} || exit 1\n'.encode()
-        + b"test -f /tests/judge.toml || exit 1\n"
-        b'printf \'{"status":"scored","reward":1,"detail":{"model":"fixture-judge"}}\' > /logs/verifier/verdict.json\n'
-    )
+        f'test "$VERIFYIT_JUDGE_API_KEY" = {SCRIPT_JUDGE_GUEST_KEY} || exit 1\n'
+        'test "$VERIFYIT_JUDGE_MODEL" = fixture-judge || exit 1\n'
+        f'test "$VERIFYIT_JUDGE_BASE_URL" = {SCRIPT_JUDGE_BASE_URL} || exit 1\n'
+        "test -f /tests/judge.toml || exit 1\n"
+        'printf \'{"status":"scored","reward":1,"detail":{"model":"fixture-judge"}}\' > /logs/verifier/verdict.json\n'
+    ).encode()
     task = source_task.model_copy(
         update={
             "grader": ScriptGrader(

@@ -316,7 +316,9 @@ def oci_from_filesystem(root: Path, runtime: OciRuntime, output: Path, tools: Oc
         # Map umoci's bundle-root ownership to the caller while keeping source
         # ownership intact. Rootless unpack adds bookkeeping xattrs to every inode.
         for option, identity in (("--uid-map", os.geteuid()), ("--gid-map", os.getegid())):
-            ownership.extend((option, f"0:{identity}:1", option, f"{identity}:{identity}:1"))
+            ownership.extend((option, f"0:{identity}:1"))
+            if identity != 0:
+                ownership.extend((option, f"{identity}:{identity}:1"))
     subprocess.run(
         [
             str(tools.umoci),

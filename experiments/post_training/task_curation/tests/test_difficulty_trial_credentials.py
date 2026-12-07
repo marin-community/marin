@@ -434,7 +434,7 @@ def test_normalized_lock_drops_only_the_staging_comment():
 
 
 @pytest.fixture
-def shared_toolchain_lookup(monkeypatch):
+def toolchain_binding_fixture(monkeypatch):
     lookups = (difficulty_trials.declared_grader_machine_image, toolchain_binding.resolved_toolchain_reference)
     for lookup in lookups:
         lookup.cache_clear()
@@ -444,12 +444,12 @@ def shared_toolchain_lookup(monkeypatch):
         lookup.cache_clear()
 
 
-def test_frozen_lock_resolves_to_the_declared_toolchain_image(monkeypatch, shared_toolchain_lookup):
+def test_frozen_lock_resolves_to_the_declared_toolchain_image(monkeypatch, toolchain_binding_fixture):
 
     lean_lock = "# via -r /var/folders/x/tmpABC/requirements.in\n" + PANDAS_LOCK
-    monkeypatch.setattr(shared_toolchain_lookup, "StoragePath", _fake_storage_path({FIXTURE_LOCK_URL: lean_lock}))
+    monkeypatch.setattr(toolchain_binding_fixture, "StoragePath", _fake_storage_path({FIXTURE_LOCK_URL: lean_lock}))
     monkeypatch.setattr(
-        shared_toolchain_lookup,
+        toolchain_binding_fixture,
         "declared_lock",
         lambda environment: PANDAS_LOCK if environment == LEAN_GRADER_PACKAGES else None,
     )
@@ -457,9 +457,9 @@ def test_frozen_lock_resolves_to_the_declared_toolchain_image(monkeypatch, share
     assert image == image_tag(DEFAULT_REPOSITORY, identity_digest(LEAN_GRADER_PACKAGES))
 
 
-def test_unmatched_lock_resolves_no_toolchain_image(monkeypatch, shared_toolchain_lookup):
-    monkeypatch.setattr(shared_toolchain_lookup, "StoragePath", _fake_storage_path({FIXTURE_LOCK_URL: PANDAS_LOCK}))
-    monkeypatch.setattr(shared_toolchain_lookup, "declared_lock", lambda environment: "sympy==1.13.3\n")
+def test_unmatched_lock_resolves_no_toolchain_image(monkeypatch, toolchain_binding_fixture):
+    monkeypatch.setattr(toolchain_binding_fixture, "StoragePath", _fake_storage_path({FIXTURE_LOCK_URL: PANDAS_LOCK}))
+    monkeypatch.setattr(toolchain_binding_fixture, "declared_lock", lambda environment: "sympy==1.13.3\n")
     assert difficulty_trials.declared_grader_machine_image(FIXTURE_LOCK_URL) is None
 
 
