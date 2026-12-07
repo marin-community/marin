@@ -41,9 +41,9 @@
       "family": "goedel",
       "format": "task_spec",
       "license": "cc-by-sa-4.0",
-      "rows": 1,
-      "sha256": "PLACEHOLDER",
-      "uri": "hf://datasets/open-athena/goedel-prover-v3-train-iter12-20261207-v1@PLACEHOLDER/tasks.parquet",
+      "rows": 3489,
+      "sha256": "5d82e314f2a332a2f13c79fd11771f250c75f7cebcbf17bd0e211c00b05b82b0",
+      "uri": "hf://datasets/open-athena/goedel-prover-v3-train-iter12-20261207-v1@3b164c8515ef4c89de2b606d36e7a0b722b6061b/tasks.parquet",
       "version": "2026.12.07.1"
     },
     {
