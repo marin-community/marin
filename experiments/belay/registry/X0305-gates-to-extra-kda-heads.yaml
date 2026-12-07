@@ -20,7 +20,8 @@ trials:
   batch: X0305
   date: '2026-12-07'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0305
-  wandb: []
+  wandb:
+  - belay-X0305d512-seed0
   settings:
     sublayer_gated_norm: 'false'
     embed_gated_norm: 'false'
