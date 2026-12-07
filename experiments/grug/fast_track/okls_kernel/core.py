@@ -79,11 +79,6 @@ def warm_start(g, eps: float, root, mm):
     return Factors(s_a, s_b, root(s_a), root(s_b))
 
 
-def _refresh(count, s_a, s_b, p_a, p_b, root, k: int):
-    """Fresh roots on updates with count mod k == 0, the previous ones otherwise."""
-    return jax.lax.cond(count % k == 0, lambda: (root(s_a), root(s_b)), lambda: (p_a, p_b))
-
-
 def balance_factors(s_a, s_b):
     """(S_a / c, c S_b, c) with c = sqrt((tr S_a / m) / (tr S_b / n)) per matrix (c = 1 where either trace is 0):
     equal mean eigenvalues, the same directions (see ``balance`` in the module docstring)."""
@@ -98,62 +93,97 @@ def balance_factors(s_a, s_b):
 ABLATIONS = ("warm", "ema", "root", "dir")
 
 
-def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: float, root, mm: str = "highest",
-                refresh_every: int = 1, balance: bool = False, ablate: tuple = ()):
-    """(direction D, new momentum, new factors) for a batch ``g`` of shape (B, m, n); everything float32.
+# The update in phases (``okls_directions`` runs each phase for every bucket and puts the two conds, warm start and
+# refresh, around all buckets at once: on GPU each cond's predicate is read by the host, a full pipeline stall).
+
+def start_rows(g, s_a):
+    """(B, 1, 1) bool: matrices that warm-start now (factors still 0, gradient nonzero)."""
+    unset = jnp.sum(jnp.square(s_a), axis=(-2, -1), keepdims=True) == 0
+    return unset & (jnp.sum(jnp.square(g.astype(jnp.float32)), axis=(-2, -1), keepdims=True) > 0)
+
+
+def warm_rows(g, f: Factors, start, *, eps: float, root, mm: str = "highest") -> Factors:
+    """``f`` with the ``start`` rows replaced by their warm start."""
+    fresh = warm_start(g.astype(jnp.float32), eps, root, matmul_fn(mm))
+    return Factors(*(jnp.where(start, a, b) for a, b in zip(fresh, f, strict=True)))
+
+
+def factor_update(g, mom, f: Factors, *, beta1: float, beta2: float, eps: float, mm: str = "highest",
+                  balance: bool = False, ablate: tuple = ()):
+    """(new momentum, Nesterov direction input, S_a, S_b, P_a, P_b): the momentum and factor updates with the
+    previous roots (after any warm start). The returned roots are the previous ones (under ``balance``, rescaled to
+    the new gauge), for ``refresh_every`` to keep.
 
     A matrix still waiting for its first nonzero gradient (and a padding row) keeps S = 0 without any masking pass:
-    its eps term is dropped (``live``), its G P_b terms are 0, its roots are finite (``cans_inv_sqrt`` floors the
-    scale), and its D = P_a 0 P_b = 0.
-
-    ``ablate`` (benchmarks only; wrong results): skip a part to time it: ``warm`` the warm-start branch, ``ema`` the
-    factor update, ``root`` the roots, ``dir`` the direction GEMMs."""
-    if any(a not in ABLATIONS for a in ablate):
-        raise ValueError(f"ablate must be in {ABLATIONS}, got {ablate}")
-    if g.ndim != 3:
-        raise ValueError(f"okls_update takes a (B, m, n) batch, got {g.shape}")
+    its eps term is dropped (``live``: S_a nonzero), its G P_b terms are 0, its roots are finite (``cans_inv_sqrt``
+    floors the scale), and its D = P_a 0 P_b = 0."""
     dot = matmul_fn(mm)
     g = g.astype(jnp.float32)
     m, n = g.shape[-2:]
-    frob_sq = jnp.sum(jnp.square(g), axis=(-2, -1))[..., None, None]
-    unset = (jnp.sum(jnp.square(f.s_a), axis=(-2, -1)) == 0)[..., None, None]
-    start = unset & (frob_sq > 0)
-
-    def warm():
-        fresh = warm_start(g, eps, root, dot)
-        return Factors(*(jnp.where(start, a, b) for a, b in zip(fresh, f, strict=True)))
-
-    if "warm" not in ablate:
-        with jax.named_scope("okls_warm"):
-            f = jax.lax.cond(jnp.any(start), warm, lambda: f)
-    live = (~(unset & ~start)).astype(jnp.float32)  # 0 while still waiting: S stays exactly 0
+    live = (jnp.sum(jnp.square(f.s_a), axis=(-2, -1)) > 0).astype(jnp.float32)
     mom = beta1 * mom.astype(jnp.float32) + (1.0 - beta1) * g
     nest = (1.0 - beta1) * g + beta1 * mom
+    if "ema" in ablate:
+        return mom, nest, f.s_a, f.s_b, f.p_a, f.p_b
     with jax.named_scope("okls_ema"):
-        if "ema" in ablate:
-            s_a, s_b = f.s_a, f.s_b
-        else:
-            gpb, pag = dot(g, f.p_b), dot(f.p_a, g)
-            s_a = beta2 * f.s_a + (1.0 - beta2) / n * dot(gpb, t(gpb))
-            s_b = beta2 * f.s_b + (1.0 - beta2) / m * dot(t(pag), pag)
-            s_a, s_b = 0.5 * (s_a + t(s_a)), 0.5 * (s_b + t(s_b))
-            if balance:
-                s_a, s_b, c = balance_factors(s_a, s_b)
-                # roots kept by refresh_every follow the gauge: (S / c)^-1/2 = sqrt(c) S^-1/2
-                f = f._replace(p_a=f.p_a * jnp.sqrt(c), p_b=f.p_b / jnp.sqrt(c))
-            s_a = add_diag(s_a, eps * live[..., 0, 0])
-            s_b = add_diag(s_b, eps * live[..., 0, 0])
+        gpb, pag = dot(g, f.p_b), dot(f.p_a, g)
+        s_a = beta2 * f.s_a + (1.0 - beta2) / n * dot(gpb, t(gpb))
+        s_b = beta2 * f.s_b + (1.0 - beta2) / m * dot(t(pag), pag)
+        s_a, s_b = 0.5 * (s_a + t(s_a)), 0.5 * (s_b + t(s_b))
+        p_a, p_b = f.p_a, f.p_b
+        if balance:
+            s_a, s_b, c = balance_factors(s_a, s_b)
+            # roots kept by refresh_every follow the gauge: (S / c)^-1/2 = sqrt(c) S^-1/2
+            p_a, p_b = p_a * jnp.sqrt(c), p_b / jnp.sqrt(c)
+        s_a = add_diag(s_a, eps * live)
+        s_b = add_diag(s_b, eps * live)
+    return mom, nest, s_a, s_b, p_a, p_b
+
+
+def roots(s_a, s_b, root):
     with jax.named_scope("okls_root"):
-        if "root" in ablate:
-            p_a, p_b = f.p_a, f.p_b
-        elif refresh_every == 1:
-            p_a, p_b = root(s_a), root(s_b)
-        else:
-            # a matrix that warm-started this step keeps its warm-start roots (of S_0) until the next refresh
-            p_a, p_b = _refresh(count, s_a, s_b, f.p_a, f.p_b, root, refresh_every)
+        return root(s_a), root(s_b)
+
+
+def direction(p_a, nest, p_b, mm: str = "highest", ablate: tuple = ()):
+    if "dir" in ablate:
+        return nest
+    dot = matmul_fn(mm)
     with jax.named_scope("okls_dir"):
-        d = nest if "dir" in ablate else dot(dot(p_a, nest), p_b)
-    return d, mom, Factors(s_a, s_b, p_a, p_b)
+        return dot(dot(p_a, nest), p_b)
 
 
-__all__ = ["ABLATIONS", "MM_MODES", "Factors", "add_diag", "balance_factors", "matmul_fn", "okls_update", "warm_start"]
+def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: float, root, mm: str = "highest",
+                refresh_every: int = 1, balance: bool = False, ablate: tuple = ()):
+    """(direction D, new momentum, new factors) for a batch ``g`` of shape (B, m, n); everything float32. The phases
+    above in one place, with this batch's own conds (``okls_directions`` hoists them over all buckets).
+
+    ``ablate`` (benchmarks only; wrong results): skip a part to time it: ``warm`` the warm-start branch, ``ema`` the
+    factor update, ``root`` the roots, ``dir`` the direction GEMMs."""
+    check_ablate(ablate)
+    if g.ndim != 3:
+        raise ValueError(f"okls_update takes a (B, m, n) batch, got {g.shape}")
+    g = g.astype(jnp.float32)
+    if "warm" not in ablate:
+        start = start_rows(g, f.s_a)
+        with jax.named_scope("okls_warm"):
+            f = jax.lax.cond(jnp.any(start), lambda: warm_rows(g, f, start, eps=eps, root=root, mm=mm), lambda: f)
+    mom, nest, s_a, s_b, p_a, p_b = factor_update(g, mom, f, beta1=beta1, beta2=beta2, eps=eps, mm=mm,
+                                                  balance=balance, ablate=ablate)
+    if "root" in ablate:
+        pass
+    elif refresh_every == 1:
+        p_a, p_b = roots(s_a, s_b, root)
+    else:
+        # a matrix that warm-started this step keeps its warm-start roots (of S_0) until the next refresh
+        p_a, p_b = jax.lax.cond(count % refresh_every == 0, lambda: roots(s_a, s_b, root), lambda: (p_a, p_b))
+    return direction(p_a, nest, p_b, mm, ablate), mom, Factors(s_a, s_b, p_a, p_b)
+
+
+def check_ablate(ablate):
+    if any(a not in ABLATIONS for a in ablate):
+        raise ValueError(f"ablate must be in {ABLATIONS}, got {ablate}")
+
+
+__all__ = ["ABLATIONS", "MM_MODES", "Factors", "add_diag", "balance_factors", "check_ablate", "direction",
+           "factor_update", "roots", "start_rows", "warm_rows", "matmul_fn", "okls_update", "warm_start"]

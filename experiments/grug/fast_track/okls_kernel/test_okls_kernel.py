@@ -317,3 +317,36 @@ def test_balance_skips_waiting_rows():
                           root=exact_inv_sqrt, balance=True)
     assert np.all(np.isfinite(np.asarray(d))) and np.all(np.asarray(d[1]) == 0)
     assert np.all(np.asarray(f.s_a[1]) == 0) and np.all(np.asarray(f.s_b[1]) == 0)
+
+
+@pytest.mark.parametrize("refresh,balance", [(1, True), (3, False), (3, True)])
+def test_transform_conds_match_per_matrix_updates(refresh, balance):
+    """The transform hoists the warm-start and refresh conds over all buckets (one host sync each on GPU, not one per
+    bucket); its directions equal ``core.okls_update`` run leaf by leaf with that leaf's own conds, with some
+    matrices warm-starting late and roots kept between refreshes (exact roots: tight)."""
+    from experiments.grug.fast_track.okls_kernel import exact_inv_sqrt, okls_directions
+    from experiments.grug.fast_track.okls_kernel.core import Factors, okls_update
+
+    params = _tree(jax.random.key(0))
+    tx = okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact", refresh_every=refresh, balance=balance)
+    state = tx.init(params)
+    kw = dict(beta1=B1, beta2=B2, eps=EPS, root=exact_inv_sqrt, refresh_every=refresh, balance=balance)
+
+    def zeros(x):
+        rows, (m, n) = len(_matrices(x)), x.shape[-2:]
+        return jnp.zeros((rows, m, n)), Factors(*(jnp.zeros((rows, d, d)) for d in (m, n, m, n)))
+
+    ref = {k: zeros(v) for k, v in params.items()}
+    for count in range(1, 8):
+        grads = jax.tree.map(lambda p: jax.random.normal(jax.random.key(100 + count), p.shape), params)
+        if count < 3:  # "wide" and expert 0 of "bank" warm-start at step 3; the rest at step 1
+            grads["wide"] = jnp.zeros_like(grads["wide"])
+            grads["bank"] = grads["bank"].at[:, 0].set(0.0)
+        dirs, state = jax.jit(tx.update)(grads, state, params)
+        for k in params:
+            g = jnp.asarray(_matrices(grads[k]), jnp.float32)
+            d, mom, f = okls_update(jnp.int32(count), g, *ref[k], **kw)
+            ref[k] = (mom, f)
+            want, got = np.asarray(d, np.float64), _matrices(dirs[k])
+            np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4 * max(np.abs(want).max(), 1e-30),
+                                       err_msg=f"{k} step {count}")

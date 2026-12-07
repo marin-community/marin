@@ -14,6 +14,11 @@ batches Shampoo's blocks the same way). Two kinds of bucket:
 - leaves sharded over ``expert_axis`` on dim 1 (4D (L, E, m, n) expert banks): each device updates its own experts
   inside one ``shard_map``, every same-shape bank of the bucket together.
 
+The update runs in phases over all buckets (``core``: warm start, factor update, roots, direction), and its two
+data-dependent branches, the warm start (any matrix's first nonzero gradient) and the ``refresh_every`` roots, are
+one ``lax.cond`` each around every bucket: on GPU a cond's predicate is read by the host, which stalls the launch
+pipeline, and one cond per bucket cost 3.7 ms of a 59 ms update (GB200 r14100).
+
 The state (momentum, factors, roots) lives in the bucket layout, sharded as the work is, so no state moves between
 steps. ``norm="matrix"`` rescales each matrix's direction to |D|_F = sqrt(n) (n its fan-out: Muon's norm);
 ``"sphere"`` returns OKLS's own magnitudes. Directions come back in each leaf's dtype and sharding.
@@ -22,6 +27,7 @@ steps. ``norm="matrix"`` rescales each matrix's direction to |D|_F = sqrt(n) (n 
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 from typing import NamedTuple
 
@@ -32,7 +38,7 @@ from jax import shard_map
 from jax.sharding import PartitionSpec, reshard
 
 from .cans import cans_inv_sqrt, exact_inv_sqrt
-from .core import MM_MODES, Factors, okls_update
+from .core import MM_MODES, Factors, check_ablate, direction, factor_update, roots, start_rows, warm_rows
 
 NORMS = ("sphere", "matrix")
 ROOTS = {"cans": cans_inv_sqrt, "exact": exact_inv_sqrt}
@@ -126,8 +132,8 @@ def okls_directions(
         raise ValueError(f"bad OKLS settings: beta1={beta1} beta2={beta2} eps={eps} norm={norm!r} root={root!r} "
                          f"mm={mm!r} refresh_every={refresh_every}")
     root_fn = ROOTS[root]
-    kw = dict(beta1=beta1, beta2=beta2, eps=eps, root=root_fn, mm=mm, refresh_every=refresh_every,
-              balance=bool(balance), ablate=tuple(ablate))  # ablate: benchmarks only (core.okls_update)
+    check_ablate(tuple(ablate))
+    kw = dict(ablate=tuple(ablate))  # benchmarks only (core.okls_update)
 
     def layout(leaves, mesh):
         axes = default_shard_axes(mesh, exclude_axes)
@@ -171,58 +177,98 @@ def okls_directions(
         buckets, axes, e_shards = layout(leaves, mesh)
         if len(buckets) != len(state.buckets):
             raise ValueError("OKLS state does not match the update's leaves")
-        out = [None] * len(leaves)
-        new_states = []
-        for b, st in zip(buckets, state.buckets, strict=True):
+        # replicate first on any mesh: a leaf naming a size-1 axis in its matrix dims cannot be contracted
+        replicated = lambda x: x if mesh.empty else reshard(x, PartitionSpec(*([None] * x.ndim)))  # noqa: E731
+        leaf_spec = PartitionSpec(None, expert_axis, None, None)
+
+        def on_rows(fn, b, *args):
+            """``fn(count, *args)`` on each device's rows of bucket ``b`` (every arg and output in the bucket layout)."""
+            if not axes:
+                return fn(count, *args)
             row = specs(b, axes)
+            return shard_map(fn, mesh=mesh, in_specs=(PartitionSpec(), *([row] * len(args))), out_specs=row,
+                             check_vma=False)(count, *args)
+
+        def bucket_grad(b: Bucket):
             if b.expert:
-                leaf_spec = PartitionSpec(None, expert_axis, None, None)
                 gs = [reshard(leaves[p.leaf], leaf_spec) for p in b.pieces]
+                cat = lambda *blocks: jnp.concatenate(  # noqa: E731
+                    [_as_rows(x.astype(jnp.float32), p) for x, p in zip(blocks, b.pieces, strict=True)])
+                return shard_map(cat, mesh=mesh, in_specs=tuple([leaf_spec] * len(gs)), out_specs=specs(b, axes),
+                                 check_vma=False)(*gs)
+            g = jnp.concatenate([_as_rows(replicated(leaves[p.leaf]).astype(jnp.float32), p) for p in b.pieces])
+            if b.padded > b.rows:
+                g = jnp.pad(g, ((0, b.padded - b.rows), (0, 0), (0, 0)))
+            return reshard(g, specs(b, axes)) if axes else g
 
-                def local(c, st_, *blocks, b=b):
-                    g = jnp.concatenate([_as_rows(x.astype(jnp.float32), p) for x, p in zip(blocks, b.pieces, strict=True)])
-                    d, mom, f = okls_update(c, g, st_.momentum, st_.factors, **kw)
-                    pieces, off = [], 0
-                    for x, p in zip(blocks, b.pieces, strict=True):
-                        part = d[off: off + p.rows]
-                        off += p.rows
-                        part = _matrix_norm(part, p) if norm == "matrix" else part
-                        pieces.append(_from_rows(part, p, x.shape).astype(x.dtype))
-                    return tuple(pieces), BucketState(mom, f)
-
-                st_specs = BucketState(row, Factors(row, row, row, row))
-                run = shard_map(local, mesh=mesh, in_specs=(PartitionSpec(), st_specs, *([leaf_spec] * len(gs))),
-                                out_specs=(tuple([leaf_spec] * len(gs)), st_specs), check_vma=False)
-                pieces, new_st = run(count, st, *gs)
-            else:
-                # replicate first on any mesh: a leaf naming a size-1 axis in its matrix dims cannot be contracted
-                replicated = lambda x: x if mesh.empty else reshard(x, PartitionSpec(*([None] * x.ndim)))  # noqa: E731
-                g = jnp.concatenate([_as_rows(replicated(leaves[p.leaf]).astype(jnp.float32), p) for p in b.pieces])
-                if b.padded > b.rows:
-                    g = jnp.pad(g, ((0, b.padded - b.rows), (0, 0), (0, 0)))
-                if axes:
-                    g = reshard(g, row)
-                    st_specs = BucketState(row, Factors(row, row, row, row))
-                    run = shard_map(lambda c, gg, s: okls_update(c, gg, s.momentum, s.factors, **kw), mesh=mesh,
-                                    in_specs=(PartitionSpec(), row, st_specs), out_specs=(row, row, st_specs[1]),
-                                    check_vma=False)
-                    d, mom, f = run(count, g, st)
-                    d = replicated(d)
-                else:
-                    d, mom, f = okls_update(count, g, st.momentum, st.factors, **kw)
-                new_st = BucketState(mom, f)
+        def leaf_dirs(b: Bucket, d):
+            """The bucket's directions back as its leaves' blocks (norm applied, leaf dtype; not yet resharded)."""
+            def split(d, shapes):
                 pieces, off = [], 0
-                for p in b.pieces:
+                for p, shape in zip(b.pieces, shapes, strict=True):
                     part = d[off: off + p.rows]
                     off += p.rows
                     part = _matrix_norm(part, p) if norm == "matrix" else part
-                    pieces.append(_from_rows(part, p, p.shape).astype(leaves[p.leaf].dtype))
-            for p, x in zip(b.pieces, pieces, strict=True):
+                    pieces.append(_from_rows(part, p, shape).astype(leaves[p.leaf].dtype))
+                return tuple(pieces)
+
+            if b.expert:
+                local = [(p.shape[0], p.shape[1] // e_shards, *p.shape[2:]) for p in b.pieces]
+                return shard_map(lambda dd: split(dd, local), mesh=mesh, in_specs=specs(b, axes),
+                                 out_specs=tuple([leaf_spec] * len(b.pieces)), check_vma=False)(d)
+            return split(replicated(d) if axes else d, [p.shape for p in b.pieces])
+
+        gs = [bucket_grad(b) for b in buckets]
+        fs = [st.factors for st in state.buckets]
+        if "warm" not in kw["ablate"]:
+            # one cond for every bucket (each cond is a host sync on GPU)
+            starts = [start_rows(g, f.s_a) for g, f in zip(gs, fs, strict=True)]
+            pred = functools.reduce(jnp.logical_or, [jnp.any(x) for x in starts])
+
+            def warm_all():
+                return tuple(
+                    on_rows(lambda c, g, f, st: warm_rows(g, f, st, eps=eps, root=root_fn, mm=mm), b, g, f, st)
+                    for b, g, f, st in zip(buckets, gs, fs, starts, strict=True))
+
+            with jax.named_scope("okls_warm"):
+                fs = list(jax.lax.cond(pred, warm_all, lambda: tuple(fs)))
+        upd = dict(beta1=beta1, beta2=beta2, eps=eps, mm=mm, balance=bool(balance), ablate=kw["ablate"])
+        skip_root = "root" in kw["ablate"]
+        new_states, dirs = [], []
+        if refresh_every == 1:
+            for b, g, f, st in zip(buckets, gs, fs, state.buckets, strict=True):
+                def full(c, g, mom, f):
+                    mom, nest, s_a, s_b, p_a, p_b = factor_update(g, mom, f, **upd)
+                    if not skip_root:
+                        p_a, p_b = roots(s_a, s_b, root_fn)
+                    return direction(p_a, nest, p_b, mm, kw["ablate"]), BucketState(mom, Factors(s_a, s_b, p_a, p_b))
+
+                d, new_st = on_rows(full, b, g, st.momentum, f)
+                dirs.append(d)
+                new_states.append(new_st)
+        else:
+            parts = [on_rows(lambda c, g, mom, f: factor_update(g, mom, f, **upd), b, g, st.momentum, f)
+                     for b, g, f, st in zip(buckets, gs, fs, state.buckets, strict=True)]
+            kept = tuple((p_a, p_b) for (_, _, _, _, p_a, p_b) in parts)
+            if not skip_root:
+                # one cond for every bucket; a matrix that warm-started this step keeps its warm-start roots (of S_0)
+                # until the next refresh
+                def fresh_all():
+                    return tuple(on_rows(lambda c, s_a, s_b: roots(s_a, s_b, root_fn), b, s_a, s_b)
+                                 for b, (_, _, s_a, s_b, _, _) in zip(buckets, parts, strict=True))
+
+                kept = jax.lax.cond(count % refresh_every == 0, fresh_all, lambda: kept)
+            for b, (mom, nest, s_a, s_b, _, _), (p_a, p_b) in zip(buckets, parts, kept, strict=True):
+                dirs.append(on_rows(lambda c, p_a, nest, p_b: direction(p_a, nest, p_b, mm, kw["ablate"]), b,
+                                    p_a, nest, p_b))
+                new_states.append(BucketState(mom, Factors(s_a, s_b, p_a, p_b)))
+        out = [None] * len(leaves)
+        for b, d in zip(buckets, dirs, strict=True):
+            for p, x in zip(b.pieces, leaf_dirs(b, d), strict=True):
                 target = getattr(jax.typeof(leaves[p.leaf]), "sharding", None)
                 if target is not None and not mesh.empty:
                     x = reshard(x, target.spec)
                 out[p.leaf] = x
-            new_states.append(new_st)
         return treedef.unflatten(out), OKLSKernelState(count, tuple(new_states))
 
     return optax.GradientTransformation(init, update)

@@ -37,16 +37,25 @@ non-finite roots. Here each matrix warm-starts on its first nonzero gradient and
     `shard_map`.
 - **State in the bucket layout.** Momentum, factors and roots are stored sharded the same way the work is, so no
   state moves between steps.
+- **Two conds per update, whatever the bucket count.** The warm start (some matrix's first nonzero gradient) and
+  the `refresh_every` roots are data-dependent branches. On GPU each `lax.cond` makes the host read its predicate,
+  which stalls the launch pipeline, so the transform puts one cond around all buckets rather than one per bucket.
+- **No masking passes.** A matrix still waiting for its first gradient (or a padding row) stays exactly zero through
+  the update: its ε term is dropped and the CANS scale is floored, so its roots are finite and its direction is 0.
 - **Speed knobs.** Both are off by default.
   - `mm="bf16x3"`: the fp32 GEMMs of the factor update run as three bf16 tensor-core passes, at about fp32 accuracy.
   - `refresh_every=k`: the roots are recomputed on every k-th update only. This changes the algorithm.
+
+`balance=True` (off by default) is a stability option, not a speed one. D and the factor updates are exactly
+invariant under S_a → S_a / c, S_b → c S_b, and nothing pins that ratio, so one side can drift onto the absolute ε
+floor. `balance` rescales each pair to equal mean eigenvalues after every update. At ε = 0 it changes no direction.
 
 ## API
 
 ```python
 from okls_kernel import okls_directions
 tx = okls_directions(beta1=0.9684, beta2=0.9482, eps=1e-9, norm="sphere",   # or "matrix": |D|_F = sqrt(n)
-                     root="cans", mm="highest", refresh_every=1,
+                     root="cans", mm="highest", refresh_every=1, balance=False,
                      expert_axis="expert", exclude_axes=("replica_dcn",))
 directions, state = tx.update(grads, tx.init(params))   # inside jax.set_mesh(mesh), or with no mesh
 ```
@@ -71,12 +80,33 @@ polynomial converges to 2e-5.
 
 ## Benchmark
 
-`python -m okls_kernel.bench --shapes d512` times `per_leaf` (the release's structure) against `bucketed` (this
-package) on the MuonH matrices of the Belay d512 ladder rung.
+Two benchmarks:
+- `python -m okls_kernel.bench --shapes d512` times `per_leaf` (the release's structure) against `bucketed` (this
+  package), on the MuonH matrices of the Belay d512 ladder rung alone.
+- The numbers below come from the training harness's `okls_bench`. It times the whole optimizer update (MuonH
+  sphere step, Adam side, radial pins), on the real d512 parameter tree with random gradients, after warm-up.
+  Medians of 20 calls; the "min" of a refresh cell is a step without roots.
 
-| hardware | per_leaf (release structure) | bucketed | + bf16x3 | Muon update (whole optimizer, reference) |
-|---|---|---|---|---|
-| 8×H100 | pending | pending | pending | 30.0 ms (r14010) |
-| 4×GB200 | pending | pending | pending | pending |
+| optimizer update, d512 tree | 8×H100 | 4×GB200 |
+|---|---|---|
+| Muon (default v1; reference) | 30.9 ms | 30.9 ms |
+| OKLS, release port (per leaf, roots on every device) | 107.2 ms | 105.1 ms |
+| OKLS kernel (this package) | 63.9 ms | 60.5 ms |
+| + bf16x3 | 61.0 ms | 58.8 ms |
+| + bf16x3, roots every 4th update | 41.0 ms | 41.9 ms* |
+| + bf16x3, one cond per update | pending | pending |
 
-The target is OKLS's training step within 5% of the Muon default's.
+\* measured before the masking passes were removed. H100: r14053; GB200: r14100, r14054.
+
+Where the bf16x3 kernel's time goes on GB200, from timing it with each part skipped (r14100):
+
+| part | ms |
+|---|---|
+| roots (10 fp16 CANS steps per factor) | 21.6 |
+| factor update | 6.7 |
+| warm-start conds, one per bucket (now one in total) | 3.7 |
+| direction | 1.6 |
+
+About 9.5k of the update's 10.5k kernels belong to the shared optimizer (the Muon cell has 9.7k).
+
+The target is OKLS's training step within 5% of the Muon default's: the update at most about 40 ms.
