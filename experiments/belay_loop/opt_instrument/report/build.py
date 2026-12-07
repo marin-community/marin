@@ -61,6 +61,18 @@ DIR_V1_PAIRS = [("r14016", V1, "default v1 + pre-norm (output side)", "default v
                 ("r14018", V1, "default v1 + Polar Express", "default v1", "speedrun", "Polar Express coefficients"),
                 ("r14039", V1, "default v1 + NorMuon", "default v1", "speedrun", "NorMuon (β2 .95)"),
                 ("r14040", V1, "default v1 + ORCA", "default v1", "speedrun", "ORCA (γ 1, first 25%)")]
+# Stage-2 stacking screens (lead 17:25): combinations of the round-1 winners, each against default v1; the parts are
+# drawn again on this page so a combination can be read against what its parts gave alone.
+COMBO_V1_PAIRS = [("r14136", V1, "default v1 + Sparrow (w_up, w_g, attention) + Polar Express", "default v1", "speedrun",
+                   "Sparrow (w_up + w_g + attention) + Polar Express"),
+                  ("r14137", V1, "default v1 + Sparrow (w_up, w_g, attention) + NorMuon", "default v1", "speedrun",
+                   "Sparrow (w_up + w_g + attention) + NorMuon"),
+                  ("r14138", V1, "default v1 + Sparrow (w_up, w_g, attention) + Polar Express + NorMuon", "default v1",
+                   "speedrun", "Sparrow (w_up + w_g + attention) + Polar Express + NorMuon"),
+                  ("r14029", V1, "default v1 + Sparrow (w_up, w_g, attention)", "default v1", "speedrun",
+                   "part: Sparrow, w_up + w_g + attention"),
+                  ("r14018", V1, "default v1 + Polar Express", "default v1", "speedrun", "part: Polar Express"),
+                  ("r14039", V1, "default v1 + NorMuon", "default v1", "speedrun", "part: NorMuon (β2 .95)")]
 D1536_PAIRS = [("r14003", "r13947", "Belay MuonH baseline", "default v1", "d1536", "Belay MuonH baseline"),
                ("r14004", "r13947", "vanilla MuonH + AIR", "default v1", "d1536", "vanilla MuonH + AIR")]
 # Ladders (DECISIONS 16:29/16:35): "8 blocks" = the old ladder, every current pair's control; "2-layer blocks" = Block
@@ -188,8 +200,9 @@ def page_status(pdf):
              "        4. kernel speed: step-time overhead vs default v1 per implementation (target ≤ 5%)",
              "  Sparrow: 5. default v1 + Sparrow − default v1 (H100)   6. TPU screens",
              "  Cheap directions: 7. pre-norm, Polar Express, NorMuon, ORCA − default v1",
-             "  Ladder: 8. default v1 + embed LR ×4 at d768/d1024/d1280   9. d1536 reference runs   10. final Paloma by rung",
-             "          11. CE vs the Belay baseline ladder (then the issue's own CE figure)   13. verdicts table",
+             "  Combinations: 8. stacked winners − default v1, with their parts alone",
+             "  Ladder: 9. default v1 + embed LR ×4 at d768/d1024/d1280   10. d1536 reference runs   11. final Paloma by rung",
+             "          12. CE vs the Belay baseline ladder (then the issue's own CE figure)   14. verdicts table",
              "",
              "Paired gap = candidate train loss − control train loss at the same step (same seed ⇒ same data order),",
              "100-step mean; below zero = candidate better. Two H100 runs of one speedrun config differed by 0.008 Paloma",
@@ -536,6 +549,8 @@ def main():
                    total_steps=3030, ylim=(-0.06, 0.06), note="Equal-step screens on TPU v4.")  # 5
         page_pairs(pdf, DIR_V1_PAIRS, "Cheap directions · variant − default v1 (H100)", "6-directions-vs-default.png",
                    ylim=(-0.06, 0.06), note=H100, total_steps=3030)                            # 6
+        page_pairs(pdf, COMBO_V1_PAIRS, "Combinations · stacked winners − default v1 (H100)", "6c-combinations.png",
+                   ylim=(-0.06, 0.06), note=H100 + " The last three rows are the parts alone.", total_steps=3030)  # 6c
         page_pairs(pdf, AAE_PAIRS, "Ladder checks 1/2 · default v1 + embed LR ×4 − default v1", "7-aae.png",
                    by_fraction=True, ylim=(-0.03, 0.03),
                    note="Embedding LR ×4 is adopted only between rounds, and only if it wins at two or more rungs.")  # 7

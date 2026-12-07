@@ -26,6 +26,8 @@ KERNEL_FULL = [
     ("r13985", "r13914", "release port, β2 .9 (old Adam side)"),
     ("r13982", "r13914", "release port, LR ×0.7 (old Adam side)"),
     ("r14019", "r14007", "release port on default v1"),
+    ("r14085", "r14007", "OKLS kernel bf16x3 on default v1"),
+    ("r14086", "r14007", "OKLS kernel bf16x3 roots/4 on default v1"),
 ]
 # okls_bench arms, oldest first
 KERNEL_BENCH = ["r14010", "r14053", "r14054"]  # r14044 was stopped (same split bug); r14054 is GB200
