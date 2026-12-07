@@ -34,7 +34,8 @@ trials:
   batch: X0304
   date: '2026-12-07'
   comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0304
-  wandb: []
+  wandb:
+  - belay-X0304d768-seed0
   settings:
     attn_res_two_layer_blocks: 'true'
   commit: 29f7042aae
