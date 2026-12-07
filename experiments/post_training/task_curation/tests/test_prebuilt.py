@@ -194,43 +194,82 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     assert corpus["sources"][0]["converted_rows"] == 2
 
 
-def test_canonical_cohort_reads_direct_url_with_sha256_verification(tmp_path: Path):
-    spec_rows = [json.loads(_task(tid)["lowered_task_spec"])["task"] for tid in ("a", "b")]
-    atlas_parquet = tmp_path / "atlas_tasks.parquet"
+def _write_atlas(tmp_path, task_ids: tuple[str, ...]) -> Path:
+    """An Atlas qc-drop parquet: each row records its TaskSpec under ``grader_config_json``."""
+    rows = []
+    for task_id in task_ids:
+        spec = json.loads(_task(task_id)["lowered_task_spec"])["task"]
+        rows.append({"task_id": f"atlas-{task_id}", "grader_config_json": json.dumps({"taskcompendium_spec": spec})})
+    path = tmp_path / "atlas_tasks.parquet"
     pq.write_table(
-        pa.Table.from_pylist(
-            [
-                {
-                    "task_id": spec["id"],
-                    "grader_config_json": json.dumps({"taskcompendium_spec": spec}),
-                }
-                for spec in spec_rows
-            ]
-        ),
-        atlas_parquet,
+        pa.Table.from_pylist(rows, schema=pa.schema([("task_id", pa.string()), ("grader_config_json", pa.string())])),
+        path,
     )
-    digest = hashlib.sha256(atlas_parquet.read_bytes()).hexdigest()
-    cohort = prebuilt.PrebuiltCohort(
+    return path
+
+
+def _atlas_source(cohort: prebuilt.PrebuiltCohort) -> RlDataSource:
+    return RlDataSource(
+        config=cohort,
+        pipeline=prebuilt.import_atlas_prebuilt,
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="atlas",
+            upstream_name="atlas",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+        ),
+    )
+
+
+def _direct_cohort(url: str, digest: str, rows: int) -> prebuilt.PrebuiltCohort:
+    return prebuilt.PrebuiltCohort(
         name="atlas-direct",
         version="2026.12.07.1",
         repo="marin-us-east-02a/atlas/qc_drop/example",
         revision=f"sha256:{digest}",
-        expected_rows=2,
-        url=atlas_parquet.as_uri(),
+        expected_rows=rows,
+        url=url,
     )
-    assert cohort.dataset.url == atlas_parquet.as_uri()
-    downloaded = Path(prebuilt.canonical_cohort(cohort))
-    try:
-        assert [task.id for task, _ in prebuilt._canonical_rows(downloaded)] == ["a", "b"]
-    finally:
-        downloaded.unlink(missing_ok=True)
-    bad = prebuilt.PrebuiltCohort(
-        name="atlas-direct",
-        version="2026.12.07.1",
-        repo="marin-us-east-02a/atlas/qc_drop/example",
-        revision="sha256:" + "0" * 64,
-        expected_rows=2,
-        url=atlas_parquet.as_uri(),
-    )
+
+
+def test_a_direct_url_cohort_requires_its_file_sha256():
+    with pytest.raises(ValueError, match="requires its file sha256"):
+        _direct_cohort("s3://bucket/tasks.parquet", "rev", 1)
+
+
+def test_an_atlas_cohort_imports_from_direct_url_with_its_recorded_task_ids(tmp_path: Path, monkeypatch):
+    atlas_parquet = _write_atlas(tmp_path, ("a", "b"))
+    digest = hashlib.sha256(atlas_parquet.read_bytes()).hexdigest()
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
+    monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
+    source = _atlas_source(_direct_cohort(atlas_parquet.as_uri(), digest, 2))
+    artifact = run(
+        prebuilt.import_atlas_prebuilt(source, PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime()))
+    )[0]
+    rows = pq.read_table(Path(artifact.path) / "final").to_pylist()
+    assert [(TaskSpec.model_validate_json(row["task_json"]).id, row["original_path"]) for row in rows] == [
+        ("a", "atlas-a"),
+        ("b", "atlas-b"),
+    ]
+
+
+def test_a_direct_url_cohort_that_differs_from_its_digest_is_refused(tmp_path: Path):
+    atlas_parquet = _write_atlas(tmp_path, ("a",))
     with pytest.raises(ValueError, match="sha256 mismatch"):
-        prebuilt.canonical_cohort(bad)
+        prebuilt.atlas_cohort(_direct_cohort(atlas_parquet.as_uri(), "0" * 64, 1))
+
+
+def test_a_canonical_cohort_row_without_a_recorded_hash_is_refused(tmp_path: Path, monkeypatch):
+    row = _canonical_row("a")
+    path = tmp_path / "tasks.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [{"path": row["path"], "task_spec": row["task_spec"]}],
+            schema=pa.schema([("path", pa.string()), ("task_spec", pa.string())]),
+        ),
+        path,
+    )
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
+    with pytest.raises(ValueError, match="records no task hash"):
+        prebuilt.canonical_cohort(_cohort(1))
