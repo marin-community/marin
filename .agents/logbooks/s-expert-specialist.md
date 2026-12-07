@@ -92,3 +92,23 @@ Branch `research/s-expert-specialist` (off `marin_belay_v1_recipe`). Experiment 
 - Interpretation: Dolmino is a broad mix (a third routes like pretrain web); QB spreads every topic over all experts, so
   no subset holds it. Favors training S as a standalone general sub-model (s-only, remap) over topic steering.
 - Caveats: analysis docs lacked BOS; first text classifier undertrained (0.67 acc), not used.
+
+### 2026-12-07 00:50 - Full-mix rounds 2-3 (cut midtrains, step 3030; baseline sx001-e96-mid probe-val 2.2685)
+| run | probe-val | dolmino-val | paloma | vs e96 |
+|---|---|---|---|---|
+| sx006-mask-p10-cut | 2.2263 | 2.1721 | 3.2003 | -0.042 (unmatched probe; sx001-e96-p10-mid pending) |
+| sx006-mask-p5-cut | 2.2666 | 2.2096 | 3.2203 | -0.002 (unmatched; sx001-e96-p5-mid pending) |
+| sx007-sonly50-cut | 2.2712 | 2.2194 | 3.1701 | +0.003 |
+| sx005-cut1212-mid | 2.2750 | 2.2267 | 3.1756 | +0.006 |
+| sx007-sonly25-cut | 2.2765 | 2.2207 | 3.1826 | +0.008 |
+| sx008-remap50-cut | 2.2782 | 2.2234 | 3.1785 | +0.010 |
+| sx008-remap25-cut | 2.2861 | 2.2288 | 3.1932 | +0.018 |
+| sx005-cut1818-mid | 2.2922 | 2.2413 | 3.1967 | +0.024 |
+| sx003-e384-remapcut | 2.3605 | 2.3084 | 3.2774 | +0.092 |
+- Training S to stand alone (S-only routing, earlier cut) closes the gap to < 0.01; more S-only tokens help.
+- Ops: background hand-off loops stalled inside `iris job list` (no output); replaced with `watch_domain.sh`
+  (timeout on every iris call, prints status changes).
+- Launched single-domain rounds (`--sexpert-domain math|code`, scratchpad `launch_domain.sh`): baselines e48/e96/e192,
+  e384 (cut to 48/96/192 + uncut), aux 0.01/0.1 for 200 steps, aux 0.01 always, mask 1%, mask 10% vs e96 10%,
+  remap 25%, S-only 50%; every pretrain dumps per-step per-layer probe(=domain)-token expert counts to
+  `<output>/probe_routing.npz`.
