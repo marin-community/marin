@@ -97,8 +97,10 @@ def show(o: dict) -> str:
             return f"  {name}: — (no matrix_anneal_start in arm metrics)"
         if r["gap"] is None:
             return f"  {name}: — (no overlapping points)"
-        se = (f"\n      different steps are paired, so batches differ: batch-noise standard error of this gap "
-              f"±{r['se']:.4f} (on top of the ±0.003 run-to-run noise)") if r.get("se") is not None else ""
+        why = ("different steps are paired" if r["align"] == "fraction" else
+               "the pairs don't share batches (per-point sd > 0.02: different hardware, or a side filled from 10-step means)")
+        se = (f"\n      {why}: batch-noise standard error of this gap ±{r['se']:.4f} (on top of the ±0.003 run-to-run "
+              f"noise; lean on Paloma)") if r.get("se") is not None else ""
         return (f"  {name}: mean train-loss gap {r['gap']:+.4f}  (n={r['n']} paired points, "
                 f"fractions {r['span'][0]:.3f}-{r['span'][1]:.3f}, sd of per-point diffs {r['sd']:.4f}){se}")
 
@@ -111,7 +113,9 @@ def show(o: dict) -> str:
                  "window uses the control's")
     if o.get("partial") and o.get("so_far_last20") and o["so_far_last20"]["gap"] is not None:
         L.append(f"  so far (both logged to fraction {o['so_far_frac']:.3f}): gap over the last 20% of that "
-                 f"{o['so_far_last20']['gap']:+.4f} (n={o['so_far_last20']['n']})")
+                 f"{o['so_far_last20']['gap']:+.4f} (n={o['so_far_last20']['n']}"
+                 + (f", batch-noise se ±{o['so_far_last20']['se']:.4f}: pairs don't share batches"
+                    if o["so_far_last20"].get("se") is not None else "") + ")")
     return "\n".join(L)
 
 

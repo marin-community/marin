@@ -7,13 +7,18 @@ import re
 import numpy as np
 
 
+UNMATCHED_SD = 0.02
+"""A step-aligned per-point sd above this means the pairs do not share batches (same-hardware pairs: ~0.001-0.006)."""
+
+
 def paired_gap(run_steps, run_loss, run_total, ctl_steps, ctl_loss, ctl_total, f0: float, f1: float = 1.0) -> dict:
     """Mean train-loss gap (run - control) over training fraction [f0, f1].
 
     Equal step counts: pair on identical logged steps. Different step counts (equal-time runs): put both on the
     fraction of training (step / total) and interpolate the run onto the control's logged fractions.
     Returns gap, the number of paired points, the alignment used, the realized fraction span, the sd of the per-point
-    differences and (fraction alignment only) the standard error of the gap from batch noise.
+    differences and, when the pairs don't share batches (fraction alignment, or step-aligned sd > UNMATCHED_SD), the
+    standard error of the gap from batch noise.
     """
     rs, rl = np.asarray(run_steps, float), np.asarray(run_loss, float)
     cs, cl = np.asarray(ctl_steps, float), np.asarray(ctl_loss, float)
@@ -33,9 +38,13 @@ def paired_gap(run_steps, run_loss, run_total, ctl_steps, ctl_loss, ctl_total, f
     out = {"gap": float(d.mean()), "n": int(d.size), "align": align, "span": (float(span.min()), float(span.max())),
            "sd": float(d.std())}
     # Fraction alignment pairs different steps, i.e. different batches, so the per-point differences are mostly
-    # independent batch noise and sd/sqrt(n) is the gap's standard error from it. Step alignment pairs the same batches;
-    # its differences drift slowly (strongly autocorrelated), so no per-point standard error is given there.
-    out["se"] = float(d.std() / np.sqrt(d.size)) if align == "fraction" else None
+    # independent batch noise and sd/sqrt(n) is the gap's standard error from it. Step alignment pairs the same batches
+    # only on one hardware: there the differences drift slowly (sd ~0.002, strongly autocorrelated) and no per-point
+    # standard error is given. Same-seed TPU v4 vs H100 runs see different batches at the same step (d512 sd ~0.077,
+    # 2026-12-07), and so does a side filled from 10-step means against a per-step side; a step-aligned sd above
+    # UNMATCHED_SD marks that, and the se is given (for a filled side it errs large).
+    out["batch_matched"] = align == "step" and out["sd"] <= UNMATCHED_SD
+    out["se"] = None if out["batch_matched"] else float(d.std() / np.sqrt(d.size))
     return out
 
 

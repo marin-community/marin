@@ -213,12 +213,13 @@ def frac_gap(a, b, n_bins=200):
 
 def window_gap(a, b):
     """Amendment-1 paired readout: mean train-loss gap (a - b) over the last 20% of training, aligned on the fraction of
-    training when step counts differ (equal-time runs). None unless both runs are finished."""
+    training when step counts differ (equal-time runs). None unless both runs are finished. Returns calc.paired_gap's
+    dict: "se" is set when the pairs don't share batches (fraction alignment, TPU vs H100, a filled side)."""
     if not a or not b or a["state"] != "finished" or b["state"] != "finished" or not a.get("steps") or not b.get("steps"):
         return None
     r = paired_gap([t[0] for t in a["train"]], [t[2] for t in a["train"]], a["steps"],
                    [t[0] for t in b["train"]], [t[2] for t in b["train"]], b["steps"], 0.8)
-    return r["gap"]
+    return r if r.get("gap") is not None else None
 
 
 # ---- pages --------------------------------------------------------------------------------------------------------
@@ -389,7 +390,9 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
             x, g = gap(a, b)
         fa, fb = final(a), final(b)
         wg = window_gap(a, b)
-        tail = (f" (Paloma Δ {fa - fb:+.4f}" + (f", paired gap last 20% {wg:+.4f})" if wg is not None else ")")
+        wtxt = (f", paired gap last 20% {wg['gap']:+.4f}" + (f" ±{wg['se']:.4f}" if wg.get("se") is not None else "")
+                if wg is not None else "")
+        tail = (f" (Paloma Δ {fa - fb:+.4f}{wtxt})"
                 if fa and fb else (" (running)" if len(x) else " (not started)"))
         lab = f"{short}{tail}"
         if len(x):

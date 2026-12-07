@@ -137,7 +137,7 @@ def test_stitch_skips_empty_runs():
     assert stitch([{}, {5: {"l": 1.0}}, {}], [None, 5, None]) == {5: {"l": 1.0}}
 
 
-def test_paired_gap_standard_error_only_for_fraction_alignment():
+def test_paired_gap_standard_error_when_batches_differ():
     rng = np.random.default_rng(0)
     steps = np.arange(1000)
     ctl = 3.0 + rng.normal(0, 0.1, 1000)
@@ -149,6 +149,12 @@ def test_paired_gap_standard_error_only_for_fraction_alignment():
     assert fr["align"] == "fraction"
     assert abs(fr["se"] - fr["sd"] / np.sqrt(fr["n"])) < 1e-12
     assert 0.003 < fr["se"] < 0.006
+    # same steps but different batches (TPU v4 vs H100 at d512, sd ~0.077): step-aligned, se given
+    other = 3.0 - 0.01 + rng.normal(0, 0.1, 1000)
+    hw = paired_gap(steps, other, 1000, steps, ctl, 1000, 0.0)
+    assert hw["align"] == "step" and not hw["batch_matched"] and hw["sd"] > 0.1
+    assert abs(hw["se"] - hw["sd"] / np.sqrt(hw["n"])) < 1e-12
+    assert same["batch_matched"] and not fr["batch_matched"]
 
 
 LOG_RESTART = """W20261207 00:50:26 levanter.tracker.wandb Step 1 is less than the current step 2252. Cowardly refusing to log metrics.
