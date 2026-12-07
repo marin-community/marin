@@ -20,8 +20,22 @@ from experiments.post_training.task_curation.license_check import check_target, 
 
 PREFIX = "s3://marin-us-east-02a/marin/rl-data/atlas/taskforge-intake/2026.12.07.1"
 COHORTS = {
-    "glm": ("Marin:forge-main-remainder-20261207", "open-athena/forge-main-remainder-candidate-20261207", 7698, 61, 8),
-    "kimi": ("Marin:taskforge-kimi-rich-20261207", "open-athena/taskforge-kimi-rich-candidate-20261207", 836, 189, 4),
+    "glm": (
+        "Marin:forge-main-remainder-20261207",
+        "open-athena/forge-main-remainder-candidate-20261207",
+        7698,
+        61,
+        8,
+        "87ae83c812f7047b0078fd2afab63dcdb6814de3",
+    ),
+    "kimi": (
+        "Marin:taskforge-kimi-rich-20261207",
+        "open-athena/taskforge-kimi-rich-candidate-20261207",
+        836,
+        189,
+        4,
+        "803dd5b032a9f680c5f80ba18972e7698747b6f9",
+    ),
 }
 
 
@@ -90,19 +104,50 @@ def license_check(source_id, repo, revision):
     return result
 
 
+def require_private_revision(api, repo, revision):
+    info = api.dataset_info(repo, revision=revision)
+    if not info.private or info.sha != revision:
+        raise ValueError(f"Expected an immutable private revision of {repo}@{revision}")
+    return info
+
+
+def download(repo, name, revision):
+    return Path(hf_hub_download(repo, name, repo_type="dataset", revision=revision))
+
+
+def publish_candidate(api, repo, source_id, parent, recorded_pin, files, unchanged, message):
+    """Publish against the verified parent or check the recorded immutable result."""
+    latest = api.dataset_info(repo)
+    if not latest.private:
+        raise ValueError(f"The candidate repository is no longer private: {repo}")
+    if latest.sha == parent:
+        revision = api.create_commit(
+            repo,
+            repo_type="dataset",
+            parent_commit=parent,
+            operations=[CommitOperationAdd(path_in_repo=p.name, path_or_fileobj=p) for p in files],
+            commit_message=message,
+        ).oid
+    else:
+        revision = recorded_pin
+    require_private_revision(api, repo, revision)
+    for path in (*files, *unchanged):
+        if digest_file(download(repo, path.name, revision)) != digest_file(path):
+            raise ValueError(f"Private candidate readback changed: {path.name}")
+    return revision, license_check(source_id, repo, revision)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("cohort", choices=tuple(COHORTS))
     parser.add_argument("license_revision")
     args = parser.parse_args()
     configure_coreweave_s3()
-    source_id, repo, expected, excluded, shards = COHORTS[args.cohort]
+    source_id, repo, expected, excluded, shards, recorded_pin = COHORTS[args.cohort]
     source = StoragePath(PREFIX) / args.cohort
     api = HfApi()
-    base = api.dataset_info(repo, revision=args.license_revision)
-    if not base.private or base.sha != args.license_revision:
-        raise ValueError("Candidate seed is not an immutable private repository revision")
-    license_check(source_id, repo, base.sha)
+    require_private_revision(api, repo, args.license_revision)
+    license_check(source_id, repo, args.license_revision)
     with TemporaryDirectory(prefix=f"forge-{args.cohort}-candidate-") as temporary:
         folder = Path(temporary)
         ledger, receipts = unpack(source, args.cohort, shards, folder)
@@ -111,7 +156,7 @@ def main():
             raise ValueError(f"Unexpected eligibility counts: {counts}")
         summary = {
             "source_id": source_id,
-            "license_seed_revision": base.sha,
+            "license_seed_revision": args.license_revision,
             "counts": counts,
             "candidate_review_notes": sum(
                 row["review_notes"] for row in ledger.values() if row["status"] == "candidate"
@@ -126,33 +171,16 @@ def main():
         }
         summary["files"] = {p.name: digest_file(p) for p in folder.iterdir()}
         (folder / "candidate-manifest.json").write_text(json.dumps(summary, indent=2) + "\n")
-        latest = api.dataset_info(repo)
-        if not latest.private:
-            raise ValueError("Candidate repository visibility changed")
-        if latest.sha == base.sha:
-            commit = api.create_commit(
-                repo,
-                repo_type="dataset",
-                parent_commit=base.sha,
-                operations=[
-                    CommitOperationAdd(path_in_repo=p.name, path_or_fileobj=str(p)) for p in sorted(folder.iterdir())
-                ],
-                commit_message="Stage Taskforge candidates and per-task historical evidence",
-            )
-            revision = commit.oid
-        else:
-            if {f.rfilename for f in latest.siblings} != {f.rfilename for f in base.siblings} | {
-                p.name for p in folder.iterdir()
-            }:
-                raise ValueError("Candidate repository advanced with an unexpected file inventory")
-            revision = latest.sha
-        if not api.dataset_info(repo, revision=revision).private:
-            raise ValueError("Candidate publication is not private")
-        for path in folder.iterdir():
-            local = Path(hf_hub_download(repo, path.name, revision=revision, repo_type="dataset"))
-            if digest_file(local) != digest_file(path):
-                raise ValueError(f"Private candidate readback changed: {path.name}")
-    result = license_check(source_id, repo, revision)
+        revision, result = publish_candidate(
+            api,
+            repo,
+            source_id,
+            args.license_revision,
+            recorded_pin,
+            sorted(folder.iterdir()),
+            (),
+            "Stage Taskforge candidates and per-task historical evidence",
+        )
     (source / "candidate-license-check.json").write_text(json.dumps(result, indent=2) + "\n")
     summary.update({"repository": repo, "revision": revision, "license_verdict": result["verdict"]})
     (source / "candidate-pin.json").write_text(json.dumps(summary, indent=2) + "\n")

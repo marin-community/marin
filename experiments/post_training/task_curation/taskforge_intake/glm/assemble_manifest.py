@@ -40,7 +40,10 @@ def main():
     assert len(ids) == len(followup_rows) == census["additional_accepted"] and ids == selected
     assert len(old_ids) == original["converted"] == original["remainder"]
     assert not (ids & prior or ids & old_ids or old_ids & prior)
-    assert len(ids | old_ids) == census["remainder"]
+    assert census["atlas"] == len(prior)
+    assert census["confirmed_export"] == len(prior | old_ids)
+    assert census["remainder"] == len(ids | old_ids)
+    assert census["unique_accepted"] == len(ids | old_ids | prior)
     ledger = temp / "glm-followup-candidate/inventory.jsonl"
     ledger.write_text(
         "".join(json.dumps(row, sort_keys=True) + "\n" for row in sorted(followup_rows, key=lambda r: r["id"]))
