@@ -58,12 +58,40 @@ def _tool_output(content: Any) -> str:
     return content
 
 
-def _extract_main_lean(messages: list[dict[str, Any]], target: str) -> str | None:
-    """Extract the unmodified ``Main.lean`` text from the first pre-edit read tool output."""
+def _bash_command(call: dict[str, Any]) -> str:
+    args = (call.get("function") or {}).get("arguments") or {}
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            return ""
+    return args.get("command", "") if isinstance(args, dict) else ""
+
+
+def _slice_statement(raw_output: str, target: str) -> tuple[str, str] | None:
+    """Strip ``nl`` prefixes and slice ``(prefix, formal_statement)`` through the target's ``sorry``."""
     target_decl = re.compile(
         rf"^[ \t]*{LEADING_OPTIONS}(?:theorem|lemma)\s+{re.escape(target)}(?![\w'.!?])",
         re.MULTILINE,
     )
+    lines = [NL_PREFIX.sub("", line) for line in raw_output.splitlines()]
+    start = next((i for i, line in enumerate(lines) if LEAN_START.match(line)), None)
+    if start is None:
+        return None
+    candidate = "\n".join(lines[start:])
+    decl = target_decl.search(candidate)
+    if decl is None:
+        return None
+    sorry = SORRY_END.search(candidate, decl.start())
+    if sorry is None:
+        return None
+    prefix = candidate[: decl.start()].strip()
+    formal_statement = candidate[decl.start() : sorry.end()].strip()
+    return prefix, formal_statement
+
+
+def _extract_main_lean(messages: list[dict[str, Any]], target: str) -> tuple[str, str] | None:
+    """Extract ``(prefix, formal_statement)`` from the first pre-edit ``Main.lean`` read output."""
     tool_outputs = {
         msg.get("tool_call_id"): _tool_output(msg.get("content"))
         for msg in messages
@@ -73,13 +101,7 @@ def _extract_main_lean(messages: list[dict[str, Any]], target: str) -> str | Non
         if msg.get("role") != "assistant":
             continue
         for call in msg.get("tool_calls") or ():
-            args = (call.get("function") or {}).get("arguments") or {}
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except json.JSONDecodeError:
-                    continue
-            command = args.get("command", "") if isinstance(args, dict) else ""
+            command = _bash_command(call)
             if not MAIN_LEAN_MENTION.search(command):
                 continue
             if MAIN_LEAN_WRITE.search(command):
@@ -89,18 +111,9 @@ def _extract_main_lean(messages: list[dict[str, Any]], target: str) -> str | Non
             raw_output = tool_outputs.get(call.get("id"), "")
             if not raw_output:
                 continue
-            lines = [NL_PREFIX.sub("", line) for line in raw_output.splitlines()]
-            start = next((i for i, line in enumerate(lines) if LEAN_START.match(line)), None)
-            if start is None:
-                continue
-            candidate = "\n".join(lines[start:])
-            decl = target_decl.search(candidate)
-            if decl is None:
-                continue
-            sorry = SORRY_END.search(candidate, decl.start())
-            if sorry is None:
-                continue
-            return candidate[: sorry.end()].strip()
+            extracted = _slice_statement(raw_output, target)
+            if extracted is not None:
+                return extracted
     return None
 
 
@@ -122,19 +135,10 @@ def convert_goedel_prover_v3(row: RawRow, context: ConversionContext) -> TaskSpe
         return unsupported("missing_protected_declaration", "No protected declaration named in user prompt")
     target = target_match.group(1)
 
-    lean_code = _extract_main_lean(messages, target)
-    if lean_code is None:
+    extracted = _extract_main_lean(messages, target)
+    if extracted is None:
         return unsupported("missing_main_lean", "Initial unmodified Main.lean was not found in pre-edit tool outputs")
-
-    target_decl = re.compile(
-        rf"^[ \t]*{LEADING_OPTIONS}(?:theorem|lemma)\s+{re.escape(target)}(?![\w'.!?])",
-        re.MULTILINE,
-    )
-    decl = target_decl.search(lean_code)
-    if decl is None:
-        return unsupported("no_theorem", f"Declaration {target} not found in extracted Main.lean")
-    prefix = lean_code[: decl.start()].strip()
-    formal_statement = lean_code[decl.start() :].strip()
+    prefix, formal_statement = extracted
 
     contract = statement_contract(prefix, formal_statement, target)
     if isinstance(contract, ImportRejection):
@@ -156,7 +160,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 data_restriction=DataRestriction.OPEN,
                 origin=SourceOrigin.PRINCETON_PLI,
                 upstream_dataset="Goedel-Prover-V3-train",
-                upstream_name=f"PrincetonPLI/Goedel-Prover-V3-train · {iteration}",
+                upstream_name=f"{REPO} · {iteration}",
                 subset=iteration,
                 build_path="Lean kernel replay",
                 task_format=TaskFormat.TASKCOMPENDIUM,
