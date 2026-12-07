@@ -1,0 +1,12 @@
+id: X0305
+slug: gates-to-extra-kda-heads
+name: Gates to extra KDA heads
+category: Linear attention / KDA
+summary: 'Track: ladder'
+source: intake
+status: approved
+track: competitive-d512
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7470516718
+  author: daniel-monroe
+  approved_by: ClassicLarry
