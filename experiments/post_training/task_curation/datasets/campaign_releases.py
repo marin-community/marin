@@ -248,7 +248,10 @@ def sources() -> list[RlDataSource]:
                 oracle_validation=OracleValidation.VERIFIER_EXECUTED,
                 oversight=OversightEvidence(
                     campaign="Snowball Smartie RL",
-                    recipe_revision="calibforge_rebuild.py (importer_revision 5)",
+                    recipe_revision=(
+                        "experiments/post_training/task_curation/calibforge_rebuild.py @ "
+                        "b23070b880a7e17b8d15031e841735eda110aa09 (PR #12758)"
+                    ),
                     verification=(
                         "Release README qualification: 50 stratified untouched workspaces graded through the "
                         "rollout engine with Daytona machines; 48 graded exactly 0 with 491 executed tests "
@@ -261,8 +264,8 @@ def sources() -> list[RlDataSource]:
                 ),
                 notes=(
                     "1,347 CalibForge V3 rebuilt tasks (2026-12-04 lowered TaskCompendium release) "
-                    "updating smartie-calibforge-rebuilt-v1 in place. The V3 rebuild replaces the ten "
-                    "defect tasks that kept V1 excluded."
+                    "updating smartie-calibforge-rebuilt-v1 in place. The V3 rebuild excludes the ten "
+                    "defect tasks that kept V1 out of the mix; importer_revision 5."
                 ),
             ),
         ),
