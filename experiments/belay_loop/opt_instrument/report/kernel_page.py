@@ -28,7 +28,7 @@ KERNEL_FULL = [
     ("r14019", "r14007", "release port on default v1"),
 ]
 # okls_bench arms, oldest first
-KERNEL_BENCH = ["r14010", "r14044"]
+KERNEL_BENCH = ["r14010", "r14053", "r14054"]  # r14044 was stopped (same split bug); r14054 is GB200
 SCOPES = [("okls_root", "inverse roots (CANS)", BLUE), ("okls_ema", "factor EMA", "#2CA02C"),
           ("okls_dir", "preconditioned direction", "#9467BD"), ("okls_warm", "warm start", "#8C564B"),
           ("other_okls", "other OKLS ops", "#17BECF"), ("muon_ns", "Muon Newton–Schulz", LIGHT), ("other", "other", "#DDDDDD")]
@@ -79,7 +79,12 @@ def bench(rid):
     d = RUNS / rid
     spec = json.loads((d / "spec.json").read_text()) if (d / "spec.json").exists() else {}
     m = re.search(r"--cells\s+(['\"]?)(\S+)\1", spec.get("command", ""))
-    asked = [x for x in re.split(r"[;,]" if m and ";" not in m.group(2) else r";", m.group(2)) if x] if m else []
+    if m:
+        raw = m.group(2)
+        sep = "+" if "+" in raw else (";" if ";" in raw else ",")
+        asked = [x for x in raw.split(sep) if x]
+    else:
+        asked = []
     if not (d / "result.json").exists():
         return ("queued" if not (d / "attempts").exists() else "running"), [(c, None) for c in asked]
     got = {r["cell"]: r for r in json.loads((d / "result.json").read_text()).get("results", [])}
@@ -106,6 +111,8 @@ def page_kernel(pdf, out_png, default_rid="r14007", fallback_rid="r13914"):
     for rid in KERNEL_BENCH:
         state, cells = bench(rid)
         muon = next((r for c, r in cells if c == "muon" and r), None)
+        hw = next((r.get("hardware") for c, r in cells if r), "H100") or "H100"
+        grp = "bench" if hw == "H100" else "bench-other"
         log = RUNS / rid / "stdout.log"
         cut = log.exists() and "command not found" in log.read_text(errors="ignore")
         dropped = ("never ran: the launch command lost this case (shell split the case list)" if cut
@@ -113,21 +120,25 @@ def page_kernel(pdf, out_png, default_rid="r14007", fallback_rid="r13914"):
         for cell, r in cells:
             if cell == "muon":
                 if r:
-                    rows.append(("bench", cell_name(cell), 0.0,
+                    rows.append((grp, cell_name(cell), 0.0,
                                  f"update {r['update_ms_median']:.1f} ms = {100 * r['update_ms_median'] / 1e3 / t_ref:.0f}% of a step"
-                                 if t_ref else f"update {r['update_ms_median']:.1f} ms", "reference", rid))
+                                 if t_ref and grp == "bench" else f"update {r['update_ms_median']:.1f} ms", "reference", rid))
                 continue
             lab = cell_name(cell)
             if r is None:
-                rows.append(("bench", lab, None, "", dropped if state == "done" else
+                rows.append((grp, lab, None, "", dropped if state == "done" else
                              ("waiting for H100" if state == "queued" else "running"), rid))
+            elif muon and grp == "bench-other":
+                extra = r["update_ms_median"] - muon["update_ms_median"]
+                rows.append((grp, lab, None, "", f"+{extra:.1f} ms over Muon's update "
+                             f"({r['update_ms_median']:.1f} vs {muon['update_ms_median']:.1f} ms)", rid))
             elif muon and t_ref:
                 extra = r["update_ms_median"] - muon["update_ms_median"]
-                rows.append(("bench", lab, 100 * extra / 1e3 / t_ref, f"update {r['update_ms_median']:.1f} ms", "", rid))
+                rows.append((grp, lab, 100 * extra / 1e3 / t_ref, f"update {r['update_ms_median']:.1f} ms", "", rid))
                 if r.get("profile") and r["profile"].get("by_scope_ms_per_call"):
                     profiles.append((lab, r["profile"]["by_scope_ms_per_call"]))
             else:
-                rows.append(("bench", lab, None, f"update {r['update_ms_median']:.1f} ms", "no Muon cell to compare", rid))
+                rows.append((grp, lab, None, f"update {r['update_ms_median']:.1f} ms", "no Muon cell to compare", rid))
 
     fig = plt.figure(figsize=(15, 7.2))
     a1 = fig.add_axes([0.25, 0.12, 0.43, 0.8]); a2 = fig.add_axes([0.76, 0.12, 0.22, 0.8])
@@ -136,7 +147,8 @@ def page_kernel(pdf, out_png, default_rid="r14007", fallback_rid="r13914"):
     y = 0
     ticks, labels, seps = [], [], []
     for gi, (grp, head) in enumerate([("full", "Full training runs, speedrun (measured)"),
-                                      ("bench", "Optimizer-only benchmark, d512 tree (estimated)")]):
+                                      ("bench", "Optimizer-only benchmark, d512 tree, H100 (estimated)"),
+                                      ("bench-other", "Optimizer-only benchmark, d512 tree, GB200 (no GB200 step time yet: ms only)")]):
         if gi:
             seps.append(y - 0.5)
         a1.text(0, y, head, fontsize=10, weight="bold", va="center", ha="left", transform=a1.get_yaxis_transform())
