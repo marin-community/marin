@@ -276,6 +276,39 @@ def test_subset_fit_recovers_mains_and_pairs_and_residual_sd():
     assert fit["coef"]["SC"] is None and fit["dof"] == 0 and fit["residual_sd"] is None
 
 
+def test_subset_fit_hw_recovers_hardware_offset_with_se():
+    """Lead DECISIONS 12:25: 10 Muon cells on TPU, 6 on H100, none and S on both pools. An exact surface plus a TPU
+    offset of -0.005 is recovered with zero residual; noise on one anchor gives a nonzero se; with only the six H100
+    cells and the none anchor the offset is that anchor's difference and has no se (no dof)."""
+    import itertools
+
+    from calc import subset_fit_hw
+
+    main = {"S": -0.006, "C": -0.012, "P": -0.004, "N": -0.003}
+    pair = {"SC": 0.002, "CN": 0.006}
+    cells = ["".join(c) for k in range(5) for c in itertools.combinations("SCPN", k)]
+    h100 = {"", "S", "C", "P", "N", "SCPN"}
+
+    def surface(key, tpu):
+        return sum(main[f] for f in key) + sum(v for p, v in pair.items() if set(p) <= set(key)) - 0.005 * tpu
+
+    obs = [(k, k not in h100, surface(k, k not in h100)) for k in cells] + [("", True, surface("", 1)),
+                                                                           ("S", True, surface("S", 1))]
+    fit = subset_fit_hw(obs)
+    assert fit["n_cells"] == 18 and fit["dof"] == 6 and fit["residual_sd"] < 1e-12
+    assert abs(fit["coef"]["hardware"] + 0.005) < 1e-12 and abs(fit["coef"]["CN"] - 0.006) < 1e-12
+    assert abs(fit["fitted"][("", True)] + 0.005) < 1e-12 and abs(fit["fitted"][("", False)]) < 1e-12  # (key, tpu)
+
+    noisy = [(k, t, v + (0.003 if (k, t) == ("S", True) else 0.0)) for k, t, v in obs]
+    fit = subset_fit_hw(noisy)
+    assert fit["hardware_se"] is not None and fit["hardware_se"] > 0.0005
+    assert -0.005 < fit["coef"]["hardware"] < -0.0035  # pulled toward S's direct offset -0.002
+
+    few = [(k, False, surface(k, 0)) for k in h100] + [("", True, surface("", 1) + 0.001)]
+    fit = subset_fit_hw(few)
+    assert abs(fit["coef"]["hardware"] + 0.004) < 1e-12 and fit["hardware_se"] is None and fit["coef"]["SC"] is None
+
+
 def test_move_rule_on_needs_margin_off_needs_any_gain():
     """Lead DECISIONS 10:24: ON needs >= 0.003, OFF any improvement, lowest of the qualifying, stop when none."""
     from calc import move_rule_search

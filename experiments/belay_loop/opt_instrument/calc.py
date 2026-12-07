@@ -285,6 +285,37 @@ def subset_fit(values: dict, factors: str = "SCPN") -> dict:
             "residual_sd": sd, "dof": dof, "n_cells": len(keys), "rank": rank}
 
 
+def subset_fit_hw(obs, factors: str = "SCPN") -> dict:
+    """subset_fit with a hardware intercept (lead DECISIONS 2026-12-07 12:25): value = b0 + hw * tpu + mains + pairs.
+    `obs` is a list of (subset key, tpu: bool, value), value = Paloma minus the H100 "none" run's; a config run on both
+    pools gives two observations (the anchors: none and S at the speedrun). "hardware" is the TPU - H100 offset, and
+    "hardware_se" its standard error from the residual sd (None without residual dof). fitted/residual are keyed by
+    (key, tpu). Unidentified coefficients are None, as in subset_fit."""
+    import itertools
+
+    for key, _, _ in obs:
+        assert set(key) <= set(factors) and len(set(key)) == len(key), f"bad subset key {key!r}"
+    pairs = list(itertools.combinations(factors, 2))
+    names = ["intercept", "hardware"] + list(factors) + ["".join(p) for p in pairs]
+    X = np.array([[1.0, float(t)] + [float(f in k) for f in factors] + [float(a in k and b in k) for a, b in pairs]
+                  for k, t, _ in obs])
+    y = np.array([float(v) for _, _, v in obs])
+    coef, *_ = np.linalg.lstsq(X, y, rcond=None)
+    fitted = X @ coef
+    rank = int(np.linalg.matrix_rank(X))
+    P = np.linalg.pinv(X) @ X
+    ident = [bool(np.allclose(P[:, j], np.eye(len(names))[:, j], atol=1e-8)) for j in range(len(names))]
+    dof = len(obs) - rank
+    resid = y - fitted
+    sd = float(np.sqrt(np.sum(resid ** 2) / dof)) if dof > 0 else None
+    # var(coef_h) = sd^2 * [(X'X)^+]_hh; for an identified coefficient this does not depend on the generalized inverse
+    se = float(sd * np.sqrt(np.linalg.pinv(X.T @ X)[1, 1])) if sd is not None and ident[1] else None
+    ids = [(k, bool(t)) for k, t, _ in obs]
+    return {"coef": {n: (float(c) if ok else None) for n, c, ok in zip(names, coef, ident)}, "hardware_se": se,
+            "fitted": {i: float(f) for i, f in zip(ids, fitted)}, "residual": {i: float(r) for i, r in zip(ids, resid)},
+            "residual_sd": sd, "dof": dof, "n_cells": len(obs), "rank": rank}
+
+
 ON_MARGIN = 0.003  # move rule (lead DECISIONS 2026-12-07 10:24): turning a feature ON needs >= 0.003 Paloma improvement
 
 
