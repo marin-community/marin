@@ -142,11 +142,7 @@ class StorageCohort:
         """Copy the pinned bytes, verify them against ``sha256``, and remove them on exit."""
         local = Path(tempfile.mkdtemp(prefix=_COHORT_TEMP_PREFIX)) / TASKS_FILENAME
         try:
-            try:
-                download_verified(self.url, self.sha256, StoragePath(str(local)))
-            except Exception:
-                shutil.rmtree(local.parent, ignore_errors=True)
-                raise
+            download_verified(self.url, self.sha256, StoragePath(str(local)))
             yield local
         finally:
             shutil.rmtree(local.parent, ignore_errors=True)
