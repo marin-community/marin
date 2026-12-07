@@ -97,8 +97,10 @@ def show(o: dict) -> str:
             return f"  {name}: — (no matrix_anneal_start in arm metrics)"
         if r["gap"] is None:
             return f"  {name}: — (no overlapping points)"
+        se = (f"\n      different steps are paired, so batches differ: batch-noise standard error of this gap "
+              f"±{r['se']:.4f} (on top of the ±0.003 run-to-run noise)") if r.get("se") is not None else ""
         return (f"  {name}: mean train-loss gap {r['gap']:+.4f}  (n={r['n']} paired points, "
-                f"fractions {r['span'][0]:.3f}-{r['span'][1]:.3f}, sd of per-point diffs {r['sd']:.4f})")
+                f"fractions {r['span'][0]:.3f}-{r['span'][1]:.3f}, sd of per-point diffs {r['sd']:.4f}){se}")
 
     L.append(g("last 20%", o["last20"]))
     fa = o.get("anneal_fraction_control") or o.get("anneal_fraction_run")

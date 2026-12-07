@@ -133,3 +133,17 @@ def test_stitch_start_is_the_first_train_step_not_the_first_row_of_the_key():
 
 def test_stitch_skips_empty_runs():
     assert stitch([{}, {5: {"l": 1.0}}, {}], [None, 5, None]) == {5: {"l": 1.0}}
+
+
+def test_paired_gap_standard_error_only_for_fraction_alignment():
+    rng = np.random.default_rng(0)
+    steps = np.arange(1000)
+    ctl = 3.0 + rng.normal(0, 0.1, 1000)
+    same = paired_gap(steps, ctl - 0.01, 1000, steps, ctl, 1000, 0.0)
+    assert same["align"] == "step" and same["se"] is None
+    rsteps = np.arange(900)
+    run = 3.0 - 0.01 + rng.normal(0, 0.1, 900)  # independent batches: per-point sd ~0.14, se ~0.14/sqrt(n)
+    fr = paired_gap(rsteps, run, 900, steps, ctl, 1000, 0.0)
+    assert fr["align"] == "fraction"
+    assert abs(fr["se"] - fr["sd"] / np.sqrt(fr["n"])) < 1e-12
+    assert 0.003 < fr["se"] < 0.006

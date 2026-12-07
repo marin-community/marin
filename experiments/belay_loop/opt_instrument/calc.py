@@ -10,7 +10,8 @@ def paired_gap(run_steps, run_loss, run_total, ctl_steps, ctl_loss, ctl_total, f
 
     Equal step counts: pair on identical logged steps. Different step counts (equal-time runs): put both on the
     fraction of training (step / total) and interpolate the run onto the control's logged fractions.
-    Returns gap, the number of paired points, the alignment used and the realized fraction span.
+    Returns gap, the number of paired points, the alignment used, the realized fraction span, the sd of the per-point
+    differences and (fraction alignment only) the standard error of the gap from batch noise.
     """
     rs, rl = np.asarray(run_steps, float), np.asarray(run_loss, float)
     cs, cl = np.asarray(ctl_steps, float), np.asarray(ctl_loss, float)
@@ -27,8 +28,13 @@ def paired_gap(run_steps, run_loss, run_total, ctl_steps, ctl_loss, ctl_total, f
         align, span = "fraction", cf[keep]
     if d.size == 0:
         return {"gap": None, "n": 0, "align": align, "span": None}
-    return {"gap": float(d.mean()), "n": int(d.size), "align": align, "span": (float(span.min()), float(span.max())),
-            "sd": float(d.std())}
+    out = {"gap": float(d.mean()), "n": int(d.size), "align": align, "span": (float(span.min()), float(span.max())),
+           "sd": float(d.std())}
+    # Fraction alignment pairs different steps, i.e. different batches, so the per-point differences are mostly
+    # independent batch noise and sd/sqrt(n) is the gap's standard error from it. Step alignment pairs the same batches;
+    # its differences drift slowly (strongly autocorrelated), so no per-point standard error is given there.
+    out["se"] = float(d.std() / np.sqrt(d.size)) if align == "fraction" else None
+    return out
 
 
 def stitch(per_run, start=None) -> dict:
