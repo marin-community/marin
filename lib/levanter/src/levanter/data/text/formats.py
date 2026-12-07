@@ -212,6 +212,17 @@ class ChatProcessor(BatchProcessor[dict, dict]):
                 "if mask_user_turns is True."
             )
 
+    def _example_train_flags(self, example: dict, num_messages: int) -> list[bool] | None:
+        """Per-message training flags for one example, or None when the format does not use them."""
+        if self.train_messages_field is None:
+            return None
+        if example.get(self.train_messages_field) is None:
+            raise ValueError(f"Row has no {self.train_messages_field}; it is required when the field is set")
+        flags = [bool(flag) for flag in example[self.train_messages_field]]
+        if len(flags) != num_messages:
+            raise ValueError(f"{self.train_messages_field} must have one flag per message")
+        return flags
+
     def __call__(self, batch: Sequence[dict]) -> Sequence[dict]:
         messages: list[list[dict[str, Any]]] = []
         chat_kwargs_list: list[Mapping[str, Any] | None] = []
@@ -219,13 +230,7 @@ class ChatProcessor(BatchProcessor[dict, dict]):
         for example in batch:
             example_messages = example[self.messages_field]
             normalized_messages = list(example_messages)
-            flags = None
-            if self.train_messages_field is not None:
-                if example.get(self.train_messages_field) is None:
-                    raise ValueError(f"Row has no {self.train_messages_field}; it is required when the field is set")
-                flags = [bool(flag) for flag in example[self.train_messages_field]]
-                if len(flags) != len(normalized_messages):
-                    raise ValueError(f"{self.train_messages_field} must have one flag per message")
+            flags = self._example_train_flags(example, len(normalized_messages))
 
             if self.system_prompt_field is not None and self.system_prompt_field in example:
                 system_content = example[self.system_prompt_field]

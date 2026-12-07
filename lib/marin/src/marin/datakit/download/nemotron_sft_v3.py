@@ -36,6 +36,7 @@ from marin.execution.step_spec import StepSpec
 TRANSFORM_VERSION = "2026.09.17.chat-v4"
 MULTILINGUAL_MATH_FILTER_VERSION = "2026.12.03.v1"
 TRAIN_MESSAGES_VERSION = "2026.12.05"
+TRAIN_MESSAGES_COLUMN = "train_messages"
 MAX_CONSECUTIVE_IDENTICAL_LINES = 256
 _SKIPPED_JSONL_LINES = MappingProxyType({("agentic_v2", "tool_calling"): frozenset({1095})})
 _RESTORED_CHAT_FAMILY = "instruction_following_chat_v3"
@@ -230,7 +231,7 @@ SOURCE_CHAT_SCHEMA = pa.schema(
     [
         *CHAT_SCHEMA,
         pa.field("source_train_turns", pa.list_(pa.bool_())),
-        pa.field("train_messages", pa.list_(pa.bool_())),
+        pa.field(TRAIN_MESSAGES_COLUMN, pa.list_(pa.bool_())),
     ]
 )
 
@@ -471,7 +472,7 @@ def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict
         validate_chat_messages(normalized_messages)
         validate_tool_definitions(kwargs.get("tools", []), normalized_messages)
         document["source_train_turns"] = source_train_turns
-        document["train_messages"] = (
+        document[TRAIN_MESSAGES_COLUMN] = (
             None
             if source_train_turns is None
             else train_messages_from_source(
@@ -576,7 +577,7 @@ def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str
         hash_attrs["math_reply_filter"] = MULTILINGUAL_MATH_FILTER_VERSION
     # Re-key only the family whose rows carry train_turns, so its outputs gain train_messages.
     if family == _RESTORED_CHAT_FAMILY:
-        hash_attrs["train_messages"] = TRAIN_MESSAGES_VERSION
+        hash_attrs[TRAIN_MESSAGES_COLUMN] = TRAIN_MESSAGES_VERSION
     return StepSpec(
         name=f"processed-chat/nemotron_sft_v3/{family}/{partition_name}",
         deps=[download],
