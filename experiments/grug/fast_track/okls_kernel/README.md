@@ -72,8 +72,9 @@ I, and OKLS becomes normalized momentum.
 | `eps=0, eps_rel=0.03, warm_ridge=0`, β2 .98 | — | 10^2.5 | **2.514** |
 
 Both slow modes are gone with `eps=0, eps_rel=0.03, warm_ridge=0`. It also preconditions from the first step (median
-condition number 10^3 at step 50 instead of 10^1.2), which helps early training. These are 800-step reads. A
-full-length check is pending.
+condition number 10^3 at step 50 instead of 10^1.2), which helps early training. At full length (speedrun, 3030
+steps, H100), the stable settings on the bf16x3 kernel reach Paloma 3.0027, against 3.0193 for the same kernel with
+the release's ε and warm ridge: −0.0167 Paloma, and a −0.0079 paired train-loss gap over the last 20% (sd .0012).
 
 The options:
 - `eps_rel` takes every inverse root of S + eps_rel·(tr S / d)·I, a ridge relative to the factor's own mean eigenvalue.
