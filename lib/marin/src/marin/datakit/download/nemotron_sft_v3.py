@@ -25,9 +25,16 @@ from marin.datakit.chat_normalize import (
     validate_chat_messages,
     validate_tool_definitions,
 )
-from marin.datakit.download.audit_exclusions import audit_exclusion_step, load_excluded_ids
 from marin.datakit.download.huggingface import download_hf_step
 from marin.datakit.download.nemotron_chat_prompts import SEED_DATASET_REVISIONS, restore_chat_prompts
+from marin.datakit.download.nemotron_lean_upgrade import (
+    UPGRADE_DATASET_ID,
+    UPGRADE_FILE,
+    UPGRADE_REVISION,
+    LeanUpgrade,
+    load_lean_upgrade,
+    upgrade_messages,
+)
 from marin.datakit.download.rollout_transforms import load_parquet_batched, openai_chat_document
 from marin.execution.step_spec import StepSpec
 
@@ -42,16 +49,7 @@ _MATH_PROOFS_V1_FAMILY = "math_proofs_v1"
 _MATH_PROOFS_V1_REVISION = "97229c590831adfe96202f5cd071d444d535bf91"
 _LEAN_PARTITION = "lean"
 _UUID_FIELD = "uuid"
-_EXCLUDED_UUIDS_KEY = "excluded_uuids"
-# Row list from the audit of the pinned Lean proofs revision, keyed by `uuid`. The source keeps every round of
-# its prove, compile and fix loop as a row, so the rounds that failed are rows too. The list applies to the pinned
-# source revision only, so a new source revision needs a new list.
-#   failed_attempts.parquet: the proof the source's generator compiled for the row is the failed proof that a
-#     "fix this proof" prompt of the same source quotes together with its compiler errors.
-MATH_PROOFS_V1_LEAN_EXCLUSION_REVISION = "437e11154172dba4e09e6efda005eb7bf9203c6e"
-MATH_PROOFS_V1_LEAN_EXCLUSION_FILES = (
-    f"math_proofs_v1_lean/pinned_{_MATH_PROOFS_V1_REVISION[:8]}/failed_attempts.parquet",
-)
+_LEAN_UPGRADE_KEY = "lean_upgrade"
 # The source response uses separate reasoning_content, so this wire-format request conflicts with Marin's template.
 _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
     "\n\nOutput format requirement: Please put your reasoning tokens in a separate code block, starting with <think> "
@@ -414,18 +412,36 @@ def download_nemotron_sft_v3_step(family: str) -> StepSpec:
     )
 
 
-def _drop_excluded_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
-    """Drop the rows on the audit lists.
+def _upgrade_lean_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
+    """Keep the Lean rows whose own proof passes on Lean v4.34.1, with the upgrade's renames.
 
-    Workers read the list from Zephyr shared data. A list held in the plan would be sent with every coordinator
-    request, and the Lean list has several hundred thousand IDs.
+    The source holds every round of its prove, compile and fix loop, failed rounds included, and its proofs target
+    Lean v4.12. Rows that the upgrade left out, or whose proof a model rewrote, are dropped. Workers read the upgrade
+    from Zephyr shared data: a value held in the plan would be sent with every coordinator request, and the upgrade
+    holds about 280 MB of renamed proofs.
     """
-    excluded_uuids: frozenset[str] = zephyr_worker_ctx().get_shared(_EXCLUDED_UUIDS_KEY)
-    return (row for row in rows if row.get(_UUID_FIELD) not in excluded_uuids)
+    upgrade: LeanUpgrade = zephyr_worker_ctx().get_shared(_LEAN_UPGRADE_KEY)
+    counter = f"nemotron_sft_v3/{_MATH_PROOFS_V1_FAMILY}/{_LEAN_PARTITION}/lean_upgrade"
+    for row in rows:
+        uuid = row.get(_UUID_FIELD)
+        if uuid in upgrade.unchanged:
+            counters.pipeline.update_counter(f"{counter}/unchanged", 1)
+            yield row
+            continue
+        proof = upgrade.renamed.get(uuid)
+        if proof is None:
+            counters.pipeline.update_counter(f"{counter}/not_kept", 1)
+            continue
+        messages = upgrade_messages(_parse_messages(row.get("messages")), proof)
+        if messages is None:
+            counters.pipeline.update_counter(f"{counter}/renames_not_carried", 1)
+            continue
+        counters.pipeline.update_counter(f"{counter}/renamed", 1)
+        yield {**row, "messages": messages}
 
 
 def _transform_chat(
-    input_path: str, output_path: str, *, family: str, partition_name: str, excluded_uuids: frozenset[str]
+    input_path: str, output_path: str, *, family: str, partition_name: str, lean_upgrade: LeanUpgrade | None
 ) -> None:
     _, _, partitions = NEMOTRON_SFT_V3_REPOSITORIES[family]
     file_glob = partitions[partition_name]
@@ -440,9 +456,9 @@ def _transform_chat(
     context = ZephyrContext(
         name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
     )
-    if excluded_uuids:
-        context.put(_EXCLUDED_UUIDS_KEY, excluded_uuids)
-        rows = rows.map_shard(_drop_excluded_rows)
+    if lean_upgrade is not None:
+        context.put(_LEAN_UPGRADE_KEY, lean_upgrade)
+        rows = rows.map_shard(_upgrade_lean_rows)
     pipeline = rows.flat_map(
         lambda row: row_to_chat_doc(row, family=family, partition_name=partition_name)
     ).write_parquet(
@@ -455,30 +471,23 @@ def _transform_chat(
 
 def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str) -> StepSpec:
     deps = [download]
-    exclusions = None
-    exclusion_files: tuple[str, ...] = ()
+    upgrade = None
     if (family, partition_name) == (_MATH_PROOFS_V1_FAMILY, _LEAN_PARTITION):
-        exclusion_files = MATH_PROOFS_V1_LEAN_EXCLUSION_FILES
-    if exclusion_files:
-        exclusions = audit_exclusion_step(
-            f"raw/nemotron_sft_v3_audit_exclusions/{family}/{partition_name}",
-            revision=MATH_PROOFS_V1_LEAN_EXCLUSION_REVISION,
-            exclusion_files=exclusion_files,
+        upgrade = download_hf_step(
+            "raw/nemotron_math_proofs_v1_lean_v4_34_1",
+            hf_dataset_id=UPGRADE_DATASET_ID,
+            revision=UPGRADE_REVISION,
+            hf_urls_glob=[UPGRADE_FILE],
         )
-        deps.append(exclusions)
+        deps.append(upgrade)
 
     def transform(output_path: str) -> None:
-        excluded_uuids = frozenset()
-        if exclusions:
-            excluded_uuids = load_excluded_ids(
-                exclusions.output_path, exclusion_files=exclusion_files, id_column=_UUID_FIELD
-            )
         _transform_chat(
             download.output_path,
             output_path,
             family=family,
             partition_name=partition_name,
-            excluded_uuids=excluded_uuids,
+            lean_upgrade=load_lean_upgrade(upgrade.output_path) if upgrade else None,
         )
 
     return StepSpec(

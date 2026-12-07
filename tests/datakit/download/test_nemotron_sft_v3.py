@@ -1,22 +1,17 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import gzip
 import hashlib
 import json
 
 import msgspec
-import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from marin.datakit.download import nemotron_chat_prompts
-from marin.datakit.download.audit_exclusions import load_excluded_ids
 from marin.datakit.download.nemotron_chat_prompts import restore_chat_row
-from marin.datakit.download.nemotron_sft_v3 import (
-    MATH_PROOFS_V1_LEAN_EXCLUSION_FILES,
-    _transform_chat,
-    load_jsonl_with_skips,
-    row_to_chat_doc,
-)
+from marin.datakit.download.nemotron_lean_upgrade import UPGRADE_FILE, load_lean_upgrade
+from marin.datakit.download.nemotron_sft_v3 import _transform_chat, load_jsonl_with_skips, row_to_chat_doc
 
 
 def test_v3_chat_reconstruction_preserves_the_original_seed_prompt():
@@ -214,42 +209,71 @@ def test_load_jsonl_with_skips_only_ignores_pinned_bad_lines(tmp_path):
         list(load_jsonl_with_skips(str(path), frozenset()))
 
 
-def test_lean_rows_on_the_failed_attempt_list_are_dropped(tmp_path):
-    answers = {
-        "failed-attempt": "```lean4\ntheorem two : 1 + 1 = 2 := by\n  linarith [missing_lemma]\n```",
-        "verified-proof": "```lean4\ntheorem two : 1 + 1 = 2 := by\n  norm_num\n```",
+LEAN_STATEMENT = (
+    "theorem sum_le (n : Nat) (a : Real) (ha : 0 < a) (h : ∑ i in Finset.range n, (i : Real) ≤ 2 * a) :\n"
+    "    (∑ i in Finset.range n, (i : Real)) / a ≤ 2 := by"
+)
+LEAN_PROOF = "\n  -- clear the denominator\n  rw [div_le_iff ha]\n  linarith\n"
+
+
+def _lean_row(uuid: str) -> dict:
+    return {
+        "uuid": uuid,
+        "messages": [
+            {"role": "user", "content": f"Complete the following Lean 4 code.\n\n```lean4\n{LEAN_STATEMENT} sorry```"},
+            {
+                "role": "assistant",
+                "reasoning_content": "Clear the denominator with `div_le_iff`, then bound ∑ i in Finset.range n by h.",
+                "content": f"```lean4\nimport Mathlib\n{LEAN_STATEMENT}{LEAN_PROOF}```",
+            },
+        ],
     }
+
+
+def test_lean_rows_keep_only_source_proofs_that_pass_on_lean_v4_34_1(tmp_path):
     source = tmp_path / "input" / "data" / "lean.jsonl"
     source.parent.mkdir(parents=True)
-    source.write_text(
-        "".join(
-            json.dumps(
-                {
-                    "uuid": uuid,
-                    "messages": [
-                        {"role": "user", "content": "Prove that 1 + 1 = 2 in Lean 4."},
-                        {"role": "assistant", "content": answer},
-                    ],
-                }
-            )
-            + "\n"
-            for uuid, answer in answers.items()
-        )
+    rows = [_lean_row(uuid) for uuid in ("unchanged", "renamed", "repaired-by-a-model", "failed-attempt")]
+    source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    upgraded_lean = (
+        "import Mathlib\nimport Aesop\n\nset_option maxHeartbeats 0\n\n"
+        + LEAN_STATEMENT.replace(" in ", " ∈ ")
+        + "\n  rw [div_le_iff₀ ha]\n  linarith"
     )
-    for exclusion_file in MATH_PROOFS_V1_LEAN_EXCLUSION_FILES:
-        exclusions = tmp_path / "exclusions" / exclusion_file
-        exclusions.parent.mkdir(parents=True)
-        pq.write_table(pa.table({"uuid": ["failed-attempt"]}), exclusions)
+    upgrade = tmp_path / "upgrade" / UPGRADE_FILE
+    upgrade.parent.mkdir()
+    with gzip.open(upgrade, "wt") as f:
+        for uuid, verified_by, lean in [
+            ("unchanged", "as_is", "unused"),
+            ("renamed", "mechanical", upgraded_lean),
+            ("repaired-by-a-model", "terra", "unused"),
+        ]:
+            f.write(json.dumps({"uuid": uuid, "name": "sum_le", "verified_by": verified_by, "lean": lean}) + "\n")
 
     _transform_chat(
         str(tmp_path / "input"),
         str(tmp_path / "output"),
         family="math_proofs_v1",
         partition_name="lean",
-        excluded_uuids=load_excluded_ids(
-            str(tmp_path / "exclusions"), exclusion_files=MATH_PROOFS_V1_LEAN_EXCLUSION_FILES, id_column="uuid"
-        ),
+        lean_upgrade=load_lean_upgrade(str(tmp_path / "upgrade")),
     )
 
-    documents = [doc for path in (tmp_path / "output").glob("*.parquet") for doc in pq.read_table(path).to_pylist()]
-    assert [doc["source_id"] for doc in documents] == ["verified-proof"]
+    documents = {
+        doc["source_id"]: doc
+        for path in (tmp_path / "output").glob("*.parquet")
+        for doc in pq.read_table(path).to_pylist()
+    }
+    assert sorted(documents) == ["renamed", "unchanged"]
+    assert _texts(documents["unchanged"]) == _texts(
+        row_to_chat_doc(rows[0], family="math_proofs_v1", partition_name="lean")[0]
+    )
+    statement = LEAN_STATEMENT.replace(" in ", " ∈ ")
+    assert _texts(documents["renamed"]) == [
+        f"Complete the following Lean 4 code.\n\n```lean4\n{statement} sorry```",
+        "Clear the denominator with `div_le_iff₀`, then bound ∑ i ∈ Finset.range n by h.",
+        f"```lean4\nimport Mathlib\n{statement}{LEAN_PROOF.replace('div_le_iff', 'div_le_iff₀')}```",
+    ]
+
+
+def _texts(document: dict) -> list[str]:
+    return [part["text"] for message in document["messages"] for part in message["content"]]
