@@ -4,7 +4,6 @@
 """Sources retained in the inventory that do not yet have a conversion recipe."""
 
 
-from finestore.rl.curation import DatasetRelease, IndependentQC, Verdict
 from finestore.rl.status_taxonomy import DataRestriction
 
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
@@ -385,51 +384,6 @@ def sources() -> list[RlDataSource]:
                     "environment."
                 ),
                 dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__exp_rpt_nemotron-junit-v6",
-                upstream_name="laion/exp_rpt_nemotron-junit-v6",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="unit-test-gen",
-                tags=("agentic", "multi-turn"),
-                notes=(
-                    "Repaired via Atlas v2 qc-drop: 13 defective tasks dropped from the 447-task "
-                    "deduped pool, leaving 434 tasks. Post-drop 100-task Sample QC improved from "
-                    "0.220 (Some issues) to 0.070 (Good)."
-                ),
-                dataset=TASKTROVE_INPUT,
-                current_release=DatasetRelease(
-                    repo="marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__exp_rpt_nemotron-junit-v6",
-                    revision="sha256:a24487a76b46ec78d3756fb941ad6b77d9f9324b1995a1137f2633ae8fe5f377",
-                    url=(
-                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
-                        "tasktrove-laion__exp_rpt_nemotron-junit-v6/"
-                        "fe2fced8-d93b-4f6e-b198-f62d24545a04/tasks.parquet"
-                    ),
-                ),
-                independent_qc=IndependentQC(
-                    verdict=Verdict.GOOD,
-                    method=(
-                        "Atlas v2 qc-drop (13/447 defective tasks removed) followed by 100-task "
-                        "Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 92 good, 7 some_issues, "
-                        "1 unknown, 0 bad (issue_rate=0.070)."
-                    ),
-                    reviewed=100,
-                    evidence_url=(
-                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
-                        "tasktrove-laion__exp_rpt_nemotron-junit-v6/sample/"
-                        "f2a235eb-d64a-441d-a4d3-e723554a951c.parquet"
-                    ),
-                ),
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
                     "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
