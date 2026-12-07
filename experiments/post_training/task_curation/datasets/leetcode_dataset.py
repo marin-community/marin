@@ -3,23 +3,29 @@
 
 """Convert LeetCodeDataset's train problems with the source's own test harness as the grader."""
 
+import hashlib
+import os
 import subprocess
-import sys
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 
 from finestore.rl.status_taxonomy import DataRestriction
-from shellbox.image import TaskResource
+from rigging.filesystem.storage_path import StoragePath
+from shellbox.backends.local.python_environment import build_python_environment
 from taskcompendium.convert.answers import source_defect
-from taskcompendium.convert.script_grader import GRADE_ARGV, grade_script, script_package, shipped_files
+from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import TextMessage
+from taskcompendium.grader import GraderPackage
+from taskcompendium.models import GraderMachine, ScriptGrader, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizationChange, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.spec import DEFAULT_OUTPUT
 
+from experiments.post_training.task_curation.datasets.leetcode_harness import HarnessConfig
 from experiments.post_training.task_curation.environment import Environment
+from experiments.post_training.task_curation.images.build import PYTHON_VERSION
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -27,45 +33,61 @@ HERE = Path(__file__).parent
 REPO = "newfacade/LeetCodeDataset"
 REVISION = "215604aeed660029df7de2fea5a4d7b6ed476a08"
 SOURCE_ID = "Newfacade:LeetCodeDataset"
-VERSION = "leetcode-harness-grader-v3"
+VERSION = "leetcode-harness-grader-v4"
 GRADER_REQUIREMENTS = ("sortedcontainers==2.4.0",)
 """The source's own eval environment provides sortedcontainers; the grader pins it hash-locked."""
 GRADER_TIMEOUT = 330.0
 MAX_QUALIFICATION_EVIDENCE_CHARS = 400
+HARNESS_DEFECT = "harness_defect"
+INCOMPLETE_CONTRACT = "incomplete_leetcode_contract"
 COMPLETION_INSTRUCTION = "\nReturn the complete Python solution in this format:\n```python\n# solution\n```"
-LCB_GRADE = grade_script(HERE / "leetcode_grade.py", *shipped_files(HERE, "leetcode_harness.py"))
+LEETCODE_GRADE = grade_script(HERE / "leetcode_grade.py", *shipped_files(HERE, "leetcode_harness.py"))
 
 
-def reference_qualification(task_id: str, answer: str, resources: tuple[TaskResource, ...]) -> ImportRejection | None:
-    """Run the packaged grader on the reference and retain diagnostics in each rejection."""
+def reference_qualification(task_id: str, answer: str, package: GraderPackage) -> ImportRejection | None:
+    """Run the shipped grader in its locked Python environment on the source reference."""
+    grader = package.grader
+    assert isinstance(grader, ScriptGrader) and isinstance(grader.placement, GraderMachine)
+    lock = grader.placement.environment.packages_lock
+    if lock is None:
+        raise ValueError("LeetCode reference qualification requires the grader's package lock")
     with tempfile.TemporaryDirectory(prefix="leetcode-reference-qualification-") as temporary:
         root = Path(temporary)
-        for resource in resources:
+        for resource in package.resources:
             path = root / resource.path
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(resource_bytes(resource))
         answer_path = root / "answer.txt"
         answer_path.write_text(answer)
+        lock_path = root / "requirements.lock"
+        lock_path.write_text(StoragePath(lock).read_text())
+        environment_root = (
+            Path.home()
+            / ".cache"
+            / "marin"
+            / "leetcode-reference"
+            / f"{PYTHON_VERSION}-{hashlib.sha256(lock_path.read_bytes()).hexdigest()}"
+        )
+        environment = build_python_environment(environment_root, lock_path, PYTHON_VERSION, only_binary=True)
         try:
             completed = subprocess.run(
                 [
-                    sys.executable,
+                    str(environment.python),
                     "-E",
-                    str(root / Path(GRADE_ARGV[1]).name),
+                    str(root / Path(grader.argv[1]).name),
+                    *grader.argv[2:],
                     str(root / "config.json"),
                     str(answer_path),
                 ],
                 cwd=root,
+                env={**os.environ, **grader.env},
                 capture_output=True,
                 text=True,
-                timeout=GRADER_TIMEOUT,
+                timeout=grader.timeout,
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            return source_defect(
-                "harness_defect",
-                f"{task_id}: packaged grader timed out after {GRADER_TIMEOUT:.0f}s on the source reference",
-            )
+            return source_defect(HARNESS_DEFECT, f"{task_id}: packaged grader timed out after {grader.timeout:.0f}s")
     reward = completed.stdout.strip()
     if completed.returncode == 0 and reward == "1":
         return None
@@ -75,11 +97,8 @@ def reference_qualification(task_id: str, answer: str, resources: tuple[TaskReso
             "harness_rejects_reference_solution",
             f"{task_id}: source reference failed the shipped check() harness: {evidence or 'reward 0'}",
         )
-    detail = evidence or (f"grader exit {completed.returncode}, stdout {reward[-MAX_QUALIFICATION_EVIDENCE_CHARS:]!r}")
-    return source_defect(
-        "harness_defect",
-        f"{task_id}: packaged grader cannot execute the source reference: {detail}",
-    )
+    detail = evidence or f"grader exit {completed.returncode}, stdout {reward[-MAX_QUALIFICATION_EVIDENCE_CHARS:]!r}"
+    return source_defect(HARNESS_DEFECT, f"{task_id}: packaged grader cannot execute the source reference: {detail}")
 
 
 def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -96,30 +115,30 @@ def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask |
         "completion",
     }
     if not required <= set(native) or not isinstance(native["query"], str) or not native["query"].strip():
-        return source_defect("incomplete_leetcode_contract", "The task fields with a nonempty query are required")
+        return source_defect(INCOMPLETE_CONTRACT, "The task fields with a nonempty query are required")
     for field in ("prompt", "starter_code", "entry_point", "test", "completion"):
         if not isinstance(native[field], str) or not native[field].strip():
-            return source_defect("incomplete_leetcode_contract", f"{field} must be nonempty text")
+            return source_defect(INCOMPLETE_CONTRACT, f"{field} must be nonempty text")
     callable_name = native["entry_point"].replace("(", " ").split()[-1].split(".")[-1]
     if callable_name not in native["starter_code"]:
         return source_defect("entry_point_not_in_starter", "The entry point must name the starter code's callable")
     if "def check(" not in native["test"]:
         return source_defect("missing_check_harness", "The source test harness must define check(candidate)")
-    config = {
-        "preamble": native["prompt"],
-        "starter_code": native["starter_code"],
-        "entry_point": native["entry_point"],
-        "test_source": native["test"],
-        "task_id": native["task_id"],
-    }
+    config = HarnessConfig(
+        preamble=native["prompt"],
+        starter_code=native["starter_code"],
+        entry_point=native["entry_point"],
+        test_source=native["test"],
+        task_id=native["task_id"],
+    )
     package = script_package(
-        LCB_GRADE,
-        config,
+        LEETCODE_GRADE,
+        asdict(config),
         environment=required_grader_environment(context),
         timeout=GRADER_TIMEOUT,
         answer_path=DEFAULT_OUTPUT,
     )
-    rejection = reference_qualification(native["task_id"], native["completion"], package.resources)
+    rejection = reference_qualification(native["task_id"], native["completion"], package)
     if rejection is not None:
         return rejection
     events = (TextMessage(role="user", content=native["query"] + COMPLETION_INSTRUCTION),)
@@ -157,21 +176,11 @@ def source(files: tuple[str, ...]) -> RlDataSource:
             data_restriction=DataRestriction.OPEN,
             task_format=TaskFormat.TASKSPEC,
             notes=(
-                "The source's own check(candidate) test harness is the grader: the context is the verbatim native "
-                "query — the source's own complete framing, measured to carry the problem statement and starter "
-                "code verbatim in every row (the v1 binding of the boilerplate prompt field was rejected by "
-                "SAMPLE and is superseded) — the candidate completes it in a fenced block, and the "
-                "shipped runner execs the source's own runtime preamble (the prompt's imports and helper "
-                "classes, compiled in every native row; the truncated starter_code stays provenance and is "
-                "never executed), the candidate's block, and the shipped harness verbatim. Every task passes a "
-                "conversion-time CPU qualification: the source's own reference solution must pass the shipped "
-                "harness; failures retain diagnostics in typed per-task source-defect rejections, never "
-                "grader edits. The grader environment pins sortedcontainers==2.4.0 (the source's own eval "
-                "environment provides it) compiled to a hash lock. Passing replies score 1, and candidate failures "
-                "and timeouts score 0. Harness defects exit nonzero as infrastructure errors. The reference stays "
-                "private provenance, never judge gold. The train split (2,641 rows) is the population; the test "
-                "split (228 rows) stays held out as shipped. The completion format instruction is recorded as a "
-                "normalization. No live execution is claimed by conversion."
+                "The source query supplies the problem statement and starter code. The candidate's complete "
+                "solution runs with the source preamble and check(candidate) in a bounded child process; "
+                "only the parent emits a reward. Conversion qualifies the source reference with that same "
+                "packaged grader in its locked Python environment and retains rejection diagnostics. "
+                "The reference remains private provenance. Only the train split is registered."
             ),
         ),
         config=CurationRecipe(
