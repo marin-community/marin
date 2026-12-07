@@ -32,6 +32,7 @@ from taskcompendium.convert.answers import (
     numeric_answer_task,
 )
 from taskcompendium.models import (
+    AgentMachine,
     AnswerType,
     ArtifactKind,
     EnvironmentRequirements,
@@ -417,11 +418,97 @@ def test_static_workspace_and_negative_controls_collect_from_task_machine():
     ) == {"negative": PASS}
 
 
-def test_collecting_empty_control_reports_broken_task_setup_as_failure():
-    task = _collecting_workspace_task(setup_commands=("exit 1",))
-    assert checks(task, Controls(), ShellboxContext((RecordingImages(),))) == {"empty": FAIL}
+def _agent_machine_task(
+    *,
+    script: bytes = b'test "$(cat /etc/service.conf)" = ready\n',
+    setup_commands: tuple[str, ...] = ("mkdir -p /etc && cp /data/initial.txt /etc/service.conf",),
+    answer_path: str | None = None,
+) -> TaskSpec:
+    """A workspace task graded directly in the agent's machine, reading state outside the workspace."""
+    agent_env = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image=AGENT_IMAGE,
+        working_directory="/app",
+        setup_commands=setup_commands,
+    )
+    task = in_process_task("numeric").model_copy(
+        update={
+            "answer_type": AnswerType.WORKSPACE_STATE if answer_path is None else AnswerType.TEXT,
+            "output_paths": (),
+            "environment_requirements": agent_env,
+            "resources": ResourceGroups(
+                worker=(inline_resource("data/initial.txt", b"initial"),),
+                oracle=(inline_resource("solution/solve.sh", b"printf ready > /etc/service.conf\n"),),
+                verifier=(inline_resource("grade.sh", script),),
+            ),
+            "grader": ScriptGrader(
+                argv=("sh", "/tests/grade.sh"),
+                cwd="/app",
+                answer_path=answer_path,
+                reward=ExitCodeReward(),
+                placement=AgentMachine(),
+            ),
+        }
+    )
+    return TaskSpec.model_validate(task.model_dump())
 
 
-def test_collecting_empty_control_reports_unavailable_task_machine_as_infra_error():
-    task = _collecting_workspace_task()
-    assert checks(task, Controls(), ShellboxContext((UnavailableImages(),))) == {"empty": CheckStatus.INFRA_ERROR}
+@pytest.mark.parametrize(
+    "script, status",
+    [
+        (b'test "$(cat /etc/service.conf)" = ready\n', PASS),
+        (b'test "$(cat /etc/service.conf)" = initial\n', DEFECT),
+    ],
+    ids=["grader_rejects_untouched_machine", "grader_accepts_untouched_machine"],
+)
+def test_empty_control_grades_agent_machine_in_place(script, status):
+    images = RecordingImages()
+    task = _agent_machine_task(script=script)
+    assert checks(task, Controls(), ShellboxContext((images,))) == {"empty": status}
+    assert [machine.image for machine in images.created] == [AGENT_IMAGE]
+    assert "/solution/solve.sh" not in images.created[0].uploads
+
+
+def test_empty_control_stages_empty_answer_file_for_agent_machine_text_grader():
+    task = _agent_machine_task(
+        script=b"test -f /app/answer.txt && test ! -s /app/answer.txt\n",
+        answer_path="/app/answer.txt",
+    )
+    assert checks(task, Controls(), ShellboxContext((ShellSimImages(),))) == {"empty": DEFECT}
+
+
+def test_oracle_control_grades_agent_machine_in_same_machine():
+    images = RecordingImages()
+    task = _agent_machine_task()
+    controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"))
+    assert checks(task, controls, ShellboxContext((images,))) == {"golden": PASS}
+    assert [machine.image for machine in images.created] == [AGENT_IMAGE]
+    assert "/solution/solve.sh" in images.created[0].uploads
+
+
+def test_static_workspace_and_negative_controls_grade_in_agent_machine():
+    task = _agent_machine_task()
+    assert checks(
+        task,
+        Controls(golden=lambda _: WorkspaceFiles({"/etc/service.conf": b"ready"})),
+        ShellboxContext((ShellSimImages(),)),
+    ) == {"golden": PASS}
+    assert checks(
+        task,
+        Controls(negative=lambda _: answer_reply(task, "no-op")),
+        ShellboxContext((ShellSimImages(),)),
+    ) == {"negative": PASS}
+
+
+@pytest.mark.parametrize(
+    "build_task",
+    [_collecting_workspace_task, _agent_machine_task],
+    ids=["collecting_grader", "agent_machine"],
+)
+def test_task_machine_empty_control_reports_setup_failure_and_unavailable_machine(build_task):
+    assert checks(build_task(setup_commands=("exit 1",)), Controls(), ShellboxContext((RecordingImages(),))) == {
+        "empty": FAIL
+    }
+    assert checks(build_task(), Controls(), ShellboxContext((UnavailableImages(),))) == {
+        "empty": CheckStatus.INFRA_ERROR
+    }
