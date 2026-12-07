@@ -445,10 +445,10 @@ def page_ladder_ce(pdf):
             continue
         c = cols.get(name, CAT[(i + 3) % len(CAT)])
         lw = 2.6 if name == v1name else 1.6
-        kw = dict(alpha=0.3, ls="--") if name == fadename else {}
-        a1.plot([comp[r] for r in rs], [d[r] for r in rs], "o-", color=c, lw=lw, ms=5, label=name, **kw)
+        kw = dict(alpha=0.3, ls="--") if name == fadename else dict(ls="-")
+        a1.plot([comp[r] for r in rs], [d[r] for r in rs], marker="o", color=c, lw=lw, ms=5, label=name, **kw)
         ys = [ce_of(d[r], comp[r], base, f) for r in rs]
-        a2.plot([comp[r] for r in rs], ys, "o-", color=c, lw=lw, ms=5, label=name, **kw)
+        a2.plot([comp[r] for r in rs], ys, marker="o", color=c, lw=lw, ms=5, label=name, **kw)
         if name == v1name:
             for r, y in zip(rs, ys):
                 a2.annotate(f"{y:.2f}×", (comp[r], y), textcoords="offset points", xytext=(0, 7), ha="center",
