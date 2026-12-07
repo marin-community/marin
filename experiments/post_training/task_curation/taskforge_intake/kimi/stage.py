@@ -9,8 +9,8 @@ inventory to rich-inputs/accepted.jsonl. Run stage.py in four shards with the
 intake root that contains this inventory. The frozen rich-candidate/manifest.json
 binds that inventory and the four Parquet parts by digest.
 
-The shared prepare.py, publish.py, and repair_oracle.py at Marin revision
-8407b0d05c038cddd89f0f5eefd9ce3f445aba3b take the kimi cohort. They produce
+The shared prepare.py, publish.py, and repair_candidate.py at Marin revision
+52da38b181c568585190b2d4fed32d54ead53e5d (PR #12995) take the kimi cohort. They produce
 tasks.parquet and historical-quality.jsonl, verify the OpenMDW license, and
 replay the one oracle-directory repair. Atlas consumes the private pin
 open-athena/taskforge-kimi-rich-candidate-20261207@9cb77048bbada95b72441191648956315815f940.
