@@ -440,6 +440,28 @@ def wandb_run_id(run_id: str, sub: str, attempt: str) -> str:
     return head[:64 - len(tail)] + tail
 
 
+SPEEDRUN_SAVE_EVERY = 500  # steps between temporary checkpoints of a short run (operator 2026-12-06 19:45)
+SPEEDRUN_MAX_STEPS = 4000  # a run this short (the s408 speedrun, 3030 steps) never reaches the 20-minute save interval
+
+
+def temporary_save_every(num_steps: int, env=os.environ) -> int | None:
+    """Steps between temporary checkpoints: ``SPEEDRUN_SAVE_EVERY`` for a speedrun-length run, else none (the
+    checkpointer's 20-minute interval). ``LOOP_SAVE_EVERY_STEPS`` overrides (0: off). Without it a speedrun preempted at
+    step 2270 found no checkpoint and retrained from step 0 on a different H100 trajectory (r14007)."""
+    raw = env.get("LOOP_SAVE_EVERY_STEPS")
+    if raw is not None:
+        return int(raw) or None
+    return SPEEDRUN_SAVE_EVERY if num_steps <= SPEEDRUN_MAX_STEPS else None
+
+
+def gang_attempt(prior_loss: dict) -> str:
+    """A gang's W&B attempt stamp, the same on every tray: every tray reads the store's step records before any tray of
+    this attempt writes them (task 0 writes first at step 250, after the trays' first collective step). A first attempt
+    is 'gang'; a later one 'gang-s<last recorded step>', so it opens a new W&B run instead of resuming the earlier one,
+    which refuses every step below its last."""
+    return f"gang-s{max(prior_loss)}" if prior_loss else "gang"
+
+
 def localize(config, *, sub: str, wandb_name: str, wandb_id: str, checkpoint_dir: str = "checkpoints"):
     """Point online tracking and resumable checkpoints at this arm's durable store."""
     trainer_cfg = config.trainer
@@ -501,6 +523,22 @@ class Recorder:
         self.eval_step = None
         self.step0_floor = STEP0_FLOOR  # node lgs: x logit_mult^2 (the init logits' excess loss scales with c^2)
         self.run_id = None  # the W&B run id this arm logs to: only that run's URL is taken (a disabled run's is not)
+        self.first_step = None  # this process's first train step (0: trained from scratch; k: restored at step k)
+
+    def start_at(self, step: int) -> None:
+        """This attempt's first train step. Earlier attempts' records at or after it are dropped: they belong to a
+        trajectory this attempt does not continue. From step 0 (no checkpoint restored) every earlier record goes, so a
+        run is never glued from two GPU trajectories (r14007: attempt 1's steps 0-2250 + a from-scratch rerun's 2251-3030;
+        operator 2026-12-06 19:45). Restored at step k, records below k are this run's own and stay."""
+        if self.first_step is not None:
+            return
+        self.first_step = step
+        dropped = [s for s in self.prior_loss if s >= step]
+        if dropped or any(s >= step for s in self.prior_duration):
+            self.prior_loss = {s: v for s, v in self.prior_loss.items() if s < step}
+            self.prior_duration = {s: v for s, v in self.prior_duration.items() if s < step}
+            log(f"this attempt starts at step {step}: dropped {len(dropped)} earlier-attempt loss records at or after it"
+                f"{' (trained from scratch: none kept)' if step == 0 else ''}")
 
     def all_loss(self):
         return {**self.prior_loss, **self.loss}
@@ -573,6 +611,8 @@ class Recorder:
             except (TypeError, ValueError):
                 continue
             if key == "train/loss":
+                if step is not None:
+                    self.start_at(int(step))
                 self.loss[step] = number
                 if step is not None and step <= 3:
                     self.early_loss[int(step)] = number
@@ -996,7 +1036,11 @@ def run_one(args) -> None:
     # A gang's trays must agree on the run id and the checkpoint path, so a gang uses fixed ones. Its saves use
     # LEVANTER_TS_COPY_SOURCE=1 (arm.sh, the pool's env), shown exact on GB200 (infra j1159), so a preempted gang
     # resumes from its own checkpoints, as the pool's resume_with_env says.
-    attempt = "gang" if gang else time.strftime("%m%d%H%M%S")
+    stop_after = getattr(args, "stop_after", None)
+    records_url = f"{store()}/{sub}/step_records.json"
+    prior = (read_json(records_url) or {}) if stop_after is None else {}
+    prior_loss = {int(k): v for k, v in (prior.get("loss") or {}).items()}
+    attempt = gang_attempt(prior_loss) if gang else time.strftime("%m%d%H%M%S")
     run_id = os.environ.get("LOOP_RUN_ID", "local")
     wandb_id = wandb_run_id(run_id, sub, attempt)
     wandb_name = f"{os.environ.get('WANDB_NAME') or 'belay-wn-bs-' + run_id}-{sub}"
@@ -1015,7 +1059,6 @@ def run_one(args) -> None:
 
     extra_opt = tuple(args.opt_extra or ())
     grad_accum = getattr(args, "grad_accum", None)
-    stop_after = getattr(args, "stop_after", None)
     config, kwargs = build_config(
         args.variant, args.seed, args.num_steps, wandb_id, out, args.rung, extra_opt, grad_accum
     )
@@ -1031,6 +1074,9 @@ def run_one(args) -> None:
         # Node l16's smoke: the full run's schedule, stopped after ``stop_after`` steps, no eval, no checkpoints.
         trainer_cfg = dataclasses.replace(config.trainer, save_checkpoints=False)
         config = dataclasses.replace(config, stop_after_steps=stop_after, eval=None, trainer=trainer_cfg)
+    if stop_after is None:
+        every = temporary_save_every(args.num_steps)
+        config = dataclasses.replace(config, trainer=dataclasses.replace(config.trainer, temporary_save_every=every))
     facts = check_recipe_assumptions(config)
     kind, gpu_names = detect_hardware()
     log(f"GPUs: {gpu_names} -> {kind}; task {task_index()} of {tasks}")
@@ -1057,6 +1103,7 @@ def run_one(args) -> None:
         f"replica_axis={config.trainer.replica_axis_size} tasks={tasks} stop_after={config.stop_after_steps} "
         f"eval_batch={config.eval.eval_batch_size if config.eval is not None else None} "
         f"checkpoints={config.trainer.trainer.checkpointer.base_path} "
+        f"temporary_save_every={config.trainer.temporary_save_every} "
         f"LEVANTER_TS_COPY_SOURCE={os.environ.get('LEVANTER_TS_COPY_SOURCE')}"
     )
 
@@ -1103,10 +1150,8 @@ def run_one(args) -> None:
     elif primary():
         recorder.norms_first_url = norms_first_url
     recorder.max_step_s = getattr(args, "max_step_s", None)
-    records_url = f"{store()}/{sub}/step_records.json"
     if stop_after is None:
-        prior = read_json(records_url) or {}
-        recorder.prior_loss = {int(k): v for k, v in (prior.get("loss") or {}).items()}
+        recorder.prior_loss = prior_loss
         recorder.prior_duration = {int(k): v for k, v in (prior.get("duration") or {}).items()}
         if recorder.prior_loss:
             log(f"{sub}: earlier attempts' records restored: {len(recorder.prior_loss)} steps, last {max(recorder.prior_loss)}")
