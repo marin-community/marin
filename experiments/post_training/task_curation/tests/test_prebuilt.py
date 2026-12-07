@@ -3,6 +3,7 @@
 
 """The prebuilt importer admits a cohort only as published and only when valid."""
 
+import dataclasses
 import hashlib
 import json
 from pathlib import Path
@@ -28,6 +29,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
 )
+from taskcompendium.pipeline.models import IntendedUse
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
 from experiments.post_training.task_curation import prebuilt
@@ -105,14 +107,14 @@ def _cohort(rows: int):
 def test_a_published_cohort_is_downloaded_and_validated(tmp_path, monkeypatch):
     path = _write(tmp_path, [_task("a"), _task("b")])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
-    assert prebuilt.import_cohort(_cohort(2)) == str(path)
+    assert prebuilt.import_cohort(_cohort(2), tmp_path) == str(path)
 
 
 def test_a_cohort_smaller_than_recorded_is_refused(tmp_path, monkeypatch):
     path = _write(tmp_path, [_task("a")])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="has 1 rows, expected 2"):
-        prebuilt.import_cohort(_cohort(2))
+        prebuilt.import_cohort(_cohort(2), tmp_path)
 
 
 def test_an_envelope_without_machine_shapes_is_refused(tmp_path, monkeypatch):
@@ -121,7 +123,7 @@ def test_an_envelope_without_machine_shapes_is_refused(tmp_path, monkeypatch):
     path = _write(tmp_path, [row])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="no runtime machines"):
-        prebuilt.import_cohort(_cohort(1))
+        prebuilt.import_cohort(_cohort(1), tmp_path)
 
 
 def test_a_canonical_cohort_validates_its_rows_and_ignores_sibling_publisher_nulls(tmp_path, monkeypatch):
@@ -131,7 +133,7 @@ def test_a_canonical_cohort_validates_its_rows_and_ignores_sibling_publisher_nul
     ]
     path = _write_canonical(tmp_path, rows)
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
-    assert prebuilt.canonical_cohort(_cohort(2)) == str(path)
+    assert prebuilt.canonical_cohort(_cohort(2), tmp_path) == str(path)
 
 
 def test_a_canonical_task_that_differs_from_its_recorded_hash_is_refused(tmp_path, monkeypatch):
@@ -140,14 +142,14 @@ def test_a_canonical_task_that_differs_from_its_recorded_hash_is_refused(tmp_pat
     path = _write_canonical(tmp_path, [row])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="differs from its recorded hash"):
-        prebuilt.canonical_cohort(_cohort(1))
+        prebuilt.canonical_cohort(_cohort(1), tmp_path)
 
 
 def test_a_canonical_cohort_with_a_duplicate_task_is_refused(tmp_path, monkeypatch):
     path = _write_canonical(tmp_path, [_canonical_row("a"), _canonical_row("a")])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="Duplicate published task"):
-        prebuilt.canonical_cohort(_cohort(2))
+        prebuilt.canonical_cohort(_cohort(2), tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -222,20 +224,14 @@ def _atlas_source(cohort: prebuilt.PrebuiltCohort) -> RlDataSource:
     )
 
 
-def _direct_cohort(url: str, digest: str, rows: int) -> prebuilt.PrebuiltCohort:
-    return prebuilt.PrebuiltCohort(
+def _direct_cohort(url: str, digest: str, rows: int) -> prebuilt.PrebuiltObjectCohort:
+    return prebuilt.PrebuiltObjectCohort(
         name="atlas-direct",
         version="2026.12.07.1",
-        repo="marin-us-east-02a/atlas/qc_drop/example",
-        revision=f"sha256:{digest}",
-        expected_rows=rows,
         url=url,
+        sha256=digest,
+        expected_rows=rows,
     )
-
-
-def test_a_direct_url_cohort_requires_its_file_sha256():
-    with pytest.raises(ValueError, match="requires its file sha256"):
-        _direct_cohort("s3://bucket/tasks.parquet", "rev", 1)
 
 
 def test_an_atlas_cohort_imports_from_direct_url_with_its_recorded_task_ids(tmp_path: Path, monkeypatch):
@@ -254,22 +250,41 @@ def test_an_atlas_cohort_imports_from_direct_url_with_its_recorded_task_ids(tmp_
     ]
 
 
+def test_a_published_cohort_threads_its_intended_use_into_the_manifest(tmp_path: Path, monkeypatch):
+    atlas_parquet = _write_atlas(tmp_path, ("a",))
+    digest = hashlib.sha256(atlas_parquet.read_bytes()).hexdigest()
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
+    monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
+    cohort = dataclasses.replace(_direct_cohort(atlas_parquet.as_uri(), digest, 1), intended_use=IntendedUse.EVAL)
+    source = _atlas_source(cohort)
+    assert source.intended_use == "eval"
+    artifact = run(
+        prebuilt.import_atlas_prebuilt(source, PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime()))
+    )[0]
+    manifest = json.loads((Path(artifact.path) / "manifest.json").read_text())
+    assert manifest["intended_use"] == "eval"
+
+
 def test_a_direct_url_cohort_that_differs_from_its_digest_is_refused(tmp_path: Path):
     atlas_parquet = _write_atlas(tmp_path, ("a",))
-    with pytest.raises(ValueError, match="sha256 mismatch"):
-        prebuilt.atlas_cohort(_direct_cohort(atlas_parquet.as_uri(), "0" * 64, 1))
+    with pytest.raises(ValueError, match="has SHA-256"):
+        prebuilt.atlas_cohort(_direct_cohort(atlas_parquet.as_uri(), "0" * 64, 1), tmp_path)
 
 
-def test_a_canonical_cohort_row_without_a_recorded_hash_is_refused(tmp_path: Path, monkeypatch):
-    row = _canonical_row("a")
+def test_a_canonical_cohort_that_mixes_hashed_and_unhashed_rows_is_refused(tmp_path: Path, monkeypatch):
+    hashed = _canonical_row("a")
+    unhashed = _canonical_row("b")
     path = tmp_path / "tasks.parquet"
     pq.write_table(
         pa.Table.from_pylist(
-            [{"path": row["path"], "task_spec": row["task_spec"]}],
-            schema=pa.schema([("path", pa.string()), ("task_spec", pa.string())]),
+            [
+                {"path": hashed["path"], "task_spec": hashed["task_spec"], "task_sha256": hashed["task_sha256"]},
+                {"path": unhashed["path"], "task_spec": unhashed["task_spec"], "task_sha256": None},
+            ],
+            schema=pa.schema([("path", pa.string()), ("task_spec", pa.string()), ("task_sha256", pa.string())]),
         ),
         path,
     )
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="records no task hash"):
-        prebuilt.canonical_cohort(_cohort(1))
+        prebuilt.canonical_cohort(_cohort(2), tmp_path)

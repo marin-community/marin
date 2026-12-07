@@ -20,10 +20,10 @@ to execute tasks from the screened public release alone.
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
 #
-# Build provenance for the Atlas v2 qc-drop cohorts below: at 031a5471db on the unmerged
-# benfeuer/atlas-v2-core branch (PR #12948), experiments/post_training/atlas_v2/enrichment/qc_drop.py
-# prunes defective tasks and republishes the cohort's tasks.parquet, and stages/qc_review.py produces
-# the Sample QC panels those entries cite.
+# Build provenance for the Atlas v2 qc-drop cohorts below: at 031a5471db on the benfeuer/atlas-v2-core
+# branch, experiments/post_training/atlas_v2/enrichment/qc_drop.py prunes defective tasks and
+# republishes the cohort's tasks.parquet, and stages/qc_review.py produces the Sample QC panels those
+# entries cite.
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -43,7 +43,9 @@ from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import (
+    PinnedCohort,
     PrebuiltCohort,
+    PrebuiltObjectCohort,
     import_atlas_prebuilt,
     import_canonical_prebuilt,
     import_prebuilt,
@@ -152,22 +154,22 @@ def _canonical_cohort(
 
 
 def _atlas_cohort(
-    config: PrebuiltCohort,
+    config: PrebuiltObjectCohort,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[PrebuiltObjectCohort]:
     """A cohort published as Atlas v2 qc-drop rows rather than canonical task specs."""
     return _cohort(import_atlas_prebuilt, config, info, lock_grader=lock_grader)
 
 
 def _cohort(
-    pipeline: Callable[[RlDataSource[PrebuiltCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
-    config: PrebuiltCohort,
+    pipeline: Callable[[RlDataSource[PinnedCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
+    config: PinnedCohort,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
+) -> RlDataSource[PinnedCohort]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
     rows = config.expected_rows
     if lock_grader is not None:
@@ -1271,19 +1273,15 @@ def sources() -> list[RlDataSource]:
             ),
         ),
         _atlas_cohort(
-            config=PrebuiltCohort(
+            config=PrebuiltObjectCohort(
                 name="primeintellect-swe-lego-real-data-verified",
                 version="2026.12.07.1",
-                repo=(
-                    "marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
-                    "primeintellect-primeintellect-swe-lego-real-data-verified"
-                ),
                 url=(
                     "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
                     "primeintellect-primeintellect-swe-lego-real-data-verified/"
                     "f37e503b-3efc-4937-8900-7ddd8e6cc659/tasks.parquet"
                 ),
-                revision="sha256:35d8746f03f61e2d8e52b1249fcf517802bdfada0a0c2d2741a15117597894fc",
+                sha256="35d8746f03f61e2d8e52b1249fcf517802bdfada0a0c2d2741a15117597894fc",
                 expected_rows=4301,
             ),
             info=SourceInfo(
