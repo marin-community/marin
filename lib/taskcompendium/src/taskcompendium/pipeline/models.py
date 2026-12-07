@@ -115,13 +115,14 @@ type ControlSubmission = Reply | WorkspaceFiles | OracleCommand
 
 @dataclass(frozen=True)
 class Controls:
-    """The one control submission that tests a source's grader on each sampled task.
+    """The recipe's control submission and settings for each sampled task.
 
     ``golden(task)`` is a known-correct submission, which must score one. ``negative(task)`` is a
     known-invalid submission, which must score zero unless ``negative_reward(task)`` supplies the
     expected partial reward. When neither callable supplies a submission,
     the task is graded on an empty submission, which must score zero; a sandbox grader grades it in
-    a fresh grading machine. ``memory_mb`` sizes each fresh grading machine. Judge-graded tasks use
+    a fresh grading machine. Math answer graders also run controls derived from the task.
+    ``memory_mb`` sizes each fresh grading machine. Judge-graded tasks use
     the campaign's explicit remote judge connection rather than a network-denied grading machine.
     """
 

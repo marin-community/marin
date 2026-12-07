@@ -29,6 +29,7 @@ from verifyit.spec import SchemaFormat
 
 from taskcompendium.convert.answers import (
     json_schema_task,
+    math_answer_task,
     numeric_answer_task,
 )
 from taskcompendium.models import (
@@ -148,6 +149,16 @@ def test_reference_golden_passes_for_in_process_graders():
 
 def test_golden_fails_when_the_grader_rejects_it():
     assert checks(in_process_task("numeric"), Controls(golden=wrong_reply)) == {"golden": FAIL}
+
+
+def test_math_controls_flag_a_rewarded_prompt_echo_alongside_a_passing_golden():
+    task = math_answer_task(ROW, prompt="Evaluate the following expression.\n\n$3+4$", answer="7")
+    assert isinstance(task, TaskSpec)
+
+    statuses = checks(task, REFERENCE_CONTROLS)
+    assert statuses["golden"] == PASS
+    assert statuses["prompt_echo"] == DEFECT
+    assert statuses["empty"] == PASS
 
 
 @pytest.mark.parametrize("controls", [Controls(), REFERENCE_CONTROLS], ids=["none", "no_reference"])

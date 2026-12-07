@@ -22,7 +22,7 @@ from shellbox.machine import CommandSemantics
 from shellbox.requirements import ServiceRequirement
 from verifyit.spec import Constraint, ExactSpec
 
-from taskcompendium.convert.answers import ifeval_task
+from taskcompendium.convert.answers import ifeval_task, math_answer_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer
 from taskcompendium.models import (
@@ -638,6 +638,29 @@ def test_exact_controls_accept_the_complete_reference_without_changing_list_scor
         ("perturbed", CheckStatus.PASS),
     ]
     assert task.model_dump(mode="json") == original
+
+
+def convert_math(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    return math_answer_task(row, prompt=row.data["problem"], answer=row.data["answer"])
+
+
+def test_preparation_rejects_math_tasks_with_defective_grading(tmp_path):
+    rows = [
+        {"problem": "What is three plus four?", "answer": "7"},
+        {"problem": "Evaluate the following expression.\n\n$3+4$", "answer": "7"},
+        {"problem": "What is 102.4 divided by one billion?", "answer": "0.0000001024"},
+        {"problem": "What is the length of one side of a square with perimeter $12 L$?", "answer": "3 L"},
+    ]
+    reviewer = BatchReviewer(BatchService(), "model", "deployment")
+    run_stages(fixture_recipe(convert_math), rows, output_path=tmp_path, limit=len(rows), reviewer=reviewer)
+
+    audit = stage_table(tmp_path).to_pylist()
+    assert [(row["filter_status"], row["filter_reasons"]) for row in audit] == [
+        ("keep", []),
+        ("reject", ["check:prompt_echo"]),
+        ("reject", ["check:perturbed", "check:unboxed_perturbed"]),
+        ("reject", ["check:reference_variant"]),
+    ]
 
 
 def convert_instruction(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:

@@ -48,7 +48,7 @@ pass `PhaseTelemetry` to the writer to retain counters and the execution ID.
    only the drawn rows; its ledger has no `raw_input_sha256` for the others.
 2. **Normalize and prepare.** Convert the sample and run cheap structural checks
    (`verify_task`): resource layout, answer-format compatibility, and
-   reference/wrong-answer checks for in-process numeric, MCQ, exact and action
+   reference/wrong-answer checks for in-process math, numeric, MCQ, exact and action
    graders. The driver deduplicates the checked panel and saves its review
    batches.
 3. **Review.** With a rubric, the GLM reviewer judges the sample. These reviews
@@ -69,7 +69,7 @@ pass `PhaseTelemetry` to the writer to retain counters and the execution ID.
    `unavailable_reviews`. They make the source `incomplete` only when resolving
    them could change the quality decision.
 6. **Verify.** With controls, [source_verification.py](source_verification.py)
-   samples kept rows and grades one control submission per task through the
+   samples kept rows and grades each task's controls through the
    same grading path rollouts use ([controls.py](controls.py)):
    - `golden(task)`, a known-correct `Reply`, `WorkspaceFiles` or
      `OracleCommand`, which must score 1;
@@ -126,10 +126,10 @@ is admitted, otherwise `none`.
 
 Verification samples up to the configured sample size with seeded task-ID hashes
 across all shards (the driver samples at most 20 tasks by default) and runs each
-task's control in a fresh environment once per attempt (the driver makes one
+task's controls once per attempt (the driver makes one
 attempt). An attempt
 whose control hits an infrastructure error runs again, up to two more times,
-before it is recorded. A task passes when its control passes or records a defect
+before it is recorded. A task passes when all its controls pass or record a defect
 on every attempt and no earlier trial failed; a task with both a pass and a
 definite failure counts as inconsistent. The report's `counts.defective` records
 the sampled tasks with a defect. When the pass fraction meets
