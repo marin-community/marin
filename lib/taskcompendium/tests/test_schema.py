@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import ExactSpec, JudgeSpec, StripReasoningBlocks
 
@@ -17,10 +19,8 @@ from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.models import (
     SCHEMA_VERSION,
     AnswerType,
-    CommandSemantics,
     ConversationInput,
     ConversationTrace,
-    DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
     GradingAttempt,
@@ -457,6 +457,21 @@ def test_only_schema_0_30_upgrades():
     payload = json.loads(TASK_SPEC_0_30.read_text())[0]
     payload["schema_version"] = "0.29"
     with pytest.raises(ValidationError, match=r"Unsupported TaskSpec schema: 0\.29"):
+        TaskSpec.model_validate(payload)
+
+
+def test_schema_0_30_nulls_from_a_sibling_publisher_are_dropped_but_values_fail():
+    """Sibling-schema publishers serialize fields this schema never defined as explicit nulls."""
+    payload = json.loads(TASK_SPEC_0_30.read_text())[0]
+    payload["integrity_contract"] = None
+    payload["execution_requirements"] = None
+    payload["verifier_execution_requirements"] = None
+    payload["completion_protocol"] = None
+    baseline = TaskSpec.model_validate(json.loads(TASK_SPEC_0_30.read_text())[0])
+    assert TaskSpec.model_validate(payload) == baseline
+
+    payload["execution_requirements"] = {"agent_timeout_sec": 60}
+    with pytest.raises(ValidationError, match=r"execution_requirements\s+Extra inputs"):
         TaskSpec.model_validate(payload)
 
 
