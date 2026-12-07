@@ -5,10 +5,11 @@
 the real Belay param tree at one rung (8xH100 or a 4xGB200 tray), and profile where OKLS's time goes.
 
     ARM_MODULE=experiments.belay_loop.okls_bench bash experiments/belay_loop/arm.sh gpu --rung d512 \
-        --cells muon,okls --iters 20 --profile okls
+        --cells muon+okls+okls:okls_impl=kernel,okls_mm=bf16x3 --iters 20 --profile okls+okls:okls_impl=kernel
 
 Per cell: build the speedrun recipe's optimizer (default v1: family pin rho 1.25, X0281's Adam side; ``okls`` adds
-``matrix_direction=okls``; ``cell:k=v,k=v`` adds opt-sets), init the train state on the recipe's mesh, then jit
+``matrix_direction=okls``; ``cell:k=v,k=v`` adds opt-sets; cells are separated by ``+``, which no shell treats
+specially: r14010's ``;`` ended the arm's shell command after the first cell), init the train state on the recipe's mesh, then jit
 ``optimizer.update`` on fixed random gradients and time ``--iters`` calls after 3 warm-up calls (the warm start and
 compile). ``--profile`` cells also run 5 calls under ``jax.profiler`` and report device time by op and by named scope
 (``okls_warm/ema/root/dir``), plus device busy time vs wall time (host/sync gaps). No training and no data: the
@@ -28,6 +29,14 @@ from pathlib import Path
 
 DEFAULT_V1 = {"RADIAL_PIN": "family", "RADIAL_PIN_RHO": "1.25", "ADAM_ALIGN": "muonc"}
 RUNG_VARIANT = {"d512": "softcap-tld-hlw-speedrun", "d768": "softcap-tld-hlw-d768"}
+
+
+def split_cells(arg: str) -> list[str]:
+    """``muon+okls:okls_impl=kernel,okls_mm=bf16x3`` -> cells. ``;`` is refused: in an arm command it ends the shell
+    command (r14010 benchmarked only its first cell)."""
+    if ";" in arg:
+        raise ValueError(f"separate cells with '+', not ';': {arg!r}")
+    return [c for c in arg.split("+") if c]
 
 
 def run_dir() -> Path:
@@ -183,15 +192,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--rung", default="d512", choices=sorted(RUNG_VARIANT))
     parser.add_argument("--steps", type=int, default=3030)
-    parser.add_argument("--cells", default="muon,okls")
+    parser.add_argument("--cells", default="muon+okls", help="'+'-separated cells")
     parser.add_argument("--iters", type=int, default=20)
-    parser.add_argument("--profile", default="okls", help="comma-separated cells to profile")
+    parser.add_argument("--profile", default="okls", help="'+'-separated cells to profile")
     args = parser.parse_args(argv)
     os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", "/tmp/jax-compilation-cache")
     results, metrics, ok = [], {}, True
-    for cell in [c for c in args.cells.split(";" if ";" in args.cells else ",") if c]:
+    for cell in split_cells(args.cells):
         try:
-            res = bench(cell, args.rung, args.steps, args.iters, cell in args.profile.split(","))
+            res = bench(cell, args.rung, args.steps, args.iters, cell in split_cells(args.profile))
         except Exception as exc:  # noqa: BLE001
             import traceback
 
