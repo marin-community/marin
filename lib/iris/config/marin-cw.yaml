@@ -53,6 +53,7 @@ auth:
     user_oidc_roles:
       belay: cw-task-belay
       loom: cw-task-belay
+      iris-loom: cw-task-belay
     ttl_seconds: 43200
   trusted_cidrs: [127.0.0.1/32, "::1/128"]
 
