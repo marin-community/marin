@@ -62,6 +62,7 @@ def make_task_backend(
     task_event_table: Table | None = None,
     profile_table: Table | None = None,
     autoscaler: Autoscaler | None = None,
+    local_scheduling_enabled: bool = True,
 ) -> TaskBackend:
     """Create a TaskBackend from cluster configuration.
 
@@ -125,7 +126,6 @@ def make_task_backend(
                 controller_address=kp.controller_address or None,
                 managed_label=managed_label,
                 task_env=dict(config.defaults.task_env),
-                require_coreweave_credentials=config.platform.coreweave is not None,
                 task_outputs=config.task_outputs.model_copy(deep=True) if config.task_outputs is not None else None,
                 local_queue=local_queue,
                 kueue_topologies=topologies or dict(_CW_DEFAULT_TOPOLOGIES),
@@ -145,6 +145,7 @@ def make_task_backend(
             stub_factory=RpcWorkerStubFactory(),
             autoscaler=autoscaler,
             egress_allowlist_default=config.defaults.egress_allowlist.default,
+            local_scheduling_enabled=local_scheduling_enabled,
         )
     raise ValueError(
         "IrisClusterConfig.provider must be set. Add either:\n"
@@ -243,6 +244,7 @@ def make_backend(
         )
 
     autoscaler = None
+    local_scheduling_enabled = True
     if dry_run:
         logger.info("Dry-run mode: skipping autoscaler and provider bundle creation")
     else:
@@ -250,28 +252,32 @@ def make_backend(
         workers = bundle.workers
         logger.info("Provider bundle created")
 
-        base_worker_config = None
-        if config.defaults.worker.docker_image:
-            controller_address = config.defaults.worker.controller_address
-            if not controller_address:
-                controller_address = bundle.controller.discover_controller(config.controller)
-            base_worker_config = build_base_worker_config(
-                config,
-                controller_address=controller_address,
-                storage_prefix=remote_state_dir,
-                auth_token=auth.worker_token or "",
-            )
+        if workers is None:
+            local_scheduling_enabled = False
+            logger.info("Platform provides no worker infra; skipping autoscaler creation")
+        else:
+            base_worker_config = None
+            if config.defaults.worker.docker_image:
+                controller_address = config.defaults.worker.controller_address
+                if not controller_address:
+                    controller_address = bundle.controller.discover_controller(config.controller)
+                base_worker_config = build_base_worker_config(
+                    config,
+                    controller_address=controller_address,
+                    storage_prefix=remote_state_dir,
+                    auth_token=auth.worker_token or "",
+                )
 
-        autoscaler = create_autoscaler(
-            platform=workers,
-            autoscaler_config=config.defaults.autoscaler,
-            scale_groups=config.scale_groups,
-            label_prefix=config.platform.label_prefix or "iris",
-            base_worker_config=base_worker_config,
-            worker_token_provider=auth.worker_token_provider,
-            provisioning_table=log_stack.provisioning_table,
-        )
-        logger.info("Autoscaler created with %d scale groups", len(autoscaler.groups))
+            autoscaler = create_autoscaler(
+                platform=workers,
+                autoscaler_config=config.defaults.autoscaler,
+                scale_groups=config.scale_groups,
+                label_prefix=config.platform.label_prefix or "iris",
+                base_worker_config=base_worker_config,
+                worker_token_provider=auth.worker_token_provider,
+                provisioning_table=log_stack.provisioning_table,
+            )
+            logger.info("Autoscaler created with %d scale groups", len(autoscaler.groups))
 
     provider = make_task_backend(
         config,
@@ -279,6 +285,7 @@ def make_backend(
         task_event_table=log_stack.task_event_table,
         profile_table=log_stack.profile_table,
         autoscaler=autoscaler,
+        local_scheduling_enabled=local_scheduling_enabled,
     )
     logger.info("Backend created: %s", type(provider).__name__)
     return provider

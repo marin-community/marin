@@ -1,0 +1,513 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""OpenBao HA (Raft), Vault Secrets Operator (VSO), and Raft backup CronJob.
+
+Deploys the control-plane secrets store onto the tainted control-plane NodePool
+in namespace `openbao`, exposes `openbao.oa.dev` via Traefik + cert-manager,
+configures a default VSO `VaultConnection`, and schedules Raft snapshot backups
+to the configured S3-compatible bucket (CoreWeave `marin-us-east-02a` via
+`cwobject.com` in the checked-in stack).
+"""
+
+from dataclasses import dataclass
+from typing import Any
+
+import pulumi
+import pulumi_kubernetes as k8s
+from cloudflare_access import OPENBAO_PUBLIC_HOST  # pyrefly: ignore[missing-import]
+from substrate import (  # pyrefly: ignore[missing-import]
+    CONTROL_PLANE_NODE_SELECTOR,
+    CONTROL_PLANE_TOLERATIONS,
+    OPENBAO_API_PORT,
+    OPENBAO_NAMESPACE,
+    OPENBAO_RAFT_PORT,
+    PLANE_LABEL_KEY,
+    PLANE_LABEL_VALUE,
+)
+
+# Pinned chart and container image versions for reproducible rollouts.
+OPENBAO_CHART_REPO = "https://openbao.github.io/openbao-helm"
+OPENBAO_CHART_NAME = "openbao"
+OPENBAO_CHART_VERSION = "0.30.8"
+OPENBAO_RELEASE_NAME = "openbao"
+
+VSO_CHART_REPO = "https://helm.releases.hashicorp.com"
+VSO_CHART_NAME = "vault-secrets-operator"
+VSO_CHART_VERSION = "1.6.2"
+VSO_RELEASE_NAME = "vault-secrets-operator"
+
+OPENBAO_CLI_IMAGE = "ghcr.io/openbao/openbao:2.2.1"
+AWS_CLI_IMAGE = "amazon/aws-cli:2.27.3"
+
+OPENBAO_ACTIVE_SERVICE_URL = f"http://openbao-active.{OPENBAO_NAMESPACE}.svc.cluster.local:{OPENBAO_API_PORT}"
+OPENBAO_TLS_SECRET_NAME = "openbao-tls"
+OPENBAO_BACKUP_SERVICE_ACCOUNT = "openbao-backup"
+OPENBAO_BACKUP_R2_SECRET_NAME = "openbao-r2-backup-creds"
+OPENBAO_BACKUP_ROLE = "snapshot-backup"
+OPENBAO_BACKUP_SCHEDULE = "0 */6 * * *"
+OPENBAO_REPLICAS = 3
+
+VSO_ALLOWED_NAMESPACES: tuple[str, ...] = (
+    "openbao",
+    "iris-hub",
+    "finelog-hub",
+    "loom",
+    "iris",
+)
+
+
+@dataclass(frozen=True)
+class OpenBaoStackArgs:
+    """Arguments for deploying OpenBao HA, VSO, Ingress, and Raft backup CronJob."""
+
+    ingress_class: str
+    cluster_issuer: str
+    r2_endpoint: str
+    r2_snapshot_bucket: str
+    r2_snapshot_prefix: str = "openbao-snapshots"
+    public_host: str = OPENBAO_PUBLIC_HOST
+    replicas: int = OPENBAO_REPLICAS
+    storage_size: str = "20Gi"
+    backup_schedule: str = OPENBAO_BACKUP_SCHEDULE
+    namespace_dependency: pulumi.Resource | None = None
+    nodepool_dependency: pulumi.Resource | None = None
+
+    def __post_init__(self) -> None:
+        if self.replicas < 3 or self.replicas % 2 == 0:
+            raise ValueError(f"OpenBao HA Raft requires an odd replica count >= 3, got {self.replicas}")
+        if not self.r2_endpoint.startswith("https://"):
+            raise ValueError(f"r2_endpoint must use https://, got {self.r2_endpoint!r}")
+        if not self.r2_snapshot_bucket:
+            raise ValueError("r2_snapshot_bucket must be non-empty")
+
+    @property
+    def snapshot_s3_uri(self) -> str:
+        prefix = self.r2_snapshot_prefix.strip("/")
+        if not prefix:
+            return f"s3://{self.r2_snapshot_bucket}/"
+        return f"s3://{self.r2_snapshot_bucket}/{prefix}/"
+
+
+def build_openbao_raft_hcl(*, replicas: int = OPENBAO_REPLICAS) -> str:
+    """Render the OpenBao HA Raft HCL configuration.
+
+    Uses 3-of-5 Shamir unseal (`bao operator init -key-shares=5 -key-threshold=3`).
+    To migrate to KMS auto-unseal, uncomment the appropriate `seal` stanza
+    pointing at a fresh, KMS-only cloud account and run `bao operator unseal -migrate`.
+    """
+    retry_join_blocks = []
+    for idx in range(replicas):
+        peer_url = f"http://{OPENBAO_RELEASE_NAME}-{idx}.{OPENBAO_RELEASE_NAME}-internal:{OPENBAO_API_PORT}"
+        retry_join_blocks.append(f'  retry_join {{\n    leader_api_addr = "{peer_url}"\n  }}')
+    retry_joins = "\n".join(retry_join_blocks)
+    return f"""ui = true
+disable_mlock = true
+log_format = "json"
+
+listener "tcp" {{
+  tls_disable = 1
+  address = "[::]:{OPENBAO_API_PORT}"
+  cluster_address = "[::]:{OPENBAO_RAFT_PORT}"
+}}
+
+storage "raft" {{
+  path = "/openbao/data"
+{retry_joins}
+}}
+
+service_registration "kubernetes" {{}}
+
+audit "file" "stdout" {{
+  options {{
+    file_path = "stdout"
+    format    = "json"
+  }}
+}}
+
+# Default unseal: 3-of-5 Shamir keys (initialized out-of-band via `bao operator init`).
+# Optional KMS auto-unseal migration (provision a fresh KMS-only account first, then
+# uncomment one stanza below and run `bao operator unseal -migrate` on each node):
+#
+# seal "awskms" {{
+#   region     = "us-east-1"
+#   kms_key_id = "arn:aws:kms:us-east-1:<fresh-kms-account-id>:key/<key-id>"
+# }}
+#
+# seal "gcpckms" {{
+#   project     = "<fresh-kms-only-gcp-project>"
+#   region      = "us-central1"
+#   key_ring    = "openbao-unseal"
+#   crypto_key  = "openbao-unseal-key"
+# }}
+"""
+
+
+def build_openbao_helm_values(
+    *,
+    replicas: int = OPENBAO_REPLICAS,
+    storage_size: str = "20Gi",
+) -> dict[str, Any]:
+    """Build Helm values for the 3-node HA Raft OpenBao deployment."""
+    return {
+        "global": {
+            "enabled": True,
+            "tlsDisable": True,
+        },
+        "injector": {
+            "enabled": False,
+        },
+        "ui": {
+            "enabled": True,
+            "serviceType": "ClusterIP",
+            "servicePort": OPENBAO_API_PORT,
+        },
+        "server": {
+            "nodeSelector": dict(CONTROL_PLANE_NODE_SELECTOR),
+            "tolerations": [dict(t) for t in CONTROL_PLANE_TOLERATIONS],
+            "affinity": {
+                "podAntiAffinity": {
+                    "requiredDuringSchedulingIgnoredDuringExecution": [
+                        {
+                            "labelSelector": {
+                                "matchLabels": {
+                                    "app.kubernetes.io/name": OPENBAO_CHART_NAME,
+                                    "app.kubernetes.io/instance": OPENBAO_RELEASE_NAME,
+                                    "component": "server",
+                                }
+                            },
+                            "topologyKey": "kubernetes.io/hostname",
+                        }
+                    ]
+                }
+            },
+            "dataStorage": {
+                "enabled": True,
+                "size": storage_size,
+            },
+            # Audit events are emitted as JSON on stdout (enabled in openbao/bootstrap.sh
+            # via `bao audit enable file file_path=stdout`), so no local audit PVC is needed.
+            "auditStorage": {
+                "enabled": False,
+            },
+            "standalone": {
+                "enabled": False,
+            },
+            "ha": {
+                "enabled": True,
+                "replicas": replicas,
+                "raft": {
+                    "enabled": True,
+                    "setNodeId": True,
+                    "config": build_openbao_raft_hcl(replicas=replicas),
+                },
+            },
+        },
+    }
+
+
+def build_openbao_ingress_manifest(
+    *,
+    host: str = OPENBAO_PUBLIC_HOST,
+    ingress_class: str = "traefik",
+    cluster_issuer: str = "letsencrypt-http01-prod",
+    tls_secret: str = OPENBAO_TLS_SECRET_NAME,
+) -> dict[str, Any]:
+    """Build the Traefik + cert-manager Ingress manifest for `openbao.oa.dev`."""
+    return {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "Ingress",
+        "metadata": {
+            "name": "openbao",
+            "namespace": OPENBAO_NAMESPACE,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            "annotations": {
+                "cert-manager.io/cluster-issuer": cluster_issuer,
+            },
+        },
+        "spec": {
+            "ingressClassName": ingress_class,
+            "tls": [{"hosts": [host], "secretName": tls_secret}],
+            "rules": [
+                {
+                    "host": host,
+                    "http": {
+                        "paths": [
+                            {
+                                "path": "/",
+                                "pathType": "Prefix",
+                                "backend": {
+                                    "service": {
+                                        "name": f"{OPENBAO_RELEASE_NAME}-active",
+                                        "port": {"number": OPENBAO_API_PORT},
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+            ],
+        },
+    }
+
+
+def build_vso_helm_values() -> dict[str, Any]:
+    """Build Helm values for Vault Secrets Operator (VSO) on control-plane nodes."""
+    return {
+        "controller": {
+            "nodeSelector": dict(CONTROL_PLANE_NODE_SELECTOR),
+            "tolerations": [dict(t) for t in CONTROL_PLANE_TOLERATIONS],
+            "manager": {
+                "clientCache": {
+                    "persistenceModel": "direct-unencrypted",
+                }
+            },
+        },
+        "defaultVaultConnection": {
+            "enabled": False,
+        },
+        "defaultAuthMethod": {
+            "enabled": False,
+            "allowedNamespaces": list(VSO_ALLOWED_NAMESPACES),
+        },
+    }
+
+
+def build_default_vault_connection_manifest(
+    *,
+    address: str = OPENBAO_ACTIVE_SERVICE_URL,
+) -> dict[str, Any]:
+    """Build the default VSO `VaultConnection` CRD pointing to OpenBao active."""
+    return {
+        "apiVersion": "secrets.hashicorp.com/v1beta1",
+        "kind": "VaultConnection",
+        "metadata": {
+            "name": "default",
+            "namespace": OPENBAO_NAMESPACE,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        "spec": {
+            "address": address,
+            "skipTLSVerify": False,
+        },
+    }
+
+
+def build_raft_backup_cronjob_manifest(
+    *,
+    r2_endpoint: str,
+    snapshot_s3_uri: str,
+    schedule: str = OPENBAO_BACKUP_SCHEDULE,
+    openbao_address: str = OPENBAO_ACTIVE_SERVICE_URL,
+    service_account_name: str = OPENBAO_BACKUP_SERVICE_ACCOUNT,
+    r2_secret_name: str = OPENBAO_BACKUP_R2_SECRET_NAME,
+) -> dict[str, Any]:
+    """Build the OpenBao Raft snapshot CronJob using the caller's cron schedule.
+
+    Separates snapshot capture (initContainer authenticated via K8s SA JWT to the
+    least-privilege `snapshot-backup` role) from S3 upload (main container holding
+    narrow write credentials) so neither container sees the other's credentials.
+    """
+    snapshot_script = (
+        "set -euo pipefail\n"
+        'JWT="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)"\n'
+        f'BAO_TOKEN="$(bao write -field=token auth/kubernetes/login role={OPENBAO_BACKUP_ROLE} jwt="$JWT")"\n'
+        "export BAO_TOKEN\n"
+        'STAMP="$(date -u +%Y%m%dT%H%M%SZ)"\n'
+        'bao operator raft snapshot save "/snapshots/openbao-raft-${STAMP}.snap"\n'
+    )
+    upload_script = (
+        "set -euo pipefail\n" f'aws s3 cp /snapshots/ "{snapshot_s3_uri}" --recursive --endpoint-url "$R2_ENDPOINT"\n'
+    )
+    restricted_security_context = {
+        "runAsNonRoot": True,
+        "allowPrivilegeEscalation": False,
+        "readOnlyRootFilesystem": True,
+        "capabilities": {"drop": ["ALL"]},
+    }
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "CronJob",
+        "metadata": {
+            "name": "openbao-raft-snapshot",
+            "namespace": OPENBAO_NAMESPACE,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        "spec": {
+            "schedule": schedule,
+            "concurrencyPolicy": "Forbid",
+            "successfulJobsHistoryLimit": 3,
+            "failedJobsHistoryLimit": 3,
+            "jobTemplate": {
+                "spec": {
+                    "backoffLimit": 2,
+                    "template": {
+                        "metadata": {
+                            "labels": {
+                                "app.kubernetes.io/name": "openbao-raft-snapshot",
+                                PLANE_LABEL_KEY: PLANE_LABEL_VALUE,
+                            }
+                        },
+                        "spec": {
+                            "serviceAccountName": service_account_name,
+                            "automountServiceAccountToken": True,
+                            "restartPolicy": "OnFailure",
+                            "nodeSelector": dict(CONTROL_PLANE_NODE_SELECTOR),
+                            "tolerations": [dict(t) for t in CONTROL_PLANE_TOLERATIONS],
+                            "volumes": [{"name": "snapshots", "emptyDir": {}}],
+                            "initContainers": [
+                                {
+                                    "name": "take-snapshot",
+                                    "image": OPENBAO_CLI_IMAGE,
+                                    "command": ["sh", "-c", snapshot_script],
+                                    "env": [
+                                        {"name": "BAO_ADDR", "value": openbao_address},
+                                    ],
+                                    "volumeMounts": [{"name": "snapshots", "mountPath": "/snapshots"}],
+                                    "securityContext": dict(restricted_security_context),
+                                }
+                            ],
+                            "containers": [
+                                {
+                                    "name": "upload-snapshot",
+                                    "image": AWS_CLI_IMAGE,
+                                    "command": ["sh", "-c", upload_script],
+                                    "env": [
+                                        {"name": "R2_ENDPOINT", "value": r2_endpoint},
+                                        {"name": "AWS_DEFAULT_REGION", "value": "auto"},
+                                        {"name": "AWS_EC2_METADATA_DISABLED", "value": "true"},
+                                        {
+                                            "name": "AWS_ACCESS_KEY_ID",
+                                            "valueFrom": {
+                                                "secretKeyRef": {
+                                                    "name": r2_secret_name,
+                                                    "key": "access_key_id",
+                                                }
+                                            },
+                                        },
+                                        {
+                                            "name": "AWS_SECRET_ACCESS_KEY",
+                                            "valueFrom": {
+                                                "secretKeyRef": {
+                                                    "name": r2_secret_name,
+                                                    "key": "secret_access_key",
+                                                }
+                                            },
+                                        },
+                                    ],
+                                    "volumeMounts": [{"name": "snapshots", "mountPath": "/snapshots", "readOnly": True}],
+                                    "securityContext": dict(restricted_security_context),
+                                }
+                            ],
+                        },
+                    },
+                }
+            },
+        },
+    }
+
+
+class OpenBaoStack(pulumi.ComponentResource):
+    """OpenBao 3-node HA Raft cluster, Traefik Ingress, VSO, and R2 backup CronJob."""
+
+    def __init__(
+        self,
+        name: str,
+        args: OpenBaoStackArgs,
+        *,
+        k8s_provider: pulumi.ProviderResource,
+        opts: pulumi.ResourceOptions | None = None,
+    ) -> None:
+        super().__init__("marin:control-plane:OpenBaoStack", name, None, opts)
+
+        base_deps: list[pulumi.Resource] = []
+        if args.namespace_dependency is not None:
+            base_deps.append(args.namespace_dependency)
+        if args.nodepool_dependency is not None:
+            base_deps.append(args.nodepool_dependency)
+
+        def child_opts(*, depends_on: list[pulumi.Resource] | None = None) -> pulumi.ResourceOptions:
+            return pulumi.ResourceOptions(
+                parent=self,
+                provider=k8s_provider,
+                depends_on=depends_on,
+            )
+
+        self.openbao_release = k8s.helm.v3.Release(
+            "openbao",
+            name=OPENBAO_RELEASE_NAME,
+            chart=OPENBAO_CHART_NAME,
+            version=OPENBAO_CHART_VERSION,
+            namespace=OPENBAO_NAMESPACE,
+            create_namespace=False,
+            repository_opts=k8s.helm.v3.RepositoryOptsArgs(repo=OPENBAO_CHART_REPO),
+            values=build_openbao_helm_values(replicas=args.replicas, storage_size=args.storage_size),
+            opts=child_opts(depends_on=base_deps or None),
+        )
+
+        ingress_manifest = build_openbao_ingress_manifest(
+            host=args.public_host,
+            ingress_class=args.ingress_class,
+            cluster_issuer=args.cluster_issuer,
+        )
+        self.ingress = k8s.networking.v1.Ingress(
+            "openbao-ingress",
+            metadata=ingress_manifest["metadata"],
+            spec=ingress_manifest["spec"],
+            opts=child_opts(depends_on=[self.openbao_release]),
+        )
+
+        self.vso_release = k8s.helm.v3.Release(
+            "vault-secrets-operator",
+            name=VSO_RELEASE_NAME,
+            chart=VSO_CHART_NAME,
+            version=VSO_CHART_VERSION,
+            namespace=OPENBAO_NAMESPACE,
+            create_namespace=False,
+            repository_opts=k8s.helm.v3.RepositoryOptsArgs(repo=VSO_CHART_REPO),
+            values=build_vso_helm_values(),
+            opts=child_opts(depends_on=[self.openbao_release]),
+        )
+
+        connection_manifest = build_default_vault_connection_manifest()
+        self.default_vault_connection = k8s.apiextensions.CustomResource(
+            "default-vault-connection",
+            api_version=connection_manifest["apiVersion"],
+            kind=connection_manifest["kind"],
+            metadata=connection_manifest["metadata"],
+            spec=connection_manifest["spec"],
+            opts=child_opts(depends_on=[self.vso_release]),
+        )
+
+        self.backup_service_account = k8s.core.v1.ServiceAccount(
+            "openbao-backup-sa",
+            metadata={
+                "name": OPENBAO_BACKUP_SERVICE_ACCOUNT,
+                "namespace": OPENBAO_NAMESPACE,
+                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            },
+            automount_service_account_token=True,
+            opts=child_opts(depends_on=base_deps or None),
+        )
+
+        cronjob_manifest = build_raft_backup_cronjob_manifest(
+            r2_endpoint=args.r2_endpoint,
+            snapshot_s3_uri=args.snapshot_s3_uri,
+            schedule=args.backup_schedule,
+        )
+        self.backup_cronjob = k8s.batch.v1.CronJob(
+            "openbao-raft-snapshot",
+            metadata=cronjob_manifest["metadata"],
+            spec=cronjob_manifest["spec"],
+            opts=child_opts(depends_on=[self.openbao_release, self.backup_service_account]),
+        )
+
+        self.register_outputs(
+            {
+                "openbaoAddress": OPENBAO_ACTIVE_SERVICE_URL,
+                "openbaoPublicUrl": f"https://{args.public_host}",
+                "openbaoHelmVersion": OPENBAO_CHART_VERSION,
+                "vsoHelmVersion": VSO_CHART_VERSION,
+                "raftBackupBucketPath": args.snapshot_s3_uri,
+            }
+        )

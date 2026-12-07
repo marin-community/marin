@@ -45,12 +45,26 @@ pub const DEFAULT_PROXY_TIMEOUT_SECONDS: u64 = 120;
 pub const PROXY_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
 pub use auth::NativeAuthConfig;
-use auth::{CacheStats, NativeVerifier, VerifyOutcome, IAP_ASSERTION_HEADER};
+use auth::{
+    CacheStats, NativeVerifier, VerifyOutcome, CF_ACCESS_ASSERTION_HEADER, IAP_ASSERTION_HEADER,
+};
 pub use metrics::{ProxyMetricSeries, ProxyMetricsSnapshot, RpcMetricSeries, RpcMetricsSnapshot};
 use metrics::{ProxyMetrics, ProxyRequestTimer, RpcMetrics, RpcRequestTimer};
 
 const MAX_DECISION_BODY_BYTES: usize = 64 * 1024;
 const PROXY_PATH_PREFIX: &str = "/proxy/";
+const LOG_SERVER_ENDPOINT_NAME: &str = "/system/log-server";
+// Non-admin callers proxying to /system/log-server get read-only Finelog access
+// (the web SPA, health/introspection GETs, and read-only ConnectRPC queries).
+const LOG_SERVER_READ_ONLY_POST_PATHS: &[&str] = &[
+    "finelog.logging.LogService/FetchLogs",
+    "iris.logging.LogService/FetchLogs",
+    "finelog.stats.StatsService/Query",
+    "finelog.stats.StatsService/ListNamespaces",
+    "finelog.stats.StatsService/GetTableSchema",
+    "finelog.stats.StatsService/GetTableStatus",
+    "finelog.stats.StatsService/ListRelayStatus",
+];
 const REGISTRY_LOCK_POISONED: &str = "native proxy registry lock is poisoned";
 const RPC_METRICS_LOCK_POISONED: &str = "native proxy RPC metrics lock is poisoned";
 const PROXY_METRICS_LOCK_POISONED: &str = "native proxy transport metrics lock is poisoned";
@@ -410,6 +424,7 @@ enum FederationDirection {
     Inbound,
     Outbound,
     Relay,
+    LogServer,
 }
 
 #[derive(Serialize)]
@@ -640,6 +655,7 @@ fn prepare_proxy_request(
     headers.remove(header::AUTHORIZATION);
     headers.remove(header::COOKIE);
     headers.remove(IAP_ASSERTION_HEADER);
+    headers.remove(CF_ACCESS_ASSERTION_HEADER);
     headers.remove(header::HOST);
     remove_internal_headers(headers);
 
@@ -723,6 +739,7 @@ fn prepare_controller_request(headers: &mut HeaderMap, handoff: ControllerHandof
     headers.remove(header::AUTHORIZATION);
     headers.remove(header::COOKIE);
     headers.remove(IAP_ASSERTION_HEADER);
+    headers.remove(CF_ACCESS_ASSERTION_HEADER);
     headers.remove(header::HOST);
     remove_internal_headers(headers);
     headers.insert(DECISION_SECRET_HEADER, handoff.secret);
@@ -1044,7 +1061,22 @@ fn local_proxy_decision(
     })
 }
 
+fn is_log_server_read_only_allowed(method: &Method, sub_path: &str) -> bool {
+    let normalized = sub_path.trim_start_matches('/');
+    if normalized == "debug" || normalized.starts_with("debug/") {
+        return false;
+    }
+    if method == Method::GET || method == Method::HEAD {
+        return true;
+    }
+    if method == Method::POST {
+        return LOG_SERVER_READ_ONLY_POST_PATHS.contains(&normalized);
+    }
+    false
+}
+
 fn mapping_decision(
+    method: &Method,
     route: ProxyRoute,
     mapping: EndpointMapping,
     identity: auth::VerifiedIdentity,
@@ -1095,6 +1127,33 @@ fn mapping_decision(
             peer_id,
             query,
             None,
+        );
+    }
+    if mapping.name == LOG_SERVER_ENDPOINT_NAME {
+        if identity.role != auth::ADMIN_ROLE
+            && !is_log_server_read_only_allowed(method, &route.sub_path)
+        {
+            return NativeDecision::Response(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "log server proxy is read-only",
+            )));
+        }
+        let local_upstream = match endpoint_uri(&mapping.address, &route.sub_path, query) {
+            Ok(upstream) => Some(upstream.to_string()),
+            Err(error) => {
+                return NativeDecision::Response(Box::new(error_response(
+                    StatusCode::BAD_GATEWAY,
+                    &error,
+                )))
+            }
+        };
+        return federation_decision(
+            FederationDirection::LogServer,
+            route,
+            mapping,
+            String::new(),
+            query,
+            local_upstream,
         );
     }
     local_proxy_decision(route, mapping, query)
@@ -1161,7 +1220,7 @@ async fn native_decision(
             &format!("No endpoint '{}'", route.encoded_name),
         )));
     };
-    mapping_decision(route, mapping, identity, request_uri.query())
+    mapping_decision(request_method, route, mapping, identity, request_uri.query())
 }
 
 async fn send(
@@ -1525,5 +1584,53 @@ mod tests {
             .unwrap_err();
         assert_eq!(control.stats().unwrap().registry_generation, 1);
         assert_eq!(control.resolve("a").unwrap().unwrap().name, "/a");
+    }
+
+    #[test]
+    fn log_server_read_only_policy_allows_reads_and_blocks_writes_and_debug() {
+        assert!(is_log_server_read_only_allowed(&Method::GET, ""));
+        assert!(is_log_server_read_only_allowed(&Method::GET, "health"));
+        assert!(is_log_server_read_only_allowed(&Method::GET, "api/server"));
+        assert!(is_log_server_read_only_allowed(
+            &Method::POST,
+            "finelog.logging.LogService/FetchLogs"
+        ));
+        assert!(is_log_server_read_only_allowed(
+            &Method::POST,
+            "finelog.stats.StatsService/Query"
+        ));
+        assert!(is_log_server_read_only_allowed(
+            &Method::POST,
+            "finelog.stats.StatsService/ListNamespaces"
+        ));
+
+        assert!(!is_log_server_read_only_allowed(
+            &Method::POST,
+            "finelog.logging.LogService/PushLogs"
+        ));
+        assert!(!is_log_server_read_only_allowed(
+            &Method::POST,
+            "finelog.stats.StatsService/WriteRows"
+        ));
+        assert!(!is_log_server_read_only_allowed(
+            &Method::POST,
+            "finelog.stats.StatsService/RegisterTable"
+        ));
+        assert!(!is_log_server_read_only_allowed(
+            &Method::POST,
+            "finelog.stats.StatsService/DropTable"
+        ));
+        assert!(!is_log_server_read_only_allowed(
+            &Method::POST,
+            "v1/telemetry"
+        ));
+        assert!(!is_log_server_read_only_allowed(
+            &Method::GET,
+            "debug/segments"
+        ));
+        assert!(!is_log_server_read_only_allowed(
+            &Method::DELETE,
+            "api/server"
+        ));
     }
 }

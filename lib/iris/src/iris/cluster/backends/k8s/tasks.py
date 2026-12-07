@@ -15,7 +15,7 @@ import re
 import shlex
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -160,7 +160,7 @@ from iris.time_proto import timestamp_to_proto
 
 logger = logging.getLogger(__name__)
 
-COREWEAVE_ACCESS_KEYS_URL = "https://console.coreweave.com/object-storage/access-keys"
+# Submitter credentials are provisioned automatically via OpenBao OIDC -> CoreWeave WIF.
 
 _ARM64_ARCHITECTURES = frozenset({b"aarch64", b"arm64"})
 
@@ -202,18 +202,6 @@ _PRIVILEGED_GPU_SETUP = r"""iris_set_cuda_devices() {
     export CUDA_DEVICE_ORDER=PCI_BUS_ID
     export CUDA_VISIBLE_DEVICES="${visible[*]}"
 }"""
-
-
-def validate_coreweave_credentials(env: Mapping[str, str]) -> str | None:
-    """Check the submitted storage keys and explain how to supply missing credentials."""
-    missing = [name for name in COREWEAVE_SECRET_NAMES if not env.get(name)]
-    if not missing:
-        return None
-    return (
-        f"CoreWeave jobs require your own object-storage credentials. Missing: {', '.join(missing)}. "
-        f"Create an access key at {COREWEAVE_ACCESS_KEYS_URL}, "
-        "then export CW_KEY_ID and CW_KEY_SECRET before submitting, or supply both in EnvironmentSpec.secrets."
-    )
 
 
 class PodManifestError(ValueError):
@@ -652,7 +640,6 @@ class PodConfig:
     controller_address: str | None = None
     managed_label: str = ""
     task_env: dict[str, str] = field(default_factory=dict)
-    require_coreweave_credentials: bool = False
     task_outputs: TaskOutputPolicy | None = None
     # Kueue LocalQueue for coscheduled gang admission. Coscheduled jobs REQUIRE
     # this: dispatching one with no LocalQueue configured raises (Kueue or
@@ -1055,10 +1042,6 @@ def _build_pod_manifest(
     )
     cluster_env = config.task_env if isolation.include_cluster_env else {}
     job_secrets = task_secret_values(run_req.environment)
-    if config.require_coreweave_credentials and isolation.include_cluster_env:
-        storage_error = validate_coreweave_credentials(job_secrets)
-        if storage_error:
-            raise PodManifestError(storage_error)
     job_env = dict(run_req.environment.env_vars)
     combined = {**cluster_env, **job_env, **iris_env}
     # Location comes from the dispatch backend, never from inherited or user env.
@@ -2771,9 +2754,7 @@ class K8sTaskProvider:
                 )
             except ValueError as error:
                 return str(error)
-        if not self.pods.require_coreweave_credentials or request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
-            return None
-        return validate_coreweave_credentials(task_secret_values(request.environment))
+        return None
 
     def egress_allowlist_mode(self, request: controller_pb2.Controller.LaunchJobRequest) -> EgressAllowlistMode:
         allowlist = self.pods.egress_allowlist

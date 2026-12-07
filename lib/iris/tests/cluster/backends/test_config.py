@@ -26,6 +26,7 @@ from iris.cluster.config import (
     KueueConfig,
     LocalSliceConfig,
     ManualSliceConfig,
+    PeerConfig,
     PlatformConfig,
     ScaleGroupConfig,
     ScaleGroupResources,
@@ -42,7 +43,7 @@ from iris.cluster.config import (
 from iris.cluster.constraints import WellKnownAttribute
 from iris.cluster.controller.auth import ControllerAuth
 from iris.cluster.controller.autoscaler.factory import create_autoscaler
-from iris.cluster.controller.backend import dashboard_backend_descriptor
+from iris.cluster.controller.backend import JobFeasibilityRequest, dashboard_backend_descriptor
 from iris.cluster.controller.log_stack import build_log_stack
 from iris.cluster.platforms.factory import create_provider_bundle
 from iris.cluster.platforms.gcp.service import KNOWN_GCP_ZONES
@@ -1869,6 +1870,24 @@ def test_coreweave_worker_provider_rejected():
     )
     with pytest.raises(ValueError, match="does not support worker_provider"):
         validate_config(config)
+
+
+def test_coreweave_pure_federation_hub_allows_empty_worker_provider():
+    """A CoreWeave pure federation hub (peers set, no scale_groups) may use worker_provider: {}."""
+    config = IrisClusterConfig(
+        name="marin",
+        platform=PlatformConfig(coreweave=CoreweavePlatformConfig(region="US-EAST-02A", namespace="iris-hub")),
+        worker_provider=WorkerProviderConfig(),
+        defaults=DefaultsConfig(worker=WorkerConfig(docker_image="ghcr.io/marin-community/iris-worker:latest")),
+        peers={"cw-us-east-02a": PeerConfig(controller_address="https://iris-cw-us-east-02a.oa.dev")},
+    )
+    validate_config(config)
+    backend = make_task_backend(
+        config,
+        descriptor=k8s_backend_descriptor(),
+        local_scheduling_enabled=False,
+    )
+    assert backend.job_feasibility(JobFeasibilityRequest(constraints=(), replicas=1, resources=None)) is not None
 
 
 def _accel_scale_group(device_type: AcceleratorType, device_variant: str = "") -> ScaleGroupConfig:

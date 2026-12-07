@@ -1,0 +1,136 @@
+# CoreWeave-hosted Iris production hub (cluster identity: marin).
+#
+# Runs as a pure federation hub on dedicated control-plane nodes in US-EAST-02A
+# (namespace `iris-hub`) fronted by Cloudflare Access at https://iris.oa.dev.
+# Local GCP TPU pools are intentionally omitted until an `iris-gcp` leaf is added.
+name: marin
+
+finelog:
+  config: marin-cw
+dashboard_url: https://iris.oa.dev
+endpoints:
+  /system/zephyr-history:
+    uri: https://marina.oa.dev/zephyr/
+
+platform:
+  label_prefix: marin-hub
+  coreweave:
+    region: US-EAST-02A
+    namespace: iris-hub
+    kubeconfig_path: ~/.kube/coreweave-iris
+    kube_context: marin-gpu_US-EAST-02A
+    object_storage_endpoint: http://cwlota.com
+    external_object_storage_endpoint: https://cwobject.com
+
+storage:
+  remote_state_dir: s3://marin-us-east-02a/iris/marin-hub/state
+  local_state_dir: /mnt/local/iris-hub-state
+
+# Request auth: Cloudflare Access authenticates external users and service tokens;
+# trusted_cidrs is loopback-only (kubectl port-forward), never RFC1918 cluster IPs.
+auth:
+  principal_directory:
+    - file:/run/rigging/secrets/IRIS_PRINCIPAL_DIRECTORY
+  signing_key:
+    - file:/run/rigging/secrets/IRIS_SIGNING_KEY
+  cf_access:
+    url: https://iris.oa.dev
+    team_domain: openathena-ai-pages.cloudflareaccess.com
+    audience: c66b005cee2c1916bd78b0cf0576c552beb3b6f4eb53ab401c4d6e88bdfcd91c
+    allowed_domains: [openathena.ai]
+    domain_role: user
+    service_tokens:
+      # iris-ci (GitHub Actions)
+      "b0e517057fc3832af4f804ee2c1e0c2f.access": user
+      # iris-grafana (read-only dashboard bridge)
+      "852955793d8c6ddb3704dde1aff513eb.access": dashboard
+      # iris-loom (Loom interactive/automation sessions)
+      "548b213e2ae61e866b9af6707e16539f.access": user
+  storage_credentials_broker:
+    openbao_addr: http://openbao-active.openbao.svc.cluster.local:8200
+    k8s_auth_mount: kubernetes
+    k8s_auth_role: iris-hub
+    cw_object_endpoint: https://api.coreweave.com
+    cw_org_id: "208261"
+    default_oidc_role: cw-task-user
+    user_oidc_roles:
+      belay: cw-task-belay
+      loom: cw-task-belay
+    ttl_seconds: 43200
+  trusted_cidrs: [127.0.0.1/32, "::1/128"]
+
+budget_peers: [cw-rno2a, cw-us-east-02a, cw-us-east-08a]
+
+peers:
+  cw-rno2a:
+    controller_address: https://iris-cw-rno2a.oa.dev
+  cw-us-east-02a:
+    controller_address: https://iris-cw-us-east-02a.oa.dev
+  cw-us-east-08a:
+    controller_address: https://iris-cw-us-east-08a.oa.dev
+
+# Pure federation hub: empty worker_provider advertises zero local capacity so
+# jobs always route to federated peers instead of trying to run in iris-hub.
+worker_provider: {}
+
+controller:
+  image: ghcr.io/marin-community/iris-controller:latest
+  checkpoint_interval_seconds: 600
+  coreweave:
+    port: 10000
+    service_name: iris-hub-controller-svc
+    storage_credentials_ref:
+      - file:/run/rigging/secrets/IRIS_STORAGE_CREDENTIALS
+    node_selector:
+      marin.oa.dev/control-plane: "true"
+    tolerations:
+      - key: marin.oa.dev/control-plane
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
+
+defaults:
+  autoscaler:
+    evaluation_interval:
+      milliseconds: 10000
+    scale_up_delay:
+      milliseconds: 60000
+    scale_down_delay:
+      milliseconds: 300000
+  worker:
+    docker_image: ghcr.io/marin-community/iris-worker:latest
+    default_task_image: ghcr.io/marin-community/iris-task:latest
+    port: 10001
+    runtime: kubernetes
+
+# User budget tiers carried over from marin.yaml so budget_peers enforcement
+# remains identical on cutover.
+user_budgets:
+  - user_ids: [runner, power, dlwh, rav, romain, held, larry, wmoss]
+    budget_limit: 75000
+    max_band: PRIORITY_BAND_PRODUCTION
+  - user_ids:
+      - ruili
+      - quevedo
+      - pc0618
+      - konwoo
+      - ahmedah
+      - ahmed
+      - rohith
+      - tim
+      - eczech
+      - tonyhlee
+      - kevin
+      - calvinxu
+      - moojink
+      - michaelryan
+      - kaiyue
+      - ryan
+      - marinazh
+      - benjaminfeuer
+      - morrisy
+      - loom
+      - karan
+      - chrismcconnell
+    budget_limit: 75000
+    max_band: PRIORITY_BAND_INTERACTIVE

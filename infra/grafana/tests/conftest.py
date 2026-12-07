@@ -6,7 +6,7 @@
 import re
 
 import httpx
-from config import BridgeConfig, K8sClusterTarget
+from config import CLUSTERS, BridgeConfig, K8sClusterTarget
 from finelog.errors import StatsError
 from k8s_source import K8sSource
 
@@ -46,6 +46,9 @@ def bridge_config(cache_ttl: float = 20.0) -> BridgeConfig:
         github_app_credentials=None,
         cw_read_token=None,
         loom_alerts=None,
+        clusters=CLUSTERS,
+        cf_access_credentials=None,
+        finelog_auth=None,
     )
 
 

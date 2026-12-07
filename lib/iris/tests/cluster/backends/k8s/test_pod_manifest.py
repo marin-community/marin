@@ -218,7 +218,7 @@ def test_task_output_policy_adds_uploader_and_dedicated_volume() -> None:
     request.environment.secrets.update({"CW_KEY_ID": "user-key", "CW_KEY_SECRET": "user-secret"})
     manifest = _build_pod_manifest(
         request,
-        pod_config(logship_image="iris-controller", task_outputs=TaskOutputPolicy(), require_coreweave_credentials=True),
+        pod_config(logship_image="iris-controller", task_outputs=TaskOutputPolicy()),
     )
 
     uploader = next(container for container in manifest["spec"]["containers"] if container["name"] == "output-uploader")
@@ -1227,7 +1227,6 @@ def test_sandbox_pod_carries_nothing_from_the_cluster(egress, label):
         controller_address="http://ctrl:8080",
         task_env={"MARIN_PREFIX": "s3://bucket/prefix"},
         task_outputs=TaskOutputPolicy(),
-        require_coreweave_credentials=True,
         service_account="iris-task",
         host_network=True,
     )
@@ -2172,12 +2171,6 @@ def test_pod_manifest_floors_an_unset_band_at_interactive():
     req = make_run_req("/test-job/0", priority=job_pb2.PRIORITY_BAND_INHERIT)
     manifest = _build_pod_manifest(req, pod_config())
     assert manifest["spec"]["priorityClassName"] == "iris-interactive"
-
-
-def test_coreweave_retry_without_stored_keys_is_rejected() -> None:
-    request = make_run_req("/user/queued-before-upgrade/0", attempt_id=1)
-    update = _rejected_dispatch(request, pod_config(require_coreweave_credentials=True))
-    assert "https://console.coreweave.com/object-storage/access-keys" in update.error
 
 
 @pytest.mark.parametrize("disk_bytes", [512 * 1024**2, 2305 * 1024**2])

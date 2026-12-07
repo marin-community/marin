@@ -20,6 +20,9 @@ const IAP_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const ADMIN_ROLE: &str = "admin";
 pub(crate) const IAP_ASSERTION_HEADER: HeaderName =
     HeaderName::from_static("x-goog-iap-jwt-assertion");
+pub(crate) const CF_ACCESS_ASSERTION_HEADER: HeaderName =
+    HeaderName::from_static("cf-access-jwt-assertion");
+const CF_ACCESS_COOKIE_NAME: &str = "CF_Authorization";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +51,18 @@ pub struct NativeAuthConfig {
     pub iap_issuer: String,
     #[serde(default)]
     pub iap_audience: Option<String>,
+    #[serde(default)]
+    pub cf_access_team_domain: Option<String>,
+    #[serde(default)]
+    pub cf_access_audience: Option<String>,
+    #[serde(default)]
+    pub cf_access_allowed_domains: Vec<String>,
+    #[serde(default = "default_user_role")]
+    pub cf_access_domain_role: String,
+    #[serde(default)]
+    pub cf_access_service_tokens: HashMap<String, String>,
+    #[serde(default)]
+    pub cf_access_unprovisioned_role: Option<String>,
     #[serde(default)]
     pub federation_keys: HashMap<String, String>,
     #[serde(default)]
@@ -92,6 +107,7 @@ pub struct NativeVerifier {
     keys: Vec<(Option<String>, DecodingKey)>,
     federation_keys: Vec<(String, DecodingKey)>,
     iap: Option<IapVerifier>,
+    cf_access: Option<CfAccessVerifier>,
     cache: Cache<[u8; 32], VerifiedIdentity>,
     stats: Arc<CacheStats>,
     trusted_networks: Vec<IpNet>,
@@ -140,6 +156,15 @@ struct IapClaims {
     _iss: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct CfAccessClaims {
+    exp: u64,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    common_name: Option<String>,
+}
+
 fn default_user_role() -> String {
     "user".to_string()
 }
@@ -156,6 +181,20 @@ struct IapVerifier {
     admin_users: Vec<String>,
     user_roles: HashMap<String, String>,
     default_user_role: String,
+    client: reqwest::Client,
+    cache: Mutex<IapKeyCache>,
+}
+
+struct CfAccessVerifier {
+    audience: String,
+    certs_url: String,
+    issuer: String,
+    allowed_domains: Vec<String>,
+    domain_role: String,
+    service_tokens: HashMap<String, String>,
+    unprovisioned_role: Option<String>,
+    admin_users: Vec<String>,
+    user_roles: HashMap<String, String>,
     client: reqwest::Client,
     cache: Mutex<IapKeyCache>,
 }
@@ -203,11 +242,28 @@ impl NativeVerifier {
                 )
             })
             .transpose()?;
+        let cf_access = match (
+            config.cf_access_team_domain.as_ref(),
+            config.cf_access_audience.as_ref(),
+        ) {
+            (Some(team_domain), Some(audience)) => Some(CfAccessVerifier::new(
+                team_domain.clone(),
+                audience.clone(),
+                config.cf_access_allowed_domains.clone(),
+                config.cf_access_domain_role.clone(),
+                config.cf_access_service_tokens.clone(),
+                config.cf_access_unprovisioned_role.clone(),
+                config.admin_users.clone(),
+                config.user_roles.clone(),
+            )?),
+            _ => None,
+        };
         Ok(Self {
             config,
             keys,
             federation_keys,
             iap,
+            cf_access,
             cache,
             stats,
             trusted_networks,
@@ -248,6 +304,27 @@ impl NativeVerifier {
             let verified = match &self.iap {
                 Some(iap) => iap.verify(assertion, self.config.leeway_seconds).await,
                 None => Err("IAP assertion verification is not configured".to_string()),
+            };
+            return self.cache_result(key, verified);
+        }
+        let cf_assertion = headers
+            .get(&CF_ACCESS_ASSERTION_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+            .or_else(|| {
+                self.cf_access
+                    .as_ref()
+                    .and_then(|_| session_cookie(headers, CF_ACCESS_COOKIE_NAME))
+            });
+        if let Some(assertion) = cf_assertion {
+            let key = *blake3::hash(assertion.as_bytes()).as_bytes();
+            if let Some(identity) = self.cached_identity(&key) {
+                return VerifyOutcome::Verified(identity);
+            }
+            self.stats.misses.fetch_add(1, Ordering::Relaxed);
+            let verified = match &self.cf_access {
+                Some(cf) => cf.verify(&assertion, self.config.leeway_seconds).await,
+                None => Err("CF Access assertion verification is not configured".to_string()),
             };
             return self.cache_result(key, verified);
         }
@@ -533,6 +610,166 @@ impl IapVerifier {
             federation_peer: None,
             expires_at: claims.exp,
         })
+    }
+}
+
+impl CfAccessVerifier {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        team_domain: String,
+        audience: String,
+        allowed_domains: Vec<String>,
+        domain_role: String,
+        service_tokens: HashMap<String, String>,
+        unprovisioned_role: Option<String>,
+        admin_users: Vec<String>,
+        user_roles: HashMap<String, String>,
+    ) -> Result<Self, String> {
+        let normalized_domain = team_domain
+            .trim()
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .to_string();
+        if normalized_domain.is_empty() || audience.is_empty() {
+            return Err("CF Access team_domain and audience must not be empty".to_string());
+        }
+        let issuer = format!("https://{normalized_domain}");
+        let certs_url = format!("{issuer}/cdn-cgi/access/certs");
+        let normalized_domains = allowed_domains
+            .into_iter()
+            .map(|d| d.trim().to_ascii_lowercase().trim_start_matches('@').to_string())
+            .filter(|d| !d.is_empty())
+            .collect();
+        let client = reqwest::Client::builder()
+            .timeout(IAP_FETCH_TIMEOUT)
+            .build()
+            .map_err(|error| format!("failed to build CF Access key client: {error}"))?;
+        Ok(Self {
+            audience,
+            certs_url,
+            issuer,
+            allowed_domains: normalized_domains,
+            domain_role,
+            service_tokens,
+            unprovisioned_role,
+            admin_users,
+            user_roles,
+            client,
+            cache: Mutex::new(IapKeyCache {
+                expires_at: Instant::now(),
+                keys: HashMap::new(),
+            }),
+        })
+    }
+
+    async fn fetch_keys(&self) -> Result<HashMap<String, DecodingKey>, String> {
+        let jwk_set = self
+            .client
+            .get(&self.certs_url)
+            .send()
+            .await
+            .map_err(|error| format!("failed to fetch CF Access JWKS: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("CF Access JWKS endpoint failed: {error}"))?
+            .json::<JwkSet>()
+            .await
+            .map_err(|error| format!("invalid CF Access JWKS response: {error}"))?;
+        let mut keys = HashMap::new();
+        for jwk in &jwk_set.keys {
+            if let Some(kid) = &jwk.common.key_id {
+                let key = DecodingKey::from_jwk(jwk)
+                    .map_err(|error| format!("invalid CF Access JWK {kid:?}: {error}"))?;
+                keys.insert(kid.clone(), key);
+            }
+        }
+        Ok(keys)
+    }
+
+    async fn verify(&self, token: &str, leeway_seconds: u64) -> Result<VerifiedIdentity, String> {
+        let header = decode_header(token)
+            .map_err(|error| format!("invalid CF Access JWT header: {error}"))?;
+        if header.alg != Algorithm::RS256 {
+            return Err("CF Access JWT must use RS256".to_string());
+        }
+        let kid = header
+            .kid
+            .ok_or_else(|| "CF Access JWT has no key id".to_string())?;
+        let key = {
+            let mut cache = self.cache.lock().await;
+            if cache.expires_at <= Instant::now() || !cache.keys.contains_key(&kid) {
+                let keys = self.fetch_keys().await?;
+                cache.keys = keys;
+                cache.expires_at = Instant::now() + IAP_KEYS_TTL;
+            }
+            cache
+                .keys
+                .get(&kid)
+                .cloned()
+                .ok_or_else(|| format!("CF Access JWT key {kid:?} is unavailable"))?
+        };
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.set_audience(&[&self.audience]);
+        validation.set_issuer(&[&self.issuer]);
+        validation.leeway = leeway_seconds;
+        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+        let claims = decode::<CfAccessClaims>(token, &key, &validation)
+            .map_err(|error| format!("CF Access JWT verification failed: {error}"))?
+            .claims;
+
+        if let Some(raw_email) = claims.email.as_deref() {
+            let email = raw_email.trim().to_ascii_lowercase();
+            if !email.is_empty() {
+                let role = if let Some(role) = self.user_roles.get(&email) {
+                    Some(role.clone())
+                } else if self.admin_users.contains(&email) {
+                    Some(ADMIN_ROLE.to_string())
+                } else if email
+                    .rsplit_once('@')
+                    .is_some_and(|(_, domain)| self.allowed_domains.iter().any(|d| d == domain))
+                {
+                    Some(self.domain_role.clone())
+                } else {
+                    self.unprovisioned_role.clone()
+                };
+                let role = role.ok_or_else(|| "caller not authorized".to_string())?;
+                return Ok(VerifiedIdentity {
+                    user_id: email,
+                    role,
+                    audience: None,
+                    job_id: None,
+                    endpoint: None,
+                    federation_peer: None,
+                    expires_at: claims.exp,
+                });
+            }
+        }
+
+        if let Some(raw_cn) = claims.common_name.as_deref() {
+            let common_name = raw_cn.trim();
+            if !common_name.is_empty() {
+                let role = if let Some(role) = self.service_tokens.get(common_name) {
+                    Some(role.clone())
+                } else if let Some(role) = self.user_roles.get(common_name) {
+                    Some(role.clone())
+                } else if self.admin_users.iter().any(|u| u == common_name) {
+                    Some(ADMIN_ROLE.to_string())
+                } else {
+                    None
+                };
+                let role = role.ok_or_else(|| "service token not authorized".to_string())?;
+                return Ok(VerifiedIdentity {
+                    user_id: common_name.to_string(),
+                    role,
+                    audience: None,
+                    job_id: None,
+                    endpoint: None,
+                    federation_peer: None,
+                    expires_at: claims.exp,
+                });
+            }
+        }
+
+        Err("CF Access assertion missing email and common_name".to_string())
     }
 }
 

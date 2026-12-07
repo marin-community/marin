@@ -1,0 +1,14 @@
+name: marin-control-plane
+# Cloudflare R2 S3-compatible state backend (migrated off legacy gs://marin-iac-state).
+# Operators configure AWS_ENDPOINT_URL_S3 (or the s3:// query string), AWS_ACCESS_KEY_ID,
+# AWS_SECRET_ACCESS_KEY, and AWS_REGION=auto for R2 before running `pulumi preview` / `up`.
+# See infra/control-plane/README.md for exact R2 backend environment variables.
+backend:
+  url: s3://marin-iac-state
+runtime:
+  name: python
+  # Use the shared repo venv, which contains pulumi, pulumi-kubernetes, and pulumi-cloudflare.
+  # Run `uv sync --all-packages --extra deploy` before previewing or updating.
+  options:
+    virtualenv: ../../.venv
+description: CoreWeave control-plane substrate, OpenBao HA, VSO, and Cloudflare Zero Trust Access.
