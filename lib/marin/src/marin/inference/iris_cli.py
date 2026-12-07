@@ -325,6 +325,18 @@ def _prepared_direct_service(
     return replace(service, model=model, engine=engine)
 
 
+def _parse_tokenizer_spec(spec: str | None) -> tuple[str | None, str | None]:
+    """Split ``org/tokenizer@revision`` into its source and optional pinned revision."""
+    if spec is None:
+        return None, None
+    source, separator, revision = spec.rpartition("@")
+    if not separator:
+        return spec, None
+    if not source or not revision:
+        raise click.ClickException(f"--tokenizer {spec!r} must be 'org/tokenizer' or 'org/tokenizer@revision'.")
+    return source, revision
+
+
 def _resolve_chat_template(spec: str | None) -> str | None:
     if spec is None:
         return None
@@ -453,6 +465,14 @@ def _wait_and_report_endpoint(
 @click.option("--name", default=None, help="Iris job name (default: derived from the model).")
 @click.option("--endpoint-name", default=None, help="Endpoint name to register (default: /serve/<job-name>).")
 @click.option("--chat-template", default=None, help="Jinja chat template: local file path or http(s) URL.")
+@click.option(
+    "--tokenizer",
+    default=None,
+    metavar="ORG/TOKENIZER[@REVISION]",
+    help="Tokenizer to load instead of the weights directory: an HF repo id or workspace-relative directory, "
+    "optionally pinned with @revision. Use for exports that ship without tokenizer files; it also supplies "
+    "the tool chat template.",
+)
 @click.option(
     "--max-model-len",
     type=int,
@@ -603,6 +623,7 @@ def main(
     name: str | None,
     endpoint_name: str | None,
     chat_template: str | None,
+    tokenizer: str | None,
     max_model_len: int | None,
     max_num_batched_tokens: int,
     max_seqs: int,
@@ -674,6 +695,7 @@ def main(
         raise click.ClickException("Use --served-model-name, not --vllm-arg=--served-model-name.")
 
     extra_metric_families = load_vllm_metric_family_additions(vllm_metrics_config)
+    tokenizer_source, tokenizer_revision = _parse_tokenizer_spec(tokenizer)
 
     vllm_source_enum = VllmSource.MARIN_FORK if vllm_source == "marin-fork" else VllmSource.UPSTREAM
     plan = _resolve_serving_plan(
@@ -768,6 +790,8 @@ def main(
     model_config = ServedModelConfig(
         weights=model,
         api_model=served_model_name,
+        tokenizer=tokenizer_source,
+        tokenizer_revision=tokenizer_revision,
         dtype=dtype,
         max_model_len=max_model_len,
         tensor_parallel_size=tensor_parallel_size,
