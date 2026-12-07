@@ -13,6 +13,17 @@ runs:
     seed: 0
     variant: speedrun control
     control: true
+  seed0-t:
+    seed: 0
+    variant: X0302 sparse bigrams, update step picked on host
+    flags:
+    - --model-set
+    - bigram_sparse_rows=2097152
+    - --model-set
+    - bigram_sparse_host_update=true
+    - --num-steps
+    - '2954'
+    stage: time
 launched:
   control: uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n-muonc --size d512 --num-steps 3030 --seed 0
     --run-id belay-X0309-control --output-path tmp/ttl=30d/belay/runs/belay-X0309-control --submit --target-cluster cw-us-east-02a
