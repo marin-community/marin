@@ -97,11 +97,19 @@ def wandb_runs(rid: str, follow_predecessors: bool = True) -> list:
                 runs["/".join(r.path)] = r
         except Exception:  # noqa: BLE001
             pass
-    out = sorted(runs.values(), key=lambda r: r.created_at or "")
+    out = dedupe_copies(sorted(runs.values(), key=lambda r: r.created_at or ""))
     pred = predecessor(rid)
     if follow_predecessors and pred and pred != rid:
         out = wandb_runs(pred, True) + out
     return out
+
+
+def dedupe_copies(runs: list) -> list:
+    """Drop W&B copies (wandb_copy.py: same id or <id>-copy in marin-community/belay-wn) of a run that is also listed
+    from its source project, so a copied arm is not read twice."""
+    ids = {r.id for r in runs if "copied-from-understanding-sam" not in (r.tags or [])}
+    return [r for r in runs if "copied-from-understanding-sam" not in (r.tags or [])
+            or r.id.removesuffix("-copy") not in ids]
 
 
 def history(rid: str, keys: list[str], runs=None) -> dict[int, dict]:

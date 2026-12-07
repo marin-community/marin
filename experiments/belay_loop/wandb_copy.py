@@ -30,11 +30,17 @@ def conv(v):
     return None
 
 
+def source_filter(rid: str) -> dict:
+    """W&B filter for every source run of arm `rid`: loop runs are named "...-<rid>-..." and the d1536 harness's
+    "<rid>-d1536-..." (no leading dash), so the id may start the name."""
+    return {"display_name": {"$regex": f"(^|-){rid}-"}}
+
+
 def source_paths(rid: str) -> list[str]:
     import wandb
 
     api = wandb.Api(timeout=120)
-    runs = api.runs(SRC, filters={"display_name": {"$regex": f"-{rid}-"}})
+    runs = api.runs(SRC, filters=source_filter(rid))
     return [f"{SRC}/{r.id}" for r in runs]
 
 
