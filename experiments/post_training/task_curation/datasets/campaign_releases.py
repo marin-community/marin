@@ -1250,4 +1250,54 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="primeintellect-swe-lego-real-data-verified",
+                version="qc-drop-20261207",
+                repo="PrimeIntellect/SWE-Lego-Real-Data-Verified",
+                url=(
+                    "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
+                    "primeintellect-primeintellect-swe-lego-real-data-verified/"
+                    "f37e503b-3efc-4937-8900-7ddd8e6cc659/tasks.parquet"
+                ),
+                revision="sha256:35d8746f03f61e2d8e52b1249fcf517802bdfada0a0c2d2741a15117597894fc",
+                expected_rows=4301,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="PrimeIntellect/SWE-Lego-Real-Data-Verified",
+                upstream_name="PrimeIntellect/SWE-Lego-Real-Data-Verified",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.PRIME_INTELLECT,
+                upstream_url=(
+                    "https://huggingface.co/datasets/PrimeIntellect/SWE-Lego-Real-Data-Verified/"
+                    "tree/0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d"
+                ),
+                family="swe-repo",
+                tags=("language:python", "agentic", "multi-turn", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 Sample QC (zai-org/GLM-5.3-Flash, 100-task sample) after 1 qc-drop "
+                        "pass dropping 7 defective tasks from 4,308 to 4,301"
+                    ),
+                    reviewed=100,
+                    admitted=87,
+                    evidence_url=(
+                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
+                        "primeintellect-primeintellect-swe-lego-real-data-verified/sample/"
+                        "46a95a17-1667-4a20-8289-b265e813b309.parquet"
+                    ),
+                ),
+                notes=(
+                    "4,301 PrimeIntellect/SWE-Lego-Real-Data-Verified SWE tasks repaired by Atlas v2 "
+                    "qc-drop (4,308 -> 4,301 tasks; Sample QC converged to Good at 0.070 issue rate: "
+                    "87 good, 5 some_issues, 2 bad, 6 unknown; decontam NO ISSUES). Apache-2.0 "
+                    "license verified at hf://PrimeIntellect/SWE-Lego-Real-Data-Verified@"
+                    "0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d/LICENSE."
+                ),
+            ),
+        ),
     ]
