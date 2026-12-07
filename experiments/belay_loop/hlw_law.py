@@ -87,6 +87,11 @@ def schedule_sum(peak: float, steps: int) -> float:
 @functools.lru_cache(maxsize=None)
 def quantities(setting: str) -> dict:
     rung, d, batch, steps = SETTINGS[setting]
+    return _quantities(rung, d, batch, steps)
+
+
+@functools.lru_cache(maxsize=None)
+def _quantities(rung: str, d: int, batch: int, steps: int) -> dict:
     lr = adam_lr(d, batch, steps)
     sigma0 = 0.5 / math.sqrt(d) * TRUNC_STD
     k = math.sqrt(2 * (math.log(V) - H_REF)) / (sigma0 * math.sqrt(d))
@@ -134,6 +139,23 @@ def derived_passes() -> bool:
 def training_c(setting: str) -> float:
     """The c a law-c arm trains with: the derived law's if it passes its checks, else the fitted fallback's."""
     return derived_c(setting) if derived_passes() else fitted_c(setting)
+
+
+def training_c_at(setting: str, steps: int) -> float:
+    """``training_c`` for ``setting``'s width and batch at a horizon of ``steps`` updates (operator-optimizer,
+    2026-12-06: an equal-wall-clock arm runs fewer steps with the whole recipe refitted to them, and the recipe's
+    head constant is this closed form of the run's own summed Adam LR). The rule that picks derived vs fitted and the
+    fit itself stay on the five registered settings; at the setting's own steps this is ``training_c(setting)``."""
+    rung, d, batch, own = SETTINGS[setting]
+    if int(steps) == own:
+        return training_c(setting)
+    if int(steps) < 1:
+        raise ValueError(f"steps must be positive, got {steps}")
+    q = _quantities(rung, d, batch, int(steps))
+    if derived_passes():
+        return q["K"] / min(q["K"], 1 + U_NOISE * q["S_A"])
+    a, b = fit_params()
+    return q["K"] / min(q["K"], math.exp(a) * q["S_A"] ** b)
 
 
 def registration() -> dict:

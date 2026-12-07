@@ -150,9 +150,10 @@ def _run_bounded(rho, steps=120, lr=0.05, flip_at=None):
     opt = radial_muonh(_zero_sphere_step(), learning_rate=lr, cap=2.0, pin="family", pin_rho=rho)
     state = opt.init(params)
     history = [params]
+    update = jax.jit(opt.update)  # one compile: unjitted, 120 steps of 60 bisections pass pytest-timeout on CPU
     for t in range(steps):
         grads = _push_layer0(params, -1.0 if flip_at is not None and t >= flip_at else 1.0)
-        updates, state = opt.update(grads, state, params)
+        updates, state = update(grads, state, params)
         params = optax.apply_updates(params, updates)
         history.append(params)
     return history
