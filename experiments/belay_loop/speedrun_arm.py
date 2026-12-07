@@ -358,6 +358,7 @@ def recipe_args(
         args += ["--grad-accum", str(grad_accum)]
     args += ["--run-id", run_id, "--seed", str(seed)]
     opt_sets, model_sets = VARIANTS[variant][0], hlw_model_sets(variant, num_steps)
+    model_sets = (*model_sets, *act_grad_clip_env()[0])  # read from the env the run-one child inherits
     for setting in (*opt_sets, *extra_opt):
         args += ["--opt-set", setting]
     for setting in model_sets:
@@ -1919,6 +1920,31 @@ def direction_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...],
     return extra, label, metrics
 
 
+ACT_GRAD_CLIP_ENVS = ("ACT_GRAD_CLIP", "ACT_GRAD_CLIP_SITES")
+"""Operator-optimizer direction (2026-12-06): activation-gradient clipping (``model.act_grad_clip_k``). Unset adds
+nothing (run, label and tag exactly as before):
+- ``ACT_GRAD_CLIP`` k > 0: each token's activation gradient at a site is clipped to k x the batch's RMS token norm;
+- ``ACT_GRAD_CLIP_SITES`` ``blocks`` (default: every AttnRes block boundary and the embedding output) or
+  ``branches`` (also every attention / MLP sublayer input, ``act_grad_clip_branches``)."""
+
+
+def act_grad_clip_env(env=None) -> tuple[tuple[str, ...], str, dict]:
+    """The model overrides, label suffix and arm-result metrics of ``ACT_GRAD_CLIP_ENVS``."""
+    env = os.environ if env is None else env
+    k_text, sites = env.get("ACT_GRAD_CLIP") or "", env.get("ACT_GRAD_CLIP_SITES") or ""
+    if sites and not k_text:
+        raise ValueError("ACT_GRAD_CLIP_SITES picks the act_grad_clip sites; it needs ACT_GRAD_CLIP")
+    if not k_text:
+        return (), "", {}
+    k = float(k_text)
+    if not k > 0 or sites not in ("", "blocks", "branches"):
+        raise ValueError(f"ACT_GRAD_CLIP must be > 0, ACT_GRAD_CLIP_SITES blocks or branches: {k_text!r}, {sites!r}")
+    branches = sites == "branches"
+    model_sets = (f"act_grad_clip_k={k!r}", *(("act_grad_clip_branches=true",) if branches else ()))
+    label = f"-agc{k:g}" + ("br" if branches else "")
+    return model_sets, label, {"act_grad_clip_k": k, "act_grad_clip_branches": float(branches)}
+
+
 def ladder(args) -> None:
     """Node lad: one full ladder run (the rung's own step count unless --num-steps) of MuonH (``control``, the recipe
     unchanged), softcap radial MuonH (c = 2) or the MuonW port at (--lr-mult x the recipe's MuonH LR, --matrix-wd,
@@ -2086,6 +2112,9 @@ def ladder(args) -> None:
     label += suffix
     extra, suffix, direction_metrics = direction_extras(extra)
     label += suffix
+    _, suffix, agc_metrics = act_grad_clip_env()  # the model sets themselves go in recipe_args
+    label += suffix
+    direction_metrics = {**direction_metrics, **agc_metrics}
     extra, suffix = adam_align_extras(extra)
     label += suffix
     extra, suffix = norm_replay_extras(extra)

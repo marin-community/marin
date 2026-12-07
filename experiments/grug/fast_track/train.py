@@ -75,6 +75,7 @@ from experiments.grug.fast_track.model import (
     GrugModelConfig,
     LayerSkip,
     Transformer,
+    act_grad_clip_sites,
     forward_flops_per_token,
 )
 
@@ -879,6 +880,72 @@ def _write_lm_head_grad_dump(dump_dir: str, step: int, metrics: dict, batch) -> 
     logger.info("Wrote the lm_head gradient dump to %s", path)
 
 
+ACT_GRAD_CLIP_PREFIX = "train/act_grad_clip/"
+# The train step's raw act_grad_clip stats (``_act_grad_clip_stats``), flattened to scalars by ``_act_grad_clip_log``.
+ACT_GRAD_CLIP_KEY = "_act_grad_clip"
+ACT_GRAD_CLIP_TOP = 4
+_AGC_TOP_FIELDS = ("ratio", "row", "pos", "token")
+
+
+def _act_grad_clip_stats(raw_norms: dict[str, jax.Array], k: float, tokens: jax.Array) -> dict[str, jax.Array]:
+    """``act_grad_clip``'s stats from each site's per-token pre-clip gradient norms (the probes' gradients).
+
+    Per site, with ``tau = k * RMS`` of the norms (the op's threshold): ``frac_clipped`` (tokens with norm > tau),
+    ``clipped_scale`` (mean ``tau / norm`` over the clipped tokens; 1 when none) and ``max_ratio`` (max norm / tau).
+    Over the sites: ``frac_any_clipped`` (tokens clipped at one site or more) and the ``ACT_GRAD_CLIP_TOP`` tokens
+    with the largest norm / tau at any site, as ``top_ratio`` / ``top_row`` (batch row) / ``top_pos`` (position) /
+    ``top_token`` (token id) arrays, so a clipped example can be traced to its data. Norms are scale-free here (the
+    1 / loss-token factor of a mean loss cancels in norm / tau)."""
+    out: dict[str, jax.Array] = {}
+    worst = None
+    for site, norm in raw_norms.items():
+        tau = k * jnp.sqrt(jnp.mean(jnp.square(norm)))
+        ratio = norm / jnp.where(tau > 0, tau, 1.0)
+        clipped = norm > tau
+        count = jnp.sum(clipped.astype(jnp.float32))
+        out[f"{site}/frac_clipped"] = jnp.mean(clipped.astype(jnp.float32))
+        inverse = jnp.where(clipped, 1.0 / jnp.where(clipped, ratio, 1.0), 0.0)  # tau / norm on the clipped tokens
+        out[f"{site}/clipped_scale"] = jnp.where(count > 0, jnp.sum(inverse) / jnp.maximum(count, 1.0), 1.0)
+        out[f"{site}/max_ratio"] = jnp.max(ratio)
+        worst = ratio if worst is None else jnp.maximum(worst, ratio)
+    assert worst is not None
+    worst = reshard(worst, P(None, None))
+    out["frac_any_clipped"] = jnp.mean((worst > 1.0).astype(jnp.float32))
+    seq = worst.shape[1]
+    values, flat = jax.lax.top_k(worst.reshape(-1), ACT_GRAD_CLIP_TOP)
+    rows, pos = flat // seq, flat % seq
+    out["top_ratio"], out["top_row"], out["top_pos"] = values, rows.astype(jnp.int32), pos.astype(jnp.int32)
+    out["top_token"] = reshard(tokens, P(None, None))[rows, pos].astype(jnp.int32)
+    return jax.tree.map(jax.lax.stop_gradient, out)
+
+
+def _act_grad_clip_merge(stacked: dict[str, jax.Array], rows_per_microbatch: int) -> dict[str, jax.Array]:
+    """``_act_grad_clip_stats`` of ``num_microbatches`` microbatches (leading axis) as one step's: fractions and
+    scales averaged (each microbatch clips against its own RMS), maxima maxed, and the top tokens re-ranked over all
+    microbatches with ``top_row`` offset to the row of the whole batch."""
+    out = {}
+    for key, value in stacked.items():
+        if key.startswith("top_"):
+            continue
+        out[key] = jnp.max(value, axis=0) if key.endswith("max_ratio") else jnp.mean(value, axis=0)
+    num = stacked["top_ratio"].shape[0]
+    offset = (jnp.arange(num, dtype=jnp.int32) * rows_per_microbatch)[:, None]
+    candidates = {**{f"top_{f}": stacked[f"top_{f}"] for f in _AGC_TOP_FIELDS}, "top_row": stacked["top_row"] + offset}
+    values, best = jax.lax.top_k(candidates["top_ratio"].reshape(-1), ACT_GRAD_CLIP_TOP)
+    for field in _AGC_TOP_FIELDS:
+        out[f"top_{field}"] = candidates[f"top_{field}"].reshape(-1)[best]
+    return out
+
+
+def _act_grad_clip_log(stats: dict[str, jax.Array]) -> dict[str, jax.Array]:
+    """``_act_grad_clip_stats`` as logged scalars under ``ACT_GRAD_CLIP_PREFIX`` (``top{j}_ratio`` etc.)."""
+    out = {f"{ACT_GRAD_CLIP_PREFIX}{k}": v for k, v in stats.items() if not k.startswith("top_")}
+    for field in _AGC_TOP_FIELDS:
+        for j in range(ACT_GRAD_CLIP_TOP):
+            out[f"{ACT_GRAD_CLIP_PREFIX}top{j}_{field}"] = stats[f"top_{field}"][j]
+    return out
+
+
 def _loss_and_grads(
     params,
     batch,
@@ -888,9 +955,12 @@ def _loss_and_grads(
     extra_mlp_active: jax.Array | bool = True,
     lm_head_grad_probe_site: GradProbeSite | None = None,
     lm_head_grad_clip: float | None = None,
+    act_grad_clip: tuple[float, tuple[str, ...]] | None = None,
 ):
     """With ``lm_head_grad_probe_site`` the metrics also hold ``_lm_head_grad_metrics``: the per-token norms come
-    back as the gradients of zeros probes (``model.lm_head_grad_probe``) differentiated next to the params."""
+    back as the gradients of zeros probes (``model.lm_head_grad_probe``) differentiated next to the params.
+    ``act_grad_clip`` = (k, sites) turns on ``model.act_grad_clip`` at those sites (``act_grad_clip_sites``); its
+    raw stats (``_act_grad_clip_stats``) come back under ``ACT_GRAD_CLIP_KEY``."""
 
     def loss_fn(model, probes):
         compute_params = _cast_to_compute(mp, model)
@@ -907,19 +977,30 @@ def _loss_and_grads(
             extra_mlp_active=extra_mlp_active,
             head_grad_probe=probes.get(GradProbeSite.POST_NORM),
             pre_norm_grad_probe=probes.get(GradProbeSite.PRE_NORM),
+            act_grad_probes=probes.get(ACT_GRAD_CLIP_KEY),
         )
         if skip is not None:
             metrics = {**metrics, "train/aux/layer_skip_frac": jnp.mean(1.0 - skip.keep.astype(jnp.float32))}
         return loss, metrics
 
-    if lm_head_grad_probe_site is None:
+    if lm_head_grad_probe_site is None and act_grad_clip is None:
         return jax.value_and_grad(lambda model: loss_fn(model, {}), has_aux=True)(params)
-    if lm_head_grad_probe_site == GradProbeSite.BOTH:
+    if lm_head_grad_probe_site is None:
+        sites = ()
+    elif lm_head_grad_probe_site == GradProbeSite.BOTH:
         sites = (GradProbeSite.POST_NORM, GradProbeSite.PRE_NORM)
     else:
         sites = (lm_head_grad_probe_site,)
-    probes = {site: jnp.zeros_like(batch.tokens, dtype=jnp.float32) for site in sites}
+    probes: dict = {site: jnp.zeros_like(batch.tokens, dtype=jnp.float32) for site in sites}
+    if act_grad_clip is not None:
+        probes[ACT_GRAD_CLIP_KEY] = {s: jnp.zeros_like(batch.tokens, dtype=jnp.float32) for s in act_grad_clip[1]}
     (loss, metrics), (grads, raw_norms) = jax.value_and_grad(loss_fn, argnums=(0, 1), has_aux=True)(params, probes)
+    act_norms = raw_norms.pop(ACT_GRAD_CLIP_KEY, None)
+    if act_norms is not None:
+        assert act_grad_clip is not None
+        metrics = {**metrics, ACT_GRAD_CLIP_KEY: _act_grad_clip_stats(act_norms, act_grad_clip[0], batch.tokens)}
+    if lm_head_grad_probe_site is None:
+        return (loss, metrics), grads
     rms_pre = metrics.pop(FINAL_NORM_INPUT_RMS_KEY, None)
     probe_metrics = _lm_head_grad_metrics(raw_norms, rms_pre, batch, lm_head_grad_clip)
     if rms_pre is not None:
@@ -935,25 +1016,42 @@ def _accumulated_loss_and_grads(
     z_loss,
     layer_skip: LayerSkipRule | None = None,
     extra_mlp_active: jax.Array | bool = True,
+    act_grad_clip: tuple[float, tuple[str, ...]] | None = None,
 ):
     """``_loss_and_grads`` over ``num_microbatches`` equal slices of ``batch``, one at a time: the loss, gradients
     and float metrics are averaged, integer metrics (counts) summed. Every microbatch runs in one ``lax.scan``
     body from a zero accumulator, so the forward and backward compile once and one microbatch's activations are
-    live at a time."""
+    live at a time. ``act_grad_clip`` clips each microbatch against its own tokens' RMS; its stats are collected
+    per microbatch and merged (``_act_grad_clip_merge``)."""
     micro = reshape_batch_into_microbatches(batch, num_microbatches)
 
     def one(microbatch):
-        return _loss_and_grads(params, microbatch, mp, z_loss, layer_skip, extra_mlp_active)
+        (loss, metrics), grads = _loss_and_grads(
+            params, microbatch, mp, z_loss, layer_skip, extra_mlp_active, act_grad_clip=act_grad_clip
+        )
+        act_stats = metrics.pop(ACT_GRAD_CLIP_KEY, None)
+        return ((loss, metrics), grads), act_stats
 
-    shapes = jax.eval_shape(one, jax.tree.map(lambda x: x[0], micro))
+    shapes, _ = jax.eval_shape(one, jax.tree.map(lambda x: x[0], micro))
     zeros = jax.tree.map(lambda s: jnp.zeros(s.shape, s.dtype, out_sharding=getattr(s.sharding, "spec", None)), shapes)
-    total, _ = jax.lax.scan(lambda acc, mb: (jax.tree.map(jnp.add, acc, one(mb)), None), zeros, micro)
+
+    def body(acc, mb):
+        summed, act_stats = one(mb)
+        return jax.tree.map(jnp.add, acc, summed), act_stats
+
+    total, act_stacked = jax.lax.scan(body, zeros, micro)
     (loss, metrics), grads = total
+    if act_stacked is not None:
+        metrics = {**metrics, ACT_GRAD_CLIP_KEY: _act_grad_clip_merge(act_stacked, micro.tokens.shape[1])}
 
     def mean(x):
         return x / num_microbatches if jnp.issubdtype(x.dtype, jnp.floating) else x
 
-    return (loss / num_microbatches, jax.tree.map(mean, metrics)), jax.tree.map(mean, grads)
+    act_stats = metrics.pop(ACT_GRAD_CLIP_KEY, None)
+    metrics = jax.tree.map(mean, metrics)
+    if act_stats is not None:
+        metrics[ACT_GRAD_CLIP_KEY] = act_stats
+    return (loss / num_microbatches, metrics), jax.tree.map(mean, grads)
 
 
 def _make_train_step(
@@ -968,8 +1066,11 @@ def _make_train_step(
     lm_head_grad_probe_site: GradProbeSite | None = None,
     lm_head_grad_clip: float | None = None,
     token_embed_stats: bool = False,
+    act_grad_clip: tuple[float, tuple[str, ...]] | None = None,
 ):
     """``extra_mlp_start_step``: the first step the ``extra_mlp_layers`` MLPs are on.
+    ``act_grad_clip`` = (k, sites): activation-gradient clipping (``model.act_grad_clip``), logged per step under
+    ``ACT_GRAD_CLIP_PREFIX``.
     ``lm_head_grad_probe_site`` adds the per-token lm_head input-gradient stats (``_lm_head_grad_metrics``),
     ``token_embed_stats`` the ``_token_embed_stats``.
     ``grad_accum_microbatches`` > 1 averages gradients over that many microbatches
@@ -995,13 +1096,24 @@ def _make_train_step(
 
         if grad_accum_microbatches > 1:
             (loss, summarized_metrics), grads = _accumulated_loss_and_grads(
-                grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active
+                grad_accum_microbatches, qb_params, batch, mp, z_loss, layer_skip, extra_active, act_grad_clip
             )
         else:
             (loss, summarized_metrics), grads = _loss_and_grads(
-                qb_params, batch, mp, z_loss, layer_skip, extra_active, lm_head_grad_probe_site, lm_head_grad_clip
+                qb_params,
+                batch,
+                mp,
+                z_loss,
+                layer_skip,
+                extra_active,
+                lm_head_grad_probe_site,
+                lm_head_grad_clip,
+                act_grad_clip,
             )
+        act_stats = summarized_metrics.pop(ACT_GRAD_CLIP_KEY, None)
         metrics = {"train/loss": loss, **summarized_metrics}
+        if act_stats is not None:
+            metrics.update(_act_grad_clip_log(act_stats))
         with jax.named_scope("opt_update"):
             updates, opt_state = optimizer.update(grads, state.opt_state, qb_params)
         with jax.named_scope("apply_updates"):
@@ -1443,6 +1555,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                                 LM_HEAD_GRAD_PRE_PREFIX,
                                 FINAL_NORM_INPUT_RMS_PREFIX,
                                 TOKEN_EMBED_STATS_PREFIX,
+                                ACT_GRAD_CLIP_PREFIX,
                             )
                         )
                         and key not in ("train/router/routing_counts_per_layer", "qb_beta_per_layer")
@@ -1684,6 +1797,11 @@ def _build_train_step(config: GrugRunConfig, optimizer):
         lm_head_grad_probe_site=config.model.lm_head_grad_probe_site if config.model.lm_head_grad_probe else None,
         lm_head_grad_clip=config.model.lm_head_grad_clip,
         token_embed_stats=config.model.token_embed_stats,
+        act_grad_clip=(
+            (config.model.act_grad_clip_k, act_grad_clip_sites(config.model))
+            if config.model.act_grad_clip_k is not None
+            else None
+        ),
     )
 
 

@@ -80,6 +80,9 @@ _ATTN_RES_W_ATTN = "attn_res_weights_attn"
 _ATTN_RES_W_MLP = "attn_res_weights_mlp"
 # Per-layer extras key carrying the token mask of a skipped layer (``LayerSkip``, entropy skip, skip router).
 _SKIP_KEEP = "layer_skip_keep"
+# ``act_grad_clip_branches``: the zeros probes of a layer's attention / MLP input sites, carried in its extras.
+_AGC_ATTN = "act_grad_clip_attn"
+_AGC_MLP = "act_grad_clip_mlp"
 # The entropy head's prediction (``entropy_skip_layers``), from the forward to the loss.
 _ENTROPY_PRED = "entropy_pred"
 _ENTROPY_CHUNK = 1024
@@ -429,6 +432,15 @@ class GrugModelConfig:
     """With ``lm_head_grad_probe``: clip each training token's gradient w.r.t. the lm_head input to this norm, in
     the probe's per-token units (the gradient of the token's own loss term), ``g * min(1, c / ||g||)``. The probe
     still reports the pre-clip norms. None: no clipping."""
+    act_grad_clip_k: float | None = None
+    """Operator-optimizer activation-gradient clipping (Microsoft AI, "Frontier pre-training at Microsoft AI",
+    2026-10-15): at each site (``act_grad_clip_sites``) the forward is the identity and the backward scales each
+    token's activation gradient ``g_t`` by ``min(1, tau / ||g_t||)``, ``tau = k * RMS_t ||g_t||`` over the batch's
+    tokens at that site (``act_grad_clip``; stateless and scale-free). Per token, never per batch. Sites: every
+    Block AttnRes block as it is rolled into the history (block 0 is the embedding output) and the last block's
+    output. Logs ``train/act_grad_clip/``. Needs ``attn_res``. None: off, the model and step unchanged."""
+    act_grad_clip_branches: bool = False
+    """With ``act_grad_clip_k``: also clip at every sublayer branch input (each attention and MLP gate's mix)."""
     init_std_mult_gates: float = 1.0
     """Init-std multiplier of the MuonH-trained sigmoid gate matrices (KDA ``w_g`` / ``w_beta``, MoE gates)."""
     init_std_mult_beta: float | None = None
@@ -467,6 +479,10 @@ class GrugModelConfig:
             raise ValueError("lm_head_grad_clip needs lm_head_grad_probe and a positive threshold")
         if self.lm_head_grad_clip is not None and self.lm_head_grad_probe_site == GradProbeSite.PRE_NORM:
             raise ValueError("lm_head_grad_clip clips at the post-norm probe site")
+        if self.act_grad_clip_k is not None and not (self.act_grad_clip_k > 0 and self.attn_res):
+            raise ValueError("act_grad_clip_k must be positive and needs attn_res (its sites are the AttnRes blocks)")
+        if self.act_grad_clip_branches and self.act_grad_clip_k is None:
+            raise ValueError("act_grad_clip_branches needs act_grad_clip_k")
         if unknown := set(self.sconv_sites) - set(SCONV_SITES):
             raise ValueError(f"sconv_sites must be a subset of {SCONV_SITES}, got {sorted(unknown)}")
         if self.moe_implementation not in MOE_IMPLEMENTATIONS:
@@ -1703,6 +1719,8 @@ def _attn_res_layer(
         )
 
     h, z_attn, w_attn = mix(partial, 2 * layer_index)
+    if extras is not None and _AGC_ATTN in extras:
+        h = act_grad_clip(h, extras[_AGC_ATTN], cfg.act_grad_clip_k)
     attn_branch = type(layer).attn_branch
     if cfg.attn_res_remat_attention:
         attn_branch = eqx.filter_checkpoint(attn_branch, policy=None)
@@ -1717,6 +1735,8 @@ def _attn_res_layer(
         attn_out = attn_out * skip_keep[..., None].astype(attn_out.dtype)
     partial = attn_out if partial is None else partial + attn_out
     h, z_mlp, w_mlp = mix(partial, 2 * layer_index + 1)
+    if extras is not None and _AGC_MLP in extras:
+        h = act_grad_clip(h, extras[_AGC_MLP], cfg.act_grad_clip_k)
     mlp_out, router_stats = layer.mlp_branch(h, mask)
     if skip_keep is not None:
         mlp_out = mlp_out * skip_keep[..., None].astype(mlp_out.dtype)
@@ -1832,6 +1852,18 @@ def attn_res_block_starts(cfg: GrugModelConfig) -> tuple[int, ...]:
     return starts
 
 
+def act_grad_clip_sites(cfg: GrugModelConfig) -> tuple[str, ...]:
+    """The ``act_grad_clip`` sites in backward-independent order: ``blk00`` (the embedding output) .. ``blkNN`` (each
+    AttnRes block as it is rolled), ``final`` (the last block's output) and, with ``act_grad_clip_branches``,
+    ``L{i}_attn`` / ``L{i}_mlp`` (each sublayer's input). Empty when ``act_grad_clip_k`` is None."""
+    if cfg.act_grad_clip_k is None:
+        return ()
+    sites = [f"blk{n:02d}" for n in range(len(attn_res_block_starts(cfg)))] + ["final"]
+    if cfg.act_grad_clip_branches:
+        sites += [f"L{i}_{branch}" for i in range(cfg.num_layers) for branch in ("attn", "mlp")]
+    return tuple(sites)
+
+
 class LayerSkip(NamedTuple):
     """An eval ablation: on ``layers``, tokens with ``keep`` False contribute no attention or MLP output. Their
     K/V are still computed (other tokens attend to them as before), so with ``attn_res_kv_layers`` on those
@@ -1942,8 +1974,11 @@ class Transformer(eqx.Module):
         layer_skip: LayerSkip | None = None,
         extra_mlp_active: jax.Array | bool = True,
         pre_norm_grad_probe: Float[Array, "B S"] | None = None,
+        act_grad_probes: dict[str, Float[Array, "B S"]] | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         """``extra_mlp_active`` (traced bool) turns on the entropy-head skip of ``entropy_skip_layers``.
+        ``act_grad_probes`` (zeros ``[B, S]`` per ``act_grad_clip_sites`` site) turns on ``act_grad_clip`` at those
+        sites; each probe's gradient is the site's per-token pre-clip gradient norm.
         ``pre_norm_grad_probe`` (zeros ``[B, S]``) passes the stream entering ``final_norm`` through
         ``lm_head_grad_probe`` and adds each token's RMS of it as ``FINAL_NORM_INPUT_RMS_KEY``.
         ``layer_skip`` (an eval ablation, AttnRes only) drops the listed layers' attention and MLP outputs for
@@ -1988,10 +2023,13 @@ class Transformer(eqx.Module):
                 long_mask.with_fa4_bounds(short_lower_bounds, valid),
                 layer_skip,
                 extra_mlp_active,
+                act_grad_probes,
             )
         else:
             if layer_skip is not None:
                 raise ValueError("layer_skip needs attn_res")
+            if act_grad_probes is not None:
+                raise ValueError("act_grad_clip needs attn_res")
             # One compiled Block body scanned over the stacked layers; per-layer short/long is a
             # Bool[num_layers] scan input, and the FA4 metadata is selected per layer with jnp.where.
             mask_schedule = _long_layer_schedule(cfg.num_layers, cfg.global_every)
@@ -2049,6 +2087,7 @@ class Transformer(eqx.Module):
         short_layer_mask: AttentionMask,
         layer_skip: LayerSkip | None,
         extra_mlp_active: jax.Array | bool,
+        act_grad_probes: dict[str, jax.Array] | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array], dict[str, jax.Array]]:
         """Block AttnRes over the layers, unrolled so each gate reads only its valid sources.
 
@@ -2088,9 +2127,13 @@ class Transformer(eqx.Module):
         blocks: tuple[jax.Array, ...] = ()
         block_logits: tuple[tuple[jax.Array, ...], ...] = ()
         partial: jax.Array | None = hidden
+        agc_k = cfg.act_grad_clip_k
         for i, layer in enumerate(layers):
             if i in starts:
                 assert partial is not None
+                if act_grad_probes is not None:
+                    # Block n's gradient (the sum over every gate that reads it) is clipped where it is rolled.
+                    partial = act_grad_clip(partial, act_grad_probes[f"blk{len(blocks):02d}"], agc_k)
                 blocks = (*blocks, partial)
                 # Score the new block only against the gates that can read it (this layer's onwards).
                 block_logits = (*block_logits, _logit_rows(_attn_res_source_logits(partial, queries[2 * i :], eps)))
@@ -2113,6 +2156,9 @@ class Transformer(eqx.Module):
             if i in cfg.skip_router_layers:
                 keeps.append(extra_state["router_keep"])
             layer_extras = {_SKIP_KEEP: functools.reduce(jnp.multiply, keeps)} if keeps else None
+            if act_grad_probes is not None and cfg.act_grad_clip_branches:
+                branch_probes = {_AGC_ATTN: act_grad_probes[f"L{i}_attn"], _AGC_MLP: act_grad_probes[f"L{i}_mlp"]}
+                layer_extras = {**(layer_extras or {}), **branch_probes}
             partial, blocks, block_logits, stats = layer_fn(
                 (layer, blocks, block_logits, partial, queries, layer_extras),
                 long_layer_mask if use_long else short_layer_mask,
@@ -2127,6 +2173,8 @@ class Transformer(eqx.Module):
             stats_out.append(stats)
 
         assert partial is not None
+        if act_grad_probes is not None:
+            partial = act_grad_clip(partial, act_grad_probes["final"], agc_k)
         final_index = queries.shape[0] - 1
         logits = [_block_logit(bl, queries, final_index) for bl in block_logits]
         logits.append(_attn_res_source_logits(partial, queries[final_index][None], eps)[0])
@@ -2222,18 +2270,20 @@ class Transformer(eqx.Module):
         extra_mlp_active: jax.Array | bool = True,
         head_grad_probe: Float[Array, "B S"] | None = None,
         pre_norm_grad_probe: Float[Array, "B S"] | None = None,
+        act_grad_probes: dict[str, Float[Array, "B S"]] | None = None,
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
         """``train_terms`` adds the training-only objectives (the entropy head's loss); evals leave it off so they
         score the plain next-token loss. ``head_grad_probe`` (zeros ``[B, S]``) passes the lm_head cross-entropy's
         input through ``lm_head_grad_probe``: its gradient is each token's input-gradient norm, and
         ``lm_head_grad_clip`` clips that gradient per token. ``pre_norm_grad_probe`` does the same at the stream
-        entering ``final_norm`` (``Transformer.__call__``)."""
+        entering ``final_norm`` (``Transformer.__call__``). ``act_grad_probes`` turns on ``act_grad_clip``."""
         hidden, router_metrics = self(
             token_ids,
             mask=mask,
             layer_skip=layer_skip,
             extra_mlp_active=extra_mlp_active,
             pre_norm_grad_probe=pre_norm_grad_probe,
+            act_grad_probes=act_grad_probes,
         )
         final_norm_rms = router_metrics.pop(FINAL_NORM_INPUT_RMS_KEY, None)
         probe_metrics = {} if final_norm_rms is None else {FINAL_NORM_INPUT_RMS_KEY: final_norm_rms}
@@ -2349,6 +2399,40 @@ def _lm_head_grad_probe_bwd(raw_clip, g):
 
 
 lm_head_grad_probe.defvjp(_lm_head_grad_probe_fwd, _lm_head_grad_probe_bwd)
+
+
+@functools.partial(jax.custom_vjp, nondiff_argnums=(2,))
+def act_grad_clip(h: Float[Array, "B S D"], probe: Float[Array, "B S"], k: float) -> Float[Array, "B S D"]:
+    """Identity on ``h`` (``act_grad_clip_k``). Backward: each token's cotangent ``g_t`` (a row over the hidden dim)
+    is scaled by ``min(1, tau / ||g_t||)`` with ``tau = k * sqrt(mean_t ||g_t||^2)`` over every token of the batch
+    at this site, so only tokens whose gradient norm exceeds ``k`` times the RMS norm change (the others pass
+    bitwise). ``probe``'s cotangent is each token's pre-clip norm (float32), read by differentiating w.r.t. a zeros
+    ``probe`` as in ``lm_head_grad_probe``. The norms reduce over whatever axes ``g`` is sharded on, with no
+    reshard."""
+    del probe, k
+    return h
+
+
+def _act_grad_clip_fwd(h, probe, k):
+    del probe, k
+    return h, None
+
+
+def act_grad_clip_scale(norm: jax.Array, k: float) -> jax.Array:
+    """``min(1, tau / norm)`` per token with ``tau = k * RMS(norm)`` over all tokens; exactly 1 where not clipped
+    (zero-gradient tokens, and an all-zero site, keep 1)."""
+    tau = k * jnp.sqrt(jnp.mean(jnp.square(norm)))
+    return jnp.where(norm > tau, tau / jnp.where(norm > 0, norm, 1.0), 1.0)
+
+
+def _act_grad_clip_bwd(k, _, g):
+    g32 = g.astype(jnp.float32)
+    norm = jnp.sqrt(jnp.sum(jnp.square(g32), axis=-1))
+    scale = act_grad_clip_scale(norm, k)
+    return (g32 * scale[..., None]).astype(g.dtype), norm
+
+
+act_grad_clip.defvjp(_act_grad_clip_fwd, _act_grad_clip_bwd)
 
 
 def _init_weight(key: PRNGKeyArray, shape: tuple[int, ...], std: float) -> Float[Array, "..."]:
