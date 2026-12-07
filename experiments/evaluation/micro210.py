@@ -55,7 +55,8 @@ PREPARED_INPUTS = f"hf://datasets/{PREPARED_REPO}@{PREPARED_COMMIT}"
 # Relocation needs a new adoption identity even though the prepared bytes are unchanged.
 PREPARED_INPUTS_VERSION = "2026.11.20.1"
 
-STOP_TOKEN_CONTENT = {128001: "<|end_of_text|>", 128009: "<|eot_id|>"}
+TOGETHER_API_KEY_REFERENCE = "env:TOGETHER_API_KEY"
+STOP_TOKEN_CONTENT ={128001: "<|end_of_text|>", 128009: "<|eot_id|>"}
 # Plan-time stand-in for the model binding; each step binds its real model when it builds.
 _PLACEHOLDER_MODEL = Micro210Model("<skyrl-policy>", MODEL_IDENTITY_PREFIX + "0" * 64, "<skyrl-tokenizer>", "0" * 40)
 
@@ -118,7 +119,8 @@ def run_micro210(config: Micro210Run) -> SkyRLRun:
     )
     evaluation_policy = config.evaluation.policy()["evaluation"]
     judge = draccus.decode(JudgeConfig, evaluation_policy["judge"])
-    api_key = resolve_secret_spec((judge.credential,)).value
+    # CoreWeave coordinators cannot read GCP Secret Manager; the launcher forwards TOGETHER_API_KEY instead.
+    api_key = resolve_secret_spec((TOGETHER_API_KEY_REFERENCE, judge.credential)).value
     return run_skyrl(config.skyrl, env_vars={"JUDGE_API_KEY": api_key, "OPENAI_API_KEY": api_key})
 
 
