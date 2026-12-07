@@ -7,13 +7,13 @@ from collections.abc import Iterable
 from typing import Protocol
 
 from rigging.timing import Timestamp
-from sqlalchemy import bindparam, select
+from sqlalchemy import bindparam, select, text
 
 from iris.cluster.controller import reads
 from iris.cluster.controller.attempt_counts import AttemptCounts
 from iris.cluster.controller.db import Tx
 from iris.cluster.controller.reads import TaskScope
-from iris.cluster.controller.reconcile.policy import CANCEL_GUARD_STATES, NON_TERMINAL_TASK_STATES
+from iris.cluster.controller.reconcile.policy import NON_TERMINAL_TASK_STATES
 from iris.cluster.controller.reconcile.snapshot import (
     JobConfigRow,
     JobDescendants,
@@ -23,6 +23,7 @@ from iris.cluster.controller.reconcile.snapshot import (
     pick_earliest_task_error,
 )
 from iris.cluster.controller.schema import (
+    ACTIONABLE_JOB_STATES_SQL,
     job_config_table,
     jobs_table,
     local_tasks,
@@ -34,7 +35,6 @@ from iris.cluster.types import (
     JobName,
     WorkerId,
 )
-from iris.rpc import job_pb2
 
 
 class TransitionReader(Protocol):
@@ -60,18 +60,13 @@ class TransitionReader(Protocol):
         ...
 
 
-# States that a cascade or cancel can still act on (non-terminal plus
-# WORKER_FAILED, which cancel overwrites to KILLED). Jobs in CANCEL_GUARD_STATES
-# (SUCCEEDED, FAILED, KILLED, UNSCHEDULABLE) have no non-terminal tasks and are
-# skipped by every cascade and cancel, so excluding them avoids pulling tens of
-# thousands of finished child jobs into reconcile snapshots.
-_ACTIONABLE_DESCENDANT_STATES: tuple[int, ...] = tuple(
-    sorted(s for s in job_pb2.JobState.values() if s not in CANCEL_GUARD_STATES)
-)
-
+# Literal state predicate matches the partial covering index
+# idx_jobs_actionable_root (state NOT IN CANCEL_GUARD_STATES) so SQLite skips
+# finished child history without falling back to a full table scan on large
+# root batches.
 _ACTIONABLE_DESCENDANTS_STMT = select(jobs_table.c.job_id).where(
     jobs_table.c.root_job_id.in_(bindparam("root_job_ids", expanding=True)),
-    jobs_table.c.state.in_(_ACTIONABLE_DESCENDANT_STATES),
+    text(f"jobs.{ACTIONABLE_JOB_STATES_SQL}"),
 )
 
 
