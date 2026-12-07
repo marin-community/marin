@@ -31,9 +31,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from taskcompendium.models import Source
+from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
+from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.calibforge_publish import publish
 from experiments.post_training.task_curation.calibforge_repair import repair_calibforge_parquet
@@ -175,15 +176,26 @@ def _goedel_rows(iteration: str):
     return pq.ParquetFile(local)
 
 
+def _proof_identity(task: TaskSpec) -> tuple[str, str]:
+    """The frozen prefix and theorem statement that identify one proof task within its split."""
+    contract = next(
+        json.loads(resource_bytes(resource).decode())
+        for resource in task.resources.verifier
+        if resource.path == "config.json"
+    )
+    return " ".join(contract["prefix"].split()), " ".join(contract["statement"].split())
+
+
 def goedel_release(destination: Path) -> PublishedRelease:
-    """Convert the segment-0 Goedel-Prover-V3 trajectories into Lean kernel-replay tasks."""
+    """Convert the segment-0 Goedel-Prover-V3 trajectories into unique Lean kernel-replay tasks."""
     environment = environment_requirements(LEAN_KERNEL_GRADER_PACKAGES, built_environment(LEAN_KERNEL_GRADER_PACKAGES))
     context = ConversionContext({}, environment)
     records: list[dict[str, object]] = []
     rejections: Counter[str] = Counter()
     segments = 0
-    seen: set[str] = set()
+    repeats = 0
     for iteration in GOEDEL_ITERATIONS:
+        seen: set[tuple[str, str]] = set()
         parquet = _goedel_rows(iteration)
         offset = 0
         for batch in parquet.iter_batches(batch_size=64):
@@ -205,10 +217,11 @@ def goedel_release(destination: Path) -> PublishedRelease:
                 if isinstance(task, ImportRejection):
                     rejections[f"{task.kind}:{task.reason}"] += 1
                     continue
-                if task.id in seen:
-                    rejections["duplicate:id"] += 1
+                identity = _proof_identity(task)
+                if identity in seen:
+                    repeats += 1
                     continue
-                seen.add(task.id)
+                seen.add(identity)
                 task_json = task.model_dump_json()
                 records.append(
                     {
@@ -223,7 +236,13 @@ def goedel_release(destination: Path) -> PublishedRelease:
     if not records:
         raise ValueError("Goedel conversion produced no tasks")
     pq.write_table(pa.Table.from_pylist(records), destination)
-    logger.info("goedel: %d tasks, %d non-initial segments, rejections %s", len(records), segments, dict(rejections))
+    logger.info(
+        "goedel: %d unique tasks, %d repeated proofs, %d non-initial segments, rejections %s",
+        len(records),
+        repeats,
+        segments,
+        dict(rejections),
+    )
     card = f"""# Goedel-Prover-V3-train Lean 4 proof tasks
 
 Segment-0 trajectories of
@@ -232,10 +251,12 @@ Segment-0 trajectories of
 `experiments/post_training/task_curation/datasets/lean/goedel_prover_v3.py`.
 
 Each task freezes the protected declaration extracted from the first pre-edit
-`Main.lean` read and grades a replacement proof by Lean kernel replay.
-Validation splits are not included. Rejections: `{json.dumps(dict(sorted(rejections.items())))}`.
+`Main.lean` read and grades a replacement proof by Lean kernel replay. A split
+keeps the first trajectory for each `(prefix, statement)`; `{repeats}` later
+trajectories repeat an earlier theorem and are dropped. Validation splits are
+not included. Rejections: `{json.dumps(dict(sorted(rejections.items())))}`.
 """
-    return _publish(destination, card, "open-athena/goedel-prover-v3-train-iter12-20261207-v1")
+    return _publish(destination, card, "open-athena/goedel-prover-v3-train-iter12-dedup-20261207-v1")
 
 
 @click.group()
