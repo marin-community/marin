@@ -189,6 +189,7 @@ class SourceOrigin(StrEnum):
     RST = "RST"
     SCALE_AI = "ScaleAI"
     SWE_REBENCH = "SWE-rebench"
+    SYNTHLABS = "SynthLabs"
     TRL = "TRL"
     TASKTROVE = "TaskTrove"
     TEVATRON = "Tevatron"
