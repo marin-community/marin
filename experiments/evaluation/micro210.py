@@ -56,6 +56,8 @@ PREPARED_INPUTS = f"hf://datasets/{PREPARED_REPO}@{PREPARED_COMMIT}"
 PREPARED_INPUTS_VERSION = "2026.11.20.1"
 
 TOGETHER_API_KEY_REFERENCE = "env:TOGETHER_API_KEY"
+# The frozen policy predates #12325, which removed this field from SkyRL's Ray launch config.
+RETIRED_RAY_TIMEOUTS = frozenset({"driver_liveness_timeout"})
 STOP_TOKEN_CONTENT ={128001: "<|end_of_text|>", 128009: "<|eot_id|>"}
 # Plan-time stand-in for the model binding; each step binds its real model when it builds.
 _PLACEHOLDER_MODEL = Micro210Model("<skyrl-policy>", MODEL_IDENTITY_PREFIX + "0" * 64, "<skyrl-tokenizer>", "0" * 40)
@@ -192,7 +194,9 @@ def _micro210_step(
     def build(context: StepContext) -> Micro210Run:
         run = builder(context)
         document = yaml.safe_load(run.launch_config_yaml)
-        document["ray"].update(evaluation_policy["ray_timeouts"])
+        document["ray"].update(
+            {key: value for key, value in evaluation_policy["ray_timeouts"].items() if key not in RETIRED_RAY_TIMEOUTS}
+        )
         document["skyrl"]["generator"]["trajectory_retention"]["run_id"] = binding.run_id
         rendered = yaml.safe_dump(document)
         return Micro210Run(
