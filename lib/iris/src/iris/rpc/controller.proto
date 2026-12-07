@@ -447,6 +447,7 @@ message Controller {
     // returns the granted value in RegisterEndpointResponse.lease_duration.
     iris.time.Duration lease_duration = 7;
     EndpointAccess access = 8;       // Proxy access mode.
+    string attempt_uid = 9;          // Controller-minted attempt UID (from IRIS_ATTEMPT_UID).
   }
 
   message RenewWorkerTokenRequest {}

@@ -17,6 +17,7 @@ from iris.cluster.backends.k8s.tasks import (
     _KUEUE_POD_GROUP_NAME,
     _KUEUE_POD_GROUP_TOTAL,
     _LABEL_ATTEMPT_ID,
+    _LABEL_ATTEMPT_UID,
     _LABEL_JOB_ID,
     _LABEL_MANAGED,
     _LABEL_RUNTIME,
@@ -468,6 +469,67 @@ def test_sync_deletes_pod_for_stale_attempt(provider, k8s):
     provider.sync(batch)
 
     assert k8s.get_json(K8sResource.PODS, old_pod) is None
+
+
+@pytest.mark.parametrize("old_has_uid_label", [True, False])
+def test_sync_deletes_zombie_pod_with_same_task_and_attempt_id_different_uid(provider, k8s, old_has_uid_label):
+    """A previous job incarnation's pod sharing (task_hash, attempt_id) but carrying an
+    older attempt_uid is reaped even while the resubmitted attempt 0 is running."""
+    task_id = JobName.from_wire("/power/cpython-forge/0")
+    old_uid = "d90f37299a920475"
+    new_uid = "9222e7171583faca"
+    old_pod = _pod_name(task_id, 0, old_uid)
+    new_pod = _pod_name(task_id, 0, new_uid)
+
+    old_labels = {
+        _LABEL_TASK_HASH: _task_hash(task_id.to_wire()),
+        _LABEL_ATTEMPT_ID: "0",
+    }
+    if old_has_uid_label:
+        old_labels[_LABEL_ATTEMPT_UID] = old_uid
+    populate_pod(k8s, old_pod, "Running", labels=old_labels)
+    populate_pod(
+        k8s,
+        new_pod,
+        "Running",
+        labels={
+            _LABEL_TASK_HASH: _task_hash(task_id.to_wire()),
+            _LABEL_ATTEMPT_ID: "0",
+            _LABEL_ATTEMPT_UID: new_uid,
+        },
+    )
+
+    batch = make_batch(running_tasks=[RunningTaskEntry(task_id=task_id, attempt_id=0, attempt_uid=new_uid)])
+    updates = provider.sync(batch)
+
+    assert k8s.get_json(K8sResource.PODS, old_pod) is None
+    assert k8s.get_json(K8sResource.PODS, new_pod) is not None
+    assert len(updates) == 1
+    assert updates[0].new_state == job_pb2.TASK_STATE_RUNNING
+
+
+def test_sync_keeps_pre_label_pod_matched_by_uid_in_pod_name(provider, k8s):
+    """A running pod whose name embeds attempt_uid but predates the iris.attempt_uid label
+    is retained during rolling upgrades."""
+    task_id = JobName.from_wire("/user/long-lived/0")
+    uid = "ef2581f328a84991"
+    pod_name = _pod_name(task_id, 4, uid)
+    populate_pod(
+        k8s,
+        pod_name,
+        "Running",
+        labels={
+            _LABEL_TASK_HASH: _task_hash(task_id.to_wire()),
+            _LABEL_ATTEMPT_ID: "4",
+        },
+    )
+
+    batch = make_batch(running_tasks=[RunningTaskEntry(task_id=task_id, attempt_id=4, attempt_uid=uid)])
+    updates = provider.sync(batch)
+
+    assert k8s.get_json(K8sResource.PODS, pod_name) is not None
+    assert len(updates) == 1
+    assert updates[0].new_state == job_pb2.TASK_STATE_RUNNING
 
 
 # ---------------------------------------------------------------------------
@@ -1795,6 +1857,80 @@ def test_gang_teardown_strips_kueue_finalizer(kueue_provider, k8s):
     for name in pod_names:
         assert k8s.get_json(K8sResource.PODS, name) is None, "finalizer-held pod must be fully removed"
     assert k8s.get_json(K8sResource.WORKLOADS, group_name) is None
+
+
+def test_gang_resubmit_uses_distinct_pod_group_and_preserves_new_workload(kueue_provider, k8s):
+    """Resubmitting a coscheduled job at attempt_id=0 stamps a fresh pod-group-name via
+    pod_group_uid; reaping the previous gang deletes only the old Kueue Workload."""
+
+    def _gang_reqs(uid_prefix: str) -> list[job_pb2.RunTaskRequest]:
+        group_uid = f"{uid_prefix}0"
+        return [
+            make_run_req(
+                f"/gang/task/{i}",
+                attempt_id=0,
+                num_tasks=2,
+                coscheduling_group_by="leafgroup",
+                attempt_uid=f"{uid_prefix}{i}",
+                pod_group_uid=group_uid,
+            )
+            for i in range(2)
+        ]
+
+    old_prefix = "aaaa00000000000"
+    new_prefix = "bbbb00000000000"
+    kueue_provider.sync(make_batch(tasks_to_run=_gang_reqs(old_prefix)))
+
+    old_pods = k8s.list_json(K8sResource.PODS, labels=_MANAGED_POD_LABELS)
+    old_group = old_pods[0]["metadata"]["labels"][_KUEUE_POD_GROUP_NAME]
+    old_names = {p["metadata"]["name"] for p in old_pods}
+    k8s.seed_resource(K8sResource.WORKLOADS, old_group, {"kind": "Workload", "metadata": {"name": old_group}})
+
+    new_group = old_group.replace(f"{old_prefix}0", f"{new_prefix}0")
+    k8s.seed_resource(K8sResource.WORKLOADS, new_group, {"kind": "Workload", "metadata": {"name": new_group}})
+
+    kueue_provider.sync(make_batch(tasks_to_run=_gang_reqs(new_prefix)))
+
+    surviving = k8s.list_json(K8sResource.PODS, labels=_MANAGED_POD_LABELS)
+    surviving_names = {p["metadata"]["name"] for p in surviving}
+    assert surviving_names.isdisjoint(old_names)
+    assert len(surviving) == 2
+    assert {p["metadata"]["labels"][_KUEUE_POD_GROUP_NAME] for p in surviving} == {new_group}
+    assert new_group != old_group
+    assert k8s.get_json(K8sResource.WORKLOADS, old_group) is None
+    assert k8s.get_json(K8sResource.WORKLOADS, new_group) is not None
+
+
+def test_stray_gang_delete_preserves_workload_shared_with_desired_pod(kueue_provider, k8s):
+    """During rolling upgrade, reaping a stray gang pod whose legacy pod-group-name matches
+    a desired pod must not delete the shared Kueue Workload."""
+    task_id = JobName.from_wire("/gang/task/0")
+    old_uid = "1111111111111111"
+    new_uid = "2222222222222222"
+    shared_group = f"iris-pg-{_task_hash('/gang/task')}-0"
+    k8s.seed_resource(K8sResource.WORKLOADS, shared_group, {"kind": "Workload", "metadata": {"name": shared_group}})
+
+    old_pod = _pod_name(task_id, 0, old_uid)
+    new_pod = _pod_name(task_id, 0, new_uid)
+    for pod_name, uid in ((old_pod, old_uid), (new_pod, new_uid)):
+        populate_pod(
+            k8s,
+            pod_name,
+            "Running",
+            labels={
+                _LABEL_TASK_HASH: _task_hash(task_id.to_wire()),
+                _LABEL_ATTEMPT_ID: "0",
+                _LABEL_ATTEMPT_UID: uid,
+                _KUEUE_POD_GROUP_NAME: shared_group,
+            },
+        )
+
+    batch = make_batch(running_tasks=[RunningTaskEntry(task_id=task_id, attempt_id=0, attempt_uid=new_uid)])
+    kueue_provider.sync(batch)
+
+    assert k8s.get_json(K8sResource.PODS, old_pod) is None
+    assert k8s.get_json(K8sResource.PODS, new_pod) is not None
+    assert k8s.get_json(K8sResource.WORKLOADS, shared_group) is not None
 
 
 def _seed_gang_pod(

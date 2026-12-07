@@ -26,7 +26,7 @@ from sqlalchemy import bindparam, delete, insert, select
 from iris.cluster.controller import db
 from iris.cluster.controller.db import ControllerDB
 from iris.cluster.controller.projections.base import Projection
-from iris.cluster.controller.schema import endpoints_table, tasks_table
+from iris.cluster.controller.schema import endpoints_table, task_attempts_table, tasks_table
 from iris.cluster.types import TERMINAL_TASK_STATES, EndpointAccess, JobName
 
 
@@ -108,8 +108,20 @@ _INSERT_OR_REPLACE_ENDPOINT = insert(endpoints_table).prefix_with("OR REPLACE")
 
 # Built once so the SELECT cache key is computed at import time; rebuilding it
 # inside ``add()`` paid a ~50µs cache-key tax per call on burst writes.
-_TASK_STATE_FOR_ENDPOINT = select(tasks_table.c.state, tasks_table.c.current_attempt_id).where(
-    tasks_table.c.task_id == bindparam("task_id", type_=tasks_table.c.task_id.type)
+_TASK_STATE_FOR_ENDPOINT = (
+    select(
+        tasks_table.c.state,
+        tasks_table.c.current_attempt_id,
+        task_attempts_table.c.attempt_uid,
+    )
+    .select_from(
+        tasks_table.outerjoin(
+            task_attempts_table,
+            (task_attempts_table.c.task_id == tasks_table.c.task_id)
+            & (task_attempts_table.c.attempt_id == tasks_table.c.current_attempt_id),
+        )
+    )
+    .where(tasks_table.c.task_id == bindparam("task_id", type_=tasks_table.c.task_id.type))
 )
 _REPLACED_TASK_ENDPOINTS = select(endpoints_table.c.endpoint_id).where(
     endpoints_table.c.task_id == bindparam("task_id", type_=endpoints_table.c.task_id.type),
@@ -318,13 +330,15 @@ class EndpointsProjection(Projection):
         cur: db.Tx,
         endpoint: EndpointRow,
         attempt_id: int | None = None,
+        attempt_uid: str | None = None,
     ) -> AddEndpointOutcome:
         """Register or renew a task's named endpoint when its attempt is active.
 
         - ``NOT_FOUND`` if the task row does not exist.
         - ``TERMINAL`` if the task is in a terminal state; registration is
           refused so an endpoint isn't served for a task that is already gone.
-        - ``STALE_ATTEMPT`` if a past task attempt tries to register or renew.
+        - ``STALE_ATTEMPT`` if a past task attempt or superseded job incarnation
+          tries to register or renew.
         - ``OK`` after a successful upsert; the in-memory index is updated
           via a post-commit hook.
 
@@ -338,6 +352,8 @@ class EndpointsProjection(Projection):
         if int(task_row.state) in TERMINAL_TASK_STATES:
             return AddEndpointOutcome.TERMINAL
         if attempt_id is not None and int(task_row.current_attempt_id) != attempt_id:
+            return AddEndpointOutcome.STALE_ATTEMPT
+        if attempt_uid and (task_row.attempt_uid is None or str(task_row.attempt_uid) != attempt_uid):
             return AddEndpointOutcome.STALE_ATTEMPT
 
         replacement_params = {
