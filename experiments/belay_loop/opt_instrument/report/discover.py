@@ -157,7 +157,10 @@ def pairs(controls, exclude, stream=None, setting=None, device=None):
         dev = "tpu" if a["device"] == "tpu" else "gpu"
         if device and dev != device:
             continue
-        ctrl = cmap.get((a["setting"], dev, a["ladder"]))
+        # same-hardware control if one exists, else the other hardware's (person 2026-12-06: hardware noise does
+        # not matter; never launch a control just to match hardware)
+        ctrl = cmap.get((a["setting"], dev, a["ladder"])) or cmap.get((a["setting"], "gpu", a["ladder"])) \
+            or cmap.get((a["setting"], "tpu", a["ladder"]))
         if not ctrl:
             continue
         short = a["label"].removeprefix("default v1 + ")
