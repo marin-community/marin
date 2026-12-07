@@ -3,13 +3,9 @@
 
 """Import an already-published TaskCompendium cohort as a runnable source.
 
-A converted dataset is published once and then read back, never regenerated: the
-published revision is the artifact a reader and a run both consume. This stage
-downloads the pinned revision through the cached Hugging Face login, validates every
-row as a task spec under the admission predicates, and records what it admitted.
-
-It converts nothing, so it cannot improve on the published cohort's review; the
-source's oversight level and evidence describe the qualification the publish recorded.
+Download the pinned Parquet file from Hugging Face or a direct URL, validate
+each row against the admission predicates, and record the admitted tasks.
+The source's oversight level and evidence come from the published cohort.
 """
 
 import hashlib
