@@ -15,6 +15,7 @@ import pytest
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import NetworkPolicy
+from shellbox.requirements import machine_spec
 from taskcompendium.evaluation.corpus import evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, PiAgent, TerminusAgent
 from taskcompendium.importers.harbor.package import JobSettings
@@ -26,17 +27,21 @@ import experiments.evaluation.benchmarks.harbor as harbor_module
 import experiments.post_training.task_curation.harbor_packages as packages_module
 from experiments.evaluation.benchmarks.agentic import (
     BIXBENCH,
+    DS_1000_MINI_200,
+    DS_1000_SEABORN_DATA,
     FINANCEAGENT,
     SWEBENCH_APPLY,
     SWEBENCH_COLLECT,
     SWEBENCH_ENVIRONMENT,
     SWEBENCH_MULTILINGUAL,
     SWEBENCH_WORKSPACE,
+    sources,
 )
 from experiments.evaluation.benchmarks.harbor import (
     ARTIFACTS,
     NODE_VERSION,
     PATCH_LARGE_FILE_BYTES,
+    TMUX_INSTALL,
     WORKSPACE_TREE,
     HarborConversion,
     HarborDataset,
@@ -62,6 +67,8 @@ REVISION = "a" * 40
 BIXBENCH_PACKAGE = Path(__file__).parent / "fixtures" / "harbor" / "bixbench-bix-1-q1"
 # A FinanceAgent package of DCAgent/financeagent_terminal@86f788bc, with its environment's other tools left out.
 FINANCEAGENT_PACKAGE = Path(__file__).parent / "fixtures" / "harbor" / "financeagent-0"
+# DS-1000 package 3 of penfever/harbor-datasets@cedf53d7, with its environment and tests reduced to stubs.
+DS_1000_PACKAGE = Path(__file__).parent / "fixtures" / "harbor" / "ds1000-3"
 
 
 def write_package(directory: Path, config: str) -> None:
@@ -199,10 +206,10 @@ def test_a_harbor_repository_publishes_one_agent_item_per_package(tmp_path, loca
     [case] = evaluation_cases(artifact.path)
     assert isinstance(case.item.operation, AgentEpisode)
     assert case.item.operation.harness == TerminusAgent()
-    assert case.item.episode == EpisodeInputs(
-        agent_timeout=900, verifier_timeout=120, cpus=2, memory_mb=4096, network=NetworkPolicy.DENY
-    )
-    assert case.task.environment_requirements.docker_image == f"{IMAGE}@{DIGEST}"
+    assert case.item.episode == EpisodeInputs(agent_timeout=900, verifier_timeout=120)
+    requirements = case.task.environment_requirements
+    assert requirements.docker_image == f"{IMAGE}@{DIGEST}"
+    assert (requirements.cpus, requirements.memory_mb, requirements.network) == (2, 4096, NetworkPolicy.DENY)
     assert isinstance(case.task.grader, ScriptGrader) and case.task.grader.placement == AgentMachine()
 
 
@@ -234,11 +241,10 @@ def test_swebench_multilingual_agents_work_offline_and_their_patch_grades_on_a_n
     artifact = run(source.pipeline(source, options), max_concurrent=1)[0]
 
     [case] = evaluation_cases(artifact.path)
-    assert case.item.episode is not None and case.item.episode.network == NetworkPolicy.DENY
-    assert "network" not in case.task.environment_requirements.capabilities
+    assert case.task.environment_requirements.network == NetworkPolicy.DENY
     grader = case.task.grader
     assert isinstance(grader, ScriptGrader) and isinstance(grader.placement, GraderMachine)
-    assert "network" in grader.placement.environment.capabilities
+    assert grader.placement.environment.network == NetworkPolicy.ALLOW
     assert grader.placement.collect
 
     def files(build):
@@ -331,22 +337,13 @@ def test_swebench_pro_grading_that_cannot_apply_the_patch_leaves_no_reward(tmp_p
     assert (reward_file.read_text().strip() if reward_file.exists() else None) == reward
 
 
-@pytest.mark.parametrize(
-    ("agent", "verifier", "rejected"),
-    [
-        ("cpus = 2\nmemory_mb = 4096", "cpus = 2\nmemory_mb = 4096", False),
-        ("cpus = 2\nmemory_mb = 4096", "cpus = 1", False),
-        ("cpus = 2\nmemory_mb = 4096", "memory_mb = 8192", True),
-        ("cpus = 2", "storage_mb = 20480", True),
-    ],
-    ids=["same-size", "smaller", "more-memory", "disk-the-agent-leaves-unset"],
-)
-def test_a_package_whose_verifier_is_larger_than_its_agent_is_rejected(tmp_path, agent, verifier, rejected):
+def test_a_package_keeps_separate_agent_and_verifier_resources(tmp_path):
     directory = tmp_path / "package"
     write_package(
         directory,
-        f'[verifier]\nenvironment_mode = "separate"\n[verifier.environment]\ndocker_image = "{IMAGE}"\n{verifier}\n'
-        f'[environment]\ndocker_image = "{IMAGE}"\n{agent}\n',
+        f'[verifier]\nenvironment_mode = "separate"\n[verifier.environment]\ndocker_image = "{IMAGE}"\n'
+        "cpus = 4\nmemory_mb = 8192\nstorage_mb = 20480\n"
+        f'[environment]\ndocker_image = "{IMAGE}"\ncpus = 2\nmemory_mb = 4096\n',
     )
     row = RawRow(
         id="row",
@@ -356,9 +353,33 @@ def test_a_package_whose_verifier_is_larger_than_its_agent_is_rejected(tmp_path,
 
     task = HarborConversion(package_tests, {IMAGE: DIGEST})(row, ConversionContext({}, None))
 
-    assert isinstance(task, ImportRejection) == rejected
-    if rejected:
-        assert task.kind is ImportFailureKind.UNSUPPORTED
+    assert isinstance(task, TaskSpec)
+    assert isinstance(task.grader, ScriptGrader) and isinstance(task.grader.placement, GraderMachine)
+    agent = machine_spec(task.environment_requirements)
+    verifier = machine_spec(task.grader.placement.environment)
+    assert (agent.cpus, agent.memory_mb, agent.storage_mb) == (2, 4096, None)
+    assert (verifier.cpus, verifier.memory_mb, verifier.storage_mb) == (4, 8192, 20480)
+
+
+def test_a_judged_answer_file_ignores_the_size_of_the_verifier_it_replaces(tmp_path):
+    directory = tmp_path / "bix-1-q1"
+    shutil.copytree(BIXBENCH_PACKAGE, directory)
+    config = directory / "task.toml"
+    config.write_text(
+        config.read_text().replace("[verifier]\n", '[verifier]\nenvironment_mode = "separate"\n', 1)
+        + f'\n[verifier.environment]\ndocker_image = "{IMAGE}"\nmemory_mb = 1048576\n'
+    )
+    row = RawRow(
+        "tasks/bix-1-q1.tar.gz:0",
+        Source(dataset="bixbench", revision=REVISION, row="tasks/bix-1-q1.tar.gz:0", importer_revision="1"),
+        {"name": "bix-1-q1", "archive": package_archive(directory)},
+    )
+
+    task = HarborConversion(BIXBENCH.rule, image_lock(BIXBENCH.recipe) | {IMAGE: DIGEST})(
+        row, ConversionContext({}, None)
+    )
+
+    assert isinstance(task, TaskSpec)
 
 
 def test_job_settings_publish_three_trials_with_replaced_timeouts_and_pi_in_the_image(
@@ -477,6 +498,30 @@ def test_financeagent_images_install_the_openai_sdk_in_place_of_litellm():
     assert [path for path, text in files.items() if "litellm" in text.lower()] == []
     assert "openai==" in files["Dockerfile"]
     assert "OpenAI(api_key=api_key).chat.completions.create(" in files["retrieve_information.py"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [source for source in sources() if source.info.upstream_dataset == DS_1000_MINI_200.recipe],
+    ids=lambda source: source.config.protocol_name,
+)
+def test_ds_1000_runs_offline_with_tmux_and_seaborn_data_in_its_image(source):
+    row = RawRow(
+        "tasks/3.tar.gz:0",
+        Source(dataset="ds-1000", revision=REVISION, row="tasks/3.tar.gz:0", importer_revision="1"),
+        {"name": "3", "archive": package_archive(DS_1000_PACKAGE)},
+    )
+
+    task = source.config.recipe.convert(row, ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    assert task.environment_requirements.network == NetworkPolicy.DENY
+    # Offline, Terminus cannot install tmux and seaborn cannot download its sample datasets, so the image has both.
+    build = task.environment_requirements.docker_build
+    assert build is not None
+    [dockerfile] = build.files
+    image = base64.b64decode(dockerfile.source.content_base64).decode()
+    assert DS_1000_SEABORN_DATA in image and TMUX_INSTALL in image
 
 
 @pytest.mark.parametrize("text", ["absent", "twice"])

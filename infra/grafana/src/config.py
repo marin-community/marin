@@ -309,6 +309,10 @@ class BridgeConfig:
         )
 
 
+# The finelog federation hub's cluster: it sees the whole fleet and serves the fleet-wide routes.
+FINELOG_HUB_CLUSTER = "marin"
+
+
 def _http_url_env(name: str) -> str | None:
     raw = (os.environ.get(name) or "").strip()
     if not raw:

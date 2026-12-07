@@ -15,8 +15,45 @@ from pathlib import Path
 import pytest
 from shellbox.backends.docker.machine import DockerCommandResult, DockerMachine, DockerMachineFactory, docker
 from shellbox.backends.gvisor.machine import GvisorMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import Command, DockerImage, ExitReason, MachineSpec
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "factory,refusal",
+    [
+        (DockerMachineFactory(), None),
+        (DockerMachineFactory(), b"Cannot connect to the Docker daemon at unix:///var/run/docker.sock"),
+        (GvisorMachineFactory(), b"Error response from daemon: unknown or invalid runtime name: runsc"),
+    ],
+    ids=["missing_cli", "daemon_unreachable", "runtime_unavailable"],
+)
+async def test_unavailable_docker_allows_the_next_matching_factory(monkeypatch, factory, refusal):
+    tried_docker = False
+
+    async def unreachable(*args, **_kwargs):
+        nonlocal tried_docker
+        if args[:2] == ("rm", "-f"):
+            return DockerCommandResult(0, b"", b"")
+        assert args[0] == "run"
+        tried_docker = True
+        if refusal is not None:
+            return DockerCommandResult(125, b"", refusal)
+        raise FileNotFoundError("docker")
+
+    class Fallback(DockerMachineFactory):
+        async def create(self, spec):
+            assert tried_docker
+            return DockerMachine("fallback", spec)
+
+    monkeypatch.setattr("shellbox.backends.docker.machine.docker", unreachable)
+    context = ShellboxContext((factory, Fallback()))
+    spec = MachineSpec(RegistryImage("example.invalid/image"))
+    async with context, context.allocate_machine(spec) as machine:
+        assert isinstance(machine, DockerMachine)
+        assert machine.name == "fallback"
 
 
 @pytest.mark.parametrize(

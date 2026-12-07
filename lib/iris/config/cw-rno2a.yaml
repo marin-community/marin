@@ -111,6 +111,8 @@ auth:
     - "*@openathena.ai"
     - morrisy@stanford.edu
     - wg0420@princeton.edu
+    - percyliang@gmail.com
+    - michaeljryan@stanford.edu
     # Cloudflare Access Service Tokens (iris-ci, iris-loom)
     - b0e517057fc3832af4f804ee2c1e0c2f.access
     - 548b213e2ae61e866b9af6707e16539f.access

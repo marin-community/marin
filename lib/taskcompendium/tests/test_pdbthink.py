@@ -9,11 +9,12 @@ import json
 
 import pytest
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import CommandSemantics
 
 from taskcompendium.evaluation.response import completion_text
 from taskcompendium.importers import pdbthink
 from taskcompendium.importers.evalchemy.scorers.pdbthink import grade_pdbthink
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, Source
+from taskcompendium.models import EnvironmentRequirements, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import resource_bytes

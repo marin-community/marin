@@ -137,12 +137,34 @@ Model detail links record the selected cohort in `?cohort=`, including `all` and
 so reopening a link restores the same runs and scores. Links without a cohort resolve to the
 dashboard's default cohort and add it to the URL.
 
-The per-sample browser shows how each prediction was graded (the grader method, headline metric,
-score, and verbatim grader detail) and highlights the picked-versus-gold answer. Agentic (Harbor)
-samples reference a step trajectory by URI; the browser lazy-loads it through the artifact endpoint
-and renders the agent's turns, tool calls, observations, and reward. A sample's one unbounded
+The per-sample browser opens one sample at a time with four tabs. **Transcript** shows what the
+model was asked and what it did: ranked choices, a prompt and output, or an agent's steps.
+**Scoring** shows the answer beside its target, every recorded metric, the grader's own output, and
+for a Harbor trial the verifier's stdout and stderr with the per-test outcomes pytest printed.
+**Metadata** shows the sample's identity and its source dataset row. **JSON** shows the raw row. The
+grader method, headline metric and score stay above the tabs.
+
+Agentic (Harbor) samples reference a step trajectory by URI; the browser lazy-loads it through the
+artifact endpoint. The transcript joins each tool call to the observation it produced, keeps
+reasoning collapsed beside the reply, shows long arguments and output as expandable blocks, and
+marks `old_*`/`new_*` arguments as removed and added text. A step outline jumps to a step, search
+narrows the transcript to matching steps, and `?step=` links one step. A sample's one unbounded
 payload, the trajectory, lives as an archive blob referenced by URI, so paging the light columns
 never materializes it.
+
+The artifact endpoint converts a curated sample's `evaluation-attempt://<blob>` evidence into a
+trajectory, with reasoning, token usage, and stop reasons alongside model replies. Nonempty
+extracted answers and references appear below it.
+
+A harness records a new conversation each time it opens a model session, and each one restates
+history. The transcript shows every message once. A step that does not follow the one above it
+carries a `context` note saying which step its context resumes from, and a compaction summary names
+the kept steps that were sent after it (`then_sent_again`). A reply the harness ran nothing from is
+marked **Not run** with the harness's error; it is recognised by how the harness's next prompt
+opens, per harness, in `attempt_transcript.REPLY_NOT_RUN`, so a reworded harness prompt needs the
+rule updated. A Terminus 2 reply the harness ran is shown as its analysis, plan, and one
+`bash_command` per command, with the terminal output as the observation. A malformed reply that
+Terminus repaired before running is shown as written. **Raw** on a step shows the recorded text.
 
 The sample and artifact endpoints accept both FineStore format v2 and format v1 during the writer
 rollout. V2 reads are pinned to `HEAD`. V1 reads use `finestore.migrations.LegacyReadView`, which
@@ -181,7 +203,7 @@ GET  /runs/{run_id}/jobs           live iris job + per-task attempt status for e
 GET  /runs/{run_id}/logs?role=&tail=&substring=   live finelog log lines for one role
 GET  /runs/{run_id}/samples/tasks  tasks with exported per-sample parquets
 GET  /runs/{run_id}/samples?task=&offset=&limit=&correct=   paged sample rows
-GET  /runs/{run_id}/samples/artifact?uri=   one run-local sample artifact (the trajectory) as text
+GET  /runs/{run_id}/samples/artifact?uri=   one run-local sample artifact (a trajectory, episode summary, or verifier stream) as text
 POST /runs/{run_id}/samples/review   LLM failure-mode review of up to n sampled task rows ({task, filter, n})
 GET  /runs/{run_id}/group          sibling runs sharing the run's group_id
 GET  /models/{model}?cohort=    one model configuration's identity, cohorts, score history and runs (404 if absent)
@@ -321,6 +343,11 @@ viewer renders the ordered conversation, evaluator reasoning, dimension scores, 
 data.
 If no summary is available, the endpoint reports that status. This fallback does not change the
 archived sample or its reward.
+
+Every agentic sample with a Harbor trial ID carries `verifier_uris`, one
+`harbor-verifier://<trial>/<stream>` reference for each of `stdout` and `stderr`. The artifact
+endpoint resolves them to `verifier/test-stdout.txt` and `verifier/test-stderr.txt` under the same
+selected attempt, and reports a stream the verifier did not write as unavailable.
 
 `/models/{model}` aggregates in one call everything the Model view needs: the model's identity from
 its newest record, one cohort entry per distinct version (newest first), each eval's score-over-time
