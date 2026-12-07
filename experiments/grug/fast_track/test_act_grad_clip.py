@@ -239,12 +239,15 @@ def test_model_small_k_changes_gradients_not_the_loss():
 def test_stats_find_the_planted_token():
     from experiments.grug.fast_track.train import ACT_GRAD_CLIP_TOP, _act_grad_clip_log, _act_grad_clip_stats
 
-    norms = {"blk00": jnp.ones((4, 6)), "final": jnp.ones((4, 6)).at[2, 3].set(40.0).at[0, 1].set(5.0)}
+    # blk00 is uniform, so each of its tokens has ratio 1 / k = 0.5; final's (0, 1) = 15 ranks above that (0.86)
+    # without being clipped
+    norms = {"blk00": jnp.ones((4, 6)), "final": jnp.ones((4, 6)).at[2, 3].set(40.0).at[0, 1].set(15.0)}
     tokens = jnp.arange(24, dtype=jnp.int32).reshape(4, 6)
     with jax.set_mesh(_mesh()):  # the train step always runs under its mesh
         stats = _act_grad_clip_stats(norms, 2.0, tokens)
     assert float(stats["blk00/frac_clipped"]) == 0.0 and float(stats["blk00/clipped_scale"]) == 1.0
-    tau = 2.0 * math.sqrt((22 + 40**2 + 25) / 24)
+    tau = 2.0 * math.sqrt((22 + 40**2 + 15**2) / 24)
+    assert 0.5 < 15.0 / tau < 1.0
     assert float(stats["final/frac_clipped"]) == pytest.approx(1 / 24)
     assert float(stats["final/clipped_scale"]) == pytest.approx(tau / 40.0, rel=1e-5)
     assert float(stats["final/max_ratio"]) == pytest.approx(40.0 / tau, rel=1e-5)
