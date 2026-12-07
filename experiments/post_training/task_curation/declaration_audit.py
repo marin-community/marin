@@ -123,9 +123,10 @@ def committed_repair_admissions(checkout: Path) -> dict[str, RepairAdmissionLine
         # A repair admission supersedes its measured predecessor; a first-time ingest
         # admission supersedes a previously bound retained release of the same source
         # (the committed receipt pointer in the retained-release family is the proof
-        # it was bound). Both gate on the exact source identity and the sealed
-        # common input, and both are append-only supersessions.
-        if record.policy.mode not in (IngestMode.REPAIR, IngestMode.INGEST):
+        # it was bound); an improve admission supersedes the served release the
+        # improvement replaced. All gate on the exact source identity and the sealed
+        # common input, and all are append-only supersessions.
+        if record.policy.mode not in (IngestMode.REPAIR, IngestMode.INGEST, IngestMode.IMPROVE):
             continue
         publication = record.retained.publication
         upstream = record.policy.upstream

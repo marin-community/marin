@@ -11,9 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from experiments.post_training.task_curation import declaration_audit, registry
+from experiments.post_training.task_curation import declaration_audit, record_family_supersession, registry
 from experiments.post_training.task_curation.declaration_audit import DeclaredPin, ReleasePin, audit_families
 from experiments.post_training.task_curation.family_supersession import (
+    RETAINED_DIRECTORY,
     FamilySupersession,
     SupersededPin,
     append_supersession,
@@ -21,7 +22,13 @@ from experiments.post_training.task_curation.family_supersession import (
     validate_supersession,
 )
 from experiments.post_training.task_curation.ingest_registration import REGISTRATION_DIRECTORY, IngestAdmission
-from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode
+from experiments.post_training.task_curation.ingest_stages.ingest_config import (
+    Improvement,
+    ImprovementChange,
+    IngestConfig,
+    IngestMode,
+)
+from experiments.post_training.task_curation.record_family_supersession import fold_family_supersession
 from experiments.post_training.task_curation.registry import RegistryReference
 from experiments.post_training.task_curation.remediation_binding import RetainedReleaseReceipt
 from experiments.post_training.task_curation.tests.test_declaration_audit import layer
@@ -162,6 +169,128 @@ def test_an_ingest_admission_supersedes_a_previously_bound_release(repair_commit
     findings, notes = audit_repair(checkout, changed)
     assert findings == []
     assert any("superseded-by-repair-admission" in note for note in notes)
+
+
+def test_an_improve_admission_supersedes_the_served_release(repair_commit):
+    """An improve admission is a sanctioned re-qualification of an already-served source:
+    like a repair, it selects a new retained publication while the committed
+    retained-release receipt still names the served release, so the same
+    supersession gates apply (the curriculum-easy improve landing, the first
+    improve-mode qualification, failed exactly this audit row).
+    """
+    checkout, admission, publish, _ = repair_commit
+    policy = admission.policy.model_copy(
+        update={
+            "mode": IngestMode.IMPROVE,
+            "improvement": Improvement(
+                changes=(ImprovementChange.ENVIRONMENT_REBUILD,),
+                evidence="hf://datasets/fixture-improve-evidence/improvement-lineage.json",
+                build_context_root="s3://marin-us-east-08a/marin/images/env-cad0c4de9d894756/2026.10.08/",
+            ),
+        }
+    )
+    changed = IngestAdmission.model_validate(
+        {**admission.model_dump(mode="json"), "policy": policy.model_dump(mode="json")}
+    )
+    publish(changed)
+    findings, notes = audit_repair(checkout, changed)
+    assert findings == []
+    assert any("superseded-by-repair-admission" in note for note in notes)
+
+
+def test_the_improve_landing_folds_the_superseded_retained_receipt_into_a_record(repair_commit, monkeypatch):
+    """The improve landing's family-supersession fold covers improve admissions: the
+    curriculum-easy improve landing (the first improve-mode qualification) failed the
+    declaration audit's retained-release row because the fold was repair-only."""
+    checkout, admission, publish, pointer_path = repair_commit
+    objects = checkout.parent / "objects"
+    policy = admission.policy.model_copy(
+        update={
+            "mode": IngestMode.IMPROVE,
+            "improvement": Improvement(
+                changes=(ImprovementChange.ENVIRONMENT_REBUILD,),
+                evidence="hf://datasets/fixture-improve-evidence/improvement-lineage.json",
+                build_context_root="s3://marin-us-east-08a/marin/images/env-cad0c4de9d894756/2026.10.08/",
+            ),
+        }
+    )
+    improved = IngestAdmission.model_validate(
+        {**admission.model_dump(mode="json"), "policy": policy.model_dump(mode="json")}
+    )
+    publish(improved)
+    # The served release's committed retained-receipt row: a receipt of the same source
+    # at an older publication revision (every field that binds the revision moves
+    # together, the way a re-qualification republishes under a new output pin).
+    served = IngestAdmission.model_validate_json(
+        admission.model_dump_json().replace(admission.retained.publication.revision, "7" * 40)
+    ).retained
+    payload = json.dumps({admission.source_id: served.model_dump(mode="json")}, sort_keys=True).encode()
+    digest = hashlib.sha256(payload).hexdigest()
+    (objects / f"{digest}.json").write_bytes(payload)
+    retained_pointer = checkout / RETAINED_DIRECTORY / "retained.json"
+    retained_pointer.parent.mkdir(parents=True, exist_ok=True)
+    retained_pointer.write_text(
+        RegistryReference(
+            repo="fixture/registry", revision="a" * 40, path=f"{digest}.json", sha256=digest
+        ).model_dump_json()
+    )
+    subprocess.run(["git", "add", "."], cwd=checkout, check=True)
+    subprocess.run(["git", "commit", "-qm", "Record the served retained receipt"], cwd=checkout, check=True)
+    # The fold's canonical-layer read stays inside the landing checkout: the census
+    # family row at the served publication pin is one of the pins the record archives.
+    monkeypatch.setattr(
+        record_family_supersession,
+        "canonical_layer",
+        lambda: (
+            None,
+            {
+                "census receipts": {
+                    admission.source_id: DeclaredPin(
+                        source_id=admission.source_id,
+                        dataset_id=served.publication.repo,
+                        dataset_revision=served.publication.revision,
+                        converter_version=served.actor.input.converter_version,
+                    )
+                }
+            },
+            {},
+            {},
+        ),
+    )
+
+    record_path = fold_family_supersession(
+        checkout, admission.source_id, RegistryReference.model_validate_json(pointer_path.read_text())
+    )
+
+    assert record_path is not None, "the improve landing folds the served release's supersession record"
+    record = json.loads(record_path.read_bytes())
+    archived = {(pin["family"], pin["dataset_id"], pin["dataset_revision"]) for pin in record["archived_pins"]}
+    assert ("retained release receipts", served.publication.repo, served.publication.revision) in archived
+    assert ("census receipts", served.publication.repo, served.publication.revision) in archived
+    assert (record["old_output_repository"], record["old_output_revision"]) == (
+        served.publication.repo,
+        served.publication.revision,
+    )
+    assert record["repair_output_revision"] == improved.retained.publication.revision
+    subprocess.run(["git", "add", "."], cwd=checkout, check=True)
+    subprocess.run(["git", "commit", "-qm", "Fold the supersession record"], cwd=checkout, check=True)
+    # The audit resolves the served release's retained-receipt row through the folded
+    # record: exactly the finding the curriculum-easy improve landing failed on.
+    canonical = layer(
+        source_ids=frozenset({improved.source_id}),
+        selected={
+            improved.source_id: ReleasePin(improved.retained.publication.repo, improved.retained.publication.revision)
+        },
+        repair_admissions=declaration_audit.committed_repair_admissions(checkout),
+        family_supersessions=committed_supersessions(checkout),
+    )
+    findings, notes = audit_families(
+        {},
+        layer=canonical,
+        releases={improved.source_id: ReleasePin(served.publication.repo, served.publication.revision)},
+    )
+    assert findings == []
+    assert any("family-supersession" in note for note in notes)
 
 
 def test_an_ingest_admission_with_a_foreign_input_cannot_establish_supersession(repair_commit):

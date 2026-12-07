@@ -14,7 +14,6 @@ from uuid import uuid4
 from iris.cluster.types import ResourceSpec
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from rigging.timing import Duration
 
 from experiments.post_training.task_curation.ingest_stages.placement import regional_worker
 from experiments.post_training.task_curation.release_stages import guard
@@ -161,7 +160,6 @@ def submit_correction(bound: CorrectionInputs, request_ref: ArtifactRef, job_nam
         WorkerSubmission(
             name=job_name,
             resources=ResourceSpec(cpu=16, memory="64GiB", disk="500GiB"),
-            timeout=Duration.from_hours(1),
             secrets=(),
             references={"static-route-request-ref.json": request_ref, "static-route-driver-ref.json": driver_ref},
             command=(

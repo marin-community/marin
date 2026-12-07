@@ -1,0 +1,16 @@
+{
+  "source_id": "Marin:taskforge-kimi-rich-20261207",
+  "upstream": {
+    "repository": "open-athena/taskforge-kimi-rich-candidate-20261207",
+    "revision": "9cb77048bbada95b72441191648956315815f940",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.forge_repair",
+  "cluster": "cw-us-east-02a",
+  "job_owner": "muchanem",
+  "landing_branch_prefix": "mark",
+  "mode": "ingest"
+}

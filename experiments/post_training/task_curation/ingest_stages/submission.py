@@ -52,6 +52,7 @@ from experiments.post_training.task_curation.sample_qc_receipts import campaign_
 
 JOB_PREFIX = "atlas-ingest"
 JOB_OWNER = "benfeuer"
+JOB_RETRIES = 2
 SOURCE_CPU = 16
 SOURCE_MEMORY = "64GB"
 SOURCE_DISK = "128GB"
@@ -173,7 +174,7 @@ def upload_metadata(execution: IngestExecution) -> IngestExecution:
 def worker_report(execution: IngestExecution, phase: WorkerPhase, repo_root: Path) -> ArtifactRef | None:
     """Reattach a submitted worker and verify its sealed execution report."""
     path = StoragePath(prefix_join(execution.artifact_root, f"{phase.value}-report.json"))
-    job_id = f"/{JOB_OWNER}/{job_name(execution, phase)}"
+    job_id = f"/{execution.policy.job_owner or JOB_OWNER}/{job_name(execution, phase)}"
     state = submitted_job_state(job_id)
     if not path.exists() and state is not None and not is_job_finished(state):
         subprocess.run(
@@ -216,7 +217,7 @@ def worker_command(
         "--job-name",
         job_name(execution, phase),
         "--user",
-        JOB_OWNER,
+        execution.policy.job_owner or JOB_OWNER,
         "--cpu",
         str(SOURCE_CPU),
         "--memory",
@@ -233,7 +234,7 @@ def worker_command(
         "--timeout",
         str(JOB_TIMEOUT),
         "--max-retries",
-        "0",
+        str(JOB_RETRIES),
         "--no-cancel-on-exit",
         "--exclude",
         BUNDLE_EXCLUDE_PATTERN,
@@ -342,10 +343,10 @@ def review_sample(prepared_report: ArtifactRef, execution: IngestExecution, repo
         if outcome != verified:
             raise ValueError("Existing QC outcome differs from current verified observations")
         return ArtifactRef(uri=str(outcome_path), sha256=file_sha256(outcome_path))
+    job_id = f"/{execution.policy.job_owner or JOB_OWNER}/{sample_job_name(execution)}"
     if campaign_source(request.output_root, request.source_id) is not None:
-        outcome = sample_outcome(request_ref, f"/{JOB_OWNER}/{sample_job_name(execution)}", 0)
+        outcome = sample_outcome(request_ref, job_id, 0)
         return seal_manifest(outcome.model_dump(mode="json"), report["qc_outcome_uri"])
-    job_id = f"/{JOB_OWNER}/{sample_job_name(execution)}"
     state = submitted_job_state(job_id)
     if state is not None and not is_job_finished(state):
         completed = subprocess.run(
@@ -387,11 +388,12 @@ def review_sample(prepared_report: ArtifactRef, execution: IngestExecution, repo
         prefix_join(request.output_root, "cache"),
         "--job-name",
         name,
+        "--user",
+        execution.policy.job_owner or JOB_OWNER,
         "--target-cluster",
         qc_cluster,
     ]
     launched = subprocess.run(command, cwd=repo_root, check=False)
-    job_id = f"/{JOB_OWNER}/{name}"
     code = launched.returncode
     if not code:
         completed = subprocess.run(
@@ -419,7 +421,7 @@ def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
         "--job-name",
         resurvey_job_name(execution),
         "--user",
-        JOB_OWNER,
+        execution.policy.job_owner or JOB_OWNER,
         "--cpu",
         str(RESURVEY_CPU),
         "--memory",
@@ -433,7 +435,7 @@ def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
         "--timeout",
         str(RESURVEY_TIMEOUT),
         "--max-retries",
-        "0",
+        str(JOB_RETRIES),
         "--no-cancel-on-exit",
         "--enable-extra-resources",
         # The resurvey worker imports the same package family as the ingest
@@ -468,7 +470,7 @@ def resurvey_command(execution: IngestExecution, checkout: Path) -> list[str]:
 
 def run_resurvey(execution: IngestExecution, request_path: Path, checkout: Path, report: ArtifactRef) -> None:
     """Submit the regional resurvey once and wait for its sealed attempt report."""
-    job_id = f"/{JOB_OWNER}/{resurvey_job_name(execution)}"
+    job_id = f"/{execution.policy.job_owner or JOB_OWNER}/{resurvey_job_name(execution)}"
     if submitted_job(job_id) and not StoragePath(report.uri).exists():
         subprocess.run(
             ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "wait", job_id],

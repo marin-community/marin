@@ -805,6 +805,42 @@ def test_continuation_reads_the_frozen_index_after_the_branch_advances(tmp_path,
         compose_stage.read_bundled_registry_index(pin.model_copy(update={"sha256": "f" * 64}), source_revision=revision)
 
 
+def test_a_bundle_without_git_reads_the_staged_frozen_index(tmp_path, monkeypatch):
+    """An in-region continuation has no git and a re-pinned in-repo index: the
+    submitter-staged freeze bytes at the bundle root satisfy the pin.
+
+    The atlas-2026.12.01 root failed on exactly this shape — the bundle's newer
+    file digest-mismatched the plan pin and the git fallback silently failed —
+    so the reader re-read the same newer file through the storage layer."""
+    bundle = tmp_path / "bundle"
+    (bundle / fingerprint_index.LEGACY_REGISTRY_INDEX_RELPATH).parent.mkdir(parents=True)
+    frozen = {"revision": "frozen", "sources": {"Test:Frozen": {}}}
+    (bundle / fingerprint_index.LEGACY_REGISTRY_INDEX_RELPATH).write_text(
+        json.dumps({"revision": "newer", "sources": {"Test:New": {}}})
+    )
+    frozen_bytes = (json.dumps(frozen) + "\n").encode()
+    (bundle / fingerprint_index.FROZEN_REGISTRY_INDEX_BUNDLE_NAME).write_bytes(frozen_bytes)
+    pin = ArtifactRef(
+        uri="experiments/post_training/task_curation/source_fingerprint_index.json",
+        sha256=hashlib.sha256(frozen_bytes).hexdigest(),
+    )
+    monkeypatch.setattr(compose_stage, "_REPO_ROOT", bundle)
+
+    def _no_git(*_args, **_kwargs):
+        raise AssertionError("an in-region bundle has no git to consult")
+
+    monkeypatch.setattr(compose_stage.subprocess, "run", _no_git)
+    assert compose_stage.read_bundled_registry_index(pin, source_revision="0" * 40) == frozen
+    # a staged copy that does not match the pin still fails closed through read_ref
+    monkeypatch.setattr(
+        compose_stage.subprocess,
+        "run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess((), returncode=128),
+    )
+    with pytest.raises(ValueError, match="digest mismatch"):
+        compose_stage.read_bundled_registry_index(pin.model_copy(update={"sha256": "e" * 64}), source_revision="0" * 40)
+
+
 def test_recut_uses_canonical_fingerprints_while_old_sealed_pin_keeps_its_export(tmp_path, monkeypatch):
     source_id = "Lego-X:Terminal-Lego-15k"
     current_doc = _write_json(

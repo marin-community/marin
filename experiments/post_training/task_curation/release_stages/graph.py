@@ -854,6 +854,9 @@ STAGE_CHILD_ENV_KEYS = (
     "ATLAS_RELEASE_SOURCE_REVISION",
     "ATLAS_PUSH_LOG",
     "ATLAS_WATCHDOG_FEED",
+    # ONE-TIME USER-AUTHORIZED OVERRIDE (2026-12-05, atlas-2026.12.01 only):
+    # defers the release's un-refreshed pair scope through identity_review_binding.
+    "ATLAS_DEFER_UNMEASURED_PAIRS",
     "CW_KEY_ID",
     "CW_KEY_SECRET",
     # The pinned Atlas registry archive is a private HF dataset; a node's shared HF

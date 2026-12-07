@@ -265,13 +265,14 @@ def _with_control(record: dict, control: dict) -> dict:
 
 def test_a_machine_task_publishes_its_golden_control_as_oracle_resources():
     record = _record("d01.a/01", 4)
-    _with_control(record, _positive_control({"notes.txt": "n"}, "the answer is 7"))
+    _with_control(record, _positive_control({"reports/notes.txt": "n"}, "the answer is 7"))
     task = forge_release.lowered_spec(record).task
     oracle = {resource.path: resource for resource in task.resources.oracle}
     assert set(oracle) == {"solution/solve.sh", "solution/answer.txt"}
     script = base64.b64decode(oracle["solution/solve.sh"].source.content_base64).decode()
     # The golden file is rewritten at its authored working-directory location.
-    assert "cat > '/app/notes.txt' <<'FORGE_GOLDEN_" in script and "\nn\n" in script
+    assert "mkdir -p /app/reports || exit 1\ncat > '/app/reports/notes.txt' <<'FORGE_GOLDEN_" in script
+    assert "\nn\n" in script
     assert oracle["solution/solve.sh"].mode == "0755"
     reply = base64.b64decode(oracle["solution/answer.txt"].source.content_base64).decode()
     assert reply == "the answer is 7"

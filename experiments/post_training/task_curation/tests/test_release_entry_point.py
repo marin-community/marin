@@ -6,7 +6,9 @@
 import json
 import os
 import shlex
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from google.auth import default as default_credentials
@@ -22,6 +24,7 @@ from experiments.post_training.task_curation.release_stages import preflight_sli
 from experiments.post_training.task_curation.release_stages.atlas_drift import DriftReport
 from experiments.post_training.task_curation.release_stages.build_route_deferrals import build_route_deferral_decisions
 from experiments.post_training.task_curation.release_stages.graph import write_plan
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
 from experiments.post_training.task_curation.release_stages.plan_derivation import DerivedRelease
 from experiments.post_training.task_curation.tests.release_graph_fixtures import fixture_plan
 from experiments.post_training.task_curation.tests.test_release_graph_registry import _write_dep
@@ -208,6 +211,75 @@ def test_resubmission_is_the_same_submit_command(tmp_path, plan_document, monkey
     exit_code = entry_point.main(_argv(plan_document, "submit", "--cluster", "cw-us-east-02a"))
     assert exit_code == 0
     assert captured == {"cluster": "cw-us-east-02a"}
+
+
+def test_root_job_submission_carries_no_execution_deadline(tmp_path, plan_document, monkeypatch):
+    """The root launcher leaves the execution timeout unset; Iris enforces no deadline.
+
+    Ruling (2026-12-04): no artificial timeouts on jobs. The .1815 v11 root
+    died of "Execution timeout exceeded" at exactly 24h with its embed child at
+    82.2% (832,718 of 1,012,630 texts done) — the launcher's own
+    _ROOT_JOB_TIMEOUT_HOURS was the only bound on the whole graph. The root now
+    carries no execution deadline at all: retries and preemption caps bound the
+    job's failure behavior, not a wall-clock kill.
+    """
+    plan = entry_point.load_plan(plan_document)
+    landing_log = tmp_path / "landings.jsonl"
+    landing_log.write_text(json.dumps({"sha": plan.source_revision}) + "\n")
+    monkeypatch.setenv("ATLAS_PUSH_LOG", str(landing_log))
+    captured = {}
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *unused):
+            return False
+
+        def submit(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(job_id="fixture/job")
+
+    class FakeEndpoint:
+        url = "https://fixture.invalid"
+        credentials = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *unused):
+            return False
+
+    receipt = ArtifactRef(uri="https://fixture.invalid/receipt.json", sha256="0" * 64)
+    monkeypatch.setattr(
+        entry_point,
+        "build_gate",
+        lambda *args, **kwargs: DriftReport(checks=(), admitted_source_ids=(), build_receipt=receipt),
+    )
+    monkeypatch.setattr(entry_point, "_bundle_revision", lambda plan, path: plan.source_revision)
+    monkeypatch.setattr(entry_point, "connect_controller", lambda cluster_name: FakeEndpoint())
+    monkeypatch.setattr(entry_point, "IrisClient", SimpleNamespace(remote=lambda *a, **k: FakeClient()))
+    monkeypatch.setattr(entry_point, "_submit_environment", lambda: {"PATH": "/bin"})
+    monkeypatch.setattr(entry_point, "_submit_secrets", lambda: {})
+    monkeypatch.setattr(entry_point, "assert_submission_allowed", lambda *a: None)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=plan.source_revision, stderr=""),
+    )
+    monkeypatch.setattr(entry_point, "_plan_argument", lambda plan_path: "https://fixture.invalid/plan.json")
+    monkeypatch.setattr(entry_point.tempfile, "mkdtemp", lambda prefix: str(tmp_path / "bundle"))
+    (tmp_path / "bundle").mkdir(exist_ok=True)
+
+    submission = SimpleNamespace(
+        version=plan.release_id,
+        plan=str(plan_document),
+        cluster="cw-us-east-02a",
+        stage=[],
+        job_name="fixture-root",
+    )
+    assert entry_point._submit_root(submission) == 0
+    assert "timeout" not in captured
 
 
 def test_submit_consistency_check_accepts_a_plan_carrying_the_ruled_deferrals(tmp_path, monkeypatch, capsys):
@@ -532,6 +604,29 @@ def test_admission_preflight_uses_the_backend_in_the_graph_proof(tmp_path, monke
     path.write_text(json.dumps(envelope))
     with pytest.raises(KeyError, match="proof"):
         preflight_slices.slice_inputs("admission_check", plan, selection)
+
+
+def test_admission_preflight_reads_the_release_declarations_once_the_step_has_run(tmp_path, monkeypatch):
+    """A fresh release's slice reviews the release's own sealed declarations.
+
+    The .1230 root failed here: the slice kept the plan's prior_declarations
+    pin (the prior release's 222-row served state) as its declarations document
+    while the plan expected 258, so the in-job preflight refused the count the
+    run-mode stage would never see. Once the declarations step has run, the
+    slice must review exactly the document that step sealed.
+    """
+    prefix = str(tmp_path / "artifacts")
+    monkeypatch.setenv("MARIN_PREFIX", prefix)
+    plan = fixture_plan(release_root=str(tmp_path / "release"))
+    built = preflight_slices.release_graph(plan)
+    prior = plan.pins.prior_declarations.model_dump(mode="json")
+    # Before the step runs, the slice keeps the pre-submit fallback: the plan's
+    # re-bound served export.
+    assert preflight_slices._slice_declarations_ref(plan).model_dump(mode="json") == prior
+    sealed = {"uri": str(tmp_path / "declarations.json"), "sha256": "e" * 64}
+    _write_dep(built.stages["declarations"], prefix, "declarations", plan.release_id, sealed)
+    # After the step runs, the slice reviews the release's own sealed document.
+    assert preflight_slices._slice_declarations_ref(plan).model_dump(mode="json") == sealed
 
 
 def test_package_slice_follows_the_graph_namespace_with_an_existing_legacy_package(tmp_path, monkeypatch):

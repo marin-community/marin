@@ -609,8 +609,13 @@ def test_worker_report_waits_on_a_live_worker_before_resubmitting(tmp_path, monk
     monkeypatch.setattr(submission, "submitted_job_state", lambda job_id: JobState.RUNNING)
     waited = []
     monkeypatch.setattr(submission.subprocess, "run", lambda *args, **kwargs: waited.append(args[0]))
-    assert submission.worker_report(_report_execution(tmp_path), WorkerPhase.PREPARE, tmp_path) is None
+    execution = _report_execution(tmp_path)
+    execution = execution.model_copy(
+        update={"policy": execution.policy.model_copy(update={"job_owner": "qualification-owner"})}
+    )
+    assert submission.worker_report(execution, WorkerPhase.PREPARE, tmp_path) is None
     assert waited and waited[0][6] == "wait"
+    assert waited[0][-1] == f"/qualification-owner/{submission.job_name(execution, WorkerPhase.PREPARE)}"
 
 
 def test_land_qualification_refuses_an_existing_landing_branch(tmp_path, monkeypatch):

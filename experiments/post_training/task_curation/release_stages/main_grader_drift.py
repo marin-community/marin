@@ -79,9 +79,17 @@ def _verify_reference_binds(inputs: GraderDriftInputs, declared: dict[str, dict]
 
     The derivation measured the sealed recipe side at the freeze; the graph seals
     the declarations document independently. A pin that disagrees with the sealed
-    document — a source, converter revision, converter version or file set that
-    differs — means the measurement and the graph are not looking at the same
-    freeze, and a drift verdict built on it would be unanchored.
+    document — a source, converter revision or converter version that differs —
+    means the measurement and the graph are not looking at the same freeze, and a
+    drift verdict built on it would be unanchored.
+
+    The file-set binding is containment: the pin measures the declared recipe
+    files that resolve as marin-repo blobs at the converter revision, so every
+    measured path must be one the sealed declaration declares. A declaration
+    may also carry retained-release payload paths (files inside the
+    publication's own dataset repository, such as ``tasks.parquet``) that have
+    no marin blob and carry no drift signal; they stay declared but unmeasured,
+    and the comparison simply has nothing to say about them.
     """
     pinned_ids = set(inputs.reference.sources)
     if pinned_ids != set(declared):
@@ -105,11 +113,12 @@ def _verify_reference_binds(inputs: GraderDriftInputs, declared: dict[str, dict]
                 f" {pin.converter_version!r}, the sealed declaration binds"
                 f" {binding.get('converter_version')!r}"
             )
-        sealed_paths = sorted((declaration.get("pipeline") or {}).get("files") or [])
-        if pin.converter_revision is not None and sorted(pin.files) != sealed_paths:
+        sealed_paths = (declaration.get("pipeline") or {}).get("files") or []
+        if pin.converter_revision is not None and not set(pin.files) <= set(sealed_paths):
             raise ValueError(
                 f"grader-drift pin for {source_id} measures the file set {sorted(pin.files)},"
-                f" the sealed declaration declares {sealed_paths}"
+                f" which the sealed declaration does not declare:"
+                f" {sorted(set(pin.files) - set(sealed_paths))}"
             )
 
 
