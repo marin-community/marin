@@ -14,7 +14,7 @@
 # thinking on and a benchmark's enable_thinking=false still selects /nothink, which Mochi honors. The template's
 # think markers are Grug's, so grug_multi_think routes every think span to reasoning.
 name: mochi-rl-loop-judge-control-step50
-location: s3://marin-us-east-02a/marin/users/benfeuer/checkpoints/mochi-rl/mochi-loop-judge-control-805ebafc4e-in-a45fbd4e/2026.11.25/exports/global_step_50/policy
+location: s3://marin-us-east-08a/marin/evals/checkpoints/full-policy-evals-step50/control/policy
 tokenizer: marin-community/marin-tokenizer-tools
 tokenizer_revision: 3f6879acdaf3dae7874b2d48c7d11b9d8c6faf09  # gitleaks:allow (public Hugging Face commit SHA)
 apply_chat_template: true
