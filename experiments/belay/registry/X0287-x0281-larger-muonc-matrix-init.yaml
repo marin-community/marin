@@ -157,3 +157,18 @@ potential:
   inputs_digest: d7b1f05f55b2
 code_commits:
 - a0aaedd0abf29bda18e56863d3296d6269b48835
+projection:
+  delta: 0.0008
+  multiplier: 0.982
+  alpha: 0.08695
+  recipe_alpha: 0.08756
+  hero_flops: 9.234e+23
+  extrapolation: 4023
+  protocol: equal_steps
+  trials:
+  - t003
+  - t004
+  - t005
+  - t006
+  basis: Belay Ckpt Dec 05 2026 (s7n-muonc) fit of 2026-12-05, on the belay-X0281d{512,768,1024,1280}-seed0 runs
+  date: '2026-12-07'
