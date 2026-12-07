@@ -14,8 +14,7 @@ import pytest
 from experiments.taskforge import run_taskforge
 from iris.cluster.types import JobName
 from rolloutengine.test_support import arithmetic_task
-from shellbox.image import RegistryImage
-from shellbox.machine import HostImage, MachineSpec, PackageSpec, UnsupportedMachineSpec
+from shellbox.backends.iris.machine import IrisMachineFactory
 from taskcompendium.models import GraderMachine, ScriptGrader, StdoutReward
 
 from taskforge import wiring
@@ -24,6 +23,7 @@ from taskforge.lowering import requirements
 from taskforge.model.proposal import Environment, TaskProposal, Verification
 from taskforge.policy import GRADER_BASE_IMAGE, load_policy
 from taskforge.policy.defaults import DEFAULTS_DIR
+from taskforge.resources.sandbox.factories import SANDBOX_SCHEDULING_TIMEOUT
 
 
 @pytest.mark.parametrize("verification", list(Verification))
@@ -123,7 +123,7 @@ def test_launcher_bucket_coverage(monkeypatch: pytest.MonkeyPatch, drivers: int,
     )
 
 
-async def test_iris_runtime_checks_its_deployment_without_probing_host(
+async def test_iris_runtime_on_linux_never_constructs_local_backend_or_probes_host(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def unexpected(*_args: object, **_kwargs: object) -> Never:
@@ -131,15 +131,18 @@ async def test_iris_runtime_checks_its_deployment_without_probing_host(
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("IRIS_CONTROLLER_URL", raising=False)
+    monkeypatch.setattr(wiring, "get_job_info", lambda: SimpleNamespace(controller_address="http://controller"))
     monkeypatch.setattr(subprocess, "Popen", unexpected)
     monkeypatch.setattr(httpx.AsyncClient, "send", unexpected)
     policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
     source = wiring.endpoint_source("http://fake/v1", None, "fake", "glm-5.3", policy.setting("provider.pool", str))
     async with wiring.runtime(policy, "S", source, "fake") as (_, resources):
-        resources.machines.check(MachineSpec(RegistryImage(GRADER_BASE_IMAGE)))
-        resources.machines.check(MachineSpec(PackageSpec()))
-        with pytest.raises(UnsupportedMachineSpec):
-            resources.machines.check(MachineSpec(HostImage()))
+        assert set(resources.factories) == {"gvisor", "shellsim"}
+        factory = resources.factories["gvisor"]
+        assert isinstance(factory, IrisMachineFactory)
+        assert factory.controller_url == "http://controller"
+        assert factory.cluster is None
+        assert factory.scheduling_timeout == SANDBOX_SCHEDULING_TIMEOUT
 
 
 @pytest.mark.parametrize("pool", ["high", "bulk"])

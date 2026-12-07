@@ -1,123 +1,109 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Keep one reusable verifier machine for a Taskforge round."""
+"""One round-owned verifier, acquired through the engine's prepared-machine hook."""
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
-from dataclasses import dataclass
-from functools import partial
+from dataclasses import dataclass, replace
 
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
-from shellbox.machine import Machine, MachineSpec, MachineTerminated
-from shellbox.process_session import await_cleanup, own_cleanup
-from taskcompendium.grading_result import GradeResult
-from taskcompendium.runtime.grading import Verifier
+from shellbox.machine import Machine, MachineSpec, MachineTerminated, ResettableMachine
 
 from taskforge.resources.execution import Notify, close_resource
 
 
 class RoundVerifier:
-    """Serialize grades on one machine and reset it before reuse."""
+    """A verifier machine shared by a round's grades, reset between leases and replaced when it dies.
+
+    Callers use it through one of two engines. ``rollouts`` leases the machine when the engine starts grading, so
+    solver rollouts overlap each other; the wait for the lease counts against the engine's verifier and startup
+    deadlines. ``grades`` leases it before the attempt starts, for attempts that only replay a candidate, so their
+    wait is outside every engine deadline. Either lease is held until the engine returns the attempt, including
+    its task machine's start (``grades`` only) and its cleanup.
+    """
 
     def __init__(self, engine: RolloutEngine, cleanup_timeout: float) -> None:
-        self.engine = engine
-        self.cleanup_timeout = cleanup_timeout
+        self.engine, self.cleanup_timeout = engine, cleanup_timeout
         self.machine: Machine | None = None
-        self.request: MachineSpec | None = None
-        self._closing: set[asyncio.Task[None]] = set()
+        self.key: tuple[str, MachineSpec] | None = None
         self.lock = asyncio.Lock()
+        self.index = 0
         self.notify: Notify = logging.warning
-        self.rollouts = SolverRollouts(self)
-        self.grades = CandidateReplays(self)
-
-    def _take_machine(self) -> Machine | None:
-        machine, self.machine, self.request = self.machine, None, None
-        return machine
-
-    async def _close_machine(self, machine: Machine) -> None:
-        closing = own_cleanup(machine.close())
-        self._closing.add(closing)
-        closing.add_done_callback(self._closing.discard)
-        await close_resource(lambda: asyncio.shield(closing), self.notify, timeout=self.cleanup_timeout)
+        self.rollouts = LeaseAtGrade(self)
+        self.grades = LeaseFirst(self)
 
     async def close(self) -> None:
-        machine = self._take_machine()
+        machine, self.machine, self.key = self.machine, None, None
         if machine is not None:
-            await self._close_machine(machine)
+            await close_resource(machine.close, self.notify, timeout=self.cleanup_timeout)
 
-    async def shutdown(self) -> None:
-        """Drain any close that outlived a round's cleanup deadline."""
-        await await_cleanup(own_cleanup(self._shutdown()))
-
-    async def _shutdown(self) -> None:
-        await self.close()
-        await asyncio.gather(*self._closing, return_exceptions=True)
-
-    async def _machine(self, request: MachineSpec) -> Machine:
-        if self.machine is not None and self.request == request:
-            try:
-                if await self.machine.reset():
-                    return self.machine
-            except MachineTerminated:
-                pass
-        await self.close()
-        machine = await self.engine.machines.create_machine(request)
-        self.machine, self.request = machine, request
-        # The Iris backend captures its clean baseline on the first reset.
-        await machine.reset()
-        return machine
-
-    async def grade(self, cleanup: AsyncExitStack, verifier: Verifier) -> GradeResult:
-        """Run a staged verifier. The caller holds the round's lock."""
-        try:
-            async with asyncio.timeout_at(verifier.startup_deadline):
-                machine = await self._machine(verifier.request)
-            return await verifier.grade(machine)
-        except BaseException:
-            machine = self._take_machine()
-            if machine is not None:
-                cleanup.push_async_callback(self._close_machine, machine)
-            raise
-
-    async def grade_after_solver(self, cleanup: AsyncExitStack, verifier: Verifier) -> GradeResult:
-        async with asyncio.timeout_at(verifier.startup_deadline):
-            await self.lock.acquire()
-        try:
-            return await self.grade(cleanup, verifier)
-        finally:
-            self.lock.release()
-
-    async def run(
-        self,
-        spec: TaskRolloutSpec,
-        model: Model,
-        rollout_id: str | None,
-        verify: Callable[[AsyncExitStack, Verifier], Awaitable[GradeResult]],
+    async def leased(
+        self, spec: TaskRolloutSpec, model: Model, rollout_id: str | None, *, locked: bool
     ) -> GradedRollout:
-        # A failed verifier is retired immediately. Its close runs outside the rollout deadlines.
-        async with AsyncExitStack() as cleanup:
-            return await self.engine.run_task(spec, model, rollout_id=rollout_id, verify=partial(verify, cleanup))
+        """Run ``spec`` on the shared verifier; ``locked`` means the caller already holds ``lock``."""
+        selection = spec.verifier_machine
+        if selection is None:
+            return await self.engine.run_task(spec, model, rollout_id=rollout_id)
+        leased = False
+        lease = 0
+
+        async def acquire(prepared: MachineSpec) -> Machine:
+            nonlocal leased, lease
+            if not locked:
+                await self.lock.acquire()
+            leased = True
+            key = (selection.backend, prepared)
+            if self.machine is not None:
+                if self.key != key or not isinstance(self.machine, ResettableMachine):
+                    await self.close()
+                else:
+                    try:
+                        await self.machine.reset()
+                    except MachineTerminated:
+                        await self.close()
+            if self.machine is None:
+                self.machine = await self.engine.machine_factories[selection.backend].create(prepared)
+                self.key = key
+                if isinstance(self.machine, ResettableMachine):
+                    await self.machine.reset()
+            self.index += 1
+            lease = self.index
+            return self.machine
+
+        try:
+            result = await self.engine.run_task(spec, model, rollout_id=rollout_id, verifier=acquire)
+        except BaseException:
+            if leased:
+                await self.close()
+            raise
+        finally:
+            if leased and not locked:
+                self.lock.release()
+        return replace(
+            result, grade=replace(result.grade, diagnostics={**result.grade.diagnostics, "verifier_lease": lease})
+        )
 
 
 @dataclass(frozen=True, slots=True)
-class SolverRollouts:
+class LeaseAtGrade:
+    """Solver rollouts: lease when grading starts, so the rollout phase does not hold the verifier."""
+
     verifier: RoundVerifier
 
     async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
-        return await self.verifier.run(spec, model, rollout_id, self.verifier.grade_after_solver)
+        return await self.verifier.leased(spec, model, rollout_id, locked=False)
 
 
 @dataclass(frozen=True, slots=True)
-class CandidateReplays:
+class LeaseFirst:
+    """Grade-only attempts (controls, adversary claims): lease before the engine starts its deadlines."""
+
     verifier: RoundVerifier
 
     async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
         if spec.verifier_machine is None:
             return await self.verifier.engine.run_task(spec, model, rollout_id=rollout_id)
-        # Admission wait is outside the replay's rollout deadline.
         async with self.verifier.lock:
-            return await self.verifier.run(spec, model, rollout_id, self.verifier.grade)
+            return await self.verifier.leased(spec, model, rollout_id, locked=True)

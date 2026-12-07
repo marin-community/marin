@@ -415,6 +415,7 @@ A grader scores one acquired answer. Comparative scoring across several attempts
 | Format | `kind` | Extracts | Answer types |
 | --- | --- | --- | --- |
 | `PlainText` | `plain_text` | The whole final message | `text`, `number` |
+| `StatedFormat` | `stated_format` | The whole final message; the task's own text sets the answer format, so no instruction is appended | `text`, `number` |
 | `Boxed` | `boxed` | The content of the last `\boxed{...}`, else the whole final message | `text`, `number` |
 | `JsonAnswer` | `json_answer` | The nonempty string `answer` field of a JSON object, or a JSON number for a `number` task | `text`, `number` |
 | `JsonValueAnswer` | `json_value` | The whole final message as one JSON value | `json` |
@@ -513,12 +514,12 @@ def score_final_response(content: str):
     return grade_answer(spec, GradingAttempt(conversation))
 ```
 
-Use the grading entry point for the task's placement.
+Three functions grade an attempt:
 
 - `taskcompendium.grading.grade_answer(task, attempt)` grades with an in-process `VerifyitGrader`. The answer format extracts the submission, or `attempt.state` supplies it for a `state` answer, and `verifyit.candidate.grade_candidate` scores it. It raises `TypeError` for other graders.
-- `taskcompendium.runtime.grading.grade_in_sandbox(task, attempt, machines, request, *, task_machine=None, timeout=None)` runs a `GraderMachine` placement using a `ShellboxContext` and a `MachineSpec`. Collect hooks and artifacts need the live agent machine. Machine exceptions propagate.
+- `taskcompendium.runtime.grading.grade_in_sandbox(task, attempt, factory, machine_spec, *, task_machine=None, timeout=None)` is asynchronous. It grades with a `GraderMachine` placement in a fresh machine from `factory`. `task_machine` is the agent's machine, required for `collect` and `artifacts`. Machine exceptions propagate.
 - `taskcompendium.runtime.grading.grade_in_agent_machine(task, attempt, task_machine, *, timeout=None)` is asynchronous. It grades with an `AgentMachine` placement in the agent's machine after its harness has returned. Machine exceptions propagate.
-- `taskcompendium.runtime.task_grading.grade_task(task, attempt, *, machines=None, request=None, judge_connection=None)` grades synchronously. A `NoGrader` task is `unavailable`. A judge grader uses `grade_remote_judge_answer` with `judge_connection`. An in-process grader uses `grade_answer`. A `GraderMachine` grader needs the context and request. An `AgentMachine` grader requires a live task machine and returns `infra_error` through this entry point.
+- `taskcompendium.runtime.task_grading.grade_task(task, attempt, *, machine_factory=None, machine_spec=None, judge_connection=None)` grades any task synchronously. A `NoGrader` task is `unavailable`. A judge grader uses `grade_remote_judge_answer` with `judge_connection`; an in-process grader uses `grade_answer`; a `GraderMachine` grader uses shared environment preparation and `grade_in_sandbox`; an `AgentMachine` grader is `infra_error`, because its machine ended with the attempt. Unsupported requirements raise before machine creation. A missing factory or machine specification, and machine `RuntimeError` or `OSError`, become `infra_error`.
 
 RolloutEngine calls `grade_answer`, `grade_remote_judge_answer`, `grade_in_sandbox`, or `grade_in_agent_machine` after the harness ends; see [task rollouts](../../docs/references/task-rollouts.md).
 

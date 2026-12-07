@@ -729,7 +729,6 @@ class SkyRLOutputPaths:
     attempts_root: str
     resolved_config_uri: str
     terminal_manifest_uri: str
-    trace_jobs_root: str
 
 
 _MISSING_CONFIG_VALUE = object()
@@ -1091,7 +1090,7 @@ def _record_skyrl_run(config: SkyRLRunConfig, status: str, response: LaunchResul
             job_id=response.iris_job_id if response is not None else None,
             attributes={
                 "checkpoint_root": output.checkpoint_root,
-                "trace_jobs_uri": output.trace_jobs_root,
+                "trace_jobs_uri": prefix_join(output.attempts_root, _TRACE_JOBS_SUBDIR),
                 **({"run_records_uri": records_uri} if sampled else {}),
             },
         )
@@ -1264,9 +1263,6 @@ def skyrl_step(
             attempts_root=attempts_root,
             resolved_config_uri=prefix_join(ctx.output_path, RESOLVED_LAUNCH_FILENAME),
             terminal_manifest_uri=prefix_join(ctx.output_path, TERMINAL_RECEIPT_FILENAME),
-            # Judge traces must outlive the attempts root, which sits under the
-            # TTL-managed temporary root; keep them with the durable run output.
-            trace_jobs_root=prefix_join(ctx.output_path, _TRACE_JOBS_SUBDIR),
         )
         draft_training = _declared_config_value(
             _parsed_config(spec.config_yaml), "generator.speculative_decoding.training"

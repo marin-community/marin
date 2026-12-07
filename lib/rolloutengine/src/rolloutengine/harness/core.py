@@ -10,9 +10,9 @@ The harness does not grade: the engine grades the rollout with the task's grader
 
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
-from typing import Any, ClassVar, Protocol
+from typing import Any, Protocol
 
-from shellbox.machine import Machine, MachineCapability
+from shellbox.machine import Machine
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.models import ContextRecovery, EventSink, ModelTurn, Prompt, RolloutLimits
@@ -126,8 +126,6 @@ class ModelSession(Protocol):
 
 class Harness(Protocol):
     """The agent loop for a task: what the model sees, which tools run, and when the attempt ends."""
-
-    required_machine_capabilities: ClassVar[MachineCapability] = MachineCapability.NONE
 
     @property
     def context_recovery(self) -> ContextRecovery:

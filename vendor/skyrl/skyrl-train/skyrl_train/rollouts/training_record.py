@@ -39,7 +39,7 @@ class TrainingStep:
     turn: ModelTurn
     transition: TrainingTransition
     response_end: int
-    message_index: int
+    messages: tuple[dict[str, Any], ...]
 
 
 @dataclass(frozen=True)
@@ -87,7 +87,7 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
                     metrics=step.transition.metrics,
                 ),
                 step.response_end,
-                step.message_index,
+                step.messages,
             )
             for step in conversation.steps
             for data in [step_reward(step.transition)]

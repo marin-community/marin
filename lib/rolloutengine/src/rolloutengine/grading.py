@@ -5,16 +5,13 @@
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from typing import Any
 
 from pydantic import ValidationError
-from shellbox.context import ShellboxContext
-from shellbox.machine import Machine
-from shellbox.requirements import machine_spec
-from shellbox.users import without_user
+from shellbox.machine import Machine, MachineFactory, MachineSpec
 from taskcompendium.chat import assistant_message, conversation_event
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.grading_result import GradeResult, Outcome
@@ -30,11 +27,11 @@ from taskcompendium.models import (
     grades_with_judge,
     judge_spec,
 )
-from taskcompendium.runtime.grading import Verifier, grade_in_agent_machine, grade_in_sandbox
+from taskcompendium.runtime.grading import grade_in_agent_machine, grade_in_sandbox
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 
 from rolloutengine.cleanup import _Cleanup
-from rolloutengine.machines import _attempt_machine
+from rolloutengine.machines import _AttemptMachineFactory, _machine_spec, _verifier_view
 from rolloutengine.models import TaskRolloutSpec
 
 
@@ -107,11 +104,11 @@ async def _grade_rollout(
     spec: TaskRolloutSpec,
     attempt: GradingAttempt,
     machine: Machine | None,
-    machines: ShellboxContext,
+    factories: Mapping[str, MachineFactory],
     cleanup: _Cleanup,
     resources: AsyncExitStack,
     *,
-    verify: Callable[[Verifier], Awaitable[GradeResult]] | None = None,
+    verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None,
 ) -> GradeResult:
     """Grade locally, through the judge service, in the task machine, or in a verifier machine.
 
@@ -129,28 +126,18 @@ async def _grade_rollout(
     if isinstance(placement, AgentMachine):
         assert machine is not None
         return await grade_in_agent_machine(
-            task, attempt, without_user(machine), timeout=spec.limits.verifier_timeout, judge_connection=judge
+            task, attempt, _verifier_view(machine), timeout=spec.limits.verifier_timeout, judge_connection=judge
         )
     assert isinstance(placement, GraderMachine)
     selection = spec.verifier_machine
     assert selection is not None
-
-    request = machine_spec(placement.environment, selection)
-
-    async def verify_in_attempt(verifier: Verifier) -> GradeResult:
-        async with asyncio.timeout_at(verifier.startup_deadline):
-            sandbox = await resources.enter_async_context(
-                _attempt_machine(machines, verifier.request, selection, cleanup)
-            )
-        return await verifier.grade(sandbox)
-
-    return await grade_in_sandbox(
-        task,
-        attempt,
-        machines,
-        request,
-        task_machine=machine,
-        timeout=spec.limits.verifier_timeout,
-        judge_connection=judge,
-        verify=verify_in_attempt if verify is None else verify,
-    )
+    with _machine_spec(placement.environment, selection) as machine_spec:
+        return await grade_in_sandbox(
+            task,
+            attempt,
+            _AttemptMachineFactory(selection, factories, cleanup, resources, verifier),
+            machine_spec,
+            task_machine=machine,
+            timeout=spec.limits.verifier_timeout,
+            judge_connection=judge,
+        )

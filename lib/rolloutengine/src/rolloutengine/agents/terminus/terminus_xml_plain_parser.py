@@ -386,8 +386,10 @@ class TerminusXMLPlainParser:
                 if tag_end == -1:
                     break
 
-                tag_content = content[i + 1 : tag_end].strip()
-                if tag_content in ("", "/") or tag_content.startswith(("!", "?")):
+                tag_content = content[i + 1 : tag_end]
+
+                # Skip comments, CDATA, etc.
+                if tag_content.startswith("!") or tag_content.startswith("?"):
                     i = tag_end + 1
                     continue
 
@@ -400,7 +402,10 @@ class TerminusXMLPlainParser:
                 # Check if this is a self-closing tag
                 is_self_closing = tag_content.endswith("/")
 
-                tag_name = tag_content.split(maxsplit=1)[0].removesuffix("/")
+                # Extract tag name (first word)
+                tag_name = tag_content.split()[0] if " " in tag_content else tag_content
+                if tag_name.endswith("/"):
+                    tag_name = tag_name[:-1]
 
                 # If we're at depth 0, this is a top-level tag
                 if depth == 0:

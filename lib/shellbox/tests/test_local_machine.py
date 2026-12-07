@@ -46,7 +46,6 @@ from shellbox.machine import (
     Command,
     DockerImage,
     ExitReason,
-    GuestPathError,
     HostImage,
     MachineSpec,
     MachineTerminated,
@@ -183,17 +182,10 @@ six==1.17.0 \\
 
 
 def make_factory(**options) -> LocalMachineFactory:
-    factory = LocalMachineFactory(**options)
-
-    async def check():
-        machine = await factory.create(MachineSpec(HostImage()))
-        await machine.close()
-
     try:
-        asyncio.run(check())
+        return LocalMachineFactory(**options)
     except SandboxUnavailable as error:
         pytest.skip(str(error))
-    return factory
 
 
 @pytest.fixture
@@ -207,11 +199,10 @@ def undelegated_factory(monkeypatch) -> LocalMachineFactory:
     return make_factory()
 
 
-async def test_local_factory_reports_unsupported_host_on_start(monkeypatch):
+def test_local_factory_reports_unsupported_host(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
-    factory = LocalMachineFactory()
     with pytest.raises(SandboxUnavailable):
-        await factory.create(MachineSpec(HostImage()))
+        LocalMachineFactory()
 
 
 def test_local_numeric_limits_allow_execution_without_delegation(undelegated_factory):
@@ -849,25 +840,6 @@ def test_files_round_trip_between_host_paths_and_commands(tmp_path, factory):
     assert (downloaded / "passwd").read_bytes() == Path("/etc/passwd").read_bytes()
 
 
-def test_byte_write_follows_symlinks_and_keeps_the_files_mode(factory, tmp_path):
-    async def scenario(machine: LocalMachine) -> None:
-        created = await machine.run(
-            Command(("sh", "-c", "printf old > script && chmod 751 script && ln -s script link"))
-        )
-        assert created.exit_code == 0
-        await machine.upload_files([("/app/link", b"new")])
-        mode = await machine.run(Command(("stat", "-c", "%a", "/app/script")))
-        assert mode.stdout == b"751\n"
-        target = tmp_path / "download"
-        await machine.download_file("/app/script", target)
-        assert target.read_bytes() == b"new"
-        with pytest.raises(GuestPathError) as raised:
-            await machine.upload_files([("/app", b"invalid")])
-        assert raised.value.errno == errno.EISDIR
-
-    on_machine(factory, SPEC, scenario)
-
-
 def test_machines_run_side_by_side_on_private_filesystems_that_close_removes(factory):
     # Paths that the host may use itself, such as an Iris task's /app, as well as /tmp, HOME and a new directory.
     marker = f"shellbox-test-{uuid.uuid4().hex}"
@@ -1269,7 +1241,7 @@ def test_a_python_environment_runs_its_own_interpreter_and_locked_packages(pytho
             await first.close()
         # A fresh factory must reuse the resolved installation without index access.
         monkeypatch.setenv("UV_OFFLINE", "1")
-        second = await LocalMachineFactory(python_version=PYTHON_VERSION).create(spec)
+        second = await make_factory(python_version=PYTHON_VERSION).create(spec)
         try:
             result = await second.run(Command(("python3", "-c", "import six,sys; print(sys.prefix)")))
             assert (result.exit_code, result.stdout.decode().strip()) == (0, prefix)

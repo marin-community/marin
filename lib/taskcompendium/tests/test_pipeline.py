@@ -17,9 +17,6 @@ import pytest
 from fray.types import ResourceConfig
 from pydantic import JsonValue
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.image import DockerBuildContext
-from shellbox.machine import CommandSemantics
-from shellbox.requirements import ServiceRequirement
 from verifyit.spec import Constraint, ExactSpec
 
 from taskcompendium.convert.answers import ifeval_task
@@ -27,8 +24,10 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer
 from taskcompendium.models import (
     AnswerType,
+    CommandSemantics,
     ConversationInput,
     ConversationTrace,
+    DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
     GradingAttempt,
@@ -36,6 +35,7 @@ from taskcompendium.models import (
     PlainText,
     ResourceGroups,
     ScriptGrader,
+    ServiceRequirement,
     Source,
     TaskSpec,
     TextMessage,
@@ -368,6 +368,7 @@ def test_pipeline_accounts_for_rejects_duplicates_and_conflicting_keys(tmp_path,
     assert "Equation" not in service.batches["batch-0"][0]["body"]["messages"][1]["content"]
     controls = audit[0]["checks"]
     assert [(check["check"], check["status"]) for check in controls] == [
+        ("answer_contract", "pass"),
         ("empty", "pass"),
         ("reference", "pass"),
         ("perturbed", "pass"),
@@ -383,31 +384,31 @@ def test_pipeline_accounts_for_rejects_duplicates_and_conflicting_keys(tmp_path,
 
 def test_audit_deduplicates_across_acquired_shards_on_storage_uri(tmp_path, apple_row, svamp_recipe):
     conflicting = {**apple_row, "Body": "Aya has some apples."}
+    rows = [apple_row] * 1001 + [{**conflicting, "Answer": "1"}, {**conflicting, "Answer": "2"}]
+    snapshot = tmp_path / "sample.jsonl"
+    snapshot.write_text("".join(json.dumps(row) + "\n" for row in rows))
     root = f"memory://curation-{tmp_path.name}"
-    staged = StoragePath(root) / "staged"
-    for filename, answer in (("a.jsonl", "1"), ("b.jsonl", "2")):
-        rows = [apple_row, {**conflicting, "Answer": answer}]
-        (staged / filename).write_text("".join(json.dumps(row) + "\n" for row in rows))
+    (StoragePath(root) / "staged" / "source.jsonl").write_bytes(snapshot.read_bytes())
     service = BatchService()
     reviewer = BatchReviewer(service, "fixture-model", "fixture-deployment")
     review_source(
-        str(staged),
+        f"{root}/staged",
         f"{root}/audited",
         svamp_recipe,
         AuditExecution(max_workers=2, review_batch_size=1, reviewer=reviewer),
-        limit=None,
+        len(rows),
     )
     manifest = filter_source(f"{root}/audited", f"{root}/filtered", FilterPolicy(), max_workers=1)
     audit = []
     for file in (StoragePath(root) / "filtered/audit/*.parquet").glob():
         with file.open("rb") as stream:
             audit.extend(pq.read_table(stream).to_pylist())
-    by_source_row = {row["source_row"]: row for row in audit}
-    assert manifest["dispositions"] == {"keep": 1, "reject": 3}
-    assert by_source_row["b.jsonl:0"]["duplicate_of"] == by_source_row["a.jsonl:0"]["task_id"]
-    assert all(by_source_row[row]["filter_reasons"] == ["conflicting_references"] for row in ("a.jsonl:1", "b.jsonl:1"))
+    by_index = {int(row["source_row"].rsplit(":", 1)[1]): row for row in audit}
+    assert manifest["dispositions"] == {"keep": 1, "reject": 1002}
+    assert by_index[1000]["duplicate_of"] == by_index[0]["task_id"]
+    assert all(by_index[index]["filter_reasons"] == ["conflicting_references"] for index in (1001, 1002))
     assert sum(len(requests) for requests in service.batches.values()) == 1
-    assert len(audit) == 4
+    assert len(audit) == len(rows)
     assert all(row["raw_json"] and row["task_json"] for row in audit)
 
 
@@ -633,6 +634,7 @@ def test_exact_controls_accept_the_complete_reference_without_changing_list_scor
         assert result.reward == expected_reward
     original = task.model_dump(mode="json")
     assert [(check.check, check.status) for check in verify_task(task)] == [
+        ("answer_contract", CheckStatus.PASS),
         ("empty", CheckStatus.PASS),
         ("reference", CheckStatus.PASS),
         ("perturbed", CheckStatus.PASS),
@@ -812,7 +814,14 @@ def test_review_retry_submits_only_failed_parts_with_bounded_attempts(
         task = svamp_row_task(RawRow(str(index), source, {**apple_row, "Body": f"Person {index} has 2 apples."}))
         assert isinstance(task, TaskSpec)
         tasks.append(task)
-    reviewer = BatchReviewer(service, "model", "deployment", max_attempts=3, query_cache_root=str(tmp_path / "cache"))
+    reviewer = BatchReviewer(
+        service,
+        "model",
+        "deployment",
+        max_attempts=3,
+        retry_backoff_seconds=0.0,
+        query_cache_root=str(tmp_path / "cache"),
+    )
     records = reviewer.review(tasks, SVAMP_RUBRIC).reviews
     assert all(record.status == ReviewStatus.REVIEWED for record in records)
     expected = {

@@ -8,10 +8,9 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from shellbox.image import TaskResource
 from verifyit.spec import Spec, spec_to_table
 
-from taskcompendium.models import Grader, GraderPlacement, NoGrader, TaskSpec, VerifyitGrader
+from taskcompendium.models import Grader, GraderPlacement, NoGrader, TaskResource, TaskSpec, VerifyitGrader
 from taskcompendium.runtime.resources import resource_bytes
 
 

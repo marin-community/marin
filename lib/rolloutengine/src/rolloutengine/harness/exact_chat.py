@@ -10,14 +10,14 @@ from taskcompendium.direct_chat import unsupported_direct_chat_features
 from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec
 from taskcompendium.submission import conversation_messages
 
-from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
+from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
 
 EXACT_CHAT_HARNESS = "exact_chat"
 
 
 @dataclass(frozen=True)
-class ExactChatHarness(Harness):
+class ExactChatHarness:
     """Keep the task conversation unchanged and use the caller's sampling options."""
 
     context_recovery = ContextRecovery.NEVER

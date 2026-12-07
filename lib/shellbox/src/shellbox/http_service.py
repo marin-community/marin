@@ -15,7 +15,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from shellbox import http_service_guest
-from shellbox.machine import Command, Machine, MachineCapability, ProcessMachine, ProcessSession, UnsupportedMachineSpec
+from shellbox.machine import Command, Machine, ProcessMachine, ProcessSession, UnsupportedMachineSpec
 from shellbox.process_session import finish_owned, own_cleanup
 
 logger = logging.getLogger(__name__)
@@ -26,10 +26,6 @@ WIRE_LIMIT = http_service_guest.WIRE_LIMIT
 TRANSPORT_TIMEOUT = 30
 CLEANUP_TIMEOUT = 5
 ENDED_STDERR_BYTES = 2048
-HTTP_SERVICE_CAPABILITIES = (
-    MachineCapability.PERSISTENT_PROCESS | MachineCapability.PYTHON | MachineCapability.ISOLATED_LOOPBACK
-)
-"""Requirements for exposing a host capability only in the requesting guest's network namespace."""
 
 
 class HttpServiceEnded(ConnectionError):

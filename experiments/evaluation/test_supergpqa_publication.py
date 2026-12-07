@@ -6,10 +6,9 @@
 import json
 
 from fray.local_backend import LocalClient
-from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
-from taskcompendium.models import EnvironmentRequirements, GraderMachine, verifyit_spec
+from taskcompendium.models import CommandSemantics, EnvironmentRequirements, GraderMachine, verifyit_spec
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from verifyit.spec import McqExtraction, McqSpec
 from zephyr.context import ZephyrContext

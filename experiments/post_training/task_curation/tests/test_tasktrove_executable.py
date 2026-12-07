@@ -14,18 +14,19 @@ from typing import cast
 import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.context import ShellboxContext
 from shellbox.machine import (
+    Backend,
     Command,
-    CommandSemantics,
     DockerImage,
+    ExecutionRequirements,
     ExitReason,
+    MachineFactory,
     MachineSpec,
     Result,
     UnsupportedMachineSpec,
 )
-from shellbox.machine import Machine as ShellboxMachine
 from taskcompendium.models import (
+    CommandSemantics,
     ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
@@ -45,6 +46,7 @@ from taskcompendium.pipeline.models import (
 from taskcompendium.pipeline.transforms import normalize_row
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.runtime.shell import ShellFactory
 from verifyit.spec import StdioSpec
 
 from experiments.post_training.task_curation.datasets.environments import VERIFYIT_PACKAGE
@@ -127,7 +129,7 @@ def executable_task(executable_row):
 
 
 @dataclass
-class GradingMachine(ShellboxMachine):
+class GradingMachine:
     """A machine that stores uploaded files and stands in for the external grading service."""
 
     verdict_status: str = "scored"
@@ -174,14 +176,33 @@ class GradingMachine(ShellboxMachine):
 
 
 @dataclass
-class GradingMachineFactory(DockerMachineFactory):
+class GradingMachines(DockerMachineFactory):
+    backend: Backend = Backend.DOCKER
     machines: list[GradingMachine] = field(default_factory=list)
     verdict_status: str = "scored"
+
+    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+        factory = ShellSimMachineFactory() if self.backend == Backend.SHELLSIM else DockerMachineFactory()
+        factory.check_environment(requirements, spec)
 
     async def create(self, spec: MachineSpec) -> GradingMachine:
         machine = GradingMachine(verdict_status=self.verdict_status)
         self.machines.append(machine)
         return machine
+
+
+@dataclass
+class ControlMachines:
+    """The campaign's grading machines, all from one fake machine service."""
+
+    factory: GradingMachines = field(default_factory=GradingMachines)
+
+    def identity(self) -> dict:
+        return {"backend": "fixture"}
+
+    def machine(self, environment: EnvironmentRequirements, memory_mb: int) -> tuple[MachineFactory, MachineSpec]:
+        assert environment.docker_image is not None
+        return self.factory, MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
 
 
 def without_oracle(task: TaskSpec) -> TaskSpec:
@@ -220,25 +241,25 @@ def test_linux_file_names_survive_conversion_and_traversal_cannot_produce_task()
 
 
 def test_task_without_an_oracle_grades_an_empty_submission(executable_task):
-    machines = GradingMachineFactory()
-    report = run_controls(without_oracle(executable_task), controls=CONTROLS, machines=ShellboxContext((machines,)))
+    machines = ControlMachines()
+    report = run_controls(without_oracle(executable_task), controls=CONTROLS, machines=machines)
     assert checks(report) == {"empty": CheckStatus.PASS}
-    assert machines.machines and all(machine.closed for machine in machines.machines)
+    assert machines.factory.machines and all(machine.closed for machine in machines.factory.machines)
 
 
 @pytest.mark.parametrize(
     "verdict_status, expected", [("invalid_task", CheckStatus.FAIL), ("infra_error", CheckStatus.INFRA_ERROR)]
 )
 def test_ungraded_zero_reward_cannot_pass_the_empty_control(executable_task, verdict_status, expected):
-    machines = GradingMachineFactory(verdict_status=verdict_status)
-    report = run_controls(without_oracle(executable_task), controls=CONTROLS, machines=ShellboxContext((machines,)))
+    machines = ControlMachines(GradingMachines(verdict_status=verdict_status))
+    report = run_controls(without_oracle(executable_task), controls=CONTROLS, machines=machines)
     assert checks(report) == {"empty": expected}
 
 
 @pytest.mark.parametrize("program, reward", [(b"print(7)\n", 1.0), (b"print(0)\n", 0.0)])
 @pytest.mark.asyncio
 async def test_captured_submission_cannot_supply_its_own_reward(executable_task, program, reward):
-    machines = GradingMachineFactory()
+    machines = GradingMachines()
     files = {
         "/app/solution.py": program,
         "/logs/verifier/verdict.json": b'{"status":"scored","reward":1,"detail":{}}',
@@ -248,9 +269,7 @@ async def test_captured_submission_cannot_supply_its_own_reward(executable_task,
         ConversationTrace(events=(*executable_task.context.events, TextMessage(role="assistant", content="done"))),
         files,
     )
-    grade = await grade_in_sandbox(
-        executable_task, attempt, ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE)), timeout=10
-    )
+    grade = await grade_in_sandbox(executable_task, attempt, machines, MachineSpec(DockerImage(IMAGE)), timeout=10)
     assert grade.reward == reward
     assert machines.machines[0].files["/tests/cases/output_1.txt"] == b"7\n"
     assert machines.machines[0].closed
@@ -265,10 +284,20 @@ def simulator_task(task: TaskSpec) -> TaskSpec:
     return TaskSpec.model_validate_json(json.dumps(data))
 
 
+@pytest.mark.asyncio
+async def test_agent_machine_rejects_incompatible_command_semantics_before_start(executable_task):
+    machines = GradingMachines()
+    factory = ShellFactory(machines, MachineSpec(DockerImage(IMAGE)), {}, 1, 1024)
+    with pytest.raises(UnsupportedMachineSpec):
+        await factory.create(simulator_task(executable_task))
+    assert not machines.machines
+
+
 def test_grader_controls_reject_simulation_of_linux_processes_before_start(executable_task):
-    machines = ShellboxContext((ShellSimMachineFactory(),))
+    machines = ControlMachines(factory=GradingMachines(backend=Backend.SHELLSIM))
     with pytest.raises(UnsupportedMachineSpec):
         run_controls(executable_task, controls=CONTROLS, machines=machines)
+    assert not machines.factory.machines
 
 
 @pytest.mark.parametrize("language,execution", [("python", "shared"), ("cpp", "separate")])

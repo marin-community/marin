@@ -12,7 +12,6 @@ TEST_ROOTS = (
     "vendor/harbor/tests/unit",
     "lib/shellbox/tests/test_http_service.py",
     "lib/shellbox/tests/test_iris_machine.py",
-    "lib/shellbox/tests/test_local_launch.py::test_namespace_setup_failure_is_infrastructure_error_and_machine_remains_usable",
 )
 
 
@@ -54,6 +53,7 @@ def run_harbor_tests(repo_root: Path, extra_args: tuple[str, ...] = ()) -> int:
         [
             *pytest_command,
             "--noconftest",
+            "experiments/post_training/task_curation/tests/test_daytona_identity.py",
             "experiments/post_training/task_curation/tests/test_calibforge_rebuild.py",
             *extra_args,
         ],

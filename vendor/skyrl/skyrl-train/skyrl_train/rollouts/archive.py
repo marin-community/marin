@@ -315,7 +315,7 @@ def _unanswered_request(request: ModelRequest, *, context_rejected: bool = False
 
 
 def _conversation(item: ConversationRecord, attempt_id: str, rollout_id: str, index: int) -> RolloutConversation:
-    initial_messages = item.messages[: item.steps[0].message_index] if item.steps else item.messages
+    initial_messages = item.steps[0].messages[:-1] if item.steps else item.messages
     messages = [_message(message) for message in initial_messages]
     for step in item.steps:
         turn = step.turn

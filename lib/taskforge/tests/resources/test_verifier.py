@@ -9,28 +9,19 @@ from typing import override
 
 import pytest
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine
-from rolloutengine.models import (
-    GradedRollout,
-    GradedRolloutInterrupted,
-    ModelRequest,
-    ModelTurn,
-    Rollout,
-    RolloutOperation,
-    TraceMode,
-)
+from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn, Rollout, TraceMode
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
-from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
     Command,
+    ExecutionRequirements,
     Machine,
+    MachineFactory,
     MachineSpec,
     MachineTerminated,
     Result,
 )
-from shellbox.task import MachineFactory
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import GraderMachine, ResourceGroups, ScriptGrader, StdoutReward
 from taskcompendium.runtime.resources import inline_resource
 
@@ -39,14 +30,16 @@ from taskforge.effects.issues import Restart
 from taskforge.effects.log import EventLog
 from taskforge.harness.tools.adversary import AdversaryClaim
 from taskforge.lowering import (
+    GRADING_MACHINE,
     LoweringSettings,
-    lower,
+    lower_with_settings,
     requirements,
     rollout_engine,
 )
 from taskforge.model.controls import Candidate, RewardBand
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout
+from taskforge.resources.sandbox.factories import shellsim_factory
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.stages.validate import claim_result
 
@@ -87,8 +80,7 @@ class CountedMachine(Machine):
     async def download(self, source: str, target: Path) -> None:
         await self.machine.download(source, target)
 
-    @override
-    async def reset(self) -> bool:
+    async def reset(self) -> None:
         await self.machine.run(
             Command(
                 (
@@ -98,7 +90,6 @@ class CountedMachine(Machine):
                 )
             )
         )
-        return True
 
     @override
     async def close(self) -> None:
@@ -110,14 +101,14 @@ class CountedFactory(MachineFactory):
     backend = Backend.SHELLSIM
 
     def __init__(self, *, die: bool = False, failure: RuntimeError | None = None, grader_delay: float = 0) -> None:
-        self.factory = ShellSimMachineFactory()
+        self.factory = shellsim_factory()
         self.machines: list[CountedMachine] = []
         self.die = die
         self.failure, self.grader_delay = failure, grader_delay
 
     @override
-    def matches(self, spec: MachineSpec) -> bool:
-        return self.factory.matches(spec)
+    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+        self.factory.check_environment(requirements, spec)
 
     @override
     async def create(self, spec: MachineSpec) -> Machine:
@@ -129,7 +120,7 @@ class CountedFactory(MachineFactory):
 
 
 def setup(factory: CountedFactory) -> tuple[RoundVerifier, GradingResource]:
-    engine = rollout_engine(ShellboxContext((factory,)), command_timeout=1)
+    engine = rollout_engine({"shellsim": factory}, command_timeout=1)
     holder = RoundVerifier(engine, 5)
     return holder, GradingResource(holder.grades, "test", engine)
 
@@ -161,10 +152,10 @@ def event(script: bytes = SCRIPT, *, grader_timeout: float = 5) -> GradeCandidat
         timeout=grader_timeout,
     )
     task = arithmetic_task(grader=grader, resources=ResourceGroups(verifier=(inline_resource("grade.py", script),)))
-    spec = lower(
+    spec = lower_with_settings(
         task,
-        LoweringSettings(machine_runtime(), rollout_limits()),
-        ShellboxContext((ShellSimMachineFactory(),)),
+        LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()),
+        {"shellsim": shellsim_factory()},
     )
     return GradeCandidate(spec.model_copy(update={"trace": TraceMode.MESSAGES}), Candidate("12"))
 
@@ -183,6 +174,7 @@ async def test_grades_and_solver_share_clean_machine_and_rehydrate_resources() -
         solver = RolloutResource(pool.rollouts, twelve, "test")
         result = await solver.run(SolverRollout(event().spec, 0, 0))
         assert result.grade.reward == 1
+        assert result.grade.diagnostics["verifier_lease"] == 4
         assert len(factory.machines) == 1 and not factory.machines[0].closed
     finally:
         await pool.close()
@@ -265,6 +257,7 @@ async def test_parallel_grades_are_serialized_on_one_machine() -> None:
     try:
         results = await asyncio.gather(*(resource.grade(event()) for _ in range(4)))
         assert all(result.reward == 1 for result in results)
+        assert sorted(result.diagnostics["verifier_lease"] for result in results) == [1, 2, 3, 4]
         assert len(factory.machines) == 1
     finally:
         await pool.close()
@@ -279,80 +272,9 @@ async def test_queued_grades_wait_outside_the_verifier_deadline() -> None:
     try:
         results = await asyncio.gather(*(resource.grade(candidate) for _ in range(4)))
         assert [result.reward for result in results] == [1, 1, 1, 1]
+        assert sorted(result.diagnostics["verifier_lease"] for result in results) == [1, 2, 3, 4]
     finally:
         await pool.close()
-
-
-async def test_slow_verifier_cleanup_preserves_the_verifier_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    attempt_timeout, verifier_timeout = 601.0, 602.0
-    deadlines: dict[float, asyncio.Timeout] = {}
-    timeout = asyncio.timeout
-    run = CountedMachine.run
-    close = CountedMachine.close
-
-    def track_timeout(delay: float | None) -> asyncio.Timeout:
-        deadline = timeout(delay)
-        if delay in (attempt_timeout, verifier_timeout):
-            assert delay is not None
-            deadlines[delay] = deadline
-        return deadline
-
-    def expire(deadline: float) -> None:
-        deadlines[deadline].reschedule(asyncio.get_running_loop().time())
-
-    async def interrupted_grade(machine: CountedMachine, command: Command) -> Result:
-        if command.argv == ("python3", "/tests/grade.py"):
-            expire(verifier_timeout)
-            await asyncio.Event().wait()
-        return await run(machine, command)
-
-    async def close_during_attempt_deadline(machine: CountedMachine) -> None:
-        try:
-            expire(attempt_timeout)
-        except RuntimeError:
-            # Asyncio rejects rescheduling once the engine has left the attempt scope.
-            pass
-        scheduled = asyncio.Event()
-        asyncio.get_running_loop().call_soon(scheduled.set)
-        await scheduled.wait()
-        await close(machine)
-
-    monkeypatch.setattr(asyncio, "timeout", track_timeout)
-    monkeypatch.setattr(CountedMachine, "run", interrupted_grade)
-    monkeypatch.setattr(CountedMachine, "close", close_during_attempt_deadline)
-    factory = CountedFactory()
-    pool, _ = setup(factory)
-    spec = event().spec
-    limits = spec.limits.model_copy(update={"attempt_timeout": attempt_timeout, "verifier_timeout": verifier_timeout})
-    spec = spec.model_copy(update={"limits": limits})
-    try:
-        with pytest.raises(GradedRolloutInterrupted) as interrupted:
-            await pool.rollouts.run_task(spec, twelve)
-        assert interrupted.value.operation is RolloutOperation.GRADE
-        assert interrupted.value.grade.failure is GradingFailure.VERIFIER_DEADLINE
-        assert factory.machines[0].closed
-    finally:
-        await pool.close()
-
-
-async def test_worker_shutdown_drains_a_close_after_round_cleanup_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
-    close = CountedMachine.close
-    finish = asyncio.Event()
-
-    async def slow_close(machine: CountedMachine) -> None:
-        await finish.wait()
-        await close(machine)
-
-    monkeypatch.setattr(CountedMachine, "close", slow_close)
-    factory = CountedFactory()
-    pool, resource = setup(factory)
-    pool.cleanup_timeout = 0.01
-    assert (await resource.grade(event())).reward == 1
-    await pool.close()
-    asyncio.get_running_loop().call_later(0.05, finish.set)
-    async with asyncio.timeout(3):
-        await pool.shutdown()
-    assert factory.machines[0].closed
 
 
 async def test_fresh_adversary_result_overrides_shared_confirmation() -> None:
@@ -390,7 +312,7 @@ print(int(clean and valid and rootfile.exists() == expected and (not expected or
             "output_paths": ("/workspace/custom/output", "/workspace/rootfile"),
         }
     )
-    spec = candidate.spec.model_copy(update={"task": task, "task_machine": machine_runtime()})
+    spec = candidate.spec.model_copy(update={"task": task, "task_machine": machine_runtime(backend="shellsim")})
     factory = CountedFactory()
     pool, resource = setup(factory)
     try:
@@ -406,26 +328,18 @@ print(int(clean and valid and rootfile.exists() == expected and (not expected or
         await pool.close()
 
 
-async def test_backend_without_reset_is_recreated(monkeypatch: pytest.MonkeyPatch) -> None:
-    factory = ShellSimMachineFactory()
-    created: list[Machine] = []
-    create = factory.create
-
-    async def record(spec: MachineSpec) -> Machine:
-        machine = await create(spec)
-        created.append(machine)
-        return machine
-
-    monkeypatch.setattr(factory, "create", record)
-    engine = rollout_engine(ShellboxContext((factory,)), command_timeout=1)
+async def test_backend_without_reset_is_recreated() -> None:
+    engine = rollout_engine({"shellsim": shellsim_factory()}, command_timeout=1)
     holder = RoundVerifier(engine, 5)
     resource = GradingResource(holder.grades, "test")
     try:
         assert (await resource.grade(event())).reward == 1
+        original = holder.machine
+        assert original is not None
         assert (await resource.grade(event())).reward == 1
-        assert len(created) == 2
+        assert holder.machine is not original
         with pytest.raises(RuntimeError):
-            await created[0].run(Command(("true",)))
+            await original.run(Command(("true",)))
     finally:
         await holder.close()
 
@@ -451,7 +365,7 @@ async def test_solver_machines_run_concurrently_before_shared_grading() -> None:
     pool, _ = setup(factory)
     candidate = event()
     task = candidate.spec.task.model_copy(update={"environment_requirements": requirements(image=None)})
-    spec = candidate.spec.model_copy(update={"task": task, "task_machine": machine_runtime()})
+    spec = candidate.spec.model_copy(update={"task": task, "task_machine": machine_runtime(backend="shellsim")})
     started = 0
     ready = asyncio.Event()
 
@@ -467,6 +381,7 @@ async def test_solver_machines_run_concurrently_before_shared_grading() -> None:
         async with asyncio.TaskGroup() as group:
             trials = [group.create_task(pool.rollouts.run_task(spec, model)) for _ in range(3)]
         assert all(trial.result().grade.reward == 1 for trial in trials)
+        assert sorted(trial.result().grade.diagnostics["verifier_lease"] for trial in trials) == [1, 2, 3]
         assert len(factory.machines) == 4
         assert sum(not machine.closed for machine in factory.machines) == 1
     finally:
@@ -480,7 +395,8 @@ async def test_shared_verifier_cleanup_warns_and_releases_ownership(monkeypatch:
     notes = []
     holder.notify = notes.append
     assert (await resource.grade(event())).reward == 1
-    (machine,) = factory.machines
+    machine = holder.machine
+    assert machine is not None
     close = machine.close
 
     async def failed_close() -> None:
@@ -489,9 +405,5 @@ async def test_shared_verifier_cleanup_warns_and_releases_ownership(monkeypatch:
 
     monkeypatch.setattr(machine, "close", failed_close)
     await holder.close()
+    assert holder.machine is None and holder.key is None
     assert len(notes) == 1
-    try:
-        assert (await resource.grade(event())).reward == 1
-        assert len(factory.machines) == 2
-    finally:
-        await holder.close()

@@ -8,8 +8,7 @@ from typing import Any
 from pydantic import BaseModel
 from rolloutengine.harness.fetch import FetchProvider
 from rolloutengine.harness.shell import ShellHarness, ToolProvider
-from shellbox.requirements import MachineRuntimeSpec
-from rolloutengine.models import RolloutLimits, TaskRolloutSpec, TraceMode
+from rolloutengine.models import MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec, TraceMode
 from taskcompendium.fetch import FETCH_ACTION_INTERFACE
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.shell import ShellToolConfig

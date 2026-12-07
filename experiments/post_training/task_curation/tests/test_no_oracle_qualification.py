@@ -7,16 +7,17 @@
 import subprocess
 
 import pytest
-from shellbox.image import InlineFile, TaskResource
-from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     AnswerType,
+    CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
+    InlineFile,
     NoGrader,
     PlainText,
     ResourceGroups,
     Source,
+    TaskResource,
     TaskSpec,
     TextMessage,
 )

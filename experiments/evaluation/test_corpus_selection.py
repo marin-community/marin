@@ -18,8 +18,7 @@ from finestore.reader import ReadView
 from fray.local_backend import LocalClient
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, run_evaluation
 from rolloutengine.models import ModelRequest, ModelTurn, RolloutLimits, TokenUsage
-from shellbox.context import ShellboxContext
-from shellbox.machine import CommandSemantics, PackageSpec
+from shellbox.machine import PackageSpec
 from taskcompendium.evaluation.corpus import EvaluationCorpus
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, select_cases
 from taskcompendium.evaluation.spec import (
@@ -40,7 +39,7 @@ from taskcompendium.importers.evalchemy.long_context import (
     mrcr_item,
     read_mrcr,
 )
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, SourceRecipe
@@ -456,9 +455,7 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
         ),
     )
     output = str(tmp_path / "results")
-    await run_evaluation(
-        (mrcr_root, graph_root), output, config, model, machines=ShellboxContext(), tokenizer=WordTokenizer()
-    )
+    await run_evaluation((mrcr_root, graph_root), output, config, model, machine_factories={}, tokenizer=WordTokenizer())
     reader = ReadView(output)
     ledger = list(reader.iter_rows(SELECTIONS_TABLE))
     assert len(ledger) == len(mrcr_rows) + len(graph_rows)

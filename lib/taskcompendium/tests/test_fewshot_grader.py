@@ -9,10 +9,9 @@ import subprocess
 import sys
 
 import pytest
-from shellbox.machine import CommandSemantics
 
 from taskcompendium.importers.evalchemy.fewshot_grader import source_package
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.runtime.resources import resource_bytes
 
 

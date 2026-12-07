@@ -13,6 +13,7 @@ from iris.client.client import IrisClient, Job
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from marin.evaluation.task_worker import (
+    DAYTONA_API_KEY,
     DEFAULT_MAX_ATTEMPTS,
     JUDGE_API_KEY,
     JUDGE_ENDPOINT,
@@ -21,7 +22,9 @@ from marin.evaluation.task_worker import (
     WORKER_TIMEOUT,
     execute_with_retries,
     execution_config,
+    machine_backends,
     run_worker,
+    worker_egress,
     worker_setup_script,
 )
 from marin.rollouts.evaluation import EvaluationRunConfig
@@ -29,6 +32,8 @@ from rigging.config_discovery import find_project_root
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 from rigging.timing import Duration
+from shellbox.backends.daytona.connection import DaytonaConnection
+from shellbox.machine import Backend
 from verifyit.modes.grade_judge import JudgeConnection
 
 DEFAULT_CLUSTER = "cw-us-east-02a"
@@ -60,7 +65,7 @@ def submit_evaluation(
         name=name,
         resources=resources,
         environment=EnvironmentSpec(setup_scripts=(worker_setup_script(config),), secrets=secrets),
-        egress_allow=config.deployment.egress(),
+        egress_allow=worker_egress(config),
         container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
         timeout=Duration.from_seconds(timeout),
         max_retries_failure=0,
@@ -89,6 +94,11 @@ def main() -> None:
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--judge-endpoint", help="Explicit judge endpoint, when the selected tasks use a judge.")
     parser.add_argument("--judge-api-key-env", default="VERIFYIT_JUDGE_API_KEY")
+    parser.add_argument(
+        "--daytona-api-key-env",
+        default="DAYTONA_EVAL_API_KEY",
+        help="Daytona eval-org key, read when the run config selects Daytona machines.",
+    )
     execution = parser.add_mutually_exclusive_group()
     execution.add_argument("--cluster", default=DEFAULT_CLUSTER, help="Iris cluster for the CPU evaluation worker.")
     execution.add_argument(
@@ -113,6 +123,11 @@ def main() -> None:
     base_url = arguments.endpoint_file.read_text().strip() if arguments.endpoint_file else arguments.endpoint
     datasets = tuple(arguments.dataset)
     api_key = require_secret(arguments.api_key_env)
+    daytona = None
+    if Backend.DAYTONA in machine_backends(execution_config(config)):
+        daytona = DaytonaConnection(api_key=require_secret(arguments.daytona_api_key_env))
+        # Reject an incomplete account before any worker starts.
+        daytona.client_factory()
     if arguments.local:
         judge = (
             JudgeConnection(arguments.judge_endpoint, require_secret(arguments.judge_api_key_env))
@@ -129,13 +144,16 @@ def main() -> None:
             base_url,
             api_key,
             judge,
+            daytona=daytona,
             max_attempts=arguments.max_attempts,
             responses_from=arguments.responses_from,
         )
         return
     secrets = {SOLVER_ENDPOINT: base_url, SOLVER_API_KEY: api_key}
     secrets.update({name: require_secret(name) for name in config.task_secrets})
-    secrets.update({name: require_secret(name) for name in config.deployment.credentials()})
+    if daytona is not None:
+        assert daytona.api_key is not None
+        secrets[DAYTONA_API_KEY] = daytona.api_key
     if arguments.judge_endpoint:
         secrets[JUDGE_ENDPOINT] = arguments.judge_endpoint
         secrets[JUDGE_API_KEY] = require_secret(arguments.judge_api_key_env)

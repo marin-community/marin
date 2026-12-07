@@ -28,7 +28,11 @@ from taskcompendium.pipeline.assessment import (
 from taskcompendium.pipeline.execution_telemetry import SourceTelemetry, execute_phase
 from taskcompendium.pipeline.models import ReviewStatus
 from taskcompendium.pipeline.query_cache import cached_request_output
-from taskcompendium.pipeline.review import DEFAULT_REVIEW_RETRY_MAX_TOKENS
+from taskcompendium.pipeline.review import (
+    DEFAULT_RETRY_BACKOFF_SECONDS,
+    DEFAULT_REVIEW_RETRY_MAX_TOKENS,
+    sleep_retry_backoff,
+)
 from taskcompendium.pipeline.review_requests import RequestOutput, TypedBatchRecord, typed_batch_records
 
 ASSESSMENT_RUBRIC = """Assess the quality of this RL task from the supplied evidence.
@@ -74,6 +78,7 @@ class AssessmentModel:
     max_tokens: int = 4096
     max_attempts: int = 3
     retry_max_tokens: int = DEFAULT_REVIEW_RETRY_MAX_TOKENS
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS
 
 
 class IncompleteAssessment(RuntimeError):
@@ -222,9 +227,14 @@ def _grade_shard(
     pending = dict(packets)
     budgets = {task_id: model.max_tokens for task_id in packets}
     grades = {}
+    transport_failures: set[str] = set()
     for attempt in range(1, model.max_attempts + 1):
         if not pending:
             break
+        # Backoff is for rate-limited transports: a row still pending after its provider
+        # request itself failed waits, while truncated judgments retry for budget, not throttling.
+        if attempt > 1 and any(task_id in transport_failures for task_id in pending):
+            sleep_retry_backoff(model.retry_backoff_seconds, attempt - 1)
         # Scoped per attempt: a repaired-but-rejected response never outlives the record that
         # produced it, so a later clean answer cannot inherit the coercion mark.
         coerced: set[str] = set()
@@ -268,8 +278,12 @@ def _grade_shard(
             }
             if value is not None:
                 pending.pop(record.task_id)
-            elif record.status == ReviewStatus.INVALID:
-                budgets[record.task_id] = max(budgets[record.task_id], model.retry_max_tokens)
+                transport_failures.discard(record.task_id)
+            else:
+                if record.status == ReviewStatus.UNAVAILABLE:
+                    transport_failures.add(record.task_id)
+                elif record.status == ReviewStatus.INVALID:
+                    budgets[record.task_id] = max(budgets[record.task_id], model.retry_max_tokens)
     yield from (grades[task_id] for task_id in packets)
 
 
@@ -311,9 +325,9 @@ def grade_assessment(
             ).results
         grades = [row for path in paths for row in load_parquet(path)]
         validate_coverage(inputs.sample, grades)
-        metadata = AssessmentJudgments(
-            grade_paths=paths, model=ModelReference.model_validate(asdict(model)), rubric=rubric
-        )
+        # Transport-only knobs stay out of the persisted model reference.
+        persisted = {k: v for k, v in asdict(model).items() if k != "retry_backoff_seconds"}
+        metadata = AssessmentJudgments(grade_paths=paths, model=ModelReference.model_validate(persisted), rubric=rubric)
         write_parquet_file(
             [metadata.model_dump(mode="json")],
             str(StoragePath(output_root) / JUDGMENTS_METADATA),

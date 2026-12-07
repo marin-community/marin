@@ -21,7 +21,6 @@ from openai import (
 
 from harbor.host_capabilities import HostCapabilities
 from daytona import (
-    AsyncDaytona,
     CreateSandboxFromImageParams,
     CreateSnapshotParams,
     DaytonaNotFoundError,
@@ -44,22 +43,13 @@ from harbor.models.task.config import EnvironmentConfig
 from harbor.models.task.task import Task
 from harbor.models.trial.paths import TrialPaths
 from harbor.verifier.verifier import Verifier
-from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpRequest, serve_http
 from shellbox.image import DockerfileSource, RegistryImage
-from shellbox.machine import Backend, Command, MachineSpec, NetworkPolicy, PackageSpec, Result, UnsupportedMachineSpec
+from shellbox.machine import Command, MachineSpec, NetworkPolicy, PackageSpec, Result, UnsupportedMachineSpec
 from tests.unit.environments.transport import ProcessMachine, available_port
 
 
 class ProcessFactory:
-    backend = Backend.DAYTONA
-
-    def matches(self, spec):
-        return True
-
-    def context(self):
-        return ShellboxContext((self,))
-
     def __init__(self, root: Path, machine_type: type[ProcessMachine] = ProcessMachine):
         self.root = root
         self.machine_type = machine_type
@@ -93,7 +83,7 @@ async def test_daytona_provisions_artifact_mounts_as_root_before_actor_access(tm
         mounts=[{"source": str(tmp_path / "artifacts"), "target": "/logs/verifier"}],
         client_factory=lambda: pytest.fail("Unexpected provider access"),
     )
-    adapter.deployment = factory
+    adapter.factory = factory
     async with asyncio.TaskGroup() as service_tasks:
         await adapter.start(False, service_tasks=service_tasks)
         try:
@@ -186,9 +176,7 @@ def test_cancelled_start_reclaims_a_late_daytona_machine(tmp_path, cleanup_failu
                 await submitted.wait()
                 return SimpleNamespace(close=close)
 
-            factory = ProcessFactory(tmp_path)
-            factory.create = create
-            adapter.deployment = factory
+            adapter.factory = SimpleNamespace(create=create)
             start = asyncio.create_task(
                 adapter.start(False, service_tasks=service_tasks)
             )
@@ -282,7 +270,7 @@ def test_shellbox_daytona_runs_verifier_through_host_only_judge_relay(
                 model_endpoint="https://api.together.xyz/v1",
                 model_name="together_ai/openai/gpt-oss-120b",
             )
-            adapter.deployment = factory
+            adapter.factory = factory
             await adapter.start(False, service_tasks=service_tasks)
             try:
                 unavailable = (
@@ -431,7 +419,7 @@ async def test_installed_candidate_relay_buffers_sdk_events_and_keeps_judge_sepa
             model_name="judge-model",
             judge_access="runtime",
         )
-        adapter.deployment = factory
+        adapter.factory = factory
         await adapter.start(False, service_tasks=service_tasks)
         try:
             script = f"""
@@ -683,11 +671,6 @@ def test_host_connection_prevents_sdk_ambient_auth_and_destination_fallback(
 
     monkeypatch.setattr(DaytonaEnvReader, "get", environment_value)
 
-    async def refuse_provider_session(self):
-        raise RuntimeError("Stop before opening a provider session")
-
-    monkeypatch.setattr(AsyncDaytona, "__aenter__", refuse_provider_session)
-
     async def run():
         async with asyncio.TaskGroup() as service_tasks:
             adapter = DaytonaEnvironment(
@@ -704,8 +687,8 @@ def test_host_connection_prevents_sdk_ambient_auth_and_destination_fallback(
                 trial_paths=TrialPaths(tmp_path / "trial"),
                 task_env_config=EnvironmentConfig(docker_image="test/image"),
             )
-            with pytest.raises(RuntimeError, match="Stop before opening a provider session"):
-                await adapter.start(False, service_tasks=service_tasks)
+            client = adapter.factory.client_factory()
+            await client.close()
 
     asyncio.run(run())
 

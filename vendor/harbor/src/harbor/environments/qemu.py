@@ -4,13 +4,10 @@
 """Harbor adapter for the QEMU machine backend."""
 
 import asyncio
-from contextlib import AsyncExitStack
 import hashlib
 import json
-from dataclasses import asdict
 from enum import StrEnum
 from pathlib import Path
-from typing import cast
 
 from harbor.environments.base import (
     BaseEnvironment,
@@ -22,16 +19,12 @@ from harbor.models.environment_type import EnvironmentType
 
 from shellbox.backends.qemu.bundle import IMAGE_METADATA_FILE, IMAGE_REFERENCE_KEY
 from shellbox.backends.qemu.image import QemuAssets, load_qemu_bundle
-from shellbox.backends.qemu.machine import Acceleration, QemuMachine
+from shellbox.backends.qemu.machine import Acceleration, QemuMachine, QemuMachineFactory
 from shellbox.image import DockerfileSource, RegistryImage
-from shellbox.deployment import ShellboxConfig
-from shellbox.machine import Backend
 from shellbox.machine import (
     MachineSpec,
     ShellSession,
 )
-from shellbox.deployment import ShellboxConfig
-from shellbox.machine import Backend
 from shellbox.machine import NetworkPolicy as MachineNetworkPolicy
 
 
@@ -73,7 +66,6 @@ class QemuEnvironment(BaseEnvironment):
         self.guest_memory_mb = guest_memory_mb
         self.acceleration = Acceleration(acceleration)
         self.machine: QemuMachine | None = None
-        self._lifetime = AsyncExitStack()
         self._source: RegistryImage | DockerfileSource | None = None
         metadata_path = (
             self.guest_bundle / IMAGE_METADATA_FILE
@@ -180,23 +172,20 @@ class QemuEnvironment(BaseEnvironment):
             memory_mb=self.guest_memory_mb,
             network=MachineNetworkPolicy.DENY,
         )
-        deployment = ShellboxConfig(
-            order=(Backend.QEMU,),
-            options={
-                Backend.QEMU: {
-                    "acceleration": self.acceleration,
-                    "assets": asdict(assets) if assets is not None else None,
-                    "image_cache": self.image_cache / "oci" if self.image_cache is not None else None,
-                    "bundle_cache": self.image_cache / "bundles" if self.image_cache is not None else None,
-                    "authfile": self.registry_authfile,
-                    "policy": self.signature_policy,
-                }
-            },
+        factory = QemuMachineFactory(
+            self.acceleration,
+            assets=assets,
+            image_cache=(
+                self.image_cache / "oci" if self.image_cache is not None else None
+            ),
+            bundle_cache=(
+                self.image_cache / "bundles" if self.image_cache is not None else None
+            ),
+            authfile=self.registry_authfile,
+            policy=self.signature_policy,
         )
+        self.machine = await factory.create(spec)
         try:
-            machines = await self._lifetime.enter_async_context(deployment.context())
-            machine = await self._lifetime.enter_async_context(machines.allocate_machine(spec))
-            self.machine = cast(QemuMachine, machine)
             self._validate_image_metadata(self.machine.metadata)
             self.logger.info("QEMU accelerator: %s", self.machine.active_acceleration)
             await self._upload_environment_dir_after_start()
@@ -205,9 +194,8 @@ class QemuEnvironment(BaseEnvironment):
             raise
 
     async def stop(self, delete: bool):
-        try:
-            await self._lifetime.aclose()
-        finally:
+        if self.machine is not None:
+            await self.machine.close()
             self.machine = None
 
     async def open_bash_session(self) -> ShellSession:

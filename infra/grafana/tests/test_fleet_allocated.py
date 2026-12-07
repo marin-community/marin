@@ -3,6 +3,7 @@
 
 """The fleet allocated-accelerator dataset: chip-hours by band, user and generation from attempt intervals."""
 
+
 from dataclasses import replace
 from types import SimpleNamespace
 

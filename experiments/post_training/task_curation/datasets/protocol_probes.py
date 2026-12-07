@@ -11,11 +11,11 @@ the protocol result.
 import hashlib
 from enum import StrEnum
 
-from shellbox.machine import CommandSemantics
 from taskcompendium.fetch import FETCH_TOOL, HttpPage, fetch_requirement
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
+    CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
     FunctionDefinition,

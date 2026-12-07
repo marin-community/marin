@@ -137,9 +137,8 @@ def test_final_profiles_build_primary_and_additional_datasets_without_periodic_e
     original = pq.read_table(primary)
     changed = task.model_copy(update={"tags": ()})
     pq.write_table(pa.table({"task_spec": [changed.model_dump_json()]}), primary)
-    changed_dataset = experiment.get_eval_dataset([str(primary)])
-    changed_metadata = changed_dataset.collate_fn(list(changed_dataset))[0]["input"].metadata
-    assert changed_metadata.evaluation_identity.task_digest == canonical_sha256(changed.model_dump(mode="json"))
+    with pytest.raises(ValueError, match="task content differs from selection manifest"):
+        experiment.get_eval_dataset([str(primary)])
     mismatched = original.set_column(original.schema.get_field_index("family"), "family", pa.array(["wrong-family"]))
     false_label = original.set_column(original.schema.get_field_index("agentic"), "agentic", pa.array([False]))
     membership_path = primary.parent / "validation.parquet"
@@ -267,7 +266,7 @@ def test_task_timings_survive_projection_concatenation_and_row_selection():
         )
         inputs.append(
             task_input(
-                lowered_task(task, verifier=True),
+                lowered_task(task, verifier_backend="local"),
                 metric_class="taskcompendium" if index % 2 else "other",
             )
         )
@@ -286,7 +285,7 @@ def test_task_timings_survive_projection_concatenation_and_row_selection():
                         turn,
                         TrainingTransition(done=last, reward=float(last)),
                         i,
-                        i,
+                        (),
                     )
                     for i, last in enumerate((False,) * (turn_count - 1) + (True,))
                 ),

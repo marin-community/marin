@@ -429,9 +429,6 @@ ignore = ["F722", "B008", "UP015", "UP046", "UP047", "A005", "E741"]
 # The decon report renderer embeds CSS/JS/HTML as long string literals; wrapping
 # those lines hurts readability far more than the length limit helps.
 "experiments/datakit/decontam/viewer/report.py" = ["E501"]
-# The NeMo source scorers match multilingual answer labels and punctuation by design;
-# their "ambiguous" Unicode characters are the very thing they recognize.
-"lib/verifyit/src/verifyit/modes/cascade_scorers/*.py" = ["RUF001"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["experiments"]

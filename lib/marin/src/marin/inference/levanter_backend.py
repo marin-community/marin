@@ -45,11 +45,17 @@ LEVANTER_DTYPES = ("bfloat16", "float16", "float32")
 
 @runtime_checkable
 class SupportsPagedGeneration(Protocol):
-    """Model with a paged KV cache and support for projecting selected input rows."""
+    """A Levanter model the paged-decode inference engine can drive.
+
+    :meth:`LevanterBackend.serve` builds an ``InferenceEngine`` that calls ``initial_cache`` and
+    ``decode``. A model that implements only the full-forward ``LmHeadModel`` interface -- e.g.
+    Snowball, which has no paged decode for grug attention yet -- cannot be served through it, so
+    ``serve`` rejects it up front rather than after the (large) weight load.
+    """
 
     def initial_cache(self, spec, *, dtype): ...
 
-    def decode(self, tokens, cache, binfo, pos_ids, *, logit_positions=None): ...
+    def decode(self, tokens, cache, binfo, pos_ids): ...
 
 
 @dataclass(frozen=True)
@@ -214,9 +220,9 @@ class LevanterBackend:
 
         # Levanter's own InferenceServer.serve() owns a uvicorn it never signals to stop, so serve
         # its app under the same helper the dashboard uses and keep teardown in our hands.
-        with server.shutdown_on_exit():
-            sock = bind_serving_socket(self.host, self.port)
-            port = sock.getsockname()[1]
+        sock = bind_serving_socket(self.host, self.port)
+        port = sock.getsockname()[1]
+        try:
             with serve_app_background(server.app, sock, name="levanter-inference") as background:
                 yield LevanterServedModel(
                     base_url=f"http://{self.host}:{port}",
@@ -224,6 +230,8 @@ class LevanterBackend:
                     chat_template_content=chat_template_content,
                     uvicorn=background,
                 )
+        finally:
+            server.shutdown()
 
 
 def inference_mesh(num_chips: int, tensor_parallel_size: int) -> MeshConfig:

@@ -40,8 +40,6 @@ process exit after a verdict has been written.
 | `gotest` | `go test -json` events |
 | `judge` | reference, checklist, labels or pairwise rubric through a configured model endpoint |
 | `script` | legacy `test.sh` fallback with normalized reward files and fail-closed errors |
-| `cascade` | NeMo Cascade-2 terminal answers through its source scorer in `modes/cascade_scorers/` |
-| `litmus` | Nemotron litmus-bench answers through its source scorer in `modes/litmus_score.py` |
 
 `structure_closure` preserves trailing-output diagnostics separately from its first-region reward.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.

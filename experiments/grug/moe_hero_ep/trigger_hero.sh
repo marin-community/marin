@@ -148,8 +148,6 @@ IRIS_USER=marin uv run iris --config "$IRIS_CONFIG" job run --no-wait --enable-e
   --memory 4g \
   --max-retries 1000 \
   --job-name "$launch_job_name" \
-  --tracking-category pre-training \
-  --tracking-gh-issue "$HERO_ISSUE" \
   -e WANDB_API_KEY "$WANDB_API_KEY" \
   -e WANDB_PROJECT "$WANDB_PROJECT" \
   -e IRIS_PORT_JAX 32614 \

@@ -12,8 +12,7 @@ empty submission.
 import json
 
 from finestore.rl.status_taxonomy import DataRestriction
-from shellbox.machine import CommandSemantics
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, NormalizedTask, RawRow
 from verifyit.spec import Compare, StdioSpec

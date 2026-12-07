@@ -188,9 +188,9 @@ assuming a path beneath its output directory. `endpoint.txt` contains the
 OpenAI-compatible base URL. Supply its credential in
 `OPENAI_API_KEY`, or select another variable with `--api-key-env`. Repeat
 `--dataset` for mixed-corpus runs; `source_limit` applies separately to each
-corpus before trial expansion. Set the Shellbox worker's order and backend
-options in `EvaluationRunConfig.deployment`. Library callers pass an open
-Shellbox context to the evaluation runtime.
+corpus before trial expansion. Library callers install `marin-core` and supply
+clients and machine factories to
+`run_evaluation`.
 
 Concurrency defaults to 64 attempts across generation and grading. The explicit
 run `max_tokens` is further bounded by the protocol and available context. A null
@@ -209,18 +209,16 @@ options. For Grug or Snowball served without a reasoning parser, use
 reasoning. The option is recorded in the run descriptor; changing it requires a
 new result root.
 
-Agent episodes require a `task_machine` in the run configuration. Its resources
-are defaults for items that set none. The worker's `deployment` configures
-the Shellbox deployment used by both agents and verifiers.
+Agent episodes require a `task_machine` in the run configuration. Its `backend`
+selects the Shellbox factory, and its resources are defaults for items that set none.
 The episode's limits replace the run's turn, token, model, agent, verifier, and attempt
 limits; the run still supplies `tool_turn_timeout` and `cleanup_timeout`. Machine
 settings are part of the run identity, so changing the backend requires a new result
-root. The worker supports `local`, `docker`, `daytona`, and `shellsim` deployments.
-Daytona requires `deployment.options.daytona.api_key_env` in the run config.
-Curated runs use `DAYTONA_EVAL_API_KEY`. The launcher forwards
-credentials declared by the deployment and installs its Shellbox extras. The
-Daytona factory reads the credential when it opens a provider connection.
-Harness names resolve through
+root. The worker builds factories for the `local`, `docker`, and `daytona` backends that
+the task and verifier machines select, and rejects others. Daytona uses the eval
+account: the CLI reads its key from `DAYTONA_EVAL_API_KEY` (or `--daytona-api-key-env`),
+then passes the key to the Iris worker as `DAYTONA_API_KEY`
+and installs `marin-core`'s `daytona` extra. Harness names resolve through
 `marin.evaluation.task_worker.episode_harnesses`; library callers pass their own
 `harnesses` mapping to `run_evaluation`.
 

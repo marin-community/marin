@@ -20,7 +20,6 @@ REWARD_SHAPING_COMPONENT_NAMES = (
     "overlong",
     "successful_length",
     "reasoning_span",
-    "loop_judge",
     "loop",
 )
 ROUTED_EXPERTS_KEY = "routed_experts"
@@ -87,7 +86,6 @@ TrajectoryRequestBatch = TaskRequestBatch | PreferenceRequestBatch
 
 
 class RewardShapingComponents(TypedDict):
-    loop_judge: NotRequired[float]
     passthrough: float
     non_termination: float
     overlong: float
@@ -150,10 +148,6 @@ class TrajectoryBatch(TypedDict):
     exception_types: Optional[List[Optional[str]]]
     error_treatments: Optional[List[Optional[str]]]
     server_errors: Optional[List[Optional[Dict[str, Any]]]]
-    # Per row, the [start, end) response-token span of each model turn's own sampled
-    # tokens, aligned with that row's trailing assistant messages. Observation tokens
-    # between turns sit outside every span.
-    response_turn_spans: NotRequired[List[List[tuple[int, int]]]]
     rollout_metrics: Optional[Dict[str, Any]]
     env_metrics: NotRequired[List[Dict[str, Any]]]
     env_classes: NotRequired[List[str]]

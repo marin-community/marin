@@ -13,14 +13,6 @@ image locators, absent image bytes and omitted verifier material cannot be used
 to execute tasks from the screened public release alone.
 """
 
-# Build provenance for the TaskTrove cohorts below: at 71f91c2cd0 on the unmerged atlas-env-audit
-# branch, datasets/tasktrove/code_contests_built_image_repair.py with
-# ingest_stages/configs/tasktrove-code-contests-built-image-repair.json republishes the code-contests
-# cohort, datasets/tasktrove/taco_built_image_repair.py with
-# ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
-# datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
-
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from finestore.rl.curation import (
@@ -32,12 +24,9 @@ from finestore.rl.curation import (
     huggingface_dataset_url,
 )
 from finestore.rl.status_taxonomy import DataRestriction
-from marin.execution.lazy import ArtifactStep
 
-from experiments.post_training.task_curation.campaign import CampaignArtifact
-from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_prebuilt
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -48,7 +37,6 @@ from experiments.post_training.task_curation.source import (
 )
 
 TASK_TROVE_PUBLIC = "open-athena/task-trove"
-TASKTROVE_UPSTREAM_URL = f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}"
 PUBLIC_STAGED_REVISION = "5d6a5c9cbbf1541ae7325cbdba290a102ab05ca0"
 CAMPAIGN_ISSUE = "https://github.com/marin-community/marin/issues/10305"
 MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1"
@@ -128,27 +116,6 @@ def _rebuilt_cohort(
     lock_grader: _LockGraderEvidence | None = None,
 ) -> RlDataSource[PrebuiltCohort]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
-    return _cohort(import_prebuilt, config, info, lock_grader=lock_grader)
-
-
-def _canonical_cohort(
-    config: PrebuiltCohort,
-    info: SourceInfo,
-    *,
-    lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
-    """A cohort published as canonical task specs rather than lowered envelopes."""
-    return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
-
-
-def _cohort(
-    pipeline: Callable[[RlDataSource[PrebuiltCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
-    config: PrebuiltCohort,
-    info: SourceInfo,
-    *,
-    lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltCohort]:
-    """Derive inventory identity, optionally adding measured lock-grader evidence."""
     rows = config.expected_rows
     if lock_grader is not None:
         oversight = OversightEvidence(
@@ -167,10 +134,746 @@ def _cohort(
             oversight=oversight,
         )
     return RlDataSource(
-        pipeline=pipeline,
+        pipeline=import_prebuilt,
         config=config,
         info=replace(info, dataset=config.dataset),
     )
+
+
+# dq answer-format repair @v2: the 26 published format-repaired releases (2026.12.04).
+# Each record pins the immutable Hugging Face revision the campaign published; the
+# pinned manifest.json carries the row lineage, re-applied TRAIN filters and the
+# conversion summary. Panel facts come from the campaign's SAMPLE evidence.
+
+
+DQ_V2_GRADER_VERSION = "2026.12.04.1"
+"""The grader version every dq @v2 release pins."""
+
+DQ_V2_GOLDEN_CONTROLS_VERIFICATION = (
+    "Golden grader controls on 20 sampled tasks: every reference reply scored its "
+    "expected reward (20 passed, 0 failed, 0 defective, 0 unsupported, 0 infrastructure "
+    "errors)"
+)
+"""The SAMPLE-stage golden-control record behind every golden-wired source."""
+
+DQ_V2_NEGATIVE_CONTROLS_VERIFICATION = (
+    "Negative grader controls on 20 sampled tasks: every invalid or empty submission "
+    "scored zero (20 passed, 0 failed, 0 defective, 0 unsupported, 0 infrastructure "
+    "errors)"
+)
+"""The SAMPLE-stage negative-control record behind every negative-wired source."""
+
+DQ_V2_NO_CONTROLS_VERIFICATION = "The source declares no controls, so no grader qualification exists"
+"""The openqa sources' control record: they declare no controls by design."""
+
+DQ_V2_VERIFICATION = {
+    OracleValidation.EXECUTED: DQ_V2_GOLDEN_CONTROLS_VERIFICATION,
+    OracleValidation.VERIFIER_EXECUTED: DQ_V2_NEGATIVE_CONTROLS_VERIFICATION,
+    OracleValidation.SKIPPED: DQ_V2_NO_CONTROLS_VERIFICATION,
+}
+"""The control record each oracle-validation tier rests on, so the two never disagree."""
+
+
+@dataclass(frozen=True)
+class _DqV2Record:
+    """One dq @v2 format-repaired release: identity, pin and campaign evidence."""
+
+    upstream_dataset: str
+    upstream_name: str
+    origin: SourceOrigin
+    family: str
+    tags: tuple[str, ...]
+    notes: str
+    repo: str
+    revision: str
+    rows: int
+    recipe_revision: str
+    panel_reviewed: int
+    qc_method: str
+    qc_verdict: Verdict
+    oracle_validation: OracleValidation
+
+
+DQ_V2_RELEASES: tuple[_DqV2Record, ...] = (
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-mopd-abstention",
+        upstream_name="Nemotron Ultra MOPD abstention format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="qa-abstention",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Boxed answer format: the source system prompt demands \\boxed{...}, so the appended instruction"
+            " agrees and the judge and exact gate unwrap boxed replies, with the exact gate accepting both [IDK]"
+            " and \\boxed{[IDK]}. (marin#12717) The release re-applies the parent retained release's conversion"
+            " with the repaired answer format. The parent's TRAIN filters are re-applied (duplicate within"
+            " source: 1,726)."
+        ),
+        repo="open-athena/dq-repair-format-v2-mopd-abstention-20261204-v1",
+        revision="b41ac32fb86367e50ca77e52d88b19a60c71e094",
+        rows=2299,
+        recipe_revision="12",
+        panel_reviewed=98,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (98 eligible, 2 excluded): 74 good, 21 defect, 3 uncertain,"
+            " 0 unavailable, 2 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.VERIFIER_EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-mopd-math-cot",
+        upstream_name="Nemotron Ultra MOPD math CoT format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="math-answer",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Boxed answer format: the verifyit math comparator reads the last boxed expression, so the appended"
+            " instruction agrees with the task text's own \\boxed{} demand. (marin#12717) The release re-applies"
+            " the parent retained release's conversion with the repaired answer format. The parent's TRAIN"
+            " filters are re-applied (lexical contamination: 4). 507 parent row(s) fail closed on their own"
+            " reference (reward zero against their positive control) and are not carried. 3 row(s) the parent"
+            " census undercounted are carried; their conversion is unchanged."
+        ),
+        repo="open-athena/dq-repair-format-v2-mopd-math-cot-20261204-v1",
+        revision="9e73e64463361fd7a5c8464b2019fac49d119327",
+        rows=3896,
+        recipe_revision="12",
+        panel_reviewed=79,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (79 eligible, 21 excluded): 72 good, 6 defect, 1 uncertain,"
+            " 0 unavailable, 21 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-mopd-math-tir",
+        upstream_name="Nemotron Ultra MOPD math tool-integrated reasoning format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="math-answer",
+        tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Boxed answer format: the verifyit math comparator reads the last boxed expression, so the appended"
+            " instruction agrees with the task text's own \\boxed{} demand. (marin#12717) The release re-applies"
+            " the parent retained release's conversion with the repaired answer format. The parent's TRAIN"
+            " filters are re-applied (lexical contamination: 6). 219 parent row(s) fail closed on their own"
+            " reference (reward zero against their positive control) and are not carried. 14 row(s) the parent"
+            " census undercounted are carried; their conversion is unchanged."
+        ),
+        repo="open-athena/dq-repair-format-v2-mopd-math-tir-20261204-v1",
+        revision="51d638f5517fbf0bd48146af2250fd642ea99fe6",
+        rows=5585,
+        recipe_revision="12",
+        panel_reviewed=93,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (93 eligible, 7 excluded): 81 good, 9 defect, 3 uncertain,"
+            " 0 unavailable, 7 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-mopd-nvarc-inductive",
+        upstream_name="Nemotron Ultra MOPD NVARC inductive format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="arc-agi",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Stated answer format: the source system prompt already demands fenced ```python code, so no"
+            " competing instruction is appended and the grader reads the whole reply. (marin#12707) The release"
+            " re-applies the parent retained release's conversion with the repaired answer format."
+        ),
+        repo="open-athena/dq-repair-format-v2-mopd-nvarc-inductive-20261204-v1",
+        revision="589a8d2295317f73b474f5a1df074dc3dc3b21e6",
+        rows=2097,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 85 good, 0 defect, 0 uncertain,"
+            " 15 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.GOOD,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-mopd-nvarc-transductive",
+        upstream_name="Nemotron Ultra MOPD NVARC transductive format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="arc-agi",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Stated answer format: the source system prompt already demands an output grid, so no competing"
+            " instruction is appended and the grader reads the whole reply. (marin#12707) The release re-applies"
+            " the parent retained release's conversion with the repaired answer format."
+        ),
+        repo="open-athena/dq-repair-format-v2-mopd-nvarc-transductive-20261204-v1",
+        revision="7e6478de007032d4bdcef995845f65f96bf009e6",
+        rows=2069,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 90 good, 0 defect, 0 uncertain,"
+            " 10 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.GOOD,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-mopd-stem-mcqa",
+        upstream_name="Nemotron Ultra MOPD STEM MCQA format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="qa-multiple-choice",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Stated answer format: each row's question states its own answer format, so no instruction is"
+            " appended beside it. (marin#12707) The release re-applies the parent retained release's conversion"
+            " with the repaired answer format. The parent's TRAIN filters are re-applied (lexical contamination:"
+            " 2)."
+        ),
+        repo="open-athena/dq-repair-format-v2-mopd-stem-mcqa-20261204-v1",
+        revision="748a49a6a9212eadd70a57a4c699bd3b9d370ce3",
+        rows=2095,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 77 good, 23 defect, 0"
+            " uncertain, 0 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-mopd-stem-mcqa-rima",
+        upstream_name="Nemotron Ultra MOPD STEM MCQA CoT (RIMA) format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="qa-multiple-choice",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Stated answer format: each row's question states its own answer format, so no instruction is"
+            " appended beside it. (marin#12707) The release re-applies the parent retained release's conversion"
+            " with the repaired answer format."
+        ),
+        repo="open-athena/dq-repair-format-v2-mopd-stem-mcqa-rima-20261204-v1",
+        revision="ea3fcb86117083cd9c7ab724d6505cf130266e9e",
+        rows=2077,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 81 good, 19 defect, 0"
+            " uncertain, 0 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr1-abstention",
+        upstream_name="Nemotron Ultra RLVR1 abstention format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="qa-abstention",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Boxed answer format: the source system prompt demands \\boxed{...}, so the appended instruction"
+            " agrees and the judge and exact gate unwrap boxed replies, with the exact gate accepting both [IDK]"
+            " and \\boxed{[IDK]}. (marin#12717) The release re-applies the parent retained release's conversion"
+            " with the repaired answer format. The parent's TRAIN filters are re-applied (duplicate within"
+            " source: 1,726)."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr1-abstention-20261204-v1",
+        revision="16070313f07c5e18ead54c09fb0d02871ea6b7c3",
+        rows=2299,
+        recipe_revision="12",
+        panel_reviewed=99,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (99 eligible, 1 excluded): 70 good, 26 defect, 3 uncertain,"
+            " 0 unavailable, 1 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.VERIFIER_EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr1-math-cot",
+        upstream_name="Nemotron Ultra RLVR1 math CoT format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="math-answer",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Boxed answer format: the verifyit math comparator reads the last boxed expression, so the appended"
+            " instruction agrees with the task text's own \\boxed{} demand. (marin#12717) The release re-applies"
+            " the parent retained release's conversion with the repaired answer format. The parent's TRAIN"
+            " filters are re-applied (lexical contamination: 4). 507 parent row(s) fail closed on their own"
+            " reference (reward zero against their positive control) and are not carried. 3 row(s) the parent"
+            " census undercounted are carried; their conversion is unchanged."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr1-math-cot-20261204-v1",
+        revision="1959ba22dba91a0859824ff3bc9fd1fb83bc1bf3",
+        rows=3896,
+        recipe_revision="12",
+        panel_reviewed=70,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (70 eligible, 30 excluded): 61 good, 7 defect, 2 uncertain,"
+            " 0 unavailable, 30 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr1-math-tir",
+        upstream_name="Nemotron Ultra RLVR1 math tool-integrated reasoning format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="math-answer",
+        tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Boxed answer format: the verifyit math comparator reads the last boxed expression, so the appended"
+            " instruction agrees with the task text's own \\boxed{} demand. (marin#12717) The release re-applies"
+            " the parent retained release's conversion with the repaired answer format. The parent's TRAIN"
+            " filters are re-applied (lexical contamination: 6). 219 parent row(s) fail closed on their own"
+            " reference (reward zero against their positive control) and are not carried. 14 row(s) the parent"
+            " census undercounted are carried; their conversion is unchanged."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr1-math-tir-20261204-v1",
+        revision="af2b0151574ea781d143900ac9e9154c4c97d7ea",
+        rows=5585,
+        recipe_revision="12",
+        panel_reviewed=92,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (92 eligible, 8 excluded): 77 good, 12 defect, 2 uncertain,"
+            " 1 unavailable, 8 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr1-nvarc-inductive",
+        upstream_name="Nemotron Ultra RLVR1 NVARC inductive format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="arc-agi",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Stated answer format: the source system prompt already demands fenced ```python code, so no"
+            " competing instruction is appended and the grader reads the whole reply. (marin#12707) The release"
+            " re-applies the parent retained release's conversion with the repaired answer format."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr1-nvarc-inductive-20261204-v1",
+        revision="713ad1940b1ee5e197a4dd5b6f83bbf5ad72fb4d",
+        rows=2097,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 83 good, 0 defect, 0 uncertain,"
+            " 17 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.GOOD,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr1-nvarc-transductive",
+        upstream_name="Nemotron Ultra RLVR1 NVARC transductive format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="arc-agi",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Stated answer format: the source system prompt already demands an output grid, so no competing"
+            " instruction is appended and the grader reads the whole reply. (marin#12707) The release re-applies"
+            " the parent retained release's conversion with the repaired answer format."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr1-nvarc-transductive-20261204-v1",
+        revision="733f0a577578895ead4d793454eb683666110646",
+        rows=2069,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 91 good, 0 defect, 0 uncertain,"
+            " 9 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.GOOD,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr1-stem-mcqa",
+        upstream_name="Nemotron Ultra RLVR1 STEM MCQA format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="qa-multiple-choice",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Stated answer format: each row's question states its own answer format, so no instruction is"
+            " appended beside it. (marin#12707) The release re-applies the parent retained release's conversion"
+            " with the repaired answer format. The parent's TRAIN filters are re-applied (lexical contamination:"
+            " 2)."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr1-stem-mcqa-20261204-v1",
+        revision="0f15606373df08a70dd3c94a26a15cf477897bdd",
+        rows=2095,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 74 good, 26 defect, 0"
+            " uncertain, 0 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr1-stem-mcqa-rima",
+        upstream_name="Nemotron Ultra RLVR1 STEM MCQA CoT (RIMA) format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="qa-multiple-choice",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Stated answer format: each row's question states its own answer format, so no instruction is"
+            " appended beside it. (marin#12707) The release re-applies the parent retained release's conversion"
+            " with the repaired answer format."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr1-stem-mcqa-rima-20261204-v1",
+        revision="6fa9b2a2624ea9e501cb2a947b361bfc1e55be85",
+        rows=2077,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 78 good, 22 defect, 0"
+            " uncertain, 0 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr2-abstention",
+        upstream_name="Nemotron Ultra RLVR2 abstention format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="qa-abstention",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Boxed answer format: the source system prompt demands \\boxed{...}, so the appended instruction"
+            " agrees and the judge and exact gate unwrap boxed replies, with the exact gate accepting both [IDK]"
+            " and \\boxed{[IDK]}. (marin#12717) The release re-applies the parent retained release's conversion"
+            " with the repaired answer format. The parent's TRAIN filters are re-applied (duplicate within"
+            " source: 1,726)."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr2-abstention-20261204-v1",
+        revision="61ae6eb08ff44c7bb1302bbb161edb5b61161994",
+        rows=2299,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 81 good, 18 defect, 1"
+            " uncertain, 0 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.VERIFIER_EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr2-math-cot",
+        upstream_name="Nemotron Ultra RLVR2 math CoT format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="math-answer",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Boxed answer format: the verifyit math comparator reads the last boxed expression, so the appended"
+            " instruction agrees with the task text's own \\boxed{} demand. (marin#12717) The release re-applies"
+            " the parent retained release's conversion with the repaired answer format. The parent's TRAIN"
+            " filters are re-applied (lexical contamination: 4). 507 parent row(s) fail closed on their own"
+            " reference (reward zero against their positive control) and are not carried. 3 row(s) the parent"
+            " census undercounted are carried; their conversion is unchanged."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr2-math-cot-20261204-v1",
+        revision="95d698d1a40a0724d579face02c21033645b281a",
+        rows=3896,
+        recipe_revision="12",
+        panel_reviewed=80,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (80 eligible, 20 excluded): 74 good, 6 defect, 0 uncertain,"
+            " 0 unavailable, 20 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr2-math-tir",
+        upstream_name="Nemotron Ultra RLVR2 math tool-integrated reasoning format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="math-answer",
+        tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Boxed answer format: the verifyit math comparator reads the last boxed expression, so the appended"
+            " instruction agrees with the task text's own \\boxed{} demand. (marin#12717) The release re-applies"
+            " the parent retained release's conversion with the repaired answer format. The parent's TRAIN"
+            " filters are re-applied (lexical contamination: 6). 219 parent row(s) fail closed on their own"
+            " reference (reward zero against their positive control) and are not carried. 14 row(s) the parent"
+            " census undercounted are carried; their conversion is unchanged."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr2-math-tir-20261204-v1",
+        revision="bbf665b250b6bae3c05d954b0ce9c020df532654",
+        rows=5585,
+        recipe_revision="12",
+        panel_reviewed=93,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (93 eligible, 7 excluded): 81 good, 9 defect, 1 uncertain,"
+            " 2 unavailable, 7 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr2-nvarc-inductive",
+        upstream_name="Nemotron Ultra RLVR2 NVARC inductive format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="arc-agi",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Stated answer format: the source system prompt already demands fenced ```python code, so no"
+            " competing instruction is appended and the grader reads the whole reply. (marin#12707) The release"
+            " re-applies the parent retained release's conversion with the repaired answer format."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr2-nvarc-inductive-20261204-v1",
+        revision="03e50c3761d2d8415489f5fa2c0b651c60ffd5b4",
+        rows=2097,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 80 good, 1 defect, 0 uncertain,"
+            " 19 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr2-nvarc-transductive",
+        upstream_name="Nemotron Ultra RLVR2 NVARC transductive format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="arc-agi",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Stated answer format: the source system prompt already demands an output grid, so no competing"
+            " instruction is appended and the grader reads the whole reply. (marin#12707) The release re-applies"
+            " the parent retained release's conversion with the repaired answer format."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr2-nvarc-transductive-20261204-v1",
+        revision="6c0695da5d85b7b1ebff3771f3400c9ea6733283",
+        rows=2069,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 84 good, 1 defect, 1 uncertain,"
+            " 14 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr2-stem-mcqa",
+        upstream_name="Nemotron Ultra RLVR2 STEM MCQA format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="qa-multiple-choice",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Stated answer format: each row's question states its own answer format, so no instruction is"
+            " appended beside it. (marin#12707) The release re-applies the parent retained release's conversion"
+            " with the repaired answer format. The parent's TRAIN filters are re-applied (lexical contamination:"
+            " 2)."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr2-stem-mcqa-20261204-v1",
+        revision="11e97ef44f23c2c8e17f5dc2871f76a963e8ef40",
+        rows=2095,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 64 good, 36 defect, 0"
+            " uncertain, 0 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-rlvr2-stem-mcqa-rima",
+        upstream_name="Nemotron Ultra RLVR2 STEM MCQA CoT (RIMA) format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="qa-multiple-choice",
+        tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release"),
+        notes=(
+            "Stated answer format: each row's question states its own answer format, so no instruction is"
+            " appended beside it. (marin#12707) The release re-applies the parent retained release's conversion"
+            " with the repaired answer format."
+        ),
+        repo="open-athena/dq-repair-format-v2-rlvr2-stem-mcqa-rima-20261204-v1",
+        revision="2a36896d1604e01504f3f356284e5ef88089053d",
+        rows=2077,
+        recipe_revision="12",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 88 good, 11 defect, 1"
+            " uncertain, 0 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-hendrycks-math",
+        upstream_name="EleutherAI/hendrycks_math format-repaired release",
+        origin=SourceOrigin.ELEUTHERAI,
+        family="math-answer",
+        tags=("rlvr", "single-turn", "license:mit", "gym/aime", "campaign-release"),
+        notes=(
+            "Boxed answer format: the tasks declare the boxed answer format the math comparator grades, so the"
+            " appended instruction agrees with the task text's own demand. The release re-applies the parent"
+            " retained release's conversion with the repaired answer format. The parent's TRAIN filters are"
+            " re-applied (lexical contamination: 39). 5 parent row(s) fail closed on their own reference (reward"
+            " zero against their positive control) and are not carried."
+        ),
+        repo="open-athena/dq-repair-format-v2-hendrycks-math-20261204-v1",
+        revision="f7a975798f65cf09b79e83ccb2bc5f4b32ecace0",
+        rows=1700,
+        recipe_revision="3",
+        panel_reviewed=99,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (99 eligible, 1 excluded): 98 good, 2 defect, 0 uncertain,"
+            " 0 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-knowledge-openqa",
+        upstream_name="laion/nemotron-gym-knowledge-openqa-v4 format-repaired release",
+        origin=SourceOrigin.TASKTROVE,
+        family="qa-short-answer",
+        tags=("agentic", "multi-turn", "campaign-release"),
+        notes=(
+            "Stated answer format: the converter strips the boxed demand lines from the task body so plain short"
+            " answers reach the LLM judge. (marin#12713) The release re-applies the parent retained release's"
+            " conversion with the repaired answer format. 1 parent row(s) fail closed on their own reference"
+            " (reward zero against their positive control) and are not carried. 44 row(s) the parent census"
+            " undercounted are carried; their conversion is unchanged."
+        ),
+        repo="open-athena/dq-repair-format-v2-knowledge-openqa-20261204-v1",
+        revision="b96c9a78a2ad9343a5206a2d92db5f6a2001478d",
+        rows=122357,
+        recipe_revision="7",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 72 good, 28 defect, 0"
+            " uncertain, 0 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.SKIPPED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-science-openqa",
+        upstream_name="laion/nemotron-gym-science-so-openq-v3 format-repaired release",
+        origin=SourceOrigin.TASKTROVE,
+        family="llm-judge-freeform",
+        tags=("agentic", "multi-turn", "campaign-release"),
+        notes=(
+            "Stated answer format: the rows state their own answer contract in one-off phrasings, so no"
+            " instruction is appended beside it. (marin#12713) The release re-applies the parent retained"
+            " release's conversion with the repaired answer format. 1 parent row(s) fail closed on their own"
+            " reference (reward zero against their positive control) and are not carried. 1 row(s) the parent"
+            " census undercounted are carried; their conversion is unchanged."
+        ),
+        repo="open-athena/dq-repair-format-v2-science-openqa-20261204-v1",
+        revision="fb95e8768bca8c0c3ede6b9e45cb5c8199beff42",
+        rows=150644,
+        recipe_revision="7",
+        panel_reviewed=100,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (100 eligible, 0 excluded): 75 good, 25 defect, 0"
+            " uncertain, 0 unavailable, 0 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.SKIPPED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-cascade-2-multi-domain-rl",
+        upstream_name="Nemotron Cascade-2 RL data multi-domain format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="mixed",
+        tags=("license:odc-by", "campaign-release"),
+        notes=(
+            "Stated answer format: the rows state their own answer contract, so no competing instruction is"
+            " appended. (marin#12714) The release re-applies the parent retained release's conversion with the"
+            " repaired answer format. The parent's TRAIN filters are re-applied (lexical contamination: 3)."
+        ),
+        repo="open-athena/dq-repair-format-v2-cascade-2-multi-domain-rl-20261204-v1",
+        revision="613efea5a57d1be74c01411dbde5898847a0c38f",
+        rows=12903,
+        recipe_revision="2026.12.03.1",
+        panel_reviewed=72,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (72 eligible, 28 excluded): 52 good, 20 defect, 0"
+            " uncertain, 0 unavailable, 28 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.VERIFIER_EXECUTED,
+    ),
+    _DqV2Record(
+        upstream_dataset="dq-repair-format-v2-cascade-2-mopd",
+        upstream_name="Nemotron Cascade-2 RL data MOPD format-repaired release",
+        origin=SourceOrigin.NEMOTRON,
+        family="mixed",
+        tags=("license:odc-by", "campaign-release"),
+        notes=(
+            "Stated answer format: the rows state their own answer contract, so no competing instruction is"
+            " appended. (marin#12714) The release re-applies the parent retained release's conversion with the"
+            " repaired answer format. The parent's TRAIN filters are re-applied (lexical contamination: 9)."
+        ),
+        repo="open-athena/dq-repair-format-v2-cascade-2-mopd-20261204-v1",
+        revision="6ee6592e1b62d8ad20a0a73b09fc19a46f1d65de",
+        rows=3698,
+        recipe_revision="2026.12.03.1",
+        panel_reviewed=68,
+        qc_method=(
+            "Campaign SAMPLE panel of 100 drawn rows (68 eligible, 32 excluded): 58 good, 10 defect, 0"
+            " uncertain, 0 unavailable, 32 unusable; panel status trust"
+        ),
+        qc_verdict=Verdict.SOME_ISSUES,
+        oracle_validation=OracleValidation.VERIFIER_EXECUTED,
+    ),
+)
+
+
+def _dq_v2_sources() -> list[RlDataSource]:
+    """The dq answer-format repair @v2 retained releases, as inventory entries."""
+    sources: list[RlDataSource] = []
+    for record in DQ_V2_RELEASES:
+        dataset = SourceReference(
+            record.repo,
+            record.revision,
+            huggingface_dataset_url(record.repo, record.revision),
+        )
+        sources.append(
+            RlDataSource(
+                info=SourceInfo(
+                    data_restriction=DataRestriction.OPEN,
+                    upstream_dataset=record.upstream_dataset,
+                    upstream_name=record.upstream_name,
+                    subset=None,
+                    build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                    origin=record.origin,
+                    family=record.family,
+                    tags=record.tags,
+                    notes=(f"{record.notes} {record.rows:,} rows at grader version " f"{DQ_V2_GRADER_VERSION}."),
+                    dataset=dataset,
+                    independent_qc=IndependentQC(
+                        verdict=record.qc_verdict,
+                        method=record.qc_method,
+                        reviewed=record.panel_reviewed,
+                        evidence_url=_pinned_blob(dataset, "manifest.json"),
+                    ),
+                    oracle_validation=record.oracle_validation,
+                    oversight=OversightEvidence(
+                        campaign="dq answer-format repair",
+                        recipe_revision=record.recipe_revision,
+                        verification=DQ_V2_VERIFICATION[record.oracle_validation],
+                        level=(
+                            OversightLevel.SAMPLE
+                            if record.oracle_validation is not OracleValidation.SKIPPED
+                            else OversightLevel.NONE
+                        ),
+                        reviewed=record.panel_reviewed,
+                        admitted=record.panel_reviewed,
+                    ),
+                )
+            )
+        )
+    return sources
 
 
 def sources() -> list[RlDataSource]:
@@ -953,273 +1656,5 @@ def sources() -> list[RlDataSource]:
                 ),
             )
         ),
-        _rebuilt_cohort(
-            config=PrebuiltCohort(
-                name="code-contests-built-image",
-                version="2026.11.12.1",
-                repo="open-athena/tasktrove-code-contests-taskcompendium-20261112",
-                revision="5b43c6f4c2322a5808e4dbdfaf4f0052037d3607",
-                expected_rows=8222,
-            ),
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="tasktrove-code-contests-built-image",
-                upstream_name="tasktrove-code-contests-built-image",
-                subset=None,
-                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
-                origin=SourceOrigin.TASKTROVE,
-                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
-                family="competitive-programming",
-                tags=("language:python", "campaign-release", "converted", EXCLUDED_TAG),
-                task_format=TaskFormat.TASKCOMPENDIUM,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production daytona_identity, Harbor machine_spec and Shellbox snapshot_identity over "
-                    "all 8222 specs: one identity across actor and grader, at 2 CPU / 4096 MB / 10240 MB. "
-                    "Zero identity failures and execution-requirement refusals; within the ten-identity budget"
-                ),
-                daytona_execution_failures=0,
-                oracle_validation=OracleValidation.SKIPPED,
-                notes=(
-                    "Excluded: the pinned payload reads only numeric rewards and can hide verifier failures. "
-                    "8,222 tasks retain the built output of their archived environment for both actor and grader."
-                ),
-            ),
-        ),
-        _rebuilt_cohort(
-            config=PrebuiltCohort(
-                name="taco-built-image",
-                version="2026.11.12.1",
-                repo="open-athena/tasktrove-taco-taskcompendium-20261112",
-                revision="c96a95bc94e4824fae425811f246501f64abfadd",
-                expected_rows=5116,
-            ),
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="tasktrove-taco-built-image",
-                upstream_name="tasktrove-taco-built-image",
-                subset=None,
-                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
-                origin=SourceOrigin.TASKTROVE,
-                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
-                family="competitive-programming",
-                tags=("language:python", "campaign-release", "converted"),
-                task_format=TaskFormat.TASKCOMPENDIUM,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production daytona_identity, Harbor machine_spec and Shellbox snapshot_identity over "
-                    "all 5116 specs: one identity across actor and grader, at 2 CPU / 4096 MB / 10240 MB. "
-                    "Zero identity failures and execution-requirement refusals; within the ten-identity budget"
-                ),
-                daytona_execution_failures=0,
-                oracle_validation=OracleValidation.SKIPPED,
-                notes=(
-                    "5,116 tasks retain the built output of their archived environment for both actor and grader "
-                    "(converter version 3; pending Stage 6 runtime verification)."
-                ),
-            ),
-        ),
-        _canonical_cohort(
-            config=PrebuiltCohort(
-                name="tasktrove-puzzles-qa",
-                version="2026.11.14.1",
-                repo="open-athena/tasktrove-puzzles-taskcompendium-20261114",
-                revision="adfcbd4a8ddefc9e69febc91931c08ba03372bad",
-                expected_rows=6921,
-            ),
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="tasktrove-puzzles-qa",
-                upstream_name="tasktrove-puzzles-qa",
-                subset=None,
-                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
-                origin=SourceOrigin.TASKTROVE,
-                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
-                family="math-answer",
-                tags=("rlvr", "qa-format-repair", "campaign-release", "converted"),
-                task_format=TaskFormat.TASKCOMPENDIUM,
-                oracle_validation=OracleValidation.VERIFIER_EXECUTED,
-                notes=(
-                    "QA-format repair of TaskTrove:laion__all-puzzles-v2 (6,921 retained tasks): non-agentic "
-                    "one-message conversation tasks graded in process by the pinned Verifyit exact/math grader."
-                ),
-            ),
-        ),
-        # RL Data Atlas QA campaigns: four TaskTrove math cohorts privately published after
-        # conversion-fidelity, grader-soundness and blinded-reference review. The builder is
-        # datasets/tasktrove/math.py version 3 (archive open-thoughts/TaskTrove @ 02923004846e);
-        # each pinned revision's build.json records the measured rejections, dedup collapse and
-        # row counts, and the evidence strings carry the measured results.
-        _canonical_cohort(
-            config=PrebuiltCohort(
-                name="tasktrove-math_oracle-qa",
-                version="2026.11.12.1",
-                repo="open-athena/tasktrove-math_oracle-taskcompendium-20261112",
-                revision="1ac3735fcbd85bb059053b37d1c5891622e4fc5a",
-                expected_rows=57424,
-            ),
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="tasktrove-math_oracle-qa",
-                upstream_name="math_oracle",
-                subset=None,
-                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
-                origin=SourceOrigin.TASKTROVE,
-                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
-                family="math-answer",
-                tags=("rlvr", "campaign-release", "converted"),
-                task_format=TaskFormat.TASKCOMPENDIUM,
-                oracle_validation=OracleValidation.VERIFIER_EXECUTED,
-                notes=(
-                    "Scalar sympy compare with hidden gold references. All 57,777 rows re-converted "
-                    "row-by-row against the archive with zero discrepancies; 353 rows whose typed "
-                    "references the production math-verify parser rejects are excluded at admission. "
-                    "Contained grader controls on the 24-task seeded sample: golden 23/24 (the failing "
-                    "task is the unparseable-reference row, now rejected), empty 24/24, wrong 24/24. "
-                    "Blinded review: 19/19 solved cases agree. The pinned cohort revision was "
-                    "downloaded back and every task hash re-validated."
-                ),
-            ),
-        ),
-        _canonical_cohort(
-            config=PrebuiltCohort(
-                name="tasktrove-math_stack-qa",
-                version="2026.11.12.1",
-                repo="open-athena/tasktrove-math_stack-taskcompendium-20261112",
-                revision="2cef971f0e6de40011aa5b5a423aca97be27cac7",
-                expected_rows=110604,
-            ),
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="tasktrove-math_stack-qa",
-                upstream_name="math_stack",
-                subset=None,
-                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
-                origin=SourceOrigin.TASKTROVE,
-                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
-                family="math-answer",
-                tags=("rlvr", "campaign-release", "converted"),
-                task_format=TaskFormat.TASKCOMPENDIUM,
-                oracle_validation=OracleValidation.VERIFIER_EXECUTED,
-                notes=(
-                    "Typed sympy comparison with per-task oracle. All 110,730 rows re-converted "
-                    "row-by-row against the archive (the single pre-existing reviewed defect "
-                    "unchanged); 125 rows whose typed references the production math-verify parser "
-                    "rejects are excluded at admission. Contained grader controls on the 24-task "
-                    "seeded sample: 72/72. Blinded review: 20/20 solved cases agree. The pinned "
-                    "cohort revision was downloaded back and every task hash re-validated."
-                ),
-            ),
-        ),
-        _canonical_cohort(
-            config=PrebuiltCohort(
-                name="tasktrove-math_openreasoning-qa",
-                version="2026.11.12.1",
-                repo="open-athena/tasktrove-math_openreasoning-taskcompendium-20261112",
-                revision="af81284226c98852a60e0946ec084867e22875e1",
-                expected_rows=42621,
-            ),
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="tasktrove-math_openreasoning-qa",
-                upstream_name="math_openreasoning",
-                subset=None,
-                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
-                origin=SourceOrigin.TASKTROVE,
-                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
-                family="math-answer",
-                tags=("rlvr", "campaign-release", "converted"),
-                task_format=TaskFormat.TASKCOMPENDIUM,
-                oracle_validation=OracleValidation.VERIFIER_EXECUTED,
-                notes=(
-                    "Open-reasoning problems with a rigorous scalar/interval/set/tuple/equation "
-                    "verifier and oracle. All 42,636 rows re-converted row-by-row against the archive "
-                    "with zero discrepancies; 15 rows whose typed references the production "
-                    "math-verify parser rejects are excluded at admission. Contained grader "
-                    "controls on the 24-task seeded sample: 72/72. Blinded review: 16/16 addressed "
-                    "cases agree; 2 sampled rows carry suspected conversion defects (statements "
-                    "unanswerable as converted), recorded in the audit evidence. The pinned cohort "
-                    "revision was downloaded back and every task hash re-validated."
-                ),
-            ),
-        ),
-        _canonical_cohort(
-            config=PrebuiltCohort(
-                name="tasktrove-math_prism-qa",
-                version="2026.11.12.1",
-                repo="open-athena/tasktrove-math_prism-taskcompendium-20261112",
-                revision="ddb6f6cc8dbb09638d496739ab204b3ba5c6c37e",
-                expected_rows=2221,
-            ),
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="tasktrove-math_prism-qa",
-                upstream_name="math_prism",
-                subset=None,
-                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
-                origin=SourceOrigin.TASKTROVE,
-                upstream_url=f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}",
-                family="math-answer",
-                tags=("rlvr", "campaign-release", "converted"),
-                task_format=TaskFormat.TASKCOMPENDIUM,
-                oracle_validation=OracleValidation.VERIFIER_EXECUTED,
-                notes=(
-                    "Symbolic exact compare with hidden gold references. All 2,404 rows re-converted "
-                    "row-by-row against the archive with zero discrepancies; 2 rows whose typed "
-                    "references the production math-verify parser rejects are excluded at "
-                    "admission and 181 exact duplicates collapse under the pipeline dedup key, "
-                    "2,221 retained. Contained grader controls on the 24-task seeded sample: 72/72. "
-                    "Blinded review of 20 seeded cases: 8 solvable blind; after adjudication all 8 "
-                    "references verified correct (3 solver errors on the reviewer's side, each "
-                    "confirmed by independent recomputation), 12 cases unsolved blind so their "
-                    "references remain unverified by this method. The pinned cohort revision was "
-                    "downloaded back and every task hash re-validated."
-                ),
-            ),
-        ),
-        # The taskspec re-pin of the SWE-smith verifier repair campaign: the same upstream
-        # content converted by harbor-cohort-taskspec-v1 with built executable graders, per-task
-        # byte and grader identity verified against the prior conversion output. The prior
-        # release's qualification evidence stays at its revisions and in the atlas branch's
-        # declaration history.
-        _canonical_cohort(
-            config=PrebuiltCohort(
-                name="swesmith-verifier-repaired-v5",
-                version="harbor-cohort-taskspec-v1",
-                repo="open-athena/swesmith-verifier-repaired-v5-0bfcd894-taskspec-20261124g",
-                revision="aab66e36193afed777ceea90bf04e2001f2cf11e",
-                expected_rows=7016,
-            ),
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="swesmith-verifier-repaired-v5",
-                upstream_name="swesmith-verifier-repaired-v5",
-                subset=None,
-                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
-                origin=SourceOrigin.TASKTROVE,
-                upstream_url=TASKTROVE_UPSTREAM_URL,
-                family="swe-repo",
-                tags=("language:python", "agentic", "multi-turn", "campaign-release", "verified"),
-                task_format=TaskFormat.TASKCOMPENDIUM,
-                oracle_validation=OracleValidation.EXECUTED,
-                independent_qc=IndependentQC(
-                    verdict=Verdict.GOOD,
-                    method=(
-                        "per-task grading-boundary census over the complete staged population plus "
-                        "the passing acceptance replay; the conversion receipts account for every row"
-                    ),
-                    reviewed=7016,
-                    admitted=7016,
-                    evidence_url="s3://marin-us-east-02a/marin/rl-data/grading-census-taskspec-20261126/",
-                ),
-                notes=(
-                    "7,016 SWE-smith tasks re-pinned to the taskspec conversion release: the same "
-                    "upstream content converted by harbor-cohort-taskspec-v1 with built executable "
-                    "graders; per-task byte and grader identity verified against the prior conversion "
-                    "output. The prior release's qualification evidence (5,628 admitted v4 packages, "
-                    "the control receipts, the independent review) stays at its revisions and in this "
-                    "file's history. The repair-campaign repositories are private."
-                ),
-            ),
-        ),
+        *_dq_v2_sources(),
     ]

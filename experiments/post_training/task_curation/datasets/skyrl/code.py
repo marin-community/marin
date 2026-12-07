@@ -18,13 +18,12 @@ from pathlib import Path
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
-from shellbox.image import TaskResource
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB, THREAD_ENVIRONMENT, python_reply
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import grader_config
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskResource, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply

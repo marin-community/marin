@@ -9,8 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from shellbox.image import TaskResource
-
+from taskcompendium.models import TaskResource
 from taskcompendium.runtime.resources import resource_bytes
 
 

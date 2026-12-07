@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Snowball chat SFT presets for four-node OpenThoughts and the 32-node mixtures."""
+"""Snowball chat SFT presets for four-node OpenThoughts and the 32-node mixture."""
 
 import hashlib
 import json
@@ -17,7 +17,6 @@ from marin.execution.lazy import OUT, apply
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
-from experiments.post_training.sft_mixes import SERIALIZED_CHAT_FORMAT, SFT_MIX_TOKENIZER, V10_1, V10_1_SEQUENCES
 from experiments.sft.launcher import DatasetSpec, HFModel, PreparedData, SFTPreset, SFTSpec, main
 
 HF_MODEL = "open-athena/snowball-67b-a2b-base-262k-qk175-skew8"
@@ -90,6 +89,7 @@ MIXTURE_RESOURCES = replace(
     regions=("US-EAST-02A",),
     target_cluster="cw-us-east-02a",
 )
+MIXTURE_TOKENIZER = "s3://marin-us-east-02a/marin/grug_sft/tokenizer/2026.09.18"
 MIXTURE_SEQ_LEN = 262_144
 MIXTURE_BATCH_SIZE = 256
 
@@ -98,6 +98,11 @@ _MIXTURE_NAME = "mixture-262k-32node"
 _MANIFEST = f"{_MIXTURE_NAME}-data.json"
 _MANIFEST_SHA256 = "cba9684f56fcaa686ee4d1832701ef20ebf343aeb0cf9a8963a85cc7bb535c0b"
 _SFT_PACK = 256
+_SFT_FORMAT = {
+    "type": "serialized_chat",
+    "message_start_id": 128006,
+    "assistant_prefix": [128006, 78191, 128007, 198],
+}
 
 
 def _publish_data_manifest(*, output: str, sha256: str) -> None:
@@ -109,7 +114,7 @@ def _publish_data_manifest(*, output: str, sha256: str) -> None:
         if name.startswith("sft/"):
             children = component["children"].values() if component["type"] == "concat" else (component,)
             for child in children:
-                child["format"] = SERIALIZED_CHAT_FORMAT
+                child["format"] = _SFT_FORMAT
                 child["pack"] = _SFT_PACK
     contents = (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode()
     if hashlib.sha256(contents).hexdigest() != sha256:
@@ -130,9 +135,9 @@ MIXTURE_SPEC = replace(
     OPENTHOUGHTS_SPEC,
     name=f"checkpoints/snowball/{_MIXTURE_NAME}",
     version="2026.11.19.1",
-    model=replace(_BASE_MODEL, tokenizer_path=SFT_MIX_TOKENIZER, task_timeout_seconds=72_000),
+    model=replace(_BASE_MODEL, tokenizer_path=MIXTURE_TOKENIZER, task_timeout_seconds=72_000),
     datasets=(),
-    prepared_data=PreparedData(_DATA, _MANIFEST, SFT_MIX_TOKENIZER),
+    prepared_data=PreparedData(_DATA, _MANIFEST, MIXTURE_TOKENIZER),
     mesh=snowball_mesh(MIXTURE_NODES),
     seq_len=MIXTURE_SEQ_LEN,
     num_train_steps=204,
@@ -142,20 +147,6 @@ MIXTURE_SPEC = replace(
     xla_flags=("--xla_gpu_shard_autotuning=false",),
 )
 MIXTURE_262K_32NODE = SFTPreset(_MIXTURE_NAME, MIXTURE_SPEC, MIXTURE_RESOURCES)
-# 360 updates of 256 sequences, about 17 h at Exp4's 172 s/update. The deadline leaves room for
-# startup and the HF export.
-V10_1_262K_32NODE = SFTPreset(
-    "v10-1-262k-32node",
-    replace(
-        MIXTURE_SPEC,
-        name="checkpoints/snowball/v10-1-262k-32node",
-        version="2026.12.01",
-        model=replace(MIXTURE_SPEC.model, task_timeout_seconds=86_400),
-        prepared_data=V10_1,
-        num_train_steps=V10_1_SEQUENCES // MIXTURE_BATCH_SIZE,
-    ),
-    MIXTURE_RESOURCES,
-)
 VLLM_PARITY_SPEC = replace(
     OPENTHOUGHTS_SPEC,
     name="checkpoints/snowball-openthoughts-agent-sft-vllm-parity",
@@ -171,7 +162,7 @@ VLLM_PARITY_SPEC = replace(
     field_dtype_overrides={"router_bias": "float32"},
 )
 VLLM_PARITY_32K_4NODE = SFTPreset("vllm-parity-32k-4node", VLLM_PARITY_SPEC, OPENTHOUGHTS_32K_4NODE.resources)
-SNOWBALL_SFT = (OPENTHOUGHTS_32K_4NODE, MIXTURE_262K_32NODE, V10_1_262K_32NODE, VLLM_PARITY_32K_4NODE)
+SNOWBALL_SFT = (OPENTHOUGHTS_32K_4NODE, MIXTURE_262K_32NODE, VLLM_PARITY_32K_4NODE)
 
 
 if __name__ == "__main__":

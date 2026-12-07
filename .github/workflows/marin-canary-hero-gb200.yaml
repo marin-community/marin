@@ -79,7 +79,6 @@ jobs:
           # exactly one dropless eval, after the last update.
           JOB_ID=$(.venv/bin/iris --config="$IRIS_CONFIG" \
             job run --no-wait --enable-extra-resources \
-            --tracking-category ci-testing \
             --target-cluster "$TARGET_CLUSTER" \
             --priority batch \
             --timeout "$CANARY_TIMEOUT" \

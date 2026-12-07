@@ -27,22 +27,13 @@ os.setns = denied_setns
 
 @pytest.fixture
 def factory() -> local.LocalMachineFactory:
-    factory = local.LocalMachineFactory()
-
-    async def check():
-        machine = await factory.create(MachineSpec(HostImage()))
-        await machine.close()
-
     try:
-        asyncio.run(check())
+        return local.LocalMachineFactory()
     except local.SandboxUnavailable as error:
-        if os.environ.get("CI"):
-            raise
         pytest.skip(str(error))
-    return factory
 
 
-async def test_startup_rejects_namespace_entry_failure_and_removes_sandbox_files(factory, monkeypatch, tmp_path):
+def test_factory_rejects_namespace_entry_failure_and_removes_probe_files(factory, monkeypatch, tmp_path):
     original_mkdtemp = tempfile.mkdtemp
 
     def probe_directory(*args, **kwargs):
@@ -50,24 +41,22 @@ async def test_startup_rejects_namespace_entry_failure_and_removes_sandbox_files
 
     monkeypatch.setattr(tempfile, "mkdtemp", probe_directory)
     monkeypatch.setattr(local, "LAUNCH_SOURCE", DENIED_NAMESPACE_ENTRY + local.LAUNCH_SOURCE)
-    broken = local.LocalMachineFactory(bwrap=factory._selected_bwrap)
     with pytest.raises(local.SandboxUnavailable):
-        await broken.create(MachineSpec(HostImage()))
+        local.LocalMachineFactory(bwrap=factory.bwrap)
     assert list(tmp_path.iterdir()) == []
 
 
-async def test_startup_reports_keeper_exec_failure(factory, tmp_path):
+def test_factory_reports_keeper_exec_failure(factory, tmp_path):
     wrapper = tmp_path / "bwrap"
     wrapper.write_text(
         f"#!{sys.executable}\n"
         "import os, sys\n"
         "arguments = ['/shellbox-missing-shell' if arg == '/bin/sh' else arg for arg in sys.argv[1:]]\n"
-        f"os.execv({str(factory._selected_bwrap)!r}, [{str(factory._selected_bwrap)!r}, *arguments])\n"
+        f"os.execv({str(factory.bwrap)!r}, [{str(factory.bwrap)!r}, *arguments])\n"
     )
     wrapper.chmod(0o755)
-    broken = local.LocalMachineFactory(bwrap=wrapper)
     with pytest.raises(local.SandboxUnavailable, match="shellbox-missing-shell"):
-        await broken.create(MachineSpec(HostImage()))
+        local.LocalMachineFactory(bwrap=wrapper)
 
 
 def test_namespace_setup_failure_is_infrastructure_error_and_machine_remains_usable(factory, monkeypatch):

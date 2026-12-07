@@ -20,38 +20,7 @@ The base wheel contains the machine API and guest source. The [vendored Harbor p
 
 ## Machine API
 
-`shellbox.requirements.MachineRequirements` describes the software, capabilities,
-execution user, and resource constraints a task requires. `machine_spec` combines
-the task's requirements with run settings. The worker builds a `ShellboxContext`
-from its `ShellboxConfig`. `context.check(spec)` checks the request without
-reading provider credentials or starting a machine. Allocation tries the
-matching factories in order and advances after a startup refusal.
-
-```python
-from shellbox.deployment import ShellboxConfig
-from shellbox.machine import Backend
-
-deployment = ShellboxConfig(order=(Backend.DOCKER, Backend.LOCAL))
-async with deployment.context() as context:
-    context.check(spec)
-    async with context.allocate_machine(spec) as machine:
-        await machine.run(command)
-```
-
-Exiting the lease closes the machine. If startup finishes after cancellation,
-Shellbox closes that machine too. Closing the context drains outstanding leases.
-Use `context.allocate_task(spec)` for multiple containers that share a lifetime.
-
-Use `await context.create_machine(spec)` when an existing resource owner needs
-to keep the machine across operations. Shellbox owns interrupted startup and
-the caller owns `Machine.close()` after the call returns. Both APIs use the
-same configured factory instances.
-
-Local selects a bubblewrap executable by starting the requested sandbox. The
-factory tries the bundled binary first and can fall back to the binary on
-`PATH`. Local verifies command entry before returning the sandbox. Required
-command cancellation checks cgroup delegation during startup. Local CPU and
-memory values remain advisory when the worker cannot apply them.
+`factory.check_environment(requirements, spec)` checks task semantics, capabilities and software support before acquisition. Factories retain the requested `MachineSpec`; prepared images and bundles are backend inputs. The check does not promise available capacity or installed executables.
 
 The package provides a Harbor-independent machine interface. QEMU and Docker factories accept a registry reference or a local Dockerfile. QEMU also accepts a `PreparedImage` or a prebuilt guest bundle; Docker accepts a local image. `ShellSimMachineFactory` and `LocalMachineFactory` accept `PackageSpec(pypi_packages=..., tools=...)`; the local factory also accepts `HostImage()`, `PreparedImage` and registry references. Daytona accepts registry images and Dockerfiles at the build context root. By default it builds each distinct image once into a reusable account snapshot; `DaytonaImageBuild.DECLARATIVE` builds the image for every sandbox instead and creates no snapshot. Iris accepts registry image references. Local gVisor accepts the same images as Docker. Each `create` returns a fresh machine with a persistent writable filesystem. `run` returns bytes, exit status, and output truncation flags. `upload`, `download`, and `close` complete the common interface.
 
@@ -92,17 +61,15 @@ expired jobs about once a minute. An expired, killed or preempted machine raises
 `MachineTerminated`; uncertain command failures are not replayed.
 
 ```python
-from shellbox.deployment import ShellboxConfig
+from shellbox.backends.daytona.machine import DaytonaMachineFactory
 from shellbox.image import RegistryImage
-from shellbox.machine import Backend, Command, MachineSpec
+from shellbox.machine import Command, MachineSpec
 
-deployment = ShellboxConfig(
-    order=(Backend.DAYTONA,),
-    options={Backend.DAYTONA: {"api_key_env": "DAYTONA_API_KEY"}},
-)
-spec = MachineSpec(source=RegistryImage("ubuntu:24.04"))
-async with deployment.context() as machines, machines.allocate_machine(spec) as machine:
+machine = await DaytonaMachineFactory().create(MachineSpec(source=RegistryImage("ubuntu:24.04")))
+try:
     result = await machine.run(Command(("/bin/sh", "-c", "printf hello")))
+finally:
+    await machine.close()
 ```
 
 ### Daytona snapshots
@@ -297,7 +264,8 @@ and verifier commands use `machine.run` outside the scope. Local machines suppor
 this operation when the worker has delegated cgroup v2. Docker, gVisor, Iris,
 Daytona, QEMU, and ShellSim currently reject scope creation, so callers must
 select a separate verifier machine or fail before the agent turn on those
-backends.
+backends. Declare `process_scope` in `ExecutionRequirements.capabilities` during
+execution preflight to reject unsupported hosts before allocating a machine.
 Ordinary `Machine.run` behavior is unchanged.
 
 Docker and Daytona stop the command's process group on a timeout. A successful stop preserves the machine for later commands.
@@ -338,9 +306,7 @@ prefix and lane, without personal information or credentials. The default
 labels contain only `owner=shellbox`; callers supply the lane and job labels.
 The factory accepts `DaytonaNetworkPolicy` with `block_all`, `unrestricted`,
 `network_allow_list`, or `domain_allow_list`. The two allow-list modes require a
-`value`. When `MachineSpec.network` allows access, the factory uses the configured
-policy or allows unrestricted access by default. A deny request blocks all guest
-access. A policy that blocks access cannot satisfy a required `NETWORK` bit.
+`value`. Without a policy override, the factory uses `MachineSpec.network`.
 `MachineSpec.startup_timeout` bounds image preparation and sandbox creation. Without
 this value, the factory uses its `create_timeout` setting.
 Daytona gives stdout and stderr collection a shared 60-second deadline after a
@@ -478,7 +444,7 @@ finally:
 - `/bin/sh` enters the working directory and starts the program, so a missing program exits with status 127, as in the container backends. Command output goes to private temporary files, subject to the 1 GiB file-size limit; returned bytes are truncated to `output_limit_bytes` and report truncation flags.
 - Commands have no capabilities and run with `no_new_privs`, so setuid programs cannot raise their privileges. They have no core files and files of at most 1 GiB. Command deadlines reclaim the command cgroup when delegated, or close the namespace otherwise; no inherited CPU-time limit later kills a background service started by a successful command. `RLIMIT_NPROC` counts all of a user's tasks on the host, so the backend limits the command's user to the host's task count when the command starts plus 256; the kernel does not apply it to root.
 - The factory discovers a writable cgroup v2 delegation inside the worker's unit or container scope. Use `cgroup_parent` to override discovery. When the worker occupies the scope directly, discovery moves it into a child group so the scope can enable controllers. The guest sees no writable cgroup filesystem.
-- Set `MachineCapability.RETAINED_COMMAND_CANCELLATION` in `MachineSpec.capabilities` to require delegation at startup. Machine close kills remaining processes and removes their child groups.
+- Declare `retained_command_cancellation` or `process_scope` in `ExecutionRequirements.capabilities` to require delegation before allocation. Machine close kills remaining processes and removes their child groups.
 - Reuse one `LocalMachineFactory` per worker. The factory keeps up to `max_idle_cgroups` empty machine groups online and resets their limits before reuse. This reduces deleted memory cgroups pinned by cached file pages. Set `max_idle_cgroups=0` for a per-trial factory that should remove every group at close.
 - `MachineSpec.cpus` and `memory_mb` request aggregate limits across every process in a machine. The backend enables each requested controller separately and disables swapping when memory is limited. Unavailable controllers or failed limit writes produce warnings and execution continues. Process containment and cleanup still must succeed. Disk quotas and GPU allocation remain unsupported.
 - `Command.user` keeps the process's user when it is omitted or names that user. Another user requires a root process; the command then runs with that account's UID and primary group, no supplementary groups and no capabilities. A user without a host account raises `UnsupportedMachineSpec`.

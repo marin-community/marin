@@ -11,12 +11,11 @@ authenticate successfully against the wrong account. Do not substitute it for
 the RL key. Resolve the credential through the launcher's supported secret
 indirection and verify that the coordinator and rollout workers receive it.
 
-For checkpoint presets that select Daytona, evaluation uses the Daytona **eval**
-account for declarative image builds. Training and evaluation use the preset's
-same backend order. The evaluation settings override the credential and image
-build mode for Daytona.
-A `DaytonaValidationError` about declarative builds identifies an account or
-build permission failure.
+Checkpoint evaluation uses the Daytona **eval** account for declarative image
+builds. The evaluation TaskSpecs select the `daytona-eval` backend and training
+tasks select `daytona`. Keep both credentials separately named through the
+coordinator and task launcher. A `DaytonaValidationError` about declarative
+builds identifies an account or build permission failure.
 
 The keys live in Google Secret Manager in project `hai-gcp-models`:
 `DAYTONA_RL_API_KEY` for training and `DAYTONA_EVAL_API_KEY` for validation.
@@ -33,12 +32,18 @@ export DAYTONA_EVAL_API_KEY="$(gcloud secrets versions access latest \
 : "${DAYTONA_EVAL_API_KEY:?Eval secret resolution failed}"
 ```
 
-Under `environment.task_sessions.daytona`, set `api_key_env: DAYTONA_RL_API_KEY`.
-Under `environment.task_sessions.evaluation_backend_options.daytona`, set
-`api_key_env: DAYTONA_EVAL_API_KEY` and `image_build: declarative`.
-The coordinator and worker get credential names from the configured Shellbox
-deployments. These paths are relative to `skyrl` in the generated launch config.
-An `api_key_env` field takes an environment variable name.
+The Marin RL coordinator allowlist forwards both names. Under
+`environment.task_sessions.daytona`, set `api_key_env: DAYTONA_RL_API_KEY`,
+`eval_api_key_env: DAYTONA_EVAL_API_KEY`, and `eval_image_build: declarative`.
+The task launcher reads those fields and rejects missing credentials. These
+paths are relative to `skyrl` in the generated launch config. Shellbox fixes the
+provider endpoint and target for both accounts.
+
+With [the explicit coordinator-secret declaration](https://github.com/marin-community/marin/pull/10333),
+also set `IrisSkyRLExecution.required_env_vars` to
+`("DAYTONA_RL_API_KEY", "DAYTONA_EVAL_API_KEY")` to reject missing credentials
+before coordinator submission. A field
+ending in `_env` takes the variable name, not the Secret Manager URI or key value.
 At each process boundary, check only `bool(os.environ.get(name))` for these two
 names; do not log their values. Account access still requires a successful
 provider preflight.
@@ -451,29 +456,12 @@ re-measurement; none changes a task's own instruction, files or grader.
    express the recipe and the image is available to the RL org, build it, pin the
    resulting digest, and count each distinct image as one identity.
 
-Build the machine requests using the execution path and pass them to a
-Daytona-only Shellbox context for admission. Use the same image staging helper
-as the factory so inline Docker contexts produce the same snapshot names.
-
-```python
-from dataclasses import replace
-
-from shellbox.backends.daytona.snapshot import snapshot_request_for_spec
-from shellbox.image import stage_image
-from shellbox.machine import UnsupportedMachineSpec
-
-names = set()
-refused = 0
-for request in requests:
-    try:
-        context.check(request)
-        with stage_image(request.source) as source:
-            names.add(snapshot_request_for_spec(replace(request, source=source)).name)
-    except UnsupportedMachineSpec:
-        refused += 1
-```
-
-Record the number of names and refusals, the ten-snapshot
+Re-measure with the production path, not a reimplementation:
+`experiments/post_training/task_curation/daytona_identity.py` materializes each
+task's environment, builds the `MachineSpec` through Harbor's mapping
+(`harbor.environments.daytona.machine_spec`), names it with
+`shellbox.backends.daytona.machine.snapshot_identity`, and runs
+`daytona_execution_failure` per task. Record the resulting count, the ten-snapshot
 threshold and the basis on the source; the verdict
 (`finestore.rl.curation.daytona_verdict`) is derived from them. Nothing in this
 procedure creates or deletes a snapshot; cleanup stays with the operator

@@ -778,7 +778,6 @@ def test_skyrl_step_routes_disposable_state_to_ttl_storage(
         "attempts_root": "s3://temp/ttl=14d/skyrl/users/alice/run/attempts",
         "resolved_config_uri": f"{output_path}/resolved-launch.yaml",
         "terminal_manifest_uri": f"{output_path}/terminal.json",
-        "trace_jobs_root": f"{output_path}/trace_jobs",
         "resume_checkpoint_count": 2,
     }
 
@@ -902,7 +901,6 @@ def test_native_writers_round_trip_through_stored_readers(tmp_path, monkeypatch)
             "attempts_root": "attempts",
             "resolved_config_uri": "resolved.yaml",
             "terminal_manifest_uri": "terminal.json",
-            "trace_jobs_root": "trace_jobs",
         }.items()
     }
     launch["iris"]["wandb_entity"] = "tests-team"

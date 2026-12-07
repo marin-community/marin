@@ -14,7 +14,7 @@ import pyarrow.parquet as pq
 import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
-from shellbox.machine import CommandSemantics, PackageSpec
+from shellbox.machine import PackageSpec
 from zephyr.context import ZephyrContext
 
 from taskcompendium.evaluation.corpus import evaluation_cases
@@ -30,7 +30,7 @@ from taskcompendium.evaluation.spec import (
 )
 from taskcompendium.importers.evalchemy.assets import code_protocol
 from taskcompendium.importers.evalchemy.code import convert_python, python_item, read_crux
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, SourceRecipe

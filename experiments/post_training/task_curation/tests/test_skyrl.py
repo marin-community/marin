@@ -14,6 +14,7 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import EVIDENCE_PATH
 from taskcompendium.grader import grader_config
 from taskcompendium.models import (
+    Boxed,
     ConversationTrace,
     GradingAttempt,
     NoGrader,
@@ -248,6 +249,13 @@ def test_in_process_grader_scores_the_known_answer(name):
     assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
     assert grade_reply(task, correct).reward == 1.0
     assert grade_reply(task, wrong).reward == 0.0
+
+
+def test_hendrycks_math_declares_the_boxed_format_the_comparator_grades():
+    """The math comparator reads the last boxed expression, else the final line (marin#12716)."""
+    task = converted_task(RECIPES["hendrycks_math"], ROWS["hendrycks_math"])
+    assert task.answer_format == Boxed()
+    assert grade_reply(task, "The answer is \\boxed{5}").reward == 1.0
 
 
 def test_hardmath_symbolic_nondimensionalization_states_domain_and_grades_regrouping():

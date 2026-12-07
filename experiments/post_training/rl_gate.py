@@ -622,21 +622,13 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
     )
     for field in ("checkpoint_root", "export_root", "attempts_root", "resolved_config_uri", "terminal_manifest_uri"):
         config["artifacts"][field] = f"<output:{field}>"
-    artifact_paths = [
+    for path, field, suffix in (
         ("skyrl.trainer.ckpt_path", "checkpoint_root", ""),
         ("skyrl.trainer.export_path", "export_root", ""),
         ("ray.rendezvous_dir", "attempts_root", "rendezvous"),
         ("ray.log_dir", "attempts_root", "ray-logs"),
         ("skyrl.generator.trajectory_retention.output_path", "attempts_root", "trajectories"),
-    ]
-    if "trace_jobs_root" in launch["artifacts"]:
-        config["artifacts"]["trace_jobs_root"] = "<output:trace_jobs_root>"
-        artifact_paths.append(("skyrl.generator.loop_judge.trace_root", "trace_jobs_root", "loop_judge_traces"))
-    else:
-        # Judge traces arrived after the archived launches; drop the new field so
-        # documents from both sides of the schema change compare equal.
-        config["artifacts"].pop("trace_jobs_root", None)
-    for path, field, suffix in artifact_paths:
+    ):
         root = launch["artifacts"][field]
         replace_alias(path, [prefix_join(root, suffix) if suffix else root], f"<output:{field}/{suffix}>")
     for path in (

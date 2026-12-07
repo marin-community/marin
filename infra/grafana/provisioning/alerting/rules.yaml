@@ -512,7 +512,7 @@ groups:
         execErrState: Alerting
         labels:
           severity: warning
-          notification: capacity-daily
+          notification: slack
         annotations:
           summary: >-
             {{ $labels.cluster }} has {{ printf "%.1f" $values.A.Value }}% of its

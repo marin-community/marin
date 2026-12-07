@@ -38,7 +38,7 @@ from taskcompendium.submission import (
     submission_instruction,
 )
 
-from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
+from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
     ContextRecovery,
@@ -55,7 +55,6 @@ DEFAULT_SHELL_TOOL = ShellToolConfig()
 WORKSPACE_INSTRUCTION = (
     "Use the {tool_name} tool to inspect and change the workspace. Send a final response when the task is completed."
 )
-SHELL_COMPLETION_INSTRUCTION = "When you are finished, emit a reply with no tool calls."
 
 
 @dataclass(frozen=True)
@@ -132,8 +131,6 @@ def task_prompt(
             messages.append(
                 {"role": "user", "content": WORKSPACE_INSTRUCTION.format(tool_name=shell_tool.definition.name)}
             )
-        elif task.answer_type not in CONVERSATION_ANSWERS:
-            messages.append({"role": "user", "content": SHELL_COMPLETION_INSTRUCTION})
     tools.extend(
         {"type": "function", "function": function.model_dump(exclude_none=True)}
         for function in provider_tools
@@ -178,7 +175,7 @@ def _provider_tools(
 
 
 @dataclass(frozen=True, kw_only=True)
-class ShellHarness(Harness):
+class ShellHarness:
     """Serve a shell tool on the task machine and host tools from registered providers, and end on a final response."""
 
     context_recovery = ContextRecovery.NEVER

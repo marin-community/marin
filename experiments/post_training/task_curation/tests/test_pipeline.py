@@ -18,11 +18,11 @@ from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.deployment import ShellboxConfig
-from shellbox.machine import Backend, CommandSemantics
+from shellbox.backends.iris.machine import IrisMachineFactory
 from taskcompendium.convert.answers import exact_answer_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
+    CommandSemantics,
     EnvironmentRequirements,
     GraderMachine,
     TaskSpec,
@@ -42,6 +42,7 @@ from verifyit.spec import EmptyOutputPolicy, ExactSpec, JudgeSpec
 from zephyr.context import ZephyrContext
 from zephyr.readers import load_parquet
 
+from experiments.post_training.glm import together_model_routes
 from experiments.post_training.task_curation import pipeline as pipeline_module
 from experiments.post_training.task_curation.campaign import CampaignRuntime, PipelineResult, error_chain
 from experiments.post_training.task_curation.config import InputOverrides, PipelineOptions, RecipeSettings
@@ -54,6 +55,7 @@ from experiments.post_training.task_curation.images.build import (
     environment_artifact,
 )
 from experiments.post_training.task_curation.pipeline import (
+    CampaignMachines,
     CurationRecipe,
     DownloadRequest,
     HarborHubSource,
@@ -93,7 +95,7 @@ def config() -> SourcePipelineConfig:
         execution=AuditExecution(),
         filter_policy=FilterPolicy(),
         normalized_shards=2,
-        deployment=ShellboxConfig(order=(Backend.SHELLSIM, Backend.LOCAL)),
+        machines=CampaignMachines(),
     )
 
 
@@ -138,12 +140,7 @@ def test_review_settings_enter_identity_only_with_a_rubric(config):
 
 
 def test_image_factory_enters_identity_only_with_controls(config):
-    iris = replace(
-        config,
-        deployment=ShellboxConfig(
-            order=(Backend.IRIS,), options={Backend.IRIS: {"controller_url": "http://controller.invalid"}}
-        ),
-    )
+    iris = replace(config, machines=CampaignMachines(IrisMachineFactory(controller_url="http://controller.invalid")))
     assert step_name(math500(), iris) != step_name(math500(), config)
     unchecked = replace(math500(), controls=None)
     assert step_name(unchecked, iris) == step_name(unchecked, config)
@@ -206,6 +203,10 @@ PINNED_ARCHIVE = Archive("https://archives.invalid/data.zip", "0" * 64, "english
         pytest.param(lambda: Environment(image="ghcr.io/marin-community/iris-task:latest"), id="unpinned-image"),
         pytest.param(lambda: Environment(image=AGENT_IMAGE, requirements=REQUIREMENTS), id="image-with-packages"),
         pytest.param(lambda: Environment(files={"share/data/english": PINNED_ARCHIVE}), id="relative-file-path"),
+        pytest.param(
+            lambda: Environment(files={"/usr/local/share/data/english": PINNED_ARCHIVE}),
+            id="file-under-system-directory",
+        ),
         pytest.param(
             lambda: Environment(files={DATA_PATH: PINNED_ARCHIVE, f"{DATA_PATH}/extra": PINNED_ARCHIVE}),
             id="file-inside-another-file",
@@ -270,7 +271,7 @@ def test_recipe_result_omits_skipped_review_and_verification_stages(tmp_path, co
     options = PipelineOptions(
         SourceProcessingMode.SAMPLE,
         runtime,
-        recipe_settings=RecipeSettings(config=replace(config, review=None, execution=AuditExecution(), deployment=None)),
+        recipe_settings=RecipeSettings(config=replace(config, review=None, execution=AuditExecution(), machines=None)),
     )
     step = source_step(pipeline, options)
     # Substitute only the HF transfer boundary; materialize the real declared dependency.
@@ -368,7 +369,7 @@ def test_reviewed_local_inputs_keep_controls_and_invalidate_changed_bytes(
             config=replace(
                 config,
                 review=None,
-                deployment=None,
+                machines=None,
                 quality_policy=SourceQualityPolicy(sample_size=1),
                 verification_policy=SourceVerificationPolicy(10, 0, 1, 1),
             )
@@ -473,7 +474,7 @@ def test_reviewed_input_mutation_fails_instead_of_publishing_under_planned_ident
             files={file.name: file} if changed_input == "file" else {},
             auxiliary={"answers": str(auxiliary)},
         ),
-        recipe_settings=RecipeSettings(config=replace(config, review=None, deployment=None)),
+        recipe_settings=RecipeSettings(config=replace(config, review=None, machines=None)),
     )
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
     planned = source_step(recipe, options)
@@ -603,7 +604,7 @@ def test_recipe_without_review_uses_its_explicit_connection_for_judge_controls(
                 config,
                 review=None,
                 execution=AuditExecution(),
-                deployment=None,
+                machines=None,
                 verification_policy=SourceVerificationPolicy(10, 0, 1, 1),
             ),
             base_url=f"http://127.0.0.1:{review_server.server_port}/v1",
@@ -692,3 +693,42 @@ def test_harbor_hub_input_override_bypasses_acquisition_and_tracks_content(tmp_p
     second = source_step(recipe, local_options)
     if mode != SourceProcessingMode.QUICK:
         assert first.name != second.name
+
+
+def test_together_routes_translate_pinned_judge_names_for_the_together_endpoint():
+    """Only the Together endpoint carries the provider-name translation.
+
+    A spec pinning the relay-local ``glm-5.3`` reaches Together under its served
+    identity ``zai-org/GLM-5.3``; the relay and any other endpoint resolve their
+    own pins natively and keep no routes, so an unmapped pin surfaces the
+    provider's own error instead of a silent re-route.
+    """
+    assert together_model_routes("https://api.together.ai/v1") == {"glm-5.3": "zai-org/GLM-5.3"}
+    assert together_model_routes("https://api.together.xyz/v1") == {"glm-5.3": "zai-org/GLM-5.3"}
+    assert together_model_routes("https://api.together.xyz/") == {"glm-5.3": "zai-org/GLM-5.3"}
+    assert together_model_routes("http://127.0.0.1:8080/v1") == {}
+    assert together_model_routes("https://relay.invalid/v1") == {}
+
+
+def test_the_campaign_judge_connection_routes_the_together_endpoint(config, tmp_path):
+    """The judge connection built for a Together base URL carries the pinned-name routes.
+
+    The b1r abstention campaign points ``--base-url`` at Together while its judge
+    specs pin the relay-local ``glm-5.3``; the connection now resolves the pin to
+    the identity Together serves instead of failing every judged control with a
+    provider 404.
+    """
+    recipe = math500()
+    assert recipe.controls is not None
+    for base_url, routes in (
+        ("https://api.together.ai/v1", {"glm-5.3": "zai-org/GLM-5.3"}),
+        ("https://relay.invalid/v1", {}),
+    ):
+        settings = RecipeSettings(
+            config=config, base_url=base_url, api_key="fixture-key", review_cache=str(tmp_path / "review-cache")
+        )
+        source_config = pipeline_module._source_config(settings, config.mode, recipe.controls, recipe.rubric)
+        configured = pipeline_module._execution_config(settings, source_config, recipe.rubric, recipe.controls)
+        assert configured.judge_connection is not None
+        assert configured.judge_connection.base_url == base_url
+        assert configured.judge_connection.model_routes == routes

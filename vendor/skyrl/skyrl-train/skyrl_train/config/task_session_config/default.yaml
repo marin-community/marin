@@ -1,12 +1,10 @@
 # @package environment.task_sessions
-factory_order: null # Defaults to ShellSim and Docker. List other backends here to enable them.
-local: {}
+local: null # Explicitly enable with {} on Linux hosts with working bubblewrap.
 max_verifier_workers: 32 # verifier threads in each rollout worker
 remote_judge: null # Set base_url and api_key_env to grade judge tasks on the rollout host.
-# Set api_key_env, ttl_minutes, and image_build for Daytona tasks. Evaluation can override
-# backend options under evaluation_backend_options to use separate credentials and provisioning.
-daytona: {}
-evaluation_backend_options: {}
+# Set api_key_env and ttl_minutes for Daytona tasks. Evaluation can set eval_api_key_env,
+# eval_ttl_minutes, and eval_image_build to use separate credentials and provisioning.
+daytona: null
 
 retry: {} # Shared RetrySettings: no retries unless a launch sets max_retries.
 
@@ -21,13 +19,14 @@ session:
   cleanup_timeout: ${trajectory_runner.cleanup_timeout}
   max_total_tokens: null
 
-# The dataset loader attaches these deployment allocation settings to canonical tasks.
-# Shellbox tries the worker's configured factories in order.
+# Canonical TaskSpec rows acquire rollout policy when the trainer loads them.
+# A launch may override the verifier backend without rewriting the task artifact.
 task_spec:
   default_harness: shellbox
-  # Per-dataset overrides of the harness and session.max_turns.
+  # Per-dataset overrides of the harness, session.max_turns, and task machine.
   harness_by_dataset: {}
   max_turns_by_dataset: {}
+  task_machine_by_dataset: {}
   session:
     max_turns: 1
     max_total_tokens: null
@@ -39,27 +38,26 @@ task_spec:
     cleanup_timeout: 60
     command_timeout: 30
     shell_tool: {}
-  task_machine:
-    cpus: null
-    memory_mb: null
-    storage_mb: null
+  image_verifier:
+    backend: daytona
+    cpus: 2
+    memory_mb: 4096
+    storage_mb: 10240
     gpus: 0
-    network: deny
+    network: allow
+    user: null
     startup_timeout: 600
     cleanup_timeout: 60
-  linux_task_resources: {} # Fill unset task limits for tasks requiring Linux processes.
-  verifier_machine:
+  package_verifier:
+    backend: local
     cpus: null
     memory_mb: null
     storage_mb: null
     gpus: 0
     network: allow
+    user: null
     startup_timeout: 600
     cleanup_timeout: 60
-  image_verifier_resources:
-    cpus: 2
-    memory_mb: 4096
-    storage_mb: 10240
 
 lcb:
   machine: &python_machine
@@ -68,11 +66,13 @@ lcb:
       docker_image: us-east1-docker.pkg.dev/hai-gcp-models/marin/nemo-skills-sandbox@sha256:280e0871b02f5dc935c1b3fdfbf75c394cceb087a0a284b13918aeb22e10b104
       working_directory: /workspace
     runtime: &python_runtime
+      backend: docker
       network: deny
       memory_mb: 8192
       cpus: 1
       storage_mb: null
       gpus: 0
+      user: null
       startup_timeout: 600
       cleanup_timeout: null
 

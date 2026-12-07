@@ -35,10 +35,6 @@ class _Cleanup:
     timeout: float
     errors: list[_CleanupError] = field(default_factory=list)
 
-    def record(self, operation: str, failure: Exception) -> None:
-        self.errors.append(_CleanupError(operation, type(failure).__name__))
-        logger.warning("Cleanup failed during %s", operation, exc_info=failure)
-
     async def run(self, operation: str, action: Callable[[], Coroutine[Any, Any, None]]) -> Exception | None:
         pending = asyncio.create_task(action())
         loop = asyncio.get_running_loop()
@@ -68,7 +64,8 @@ class _Cleanup:
             except Exception as error:
                 failure = error
         if failure is not None:
-            self.record(operation, failure)
+            self.errors.append(_CleanupError(operation, type(failure).__name__))
+            logger.warning("Cleanup failed during %s", operation, exc_info=failure)
         if cancellation is not None:
             if failure is not None:
                 raise cancellation from failure

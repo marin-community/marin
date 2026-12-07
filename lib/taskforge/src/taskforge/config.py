@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Protocol, cast
 
-from shellbox.image import TaskResource
+from taskcompendium.models import TaskResource
 
 from taskforge.harness.protocol import Harness, Tool
 from taskforge.harness.tools.submit import Gate

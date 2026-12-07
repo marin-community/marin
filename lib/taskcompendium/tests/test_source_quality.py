@@ -6,11 +6,16 @@
 from dataclasses import replace
 
 import pytest
-from shellbox.machine import CommandSemantics
 from verifyit.spec import ScriptSpec
 
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import EnvironmentRequirements, GraderMachine, ResourceGroups, Source
+from taskcompendium.models import (
+    CommandSemantics,
+    EnvironmentRequirements,
+    GraderMachine,
+    ResourceGroups,
+    Source,
+)
 from taskcompendium.pipeline.models import (
     CheckResult,
     CheckStatus,

@@ -15,39 +15,31 @@ import shlex
 import stat
 import tarfile
 import tempfile
-from contextlib import ExitStack
 from enum import StrEnum
 from pathlib import Path
 from uuid import uuid4
 
 from shellbox.backends.qemu.bundle import IMAGE_METADATA_FILE
 from shellbox.backends.qemu.image import QemuAssets, load_qemu_bundle, stage_qemu_image
-from shellbox.image import (
-    DockerBuildContext,
-    DockerfileSource,
-    PreparedImage,
-    RegistryImage,
-    process_image_cache,
-    stage_image,
-)
+from shellbox.image import DockerfileSource, PreparedImage, RegistryImage, process_image_cache
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
+    CommandSemantics,
+    ExecutionRequirements,
     ExitReason,
-    Machine,
-    MachineCapability,
     MachineSpec,
+    NetworkPolicy,
     ProcessScope,
     QemuBundle,
     Result,
     ShellStatus,
     ShellUpdate,
     UnsupportedMachineSpec,
-    matches_execution_requirements,
+    check_execution_requirements,
 )
-from shellbox.task import MachineFactory
 
 REQUEST_CHUNK_BYTES = 2048
 UPLOAD_CHUNK_BYTES = 16 * 1024
@@ -170,7 +162,7 @@ async def query_acceleration(socket: Path) -> Acceleration:
         await writer.wait_closed()
 
 
-class QemuMachine(Machine):
+class QemuMachine:
     """One microvm and its private writable disk."""
 
     def __init__(self, spec: MachineSpec, acceleration: Acceleration, *, bundle: QemuBundle):
@@ -489,7 +481,7 @@ class QemuMachine(Machine):
             self._runtime_dir = None
 
 
-class QemuMachineFactory(MachineFactory):
+class QemuMachineFactory:
     """Create a private microvm from a bundle or OCI image source."""
 
     backend: Backend = Backend.QEMU
@@ -511,54 +503,48 @@ class QemuMachineFactory(MachineFactory):
         self.authfile = authfile
         self.policy = policy
 
-    def _check_spec(
-        self, spec: MachineSpec
-    ) -> QemuBundle | PreparedImage | RegistryImage | DockerfileSource | DockerBuildContext:
+    def _check_spec(self, spec: MachineSpec) -> QemuBundle | PreparedImage | RegistryImage | DockerfileSource:
         if spec.storage_mb is not None or spec.gpus:
             raise UnsupportedMachineSpec("QEMU does not provide storage resizing or GPU allocation")
+        if spec.network is not NetworkPolicy.DENY:
+            raise UnsupportedMachineSpec("QEMU guest networking is unsupported")
         if spec.memory_mb is not None and spec.memory_mb <= 0:
             raise ValueError("memory_mb must be positive")
-        if not isinstance(
-            spec.source, QemuBundle | PreparedImage | RegistryImage | DockerfileSource | DockerBuildContext
-        ):
+        if not isinstance(spec.source, (QemuBundle, PreparedImage, RegistryImage, DockerfileSource)):
             raise UnsupportedMachineSpec("QEMU requires a bundle or OCI image source")
-        if isinstance(spec.source, RegistryImage | DockerfileSource | DockerBuildContext) and self.image_cache is None:
+        if isinstance(spec.source, (RegistryImage, DockerfileSource)) and self.image_cache is None:
             raise UnsupportedMachineSpec("Registry images and Dockerfiles require an image cache")
-        if not isinstance(spec.source, QemuBundle):
+        if isinstance(spec.source, (PreparedImage, RegistryImage, DockerfileSource)):
             if self.assets is None or self.bundle_cache is None:
                 raise UnsupportedMachineSpec("OCI images require QEMU assets and a bundle cache")
         return spec.source
 
-    def matches(self, spec: MachineSpec) -> bool:
-        try:
-            source = self._check_spec(spec)
-        except UnsupportedMachineSpec:
-            return False
+    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+        source = self._check_spec(spec)
         source = source.source if isinstance(source, PreparedImage) else source
         reference = (
             source.reference
             if isinstance(source, RegistryImage)
             else (source.image_reference if isinstance(source, QemuBundle) else None)
         )
-        return matches_execution_requirements(
+        check_execution_requirements(
+            requirements,
             spec,
-            capabilities=LINUX_PROCESS_CAPABILITIES
-            & ~(MachineCapability.NETWORK | MachineCapability.PERSISTENT_PROCESS | MachineCapability.FILE_MTIME),
+            semantics=CommandSemantics.LINUX_PROCESS,
+            capabilities=LINUX_PROCESS_CAPABILITIES,
             image_reference=reference,
         )
 
     async def create(self, spec: MachineSpec) -> QemuMachine:
         source = self._check_spec(spec)
-        with ExitStack() as build:
-            if isinstance(source, RegistryImage | DockerfileSource | DockerBuildContext):
-                assert self.image_cache is not None
-                cache = process_image_cache(self.image_cache, self.authfile, self.policy)
-                staged = build.enter_context(stage_image(source))
-                source = await asyncio.to_thread(cache.prepare, staged)
-            if isinstance(source, PreparedImage):
-                assert self.assets is not None and self.bundle_cache is not None
-                path = await asyncio.to_thread(stage_qemu_image, source, self.assets, self.bundle_cache)
-                source = load_qemu_bundle(path)
+        if isinstance(source, (RegistryImage, DockerfileSource)):
+            assert self.image_cache is not None
+            cache = process_image_cache(self.image_cache, self.authfile, self.policy)
+            source = await asyncio.to_thread(cache.prepare, source)
+        if isinstance(source, PreparedImage):
+            assert self.assets is not None and self.bundle_cache is not None
+            path = await asyncio.to_thread(stage_qemu_image, source, self.assets, self.bundle_cache)
+            source = load_qemu_bundle(path)
         assert isinstance(source, QemuBundle)
         bundle = source.path
         for name in ("qemu-system-x86_64", "vmlinuz", "initramfs.cpio.gz"):

@@ -14,7 +14,6 @@ from typing import cast
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from shellbox.deployment import ShellboxConfig
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import JudgeSpec
 from zephyr.context import ZephyrContext
@@ -31,7 +30,7 @@ from taskcompendium.models import (
     Source,
     TaskSpec,
 )
-from taskcompendium.pipeline.controls import answer_reply, reference_reply
+from taskcompendium.pipeline.controls import GradingMachines, answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFileOverride, SourceFormat
 from taskcompendium.pipeline.models import (
     Controls,
@@ -60,7 +59,7 @@ from taskcompendium.runtime.resources import inline_resource
 from .pipeline_stages import (
     GRADER_ENVIRONMENT,
     SOURCE_FILES,
-    FixtureDeployment,
+    FixtureGradingMachines,
     UnavailableImages,
     convert_svamp,
     fixture_recipe,
@@ -172,7 +171,7 @@ def pipeline_config(
     *,
     execution: AuditExecution | None = None,
     verification: SourceVerificationPolicy = SourceVerificationPolicy(10, 0, 1, 1),
-    deployment: ShellboxConfig | None = None,
+    machines: GradingMachines | None = None,
     judge_connection: JudgeConnection | None = None,
     normalized_shards: int = 2,
 ) -> SourcePipelineConfig:
@@ -184,7 +183,7 @@ def pipeline_config(
         execution if execution is not None else AuditExecution(reviewer=reviewer),
         FilterPolicy(),
         normalized_shards=normalized_shards,
-        deployment=deployment,
+        machines=machines,
         judge_connection=judge_connection,
     )
 
@@ -575,19 +574,19 @@ def test_source_retry_reuses_successful_reviews_after_unavailable_evidence(tmp_p
     write_jsonl(source, apple_rows(population))
     if failure == "verification":
         recipe = fixture_recipe(convert_script_graded, controls=ORACLE_CONTROLS)
-        unavailable, available = FixtureDeployment(UnavailableImages()), FixtureDeployment()
+        unavailable, available = FixtureGradingMachines(UnavailableImages()), FixtureGradingMachines()
     else:
         recipe = fixture_recipe(convert_svamp)
         unavailable = available = None
     service = BatchService(interrupted=failure == "quality_panel")
     reviewer = BatchReviewer(service, "fixture", "revision", max_attempts=1, query_cache_root=str(tmp_path / "cache"))
-    config = pipeline_config(SourceProcessingMode.FULL, reviewer, deployment=unavailable)
+    config = pipeline_config(SourceProcessingMode.FULL, reviewer, machines=unavailable)
     first = run_pipeline(recipe, source, tmp_path / "output", config)
     assert first.status == "incomplete"
     assert Path(first.manifest_path).exists()
     submitted = sum(len(rows) for rows in service.files.values())
     first_files = set(service.files)
-    second = run_pipeline(recipe, source, tmp_path / "output", replace(config, deployment=available))
+    second = run_pipeline(recipe, source, tmp_path / "output", replace(config, machines=available))
     assert second.status == "completed"
     retried_ids = [
         row["custom_id"] for file_id, rows in service.files.items() if file_id not in first_files for row in rows
@@ -906,8 +905,8 @@ def test_judge_graded_source_runs_controls_through_explicit_remote_connection(tm
 @pytest.mark.parametrize(
     "machines,admission,status",
     [
-        (FixtureDeployment(), "admitted", "completed"),
-        (FixtureDeployment(UnavailableImages()), "deferred", "incomplete"),
+        (FixtureGradingMachines(), "admitted", "completed"),
+        (FixtureGradingMachines(UnavailableImages()), "deferred", "incomplete"),
     ],
     ids=["verified", "machines_unavailable"],
 )
@@ -919,7 +918,7 @@ def test_sandbox_rows_reach_final_only_after_controls_pass(tmp_path, machines, a
         fixture_recipe(convert_script_graded, rubric=None, controls=ORACLE_CONTROLS),
         source,
         tmp_path / "output",
-        pipeline_config(SourceProcessingMode.FULL, reviewer, deployment=machines),
+        pipeline_config(SourceProcessingMode.FULL, reviewer, machines=machines),
     )
     manifest = read_json(result.manifest_path)
     assert result.status == status

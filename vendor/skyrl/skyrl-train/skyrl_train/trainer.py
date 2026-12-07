@@ -2447,14 +2447,6 @@ class RayPPOTrainer:
             gamma = self.cfg.trainer.algorithm.gamma
             grpo_norm_by_std = self.cfg.trainer.algorithm.grpo_norm_by_std
             last_step_rewards = token_level_rewards[is_last_step]
-            unshaped_outcomes = data.metadata.get("unshaped_outcomes") if bool(
-                getattr(config, "rloo_clamp_all_fail_positive_advantage", False)
-            ) else None
-            last_step_outcomes = (
-                [outcome for outcome, last in zip(unshaped_outcomes, is_last_step.tolist(), strict=True) if last]
-                if unshaped_outcomes is not None
-                else None
-            )
             # compatible with any advantage estimator
             last_step_advantages, _ = compute_advantages_and_returns(
                 token_level_rewards=last_step_rewards,
@@ -2465,7 +2457,6 @@ class RayPPOTrainer:
                 gamma=gamma,
                 grpo_norm_by_std=grpo_norm_by_std,
                 group_advantage_invariant=self.group_advantage_invariant,
-                unshaped_outcomes=last_step_outcomes,
             )
             traj_ids = (
                 torch.cat([torch.tensor([False], device=is_last_step.device), is_last_step[:-1]]).int().cumsum(dim=0)
@@ -2569,10 +2560,6 @@ class RayPPOTrainer:
                 # Extend numpy bool arrays so they stay aligned with the padded batch
                 if key == "exclude_from_baseline" and isinstance(value, np.ndarray):
                     new_training_input.metadata[key] = np.concatenate([value, np.ones(pad_size, dtype=value.dtype)])
-                elif key == "unshaped_outcomes" and isinstance(value, list):
-                    # Positive sentinel outcomes keep the padded rows out of all-fail
-                    # groups, so the clamp leaves the padding rows' zero advantage alone.
-                    new_training_input.metadata[key] = list(value) + [1.0] * pad_size
                 else:
                     new_training_input.metadata[key] = copy.deepcopy(value)
         return new_training_input

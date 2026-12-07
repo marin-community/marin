@@ -28,7 +28,7 @@ import statistics
 import string
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -134,6 +134,9 @@ class JudgeConnection:
 
     ``default_model=None`` permits the environment fallback for generic callers.
     An explicit string supplies that fallback; an empty string disables it.
+    ``model_routes`` translates a spec's pinned model name to the name the
+    endpoint serves; an unmapped pin resolves unchanged, so the provider's own
+    404 (not a silent re-route) is what a caller sees.
     """
 
     base_url: str
@@ -141,6 +144,7 @@ class JudgeConnection:
     default_model: str | None = field(default=None, kw_only=True)
     transport: Any = field(default=None, kw_only=True, repr=False, compare=False)
     """Optional in-process HTTP transport; runtime-only, like the endpoint credentials."""
+    model_routes: Mapping[str, str] = field(default_factory=dict, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -184,7 +188,6 @@ class _LabelCompletion:
     request: dict[str, Any] = field(default_factory=dict)
     prompt_tokens: int | None = None
     usage: dict[str, Any] | None = None
-    response_message: dict[str, Any] | None = None
 
 
 def grade(
@@ -210,19 +213,16 @@ class JudgeReply:
     detail: dict[str, Any]
 
 
-def judge_reply(
-    spec: JudgeSpec, messages: list[ChatCompletionMessageParam], connection: JudgeConnection | None = None
-) -> JudgeReply:
+def judge_reply(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> JudgeReply:
     """Return the judge's reply to ``messages``, retrying transient transport failures.
 
     Only the chat completions API with the completed-text policy is supported. An incomplete, empty or
-    refused reply raises ``GradingInfraError``. A supplied ``connection`` names the endpoint and
-    credentials explicitly; without one the ``VERIFYIT_JUDGE_*`` environment supplies them.
+    refused reply raises ``GradingInfraError``.
     """
     validated_judge_spec(spec)
     if spec.api != "chat_completions" or spec.completion_policy is not JudgeCompletionPolicy.COMPLETED_TEXT:
         raise InvalidTask("judge_reply needs the chat_completions API and the completed_text policy")
-    client, model = _client(spec, connection)
+    client, model = _client(spec, None)
     try:
         with client:
             completion = _label_completion(
@@ -244,7 +244,6 @@ def judge_reply(
         "finish_reason": completion.finish_reason,
         "transport_attempts": completion.transport_attempts,
         "usage": completion.usage,
-        "response_message": completion.response_message,
     }
     if completion.incomplete:
         raise GradingInfraError("judge completion is incomplete", **detail)
@@ -610,22 +609,23 @@ def _label_completion(
                 request,
                 response.usage.prompt_tokens if response.usage else None,
                 usage=response.usage.model_dump(mode="json") if response.usage else None,
-                response_message=choice.message.model_dump(mode="json"),
             )
-        try:
-            choice = _completion_choice(response)
-            incomplete = choice.finish_reason == "length"
-            text = (choice.message.content or "") if incomplete else _completed_text(choice)
-        except RuntimeError as error:
-            raise GradingInfraError(
-                str(error),
-                judge_request=request,
-                judge_response=response.model_dump(mode="json"),
-                transport_attempts=attempts,
-            ) from error
+        choice = _completion_choice(response)
+        if choice.finish_reason == "length":
+            return _LabelCompletion(
+                choice.message.content or "",
+                True,
+                response.model,
+                response.id,
+                choice.finish_reason,
+                attempts,
+                request,
+                response.usage.prompt_tokens if response.usage else None,
+                usage=response.usage.model_dump(mode="json") if response.usage else None,
+            )
         return _LabelCompletion(
-            text,
-            incomplete,
+            _completed_text(choice),
+            False,
             response.model,
             response.id,
             choice.finish_reason,
@@ -633,7 +633,6 @@ def _label_completion(
             request,
             response.usage.prompt_tokens if response.usage else None,
             usage=response.usage.model_dump(mode="json") if response.usage else None,
-            response_message=choice.message.model_dump(mode="json"),
         )
     options: dict[str, Any] = {"reasoning": {"effort": spec.reasoning_effort}} if spec.reasoning_effort else {}
     if temperature is not None:
@@ -794,6 +793,13 @@ def normalize(text: str) -> str:
 
 
 def _client(spec: JudgeSpec, connection: JudgeConnection | None) -> tuple[openai.OpenAI, str]:
+    """Resolve the endpoint and the model name a request carries.
+
+    The spec's pin wins; without one the connection's default or the environment
+    fallback names the model. A connection then translates the resolved name
+    through its ``model_routes`` — the same mapping applies to a pin and to the
+    fallback — so the request names the identity the endpoint serves.
+    """
     base_url = connection.base_url.strip() if connection else os.environ.get(BASE_URL_ENV, "").strip()
     fallback = (
         connection.default_model
@@ -805,6 +811,8 @@ def _client(spec: JudgeSpec, connection: JudgeConnection | None) -> tuple[openai
         raise InvalidTask(f"no judge endpoint: set {BASE_URL_ENV}")
     if not model:
         raise InvalidTask(f"no judge model: set {MODEL_ENV} or the spec's model field")
+    if connection is not None:
+        model = connection.model_routes.get(model, model)
     http_client = None
     if connection is not None and connection.transport is not None:
         # Only an in-process host transport needs httpx; staged grader runtimes need not ship it.

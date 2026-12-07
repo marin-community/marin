@@ -15,8 +15,8 @@ from finestore.rl.strata import SelectionDefinition, SelectionParent, SelectionT
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from rigging.filesystem.storage_path import StoragePath
 from rigging.filesystem.transfer import copy
-from shellbox.machine import NetworkPolicy
-from shellbox.requirements import MachineRuntimeSpec
+from rolloutengine.models import MachineRuntimeSpec
+from shellbox.machine import Backend, NetworkPolicy
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
 from taskcompendium.models import AgentMachine, FileReward, NoGrader, ScriptGrader, TaskSpec
@@ -37,11 +37,13 @@ from experiments.post_training.task_curation.selection import (
 SWESMITH_DATASET = "long-loop-smartie-swesmith"
 SWESMITH_PI_VERSION = "0.87.0"
 SWESMITH_MACHINE = MachineRuntimeSpec(
+    backend=Backend.DAYTONA,
     network=NetworkPolicy.ALLOW,
     cpus=None,
     memory_mb=None,
     storage_mb=None,
     gpus=0,
+    user="longloop-agent",
     startup_timeout=1800,
     cleanup_timeout=120,
 )
@@ -71,13 +73,14 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
             source=task.source,
             rule=PackageTests(),
             image_digests=image_digests,
-            job=JobSettings(verifier_timeout=VERIFIER_TIMEOUT, setup_timeout=machine.startup_timeout),
+            job=JobSettings(
+                verifier_timeout=VERIFIER_TIMEOUT, agent_user=machine.user, setup_timeout=machine.startup_timeout
+            ),
         )
-    native = lowered.task
-    requirements = native.environment_requirements
+    native, episode = lowered.task, lowered.episode
     if native.environment_requirements.setup_commands[1:] != task.environment_requirements.setup_commands:
         raise ValueError(f"Archived setup does not match the admitted SWESmith setup: {task.id}")
-    if (requirements.network, requirements.cpus, requirements.memory_mb, requirements.storage_mb) != (
+    if (episode.network, episode.cpus, episode.memory_mb, episode.storage_mb) != (
         machine.network,
         machine.cpus,
         machine.memory_mb,
@@ -89,13 +92,7 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
     reward = native.grader.reward
     assert isinstance(reward, FileReward)
     grader = native.grader.model_copy(update={"reward": reward.model_copy(update={"pass_above": 0.0})})
-    return native.model_copy(
-        update={
-            "tags": task.tags,
-            "labels": task.labels,
-            "grader": grader,
-        }
-    )
+    return native.model_copy(update={"tags": task.tags, "labels": task.labels, "grader": grader})
 
 
 def _convert_training(
@@ -183,8 +180,7 @@ def _derive_selection(
 
 def native_swesmith_selection(selection: ArtifactStep) -> ArtifactStep:
     """Build a native Pi selection with the parent selection's exact membership and task IDs."""
-    # The old -pi output omitted the execution user from its task rows.
-    name = f"{selection.name}-pi-native"
+    name = f"{selection.name}-pi"
     step = apply(
         name,
         _derive_selection,

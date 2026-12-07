@@ -6,7 +6,6 @@
 import json
 
 import pytest
-from shellbox.machine import CommandSemantics
 from verifyit.json_comparison import NumericTypePolicy
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import (
@@ -28,6 +27,7 @@ from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     AnswerType,
     AssistantToolCalls,
+    CommandSemantics,
     ConversationInput,
     ConversationToolCall,
     ConversationTrace,

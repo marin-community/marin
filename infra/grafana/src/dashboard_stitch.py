@@ -44,7 +44,6 @@ _SHARED_TARGET_PARAMS = {
         ("executions", "${execution:csv}"),
         *_RANGE_PARAMS,
     ),
-    "serving": (("jobs", "${job:csv}"), *_RANGE_PARAMS),
 }
 
 _CLUSTER_CAPACITY_LINK = {

@@ -17,8 +17,7 @@ from tempfile import TemporaryDirectory
 
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.image import InlineFile, TaskResource
-from shellbox.machine import CommandSemantics, NetworkPolicy
+from shellbox.machine import NetworkPolicy
 from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, EpisodeLimits, PiAgent
 from taskcompendium.importers.harbor.package import (
     AGENT_CAPABILITIES,
@@ -31,15 +30,18 @@ from taskcompendium.importers.harbor.sources import LoweredSource, extend_source
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
+    CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
     GraderMachine,
+    InlineFile,
     PlainText,
     ResourceGroups,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
+    TaskResource,
     TaskSpec,
     TextMessage,
     VerifierArtifact,

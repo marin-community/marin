@@ -119,7 +119,7 @@ class _Conversation:
         self.assistant_index = len(self.messages)
         self.messages.append(turn.message)
         self.pending = RolloutStep(
-            turn, Transition(done=True), self.trace.response_end, self.assistant_index, request_options
+            turn, Transition(done=True), self.trace.response_end, tuple(self.messages), request_options
         )
 
     def complete(self, transition: Transition) -> None:

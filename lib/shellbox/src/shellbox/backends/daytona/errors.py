@@ -3,34 +3,14 @@
 
 """Daytona provider causes expressed through the shared task error schema."""
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import NotRequired, TypedDict
 
 from daytona import DaytonaConflictError, DaytonaConnectionError, DaytonaError
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 
-from shellbox.machine import MachineOperationFailed
 from shellbox.task_errors import ERROR_CATEGORIES
 
 DAYTONA_DELETE_OPERATION = "delete"
-
-
-@asynccontextmanager
-async def machine_errors(operation: str) -> AsyncIterator[None]:
-    """Translate SDK failures before they leave the Shellbox backend."""
-    try:
-        yield
-    except DaytonaError as error:
-        raise MachineOperationFailed(
-            "Machine provider operation failed", failure=daytona_operation_failure(error, operation=operation)
-        ) from error
-
-
-def daytona_operation_failure(error: DaytonaError, *, operation: str) -> ErrorIdentity:
-    """Include safe provider diagnostics in a failure leaving the backend."""
-    identity = daytona_error_identity(error, operation=operation)
-    return identity.model_copy(update={"diagnostics": dict(daytona_error_diagnostics(error))})
 
 
 def daytona_error_identity(error: Exception, *, operation: str) -> ErrorIdentity:

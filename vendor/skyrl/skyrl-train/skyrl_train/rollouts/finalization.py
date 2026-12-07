@@ -12,7 +12,6 @@ from skyrl_train.metric_names import (
 )
 from skyrl_train.trajectory_runners.types import TrajectoryBatch, TrajectoryRequestBatch
 from skyrl_train.trajectory_runners.trajectory_reward_shaping import shape_trajectory_rewards
-from skyrl_train.rollouts.loop_judge import LoopJudgeCallback
 from skyrl_train.rollout_observability import rollout_phase
 
 
@@ -86,19 +85,6 @@ def finalize_trajectory_batch(
         shape_trajectory_rewards(output, config.get("trajectory_reward_shaping"))
         add_alignment_metrics(output)
     return output
-
-
-async def judge_trajectory_batch(
-    input_batch: TrajectoryRequestBatch,
-    output: TrajectoryBatch,
-    loop_judge: LoopJudgeCallback,
-) -> None:
-    """Apply the loop judge after shaping, before the batch is admitted.
-
-    Judging charges terminal rewards of verified failures, so it runs after
-    static shaping and before any consumer reads the rewards.
-    """
-    await loop_judge.apply(input_batch, output)
 
 
 def add_alignment_metrics(output: TrajectoryBatch) -> None:

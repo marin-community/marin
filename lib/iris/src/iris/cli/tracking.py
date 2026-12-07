@@ -29,40 +29,32 @@ def _check_description(ctx: click.Context, param: click.Parameter, value: str | 
     return value
 
 
-def tracking_category_option(fn: _Command) -> _Command:
-    """Add ``--tracking-category`` to a click command.
+def tracking_options(fn: _Command) -> _Command:
+    """Add ``--tracking-category`` and ``--tracking-gh-issue``, the two job tags, to a click command.
 
-    ``fn`` receives ``tracking_category`` (a ``JobCategory`` value), None when the flag is absent. A
-    category outside the list is a usage error.
-    """
-    return click.option(
-        "--tracking-category",
-        type=click.Choice([category.value for category in JobCategory]),
-        default=None,
-        help="Job tag: the kind of work; on a root job, what the whole job tree is for. Child jobs inherit it. "
-        + _FINELOG_NOTICE,
-    )(fn)
-
-
-def tracking_gh_issue_option(fn: _Command) -> _Command:
-    """Add ``--tracking-gh-issue`` to a click command.
-
-    ``fn`` receives ``tracking_gh_issue`` (the lowercase issue URL), None when the flag is absent. A
+    ``fn`` receives ``tracking_category`` (a ``JobCategory`` value) and ``tracking_gh_issue`` (the
+    lowercase issue URL), each None when its flag is absent. A category outside the list or a
     malformed issue is a usage error.
     """
-    return click.option(
-        "--tracking-gh-issue",
-        type=str,
-        default=None,
-        callback=_normalize_gh_issue,
-        help="Job tag: the GitHub issue the job is for, as https://github.com/<owner>/<repo>/issues/<n> or "
-        "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _FINELOG_NOTICE,
-    )(fn)
-
-
-def tracking_options(fn: _Command) -> _Command:
-    """Add ``--tracking-category`` and ``--tracking-gh-issue``, the two job tags, to a click command."""
-    return tracking_category_option(tracking_gh_issue_option(fn))
+    for option in (
+        click.option(
+            "--tracking-gh-issue",
+            type=str,
+            default=None,
+            callback=_normalize_gh_issue,
+            help="Job tag: the GitHub issue the job is for, as https://github.com/<owner>/<repo>/issues/<n> or "
+            "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _FINELOG_NOTICE,
+        ),
+        click.option(
+            "--tracking-category",
+            type=click.Choice([category.value for category in JobCategory]),
+            default=None,
+            help="Job tag: the kind of work; on a root job, what the whole job tree is for. Child jobs inherit it. "
+            + _FINELOG_NOTICE,
+        ),
+    ):
+        fn = option(fn)
+    return fn
 
 
 def description_option(fn: _Command) -> _Command:

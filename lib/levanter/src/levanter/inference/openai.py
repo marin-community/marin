@@ -17,7 +17,6 @@ import queue
 import threading
 import time
 import uuid
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import List, Optional, Union
 
@@ -82,7 +81,6 @@ class InferenceServerConfig:
     seed: int = 42
 
     batch_timeout: float = 0.1  # seconds to wait for more requests before processing batch
-    shutdown_timeout: float = 30.0  # seconds for the inference and batch workers to exit
 
     host: str = "localhost"
     port: int = 0  # auto-assign port
@@ -179,17 +177,11 @@ class InferenceContext:
         self.batch_thread.start()
 
     def shutdown(self):
-        """Signal shutdown and raise TimeoutError if a worker misses the shared deadline."""
+        """Signal shutdown and wait for threads to finish"""
         logger.info("Shutting down inference context.")
         self.shutdown_event.set()
-        deadline = time.monotonic() + self.config.shutdown_timeout
-        workers = (("admission", self.inference_thread), ("generation", self.batch_thread))
-        for _, worker in workers:
-            worker.join(timeout=max(0.0, deadline - time.monotonic()))
-        active_workers = [name for name, worker in workers if worker.is_alive()]
-        if active_workers:
-            names = ", ".join(active_workers)
-            raise TimeoutError(f"Inference workers still active after the shutdown deadline: {names}")
+        self.inference_thread.join(timeout=1)
+        self.batch_thread.join(timeout=1)
 
     def unload(self):
         """Unload the inference model to free up resources."""
@@ -935,32 +927,22 @@ class InferenceServer:
         return None
 
     def serve(self):
-        with self.shutdown_on_exit():
+        try:
             logger.info(f"Starting Levanter inference server on {self.config.host}:{self.config.port}")
             self._server = uvicorn.Server(uvicorn.Config(self.app, host=self.config.host, port=self.config.port))
             self._server.run()
+        finally:
+            self.shutdown()
 
     async def serve_async(self):
-        with self.shutdown_on_exit():
+        try:
             logger.info(f"Starting Levanter inference server on {self.config.host}:{self.config.port}")
             config = uvicorn.Config(self.app, host=self.config.host, port=self.config.port)
             self._server = uvicorn.Server(config)
             await self._server.serve()
-
-    @contextmanager
-    def shutdown_on_exit(self) -> collections.abc.Iterator[None]:
-        """Shut down after serving. Log a timeout during error recovery."""
-        try:
-            yield
-        except BaseException:
-            try:
-                self.shutdown()
-            except TimeoutError:
-                logger.exception("Shutdown failed during error recovery")
-            raise
-        else:
+        finally:
             self.shutdown()
 
     def shutdown(self):
-        """Shut down the inference context, raising on a worker timeout."""
+        """Shutdown the inference context."""
         self.inference_context.shutdown()

@@ -13,9 +13,8 @@ from pathlib import Path
 from harbor.environments.qemu import QemuEnvironment
 from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.paths import TrialPaths
-from shellbox.backends.docker.machine import DockerMachine, docker
-from shellbox.deployment import ShellboxConfig
-from shellbox.machine import Backend, Command, DockerImage, MachineSpec, NetworkPolicy
+from shellbox.backends.docker.machine import DockerMachineFactory, docker
+from shellbox.machine import Command, DockerImage, MachineSpec, NetworkPolicy
 
 VERIFIER_COMMAND = "bash /tests/test.sh"
 
@@ -51,9 +50,10 @@ async def docker_check(task: Path, image: str, check: str, output: Path) -> dict
     logs = output / "docker-logs" / task.name / check
     logs.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    spec = MachineSpec(source=DockerImage(image), network=NetworkPolicy.DENY)
-    async with ShellboxConfig(order=(Backend.DOCKER,)).context() as machines, machines.allocate_machine(spec) as machine:
-        assert isinstance(machine, DockerMachine)
+    machine = await DockerMachineFactory().create(
+        MachineSpec(source=DockerImage(image), network=NetworkPolicy.DENY)
+    )
+    try:
         await machine.upload(task / "tests", "/tests")
         if (task / "setup_files").is_dir():
             await machine.upload(task / "setup_files", "/setup_files")
@@ -98,6 +98,8 @@ async def docker_check(task: Path, image: str, check: str, output: Path) -> dict
             "verdict": json.loads(verdict.read_text()) if verdict.exists() else None,
             "peak_memory_bytes": await docker_memory_bytes(machine.name),
         }
+    finally:
+        await machine.close()
 
 
 async def qemu_check(

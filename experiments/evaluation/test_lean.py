@@ -11,10 +11,9 @@ import tarfile
 import pytest
 from evalrecords.records import EvaluationSelection, PromptFormat
 from fray.local_backend import LocalClient
-from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
-from taskcompendium.models import EnvironmentRequirements, TaskSpec, TextMessage
+from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TaskSpec, TextMessage
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.models import ImportRejection
 from zephyr.context import ZephyrContext

@@ -578,14 +578,6 @@ class PreparedData:
     file: str
     tokenizer: str
 
-    def load(self, ctx: StepContext) -> LmDataConfig:
-        """Read the manifest, checking its declared tokenizer."""
-        with (StoragePath(ctx.artifact_path(self.step)) / self.file).open("r") as stream:
-            data = draccus.decode(LmDataConfig, json.load(stream))
-        if data.tokenizer != self.tokenizer:
-            raise ValueError("prepared_data file tokenizer does not match prepared_data.tokenizer")
-        return data
-
 
 @dataclass(frozen=True)
 class SFTSpec:
@@ -944,7 +936,10 @@ def sft_step(spec: SFTSpec, resources: ResourceConfig) -> ArtifactStep[LevanterC
             if ctx.is_fingerprint:
                 data_config = LmDataConfig(tokenizer=prepared.tokenizer, auto_build_caches=False)
                 return {"prepared_data_manifest": path, "training": train_config(ctx, data_config, spec.num_train_steps)}
-            data_config = prepared.load(ctx)
+            with StoragePath(path).open("r") as stream:
+                data_config = draccus.decode(LmDataConfig, json.load(stream))
+            if data_config.tokenizer != prepared.tokenizer:
+                raise ValueError("prepared_data file tokenizer does not match prepared_data.tokenizer")
             if data_config.tokenizer != model.resolve_tokenizer(ctx):
                 raise ValueError("prepared_data file tokenizer must match the resolved SFT model tokenizer")
             return train_config(ctx, data_config, spec.num_train_steps)

@@ -3,9 +3,17 @@
 
 """Accelerator chip-hours allocated across the fleet, by user, priority band and chip generation.
 
-Allocated time is when task attempts held their job's chips, by the rules in ``iris_attempts``. The
-hub returns the attempts clipped to the range, grouped by their attributes and interval, and the bridge
-spreads them over the buckets.
+Allocated time comes from the controllers' attempt rows: a task attempt is allocated its job's chips
+from its ``started_at`` to its ``finished_at``. An unfinished attempt counts through the end of the
+range if it wrote an ``iris.task`` usage sample within ``FLEET_ALLOCATED_LIVE_SAMPLE_MS`` before the
+range end. A worker that dies can leave an attempt without a finish time. Unfinished attempts without
+a recent sample are excluded from chip totals for the entire range, including during gaps in cluster
+sample forwarding. Samples carry no submission, and ``(task_id, attempt_id)`` repeats when a job name is
+reused, so an unfinished attempt claims a sample only if no later-started attempt of the lookback has
+the same ``(cluster, task_id, attempt_id)``.
+Each attempt's newest row within ``FLEET_ALLOCATED_LOOKBACK_MS`` of the range counts, so an attempt
+unchanged for longer than that before the range is missed. The hub returns the attempts clipped to the range, grouped by
+their attributes and interval, and the bridge spreads them over the buckets.
 
 A job's chips, type, band and owner come from its newest ``job_config`` and ``jobs`` rows of the
 attempt's own submission within the same lookback. Attempts whose chips are not known are left
@@ -21,14 +29,13 @@ The scan reads every attempt, config and job row of the lookback, so the range i
 ``FLEET_ALLOCATED_MAX_WINDOW_MS``.
 """
 
-from config import CLUSTERS, K8S_CLUSTERS
+from config import CLUSTERS, FINELOG_HUB_CLUSTER, K8S_CLUSTERS
 from dashboard_dataset import (
     DashboardDataset,
     SourceQuery,
     bounded_bucket_ms,
     validate_values,
 )
-from iris_attempts import JOB_KEY, ROW_CLUSTER, held_attempts_sql, lookback_sql, newest_rows_sql
 from node_observability import NODE_IDENTITY_MAX_LENGTH
 from vllm_observability import sql_string, sql_values
 
@@ -41,6 +48,8 @@ FLEET_ALLOCATED_MAX_WINDOW_MS = 14 * 24 * _MS_PER_HOUR
 FLEET_ALLOCATED_LOOKBACK_MS = 14 * 24 * _MS_PER_HOUR
 # Controllers forward attempt rows to the hub within about a minute.
 FLEET_ALLOCATED_FORWARDING_LAG_MS = 2 * 60 * 1000
+# The CoreWeave node agent samples about every 60.7 s and GCP workers every 5 s.
+FLEET_ALLOCATED_LIVE_SAMPLE_MS = 10 * 60 * 1000
 FLEET_ALLOCATED_MIN_BUCKET_MS = 60 * 1000
 FLEET_ALLOCATED_MAX_POINTS = 360
 # One row per cluster, accelerator type, band, user and interval: 58,631 rows over 14 days ending
@@ -69,6 +78,15 @@ TPU_KIND = "tpu"
 UNKNOWN = "unknown"
 GENERATIONS = (*GPU_GENERATIONS, *dict.fromkeys(name for _, name in TPU_GENERATIONS), OTHER_GENERATION)
 
+# A job name can be submitted again; the submission time tells the submissions apart.
+_JOB_KEY = '"cluster", job_id, submitted_at_ms'
+# A resubmitted job reuses its task ids and attempt ids.
+_ATTEMPT_KEY = '"cluster", task_id, submitted_at_ms, attempt_id'
+# An attempt with no finish time in these states may still be running; in any other it ended unrecorded.
+_RUNNING_STATES = ("TASK_STATE_ASSIGNED", "TASK_STATE_BUILDING", "TASK_STATE_RUNNING")
+# iris.task rows the hub's own cluster writes carry an empty cluster; the controller rows name it.
+_ROW_CLUSTER = f"COALESCE(NULLIF(\"cluster\", ''), {sql_string(FINELOG_HUB_CLUSTER)})"
+
 
 def _generation_sql() -> str:
     """Map an accelerator kind and type to its chip generation in DuckDB."""
@@ -94,6 +112,15 @@ def _validate_scope(clusters: tuple[str, ...], generations: tuple[str, ...]) -> 
     unknown = sorted(set(generations) - set(GENERATIONS))
     if unknown:
         raise ValueError(f"unknown generations {unknown}; configured: {list(GENERATIONS)}")
+
+
+def _newest_rows_sql(table: str, key: str, columns: str, where: str) -> str:
+    """Return SQL selecting each controller key's newest row within ``where``."""
+    return f"""
+    SELECT {key}, {columns} FROM (
+        SELECT {key}, {columns},
+               row_number() OVER (PARTITION BY {key} ORDER BY ts DESC, seq DESC) AS rn
+        FROM "{table}" WHERE {where}) WHERE rn = 1"""
 
 
 def _with_top_users(selected: str) -> str:
@@ -127,27 +154,43 @@ WHERE NOT EXISTS (
 ORDER BY 1, 2, 3, 4 NULLS FIRST"""
 
 
+def _lookback(start_ms: int, end_ms: int) -> str:
+    return f"ts >= to_timestamp_millis({start_ms - FLEET_ALLOCATED_LOOKBACK_MS}) AND ts < to_timestamp_millis({end_ms})"
+
+
 def _attempt_intervals_sql(clusters: tuple[str, ...], start_ms: int, end_ms: int) -> str:
     """Hub SQL: allocated attempts clipped to the range, summed per cluster, job attributes and interval."""
-    lookback = lookback_sql(start_ms, end_ms, FLEET_ALLOCATED_LOOKBACK_MS)
-    in_clusters = f"IN ({sql_values(clusters)})"
-    held = held_attempts_sql(
-        f'"cluster" {in_clusters}', f"{ROW_CLUSTER} {in_clusters}", start_ms, end_ms, FLEET_ALLOCATED_LOOKBACK_MS
-    )
+    lookback = _lookback(start_ms, end_ms)
+    attempt_rows = f'{lookback} AND "cluster" IN ({sql_values(clusters)})'
     return f"""
-WITH cfg AS ({
-        newest_rows_sql(
-            "iris.controller_db__job_config",
-            JOB_KEY,
-            "accelerator_kind, accelerator_type, accelerators_per_task, priority_band",
-            lookback,
-        )
-    }),
-owner AS ({newest_rows_sql("iris.controller_db__jobs", JOB_KEY, "user_id", lookback)})
+WITH cfg AS ({_newest_rows_sql("iris.controller_db__job_config", _JOB_KEY,
+                      "accelerator_kind, accelerator_type, accelerators_per_task, priority_band", lookback)}),
+owner AS ({_newest_rows_sql("iris.controller_db__jobs", _JOB_KEY, "user_id", lookback)}),
+attempt AS (
+    SELECT *, row_number() OVER (
+        PARTITION BY "cluster", task_id, attempt_id ORDER BY started_at DESC NULLS LAST, submitted_at_ms DESC
+    ) AS recency
+    FROM ({_newest_rows_sql("iris.controller_db__task_attempts", _ATTEMPT_KEY,
+                           "job_id, started_at, finished_at, state", attempt_rows)})
+),
+live AS (
+    SELECT DISTINCT {_ROW_CLUSTER} AS "cluster", task_id, attempt_id FROM "iris.task"
+    WHERE ts >= to_timestamp_millis({end_ms - FLEET_ALLOCATED_LIVE_SAMPLE_MS}) AND ts < to_timestamp_millis({end_ms})
+      AND {_ROW_CLUSTER} IN ({sql_values(clusters)})
+),
+clipped AS (
+    SELECT a."cluster", a.job_id, a.submitted_at_ms,
+           greatest(a.started_at, to_timestamp_millis({start_ms})) AS started,
+           least(COALESCE(a.finished_at, to_timestamp_millis({end_ms})), to_timestamp_millis({end_ms})) AS ended
+    FROM attempt a LEFT JOIN live l USING ("cluster", task_id, attempt_id)
+    WHERE a.started_at IS NOT NULL
+      AND (a.finished_at IS NOT NULL
+           OR (a.state IN ({sql_values(_RUNNING_STATES)}) AND l.task_id IS NOT NULL AND a.recency = 1))
+)
 SELECT a."cluster", c.accelerator_kind, c.accelerator_type, c.priority_band, o.user_id, a.started, a.ended,
        SUM(c.accelerators_per_task) AS chips
-FROM ({held}) a JOIN cfg c USING ({JOB_KEY}) LEFT JOIN owner o USING ({JOB_KEY})
-WHERE c.accelerators_per_task > 0
+FROM clipped a JOIN cfg c USING ({_JOB_KEY}) LEFT JOIN owner o USING ({_JOB_KEY})
+WHERE a.started < a.ended AND c.accelerators_per_task > 0
 GROUP BY 1, 2, 3, 4, 5, 6, 7
 """
 

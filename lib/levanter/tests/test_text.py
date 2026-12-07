@@ -39,7 +39,7 @@ from levanter.tokenizers import load_tokenizer
 from levanter.models.lm_model import LmExample
 from levanter.models.loss import maybe_fused_next_token_loss
 from levanter.schedule import BatchSchedule
-from levanter.store.cache import LEDGER_FILE_NAME, CacheCatalog, SerialCacheWriter, TreeCache, write_levanter_cache
+from levanter.store.cache import LEDGER_FILE_NAME, CacheCatalog, SerialCacheWriter, write_levanter_cache
 
 
 def test_dont_blow_up_without_validation_set():
@@ -941,34 +941,6 @@ def test_dataset_for_component_text_unpacked_masks_padding(tmp_path):
     for ex in ds:
         assert ex.tokens.shape == (Pos.size,)
         assert_padding_never_contributes_loss(ex)
-
-
-@pytest.mark.parametrize("block_cross_document_attention", [True, False])
-def test_packed_text_loss_respects_document_boundaries(tmp_path, block_cross_document_attention):
-    texts = [[10, 11, 12], [20, 21]]
-    cache_dir = str(tmp_path / "packed")
-    write_levanter_cache(
-        ({"input_ids": np.asarray(tokens, dtype=np.int32)} for tokens in texts),
-        cache_dir,
-        metadata={},
-    )
-    component = DatasetComponent(
-        source=None, cache_dir=cache_dir, flat_cache=True, format=TextLmDatasetFormat(), pack=2
-    )
-    cache = TreeCache.load(cache_dir, exemplar={"input_ids": np.asarray([], dtype=np.int32)})
-    dataset = dataset_for_component(
-        component,
-        hax.Axis("position", 8),
-        cache,
-        eos_id=None,
-        remainder="drop",
-        block_cross_document_attention=block_cross_document_attention,
-    ).as_sync_dataset()
-    assert len(dataset) == 1
-    example = dataset[0]
-    charged = np.flatnonzero(np.asarray(example.loss_weight))
-    expected = [11, 12, 21] if block_cross_document_attention else [11, 12, 20, 21]
-    np.testing.assert_array_equal(np.asarray(example.tokens)[charged + 1], expected)
 
 
 # --- LmDataConfig.build_caches ---------------------------------------------

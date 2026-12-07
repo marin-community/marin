@@ -173,7 +173,7 @@ def generated_module(body: str, imports: str = "") -> str:
 
 from __future__ import annotations
 from typing import Annotated, Literal
-from pydantic import Field, NonNegativeFloat, NonNegativeInt, PositiveInt
+from pydantic import Field, NonNegativeInt, PositiveInt
 from .model import CountMap, NumberMap, OpenMap, Section, SectionMap, field, unset_field
 {imports}
 {body}

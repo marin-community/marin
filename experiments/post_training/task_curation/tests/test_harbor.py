@@ -18,14 +18,14 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 from finestore.rl.source_identity import canonical_source_id
-from shellbox.image import DockerBuildContext
-from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
+    CommandSemantics,
+    DockerBuildContext,
     EnvironmentRequirements,
     FileReward,
     GraderMachine,

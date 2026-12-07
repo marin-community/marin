@@ -25,12 +25,11 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
 from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
-from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
+from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
 
@@ -383,14 +382,12 @@ class ContextLengthExceededError(Exception):
 
 
 @dataclass(frozen=True)
-class PiHarness(Harness):
+class PiHarness:
     """A harness that runs Pi on the task machine, with the task's MCP servers.
 
     ``check`` accepts the task's ``mcp:v1`` tool providers, which Pi's MCP extension serves, and otherwise
     applies ``AgentHarness.check``. The task context must be one user instruction.
     """
-
-    required_machine_capabilities = HTTP_SERVICE_CAPABILITIES
 
     harness: AgentHarness
 

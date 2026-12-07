@@ -11,8 +11,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from shellbox.image import DockerBuildContext
-from taskcompendium.models import EnvironmentRequirements, TaskSpec, grader_environment
+from taskcompendium.models import DockerBuildContext, EnvironmentRequirements, TaskSpec, grader_environment
 from taskcompendium.pipeline.models import ImportRejection
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.modes import grade_pytest

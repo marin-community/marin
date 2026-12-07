@@ -153,18 +153,8 @@ payload, the trajectory, lives as an archive blob referenced by URI, so paging t
 never materializes it.
 
 The artifact endpoint converts a curated sample's `evaluation-attempt://<blob>` evidence into a
-trajectory, with reasoning, token usage, and stop reasons alongside model replies. Nonempty
-extracted answers and references appear below it.
-
-A harness records a new conversation each time it opens a model session, and each one restates
-history. The transcript shows every message once. A step that does not follow the one above it
-carries a `context` note saying which step its context resumes from, and a compaction summary names
-the kept steps that were sent after it (`then_sent_again`). A reply the harness ran nothing from is
-marked **Not run** with the harness's error; it is recognised by how the harness's next prompt
-opens, per harness, in `attempt_transcript.REPLY_NOT_RUN`, so a reworded harness prompt needs the
-rule updated. A Terminus 2 reply the harness ran is shown as its analysis, plan, and one
-`bash_command` per command, with the terminal output as the observation. A malformed reply that
-Terminus repaired before running is shown as written. **Raw** on a step shows the recorded text.
+trajectory. The transcript shows messages in order and can display reasoning, token usage, and stop
+reasons alongside model replies. Nonempty extracted answers and references appear below it.
 
 The sample and artifact endpoints accept both FineStore format v2 and format v1 during the writer
 rollout. V2 reads are pinned to `HEAD`. V1 reads use `finestore.migrations.LegacyReadView`, which

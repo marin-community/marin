@@ -6,12 +6,14 @@
 import hashlib
 import json
 import re
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from functools import partial
 from typing import Any, Protocol
 
+from rigging.timing import ExponentialBackoff
 from zephyr import counters
 
 from taskcompendium.identity import canonical_sha256
@@ -38,6 +40,19 @@ TOOL_NAME = "review_task"
 CHAT_ENDPOINT = "/v1/chat/completions"
 DEFAULT_REVIEW_MAX_TOKENS = 4096
 DEFAULT_REVIEW_MAX_ATTEMPTS = 3
+DEFAULT_RETRY_BACKOFF_SECONDS = 8.0
+MAX_RETRY_BACKOFF_SECONDS = 120.0
+
+
+def sleep_retry_backoff(retry_backoff_seconds: float, attempt: int) -> None:
+    """Sleep before retry ``attempt`` (1-based), sharing rigging's capped doubling backoff."""
+    if retry_backoff_seconds > 0:
+        backoff = ExponentialBackoff(
+            initial=retry_backoff_seconds, maximum=MAX_RETRY_BACKOFF_SECONDS, factor=2.0, jitter=0
+        )
+        time.sleep(backoff.interval(attempt - 1))
+
+
 DEFAULT_REVIEW_RETRY_MAX_TOKENS = 8192
 DEFAULT_PROMPT_CHARACTERS = 512000
 RESOURCE_PREVIEW_CHARACTERS = 8192
@@ -547,6 +562,7 @@ class BatchReviewer:
     max_attempts: int = DEFAULT_REVIEW_MAX_ATTEMPTS
     retry_max_tokens: int = DEFAULT_REVIEW_RETRY_MAX_TOKENS
     retry_max_prompt_characters: int = DEFAULT_PROMPT_CHARACTERS
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS
     query_cache_root: str | None = None
     max_batch_bytes: int = DEFAULT_MAX_BATCH_BYTES
 
@@ -601,6 +617,7 @@ class ChatReviewer:
     max_attempts: int = DEFAULT_REVIEW_MAX_ATTEMPTS
     retry_max_tokens: int = DEFAULT_REVIEW_RETRY_MAX_TOKENS
     retry_max_prompt_characters: int = DEFAULT_PROMPT_CHARACTERS
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS
     query_cache_root: str | None = None
     max_concurrent: int = MAX_DIRECT_CONCURRENT_REQUESTS
     max_batch_bytes: int = DEFAULT_MAX_BATCH_BYTES
@@ -687,6 +704,10 @@ def _review_with_retries(
     for attempt in range(reviewer.max_attempts):
         if not remaining:
             break
+        # Backoff is for rate-limited transports: an UNAVAILABLE record means the request
+        # itself failed, while INVALID judgments retry for truncation, not throttling.
+        if attempt > 0 and any(records[task.id].status == ReviewStatus.UNAVAILABLE for task in remaining):
+            sleep_retry_backoff(reviewer.retry_backoff_seconds, attempt)
         groups: dict[tuple[int, int], list[TaskSpec]] = {}
         for task in remaining:
             groups.setdefault(budgets[task.id], []).append(task)

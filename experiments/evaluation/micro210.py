@@ -12,7 +12,6 @@ from dataclasses import asdict, dataclass, fields, replace
 import click
 import draccus
 import yaml
-from iris.cluster.types import JobCategory
 from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.rl.cli import rl_build_options
@@ -210,7 +209,7 @@ def _micro210_step(
 @click.option("--tokenizer-uri", required=True)
 @click.option("--tokenizer-revision", required=True)
 @click.option("--name", required=True)
-@rl_build_options(tracking_category=JobCategory.EVALUATION)
+@rl_build_options
 def main(
     model_uri: str, model_manifest_sha256: str, tokenizer_uri: str, tokenizer_revision: str, name: str
 ) -> ArtifactStep:

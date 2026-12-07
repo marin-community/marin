@@ -8,10 +8,10 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from shellbox.machine import CommandSemantics, MachineSpec, NetworkPolicy, PackageSpec, UnsupportedMachineSpec
-from shellbox.requirements import EndpointRequirement, ReadinessRequirement, apply_machine_requirements
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.machine import MachineSpec, NetworkPolicy, PackageSpec, UnsupportedMachineSpec
 
-from taskcompendium.evaluation.spec import AgentEpisode, EpisodeLimits, TerminusAgent
+from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, EpisodeLimits, TerminusAgent
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.package import (
     AnswerFile,
@@ -24,13 +24,17 @@ from taskcompendium.importers.harbor.package import (
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
+    CommandSemantics,
+    EndpointRequirement,
     EnvironmentRequirements,
     GraderMachine,
+    ReadinessRequirement,
     ScriptGrader,
     Source,
     TaskSpec,
     VerifyitGrader,
 )
+from taskcompendium.runtime.environment import validate_machine_spec
 
 # Each package maps a path relative to the package root to that file's contents.
 
@@ -342,6 +346,7 @@ def test_prebuilt_image_with_separate_verifier(tmp_path):
     agent = task.environment_requirements
     assert agent.docker_image == pinned("alexgshaw/count-lines:20251031")
     assert (agent.working_directory, agent.environment_variables) == ("/app", {"DATA_DIR": "/setup_files"})
+    assert "network" not in agent.capabilities
     assert agent.readiness is not None
     assert agent.readiness.argv[-1] == "test -d /app"
     assert (agent.readiness.attempts, agent.readiness.command_timeout) == (4, 5.0)
@@ -371,12 +376,13 @@ def test_prebuilt_image_with_separate_verifier(tmp_path):
         "tags": "bash,text",
         "harbor_path": "prebuilt-separate",
     }
-    requirements = lowered.task.environment_requirements
-    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb, requirements.network) == (
-        2,
-        2048,
-        10240,
-        NetworkPolicy.DENY,
+    assert lowered.episode == EpisodeInputs(
+        agent_timeout=900,
+        verifier_timeout=300,
+        cpus=2,
+        memory_mb=2048,
+        storage_mb=10240,
+        network=NetworkPolicy.DENY,
     )
     assert TaskSpec.model_validate_json(task.model_dump_json()) == task
 
@@ -408,7 +414,7 @@ def test_dockerfile_build_pins_every_external_base(tmp_path):
     )
     assert build_file(agent, "main.go") == DOCKERFILE_MULTISTAGE["environment/main.go"]
     assert agent.working_directory == "/workspace/project"
-    assert agent.network == NetworkPolicy.ALLOW
+    assert "network" in agent.capabilities
     # Harbor builds a separate verifier from tests/, not environment/.
     grader = lowered.grader
     assert isinstance(grader, ScriptGrader)
@@ -462,7 +468,7 @@ def test_compose_sidecars_become_services_with_endpoints_and_readiness(tmp_path)
     )
     # Runtimes without a multi-container task factory refuse the group instead of running main alone.
     with pytest.raises(UnsupportedMachineSpec, match="Service groups"):
-        apply_machine_requirements(agent, MachineSpec(PackageSpec()))
+        validate_machine_spec(agent, ShellSimMachineFactory(), MachineSpec(PackageSpec()))
 
 
 def test_harbor_main_override_keeps_only_the_tasks_own_variables(tmp_path):
@@ -476,12 +482,9 @@ def test_harbor_main_override_keeps_only_the_tasks_own_variables(tmp_path):
         "SEC_EDGAR_API_KEY": "${SEC_EDGAR_API_KEY}",
         "MODEL_FOR_TOOLS": "${MODEL_FOR_TOOLS}",
     }
+    assert "network" in agent.capabilities
     # Harbor fills the ${CPUS} and ${MEMORY} limits from task.toml.
-    assert (
-        lowered.task.environment_requirements.cpus,
-        lowered.task.environment_requirements.memory_mb,
-        lowered.task.environment_requirements.network,
-    ) == (1, 2048, NetworkPolicy.ALLOW)
+    assert (lowered.episode.cpus, lowered.episode.memory_mb, lowered.episode.network) == (1, 2048, NetworkPolicy.ALLOW)
 
 
 def test_harbor_main_override_without_a_network_denies_the_agent_network(tmp_path):
@@ -489,7 +492,8 @@ def test_harbor_main_override_without_a_network_denies_the_agent_network(tmp_pat
 
     lowered = lower(write_package(tmp_path, "package", files))
 
-    assert lowered.task.environment_requirements.network == NetworkPolicy.DENY
+    assert "network" not in lowered.task.environment_requirements.capabilities
+    assert lowered.episode.network == NetworkPolicy.DENY
 
 
 @pytest.mark.parametrize(
@@ -527,6 +531,7 @@ def test_environments_without_services_keep_their_serialized_form():
         ({"task.toml": "[environment]\ngpus = 1\n"}, "GPUs"),
         ({"task.toml": '[environment.tpu]\ntype = "v6e"\ntopology = "2x2"\n'}, "TPU"),
         ({"task.toml": '[environment]\nos = "Windows"\n'}, "only Linux"),
+        ({"task.toml": '[agent]\nuser = "agent"\n'}, "only root"),
         (
             {"task.toml": '[[verifier.collect]]\ncommand = "true"\nuser = "grader"\n'},
             "collect hooks with their own users",
@@ -612,10 +617,11 @@ def test_schema_1_4_runs_the_agent_offline_and_a_separate_verifier_online(tmp_pa
 
     lowered = lower(write_package(tmp_path, "package", files))
 
-    assert lowered.task.environment_requirements.network == NetworkPolicy.DENY
+    assert "network" not in lowered.task.environment_requirements.capabilities
+    assert lowered.episode.network == NetworkPolicy.DENY
     placement = lowered.task.grader.placement
     assert isinstance(placement, GraderMachine)
-    assert placement.environment.network == NetworkPolicy.ALLOW
+    assert "network" in placement.environment.capabilities
 
 
 @pytest.mark.parametrize(
@@ -667,10 +673,7 @@ def test_job_settings_replace_the_package_timeouts_and_storage(tmp_path):
     # The package's own 300-second verifier limit no longer caps its test script.
     grader = lowered.task.grader
     assert isinstance(grader, ScriptGrader) and grader.timeout == 600
-    assert (lowered.task.environment_requirements.storage_mb, lowered.task.environment_requirements.memory_mb) == (
-        4096,
-        2048,
-    )
+    assert (lowered.episode.storage_mb, lowered.episode.memory_mb) == (4096, 2048)
 
 
 @pytest.mark.parametrize(

@@ -124,8 +124,6 @@ def test_reasoning_gym_params_roundtrip_and_legacy_default():
         ("csv-columns", {"required": ["answer"]}),
         ("ifeval", {"constraints": [{"name": "punctuation:no_comma"}]}),
         ("reasoning-gym", {"dataset": "decimal_arithmetic"}),
-        ("cascade", {}),
-        ("litmus", {}),
         ("judge", {"references": ["reference"]}),
     ],
 )

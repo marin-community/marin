@@ -14,10 +14,9 @@ from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
-from rolloutengine.models import TASK_ROLLOUT_COLUMN, RolloutLimits, TaskRolloutSpec
+from rolloutengine.models import TASK_ROLLOUT_COLUMN, MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec
 from shellbox.machine import NetworkPolicy
-from shellbox.requirements import MachineRuntimeSpec
-from skyrlrecipe.declared import EvaluationProfile
+from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND, EvaluationProfile
 from skyrlrecipe.sampling import EvalSamplingParams
 from taskcompendium.importers.harbor.config import EnvironmentConfig, read_task_config
 from taskcompendium.importers.harbor.package import JobSettings, lower_package
@@ -101,11 +100,13 @@ def checkpoint_cohorts() -> tuple[CheckpointCohort, ...]:
 
 def _machine(environment: EnvironmentConfig, network: NetworkPolicy) -> MachineRuntimeSpec:
     return MachineRuntimeSpec(
+        backend=DAYTONA_EVAL_BACKEND,
         network=network,
         cpus=environment.cpus,
         memory_mb=environment.memory_mb,
         storage_mb=environment.storage_mb,
         gpus=0,
+        user=None,
         startup_timeout=environment.build_timeout_sec,
         cleanup_timeout=CLEANUP_TIMEOUT,
     )
@@ -136,12 +137,13 @@ def _rollout_spec(
     if cohort.verifier_timeout_cap is not None:
         timeout = min(timeout, cohort.verifier_timeout_cap)
     verifier_machine = None
-    if (verifier := grader_environment(task.grader)) is not None:
-        verifier_machine = _machine(config.verifier_environment, verifier.network or NetworkPolicy.DENY)
+    if grader_environment(task.grader) is not None:
+        verifier = config.verifier_environment
+        verifier_machine = _machine(verifier, NetworkPolicy.ALLOW if verifier.allow_internet else NetworkPolicy.DENY)
     return TaskRolloutSpec(
         task=task,
         harness=TERMINUS_HARNESS,
-        task_machine=_machine(config.environment, task.environment_requirements.network or NetworkPolicy.DENY),
+        task_machine=_machine(config.environment, lowered.episode.network),
         verifier_machine=verifier_machine,
         limits=RolloutLimits(
             max_turns=None,

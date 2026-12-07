@@ -10,12 +10,10 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 
-from shellbox.context import ShellboxContext
-from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine
+from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine, MachineFactory, MachineSpec
 from shellbox.transfer import DownloadRejected
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult, GradingFailure, Outcome
 from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
-from taskcompendium.runtime.grading import Verifier
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.submission import conversation_messages
 
@@ -43,7 +41,7 @@ from rolloutengine.models import (
     TaskRolloutSpec,
 )
 from rolloutengine.recorder import _CleanupScope, _failure_record, _Recorder, _run_harness
-from rolloutengine.validation import agent_verifier_capabilities, validate_spec
+from rolloutengine.validation import validate_spec
 
 
 class _Interrupted(Exception):
@@ -78,38 +76,38 @@ class _Attempt:
     events: _EventDelivery
     grade: GradeResult
     outputs: dict[str, bytes]
-    verify: Callable[[Verifier], Awaitable[GradeResult]] | None = None
+    verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None
     setup_seconds: float | None = None
     grading_seconds: float | None = None
     grade_source: TaskGradeSource | None = None
 
 
 class RolloutEngine:
-    """Run task attempts with a deployment context and registered harnesses.
+    """Run task attempts with registered machine factories and harnesses.
 
-    Each run supplies the model under rollout. The harness runs the turns, and
+    ``machine_factories`` is keyed by ``MachineRuntimeSpec.backend`` and ``harnesses`` by
+    ``TaskRolloutSpec.harness``; each run supplies the model under rollout. The harness runs the turns, and
     the engine grades the rollout with the task's grader. An optional observer receives progress events
     while each attempt runs.
     """
 
     def __init__(
         self,
-        machines: ShellboxContext,
+        machine_factories: Mapping[str, MachineFactory],
         harnesses: Mapping[str, Harness],
         *,
         observer: RolloutObserver | None = None,
     ):
-        self.machines = machines
+        self.machine_factories = machine_factories
         self.harnesses = harnesses
         self.observer = observer
 
     def check(self, spec: TaskRolloutSpec) -> None:
-        """Check the task, harness, and machine requirements before any machine starts."""
+        """Reject a spec before any machine starts: unknown factories or harness, or unsupported requirements."""
+        validate_spec(spec, self.machine_factories)
         if spec.harness not in self.harnesses:
             raise ValueError(f"Unknown harness: {spec.harness!r}")
-        harness = self.harnesses[spec.harness]
-        validate_spec(spec, self.machines, required_capabilities=harness.required_machine_capabilities)
-        harness.check(spec.task, spec.limits)
+        self.harnesses[spec.harness].check(spec.task, spec.limits)
 
     async def run_task(
         self,
@@ -117,7 +115,7 @@ class RolloutEngine:
         model: Model,
         *,
         rollout_id: str | None = None,
-        verify: Callable[[Verifier], Awaitable[GradeResult]] | None = None,
+        verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None,
         observer: RolloutObserver | None = None,
     ) -> GradedRollout:
         """Run and grade one attempt of ``spec`` with ``model``. Release its resources outside the attempt deadline.
@@ -128,7 +126,7 @@ class RolloutEngine:
         events go to the observer within the cleanup deadline after the attempt releases its resources, and
         ``Rollout.metrics`` counts the events that the observer did not receive. An attempt that fails raises
         ``GradedRolloutInterrupted`` with the rollout so far and its grade.
-        ``verify``, if supplied, runs the staged verifier using its own machine lifetime.
+        ``verifier``, if supplied, acquires the verifier machine from the prepared spec; the caller owns its cleanup.
         ``observer``, if supplied, receives this attempt's events in place of the engine's observer.
         """
         self.check(spec)
@@ -144,7 +142,7 @@ class RolloutEngine:
             events,
             GradeResult(Outcome.UNAVAILABLE, None, "Execution has no final grade"),
             {},
-            verify,
+            verifier,
         )
         started = time.monotonic()
         try:
@@ -210,10 +208,9 @@ class RolloutEngine:
                 task.environment_requirements,
                 spec.task_machine,
                 task.resources.all + task.resources.worker,
-                self.machines,
+                self.machine_factories,
                 attempt.cleanup,
                 resources,
-                required_capabilities=attempt.harness.required_machine_capabilities | agent_verifier_capabilities(task),
             )
         except Exception as error:
             raise _Interrupted(RolloutOperation.START) from error
@@ -261,7 +258,7 @@ class RolloutEngine:
             model_message_indices = ()
         else:
             messages = conversation.messages
-            model_message_indices = tuple(step.message_index for step in conversation.steps)
+            model_message_indices = tuple(len(step.messages) - 1 for step in conversation.steps)
         started = time.monotonic()
         failure = None
         deadline = asyncio.timeout(spec.limits.verifier_timeout)
@@ -290,10 +287,10 @@ class RolloutEngine:
                                 spec,
                                 submission,
                                 machine,
-                                self.machines,
+                                self.machine_factories,
                                 attempt.cleanup,
                                 resources,
-                                verify=attempt.verify,
+                                verifier=attempt.verifier,
                             )
         except TimeoutError as error:
             # A timeout of its own, such as a verifier machine that did not start, is an execution failure.

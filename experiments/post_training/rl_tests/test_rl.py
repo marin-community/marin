@@ -11,10 +11,8 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import click
-import fsspec
 import pytest
 import yaml
-from botocore.exceptions import NoCredentialsError
 from click.testing import CliRunner
 from finestore.rl.run_records import (
     AttemptRecord,
@@ -64,39 +62,6 @@ def test_preset_table_rejects_duplicate_names():
     table = snowball_model.SNOWBALL
     with pytest.raises(ValueError, match="Duplicate preset name 'eval-short'"):
         replace(table, presets=(*table.presets, table.by_name["eval-short"]))
-
-
-def test_preset_config_composes_from_s3_with_only_coreweave_credentials(
-    selection, cache_native_compositions, tmp_path, monkeypatch, capsys
-):
-    # The gate rebuilds main's preset in a `_preset-config` subprocess, which reads
-    # task-selection summaries from CoreWeave S3 with only CW_KEY_* credentials.
-    for name in (
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
-        "AWS_ENDPOINT_URL",
-        "AWS_REGION",
-        "AWS_DEFAULT_REGION",
-        "FSSPEC_S3",
-    ):
-        monkeypatch.setenv(name, "")
-        monkeypatch.delenv(name)
-    monkeypatch.setenv("CW_KEY_ID", "cw-key")
-    monkeypatch.setenv("CW_KEY_SECRET", "cw-secret")
-    monkeypatch.setattr(fsspec.config, "conf", {"s3": {"skip_instance_cache": True}})
-    bucket = "marin-test"
-    monkeypatch.setattr(recipe, "SELECTION_ROOT", f"s3://{bucket}/{recipe.SELECTION_PREFIX}")
-
-    def open_object(filesystem, path, mode="rb", **kwargs):
-        if (filesystem.key, filesystem.secret) != ("cw-key", "cw-secret"):
-            raise NoCredentialsError()
-        return (tmp_path / path.removeprefix("s3://").removeprefix(f"{bucket}/")).open(mode)
-
-    monkeypatch.setattr("s3fs.S3FileSystem._open", open_object)
-
-    assert snowball.main(snowball_model.SNOWBALL, argv=["_preset-config", "speed-medium"]) == 0
-    launch = json.loads(capsys.readouterr().out)
-    assert launch["run"]["id"]
 
 
 def test_snowball_plans_generation_and_training_launches(selection, tmp_path, monkeypatch):

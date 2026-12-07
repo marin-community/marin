@@ -12,7 +12,6 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from shellbox.image import TaskResource
 from verifyit.grade import InvalidTask
 from verifyit.modes.extract import extract_boxed
 from verifyit.modes.grade_math import grade_math_candidate, math_reference_choice
@@ -33,10 +32,12 @@ from verifyit.spec import (
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
+    BaseAnswerFormat,
     ConversationInput,
     EnvironmentRequirements,
     PlainText,
     ResourceGroups,
+    TaskResource,
     TaskSpec,
     TextMessage,
 )
@@ -74,6 +75,7 @@ def answer_task(
     prompt: str,
     spec: Spec,
     answer_type: AnswerType = AnswerType.TEXT,
+    answer_format: BaseAnswerFormat | None = None,
     evidence: Mapping[str, Any] | None = None,
     resources: tuple[TaskResource, ...] = (),
 ) -> TaskSpec:
@@ -87,7 +89,7 @@ def answer_task(
         environment_requirements=EnvironmentRequirements(),
         resources=ResourceGroups(verifier=package.resources),
         answer_type=answer_type,
-        answer_format=PlainText(),
+        answer_format=answer_format if answer_format is not None else PlainText(),
         grader=package.grader,
     )
 
@@ -115,10 +117,16 @@ def math_answer_task(
     answer: Any,
     evidence: Mapping[str, Any] | None = None,
     positive_symbols: tuple[str, ...] = (),
+    answer_format: BaseAnswerFormat | None = None,
+    math_override: MathType | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade a symbolic math answer; a boxed reference is unwrapped.
 
-    Positive symbols must also be stated in the public prompt.
+    Positive symbols must also be stated in the public prompt. ``Boxed()`` declares the boxed
+    answer format, matching the comparator's last-boxed-else-last-line contract when the task's
+    own text demands ``\\boxed{}``. ``math_override`` forces the comparison type when the
+    reference's own shape does not select it, so ``a and b`` grades as a set rather than a
+    scalar the parser rejects.
     """
     problem, reference = nonempty_text(prompt), nonempty_text(answer)
     if problem is None:
@@ -126,13 +134,17 @@ def math_answer_task(
     if reference is None:
         return source_defect("invalid_reference", "The reference answer must be a nonempty string")
     expected = extract_boxed(reference) or reference
-    spec = MathSpec(expected=expected, math_type=math_type(expected), positive_symbols=positive_symbols)
+    spec = MathSpec(
+        expected=expected,
+        math_type=math_override or math_type(expected),
+        positive_symbols=positive_symbols,
+    )
     try:
         # Anchored grading validates the reference value before it inspects the reply.
         grade_math_candidate(spec, "")
     except InvalidTask as error:
         return source_defect("invalid_reference", str(error))
-    return answer_task(row, prompt=problem, spec=spec, evidence=evidence)
+    return answer_task(row, prompt=problem, spec=spec, answer_format=answer_format, evidence=evidence)
 
 
 def numeric_answer_task(

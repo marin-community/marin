@@ -8,10 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config, validate_image_platform
-from shellbox.machine import MachineStartupRefused, UnsupportedMachineSpec
-
-ROOT_IMAGE_USERS = ("0", "0:0", "root", "root:root")
+from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config
 
 
 @dataclass(frozen=True)
@@ -23,6 +20,7 @@ class PreparedLocalImage:
     workdir: str
     entrypoint: tuple[str, ...]
     arguments: tuple[str, ...]
+    user: str | None
 
 
 def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -> PreparedLocalImage:
@@ -35,10 +33,9 @@ def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -
     if directory.exists() or directory.is_symlink():
         raise FileExistsError(directory)
     config = prepared_image_config(image)
-    validate_image_platform(config)
+    if config["os"] != "linux" or config["architecture"] != "amd64":
+        raise ValueError("Only Linux amd64 images are supported")
     process = config.get("config") or {}
-    if process.get("User") not in (None, "", *ROOT_IMAGE_USERS):
-        raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
     environment = {}
     for entry in process.get("Env") or ():
         name, separator, value = entry.partition("=")
@@ -55,7 +52,7 @@ def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -
             capture_output=True,
         )
     except FileNotFoundError as error:
-        raise MachineStartupRefused(
+        raise FileNotFoundError(
             f"OCI image preparation requires umoci ({umoci}); install it on the host "
             "or pass LocalMachineFactory(umoci=Path(...))"
         ) from error
@@ -69,4 +66,5 @@ def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -
         workdir=workdir,
         entrypoint=tuple(process.get("Entrypoint") or ()),
         arguments=tuple(process.get("Cmd") or ()),
+        user=process.get("User") or None,
     )

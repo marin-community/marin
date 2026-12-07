@@ -60,6 +60,25 @@ def cgroup_limits_applied(path: Path, *, cpus: int, memory_mb: int) -> bool:
         return False
 
 
+def probe_cgroup_limits(parent: Path, *, cpus: int = 1, memory_mb: int = 1024) -> bool:
+    """Create a throwaway machine cgroup and verify the kernel applied its limits.
+
+    Container scopes cannot enable domain controllers while the worker's own
+    process stays inside them (cgroup v2's no-internal-process rule), and some
+    runtimes also refuse the memory controller outright. Readback catches
+    limit writes that only logged a warning.
+    """
+    try:
+        cgroup = LocalCgroupPool(parent, max_idle=0).acquire(cpus=cpus, memory_mb=memory_mb)
+    except (OSError, UnsupportedMachineSpec) as error:
+        logger.warning("Cannot probe cgroup limits under %s: %s", parent, error)
+        return False
+    try:
+        return cgroup_limits_applied(cgroup.path, cpus=cpus, memory_mb=memory_mb)
+    finally:
+        cgroup.close_if_empty()
+
+
 def _delegation_target(current: Path) -> tuple[Path, Path | None]:
     """Return the delegation parent and the leaf group to move this worker into.
 
@@ -121,6 +140,9 @@ def delegated_cgroup_parent() -> Path | None:
         return None
     if leaf is not None:
         _move_worker_processes(current, leaf)
+    if probe_cgroup_limits(parent):
+        return parent
+    logger.warning("Cgroup delegation %s cannot enforce cpu/memory limits; using it for containment only", parent)
     return parent
 
 

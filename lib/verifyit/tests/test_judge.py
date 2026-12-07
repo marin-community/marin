@@ -853,6 +853,44 @@ def test_direct_candidate_uses_explicit_connection_and_preserves_text(fake_judge
     assert "private-test-key" not in repr(connection)
 
 
+def test_a_connection_routes_a_pinned_model_to_its_served_identity(fake_judge, monkeypatch):
+    """The connection's provider-name mapping translates a spec's pinned judge name.
+
+    A route that serves a judge under another provider identity (the relay-local
+    ``glm-5.3`` is Together's ``zai-org/GLM-5.3``) carries the translation on the
+    connection; the request names the served identity, and the reward records it.
+    """
+    for name in ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    fake_judge.replies = ["Wrong answer.\nSCORE: 0"]
+    spec = JudgeSpec(references=(REFERENCE,), model="glm-5.3", exact_gate=False)
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1",
+        "fixture-key",
+        default_model="zai-org/GLM-5.3-Flash",
+        model_routes={"glm-5.3": "zai-org/GLM-5.3"},
+    )
+    reward = grade_judge.grade_judge_candidate(spec, "The moon is made of cheese.", connection=connection)
+    assert (reward.reward, reward.status, reward.detail["model"]) == (0.0, Status.SCORED, "zai-org/GLM-5.3")
+    assert fake_judge.requests[0]["model"] == "zai-org/GLM-5.3"
+
+
+def test_a_connection_leaves_an_unmapped_pinned_model_unchanged(fake_judge, monkeypatch):
+    """An unmapped pin resolves unchanged; the request names exactly what the spec pinned."""
+    for name in ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    fake_judge.replies = ["Wrong answer.\nSCORE: 0"]
+    spec = JudgeSpec(references=(REFERENCE,), model="override/judge-70b", exact_gate=False)
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1",
+        "fixture-key",
+        model_routes={"glm-5.3": "zai-org/GLM-5.3"},
+    )
+    reward = grade_judge.grade_judge_candidate(spec, "The moon is made of cheese.", connection=connection)
+    assert reward.detail["model"] == "override/judge-70b"
+    assert fake_judge.requests[0]["model"] == "override/judge-70b"
+
+
 @pytest.mark.parametrize(
     "statuses,retry_after,budget,expected_status,expected_requests",
     [
@@ -1480,14 +1518,12 @@ def test_label_verdict_patterns_read_the_last_match(fake_judge, reply, reward, s
 
 def test_judge_reply_sends_the_conversation_and_retries_transient_failures(fake_judge, monkeypatch):
     fake_judge.http_statuses = [503, 200]
-    fake_judge.message_fields = {"reasoning_content": "Check the trace."}
     fake_judge.replies = ['{"sentence": "A.", "label": "supported"}\nAnything after the verdict.']
     monkeypatch.setattr(grade_judge.random, "uniform", lambda *_: 0)
     monkeypatch.setattr(grade_judge.time, "sleep", lambda _: None)
     spec = JudgeSpec(references=("document",), exact_gate=False, transport_attempts=3, max_completion_tokens=64)
     messages = [{"role": "system", "content": "Be strict."}, {"role": "user", "content": "Check this."}]
     reply = grade_judge.judge_reply(spec, messages)
-    assert reply.detail["response_message"]["reasoning_content"] == "Check the trace."
     assert reply.text == '{"sentence": "A.", "label": "supported"}\nAnything after the verdict.'
     assert [request["messages"] for request in fake_judge.requests] == [messages, messages]
     assert fake_judge.requests[-1]["max_completion_tokens"] == 64
@@ -1516,10 +1552,5 @@ def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fa
     fake_judge.finish_reason = fault.get("finish_reason", "stop")
     fake_judge.message_fields = {key: value for key, value in fault.items() if key == "refusal"}
     spec = JudgeSpec(references=("document",), exact_gate=False)
-    with pytest.raises(GradingInfraError) as caught:
+    with pytest.raises(GradingInfraError):
         grade_judge.judge_reply(spec, [{"role": "user", "content": "Check this."}])
-    detail = caught.value.detail
-    if "refusal" in fault:
-        assert detail["judge_response"]["choices"][0]["message"]["refusal"] == "Cannot judge"
-    else:
-        assert detail["response_message"]["content"]

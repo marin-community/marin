@@ -184,7 +184,6 @@ def test_list_peers_view_surfaces_heartbeat_backends():
     assert forwarded.kind == "worker-daemon"
     assert forwarded.worker_count == 3
     assert summary.last_contact_ms > 0
-    assert summary.last_sync_ms == 0
 
 
 def _availability_backend(backend_id: str, version: int) -> controller_pb2.Controller.BackendSummary:

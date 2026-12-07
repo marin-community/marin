@@ -187,28 +187,6 @@ def test_a_federated_job_carries_its_workspace_bundle_to_the_peer(tmp_path, log_
         assert peer_service._bundle_store.get(content_id(blob)) == blob
 
 
-def test_sync_once_records_last_sync_ms_only_after_apply(tmp_path, log_client, monkeypatch):
-    """A failed batch apply must not advance last_sync_ms; a completed sync_once does."""
-    with ExitStack() as stack:
-        parent_service, _ = _make_service(stack, "parent", tmp_path, log_client)
-        peer_service, _ = _make_service(stack, "peer", tmp_path, log_client)
-        manager = _attach_federation(parent_service, _InProcessPeerConnection(peer_service))
-
-        assert manager.peer_summaries()[0].last_sync_ms == 0
-
-        def fail_apply(*_args, **_kwargs):
-            raise RuntimeError("store write failed")
-
-        monkeypatch.setattr(manager._store, "apply_sync_batch", fail_apply)
-        with pytest.raises(RuntimeError, match="store write failed"):
-            manager.sync_once()
-        assert manager.peer_summaries()[0].last_sync_ms == 0
-
-        monkeypatch.undo()
-        manager.sync_once()
-        assert manager.peer_summaries()[0].last_sync_ms > 0
-
-
 def test_an_unreadable_bundle_delays_only_its_own_handoff(tmp_path, log_client, monkeypatch):
     """A blob read that fails (here the cross-region budget) keeps that handoff pending
     for the next pass; the rest of the batch is still delivered."""
