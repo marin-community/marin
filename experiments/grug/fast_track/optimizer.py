@@ -608,16 +608,20 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """okls kernel: recompute the inverse roots on every k-th update only (k = 1: every update, the release; kernel
     only). Changes the algorithm."""
     okls_balance: bool = False
+    """okls stability: rescale each matrix's factor pair to equal mean eigenvalues after every update (the direction
+    is invariant to that ratio, which otherwise drifts toward the eps floor; kernel only)."""
     okls_cans_delta: float | None = None
+    """okls kernel: CANS root schedule for eigenvalue ratios down to this (``okls_kernel.cans.CANS_SCHEDULES``: 1e-2 to
+    1e-6, 5 to 10 steps; None: the release's 10 steps; kernel only). Eigenvalues below it get a floored root."""
     okls_cans_gemm: str = "fp16"
     """okls kernel: ``tf32`` runs the ``okls_cans_delta`` root schedule with TF32 GEMMs instead of scaled fp16 copies."""
     okls_post: str = "none"
     """okls stage-1 variant B2: ``ns`` orthogonalizes each OKLS direction with Muon's Newton-Schulz (this config's
     ``coefficient_type`` table and ``backend_steps``; not ``aol``); kernel only."""
-    """okls kernel: CANS root schedule for eigenvalue ratios down to this (``okls_kernel.cans.CANS_SCHEDULES``: 1e-2 to
-    1e-6, 5 to 10 steps; None: the release's 10 steps; kernel only). Eigenvalues below it get a floored root."""
-    """okls stability: rescale each matrix's factor pair to equal mean eigenvalues after every update (the direction
-    is invariant to that ratio, which otherwise drifts toward the eps floor; kernel only)."""
+    okls_eps_rel: float = 0.0
+    """okls stability: take every inverse root of S + eps_rel (tr S / d) I, a ridge relative to the factor's mean
+    eigenvalue (0: the release's absolute eps only). With ``okls_eps=0`` the direction ignores the gradient scale;
+    the absolute eps floor otherwise swamps the shrinking factors (the eps 1e-7 / b2 .98 slow mode); kernel only."""
     kls_norm: str = "matrix"
     """Node kls: ``matrix`` rescales each matrix's direction to Muon's norm (MuonH's step allocation within a
     sphere); ``sphere`` keeps KL-Shampoo's own magnitudes."""
@@ -1067,7 +1071,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     learning_rate=lr, beta1=self.okls_beta1, beta2=self.okls_beta2, eps=self.okls_eps,
                     norm=self.okls_norm, impl=self.okls_impl, mm=self.okls_mm, refresh_every=self.okls_refresh_every,
                     balance=self.okls_balance, cans_delta=self.okls_cans_delta, cans_gemm=self.okls_cans_gemm,
-                    post=self.okls_post,
+                    post=self.okls_post, eps_rel=self.okls_eps_rel,
                     ns_coeffs=(tuple(_newton_schulz_coefficients(self.coefficient_type, self.backend_steps))
                                if self.okls_post == "ns" else ()),
                 )
@@ -1424,7 +1428,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     and (self.okls_impl == "kernel"
                          or (self.okls_mm == "highest" and self.okls_refresh_every == 1 and not self.okls_balance
                              and self.okls_cans_delta is None and self.okls_post == "none"
-                             and self.okls_cans_gemm == "fp16"))
+                             and self.okls_cans_gemm == "fp16" and self.okls_eps_rel == 0.0))
+                    and self.okls_eps_rel >= 0.0
                     and self.okls_cans_gemm in ("fp16", "tf32")
                     and (self.okls_cans_gemm == "fp16" or self.okls_cans_delta is not None)
                     and self.okls_post in ("none", "ns")
@@ -1432,7 +1437,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 raise ValueError(f"bad OKLS settings: beta1={self.okls_beta1} beta2={self.okls_beta2} "
                                  f"eps={self.okls_eps} norm={self.okls_norm!r} impl={self.okls_impl!r} "
                                  f"mm={self.okls_mm!r} refresh_every={self.okls_refresh_every} balance={self.okls_balance} "
-                                 f"cans_delta={self.okls_cans_delta} post={self.okls_post!r}")
+                                 f"cans_delta={self.okls_cans_delta} post={self.okls_post!r} eps_rel={self.okls_eps_rel}")
         if self.matrix_direction == "kl_shampoo":
             from experiments.grug.fast_track.kl_shampoo import KLS_NORMS
 

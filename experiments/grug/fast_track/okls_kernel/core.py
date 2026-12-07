@@ -27,6 +27,15 @@ Speed knobs (both change no math at their defaults):
   still update every step), so every root is at most k - 1 steps old and the root cost per step is 1/k on average.
   This changes the algorithm. (A rolling 1/k of the rows per step would smooth the step time, but which rows are
   fresh would then depend on how the rows are split over devices.)
+- ``eps_rel`` (stability; 0: the release): every root is taken of S + eps_rel (tr S / d) I, a ridge relative to the
+  factor's own mean eigenvalue, instead of relying on the absolute eps alone. Why: under the KL rule the factors
+  scale like |G| (S_a ~ G S_b^-1 G^T / n), so the absolute eps floor eps / (1 - b2) is a fixed fraction of the factor
+  only while the gradient scale holds still. In the speedrun the factors shrink ~20x over the first 100 steps; at
+  eps 1e-7 or 1e-5 (and at b2 .98, whose factors shrink further) the floor ends up holding 70-100% of the mean
+  eigenvalue, the preconditioner collapses to a multiple of I (median condition number 10^0.01-10^0.6 vs 10^3.3 at
+  the defaults) and OKLS degrades to normalized momentum: the "slow mode" (diagnostics okls-diag4, DECISIONS).
+  With eps = 0 and eps_rel > 0 the direction is invariant to the gradient scale, and the condition number of every
+  damped factor is at most 1 + (lambda_max / mean) / eps_rel.
 """
 
 from __future__ import annotations
@@ -79,6 +88,19 @@ def warm_start(g, eps: float, root, mm):
         out.append(add_diag(s, k + eps))
     s_a, s_b = out
     return Factors(s_a, s_b, root(s_a), root(s_b))
+
+
+def relative_ridge(root, eps_rel: float):
+    """``root`` taken of S + eps_rel (tr S / d) I (``eps_rel`` in the module docstring); ``root`` itself at 0. A zero
+    S (a matrix waiting for its first gradient, a padding row) gets no ridge and stays zero."""
+    if eps_rel == 0:
+        return root
+
+    def damped(s):
+        mean = jnp.trace(s, axis1=-2, axis2=-1) / s.shape[-1]
+        return root(add_diag(s, eps_rel * mean))
+
+    return damped
 
 
 def balance_factors(s_a, s_b):
@@ -168,7 +190,7 @@ def newton_schulz(d, coeffs, eps: float = 1e-8):
 
 
 def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: float, root, mm: str = "highest",
-                refresh_every: int = 1, balance: bool = False, ablate: tuple = ()):
+                refresh_every: int = 1, balance: bool = False, eps_rel: float = 0.0, ablate: tuple = ()):
     """(direction D, new momentum, new factors) for a batch ``g`` of shape (B, m, n); everything float32. The phases
     above in one place, with this batch's own conds (``okls_directions`` hoists them over all buckets).
 
@@ -178,6 +200,7 @@ def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: f
     if g.ndim != 3:
         raise ValueError(f"okls_update takes a (B, m, n) batch, got {g.shape}")
     g = g.astype(jnp.float32)
+    root = relative_ridge(root, eps_rel)
     if "warm" not in ablate:
         start = start_rows(g, f.s_a)
         with jax.named_scope("okls_warm"):

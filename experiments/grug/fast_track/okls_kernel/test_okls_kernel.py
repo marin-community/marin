@@ -319,8 +319,58 @@ def test_balance_skips_waiting_rows():
     assert np.all(np.asarray(f.s_a[1]) == 0) and np.all(np.asarray(f.s_b[1]) == 0)
 
 
-@pytest.mark.parametrize("refresh,balance", [(1, True), (3, False), (3, True)])
-def test_transform_conds_match_per_matrix_updates(refresh, balance):
+def test_relative_ridge_is_the_damped_root():
+    from experiments.grug.fast_track.okls_kernel import exact_inv_sqrt, relative_ridge
+
+    a = np.asarray(jax.random.normal(jax.random.key(0), (3, 7, 7)), np.float64)
+    s = a @ np.swapaxes(a, -1, -2)
+    s[2] = 0.0  # a waiting matrix: no ridge, stays zero
+    got = np.asarray(relative_ridge(exact_inv_sqrt, 0.05)(jnp.asarray(s, jnp.float32)), np.float64)
+    for i in range(2):
+        want = _inv_sqrt(s[i] + 0.05 * np.trace(s[i]) / 7 * np.eye(7))
+        np.testing.assert_allclose(got[i], want, rtol=1e-4, atol=1e-4 * np.abs(want).max())
+    assert relative_ridge(exact_inv_sqrt, 0.0) is exact_inv_sqrt
+
+
+def _shrinking_run(scale, eps, eps_rel, steps=24, rows=3, m=6, n=10):
+    """Directions of a gradient stream whose scale falls 1 -> 1e-2 over the run (as the speedrun's factors do over
+    the first ~100 steps), times ``scale``; the last step's direction and the damped root's condition number."""
+    from experiments.grug.fast_track.okls_kernel import exact_inv_sqrt
+    from experiments.grug.fast_track.okls_kernel.core import Factors, okls_update
+
+    mom, f = jnp.zeros((rows, m, n)), Factors(*(jnp.zeros((rows, d, d)) for d in (m, n, m, n)))
+    base = jax.random.normal(jax.random.key(7), (rows, m, n)) * jnp.linspace(0.3, 3.0, n)  # anisotropic columns
+    for count in range(1, steps + 1):
+        g = (base + 0.3 * jax.random.normal(jax.random.key(count), (rows, m, n))) * scale * 1e-2 ** (count / steps)
+        d, mom, f = okls_update(jnp.int32(count), g, mom, f, beta1=B1, beta2=B2, eps=eps, root=exact_inv_sqrt,
+                                eps_rel=eps_rel)
+    p = np.asarray(f.p_b, np.float64)
+    cond = np.linalg.cond(p) ** 2  # P_b = (S_b + ridge)^-1/2
+    return np.asarray(d, np.float64), np.median(cond)
+
+
+def test_relative_ridge_fixes_the_eps_slow_mode():
+    """Regression for the eps 1e-7 / b2 .98 slow mode (okls-diag4: the absolute floor eps / (1 - b2) grew to 70-100%
+    of the shrinking factors' mean eigenvalue and the preconditioner collapsed to a multiple of I). With the
+    absolute eps 1e-7, the same gradients at a 1e-6 smaller scale give a near-identity preconditioner and a
+    different direction; with ``eps_rel`` (eps = 0) the directions are identical at any scale and the damped
+    factors keep their conditioning. (Numpy float64 mirror: cond 3.7 vs 1.5, direction change 0.12.)"""
+    d_big, cond_big = _shrinking_run(1.0, 1e-7, 0.0)
+    d_small, cond_small = _shrinking_run(1e-6, 1e-7, 0.0)
+    unit = lambda d: d / np.linalg.norm(d, axis=(-2, -1), keepdims=True)  # noqa: E731  (the sphere step's view)
+    assert np.max(np.abs(unit(d_small) - unit(d_big))) > 0.05  # the release: the floor swamps the small factors
+    assert cond_small < 2.0 < cond_big  # ... and its preconditioner is ~I
+
+    r_big, rc_big = _shrinking_run(1.0, 0.0, 0.03)
+    r_small, rc_small = _shrinking_run(1e-6, 0.0, 0.03)
+    np.testing.assert_allclose(unit(r_small), unit(r_big), rtol=1e-3, atol=1e-4)
+    assert abs(rc_small / rc_big - 1) < 1e-2 and rc_big > 2.0
+    assert rc_big <= 1 + 10 / 0.03  # cond <= 1 + (lambda_max / mean) / eps_rel, lambda_max / mean <= n
+
+
+@pytest.mark.parametrize("refresh,balance,eps_rel", [(1, True, 0.0), (3, False, 0.0), (3, True, 0.0), (1, False, 0.03),
+                                                     (3, False, 0.03)])
+def test_transform_conds_match_per_matrix_updates(refresh, balance, eps_rel):
     """The transform hoists the warm-start and refresh conds over all buckets (one host sync each on GPU, not one per
     bucket); its directions equal ``core.okls_update`` run leaf by leaf with that leaf's own conds, with some
     matrices warm-starting late and roots kept between refreshes (exact roots: tight)."""
@@ -328,9 +378,11 @@ def test_transform_conds_match_per_matrix_updates(refresh, balance):
     from experiments.grug.fast_track.okls_kernel.core import Factors, okls_update
 
     params = _tree(jax.random.key(0))
-    tx = okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact", refresh_every=refresh, balance=balance)
+    tx = okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact", refresh_every=refresh, balance=balance,
+                         eps_rel=eps_rel)
     state = tx.init(params)
-    kw = dict(beta1=B1, beta2=B2, eps=EPS, root=exact_inv_sqrt, refresh_every=refresh, balance=balance)
+    kw = dict(beta1=B1, beta2=B2, eps=EPS, root=exact_inv_sqrt, refresh_every=refresh, balance=balance,
+              eps_rel=eps_rel)
 
     def zeros(x):
         rows, (m, n) = len(_matrices(x)), x.shape[-2:]

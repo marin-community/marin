@@ -317,3 +317,10 @@ def test_kernel_impl_matches_release(exact):
         _optimizer(matrix_direction="okls", okls_impl="kernel", okls_cans_gemm="tf32")  # needs okls_cans_delta
     assert _optimizer(matrix_direction="okls", okls_impl="kernel", okls_mm="tf32", okls_cans_delta=1e-4,
                       okls_cans_gemm="tf32").okls_cans_gemm == "tf32"
+    extra, suffix = okls_extras((), {"OKLS": "1", "OKLS_IMPL": "kernel", "OKLS_EPS": "0", "OKLS_EPS_REL": "0.03"})
+    assert extra[-1] == "okls_eps_rel=0.03" and suffix.endswith("-er0.03")
+    with pytest.raises(ValueError):
+        _optimizer(matrix_direction="okls", okls_eps_rel=0.03)  # kernel-only knob
+    with pytest.raises(ValueError):
+        _optimizer(matrix_direction="okls", okls_impl="kernel", okls_eps_rel=-1.0)
+    assert _optimizer(matrix_direction="okls", okls_impl="kernel", okls_eps=0.0, okls_eps_rel=0.03).okls_eps_rel == 0.03
