@@ -12,6 +12,8 @@ live in the region.
 import argparse
 import subprocess
 
+from iris.cluster.client import resolve_job_user
+
 from experiments.post_training.task_curation.full_qc import (
     REVIEWER_SERVING_GPU_TYPE,
     SAMPLE_REVIEWER_VERSION,
@@ -100,7 +102,7 @@ def main() -> None:
     completed = subprocess.run(argv)
     if completed.returncode:
         raise SystemExit(completed.returncode)
-    print(f"sample qc job submitted: /benfeuer/{args.job_name}")
+    print(f"sample qc job submitted: /{resolve_job_user()}/{args.job_name}")
 
 
 if __name__ == "__main__":
