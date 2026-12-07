@@ -761,27 +761,47 @@ def test_local_cli_rejects_backend_specific_flags() -> None:
     assert "--max-seqs" in vllm.output
 
 
-def test_local_cli_parses_the_tokenizer_pin(monkeypatch):
-    captured: dict[str, ServedModelConfig] = {}
+def test_local_cli_serves_with_the_tokenizer_pin_named_on_the_command_line(monkeypatch, tmp_path):
+    weights = tmp_path / "export"
+    weights.mkdir()
+    (weights / "config.json").write_text('{"model_type": "marin-fixture"}')
+    tokenizer_dir = _write_tool_tokenizer(tmp_path / "tokenizer")
+
+    launched: dict[str, object] = {}
 
     @contextmanager
-    def local_inference(model, _engine, **_kwargs):
-        captured["model"] = model
+    def environment(**kwargs):
+        extra_args = kwargs["extra_args"]
+        template_path = extra_args[extra_args.index("--chat-template") + 1]
+        launched["chat_template"] = Path(template_path).read_text()
+        launched["extra_args"] = extra_args
         yield SimpleNamespace(
-            model=SimpleNamespace(endpoint=SimpleNamespace(base_url="http://127.0.0.1:8000/v1")),
+            model_id=str(weights),
+            server_url="http://127.0.0.1:8000/v1",
+            metrics_url="http://127.0.0.1:8000/metrics",
+            wait_until_ready=lambda: None,
             check_alive=lambda: None,
         )
 
-    monkeypatch.setattr("marin.inference.serve_cli.local_inference", local_inference)
+    monkeypatch.setattr("marin.inference.vllm_backend.VllmEnvironment", environment)
+    monkeypatch.setattr("marin.inference.vllm_backend.vllm_launcher", lambda _config: object())
     monkeypatch.setattr(
         "marin.inference.serve_cli.time", SimpleNamespace(sleep=MagicMock(side_effect=KeyboardInterrupt))
     )
 
-    result = CliRunner().invoke(serve_main, ["local", "Qwen/Qwen3-0.6B", "--tokenizer", "org/tokenizer@pin"])
+    result = CliRunner().invoke(
+        serve_main,
+        ["local", str(weights), "--tokenizer", f"{tokenizer_dir}@tokenizer-pin"],
+    )
 
     assert result.exit_code == 0, result.output
-    assert captured["model"].tokenizer == "org/tokenizer"
-    assert captured["model"].tokenizer_revision == "pin"
+    extra_args = launched["extra_args"]
+    assert isinstance(extra_args, list)
+    assert extra_args[extra_args.index("--tokenizer") + 1] == str(tokenizer_dir)
+    assert extra_args[extra_args.index("--tokenizer-revision") + 1] == "tokenizer-pin"
+    chat_template = launched["chat_template"]
+    assert isinstance(chat_template, str)
+    assert Template(chat_template).render(messages=[{"role": "user", "content": "hello"}]) == "TOOLS: hello"
 
 
 @pytest.mark.parametrize("subcommand", ["local", "iris"])
