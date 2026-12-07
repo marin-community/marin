@@ -1,0 +1,12 @@
+id: X0311
+slug: nfkc-normalized-token-ids-for-sparse
+name: NFKC-normalized token ids for sparse bigram hash
+category: Embeddings and inputs
+summary: 'Track: speedrun Title: Use normalized token texts for bi-gram.'
+source: intake
+status: approved
+track: speedrun
+intake:
+  url: https://github.com/marin-community/marin/issues/9514#issuecomment-7492170677
+  author: daniel-monroe
+  approved_by: ClassicLarry
