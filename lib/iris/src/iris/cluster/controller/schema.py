@@ -278,6 +278,7 @@ jobs_table = Table(
     Index("idx_jobs_depth_state", text("depth"), text("state"), text("submitted_at_ms DESC")),
     Index("idx_jobs_user_state", "user_id", "state"),
     Index("idx_jobs_root_depth", "root_job_id", "depth"),
+    Index("idx_jobs_root_state", "root_job_id", "state"),
     Index("idx_jobs_depth_submitted", text("depth"), text("submitted_at_ms DESC")),
     Index("idx_jobs_name", "name"),
 )
