@@ -82,7 +82,7 @@ Evaluation can override settings for those backends.
 The launch supplies resource, network, and timeout settings under `task_machine` and
 `verifier_machine`. Image verifiers take unset CPU, memory, and disk sizes from
 `image_verifier_resources`. A machine whose environment declares
-`required_backend` takes its settings from `machine_by_backend[backend]`
+`required_backend` takes its settings from `task_machine_by_backend[backend]`
 instead of its default template, and its factory must serve that backend: the
 actor's settings come from the task's declaration, the verifier's from the
 grader's own `required_backend`. The prepared cache carries the task

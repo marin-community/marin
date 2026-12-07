@@ -314,9 +314,9 @@ def _filled_resource_defaults(settings: dict[str, Any], defaults: Mapping[str, A
 
 def _declared_backend_settings(config: Mapping[str, Any], backend: str) -> dict[str, Any]:
     """The machine settings a declared backend pins, refusing an unknown template."""
-    machine = config.get("machine_by_backend", {}).get(backend)
+    machine = config.get("task_machine_by_backend", {}).get(backend)
     if machine is None:
-        raise ValueError(f"No machine_by_backend template serves the required {backend} backend")
+        raise ValueError(f"No task_machine_by_backend template serves the required {backend} backend")
     return dict(machine)
 
 

@@ -230,7 +230,7 @@ def test_required_backend_routes_task_and_verifier_machines(tmp_path: Path):
     # The actor's declared backend selects the task machine; the verifier's settings come
     # from the grader's own declaration, overriding the verifier templates when it declares one.
     template = OmegaConf.to_container(get_default_config().environment.task_sessions, resolve=True)["task_spec"][
-        "machine_by_backend"
+        "task_machine_by_backend"
     ]["local"]
     verifier_template = OmegaConf.to_container(
         get_default_config().environment.task_sessions, resolve=True
@@ -265,5 +265,5 @@ def test_required_backend_without_a_template_is_refused(tmp_path: Path):
             )
         }
     )
-    with pytest.raises(ValueError, match="No machine_by_backend template serves the required local backend"):
-        _load(tmp_path, (local,), machine_by_backend={})
+    with pytest.raises(ValueError, match="No task_machine_by_backend template serves the required local backend"):
+        _load(tmp_path, (local,), task_machine_by_backend={})
