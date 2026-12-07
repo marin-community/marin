@@ -4,12 +4,17 @@
 """The three #105 arms compose over a selection whose SWE-rebench rows are harness-graded."""
 
 import json
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 import yaml
 from finestore.rl.strata import MembershipState, SelectionDefinition, TaskStrata
 from marin.execution.lazy import ArtifactStep, materialized_config
+from shellbox.deployment import ShellboxConfig
+from shellbox.requirements import MachineRuntimeSpec, machine_spec
+from skyrlrecipe.declared import shellbox_options
 from taskcompendium.models import (
     AnswerType,
     ConversationInput,
@@ -25,6 +30,7 @@ from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training import rl_compose
 from experiments.post_training.mochi_closure_compiler import MOCHI_CLOSURE_COMPILER_TREATMENT
+from experiments.post_training.mochi_combined_105_115 import MOCHI_COMBINED_CONTROL, MOCHI_COMBINED_TREATMENT
 from experiments.post_training.mochi_loop_judge import MOCHI_LOOP_JUDGE
 from experiments.post_training.skyrl_test_support import selection_summary
 from experiments.post_training.task_curation.selection import (
@@ -54,6 +60,28 @@ SIX_FAMILIES = {
     "reasoning_gym": 32,
     "swe_rebench": 32,
 }
+
+
+@pytest.mark.parametrize("preset", (MOCHI_COMBINED_CONTROL, MOCHI_COMBINED_TREATMENT), ids=lambda preset: preset.name)
+@pytest.mark.parametrize("family", ("math_tir", "swe_rebench"))
+def test_combined_arms_admit_tasks_that_require_explicit_backends(monkeypatch, preset, family):
+    # Admission on an amd64 worker must succeed before any resources are acquired.
+    # The previous launch supplied backend options but enabled neither factory.
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    fixtures = Path(__file__).resolve().parents[3] / "vendor/skyrl/skyrl-train/tests/fixtures/combined_105_115_families"
+    task = TaskSpec.model_validate_json((fixtures / f"{family}.json").read_text())
+    sessions = preset.recipe.config.to_skyrl()["environment"]["task_sessions"]
+    training, _ = shellbox_options(sessions)
+    backend = task.environment_requirements.required_backend
+    settings = sessions["task_spec"]
+    runtime = MachineRuntimeSpec.model_validate(
+        settings["task_machine"] if backend is None else settings["task_machine_by_backend"][backend]
+    )
+    request = machine_spec(task.environment_requirements, runtime, resources=task.resources.all + task.resources.worker)
+    machines = ShellboxConfig.model_validate(training).context()
+    # A successful check is the regression contract: the disabled factory raised
+    # UnsupportedMachineSpec for the retained math_tir row before step one.
+    assert machines.check(request) is None
 
 
 def _swe_task():

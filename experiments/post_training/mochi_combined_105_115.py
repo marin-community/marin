@@ -64,12 +64,27 @@ _COMBINED_TREATMENT_RECIPE = replace(
     config=MOCHI_LOOP_JUDGE_TREATMENT.recipe.config.merge(CLOSURE_COMPILER_PATCH, _MASKED_TIMEOUT_JUDGE),
 )
 
+_COMBINED_MACHINES = RecipePatch(
+    environment=sections.Environment(
+        task_sessions={
+            "factory_order": ["shellsim", "daytona", "local"],
+            "task_spec": {
+                # Unpinned image tasks use the same Daytona profile as rows
+                # that name that backend; SWE-rebench declares network access.
+                "task_machine": MOCHI_LOOP_JUDGE_CONTROL.recipe.config.to_skyrl()["environment"]["task_sessions"][
+                    "task_spec"
+                ]["task_machine_by_backend"]["daytona"],
+            },
+        },
+    )
+)
+
 
 def _combined(preset: Preset, name: str, recipe) -> Preset:
     return replace(
         preset,
         name=name,
-        recipe=recipe,
+        recipe=replace(recipe, config=recipe.config.merge(_COMBINED_MACHINES)),
         tasks=SELECTION_NAME,
         batch_mix=COMBINED_BATCH_MIX,
         excluded_training_families=(),
