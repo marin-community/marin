@@ -45,6 +45,11 @@ non-finite roots. Here each matrix warm-starts on its first nonzero gradient and
 - **Speed knobs.** Both are off by default.
   - `mm="bf16x3"`: the fp32 GEMMs of the factor update run as three bf16 tensor-core passes, at about fp32 accuracy.
   - `refresh_every=k`: the roots are recomputed on every k-th update only. This changes the algorithm.
+  - `mm="tf32"`: the factor-update and direction GEMMs in TF32 (fp16's mantissa).
+  - `cans_delta=δ`: a CANS schedule for eigenvalue ratios down to δ (`CANS_SCHEDULES`; 5 to 10 steps for δ = 1e-2
+    to 1e-6; the release's 10 steps cover 1e-6). Eigenvalues below δ get a floored root. `cans_gemm="tf32"` runs it
+    with TF32 GEMMs instead of scaled fp16 copies.
+- **Variant.** `post="ns"` applies Muon's Newton–Schulz to each OKLS direction (coefficients passed in).
 
 `balance=True` (off by default) is a stability option, not a speed one. D and the factor updates are exactly
 invariant under S_a → S_a / c, S_b → c S_b, and nothing pins that ratio, so one side can drift onto the absolute ε
@@ -94,9 +99,13 @@ Two benchmarks:
 | OKLS kernel (this package) | 63.9 ms | 60.5 ms |
 | + bf16x3 | 61.0 ms | 58.8 ms |
 | + bf16x3, roots every 4th update | 41.0 ms | 41.9 ms* |
-| + bf16x3, one cond per update | pending | pending |
+| + bf16x3, one cond per update | pending | 57.3 ms |
+| + bf16x3, CANS δ = 1e-4 (7 steps) | pending | 50.4 ms (49.8 in r14224) |
+| + TF32 factor/direction GEMMs, CANS δ = 1e-4 | pending | 45.9 ms |
 
-\* measured before the masking passes were removed. H100: r14053; GB200: r14100, r14054.
+\* measured before the masking passes were removed. H100: r14053; GB200: r14100, r14054, r14141, r14190, r14224.
+Each CANS step removed saves about 1.9 ms on GB200. TF32 CANS (no fp16 copies) was slower than fp16 CANS (48.3 vs
+45.9 ms).
 
 Where the bf16x3 kernel's time goes on GB200, from timing it with each part skipped (r14100):
 
