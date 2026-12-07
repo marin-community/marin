@@ -344,7 +344,16 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
     title = f"{title} · {ladder}"
     # plots on top, both legends in their own space underneath (long labels never cover curves or leave the page)
     fig = plt.figure(figsize=(14, 8.2))
-    a1 = fig.add_axes([0.065, 0.43, 0.42, 0.50]); a2 = fig.add_axes([0.565, 0.43, 0.42, 0.50])
+    a1 = fig.add_axes([0.065, 0.43, 0.42, 0.50])
+    # raw curves: one panel per scale (setting), so each scale gets its own y range (person 2026-12-06)
+    settings = list(dict.fromkeys(p[4] for p in pairs)) or [""]
+    rows = 1 if len(settings) <= 2 else 2
+    cols = -(-len(settings) // rows)
+    cw = (0.42 - 0.045 * (cols - 1)) / cols; ch = (0.50 - 0.07 * (rows - 1)) / rows
+    axes2 = {}
+    for k, st in enumerate(settings):
+        r, c = divmod(k, cols)
+        axes2[st] = fig.add_axes([0.565 + c * (cw + 0.045), 0.43 + (rows - 1 - r) * (ch + 0.07), cw, ch])
     drawn = set()  # a control shared by several pairs is drawn once, in black, under one name
     shared = {p[1] for p in pairs if sum(q[1] == p[1] for q in pairs) > 1}
     # one smoothing window for every curve on the raw panel (a longer window on the control alone would bias it early)
@@ -367,6 +376,7 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
             a1.plot(x, g, color=col, lw=2.0, label=lab)
         else:
             a1.plot([], [], color=col, label=lab)
+        a2 = axes2[setting]
         for rid, c, ls, nm in ((cand, a, "-", f"{cname}, {setting}"), (ctrl, b, "--", f"{kname}, {setting}")):
             if rid in drawn:
                 continue
@@ -410,24 +420,47 @@ def page_pairs(pdf, pairs, title, fname, by_fraction=False, ylim=None, note="", 
     h1, l1 = a1.get_legend_handles_labels()
     fig.legend(h1, l1, loc="upper left", bbox_to_anchor=(0.065, 0.33), frameon=False, fontsize=9,
                title="candidate − control", title_fontsize=9, alignment="left")
-    a2.set_xlabel(xl); a2.set_ylabel(f"train loss ({W}-step mean)")
-    a2.set_title("Raw curves (thin = candidate, thick faded = control)", loc="left")
-    # the raw panel always spans the whole run (the person's request): x = all steps of the longest run
-    lines = [ln for ln in a2.get_lines() if len(ln.get_xdata())]
-    if lines:
-        xmax = 1.0 if by_fraction else (total_steps or max(float(np.max(ln.get_xdata())) for ln in lines) * 1.01)
-        a2.set_xlim(0, xmax)
-        ys = [y for ln in lines for x, y in zip(ln.get_xdata(), ln.get_ydata()) if np.isfinite(y) and x >= 0.03 * xmax]
-        ys += [ln.get_ydata()[np.isfinite(ln.get_ydata())][-1] for ln in lines if np.isfinite(ln.get_ydata()).any()]
-        if ys:
-            a2.set_ylim(min(ys) - 0.03, max(ys) + 0.05)
-    # the raw panel's candidates have the left legend's colors; its own legend names only the controls
-    h, l = a2.get_legend_handles_labels(); seen = {}
+    # raw panels start at 10% of training (person 2026-12-06): before that the early drop sets the y range and the
+    # curves carry no information; y is fitted to what is shown, per panel
+    multi = len(axes2) > 1
+    fig.text(0.565, 0.965 if multi else 0.945, "Raw curves from 10% of training" + ("" if multi else f" · {settings[0]}"),
+             fontsize=12, weight="bold")
+    if multi:
+        fig.text(0.775, 0.375, xl, ha="center", fontsize=11)
+    h, l = [], []
+    for k, (st, a2) in enumerate(axes2.items()):
+        r, c = divmod(k, cols)
+        lines = [ln for ln in a2.get_lines() if len(ln.get_xdata())]
+        xmax = 1.0 if by_fraction else (total_steps or (max(float(np.nanmax(ln.get_xdata())) for ln in lines) * 1.01
+                                                        if lines else 1.0))
+        x0 = 0.1 * xmax
+        a2.set_xlim(x0, xmax)
+        ys = np.array([y for ln in lines for x, y in zip(ln.get_xdata(), ln.get_ydata())
+                       if np.isfinite(x) and np.isfinite(y) and x >= x0], float)
+        if len(ys):
+            lo, hi = float(ys.min()), float(ys.max()); pad = 0.05 * max(hi - lo, 0.01)
+            a2.set_ylim(lo - pad, hi + pad)
+        else:
+            a2.text(0.5, 0.5, "no run past 10% yet", transform=a2.transAxes, ha="center", va="center", fontsize=10,
+                    color=GRAY)
+        if multi:
+            a2.set_title(st, loc="left", fontsize=10, pad=3)
+        else:
+            a2.set_xlabel(xl)
+        if c == 0:
+            a2.set_ylabel(f"train loss ({W}-step mean)" if rows == 1 else "train loss", fontsize=10 if multi else None)
+        if len(axes2) > 2:
+            a2.tick_params(labelsize=8)
+        style(a2)
+        hh, ll = a2.get_legend_handles_labels(); h += hh; l += ll
+    # the raw panels' candidates have the left legend's colors; their own legend names only the controls
+    seen = {}
     for hh, ll in zip(h, l):
         if ll.endswith("(control)"):
             seen.setdefault(ll, hh)
     fig.legend(seen.values(), seen.keys(), loc="upper left", bbox_to_anchor=(0.72, 0.33), frameon=False, fontsize=9,
-               title="controls (raw panel)", title_fontsize=9, alignment="left"); style(a2)
+               title="controls (thick faded); candidates are the thin lines", title_fontsize=9,
+               alignment="left")
     if note:
         fig.text(0.01, 0.01, note, fontsize=9, color=GRAY)
     pdf.savefig(fig); fig.savefig(OUT / fname, dpi=150); plt.close(fig)
