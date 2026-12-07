@@ -41,6 +41,7 @@ from experiments.post_training.task_curation.images.build import (
 )
 
 FIXTURE_LOCK_URL = "s3://fixture/lock"
+PANDAS_LOCK = "pandas==2.2.2\n"
 
 
 @pytest.fixture
@@ -445,21 +446,19 @@ def shared_toolchain_lookup(monkeypatch):
 
 def test_frozen_lock_resolves_to_the_declared_toolchain_image(monkeypatch, shared_toolchain_lookup):
 
-    lean_lock = "# via -r /var/folders/x/tmpABC/requirements.in\npandas==2.2.2\n"
+    lean_lock = "# via -r /var/folders/x/tmpABC/requirements.in\n" + PANDAS_LOCK
     monkeypatch.setattr(shared_toolchain_lookup, "StoragePath", _fake_storage_path({FIXTURE_LOCK_URL: lean_lock}))
     monkeypatch.setattr(
         shared_toolchain_lookup,
         "declared_lock",
-        lambda environment: "pandas==2.2.2\n" if environment == LEAN_GRADER_PACKAGES else None,
+        lambda environment: PANDAS_LOCK if environment == LEAN_GRADER_PACKAGES else None,
     )
     image = difficulty_trials.declared_grader_machine_image(FIXTURE_LOCK_URL)
     assert image == image_tag(DEFAULT_REPOSITORY, identity_digest(LEAN_GRADER_PACKAGES))
 
 
-def test_unmatched_lock_keeps_the_existing_lock_built_machine(monkeypatch, shared_toolchain_lookup):
-    monkeypatch.setattr(
-        shared_toolchain_lookup, "StoragePath", _fake_storage_path({FIXTURE_LOCK_URL: "pandas==2.2.2\n"})
-    )
+def test_unmatched_lock_resolves_no_toolchain_image(monkeypatch, shared_toolchain_lookup):
+    monkeypatch.setattr(shared_toolchain_lookup, "StoragePath", _fake_storage_path({FIXTURE_LOCK_URL: PANDAS_LOCK}))
     monkeypatch.setattr(shared_toolchain_lookup, "declared_lock", lambda environment: "sympy==1.13.3\n")
     assert difficulty_trials.declared_grader_machine_image(FIXTURE_LOCK_URL) is None
 

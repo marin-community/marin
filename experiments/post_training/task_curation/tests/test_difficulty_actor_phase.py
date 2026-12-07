@@ -27,8 +27,8 @@ from experiments.post_training.task_curation.difficulty_prepared import (
 from experiments.post_training.task_curation.difficulty_trials import (
     DEFECTIVE_ACTOR_IMAGES,
     actor_phase_gap_reason,
-    pinned_registry_reference,
 )
+from experiments.post_training.task_curation.registry_images import pinned_registry_reference
 
 FULL_INDEX_PIN = (
     "ghcr.io/marin-community/rl-data-openresearcher@sha256:"
@@ -142,7 +142,7 @@ def test_registry_reference_pins_its_digest(monkeypatch):
 
     calls = []
 
-    def fake_run(command, check, capture_output, text, timeout):
+    def fake_run(command, **_kwargs):
         calls.append(command)
         return SimpleNamespace(stdout="sha256:" + "e" * 64 + "\n", returncode=0, stderr="")
 

@@ -26,18 +26,14 @@ def _registry_lookup_retryable(error: Exception) -> bool:
 def pinned_registry_reference(reference: str, authfile: str | None = None) -> str:
     """Resolve a registry tag to its immutable digest reference.
 
-    The LOCAL machine spec refuses registry images that are not pinned by
-    sha256 digest. Composed toolchain images carry content-addressed tags but
-    no digest, so the wave resolves the tag once and pins the manifest digest
-    it verified. An already-pinned reference returns unchanged.
+    Cache successful lookups by reference and authfile. Already-pinned references
+    return unchanged; transient failures receive bounded retries.
     """
     if "@sha256:" in reference:
         return reference
     command = ["skopeo", "inspect", "--format", "{{.Digest}}"]
     if authfile is not None:
         command.extend(("--authfile", authfile))
-    # The wave's skopeo rejects a bare registry reference as an unknown
-    # transport; the explicit docker:// transport parses everywhere.
     command.append(f"docker://{reference}")
 
     def lookup() -> str:
