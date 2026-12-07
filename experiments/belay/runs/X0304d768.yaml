@@ -1,0 +1,14 @@
+experiment: X0304d768
+track: competitive-d768
+runs:
+  seed0:
+    seed: 0
+    variant: AttnRes blocks of 2 layers (3/4/6/8 blocks)
+    flags:
+    - --model-set
+    - attn_res_two_layer_blocks=true
+  control:
+    seed: 0
+    variant: competitive-d768 control
+    control: true
+    shared: belay-X0281d768-seed0
