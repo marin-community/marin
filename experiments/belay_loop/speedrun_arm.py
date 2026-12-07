@@ -428,6 +428,18 @@ def check_recipe_assumptions(config) -> dict:
     return facts
 
 
+def wandb_run_id(run_id: str, sub: str, attempt: str) -> str:
+    """W&B run id of one attempt, 'bs-<run_id>-<sub>-<attempt>' within W&B's 64 characters.
+
+    The tag is cut, never the attempt: a non-gang attempt must open its own W&B run. With the old plain [:64] the long
+    tags lost the attempt stamp, so a restarted attempt reattached to the previous attempt's run and levanter refused
+    every step below that run's last step ("Cowardly refusing to log metrics"; r14007 after the 2026-12-06 outage).
+    """
+    head = re.sub(r"[^A-Za-z0-9_-]+", "-", f"bs-{run_id}-{sub}")
+    tail = re.sub(r"[^A-Za-z0-9_-]+", "-", f"-{attempt}")
+    return head[:64 - len(tail)] + tail
+
+
 def localize(config, *, sub: str, wandb_name: str, wandb_id: str, checkpoint_dir: str = "checkpoints"):
     """Point online tracking and resumable checkpoints at this arm's durable store."""
     trainer_cfg = config.trainer
@@ -986,7 +998,7 @@ def run_one(args) -> None:
     # resumes from its own checkpoints, as the pool's resume_with_env says.
     attempt = "gang" if gang else time.strftime("%m%d%H%M%S")
     run_id = os.environ.get("LOOP_RUN_ID", "local")
-    wandb_id = re.sub(r"[^A-Za-z0-9_-]+", "-", f"bs-{run_id}-{sub}-{attempt}")[:64]
+    wandb_id = wandb_run_id(run_id, sub, attempt)
     wandb_name = f"{os.environ.get('WANDB_NAME') or 'belay-wn-bs-' + run_id}-{sub}"
     out = f"{store()}/{sub}/run"
     os.environ.setdefault("MARIN_PREFIX", DATA_PREFIX)
