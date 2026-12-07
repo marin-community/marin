@@ -134,9 +134,11 @@ Two benchmarks:
 | + bf16x3, CANS δ = 1e-4 (7 steps) | pending | 50.4 ms (49.8 in r14224) |
 | + TF32 factor/direction GEMMs, CANS δ = 1e-4 | 47.5 ms (r14238) | 45.9 ms (47.65 in r14233) |
 | + TF32, CANS δ = 1e-4, roots every 2nd update (mean) | ≈41 ms (34.1 / 48.1) | ≈40.8 ms (34.5 / ~47) |
+| stable + TF32, CANS δ = 1e-4, roots every 3rd update (recommended; cycle median) | ×1.037 full step (r14358) | 38.9 ms (Muon 31.2; r14382) |
+| stable + TF32, CANS δ = 1e-4, roots every 2nd update (cycle median) | ×1.058 full step (r14339) | 41.4 ms (r14382) |
 
 \* measured before the masking passes were removed. H100: r14053; GB200: r14100, r14054, r14141, r14190, r14224.
-Each CANS step removed saves about 1.9 ms on GB200. TF32 CANS (no fp16 copies) was slower than fp16 CANS (48.3 vs
+"Cycle median": the median, over every window of k consecutive calls, of their mean (one root refresh per window); it ignores stray slow calls. Each CANS step removed saves about 1.9 ms on GB200. TF32 CANS (no fp16 copies) was slower than fp16 CANS (48.3 vs
 45.9 ms).
 
 Where the bf16x3 kernel's time goes on GB200, from timing it with each part skipped (r14100):
