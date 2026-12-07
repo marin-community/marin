@@ -216,19 +216,27 @@ def check_fused_matches_reference(shape, chunk_bytes=None) -> None:
     assert gm._intra_rack_axes(mesh)
     raw = _mesh_tree()
     spec = lambda x: P(None, "expert", "data", "model") if x.ndim == 4 else P(None, "data", "model")
+    def run(**kw):
+        tx = gm._grug_scale_with_muon(**kw)
+        with jax.set_mesh(mesh):
+            params = jax.tree.map(lambda x: jax.device_put(x, NamedSharding(mesh, spec(x))), raw)
+            upd, _ = jax.jit(tx.update)(params, tx.init(params), params)
+        return {gm._leaf_name(p): np.asarray(x) for p, x in jax.tree_util.tree_flatten_with_path(upd)[0]}
+
+    rel = lambda a, b: float(np.linalg.norm(a - b) / np.linalg.norm(b))
+    muon = run()
     for scope in gm.SPARROW_SCOPES:
-        outs = {}
-        for impl in gm.SPARROW_IMPLS:
-            tx = gm._grug_scale_with_muon(sparrow=True, sparrow_scope=scope, sparrow_impl=impl)
-            with jax.set_mesh(mesh):
-                params = jax.tree.map(lambda x: jax.device_put(x, NamedSharding(mesh, spec(x))), raw)
-                upd, _ = jax.jit(tx.update)(params, tx.init(params), params)
-            outs[impl] = {gm._leaf_name(p): np.asarray(x) for p, x in jax.tree_util.tree_flatten_with_path(upd)[0]}
+        outs = {impl: run(sparrow=True, sparrow_scope=scope, sparrow_impl=impl) for impl in gm.SPARROW_IMPLS}
         for name, ref in outs["reference"].items():
             got = outs["fused"][name]
             mode = gm.sparrow_mode(name, ref.shape, scope)
-            rel = np.linalg.norm(got - ref) / np.linalg.norm(ref)
-            assert rel < 2e-2, (shape, chunk_bytes, scope, name, mode, rel)
+            r = rel(got, ref)
+            print(f"  {scope} {name} {mode}: fused vs reference {r:.4f}, muon vs reference {rel(muon[name], ref):.4f}")
+            # bf16 Newton-Schulz: the fused pre-norm rounds the bf16 copy (the reference rounds the f32 quotient),
+            # and r14257 measured 2.0% on an expert w_up from that alone; the mesh-route test allows atol 2e-2.
+            assert r < 4e-2, (shape, chunk_bytes, scope, name, mode, r)
+            if mode == "rowspec":  # and it is Sparrow's direction, not Muon's: far closer to the reference than Muon
+                assert r < 0.5 * rel(muon[name], ref), (shape, chunk_bytes, scope, name, r, rel(muon[name], ref))
             if mode == "row":
                 np.testing.assert_array_equal(got, ref, err_msg=f"{scope} {name}")
             if mode == "rowspec":
