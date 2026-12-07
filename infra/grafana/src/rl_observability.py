@@ -321,7 +321,7 @@ FROM engine_queue GROUP BY 1 ORDER BY 1
 SELECT t, replace(replace(name, '_sum', ''), '_count', '') AS series,
        SUM(CASE WHEN name LIKE '%_sum' THEN delta_sum END)
            / NULLIF(SUM(CASE WHEN name LIKE '%_count' THEN delta_sum END), 0) AS value
-FROM engine_latency WHERE delta_sum IS NOT NULL AND (name LIKE '%_seconds_sum' OR name LIKE '%_seconds_count')
+FROM engine_latency WHERE delta_sum IS NOT NULL
 GROUP BY 1, 2 ORDER BY 1
 """.strip()
         ),
