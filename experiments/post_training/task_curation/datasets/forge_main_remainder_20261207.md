@@ -30,8 +30,19 @@ Parquet parts by SHA-256. Its own SHA-256 is
 
 The follow-up inventory contains 7,012 clean accepts. All 7,381 follow-ups
 carry confirmation evidence with at least eight solver trial entries. The
-Atlas TaskSpec schema validates 7,320 follow-ups. The other 61 preserve
-their native decision-model grader and need Atlas support for it.
+Atlas qualification input contains 7,698 tasks. The 61 native decision-model
+tasks remain in the historical inventory and were excluded from qualification.
 
-The private artifacts are staged for Atlas intake. A licensed source pin and
-Atlas qualification remain pending.
+The private OpenMDW 1.1 candidate preserves the original review-note and
+missing-evidence flags as `forge.review_notes` and `forge.missing_evidence`.
+There are 464 tasks with review notes and 147 with missing evidence, with 608
+distinct flagged tasks. The historical ledger covers the full staged cohort and
+links to the original workpieces. [Licensed GLM candidate and historical ledger](https://huggingface.co/datasets/open-athena/forge-main-remainder-candidate-20261207/tree/8b004a331386e2f2060ca169602dffe48babbb75)
+
+The initial Atlas conversion retained 6,922 tasks, including 409 with at least
+one historical flag. It recorded 775 missing environment declarations and one
+grader environment mismatch. Within-source deduplication removed zero rows.
+One sampled golden replay failed because its output directory was missing. The
+repaired candidate creates that directory in the oracle replay. A canary
+reproduced the golden reward of 1 and the no-op reward of 0. Atlas admission
+requires the full qualification run.
