@@ -2,7 +2,7 @@
   "source_id": "Marin:forge-main-remainder-20261207",
   "upstream": {
     "repository": "open-athena/forge-main-remainder-candidate-20261207",
-    "revision": "8b004a331386e2f2060ca169602dffe48babbb75",
+    "revision": "b2d85dbc6994d7500ee3386189b687f72e4fdcc3",
     "path": "tasks.parquet"
   },
   "intended_use": [
