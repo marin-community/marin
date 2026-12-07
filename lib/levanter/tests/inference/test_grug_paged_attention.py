@@ -161,11 +161,21 @@ def test_grug_tpu_paged_attention_fp32_64k():
 
 @pytest.mark.tpu
 @pytest.mark.skipif(not _tpu_v3_available(), reason="v5p or v6e Pallas configuration")
-@pytest.mark.parametrize("window,offsets", [(None, [0, 1, 2, -1]), (None, [0, 129, 130, -1]), (96, [0, 129, 130, -1])])
-def test_grug_tpu_v3_paged_attention_matches_dense(window, offsets):
+@pytest.mark.parametrize(
+    "width,window,offsets",
+    [
+        (256, None, [0, 1, 2, -1]),
+        (256, None, [0, 129, 130, -1]),
+        (256, 96, [0, 129, 130, -1]),
+        (4, 96, [0, 1, 2, -1]),
+        (32, 512, [0, 1, 2, -1]),
+        (128, 96, [0, 93, 94, -1]),
+    ],
+)
+def test_grug_tpu_v3_paged_attention_matches_dense(width, window, offsets):
     rng = np.random.default_rng(21)
     args = _PagedCase(
-        q=jnp.asarray(rng.normal(size=(256, 5, 4, 128)), jnp.bfloat16),
+        q=jnp.asarray(rng.normal(size=(width, 5, 4, 128)), jnp.bfloat16),
         kv_pages=jnp.asarray(rng.normal(size=(32, 128, 10, 128)), jnp.bfloat16),
         kv_lens=jnp.array([643, 1191, -1], jnp.int32),
         page_indices=jnp.array([rng.choice(32, 16, replace=False) for _ in range(2)] + [[-1] * 16], jnp.int32),

@@ -66,8 +66,8 @@ def ragged_paged_attention_append(
         soft_cap: Optional tanh logit cap applied before masking.
         implementation: Reference, upstream TPU, or BF16 TPU v3 attention.
             By default FP32 queries and cache use the upstream kernel on supported TPUs.
-        max_fused_append_tokens: Maximum query width for fused TPU v3 writes.
-            Zero disables fusion. None uses the device limit. Enable fusion only if
+        max_fused_append_tokens: Query width limit for fused TPU v3 writes, capped
+            by the device limit. Zero disables fusion. None uses the device limit. Enable fusion only if
             each sequence writes a contiguous suffix of its page table into private
             pages, matching its explicit write destinations. Prefix pages can be shared.
 
@@ -115,7 +115,7 @@ def ragged_paged_attention_append(
             return _fused_append(
                 q, k, v, kv_pages, *metadata, sm_scale=sm_scale, sliding_window=sliding_window, soft_cap=soft_cap
             )
-        if supports_v3 and (sliding_window is None or q.shape[0] > _TPU_QUERIES_PER_BLOCK):
+        if supports_v3:
             backend = _tpu_v3_attention
         else:
             backend = partial(_tpu_attention, compute_dtype=jnp.float32)
@@ -222,7 +222,9 @@ def _tpu_v3(
     decode = jnp.where(jnp.all((jnp.diff(cu_q_lens) == 1) | ~active), num_seqs, 0)
     pages = jnp.where((page_indices >= 0) & (page_indices < kv_pages.shape[0]), page_indices, 0)
     chip = pltpu.get_tpu_info().chip_version
-    decode_block = (512 if sliding_window is not None else 1024) if append else 2048
+    decode_block = 1024 if append else 2048
+    if sliding_window is not None and (append or q.shape[0] <= _TPU_QUERIES_PER_BLOCK):
+        decode_block = 512
     decode_compute_block = 512
     decode_cores = 1
     if append and sliding_window is None and q.shape[0] <= _WIDE_DECODE_MAX_TOKENS and q.shape[2] == 4:
@@ -327,8 +329,9 @@ def _tpu_attention(
     if compute_dtype is not None:
         kernel_q = q.astype(compute_dtype)
         kv_pages = kv_pages.astype(compute_dtype)
+    # The upstream long-context tiles can exceed scoped VMEM with FP32 KV.
+    fp32_cache = kv_pages.dtype == jnp.float32
     with jax.default_matmul_precision("highest"):
-        # The upstream long-context tiles can exceed scoped VMEM with FP32 KV.
         output = tpu_paged_attention(
             kernel_q,
             kv_pages,
@@ -339,8 +342,8 @@ def _tpu_attention(
             sm_scale=sm_scale,
             sliding_window=sliding_window,
             soft_cap=soft_cap,
-            num_queries_per_block=min(_TPU_QUERIES_PER_BLOCK, q.shape[0]),
-            num_kv_pages_per_block=min(_TPU_KV_PAGES_PER_BLOCK, page_indices.shape[1]),
+            num_queries_per_block=min(_TPU_QUERIES_PER_BLOCK, q.shape[0]) if fp32_cache else None,
+            num_kv_pages_per_block=min(_TPU_KV_PAGES_PER_BLOCK, page_indices.shape[1]) if fp32_cache else None,
         )
     valid = _query_metadata(q, kv_lens, cu_q_lens, num_seqs).valid
     return jnp.where(valid[:, None, None, None], output.astype(q.dtype), 0)
