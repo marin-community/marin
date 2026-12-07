@@ -3,10 +3,11 @@
 
 """Published campaign cohorts and runnable rebuilt releases.
 
-Each entry pins an immutable Hugging Face revision in the RL Data Atlas.
-Rebuilt TaskCompendium cohorts use ``prebuilt.import_prebuilt`` to validate and
-admit their published tasks without repeating conversion. Their qualification
-evidence and oversight levels describe the checks behind admission.
+Each entry pins an immutable release: a Hugging Face revision, or an object-store
+URL with the SHA-256 of its bytes. Rebuilt TaskCompendium cohorts use
+``prebuilt.import_prebuilt`` to validate and admit their published tasks without
+repeating conversion. Their qualification evidence and oversight levels describe
+the checks behind admission.
 
 Legacy Snowball Smartie releases remain inventory pointers: their host-local
 image locators, absent image bytes and omitted verifier material cannot be used
