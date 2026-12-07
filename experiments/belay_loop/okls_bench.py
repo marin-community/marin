@@ -100,6 +100,16 @@ def build(cell: str, rung: str, steps: int):
     return fit_hardware(config, kind), kind
 
 
+def cycle_median_ms(times: list[float], k: int) -> float:
+    """The per-update cost, robust to stray slow calls: the median over every window of k consecutive calls of their
+    mean (each window holds exactly one root refresh when roots are recomputed every k-th update), in ms."""
+    k = max(1, int(k))
+    if len(times) < k:
+        raise ValueError(f"need at least {k} timed calls, got {len(times)}")
+    windows = sorted(sum(times[i:i + k]) / k for i in range(len(times) - k + 1))
+    return 1e3 * windows[len(windows) // 2]
+
+
 def leaf_shapes(params) -> list[str]:
     import jax
 
@@ -239,7 +249,10 @@ def _bench(cell: str, rung: str, steps: int, iters: int, profile: bool, stats: b
         # the mean over whole refresh cycles: with roots every k-th update the times alternate (k = 2: refresh and
         # kept), so the median is one of the two and only the mean is the per-update cost
         out["update_ms_mean"] = 1e3 * sum(times) / len(times)
-        times.sort()
+        # r14374: a few slow calls on a GB200 host put Muon's mean at 44.5 ms against a 31.3 ms median
+        out["update_ms_cycle_median"] = cycle_median_ms(times, getattr(config.optimizer, "okls_refresh_every", 1))
+        out["update_ms_times"] = [round(1e3 * t, 3) for t in times]
+        times = sorted(times)
         out["update_ms_median"] = 1e3 * times[len(times) // 2]
         out["update_ms_min"] = 1e3 * times[0]
         t0 = time.perf_counter()
@@ -291,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({k: v for k, v in res.items() if k != "leaves"}, indent=1, default=str)[:20000], flush=True)
         results.append(res)
         key = re.sub(r"[^a-z0-9]+", "_", cell.lower()).strip("_")
-        for m in ("update_ms_mean", "update_ms_median", "update_ms_min", "update_ms_pipelined", "first_call_s"):
+        for m in ("update_ms_mean", "update_ms_cycle_median", "update_ms_median", "update_ms_min", "update_ms_pipelined", "first_call_s"):
             if m in res:
                 metrics[f"{key}_{m}"] = res[m]
         if "stats_ok" in res:

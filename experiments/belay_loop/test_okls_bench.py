@@ -5,7 +5,7 @@
 
 import pytest
 
-from experiments.belay_loop.okls_bench import cell_extras, split_cells
+from experiments.belay_loop.okls_bench import cell_extras, cycle_median_ms, split_cells
 
 
 def test_split_cells():
@@ -70,3 +70,13 @@ def test_op_kind():
     assert op_kind("loop_select_fusion_1") == "loop_select_fusion"
     assert op_kind("ncclDevKernel_AllGather_RING(ncclDevKernelArgsStorage<4096ul>)") == "ncclDevKernel_AllGather_RING"
     assert op_kind("nvjet_sm100_hss_192x128_64x6_2x1_2cta_v_bz_NNT") == "nvjet_sm100_hss_192x128_64x6_2x1_2cta_v_bz_NNT"
+
+
+def test_cycle_median_ignores_stray_slow_calls():
+    # roots every 3rd update: 2 cheap calls (34 ms) and 1 refresh (48 ms) per cycle, plus two host stalls
+    times = [0.034, 0.034, 0.048] * 10
+    times[4], times[17] = 0.400, 0.300
+    assert cycle_median_ms(times, 3) == pytest.approx((34 + 34 + 48) / 3, abs=1e-6)
+    assert cycle_median_ms([0.031] * 9 + [0.5], 1) == pytest.approx(31.0)
+    with pytest.raises(ValueError):
+        cycle_median_ms([0.03], 2)
