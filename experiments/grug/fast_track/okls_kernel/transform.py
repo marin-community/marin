@@ -40,9 +40,10 @@ from jax.sharding import PartitionSpec, reshard
 import functools as _ft
 
 from .cans import CANS_SCHEDULES, cans_inv_sqrt, cans_inv_sqrt_delta, exact_inv_sqrt
-from .core import MM_MODES, Factors, check_ablate, direction, factor_update, roots, start_rows, warm_rows
+from .core import MM_MODES, Factors, check_ablate, direction, factor_update, newton_schulz, roots, start_rows, warm_rows
 
 NORMS = ("sphere", "matrix")
+POSTS = ("none", "ns")
 ROOTS = {"cans": cans_inv_sqrt, "exact": exact_inv_sqrt}
 
 
@@ -124,20 +125,27 @@ def default_shard_axes(mesh, exclude_axes=("replica_dcn",)) -> tuple:
 
 def okls_directions(
     *, beta1: float, beta2: float, eps: float, norm: str = "sphere", root: str = "cans", mm: str = "highest",
-    refresh_every: int = 1, balance: bool = False, cans_delta: float | None = None, expert_axis: str | None = "expert", exclude_axes=("replica_dcn",),
-    ablate: tuple = (),
+    refresh_every: int = 1, balance: bool = False, cans_delta: float | None = None, post: str = "none",
+    ns_coeffs: tuple = (), expert_axis: str | None = "expert", exclude_axes=("replica_dcn",), ablate: tuple = (),
 ) -> optax.GradientTransformation:
     """OKLS directions of every leaf (2D/3D/4D); see the module docstring. ``expert_axis`` names the mesh axis that
     shards dim 1 of 4D expert banks (None: no such leaves). ``balance``: see ``core`` (off: the release).
     ``cans_delta``: CANS with the shorter schedule for eigenvalue ratios down to ``cans_delta``
-    (``cans.CANS_SCHEDULES``; None: the release's 10 steps)."""
+    (``cans.CANS_SCHEDULES``; None: the release's 10 steps). ``post="ns"``: Muon's Newton-Schulz on each OKLS
+    direction with the per-step ``ns_coeffs`` ((a, b, c), ...) (variant B2; ``core.newton_schulz``)."""
     if not (0.0 <= beta1 < 1.0 and 0.0 <= beta2 < 1.0 and eps >= 0.0 and norm in NORMS and root in ROOTS
             and mm in MM_MODES and refresh_every >= 1
-            and (cans_delta is None or (root == "cans" and cans_delta in CANS_SCHEDULES))):
+            and (cans_delta is None or (root == "cans" and cans_delta in CANS_SCHEDULES))
+            and post in POSTS and (post == "none" or len(ns_coeffs) > 0)):
         raise ValueError(f"bad OKLS settings: beta1={beta1} beta2={beta2} eps={eps} norm={norm!r} root={root!r} "
-                         f"mm={mm!r} refresh_every={refresh_every} cans_delta={cans_delta!r}")
+                         f"mm={mm!r} refresh_every={refresh_every} cans_delta={cans_delta!r} post={post!r} "
+                         f"ns_coeffs={ns_coeffs!r}")
     root_fn = ROOTS[root] if cans_delta is None else _ft.partial(cans_inv_sqrt_delta, delta=cans_delta)
     check_ablate(tuple(ablate))
+    ns = tuple(tuple(float(v) for v in c) for c in ns_coeffs) if post == "ns" else ()
+
+    def finish(d):  # the bucket's directions, rows of the device's shard
+        return newton_schulz(d, ns) if ns else d
     kw = dict(ablate=tuple(ablate))  # benchmarks only (core.okls_update)
 
     def layout(leaves, mesh):
@@ -246,7 +254,8 @@ def okls_directions(
                     mom, nest, s_a, s_b, p_a, p_b = factor_update(g, mom, f, **upd)
                     if not skip_root:
                         p_a, p_b = roots(s_a, s_b, root_fn)
-                    return direction(p_a, nest, p_b, mm, kw["ablate"]), BucketState(mom, Factors(s_a, s_b, p_a, p_b))
+                    d = finish(direction(p_a, nest, p_b, mm, kw["ablate"]))
+                    return d, BucketState(mom, Factors(s_a, s_b, p_a, p_b))
 
                 d, new_st = on_rows(full, b, g, st.momentum, f)
                 dirs.append(d)
@@ -264,7 +273,7 @@ def okls_directions(
 
                 kept = jax.lax.cond(count % refresh_every == 0, fresh_all, lambda: kept)
             for b, (mom, nest, s_a, s_b, _, _), (p_a, p_b) in zip(buckets, parts, kept, strict=True):
-                dirs.append(on_rows(lambda c, p_a, nest, p_b: direction(p_a, nest, p_b, mm, kw["ablate"]), b,
+                dirs.append(on_rows(lambda c, p_a, nest, p_b: finish(direction(p_a, nest, p_b, mm, kw["ablate"])), b,
                                     p_a, nest, p_b))
                 new_states.append(BucketState(mom, Factors(s_a, s_b, p_a, p_b)))
         out = [None] * len(leaves)
@@ -279,5 +288,5 @@ def okls_directions(
     return optax.GradientTransformation(init, update)
 
 
-__all__ = ["NORMS", "ROOTS", "Bucket", "BucketState", "OKLSKernelState", "Piece", "default_shard_axes",
+__all__ = ["NORMS", "POSTS", "ROOTS", "Bucket", "BucketState", "OKLSKernelState", "Piece", "default_shard_axes",
            "okls_directions", "plan"]

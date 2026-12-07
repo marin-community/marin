@@ -303,3 +303,10 @@ def test_kernel_impl_matches_release(exact):
     with pytest.raises(ValueError):
         _optimizer(matrix_direction="okls", okls_cans_delta=1e-4)  # kernel-only knob
     assert _optimizer(matrix_direction="okls", okls_impl="kernel", okls_cans_delta=1e-4).okls_cans_delta == 1e-4
+    extra, suffix = okls_extras((), {"OKLS": "1", "OKLS_IMPL": "kernel", "OKLS_POST": "ns"})
+    assert extra == ("matrix_direction=okls", "okls_impl=kernel", "okls_post=ns") and suffix == "-okls-kernel-ns"
+    with pytest.raises(ValueError):
+        _optimizer(matrix_direction="okls", okls_post="ns")  # kernel-only knob
+    with pytest.raises(ValueError):
+        _optimizer(matrix_direction="okls", okls_impl="kernel", okls_post="sign")
+    assert _optimizer(matrix_direction="okls", okls_impl="kernel", okls_post="ns").okls_post == "ns"

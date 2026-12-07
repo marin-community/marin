@@ -16,7 +16,11 @@ from levanter.utils.jax_utils import leaf_key_paths
 
 from experiments.grug.fast_track.adamh import scale_by_adamh, scale_by_adamh_law
 from experiments.grug.fast_track.elr_table import load_elr_table
-from experiments.grug.fast_track.grugmuon_stacked import _grug_scale_with_muon, _target_named_sharding
+from experiments.grug.fast_track.grugmuon_stacked import (
+    _grug_scale_with_muon,
+    _newton_schulz_coefficients,
+    _target_named_sharding,
+)
 
 
 def _named_scope_transform(name: str, tx: optax.GradientTransformation) -> optax.GradientTransformation:
@@ -605,6 +609,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     only). Changes the algorithm."""
     okls_balance: bool = False
     okls_cans_delta: float | None = None
+    okls_post: str = "none"
+    """okls stage-1 variant B2: ``ns`` orthogonalizes each OKLS direction with Muon's Newton-Schulz (this config's
+    ``coefficient_type`` table and ``backend_steps``; not ``aol``); kernel only."""
     """okls kernel: CANS root schedule for eigenvalue ratios down to this (``okls_kernel.cans.CANS_SCHEDULES``: 1e-2 to
     1e-6, 5 to 10 steps; None: the release's 10 steps; kernel only). Eigenvalues below it get a floored root."""
     """okls stability: rescale each matrix's factor pair to equal mean eigenvalues after every update (the direction
@@ -1057,7 +1064,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 return scale_with_okls_h(
                     learning_rate=lr, beta1=self.okls_beta1, beta2=self.okls_beta2, eps=self.okls_eps,
                     norm=self.okls_norm, impl=self.okls_impl, mm=self.okls_mm, refresh_every=self.okls_refresh_every,
-                    balance=self.okls_balance, cans_delta=self.okls_cans_delta,
+                    balance=self.okls_balance, cans_delta=self.okls_cans_delta, post=self.okls_post,
+                    ns_coeffs=(tuple(_newton_schulz_coefficients(self.coefficient_type, self.backend_steps))
+                               if self.okls_post == "ns" else ()),
                 )
             if self.matrix_direction == "kl_shampoo":
                 from experiments.grug.fast_track.kl_shampoo import scale_with_kl_shampoo_h
@@ -1411,10 +1420,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     and self.okls_refresh_every >= 1
                     and (self.okls_impl == "kernel"
                          or (self.okls_mm == "highest" and self.okls_refresh_every == 1 and not self.okls_balance
-                             and self.okls_cans_delta is None))):
+                             and self.okls_cans_delta is None and self.okls_post == "none"))
+                    and self.okls_post in ("none", "ns")
+                    and not (self.okls_post == "ns" and self.coefficient_type == "aol")):
                 raise ValueError(f"bad OKLS settings: beta1={self.okls_beta1} beta2={self.okls_beta2} "
                                  f"eps={self.okls_eps} norm={self.okls_norm!r} impl={self.okls_impl!r} "
-                                 f"mm={self.okls_mm!r} refresh_every={self.okls_refresh_every} balance={self.okls_balance}")
+                                 f"mm={self.okls_mm!r} refresh_every={self.okls_refresh_every} balance={self.okls_balance} "
+                                 f"cans_delta={self.okls_cans_delta} post={self.okls_post!r}")
         if self.matrix_direction == "kl_shampoo":
             from experiments.grug.fast_track.kl_shampoo import KLS_NORMS
 

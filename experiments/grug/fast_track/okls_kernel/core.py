@@ -153,6 +153,18 @@ def direction(p_a, nest, p_b, mm: str = "highest", ablate: tuple = ()):
         return dot(dot(p_a, nest), p_b)
 
 
+def newton_schulz(d, coeffs, eps: float = 1e-8):
+    """Muon's orthogonalization of a batch of wide matrices (m <= n): Frobenius start, then per (a, b, c) step
+    X <- a X + (b A + c A^2) X with A = X X^T, in bf16 (as Muon). ``okls_directions(post="ns")`` applies it to the OKLS
+    direction (the stage-1 variant B2: OKLS's preconditioned momentum, orthogonalized). Zero rows stay zero."""
+    x = d.astype(jnp.bfloat16)
+    x = x / (jnp.sqrt(jnp.sum(jnp.square(x.astype(jnp.float32)), axis=(-2, -1), keepdims=True)) + eps).astype(x.dtype)
+    for a, b, c in coeffs:
+        gram = jnp.matmul(x, t(x))
+        x = a * x + jnp.matmul(b * gram + c * jnp.matmul(gram, gram), x)
+    return x.astype(jnp.float32)
+
+
 def okls_update(count, g, mom, f: Factors, *, beta1: float, beta2: float, eps: float, root, mm: str = "highest",
                 refresh_every: int = 1, balance: bool = False, ablate: tuple = ()):
     """(direction D, new momentum, new factors) for a batch ``g`` of shape (B, m, n); everything float32. The phases
@@ -186,4 +198,5 @@ def check_ablate(ablate):
 
 
 __all__ = ["ABLATIONS", "MM_MODES", "Factors", "add_diag", "balance_factors", "check_ablate", "direction",
+           "newton_schulz",
            "factor_update", "roots", "start_rows", "warm_rows", "matmul_fn", "okls_update", "warm_start"]

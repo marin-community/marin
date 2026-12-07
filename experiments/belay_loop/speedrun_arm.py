@@ -1738,7 +1738,7 @@ OKLS_ENV = "OKLS"
 KL-Shampoo (``matrix_direction=okls``); ``OKLS_BETA1``, ``OKLS_BETA2``, ``OKLS_EPS`` and ``OKLS_NORM`` set its knobs
 (unset: the release defaults); ``OKLS_IMPL=kernel``, ``OKLS_MM`` and ``OKLS_REFRESH`` select the batched kernel and its
 speed knobs (okls stage-1 step 1); ``OKLS_BALANCE=1`` the factor-scale gauge fix and ``OKLS_CANS_DELTA`` the shorter
-root schedule (kernel only). Unset OKLS adds
+root schedule, ``OKLS_POST=ns`` Muon's Newton-Schulz on the OKLS direction (variant B2) (kernel only). Unset OKLS adds
 nothing."""
 
 
@@ -1755,7 +1755,7 @@ def okls_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...], str]
              ("OKLS_EPS", "okls_eps", float, "e"), ("OKLS_NORM", "okls_norm", str, ""),
              ("OKLS_IMPL", "okls_impl", str, ""), ("OKLS_MM", "okls_mm", str, ""),
              ("OKLS_REFRESH", "okls_refresh_every", int, "k"), ("OKLS_BALANCE", "okls_balance", _flag, "bal"),
-             ("OKLS_CANS_DELTA", "okls_cans_delta", float, "cd"))
+             ("OKLS_CANS_DELTA", "okls_cans_delta", float, "cd"), ("OKLS_POST", "okls_post", str, ""))
     if not env.get(OKLS_ENV):
         if any(env.get(k) for k, *_ in knobs):
             raise ValueError("OKLS_* knobs need OKLS=1")

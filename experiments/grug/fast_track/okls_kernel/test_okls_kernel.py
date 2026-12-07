@@ -413,3 +413,34 @@ def test_cans_delta_in_the_transform():
         okls_directions(beta1=B1, beta2=B2, eps=EPS, cans_delta=3e-4)  # no such schedule
     with pytest.raises(ValueError):
         okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact", cans_delta=1e-4)
+
+
+QUINTIC = ((3.4445, -4.7750, 2.0315),) * 5
+
+
+def test_post_ns_orthogonalizes_the_okls_direction():
+    """``post="ns"`` (variant B2) returns Muon's Newton-Schulz of the OKLS direction: same as applying
+    ``core.newton_schulz`` (wide orientation) to the plain directions, with singular values near 1."""
+    from experiments.grug.fast_track.okls_kernel import okls_directions
+    from experiments.grug.fast_track.okls_kernel.core import newton_schulz
+
+    params = _tree(jax.random.key(0))
+    plain = okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact")
+    post = okls_directions(beta1=B1, beta2=B2, eps=EPS, root="exact", post="ns", ns_coeffs=QUINTIC)
+    sp, sq = plain.init(params), post.init(params)
+    for step in range(2):
+        grads = jax.tree.map(lambda p: jax.random.normal(jax.random.key(90 + step), p.shape), params)
+        a, sp = jax.jit(plain.update)(grads, sp, params)
+        b, sq = jax.jit(post.update)(grads, sq, params)
+    for k in params:
+        d = jnp.asarray(_matrices(a[k]), jnp.float32)
+        tall = d.shape[-2] > d.shape[-1]
+        wide = jnp.swapaxes(d, -1, -2) if tall else d
+        want = np.asarray(newton_schulz(wide, QUINTIC), np.float64)
+        want = np.swapaxes(want, -1, -2) if tall else want
+        got = _matrices(b[k])
+        np.testing.assert_allclose(got, want, rtol=2e-2, atol=2e-2 * np.abs(want).max(), err_msg=k)
+        sv = np.linalg.svd(got, compute_uv=False)
+        assert sv.max() < 1.3 and np.median(sv) > 0.6, (k, sv.min(), sv.max())
+    with pytest.raises(ValueError):
+        okls_directions(beta1=B1, beta2=B2, eps=EPS, post="ns")  # needs coefficients
