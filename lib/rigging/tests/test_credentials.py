@@ -10,7 +10,7 @@ from rigging.auth import (
     CF_ACCESS_CLIENT_ID_HEADER,
     CF_ACCESS_CLIENT_SECRET_ENV,
     CF_ACCESS_CLIENT_SECRET_HEADER,
-    CF_ACCESS_JWT_ASSERTION_HEADER,
+    CF_ACCESS_TOKEN_HEADER,
     MARIN_DESKTOP_OAUTH_CLIENT,
     BearerTokenInjector,
     CfAccessServiceTokenInjector,
@@ -153,4 +153,4 @@ def test_cf_access_credentials_fall_back_to_cloudflared_token(monkeypatch):
     assert len(chain) == 1 and isinstance(chain[0], CfAccessTokenInjector)
 
     static_cf = ClientCredentials(cf_access_provider=StaticTokenProvider("cf.jwt.tok"))
-    assert static_cf.headers() == {CF_ACCESS_JWT_ASSERTION_HEADER: "cf.jwt.tok"}
+    assert static_cf.headers() == {CF_ACCESS_TOKEN_HEADER: "cf.jwt.tok"}

@@ -118,6 +118,9 @@ CF_ACCESS_CLIENT_ID_ENV = "CF_ACCESS_CLIENT_ID"
 CF_ACCESS_CLIENT_SECRET_ENV = "CF_ACCESS_CLIENT_SECRET"
 CF_ACCESS_CLIENT_ID_HEADER = "cf-access-client-id"
 CF_ACCESS_CLIENT_SECRET_HEADER = "cf-access-client-secret"
+# Client-facing header accepted by Cloudflare Access edge for CLI JWTs.
+CF_ACCESS_TOKEN_HEADER = "cf-access-token"
+# Origin-facing header injected by Cloudflare Access after edge verification.
 CF_ACCESS_JWT_ASSERTION_HEADER = "cf-access-jwt-assertion"
 _CLOUDFLARED_TOKEN_TIMEOUT = 30.0
 
@@ -700,9 +703,9 @@ class CfAccessServiceTokenInjector:
 
 
 class CfAccessTokenInjector:
-    """Metadata interceptor attaching ``cf-access-jwt-assertion: <token>``."""
+    """Metadata interceptor attaching ``cf-access-token: <token>`` for Cloudflare Access edge."""
 
-    header: str = CF_ACCESS_JWT_ASSERTION_HEADER
+    header: str = CF_ACCESS_TOKEN_HEADER
 
     def __init__(self, provider: TokenProvider):
         self._provider = provider

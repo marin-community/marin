@@ -27,7 +27,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from rigging.auth import (
-    CF_ACCESS_JWT_ASSERTION_HEADER,
+    CF_ACCESS_TOKEN_HEADER,
     MARIN_DESKTOP_OAUTH_CLIENT,
     BearerTokenInjector,
     CfAccessServiceTokenInjector,
@@ -53,7 +53,7 @@ class ClientCredentials:
     Bundles the app-auth provider (attached on ``Authorization``) and the edge
     auth material: IAP (``Proxy-Authorization``) or Cloudflare Access (service
     token headers ``cf-access-client-id`` / ``cf-access-client-secret`` or user
-    assertion ``cf-access-jwt-assertion``). Passing all as one value keeps a
+    edge token ``cf-access-token``). Passing all as one value keeps a
     call site from attaching one and forgetting the edge credential.
     """
 
@@ -94,7 +94,7 @@ class ClientCredentials:
         if self.cf_access_provider is not None:
             cf_token = self.cf_access_provider.get_token()
             if cf_token:
-                result[CF_ACCESS_JWT_ASSERTION_HEADER] = cf_token
+                result[CF_ACCESS_TOKEN_HEADER] = cf_token
         return result
 
 

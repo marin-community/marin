@@ -637,7 +637,12 @@ impl CfAccessVerifier {
         let certs_url = format!("{issuer}/cdn-cgi/access/certs");
         let normalized_domains = allowed_domains
             .into_iter()
-            .map(|d| d.trim().to_ascii_lowercase().trim_start_matches('@').to_string())
+            .map(|d| {
+                d.trim()
+                    .to_ascii_lowercase()
+                    .trim_start_matches('@')
+                    .to_string()
+            })
             .filter(|d| !d.is_empty())
             .collect();
         let client = reqwest::Client::builder()

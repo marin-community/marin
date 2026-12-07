@@ -12,6 +12,7 @@ import pytest
 from cloudflare_access import (  # pyrefly: ignore[missing-import]
     IRIS_PUBLIC_HOST,
     IRIS_SERVICE_TOKENS,
+    OPENBAO_OIDC_WELL_KNOWN_PATHS,
     OPENBAO_PUBLIC_HOST,
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
@@ -341,7 +342,12 @@ def test_cloudflare_access_gating_and_policy_isolation(enable_dns_cutover: bool)
             for r in mocks.resources
             if r.typ == "cloudflare:index/zeroTrustAccessApplication:ZeroTrustAccessApplication"
         }
-        assert set(apps.keys()) == {IRIS_PUBLIC_HOST, OPENBAO_PUBLIC_HOST}
+        expected_domains = {IRIS_PUBLIC_HOST, OPENBAO_PUBLIC_HOST, *(d for _, d in OPENBAO_OIDC_WELL_KNOWN_PATHS)}
+        assert set(apps.keys()) == expected_domains
+        for _, oidc_domain in OPENBAO_OIDC_WELL_KNOWN_PATHS:
+            oidc_policies = apps[oidc_domain]["policies"]
+            assert len(oidc_policies) == 1
+            assert oidc_policies[0]["decision"] == "bypass"
 
         # OpenBao must only permit explicit operator emails (never an email domain rule).
         openbao_policies = apps[OPENBAO_PUBLIC_HOST]["policies"]

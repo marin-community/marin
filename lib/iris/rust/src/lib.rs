@@ -1220,7 +1220,13 @@ async fn native_decision(
             &format!("No endpoint '{}'", route.encoded_name),
         )));
     };
-    mapping_decision(request_method, route, mapping, identity, request_uri.query())
+    mapping_decision(
+        request_method,
+        route,
+        mapping,
+        identity,
+        request_uri.query(),
+    )
 }
 
 async fn send(

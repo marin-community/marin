@@ -16,6 +16,10 @@ import pulumi_cloudflare as cloudflare
 
 IRIS_PUBLIC_HOST = "iris.oa.dev"
 OPENBAO_PUBLIC_HOST = "openbao.oa.dev"
+OPENBAO_OIDC_WELL_KNOWN_PATHS: tuple[tuple[str, str], ...] = (
+    ("openid-config", f"{OPENBAO_PUBLIC_HOST}/v1/identity/oidc/.well-known/openid-configuration"),
+    ("jwks", f"{OPENBAO_PUBLIC_HOST}/v1/identity/oidc/.well-known/keys"),
+)
 FINELOG_PUBLIC_HOST = "finelog.oa.dev"
 LOOM_PUBLIC_HOST = "loom.oa.dev"
 
@@ -203,6 +207,28 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             ],
             opts=cf_opts,
         )
+
+        # CoreWeave WIF fetches OpenBao's OIDC discovery document and JWKS without
+        # operator SSO; narrowly bypass Access on those two read-only paths only.
+        self.openbao_oidc_bypass_apps: dict[str, cloudflare.ZeroTrustAccessApplication] = {
+            key: cloudflare.ZeroTrustAccessApplication(
+                f"access-app-openbao-oidc-{key}",
+                account_id=args.account_id,
+                name=f"OpenBao OIDC Public {key}",
+                domain=domain,
+                type="self_hosted",
+                policies=[
+                    cloudflare.ZeroTrustAccessApplicationPolicyArgs(
+                        name="Public OIDC Discovery",
+                        decision="bypass",
+                        precedence=1,
+                        includes=[cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs(everyone={})],
+                    ),
+                ],
+                opts=cf_opts,
+            )
+            for key, domain in OPENBAO_OIDC_WELL_KNOWN_PATHS
+        }
 
         self.dns_records: dict[str, cloudflare.DnsRecord] = {}
         if args.enable_dns_cutover:

@@ -20,7 +20,7 @@ from rigging.auth import (
     CF_ACCESS_CLIENT_ID_HEADER,
     CF_ACCESS_CLIENT_SECRET_ENV,
     CF_ACCESS_CLIENT_SECRET_HEADER,
-    CF_ACCESS_JWT_ASSERTION_HEADER,
+    CF_ACCESS_TOKEN_HEADER,
     BearerTokenInjector,
     CfAccessLoginRequired,
     CfAccessServiceTokenInjector,
@@ -442,7 +442,7 @@ def test_cf_access_token_provider_caches_until_refresh_margin_and_attaches_heade
     ctx = MagicMock()
     ctx.request_headers.return_value = headers
     CfAccessTokenInjector(provider).on_start_sync(ctx)
-    assert headers == {CF_ACCESS_JWT_ASSERTION_HEADER: first}
+    assert headers == {CF_ACCESS_TOKEN_HEADER: first}
 
     # Past refresh margin -> re-fetches via cloudflared.
     now_wall[0] = 1800.0
