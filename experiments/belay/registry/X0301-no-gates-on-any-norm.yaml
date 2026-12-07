@@ -4,7 +4,7 @@ name: No gates on any norm
 category: Normalization
 summary: 'Track: speedrun'
 source: intake
-status: done
+status: running
 track: speedrun
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7433651981
@@ -55,6 +55,21 @@ trials:
   steps: 3194
   baseline: belay-X0299-control 3.0262 (same commit, seed 0)
   step_time_change: +1%
+- id: t003
+  variant: all norms ungated (sublayer, embed, final)
+  rung: competitive-d512
+  protocol: equal_steps
+  batch: X0301
+  date: '2026-12-07'
+  comment_url: https://public.applets.marina.oa.dev/a/33801d46-e280-46f9-b994-2c78603cdf15/#status/X0301
+  wandb: []
+  settings:
+    sublayer_gated_norm: 'false'
+    embed_gated_norm: 'false'
+    final_gated_norm: 'false'
+  commit: 6a0d76e56b
+  priority: batch
+  note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
 potential:
   score: 6
   rationale: -0.0055 at equal time (5% faster), borderline; +0.0066 loss at equal data; ladder and MFU not run -> 6
