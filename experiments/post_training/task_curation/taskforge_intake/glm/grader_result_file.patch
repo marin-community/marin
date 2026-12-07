@@ -1,0 +1,74 @@
+--- grade.py
++++ grade.py
+@@ -234,33 +234,44 @@
+         json.dump(cohort, fh)
+     if os.path.exists(out_path):
+         os.remove(out_path)
+-    try:
+-        run_sandboxed(
+-            [
+-                sys.executable,
+-                "-S",
+-                os.path.join(RUN_DIR, "harness.py"),
+-                module_path,
+-                cohort_path,
+-                out_path,
+-            ],
+-            use_demotion,
+-            timeout=PER_COHORT_TIMEOUT,
+-        )
+-    except subprocess.TimeoutExpired:
+-        return None, "timeout"
+-    except Exception as exc:  # noqa: BLE001
+-        return None, f"sandbox error: {type(exc).__name__}: {exc}"
+-    if not os.path.exists(out_path):
+-        return None, "no output (module exited or crashed)"
+-    try:
+-        with open(out_path, "r", encoding="utf-8") as fh:
+-            payload = json.load(fh)
+-    except Exception as exc:  # noqa: BLE001
+-        return None, f"unreadable harness output: {exc}"
+-    if not payload.get("ok"):
+-        return None, payload.get("error", "candidate failed")
+-    return payload.get("result"), None
++    if use_demotion:
++        # The subprocess may write only this result file in the grader-owned run directory.
++        output_fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
++        try:
++            os.fchown(output_fd, SANDBOX_UID, SANDBOX_GID)
++        finally:
++            os.close(output_fd)
++    try:
++        try:
++            run_sandboxed(
++                [
++                    sys.executable,
++                    "-S",
++                    os.path.join(RUN_DIR, "harness.py"),
++                    module_path,
++                    cohort_path,
++                    out_path,
++                ],
++                use_demotion,
++                timeout=PER_COHORT_TIMEOUT,
++            )
++        except subprocess.TimeoutExpired:
++            return None, "timeout"
++        except Exception as exc:  # noqa: BLE001
++            return None, f"sandbox error: {type(exc).__name__}: {exc}"
++        if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
++            return None, "no output (module exited or crashed)"
++        try:
++            with open(out_path, "r", encoding="utf-8") as fh:
++                payload = json.load(fh)
++        except Exception as exc:  # noqa: BLE001
++            return None, f"unreadable harness output: {exc}"
++        if not payload.get("ok"):
++            return None, payload.get("error", "candidate failed")
++        return payload.get("result"), None
++    finally:
++        if use_demotion:
++            os.unlink(out_path)
+
+
+ # --------------------------------------------------------------------------
