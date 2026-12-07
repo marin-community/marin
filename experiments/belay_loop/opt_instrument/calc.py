@@ -112,11 +112,16 @@ def block_means(steps, vals, size: int = 10) -> tuple:
     from the finishing attempt's 10-step means (fill_blocks) against a per-step side must go by blocks: per step, the
     filled side's flat block mean against the other side's per-step losses leaves the whole batch noise in (sd ~0.078
     at d512, r14006's filled steps < 2377), which read as "TPU and H100 batches differ" on 2026-12-07 when they don't
-    (sd 0.002 past 2377)."""
+    (sd 0.002 past 2377).
+
+    Only complete blocks are kept (as many points as the fullest block): a running run's last block, or one with a
+    missing W&B row, averages fewer batches than its partner's and would put batch noise back in (r14297 logged to
+    step 4458: its 9-step last block against r14006's 10-step one raised the block sd from 0.0017 to 0.0073)."""
     acc: dict = {}
     for s, v in zip(steps, vals):
         acc.setdefault(int(s) // size, []).append(float(v))
-    ks = sorted(acc)
+    full = max((len(v) for v in acc.values()), default=0)
+    ks = [k for k in sorted(acc) if len(acc[k]) == full]
     return [k * size + size // 2 for k in ks], [float(np.mean(acc[k])) for k in ks]
 
 

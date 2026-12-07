@@ -213,3 +213,16 @@ def test_block_means_pairs_a_filled_side_without_batch_noise():
     assert bs[:2] == [5, 15] and len(bs) == 100
     blk = paired_gap(bs, bc, 1000, ks, kc, 1000, 0.0)
     assert blk["batch_matched"] and blk["sd"] < 0.002 and abs(blk["gap"] + 0.005) < 0.001
+
+
+def test_block_means_drops_incomplete_blocks():
+    """A running run's last block (r14297 logged to step 4458) or a block with a missing row holds fewer batches than
+    its partner's full block; it is dropped, not averaged."""
+    from calc import block_means
+
+    steps = [s for s in range(0, 39) if s != 13]  # block 1 lacks step 13, block 3 is partial (30..38)
+    c, m = block_means(steps, [float(s) for s in steps])
+    assert c == [5, 25] and m == [4.5, 24.5]
+    c, m = block_means(range(0, 100, 10), [1.0] * 10)  # logged every 10 steps: one point per block, all kept
+    assert len(c) == 10
+    assert block_means([], []) == ([], [])
