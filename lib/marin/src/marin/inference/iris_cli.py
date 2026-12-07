@@ -63,6 +63,7 @@ from iris.cluster.types import (
 )
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import priority_band_value
+from levanter.compat.hf_checkpoints import RepoRef
 from rigging.config_discovery import find_project_root
 from rigging.connect import capability_path, proxy_path
 from rigging.secrets import resolve_secret_spec
@@ -100,6 +101,7 @@ _GPU_WORKER_EXTRAS: tuple[str, ...] = ()
 _LEVANTER_TPU_EXTRAS = ("tpu",)
 _LEVANTER_GPU_EXTRAS = ("gpu",)
 _ENDPOINT_READY_POLL_SECONDS = 5.0
+_TOKENIZER_SPEC_USAGE = "--tokenizer {spec!r} must be 'org/tokenizer' or 'org/tokenizer@revision'."
 _BROKER_WORKER_TIMEOUT_FRACTION = 0.9
 _BROKER_LEASE_TIMEOUT_FRACTION = 0.95
 _MAX_CAPABILITY_TTL_HOURS = MAX_ENDPOINT_TOKEN_TTL_SECONDS / 3600
@@ -329,12 +331,13 @@ def _parse_tokenizer_spec(spec: str | None) -> tuple[str | None, str | None]:
     """Split ``org/tokenizer@revision`` into its source and optional pinned revision."""
     if spec is None:
         return None, None
-    source, separator, revision = spec.rpartition("@")
-    if not separator:
-        return spec, None
-    if not source or not revision:
-        raise click.ClickException(f"--tokenizer {spec!r} must be 'org/tokenizer' or 'org/tokenizer@revision'.")
-    return source, revision
+    try:
+        reference = RepoRef.from_string(spec)
+    except ValueError as error:
+        raise click.ClickException(_TOKENIZER_SPEC_USAGE.format(spec=spec)) from error
+    if not reference.model_name_or_path or reference.revision == "":
+        raise click.ClickException(_TOKENIZER_SPEC_USAGE.format(spec=spec))
+    return reference.model_name_or_path, reference.revision
 
 
 def _resolve_chat_template(spec: str | None) -> str | None:
