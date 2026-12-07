@@ -51,6 +51,7 @@ from levanter.kernels.pallas.short_conv import short_conv
 from levanter.tracker.histogram import SummaryStats
 from levanter.utils.activation import ActivationFunctionEnum
 
+from experiments.grug.fast_track.attention_sink import attention_with_lse
 from experiments.grug.fast_track.key_offset import partial_key_offset
 from experiments.grug.fast_track.qb_balancing import qb_beta_hist
 from experiments.grug.fast_track.router_metrics import (
@@ -414,6 +415,11 @@ class GrugModelConfig:
     mla_v_norm: bool = False
     """Weightless per-head RMSNorm on the MLA values, right after the ``w_uv`` up-projection (Inkling 2's
     ``use_value_norm_no_gamma``). The KDA layers are unchanged."""
+    mla_attn_sink: bool = False
+    """Inkling 2's attention sink on the MLA layers: per head, a sink logit ``s = x W_sink`` (``attn_sink``, zero-init,
+    from the output gate's input) joins each query's softmax with a zero value, scaling the head's output by
+    ``sigmoid(lse - s)``. Needs ``gpu_attention=gpu_pallas_fa4`` on GPU (``attention_sink``). The KDA layers are
+    unchanged."""
     mla_key_offset: bool = False
     """modded-nanogpt partial key offset (record #49): on the MLA layers, the first half of each head's key
     channels come from the previous token (within documents), enabling one-layer induction."""
@@ -651,6 +657,7 @@ class CausalSelfAttention(eqx.Module):
     w_v: Float[Array, "D MH"] | None  # GQA only
     w_o: Float[Array, "NH D"]
     attn_gate: Float[Array, "D N"] | None
+    attn_sink: Float[Array, "D N"] | None  # MLA only (cfg.mla_attn_sink)
     sconv_k: ShortConv | None  # SConv after the K projection ("k" in cfg.sconv_sites)
     rel_pos: InklingRelPos | None  # Inkling relative-position bias (replaces RoPE when set)
     w_dkv: Float[Array, "D L"] | None  # MLA only
@@ -685,6 +692,7 @@ class CausalSelfAttention(eqx.Module):
                 w_v=None,
                 w_o=reshard(_init_weight(k_o, (n * h, d), std), P("model", _FSDP_AXES)),
                 attn_gate=attn_gate,
+                attn_sink=reshard(jnp.zeros((d, n)), P(None, None)) if cfg.mla_attn_sink else None,
                 sconv_k=sconv_k,
                 rel_pos=InklingRelPos.init(cfg, key=k_rel) if cfg.inkling_relpos else None,
                 w_dkv=reshard(_init_weight(k_dkv, (d, kvl), std), P(_FSDP_AXES, None)),
@@ -707,6 +715,7 @@ class CausalSelfAttention(eqx.Module):
             w_v=reshard(_init_weight(k_v, (d, m * h), std), P(_FSDP_AXES, "model")),
             w_o=reshard(_init_weight(k_o, (n * h, d), std), P("model", _FSDP_AXES)),
             attn_gate=attn_gate,
+            attn_sink=None,
             sconv_k=sconv_k,
             rel_pos=InklingRelPos.init(cfg, key=k_rel) if cfg.inkling_relpos else None,
             w_dkv=None,
@@ -799,6 +808,30 @@ class CausalSelfAttention(eqx.Module):
             )
         return q, k, v
 
+    def _sink_attention(
+        self,
+        x: Float[Array, "B S D"],
+        q: jax.Array,
+        k: jax.Array,
+        v: jax.Array,
+        mask: AttentionMask | jax.Array,
+        attn_impl: str | None,
+        rel_bias: jax.Array | None,
+    ) -> jax.Array:
+        """Attention with the ``mla_attn_sink`` sink: each head's output times ``sigmoid(lse - x W_sink)``."""
+        assert self.attn_sink is not None
+        if not isinstance(mask, AttentionMask):
+            raise NotImplementedError("mla_attn_sink needs an AttentionMask")
+        attn_out, lse = attention_with_lse(q, k, v, mask, implementation=attn_impl, rel_bias=rel_bias)
+        sink_logit = jnp.einsum("bsd,dn->bsn", x, self.attn_sink).astype(jnp.float32)
+        lse = jnp.swapaxes(lse, 1, 2)
+        # Rows with no valid key (padding) output zero; their lse is undefined.
+        keep = jax.nn.sigmoid(jnp.where(jnp.isfinite(lse), lse, 0.0) - sink_logit)
+        out_spec = _partition_spec_of(attn_out)
+        if out_spec is not None:
+            keep = reshard(keep, P(*(*out_spec, None, None, None)[:3]))
+        return keep[..., None].astype(attn_out.dtype) * attn_out
+
     def _rope(self, q: jax.Array, k: jax.Array) -> tuple[jax.Array, jax.Array]:
         """RoPE on the first half of the Q/K head dim (the whole head with ``rope_full_head``)."""
         head_dim = self.cfg.inferred_head_dim
@@ -866,7 +899,10 @@ class CausalSelfAttention(eqx.Module):
         q, k = self._transform_qk(q, k, sconv_segment_ids, disable_rope)
         # GPU-only kernels; auto-select off-GPU so the model still lowers on CPU.
         attn_impl = self.cfg.gpu_attention if jax.default_backend() == "gpu" else None
-        attn_out = attention(q, k, v, mask, implementation=attn_impl, rel_bias=rel_bias)[..., :head_dim]
+        if self.attn_sink is None:
+            attn_out = attention(q, k, v, mask, implementation=attn_impl, rel_bias=rel_bias)[..., :head_dim]
+        else:
+            attn_out = self._sink_attention(x, q, k, v, mask, attn_impl, rel_bias)[..., :head_dim]
         if self.cfg.attn_xsa:
             # Exclusive Self Attention (XSA): subtract the component of yᵢ parallel to vᵢ, per head.
             # zᵢ = yᵢ - (yᵢᵀvᵢ / ‖vᵢ‖²) vᵢ.
