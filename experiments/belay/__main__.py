@@ -605,6 +605,13 @@ def prior_trials_hold(entry: dict, note: str | None, tracks: tuple[Track, ...]) 
     return "\n".join(lines)
 
 
+def missing_ladder_rungs(entry: dict, tracks: tuple[Track, ...]) -> tuple[Track, ...]:
+    """The rungs of ``tracks`` on which ``entry`` has no recorded result: a ladder idea naming an entry fills these in
+    (its other rungs are read from the entry's trials), so one finished rung never holds back the rest."""
+    done = {t.get("rung") for t in entry.get("trials") or [] if t.get("loss_delta") or t.get("delta")}
+    return tuple(track for track in tracks if track not in done)
+
+
 def request_go_ahead(idea: Idea, registry_id: str, track: Track, flags: list[str], *, dry_run: bool) -> None:
     """Escalate a Track whose launches a maintainer approves, with the exact commands at a pinned commit."""
     baseline = TRACKS[track]
@@ -672,7 +679,15 @@ def new_idea(
         else:
             runnable(idea, track)
     if registry_id is not None:
-        held = prior_trials_hold(load_entry(registry_id), idea.note, tracks)
+        entry = load_entry(registry_id)
+        held = prior_trials_hold(entry, idea.note, tracks)
+        if held is not None and ladder and (missing := missing_ladder_rungs(entry, tracks)):
+            done = ", ".join(t.value for t in tracks if t not in missing)
+            print(
+                f"{registry_id} already has results on {done}; this ladder launches the missing rungs only: "
+                f"{', '.join(t.value for t in missing)}"
+            )
+            tracks, held = missing, None
         if held is not None and source is TrackSource.RERUN:  # no Track named: the session reads what is asked
             print(f"\n{idea.body.strip()}\n\n{registry_id} already has results on {label}:\n{held}\n\n{TRACK_IN_WORDS}")
             if (idea.note or "").startswith(MAINTAINER_NOTE):

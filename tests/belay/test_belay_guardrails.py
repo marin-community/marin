@@ -29,6 +29,7 @@ from experiments.belay.__main__ import (
     idea_step,
     ladder_rungs_left,
     launch,
+    missing_ladder_rungs,
     names_entry,
     prior_trials_hold,
     remote_job_command,
@@ -276,6 +277,24 @@ def test_a_ladder_is_held_only_by_trials_on_its_own_rungs() -> None:
     assert prior_trials_hold(speedrun_win, None, (Track.SPEEDRUN,)) is not None
     on_rung = {"trials": [{"id": "t005", "rung": "competitive-d768", "delta": [-0.002]}]}
     assert prior_trials_hold(on_rung, None, rungs) is not None
+
+
+def test_a_ladder_fills_in_the_rungs_its_entry_lacks() -> None:
+    """X0291 ran only d768; a ladder idea naming it launches the other three rungs, not a duplicate d768."""
+    ladder = (Track.COMPETITIVE_D512, Track.COMPETITIVE_D768, Track.COMPETITIVE_D1024, Track.COMPETITIVE_D1280)
+    one_rung = {
+        "trials": [
+            {"id": "t001", "rung": "competitive-d768", "delta": [-0.0137]},
+            {"id": "t002", "rung": "competitive-d1024"},  # crashed, no result: still missing
+        ]
+    }
+    assert missing_ladder_rungs(one_rung, ladder) == (
+        Track.COMPETITIVE_D512,
+        Track.COMPETITIVE_D1024,
+        Track.COMPETITIVE_D1280,
+    )
+    full = {"trials": [{"id": f"t{i}", "rung": t.value, "delta": [-0.01]} for i, t in enumerate(ladder)]}
+    assert missing_ladder_rungs(full, ladder) == ()
 
 
 def test_only_ideas_in_play_are_carried() -> None:

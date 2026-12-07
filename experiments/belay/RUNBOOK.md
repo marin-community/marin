@@ -66,7 +66,9 @@ A human then decides what happens. Never work around a refusal.
      - when the approved text names that `X####`, add `--registry-id X####` in step 5, so the rungs go on its
        entry (it keeps its name and category);
      - use the settings of the trial the text names, or else of that entry's latest win;
-     - its speedrun trials do not count as "already tested"; only trials on the same rungs do.
+     - its speedrun trials do not count as "already tested"; only trials on the same rungs do. When its entry already
+       has results on some rungs, `new-idea` launches only the missing rungs onto that entry, and the ladder is
+       scored once every rung has a result; only an entry with results on all four rungs is "already tested".
    - **If the Track is `custom`**, the idea is a study (section 1c). `new-idea` needs the approval's study budget
      (a node grant and hours); without it, it refuses with the escalation to run. Register it with
      `B new-idea --idea-id <N> --name "<short name>" --category "<category>"`, then do section 1c.
