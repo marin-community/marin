@@ -159,7 +159,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
 
 
 def _contract(row: RawRow) -> TaskSpec | ImportRejection:
-    """Return the selected answer contract, or reject a malformed prompt or reference."""
+    """Return the selected answer contract or a typed rejection for the row."""
     problem, answer = row.data.get("problem"), row.data.get("answer")
     if not isinstance(problem, str) or not problem.strip() or not isinstance(answer, str) or not answer.strip():
         return source_defect("missing_prompt_or_reference", "problem and answer must be nonempty strings")
