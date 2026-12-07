@@ -20,6 +20,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -42,7 +43,12 @@ from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.environment_fidelity import missing_environment
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
 from experiments.post_training.task_curation.pipeline import download_verified
-from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceReference
+from experiments.post_training.task_curation.source import (
+    EXCLUDED_TAG,
+    CurationPipeline,
+    RlDataSource,
+    SourceReference,
+)
 
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
@@ -63,16 +69,13 @@ def read_canonical_row(row: dict) -> tuple[TaskSpec, str]:
 
 
 class CohortSource(Protocol):
-    """A published cohort's identity, location, and Parquet row decoder."""
+    """A published cohort's identity and location."""
 
     name: str
     version: str
     repo: str
     revision: str
     expected_rows: int
-
-    @property
-    def read_row(self) -> RowReader: ...
 
     @property
     def dataset(self) -> SourceReference: ...
@@ -94,11 +97,6 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
-
-    @property
-    def read_row(self) -> RowReader:
-        """A Hub cohort publishes canonical task-spec rows."""
-        return read_canonical_row
 
     @property
     def dataset(self) -> SourceReference:
@@ -126,7 +124,6 @@ class StorageCohort:
     expected_rows: int
     url: str
     sha256: str
-    read_row: RowReader
 
     @property
     def revision(self) -> str:
@@ -156,20 +153,19 @@ class StorageCohort:
 
 
 @contextmanager
-def canonical_cohort(config: CohortSource) -> Iterator[Path]:
+def canonical_cohort(config: CohortSource, read_row: RowReader = read_canonical_row) -> Iterator[Path]:
     """Yield a downloaded published cohort after validating every row.
 
-    Rows are decoded by the cohort's configured row reader, which covers publisher-specific
-    envelopes as well as plain task specs. Rows carrying data this schema never defined fail
-    validation; only their sibling-publisher explicit nulls are dropped by the schema upgrade.
-    A cohort whose size differs from the recorded count fails here: admitting it would put
-    tasks into training the published cohort never held.
+    ``read_row`` decodes the publisher's row envelope. Rows carrying data this schema never
+    defined fail validation; only their sibling-publisher explicit nulls are dropped by the
+    schema upgrade. A cohort whose size differs from the recorded count fails here: admitting
+    it would put tasks into training the published cohort never held.
     """
     with config.local_copy() as local:
         seen = set()
         for batch in pq.ParquetFile(local).iter_batches(batch_size=32):
             for row in batch.to_pylist():
-                task, _ = config.read_row(row)
+                task, _ = read_row(row)
                 if task.id in seen:
                     raise ValueError(f"Duplicate published task: {task.id}")
                 seen.add(task.id)
@@ -206,14 +202,14 @@ def import_cohort(config: CohortSource) -> Iterator[Path]:
 
 
 @dataclass(frozen=True)
-class PrebuiltImport[ConfigT: CohortSource]:
+class PrebuiltImport:
     output_path: str
-    cohort: ConfigT
+    cohort: CohortSource
     mode: SourceProcessingMode
-    read_rows: Callable[[Path, ConfigT], list[tuple[TaskSpec, str]]]
+    read_rows: Callable[[Path], list[tuple[TaskSpec, str]]]
 
 
-def _lowered_rows(local: Path, _config: PrebuiltCohort) -> list[tuple[TaskSpec, str]]:
+def _lowered_rows(local: Path) -> list[tuple[TaskSpec, str]]:
     """The lowered envelopes' tasks: each row is the task spec plus its machine shapes."""
     return [
         (LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, row["path"])
@@ -221,16 +217,11 @@ def _lowered_rows(local: Path, _config: PrebuiltCohort) -> list[tuple[TaskSpec, 
     ]
 
 
-def _canonical_rows[ConfigT: CohortSource](local: Path, config: ConfigT) -> list[tuple[TaskSpec, str]]:
-    """The canonical task specs, re-validated under the admission predicates by ``canonical_cohort``."""
-    return [config.read_row(row) for row in _table_rows(local)]
-
-
 def _table_rows(local: Path) -> list[dict]:
     return pq.read_table(local).to_pylist()
 
 
-def _publish_cohort[ConfigT: CohortSource](invocation: PrebuiltImport[ConfigT], local: Path) -> CampaignArtifact:
+def _publish_cohort(invocation: PrebuiltImport, local: Path) -> CampaignArtifact:
     """Write the admitted tasks, their normalized views, and the manifest for one import."""
     config = invocation.cohort
     destination = StoragePath(invocation.output_path)
@@ -238,7 +229,7 @@ def _publish_cohort[ConfigT: CohortSource](invocation: PrebuiltImport[ConfigT], 
     tasks_path = destination / TASKS_FILENAME
     tasks_path.upload_from(str(local))
     tasks = []
-    for task, original_path in invocation.read_rows(local, config):
+    for task, original_path in invocation.read_rows(local):
         tasks.append(normalization_columns(task.id, task.source, task, None, (), original_path))
     for view in ("normalize", "final"):
         folder = destination / view
@@ -275,18 +266,28 @@ def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptio
     return _prebuilt_artifact(source, options, import_cohort, _lowered_rows)
 
 
-def import_canonical_prebuilt(
-    source: RlDataSource[CohortSource], options: PipelineOptions
-) -> ArtifactStep[CampaignArtifact]:
-    """Read a cohort published as canonical task specs back and admit its tasks."""
-    return _prebuilt_artifact(source, options, canonical_cohort, _canonical_rows)
+def canonical_prebuilt_pipeline(read_row: RowReader = read_canonical_row) -> CurationPipeline[CohortSource]:
+    """A pipeline that reads a cohort published as canonical task specs through ``read_row``."""
+
+    def import_rows(local: Path) -> list[tuple[TaskSpec, str]]:
+        return [read_row(row) for row in _table_rows(local)]
+
+    def import_canonical_prebuilt(
+        source: RlDataSource[CohortSource], options: PipelineOptions
+    ) -> ArtifactStep[CampaignArtifact]:
+        return _prebuilt_artifact(source, options, partial(canonical_cohort, read_row=read_row), import_rows)
+
+    return import_canonical_prebuilt
 
 
-def _prebuilt_artifact[ConfigT: CohortSource](
-    source: RlDataSource[ConfigT],
+import_canonical_prebuilt = canonical_prebuilt_pipeline()
+
+
+def _prebuilt_artifact(
+    source: RlDataSource[CohortSource],
     options: PipelineOptions,
-    import_cohort_rows: Callable[[ConfigT], AbstractContextManager[Path]],
-    read_rows: Callable[[Path, ConfigT], list[tuple[TaskSpec, str]]],
+    import_cohort_rows: Callable[[CohortSource], AbstractContextManager[Path]],
+    read_rows: Callable[[Path], list[tuple[TaskSpec, str]]],
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the published cohort back and admit its tasks."""
     if EXCLUDED_TAG in source.info.tags:
@@ -296,10 +297,10 @@ def _prebuilt_artifact[ConfigT: CohortSource](
     if options.mode is SourceProcessingMode.QUICK:
         raise ValueError(f"A published cohort is imported for admission, not for a quick pass: {source.name}")
 
-    def build_config(context) -> PrebuiltImport[ConfigT]:
+    def build_config(context) -> PrebuiltImport:
         return PrebuiltImport(context.output_path, config, options.mode, read_rows)
 
-    def run(invocation: PrebuiltImport[ConfigT]) -> CampaignArtifact:
+    def run(invocation: PrebuiltImport) -> CampaignArtifact:
         with import_cohort_rows(invocation.cohort) as local:
             return _publish_cohort(invocation, local)
 

@@ -174,7 +174,7 @@ def test_a_canonical_cohort_with_a_duplicate_task_is_refused(tmp_path, monkeypat
     [
         ("lowered", [_task("a"), _task("b")], prebuilt.import_prebuilt),
         ("canonical", [_canonical_row("a"), _canonical_row("b")], prebuilt.import_canonical_prebuilt),
-        ("atlas", [_atlas_row("a"), _atlas_row("b")], prebuilt.import_canonical_prebuilt),
+        ("atlas", [_atlas_row("a"), _atlas_row("b")], prebuilt.canonical_prebuilt_pipeline(read_atlas_row)),
     ],
     ids=["lowered", "canonical", "atlas"],
 )
@@ -192,8 +192,8 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
             expected_rows=2,
             url=published.as_uri(),
             sha256=hashlib.sha256(published.read_bytes()).hexdigest(),
-            read_row=read_atlas_row,
         )
+        pipeline = prebuilt.canonical_prebuilt_pipeline(read_atlas_row)
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     else:
         monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
@@ -236,8 +236,7 @@ def test_a_direct_url_cohort_with_a_mismatched_digest_is_refused(tmp_path: Path)
         expected_rows=2,
         url=published.as_uri(),
         sha256="0" * 64,
-        read_row=read_atlas_row,
     )
     with pytest.raises(ValueError):
-        with prebuilt.canonical_cohort(cohort):
+        with prebuilt.canonical_cohort(cohort, read_atlas_row):
             pytest.fail("a mismatched digest must be refused")
