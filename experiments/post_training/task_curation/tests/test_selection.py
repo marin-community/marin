@@ -26,7 +26,7 @@ from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
-from taskcompendium.identity import canonical_sha256
+from taskcompendium.identity import canonical_sha256, stored_task_digest
 from taskcompendium.models import (
     AnswerType,
     Boxed,
@@ -737,7 +737,7 @@ def publish_failed_fixture_task(tmp_path, artifacts, baseline):
                     "attempt_id": str(index),
                     "selection": f"fixture@{baseline.version}",
                     "task_id": "second-a",
-                    "task_digest": canonical_sha256(json.loads(raw)),
+                    "task_digest": stored_task_digest(raw),
                     "phase": "task_setup",
                     "outcome": Outcome.INFRA_ERROR,
                     "setup_completed": False,

@@ -166,6 +166,10 @@ class ReleasedSource(HeldoutSource):
     admission: ReleaseAdmission | None = Field(default=None, exclude_if=lambda admission: admission is None)
 
 
+class UnknownSkipIdsError(ValueError):
+    """A skip list names task IDs absent from the selection inputs."""
+
+
 class SelectionRecipe(BaseModel):
     """An explicit source allowlist, family quotas and fixed evaluation input."""
 
@@ -742,7 +746,7 @@ def write_training(
 
     write_parquet_file(selected_records(), str(destination), schema=TASK_SCHEMA)
     if unknown_skip_ids:
-        raise ValueError(f"skip names ids that no source holds: {sorted(unknown_skip_ids)}")
+        raise UnknownSkipIdsError(f"skip names ids that no source holds: {sorted(unknown_skip_ids)}")
     family_counts = dict.fromkeys(sorted(config.recipe.family_limits), 0)
     for source, count in counts.items():
         family_counts[families[source]] += count.selected

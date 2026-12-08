@@ -154,8 +154,9 @@ The agentic preset's graph writes an `attempts.json` receipt with the snapshot's
 The extractor snapshots the run's full attempt store, including trial records from earlier retries
 at that location. The key identifies the run location and the stopped native attempt.
 
-Run `skip --selection NAME --attempts ADDRESS...` from a clean commit. Two failed
-setup or verifier attempts with no graded attempt qualify a task. Two qualifying
+Run `skip --selection NAME --attempts ADDRESS...` from a clean commit. Two attempts
+with a task-attributed setup failure or a recognized verifier error with test output
+qualify a task with no graded attempt. Two qualifying
 tasks with the same image and setup include the other tasks in that environment.
 Identical inputs reuse the published version.
 

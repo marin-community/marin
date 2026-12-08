@@ -27,6 +27,7 @@ from experiments.post_training.task_curation.selection import (
     HeldoutSource,
     PanelFormat,
     SelectionRecipe,
+    UnknownSkipIdsError,
     canonical_source_id,
     task_selection_step,
 )
@@ -183,9 +184,11 @@ def _build(
         try:
             output = run(replace(step, expected_fingerprint=step.fingerprint()), max_concurrent=1)[0]
         except RuntimeError as error:
-            message = error_chain(error)
-            if "ValueError: skip names ids that no source holds:" in message:
-                raise ValueError(message) from error
+            cause = error.__cause__
+            while cause is not None and not isinstance(cause, UnknownSkipIdsError):
+                cause = cause.__cause__
+            if cause is not None:
+                raise ValueError(error_chain(error)) from error
             raise
     return json.loads((StoragePath(output.path) / "summary.json").read_text())
 
@@ -222,12 +225,11 @@ def lock_task_set(name: str, corpora: tuple[str, ...], *, directory: Path, artif
         build = TaskSetBuild(**inputs.model_dump(), rows=rows)
     lock = TaskSetLock(version=version, definition_sha256=definition.digest, build=build)
     destination.write_text(json.dumps(lock.model_dump(mode="json"), indent=2, sort_keys=True) + "\n")
+    counts = f": {build.rows.train} training rows, {build.rows.skipped} skipped" if build else ""
+    click.echo(f"{name}@{version}{counts}")
     if build is not None and isinstance(recipe, SelectionRecipe):
-        click.echo(f"{name}@{version}: {build.rows.train} training rows, {build.rows.skipped} skipped")
         for task_id in sorted(recipe.skip.keys() - set(summary["skipped_task_ids"])):
             click.echo(f"Skip id was not sampled: {task_id}")
-    else:
-        click.echo(f"{name}@{version}")
     return lock
 
 
