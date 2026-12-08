@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import sys
 import uuid
@@ -13,13 +14,14 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import ModuleType
+from typing import overload
 
 import click
 from fray.iris_backend import FrayIrisClient
-from fray.types import Entrypoint, JobRequest, ResourceConfig, create_environment
+from fray.types import Entrypoint, JobRequest, JobTags, ResourceConfig, create_environment
 from iris.cli.connect import open_iris_client
 from iris.cluster.client.job_info import get_job_info
-from iris.cluster.types import JobName
+from iris.cluster.types import JobCategory, JobName
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import priority_band_value
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
@@ -35,6 +37,8 @@ _COORDINATOR_CPU = 4
 _COORDINATOR_MEMORY = "16GB"
 _COORDINATOR_DISK = "64GB"
 _COORDINATOR_GRAPH_ENV = "MARIN_RL_COORDINATOR_GRAPH"
+# Iris tracking category of the RL coordinator and, by inheritance, its SkyRL job.
+TRACKING_CATEGORY = JobCategory.RL
 RUN_INDEX_ENV = "MARIN_RL_RUN_INDEX"
 CONTROL_COHORT_ENV = "MARIN_RL_CONTROL_COHORT"
 CACHED_ATTEMPTS_ENV = "MARIN_RL_CACHED_ATTEMPTS"
@@ -150,6 +154,8 @@ def _coordinator_request(
     argv: tuple[str, ...],
     workspace: Path,
     env_vars: Mapping[str, str],
+    tags: JobTags,
+    description: str | None,
 ) -> tuple[str, JobRequest]:
     executions = _skyrl_executions(handles)
     selected_env = {name: env_vars[name] for name in _COORDINATOR_ENV_VARS if name in env_vars}
@@ -178,6 +184,8 @@ def _coordinator_request(
         environment=create_environment(workspace=str(workspace), env_vars=selected_env, extras=["cpu"]),
         priority=priority_band_value(route.priority),
         timeout=Duration.from_hours(route.timeout_hours),
+        tags=tags,
+        description=description,
     )
     return route.cluster_config, request
 
@@ -189,11 +197,29 @@ def submit_or_run(
     coordinator_env: Mapping[str, str],
     *,
     argv: tuple[str, ...],
+    tags: JobTags,
+    description: str | None,
+    default_category: str = TRACKING_CATEGORY,
 ) -> JobName | None:
-    """Run the graph in-job, or submit it and return the coordinator's ID."""
+    """Run the graph in-job, or submit it and return the coordinator's ID.
+
+    ``tags`` and ``description`` are the launcher's flags. The coordinator is submitted with them,
+    with ``default_category`` where no category was given; the SkyRL job it starts inherits the tags.
+
+    Run inside an Iris job, the graph runs in place and no job is submitted, so its jobs take the
+    enclosing job's tags. The coordinator re-enters this way with the launcher's own arguments, and
+    its flags are then already on the job. Any other job that passes a tag or a description is
+    refused, because nothing would carry it.
+    """
     if get_job_info() is not None:
         if _COORDINATOR_GRAPH_ENV in os.environ:
             validate_coordinator_graph(handles)
+        elif tags != JobTags() or description is not None:
+            raise click.UsageError(
+                "--tracking-category, --tracking-gh-issue and --description set the coordinator job this "
+                "launcher submits. Inside an Iris job it runs the graph in place and they would be ignored: "
+                "remove them, or launch from outside the job."
+            )
         run(*handles, max_concurrent=max_concurrent)
         return None
 
@@ -204,6 +230,8 @@ def submit_or_run(
         argv,
         workspace,
         coordinator_env,
+        dataclasses.replace(tags, category=tags.category or default_category),
+        description,
     )
     with open_iris_client(config_file=Path(cluster_config), workspace=workspace) as iris_client:
         handle = FrayIrisClient.from_iris_client(iris_client).submit(request, adopt_existing=False)
@@ -211,12 +239,41 @@ def submit_or_run(
     return JobName.from_wire(handle.job_id)
 
 
-def rl_build_options(fn: Callable[..., BuildResult]) -> Callable[..., None]:
-    """Build and validate an RL graph, then run it in or submit it to Iris."""
+@overload
+def rl_build_options(fn: Callable[..., BuildResult]) -> Callable[..., None]: ...
 
-    def runner(handles: list[ArtifactStep], max_concurrent: int) -> None:
-        # Spawn workers import the main module before registering its module spec.
-        module_name = _module_name(sys.modules[fn.__module__])
-        submit_or_run(module_name, handles, max_concurrent, os.environ, argv=tuple(sys.argv[1:]))
 
-    return build_options_with_runner(fn, runner)
+@overload
+def rl_build_options(*, tracking_category: str) -> Callable[[Callable[..., BuildResult]], Callable[..., None]]: ...
+
+
+def rl_build_options(
+    fn: Callable[..., BuildResult] | None = None, *, tracking_category: str = TRACKING_CATEGORY
+) -> Callable[..., None] | Callable[[Callable[..., BuildResult]], Callable[..., None]]:
+    """Build and validate an RL graph, then run it in or submit it to Iris.
+
+    ``tracking_category`` is the coordinator's Iris tracking category: ``rl`` by default,
+    or the launcher's own kind of work, such as ``evaluation``, when that is not RL. A
+    ``--tracking-category`` on the command line takes its place.
+    """
+
+    def decorate(f: Callable[..., BuildResult]) -> Callable[..., None]:
+        def runner(handles: list[ArtifactStep], max_concurrent: int, tags: JobTags, description: str | None) -> None:
+            # Spawn workers import the main module before registering its module spec.
+            module_name = _module_name(sys.modules[f.__module__])
+            submit_or_run(
+                module_name,
+                handles,
+                max_concurrent,
+                os.environ,
+                argv=tuple(sys.argv[1:]),
+                tags=tags,
+                description=description,
+                default_category=tracking_category,
+            )
+
+        return build_options_with_runner(f, runner)
+
+    if fn is not None:
+        return decorate(fn)
+    return decorate
