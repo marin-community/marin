@@ -40,6 +40,7 @@ from rigging.timing import Duration
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.platforms.k8s.constants import DEFAULT_SANDBOX_RUNTIME_CLASS
 from iris.cluster.platforms.k8s.coreweave_topology import TopologyMode
+from iris.cluster.secrets import validate_task_credentials
 from iris.cluster.tpu_topology import TPU_FAMILY_VARIANT_PREFIX, get_tpu_topology, tpu_variant_name
 from iris.cluster.types import (
     AUTO_DEVICE_VARIANT,
@@ -1239,6 +1240,8 @@ def validate_config(config: IrisClusterConfig) -> None:
     _validate_slice_templates(config)
     _validate_worker_settings(config)
     _validate_worker_defaults(config)
+    validate_task_credentials(config.defaults.task_env, {})
+    validate_task_credentials(config.defaults.worker.task_env, {})
     _validate_gcp_service_accounts(config)
     validate_autoscaler_config(config.defaults.autoscaler, context="config.defaults.autoscaler")
 

@@ -26,6 +26,7 @@ from iris.rpc import job_pb2
 from iris.rpc.proto_display import priority_band_value
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from rigging.config_discovery import find_project_root
+from rigging.redaction import is_credential_env_var
 from rigging.timing import Duration
 
 from marin.execution.lazy import ArtifactStep, run
@@ -162,6 +163,8 @@ def _coordinator_request(
     for execution in executions:
         for name in execution.required_env_vars:
             selected_env[name] = env_vars[name]
+    secrets = {name: value for name, value in selected_env.items() if is_credential_env_var(name, value)}
+    selected_env = {name: value for name, value in selected_env.items() if name not in secrets}
     selected_env[_COORDINATOR_GRAPH_ENV] = _COORDINATOR_GRAPH.dump_json(_coordinator_graph(handles)).decode()
     route = submission_route(executions)
     terminal = graph_handles(handles)[-1]
@@ -181,7 +184,7 @@ def _coordinator_request(
                 job_pb2.ContainerProfile.Name(route.container_profile) if route.container_profile is not None else None
             ),
         ),
-        environment=create_environment(workspace=str(workspace), env_vars=selected_env, extras=["cpu"]),
+        environment=create_environment(workspace=str(workspace), env_vars=selected_env, secrets=secrets, extras=["cpu"]),
         priority=priority_band_value(route.priority),
         timeout=Duration.from_hours(route.timeout_hours),
         tags=tags,

@@ -306,11 +306,11 @@ def test_daytona_launch_uses_the_eval_org_key_not_an_exported_daytona_key(tmp_pa
     monkeypatch.setenv("DAYTONA_API_KEY", "rl-org-key")
     monkeypatch.setenv("DAYTONA_EVAL_API_KEY", "eval-org-key")
     monkeypatch.setattr(launch_module, "_capability_origin", lambda _cluster: "https://iris.example")
-    submitted_env = []
+    submitted_secrets = []
 
     class Client:
         def submit(self, *, environment, **_kwargs):
-            submitted_env.append(environment.env_vars)
+            submitted_secrets.append(environment.secrets)
             return SimpleNamespace(job_id="/test/eval")
 
     @contextmanager
@@ -334,7 +334,7 @@ def test_daytona_launch_uses_the_eval_org_key_not_an_exported_daytona_key(tmp_pa
     result = CliRunner().invoke(cli, command)
 
     assert result.exit_code == 0, result.output
-    assert submitted_env[0]["DAYTONA_API_KEY"] == "eval-org-key"
+    assert submitted_secrets[0]["DAYTONA_API_KEY"] == "eval-org-key"
 
 
 @pytest.mark.parametrize("explicit_run_id", [True, False])

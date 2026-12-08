@@ -5,7 +5,7 @@
 
 Usage:
     iris --config cluster.yaml job run -- python train.py --epochs 10
-    iris --config cluster.yaml job run --tpu v5litepod-16 -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+    iris --config cluster.yaml job run --tpu v5litepod-16 --secret WANDB_API_KEY env:WANDB_API_KEY -- python train.py
 """
 
 import difflib
@@ -887,7 +887,7 @@ Examples:
   \b
   # TPU job with environment variables
   iris --config cluster.yaml job run --tpu v5litepod-16 \\
-    -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+    --secret WANDB_API_KEY env:WANDB_API_KEY -- python train.py
 
   \b
   # Submit and detach

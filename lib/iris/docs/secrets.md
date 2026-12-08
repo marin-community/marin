@@ -35,7 +35,10 @@ environment variables contain secrets.
 If only an environment value exists, `secret_path` still returns the prospective
 file path; it does not create a file. The CLI also supports source references without putting values in argv:
 `iris job run --secret SERVICE_KEY env:SERVICE_KEY -- python app.py`.
-Repeat `--secret NAME SOURCE` for other credentials; `-e` supplies environment values.
+Use `--secret NAME SOURCE` or `EnvironmentSpec.secrets` for credentials. Job admission rejects
+classic GitHub PATs in either map. Use a fine-grained token or a GitHub App instead.
+Credential env names such as `*_API_KEY` and recognizable token values are rejected in
+job env vars and cluster task env. File locations such as `HF_TOKEN_PATH` belong in env vars.
 
 Fray exposes the same explicit `secrets` map through `create_environment` and
 `EnvironmentConfig` for its Iris backend. Fray's in-process `LocalClient` runs
@@ -108,8 +111,7 @@ native W&B login remain available.
 Rigging's S3 clients read named AWS credentials or an explicitly configured
 fsspec credential set. Credentials remain together as one provider's key,
 secret and optional token. Custom consumers must read rigging or receive a
-credential explicitly. Supplying a value in `env_vars` keeps it in the process
-environment even if its name looks sensitive.
+credential explicitly.
 The named AWS credentials are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 the optional `AWS_SESSION_TOKEN`.
 On CoreWeave, `iris-hub` strips any caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET`
@@ -125,8 +127,7 @@ storage Secret.
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;
 native boto3 clients continue using `AWS_SHARED_CREDENTIALS_FILE` unless the
-application configures them explicitly. AWS values in `env_vars` override the
-native file for both clients.
+application configures them explicitly.
 
 ## Runtime and persistence
 
