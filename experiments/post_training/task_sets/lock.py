@@ -233,8 +233,11 @@ def lock_task_set(name: str, corpora: tuple[str, ...], *, directory: Path, artif
         try:
             output = run(replace(step, expected_fingerprint=step.fingerprint()), max_concurrent=1)[0]
         except RuntimeError as error:
-            if isinstance(error.__cause__, UnknownSkipIdsError):
-                raise error.__cause__ from None
+            cause = error.__cause__
+            while cause is not None:
+                if isinstance(cause, UnknownSkipIdsError):
+                    raise cause from None
+                cause = cause.__cause__
             raise
     summary = json.loads((StoragePath(output.path) / "summary.json").read_text())
     rows = BuildRows(train=summary["training_rows"], skipped=len(summary["skipped_task_ids"]))
