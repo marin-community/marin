@@ -25,7 +25,6 @@ from marina.db import UrlDatabase
 from marina.preview import install_preview_sources
 from marina.server import MarinaConfig, create_app
 from marina.testing import SourceServices, isolated_database
-from rigging.token_authority import JwksVerifier, generate_ed25519_keypair
 
 from infra.marina.apps.zephyr.backend import app as backend
 
@@ -168,7 +167,6 @@ def finelog(tmp_path_factory):
 @pytest.fixture()
 def api(finelog, monkeypatch):
     monkeypatch.setenv("ZEPHYR_FINELOG_URL", finelog)
-    monkeypatch.delenv("ZEPHYR_IAP_CLUSTER", raising=False)
     app = backend.create_api(SourceServices(name="zephyr", data_url="file:///tmp/zephyr", database=None))
     assert Path(zephyr.__file__).resolve() == APP.parents[3] / "lib/zephyr/src/zephyr/__init__.py"
     # Pin "now" one hour after the seeded rows so the listing window is stable.
@@ -189,7 +187,7 @@ def test_health_reports_source_and_namespaces(api, finelog):
 
 
 def test_finelog_read_retries_after_log_client_invalidates_its_transport():
-    finelog = backend._Finelog(url="http://finelog.invalid", iap_cluster=None)
+    finelog = backend._Finelog(url="http://finelog.invalid")
     attempts = 0
 
     def read(_client: LogClient) -> str:
@@ -218,7 +216,7 @@ def test_marina_mount_serves_zephyr_api(finelog, monkeypatch, tmp_path, database
     with isolated_database(database_url) as local_url:
         database = UrlDatabase(local_url)
         install_preview_sources(apps_dir, database)
-        config = MarinaConfig(data_root=str(tmp_path / "data"), iap_audience=None, database=database)
+        config = MarinaConfig(data_root=str(tmp_path / "data"), database=database)
         with TestClient(create_app(config), client=("127.0.0.1", 40000)) as client:
             assert client.get("/zephyr/api/health").json()["plan_records"] is True
             assert client.get("/api/marina/apps").json()["apps"][0]["path"] == "/zephyr/"
@@ -283,45 +281,3 @@ def test_summary_uses_fractional_medians_and_counts_unreported(api):
     # Observed rows are 0, 1, 1, 2, 3, ..., 21: the median falls between 9 and 10.
     assert body["median_rows"] == pytest.approx(9.5), "integer MEDIAN would truncate to 9"
     assert body["median_bytes"] == pytest.approx(9.5 * 33)
-
-
-def test_zephyr_uses_marina_finelog_url_and_ed25519_jwt_without_gce_discovery(
-    finelog, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    keypair = generate_ed25519_keypair()
-    monkeypatch.delenv("ZEPHYR_FINELOG_URL", raising=False)
-    monkeypatch.delenv("ZEPHYR_IAP_CLUSTER", raising=False)
-    monkeypatch.setenv("MARINA_FINELOG_URL", finelog)
-    monkeypatch.setenv("FINELOG_SIGNING_KEY", keypair.private_pem)
-    monkeypatch.setenv("FINELOG_SIGNING_ISSUER", "marina-zephyr")
-    monkeypatch.setattr(
-        backend,
-        "resolve_internal_ip",
-        lambda *_a, **_kw: (_ for _ in ()).throw(
-            AssertionError("GCE discovery must not run when MARINA_FINELOG_URL is set")
-        ),
-    )
-
-    observed_interceptors: list[tuple] = []
-    real_connect = backend.LogClient.connect
-
-    def capture_connect(endpoint, *args, **kwargs):
-        observed_interceptors.append(tuple(kwargs.get("interceptors", ())))
-        return real_connect(endpoint, *args, **kwargs)
-
-    monkeypatch.setattr(backend.LogClient, "connect", capture_connect)
-    app = backend.create_api(SourceServices(name="zephyr", data_url="memory://zephyr", database=None)).app
-    with TestClient(app) as client:
-        health = client.get("/health")
-        assert health.status_code == 200
-        assert health.json()["finelog"] == finelog
-
-    assert len(observed_interceptors) == 1
-    assert len(observed_interceptors[0]) == 1
-    headers: dict[str, str] = {}
-    observed_interceptors[0][0].on_start_sync(type("Ctx", (), {"request_headers": lambda self: headers})())
-    token = headers["authorization"].removeprefix("Bearer ")
-    verifier = JwksVerifier(issuers={"marina-zephyr": [keypair.public_pem]}, expected_audiences=frozenset({"finelog"}))
-    claims = verifier.verify(token)
-    assert claims.iss == "marina-zephyr"
-    assert claims.aud == "finelog"

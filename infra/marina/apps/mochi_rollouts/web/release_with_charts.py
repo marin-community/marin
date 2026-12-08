@@ -13,7 +13,7 @@ from pathlib import Path
 
 import click
 import requests
-from marina.client import DEFAULT_MARINA_URL, applet_origin, auth_headers, marina_request, marina_token_provider
+from marina.client import DEFAULT_MARINA_URL, applet_origin, auth_headers, marina_request
 
 WEB = Path(__file__).resolve().parent
 APP = WEB.parent
@@ -51,14 +51,13 @@ def stage_charts(origin: str, versions: list[int], headers: dict[str, str], root
 @click.option("--dry-run", is_flag=True, help="Verify the carried charts and build the package without publishing.")
 def release(release_branch: str | None, dry_run: bool) -> None:
     """Build the viewer with the chart assets from a retained private release."""
-    provider = marina_token_provider()
-    details = marina_request(DEFAULT_MARINA_URL, "GET", f"/api/marina/applets/{APPLET_ID}", token_provider=provider)
+    details = marina_request(DEFAULT_MARINA_URL, "GET", f"/api/marina/applets/{APPLET_ID}")
     if not isinstance(details, dict) or details.get("mode") != "private":
         raise click.ClickException("The sampled charts require a private Mochi applet.")
     version = details["current_version"]
     origin = applet_origin(DEFAULT_MARINA_URL, details["authenticated_url"])
     versions = [version, *(revision["version"] for revision in details["versions"] if revision["version"] != version)]
-    headers = auth_headers(origin, token_provider=provider)
+    headers = auth_headers(origin)
 
     with tempfile.TemporaryDirectory(prefix="mochi-sampled-charts-") as directory:
         stage_charts(origin, versions, headers, Path(directory))

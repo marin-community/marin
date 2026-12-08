@@ -22,7 +22,7 @@ secrets = ["CW_KEY_ID", "CW_KEY_SECRET"]
 
 [job_triggers]
 ECHO_SYNC_JOB = "hourly"
-EVALDASH_INGEST_JOB = "evaldash"
+EVALDASH_K8S_CRONJOB = "evaldash"
 
 [job_permissions."7082d9d8-6c10-4a6f-b544-c8cb825034f2"]
 runner = "hourly"

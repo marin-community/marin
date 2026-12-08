@@ -37,9 +37,7 @@ from marina.server import (
     CF_ACCESS_AUDIENCE_ENV,
     CF_ACCESS_SERVICE_TOKENS_ENV,
     CF_ACCESS_TEAM_DOMAIN_ENV,
-    CLOUD_RUN_SERVICE_ENV,
     DATA_ROOT_ENV,
-    IAP_AUDIENCE_ENV,
     MARINA_SURFACE_ENV,
     MCP_PATH,
     MCP_READ_PATH,
@@ -147,7 +145,7 @@ def config_for(tmp_path: Path, source_database: str) -> MarinaConfig:
     (data_root / "tasktrove").mkdir(parents=True, exist_ok=True)
     database = UrlDatabase(source_database)
     install_preview_sources(tmp_path / "apps", database)
-    return MarinaConfig(data_root=str(data_root), iap_audience=None, database=database)
+    return MarinaConfig(data_root=str(data_root), database=database)
 
 
 @pytest.fixture
@@ -446,7 +444,7 @@ def test_data_file_range_uses_s3_compatible_arguments(client: TestClient, monkey
     assert response.content == b"2345"
 
 
-def test_non_loopback_without_iap_is_denied(tmp_path: Path, source_database: str) -> None:
+def test_non_loopback_without_edge_auth_is_denied(tmp_path: Path, source_database: str) -> None:
     write_app(tmp_path / "apps", "tasktrove")
     app = create_app(config_for(tmp_path, source_database))
     remote = TestClient(app, client=("10.0.0.7", 1234))
@@ -455,15 +453,22 @@ def test_non_loopback_without_iap_is_denied(tmp_path: Path, source_database: str
     assert remote.get("/healthz").status_code == 200
 
 
-def test_public_applet_cloud_run_config_does_not_require_iap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(CLOUD_RUN_SERVICE_ENV, "public-service")
+def test_public_applet_surface_config_does_not_require_cf_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv(DATA_ROOT_ENV, str(tmp_path / "data"))
     monkeypatch.setenv(MARINA_SURFACE_ENV, MarinaSurface.PUBLIC_APPLETS)
-    monkeypatch.delenv(IAP_AUDIENCE_ENV, raising=False)
+    for name in (
+        CF_ACCESS_TEAM_DOMAIN_ENV,
+        CF_ACCESS_AUDIENCE_ENV,
+        CF_ACCESS_ALLOWED_DOMAINS_ENV,
+        CF_ACCESS_SERVICE_TOKENS_ENV,
+    ):
+        monkeypatch.delenv(name, raising=False)
 
     config = MarinaConfig.from_env()
 
-    assert config.iap_audience is None
+    assert config.cf_access is None
     assert config.surface is MarinaSurface.PUBLIC_APPLETS
 
 
@@ -683,9 +688,7 @@ def test_cf_access_auth_grants_admin_to_allowed_humans_and_user_role_to_service_
     real_build_policy = build_policy
     monkeypatch.setattr(
         "marina.server.build_policy",
-        lambda iap_audience=None, *, cf_access=None: real_build_policy(
-            iap_audience, cf_access=cf_access, cf_jwks_client=fake_jwks
-        ),
+        lambda cf_access=None: real_build_policy(cf_access, cf_jwks_client=fake_jwks),
     )
 
     write_app(tmp_path / "apps", "tasktrove")
@@ -735,12 +738,10 @@ def test_cf_access_auth_grants_admin_to_allowed_humans_and_user_role_to_service_
         assert unknown_token.status_code == 401
 
 
-def test_config_from_env_parses_cf_access_and_require_registered_apps_without_k_service(
+def test_config_from_env_parses_cf_access_and_require_registered_apps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for name in (
-        CLOUD_RUN_SERVICE_ENV,
-        IAP_AUDIENCE_ENV,
         CF_ACCESS_TEAM_DOMAIN_ENV,
         CF_ACCESS_AUDIENCE_ENV,
         CF_ACCESS_ALLOWED_DOMAINS_ENV,

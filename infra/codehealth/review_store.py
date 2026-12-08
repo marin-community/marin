@@ -8,7 +8,6 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
-import os
 import subprocess
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
@@ -18,8 +17,7 @@ from enum import StrEnum
 from itertools import batched
 
 import sqlalchemy
-from google.cloud.sql.connector import Connector
-from marina.db import pg8000_url_and_connect_args
+from marina.db import database_from_env, pg8000_url_and_connect_args
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import (
     JSON,
@@ -54,10 +52,6 @@ from .github_review_corpus import (
 
 CODEHEALTH_DATABASE_URL_ENV = "CODEHEALTH_DATABASE_URL"
 CODEHEALTH_DATABASE_SSLROOTCERT_ENV = "CODEHEALTH_DATABASE_SSLROOTCERT"
-PGSSLROOTCERT_ENV = "PGSSLROOTCERT"
-DEFAULT_CLOUDSQL_CONNECTION = "hai-gcp-models:us-central1:marin-metadata"
-DEFAULT_DATABASE = "context"
-DEFAULT_DATABASE_USER = "loom-vm@hai-gcp-models.iam"
 DEFAULT_BACKFILL_DAYS = 30
 MAX_SYNC_ATTEMPTS = 3
 MAX_ACTIVITY_RESULTS = 500
@@ -405,29 +399,16 @@ class SyncRun:
 
 @dataclass(frozen=True)
 class DatabaseConfig:
-    instance: str
-    database: str
-    user: str
-
-
-@dataclass(frozen=True)
-class UrlDatabaseConfig:
     url: str
     sslrootcert: str | None = None
-
-
-DatabaseSpec = DatabaseConfig | UrlDatabaseConfig
 
 
 @dataclass(frozen=True)
 class DatabaseResources:
     engine: Engine
-    connector: Connector | None = None
 
     def close(self) -> None:
         self.engine.dispose()
-        if self.connector is not None:
-            self.connector.close()
 
 
 @dataclass(frozen=True)
@@ -436,42 +417,27 @@ class LintRecordRows:
     findings: list[LintFindingRecord]
 
 
-def database_config_from_environment(environ: Mapping[str, str] | None = None) -> DatabaseSpec:
-    env = os.environ if environ is None else environ
-    if url := env.get(CODEHEALTH_DATABASE_URL_ENV):
-        sslrootcert = (env.get(CODEHEALTH_DATABASE_SSLROOTCERT_ENV) or env.get(PGSSLROOTCERT_ENV) or "").strip() or None
-        return UrlDatabaseConfig(url=url, sslrootcert=sslrootcert)
-    return DatabaseConfig(
-        instance=env.get("CLOUDSQL_CONNECTION", DEFAULT_CLOUDSQL_CONNECTION),
-        database=env.get("PGDATABASE", DEFAULT_DATABASE),
-        user=env.get("PGUSER", DEFAULT_DATABASE_USER),
+def database_config_from_environment(environ: Mapping[str, str] | None = None) -> DatabaseConfig:
+    database = database_from_env(
+        environ,
+        url_env=CODEHEALTH_DATABASE_URL_ENV,
+        sslrootcert_env=CODEHEALTH_DATABASE_SSLROOTCERT_ENV,
     )
+    if database is None:
+        raise ValueError(f"{CODEHEALTH_DATABASE_URL_ENV} is not set")
+    return DatabaseConfig(url=database.url, sslrootcert=database.sslrootcert)
 
 
-def create_database_resources(config: DatabaseSpec) -> DatabaseResources:
-    """Connect to Marin's codehealth database via direct URL or Cloud SQL IAM."""
-    if isinstance(config, UrlDatabaseConfig):
-        cleaned_url, connect_args = pg8000_url_and_connect_args(config.url, sslrootcert=config.sslrootcert)
-        engine = sqlalchemy.create_engine(cleaned_url, connect_args=connect_args, pool_pre_ping=True)
-        return DatabaseResources(engine)
-    connector = Connector(refresh_strategy="lazy")
-    engine = sqlalchemy.create_engine(
-        "postgresql+pg8000://",
-        creator=lambda: connector.connect(
-            config.instance,
-            "pg8000",
-            user=config.user,
-            db=config.database,
-            enable_iam_auth=True,
-        ),
-        pool_pre_ping=True,
-    )
-    return DatabaseResources(engine, connector)
+def create_database_resources(config: DatabaseConfig) -> DatabaseResources:
+    """Build a lazy SQLAlchemy engine for Marin's codehealth database URL."""
+    cleaned_url, connect_args = pg8000_url_and_connect_args(config.url, sslrootcert=config.sslrootcert)
+    engine = sqlalchemy.create_engine(cleaned_url, connect_args=connect_args, pool_pre_ping=True)
+    return DatabaseResources(engine)
 
 
 @contextmanager
-def database_engine(config: DatabaseSpec) -> Iterator[Engine]:
-    """Own a database engine and connector for one CLI operation."""
+def database_engine(config: DatabaseConfig) -> Iterator[Engine]:
+    """Own a database engine for one CLI operation."""
     resources = create_database_resources(config)
     try:
         yield resources.engine

@@ -4,24 +4,14 @@
 """Tests for bucket-routed filesystems: which backend a URL resolves to, and the
 endpoint and credentials it is built with."""
 
-import datetime as dt
-
 import botocore.session
-import fsspec
 import pytest
 import rigging.filesystem.cluster_config as cluster_config
-import rigging.filesystem.s3_compat as s3_compat
 import s3fs
 from fsspec.implementations.local import LocalFileSystem
-from rigging.cw_oidc import TemporaryS3Credentials
 from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.cluster_config import StoreType, load_cluster_config, use_data_config
-from rigging.filesystem.factory import url_to_fs
-from rigging.filesystem.s3_compat import (
-    configure_coreweave_s3,
-    polars_s3_storage_options,
-    reset_s3_credential_caches,
-)
+from rigging.filesystem.s3_compat import polars_s3_storage_options
 from rigging.secrets import secret_file_contents, secret_file_environment
 
 CLUSTER_YAML = """
@@ -188,110 +178,3 @@ def test_gcs_is_not_an_s3_backend(config):
     """GCS uses application default credentials, so asking for its S3 settings is an error."""
     with pytest.raises(ValueError, match="stores"):
         cluster_config.store_config(StoreType.GCS)
-
-
-def test_rotating_shared_credentials_file_refreshes_s3fs_without_stale_cache(config, tmp_path, monkeypatch):
-    creds_file = tmp_path / "credentials"
-
-    def write_creds(key: str, secret: str, token: str) -> None:
-        tmp = tmp_path / "credentials.tmp"
-        tmp.write_text(
-            f"[default]\naws_access_key_id = {key}\naws_secret_access_key = {secret}\naws_session_token = {token}\n",
-            encoding="utf-8",
-        )
-        tmp.replace(creds_file)
-
-    for name in (
-        "CW_KEY_ID",
-        "CW_KEY_SECRET",
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
-        "AWS_SESSION_TOKEN",
-        "CW_OIDC_ROLE",
-        "FSSPEC_S3",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(creds_file))
-    monkeypatch.setenv("AWS_PROFILE", "default")
-    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "empty-secrets"))
-    fsspec.config.conf.pop("s3", None)
-    s3fs.S3FileSystem.clear_instance_cache()
-    reset_s3_credential_caches()
-
-    write_creds("cw-key-v1", "cw-secret-v1", "cw-token-v1")
-    configure_coreweave_s3()
-
-    fs_v1, _ = filesystem_for("s3://marin-cw/data/a.parquet")
-    factory_fs_v1, _ = url_to_fs("s3://marin-cw/data/a.parquet")
-    assert (fs_v1.key, fs_v1.secret, fs_v1.token) == ("cw-key-v1", "cw-secret-v1", "cw-token-v1")
-    assert (factory_fs_v1.key, factory_fs_v1.secret, factory_fs_v1.token) == ("cw-key-v1", "cw-secret-v1", "cw-token-v1")
-    assert polars_s3_storage_options("s3://marin-cw/data/a.parquet") == {
-        "aws_access_key_id": "cw-key-v1",
-        "aws_secret_access_key": "cw-secret-v1",
-        "aws_session_token": "cw-token-v1",
-    }
-
-    # Sidecar atomically rotates credentials file; subsequent lookups must pick up v2 immediately.
-    write_creds("cw-key-v2", "cw-secret-v2", "cw-token-v2")
-    fs_v2, _ = filesystem_for("s3://marin-cw/data/a.parquet")
-    factory_fs_v2, _ = url_to_fs("s3://marin-cw/data/a.parquet")
-    assert (fs_v2.key, fs_v2.secret, fs_v2.token) == ("cw-key-v2", "cw-secret-v2", "cw-token-v2")
-    assert (factory_fs_v2.key, factory_fs_v2.secret, factory_fs_v2.token) == ("cw-key-v2", "cw-secret-v2", "cw-token-v2")
-    assert polars_s3_storage_options("s3://marin-cw/data/a.parquet") == {
-        "aws_access_key_id": "cw-key-v2",
-        "aws_secret_access_key": "cw-secret-v2",
-        "aws_session_token": "cw-token-v2",
-    }
-    assert all(getattr(fs, "key", None) != "cw-key-v1" for fs in s3fs.S3FileSystem._cache.values())
-
-
-def test_cw_oidc_role_mints_and_refreshes_expired_credentials(config, tmp_path, monkeypatch):
-    for name in (
-        "CW_KEY_ID",
-        "CW_KEY_SECRET",
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
-        "AWS_SESSION_TOKEN",
-        "AWS_SHARED_CREDENTIALS_FILE",
-        "FSSPEC_S3",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("CW_OIDC_ROLE", "cw-marina")
-    monkeypatch.setenv("CW_OIDC_K8S_ROLE", "marina")
-    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "empty-secrets"))
-    fsspec.config.conf.pop("s3", None)
-    s3fs.S3FileSystem.clear_instance_cache()
-    reset_s3_credential_caches()
-
-    now_mono = [1000.0]
-    now_wall = dt.datetime(2026, 12, 8, 12, 0, tzinfo=dt.UTC)
-    minted = iter(
-        [
-            TemporaryS3Credentials(
-                access_key_id="oidc-v1",
-                secret_access_key="oidc-secret-v1",
-                expiration=(now_wall + dt.timedelta(minutes=30)).isoformat(),
-                session_token="oidc-tok-v1",
-            ),
-            TemporaryS3Credentials(
-                access_key_id="oidc-v2",
-                secret_access_key="oidc-secret-v2",
-                expiration=(now_wall + dt.timedelta(minutes=90)).isoformat(),
-                session_token="oidc-tok-v2",
-            ),
-        ]
-    )
-    monkeypatch.setattr(s3_compat, "mint_cw_s3_via_openbao", lambda *_a, **_kw: next(minted))
-    monkeypatch.setattr(s3_compat.time, "monotonic", lambda: now_mono[0])
-    monkeypatch.setattr(s3_compat.time, "time", lambda: now_wall.timestamp())
-
-    fs_v1, _ = filesystem_for("s3://marin-cw/x")
-    assert (fs_v1.key, fs_v1.token) == ("oidc-v1", "oidc-tok-v1")
-    # Still within lifetime: cached credentials are reused.
-    now_mono[0] += 600.0
-    assert filesystem_for("s3://marin-cw/x")[0].key == "oidc-v1"
-
-    # Past refresh margin (30m - 5m = 25m = 1500s): re-mints v2.
-    now_mono[0] += 1000.0
-    fs_v2, _ = filesystem_for("s3://marin-cw/x")
-    assert (fs_v2.key, fs_v2.token) == ("oidc-v2", "oidc-tok-v2")

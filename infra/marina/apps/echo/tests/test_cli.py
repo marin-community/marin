@@ -200,7 +200,6 @@ def test_echo_request_uses_marina_cf_access_service_token_headers(monkeypatch):
 
     monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "echo-id.access")
     monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "echo-secret")
-    monkeypatch.delenv("MARINA_GOOGLE_APPLICATION_CREDENTIALS", raising=False)
     monkeypatch.setattr(cli.requests, "request", fake_request)
 
     assert cli.request("GET", "/wiki/search") == []

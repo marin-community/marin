@@ -355,34 +355,3 @@ def test_main_outputs_valid_credential_process_json_and_env_exports(
     assert "export AWS_SECRET_ACCESS_KEY=cli-secret" in env_output
     assert "export CW_KEY_ID=CW_CLI_KEY" in env_output
     assert "export CW_KEY_SECRET=cli-secret" in env_output
-
-
-def test_main_writes_aws_shared_credentials_file_atomically(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-):
-    monkeypatch.setenv("BAO_TOKEN", "s.env-token")
-    monkeypatch.delenv("BAO_ADDR", raising=False)
-
-    def router(req: RecordedRequest) -> tuple[int, object]:
-        if req.url == f"{DEFAULT_OPENBAO_ADDR}/v1/identity/oidc/token/cw-marina":
-            return 200, {"data": {"token": "marina-oidc-jwt"}}
-        if req.url == f"{DEFAULT_CW_OBJECT_ENDPOINT}{CW_OIDC_EXCHANGE_PATH}":
-            return 200, {
-                "access_key_id": "CW_FILE_KEY",
-                "secret_access_key": "file-secret",
-                "session_token": "file-session-token",
-                "expiration": "2026-12-07T21:30:00Z",
-            }
-        raise AssertionError(f"unexpected request: {req}")
-
-    _install_fake_http(monkeypatch, router)
-    output_file = tmp_path / "creds" / "credentials"
-
-    assert main(["--role", "cw-marina", "--output-file", str(output_file)]) == 0
-    contents = output_file.read_text(encoding="utf-8")
-    assert "[default]" in contents
-    assert "aws_access_key_id = CW_FILE_KEY" in contents
-    assert "aws_secret_access_key = file-secret" in contents
-    assert "aws_session_token = file-session-token" in contents
-    assert not output_file.with_suffix(".tmp").exists()

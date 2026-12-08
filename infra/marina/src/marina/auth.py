@@ -1,14 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Who is calling: one policy for every route, resolved from Cloudflare Access, IAP, or loopback.
+"""Who is calling: one policy for every route, resolved from Cloudflare Access or loopback.
 
 Marina adds no permission vocabulary. Signed-in human users receive the ``admin`` role,
 while Cloudflare Access service tokens default to the non-admin ``user`` role so
 machine/agent callers cannot satisfy admin-only checks (such as Belay's ``/admin`` UI)
 unless explicitly elevated. The kernel verifies edge-signed assertions against the
-configured Cloudflare Access team/audience (or IAP audience) and falls back to loopback
-trust for local development.
+configured Cloudflare Access team/audience and falls back to loopback trust for local
+development.
 """
 
 import json
@@ -16,11 +16,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import jwt
-from rigging.auth_config import AuthStackConfig, CfAccessAssertionLayer, IapAssertionLayer, LoopbackLayer
 from rigging.server_auth import (
     CfAccessAssertionVerifier,
     CfAccessServiceToken,
-    IapAssertionVerifier,
     RequestAuthPolicy,
     VerifiedIdentity,
     extract_bearer_token,
@@ -31,6 +29,7 @@ from starlette.requests import Request
 
 ADMIN_ROLE = "admin"
 USER_ROLE = "user"
+CF_ACCESS_SERVICE_TOKENS_ENV = "MARINA_CF_ACCESS_SERVICE_TOKENS"
 
 
 @dataclass(frozen=True)
@@ -44,7 +43,7 @@ class CfAccessConfig:
 
 
 def parse_cf_access_service_tokens(
-    raw: str, env_name: str = "MARINA_CF_ACCESS_SERVICE_TOKENS"
+    raw: str, env_name: str = CF_ACCESS_SERVICE_TOKENS_ENV
 ) -> dict[str, CfAccessServiceToken]:
     """Parse service-token mappings from JSON or comma-separated ``common_name=user_id`` pairs.
 
@@ -90,12 +89,11 @@ def parse_cf_access_service_tokens(
 
 
 def build_policy(
-    iap_audience: str | None = None,
-    *,
     cf_access: CfAccessConfig | None = None,
+    *,
     cf_jwks_client: jwt.PyJWKClient | None = None,
 ) -> RequestAuthPolicy:
-    """The enforcing chain: Cloudflare Access and/or IAP assertions when configured, then loopback."""
+    """The enforcing chain: Cloudflare Access assertions when configured, then loopback."""
     cf_verifier = None
     if cf_access is not None:
         # When allowed_domains is set, only emails in those domains and explicit service_tokens
@@ -115,17 +113,7 @@ def build_policy(
             service_tokens=cf_access.service_tokens,
             domain_role=ADMIN_ROLE,
         )
-    iap_verifier = IapAssertionVerifier(iap_audience, lambda _email: ADMIN_ROLE) if iap_audience else None
-    if cf_verifier is not None and iap_verifier is not None:
-        return RequestAuthPolicy.from_config(
-            AuthStackConfig(layers=(CfAccessAssertionLayer(), IapAssertionLayer(), LoopbackLayer())),
-            iap_assertion_verifier=iap_verifier,
-            cf_access_assertion_verifier=cf_verifier,
-        )
-    return RequestAuthPolicy.enforcing(
-        iap_assertion_verifier=iap_verifier,
-        cf_access_assertion_verifier=cf_verifier,
-    )
+    return RequestAuthPolicy.enforcing(cf_access_assertion_verifier=cf_verifier)
 
 
 def identity_for(request: Request, policy: RequestAuthPolicy) -> VerifiedIdentity:

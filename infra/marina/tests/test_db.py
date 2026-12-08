@@ -6,7 +6,6 @@ import ssl
 import uuid
 from pathlib import Path
 
-import pg8000.dbapi
 import pytest
 import sqlalchemy
 from cryptography import x509
@@ -15,7 +14,6 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from marina.database_setup import DEFAULT_SERVICE_ROLE, applet_provisioning_statements
 from marina.db import (
-    CloudSqlDatabase,
     QueryEngineCache,
     UrlDatabase,
     database_from_env,
@@ -26,38 +24,11 @@ from sqlalchemy import text
 
 
 @pytest.mark.parametrize("retirement", ["evict", "close"])
-def test_query_cache_retirement_keeps_active_connector_until_connections_return(
-    database_url: str, monkeypatch: pytest.MonkeyPatch, retirement: str
-) -> None:
+def test_query_cache_retirement_keeps_active_pool_until_connections_return(database_url: str, retirement: str) -> None:
     url = sqlalchemy.make_url(database_url)
-    assert url.username is not None and url.database is not None
+    assert url.username is not None
     username = url.username
-    database = url.database
-    connectors = []
-
-    class LocalConnector:
-        """Replace the Cloud SQL transport with the disposable local Postgres."""
-
-        def __init__(self, **_options: object):
-            self.closed = False
-            connectors.append(self)
-
-        def connect(self, *_args: object, **_options: object):
-            if self.closed:
-                raise RuntimeError("connector closed while requests still need connections")
-            return pg8000.dbapi.connect(
-                user=username,
-                password=url.password,
-                host=url.host,
-                port=url.port,
-                database=database,
-            )
-
-        def close(self) -> None:
-            self.closed = True
-
-    monkeypatch.setattr("marina.db.Connector", LocalConnector)
-    cache = QueryEngineCache(CloudSqlDatabase("local", database, username), capacity=1)
+    cache = QueryEngineCache(UrlDatabase(database_url), capacity=1)
     try:
         with cache.engine("public", username) as first:
             with first.connect() as connection:
@@ -68,20 +39,16 @@ def test_query_cache_retirement_keeps_active_connector_until_connections_return(
                             assert other_connection.execute(text("SELECT current_schema()")).scalar_one() == "pg_catalog"
                 else:
                     cache.close()
-                assert not connectors[0].closed
                 # An active request can need a second connection after eviction.
-                # Closing the connector with the first connection checked out breaks this.
                 with first.connect() as sibling:
                     assert sibling.execute(text("SELECT pg_backend_pid()")).scalar_one() != original_pid
                 assert connection.execute(text("SELECT current_schema()")).scalar_one() == "public"
-        assert connectors[0].closed
         if retirement == "evict":
             with cache.engine("public", username) as replacement:
                 with replacement.connect() as connection:
                     assert connection.execute(text("SELECT pg_backend_pid()")).scalar_one() != original_pid
     finally:
         cache.close()
-    assert all(connector.closed for connector in connectors)
 
 
 def _write_self_signed_ca(path: Path) -> Path:
@@ -118,26 +85,34 @@ def test_pg8000_tls_strips_libpq_query_params_and_builds_verified_ssl_context(tm
     assert ctx.check_hostname is True
     assert ctx.verify_mode is ssl.CERT_REQUIRED
 
-    # Verify MARINA_DATABASE_SSLROOTCERT / PGSSLROOTCERT also build a verifying context.
-    env_spec = database_from_env(
-        {
-            "MARINA_DATABASE_URL": "postgresql+pg8000://marina:secret@pg.internal:5432/marina",
-            "MARINA_DATABASE_SSLROOTCERT": str(ca_file),
-        }
-    )
-    assert isinstance(env_spec, UrlDatabase)
-    assert env_spec.sslrootcert == str(ca_file)
-    _, env_connect_args = pg8000_url_and_connect_args(env_spec.url, sslrootcert=env_spec.sslrootcert)
-    env_ctx = env_connect_args["ssl_context"]
-    assert isinstance(env_ctx, ssl.SSLContext)
-    assert env_ctx.check_hostname is True
-    assert env_ctx.verify_mode is ssl.CERT_REQUIRED
+    for cert_env in ("MARINA_DATABASE_SSLROOTCERT", "PGSSLROOTCERT"):
+        env_spec = database_from_env(
+            {
+                "MARINA_DATABASE_URL": "postgresql+pg8000://marina:secret@pg.internal:5432/marina",
+                cert_env: str(ca_file),
+            }
+        )
+        assert env_spec == UrlDatabase(
+            url="postgresql+pg8000://marina:secret@pg.internal:5432/marina",
+            sslrootcert=str(ca_file),
+        )
+        _, env_connect_args = pg8000_url_and_connect_args(env_spec.url, sslrootcert=env_spec.sslrootcert)
+        env_ctx = env_connect_args["ssl_context"]
+        assert isinstance(env_ctx, ssl.SSLContext)
+        assert env_ctx.check_hostname is True
+        assert env_ctx.verify_mode is ssl.CERT_REQUIRED
 
     disabled_url, disabled_args = pg8000_url_and_connect_args(
         "postgresql://marina:secret@pg.internal:5432/marina?sslmode=disable"
     )
     assert "sslmode" not in disabled_url.query
     assert disabled_args == {"ssl_context": False}
+
+    with pytest.raises(ValueError, match="sslmode=disable"):
+        pg8000_url_and_connect_args(
+            "postgresql://marina:secret@pg.internal:5432/marina?sslmode=disable",
+            sslrootcert=str(ca_file),
+        )
 
 
 def test_default_non_iam_service_role_provisions_applet_schema(database_url: str) -> None:

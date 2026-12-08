@@ -8,6 +8,7 @@ import json
 import shutil
 import subprocess
 import tarfile
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -15,12 +16,16 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 from typing import cast
 from xml.etree import ElementTree as ET
 
+import jwt
 import pytest
 from click.testing import CliRunner
+from cryptography.hazmat.primitives.asymmetric import rsa
 from marina.applets import AppletManifest, AppletNotFound, AppletStore, applet_role, package_applet, read_applet_package
+from marina.auth import CfAccessConfig, build_policy
 from marina.cli import cli
 from marina.database_setup import APPLET_READER_ROLE, ensure_applet_provisioning
 from marina.db import UrlDatabase, grant_read_on_connection
@@ -29,6 +34,7 @@ from marina.server import MarinaConfig, MarinaSurface, create_app
 from marina.table_load import read_table, table_statements
 from marina.testing import isolated_database
 from requests import Response as RequestsResponse
+from rigging.auth import CF_ACCESS_JWT_ASSERTION_HEADER
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from starlette.testclient import TestClient
@@ -427,7 +433,7 @@ def applet_client_and_store(tmp_path: Path, database_url: str) -> tuple[TestClie
     store = AppletStore(database)
     ensure_applet_provisioning(store.engine)
     store.migrate()
-    config = MarinaConfig(data_root=str(tmp_path / "data"), iap_audience=None, database=database)
+    config = MarinaConfig(data_root=str(tmp_path / "data"), database=database)
     return TestClient(create_app(config), client=("127.0.0.1", 40000)), store
 
 
@@ -670,7 +676,6 @@ def test_applet_host_exposes_only_applet_routes(tmp_path: Path, database_url: st
     _client, store = applet_client_and_store(tmp_path, database_url)
     config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience=None,
         database=store.database,
         applet_origin="https://applets.example",
     )
@@ -707,14 +712,12 @@ def test_public_applet_surface_serves_only_public_reads(tmp_path: Path, database
     _publisher, store = applet_client_and_store(tmp_path, database_url)
     publisher_config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience=None,
         database=store.database,
         public_applet_origin="https://public.applets.example",
     )
     publisher = TestClient(create_app(publisher_config), client=("127.0.0.1", 40000))
     public_config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience=None,
         database=store.database,
         public_applet_origin="https://public.applets.example",
         surface=MarinaSurface.PUBLIC_APPLETS,
@@ -806,7 +809,6 @@ def test_named_applet_host_pins_revisions_and_isolates_routes(tmp_path: Path, da
     store.bind_host("zephyr.example", uuid.UUID(applet_id))
     config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience=None,
         database=store.database,
         applet_origin="https://applets.example",
         applet_domains=frozenset({"zephyr.example"}),
@@ -852,7 +854,6 @@ def test_public_named_host_serves_its_app_only_while_the_app_is_public(tmp_path:
     store.bind_host("atlas.example", uuid.UUID(applet_id))
     public_config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience=None,
         database=store.database,
         public_applet_origin="https://public.applets.example",
         surface=MarinaSurface.PUBLIC_APPLETS,
@@ -914,7 +915,7 @@ def test_named_applet_host_authenticates_rewritten_routes(
     store.bind_host("zephyr.example", uuid.UUID(published["id"]))
     config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience="test-audience",
+        cf_access=CfAccessConfig(team_domain="test.cloudflareaccess.com", audience="test-audience"),
         database=store.database,
         applet_origin="https://applets.example",
         applet_domains=frozenset({"zephyr.example"}),
@@ -930,7 +931,6 @@ def test_host_binding_changes_reach_running_servers_and_require_operator(tmp_pat
     second = publisher.post("/api/marina/applets", content=package).json()
     config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience=None,
         database=store.database,
         canonical_origin="https://marina.example",
         applet_origin="https://applets.example",
@@ -1006,12 +1006,28 @@ def test_host_migration_preserves_filer_and_does_not_restore_changed_bindings(da
 def test_authenticated_users_share_applet_lifecycle(
     tmp_path: Path, database_url: str, monkeypatch: pytest.MonkeyPatch, named: bool
 ) -> None:
-    # Replace only external signature verification; exercise Marina's real auth
+    # Replace only external JWKS lookup; exercise Marina's real CF Access auth
     # middleware and mutation routes with a remote peer and distinct identities.
-    def verify_assertion(assertion: str, *_args: object, **_kwargs: object) -> dict[str, str]:
-        return {"email": assertion}
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key()
+    fake_jwks = SimpleNamespace(get_signing_key_from_jwt=lambda _token: SimpleNamespace(key=public_key))
+    team_domain = "test.cloudflareaccess.com"
+    audience = "test-audience"
+    real_build_policy = build_policy
+    monkeypatch.setattr(
+        "marina.server.build_policy",
+        lambda cf_access=None: real_build_policy(cf_access, cf_jwks_client=fake_jwks),
+    )
 
-    monkeypatch.setattr("google.oauth2.id_token.verify_token", verify_assertion)
+    def cf_headers(email: str) -> dict[str, str]:
+        now = int(time.time())
+        token = jwt.encode(
+            {"iss": f"https://{team_domain}", "aud": [audience], "iat": now, "exp": now + 300, "email": email},
+            private_key,
+            algorithm="RS256",
+        )
+        return {CF_ACCESS_JWT_ASSERTION_HEADER: token}
+
     with isolated_database(database_url) as local_url:
         database = UrlDatabase(local_url)
         store = AppletStore(database)
@@ -1019,7 +1035,7 @@ def test_authenticated_users_share_applet_lifecycle(
         store.migrate()
         config = MarinaConfig(
             data_root=str(tmp_path / "data"),
-            iap_audience="test-audience",
+            cf_access=CfAccessConfig(team_domain=team_domain, audience=audience),
             database=database,
             applet_operators=frozenset({"first@example"}),
         )
@@ -1032,8 +1048,8 @@ def test_authenticated_users_share_applet_lifecycle(
         package = package_applet(source)
         applet_id = str(uuid.uuid4())
         endpoint = f"/api/marina/applets/{applet_id}"
-        first = {"x-goog-iap-jwt-assertion": "first@example"}
-        second = {"x-goog-iap-jwt-assertion": "second@example"}
+        first = cf_headers("first@example")
+        second = cf_headers("second@example")
         created = client.post(endpoint, params={"base_version": 0}, headers=first, content=package)
         assert created.status_code == 201, created.text
         updated = client.post(endpoint, params={"base_version": 1}, headers=second, content=package)
@@ -1073,7 +1089,6 @@ def test_app_release_feed_tracks_revisions_across_rollback_and_archive(tmp_path:
         _, store = applet_client_and_store(tmp_path, local_url)
         config = MarinaConfig(
             data_root=str(tmp_path / "data"),
-            iap_audience=None,
             database=store.database,
             canonical_origin="https://marina.example",
             applet_origin="https://applets.example",
@@ -1109,7 +1124,7 @@ def test_app_release_feed_tracks_revisions_across_rollback_and_archive(tmp_path:
 
 
 def test_app_release_feed_requires_authentication(tmp_path: Path) -> None:
-    config = MarinaConfig(data_root=str(tmp_path / "data"), iap_audience=None)
+    config = MarinaConfig(data_root=str(tmp_path / "data"))
     with TestClient(create_app(config), client=("10.0.0.7", 40000)) as remote:
         assert remote.get("/rss.xml").status_code == 401
 

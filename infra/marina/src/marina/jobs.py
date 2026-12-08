@@ -22,7 +22,7 @@ JOB_SCHEMA_ENV = "MARINA_JOB_SCHEMA"
 
 def job_engine() -> Engine:
     """Connect as the role of the immutable package selected by the job runner."""
-    database = database_from_env(os.environ)
+    database = database_from_env()
     if database is None:
         raise RuntimeError("No database configured for the application job")
     applet_id = UUID(os.environ[JOB_APPLET_ENV])

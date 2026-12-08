@@ -19,8 +19,7 @@ Echo is a Marina app, so this talks to ``<marina>/echo/api``. Run it from the re
     uv run infra/marina/apps/echo/cli.py work-log add --project grug-moe --title "..." --body -
 
 Requests authenticate through ``marina.client`` (Cloudflare Access service tokens or
-``cloudflared access login <url>``, with explicit IAP fallback). See ``README.md`` beside
-this file.
+``cloudflared access login <url>``). See ``README.md`` beside this file.
 """
 
 import argparse

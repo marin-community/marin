@@ -74,7 +74,13 @@ from marina.applets import (
     read_applet_package,
     validate_backend_import,
 )
-from marina.auth import CfAccessConfig, build_policy, identity_for, parse_cf_access_service_tokens
+from marina.auth import (
+    CF_ACCESS_SERVICE_TOKENS_ENV,
+    CfAccessConfig,
+    build_policy,
+    identity_for,
+    parse_cf_access_service_tokens,
+)
 from marina.db import DatabaseSpec, database_from_env
 from marina.host_bindings import normalize_hostname
 from marina.mcp import marina_mcp
@@ -92,13 +98,10 @@ INVALID_XML_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 # A file committed as `x.gz` is served at `x` with a Content-Encoding header, so a large
 # static asset can live in the repository compressed.
 PRECOMPRESSED_SUFFIX = ".gz"
-CLOUD_RUN_SERVICE_ENV = "K_SERVICE"
 DATA_ROOT_ENV = "MARINA_DATA_ROOT"
-IAP_AUDIENCE_ENV = "MARINA_IAP_AUDIENCE"
 CF_ACCESS_TEAM_DOMAIN_ENV = "MARINA_CF_ACCESS_TEAM_DOMAIN"
 CF_ACCESS_AUDIENCE_ENV = "MARINA_CF_ACCESS_AUDIENCE"
 CF_ACCESS_ALLOWED_DOMAINS_ENV = "MARINA_CF_ACCESS_ALLOWED_DOMAINS"
-CF_ACCESS_SERVICE_TOKENS_ENV = "MARINA_CF_ACCESS_SERVICE_TOKENS"
 REQUIRE_REGISTERED_APPS_ENV = "MARINA_REQUIRE_REGISTERED_APPS"
 # `host=app,host=app`: a vanity host that used to be one app's own origin (echo.oa.dev).
 # Legacy API paths keep serving that app; pages redirect into its canonical prefix.
@@ -169,9 +172,7 @@ def _cf_access_from_env() -> CfAccessConfig | None:
 class MarinaConfig:
     # An fsspec URL (s3://bucket/prefix or a local directory) holding one directory per app.
     data_root: str
-    # The IAP JWT audience for this service; None when IAP is not configured.
-    iap_audience: str | None = None
-    # Cloudflare Access JWT verification settings; preferred over IAP when both are set.
+    # Cloudflare Access JWT verification settings; None for loopback-only local development.
     cf_access: CfAccessConfig | None = None
     # Without a database, only kernel routes are available.
     database: DatabaseSpec | None = None
@@ -193,11 +194,11 @@ class MarinaConfig:
 
     @property
     def has_edge_auth(self) -> bool:
-        return self.cf_access is not None or self.iap_audience is not None
+        return self.cf_access is not None
 
     @classmethod
     def from_env(cls) -> "MarinaConfig":
-        """Resolve process configuration and require edge auth on the authenticated Cloud Run surface."""
+        """Resolve process configuration from the environment."""
         data_root = os.environ.get(DATA_ROOT_ENV)
         if not data_root:
             raise ValueError(f"{DATA_ROOT_ENV} is not set")
@@ -205,26 +206,16 @@ class MarinaConfig:
             surface = MarinaSurface(os.environ.get(MARINA_SURFACE_ENV, MarinaSurface.AUTHENTICATED))
         except ValueError as error:
             raise ValueError(f"{MARINA_SURFACE_ENV} must be authenticated or public_applets") from error
-        audience = os.environ.get(IAP_AUDIENCE_ENV) or None
         cf_access = _cf_access_from_env()
-        if (
-            os.environ.get(CLOUD_RUN_SERVICE_ENV)
-            and not (audience or cf_access)
-            and surface is MarinaSurface.AUTHENTICATED
-        ):
-            raise ValueError(f"{IAP_AUDIENCE_ENV} or {CF_ACCESS_AUDIENCE_ENV} must be set when running on Cloud Run")
         raw_require_registered = os.environ.get(REQUIRE_REGISTERED_APPS_ENV)
         if raw_require_registered is not None and raw_require_registered.strip():
             require_registered_apps = _parse_bool_env(raw_require_registered, REQUIRE_REGISTERED_APPS_ENV)
         else:
-            require_registered_apps = (
-                bool(os.environ.get(CLOUD_RUN_SERVICE_ENV)) and surface is MarinaSurface.AUTHENTICATED
-            )
+            require_registered_apps = False
         return cls(
             data_root=data_root,
-            iap_audience=audience,
             cf_access=cf_access,
-            database=database_from_env(os.environ),
+            database=database_from_env(),
             host_apps=parse_host_mapping(os.environ.get(HOST_APPS_ENV, ""), HOST_APPS_ENV),
             canonical_origin=(os.environ.get(CANONICAL_ORIGIN_ENV) or "").rstrip("/") or None,
             applet_origin=(os.environ.get(APPLET_ORIGIN_ENV) or "").rstrip("/") or None,
@@ -803,7 +794,7 @@ def create_app(config: MarinaConfig) -> ASGIApp:
         config.runtime.require_registrations({app.name: app.id for app in applet_store.active_applets() if app.name})
     if config.local_publisher is not None and config.has_edge_auth:
         raise ValueError("A local publisher is available only to a loopback operator kernel")
-    policy = build_policy(config.iap_audience, cf_access=config.cf_access)
+    policy = build_policy(config.cf_access)
     providers = (
         []
         if applet_store is None or applet_runtime is None

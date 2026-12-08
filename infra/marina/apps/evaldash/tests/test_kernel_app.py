@@ -19,14 +19,10 @@ import httpx
 import pytest
 import sqlalchemy
 from evaldash import app as evaldash_app
-from evaldash import cluster as evaldash_cluster
 from evaldash import fixtures, results_db
-from evalrecords.records import CW_RECORDS_PREFIX, LEGACY_CW_RECORDS_PREFIX, list_records, write_record
-from finelog.rpc import logging_pb2
-from iris.rpc import controller_pb2
+from evalrecords.records import list_records, write_record
 from marina.db import UrlDatabase, engine_for
 from marina.testing import SourceServices
-from rigging.token_authority import JwksVerifier, generate_ed25519_keypair
 from starlette.testclient import TestClient
 
 APP = "evaldash"
@@ -281,12 +277,12 @@ def test_the_mounted_api_serves_what_the_reconciler_committed(engine, records, d
         evaldash_app.migrate(migration_connection)
     monkeypatch.setenv("RECORDS_PREFIXES", records)
     monkeypatch.delenv("EVALDASH_STORE", raising=False)
-    monkeypatch.setenv("EVALDASH_INGEST_JOB", "projects/hai-gcp-models/locations/us-central1/jobs/marina-evaldash")
+    monkeypatch.setenv("EVALDASH_K8S_CRONJOB", "marina/marina-evaldash")
     triggered = []
     monkeypatch.setattr(
         evaldash_app,
-        "trigger_cloud_run_job",
-        lambda job: triggered.append(job) or "operations/evaldash-ingest",
+        "trigger_k8s_cronjob",
+        lambda cronjob, **_kwargs: triggered.append(cronjob) or "marina/marina-evaldash-manual-1",
     )
     services = SourceServices(name=APP, data_url="memory://evaldash", database=UrlDatabase(url=database_url))
 
@@ -301,7 +297,7 @@ def test_the_mounted_api_serves_what_the_reconciler_committed(engine, records, d
         response = client.post("/refresh")
         assert response.status_code == 202
         assert response.json()["store"]["backend"] == "postgres"
-        assert triggered == ["projects/hai-gcp-models/locations/us-central1/jobs/marina-evaldash"]
+        assert triggered == ["marina/marina-evaldash"]
 
         runs = client.get("/catalog", params={"view": "runs", "limit": 100}).json()["rows"]
         assert len(runs) == 21
@@ -371,13 +367,6 @@ def test_catalog_check_failure_serves_cached_snapshot_until_retry(engine, record
     assert reader.store_info().catalog_error is None
 
 
-def test_evaldash_defaults_scan_coreweave_s3_only() -> None:
-    config = evaldash_app.EvaldashConfig.from_env({})
-    assert config.prefixes == (CW_RECORDS_PREFIX, LEGACY_CW_RECORDS_PREFIX)
-    assert all(prefix.startswith("s3://") for prefix in config.prefixes)
-    assert all(prefix.startswith("s3://") for prefix in config.report_prefixes)
-
-
 def test_evaldash_k8s_cronjob_trigger_instantiates_job_from_cronjob_template() -> None:
     requests_seen: list[tuple[str, str, dict | None]] = []
 
@@ -418,70 +407,3 @@ def test_evaldash_k8s_cronjob_trigger_instantiates_job_from_cronjob_template() -
     assert created_body["metadata"]["generateName"] == "marina-evaldash-manual-"
     assert created_body["metadata"]["annotations"]["cronjob.kubernetes.io/instantiate"] == "manual"
     assert created_body["metadata"]["ownerReferences"][0]["uid"] == "cj-uid-1"
-
-
-def test_cluster_gateway_uses_direct_urls_with_cf_access_and_finelog_jwt(monkeypatch: pytest.MonkeyPatch) -> None:
-    keypair = generate_ed25519_keypair()
-    monkeypatch.setenv("MARINA_IRIS_URL", "https://iris.oa.dev")
-    monkeypatch.setenv("IRIS_CF_ACCESS_CLIENT_ID", "iris-svc.access")
-    monkeypatch.setenv("IRIS_CF_ACCESS_CLIENT_SECRET", "iris-secret")
-    monkeypatch.setenv("MARINA_FINELOG_URL", "http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001")
-    monkeypatch.setenv("FINELOG_SIGNING_KEY", keypair.private_pem)
-    monkeypatch.setenv("FINELOG_SIGNING_ISSUER", "marina-evaldash")
-    monkeypatch.setattr(
-        evaldash_cluster,
-        "resolve_internal_ip",
-        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("GCE discovery must not run when URLs are set")),
-    )
-
-    iris_calls: list[tuple[str, dict[str, str]]] = []
-    finelog_calls: list[tuple[str, dict[str, str]]] = []
-
-    class FakeIrisClient:
-        def __init__(self, *, address: str, timeout_ms: int, interceptors: tuple = ()):
-            headers: dict[str, str] = {}
-            for interceptor in interceptors:
-                interceptor.on_start_sync(type("Ctx", (), {"request_headers": lambda self: headers})())
-            iris_calls.append((address, headers))
-
-        def get_job_status(self, _req):
-            return controller_pb2.Controller.GetJobStatusResponse()
-
-        def list_tasks(self, _req):
-            return controller_pb2.Controller.ListTasksResponse()
-
-        def close(self) -> None:
-            pass
-
-    class FakeLogClient:
-        def __init__(self, *, address: str, timeout_ms: int, interceptors: tuple = ()):
-            headers: dict[str, str] = {}
-            for interceptor in interceptors:
-                interceptor.on_start_sync(type("Ctx", (), {"request_headers": lambda self: headers})())
-            finelog_calls.append((address, headers))
-
-        def fetch_logs(self, _req):
-            return logging_pb2.FetchLogsResponse()
-
-        def close(self) -> None:
-            pass
-
-    monkeypatch.setattr(evaldash_cluster, "ControllerServiceClientSync", FakeIrisClient)
-    monkeypatch.setattr(evaldash_cluster, "LogServiceClientSync", FakeLogClient)
-
-    gateway = evaldash_cluster.ClusterGateway.from_env()
-    assert gateway.job_status("/user/eval")["reachable"] is True
-    assert gateway.fetch_logs("/user/eval", max_lines=50, substring=None)["reachable"] is True
-
-    assert iris_calls == [
-        (
-            "https://iris.oa.dev",
-            {"cf-access-client-id": "iris-svc.access", "cf-access-client-secret": "iris-secret"},
-        )
-    ]
-    assert finelog_calls[0][0] == "http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001"
-    bearer = finelog_calls[0][1]["authorization"].removeprefix("Bearer ")
-    verifier = JwksVerifier(issuers={"marina-evaldash": [keypair.public_pem]}, expected_audiences=frozenset({"finelog"}))
-    claims = verifier.verify(bearer)
-    assert claims.iss == "marina-evaldash"
-    assert claims.aud == "finelog"

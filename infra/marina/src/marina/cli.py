@@ -55,7 +55,7 @@ from marina.releases import (
     source_status,
 )
 from marina.runtime import load_runtime_config
-from marina.server import CLOUD_RUN_SERVICE_ENV, MarinaConfig, create_app
+from marina.server import MarinaConfig, create_app
 from marina.sources import discover_apps
 from marina.table_load import read_table, table_statements
 
@@ -120,9 +120,9 @@ def build(apps_dir: Path, only: tuple[str, ...]) -> None:
 )
 def migrate(require_apps: bool) -> None:
     """Upgrade Marina's registry; application schemas migrate only during release."""
-    database = database_from_env(os.environ)
+    database = database_from_env()
     if database is None:
-        raise click.UsageError("no database configured: set MARINA_DATABASE_URL or CLOUDSQL_CONNECTION")
+        raise click.UsageError("no database configured: set MARINA_DATABASE_URL")
     _migrate_registry(database)
     if require_apps:
         store = AppletStore(database)
@@ -149,9 +149,9 @@ def _migrate_registry(database: DatabaseSpec) -> None:
 @click.argument("runner_name")
 def run_jobs(runner_name: str) -> None:
     """Execute the current released modules assigned to a base-runtime runner."""
-    database = database_from_env(os.environ)
+    database = database_from_env()
     if database is None:
-        raise click.UsageError("no database configured: set MARINA_DATABASE_URL or CLOUDSQL_CONNECTION")
+        raise click.UsageError("no database configured: set MARINA_DATABASE_URL")
     with runner_lock(database, runner_name) as acquired:
         if not acquired:
             click.echo(f"runner {runner_name}: another execution holds the lease; skipping")
@@ -263,7 +263,6 @@ def _serve_local_applet(payload: bytes, *, applet_id: str, mode: AppletMode | No
                 data_root.mkdir()
                 config = MarinaConfig(
                     data_root=str(data_root),
-                    iap_audience=None,
                     database=database,
                     runtime=replace(load_runtime_config(), named_readers=()),
                 )
@@ -681,7 +680,7 @@ def load_applet_table(applet_id: str, table_name: str, source: Path, replace: bo
 
 @cli.command()
 @click.option("--apps-dir", type=click.Path(path_type=Path), default=DEFAULT_APPS_DIR, show_default=True)
-@click.option("--data-root", default=str(DEFAULT_DATA_ROOT), show_default=True, help="Directory or gs:// URL.")
+@click.option("--data-root", default=str(DEFAULT_DATA_ROOT), show_default=True, help="Directory or s3:// URL.")
 @click.option("--port", type=int, default=DEFAULT_PORT, show_default=True)
 @click.option("--host", default=LOOPBACK, show_default=True)
 def dev(apps_dir: Path, data_root: str, port: int, host: str) -> None:
@@ -689,7 +688,7 @@ def dev(apps_dir: Path, data_root: str, port: int, host: str) -> None:
     with docker_database() as database_url:
         database = UrlDatabase(database_url)
         install_preview_sources(apps_dir, database)
-        config = MarinaConfig(data_root=data_root, iap_audience=None, database=database)
+        config = MarinaConfig(data_root=data_root, database=database)
         uvicorn.run(create_app(config), host=host, port=port)
 
 
@@ -742,14 +741,10 @@ def serve(host: str, local_publisher: str | None) -> None:
     """Serve for production: configuration from the environment, bound on all interfaces."""
     config = MarinaConfig.from_env()
     if local_publisher is not None:
-        if host != LOOPBACK or config.has_edge_auth or os.environ.get(CLOUD_RUN_SERVICE_ENV):
+        if host != LOOPBACK or config.has_edge_auth:
             raise click.UsageError("--local-publisher requires --host 127.0.0.1 without edge auth")
         config = replace(config, local_publisher=local_publisher)
-    auth_mode = (
-        f"CF Access ({config.cf_access.team_domain})"
-        if config.cf_access is not None
-        else (f"IAP ({config.iap_audience})" if config.iap_audience else "loopback only")
-    )
+    auth_mode = f"CF Access ({config.cf_access.team_domain})" if config.cf_access is not None else "loopback only"
     click.echo(f"marina: released packages from Postgres, data from {config.data_root}, auth {auth_mode}")
     uvicorn.run(create_app(config), host=host, port=int(os.environ.get("PORT", DEFAULT_PORT)))
 
