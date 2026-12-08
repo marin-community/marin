@@ -15,8 +15,9 @@ from openai_harmony import Message
 from rigging.filesystem.storage_path import prefix_join
 from zephyr import counters
 from zephyr.context import ZephyrContext
-from zephyr.dataset import Dataset
+from zephyr.dataset import Dataset, ShardInfo
 from zephyr.readers import open_file
+from zephyr.worker_context import zephyr_worker_ctx
 
 from marin.datakit.chat_normalize import (
     CHAT_SCHEMA,
@@ -26,6 +27,14 @@ from marin.datakit.chat_normalize import (
 )
 from marin.datakit.download.huggingface import download_hf_step
 from marin.datakit.download.nemotron_chat_prompts import SEED_DATASET_REVISIONS, restore_chat_prompts
+from marin.datakit.download.nemotron_lean_upgrade import (
+    UPGRADE_DATASET_ID,
+    UPGRADE_FILE,
+    UPGRADE_REVISION,
+    LeanUpgrade,
+    load_lean_upgrade,
+    upgrade_messages,
+)
 from marin.datakit.download.rollout_transforms import load_parquet_batched, openai_chat_document
 from marin.execution.step_spec import StepSpec
 
@@ -36,6 +45,9 @@ _RESTORED_CHAT_FAMILY = "instruction_following_chat_v3"
 _RESTORED_CHAT_PARTITION = "chat"
 _SWE_V2_FAMILY = "swe_v2"
 _SWE_V2_AGENTLESS_PARTITION = "agentless"
+_MATH_PROOFS_V1_FAMILY = "math_proofs_v1"
+_LEAN_PARTITION = "lean"
+_LEAN_UPGRADE_KEY = "lean_upgrade"
 # The source response uses separate reasoning_content, so this wire-format request conflicts with Marin's template.
 _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
     "\n\nOutput format requirement: Please put your reasoning tokens in a separate code block, starting with <think> "
@@ -155,10 +167,10 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
                 "8e793210e175b6406c752a870f585f62de98c0d3",
                 {"high": "data/high_part*.parquet", "medium": "data/medium.parquet", "low": "data/low.parquet"},
             ),
-            "math_proofs_v1": (
+            _MATH_PROOFS_V1_FAMILY: (
                 "nvidia/Nemotron-Math-Proofs-v1",
                 "97229c590831adfe96202f5cd071d444d535bf91",
-                {"lean": "data/lean.jsonl"},
+                {_LEAN_PARTITION: "data/lean.jsonl"},
             ),
             "math_proofs_v2": (
                 "nvidia/Nemotron-Math-Proofs-v2",
@@ -398,7 +410,35 @@ def download_nemotron_sft_v3_step(family: str) -> StepSpec:
     )
 
 
-def _transform_chat(input_path: str, output_path: str, *, family: str, partition_name: str) -> None:
+def _upgrade_lean_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
+    """Keep the Lean rows whose own proof passes on Lean v4.34.1, with the upgrade's renames.
+
+    The source holds every round of its prove, compile and fix loop, failed rounds included, and its proofs target
+    Lean v4.12. Rows that the upgrade left out, or whose proof a model rewrote, are dropped.
+    """
+    upgrade: LeanUpgrade = zephyr_worker_ctx().get_shared(_LEAN_UPGRADE_KEY)
+    counter = f"nemotron_sft_v3/{_MATH_PROOFS_V1_FAMILY}/{_LEAN_PARTITION}/lean_upgrade"
+    for row in rows:
+        uuid = row.get("uuid")
+        if uuid in upgrade.unchanged:
+            counters.pipeline.update_counter(f"{counter}/unchanged", 1)
+            yield row
+            continue
+        proof = upgrade.renamed.get(uuid)
+        if proof is None:
+            counters.pipeline.update_counter(f"{counter}/not_kept", 1)
+            continue
+        messages = upgrade_messages(_parse_messages(row.get("messages")), proof)
+        if messages is None:
+            counters.pipeline.update_counter(f"{counter}/renames_not_carried", 1)
+            continue
+        counters.pipeline.update_counter(f"{counter}/renamed", 1)
+        yield {**row, "messages": messages}
+
+
+def _transform_chat(
+    input_path: str, output_path: str, *, family: str, partition_name: str, lean_upgrade: LeanUpgrade | None
+) -> None:
     _, _, partitions = NEMOTRON_SFT_V3_REPOSITORIES[family]
     file_glob = partitions[partition_name]
     files = Dataset.from_files(prefix_join(input_path, file_glob))
@@ -409,6 +449,14 @@ def _transform_chat(input_path: str, output_path: str, *, family: str, partition
     else:
         rows = files.load_jsonl()
 
+    context = ZephyrContext(
+        name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
+    )
+    if lean_upgrade is not None:
+        # Shared data, not the plan: the plan is sent with every coordinator request, and the upgrade holds about
+        # 280 MB of renamed proofs.
+        context.put(_LEAN_UPGRADE_KEY, lean_upgrade)
+        rows = rows.map_shard(_upgrade_lean_rows)
     pipeline = rows.flat_map(
         lambda row: row_to_chat_doc(row, family=family, partition_name=partition_name)
     ).write_parquet(
@@ -416,18 +464,34 @@ def _transform_chat(input_path: str, output_path: str, *, family: str, partition
         schema=SOURCE_CHAT_SCHEMA,
         skip_existing=True,
     )
-    ZephyrContext(
-        name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
-    ).execute(pipeline)
+    context.execute(pipeline)
 
 
 def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str) -> StepSpec:
+    deps = [download]
+    upgrade = None
+    if (family, partition_name) == (_MATH_PROOFS_V1_FAMILY, _LEAN_PARTITION):
+        upgrade = download_hf_step(
+            "raw/nemotron_math_proofs_v1_lean_v4_34_1",
+            hf_dataset_id=UPGRADE_DATASET_ID,
+            revision=UPGRADE_REVISION,
+            hf_urls_glob=[UPGRADE_FILE],
+        )
+        deps.append(upgrade)
+
+    def transform(output_path: str) -> None:
+        _transform_chat(
+            download.output_path,
+            output_path,
+            family=family,
+            partition_name=partition_name,
+            lean_upgrade=load_lean_upgrade(upgrade.output_path) if upgrade else None,
+        )
+
     return StepSpec(
         name=f"processed-chat/nemotron_sft_v3/{family}/{partition_name}",
-        deps=[download],
-        fn=lambda output_path: _transform_chat(
-            download.output_path, output_path, family=family, partition_name=partition_name
-        ),
+        deps=deps,
+        fn=transform,
         hash_attrs={"family": family, "partition": partition_name, "version": TRANSFORM_VERSION},
     )
 
