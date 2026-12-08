@@ -64,9 +64,18 @@ def _has_unclosed_box(text: str) -> bool:
     return False
 
 
+def _has_unbalanced_braces(text: str) -> bool:
+    depth = 0
+    for step in _brace_steps(text):
+        depth += step
+        if depth < 0:
+            return True
+    return depth != 0
+
+
 def _has_broken_latex(reply: str) -> bool:
     text = _FENCED.sub("", reply)
-    if sum(_brace_steps(text)) != 0:
+    if _has_unbalanced_braces(text):
         return True
     if _BARE_ENVIRONMENT.search(text) or Counter(_BEGIN.findall(text)) != Counter(_END.findall(text)):
         return True

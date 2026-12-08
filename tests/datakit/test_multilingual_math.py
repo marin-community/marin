@@ -40,6 +40,7 @@ def test_clean_replies_pass(reply, language):
         ("\\[\n\\sum c_i v_i=0\\qquad(\\text{모든 }i에 대해 }c_i\\neq0).\n\\]", "ko", MathReplyDefect.BROKEN_LATEX),
         ("Resposta:\n\\[\n\\boxed{\\displaystyle f(A)=C\\ \\text{para todo }A\n\\]", "pt", MathReplyDefect.BROKEN_LATEX),
         ("\\[\\begin{cases}x\\end{array}\\]", "pt", MathReplyDefect.BROKEN_LATEX),
+        ("Logo \\[x}=1,\\quad y^{2=4\\]", "pt", MathReplyDefect.BROKEN_LATEX),
         (
             "Hence the boxed expression gives the exact number of admissible trajectories, "
             "since every path stays between the lines.\n\n\\[\\boxed{n+2}\\]",
