@@ -6,7 +6,7 @@ name: finelog-marin-hub
 port: 10001
 image: ghcr.io/marin-community/finelog:latest
 remote_log_dir: s3://marin-us-east-02a/finelog/marin-hub-v2
-client_url: https://iris.oa.dev/proxy/system.log-server
+client_url: cf-access+https://iris.oa.dev/proxy/system.log-server
 query_metadata_cache_mb: 3072
 query_index_cache_mb: 3072
 object_cache_gb: 250
