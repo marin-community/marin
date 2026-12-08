@@ -40,6 +40,8 @@ process exit after a verdict has been written.
 | `gotest` | `go test -json` events |
 | `judge` | reference, checklist, labels or pairwise rubric through a configured model endpoint |
 | `script` | legacy `test.sh` fallback with normalized reward files and fail-closed errors |
+| `cascade` | NeMo Cascade-2 terminal answers through its source scorer in `modes/cascade_scorers/` |
+| `litmus` | Nemotron litmus-bench answers through its source scorer in `modes/litmus_score.py` |
 
 `structure_closure` preserves trailing-output diagnostics separately from its first-region reward.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.
@@ -64,6 +66,19 @@ Surrounding prose is ignored, including negation: `Definitely not 42` extracts `
 When a box is present, its entire content must be a numeric literal, optionally wrapped in math delimiters.
 Thousands separators require groups of three digits. Multiple literals such as `12 or 13` or
 `2 + 2`, malformed numbers and nonfinite values are malformed submissions and receive reward `0.0`.
+
+Default math grading reads the last nonempty line of an unboxed reply. The last explicit claim,
+introduced by a label such as `The answer is`, `Final answer:`, or `####`, supplies the value. A claim
+can follow an introduction such as `Conclusion:`. After a claim and punctuation, `Conclusion:`,
+`Correction:`, or a phrase such as `I was wrong:` can introduce a replacement. Both `**` and `__`
+can enclose a correction label, the answer label, the value, or the answer label and value together.
+A label's colon may sit inside or outside its bold markers. The claim ends at explanations
+introduced by `because`, `since`, `, which`, or a sentence starting with `I`, `we`, `this`, `that`,
+`it`, or `the`. LaTeX groups keep their contents, including words and punctuation. The grader removes
+the surrounding bold and a trailing period, then parses the whole expression.
+An answer label inside the explanation makes the earlier claim ambiguous and yields zero unless
+it begins a separate claim at a supported boundary.
+An unparseable unboxed expression scores zero. Each member of a LIST answer parses separately.
 
 For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
 the correct letter or an equivalent value. A reply that gives both must match both.

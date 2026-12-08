@@ -1,0 +1,34 @@
+schema_version: 1
+code: ml-concept-sprawl
+lane: meta
+title: Overlapping concepts, parallel arrays, or policy baked into storage
+minimum_confidence: 0.75
+prompt: |-
+  **Why it's bad:** Introducing overlapping names or types for the same domain
+  concept, splitting one record into parallel lists (`list[a]`, `list[b]`)
+  instead of `list[Record]`, adding manual pointer/reference indirection on top
+  of compressed columnar storage, or baking derived business-logic aggregates
+  into a raw storage schema forces every reader and downstream consumer to
+  carry avoidable complexity.
+
+  Inspect all new and modified types, schema fields, enums, and public methods
+  across the diff as a unit. Fire when you can cite the overlapping symbols or
+  schema fields directly in the diff and name the concrete unified shape (one
+  domain type, `list[Record]`, raw facts without derived aggregates, or direct
+  nesting without manual ref tables). Anchor on the primary type or schema
+  definition.
+
+  **When allowed:** Distinct concepts with genuinely different lifecycles or
+  provenance, or external wire formats whose schema this repository does not
+  control.
+
+  **Bad example:**
+  ```python
+  class JobRecord(BaseModel):
+      latency_min: float | None    # derived aggregate in raw storage → store latencies: list[float]
+      latency_max: float | None
+      status: str                  # overlapping status concepts across three untyped strings
+      job_status: str
+      worker_status: str
+      payload_refs: list[int]      # manual index table fighting columnar compression
+  ```

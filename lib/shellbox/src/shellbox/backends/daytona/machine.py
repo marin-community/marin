@@ -4,6 +4,7 @@
 """Run the machine contract on a Daytona sandbox."""
 
 import asyncio
+import base64
 import errno
 import json
 import logging
@@ -34,42 +35,52 @@ from daytona import (
     DaytonaNotFoundError,
     DaytonaRateLimitError,
     DaytonaTimeoutError,
+    DaytonaValidationError,
     ExecuteResponse,
     SandboxState,
 )
 from rigging.task_errors import RetryDisposition
 from rigging.timing import ExponentialBackoff
 
-from shellbox.backends.daytona.errors import DAYTONA_DELETE_OPERATION, daytona_error_identity
+from shellbox.backends.daytona.errors import (
+    DAYTONA_DELETE_OPERATION,
+    daytona_error_identity,
+    daytona_operation_failure,
+    machine_errors,
+)
 from shellbox.backends.daytona.process import DaytonaProcessSession
 from shellbox.backends.daytona.snapshot import (
     daytona_image,
     ensure_snapshot,
     snapshot_request_for_spec,
+    validate_dockerfile,
     validate_source,
 )
-from shellbox.backends.daytona.transient import retry_transient
+from shellbox.backends.daytona.transient import TRANSIENT_RETRIES, retry_transient
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
-from shellbox.image import DockerfileSource, RegistryImage
+from shellbox.image import DOCKERFILE, DockerBuildContext, DockerfileSource, RegistryImage, TaskResource, stage_image
 from shellbox.machine import (
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandOutputLost,
-    CommandSemantics,
-    ExecutionRequirements,
     ExitReason,
+    MachineCapability,
     MachineDiskFull,
     MachineSpec,
+    MachineStartupRefused,
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
+    ProcessMachine,
     ProcessScope,
     Result,
     UnsupportedMachineSpec,
-    check_execution_requirements,
+    matches_execution_requirements,
 )
 from shellbox.process_session import finish_owned, own_cleanup
+from shellbox.task import MachineFactory
+from shellbox.transfer import upload_resource_archive
 
 DEFAULT_SANDBOX_TTL_MINUTES = 360
 DEFAULT_AUTO_STOP_MINUTES = 30
@@ -77,6 +88,8 @@ DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 60
 logger = logging.getLogger(__name__)
 CONTROL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 CONTROL_CWD = "/"
+ROOT_COMMAND_USERS = frozenset({"root", "0", "0:0"})
+UNSUPPORTED_USER_GROUP = "Daytona does not support execution users with an explicit group"
 COUNT_PREFIX = "SHELLBOX_COUNT="
 EXIT_PREFIX = "SHELLBOX_EXIT="
 GONE_MARKER = "SHELLBOX_GONE"
@@ -84,6 +97,10 @@ CLAIMED_MARKER = "SHELLBOX_CLAIMED"
 CLIPPED_OUTPUT_SUFFIX = ".limited"
 PROVIDER_DIAGNOSTIC_CHAR_LIMIT = 4096
 DISK_FULL_MESSAGE = os.strerror(errno.ENOSPC)
+MISSING_CONTAINER_IP_MESSAGE = "no IP address found"
+# Daytona's runner answers 400 with these when its Docker daemon cannot inspect a started sandbox's container.
+CONTAINER_INSPECT_FAILURE_MESSAGE = "failed to inspect sandbox container"
+DOCKER_DAEMON_ERROR_MESSAGE = "Error response from daemon"
 # The exit trap records the command's status, so a request that lost its connection can still read it.
 RUN_COMMAND = (
     'pidfile=$1; completed=$2; shift 2; echo $$ > "$pidfile"; '
@@ -112,13 +129,29 @@ def _control_command(script: str) -> str:
 async def _create_sandbox(
     client: AsyncDaytona, params: CreateSandboxFromSnapshotParams | CreateSandboxFromImageParams, timeout: float
 ) -> AsyncSandbox:
-    """Retry throttling using a caller-owned name to recover an accepted creation.
+    """Create a sandbox under a caller-owned name, so that repeating a create Daytona already accepted finds it.
+
+    Throttling is retried until the caller's deadline, and a request that failed in transit up to
+    ``TRANSIENT_RETRIES`` times.
 
     Raises:
         MachineUnavailable: Daytona removed the sandbox before it started.
+        ConnectionError: A request still failed in transit after its retries, or Daytona answered other than by
+            refusing it in its JSON error format, such as with a gateway's error page.
     """
     assert params.name is not None
     backoff = ExponentialBackoff(initial=1, maximum=30, factor=2, jitter=0.5)
+    transient_retries = 0
+
+    async def retry_or_raise(error: DaytonaError, lost: str) -> None:
+        nonlocal transient_retries
+        if transient_retries == TRANSIENT_RETRIES:
+            raise ConnectionError(f"{lost} sandbox {params.name}: {error}") from error
+        transient_retries += 1
+        delay = backoff.next_interval()
+        logger.warning("Retrying Daytona creation after %s: delay=%.3f", type(error).__name__, delay)
+        await sleep(delay)
+
     while True:
         try:
             try:
@@ -141,6 +174,19 @@ async def _create_sandbox(
             delay = max(retry_after, backoff.next_interval())
             logger.warning("Retrying throttled Daytona creation: delay=%.3f", delay)
             await sleep(delay)
+        except (DaytonaConnectionError, DaytonaTimeoutError) as error:
+            # A connection that cannot succeed, such as one whose TLS certificate fails verification, is permanent.
+            if daytona_error_identity(error, operation="create").retry_disposition is RetryDisposition.PERMANENT:
+                raise
+            await retry_or_raise(error, "Lost the connection to Daytona creating")
+        except DaytonaError as error:
+            # An error without a response, such as a sandbox that entered its error state, or the API's own refusal,
+            # such as of an invalid sandbox spec, is the provider's verdict.
+            if error.status_code is None or (
+                error.status_code < HTTPStatus.INTERNAL_SERVER_ERROR and _json_error_response(error)
+            ):
+                raise
+            await retry_or_raise(error, "Daytona failed to create")
 
 
 async def _keep_active(sandbox: AsyncSandbox, interval: float) -> None:
@@ -198,6 +244,24 @@ async def _delete_named_sandbox(client: AsyncDaytona, name: str) -> None:
         raise retried from None
 
 
+@asynccontextmanager
+async def _open_client(client_factory: Callable[[], AsyncDaytona]) -> AsyncIterator[AsyncDaytona]:
+    """Open a client and close it within ``INTERRUPT_TIMEOUT``, abandoning a close that does not finish."""
+    client = client_factory()
+    await client.__aenter__()
+    try:
+        yield client
+    finally:
+        # The SDK's close waits for its event stream to end, without a limit.
+        closing = own_cleanup(client.__aexit__(None, None, None))
+        done, _ = await asyncio.wait((closing,), timeout=INTERRUPT_TIMEOUT)
+        if done:
+            closing.result()
+        else:
+            logger.warning("Abandoning a Daytona client that did not close")
+            closing.cancel()
+
+
 class DaytonaImageBuild(StrEnum):
     """How a sandbox gets its image.
 
@@ -242,11 +306,40 @@ class DaytonaNetworkPolicy:
         return {"network_block_all": mode == DaytonaNetworkMode.BLOCK_ALL}
 
 
+def _json_error_response(error: DaytonaError) -> bool:
+    """Whether the response that raised ``error`` is in Daytona's JSON error format."""
+    content_type = next(
+        (str(value) for name, value in (error.headers or {}).items() if name.lower() == "content-type"), ""
+    )
+    return content_type.partition(";")[0].strip().lower() == "application/json"
+
+
+def _toolbox_rejection(error: DaytonaError) -> bool:
+    """Whether a started sandbox's toolbox refused the request itself, for example for a path that does not exist,
+    in its JSON error format."""
+    # The SDK reports a failed file transfer's HTTP response without its status code.
+    if not isinstance(error, DaytonaValidationError | DaytonaNotFoundError) or error.status_code is None:
+        return False
+    if _runner_fault(error):
+        return False
+    return _json_error_response(error)
+
+
+def _runner_fault(error: DaytonaError) -> bool:
+    """Whether Daytona reported its own runner failing to reach a started sandbox's container, such as an
+    unresolved container IP or a Docker daemon error, as a refused request."""
+    message = str(error)
+    return any(
+        marker in message
+        for marker in (MISSING_CONTAINER_IP_MESSAGE, CONTAINER_INSPECT_FAILURE_MESSAGE, DOCKER_DAEMON_ERROR_MESSAGE)
+    )
+
+
 class DaytonaOutputUnavailable(ConnectionError):
     """A command ran, but its output could not be read back from the sandbox."""
 
 
-class DaytonaMachine:
+class DaytonaMachine(ProcessMachine):
     """One Daytona sandbox. Each command gets a fresh process and shared files."""
 
     def __init__(
@@ -267,6 +360,7 @@ class DaytonaMachine:
         self._sessions: set[DaytonaProcessSession] = set()
         self._acquisitions: set[asyncio.Task[None]] = set()
         self._closing: asyncio.Task[None] | None = None
+        self._user_switch_checked = False
 
     def _require_open(self) -> None:
         """Raise ``MachineTerminated`` once the machine closed itself after a failure; using it after its owner
@@ -279,26 +373,34 @@ class DaytonaMachine:
 
     async def _close_after(self, failure: BaseException) -> None:
         self._lost = self._lost or failure
-        await self.close()
+        await self._close_owned()
 
     async def _control(self, script: str):
         """Run a root command that is safe to run twice, repeating a request that failed in transit."""
         return await retry_transient(lambda: self.sandbox.process.exec(_control_command(script), cwd=CONTROL_CWD))
 
+    async def _require_user_switch(self) -> None:
+        if self._user_switch_checked:
+            return
+        capabilities = await self._control("su --help")
+        if capabilities.exit_code or "--session-command" not in capabilities.result:
+            raise UnsupportedMachineSpec("Non-root Daytona commands require util-linux su --session-command")
+        self._user_switch_checked = True
+
     async def _user_argv(self, argv: tuple[str, ...], user: str | None) -> tuple[str, ...]:
-        if user in (None, "root", "0"):
+        if user is None or user in ROOT_COMMAND_USERS:
             return argv
-        assert user is not None
+        if ":" in user:
+            raise UnsupportedMachineSpec(UNSUPPORTED_USER_GROUP)
         if user.isdecimal():
             account = await self._control(f"getent passwd {shlex.quote(user)}")
             if account.exit_code or not account.result.strip():
                 raise ValueError(f"Execution user {user} has no guest account")
             user = account.result.split(":", 1)[0]
-        capabilities = await self._control("su --help")
-        if capabilities.exit_code or "--session-command" not in capabilities.result:
-            raise UnsupportedMachineSpec("Non-root Daytona commands require util-linux su --session-command")
+        await self._require_user_switch()
         return ("su", "-s", "/bin/sh", "-m", user, "--session-command", shlex.join(argv))
 
+    @machine_errors("open_process")
     async def open_process(self, command: Command) -> DaytonaProcessSession:
         """Attach persistent binary pipes through one provider session and log stream."""
         self._require_open()
@@ -458,8 +560,9 @@ class DaytonaMachine:
 
     @asynccontextmanager
     async def _provider_failures(self) -> AsyncIterator[None]:
-        """Raise a lost provider connection, or a started sandbox its proxy cannot reach, as ``ConnectionError``,
-        and any failure of a sandbox that is no longer started as ``MachineTerminated``."""
+        """Raise a request the started sandbox's toolbox rejected as is, a lost provider connection or any other
+        failure of a started sandbox as ``ConnectionError``, and any failure of a sandbox that is no longer started
+        as ``MachineTerminated``."""
         try:
             yield
         except (DaytonaConnectionError, DaytonaTimeoutError) as error:
@@ -475,14 +578,16 @@ class DaytonaMachine:
                 ) from error
             if self.sandbox.state != SandboxState.STARTED:
                 raise MachineTerminated(f"Daytona sandbox {self.sandbox.id} is {self.sandbox.state}: {error}") from error
-            # The SDK reports a failed file transfer's HTTP response without its status code.
-            if error.status_code is None or error.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
-                raise ConnectionError(f"Daytona cannot reach sandbox {self.sandbox.id}: {error}") from error
-            raise
+            if _toolbox_rejection(error):
+                raise
+            # Any other answer, such as a failed authentication or a page from a server that a task's network
+            # changes put in the toolbox's place, means the toolbox cannot serve the sandbox.
+            raise ConnectionError(f"Daytona cannot reach sandbox {self.sandbox.id}: {error}") from error
 
     async def open_process_scope(self) -> ProcessScope:
         raise UnsupportedMachineSpec("Daytona does not provide confirmed scoped descendant teardown")
 
+    @machine_errors("run")
     async def run(self, command: Command) -> Result:
         self._require_open()
         if not command.argv:
@@ -629,6 +734,13 @@ class DaytonaMachine:
                     primary_error.add_note(f"Daytona command cleanup failed: {error}")
                     await self._close_preserving_failure(primary_error)
 
+    async def upload_resource(self, resource: TaskResource) -> None:
+        if resource.mtime_ns is None:
+            await super().upload_resource(resource)
+        else:
+            await upload_resource_archive(self, resource)
+
+    @machine_errors("upload")
     async def upload(self, source: Path, target: str) -> None:
         self._require_open()
         # Each transfer rewrites its target, so a transfer that lost its connection starts over.
@@ -659,11 +771,13 @@ class DaytonaMachine:
             await self.sandbox.fs.upload_file_stream(source.read_bytes(), target)
             mode = stat.S_IMODE(source.stat().st_mode)
             result = await self.sandbox.process.exec(
-                _control_command(f"chmod {mode:o} {shlex.quote(target)}"), cwd=CONTROL_CWD
+                _control_command(f"chmod {mode:o} {shlex.quote(target)}"),
+                cwd=CONTROL_CWD,
             )
         if result.exit_code:
             raise RuntimeError(f"Failed to upload {source}: {result.result}")
 
+    @machine_errors("download")
     async def download(self, source: str, target: Path) -> None:
         self._require_open()
         async with self._provider_failures():
@@ -696,7 +810,11 @@ class DaytonaMachine:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
+    @machine_errors(DAYTONA_DELETE_OPERATION)
     async def close(self) -> None:
+        await self._close_owned()
+
+    async def _close_owned(self) -> None:
         if self._closing is None:
             self._closed = True
             self._closing = own_cleanup(self._close())
@@ -722,7 +840,32 @@ class DaytonaMachine:
                 raise result
 
 
-class DaytonaMachineFactory:
+async def _startup_command(sandbox: AsyncSandbox, script: str, cwd: str | None = CONTROL_CWD) -> ExecuteResponse:
+    """Run a root command in a started sandbox, repeating a request that failed in transit until the caller's
+    deadline: a sandbox's first commands can take longer than one request to answer."""
+    return await retry_transient(
+        lambda: sandbox.process.exec(_control_command(script), cwd=cwd, timeout=INTERRUPT_TIMEOUT), retries=math.inf
+    )
+
+
+async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
+    """Check that a started sandbox can run commands, create its workdir, and return ``spec`` with it resolved."""
+    prepared = await _startup_command(sandbox, "command -v setsid")
+    if prepared.exit_code:
+        raise UnsupportedMachineSpec("Daytona task images require setsid for command timeout recovery")
+    if not spec.workdir:
+        default_cwd = await _startup_command(sandbox, "pwd -L", cwd=None)
+        image_workdir = default_cwd.result.removesuffix("\n")
+        if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
+            raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
+        return replace(spec, workdir=image_workdir)
+    workdir_result = await _startup_command(sandbox, shlex.join(("mkdir", "-p", "--", spec.workdir)))
+    if workdir_result.exit_code:
+        raise RuntimeError(f"Failed to create workdir {spec.workdir}: {workdir_result.result!r}")
+    return spec
+
+
+class DaytonaMachineFactory(MachineFactory):
     """Create a Daytona sandbox from a registry image or Docker build context."""
 
     backend: Backend = Backend.DAYTONA
@@ -747,7 +890,7 @@ class DaytonaMachineFactory:
         self.labels = {"owner": "shellbox", **(labels or {})}
         self.create_timeout = create_timeout
         self.output_collection_timeout = output_collection_timeout
-        self.network_policy = network_policy
+        self._online_network = {"network_block_all": False} if network_policy is None else network_policy.parameters()
         self.image_build = image_build
 
     def _clients(self) -> Callable[[], AsyncDaytona]:
@@ -756,61 +899,50 @@ class DaytonaMachineFactory:
             raise ValueError("Daytona requires an explicit host connection")
         return self.client_factory
 
-    def _check_spec(self, spec: MachineSpec) -> DockerfileSource | RegistryImage:
-        source: DockerfileSource | RegistryImage
-        if isinstance(spec.source, DockerfileSource):
-            # Reject a build context Daytona cannot use when the spec is checked, before any machine starts.
-            source = validate_source(spec.source)
-        elif isinstance(spec.source, RegistryImage):
-            source = spec.source
-        else:
+    def _check_spec(self, spec: MachineSpec) -> DockerfileSource | DockerBuildContext | RegistryImage:
+        source = spec.source
+        if not isinstance(source, DockerfileSource | DockerBuildContext | RegistryImage):
             raise UnsupportedMachineSpec("Daytona requires a registry image or Docker build context")
-        if self.network_policy is not None:
-            self.network_policy.parameters()
+        user = spec.required_command_user
+        if user is not None and user not in ROOT_COMMAND_USERS and ":" in user:
+            raise UnsupportedMachineSpec(UNSUPPORTED_USER_GROUP)
         return source
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        source = self._check_spec(spec)
+    def _network_parameters(self, spec: MachineSpec) -> dict[str, str | bool]:
+        network = self._online_network if spec.network is NetworkPolicy.ALLOW else {"network_block_all": True}
+        if network.get("network_block_all") and MachineCapability.NETWORK in spec.capabilities:
+            raise UnsupportedMachineSpec("Daytona guest policy blocks required network access")
+        return network
+
+    def matches(self, spec: MachineSpec) -> bool:
+        try:
+            source = self._check_spec(spec)
+            self._network_parameters(spec)
+            if isinstance(source, DockerBuildContext):
+                dockerfile = next(resource for resource in source.files if resource.path == DOCKERFILE)
+                validate_dockerfile(base64.b64decode(dockerfile.source.content_base64).decode())
+            elif isinstance(source, DockerfileSource):
+                validate_source(source)
+        except UnsupportedMachineSpec:
+            return False
         reference = source.reference if isinstance(source, RegistryImage) else None
-        if self.network_policy is not None:
-            network = (
-                NetworkPolicy.DENY if self.network_policy.mode == DaytonaNetworkMode.BLOCK_ALL else NetworkPolicy.ALLOW
-            )
-            spec = replace(spec, network=network)
-        check_execution_requirements(
-            requirements,
+        return matches_execution_requirements(
             spec,
-            semantics=CommandSemantics.LINUX_PROCESS,
-            capabilities=LINUX_PROCESS_CAPABILITIES,
+            capabilities=LINUX_PROCESS_CAPABILITIES
+            | MachineCapability.CUSTOM_USER
+            | MachineCapability.ISOLATED_LOOPBACK,
             image_reference=reference,
         )
 
-    async def prepare(self, spec: MachineSpec) -> str:
-        """Prepare the snapshot used by create without starting a sandbox.
-
-        Pin registry sources by digest to reuse immutable image content.
-        """
-        if self.image_build != DaytonaImageBuild.SNAPSHOT:
-            raise ValueError(f"{self.image_build} image builds create no snapshot to prepare")
-        client_factory = self._clients()
-        timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
-        self._check_spec(spec)
-        request = snapshot_request_for_spec(spec)
-        async with client_factory() as client, asyncio.timeout(timeout):
-            return await ensure_snapshot(client, request)
-
+    @machine_errors("create")
     async def create(self, spec: MachineSpec) -> DaytonaMachine:
-        network = (
-            {"network_block_all": spec.network is NetworkPolicy.DENY}
-            if self.network_policy is None
-            else self.network_policy.parameters()
-        )
+        network = self._network_parameters(spec)
         async with AsyncExitStack() as lifetime:
-            client = await lifetime.enter_async_context(self._clients()())
+            client = await lifetime.enter_async_context(_open_client(self._clients()))
             timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
-            async with asyncio.timeout(timeout):
-                self._check_spec(spec)
-                request = snapshot_request_for_spec(spec)
+            async with asyncio.timeout(timeout) as startup, AsyncExitStack() as build:
+                source = build.enter_context(stage_image(self._check_spec(spec)))
+                request = snapshot_request_for_spec(replace(spec, source=source))
                 name = f"shellbox-{uuid.uuid4().hex}"
                 sandbox_fields = dict(
                     name=name,
@@ -822,41 +954,43 @@ class DaytonaMachineFactory:
                     auto_delete_interval=0,
                     labels=dict(self.labels),
                 )
+                snapshot_name = None
                 if self.image_build == DaytonaImageBuild.SNAPSHOT:
-                    params = CreateSandboxFromSnapshotParams(
-                        snapshot=await ensure_snapshot(client, request), **sandbox_fields
-                    )
+                    snapshot_name = await ensure_snapshot(client, request)
+                    params = CreateSandboxFromSnapshotParams(snapshot=snapshot_name, **sandbox_fields)
                 else:
                     params = CreateSandboxFromImageParams(
                         image=daytona_image(request.source), resources=request.resources, **sandbox_fields
                     )
                 lifetime.push_async_callback(_delete_named_sandbox, client, name)
-                sandbox = await _create_sandbox(client, params, timeout=timeout)
+                try:
+                    sandbox = await _create_sandbox(client, params, timeout=timeout)
+                except (ConnectionError, DaytonaError) as error:
+                    # A create that lost its answer may still own a sandbox. The lifetime stack
+                    # must finish deleting it by name before Shellbox sees a startup refusal.
+                    provider_error = error if isinstance(error, DaytonaError) else error.__cause__
+                    if isinstance(provider_error, DaytonaError):
+                        failure = daytona_operation_failure(provider_error, operation="create")
+                        if failure.retry_disposition is RetryDisposition.TRANSIENT:
+                            raise MachineStartupRefused("Daytona sandbox creation failed", failure=failure) from error
+                    raise
             if self.auto_stop_interval:
                 keepalive = asyncio.create_task(_keep_active(sandbox, self.auto_stop_interval * 60 / 3))
                 lifetime.push_async_callback(_stop_keepalive, keepalive)
-            prepared = await sandbox.process.exec(
-                _control_command("command -v setsid"), cwd=CONTROL_CWD, timeout=INTERRUPT_TIMEOUT
-            )
-            if prepared.exit_code:
-                raise UnsupportedMachineSpec("Daytona task images require setsid for command timeout recovery")
-            effective_spec = spec
-            if not spec.workdir:
-                default_cwd = await sandbox.process.exec(_control_command("pwd -L"), timeout=INTERRUPT_TIMEOUT)
-                image_workdir = default_cwd.result.removesuffix("\n")
-                if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
-                    raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
-                effective_spec = replace(spec, workdir=image_workdir)
-            else:
-                workdir_result = await sandbox.process.exec(
-                    _control_command(shlex.join(("mkdir", "-p", "--", spec.workdir))),
-                    cwd=CONTROL_CWD,
-                    timeout=INTERRUPT_TIMEOUT,
-                )
-                if workdir_result.exit_code:
-                    raise RuntimeError(f"Failed to create workdir {spec.workdir}: {workdir_result.result!r}")
+            try:
+                async with asyncio.timeout_at(startup.when()):
+                    effective_spec = await _prepared_spec(sandbox, spec)
+            except TimeoutError as error:
+                raise ConnectionError(
+                    f"Daytona sandbox {sandbox.id} did not answer before its startup deadline"
+                ) from error
             machine = DaytonaMachine(
-                sandbox, effective_spec, lifetime, output_collection_timeout=self.output_collection_timeout
+                sandbox,
+                effective_spec,
+                lifetime,
+                output_collection_timeout=self.output_collection_timeout,
             )
+            if spec.required_command_user is not None and spec.required_command_user not in ROOT_COMMAND_USERS:
+                await machine._require_user_switch()
             machine.resources = lifetime.pop_all()
             return machine

@@ -26,6 +26,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 import yaml
+from finestore.rl.run_records import run_records_root
 from iris.client.client import Job
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.constraints import Constraint, infer_preemptible_constraint
@@ -54,6 +55,8 @@ from marinskyrl.resource_locator import (
 from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.ray_ports import RayPort
 from marinskyrl.environment_contract import wandb_launch_environment
+from marinskyrl.runtime_options import RemoteJudgeSettings, shellbox_configs
+from skyrlrecipe.rules import sampled_trajectory_storage_requested
 from cloud.iris.runtime_environment import (
     CHECKPOINT_EXPORT_ENTRYPOINT,
     IRIS_TASK_IMAGE,
@@ -562,9 +565,13 @@ def _load_cluster_config(cluster_config: str) -> dict[str, Any]:
     return loaded
 
 
-def config_task_environment(config: DictConfig) -> dict[str, str]:
-    """Resolve task settings and explicitly named backend secrets at submission."""
-    extra = dict(config.runtime.task_env)
+@dataclass(frozen=True)
+class TaskSettings:
+    environment: dict[str, str]
+    egress_allow: tuple[str, ...] = ()
+
+
+def _task_environment(extra: DictConfig) -> dict[str, str]:
     skyrl_controls = sorted(str(key) for key in extra if str(key).startswith("SKYRL_"))
     if skyrl_controls:
         raise ValueError(
@@ -578,15 +585,34 @@ def config_task_environment(config: DictConfig) -> dict[str, str]:
         if isinstance(v, bool):
             v = int(v)
         out[str(k)] = str(v)
-    if config.runtime.entrypoint != CHECKPOINT_EXPORT_ENTRYPOINT:
-        for field in ("remote_judge.api_key_env", "daytona.api_key_env", "daytona.eval_api_key_env"):
-            key_env = OmegaConf.select(config, f"skyrl.environment.task_sessions.{field}")
-            if key_env is not None:
-                value = os.environ.get(key_env)
-                if not value:
-                    raise ValueError(f"Missing credential environment variable: {key_env}")
-                out[key_env] = value
     return out
+
+
+def config_task_settings(config: DictConfig) -> TaskSettings:
+    """Resolve the task environment and the destinations its backends need."""
+    out = _task_environment(config.runtime.task_env)
+    if config.runtime.entrypoint == CHECKPOINT_EXPORT_ENTRYPOINT:
+        return TaskSettings(environment=out)
+
+    sessions = OmegaConf.select(config, "skyrl.environment.task_sessions")
+    task_sessions = {} if sessions is None else OmegaConf.to_container(sessions, resolve=True)
+    assert isinstance(task_sessions, dict)
+    training, evaluation = shellbox_configs(task_sessions)
+    credential_names = (*training.credentials(), *evaluation.credentials())
+    domains = [*training.egress(), *evaluation.egress()]
+    if judge_config := task_sessions.get("remote_judge"):
+        judge = RemoteJudgeSettings(**judge_config)
+        credential_names += (judge.api_key_env,)
+        host = urlparse(judge.base_url).hostname
+        if host is None:
+            raise ValueError("Remote judge base_url must contain a hostname")
+        domains.append(host)
+    for key_env in dict.fromkeys(credential_names):
+        value = os.environ.get(key_env)
+        if not value:
+            raise ValueError(f"Missing credential environment variable: {key_env}")
+        out[key_env] = value
+    return TaskSettings(environment=out, egress_allow=tuple(dict.fromkeys(domains)))
 
 
 def _job_scope_fr_dump_path(prefix: str, job_name: str) -> str:
@@ -642,7 +668,8 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     if not args.job_name:
         args.job_name = f"rl-iris-{time.strftime('%Y%m%d-%H%M%S')}"
 
-    config_extra_env = config_task_environment(args.config)
+    task_settings = config_task_settings(args.config)
+    config_extra_env = task_settings.environment
     command = build_config_task_command(args)
 
     # Per-task resources: one whole selected GPU node per task.
@@ -681,7 +708,9 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             flush=True,
         )
         print(f"[rl-iris] Canonical:  {storage_paths.export_root}", flush=True)
-        print(f"[rl-iris] Trajectory: {storage_paths.trajectory_root}", flush=True)
+        print(f"[rl-iris] Run records: {run_records_root(storage_paths.export_root)}", flush=True)
+        if sampled_trajectory_storage_requested(args.config.skyrl):
+            print(f"[rl-iris] Sampled trajectories: {storage_paths.trajectory_root}", flush=True)
         print(f"[rl-iris] Ray spill:  {args.ray_spill_backend.value}:{args.ray_spill_dir}", flush=True)
     print(f"[rl-iris] Rendezvous: {args.rendezvous_dir}", flush=True)
     print(f"[rl-iris] Command:    {shlex.join(command)}", flush=True)
@@ -811,6 +840,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
                 setup_scripts=[task_setup_command(args.runtime_profile)],
             ),
             constraints=constraints or None,
+            egress_allow=task_settings.egress_allow,
             coscheduling=coscheduling,
             replicas=replicas,
             ports=[port.value for port in RayPort],

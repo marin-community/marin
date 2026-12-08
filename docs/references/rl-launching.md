@@ -348,6 +348,11 @@ which leaves the Iris default in effect. In-pod sandbox graders need namespace c
 `job_pb2.CONTAINER_PROFILE_PRIVILEGED` and give CPU preflight children the same profile. Iris requires
 admin authorization for this elevated profile. Grader commands still run inside their own sandbox.
 
+On clusters that default to an egress allowlist, SkyRL jobs request access to
+their configured Shellbox backends and remote judge. These destinations are
+added to the [Iris allowlist](https://github.com/marin-community/marin/blob/main/lib/iris/docs/container-profiles.md#allowlist)
+for the job.
+
 Use artifact dependencies for model and data handoffs. A raw checkpoint path hides provenance and
 can point at an incomplete export. Keep resume behavior and terminal export explicit. Use Marin's
 temporary-storage helper for checkpoints and trajectories so paths have a bounded lifetime and do
@@ -368,8 +373,13 @@ finishes its own uploads using the same SDK deadline. These waits can take up to
 60 seconds, plus other cleanup. Upload timeouts produce warnings and preserve
 the workload's success or original exception. W&B may show the run as Crashed
 or Failed after a primary upload timeout even when training succeeds. Some W&B
-records may remain unuploaded. Other cleanup can still exhaust the existing
-120-second teardown watchdog.
+records may remain unuploaded.
+
+The trainer worker arms a 300-second watchdog before draining checkpoint
+uploads. It stays armed until the worker exits, including while Python joins
+the event loop's executor. The Iris task runtime reclaims the training cluster
+after the driver exits. The trainer still closes external resources and
+flushes reports and trajectory retention before returning.
 
 Each Ray node writes to its own Iris task's stdout and stderr. Use the job
 logs to see output across the gang. Ray's C++ and Python services default to

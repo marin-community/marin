@@ -12,6 +12,9 @@ import argparse
 import os
 import subprocess
 
+# Iris tracking category of the drivers: they produce synthetic task data.
+TRACKING_CATEGORY = "data-processing"
+
 SECRETS = ("CW_KEY_ID", "CW_KEY_SECRET", "GLM_API_KEY", "PARALLEL_API_KEY")
 """Read by the driver with rigging.secrets.get_secret; PARALLEL_API_KEY is optional."""
 
@@ -29,6 +32,10 @@ def main() -> None:
     parser.add_argument("--target-cluster", default="cw-rno2a")
     parser.add_argument("--ranks")
     parser.add_argument("--resume-held", action="store_true", help="Resume published held workpieces")
+    parser.add_argument(
+        "--tracking-gh-issue",
+        help="GitHub issue the drivers are for, as its URL or <owner>/<repo>#<n>. Copied to Finelog.",
+    )
     args = parser.parse_args()
     start, end = args.driver_range or (0, args.drivers)
     if min(args.concurrency, args.cpu) < 1 or not 0 <= start < end <= args.drivers <= 4096:
@@ -48,7 +55,10 @@ def main() -> None:
         "disk": args.disk,
         "max-retries": "3",
         "sync-package": "marin-taskforge",
+        "tracking-category": TRACKING_CATEGORY,
     }
+    if args.tracking_gh_issue:
+        options["tracking-gh-issue"] = args.tracking_gh_issue
     driver = {name: str(getattr(args, name)) for name in ("inputs", "output", "policy", "arm", "concurrency")}
     driver["buckets"] = "4096"
     if args.ranks:
