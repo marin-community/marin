@@ -31,7 +31,7 @@ from taskcompendium.models import (
     judge_spec,
 )
 from taskcompendium.runtime.grading import Verifier, grade_in_agent_machine, grade_in_sandbox
-from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
+from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection, env_extra_body
 
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.machines import _attempt_machine
@@ -62,7 +62,9 @@ def judge_connection(spec: TaskRolloutSpec) -> JudgeConnection:
     if not base_url:
         raise ValueError(f"A judge grader needs TaskRolloutSpec.judge_connection or {BASE_URL_ENV}")
     # Local OpenAI-compatible servers ignore the key, but the client needs one.
-    return JudgeConnection(base_url, os.environ.get(API_KEY_ENV) or "unused", default_model=fallback)
+    return JudgeConnection(
+        base_url, os.environ.get(API_KEY_ENV) or "unused", default_model=fallback, extra_body=env_extra_body()
+    )
 
 
 def _grading_attempt(

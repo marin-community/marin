@@ -35,7 +35,7 @@ REFERENCE = (
 BOXED_RESPONSE = f"The victim state may act only in the narrow case described.\n\\boxed{{{REFERENCE}}}"
 SPACED_RESPONSE = REFERENCE.lower().replace("attack and", "attack   and").rstrip(".")
 QUESTION = "Under the narrow interpretation of Article 51 of the UN Charter, when may force be used?"
-ENV_VARS = ("VERIFYIT_JUDGE_BASE_URL", "VERIFYIT_JUDGE_API_KEY", "VERIFYIT_JUDGE_MODEL")
+ENV_VARS = ("VERIFYIT_JUDGE_BASE_URL", "VERIFYIT_JUDGE_API_KEY", "VERIFYIT_JUDGE_MODEL", "VERIFYIT_JUDGE_EXTRA_BODY")
 
 
 class FakeJudgeServer(ThreadingHTTPServer):
@@ -851,6 +851,27 @@ def test_direct_candidate_uses_explicit_connection_and_preserves_text(fake_judge
     assert fake_judge.prompts == ["Reference: answer\nCandidate:   candidate\n", "Reference: answer\nCandidate: "]
     assert all(request["model"] == "explicit-model" for request in fake_judge.requests)
     assert "private-test-key" not in repr(connection)
+
+
+ROUTING = {"provider": {"only": ["together"], "allow_fallbacks": False}}
+
+
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+def test_connection_extra_body_reaches_the_judge_request(fake_judge, api):
+    fake_judge.replies = ["CORRECT"]
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1", "test-key", extra_body=ROUTING
+    )
+    spec = _label_spec(model="explicit-model", api=api, label_scan="whole", label_scores={"CORRECT": 1.0})
+    assert grade_judge.grade_judge_candidate(spec, "candidate", connection=connection).reward == 1.0
+    assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
+
+
+def test_environment_extra_body_reaches_the_judge_request(tmp_path, fake_judge, monkeypatch):
+    monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(ROUTING))
+    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False)
+    assert grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "an answer")).reward == 1.0
+    assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
 
 
 @pytest.mark.parametrize(

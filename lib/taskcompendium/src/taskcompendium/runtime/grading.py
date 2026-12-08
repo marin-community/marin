@@ -32,7 +32,7 @@ from shellbox.http_service import HTTP_SERVICE_CAPABILITIES, forward_http_posts
 from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result
 from shellbox.requirements import apply_machine_requirements, resource_capabilities
 from shellbox.users import setup_user, with_user
-from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
+from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, EXTRA_BODY_ENV, MODEL_ENV, JudgeConnection
 from verifyit.spec import Spec, render_spec
 
 from taskcompendium.grading import answer_submission, gradeable_empty_text, parse_grade_result, terminal_grade
@@ -646,6 +646,8 @@ def _grading_env(
         if not model:
             raise ValueError("A script judge requires an explicit model")
         env.update({BASE_URL_ENV: judge_connection.base_url, API_KEY_ENV: judge_connection.api_key, MODEL_ENV: model})
+        if judge_connection.extra_body:
+            env[EXTRA_BODY_ENV] = json.dumps(judge_connection.extra_body)
     return env
 
 

@@ -370,6 +370,8 @@ class JudgeIdentity(BaseModel):
     deployment: str = Field(min_length=1)
     models: dict[str, str]
     default_model: str | None = None
+    extra_body: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Fields added to every judge request body, such as OpenRouter's provider routing."""
 
 
 class TaskMachineSettings(BaseModel):
