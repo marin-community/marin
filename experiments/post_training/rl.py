@@ -1181,11 +1181,13 @@ def command(
         if tasks_name is not None:
             task_set, separator, _ = tasks_name.partition("@")
             try:
-                locked = tasks_name if separator else task_set_ref(task_set)
+                locked = task_set_ref(task_set)
             except (FileNotFoundError, ValueError) as error:
                 raise click.BadParameter(f"{tasks_name}: {error}", param_hint="--tasks") from error
             if not separator:
                 tasks_name = locked
+            elif tasks_name != locked:
+                click.echo(f"Using requested task set {tasks_name}. The checkout locks {locked}.", err=True)
         run = build_experiment(
             preset,
             table=table,

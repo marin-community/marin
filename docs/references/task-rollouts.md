@@ -65,7 +65,7 @@ each canonical `TaskSpec` into a `TaskRolloutSpec` when it loads the data, using
 `environment.task_sessions.task_spec` from the training configuration for limits,
 harness selection and verifier machines. A task whose context ends in an assistant
 message runs under the assistant-prefix harness. The `structure-closure` tasks of the
-curation [task-selection artifact](task-curation.md#final-task-selection) end this way.
+curation [task-selection artifact](task-curation.md#define-and-lock-a-task-set) end this way.
 Other tasks use `harness_by_dataset[task.source.dataset]` when configured, or
 `default_harness`, which defaults to Shellbox.
 For each required machine, Shellbox tries the rollout worker's factories in deployment order.

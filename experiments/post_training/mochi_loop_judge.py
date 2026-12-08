@@ -25,6 +25,7 @@ from experiments.post_training.rl_presets import (
     Recipe,
     Training,
 )
+from experiments.post_training.task_sets import task_set_ref
 
 # The design's initializer: the exp3-v5 SFT export step-2100.
 _INITIALIZER = ArtifactHfModel(
@@ -61,11 +62,7 @@ _ROLE_PLAN = SkyRLRolePlan(
     entrypoint="standard",
 )
 
-_POOL_NAME = "v2-mix-026@2026.11.27.709"
-# The pinned v2-mix-026 pool (published artifact
-# `rl-data-campaign/v2-mix-026/pools@2026.11.27.709`, fingerprint 25563c6a).
-# Both arms consume the identical pool; the pool is supplied at run time via
-# --tasks so the binding never rebuilds it.
+_POOL_NAME = task_set_ref("v2-mix-026")
 
 _JUDGE_LAYOUT = Layout(
     name="mochi-loop-judge",

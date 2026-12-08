@@ -61,6 +61,7 @@ from experiments.post_training.rl_tests.fixtures import (
 )
 from experiments.post_training.rl_tests.fixtures import controls as write_controls
 from experiments.post_training.skyrl_test_support import read_skyrl_metrics, selection_summary
+from experiments.post_training.task_sets import task_set_ref
 from infra.marina.tests.rl_progress_fixtures import grader_report
 
 pytestmark = pytest.mark.usefixtures("source_provenance")
@@ -124,7 +125,7 @@ def test_native_attempt_records_keep_identity_measurements_and_failures(
         preset=native_table.by_name[name],
         settings=("trainer.policy.optimizer_config.lr=2e-06", "trainer.policy.optimizer_config.weight_decay=0.01")
         + ((f"trainer.max_steps={expected_updates}",) if name == "train-long" else ()),
-        tasks=f"snowball-100k@{snowball_model.DEFAULT_SELECTION_VERSION}",
+        tasks=task_set_ref("snowball-100k"),
         init=recipe.stored_initializer(recipe.published_model("weights@2026.11.10", preset=preset), preset=preset),
     )
     source = recorded_runs(

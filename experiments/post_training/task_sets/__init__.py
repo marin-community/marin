@@ -27,6 +27,11 @@ class BuildRows(_LockModel):
     skipped: NonNegativeInt
 
 
+class EvalLiteRows(_LockModel):
+    full_validation: NonNegativeInt
+    validation: NonNegativeInt
+
+
 class BuildInputs(_LockModel):
     sources: dict[str, SourcePin]
     held_out: dict[str, str]
@@ -34,7 +39,7 @@ class BuildInputs(_LockModel):
 
 
 class TaskSetBuild(BuildInputs):
-    rows: BuildRows
+    rows: BuildRows | EvalLiteRows
 
 
 class TaskSetLock(_LockModel):

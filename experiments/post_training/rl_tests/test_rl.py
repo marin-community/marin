@@ -100,17 +100,45 @@ def test_preset_config_composes_from_s3_with_only_coreweave_credentials(
     assert launch["run"]["id"]
 
 
-def test_launch_resolves_bare_task_set_from_checked_in_lock(selection, tmp_path, monkeypatch):
+@pytest.mark.parametrize("explicit_version", [False, True])
+def test_launch_resolves_locked_task_set(selection, explicit_version):
     name, version = SELECTION_IDENTITY.split("@")
-    locks = tmp_path / "locks"
-    _json(locks / f"{name}.lock.json", {"version": version})
-    monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", locks)
-
-    args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", name, "--plan"]
+    if explicit_version:
+        _json(task_sets.TASK_SETS_DIRECTORY / f"{name}.lock.json", {"version": "2026.12.08.1"})
+    reference = SELECTION_IDENTITY if explicit_version else name
+    args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", reference, "--plan"]
     result = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
     assert result.exit_code == 0, (result.output, result.exception)
+    if explicit_version:
+        message = f"Using requested task set {name}@{version}. The checkout locks {name}@2026.12.08.1."
+        assert result.stderr.splitlines().count(message) == 1
     status = printed_status(result.stdout)
-    assert status["inputs"]["train_data"][0].partition(":")[0].endswith(f"/{SELECTION_IDENTITY}")
+    assert status["inputs"]["train_data"][0].partition(":")[0].endswith(f"/{name}@{version}")
+
+
+def test_launch_refuses_checkpoint_cohort_as_training_tasks(selection):
+    name = "bfcl_parity"
+    lock = Path(task_sets.__file__).with_name(f"{name}.lock.json")
+    (task_sets.TASK_SETS_DIRECTORY / lock.name).write_bytes(lock.read_bytes())
+    args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", name, "--plan"]
+    result = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
+    assert result.exit_code == 4, (result.output, result.exception)
+    assert f"{name} has kind harbor_cohort" in result.output
+
+
+def test_launch_refuses_explicit_task_set_version_without_a_lock(selection):
+    args = [
+        "--preset",
+        "data-medium",
+        "--version",
+        recipe.RUN_ARTIFACT_VERSION,
+        "--tasks",
+        "unlocked@2026.12.08.1",
+        "--plan",
+    ]
+    result = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
+    assert result.exit_code == 4
+    assert "unlocked.lock.json" in result.output
 
     missing = [*args[:-2], "unlocked", "--plan"]
     refusal = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(missing)), missing)
@@ -511,8 +539,7 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
     ] == [step.name for step in repeated.runs[:2]]
     assert len({step.name for step in repeated.runs}) == 3
     initializer = ArtifactStep.adopt("tests/initializer", "2026.10.26", selection.path(), kind=LevanterCheckpoint)
-    task_set_name = snowball_model.DEFAULT_EVAL_LITE_NAME
-    task_set_version = snowball_model.DEFAULT_EVAL_LITE_VERSION
+    task_set_name, task_set_version = task_sets.task_set_ref("eval-lite").split("@")
     original_task_set = Path(recipe.selection_artifact(f"{task_set_name}@{task_set_version}").path())
     new_task_set = Path(recipe.selection_artifact(f"{task_set_name}@2026.11.05").path())
     new_task_set.mkdir(parents=True)
