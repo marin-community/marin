@@ -121,6 +121,8 @@ STATIC_POLICIES=(
   "loom-profile-pm"
   "loom-profile-ops-report"
   "grafana"
+  "cert-manager-dns01"
+  "cert-manager-pki"
   "ci-main"
   "snapshot-backup"
   "cw-human-s3"
@@ -212,6 +214,8 @@ write_k8s_role "kubernetes" "loom-profile-belay" "loom" "loom-profile-belay" "lo
 write_k8s_role "kubernetes" "loom-profile-pm" "loom" "loom-profile-pm" "loom-profile-pm"
 write_k8s_role "kubernetes" "loom-profile-ops-report" "loom" "loom-profile-ops-report" "loom-profile-ops-report"
 write_k8s_role "kubernetes" "grafana" "grafana" "grafana" "grafana"
+write_k8s_role "kubernetes" "cert-manager-dns01" "cert-manager" "cert-manager-dns01" "cert-manager-dns01"
+write_k8s_role "kubernetes" "cert-manager-pki" "cert-manager" "cert-manager-pki" "cert-manager-pki"
 write_k8s_role "kubernetes" "iris-spoke-${PRIMARY_CLUSTER}" "iris" "iris-controller" "iris-spoke-${PRIMARY_CLUSTER}"
 write_k8s_role "kubernetes" "finelog-spoke-${PRIMARY_CLUSTER}" "iris" "finelog" "finelog-spoke-${PRIMARY_CLUSTER}"
 
@@ -329,6 +333,76 @@ write_cw_oidc_role "cw-iris-spoke" "cwobject-iris-spoke" '{"service":"iris-spoke
 write_cw_oidc_role "cw-openbao-backup" "cwobject-openbao-backup" '{"service":"openbao-backup","cw_role":"cw-openbao-backup"}'
 write_cw_oidc_role "cw-task-user" "cwobject-task-user" '{"service":"task-user","cw_role":"cw-task-user"}'
 write_cw_oidc_role "cw-task-belay" "cwobject-task-belay" '{"service":"task-belay","cw_role":"cw-task-belay"}'
+
+echo "==> 10. Configuring OpenBao PKI (root CA, intermediate CA, and cert-manager signing roles)"
+enable_secret_engine "pki" "pki" -max-lease-ttl=87600h
+enable_secret_engine "pki_int" "pki" -max-lease-ttl=43800h
+
+if bao read -field=certificate pki/cert/ca >/dev/null 2>&1; then
+  echo "  [ok] pki/ root CA already initialized"
+else
+  bao write pki/root/generate/internal \
+    common_name="Marin Internal Root CA" \
+    issuer_name="marin-root-2026" \
+    key_type="ec" \
+    key_bits="384" \
+    ttl="87600h" >/dev/null
+  echo "  [created] pki/ root CA (Marin Internal Root CA)"
+fi
+
+bao write pki/config/urls \
+  issuing_certificates="${OPENBAO_PUBLIC_URL}/v1/pki/ca" \
+  crl_distribution_points="${OPENBAO_PUBLIC_URL}/v1/pki/crl" >/dev/null
+
+if bao read -field=certificate pki_int/cert/ca >/dev/null 2>&1; then
+  echo "  [ok] pki_int/ intermediate CA already initialized"
+else
+  INT_CSR="$(bao write -field=csr pki_int/intermediate/generate/internal \
+    common_name="Marin Internal Intermediate CA" \
+    issuer_name="marin-intermediate-2026" \
+    key_type="ec" \
+    key_bits="256")"
+  SIGNED_BUNDLE="$(bao write -field=certificate pki/root/sign-intermediate \
+    csr="${INT_CSR}" \
+    format="pem_bundle" \
+    ttl="43800h")"
+  bao write pki_int/intermediate/set-signed certificate="${SIGNED_BUNDLE}" >/dev/null
+  echo "  [created] pki_int/ intermediate CA signed by pki/ root CA"
+fi
+
+bao write pki_int/config/urls \
+  issuing_certificates="${OPENBAO_PUBLIC_URL}/v1/pki_int/ca" \
+  crl_distribution_points="${OPENBAO_PUBLIC_URL}/v1/pki_int/crl" >/dev/null
+
+# Internal service TLS role (*.svc, *.svc.cluster.local, *.oa.internal).
+bao write pki_int/roles/marin-internal \
+  allowed_domains="svc,svc.cluster.local,oa.internal" \
+  allow_subdomains="true" \
+  allow_bare_domains="false" \
+  allow_glob_domains="false" \
+  enforce_hostnames="true" \
+  server_flag="true" \
+  client_flag="true" \
+  key_type="any" \
+  no_store="true" \
+  ttl="72h" \
+  max_ttl="720h" >/dev/null
+
+# PostgreSQL mTLS client cert role — explicitly enumerates allowed non-superuser DB roles
+# and disables server_flag so client certs cannot spoof TLS servers or superuser logins.
+bao write pki_int/roles/postgres-client \
+  allowed_domains="marina,marina_public_ro,grafana,codehealth,streaming_replica" \
+  allow_bare_domains="true" \
+  allow_subdomains="false" \
+  allow_glob_domains="false" \
+  enforce_hostnames="false" \
+  server_flag="false" \
+  client_flag="true" \
+  ext_key_usage="ClientAuth" \
+  key_type="any" \
+  no_store="true" \
+  ttl="72h" \
+  max_ttl="168h" >/dev/null
 
 echo "==> OpenBao bootstrap complete."
 echo "Next steps:"

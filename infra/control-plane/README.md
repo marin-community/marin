@@ -14,7 +14,7 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
    - Isolated namespaces (`openbao`, `iris-hub`, `finelog-hub`, `loom`, `grafana`) labeled
      `marin.oa.dev/plane=control-plane`.
    - Default-deny + minimal allow `NetworkPolicy` manifests in each control-plane namespace:
-     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `traefik`, and
+     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`, `traefik`, and
        `openbao`; TCP 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is blocked.
      - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
      - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
@@ -51,7 +51,16 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      `lib/iris/config/marin.yaml`, Traefik `iris-hub-cloudflare-only` IP allowlist Middleware,
      control-plane-pinned `iris-hub-controller` Deployment, `iris-hub-controller-svc` Service
      (port 10000), and Traefik + cert-manager Ingress (`iris.oa.dev`).
-4. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
+4. **Cluster Certificate Issuers (`cert_issuers.py`)**
+   - Dedicated `cert-manager-dns01` and `cert-manager-pki` ServiceAccounts in namespace
+     `cert-manager` with minimal TokenRequest RBAC (`serviceaccounts/token` `create` restricted to
+     `cert-manager-pki`) and VSO sync of `secret/cert-manager/cloudflare-dns`.
+   - `letsencrypt-dns01-prod` and `letsencrypt-dns01-staging` `ClusterIssuer`s using Cloudflare
+     DNS-01 for wildcard certificates and hostnames behind Cloudflare Access.
+   - `openbao-internal-pki` (`pki_int/sign/marin-internal`) and `openbao-postgres-client`
+     (`pki_int/sign/postgres-client`) `ClusterIssuer`s backed by OpenBao's intermediate CA
+     (`openbao/bootstrap.sh` section 10).
+5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
    - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
      explicit allowlist) and Service Token policy (`iris-grafana`, `iris-loom`, `iris-ci`).
      Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)

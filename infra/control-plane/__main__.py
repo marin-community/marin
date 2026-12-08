@@ -8,6 +8,10 @@ from dataclasses import dataclass
 
 import pulumi
 import pulumi_kubernetes as k8s
+from cert_issuers import (  # pyrefly: ignore[missing-import]
+    CertIssuersStack,
+    CertIssuersStackArgs,
+)
 from cloudflare_access import (  # pyrefly: ignore[missing-import]
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
@@ -132,6 +136,14 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
         k8s_provider=k8s_provider,
     )
 
+    cert_issuers = CertIssuersStack(
+        "cert-issuers",
+        CertIssuersStackArgs(
+            vso_dependency=openbao.default_vault_connection,
+        ),
+        k8s_provider=k8s_provider,
+    )
+
     cf_access = CloudflareControlPlaneAccess(
         "cloudflare-access",
         CloudflareAccessArgs(
@@ -164,6 +176,7 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
     pulumi.export("dnsCutoverEnabled", config.enable_dns_cutover)
     pulumi.export("grafanaCutoverEnabled", config.enable_grafana_cutover)
     pulumi.export("dnsRecords", sorted(cf_access.dns_records.keys()))
+    pulumi.export("certClusterIssuers", list(cert_issuers.issuer_names))
 
 
 def main() -> None:

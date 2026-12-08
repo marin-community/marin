@@ -11,6 +11,26 @@ from typing import Any
 import pulumi
 import pulumi_kubernetes as k8s
 import pytest
+from cert_issuers import (  # pyrefly: ignore[missing-import]
+    CERT_MANAGER_CONTROLLER_SA,
+    CERT_MANAGER_DNS01_SA,
+    CERT_MANAGER_DNS01_VAULT_AUTH,
+    CERT_MANAGER_PKI_SA,
+    CERT_MANAGER_PKI_TOKEN_ROLE_NAME,
+    CLOUDFLARE_DNS01_SECRET_KEY,
+    CLOUDFLARE_DNS01_SECRET_NAME,
+    CLOUDFLARE_DNS01_VAULT_PATH,
+    LETSENCRYPT_DNS01_PROD_ISSUER,
+    LETSENCRYPT_DNS01_STAGING_ISSUER,
+    LETSENCRYPT_PROD_SERVER,
+    LETSENCRYPT_STAGING_SERVER,
+    OPENBAO_INTERNAL_PKI_ISSUER,
+    OPENBAO_INTERNAL_PKI_SIGN_PATH,
+    OPENBAO_POSTGRES_CLIENT_ISSUER,
+    OPENBAO_POSTGRES_CLIENT_SIGN_PATH,
+    CertIssuersStack,
+    CertIssuersStackArgs,
+)
 from cloudflare_access import (  # pyrefly: ignore[missing-import]
     GRAFANA_PUBLIC_HOST,
     IRIS_PUBLIC_HOST,
@@ -49,6 +69,7 @@ from openbao import (  # pyrefly: ignore[missing-import]
 from pulumi.runtime import MockCallArgs, MockResourceArgs, Mocks
 from substrate import (  # pyrefly: ignore[missing-import]
     ACME_HTTP01_SOLVER_PORT,
+    CERT_MANAGER_NAMESPACE,
     CONTROL_PLANE_LABEL_KEY,
     CONTROL_PLANE_LABEL_VALUE,
     CONTROL_PLANE_NAMESPACES,
@@ -175,7 +196,15 @@ def test_openbao_network_policy_blocks_iris_task_namespace() -> None:
     policies = build_control_plane_network_policies()[OPENBAO_NAMESPACE]
     by_port = _allowed_ingress_sources_by_port(policies)
 
-    assert by_port[OPENBAO_API_PORT] == {"iris-hub", "finelog-hub", "loom", "grafana", "traefik", "openbao"}
+    assert by_port[OPENBAO_API_PORT] == {
+        "iris-hub",
+        "finelog-hub",
+        "loom",
+        "grafana",
+        "cert-manager",
+        "traefik",
+        "openbao",
+    }
     assert by_port[OPENBAO_RAFT_PORT] == {"openbao"}
     assert by_port[ACME_HTTP01_SOLVER_PORT] == {"traefik"}
     assert "iris" not in by_port[OPENBAO_API_PORT]
@@ -320,6 +349,7 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     assert vso_values["controller"]["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
     assert vso_values["defaultVaultConnection"]["enabled"] is False
     assert GRAFANA_NAMESPACE in vso_values["defaultAuthMethod"]["allowedNamespaces"]
+    assert CERT_MANAGER_NAMESPACE in vso_values["defaultAuthMethod"]["allowedNamespaces"]
 
     vault_conn = build_default_vault_connection_manifest()
     assert vault_conn["apiVersion"] == "secrets.hashicorp.com/v1beta1"
@@ -589,6 +619,8 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
         "loom-profile-pm.hcl",
         "loom-profile-ops-report.hcl",
         "grafana.hcl",
+        "cert-manager-dns01.hcl",
+        "cert-manager-pki.hcl",
         "ci-main.hcl",
         "snapshot-backup.hcl",
         "cw-human-s3.hcl",
@@ -625,6 +657,7 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
         "loom-profile-pm.hcl": {"secret/data/loom/profiles/pm/*"},
         "loom-profile-ops-report.hcl": {"secret/data/loom/profiles/ops-report/*"},
         "grafana.hcl": {"secret/data/grafana/*"},
+        "cert-manager-dns01.hcl": {"secret/data/cert-manager/cloudflare-dns"},
         "ci-main.hcl": {"secret/data/ci/main/*"},
         "snapshot-backup.hcl": {
             "sys/storage/raft/snapshot",
@@ -641,3 +674,99 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
 
     operator_rules = _parse_hcl_policy(POLICIES_DIR / "operator-admin.hcl")
     assert operator_rules["sys/raw/*"] == {"deny"}
+    assert "create" in operator_rules["pki/*"]
+    assert "create" in operator_rules["pki_int/*"]
+
+    pki_rules = _parse_hcl_policy(POLICIES_DIR / "cert-manager-pki.hcl")
+    assert pki_rules == {
+        OPENBAO_INTERNAL_PKI_SIGN_PATH: {"create", "update"},
+        OPENBAO_POSTGRES_CLIENT_SIGN_PATH: {"create", "update"},
+    }
+
+
+@pulumi.runtime.test
+def test_cert_issuers_stack_provisions_dns01_and_openbao_pki_with_scoped_rbac() -> pulumi.Output[None]:
+    mocks = _RecordingMocks()
+    pulumi.runtime.set_mocks(mocks, preview=False)
+
+    k8s_provider = k8s.Provider("k8s-test", kubeconfig="", context="test")
+    stack = CertIssuersStack(
+        "cert-issuers",
+        CertIssuersStackArgs(),
+        k8s_provider=k8s_provider,
+    )
+
+    def _assert_graph(_: Any) -> None:
+        by_kind_and_name: dict[tuple[str, str], dict[str, Any]] = {}
+        for resource in mocks.resources:
+            metadata = resource.inputs.get("metadata") or {}
+            kind = resource.inputs.get("kind") or resource.typ.rsplit(":", 1)[-1]
+            if metadata.get("name"):
+                by_kind_and_name[(kind, metadata["name"])] = resource.inputs
+
+        for sa_name in (CERT_MANAGER_DNS01_SA, CERT_MANAGER_PKI_SA):
+            sa = by_kind_and_name[("ServiceAccount", sa_name)]
+            assert sa["metadata"]["namespace"] == CERT_MANAGER_NAMESPACE
+            assert sa["automountServiceAccountToken"] is False
+
+        token_role = by_kind_and_name[("Role", CERT_MANAGER_PKI_TOKEN_ROLE_NAME)]
+        assert token_role["metadata"]["namespace"] == CERT_MANAGER_NAMESPACE
+        assert token_role["rules"] == [
+            {
+                "apiGroups": [""],
+                "resources": ["serviceaccounts/token"],
+                "resourceNames": [CERT_MANAGER_PKI_SA],
+                "verbs": ["create"],
+            }
+        ]
+        token_rb = by_kind_and_name[("RoleBinding", CERT_MANAGER_PKI_TOKEN_ROLE_NAME)]
+        assert token_rb["subjects"] == [
+            {
+                "kind": "ServiceAccount",
+                "name": CERT_MANAGER_CONTROLLER_SA,
+                "namespace": CERT_MANAGER_NAMESPACE,
+            }
+        ]
+
+        vss = by_kind_and_name[("VaultStaticSecret", CLOUDFLARE_DNS01_SECRET_NAME)]
+        assert vss["spec"]["vaultAuthRef"] == CERT_MANAGER_DNS01_VAULT_AUTH
+        assert vss["spec"]["path"] == CLOUDFLARE_DNS01_VAULT_PATH
+
+        for issuer_name, expected_server in (
+            (LETSENCRYPT_DNS01_PROD_ISSUER, LETSENCRYPT_PROD_SERVER),
+            (LETSENCRYPT_DNS01_STAGING_ISSUER, LETSENCRYPT_STAGING_SERVER),
+        ):
+            issuer = by_kind_and_name[("ClusterIssuer", issuer_name)]
+            acme = issuer["spec"]["acme"]
+            assert acme["server"] == expected_server
+            assert acme["solvers"] == [
+                {
+                    "dns01": {
+                        "cloudflare": {
+                            "apiTokenSecretRef": {
+                                "name": CLOUDFLARE_DNS01_SECRET_NAME,
+                                "key": CLOUDFLARE_DNS01_SECRET_KEY,
+                            }
+                        }
+                    }
+                }
+            ]
+
+        for issuer_name, expected_path in (
+            (OPENBAO_INTERNAL_PKI_ISSUER, OPENBAO_INTERNAL_PKI_SIGN_PATH),
+            (OPENBAO_POSTGRES_CLIENT_ISSUER, OPENBAO_POSTGRES_CLIENT_SIGN_PATH),
+        ):
+            issuer = by_kind_and_name[("ClusterIssuer", issuer_name)]
+            vault = issuer["spec"]["vault"]
+            assert vault["server"] == OPENBAO_ACTIVE_SERVICE_URL
+            assert vault["path"] == expected_path
+            k8s_auth = vault["auth"]["kubernetes"]
+            assert "secretRef" not in k8s_auth
+            assert k8s_auth["serviceAccountRef"] == {"name": CERT_MANAGER_PKI_SA, "audiences": ["vault"]}
+
+    return pulumi.Output.all(
+        stack.letsencrypt_dns01_prod.id,
+        stack.letsencrypt_dns01_staging.id,
+        stack.openbao_internal_pki.id,
+        stack.openbao_postgres_client.id,
+    ).apply(_assert_graph)
