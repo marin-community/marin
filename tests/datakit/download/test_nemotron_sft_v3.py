@@ -11,11 +11,10 @@ import pytest
 from marin.datakit.download import nemotron_chat_prompts
 from marin.datakit.download.nemotron_chat_prompts import restore_chat_row
 from marin.datakit.download.nemotron_sft_v3 import (
-    LEAN_EXCLUSION_FILE,
-    _transform_chat,
     load_excluded_uuids,
     load_jsonl_with_skips,
     row_to_chat_doc,
+    transform_chat,
 )
 
 
@@ -236,16 +235,16 @@ def test_lean_rows_on_the_failed_attempt_list_are_dropped(tmp_path):
             for uuid, answer in answers.items()
         )
     )
-    exclusions = tmp_path / "exclusions" / LEAN_EXCLUSION_FILE
+    exclusions = tmp_path / "exclusions" / "lean" / "failed_attempts.parquet"
     exclusions.parent.mkdir(parents=True)
     pq.write_table(pa.table({"uuid": ["failed-attempt"]}), exclusions)
 
-    _transform_chat(
+    transform_chat(
         str(tmp_path / "input"),
         str(tmp_path / "output"),
         family="math_proofs_v1",
         partition_name="lean",
-        excluded_uuids=load_excluded_uuids(str(tmp_path / "exclusions")),
+        excluded_uuids=load_excluded_uuids(str(tmp_path / "exclusions"), "lean/failed_attempts.parquet"),
     )
 
     documents = [doc for path in (tmp_path / "output").glob("*.parquet") for doc in pq.read_table(path).to_pylist()]
