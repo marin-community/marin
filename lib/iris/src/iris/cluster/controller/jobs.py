@@ -44,11 +44,7 @@ from iris.cluster.controller.projections.attempt_counts import AttemptCountsProj
 from iris.cluster.controller.reads import TaskJobSummary
 from iris.cluster.controller.reconcile.policy import MAX_ACTIVE_TASKS_PER_USER
 from iris.cluster.controller.schema import jobs_table, tasks_table
-from iris.cluster.controller.storage_creds import (
-    StorageCredentialsProvider,
-    apply_storage_credentials,
-    strip_storage_credentials,
-)
+from iris.cluster.controller.storage_creds import StorageCredentialsProvider, strip_storage_credentials
 from iris.cluster.egress import MAX_EGRESS_RULES, format_egress_rule, parse_egress_rules, validate_egress_rules
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.router import RoutingRequest, SubmitDisposition, SubmitPlan
@@ -1019,26 +1015,36 @@ def _provision_storage_credentials(
     request: controller_pb2.Controller.LaunchJobRequest,
     launch: LaunchIdentity,
 ) -> controller_pb2.Controller.LaunchJobRequest:
-    """Strip user-supplied static CoreWeave keys and stamp fresh short-lived WIF keys.
+    """Return a request with caller CoreWeave keys stripped and any handoff lease consumed."""
+    provider = dependencies.storage_creds
+    if provider is None:
+        return request
 
-    Static ``CW_KEY_ID`` / ``CW_KEY_SECRET`` values submitted by callers are
-    always stripped when storage credential management is active; non-sandbox
-    jobs receive the current temporary CoreWeave S3 lease (with expiration metadata
-    for periodic refresh) for the submitting user.
-    """
-    manager = dependencies.storage_creds
-    if manager is None or not manager.is_active:
+    root_job_id = launch.job_id.root_job.to_wire()
+    is_sandbox = request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX
+    registered_handoff = False
+    if request.HasField("federation") and request.federation.HasField("storage_credentials") and not is_sandbox:
+        registered_handoff = provider.register_handoff_lease(
+            request.federation.requester_id,
+            root_job_id,
+            request.federation.storage_credentials,
+        )
+
+    managed = provider.has_local_broker() or registered_handoff or provider.is_managed_job(root_job_id)
+    if not managed:
         return request
 
     updated = controller_pb2.Controller.LaunchJobRequest()
     updated.CopyFrom(request)
+    if updated.HasField("federation"):
+        updated.federation.ClearField("storage_credentials")
     strip_storage_credentials(updated.environment)
 
-    if updated.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
+    if is_sandbox:
         return updated
 
-    creds = manager.credentials_for_user(launch.submitting_user)
-    apply_storage_credentials(updated.environment, creds)
+    if provider.has_local_broker():
+        provider.credentials_for_job(root_job_id, user_id=launch.submitting_user or launch.job_id.user)
     return updated
 
 

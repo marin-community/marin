@@ -81,7 +81,7 @@ class ControllerServiceImpl:
         self._storage_creds = (
             storage_creds_provider
             if storage_creds_provider is not None
-            else storage_creds.create_storage_credentials_provider(resolved_auth.storage_credentials_broker)
+            else storage_creds.create_storage_credentials_provider(resolved_auth)
         )
         self._jobs = jobs.JobDependencies(
             db=db,
@@ -277,7 +277,7 @@ class ControllerServiceImpl:
         ctx: RequestContext,
     ) -> controller_pb2.Controller.MintStorageCredentialsResponse:
         del ctx
-        return storage_creds.mint_storage_credentials(self._storage_creds, request)
+        return storage_creds.mint_storage_credentials(self._storage_creds, request, db=self._db)
 
     def get_current_user(
         self,

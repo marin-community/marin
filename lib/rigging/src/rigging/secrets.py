@@ -22,11 +22,9 @@ Kubernetes API access. Named lookups prefer files and fall back to env for absen
 """
 
 import io
-import json
 import logging
 import os
 import re
-import shlex
 from collections.abc import Callable, Collection, Mapping, Sequence
 from configparser import ConfigParser
 from dataclasses import dataclass, field
@@ -43,16 +41,8 @@ SECRETS_DIR_ENV = "RIGGING_SECRETS_DIR"
 COREWEAVE_KEY_ID_SECRET_NAME = "CW_KEY_ID"
 COREWEAVE_KEY_SECRET_SECRET_NAME = "CW_KEY_SECRET"
 COREWEAVE_SECRET_NAMES = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SECRET_NAME)
-COREWEAVE_EXPIRATION_SECRET_NAME = "CW_KEY_EXPIRATION"
-COREWEAVE_SESSION_TOKEN_SECRET_NAME = "CW_SESSION_TOKEN"
-COREWEAVE_MANAGED_SECRET_NAMES = (
-    *COREWEAVE_SECRET_NAMES,
-    COREWEAVE_EXPIRATION_SECRET_NAME,
-    COREWEAVE_SESSION_TOKEN_SECRET_NAME,
-)
 AWS_CREDENTIALS_FILENAME = ".aws-credentials"
-AWS_STORAGE_CREDENTIALS_FILENAME = ".aws-storage-credentials"
-AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
+AWS_SHARED_CREDENTIALS_FILE_ENV = "AWS_SHARED_CREDENTIALS_FILE"
 _FORWARDED_SECRET_NAMES = ("HF_TOKEN", "WANDB_API_KEY")
 _SECRET_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 
@@ -138,6 +128,11 @@ def forwarded_secrets(*, exclude: Collection[str] = ()) -> dict[str, str]:
     }
 
 
+def has_coreweave_secret_pair(values: Mapping[str, str]) -> bool:
+    """Return True when ``values`` supplies both static CoreWeave S3 credential keys."""
+    return bool(values.get(COREWEAVE_KEY_ID_SECRET_NAME) and values.get(COREWEAVE_KEY_SECRET_SECRET_NAME))
+
+
 def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS_DIR) -> dict[str, str]:
     """Return nonsecret file locations understood by native credential clients."""
     env = {"HF_TOKEN_PATH": str(directory / "HF_TOKEN")} if "HF_TOKEN" in names else {}
@@ -146,98 +141,23 @@ def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS
     return env
 
 
-def _format_aws_credential_process_ini(cred_json_path: Path) -> str:
-    credentials = ConfigParser(interpolation=None)
-    credentials["default"] = {
-        "credential_process": f"cat {shlex.quote(str(cred_json_path))}",
-    }
-    output = io.StringIO()
-    credentials.write(output)
-    return output.getvalue()
-
-
-def coreweave_storage_secret_files(
-    access_key_id: str,
-    secret_access_key: str,
-    *,
-    expiration: str = "",
-    session_token: str | None = None,
-    directory: Path = SECRETS_DIR,
-    storage_directory: Path | None = None,
-) -> dict[str, str]:
-    """Render CoreWeave named files and native AWS credential files.
-
-    When ``expiration`` is set, ``.aws-credentials`` uses AWS SDK
-    ``credential_process`` pointing at ``.aws-credential-process.json`` so
-    long-lived boto3/botocore, s3fs/aiobotocore, and TensorStore clients
-    automatically reload rotated credentials before expiry. Static keys
-    (empty ``expiration``) retain the plain INI credentials format.
-    """
-    files: dict[str, str] = {
-        COREWEAVE_KEY_ID_SECRET_NAME: access_key_id,
-        COREWEAVE_KEY_SECRET_SECRET_NAME: secret_access_key,
-    }
-    if expiration:
-        payload: dict[str, object] = {
-            "Version": 1,
-            "AccessKeyId": access_key_id,
-            "SecretAccessKey": secret_access_key,
-            "Expiration": expiration,
-        }
-        if session_token:
-            payload["SessionToken"] = session_token
-        files[AWS_CREDENTIAL_PROCESS_FILENAME] = json.dumps(payload)
-        files[AWS_CREDENTIALS_FILENAME] = _format_aws_credential_process_ini(directory / AWS_CREDENTIAL_PROCESS_FILENAME)
-        if storage_directory is not None:
-            files[AWS_STORAGE_CREDENTIALS_FILENAME] = _format_aws_credential_process_ini(
-                storage_directory / AWS_CREDENTIAL_PROCESS_FILENAME
-            )
-        return files
-
-    credentials = ConfigParser(interpolation=None)
-    default_profile: dict[str, str] = {
-        "aws_access_key_id": access_key_id,
-        "aws_secret_access_key": secret_access_key,
-    }
-    if session_token:
-        default_profile["aws_session_token"] = session_token
-    credentials["default"] = default_profile
-    output = io.StringIO()
-    credentials.write(output)
-    files[AWS_CREDENTIALS_FILENAME] = output.getvalue()
-    return files
-
-
-def secret_file_contents(
-    values: Mapping[str, str],
-    *,
-    directory: Path = SECRETS_DIR,
-    storage_directory: Path | None = None,
-) -> dict[str, str]:
+def secret_file_contents(values: Mapping[str, str]) -> dict[str, str]:
     """Prepare named files and native credential formats for a delivered bundle.
 
     Derived dotfiles are excluded from named-secret discovery and inheritance.
-    ``CW_KEY_EXPIRATION`` and ``CW_SESSION_TOKEN`` are folded into the derived
-    AWS credential files rather than materialized as standalone named secrets.
     """
     for name in values:
         validate_secret_name(name)
-    files = {
-        name: value
-        for name, value in values.items()
-        if name not in (COREWEAVE_EXPIRATION_SECRET_NAME, COREWEAVE_SESSION_TOKEN_SECRET_NAME)
-    }
+    files = dict(values)
     if all(values.get(name) for name in COREWEAVE_SECRET_NAMES):
-        files.update(
-            coreweave_storage_secret_files(
-                values["CW_KEY_ID"],
-                values["CW_KEY_SECRET"],
-                expiration=values.get(COREWEAVE_EXPIRATION_SECRET_NAME, ""),
-                session_token=values.get(COREWEAVE_SESSION_TOKEN_SECRET_NAME) or None,
-                directory=directory,
-                storage_directory=storage_directory,
-            )
-        )
+        credentials = ConfigParser(interpolation=None)
+        credentials["default"] = {
+            "aws_access_key_id": values["CW_KEY_ID"],
+            "aws_secret_access_key": values["CW_KEY_SECRET"],
+        }
+        output = io.StringIO()
+        credentials.write(output)
+        files[AWS_CREDENTIALS_FILENAME] = output.getvalue()
     return files
 
 

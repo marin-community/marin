@@ -810,4 +810,9 @@ message RunTaskRequest {
   // The job's destinations beyond the cluster allowlist. Workers apply them
   // only under EGRESS_POLICY_ALLOWLIST.
   repeated EgressRule egress_allow = 18;
+
+  // When true, the worker mounts the stdlib credential_process helper and
+  // task-token file so S3 clients pull per-job short-lived credentials from
+  // the controller's MintStorageCredentials RPC on demand.
+  bool managed_storage_credentials = 20;
 }

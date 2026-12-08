@@ -19,14 +19,7 @@ from fsspec.implementations.local import LocalFileSystem
 from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.cluster_config import StoreType, load_cluster_config, use_data_config
 from rigging.filesystem.s3_compat import polars_s3_storage_options, s3_credentials
-from rigging.secrets import (
-    AWS_CREDENTIAL_PROCESS_FILENAME,
-    COREWEAVE_EXPIRATION_SECRET_NAME,
-    SecretResolutionError,
-    coreweave_storage_secret_files,
-    secret_file_contents,
-    secret_file_environment,
-)
+from rigging.secrets import AWS_CREDENTIALS_FILENAME, secret_file_contents, secret_file_environment
 
 CLUSTER_YAML = """
 data:
@@ -195,7 +188,7 @@ def test_gcs_is_not_an_s3_backend(config):
 
 
 def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(config, tmp_path, monkeypatch):
-    """Rotating mounted CoreWeave secret files refreshes an already-open s3fs handle,
+    """Rotating credentials returned by credential_process refreshes an already-open s3fs handle,
     botocore client, and subsequent Polars storage options without restarting the process.
     """
     auth_headers: list[str] = []
@@ -227,16 +220,24 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
     try:
         secrets_dir = tmp_path / "secrets"
         secrets_dir.mkdir()
+        creds_json = tmp_path / "active-creds.json"
         # Expire within botocore's 10m mandatory refresh window so the next request
         # after rotation immediately re-invokes credential_process without sleeping.
         soon = (datetime.now(UTC) + timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        v1_values = {
-            "CW_KEY_ID": "AKIA_ROTATE_V1",
-            "CW_KEY_SECRET": "SECRET_ROTATE_V1",
-            COREWEAVE_EXPIRATION_SECRET_NAME: soon,
-        }
-        for name, content in secret_file_contents(v1_values, directory=secrets_dir).items():
-            (secrets_dir / name).write_text(content)
+        creds_json.write_text(
+            json.dumps(
+                {
+                    "Version": 1,
+                    "AccessKeyId": "AKIA_ROTATE_V1",
+                    "SecretAccessKey": "SECRET_ROTATE_V1",
+                    "Expiration": soon,
+                }
+            )
+        )
+        helper = secrets_dir / "helper.py"
+        helper.write_text(f"from pathlib import Path\nprint(Path({str(creds_json)!r}).read_text())\n")
+        aws_creds = secrets_dir / AWS_CREDENTIALS_FILENAME
+        aws_creds.write_text(f"[default]\ncredential_process = {sys.executable} {helper}\n")
 
         for name in (
             "CW_KEY_ID",
@@ -248,8 +249,7 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
         ):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
-        for name, value in secret_file_environment(v1_values, directory=secrets_dir).items():
-            monkeypatch.setenv(name, value)
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(aws_creds))
         monkeypatch.setenv("AWS_PROFILE", "default")
         monkeypatch.setenv("CW_S3_ENDPOINT", f"http://127.0.0.1:{port}")
         s3fs.S3FileSystem.clear_instance_cache()
@@ -266,18 +266,20 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
         assert "Credential=AKIA_ROTATE_V1/" in auth_headers[-1]
         assert polars_s3_storage_options("s3://marin-cw/data/shard.parquet")["aws_access_key_id"] == "AKIA_ROTATE_V1"
 
-        # Simulate kubelet updating the mounted Secret volume in place.
+        # Rotate the credential served by credential_process.
         later = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        v2_files = coreweave_storage_secret_files(
-            "AKIA_ROTATE_V2",
-            "SECRET_ROTATE_V2",
-            expiration=later,
-            directory=secrets_dir,
+        tmp_target = creds_json.with_suffix(".tmp")
+        tmp_target.write_text(
+            json.dumps(
+                {
+                    "Version": 1,
+                    "AccessKeyId": "AKIA_ROTATE_V2",
+                    "SecretAccessKey": "SECRET_ROTATE_V2",
+                    "Expiration": later,
+                }
+            )
         )
-        for name, content in v2_files.items():
-            tmp_target = secrets_dir / f"{name}.tmp"
-            tmp_target.write_text(content)
-            os.replace(tmp_target, secrets_dir / name)
+        os.replace(tmp_target, creds_json)
 
         # The SAME live s3fs handle and botocore client must pick up V2.
         assert fs.cat_file(path) == b"ok"
@@ -312,18 +314,3 @@ def test_s3_credentials_resolves_aws_config_credential_process(config, tmp_path,
     monkeypatch.setenv("AWS_PROFILE", "default")
 
     assert s3_credentials(StoreType.COREWEAVE) == ("AKIA_CLI", "SEC_CLI")
-
-
-def test_s3_credentials_raises_on_corrupt_credential_process_file(config, tmp_path, monkeypatch):
-    """A corrupt credential-process file fails closed with SecretResolutionError instead of falling back."""
-    secrets_dir = tmp_path / "secrets"
-    secrets_dir.mkdir()
-    (secrets_dir / AWS_CREDENTIAL_PROCESS_FILENAME).write_text("{not valid json")
-    (secrets_dir / "CW_KEY_ID").write_text("fallback-should-not-win")
-    (secrets_dir / "CW_KEY_SECRET").write_text("fallback-secret")
-    for name in ("CW_KEY_ID", "CW_KEY_SECRET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
-
-    with pytest.raises(SecretResolutionError):
-        s3_credentials(StoreType.COREWEAVE)

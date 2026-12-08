@@ -2170,6 +2170,99 @@ def active_federated_job_count(tx: Tx, peer_id: str) -> int:
     return int(count or 0)
 
 
+def active_federated_storage_jobs(tx: Tx, peer_id: str) -> list[tuple[str, str]]:
+    """Return ``(root_job_id, user_id)`` for active non-sandbox SENT jobs assigned to ``peer_id``.
+
+    Excludes ``HANDOFF_REJECTED`` handles and sandbox jobs so the hub mints and syncs
+    storage credential leases strictly for live, authorized workloads owned by ``peer_id``.
+    """
+    rows = tx.execute(
+        select(jobs_table.c.root_job_id, jobs_table.c.submitting_user, jobs_table.c.user_id)
+        .select_from(
+            federated_jobs_table.join(jobs_table, jobs_table.c.job_id == federated_jobs_table.c.job_id).join(
+                job_config_table, job_config_table.c.job_id == jobs_table.c.job_id
+            )
+        )
+        .where(
+            federated_jobs_table.c.direction == int(FederationDirection.SENT),
+            federated_jobs_table.c.peer_id == bindparam("peer_id"),
+            federated_jobs_table.c.handoff_state != bindparam("rejected_state"),
+            jobs_table.c.state.notin_(bindparam("terminal_states", expanding=True)),
+            job_config_table.c.container_profile != bindparam("sandbox_profile"),
+        ),
+        {
+            "peer_id": peer_id,
+            "rejected_state": int(HandoffState.HANDOFF_REJECTED),
+            "terminal_states": list(TERMINAL_JOB_STATES),
+            "sandbox_profile": int(job_pb2.CONTAINER_PROFILE_SANDBOX),
+        },
+    ).all()
+    seen: dict[str, str] = {}
+    for row in rows:
+        root_job_id = str(row.root_job_id)
+        if root_job_id not in seen:
+            seen[root_job_id] = str(row.submitting_user or row.user_id)
+    return list(seen.items())
+
+
+@dataclass(frozen=True, slots=True)
+class TaskStorageCredentialContext:
+    """Live DB authorization view for a task requesting storage credentials."""
+
+    job_id: JobName
+    root_job_id: str
+    user_id: str
+    submitting_user: str
+    state: int
+    container_profile: int
+    attempt_active: bool
+
+
+def task_storage_credential_context(
+    tx: Tx,
+    job_id: JobName,
+    *,
+    attempt_uid: str | None = None,
+) -> TaskStorageCredentialContext | None:
+    """Resolve live job and optional attempt authorization state for ``MintStorageCredentials``."""
+    row = tx.execute(
+        select(
+            jobs_table.c.job_id,
+            jobs_table.c.root_job_id,
+            jobs_table.c.user_id,
+            jobs_table.c.submitting_user,
+            jobs_table.c.state,
+            job_config_table.c.container_profile,
+        )
+        .select_from(jobs_table.join(job_config_table, job_config_table.c.job_id == jobs_table.c.job_id))
+        .where(jobs_table.c.job_id == bindparam("job_id")),
+        {"job_id": job_id},
+    ).first()
+    if row is None:
+        return None
+    attempt_active = True
+    if attempt_uid:
+        attempt_row = tx.execute(
+            select(task_attempts_table.c.state)
+            .select_from(task_attempts_table.join(tasks_table, tasks_table.c.task_id == task_attempts_table.c.task_id))
+            .where(
+                tasks_table.c.job_id == bindparam("job_id"),
+                task_attempts_table.c.attempt_uid == bindparam("attempt_uid"),
+            ),
+            {"job_id": job_id, "attempt_uid": attempt_uid},
+        ).first()
+        attempt_active = attempt_row is not None and int(attempt_row.state) in NON_TERMINAL_TASK_STATES
+    return TaskStorageCredentialContext(
+        job_id=row.job_id,
+        root_job_id=str(row.root_job_id),
+        user_id=str(row.user_id),
+        submitting_user=str(row.submitting_user),
+        state=int(row.state),
+        container_profile=int(row.container_profile),
+        attempt_active=attempt_active,
+    )
+
+
 def read_sync_cursor(tx: Tx, peer_id: str) -> str:
     """The persisted delta-sync cursor for ``peer_id`` ("" on first contact)."""
     row = tx.execute(

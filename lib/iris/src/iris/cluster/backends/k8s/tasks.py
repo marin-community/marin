@@ -15,26 +15,21 @@ import re
 import shlex
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
-from enum import StrEnum
 from pathlib import Path
 from typing import NamedTuple
 
 from finelog.client.log_client import Table
 from google.protobuf import json_format
 from rigging.secrets import (
-    AWS_CREDENTIAL_PROCESS_FILENAME,
     AWS_CREDENTIALS_FILENAME,
-    AWS_STORAGE_CREDENTIALS_FILENAME,
-    COREWEAVE_EXPIRATION_SECRET_NAME,
-    COREWEAVE_KEY_ID_SECRET_NAME,
-    COREWEAVE_SECRET_NAMES,
+    AWS_SHARED_CREDENTIALS_FILE_ENV,
     SECRETS_DIR,
     SECRETS_DIR_ENV,
-    coreweave_storage_secret_files,
+    has_coreweave_secret_pair,
     secret_file_contents,
     secret_file_environment,
     validate_secret_name,
@@ -72,8 +67,11 @@ from iris.cluster.controller.backend import (
     TaskTarget,
 )
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
-from iris.cluster.controller.storage_creds import StorageCredentialsSnapshot
 from iris.cluster.controller.task_state import RunningTaskEntry
+from iris.cluster.credential_process import (
+    CREDENTIAL_PROCESS_SCRIPT_FILENAME,
+    TASK_TOKEN_FILENAME,
+)
 from iris.cluster.node_agent.storage_health import reconcile_storage_health
 from iris.cluster.platforms.k8s.constants import (
     COREWEAVE_INTERRUPTABLE_TOLERATION,
@@ -148,7 +146,12 @@ from iris.cluster.runtime.profile import (
 )
 from iris.cluster.runtime.sandbox import TaskNetwork, task_isolation
 from iris.cluster.runtime.types import ACCELERATOR_SHM_FALLBACK_BYTES, MountKind, MountSpec
-from iris.cluster.secrets import task_secret_values
+from iris.cluster.secrets import (
+    AWS_STORAGE_CREDENTIALS_FILENAME,
+    managed_storage_secret_files,
+    task_secret_values,
+    uses_managed_storage_credentials,
+)
 from iris.cluster.stats.emitter import PeriodicEmitter
 from iris.cluster.stats.tables import (
     IrisProfile,
@@ -233,32 +236,7 @@ _LABEL_TASK_HASH = "iris.task_hash"
 _LABEL_JOB_ID = "iris.job_id"
 # Unique per attempt, even when a resubmitted job reuses the task ID and attempt number.
 _LABEL_ATTEMPT_UID = "iris.attempt_uid"
-# Marks non-sandbox pods carrying managed short-lived S3 credentials whose Secret
-# should be patched in place as leases rotate.
-_LABEL_MANAGED_STORAGE_CREDS = "iris.managed_storage_creds"
 _SANDBOX_STORAGE_LIMIT_ANNOTATION = "iris.sandbox_storage_limit_bytes"
-_SECRET_REFRESH_MAX_WORKERS = 16
-
-
-class _SecretPatchOutcome(StrEnum):
-    PATCHED = "patched"
-    NOT_FOUND = "not_found"
-    FAILED = "failed"
-
-
-@dataclass(frozen=True, slots=True)
-class _PodSecretRefreshTask:
-    pod_name: str
-    fingerprint: tuple[str, str]
-    patch_data: dict[str, str]
-
-
-@dataclass(frozen=True, slots=True)
-class _PodSecretPatchResult:
-    pod_name: str
-    fingerprint: tuple[str, str]
-    outcome: _SecretPatchOutcome
-
 
 # Runtime identifier for pods created by K8sTaskProvider.
 _RUNTIME_LABEL_VALUE = IRIS_KUBERNETES_RUNTIME
@@ -890,6 +868,59 @@ def _pdb_name(pod_name: str) -> str:
     return f"{pod_name}-pdb"
 
 
+def _task_secret_file_data(
+    run_req: job_pb2.RunTaskRequest,
+    config: PodConfig,
+    job_secrets: Mapping[str, str],
+) -> dict[str, str]:
+    """Build the per-attempt Secret data, adding the stdlib credential_process helper when managed."""
+    data = secret_file_contents(job_secrets)
+    if not uses_managed_storage_credentials(
+        run_req,
+        controller_address=config.controller_address,
+        job_secrets=job_secrets,
+    ):
+        return data
+    assert config.controller_address is not None
+    data.update(
+        managed_storage_secret_files(
+            controller_address=config.controller_address,
+            task_token=run_req.task_token,
+            attempt_uid=run_req.attempt_uid,
+            storage_directory=Path(STORAGE_SECRETS_DIR),
+        )
+    )
+    return data
+
+
+def _output_uploader_storage_projection(
+    pod_name: str,
+    *,
+    managed_storage: bool,
+    job_secrets: Mapping[str, str],
+) -> tuple[dict | None, str | None]:
+    """Build the output-uploader Secret volume projection and AWS credentials path, if any."""
+    if managed_storage:
+        items = [
+            {"key": AWS_STORAGE_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME},
+            {"key": CREDENTIAL_PROCESS_SCRIPT_FILENAME, "path": CREDENTIAL_PROCESS_SCRIPT_FILENAME},
+            {"key": TASK_TOKEN_FILENAME, "path": TASK_TOKEN_FILENAME},
+        ]
+    elif has_coreweave_secret_pair(job_secrets):
+        items = [{"key": AWS_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME}]
+    else:
+        return None, None
+    volume = {
+        "name": _JOB_STORAGE_VOLUME_NAME,
+        "secret": {
+            "secretName": _task_secret_name(pod_name),
+            "defaultMode": SECRET_FILE_MODE,
+            "items": items,
+        },
+    }
+    return volume, str(Path(STORAGE_SECRETS_DIR) / AWS_CREDENTIALS_FILENAME)
+
+
 def _task_secret_name(pod_name: str) -> str:
     return f"{pod_name}-secrets"
 
@@ -1086,10 +1117,19 @@ def _build_pod_manifest(
     combined.pop(IRIS_WORKER_REGION_ENV, None)
     if worker_region is not None:
         combined[IRIS_WORKER_REGION_ENV] = worker_region
+    managed_storage = uses_managed_storage_credentials(
+        run_req,
+        controller_address=config.controller_address,
+        job_secrets=job_secrets,
+    )
+    has_pod_secret = bool(job_secrets) or managed_storage
     if job_secrets:
         combined[SECRETS_DIR_ENV] = str(SECRETS_DIR)
         for name, value in secret_file_environment(job_secrets).items():
             combined.setdefault(name, value)
+    if managed_storage:
+        combined[SECRETS_DIR_ENV] = str(SECRETS_DIR)
+        combined.setdefault(AWS_SHARED_CREDENTIALS_FILE_ENV, str(SECRETS_DIR / AWS_CREDENTIALS_FILENAME))
     # Parse resources first so device info is known before building volumes.
     resources: dict = {}
     gpu_count = 0
@@ -1177,7 +1217,7 @@ def _build_pod_manifest(
         # message with the container's own tail log output instead.
         "terminationMessagePolicy": "FallbackToLogsOnError",
     }
-    if job_secrets or _needs_task_policy(run_req, network):
+    if has_pod_secret or _needs_task_policy(run_req, network):
         # The required volume also holds task startup until the pod's egress
         # policy exists: the provider writes the Secret after the policy.
         for name in job_secrets:
@@ -1209,13 +1249,6 @@ def _build_pod_manifest(
     }
     if run_req.attempt_uid:
         labels[_LABEL_ATTEMPT_UID] = run_req.attempt_uid
-    has_refreshable_storage_creds = (
-        all(job_secrets.get(name) for name in COREWEAVE_SECRET_NAMES)
-        and bool(job_secrets.get(COREWEAVE_EXPIRATION_SECRET_NAME))
-        and run_req.container_profile != job_pb2.CONTAINER_PROFILE_SANDBOX
-    )
-    if has_refreshable_storage_creds:
-        labels[_LABEL_MANAGED_STORAGE_CREDS] = "true"
     node_selector, node_affinity = _constraints_to_node_placement(run_req.constraints)
     if managed_label:
         labels[managed_label] = "true"
@@ -1324,28 +1357,13 @@ def _build_pod_manifest(
     containers = [container]
     if config.task_outputs is not None and sidecars:
         volumes.append({"name": OUTPUT_CONTROL_VOLUME_NAME, "emptyDir": {}})
-        storage_file = None
-        if all(job_secrets.get(name) for name in COREWEAVE_SECRET_NAMES):
-            # The uploader receives only the submitter's storage credentials.
-            storage_items = (
-                [
-                    {"key": AWS_STORAGE_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME},
-                    {"key": AWS_CREDENTIAL_PROCESS_FILENAME, "path": AWS_CREDENTIAL_PROCESS_FILENAME},
-                ]
-                if has_refreshable_storage_creds
-                else [{"key": AWS_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME}]
-            )
-            volumes.append(
-                {
-                    "name": _JOB_STORAGE_VOLUME_NAME,
-                    "secret": {
-                        "secretName": _task_secret_name(pod_name),
-                        "defaultMode": SECRET_FILE_MODE,
-                        "items": storage_items,
-                    },
-                }
-            )
-            storage_file = str(Path(STORAGE_SECRETS_DIR) / AWS_CREDENTIALS_FILENAME)
+        storage_volume, storage_file = _output_uploader_storage_projection(
+            pod_name,
+            managed_storage=managed_storage,
+            job_secrets=job_secrets,
+        )
+        if storage_volume is not None:
+            volumes.append(storage_volume)
         containers.append(
             _build_output_uploader(
                 iris_env["IRIS_TASK_ID"],
@@ -1363,7 +1381,7 @@ def _build_pod_manifest(
         "containers": containers,
         "initContainers": init_containers,
         "volumes": volumes,
-        **({"securityContext": {"fsGroup": SECRET_GROUP}} if job_secrets else {}),
+        **({"securityContext": {"fsGroup": SECRET_GROUP}} if has_pod_secret else {}),
     }
 
     # The RuntimeClass isolates the pod; the container keeps the DEFAULT
@@ -2728,9 +2746,6 @@ class K8sTaskProvider:
     _pending_gc_pods: set[str] = field(default_factory=set, init=False, repr=False)
     _output_finalization_started: dict[RunningTaskEntry, float] = field(default_factory=dict, init=False, repr=False)
     _released_output_attempts: set[RunningTaskEntry] = field(default_factory=set, init=False, repr=False)
-    # Last (access_key_id, expiration) written to each active pod's Secret so
-    # reconcile only patches Secrets when a role's lease actually rotates.
-    _pod_secret_fingerprints: dict[str, tuple[str, str]] = field(default_factory=dict, init=False, repr=False)
 
     def _ensure_periodic_profiler(self) -> PeriodicProfiler | None:
         if self.profile_table is None:
@@ -2918,9 +2933,6 @@ class K8sTaskProvider:
 
         node_pools = _fetch_node_pools(self.kubectl, self.pods.managed_label)
         self._cluster_state.update(managed_pods, nodes, workloads, node_pools)
-
-        if request.storage_credentials is not None:
-            self._refresh_pod_storage_secrets(managed_pods, request.storage_credentials)
 
         self._start_terminal_gc()
 
@@ -3154,17 +3166,9 @@ class K8sTaskProvider:
 
         self.kubectl.apply_json(manifest)
         job_secrets = task_secret_values(run_req.environment)
-        if job_secrets or task_policy is not None:
-            self._apply_pod_owned_resources(pod_name, task_policy, job_secrets)
-            if (
-                manifest["metadata"]["labels"].get(_LABEL_MANAGED_STORAGE_CREDS) == "true"
-                and job_secrets.get(COREWEAVE_KEY_ID_SECRET_NAME)
-                and job_secrets.get(COREWEAVE_EXPIRATION_SECRET_NAME)
-            ):
-                self._pod_secret_fingerprints[pod_name] = (
-                    job_secrets[COREWEAVE_KEY_ID_SECRET_NAME],
-                    job_secrets[COREWEAVE_EXPIRATION_SECRET_NAME],
-                )
+        secret_data = _task_secret_file_data(run_req, self.pods, job_secrets)
+        if secret_data or task_policy is not None:
+            self._apply_pod_owned_resources(pod_name, task_policy, secret_data)
         logger.info(
             "Applied pod %s for task %s attempt %d",
             manifest["metadata"]["name"],
@@ -3172,7 +3176,7 @@ class K8sTaskProvider:
             run_req.attempt_id,
         )
 
-    def _apply_pod_owned_resources(self, pod_name: str, task_policy: dict | None, job_secrets: dict[str, str]) -> None:
+    def _apply_pod_owned_resources(self, pod_name: str, task_policy: dict | None, secret_data: dict[str, str]) -> None:
         """Apply the Pod's egress policy, if any, and then its Secret, both owned by the Pod.
 
         Kubernetes deletes them with the Pod however it is removed. The Pod's
@@ -3197,98 +3201,9 @@ class K8sTaskProvider:
                     "ownerReferences": owner,
                 },
                 "type": "Opaque",
-                "data": {
-                    name: base64.b64encode(value.encode()).decode()
-                    for name, value in secret_file_contents(
-                        job_secrets,
-                        storage_directory=Path(STORAGE_SECRETS_DIR),
-                    ).items()
-                },
+                "data": {name: base64.b64encode(value.encode()).decode() for name, value in secret_data.items()},
             }
         )
-
-    def _refresh_pod_storage_secrets(
-        self,
-        managed_pods: list[dict],
-        snapshot: StorageCredentialsSnapshot,
-    ) -> None:
-        """Patch active managed pods' Secrets when their role's S3 lease has rotated."""
-        active_names: set[str] = set()
-        pending: list[_PodSecretRefreshTask] = []
-        for pod in managed_pods:
-            phase = pod.get("status", {}).get("phase", "")
-            if phase in ("Succeeded", "Failed"):
-                continue
-            meta = pod.get("metadata", {})
-            pod_name = meta.get("name", "")
-            if not pod_name:
-                continue
-            active_names.add(pod_name)
-            if meta.get("labels", {}).get(_LABEL_MANAGED_STORAGE_CREDS) != "true":
-                continue
-            task_id_wire = meta.get("annotations", {}).get(IRIS_TASK_ID_ANNOTATION, "")
-            if not task_id_wire:
-                logger.warning("Skipping storage credential refresh for pod %s: missing task annotation", pod_name)
-                continue
-            try:
-                user_id = JobName.from_wire(task_id_wire).user
-            except ValueError:
-                logger.warning(
-                    "Skipping storage credential refresh for pod %s: invalid task annotation %r",
-                    pod_name,
-                    task_id_wire,
-                )
-                continue
-            creds = snapshot.credentials_for_user(user_id)
-            if creds is None or not creds.expiration:
-                continue
-            fingerprint = (creds.access_key_id, creds.expiration)
-            if self._pod_secret_fingerprints.get(pod_name) == fingerprint:
-                continue
-            patch_data = coreweave_storage_secret_files(
-                creds.access_key_id,
-                creds.secret_access_key,
-                expiration=creds.expiration,
-                session_token=creds.session_token,
-                directory=SECRETS_DIR,
-                storage_directory=Path(STORAGE_SECRETS_DIR),
-            )
-            pending.append(_PodSecretRefreshTask(pod_name=pod_name, fingerprint=fingerprint, patch_data=patch_data))
-
-        for stale in list(self._pod_secret_fingerprints):
-            if stale not in active_names:
-                self._pod_secret_fingerprints.pop(stale, None)
-
-        if not pending:
-            return
-
-        def _patch_one(task: _PodSecretRefreshTask) -> _PodSecretPatchResult:
-            try:
-                patched = self.kubectl.patch_secret(_task_secret_name(task.pod_name), task.patch_data)
-                outcome = _SecretPatchOutcome.PATCHED if patched else _SecretPatchOutcome.NOT_FOUND
-                return _PodSecretPatchResult(pod_name=task.pod_name, fingerprint=task.fingerprint, outcome=outcome)
-            except KubectlError as exc:
-                logger.warning("Failed to refresh storage credentials for pod %s: %s", task.pod_name, exc)
-                return _PodSecretPatchResult(
-                    pod_name=task.pod_name,
-                    fingerprint=task.fingerprint,
-                    outcome=_SecretPatchOutcome.FAILED,
-                )
-
-        refreshed = 0
-        with ThreadPoolExecutor(
-            max_workers=min(_SECRET_REFRESH_MAX_WORKERS, len(pending)),
-            thread_name_prefix="k8s-secret-refresh",
-        ) as pool:
-            for result in pool.map(_patch_one, pending):
-                if result.outcome is _SecretPatchOutcome.PATCHED:
-                    self._pod_secret_fingerprints[result.pod_name] = result.fingerprint
-                    refreshed += 1
-                elif result.outcome is _SecretPatchOutcome.NOT_FOUND:
-                    self._pod_secret_fingerprints.pop(result.pod_name, None)
-
-        if refreshed:
-            logger.info("Refreshed storage credential Secrets for %d active pod(s)", refreshed)
 
     def _delete_stray_pods(self, cached_pods: list[dict], desired_keys: set[tuple[str, int]]) -> None:
         """Delete pods that aren't in the desired ``(task_hash, attempt_id)`` set.

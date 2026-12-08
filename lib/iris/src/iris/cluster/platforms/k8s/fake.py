@@ -11,11 +11,10 @@ background threads, with stdout/stderr captured as pod logs and pod
 status updated automatically on completion.
 """
 
-import base64
 import logging
 import os
 import subprocess
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -608,19 +607,6 @@ class InMemoryK8sService:
                 annotations[key] = value
         node.setdefault("spec", {}).update(patch.get("spec", {}))
         node["metadata"]["resourceVersion"] = str(int(node["metadata"].get("resourceVersion", "0")) + 1)
-
-    def patch_secret(self, name: str, data: Mapping[str, str]) -> bool:
-        self._check_failure("patch_secret")
-        secret = self._resources.get((K8sResource.SECRETS.plural, name))
-        if secret is None:
-            return False
-        secret_data = secret.setdefault("data", {})
-        encoded = {key: base64.b64encode(value.encode()).decode() for key, value in data.items()}
-        if all(secret_data.get(key) == val for key, val in encoded.items()):
-            return True
-        secret_data.update(encoded)
-        secret["metadata"]["resourceVersion"] = str(int(secret["metadata"].get("resourceVersion", "0")) + 1)
-        return True
 
     # -- Protocol methods --
 

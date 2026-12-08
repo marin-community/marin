@@ -22,7 +22,14 @@ from pathlib import Path
 from finelog.client import LogClient, Table
 from finelog.rpc import logging_pb2
 from rigging.port_lease import PortAllocator
-from rigging.secrets import SECRETS_DIR, SECRETS_DIR_ENV, secret_file_environment, validate_secret_name
+from rigging.secrets import (
+    AWS_CREDENTIALS_FILENAME,
+    AWS_SHARED_CREDENTIALS_FILE_ENV,
+    SECRETS_DIR,
+    SECRETS_DIR_ENV,
+    secret_file_environment,
+    validate_secret_name,
+)
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 
 from iris.chaos import chaos, chaos_raise
@@ -58,7 +65,9 @@ from iris.cluster.runtime.types import (
     RuntimeLogReader,
 )
 from iris.cluster.secrets import (
+    managed_storage_secret_files,
     task_secret_values,
+    uses_managed_storage_credentials,
     worker_secret_root,
     write_task_secrets,
 )
@@ -806,6 +815,44 @@ class TaskAttempt:
 
         logger.info("Using task image %s for task %s", self.image_tag, self.task_id)
 
+    def _prepare_task_secrets(self, env: dict[str, str], mounts: list[MountSpec]) -> None:
+        """Materialize per-attempt secret files and credential_process helpers on host tmpfs."""
+        secret_values = task_secret_values(self.request.environment)
+        managed_storage = uses_managed_storage_credentials(
+            self.request,
+            controller_address=self._controller_address,
+            job_secrets=secret_values,
+        )
+        if not (secret_values or managed_storage):
+            return
+        validate_secret_name(str(self.attempt_uid))
+        root = worker_secret_root(self._cache_dir)
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._secret_dir = root / str(self.attempt_uid)
+        assert self.workdir is not None
+        owner = self.workdir.stat()
+        extra_files: dict[str, str] | None = None
+        if managed_storage:
+            assert self._controller_address is not None
+            extra_files = managed_storage_secret_files(
+                controller_address=self._controller_address,
+                task_token=self.request.task_token,
+                attempt_uid=str(self.attempt_uid),
+            )
+        write_task_secrets(
+            secret_values,
+            self._secret_dir,
+            uid=owner.st_uid,
+            gid=owner.st_gid,
+            extra_files=extra_files,
+        )
+        mounts.append(MountSpec("task-secrets", str(SECRETS_DIR), MountKind.SECRET, read_only=True))
+        env[SECRETS_DIR_ENV] = str(SECRETS_DIR)
+        for name, value in secret_file_environment(secret_values).items():
+            env.setdefault(name, value)
+        if managed_storage:
+            env.setdefault(AWS_SHARED_CREDENTIALS_FILE_ENV, str(SECRETS_DIR / AWS_CREDENTIALS_FILENAME))
+
     def _create_container(self) -> None:
         """Create container handle from config.
 
@@ -821,22 +868,10 @@ class TaskAttempt:
         )
         env = dict(iris_env)
         mounts = list(isolation.mounts)
-        secret_values = task_secret_values(self.request.environment)
         if isolation.include_cluster_env:
             env.update(self._task_env)
         env.update(self.request.environment.env_vars)
-        if secret_values:
-            validate_secret_name(str(self.attempt_uid))
-            root = worker_secret_root(self._cache_dir)
-            root.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self._secret_dir = root / str(self.attempt_uid)
-            assert self.workdir is not None
-            owner = self.workdir.stat()
-            write_task_secrets(secret_values, self._secret_dir, uid=owner.st_uid, gid=owner.st_gid)
-            mounts.append(MountSpec("task-secrets", str(SECRETS_DIR), MountKind.SECRET, read_only=True))
-            env[SECRETS_DIR_ENV] = str(SECRETS_DIR)
-            for name, value in secret_file_environment(secret_values).items():
-                env.setdefault(name, value)
+        self._prepare_task_secrets(env, mounts)
         # CPU tasks on TPU hosts also need to share the cache's package files.
         if self._worker_metadata.device.HasField("tpu"):
             env[UV_LINK_MODE_ENV] = "symlink"

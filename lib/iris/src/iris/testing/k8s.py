@@ -8,9 +8,9 @@ from copy import deepcopy
 from rigging.timing import Duration
 
 from iris.cluster.backends.k8s.tasks import K8sTaskProvider, PodConfig
-from iris.cluster.controller.backend import BackendDescriptor, BackendKind, DirectReconcileRequest
+from iris.cluster.controller.backend import BackendDescriptor, BackendKind
+from iris.cluster.controller.reads import ControlSnapshot
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
-from iris.cluster.controller.storage_creds import StorageCredentialsSnapshot
 from iris.cluster.controller.task_state import RunningTaskEntry
 from iris.cluster.platforms.k8s.fake import InMemoryK8sService
 from iris.cluster.platforms.k8s.types import K8sResource
@@ -86,12 +86,13 @@ def make_kueue_provider(k8s, *, local_queue: str = "iris-lq", **kwargs) -> K8sTa
 def make_batch(
     tasks_to_run=None,
     running_tasks=None,
-    storage_credentials: StorageCredentialsSnapshot | None = None,
-) -> DirectReconcileRequest:
-    return DirectReconcileRequest(
+) -> ControlSnapshot:
+    return ControlSnapshot(
+        worker_addresses={},
+        reconcile_rows=[],
+        timeout_rows=[],
         running_tasks=running_tasks or [],
         tasks_to_run=tasks_to_run or [],
-        storage_credentials=storage_credentials,
     )
 
 

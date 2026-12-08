@@ -112,16 +112,16 @@ credential explicitly. Supplying a value in `env_vars` keeps it in the process
 environment even if its name looks sensitive.
 The named AWS credentials are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 the optional `AWS_SESSION_TOKEN`.
-On CoreWeave, `iris-hub` strips any caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET`
-and automatically provisions short-lived 1-hour temporary WIF credentials via OpenBao OIDC
-for non-sandbox jobs. The hub rotates per-role leases at half-TTL (30 minutes) and distributes
-them to execution spokes on `FederationSync`; spokes stamp fresh leases on every task dispatch
-and retry, serve `MintStorageCredentials` for task tokens, and patch active pod Secrets in place.
-Rigging renders `.aws-credential-process.json` alongside `.aws-credentials` (pointing
-`credential_process` at that JSON file), and Iris sets `AWS_SHARED_CREDENTIALS_FILE` so long-lived
-boto3, s3fs/aiobotocore, TensorStore, and other native clients reload rotated credentials before
-expiry. The output uploader mounts only the derived storage credential files through a separate
-projection of the attempt Secret. Tasks never mount the operator's storage Secret.
+On CoreWeave, `iris-hub` strips caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET`
+and provisions per-job 1-hour temporary WIF credentials via OpenBao OIDC for
+non-sandbox jobs (distinct root jobs never share S3 keys; child jobs stay within
+their root job's trust boundary). Tasks pull rotated credentials automatically
+through `AWS_SHARED_CREDENTIALS_FILE` (`credential_process`) so long-lived
+boto3, s3fs/aiobotocore, TensorStore, vLLM, and the output uploader refresh
+before expiry, and refreshes stop once an attempt finishes, is cancelled, or is
+superseded. The output uploader mounts only the storage credential helper and
+attempt token, never unrelated application secrets or the operator's storage
+Secret.
 
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;

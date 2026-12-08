@@ -22,6 +22,7 @@ import uvicorn
 from finelog.client import RemoteLogHandler
 from rigging import telemetry
 from rigging.filesystem.storage_path import prefix_join
+from rigging.secrets import has_coreweave_secret_pair
 from rigging.server_auth import IAP_ISSUER, IAP_PUBLIC_KEYS_URL, CfAccessServiceToken, TokenVerifier
 from rigging.timing import Duration, ExponentialBackoff, RateLimiter, Timestamp, TokenBucket
 from sqlalchemy import Row
@@ -108,7 +109,10 @@ from iris.cluster.controller.scheduling.scheduler import (
     worker_snapshot_from_row,
 )
 from iris.cluster.controller.service import ControllerServiceImpl
-from iris.cluster.controller.storage_creds import create_storage_credentials_provider, with_storage_credentials
+from iris.cluster.controller.storage_creds import (
+    StorageCredentialsProvider,
+    create_storage_credentials_provider,
+)
 from iris.cluster.controller.task_state_stats import TaskStateCollector
 from iris.cluster.controller.tasks import PendingKick
 from iris.cluster.controller.transition_reader import DbTransitionReader
@@ -217,11 +221,12 @@ def with_task_token(
     request: job_pb2.RunTaskRequest,
     job_id: JobName,
     auth: ControllerAuth | None,
+    storage_creds: StorageCredentialsProvider | None = None,
 ) -> job_pb2.RunTaskRequest:
-    """Return a copy of ``request`` carrying a task token for ``job_id``'s owner.
+    """Return a copy of ``request`` carrying an attempt-bound task token and managed storage flag.
 
-    Only an enforcing controller mints one: under null auth every caller is
-    already admitted, and a token would only lower the task's role. A profile
+    Only an enforcing controller mints a task token: under null auth every caller
+    is already admitted, and a token would only lower the task's role. A profile
     that withholds the token (SANDBOX) gets ``request`` back unchanged.
     """
     if auth is None or not auth.provider or auth.jwt_manager is None:
@@ -230,7 +235,13 @@ def with_task_token(
         return request
     stamped = job_pb2.RunTaskRequest()
     stamped.CopyFrom(request)
-    stamped.task_token = auth.jwt_manager.create_task_token(job_id)
+    stamped.task_token = auth.jwt_manager.create_task_token(job_id, attempt_uid=request.attempt_uid)
+    if (
+        storage_creds is not None
+        and storage_creds.is_managed_job(job_id.root_job.to_wire())
+        and not has_coreweave_secret_pair(stamped.environment.secrets)
+    ):
+        stamped.managed_storage_credentials = True
     return stamped
 
 
@@ -477,9 +488,7 @@ class Controller:
             parent_id=config.budget_parent,
             peers=config.budget_peers,
         )
-        self._storage_creds = create_storage_credentials_provider(
-            config.auth.storage_credentials_broker if config.auth is not None else None,
-        )
+        self._storage_creds = create_storage_credentials_provider(config.auth)
         self._federation = FederationManager(
             peers,
             threads=self._threads,
@@ -1204,17 +1213,14 @@ class Controller:
 
     def _direct_reconcile_request(self) -> DirectReconcileRequest:
         drain = self._drain_dispatch_snapshot()
-        storage_snapshot = self._storage_creds.snapshot()
         tasks_to_run = []
         for request in drain.tasks_to_run:
             job_id = JobName.from_wire(request.task_id).require_task()[0]
-            stamped = with_task_token(request, job_id, self._config.auth)
-            stamped = with_storage_credentials(stamped, job_id.user, storage_snapshot)
+            stamped = with_task_token(request, job_id, self._config.auth, self._storage_creds)
             tasks_to_run.append(stamped)
         return DirectReconcileRequest(
             tasks_to_run=tasks_to_run,
             running_tasks=drain.running_tasks,
-            storage_credentials=storage_snapshot,
         )
 
     def _scheduling_inputs(self, snap: Tx, now: Timestamp) -> _SchedulingInputs:
@@ -1239,7 +1245,6 @@ class Controller:
 
     def _worker_reconcile_request(self, snap: Tx) -> WorkerFleetReconcileRequest:
         control = reads.load_control_snapshot(snap, self._worker_health, scan_timeouts=False)
-        storage_snapshot = self._storage_creds.snapshot()
         templates: dict[JobName, job_pb2.RunTaskRequest | None] = {}
         for row in control.reconcile_rows:
             if row.task_state != job_pb2.TASK_STATE_ASSIGNED:
@@ -1247,8 +1252,7 @@ class Controller:
             if row.job_id not in templates:
                 template = snap.caches[RunTemplatesProjection].get(snap, row.job_id)
                 if template is not None:
-                    template = with_task_token(template, row.job_id, self._config.auth)
-                    template = with_storage_credentials(template, row.job_id.user, storage_snapshot)
+                    template = with_task_token(template, row.job_id, self._config.auth, self._storage_creds)
                 templates[row.job_id] = template
         worker_snapshot = reads.ControlSnapshot(
             worker_addresses=control.worker_addresses,

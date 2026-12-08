@@ -168,6 +168,10 @@ message Controller {
     // means a new incarnation (the existing-job policy applies, so a finished
     // previous run is replaced and re-run).
     string handoff_nonce = 4;
+    // Initial per-root-job CoreWeave S3 credential lease when the parent owns a
+    // storage credentials broker. Stored only in peer memory (never persisted to
+    // job_config or pod Secrets) and rotated over subsequent FederationSync ticks.
+    StorageCredentialsLease storage_credentials = 5;
   }
 
   message LaunchJobResponse {
@@ -909,7 +913,7 @@ message Controller {
     map<string, int64> spend = 2;
   }
 
-  // One short-lived CoreWeave S3 credential lease for an OpenBao OIDC role.
+  // One short-lived CoreWeave S3 credential lease scoped to a single root job.
   message StorageCredentialsLease {
     string access_key_id = 1;
     string secret_access_key = 2;
@@ -917,12 +921,11 @@ message Controller {
     string session_token = 4;
   }
 
-  // Current per-role storage credential leases pushed from a broker-owning
-  // parent controller to its execution peers on FederationSync.
+  // Current per-root-job storage credential leases pushed from a broker-owning
+  // parent controller to one execution peer on FederationSync. Contains only
+  // active non-sandbox root jobs owned by that peer.
   message FederationStorageCredentials {
-    string default_oidc_role = 1;
-    map<string, string> user_oidc_roles = 2;
-    map<string, StorageCredentialsLease> leases = 3;
+    map<string, StorageCredentialsLease> job_leases = 1;
   }
 
   message FederationSyncResponse {

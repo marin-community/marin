@@ -24,10 +24,9 @@ For unattended callers (CI, agents, Loom), skip `iris login` and provide a Cloud
 
 Delete static `CW_KEY_ID` and `CW_KEY_SECRET` exports from `~/.zshrc`, `~/.bashrc`, `.marin.yaml`, and `-e` or `--secret` job flags.
 
-On every non-sandbox job submitted to `marin`, `iris-hub` strips caller-supplied `CW_KEY_ID` and `CW_KEY_SECRET` and provisions short-lived 1-hour CoreWeave S3 credentials through OpenBao OIDC and CoreWeave Workload Identity Federation (WIF). Active task pods receive automatically refreshed credentials in place (see `lib/iris/docs/secrets.md`):
+On every non-sandbox job submitted to `marin`, `iris-hub` strips caller-supplied `CW_KEY_ID` and `CW_KEY_SECRET` and provisions per-job 1-hour CoreWeave S3 credentials through OpenBao OIDC and CoreWeave Workload Identity Federation (WIF). Active task pods refresh credentials automatically before expiry (see `lib/iris/docs/secrets.md`):
 
-- `/run/rigging/secrets/CW_KEY_ID`, `/run/rigging/secrets/CW_KEY_SECRET`, and `/run/rigging/secrets/.aws-credential-process.json`
-- `AWS_SHARED_CREDENTIALS_FILE` configured with `credential_process` so long-lived boto3, s3fs/aiobotocore, TensorStore, vLLM, and `outputship` clients reload rotated credentials before expiry
+- `AWS_SHARED_CREDENTIALS_FILE` pointing at `/run/rigging/secrets/.aws-credentials`, configured with `credential_process` backed by the mounted helper script and task-token file so long-lived boto3, s3fs/aiobotocore, TensorStore, vLLM, and `outputship` clients reload rotated credentials automatically
 - `AWS_ENDPOINT_URL=http://cwlota.com` and `FSSPEC_S3` for CoreWeave in-cluster LOTA object storage
 
 Submit jobs with zero S3 environment variables or storage secrets:
