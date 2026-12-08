@@ -93,11 +93,14 @@ def lambda_max_bound(a):
     - Collatz-Wielandt for the entrywise |a| with the positive vector d = |a| 1: max_i (|a| d)_i / d_i, which bounds
       the spectral radius of |a| and so every eigenvalue of a.
 
-    The matrix is first divided by its largest absolute entry, so the squares and sums stay in float32's range. An
-    all-zero matrix gives 0."""
+    The matrix is first divided by its largest absolute entry, so the squares and sums stay in float32's range, and
+    the bound is multiplied back by the same number. An all-zero matrix gives 0."""
     n = a.shape[-1]
-    scale = jnp.max(jnp.abs(a), axis=(-2, -1))
-    x = a / jnp.maximum(scale, 1e-30)[..., None, None]
+    absmax = jnp.max(jnp.abs(a), axis=(-2, -1))
+    # the divisor must equal the multiplier below: flooring only the divisor (max(absmax, 1e-30)) shrank the bound of
+    # any matrix whose largest entry is below the floor by the factor absmax / 1e-30
+    scale = jnp.where(absmax > 0, absmax, 1.0)
+    x = a / scale[..., None, None]
     mean = jnp.trace(x, axis1=-2, axis2=-1) / n
     spread = jnp.sqrt(jnp.maximum(jnp.sum(jnp.square(x), axis=(-2, -1)) / n - jnp.square(mean), 0.0))
     ws = mean + spread * math.sqrt(max(n - 1, 0))
