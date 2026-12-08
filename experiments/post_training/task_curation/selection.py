@@ -515,9 +515,12 @@ def _check_release_admission(
         )
 
 
-def with_agentic_tag(task: TaskSpec) -> TaskSpec:
-    """Use the agentic tag that selection adds to published rows from an agentic source."""
-    return task if "agentic" in task.tags else task.model_copy(update={"tags": (*task.tags, "agentic")})
+def with_agentic_tag(task: TaskSpec, task_json: str) -> str:
+    """Add the agentic tag to a stored row while preserving its schema."""
+    if "agentic" in task.tags:
+        return task_json
+    document = {**json.loads(task_json), "tags": [*task.tags, "agentic"]}
+    return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
 
 
 def _release_parquet(source: ReleasedSource) -> pq.ParquetFile:
@@ -551,9 +554,9 @@ def _release_tasks(source: ReleasedSource, attempts: list[dict[str, Any]]) -> It
             task = _parse_task_spec(raw, column)
             if "agentic" in task.tags and not source.agentic:
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
-            published = with_agentic_tag(task) if source.agentic else task
-            released.add((published.id, canonical_sha256(published.model_dump(mode="json"))))
-            yield task, published.model_dump_json()
+            task_json = with_agentic_tag(task, raw) if source.agentic else raw
+            released.add((task.id, canonical_sha256(json.loads(task_json))))
+            yield task, task_json
     _check_release_admission(source, released, attempts)
 
 
@@ -746,11 +749,13 @@ def prepare(config: SelectionConfig) -> None:
         excluded = []
         digests = set()
         for source in config.exclusions:
-            tasks = _panel_source_tasks(source, environments)
             if source.format == PanelFormat.TASK_DIGEST:
-                digests.update(canonical_sha256(task.model_dump(mode="json")) for task in tasks)
+                rows = list(_parquet_rows(StoragePath(source.uri), TASK_SPEC_COLUMN))
+                if len(rows) != source.rows:
+                    raise ValueError(f"Panel source row count changed: {source.uri}: expected {source.rows}")
+                digests.update(canonical_sha256(json.loads(row[TASK_SPEC_COLUMN])) for row in rows)
             else:
-                excluded.extend(tasks)
+                excluded.extend(_panel_source_tasks(source, environments))
         counts = write_training(
             config, selection.full, tuple(excluded), directory / TRAIN_FILENAME, excluded_digests=frozenset(digests)
         )

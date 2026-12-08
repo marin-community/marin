@@ -132,7 +132,7 @@ def _tasks(data: bytes) -> dict[str, tuple[TaskSpec, str]]:
     tasks = {}
     for raw in pq.read_table(io.BytesIO(data), columns=[TASK_SPEC_COLUMN])[TASK_SPEC_COLUMN].to_pylist():
         task = TaskSpec.model_validate_json(raw)
-        tasks[canonical_sha256(task.model_dump(mode="json"))] = task, raw
+        tasks[canonical_sha256(json.loads(raw))] = task, raw
     return tasks
 
 
@@ -314,7 +314,7 @@ def publish_skip_list(
         for environment, count in environments.items()
         if environment[0] is not None and count >= MIN_FAILED_TASKS_PER_ENVIRONMENT
     }
-    released = {task.id: task for task, _ in _tasks(data[str(release)]).values()} if release else {}
+    released = {task.id: (task, raw) for task, raw in _tasks(data[str(release)]).values()} if release else {}
     listed = []
     for digest, (task, raw) in tasks.items():
         unit = "task" if digest in broken else "environment" if _environment(task) in broken_environments else None
@@ -322,9 +322,10 @@ def publish_skip_list(
             continue
         replacement = released.get(task.id)
         if replacement is not None:
+            replacement_task, replacement_json = replacement
             if "agentic" in task.tags:
-                replacement = with_agentic_tag(replacement)
-            if canonical_sha256(replacement.model_dump(mode="json")) != digest:
+                replacement_json = with_agentic_tag(replacement_task, replacement_json)
+            if canonical_sha256(json.loads(replacement_json)) != digest:
                 continue
         failed = failures.get(digest, [])
         lines = Counter(row["error"].partition("\n")[0] for row in failed if row["error"])

@@ -264,7 +264,19 @@ def test_extract_records_each_attempts_grade_phase_and_output_tails(tmp_path, mo
     assert set(pq.read_table(str(path))["attempt_id"].to_pylist()) == rows.keys()
 
 
-def test_skip_lists_tasks_and_environments_that_fail_setup_or_verification(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("legacy_schema", [False, True])
+def test_skip_lists_tasks_and_environments_that_fail_setup_or_verification(tmp_path, monkeypatch, capsys, legacy_schema):
+    def encode(task: TaskSpec) -> str:
+        document = task.model_dump(mode="json")
+        if legacy_schema:
+            document["schema_version"] = "0.30"
+        return json.dumps(document)
+
+    def write_selection(path: Path, tasks: list[TaskSpec]) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(pa.Table.from_pylist([{TASK_SPEC_COLUMN: encode(task)} for task in tasks]), path)
+        return path
+
     environments = {
         "repeated": ("swe/repeated", SETUP),
         "repeated-neighbor": ("swe/repeated", SETUP),
@@ -281,13 +293,15 @@ def test_skip_lists_tasks_and_environments_that_fail_setup_or_verification(tmp_p
         "shared-other-setup": (SHARED_IMAGE, "make setup"),
     }
     tasks = {name: harbor_task(name, image, setup) for name, (image, setup) in environments.items()}
-    selection = write_tasks(tmp_path / "selections/fixture/2026.11.20.1" / TRAIN_FILENAME, list(tasks.values())).parent
+    selection = write_selection(
+        tmp_path / "selections/fixture/2026.11.20.1" / TRAIN_FILENAME, list(tasks.values())
+    ).parent
 
     def attempt(name: str, phase: Phase, error: str | None, outcome: Outcome | None = Outcome.INFRA_ERROR) -> dict:
         image, setup = environments[name]
         return {
             "task_id": name,
-            "task_digest": selection_digest(tasks[name]),
+            "task_digest": canonical_sha256(json.loads(encode(tasks[name]))),
             "outcome": outcome,
             "phase": phase,
             "error": error,
@@ -398,7 +412,7 @@ def test_skip_lists_tasks_and_environments_that_fail_setup_or_verification(tmp_p
 
     fixed = harbor_task("shared-1", SHARED_IMAGE, "pip install -e . pytest")
     untagged = tasks["repeated"].model_copy(update={"tags": ("harbor",)})
-    release = write_tasks(tmp_path / "release.parquet", [fixed, untagged])
+    release = write_selection(tmp_path / "release.parquet", [fixed, untagged])
     publish(tmp_path / "skip-after-release", release)
     after_release = pq.read_table(tmp_path / "skip-after-release" / SKIP_FILENAME)
     assert set(after_release["task_id"].to_pylist()) == {"repeated", "shared-2", "shared-untried", "changed-task"}
