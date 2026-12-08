@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import shutil
+import ssl
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,6 +15,10 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy
 from click.testing import CliRunner
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from sqlalchemy.pool import StaticPool
 
 from infra.codehealth import refinement_sync, refinement_tools, review_store, rule_probe
@@ -794,3 +799,57 @@ def test_rule_probe_records_failure_and_rejects_idempotency_key_reuse(
     assert stored is not None
     assert stored.status == review_store.ProbeStatus.FAILED
     assert "model unavailable" in str(stored.error)
+
+
+def test_codehealth_database_url_connects_without_cloudsql_connector_and_handles_pg8000_tls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        review_store,
+        "Connector",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("Cloud SQL Connector must not be used")),
+    )
+    sqlite_path = tmp_path / "codehealth.db"
+    config = review_store.database_config_from_environment(
+        {"CODEHEALTH_DATABASE_URL": f"sqlite+pysqlite:///{sqlite_path}"}
+    )
+    assert isinstance(config, review_store.UrlDatabaseConfig)
+    with review_store.database_engine(config) as engine:
+        review_store.create_schema(engine)
+        run = review_store.start_or_resume_sync(engine, REPOSITORY, now=NOW)
+        assert run.attempt_count == 1
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "codehealth-test-ca")])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(NOW - dt.timedelta(days=1))
+        .not_valid_after(NOW + dt.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    ca_file = tmp_path / "ca.crt"
+    ca_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+
+    pg_config = review_store.database_config_from_environment(
+        {
+            "CODEHEALTH_DATABASE_URL": (
+                f"postgresql://codehealth:pw@pg.internal:5432/context?sslmode=verify-full&sslrootcert={ca_file}"
+            )
+        }
+    )
+    assert isinstance(pg_config, review_store.UrlDatabaseConfig)
+    cleaned_url, connect_args = review_store._pg8000_url_and_connect_args(
+        pg_config.url, sslrootcert=pg_config.sslrootcert
+    )
+    assert cleaned_url.drivername == "postgresql+pg8000"
+    assert "sslmode" not in cleaned_url.query
+    assert "sslrootcert" not in cleaned_url.query
+    ctx = connect_args["ssl_context"]
+    assert isinstance(ctx, ssl.SSLContext)
+    assert ctx.check_hostname is True
+    assert ctx.verify_mode is ssl.CERT_REQUIRED

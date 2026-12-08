@@ -1,10 +1,26 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import datetime as dt
+import ssl
+from pathlib import Path
+
 import pg8000.dbapi
 import pytest
 import sqlalchemy
-from marina.db import CloudSqlDatabase, QueryEngineCache
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
+from marina.database_setup import DEFAULT_SERVICE_ROLE, applet_provisioning_statements
+from marina.db import (
+    CloudSqlDatabase,
+    QueryEngineCache,
+    UrlDatabase,
+    database_from_env,
+    pg8000_url_and_connect_args,
+)
+from marina.runtime import load_runtime_config
 from sqlalchemy import text
 
 
@@ -65,3 +81,61 @@ def test_query_cache_retirement_keeps_active_connector_until_connections_return(
     finally:
         cache.close()
     assert all(connector.closed for connector in connectors)
+
+
+def _write_self_signed_ca(path: Path) -> Path:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "marin-test-ca")])
+    now = dt.datetime.now(dt.UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    return path
+
+
+def test_pg8000_tls_strips_libpq_query_params_and_builds_verified_ssl_context(tmp_path: Path) -> None:
+    ca_file = _write_self_signed_ca(tmp_path / "ca.crt")
+    raw_url = f"postgresql://marina:secret@pg.internal:5432/marina?sslmode=verify-full&sslrootcert={ca_file}"
+    spec = database_from_env({"MARINA_DATABASE_URL": raw_url})
+    assert spec == UrlDatabase(url=raw_url, sslrootcert=None)
+
+    cleaned, connect_args = pg8000_url_and_connect_args(spec.url, sslrootcert=spec.sslrootcert)
+    assert cleaned.drivername == "postgresql+pg8000"
+    assert "sslmode" not in cleaned.query
+    assert "sslrootcert" not in cleaned.query
+    ctx = connect_args["ssl_context"]
+    assert isinstance(ctx, ssl.SSLContext)
+    assert ctx.check_hostname is True
+    assert ctx.verify_mode is ssl.CERT_REQUIRED
+
+    # Verify MARINA_DATABASE_SSLROOTCERT / PGSSLROOTCERT also build a verifying context.
+    env_spec = database_from_env(
+        {
+            "MARINA_DATABASE_URL": "postgresql+pg8000://marina:secret@pg.internal:5432/marina",
+            "MARINA_DATABASE_SSLROOTCERT": str(ca_file),
+        }
+    )
+    assert isinstance(env_spec, UrlDatabase)
+    assert env_spec.sslrootcert == str(ca_file)
+    _, env_connect_args = pg8000_url_and_connect_args(env_spec.url, sslrootcert=env_spec.sslrootcert)
+    env_ctx = env_connect_args["ssl_context"]
+    assert isinstance(env_ctx, ssl.SSLContext)
+    assert env_ctx.check_hostname is True
+    assert env_ctx.verify_mode is ssl.CERT_REQUIRED
+
+
+def test_database_setup_and_runtime_use_non_iam_roles() -> None:
+    statements = "\n".join(applet_provisioning_statements())
+    assert DEFAULT_SERVICE_ROLE == "marina"
+    assert 'GRANT ALL ON SCHEMA marina TO "marina"' in statements
+    assert "marina_human_ro" in load_runtime_config().named_readers
+    assert "eng-all@openathena.ai" not in load_runtime_config().named_readers

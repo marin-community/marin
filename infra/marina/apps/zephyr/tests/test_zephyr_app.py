@@ -25,6 +25,7 @@ from marina.db import UrlDatabase
 from marina.preview import install_preview_sources
 from marina.server import MarinaConfig, create_app
 from marina.testing import SourceServices, isolated_database
+from rigging.token_authority import JwksVerifier, generate_ed25519_keypair
 
 from infra.marina.apps.zephyr.backend import app as backend
 
@@ -282,3 +283,45 @@ def test_summary_uses_fractional_medians_and_counts_unreported(api):
     # Observed rows are 0, 1, 1, 2, 3, ..., 21: the median falls between 9 and 10.
     assert body["median_rows"] == pytest.approx(9.5), "integer MEDIAN would truncate to 9"
     assert body["median_bytes"] == pytest.approx(9.5 * 33)
+
+
+def test_zephyr_uses_marina_finelog_url_and_ed25519_jwt_without_gce_discovery(
+    finelog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keypair = generate_ed25519_keypair()
+    monkeypatch.delenv("ZEPHYR_FINELOG_URL", raising=False)
+    monkeypatch.delenv("ZEPHYR_IAP_CLUSTER", raising=False)
+    monkeypatch.setenv("MARINA_FINELOG_URL", finelog)
+    monkeypatch.setenv("FINELOG_SIGNING_KEY", keypair.private_pem)
+    monkeypatch.setenv("FINELOG_SIGNING_ISSUER", "marina-zephyr")
+    monkeypatch.setattr(
+        backend,
+        "resolve_internal_ip",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            AssertionError("GCE discovery must not run when MARINA_FINELOG_URL is set")
+        ),
+    )
+
+    observed_interceptors: list[tuple] = []
+    real_connect = backend.LogClient.connect
+
+    def capture_connect(endpoint, *args, **kwargs):
+        observed_interceptors.append(tuple(kwargs.get("interceptors", ())))
+        return real_connect(endpoint, *args, **kwargs)
+
+    monkeypatch.setattr(backend.LogClient, "connect", capture_connect)
+    app = backend.create_api(SourceServices(name="zephyr", data_url="memory://zephyr", database=None)).app
+    with TestClient(app) as client:
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["finelog"] == finelog
+
+    assert len(observed_interceptors) == 1
+    assert len(observed_interceptors[0]) == 1
+    headers: dict[str, str] = {}
+    observed_interceptors[0][0].on_start_sync(type("Ctx", (), {"request_headers": lambda self: headers})())
+    token = headers["authorization"].removeprefix("Bearer ")
+    verifier = JwksVerifier(issuers={"marina-zephyr": [keypair.public_pem]}, expected_audiences=frozenset({"finelog"}))
+    claims = verifier.verify(token)
+    assert claims.iss == "marina-zephyr"
+    assert claims.aud == "finelog"

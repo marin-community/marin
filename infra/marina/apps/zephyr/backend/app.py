@@ -27,6 +27,7 @@ from finelog.client import LogClient
 from finelog.types import is_retryable_error
 from marina.apps import RegisteredApi, Services, registered_api
 from marina.discovery import resolve_internal_ip
+from marina.finelog_auth import finelog_jwt_interceptors, finelog_url_from_env
 from rigging.connect import IapAuth
 from rigging.credentials import iap_provider_for
 
@@ -139,20 +140,26 @@ class ExecutionRecord:
 
 
 class _Finelog:
-    """Process-wide Finelog client with GCE-backed endpoint resolution."""
+    """Process-wide Finelog client using an explicit URL or GCE-backed endpoint resolution."""
 
-    def __init__(self, *, url: str | None, iap_cluster: str | None) -> None:
+    def __init__(
+        self,
+        *,
+        url: str | None,
+        iap_cluster: str | None,
+        jwt_interceptors: tuple = (),
+    ) -> None:
         self._url = url
         self._lock = threading.Lock()
         self._source = ""
         self._namespaces: list[str] = []
         self._namespaces_at = 0.0
-        interceptors = tuple(IapAuth(iap_provider_for(iap_cluster)).interceptors()) if iap_cluster else ()
+        iap_interceptors = tuple(IapAuth(iap_provider_for(iap_cluster)).interceptors()) if iap_cluster else ()
         self._client = LogClient.connect(
             url or FINELOG_FILTER,
             resolver=self._resolve,
             timeout_ms=QUERY_TIMEOUT_MS,
-            interceptors=interceptors,
+            interceptors=(*iap_interceptors, *jwt_interceptors),
         )
 
     @property
@@ -267,8 +274,9 @@ def _execution_window_start(record: ExecutionRecord) -> datetime:
 def create_api(_services: Services) -> RegisteredApi:
     api = FastAPI()
     finelog = _Finelog(
-        url=os.environ.get("ZEPHYR_FINELOG_URL"),
+        url=finelog_url_from_env("ZEPHYR_FINELOG_URL"),
         iap_cluster=os.environ.get("ZEPHYR_IAP_CLUSTER"),
+        jwt_interceptors=finelog_jwt_interceptors(),
     )
 
     def unavailable(error: Exception) -> HTTPException:

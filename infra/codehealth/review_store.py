@@ -9,9 +9,10 @@ import datetime as dt
 import hashlib
 import json
 import os
+import ssl
 import subprocess
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -51,9 +52,13 @@ from .github_review_corpus import (
     review_event_fingerprint,
 )
 
+CODEHEALTH_DATABASE_URL_ENV = "CODEHEALTH_DATABASE_URL"
+CODEHEALTH_DATABASE_SSLROOTCERT_ENV = "CODEHEALTH_DATABASE_SSLROOTCERT"
+PGSSLROOTCERT_ENV = "PGSSLROOTCERT"
 DEFAULT_CLOUDSQL_CONNECTION = "hai-gcp-models:us-central1:marin-metadata"
 DEFAULT_DATABASE = "context"
 DEFAULT_DATABASE_USER = "loom-vm@hai-gcp-models.iam"
+_SUPPORTED_SSLMODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
 DEFAULT_BACKFILL_DAYS = 30
 MAX_SYNC_ATTEMPTS = 3
 MAX_ACTIVITY_RESULTS = 500
@@ -407,13 +412,23 @@ class DatabaseConfig:
 
 
 @dataclass(frozen=True)
+class UrlDatabaseConfig:
+    url: str
+    sslrootcert: str | None = None
+
+
+DatabaseSpec = DatabaseConfig | UrlDatabaseConfig
+
+
+@dataclass(frozen=True)
 class DatabaseResources:
     engine: Engine
-    connector: Connector
+    connector: Connector | None = None
 
     def close(self) -> None:
         self.engine.dispose()
-        self.connector.close()
+        if self.connector is not None:
+            self.connector.close()
 
 
 @dataclass(frozen=True)
@@ -422,16 +437,72 @@ class LintRecordRows:
     findings: list[LintFindingRecord]
 
 
-def database_config_from_environment() -> DatabaseConfig:
+def _last_query_value(value: str | tuple[str, ...] | None) -> str | None:
+    if value is None:
+        return None
+    raw = value[-1] if isinstance(value, tuple) else value
+    stripped = raw.strip()
+    return stripped or None
+
+
+def _pg8000_url_and_connect_args(
+    url: str, *, sslrootcert: str | None = None
+) -> tuple[sqlalchemy.URL, dict[str, object]]:
+    parsed = sqlalchemy.make_url(url)
+    if parsed.get_backend_name() != "postgresql":
+        return parsed, {}
+    if parsed.drivername in {"postgresql", "postgres"}:
+        parsed = parsed.set(drivername="postgresql+pg8000")
+    if parsed.get_driver_name() != "pg8000":
+        return parsed, {}
+
+    query = dict(parsed.query)
+    raw_sslmode = _last_query_value(query.pop("sslmode", None))
+    query_cert = _last_query_value(query.pop("sslrootcert", None))
+    sslmode = raw_sslmode.lower() if raw_sslmode is not None else None
+    effective_cert = sslrootcert or query_cert
+
+    if sslmode is not None and sslmode not in _SUPPORTED_SSLMODES:
+        raise ValueError(f"unsupported sslmode {sslmode!r}")
+    if sslmode == "disable" and query_cert is not None:
+        raise ValueError("sslmode=disable cannot be combined with sslrootcert")
+
+    cleaned = parsed.set(query=query)
+    if sslmode == "disable":
+        return cleaned, {}
+    if effective_cert is not None or sslmode in {"require", "verify-ca", "verify-full"}:
+        ctx = ssl.create_default_context(cafile=effective_cert)
+        if sslmode == "require" and effective_cert is None:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        elif sslmode == "verify-ca":
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_REQUIRED
+        else:
+            ctx.check_hostname = True
+            ctx.verify_mode = ssl.CERT_REQUIRED
+        return cleaned, {"ssl_context": ctx}
+    return cleaned, {}
+
+
+def database_config_from_environment(environ: Mapping[str, str] | None = None) -> DatabaseSpec:
+    env = os.environ if environ is None else environ
+    if url := env.get(CODEHEALTH_DATABASE_URL_ENV):
+        sslrootcert = (env.get(CODEHEALTH_DATABASE_SSLROOTCERT_ENV) or env.get(PGSSLROOTCERT_ENV) or "").strip() or None
+        return UrlDatabaseConfig(url=url, sslrootcert=sslrootcert)
     return DatabaseConfig(
-        instance=os.environ.get("CLOUDSQL_CONNECTION", DEFAULT_CLOUDSQL_CONNECTION),
-        database=os.environ.get("PGDATABASE", DEFAULT_DATABASE),
-        user=os.environ.get("PGUSER", DEFAULT_DATABASE_USER),
+        instance=env.get("CLOUDSQL_CONNECTION", DEFAULT_CLOUDSQL_CONNECTION),
+        database=env.get("PGDATABASE", DEFAULT_DATABASE),
+        user=env.get("PGUSER", DEFAULT_DATABASE_USER),
     )
 
 
-def create_database_resources(config: DatabaseConfig) -> DatabaseResources:
-    """Connect to Marin's metadata database with the supplied IAM identity."""
+def create_database_resources(config: DatabaseSpec) -> DatabaseResources:
+    """Connect to Marin's codehealth database via direct URL or Cloud SQL IAM."""
+    if isinstance(config, UrlDatabaseConfig):
+        cleaned_url, connect_args = _pg8000_url_and_connect_args(config.url, sslrootcert=config.sslrootcert)
+        engine = sqlalchemy.create_engine(cleaned_url, connect_args=connect_args, pool_pre_ping=True)
+        return DatabaseResources(engine)
     connector = Connector(refresh_strategy="lazy")
     engine = sqlalchemy.create_engine(
         "postgresql+pg8000://",
@@ -448,7 +519,7 @@ def create_database_resources(config: DatabaseConfig) -> DatabaseResources:
 
 
 @contextmanager
-def database_engine(config: DatabaseConfig) -> Iterator[Engine]:
+def database_engine(config: DatabaseSpec) -> Iterator[Engine]:
     """Own a database engine and connector for one CLI operation."""
     resources = create_database_resources(config)
     try:

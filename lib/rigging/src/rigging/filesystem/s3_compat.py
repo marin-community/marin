@@ -30,6 +30,10 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -39,6 +43,7 @@ import s3fs
 from aiobotocore.httpsession import AIOHTTPSession
 from botocore.credentials import SharedCredentialProvider
 
+from rigging.cw_oidc import DEFAULT_OPENBAO_ADDR, mint_cw_s3_via_openbao
 from rigging.filesystem.cluster_config import StoreType, data_buckets, store_config
 from rigging.filesystem.listing_cache import DEFAULT_LISTINGS_EXPIRY_TIME, configured_listing_cache_options
 from rigging.secrets import get_secret
@@ -172,26 +177,147 @@ def configure_fsspec_s3(endpoint: str, key: str | None = None, secret: str | Non
     s3fs.S3FileSystem.clear_instance_cache()
 
 
+_CW_OIDC_ROLE_ENV = "CW_OIDC_ROLE"
+_CW_OIDC_K8S_ROLE_ENV = "CW_OIDC_K8S_ROLE"
+_CW_OIDC_K8S_MOUNT_ENV = "CW_OIDC_K8S_MOUNT"
+_CW_OIDC_REFRESH_MARGIN = 300.0
+
+
+@dataclass(frozen=True)
+class S3Credentials:
+    """Resolved S3 access key pair plus optional STS/OIDC session token."""
+
+    key: str
+    secret: str = field(repr=False)
+    token: str | None = field(default=None, repr=False)
+
+    def fsspec_options(self) -> dict[str, str]:
+        options = {"key": self.key, "secret": self.secret}
+        if self.token:
+            options["token"] = self.token
+        return options
+
+
+@dataclass(frozen=True)
+class _CachedOidcCredentials:
+    credentials: S3Credentials
+    refresh_at: float
+
+
+_CREDENTIAL_LOCK = threading.Lock()
+_OIDC_CACHE: dict[tuple[str, str | None, str, str], _CachedOidcCredentials] = {}
+_LAST_DYNAMIC_KEYS: dict[str, str] = {}
+
+
+def reset_s3_credential_caches() -> None:
+    """Clear in-process OIDC and rotation caches (for tests)."""
+    with _CREDENTIAL_LOCK:
+        _OIDC_CACHE.clear()
+        _LAST_DYNAMIC_KEYS.clear()
+
+
+def _track_dynamic_key(source: str, current_key: str) -> None:
+    """Evict stale s3fs cache entries when a rotating credential source rolls over."""
+    with _CREDENTIAL_LOCK:
+        previous_key = _LAST_DYNAMIC_KEYS.get(source)
+        _LAST_DYNAMIC_KEYS[source] = current_key
+    if previous_key is None or previous_key == current_key:
+        return
+    cache = getattr(s3fs.S3FileSystem, "_cache", None)
+    if not isinstance(cache, dict):
+        return
+    stale_tokens = [token for token, fs in list(cache.items()) if getattr(fs, "key", None) == previous_key]
+    for token in stale_tokens:
+        cache.pop(token, None)
+
+
+def _static_store_credentials(store: StoreType) -> S3Credentials | None:
+    config = store_config(store)
+    key = get_secret(config.key_id_env) or get_secret("AWS_ACCESS_KEY_ID")
+    secret = get_secret(config.key_secret_env) or get_secret("AWS_SECRET_ACCESS_KEY")
+    if key and secret:
+        return S3Credentials(key=key, secret=secret, token=get_secret("AWS_SESSION_TOKEN") or None)
+    return None
+
+
+def _shared_file_credentials() -> S3Credentials | None:
+    filename = os.environ.get("AWS_SHARED_CREDENTIALS_FILE")
+    if not filename:
+        return None
+    credentials = SharedCredentialProvider(
+        creds_filename=filename,
+        profile_name=os.environ.get("AWS_PROFILE", "default"),
+    ).load()
+    if credentials is None:
+        return None
+    frozen = credentials.get_frozen_credentials()
+    if not frozen.access_key or not frozen.secret_key:
+        return None
+    _track_dynamic_key(f"shared_file:{filename}", frozen.access_key)
+    return S3Credentials(key=frozen.access_key, secret=frozen.secret_key, token=frozen.token or None)
+
+
+def _oidc_coreweave_credentials() -> S3Credentials | None:
+    oidc_role = (os.environ.get(_CW_OIDC_ROLE_ENV) or "").strip()
+    if not oidc_role:
+        return None
+    k8s_role = (os.environ.get(_CW_OIDC_K8S_ROLE_ENV) or "").strip() or None
+    k8s_mount = (os.environ.get(_CW_OIDC_K8S_MOUNT_ENV) or "kubernetes").strip() or "kubernetes"
+    bao_addr = (os.environ.get("BAO_ADDR") or DEFAULT_OPENBAO_ADDR).strip()
+    cache_key = (oidc_role, k8s_role, k8s_mount, bao_addr)
+
+    with _CREDENTIAL_LOCK:
+        cached = _OIDC_CACHE.get(cache_key)
+        if cached is not None and time.monotonic() < cached.refresh_at:
+            return cached.credentials
+
+    minted = mint_cw_s3_via_openbao(
+        oidc_role,
+        bao_addr=bao_addr,
+        k8s_role=k8s_role,
+        k8s_mount=k8s_mount,
+    )
+    resolved = S3Credentials(
+        key=minted.access_key_id,
+        secret=minted.secret_access_key,
+        token=minted.session_token,
+    )
+    now_mono = time.monotonic()
+    try:
+        exp_wall = datetime.fromisoformat(minted.expiration.replace("Z", "+00:00")).timestamp()
+        ttl = max(0.0, exp_wall - time.time())
+        refresh_at = now_mono + max(0.0, ttl - _CW_OIDC_REFRESH_MARGIN)
+    except ValueError:
+        refresh_at = now_mono + _CW_OIDC_REFRESH_MARGIN
+
+    with _CREDENTIAL_LOCK:
+        _OIDC_CACHE[cache_key] = _CachedOidcCredentials(credentials=resolved, refresh_at=refresh_at)
+    _track_dynamic_key(f"cw_oidc:{oidc_role}", resolved.key)
+    return resolved
+
+
 def configure_coreweave_s3() -> None:
     """Configure ``s3://`` access using named CoreWeave credentials from rigging.
 
     For processes outside a CoreWeave cluster (a dev box, a dashboard) that read or write CW
-    buckets. No-op when the keys are absent or an ``FSSPEC_S3`` block is already exported (a CW
-    pod's runtime config wins).
+    buckets. Static keys are installed into fsspec's in-memory config; rotating sources
+    (``AWS_SHARED_CREDENTIALS_FILE`` and ``CW_OIDC_ROLE``) configure only the endpoint so
+    each filesystem lookup picks up refreshed credentials instead of pinning startup keys.
     """
-    credentials = s3_credentials(StoreType.COREWEAVE)
-    if credentials is None:
+    static = _static_store_credentials(StoreType.COREWEAVE)
+    if static is not None:
+        configure_fsspec_s3(s3_endpoint(StoreType.COREWEAVE), key=static.key, secret=static.secret)
         return
-    key, secret = credentials
-    configure_fsspec_s3(s3_endpoint(StoreType.COREWEAVE), key=key, secret=secret)
+    if _shared_file_credentials() is not None or (os.environ.get(_CW_OIDC_ROLE_ENV) or "").strip():
+        configure_fsspec_s3(s3_endpoint(StoreType.COREWEAVE))
 
 
 def s3_credential_options() -> dict[str, str]:
-    """Read a complete configured credential set or the named AWS secrets."""
+    """Read configured static S3 keys, ambient AWS secrets, rotating shared file, or CW OIDC."""
     configured = fsspec.config.conf.get("s3") or {}
     if configured.get("key") and configured.get("secret"):
         return {name: configured[name] for name in ("key", "secret", "token") if configured.get(name)}
-    return {
+    env_options = {
         option: value
         for option, name in (
             ("key", "AWS_ACCESS_KEY_ID"),
@@ -200,34 +326,44 @@ def s3_credential_options() -> dict[str, str]:
         )
         if (value := get_secret(name))
     }
+    if env_options.get("key") and env_options.get("secret"):
+        return env_options
+    if shared := _shared_file_credentials():
+        return shared.fsspec_options()
+    if oidc := _oidc_coreweave_credentials():
+        return oidc.fsspec_options()
+    return env_options
+
+
+def resolve_s3_credentials(store: StoreType) -> S3Credentials | None:
+    """Resolve a store's current credentials including any session token, or ``None``.
+
+    Reads static store/AWS secrets first, then the rotating ``AWS_SHARED_CREDENTIALS_FILE``
+    profile, and finally OpenBao OIDC (``CW_OIDC_ROLE``) for CoreWeave.
+    """
+    if static := _static_store_credentials(store):
+        return static
+    if shared := _shared_file_credentials():
+        return shared
+    if store is StoreType.COREWEAVE:
+        return _oidc_coreweave_credentials()
+    return None
 
 
 def s3_credentials(store: StoreType) -> tuple[str, str] | None:
     """Resolve a store's key/secret pair, or return ``None`` when unavailable.
 
     Reads the secrets the backend's :class:`~rigging.filesystem.cluster_config.StoreConfig` names, then
-    the generic ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` and the native
-    ``AWS_SHARED_CREDENTIALS_FILE`` profile. Callers that cannot
-    proceed without credentials raise their own error, so a browser can list the buckets it
-    *can* reach instead of failing on the first unconfigured backend.
+    the generic ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY``, the rotating
+    ``AWS_SHARED_CREDENTIALS_FILE`` profile, and ``CW_OIDC_ROLE`` for CoreWeave.
 
     Raises:
         ValueError: if no cluster config declares *store* as an S3-compatible backend.
     """
-    config = store_config(store)
-    key = get_secret(config.key_id_env) or get_secret("AWS_ACCESS_KEY_ID")
-    secret = get_secret(config.key_secret_env) or get_secret("AWS_SECRET_ACCESS_KEY")
-    if key and secret:
-        return key, secret
-    if filename := os.environ.get("AWS_SHARED_CREDENTIALS_FILE"):
-        credentials = SharedCredentialProvider(
-            creds_filename=filename, profile_name=os.environ.get("AWS_PROFILE", "default")
-        ).load()
-        if credentials is not None:
-            frozen = credentials.get_frozen_credentials()
-            if frozen.access_key and frozen.secret_key:
-                return frozen.access_key, frozen.secret_key
-    return None
+    resolved = resolve_s3_credentials(store)
+    if resolved is None:
+        return None
+    return resolved.key, resolved.secret
 
 
 def polars_s3_storage_options(url: str) -> dict[str, str]:
@@ -244,11 +380,13 @@ def polars_s3_storage_options(url: str) -> dict[str, str]:
     spec = data_buckets().get(urlparse(url).netloc)
     if spec is None or spec.store not in (StoreType.R2, StoreType.COREWEAVE):
         return {}
-    credentials = s3_credentials(spec.store)
-    if credentials is None:
+    resolved = resolve_s3_credentials(spec.store)
+    if resolved is None:
         return {}
-    key, secret = credentials
-    return {"aws_access_key_id": key, "aws_secret_access_key": secret}
+    options = {"aws_access_key_id": resolved.key, "aws_secret_access_key": resolved.secret}
+    if resolved.token:
+        options["aws_session_token"] = resolved.token
+    return options
 
 
 def s3_endpoint(store: StoreType) -> str:

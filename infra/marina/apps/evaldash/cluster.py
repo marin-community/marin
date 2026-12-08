@@ -3,17 +3,20 @@
 
 """Live Iris job status and finelog logs for evaldash.
 
-Cloud Run reaches the Iris controller and finelog hub through Direct VPC egress. Their internal IPs
-are resolved from GCE instance filters and cached briefly. RPCs use the generated Connect clients and
-protobuf messages; successful responses are serialized with protobuf's canonical JSON conversion.
+When ``MARINA_IRIS_URL`` or ``MARINA_FINELOG_URL`` are configured, RPCs target those URLs
+directly using Cloudflare Access service-token headers (for Iris) and Ed25519 JWT bearer
+tokens (for Finelog). Otherwise internal IPs are resolved from GCE instance filters and
+cached briefly. RPCs use the generated Connect clients and protobuf messages; successful
+responses are serialized with protobuf's canonical JSON conversion.
 
-Outside the VPC, discovery or RPC failures become reachable=False payloads so the dashboard can show
-recorded fallback data instead of failing the whole run-detail request.
+When a backend is unreachable, discovery or RPC failures become reachable=False payloads so
+the dashboard can show recorded fallback data instead of failing the whole run-detail request.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -28,11 +31,18 @@ from google.protobuf.message import Message
 from iris.rpc import controller_pb2
 from iris.rpc.controller_connect import ControllerServiceClientSync
 from marina.discovery import resolve_internal_ip
+from marina.finelog_auth import finelog_jwt_interceptors, finelog_url_from_env
+from rigging.auth import CfAccessServiceTokenInjector
+from rigging.secrets import get_secret
 
 logger = logging.getLogger(__name__)
 
 PROJECT = "hai-gcp-models"
 ZONE = "us-central1-a"
+
+MARINA_IRIS_URL_ENV = "MARINA_IRIS_URL"
+IRIS_CF_ACCESS_CLIENT_ID_ENV = "IRIS_CF_ACCESS_CLIENT_ID"
+IRIS_CF_ACCESS_CLIENT_SECRET_ENV = "IRIS_CF_ACCESS_CLIENT_SECRET"
 
 CONTROLLER_FILTER = "labels.iris-marin-controller=true AND status=RUNNING"
 CONTROLLER_PORT = 10000
@@ -64,13 +74,41 @@ class _CachedIp:
 
 
 class ClusterGateway:
-    """Resolve internal service addresses and query them through generated Connect clients."""
+    """Resolve Iris/Finelog endpoints and query them through generated Connect clients."""
 
-    def __init__(self, *, timeout: float = RPC_TIMEOUT, ip_ttl: float = IP_CACHE_TTL) -> None:
+    def __init__(
+        self,
+        *,
+        timeout: float = RPC_TIMEOUT,
+        ip_ttl: float = IP_CACHE_TTL,
+        iris_url: str | None = None,
+        iris_cf_client_id: str | None = None,
+        iris_cf_client_secret: str | None = None,
+        finelog_url: str | None = None,
+        finelog_interceptors: tuple | None = None,
+    ) -> None:
         self._timeout_ms = int(timeout * 1000)
         self._ip_ttl = ip_ttl
         self._lock = threading.Lock()
         self._ips: dict[str, _CachedIp] = {}
+
+        resolved_iris_url = (iris_url if iris_url is not None else os.environ.get(MARINA_IRIS_URL_ENV) or "").strip()
+        self._iris_url = resolved_iris_url.rstrip("/") or None
+        client_id = iris_cf_client_id if iris_cf_client_id is not None else get_secret(IRIS_CF_ACCESS_CLIENT_ID_ENV)
+        client_secret = (
+            iris_cf_client_secret if iris_cf_client_secret is not None else get_secret(IRIS_CF_ACCESS_CLIENT_SECRET_ENV)
+        )
+        self._iris_interceptors: tuple = (
+            (CfAccessServiceTokenInjector(client_id=client_id, client_secret=client_secret),)
+            if client_id and client_secret
+            else ()
+        )
+
+        resolved_finelog_url = (finelog_url if finelog_url is not None else finelog_url_from_env() or "").strip()
+        self._finelog_url = resolved_finelog_url.rstrip("/") or None
+        self._finelog_interceptors: tuple = (
+            tuple(finelog_interceptors) if finelog_interceptors is not None else finelog_jwt_interceptors()
+        )
 
     def _resolve(self, instance_filter: str, port: int) -> str:
         now = time.monotonic()
@@ -88,8 +126,16 @@ class ClusterGateway:
         with self._lock:
             self._ips.pop(instance_filter, None)
 
-    def _call(self, instance_filter: str, port: int, rpc: Callable[[str], ResponseT]) -> ResponseT:
-        """Run one RPC, re-resolving the service once after a Connect transport failure."""
+    def _call(
+        self,
+        explicit_url: str | None,
+        instance_filter: str,
+        port: int,
+        rpc: Callable[[str], ResponseT],
+    ) -> ResponseT:
+        """Run one RPC directly against ``explicit_url``, or re-resolve GCE once after a failure."""
+        if explicit_url is not None:
+            return rpc(explicit_url)
         for attempt in range(2):
             address = self._resolve(instance_filter, port)
             try:
@@ -104,7 +150,11 @@ class ClusterGateway:
         """Return canonical protobuf JSON for one Iris job and its tasks."""
 
         def fetch(address: str):
-            client = ControllerServiceClientSync(address=address, timeout_ms=self._timeout_ms)
+            client = ControllerServiceClientSync(
+                address=address,
+                timeout_ms=self._timeout_ms,
+                interceptors=self._iris_interceptors,
+            )
             try:
                 status = client.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=job_path))
                 tasks = client.list_tasks(controller_pb2.Controller.ListTasksRequest(job_id=job_path))
@@ -113,7 +163,7 @@ class ClusterGateway:
                 client.close()
 
         try:
-            job, tasks = self._call(CONTROLLER_FILTER, CONTROLLER_PORT, fetch)
+            job, tasks = self._call(self._iris_url, CONTROLLER_FILTER, CONTROLLER_PORT, fetch)
         except Exception as exc:
             logger.info("iris controller unreachable for %s: %s", job_path, exc)
             return {
@@ -141,14 +191,18 @@ class ClusterGateway:
         )
 
         def fetch(address: str):
-            client = LogServiceClientSync(address=address, timeout_ms=self._timeout_ms)
+            client = LogServiceClientSync(
+                address=address,
+                timeout_ms=self._timeout_ms,
+                interceptors=self._finelog_interceptors,
+            )
             try:
                 return client.fetch_logs(request)
             finally:
                 client.close()
 
         try:
-            response = self._call(FINELOG_FILTER, FINELOG_PORT, fetch)
+            response = self._call(self._finelog_url, FINELOG_FILTER, FINELOG_PORT, fetch)
         except Exception as exc:
             logger.info("finelog unreachable for %s: %s", source, exc)
             return {

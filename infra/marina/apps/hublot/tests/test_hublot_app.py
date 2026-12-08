@@ -18,6 +18,7 @@ from finelog.client.log_client import Table
 from finelog.embedded import require_embedded_server
 from iris.cluster.stats.tables import CONTROLLER_TASK_ATTEMPT_NAMESPACE
 from marina.testing import SourceServices
+from rigging.token_authority import JwksVerifier, generate_ed25519_keypair
 
 from infra.marina.apps.hublot.backend import app, queries
 
@@ -684,3 +685,42 @@ def test_phase_view_opens_if_step_history_exceeds_the_record_limit(
     assert len([row for row in phases.json()["rows"] if row["name"] == "work_completed"]) == 5
     [wait] = [row for row in phases.json()["rows"] if row["name"] == "async_phase_window"]
     assert wait["body_json"]["started_unix_ms"] == END - 2_000
+
+
+def test_hublot_uses_marina_finelog_url_and_ed25519_jwt_without_gce_discovery(
+    finelog_url: str, telemetry: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keypair = generate_ed25519_keypair()
+    monkeypatch.delenv("HUBLOT_FINELOG_URL", raising=False)
+    monkeypatch.setenv("MARINA_FINELOG_URL", finelog_url)
+    monkeypatch.setenv("FINELOG_SIGNING_KEY", keypair.private_pem)
+    monkeypatch.setenv("FINELOG_SIGNING_ISSUER", "marina-hublot")
+    monkeypatch.setattr(
+        app,
+        "resolve_internal_ip",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            AssertionError("GCE discovery must not run when MARINA_FINELOG_URL is set")
+        ),
+    )
+
+    observed_interceptors: list[tuple] = []
+    real_connect = app.LogClient.connect
+
+    def capture_connect(endpoint, *args, **kwargs):
+        observed_interceptors.append(tuple(kwargs.get("interceptors", ())))
+        return real_connect(endpoint, *args, **kwargs)
+
+    monkeypatch.setattr(app.LogClient, "connect", capture_connect)
+    with TestClient(app.create_api(SourceServices(name="hublot", data_url="memory://hublot", database=None))) as client:
+        response = client.get("/run", params={"run": f"fixture@iris:fixture@{JOB}"})
+        assert response.status_code == 200, response.json()
+
+    assert observed_interceptors
+    assert len(observed_interceptors[0]) == 1
+    headers: dict[str, str] = {}
+    observed_interceptors[0][0].on_start_sync(type("Ctx", (), {"request_headers": lambda self: headers})())
+    token = headers["authorization"].removeprefix("Bearer ")
+    verifier = JwksVerifier(issuers={"marina-hublot": [keypair.public_pem]}, expected_audiences=frozenset({"finelog"}))
+    claims = verifier.verify(token)
+    assert claims.iss == "marina-hublot"
+    assert claims.aud == "finelog"

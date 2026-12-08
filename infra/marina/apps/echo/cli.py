@@ -18,15 +18,13 @@ Echo is a Marina app, so this talks to ``<marina>/echo/api``. Run it from the re
     uv run infra/marina/apps/echo/cli.py work-log recent --project grug-moe
     uv run infra/marina/apps/echo/cli.py work-log add --project grug-moe --title "..." --body -
 
-Requests carry a Google-signed ID token for the Marina service's IAP. There is no separate
-Echo login: humans authenticate once with ``iris login`` (cached under
-``~/.config/marin/credentials``) and this reuses that token; agents and CI use ambient
-service-account credentials with no login. See ``README.md`` beside this file.
+Requests authenticate through ``marina.client`` (Cloudflare Access service tokens or
+``cloudflared access login <url>``, with explicit IAP fallback). See ``README.md`` beside
+this file.
 """
 
 import argparse
 import json
-import logging
 import os
 import shlex
 import subprocess
@@ -36,15 +34,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import requests
-from rigging.auth import (
-    MARIN_DESKTOP_OAUTH_CLIENT,
-    IapCredentialsUnavailable,
-    IapLoginRequired,
-    IapServiceAccountTokenProvider,
-    TokenProvider,
-)
-from rigging.credential_store import credentials_dir
-from rigging.credentials import iap_edge_provider
+from marina.client import auth_headers as marina_auth_headers
 
 # Run as a script, this file is not inside its package yet. The kernel imports an app by
 # putting `apps/` on the path; do the same so `echo` resolves here too. Importing this as
@@ -54,17 +44,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from echo import okf, repository_identity, search_config, search_feedback
 from echo.search_result import SearchResult
 
-# The Marina service hosting Echo. Its IAP token audience is the shared Marin desktop
-# OAuth client, which Marina's IAP settings admit as a programmatic client.
+# The Marina service hosting Echo.
 MARINA_URL = os.environ.get("ECHO_MARINA_URL", search_config.MARINA_URL).rstrip("/")
 # Marina serves Echo's pages under /echo/ and mounts its API under /echo/api/.
 APP_URL = f"{MARINA_URL}{search_config.APP_PATH}"
 API_BASE = f"{APP_URL}/api"
-AUDIENCE = MARIN_DESKTOP_OAUTH_CLIENT.client_id
-# The rigging cluster whose cached login to prefer; every Marin login shares the desktop
-# client, so any cached record works and `iris login` alone is enough.
-LOGIN_CLUSTER = os.environ.get("ECHO_LOGIN_CLUSTER", "marin")
-LOGIN_HINT = "run `iris login`"
+LOGIN_HINT = f"run `cloudflared access login {MARINA_URL}`"
 SOURCES = ("github", "discord")
 KINDS = ("issue", "pr", "comment", "message")
 DOMAINS = search_config.SEARCH_DOMAINS
@@ -72,7 +57,6 @@ DEFAULT_DOMAINS = search_config.DEFAULT_SEARCH_DOMAINS
 CLI_COMMAND = "uv run infra/marina/apps/echo/cli.py"
 SEARCH_DETAIL_INSTRUCTION = f"Detail: {CLI_COMMAND} get <source-id> (copy the SOURCE ID column)"
 SEARCH_DETAIL_MAX_CHARACTERS = 240
-MISSING_EMAIL_SCOPE_WARNING = "Not all requested scopes were granted by the authorization server, missing scopes email."
 DEFAULT_REQUEST_TIMEOUT = 30
 
 
@@ -80,35 +64,12 @@ class EchoAccessDenied(Exception):
     """The caller has no credentials for Marina, or Marina refuses the ones it has."""
 
 
-def cached_login_provider() -> TokenProvider | None:
-    """An IAP provider from a cached Marin login: the preferred cluster, else any cached one."""
-    provider = iap_edge_provider(LOGIN_CLUSTER)
-    if provider is not None:
-        return provider
-    for path in sorted(credentials_dir().glob("*.json")):
-        candidate = iap_edge_provider(path.stem)
-        if candidate is not None:
-            return candidate
-    return None
-
-
-def keep_oauth_log(record: logging.LogRecord) -> bool:
-    return record.getMessage() != MISSING_EMAIL_SCOPE_WARNING
-
-
-logging.getLogger("google.oauth2.credentials").addFilter(keep_oauth_log)
-
-
-def bearer_token() -> str:
-    """A Google ID token for Marina's IAP: cached human login first, else ambient SA creds."""
-    provider = cached_login_provider() or IapServiceAccountTokenProvider(AUDIENCE)
+def auth_headers() -> dict[str, str]:
+    """Resolve Marina authentication headers through ``marina.client``."""
     try:
-        token = provider.get_token()
-    except (IapCredentialsUnavailable, IapLoginRequired) as error:
-        raise EchoAccessDenied(f"{error}\nHuman callers: {LOGIN_HINT}.") from error
-    if not token:
-        raise SystemExit("could not obtain an IAP token for Marina")
-    return token
+        return marina_auth_headers(MARINA_URL)
+    except RuntimeError as error:
+        raise EchoAccessDenied(str(error)) from error
 
 
 def request_response(
@@ -125,12 +86,14 @@ def request_response(
         f"{API_BASE}{path}",
         params={k: v for k, v in (params or {}).items() if v is not None},
         json=body,
-        headers={"Authorization": f"Bearer {bearer_token()}"},
+        headers=auth_headers(),
         timeout=timeout,
         allow_redirects=False,
     )
     if response.status_code == 401:
-        raise EchoAccessDenied(f"Marina rejected the token (401). Confirm IAP access and that {LOGIN_HINT} succeeded.")
+        raise EchoAccessDenied(
+            f"Marina rejected the credentials (401). Confirm Cloudflare Access permissions and {LOGIN_HINT}."
+        )
     if response.status_code >= 400:
         detail = (
             response.json().get("detail", response.text)

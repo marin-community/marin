@@ -11,6 +11,7 @@ reached through the Cloud SQL connector with IAM authentication as the service's
 account; locally and in tests it is a plain SQLAlchemy URL.
 """
 
+import ssl
 import threading
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping
@@ -30,11 +31,14 @@ QUERY_POOL_SIZE = 1
 QUERY_MAX_OVERFLOW = 1
 GRANT_LOCK_TIMEOUT = "5s"
 DATABASE_URL_ENV = "MARINA_DATABASE_URL"
+DATABASE_SSLROOTCERT_ENV = "MARINA_DATABASE_SSLROOTCERT"
+PGSSLROOTCERT_ENV = "PGSSLROOTCERT"
 CLOUDSQL_CONNECTION_ENV = "CLOUDSQL_CONNECTION"
 PGDATABASE_ENV = "PGDATABASE"
 PGUSER_ENV = "PGUSER"
 RUNNER_LOCK_PREFIX = "marina-runner:"
 MIGRATION_LOCK_NAME = "marina-migrations"
+_SUPPORTED_SSLMODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
 
 
 class LockAcquisition(StrEnum):
@@ -53,23 +57,77 @@ class CloudSqlDatabase:
 
 @dataclass(frozen=True)
 class UrlDatabase:
-    """A Postgres reached by SQLAlchemy URL (local development and tests)."""
+    """A Postgres reached by SQLAlchemy URL with optional TLS CA bundle."""
 
     url: str
+    sslrootcert: str | None = None
 
 
 DatabaseSpec = CloudSqlDatabase | UrlDatabase
 
 
+def _last_query_value(value: str | tuple[str, ...] | None) -> str | None:
+    if value is None:
+        return None
+    raw = value[-1] if isinstance(value, tuple) else value
+    stripped = raw.strip()
+    return stripped or None
+
+
+def pg8000_url_and_connect_args(url: str, *, sslrootcert: str | None = None) -> tuple[sqlalchemy.URL, dict[str, object]]:
+    """Normalize a Postgres URL for pg8000 and translate libpq TLS parameters to ``ssl_context``.
+
+    ``pg8000`` rejects libpq ``sslmode`` and ``sslrootcert`` URL parameters with ``TypeError``;
+    it accepts an :class:`ssl.SSLContext` via ``connect_args={"ssl_context": ...}`` instead.
+    """
+    parsed = sqlalchemy.make_url(url)
+    if parsed.get_backend_name() != "postgresql":
+        return parsed, {}
+    if parsed.drivername in {"postgresql", "postgres"}:
+        parsed = parsed.set(drivername="postgresql+pg8000")
+    if parsed.get_driver_name() != "pg8000":
+        return parsed, {}
+
+    query = dict(parsed.query)
+    raw_sslmode = _last_query_value(query.pop("sslmode", None))
+    query_cert = _last_query_value(query.pop("sslrootcert", None))
+    sslmode = raw_sslmode.lower() if raw_sslmode is not None else None
+    effective_cert = sslrootcert or query_cert
+
+    if sslmode is not None and sslmode not in _SUPPORTED_SSLMODES:
+        raise ValueError(f"unsupported sslmode {sslmode!r}")
+    if sslmode == "disable" and query_cert is not None:
+        raise ValueError("sslmode=disable cannot be combined with sslrootcert")
+
+    cleaned = parsed.set(query=query)
+    if sslmode == "disable":
+        return cleaned, {}
+    if effective_cert is not None or sslmode in {"require", "verify-ca", "verify-full"}:
+        ctx = ssl.create_default_context(cafile=effective_cert)
+        if sslmode == "require" and effective_cert is None:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        elif sslmode == "verify-ca":
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_REQUIRED
+        else:
+            ctx.check_hostname = True
+            ctx.verify_mode = ssl.CERT_REQUIRED
+        return cleaned, {"ssl_context": ctx}
+    return cleaned, {}
+
+
 def database_from_env(environ: Mapping[str, str]) -> DatabaseSpec | None:
     """The database the environment names, or None when it names none.
 
-    ``MARINA_DATABASE_URL`` wins; otherwise ``CLOUDSQL_CONNECTION``, ``PGDATABASE`` and
-    ``PGUSER`` together name a Cloud SQL instance reached with IAM authentication.
+    ``MARINA_DATABASE_URL`` wins (with optional ``MARINA_DATABASE_SSLROOTCERT`` / ``PGSSLROOTCERT``);
+    otherwise ``CLOUDSQL_CONNECTION``, ``PGDATABASE`` and ``PGUSER`` together name a Cloud SQL
+    instance reached with IAM authentication.
     """
     url = environ.get(DATABASE_URL_ENV)
     if url:
-        return UrlDatabase(url=url)
+        sslrootcert = (environ.get(DATABASE_SSLROOTCERT_ENV) or environ.get(PGSSLROOTCERT_ENV) or "").strip() or None
+        return UrlDatabase(url=url, sslrootcert=sslrootcert)
     connection = environ.get(CLOUDSQL_CONNECTION_ENV)
     if not connection:
         return None
@@ -81,8 +139,15 @@ def database_from_env(environ: Mapping[str, str]) -> DatabaseSpec | None:
 
 def _bare_engine(spec: DatabaseSpec, *, pool_size: int = POOL_SIZE, max_overflow: int = MAX_OVERFLOW) -> Engine:
     match spec:
-        case UrlDatabase(url=url):
-            return sqlalchemy.create_engine(url, pool_size=pool_size, max_overflow=max_overflow, pool_pre_ping=True)
+        case UrlDatabase(url=url, sslrootcert=sslrootcert):
+            cleaned_url, connect_args = pg8000_url_and_connect_args(url, sslrootcert=sslrootcert)
+            return sqlalchemy.create_engine(
+                cleaned_url,
+                connect_args=connect_args,
+                pool_size=pool_size,
+                max_overflow=max_overflow,
+                pool_pre_ping=True,
+            )
         case CloudSqlDatabase(connection_name=name, database=database, user=user):
             connector = Connector(refresh_strategy="lazy")
 

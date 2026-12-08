@@ -742,13 +742,15 @@ def serve(host: str, local_publisher: str | None) -> None:
     """Serve for production: configuration from the environment, bound on all interfaces."""
     config = MarinaConfig.from_env()
     if local_publisher is not None:
-        if host != LOOPBACK or config.iap_audience is not None or os.environ.get(CLOUD_RUN_SERVICE_ENV):
-            raise click.UsageError("--local-publisher requires --host 127.0.0.1 outside Cloud Run and IAP")
+        if host != LOOPBACK or config.has_edge_auth or os.environ.get(CLOUD_RUN_SERVICE_ENV):
+            raise click.UsageError("--local-publisher requires --host 127.0.0.1 without edge auth")
         config = replace(config, local_publisher=local_publisher)
-    click.echo(
-        f"marina: released packages from Postgres, data from {config.data_root}, "
-        f"IAP audience {config.iap_audience or 'unset'}"
+    auth_mode = (
+        f"CF Access ({config.cf_access.team_domain})"
+        if config.cf_access is not None
+        else (f"IAP ({config.iap_audience})" if config.iap_audience else "loopback only")
     )
+    click.echo(f"marina: released packages from Postgres, data from {config.data_root}, auth {auth_mode}")
     uvicorn.run(create_app(config), host=host, port=int(os.environ.get("PORT", DEFAULT_PORT)))
 
 

@@ -3,15 +3,18 @@
 
 import json
 import os
+import subprocess
 import time
 from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import google.auth.impersonated_credentials
+import jwt
 import pytest
 import requests
 from marina.client import MarinaRequestError, applet_query, marina_request
+from rigging.auth import CF_ACCESS_CLIENT_ID_HEADER, CF_ACCESS_CLIENT_SECRET_HEADER, CF_ACCESS_TOKEN_HEADER
 
 
 class RotatingTokens:
@@ -160,3 +163,59 @@ def test_applet_queries_follow_authenticated_origin_and_refresh_shared_credentia
         {"sql": "SELECT :value", "parameters": {"value": 7}},
         {"sql": "SELECT :next", "parameters": {"next": 8}},
     ]
+
+
+def test_marina_request_prefers_cf_access_service_token_headers(monkeypatch):
+    observed = []
+
+    def send(_session, request, **_kwargs):
+        observed.append(request)
+        response = requests.Response()
+        response.status_code = 204
+        return response
+
+    monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "svc-id.access")
+    monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "svc-secret")
+    monkeypatch.delenv("MARINA_GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    monkeypatch.setattr(requests.Session, "send", send)
+
+    assert marina_request("https://marina.example", "GET", "/api/marina/me") is None
+    assert observed[0].headers[CF_ACCESS_CLIENT_ID_HEADER] == "svc-id.access"
+    assert observed[0].headers[CF_ACCESS_CLIENT_SECRET_HEADER] == "svc-secret"
+    assert "Authorization" not in observed[0].headers
+
+
+def test_marina_request_uses_cf_access_token_and_surfaces_login_hint(monkeypatch):
+    observed = []
+    valid_jwt = jwt.encode({"exp": int(time.time()) + 3600}, "x" * 32, algorithm="HS256")
+
+    def fake_run(args, **_kwargs):
+        assert args == ["cloudflared", "access", "token", "-app=https://marina.example"]
+        return subprocess.CompletedProcess(args, 0, stdout=f"{valid_jwt}\n", stderr="")
+
+    def send(_session, request, **_kwargs):
+        observed.append(request)
+        response = requests.Response()
+        response.status_code = 204
+        return response
+
+    for name in (
+        "CF_ACCESS_CLIENT_ID",
+        "CF_ACCESS_CLIENT_SECRET",
+        "MARINA_GOOGLE_APPLICATION_CREDENTIALS",
+        "MARINA_AUTH_MODE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("rigging.auth.subprocess.run", fake_run)
+    monkeypatch.setattr(requests.Session, "send", send)
+
+    assert marina_request("https://marina.example/echo/api", "GET", "/wiki") is None
+    assert observed[0].headers[CF_ACCESS_TOKEN_HEADER] == valid_jwt
+    assert "Authorization" not in observed[0].headers
+
+    monkeypatch.setattr(
+        "rigging.auth.subprocess.run",
+        lambda args, **_kwargs: subprocess.CompletedProcess(args, 1, stdout="", stderr="not logged in"),
+    )
+    with pytest.raises(RuntimeError, match=r"cloudflared access login https://marina\.example"):
+        marina_request("https://marina.example", "GET", "/wiki")

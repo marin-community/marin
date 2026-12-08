@@ -39,9 +39,11 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Protocol
 
 import google.auth
+import httpx
 from evalrecords.eval_policy import record_policy_violations
 from evalrecords.eval_stats import (
     DEFAULT_MIN_COVERAGE,
@@ -50,7 +52,8 @@ from evalrecords.eval_stats import (
     SelectionRequest,
 )
 from evalrecords.records import (
-    DEFAULT_SCAN_PREFIXES,
+    CW_RECORDS_PREFIX,
+    LEGACY_CW_RECORDS_PREFIX,
     EvalRunRecord,
     RecordParseFailure,
     RepeatAggregate,
@@ -137,6 +140,7 @@ DEFAULT_REVALIDATE_AFTER = 86400.0
 # The review model is cheap and fast by design; override with EVALDASH_REVIEW_MODEL.
 DEFAULT_REVIEW_MODEL = "claude-haiku-4-5-20251001"
 
+DEFAULT_RECORDS_PREFIXES = (CW_RECORDS_PREFIX, LEGACY_CW_RECORDS_PREFIX)
 PREFIXES_ENV = "RECORDS_PREFIXES"
 REPORT_PREFIXES_ENV = "PLAYGROUND_REPORT_PREFIXES"
 STORE_ENV = "EVALDASH_STORE"
@@ -144,8 +148,13 @@ INGEST_INTERVAL_ENV = "EVALDASH_INGEST_INTERVAL"
 REVALIDATE_AFTER_ENV = "EVALDASH_REVALIDATE_AFTER"
 REVIEW_MODEL_ENV = "EVALDASH_REVIEW_MODEL"
 INGEST_JOB_ENV = "EVALDASH_INGEST_JOB"
+K8S_CRONJOB_ENV = "EVALDASH_K8S_CRONJOB"
+K8S_NAMESPACE_ENV = "EVALDASH_K8S_NAMESPACE"
 CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 CLOUD_RUN_JOB_PATTERN = re.compile(r"^projects/[a-z][a-z0-9-]+/locations/[a-z0-9-]+/jobs/[a-z][a-z0-9-]+$")
+K8S_DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+K8S_CRONJOB_PATTERN = re.compile(rf"^(?:{K8S_DNS_LABEL}/)?{K8S_DNS_LABEL}$")
+K8S_SERVICEACCOUNT_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 
 
 class PanelCellResponse(BaseModel):
@@ -310,18 +319,24 @@ class EvaldashConfig:
     revalidate_after: float
     review_model: str
     ingest_job: str | None
+    k8s_cronjob: str | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> EvaldashConfig:
         """Resolve the configuration, failing on an unknown store rather than guessing one."""
-        raw_prefixes = environ.get(PREFIXES_ENV) or ",".join(DEFAULT_SCAN_PREFIXES)
+        raw_prefixes = environ.get(PREFIXES_ENV) or ",".join(DEFAULT_RECORDS_PREFIXES)
         raw_report_prefixes = environ.get(REPORT_PREFIXES_ENV, ",".join(playground_reports.DEFAULT_REPORT_PREFIXES))
         store = environ.get(STORE_ENV, StoreMode.POSTGRES).strip().lower()
         if store not in tuple(StoreMode):
             raise ValueError(f"unknown {STORE_ENV}={store!r}; expected one of {[mode.value for mode in StoreMode]}")
-        ingest_job = environ.get(INGEST_JOB_ENV)
+        ingest_job = (environ.get(INGEST_JOB_ENV) or "").strip() or None
         if ingest_job is not None and not CLOUD_RUN_JOB_PATTERN.fullmatch(ingest_job):
             raise ValueError(f"invalid {INGEST_JOB_ENV}={ingest_job!r}")
+        k8s_cronjob = (environ.get(K8S_CRONJOB_ENV) or "").strip() or None
+        if k8s_cronjob is not None and not K8S_CRONJOB_PATTERN.fullmatch(k8s_cronjob):
+            raise ValueError(f"invalid {K8S_CRONJOB_ENV}={k8s_cronjob!r}")
+        if ingest_job is not None and k8s_cronjob is not None:
+            raise ValueError(f"set at most one of {INGEST_JOB_ENV} and {K8S_CRONJOB_ENV}")
         mode = StoreMode(store)
         if mode is StoreMode.POSTGRES and INGEST_INTERVAL_ENV in environ:
             raise ValueError(f"{INGEST_INTERVAL_ENV} is only supported with {StoreMode.LOCAL.value!r} storage")
@@ -333,6 +348,7 @@ class EvaldashConfig:
             revalidate_after=float(environ.get(REVALIDATE_AFTER_ENV, DEFAULT_REVALIDATE_AFTER)),
             review_model=environ.get(REVIEW_MODEL_ENV, DEFAULT_REVIEW_MODEL),
             ingest_job=ingest_job,
+            k8s_cronjob=k8s_cronjob,
         )
 
 
@@ -347,6 +363,83 @@ def trigger_cloud_run_job(job: str) -> str:
     if not isinstance(name, str) or not name:
         raise ValueError("Cloud Run returned an operation without a name")
     return name
+
+
+def trigger_k8s_cronjob(
+    cronjob: str,
+    *,
+    namespace: str | None = None,
+    api_base: str | None = None,
+    token: str | None = None,
+    ca_cert: str | bool | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> str:
+    """Instantiate one Kubernetes Job from an existing CronJob and return ``<namespace>/<job_name>``."""
+    if "/" in cronjob:
+        resolved_ns, cronjob_name = cronjob.split("/", 1)
+    else:
+        resolved_ns = (
+            namespace
+            or (os.environ.get(K8S_NAMESPACE_ENV) or "").strip()
+            or (K8S_SERVICEACCOUNT_DIR / "namespace").read_text(encoding="utf-8").strip()
+        )
+        cronjob_name = cronjob
+    if not resolved_ns or not cronjob_name:
+        raise ValueError(f"invalid Kubernetes CronJob target {cronjob!r}")
+
+    if api_base is None:
+        host = os.environ.get("KUBERNETES_SERVICE_HOST")
+        port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
+        if not host:
+            raise RuntimeError("KUBERNETES_SERVICE_HOST is not set; cannot trigger in-cluster CronJob")
+        api_base = f"https://{host}:{port}"
+    resolved_token = (
+        token if token is not None else (K8S_SERVICEACCOUNT_DIR / "token").read_text(encoding="utf-8").strip()
+    )
+    verify: str | bool = ca_cert if ca_cert is not None else str(K8S_SERVICEACCOUNT_DIR / "ca.crt")
+
+    headers = {"Authorization": f"Bearer {resolved_token}", "Accept": "application/json"}
+    with httpx.Client(
+        base_url=api_base.rstrip("/"), headers=headers, verify=verify, timeout=30.0, transport=transport
+    ) as client:
+        cj_response = client.get(f"/apis/batch/v1/namespaces/{resolved_ns}/cronjobs/{cronjob_name}")
+        cj_response.raise_for_status()
+        cj_body = cj_response.json()
+        job_template = (cj_body.get("spec") or {}).get("jobTemplate") or {}
+        job_spec = job_template.get("spec")
+        if not isinstance(job_spec, dict):
+            raise ValueError(f"CronJob {resolved_ns}/{cronjob_name} has no spec.jobTemplate.spec")
+        template_meta = job_template.get("metadata") or {}
+        annotations = {
+            **dict(template_meta.get("annotations") or {}),
+            "cronjob.kubernetes.io/instantiate": "manual",
+        }
+        metadata: dict[str, object] = {
+            "generateName": f"{cronjob_name}-manual-",
+            "namespace": resolved_ns,
+            "labels": dict(template_meta.get("labels") or {}),
+            "annotations": annotations,
+        }
+        uid = (cj_body.get("metadata") or {}).get("uid")
+        if isinstance(uid, str) and uid:
+            metadata["ownerReferences"] = [
+                {
+                    "apiVersion": "batch/v1",
+                    "kind": "CronJob",
+                    "name": cronjob_name,
+                    "uid": uid,
+                    "controller": True,
+                    "blockOwnerDeletion": True,
+                }
+            ]
+        job_payload = {"apiVersion": "batch/v1", "kind": "Job", "metadata": metadata, "spec": job_spec}
+        create_response = client.post(f"/apis/batch/v1/namespaces/{resolved_ns}/jobs", json=job_payload)
+        create_response.raise_for_status()
+        created = create_response.json()
+    job_name = (created.get("metadata") or {}).get("name")
+    if not isinstance(job_name, str) or not job_name:
+        raise ValueError("Kubernetes returned a Job without metadata.name")
+    return f"{resolved_ns}/{job_name}"
 
 
 # --------------------------------------------------------------------------------------
@@ -1493,7 +1586,11 @@ def create_api(services: Services) -> RegisteredApi:
 
         configure_coreweave_s3()
         gateway = ClusterGateway()
-    trigger_ingest = functools.partial(trigger_cloud_run_job, config.ingest_job) if config.ingest_job else None
+    trigger_ingest: Callable[[], str] | None = None
+    if config.k8s_cronjob:
+        trigger_ingest = functools.partial(trigger_k8s_cronjob, config.k8s_cronjob)
+    elif config.ingest_job:
+        trigger_ingest = functools.partial(trigger_cloud_run_job, config.ingest_job)
     return build_api(create_store(services, config), gateway, config, trigger_ingest)
 
 
