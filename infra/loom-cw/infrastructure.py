@@ -90,6 +90,10 @@ MCP_ACCESS_NONE = "none"
 MCP_ACCESS_ALL = "all"
 MCP_ACCESS_GROUPS = "groups"
 MCP_ACCESS_MODES = frozenset({MCP_ACCESS_NONE, MCP_ACCESS_ALL, MCP_ACCESS_GROUPS})
+REMOTE_MCP_NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+REMOTE_MCP_AUTH_NONE = "none"
+REMOTE_MCP_AUTH_ENVIRONMENT = "environment"
+REMOTE_MCP_AUTH_CF_ACCESS_SERVICE_TOKEN = "cf_access_service_token"
 BUILTIN_WATCH_PROFILE = "watch"
 FILE_SECRET_REF = re.compile(r"^file:/run/rigging/secrets/(?P<bundle>[a-z0-9-]+)/(?P<key>[A-Za-z_][A-Za-z0-9_]*)$")
 PROFILE_BUNDLE_NAME = re.compile(r"^[a-z0-9-]+$")
@@ -588,6 +592,124 @@ def _as_bool(value: object, name: str, *, default: bool = False) -> bool:
 
 
 @dataclass(frozen=True)
+class RemoteMcpNoAuthConfig:
+    def manifest(self) -> dict[str, str]:
+        return {"type": REMOTE_MCP_AUTH_NONE}
+
+
+@dataclass(frozen=True)
+class RemoteMcpEnvironmentAuthConfig:
+    header: str
+    environment: str
+    prefix: str
+
+    def manifest(self) -> dict[str, str]:
+        return {
+            "type": REMOTE_MCP_AUTH_ENVIRONMENT,
+            "header": self.header,
+            "environment": self.environment,
+            "prefix": self.prefix,
+        }
+
+
+@dataclass(frozen=True)
+class RemoteMcpCfAccessServiceTokenAuthConfig:
+    client_id_env: str
+    client_secret_env: str
+
+    def manifest(self) -> dict[str, str]:
+        return {
+            "type": REMOTE_MCP_AUTH_CF_ACCESS_SERVICE_TOKEN,
+            "client_id_env": self.client_id_env,
+            "client_secret_env": self.client_secret_env,
+        }
+
+
+type RemoteMcpAuthConfig = (
+    RemoteMcpNoAuthConfig | RemoteMcpEnvironmentAuthConfig | RemoteMcpCfAccessServiceTokenAuthConfig
+)
+
+
+def _parse_remote_mcp_auth(value: object, identity: str) -> RemoteMcpAuthConfig:
+    if not isinstance(value, dict):
+        raise ValueError(f"remote MCP {identity!r} auth must be an object")
+    auth_type = str(value.get("type", REMOTE_MCP_AUTH_NONE)).strip()
+    if auth_type == REMOTE_MCP_AUTH_NONE:
+        return RemoteMcpNoAuthConfig()
+    if auth_type == REMOTE_MCP_AUTH_ENVIRONMENT:
+        header = str(value.get("header", "")).strip()
+        environment = str(value.get("environment", "")).strip()
+        prefix = str(value.get("prefix", ""))
+        if not REMOTE_MCP_NAME.fullmatch(header) or not REMOTE_MCP_NAME.fullmatch(environment):
+            raise ValueError(f"remote MCP {identity!r} environment auth requires valid header and environment names")
+        if "\n" in prefix or "\r" in prefix:
+            raise ValueError(f"remote MCP {identity!r} auth prefix must be a single line")
+        return RemoteMcpEnvironmentAuthConfig(header, environment, prefix)
+    if auth_type == REMOTE_MCP_AUTH_CF_ACCESS_SERVICE_TOKEN:
+        client_id_env = str(value.get("clientIdEnv", "")).strip()
+        client_secret_env = str(value.get("clientSecretEnv", "")).strip()
+        if not REMOTE_MCP_NAME.fullmatch(client_id_env) or not REMOTE_MCP_NAME.fullmatch(client_secret_env):
+            raise ValueError(
+                f"remote MCP {identity!r} cf_access_service_token auth requires valid clientIdEnv and clientSecretEnv"
+            )
+        return RemoteMcpCfAccessServiceTokenAuthConfig(client_id_env, client_secret_env)
+    raise ValueError(f"remote MCP {identity!r} auth.type must be none, environment, or cf_access_service_token")
+
+
+@dataclass(frozen=True)
+class RemoteMcpConfig:
+    identity: str
+    label: str
+    description: str
+    url: str
+    auth: RemoteMcpAuthConfig
+    enabled: bool
+
+    @classmethod
+    def parse(cls, value: Mapping[str, object]) -> RemoteMcpConfig:
+        identity = str(value.get("identity", "")).strip()
+        parts = identity.removeprefix("/").split("/")
+        if not identity.startswith("/") or len(identity) > 160 or len(parts) < 2:
+            raise ValueError("remote MCP identity must be /group/name[/name...]")
+        if any(not REMOTE_MCP_NAME.fullmatch(part) for part in parts):
+            raise ValueError(f"remote MCP {identity!r} identity segments are invalid")
+        label = str(value.get("label", "")).strip()
+        if not label:
+            raise ValueError(f"remote MCP {identity!r} requires label")
+        url = str(value.get("url", "")).strip()
+        parsed_url = urlsplit(url)
+        if (
+            parsed_url.scheme != "https"
+            or not parsed_url.hostname
+            or parsed_url.username
+            or parsed_url.password
+            or parsed_url.fragment
+        ):
+            raise ValueError(f"remote MCP {identity!r} requires an HTTPS URL without credentials or a fragment")
+        enabled = value.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError(f"remote MCP {identity!r} enabled must be a boolean")
+        return cls(
+            identity=identity,
+            label=label,
+            description=str(value.get("description", "")).strip(),
+            url=url,
+            auth=_parse_remote_mcp_auth(value.get("auth", {}), identity),
+            enabled=enabled,
+        )
+
+    def manifest(self) -> dict[str, object]:
+        return {
+            "identity": self.identity,
+            "label": self.label,
+            "description": self.description,
+            "url": self.url,
+            "auth": self.auth.manifest(),
+            "enabled": self.enabled,
+        }
+
+
+@dataclass(frozen=True)
 class DeploymentConfig:
     kube_context: str
     namespace: str
@@ -615,6 +737,7 @@ class DeploymentConfig:
     github_federations: tuple[GitHubFederationConfig, ...] = ()
     watches: tuple[WatchConfig, ...] = ()
     oauth_clients: tuple[OAuthClientConfig, ...] = ()
+    remote_mcps: tuple[RemoteMcpConfig, ...] = ()
 
     def __post_init__(self) -> None:
         if self.domain != self.domain.strip().rstrip(".") or "://" in self.domain or "/" in self.domain:
@@ -659,8 +782,18 @@ class DeploymentConfig:
             _validate_profile_reference(
                 "GitHub federation", federation.name, federation.profile, federation_names, profile_names
             )
+        remote_mcp_identities: set[str] = set()
+        for remote in self.remote_mcps:
+            if remote.identity in remote_mcp_identities:
+                raise ValueError(f"duplicate remote MCP identity {remote.identity!r}")
+            remote_mcp_identities.add(remote.identity)
         if self.prune_deployment and not (
-            self.settings or self.profiles or self.github_federations or self.watches or self.oauth_clients
+            self.settings
+            or self.profiles
+            or self.github_federations
+            or self.watches
+            or self.oauth_clients
+            or self.remote_mcps
         ):
             raise ValueError("pruneDeployment requires a non-empty runtime policy")
 
@@ -730,6 +863,17 @@ class DeploymentConfig:
             if isinstance(value, dict) or _raise_object_error(f"OAuth client {client_id!r}")
         ]
 
+        raw_remote_mcps = raw.get("remoteMcps")
+        if raw_remote_mcps is None:
+            raw_remote_mcps = []
+        if not isinstance(raw_remote_mcps, list):
+            raise ValueError("remoteMcps must be a list")
+        remote_mcps = [
+            RemoteMcpConfig.parse(value)
+            for value in raw_remote_mcps
+            if isinstance(value, dict) or _raise_object_error("each remote MCP")
+        ]
+
         raw_bundles = raw.get("profileSecretBundles")
         if raw_bundles is None:
             bundles: tuple[str, ...] = ()
@@ -765,6 +909,7 @@ class DeploymentConfig:
             github_federations=tuple(github_federations),
             watches=tuple(watches),
             oauth_clients=tuple(oauth_clients),
+            remote_mcps=tuple(remote_mcps),
         )
 
     @classmethod
@@ -798,6 +943,7 @@ class DeploymentConfig:
             "githubPullRequestRules": config.get_object("githubPullRequestRules"),
             "watches": config.get_object("watches") or {},
             "oauthClients": config.get_object("oauthClients") or {},
+            "remoteMcps": config.get_object("remoteMcps") or [],
         }
         return cls.from_mapping(raw)
 
@@ -819,7 +965,7 @@ def deployment_manifest(config: DeploymentConfig) -> str:
         {
             "watches": [watch.manifest() for watch in sorted(config.watches, key=lambda watch: watch.name)],
             "settings": dict(config.settings),
-            "remote_mcps": [],
+            "remote_mcps": [remote.manifest() for remote in config.remote_mcps],
             "profiles": deployment_profiles(config.profiles),
             "federations": [mapping.manifest(config.public_url) for mapping in config.github_federations],
             "oauth_clients": [

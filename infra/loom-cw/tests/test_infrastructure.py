@@ -35,6 +35,7 @@ from infrastructure import (  # noqa: E402  # pyrefly: ignore[missing-import]
     DeploymentConfig,
     Infrastructure,
     ProfileConfig,
+    RemoteMcpConfig,
     create_infrastructure,
     deployment_manifest,
 )
@@ -466,3 +467,60 @@ def test_dns_cutover_creates_unproxied_cloudflare_cname():
         assert dns.inputs["proxied"] is False
 
     return all_settled(infra).apply(check)
+
+
+def test_remote_mcps_supports_cf_access_service_token_auth() -> None:
+    raw_yaml = yaml.safe_load((LOOM_CW_ROOT / "Pulumi.cw-us-east-02a.yaml").read_text())
+    prefix = "marin-loom-cw:"
+    raw = {key.removeprefix(prefix): value for key, value in raw_yaml["config"].items() if key.startswith(prefix)}
+    raw["image"] = PINNED_TEST_IMAGE
+    raw["remoteMcps"] = [
+        {
+            "identity": "/marina/api",
+            "label": "Marina API",
+            "description": "Search and call checked-in Marina application APIs",
+            "url": "https://marina.oa.dev/api/marina/mcp/",
+            "auth": {
+                "type": "cf_access_service_token",
+                "clientIdEnv": "MARINA_CF_ACCESS_CLIENT_ID",
+                "clientSecretEnv": "MARINA_CF_ACCESS_CLIENT_SECRET",
+            },
+            "enabled": True,
+        }
+    ]
+    config = DeploymentConfig.from_mapping(raw)
+    manifest = json.loads(deployment_manifest(config))
+    assert manifest["remote_mcps"] == [
+        {
+            "identity": "/marina/api",
+            "label": "Marina API",
+            "description": "Search and call checked-in Marina application APIs",
+            "url": "https://marina.oa.dev/api/marina/mcp/",
+            "auth": {
+                "type": "cf_access_service_token",
+                "client_id_env": "MARINA_CF_ACCESS_CLIENT_ID",
+                "client_secret_env": "MARINA_CF_ACCESS_CLIENT_SECRET",
+            },
+            "enabled": True,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"url": "http://marina.oa.dev/api/marina/mcp/"},
+        {"auth": {"type": "cf_access_service_token", "clientIdEnv": "ONLY_ID"}},
+        {"auth": {"type": "iap", "audience": "legacy"}},
+    ],
+)
+def test_remote_mcp_rejects_unsafe_or_unsupported_config(override: dict[str, object]) -> None:
+    value: dict[str, object] = {
+        "identity": "/marina/api",
+        "label": "Marina API",
+        "url": "https://marina.oa.dev/api/marina/mcp/",
+        "auth": {"type": "none"},
+    }
+    value.update(override)
+    with pytest.raises(ValueError, match="remote MCP"):
+        RemoteMcpConfig.parse(value)

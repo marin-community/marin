@@ -29,7 +29,7 @@ from rigging.filesystem.paged_listing import with_listing
 from rigging.filesystem.s3_compat import (
     credentials_hint,
     fsspec_s3_conf,
-    s3_credentials,
+    resolve_s3_credentials,
     s3_endpoint,
     s3_python_config_kwargs,
 )
@@ -94,16 +94,14 @@ def _s3_filesystem(spec: BucketSpec, upload_policy: S3UploadPolicy) -> s3fs.S3Fi
     The signing region is the bucket's own for CoreWeave, whose endpoint routes on it, and
     ``"auto"`` for R2, which ignores the AWS region scheme entirely.
     """
-    credentials = s3_credentials(spec.store)
+    credentials = resolve_s3_credentials(spec.store)
     if credentials is None:
         raise MissingCredentials(f"no credentials for {spec.store} bucket {spec.name!r}: {credentials_hint(spec.store)}")
-    key, secret = credentials
 
     endpoint = s3_endpoint(spec.store)
     conf = fsspec_s3_conf(endpoint)
     return s3fs.S3FileSystem(
-        key=key,
-        secret=secret,
+        **credentials.fsspec_options(),
         endpoint_url=endpoint,
         client_kwargs={"region_name": spec.signing_region or "auto"},
         # ``fsspec_s3_conf`` is the JSON-safe env shape, so it carries the

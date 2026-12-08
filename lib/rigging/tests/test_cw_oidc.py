@@ -355,3 +355,71 @@ def test_main_outputs_valid_credential_process_json_and_env_exports(
     assert "export AWS_SECRET_ACCESS_KEY=cli-secret" in env_output
     assert "export CW_KEY_ID=CW_CLI_KEY" in env_output
     assert "export CW_KEY_SECRET=cli-secret" in env_output
+
+
+def test_main_writes_aws_shared_credentials_file_atomically(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    monkeypatch.setenv("BAO_TOKEN", "s.env-token")
+    monkeypatch.delenv("BAO_ADDR", raising=False)
+
+    def router(req: RecordedRequest) -> tuple[int, object]:
+        if req.url == f"{DEFAULT_OPENBAO_ADDR}/v1/identity/oidc/token/cw-marina":
+            return 200, {"data": {"token": "marina-oidc-jwt"}}
+        if req.url == f"{DEFAULT_CW_OBJECT_ENDPOINT}{CW_OIDC_EXCHANGE_PATH}":
+            return 200, {
+                "access_key_id": "CW_FILE_KEY",
+                "secret_access_key": "file-secret",
+                "session_token": "file-session-token",
+                "expiration": "2026-12-07T21:30:00Z",
+            }
+        raise AssertionError(f"unexpected request: {req}")
+
+    _install_fake_http(monkeypatch, router)
+    output_file = tmp_path / "creds" / "credentials"
+
+    assert main(["--role", "cw-marina", "--output-file", str(output_file)]) == 0
+    contents = output_file.read_text(encoding="utf-8")
+    assert "[default]" in contents
+    assert "aws_access_key_id = CW_FILE_KEY" in contents
+    assert "aws_secret_access_key = file-secret" in contents
+    assert "aws_session_token = file-session-token" in contents
+    assert not output_file.with_suffix(".tmp").exists()
+
+
+def test_main_refresh_loop_retries_promptly_after_transient_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    outcomes: list[TemporaryS3Credentials | Exception] = [
+        TemporaryS3Credentials("CW_V1", "secret-1", "2026-12-07T21:30:00Z", "tok-1"),
+        RuntimeError("transient OpenBao outage"),
+        TemporaryS3Credentials("CW_V2", "secret-2", "2026-12-07T22:30:00Z", "tok-2"),
+    ]
+    calls = iter(outcomes)
+    sleeps: list[float] = []
+
+    class _StopLoop(BaseException):
+        pass
+
+    def fake_mint(*_args: object, **_kwargs: object) -> TemporaryS3Credentials:
+        result = next(calls)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            raise _StopLoop
+
+    monkeypatch.setattr("rigging.cw_oidc.mint_cw_s3_via_openbao", fake_mint)
+    monkeypatch.setattr("rigging.cw_oidc.time.sleep", fake_sleep)
+    output_file = tmp_path / "credentials"
+
+    with pytest.raises(_StopLoop):
+        main(["--role", "cw-marina", "--output-file", str(output_file), "--refresh-interval", "2400"])
+
+    assert sleeps == [2400, 60, 2400]
+    assert "aws_access_key_id = CW_V2" in output_file.read_text(encoding="utf-8")
