@@ -24,7 +24,15 @@ from dataclasses import dataclass
 from typing import Protocol, TypeVar
 from urllib.parse import parse_qsl, urlsplit
 
-from rigging.auth import BearerTokenInjector, IapServiceAccountTokenProvider, TokenProvider
+from rigging.auth import (
+    BearerTokenInjector,
+    CfAccessServiceTokenInjector,
+    CfAccessTokenInjector,
+    CfAccessTokenProvider,
+    IapServiceAccountTokenProvider,
+    TokenProvider,
+    cf_access_service_token_credentials,
+)
 from rigging.tunnel import GcpSshForwardTarget, K8sPortForwardTarget, open_tunnel
 
 T = TypeVar("T")
@@ -112,6 +120,41 @@ class IapAuth:
         return (BearerTokenInjector(self._provider, "proxy-authorization"),)
 
 
+class CfAccessAuth:
+    """Edge auth: attaches a Cloudflare Access user JWT in ``cf-access-token``."""
+
+    def __init__(self, provider: TokenProvider):
+        self._provider = provider
+
+    def interceptors(self) -> tuple:
+        return (CfAccessTokenInjector(self._provider),)
+
+
+class CfAccessServiceAuth:
+    """Edge auth: attaches Cloudflare Access service-token headers."""
+
+    def __init__(self, client_id: str, client_secret: str):
+        self._client_id = client_id
+        self._client_secret = client_secret
+
+    def interceptors(self) -> tuple:
+        return (CfAccessServiceTokenInjector(self._client_id, self._client_secret),)
+
+
+def cf_access_edge_auth(app_url: str) -> Auth:
+    """Resolve Cloudflare Access edge auth: service token when configured, else ``cloudflared`` user token."""
+    service_token = cf_access_service_token_credentials()
+    if service_token is not None:
+        client_id, client_secret = service_token
+        return CfAccessServiceAuth(client_id, client_secret)
+    return CfAccessAuth(
+        CfAccessTokenProvider(
+            app_url,
+            login_hint=f"run `cloudflared access login {app_url}`",
+        )
+    )
+
+
 class ChainedAuth:
     """Concatenates the interceptors of several auths, attached as a unit.
 
@@ -169,6 +212,11 @@ def parse_transport(url: str) -> ParsedTransport:
       :class:`~rigging.auth.IapServiceAccountTokenProvider`); without one it
       attaches no token and the caller must supply the IAP provider via
       ``connect(..., auth=IapAuth(provider))`` (e.g. a human desktop-OAuth token).
+    - ``cf-access+https``: a :class:`DirectTransport` over HTTPS to a Cloudflare
+      Access-fronted endpoint. Attaches ``CF_ACCESS_CLIENT_ID`` /
+      ``CF_ACCESS_CLIENT_SECRET`` service-token headers when configured, else
+      resolves a user token via ``cloudflared access token`` for the origin (or
+      explicit ``app`` query param).
     - ``ssh+gcp``: a :class:`TunnelTransport` over SSH; ``project`` and ``zone``
       query params and a port are required, ``sa`` selects impersonation,
       ``iap=true`` tunnels SSH through IAP.
@@ -196,6 +244,12 @@ def parse_transport(url: str) -> ParsedTransport:
         audience = q.get("audience")
         edge_auth: Auth = IapAuth(IapServiceAccountTokenProvider(audience)) if audience else NoAuth()
         return ParsedTransport(DirectTransport(f"https://{parts.netloc}"), edge_auth, parts.path)
+
+    if scheme == "cf-access+https":
+        if not host:
+            raise ValueError(f"cf-access+https transport requires a host: {url!r}")
+        app_url = q.get("app") or f"https://{parts.netloc}"
+        return ParsedTransport(DirectTransport(f"https://{parts.netloc}"), cf_access_edge_auth(app_url), parts.path)
 
     if scheme == "ssh+gcp":
         project = q.get("project")

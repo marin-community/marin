@@ -7,8 +7,16 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 
 import pytest
-from rigging.auth import StaticTokenProvider
+from rigging.auth import (
+    CF_ACCESS_CLIENT_ID_ENV,
+    CF_ACCESS_CLIENT_SECRET_ENV,
+    CfAccessServiceTokenInjector,
+    CfAccessTokenInjector,
+    StaticTokenProvider,
+)
 from rigging.connect import (
+    CfAccessAuth,
+    CfAccessServiceAuth,
     ChainedAuth,
     DirectTransport,
     Endpoint,
@@ -68,6 +76,32 @@ def test_parse_iap_https_without_audience_defers_edge_auth():
     assert isinstance(parsed.auth, NoAuth)
     assert parsed.path == "/proxy/system.log-server"
     assert parsed.transport.open(ExitStack(), 1.0).url == "https://iris-dev.oa.dev"
+
+
+def test_parse_cf_access_https_attaches_user_token_auth(monkeypatch):
+    monkeypatch.delenv(CF_ACCESS_CLIENT_ID_ENV, raising=False)
+    monkeypatch.delenv(CF_ACCESS_CLIENT_SECRET_ENV, raising=False)
+    parsed = parse_transport("cf-access+https://iris.oa.dev/proxy/system.log-server")
+    assert isinstance(parsed.transport, DirectTransport)
+    assert isinstance(parsed.auth, CfAccessAuth)
+    assert parsed.path == "/proxy/system.log-server"
+    assert parsed.transport.open(ExitStack(), 1.0).url == "https://iris.oa.dev"
+    (interceptor,) = parsed.auth.interceptors()
+    assert isinstance(interceptor, CfAccessTokenInjector)
+    assert interceptor._provider.url == "https://iris.oa.dev"
+
+
+def test_parse_cf_access_https_prefers_service_token_when_configured(monkeypatch):
+    monkeypatch.setenv(CF_ACCESS_CLIENT_ID_ENV, "svc-id.access")
+    monkeypatch.setenv(CF_ACCESS_CLIENT_SECRET_ENV, "svc-secret")
+    parsed = parse_transport("cf-access+https://iris.oa.dev/proxy/system.log-server")
+    assert isinstance(parsed.auth, CfAccessServiceAuth)
+    (interceptor,) = parsed.auth.interceptors()
+    assert isinstance(interceptor, CfAccessServiceTokenInjector)
+    assert interceptor.headers() == {
+        "cf-access-client-id": "svc-id.access",
+        "cf-access-client-secret": "svc-secret",
+    }
 
 
 def test_parse_ssh_gcp():
@@ -326,6 +360,7 @@ def test_connect_threads_connect_timeout_to_transport():
     [
         "https:///proxy",
         "iap+https:///proxy?audience=AUD",
+        "cf-access+https:///proxy",
         "ssh+gcp://:10000/p?project=marin&zone=z",
         "k8s://:10000/p?namespace=iris",
     ],

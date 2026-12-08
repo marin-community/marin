@@ -33,7 +33,14 @@ from finelog.policy import StoragePolicy
 from finelog.rpc import finelog_stats_pb2 as stats_pb2
 from finelog.schema import Column, Schema
 from rigging import credentials as rigging_credentials
-from rigging.auth import MARIN_DESKTOP_OAUTH_CLIENT, IapServiceAccountTokenProvider
+from rigging.auth import (
+    CF_ACCESS_CLIENT_ID_ENV,
+    CF_ACCESS_CLIENT_SECRET_ENV,
+    MARIN_DESKTOP_OAUTH_CLIENT,
+    CfAccessLoginRequired,
+    CfAccessTokenInjector,
+    IapServiceAccountTokenProvider,
+)
 
 
 def _write_segment(path: Path, level: int, seq: int, rows: list[dict[str, object]]) -> Path:
@@ -268,3 +275,44 @@ def test_iap_client_mints_a_service_account_token_without_a_cached_login(monkeyp
         pass
 
     assert minted_for == [MARIN_DESKTOP_OAUTH_CLIENT.client_id]
+
+
+def test_marin_cw_client_uses_cloudflare_access_instead_of_iap(monkeypatch) -> None:
+    """The CoreWeave hub sits behind Cloudflare Access, so ``open_client`` attaches
+    a ``cf-access-token`` interceptor for ``https://iris.oa.dev`` and no Google IAP
+    ``proxy-authorization`` header."""
+    monkeypatch.delenv(CF_ACCESS_CLIENT_ID_ENV, raising=False)
+    monkeypatch.delenv(CF_ACCESS_CLIENT_SECRET_ENV, raising=False)
+    captured: dict[str, object] = {}
+
+    def _fake_connect(url: str, *, interceptors: tuple = (), timeout_ms: int = 0) -> _FakeLogClient:
+        captured["url"] = url
+        captured["interceptors"] = interceptors
+        captured["timeout_ms"] = timeout_ms
+        return _FakeLogClient()
+
+    monkeypatch.setattr(deploy_connect.LogClient, "connect", _fake_connect)
+
+    with deploy_connect.open_client(load_finelog_config("marin-cw"), "marin-cw"):
+        pass
+
+    assert captured["url"] == "https://iris.oa.dev/proxy/system.log-server"
+    (interceptor,) = captured["interceptors"]
+    assert isinstance(interceptor, CfAccessTokenInjector)
+    assert interceptor._provider.url == "https://iris.oa.dev"
+
+
+def test_query_reports_cf_access_login_required_without_python_traceback() -> None:
+    @contextmanager
+    def _unauthenticated(*args, **kwargs):
+        raise CfAccessLoginRequired(
+            "no cached Cloudflare Access token; run `cloudflared access login https://iris.oa.dev`"
+        )
+        yield  # pragma: no cover
+
+    with patch("finelog.deploy.cli.open_client", side_effect=_unauthenticated):
+        result = CliRunner().invoke(cli, ["query", "marin-cw", "SELECT 1"])
+
+    assert result.exit_code == 1
+    assert "cloudflared access login https://iris.oa.dev" in result.output
+    assert "Traceback" not in result.output
