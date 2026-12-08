@@ -10,7 +10,19 @@ CLI `-e` values and cluster `defaults.task_env` retain environment delivery.
 
 ## Submit and read secrets
 
-Use the default HF/W&B forwarding, or pass other credentials explicitly:
+Keep one file per credential in `/run/rigging/secrets` on the submitting machine,
+or set `RIGGING_SECRETS_DIR` to another dedicated directory. Iris forwards named
+files such as `HF_TOKEN` and `WANDB_API_KEY` automatically.
+
+To submit a credential stored elsewhere, give Iris the path to the file on
+the submitting machine. The job receives it as `/run/rigging/secrets/SERVICE_KEY`.
+
+```bash
+iris job run --secret SERVICE_KEY file:/path/to/service-key -- python app.py
+```
+
+To read from a local environment variable, use `env:SERVICE_KEY`.
+In Python, pass explicit credentials through `EnvironmentSpec.secrets`.
 
 ```python
 from iris.cluster.types import EnvironmentSpec
@@ -33,10 +45,10 @@ reading its value. `list_secret_names()` lists mounted names without reading
 values; it excludes Kubernetes projection metadata and does not guess which
 environment variables contain secrets.
 If only an environment value exists, `secret_path` still returns the prospective
-file path; it does not create a file. The CLI also supports source references without putting values in argv:
-`iris job run --secret SERVICE_KEY env:SERVICE_KEY -- python app.py`.
-Use `--secret NAME SOURCE` or `EnvironmentSpec.secrets` for credentials. Job admission rejects
-classic GitHub PATs in either map. Use a fine-grained token or a GitHub App instead.
+file path; it does not create a file.
+
+Job admission rejects classic GitHub PATs in both secrets and environment variables.
+Use a fine-grained token or a GitHub App instead.
 Credential env names such as `*_API_KEY` and recognizable token values are rejected in
 job env vars and cluster task env. File locations such as `HF_TOKEN_PATH` belong in env vars.
 

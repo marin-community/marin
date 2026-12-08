@@ -5,7 +5,7 @@
 
 Usage:
     iris --config cluster.yaml job run -- python train.py --epochs 10
-    iris --config cluster.yaml job run --tpu v5litepod-16 --secret WANDB_API_KEY env:WANDB_API_KEY -- python train.py
+    iris --config cluster.yaml job run --tpu v5litepod-16 -- python train.py
 """
 
 import difflib
@@ -885,9 +885,9 @@ Examples:
   iris --config cluster.yaml job run -- python script.py
 
   \b
-  # TPU job with environment variables
+  # TPU job with a W&B project override
   iris --config cluster.yaml job run --tpu v5litepod-16 \\
-    --secret WANDB_API_KEY env:WANDB_API_KEY -- python train.py
+    -e WANDB_PROJECT my-project -- python train.py
 
   \b
   # Submit and detach
@@ -909,7 +909,7 @@ Examples:
     "secret_sources",
     multiple=True,
     type=(str, str),
-    help="Deliver a named secret as a file (NAME SOURCE), e.g. --secret SERVICE_KEY env:SERVICE_KEY. Can be repeated.",
+    help="Deliver a named secret as a file (NAME SOURCE), e.g. --secret SERVICE_KEY file:/path/to/key. Can be repeated.",
 )
 @click.option(
     "--secret-behavior",
