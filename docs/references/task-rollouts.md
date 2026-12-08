@@ -81,10 +81,15 @@ SkyRL sets the enabled backends and their order with
 Evaluation can override settings for those backends.
 The launch supplies resource, network, and timeout settings under `task_machine` and
 `verifier_machine`. Image verifiers take unset CPU, memory, and disk sizes from
-`image_verifier_resources`. The prepared cache carries the task requirements,
-runtime settings, and prompt length. Each worker supplies its deployment’s Shellbox
-context. Frozen lowered rows can still load their execution user from the old
-runtime field. The current worker context determines where they run.
+`image_verifier_resources`. A machine whose environment declares
+`required_backend` takes its settings from `task_machine_by_backend[backend]`
+instead of its default template, and its factory must serve that backend: the
+actor's settings come from the task's declaration, the verifier's from the
+grader's own `required_backend`. The prepared cache carries the task
+requirements, runtime settings, and prompt length. Each worker supplies its
+deployment’s Shellbox context. Frozen lowered rows can still load their
+execution user from the old runtime field. The current worker context determines
+where they run.
 
 `RolloutEngine.check(spec)` rejects a spec before any machine starts, and `run_task` calls it again. It checks the
 supported requirements and the machines that engine grading needs: task resources,

@@ -1171,6 +1171,7 @@ def matches_local_environment(spec: MachineSpec) -> bool:
             spec,
             capabilities=capabilities,
             image_reference=reference,
+            backend=Backend.LOCAL,
         )
     except UnsupportedMachineSpec:
         return False
