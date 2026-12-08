@@ -524,12 +524,14 @@ class IrisHubStack(pulumi.ComponentResource):
             *,
             depends_on: list[pulumi.Resource] | None = None,
             protect: bool | None = None,
+            ignore_changes: list[str] | None = None,
         ) -> pulumi.ResourceOptions:
             return pulumi.ResourceOptions(
                 parent=self,
                 provider=k8s_provider,
                 depends_on=depends_on,
                 protect=protect,
+                ignore_changes=ignore_changes,
             )
 
         self.service_account = k8s.core.v1.ServiceAccount(
@@ -571,7 +573,16 @@ class IrisHubStack(pulumi.ComponentResource):
             "iris-hub-state-pvc",
             metadata=pvc_manifest["metadata"],
             spec=pvc_manifest["spec"],
-            opts=child_opts(depends_on=ns_deps or None, protect=True),
+            opts=child_opts(
+                depends_on=ns_deps or None,
+                protect=True,
+                ignore_changes=[
+                    "metadata.annotations",
+                    "metadata.finalizers",
+                    "spec.volumeMode",
+                    "spec.volumeName",
+                ],
+            ),
         )
 
         config_json = serialize_iris_hub_config(args.config_path)
@@ -617,7 +628,17 @@ class IrisHubStack(pulumi.ComponentResource):
             "iris-hub-service",
             metadata=service_manifest["metadata"],
             spec=service_manifest["spec"],
-            opts=child_opts(depends_on=ns_deps or None),
+            opts=child_opts(
+                depends_on=ns_deps or None,
+                ignore_changes=[
+                    "spec.clusterIP",
+                    "spec.clusterIPs",
+                    "spec.internalTrafficPolicy",
+                    "spec.ipFamilies",
+                    "spec.ipFamilyPolicy",
+                    "spec.sessionAffinity",
+                ],
+            ),
         )
 
         ingress_manifest = build_iris_hub_ingress_manifest(
