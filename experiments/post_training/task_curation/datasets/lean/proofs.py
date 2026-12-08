@@ -16,8 +16,9 @@ its theorems without their proofs, which leaves nothing to replay.
 
 The converter rejects, as source defects, the statements the grader could not freeze: no single
 ``sorry`` proof to replace, any declaration in the statement besides the target, a ``private`` target,
-a target name that differs from the one declared, scopes the prefix does not close in order, imports
-outside Mathlib or of another module's private part, no imports at all, or helpers that use ``sorry``, ``admit`` or
+a target name that differs from the one declared, an ``end`` that does not close the innermost scope by
+name, a scope command the converter does not read, imports outside Mathlib, of another module's private part,
+after the header or on a line with other text, no imports at all, or helpers that use ``sorry``, ``admit`` or
 ``axiom``. These are text checks on the comment-free source; the grader's own reference check, run by
 Lean, is what establishes the contract on every grade.
 
@@ -51,6 +52,8 @@ from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     LEAN_VERSION,
     TARGET_NAME,
     Contract,
+    FileHeader,
+    file_header,
     without_comments,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
@@ -82,13 +85,8 @@ PREFIX_DEFECT = re.compile(r"(?<![\w.'])(?:sorry|admit|axiom)(?![\w'])")
 SCOPE = re.compile(r"(?<![\w.'«])(?P<keyword>namespace|section|end|mutual)(?![\w'.!?»])(?:[ \t]+(?P<name>\S+))?")
 """A command that opens or closes a scope, with the name on its line; ``noncomputable section`` and the
 module system's ``public section`` open a section like ``section``."""
-MODULE_HEADER = re.compile(r"\A\s*module(?![\w'.!?])")
-MODULE_IMPORT = re.compile(r"^(?P<indent>[ \t]*)(?:public[ \t]+)?(?:meta[ \t]+)?import(?=\s)", re.MULTILINE)
-"""An import line, with the module system's ``public`` and ``meta`` modifiers, which a plain file reads as an
-import."""
-IMPORT_ALL = re.compile(r"^\s*import\s+all(?![\w'.!?])", re.MULTILINE)
-"""``import all``, which reads another module's private part: no plain file can state it."""
-IMPORT = re.compile(r"^\s*import\s+(?P<modules>[^\n]+)$", re.MULTILINE)
+LATE_IMPORT = re.compile(r"^[ \t]*+import\s", re.MULTILINE)
+"""An import after the header, which Lean refuses."""
 SORRY = re.compile(r"(?<![\w.'])sorry(?![\w'])")
 
 INSTRUCTIONS = """Prove the theorem below in Lean 4, with Lean v{version} and Mathlib v{version}.
@@ -118,59 +116,72 @@ REPEATED_EXERCISES = {351: 168}
 """ProofNet-Verified rows that state an exercise an earlier row states, mapped to that row."""
 
 
-def plain_file(prefix: str) -> str:
-    """``prefix`` read as a plain file: without a ``module`` header, and with plain imports."""
-    if (header := MODULE_HEADER.match(prefix)) is not None:
-        prefix = prefix[header.end() :]
-    return MODULE_IMPORT.sub(r"\g<indent>import", prefix).strip()
+def plain_file(prefix: str, header: FileHeader) -> str:
+    """``prefix`` read as a plain file: unchanged if its header is plain, else with its ``module`` header
+    rewritten as one plain import line for each module it imports."""
+    if header.plain:
+        return prefix
+    imports = "\n".join(f"import {name}" for name in header.imports)
+    return f"{imports}\n\n{prefix[header.end :].strip()}".strip()
 
 
-def open_namespace(prefix: str) -> list[str] | None:
-    """The namespace the end of ``prefix`` declares in, by component, or ``None`` if its scopes do not close in
-    order. Each component of a ``namespace`` or ``section`` name opens a scope, as in Lean, and ``end`` closes
-    as many as its name has components, matching them by name."""
+UNSUPPORTED_SCOPE = "The converter reads `namespace`, `section` and `end` only with a plain name on their own line"
+
+
+def enter_scope(scopes: list[tuple[str, str]], keyword: str, name: str) -> ImportRejection | None:
+    """Apply one scope command to the open ``scopes``, innermost last, or say why the prefix cannot be frozen.
+    As in Lean, each component of a ``namespace`` or ``section`` name opens a scope, and ``end`` closes as many
+    as its name has components, matching them by name."""
+    if keyword == "mutual":
+        scopes.append((keyword, ""))
+        return None
+    if (keyword == "namespace" and not name) or (name and TARGET_NAME.fullmatch(name) is None):
+        return source_defect("unsupported_scope", UNSUPPORTED_SCOPE)
+    parts = name.split(".") if name else [""]
+    if "_root_" in parts:
+        return source_defect("unsupported_scope", UNSUPPORTED_SCOPE)
+    if keyword != "end":
+        scopes.extend((keyword, part) for part in parts)
+        return None
+    if scopes and scopes[-1][0] == "mutual" and not name:
+        scopes.pop()
+        return None
+    if len(parts) > len(scopes) or [part for _, part in scopes[-len(parts) :]] != parts:
+        return source_defect("unbalanced_scopes", "Each `end` must close the innermost open scope by name")
+    del scopes[-len(parts) :]
+    return None
+
+
+def current_namespace(prefix: str) -> list[str] | ImportRejection:
+    """The namespace a declaration after ``prefix`` is declared in, by component, as Lean's current namespace
+    there, or why the prefix's scopes cannot be read."""
     scopes: list[tuple[str, str]] = []
     for match in SCOPE.finditer(without_comments(prefix, keep_strings=False)):
-        keyword, name = match["keyword"], match["name"] or ""
-        if keyword == "mutual":
-            scopes.append((keyword, ""))
-            continue
-        if name and (TARGET_NAME.fullmatch(name) is None or "_root_" in name.split(".")):
-            return None
-        parts = name.split(".") if name else [""]
-        if keyword == "end":
-            if scopes and scopes[-1][0] == "mutual" and not name:
-                scopes.pop()
-            elif len(parts) <= len(scopes) and [part for _, part in scopes[-len(parts) :]] == parts:
-                del scopes[-len(parts) :]
-            else:
-                return None
-        elif keyword == "namespace" and not name:
-            return None
-        else:
-            scopes.extend((keyword, part) for part in parts)
+        if (problem := enter_scope(scopes, match["keyword"], match["name"] or "")) is not None:
+            return problem
     if any(keyword == "mutual" for keyword, _ in scopes):
-        return None
+        return source_defect("unbalanced_scopes", "A `mutual` block in the prefix has no `end`")
     return [part for keyword, part in scopes if keyword == "namespace"]
 
 
 def statement_contract(prefix: str, formal_statement: str, target: str) -> Contract | ImportRejection:
     """The grader's frozen contract for ``target``, or why the statement cannot be frozen. ``target`` is the
     theorem's fully qualified name, or a dotted suffix of it; the contract records the full name."""
-    prefix, formal_statement = plain_file(without_comments(prefix).strip()), without_comments(formal_statement).strip()
-    if IMPORT_ALL.search(prefix):
+    prefix, formal_statement = without_comments(prefix).strip(), without_comments(formal_statement).strip()
+    header = file_header(prefix)
+    if header.private_imports:
         return source_defect("imports_private_part", "A plain file cannot import another module's private part")
-    modules = [module for line in IMPORT.findall(prefix) for module in line.split()]
-    if not modules:
-        return source_defect(
-            "no_imports", "The prefix must import Mathlib, whose imports a restated reply compiles with"
-        )
-    if any(module != "Mathlib" and not module.startswith("Mathlib.") for module in modules):
+    if not header.imports:
+        return source_defect("no_imports", "The reference check needs Lean, which only the prefix's imports bring")
+    if not header.alone or LATE_IMPORT.search(without_comments(prefix[header.end :], keep_strings=False)):
+        return source_defect("malformed_header", "Lean takes one module per import, all of them before any command")
+    if any(module != "Mathlib" and not module.startswith("Mathlib.") for module in header.imports):
         return source_defect("non_mathlib_import", "The grader image provides Mathlib only")
+    prefix = plain_file(prefix, header)
     if PREFIX_DEFECT.search(prefix):
         return source_defect("unproved_helper", "Helpers must be proved and add no axioms")
-    if (namespace := open_namespace(prefix)) is None:
-        return source_defect("unbalanced_scopes", "The prefix must close its namespaces and sections in order")
+    if isinstance(namespace := current_namespace(prefix), ImportRejection):
+        return namespace
     match = SORRY_PROOF.match(formal_statement)
     if match is None or len(SORRY.findall(formal_statement)) != 1:
         return source_defect("no_sorry_proof", "The statement must end in a single sorry proof to replace")

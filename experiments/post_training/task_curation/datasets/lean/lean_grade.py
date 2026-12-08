@@ -111,25 +111,82 @@ OUTPUT_TAIL = 4000
 """Bytes of a step's output kept for diagnostics."""
 FENCE = re.compile(r"```[ \t]*+(?P<language>[\w+-]*+)[ \t]*+\n(?P<code>.*?)```", re.DOTALL)
 """A fenced code block and its language tag; the possessive quantifiers keep a long run of blanks linear."""
-IMPORT_LINE = re.compile(r"^[ \t]*import\s.*$", re.MULTILINE)
-MODULE_HEADER = re.compile(r"\s*module(?![\w'.!?])")
-"""A ``module`` header at the start of a file."""
-HEADER_LINE = re.compile(r"^[ \t]*+(?:module[ \t\r]*+$|(?:public[ \t]++)?(?:meta[ \t]++)?import\s.*)", re.MULTILINE)
-"""A line of a reply's file header, read after its comments: an import, plain or with the module system's
-``public`` and ``meta``, or a ``module`` line, which would make the candidate a module, whose object file holds
-no proofs to replay."""
+LEAN_ID_REST = (
+    "A-Za-z0-9_'!?"
+    "\u03b1-\u03ba\u03bc-\u03c9\u0391-\u039f\u03a1\u03a2\u03a4-\u03a9\u03ca-\u03fb\u1f00-\u1ffe\u2100-\u214f"
+    "\U0001d49c-\U0001d59f\u2080-\u2089\u2090-\u209c\u1d62-\u1d6a"
+)
+"""The characters Lean allows after the first one of an identifier (``isIdRest``), as a regex class body."""
 COMMENT_OR_STRING = re.compile(
     r'"(?:\\.|\\\Z|[^"\\])*(?:"|\Z)'
-    r"|(?<![\w'.!?])'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^'\\\n])'"
+    rf"|(?<![{LEAN_ID_REST}])'(?:\\(?:x[0-9a-fA-F]{{2}}|u\{{[0-9a-fA-F]{{1,6}}\}}|.)|[^'\\\n])'"
     r"|«[^»]*+(?:»|\Z)|--[^\n]*|/-",
     re.DOTALL,
 )
 """A Lean string literal (one left open runs to the end), a character literal, a name in ``«»`` (one left open
-runs to the end), a line comment, or the start of a block comment. A ``'`` that ends an identifier starts no
-character literal. The patterns that read the reply match within a line or run to the end, so each reads it in
-linear time."""
-EMPTY = {"'": "' '", "«": "«»"}
-"""What a character literal and a ``«»`` name become when strings are emptied."""
+runs to the end), a line comment, or the start of a block comment. A ``'`` after an identifier character is part
+of that identifier, so it starts no character literal. The patterns that read the reply match within a line or
+run to the end, so each reads it in linear time."""
+EMPTIED = {'"': '""', "'": "' '", "«": "«»"}
+"""What a string, a character literal and a ``«»`` name become when ``without_comments`` empties them."""
+NOT_LINE_BREAK = re.compile(r"[^\n]")
+WORD = re.compile(r"\S+")
+"""A word of a file's header, read after its comments: a keyword or a module name."""
+HEADER_MODIFIERS = ("public", "meta")
+
+
+@dataclass(frozen=True)
+class FileHeader:
+    """A Lean file's header, read as Lean reads it: an optional ``module``, then imports, each ``import`` naming
+    one module, optionally after ``public`` and ``meta`` and with ``all`` after it. The module system's words,
+    ``module``, ``public``, ``meta`` and ``all``, may only be used in a ``module`` file."""
+
+    module: bool
+    imports: tuple[str, ...]
+    plain: bool
+    """Whether the header uses none of the module system's words."""
+    private_imports: bool
+    """Whether an ``import all`` reads another module's private part."""
+    end: int
+    """Where the file's first command starts, as a position in the file itself."""
+    alone: bool
+    """Whether that command starts on a line of its own, after the header's last word."""
+
+
+def file_header(source: str) -> FileHeader:
+    """The header of the Lean file ``source``; positions are read on its text with comments blanked out, so
+    ``end`` is a position in ``source``. A word the grammar does not expect starts the first command."""
+    text = without_comments(source, keep_layout=True)
+    words, pending = WORD.finditer(text), []
+
+    def peek(index: int) -> re.Match[str] | None:
+        while len(pending) <= index and (word := next(words, None)) is not None:
+            pending.append(word)
+        return pending[index] if index < len(pending) else None
+
+    module = (first := peek(0)) is not None and first.group() == "module"
+    imports, plain, private, last = [], not module, False, first.end() if module else 0
+    if module:
+        pending.pop(0)
+    while True:
+        modifiers = 0
+        while modifiers < len(HEADER_MODIFIERS) and (word := peek(modifiers)) and word.group() in HEADER_MODIFIERS:
+            modifiers += 1
+        if (keyword := peek(modifiers)) is None or keyword.group() != "import":
+            break
+        name = modifiers + 1
+        if (word := peek(name)) is not None and word.group() == "all":
+            private, name = True, name + 1
+        if (module_name := peek(name)) is None:
+            break
+        imports.append(module_name.group())
+        plain = plain and modifiers == 0 and not private
+        last = module_name.end()
+        del pending[: name + 1]
+    end = rest.start() if (rest := peek(0)) is not None else len(source)
+    alone = not (module or imports) or end == len(source) or "\n" in text[last:end]
+    return FileHeader(module, tuple(imports), plain, private, end, alone)
+
 
 REFERENCE_CHECK = """
 run_cmd do
@@ -143,12 +200,14 @@ run_cmd do
   if let .some (name, _) := own.find? (·.2.type.hasSorry) then
     throwError "the statement of {{name}} uses sorry"
   let sorried := own.filterMap fun (name, ci) =>
-    if ((ci.value? (allowOpaque := true)).map (·.hasSorry)).getD false then .some name else .none
+    if ((ci.value? (allowOpaque := _root_.Bool.true)).map (·.hasSorry)).getD _root_.Bool.false then .some name
+    else .none
   unless sorried == [target] do
     throwError "only the proof of {{target}} may be sorry, but these use it: {{sorried}}"
 """
 """Appended to the reference: Lean, not text matching, establishes what the reply must prove. It runs inside the
-prefix's namespaces, so it names the constants it uses from the root, where a prefix's names cannot shadow them."""
+prefix's namespaces, so every global it names by name is written from the root (``_root_``), where a prefix's own
+declarations cannot shadow it; the rest is reached by dot notation or by the expected type."""
 
 
 class Stop(StrEnum):
@@ -182,7 +241,7 @@ class Contract:
         contract = cls(**config)
         if TARGET_NAME.fullmatch(contract.target) is None or not contract.statement.rstrip().endswith(":="):
             raise GraderFailure(f"malformed contract target or statement for {contract.target!r}")
-        if MODULE_HEADER.match(without_comments(contract.prefix)):
+        if file_header(contract.prefix).module:
             raise GraderFailure("the contract's prefix is a module, whose object file keeps no proofs to replay")
         return contract
 
@@ -214,43 +273,50 @@ def proof_block(reply: str) -> str:
     return (blocks[-1][1] if blocks else reply).strip()
 
 
-def without_comments(source: str, keep_strings: bool = True) -> str:
-    """``source`` with Lean comments, nested block comments included, replaced by spaces; strings are kept,
-    or emptied to ``""`` unless ``keep_strings``."""
+def without_comments(source: str, keep_strings: bool = True, keep_layout: bool = False) -> str:
+    """``source`` without its Lean comments, nested block comments included. Each comment becomes one space, or
+    with ``keep_layout`` a space for each of its characters except its line breaks, so that every position in the
+    result is the same position in ``source``. Strings, character literals and ``«»`` names are kept, or emptied
+    (``EMPTIED``) unless ``keep_strings``; with ``keep_layout`` their characters become spaces instead."""
     pieces, position = [], 0
     while (match := COMMENT_OR_STRING.search(source, position)) is not None:
         pieces.append(source[position : match.start()])
-        token = match.group()
-        if token != "/-":
-            if token.startswith(("'", "«")):
-                pieces.append(token if keep_strings else EMPTY[token[0]])
-            else:
-                pieces.append((token if keep_strings else '""') if token.startswith('"') else " ")
-            position = match.end()
-            continue
-        depth, index = 1, match.end()
-        while depth and index < len(source):
-            if source.startswith("/-", index):
-                depth, index = depth + 1, index + 2
-            elif source.startswith("-/", index):
-                depth, index = depth - 1, index + 2
-            else:
-                index += 1
-        pieces.append(" ")
-        position = index
+        token, position = match.group(), match.end()
+        if token == "/-":
+            depth = 1
+            while depth and position < len(source):
+                if source.startswith("/-", position):
+                    depth, position = depth + 1, position + 2
+                elif source.startswith("-/", position):
+                    depth, position = depth - 1, position + 2
+                else:
+                    position += 1
+            token = source[match.start() : position]
+        if token[0] in EMPTIED and keep_strings:
+            pieces.append(token)
+        elif keep_layout:
+            pieces.append(NOT_LINE_BREAK.sub(" ", token))
+        else:
+            pieces.append(EMPTIED.get(token[0], " "))
     pieces.append(source[position:])
     return "".join(pieces)
 
 
+SIMPLE_GUILLEMET_NAME = re.compile(rf"«([A-Za-z_][{LEAN_ID_REST}]*+)»")
+"""A ``«»`` name that is also a plain identifier, which Lean reads as that identifier."""
+
+
 def declares_target(block: str, target: str) -> bool:
     """Whether the reply restates the target theorem, outside comments and strings, rather than giving only its
-    proof: a declaration named ``target``, ``_root_.target``, or a dotted suffix of ``target`` that the reply's
-    namespaces complete. Which constant it declares is for kernel replay to check, not this test, which only
-    chooses how the candidate file is put together."""
+    proof: a ``theorem`` or ``lemma`` named ``target``, ``_root_.target`` or any dotted suffix of ``target``,
+    with any of its components written in ``«»`` and universe parameters (``.{u}``) after it. The reply's
+    namespaces are not read; which constant it declares is for kernel replay to check, and this test only chooses
+    how the candidate file is put together."""
     parts = target.split(".")
-    names = "|".join(re.escape(".".join(parts[start:])) for start in range(len(parts)))
-    declaration = rf"(?<![\w'.!?])(?:theorem|lemma)\s+(?:_root_\.)?(?:{names})(?![\w'.!?])"
-    return re.search(declaration, without_comments(block, keep_strings=False)) is not None
+    suffixes = "|".join(re.escape(".".join(parts[start:])) for start in range(len(parts)))
+    declaration = rf"(?<![\w'.!?])(?:theorem|lemma)\s+(?:_root_\.{re.escape(target)}|{suffixes})(?![\w'!?]|\.(?!\{{))"
+    text = without_comments(SIMPLE_GUILLEMET_NAME.sub(r"\1", block), keep_strings=False)
+    return re.search(declaration, text) is not None
 
 
 def reference_source(contract: Contract) -> str:
@@ -260,11 +326,14 @@ def reference_source(contract: Contract) -> str:
 
 
 def candidate_source(contract: Contract, block: str) -> str:
-    """The statement followed by the proof term in parentheses, or the prefix's imports followed by the
-    reply's own file, without its comments and its header, when it restates the target."""
+    """The statement followed by the proof term in parentheses, or, when the reply restates the target, the
+    prefix's imports followed by the reply's own file as written from the line its first command starts on. What
+    precedes that command on its line (comments or header words) becomes spaces, so the file keeps its columns."""
     if declares_target(block, contract.target):
-        imports = "\n".join(line.strip() for line in IMPORT_LINE.findall(contract.prefix))
-        return f"{imports}\n\n{HEADER_LINE.sub('', without_comments(block)).strip()}\n"
+        imports = "\n".join(f"import {name}" for name in file_header(contract.prefix).imports)
+        end = file_header(block).end
+        line = block.rfind("\n", 0, end) + 1
+        return f"{imports}\n\n{NOT_LINE_BREAK.sub(' ', block[line:end])}{block[end:].rstrip()}\n"
     body = "\n".join(f"    {line}" if line.strip() else "" for line in block.splitlines())
     return f"{contract.prefix.rstrip()}\n\n{contract.statement.rstrip()}\n  (\n{body}\n  )\n"
 
