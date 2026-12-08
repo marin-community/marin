@@ -563,7 +563,7 @@ does not include the 11-rack `replica_dcn` collectives or their global histogram
 
 ### Daily hero canary
 
-[`marin-canary-hero-gb200.yaml`](../../../.github/workflows/marin-canary-hero-gb200.yaml) runs the
+`marin-canary-hero-gb200.yaml` (currently removed after retiring `hai-gcp-models` auth) ran the
 hero model and training step from `main` daily on one rack through `launch_diagnostics.py`.
 It leaves out `gate_router_weight_decay`, which the production `launch_scaling_ladder.py` applies and which is 0
 past the schedule. The canary restores the pinned permanent checkpoint `step-390251` and trains 35 updates on the

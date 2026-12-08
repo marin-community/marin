@@ -281,12 +281,10 @@ Check the lock locally with:
 uv lock --project vendor/skyrl --check
 ```
 
-`Marin - SkyRL Nightly` runs on-policy distillation, Grug/Megatron training and
-serving checks, and asynchronous GPU CatCount at 09:00 UTC from the checked-out
-Marin revision. Its Grug CUTLASS kernel check runs weekly or by manual selection;
-see [the workflow](https://github.com/marin-community/marin/blob/main/.github/workflows/marin-skyrl-nightly.yaml)
-for the selected tests. `Marin - SkyRL CPU Nightly` runs CatCount
+`Marin - SkyRL CPU Nightly` runs CatCount
 learning and checkpoint/resume gates at 06:00 UTC using the nested lock.
+The GPU nightly workflow (`marin-skyrl-nightly.yaml`) was removed after retiring
+the legacy `hai-gcp-models` GCP authentication setup.
 
 ## Grug training communication
 
