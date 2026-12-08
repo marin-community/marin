@@ -162,8 +162,9 @@ qualifying tasks share an image and setup, the list includes the other tasks in 
 Earlier lists still apply to their stored digests. Refresh the source pin when
 the repaired task is curated.
 A bare selection name takes its version from the checkout's lock. An explicit
-`NAME@VERSION` selects a different base version. The list is computed on the
-training copy named in the attempts and stores the matching base rows. Run the
+`NAME@VERSION` selects a different base version. The list matches attempts against
+the base or native training rows. Curriculum holdouts preserve those task
+digests and environments. The published list stores the matching base rows. Run the
 [task-set lock command](../references/task-curation.md#define-and-lock-a-task-set)
 again to apply published skip lists after sampling. The selection summary
 records the skipped task IDs.

@@ -445,13 +445,12 @@ def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatc
     copy_version = parent_version if copy_suffix == "-pi-native" else "2026.11.25.1"
     copy_name = f"fixture{copy_suffix}"
     parent = root / "fixture" / parent_version
-    native = root / copy_name / copy_version
+    native = root / "fixture-pi-native" / parent_version
     base_tasks = [harbor_task(name, SHARED_IMAGE) for name in ("first", "second", "neighbour")]
     copy_setup = "export PATH=/opt/pi:$PATH"
     copied_tasks = [harbor_task(task.id, SHARED_IMAGE, copy_setup) for task in base_tasks]
     write_tasks(parent / TRAIN_FILENAME, base_tasks)
     write_tasks(native / TRAIN_FILENAME, copied_tasks)
-    (native / "summary.json").write_text(json.dumps({"recipe": {"name": "fixture", "version": parent_version}}))
     rows = [
         {
             "selection": f"{copy_name}@{copy_version}",
@@ -510,6 +509,15 @@ def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatc
         "second": "task",
         "neighbour": "environment",
     }
+
+    if copy_suffix == "-pi-native-holdout-x":
+        native_attempts = tmp_path / "native-attempts.parquet"
+        native_rows = [{**row, "selection": f"fixture-pi-native@{parent_version}"} for row in rows]
+        pq.write_table(pa.Table.from_pylist(native_rows, schema=ATTEMPT_SCHEMA), native_attempts)
+        monkeypatch.setattr(sys, "argv", [*command, str(native_attempts)])
+        task_health.main()
+        (comparison,) = set((tmp_path / "skip" / "fixture").iterdir()) - {published}
+        assert pq.read_table(comparison / SKIP_FILENAME).to_pylist() == skipped
 
 
 @pytest.mark.parametrize("foreign", [False, True])

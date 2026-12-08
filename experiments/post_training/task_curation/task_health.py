@@ -282,6 +282,7 @@ def _publish_skip_list(
     *,
     day: date | None = None,
     snapshots: dict[str, bytes] | None = None,
+    attempt_reference: str | None = None,
 ) -> dict:
     training = selection / TRAIN_FILENAME
     parent_training = parent / TRAIN_FILENAME if parent else training
@@ -294,7 +295,7 @@ def _publish_skip_list(
         if parent
         else {}
     )
-    reference = f"{selection.parent.name}@{selection.name}"
+    reference = attempt_reference or f"{selection.parent.name}@{selection.name}"
 
     # An attempt of a task outside its run's training selection has no digest.
     unique = {}
@@ -470,17 +471,19 @@ def main() -> None:
     }
     if len(references) != 1 or None in references:
         raise ValueError("Attempts must name one training selection")
-    trained_name, trained_version = _name_version(references.pop())
-    selection = selection_root / trained_name / trained_version
-    if (trained_name, trained_version) != (name, version):
-        if trained_name != f"{name}-pi-native" and not trained_name.startswith(f"{name}-pi-native-holdout-"):
-            raise ValueError(f"Attempts name a different task set: {trained_name}")
-        if trained_name == f"{name}-pi-native" and trained_version != version:
-            raise ValueError(f"Attempts name a different task set version: {trained_version}")
-        if trained_name != f"{name}-pi-native":
-            summary = json.loads((selection / "summary.json").read_text())
-            if (summary["recipe"]["name"], summary["recipe"]["version"]) != (name, version):
-                raise ValueError(f"Attempts name a copy of a different task set version: {trained_name}")
+    reference = references.pop()
+    trained_name, trained_version = _name_version(reference)
+    if (trained_name, trained_version) == (name, version):
+        selection = parent
+    elif trained_name == f"{name}-pi-native" and trained_version == version:
+        selection = selection_root / trained_name / version
+    elif trained_name.startswith(f"{name}-pi-native-holdout-"):
+        # A curriculum holdout copies task JSON unchanged, including its digest and environment.
+        selection = selection_root / f"{name}-pi-native" / version
+    elif trained_name.startswith(f"{name}-holdout-"):
+        selection = parent
+    else:
+        raise ValueError(f"Attempts name a different training selection: {reference}")
     output = root / "skip" / name
     if args.version is not None:
         if not CALVER_RE.fullmatch(args.version):
@@ -495,6 +498,7 @@ def main() -> None:
         parent if selection != parent else None,
         day=datetime.now(UTC).date() if args.version is None else None,
         snapshots=snapshots,
+        attempt_reference=reference,
     )
     print(json.dumps(manifest))
 
