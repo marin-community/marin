@@ -39,7 +39,7 @@ from rolloutengine.models import TaskRolloutSpec
 
 
 def judge_connection(spec: TaskRolloutSpec) -> JudgeConnection:
-    """The spec's judge connection, or else one from ``VERIFYIT_JUDGE_BASE_URL`` and ``VERIFYIT_JUDGE_API_KEY``.
+    """The spec's judge connection, or else one from the ``VERIFYIT_JUDGE_*`` environment variables.
 
     TaskCompendium's host judge path calls verifyit with ``runtime=None``, which needs an explicit connection, so
     the engine reads the environment here. The judge model comes from ``JudgeSpec.model``, the explicit

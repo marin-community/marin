@@ -14,8 +14,9 @@ JSON verdict per reference, and the task scores 1 only when every one is correct
 All rubrics can sit behind ``constraints``, deterministic IFEval checks that must all pass first.
 
 The judge is any OpenAI-compatible chat endpoint, configured through ``VERIFYIT_JUDGE_BASE_URL``,
-``VERIFYIT_JUDGE_API_KEY`` and ``VERIFYIT_JUDGE_MODEL`` (``spec.model`` wins when set). A runner
-without a configured endpoint returns an infrastructure failure.
+``VERIFYIT_JUDGE_API_KEY`` and ``VERIFYIT_JUDGE_MODEL`` (``spec.model`` wins when set), plus optional
+request-body fields in ``VERIFYIT_JUDGE_EXTRA_BODY``. A runner without a configured endpoint returns an
+infrastructure failure.
 """
 
 import json

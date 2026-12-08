@@ -550,7 +550,8 @@ class Verifier:
         relay = nullcontext()
         if judge is not None and connection is not None:
             relay = _relay_script_judge(machine, connection, judge.request_timeout)
-            connection = replace(connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
+            # The relay adds the connection's request-body fields, whatever client the script uses.
+            connection = replace(connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY, extra_body={})
         env = _grading_env(self._grading, self._attempt, connection)
         try:
             async with relay:
@@ -661,6 +662,7 @@ def _relay_script_judge(
         routes=JUDGE_RELAY_ROUTES,
         headers={"Authorization": f"Bearer {connection.api_key}", "Content-Type": "application/json"},
         timeout=request_timeout,
+        extra_body=connection.extra_body,
     )
 
 
