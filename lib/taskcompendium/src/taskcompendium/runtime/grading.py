@@ -718,6 +718,14 @@ async def _grade_agent_machine_staged(
         return failure.result
 
 
+def _agent_machine_grading(task: TaskSpec, timeout: float | None) -> _SandboxGrading:
+    """The task's in-place agent-machine grader."""
+    grading = _sandbox_grading(task, timeout)
+    if not isinstance(grading.placement, AgentMachine):
+        raise TypeError("This grader grades in a fresh grading machine, not in the agent's machine")
+    return grading
+
+
 async def grade_in_agent_machine(
     task: TaskSpec,
     attempt: GradingAttempt,
@@ -733,9 +741,7 @@ async def grade_in_agent_machine(
     to the files already on the machine. The grader's execution limit applies to each staging and
     grading command. Machine failures propagate.
     """
-    grading = _sandbox_grading(task, timeout)
-    if not isinstance(grading.placement, AgentMachine):
-        raise TypeError("This grader grades in a fresh grading machine, not in the agent's machine")
+    grading = _agent_machine_grading(task, timeout)
     answers = _answer_files(task, attempt, grading)
     if isinstance(answers, GradeResult):
         return answers
@@ -754,9 +760,7 @@ async def grade_empty_in_agent_machine(
     Stages verifier resources, an empty assistant reply, and an empty answer file if the grader
     reads one. Machine failures propagate.
     """
-    grading = _sandbox_grading(task, timeout)
-    if not isinstance(grading.placement, AgentMachine):
-        raise TypeError("This grader grades in a fresh grading machine, not in the agent's machine")
+    grading = _agent_machine_grading(task, timeout)
     attempt, answers = _empty_attempt_and_submissions(task, grading)
     return await _grade_agent_machine_staged(task, attempt, grading, answers, task_machine, judge_connection)
 

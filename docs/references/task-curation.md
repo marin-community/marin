@@ -600,7 +600,12 @@ empty reply satisfies. A grader that
 runs in a machine grades the empty submission in a fresh machine of its environment,
 staged as for a rollout whose agent replied with empty text and wrote nothing: an
 empty answer file where the grader reads one, a conversation ending in the empty
-reply, and an empty workspace. The empty control passes when the grader runs and
+reply, and an empty workspace. Graders that require the task machine (`AgentMachine`
+graders and collecting `GraderMachine` graders) instead prepare the task's agent
+environment with its worker resources and setup commands and score the empty
+submission against that untouched machine. Golden and negative controls for those
+graders upload any workspace files or run the oracle in that same prepared task
+machine before grading. The empty control passes when the grader runs and
 scores 0 or rejects the submission. When the grader runs and gives the empty
 submission a positive reward, the task is defective: an empty reply satisfies it,
 as it satisfies an instruction-following constraint such as "use no commas". The
