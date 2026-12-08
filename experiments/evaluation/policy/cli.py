@@ -346,7 +346,7 @@ def _verify_record(policy: Policy, record: EvalRunRecord, records_prefix: str, c
 def _verify_released_record(release_manifest: PolicyRelease, record: EvalRunRecord, records_prefix: str) -> RunCheck:
     step_status = StatusFile(prefix_join(records_prefix, record.run_id), "policy-verify").status
     scored = score_curated_record(record).model_copy(update={"step_status": step_status})
-    problems = release_violations(scored, release_manifest)
+    problems = release_violations(scored, release_manifest, require_archive_window=True)
     verdict = Verdict.INVALID if problems else Verdict.VALID
     return RunCheck(record=scored, verdict=verdict, problems=problems, warnings=())
 
