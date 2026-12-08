@@ -1,6 +1,7 @@
 import json
 import multiprocessing
 import os
+import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,8 +12,6 @@ from types import SimpleNamespace
 
 import pytest
 from omegaconf import OmegaConf
-from rigging.filesystem.cluster_config import StoreType
-from rigging.filesystem.s3_compat import s3_credentials
 
 # CPU tests already run in the locked uv environment. Ray's uv hook would package
 # this checkout and create another environment for every local Ray session.
@@ -25,19 +24,15 @@ import zstandard  # noqa: E402
 from marinskyrl.environment_contract import TrainingType  # noqa: E402
 from skyrl_train import telemetry as training_telemetry  # noqa: E402
 from skyrl_train.distillation import ChosenTokenTeacherEvidence  # noqa: E402
-from tests.cpu.cat_count_policy import download_policy  # noqa: E402
 from tests.cpu.task_specs import lowered_task  # noqa: E402
 from tests.cpu.util import stub_megatron_modules  # noqa: E402
 
 
 @pytest.fixture(scope="session")
-def cat_count_policy(pytestconfig) -> Path:
-    if s3_credentials(StoreType.COREWEAVE) is None:
-        pytest.skip("CatCount CPU canary: S3 credentials unavailable (e.g. fork PR); policy is not pretrained in CI")
-    directory = Path(pytestconfig.cache.mkdir("cat_count_policy")) / "llama-530k-v1"
-    directory.mkdir(exist_ok=True)
-    download_policy(directory)
-    print("CAT_COUNT_POLICY source=s3")
+def cat_count_policy(tmp_path_factory) -> Path:
+    directory = tmp_path_factory.mktemp("cat_count_policy")
+    script = Path(__file__).resolve().parents[2] / "examples/cat_count/cpu_canary.py"
+    subprocess.run([sys.executable, str(script), "--out", str(directory)], check=True)
     return directory
 
 
