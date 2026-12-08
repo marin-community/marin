@@ -8,6 +8,8 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
+import ssl
 import subprocess
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
@@ -17,8 +19,8 @@ from enum import StrEnum
 from itertools import batched
 
 import sqlalchemy
-from marina.db import database_from_env, pg8000_url_and_connect_args
 from pydantic import BaseModel, ConfigDict
+from rigging.secrets import get_secret
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -52,6 +54,8 @@ from .github_review_corpus import (
 
 CODEHEALTH_DATABASE_URL_ENV = "CODEHEALTH_DATABASE_URL"
 CODEHEALTH_DATABASE_SSLROOTCERT_ENV = "CODEHEALTH_DATABASE_SSLROOTCERT"
+PGSSLROOTCERT_ENV = "PGSSLROOTCERT"
+_SUPPORTED_SSLMODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
 DEFAULT_BACKFILL_DAYS = 30
 MAX_SYNC_ATTEMPTS = 3
 MAX_ACTIVITY_RESULTS = 500
@@ -417,20 +421,65 @@ class LintRecordRows:
     findings: list[LintFindingRecord]
 
 
+def _pg8000_url_and_connect_args(
+    url: str, *, sslrootcert: str | None = None
+) -> tuple[sqlalchemy.URL, dict[str, object]]:
+    """Normalize a PostgreSQL URL for pg8000 and build its TLS connect_args."""
+    parsed = sqlalchemy.make_url(url)
+    if parsed.get_backend_name() != "postgresql":
+        return parsed, {}
+    if parsed.drivername in {"postgresql", "postgres"}:
+        parsed = parsed.set(drivername="postgresql+pg8000")
+    if parsed.get_driver_name() != "pg8000":
+        return parsed, {}
+
+    normalized_query = dict(parsed.normalized_query)
+    raw_modes = normalized_query.pop("sslmode", None)
+    raw_certs = normalized_query.pop("sslrootcert", None)
+    sslmode = raw_modes[-1].strip().lower() if raw_modes and raw_modes[-1].strip() else None
+    query_cert = raw_certs[-1].strip() if raw_certs and raw_certs[-1].strip() else None
+    effective_cert = sslrootcert or query_cert
+
+    if sslmode is not None and sslmode not in _SUPPORTED_SSLMODES:
+        raise ValueError(f"unsupported sslmode {sslmode!r}")
+    if sslmode == "disable" and effective_cert is not None:
+        raise ValueError("sslmode=disable cannot be combined with sslrootcert")
+
+    remaining_query = {key: value for key, value in parsed.query.items() if key not in {"sslmode", "sslrootcert"}}
+    cleaned = parsed.set(query=remaining_query)
+    if sslmode == "disable":
+        return cleaned, {"ssl_context": False}
+    if effective_cert is not None or sslmode in {"require", "verify-ca", "verify-full"}:
+        ctx = ssl.create_default_context(cafile=effective_cert)
+        if sslmode == "require" and effective_cert is None:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        elif sslmode == "verify-ca":
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_REQUIRED
+        else:
+            ctx.check_hostname = True
+            ctx.verify_mode = ssl.CERT_REQUIRED
+        return cleaned, {"ssl_context": ctx}
+    return cleaned, {}
+
+
 def database_config_from_environment(environ: Mapping[str, str] | None = None) -> DatabaseConfig:
-    database = database_from_env(
-        environ,
-        url_env=CODEHEALTH_DATABASE_URL_ENV,
-        sslrootcert_env=CODEHEALTH_DATABASE_SSLROOTCERT_ENV,
-    )
-    if database is None:
+    if environ is None:
+        url = (get_secret(CODEHEALTH_DATABASE_URL_ENV) or "").strip() or None
+        env: Mapping[str, str] = os.environ
+    else:
+        url = (environ.get(CODEHEALTH_DATABASE_URL_ENV) or "").strip() or None
+        env = environ
+    if not url:
         raise ValueError(f"{CODEHEALTH_DATABASE_URL_ENV} is not set")
-    return DatabaseConfig(url=database.url, sslrootcert=database.sslrootcert)
+    sslrootcert = (env.get(CODEHEALTH_DATABASE_SSLROOTCERT_ENV) or env.get(PGSSLROOTCERT_ENV) or "").strip() or None
+    return DatabaseConfig(url=url, sslrootcert=sslrootcert)
 
 
 def create_database_resources(config: DatabaseConfig) -> DatabaseResources:
     """Build a lazy SQLAlchemy engine for Marin's codehealth database URL."""
-    cleaned_url, connect_args = pg8000_url_and_connect_args(config.url, sslrootcert=config.sslrootcert)
+    cleaned_url, connect_args = _pg8000_url_and_connect_args(config.url, sslrootcert=config.sslrootcert)
     engine = sqlalchemy.create_engine(cleaned_url, connect_args=connect_args, pool_pre_ping=True)
     return DatabaseResources(engine)
 
