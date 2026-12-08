@@ -274,12 +274,16 @@ def proof_block(reply: str) -> str:
     return (blocks[-1][1] if blocks else reply).strip()
 
 
+CODE, COMMENT = "code", "comment"
+"""The kinds of ``lean_tokens`` pieces that are not strings, character literals or ``«»`` names."""
+
+
 def lean_tokens(source: str) -> Iterator[tuple[str, str]]:
-    """``source`` cut into pieces ``(kind, text)`` that join back to it: ``"code"``, ``"comment"`` (nested block
+    """``source`` cut into pieces ``(kind, text)`` that join back to it: ``CODE``, ``COMMENT`` (nested block
     comments included), or the first character of a string, character literal or ``«»`` name."""
     position = 0
     while (match := COMMENT_OR_STRING.search(source, position)) is not None:
-        yield "code", source[position : match.start()]
+        yield CODE, source[position : match.start()]
         position = match.end()
         if match.group() == "/-":
             depth = 1
@@ -291,15 +295,15 @@ def lean_tokens(source: str) -> Iterator[tuple[str, str]]:
                 else:
                     position += 1
         text = source[match.start() : position]
-        yield ("comment" if text[0] in "-/" else text[0]), text
-    yield "code", source[position:]
+        yield (COMMENT if text[0] in "-/" else text[0]), text
+    yield CODE, source[position:]
 
 
 def without_comments(source: str, keep_strings: bool = True) -> str:
     """``source`` with each Lean comment, nested block comments included, replaced by one space. Strings,
     character literals and ``«»`` names are kept, or emptied as ``EMPTIED`` says unless ``keep_strings``."""
     return "".join(
-        text if kind == "code" or (kind != "comment" and keep_strings) else EMPTIED.get(kind, " ")
+        text if kind == CODE or (kind != COMMENT and keep_strings) else EMPTIED.get(kind, " ")
         for kind, text in lean_tokens(source)
     )
 
@@ -307,7 +311,7 @@ def without_comments(source: str, keep_strings: bool = True) -> str:
 def blank_comments(source: str) -> str:
     """``source`` with a space for each character of its comments other than line breaks, so that every position
     in the result is the same position in ``source``."""
-    return "".join(NOT_LINE_BREAK.sub(" ", text) if kind == "comment" else text for kind, text in lean_tokens(source))
+    return "".join(NOT_LINE_BREAK.sub(" ", text) if kind == COMMENT else text for kind, text in lean_tokens(source))
 
 
 SIMPLE_GUILLEMET_NAME = re.compile(rf"«([A-Za-z_][{LEAN_ID_REST}]*+)»")

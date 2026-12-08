@@ -125,7 +125,7 @@ def plain_file(prefix: str, header: FileHeader) -> str:
     return f"{imports}\n\n{prefix[header.end :].strip()}".strip()
 
 
-UNSUPPORTED_SCOPE = "The converter reads `namespace`, `section` and `end` only with a plain name on their own line"
+UNSUPPORTED_SCOPE = "The converter reads `namespace`, `section` and `end` only with a plain name on the keyword's line"
 
 
 def enter_scope(scopes: list[tuple[str, str]], keyword: str, name: str) -> ImportRejection | None:
@@ -164,11 +164,8 @@ def current_namespace(prefix: str) -> list[str] | ImportRejection:
     return [part for keyword, part in scopes if keyword == "namespace"]
 
 
-def statement_contract(prefix: str, formal_statement: str, target: str) -> Contract | ImportRejection:
-    """The grader's frozen contract for ``target``, or why the statement cannot be frozen. ``target`` is the
-    theorem's fully qualified name, or a dotted suffix of it; the contract records the full name."""
-    prefix, formal_statement = without_comments(prefix).strip(), without_comments(formal_statement).strip()
-    header = file_header(prefix)
+def header_defect(prefix: str, header: FileHeader) -> ImportRejection | None:
+    """Why the comment-free ``prefix``, whose header is ``header``, cannot be frozen, if its header is the reason."""
     if header.private_imports:
         return source_defect("imports_private_part", "A plain file cannot import another module's private part")
     if not header.imports:
@@ -177,6 +174,15 @@ def statement_contract(prefix: str, formal_statement: str, target: str) -> Contr
         return source_defect("malformed_header", "Lean takes one module per import, all of them before any command")
     if any(module != "Mathlib" and not module.startswith("Mathlib.") for module in header.imports):
         return source_defect("non_mathlib_import", "The grader image provides Mathlib only")
+    return None
+
+
+def statement_contract(prefix: str, formal_statement: str, target: str) -> Contract | ImportRejection:
+    """The grader's frozen contract for ``target``, or why the statement cannot be frozen. ``target`` is the
+    theorem's fully qualified name, or a dotted suffix of it; the contract records the full name."""
+    prefix, formal_statement = without_comments(prefix).strip(), without_comments(formal_statement).strip()
+    if (defect := header_defect(prefix, header := file_header(prefix))) is not None:
+        return defect
     prefix = plain_file(prefix, header)
     if PREFIX_DEFECT.search(prefix):
         return source_defect("unproved_helper", "Helpers must be proved and add no axioms")
