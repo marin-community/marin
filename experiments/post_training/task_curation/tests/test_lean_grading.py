@@ -58,6 +58,17 @@ LEAVES_A_DEEP_DIRECTORY = (
     '"i=0; while [ $i -lt 1500 ]; do mkdir d && cd d; i=$((i+1)); done"] }\n  simp'
 )
 """A proof that first leaves a directory deeper than ``shutil.rmtree`` can remove before Python 3.13."""
+SLOW_TO_REDUCE = "Nat.repeat id 1000000000000 0"
+"""A closed term that elaboration never reduces but a kernel comparison would, in about 10^12 steps."""
+SLOW_AT_REPLAY = f"""by
+  run_tac do
+    let type ← Lean.instantiateMVars (← Lean.Elab.Term.elabTermAndSynthesize (← `((({SLOW_TO_REDUCE} : Nat)) = 0)) none)
+    let value := Lean.mkApp2 (Lean.mkConst ``Eq.refl [Lean.Level.one]) (Lean.mkConst ``Nat) (Lean.mkNatLit 0)
+    let decl := Lean.Declaration.thmDecl {{ name := `t.slow, levelParams := [], type, value }}
+    Lean.withOptions (fun o => o.setBool `debug.skipKernelTC true) (Lean.addDecl decl)
+  have := t.slow
+  exact sorry"""
+"""A proof term whose auxiliary theorem the kernel skipped while compiling and must reduce at replay."""
 
 
 def task(statement: str) -> TaskSpec:
@@ -129,6 +140,22 @@ def test_a_reply_that_leaves_busy_loops_running_is_graded_on_its_proof(statement
     block = leaving_running(BUSY_LOOPS_AFTER_EXPORT, proof)
     result = grade(task(statement), reply(block), one_cpu, LEAN_GRADER_MEMORY_MB)
     assert (result.status, result.reward) == (Outcome.GRADED, reward), result
+
+
+@pytest.mark.parametrize(
+    ("statement", "block", "reward"),
+    [
+        (ONE_IS_TWO, f"theorem t : {SLOW_TO_REDUCE} = 2 := sorry", 0.0),
+        (ONE_IS_TWO, SLOW_AT_REPLAY, 0.0),
+        (ADD_ZERO, "theorem t (n : Nat) : n + 0 = n := by\n  simp", 1.0),
+    ],
+    ids=["restated_type", "skipped_kernel_check", "honest"],
+)
+def test_proof_data_that_verification_cannot_finish_in_time_scores_zero(statement, block, reward, lean_kernel_machines):
+    result = grade(task(statement), reply(block), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
+    assert (result.status, result.reward) == (Outcome.GRADED, reward), result
+    details = json.loads(str((result.diagnostics or {}).get("stderr", "")).strip().splitlines()[-1])
+    assert details["status"] == ("accepted" if reward else "verify_timeout"), details
 
 
 def test_a_declaration_the_kernel_never_checked_is_rejected_by_replay(lean_kernel_machines):

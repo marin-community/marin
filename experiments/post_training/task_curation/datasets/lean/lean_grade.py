@@ -29,11 +29,10 @@ is removed, so nothing the reply started or wrote can starve step 4 of CPU or di
 every process and frees the disk when the grade ends.
 
 The reward on stdout is 0 for anything the proof causes: a failed or crashed compile or export, running
-out of time or space, missing proof data, or a rejection by ``lean-verify``. Any other failure (a broken
-reference or tool, ``lean-verify`` failing or timing out, a malformed verdict, the overall deadline) exits
-non-zero, so the pipeline records an infrastructure error. RL training skips those rollouts, and a reply
-can reach one only with proof data that ``lean-verify`` cannot finish checking. Details go to stderr as
-JSON.
+out of time or space, missing proof data, ``lean-verify`` running out of its allowance on the proof data, or
+a rejection by ``lean-verify``. Any other failure (a broken reference or tool, ``lean-verify`` failing, a
+malformed verdict, the overall deadline) exits non-zero, so the pipeline records an infrastructure error.
+RL training skips those rollouts. Details go to stderr as JSON.
 """
 
 import json
@@ -87,10 +86,12 @@ MISSING_TARGET = "target is not declared in the reference"
 """``lean-verify``'s reason when the reference lacks the target, which the reference check should prevent."""
 
 STEP_SECONDS = {"reference": 90.0, "candidate": 120.0, "export": 30.0, "verify": 90.0}
-"""Each step's own allowance. The candidate's compile or export exceeding its allowance scores 0; the
-reference or verify step exceeding its allowance is an infrastructure error. The ProofNet-Verified
-references compiled in 12.6 s at the median and 33 s at most, so the trusted steps have room for a busy
-machine."""
+"""Each step's own allowance. The candidate's compile or export exceeding its allowance scores 0, and so does
+the verify step: the reference is fixed and already compiled, so what ``lean-verify`` checks for longer than its
+allowance is the proof data. The reference step exceeding its allowance is an infrastructure error. The
+ProofNet-Verified references compiled in 12.6 s at the median and 33 s at most, and the verify step of 39
+accepted Goedel-Prover-V3 proofs took 6.6 s at the median and 14 s at most (12 s at most on one CPU), so both
+have room for a busy machine."""
 DEADLINE_SECONDS = 360.0
 """From the script's start to its verdict: the step allowances plus the checks and copies between them, so
 that it binds only when the machine itself is slow. The task's scorer timeout leaves a margin above it."""
@@ -514,6 +515,8 @@ def verify_candidate(contract: Contract, reference: Path, proof_data: Path, step
     """Replay the proof data against the reference as root; the reward and ``lean-verify``'s verdict."""
     argv = [str(VERIFY_BIN), str(reference), str(proof_data), "--target", contract.target]
     result = steps.run("verify", argv, proof_data.parent, capture=True)
+    if result.stopped == Stop.TIMEOUT:
+        return 0.0, {"status": "verify_timeout"}
     assert result.stdout is not None
     line = verdict_line(result.stdout.read_text(errors="replace"))
     if result.exit_code != 0 or line is None:
