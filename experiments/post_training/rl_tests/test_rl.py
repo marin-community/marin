@@ -106,7 +106,7 @@ def test_launch_resolves_bare_task_set_from_checked_in_lock(selection, tmp_path,
     _json(locks / f"{name}.lock.json", {"version": version})
     monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", locks)
 
-    args = ["--preset", "data-short", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", name, "--plan"]
+    args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", name, "--plan"]
     result = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
     assert result.exit_code == 0, (result.output, result.exception)
     status = printed_status(result.stdout)
