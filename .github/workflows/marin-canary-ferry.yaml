@@ -1,8 +1,8 @@
 name: Marin - Canary Ferry
 
 on:
-  schedule:
-    - cron: '0 6 * * *'  # Daily at 6 AM UTC
+  # Automatic triggers disabled after retiring hai-gcp-models
+  # (tracking CoreWeave migration in #13022).
   workflow_dispatch:
     inputs:
       target_tokens:

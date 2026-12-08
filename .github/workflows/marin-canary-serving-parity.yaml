@@ -1,8 +1,8 @@
 name: "Marin - Canary - Snowball vLLM parity"
 
 on:
-  schedule:
-    - cron: '17 12 * * *'
+  # Automatic triggers disabled after retiring hai-gcp-models
+  # (tracking CoreWeave migration in #13022).
   workflow_dispatch:
 
 permissions:

@@ -1,8 +1,8 @@
 name: "Ops - Code-health Review Data"
 
 on:
-  schedule:
-    - cron: "23 7 * * *"
+  # Automatic triggers disabled after retiring hai-gcp-models
+  # (tracking CoreWeave migration in #13022).
   workflow_dispatch:
 
 concurrency:

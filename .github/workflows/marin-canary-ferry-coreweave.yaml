@@ -13,8 +13,8 @@ name: "Marin - Canary Ferry - CoreWeave"
 # workflow with iris-smoke-coreweave.yaml so PR CI and the cron canary never roll
 # the controller at the same time.
 on:
-  schedule:
-    - cron: '0 10 * * *'  # Daily at 10 AM UTC
+  # Automatic triggers disabled after retiring hai-gcp-models
+  # (tracking CoreWeave migration in #13022).
   workflow_dispatch:
     inputs:
       target_tokens:

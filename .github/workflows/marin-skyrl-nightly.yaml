@@ -2,9 +2,8 @@ name: Marin - SkyRL Nightly
 
 
 on:
-  schedule:
-    - cron: "0 9 * * 1-6"
-    - cron: "0 9 * * 0"
+  # Scheduled runs disabled after retiring hai-gcp-models
+  # (tracking CoreWeave migration in #13022).
   issue_comment:
     types: [created]
   workflow_dispatch:

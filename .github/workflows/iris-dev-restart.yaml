@@ -1,9 +1,8 @@
 name: "Iris - Dev Restart"
 
 on:
-  schedule:
-    # Daily at 05:00 UTC — staggered before canary ferry (06:00 UTC)
-    - cron: "0 5 * * *"
+  # Automatic triggers disabled after retiring hai-gcp-models
+  # (tracking CoreWeave migration in #13022).
   workflow_dispatch:
 
 permissions:

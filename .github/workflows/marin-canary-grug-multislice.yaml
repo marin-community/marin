@@ -1,8 +1,8 @@
 name: "Marin - Canary - Grug Multislice"
 
 on:
-  schedule:
-    - cron: '30 10 * * *'  # Daily at 10:30 AM UTC, offset from other canaries
+  # Automatic triggers disabled after retiring hai-gcp-models
+  # (tracking CoreWeave migration in #13022).
   workflow_dispatch:
     inputs:
       steps:

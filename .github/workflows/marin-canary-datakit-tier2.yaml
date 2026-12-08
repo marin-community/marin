@@ -1,8 +1,8 @@
 name: "Marin - Canary - Datakit - Tier 2"
 
 on:
-  schedule:
-    - cron: '0 7 * * *'  # Daily at 07:00 UTC, offset from datakit-smoke (06:30) and canary
+  # Automatic triggers disabled after retiring hai-gcp-models
+  # (tracking CoreWeave migration in #13022).
   workflow_dispatch:
 
 permissions:
