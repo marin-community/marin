@@ -8,11 +8,18 @@ Each task freezes a theorem statement. The solver sees the statement file with t
 the result and accepts it only if Prime Intellect's checker replays, in the kernel, a proof of the
 frozen statement that uses no axiom beyond ``propext``, ``Classical.choice`` and ``Quot.sound``.
 
+The target may sit inside the prefix's ``namespace`` and ``section`` blocks; the contract records its
+fully qualified name, which every grader step uses. A file with a ``module`` header is frozen as the plain
+file it reads as without one: its imports become plain imports, and its visibility modifiers, which a plain
+file accepts and ignores, stay. The grader needs the plain file, since a module's compiled object file keeps
+its theorems without their proofs, which leaves nothing to replay.
+
 The converter rejects, as source defects, the statements the grader could not freeze: no single
 ``sorry`` proof to replace, any declaration in the statement besides the target, a ``private`` target,
-a prefix that opens a ``namespace``, imports outside Mathlib, or helpers that use ``sorry``, ``admit``
-or ``axiom``. These are text checks on the comment-free source; the grader's own reference check, run
-by Lean, is what establishes the contract on every grade.
+a target name that differs from the one declared, scopes the prefix does not close in order, imports
+outside Mathlib or of another module's private part, or helpers that use ``sorry``, ``admit`` or
+``axiom``. These are text checks on the comment-free source; the grader's own reference check, run by
+Lean, is what establishes the contract on every grade.
 
 ProofNet-Verified is the audited ProofNet: undergraduate textbook exercises whose statements target Lean
 and Mathlib v4.34.0. At the pinned revision every contract validates with the grader's toolchain
@@ -68,10 +75,19 @@ DECLARATION = re.compile(
     r"namespace|notation|macro|syntax|elab|attribute|run_cmd)(?![\w'])"
 )
 """Keywords of the declarations and commands a frozen statement may hold only one of: the target."""
-TARGET = re.compile(rf"(?P<keyword>theorem|lemma)\s+(?P<name>{TARGET_NAME.pattern})(?![\w'.!?])")
-"""The target's declaration, with a name the grader accepts; any other name is not a target."""
+TARGET = re.compile(rf"(?:protected\s+)?(?P<keyword>theorem|lemma)\s+(?P<name>{TARGET_NAME.pattern})(?![\w'.!?])")
+"""The target's declaration, with a name the grader accepts; any other name is not a target. ``protected``
+changes only how the name resolves, not what it is."""
 PREFIX_DEFECT = re.compile(r"(?<![\w.'])(?:sorry|admit|axiom)(?![\w'])")
-NAMESPACE = re.compile(r"(?<![\w.'])namespace(?![\w'])")
+SCOPE = re.compile(r"(?<![\w.'«])(?P<keyword>namespace|section|end|mutual)(?![\w'.!?»])(?:[ \t]+(?P<name>\S+))?")
+"""A command that opens or closes a scope, with the name on its line; ``noncomputable section`` and the
+module system's ``public section`` open a section like ``section``."""
+MODULE_HEADER = re.compile(r"\A\s*module(?![\w'.!?])")
+MODULE_IMPORT = re.compile(r"^(?P<indent>[ \t]*)(?:public[ \t]+)?(?:meta[ \t]+)?import(?=\s)", re.MULTILINE)
+"""An import line, with the module system's ``public`` and ``meta`` modifiers, which a plain file reads as an
+import."""
+IMPORT_ALL = re.compile(r"^\s*import\s+all(?![\w'.!?])", re.MULTILINE)
+"""``import all``, which reads another module's private part: no plain file can state it."""
 IMPORT = re.compile(r"^\s*import\s+(?P<modules>[^\n]+)$", re.MULTILINE)
 SORRY = re.compile(r"(?<![\w.'])sorry(?![\w'])")
 
@@ -102,26 +118,69 @@ REPEATED_EXERCISES = {351: 168}
 """ProofNet-Verified rows that state an exercise an earlier row states, mapped to that row."""
 
 
+def plain_file(prefix: str) -> str:
+    """``prefix`` read as a plain file: without a ``module`` header, and with plain imports."""
+    if (header := MODULE_HEADER.match(prefix)) is not None:
+        prefix = prefix[header.end() :]
+    return MODULE_IMPORT.sub(r"\g<indent>import", prefix).strip()
+
+
+def open_namespace(prefix: str) -> list[str] | None:
+    """The namespace the end of ``prefix`` declares in, by component, or ``None`` if its scopes do not close in
+    order. Each component of a ``namespace`` or ``section`` name opens a scope, as in Lean, and ``end`` closes
+    as many as its name has components, matching them by name."""
+    scopes: list[tuple[str, str]] = []
+    for match in SCOPE.finditer(without_comments(prefix, keep_strings=False)):
+        keyword, name = match["keyword"], match["name"] or ""
+        if keyword == "mutual":
+            scopes.append((keyword, ""))
+            continue
+        if name and (TARGET_NAME.fullmatch(name) is None or "_root_" in name.split(".")):
+            return None
+        parts = name.split(".") if name else [""]
+        if keyword == "end":
+            if scopes and scopes[-1][0] == "mutual" and not name:
+                scopes.pop()
+            elif len(parts) <= len(scopes) and [part for _, part in scopes[-len(parts) :]] == parts:
+                del scopes[-len(parts) :]
+            else:
+                return None
+        elif keyword == "namespace" and not name:
+            return None
+        else:
+            scopes.extend((keyword, part) for part in parts)
+    if any(keyword == "mutual" for keyword, _ in scopes):
+        return None
+    return [part for keyword, part in scopes if keyword == "namespace"]
+
+
 def statement_contract(prefix: str, formal_statement: str, target: str) -> Contract | ImportRejection:
-    """The grader's frozen contract for ``target``, or why the statement cannot be frozen."""
-    prefix, formal_statement = without_comments(prefix).strip(), without_comments(formal_statement).strip()
+    """The grader's frozen contract for ``target``, or why the statement cannot be frozen. ``target`` is the
+    theorem's fully qualified name, or a dotted suffix of it; the contract records the full name."""
+    prefix, formal_statement = plain_file(without_comments(prefix).strip()), without_comments(formal_statement).strip()
+    if IMPORT_ALL.search(prefix):
+        return source_defect("imports_private_part", "A plain file cannot import another module's private part")
     modules = [module for line in IMPORT.findall(prefix) for module in line.split()]
     if any(module != "Mathlib" and not module.startswith("Mathlib.") for module in modules):
         return source_defect("non_mathlib_import", "The grader image provides Mathlib only")
     if PREFIX_DEFECT.search(prefix):
         return source_defect("unproved_helper", "Helpers must be proved and add no axioms")
-    if NAMESPACE.search(prefix):
-        return source_defect("opens_namespace", "The prefix must not open a namespace, which renames the target")
+    if (namespace := open_namespace(prefix)) is None:
+        return source_defect("unbalanced_scopes", "The prefix must close its namespaces and sections in order")
     match = SORRY_PROOF.match(formal_statement)
     if match is None or len(SORRY.findall(formal_statement)) != 1:
         return source_defect("no_sorry_proof", "The statement must end in a single sorry proof to replace")
     statement = match["statement"].strip()
     declaration = statement[LEADING.match(statement).end() :]
     found = TARGET.match(declaration)
-    if found is None or found["name"] != target or len(DECLARATION.findall(declaration)) != 1:
+    if found is None or len(DECLARATION.findall(declaration)) != 1:
         names = [name for _, name in TARGET.findall(statement)]
         return source_defect("ambiguous_target", f"Expected only the public theorem {target}, found {names}")
-    return Contract(prefix=prefix, statement=statement, target=target)
+    declared = found["name"].split(".")
+    qualified = ".".join(declared[1:] if declared[0] == "_root_" else [*namespace, *declared])
+    if "_root_" in qualified.split(".") or (qualified != target and not qualified.endswith(f".{target}")):
+        return source_defect("ambiguous_target", f"Expected the public theorem {target}, found {qualified}")
+    return Contract(prefix=prefix, statement=statement, target=qualified)
 
 
 def proof_task(
@@ -198,7 +257,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.JSONL,
                 ),
                 convert=convert_proofnet_verified,
-                version="2",
+                version="3",
                 intended_use=IntendedUse.EVAL,
                 controls=LEAN_PROOF_CONTROLS,
                 grader=LEAN_KERNEL_GRADER_PACKAGES,

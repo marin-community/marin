@@ -3,11 +3,14 @@
 
 """Grade a Lean proof of a frozen theorem statement by kernel replay.
 
-The task's contract, ``/tests/config.json``, holds the statement file's ``prefix`` (imports, ``open``s and
-helper declarations), the theorem ``statement`` up to its final ``:=``, and the ``target`` theorem's name.
-The graded part of the reply is its last ``lean4`` or ``lean`` code block, else its last code block, else
-the whole reply. It is either a proof term or, if it declares the target itself, a whole file after the
-imports.
+The task's contract, ``/tests/config.json``, holds the statement file's ``prefix`` (imports, ``open``s,
+helper declarations and the ``namespace``s and ``section``s around the theorem), the theorem ``statement`` up
+to its final ``:=``, and the ``target`` theorem's fully qualified name, which every step below uses. The
+graded part of the reply is its last ``lean4`` or ``lean`` code block, else its last code block, else the
+whole reply. It is either a proof term or, if it declares the target itself, by its full name or by a name
+the target's namespaces complete, a whole file after the imports. Such a file's own header (a ``module``
+line and its imports) is replaced by the prefix's imports, so it compiles as a plain file, whose object file
+keeps the proofs that step 4 replays.
 
 Each grade runs in a fresh sandbox, in four steps:
 
@@ -109,6 +112,11 @@ OUTPUT_TAIL = 4000
 FENCE = re.compile(r"```[ \t]*+(?P<language>[\w+-]*+)[ \t]*+\n(?P<code>.*?)```", re.DOTALL)
 """A fenced code block and its language tag; the possessive quantifiers keep a long run of blanks linear."""
 IMPORT_LINE = re.compile(r"^[ \t]*import\s.*$", re.MULTILINE)
+MODULE_HEADER = re.compile(r"\s*module(?![\w'.!?])")
+"""A ``module`` header at the start of a file."""
+HEADER_LINE = re.compile(r"^[ \t]*+(?:module[ \t]*+$|(?:public[ \t]++)?(?:meta[ \t]++)?import\s.*)", re.MULTILINE)
+"""A line of a reply's file header: an import, plain or with the module system's ``public`` and ``meta``, or a
+``module`` line, which would make the candidate a module, whose object file holds no proofs to replay."""
 COMMENT_OR_STRING = re.compile(r'"(?:\\.|\\\Z|[^"\\])*(?:"|\Z)|--[^\n]*|/-', re.DOTALL)
 """A Lean string literal (one left open runs to the end), a line comment, or the start of a block comment.
 The patterns that read the reply match within a line or run to the end, so each reads it in linear time."""
@@ -148,7 +156,8 @@ class GraderFailure(Exception):
 
 @dataclass(frozen=True)
 class Contract:
-    """What the reply must prove: ``statement`` after ``prefix``, with ``target`` the theorem to replay."""
+    """What the reply must prove: ``statement`` after ``prefix``, with ``target`` the fully qualified name of the
+    theorem to replay."""
 
     prefix: str
     statement: str
@@ -163,6 +172,8 @@ class Contract:
         contract = cls(**config)
         if TARGET_NAME.fullmatch(contract.target) is None or not contract.statement.rstrip().endswith(":="):
             raise GraderFailure(f"malformed contract target or statement for {contract.target!r}")
+        if MODULE_HEADER.match(without_comments(contract.prefix)):
+            raise GraderFailure("the contract's prefix is a module, whose object file keeps no proofs to replay")
         return contract
 
 
@@ -221,8 +232,12 @@ def without_comments(source: str, keep_strings: bool = True) -> str:
 
 def declares_target(block: str, target: str) -> bool:
     """Whether the reply restates the target theorem, outside comments and strings, rather than giving only its
-    proof."""
-    declaration = rf"(?<![\w'.!?])(?:theorem|lemma)\s+{re.escape(target)}(?![\w'.!?])"
+    proof: a declaration named ``target``, ``_root_.target``, or a dotted suffix of ``target`` that the reply's
+    namespaces complete. Which constant it declares is for kernel replay to check, not this test, which only
+    chooses how the candidate file is put together."""
+    parts = target.split(".")
+    names = "|".join(re.escape(".".join(parts[start:])) for start in range(len(parts)))
+    declaration = rf"(?<![\w'.!?])(?:theorem|lemma)\s+(?:_root_\.)?(?:{names})(?![\w'.!?])"
     return re.search(declaration, without_comments(block, keep_strings=False)) is not None
 
 
@@ -234,10 +249,10 @@ def reference_source(contract: Contract) -> str:
 
 def candidate_source(contract: Contract, block: str) -> str:
     """The statement followed by the proof term in parentheses, or the prefix's imports followed by the
-    reply's own file when it restates the target."""
+    reply's own file, without its header, when it restates the target."""
     if declares_target(block, contract.target):
         imports = "\n".join(line.strip() for line in IMPORT_LINE.findall(contract.prefix))
-        return f"{imports}\n\n{IMPORT_LINE.sub('', block).strip()}\n"
+        return f"{imports}\n\n{HEADER_LINE.sub('', block).strip()}\n"
     body = "\n".join(f"    {line}" if line.strip() else "" for line in block.splitlines())
     return f"{contract.prefix.rstrip()}\n\n{contract.statement.rstrip()}\n  (\n{body}\n  )\n"
 
