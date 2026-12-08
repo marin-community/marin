@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
 import draccus
+from evalrecords.policy_release import PolicyRelease, ReleasedRun
 from evalrecords.policy_runs import PolicyRunId, Verdict, effective_context_window, run_base
 from evalrecords.records import (
     CW_RECORDS_PREFIX,
@@ -77,6 +78,13 @@ class SkipCompliant:
 
 
 @dataclass(frozen=True)
+class SkipCarried:
+    """Evaluation keeps an unchanged run carried from the policy's base release."""
+
+    run: ReleasedRun
+
+
+@dataclass(frozen=True)
 class SkipRunning:
     """Evaluation already has an active in-flight attempt at this checkout."""
 
@@ -99,7 +107,7 @@ class SubmitRun:
     replaces: str | None = None
 
 
-type LaunchDecision = SkipCompliant | SkipRunning | BlockedInvalid | SubmitRun
+type LaunchDecision = SkipCompliant | SkipCarried | SkipRunning | BlockedInvalid | SubmitRun
 
 
 @dataclass(frozen=True)
@@ -235,6 +243,25 @@ def plan_evaluations(
     return tuple(planned)
 
 
+def carried_runs(
+    policy: Policy,
+    model_name: str,
+    planned: Collection[PlannedEvaluation],
+    *,
+    baseline: bool,
+    base_release: PolicyRelease | None,
+) -> dict[str, ReleasedRun]:
+    """Return base-release runs whose inputs digest matches ``planned`` for one baseline."""
+    if policy.base is None or not baseline or base_release is None or not planned:
+        return {}
+    by_eval = {run.evaluation: run for run in base_release.runs if run.model == model_name}
+    return {
+        item.name: run.model_copy(update={"carried_from": run.carried_from or policy.base})
+        for item in planned
+        if (run := by_eval.get(item.name)) is not None and run.inputs_digest == item.inputs_digest
+    }
+
+
 def discover_runs(records_prefix: str, bases: Collection[str]) -> dict[str, tuple[FoundRun, ...]]:
     """Discover policy runs for ``bases``, returning ``{base: tuple[FoundRun, ...]}`` sorted by checkout and attempt."""
     base_set = set(bases)
@@ -279,6 +306,8 @@ def decide(
     policy: Policy,
     checkout: CheckoutState,
     rerun: Collection[str],
+    *,
+    required_commit: str | None = None,
 ) -> LaunchDecision:
     """Decide whether to skip, block, resume, or start a new attempt for one evaluation."""
     here = sorted(
@@ -295,7 +324,17 @@ def decide(
         if check.verdict is Verdict.VALID and not check.warnings:
             raise ValueError(f"{target.run_id} is valid; only an invalid or flagged run can be rerun")
         return SubmitRun(attempt=here[-1].parsed.attempt + 1 if here else 1, replaces=target.run_id)
-    if (hit := newest_compliant(runs, planned, policy)) is not None:
+    compliant_pool = (
+        tuple(
+            run
+            for run in runs
+            if run.parsed.commit == required_commit[:12]
+            and (run.record is None or run.record.provenance.git_sha == required_commit)
+        )
+        if required_commit is not None
+        else runs
+    )
+    if (hit := newest_compliant(compliant_pool, planned, policy)) is not None:
         return SkipCompliant(run=hit[0], check=hit[1])
     if not here:
         return SubmitRun(attempt=1)
@@ -332,6 +371,8 @@ def plan_launch(
     checkout: CheckoutState,
     evaluations: Collection[str] | None = None,
     rerun: Collection[str] = (),
+    base_release: PolicyRelease | None = None,
+    released_commit: str | None = None,
     limit: int | None = None,
     priority_band: int = job_pb2.PRIORITY_BAND_BATCH,
     federated_cluster: str | None = None,
@@ -340,8 +381,18 @@ def plan_launch(
     """Resolve evaluations, inspect existing runs, and build launch batches once."""
     selected = select_evaluations(policy, model, baseline=baseline, names=evaluations)
     planned = plan_evaluations(policy, selected, limit=limit, records_prefix=records_prefix)
-    runs_by_base = discover_runs(planned[0].records_prefix, [item.base for item in planned]) if planned else {}
-    decisions = {item.name: decide(runs_by_base[item.base], item, policy, checkout, rerun) for item in planned}
+    carried = carried_runs(policy, model.name, planned, baseline=baseline, base_release=base_release)
+    remaining = tuple(item for item in planned if item.name not in carried)
+    runs_by_base = discover_runs(remaining[0].records_prefix, [item.base for item in remaining]) if remaining else {}
+    required_commit = released_commit if released_commit is not None and not baseline else None
+    decisions: dict[str, LaunchDecision] = {}
+    for item in planned:
+        if item.name in carried:
+            decisions[item.name] = SkipCarried(run=carried[item.name])
+        else:
+            decisions[item.name] = decide(
+                runs_by_base[item.base], item, policy, checkout, rerun, required_commit=required_commit
+            )
     to_submit = {
         item.name: (
             item.selection,

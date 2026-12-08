@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
+from evalrecords.policy_runs import agent_token_budgets
 from evalrecords.records import (
     DEFAULT_EVALUATION_CONCURRENCY,
     CuratedAgentRef,
@@ -22,7 +23,7 @@ from evalrecords.records import (
     scoring_settings,
 )
 from huggingface_hub import HfApi
-from marin.evaluation.dataset_evaluator import pi_thinking_format, run_max_tokens
+from marin.evaluation.dataset_evaluator import pi_thinking_format
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.task_worker import EPISODE_HARNESS_REVISIONS
 from marin.execution.lazy import ArtifactStep
@@ -172,15 +173,8 @@ def runs_agent(selection: ResolvedEvaluationSelection) -> bool:
     )
 
 
-def agent_ref_for(
-    selection: ResolvedEvaluationSelection, model: ModelConfig, settings: CuratedSettings
-) -> CuratedAgentRef | None:
-    """The harness and token budgets each attempt receives, resolved as the worker resolves them.
-
-    The agent context limit is the served window, capped by the protocol; each reply is capped by the
-    run budget and the protocol's sampling limit. Agent selections therefore require an explicit
-    ``serve.max_model_len``, which the worker checks against the running server.
-    """
+def agent_harness_for(selection: ResolvedEvaluationSelection) -> tuple[str, str, int | None, int | None] | None:
+    """Return ``(harness_kind, revision, input_limit, reply_limit)`` for an agent selection, or None."""
     plans = set()
     for source in selected_sources(selection):
         dataset = source.config
@@ -196,17 +190,39 @@ def agent_ref_for(
     ((harness, input_limit, reply_limit),) = plans
     if harness.kind not in EPISODE_HARNESS_REVISIONS:
         raise ValueError(f"No evaluation harness is registered for {harness.kind!r}: {selection.benchmark}")
-    if isinstance(harness, PiAgent) and pi_thinking_format(model) is None:
+    return harness.kind, EPISODE_HARNESS_REVISIONS[harness.kind], input_limit, reply_limit
+
+
+def agent_ref_for(
+    selection: ResolvedEvaluationSelection, model: ModelConfig, settings: CuratedSettings
+) -> CuratedAgentRef | None:
+    """The harness and token budgets each attempt receives, resolved as the worker resolves them.
+
+    The agent context limit is the served window, capped by the protocol; each reply is capped by the
+    run budget and the protocol's sampling limit. Agent selections therefore require an explicit
+    ``serve.max_model_len``, which the worker checks against the running server.
+    """
+    resolved = agent_harness_for(selection)
+    if resolved is None:
+        return None
+    harness_kind, revision, input_limit, reply_limit = resolved
+    if harness_kind == PiAgent().kind and pi_thinking_format(model) is None:
         raise ValueError(f"{selection.benchmark} runs Pi; set agent.agent_kwargs.thinking_format for {model.name}")
     window = model.serve.max_model_len
     if window is None:
         raise ValueError(f"{selection.benchmark} runs an agent; set serve.max_model_len, its context window")
-    run = run_max_tokens(window, settings, model)
+    max_input, max_output = agent_token_budgets(
+        window,
+        protocol_max_input_tokens=input_limit,
+        protocol_max_output_tokens=reply_limit,
+        settings_max_tokens=settings.max_tokens,
+        model_max_gen_tokens=model.generation.max_gen_toks,
+    )
     return CuratedAgentRef(
-        harness=harness.kind,
-        revision=EPISODE_HARNESS_REVISIONS[harness.kind],
-        max_input_tokens=min(input_limit or window, window),
-        max_output_tokens=min(run, reply_limit or run),
+        harness=harness_kind,
+        revision=revision,
+        max_input_tokens=max_input,
+        max_output_tokens=max_output,
     )
 
 
@@ -218,7 +234,7 @@ def corpus_key(step: ArtifactStep) -> str:
 def settings_for(
     selection: EvaluationSelection,
     protocol: ResolvedEvaluationSelection,
-    model: ModelConfig,
+    model: ModelConfig | None,
     limit: int | None,
     seed: int | None,
     default_seed: int | None,
@@ -232,7 +248,7 @@ def settings_for(
     task machines, else the default :class:`TaskMachineSettings`; a launch backend replaces either backend.
     Task evidence is the launch's choice, else the one the selection's corpora declare.
     """
-    if model.effective_tokenizer_revision is None:
+    if model is not None and model.effective_tokenizer_revision is None:
         raise ValueError("Curated evaluation requires an explicit tokenizer revision")
     run = selection.run
     explicit_seed = seed if seed is not None else run.seed
@@ -258,7 +274,8 @@ def settings_for(
     if task_machine is not None and task_machine_backend is not None:
         if task_machine_backend != task_machine.backend:
             task_machine = task_machine.model_copy(update={"backend": task_machine_backend.value, "image_build": None})
-    concurrency_bounds = [bound for bound in (model.evaluation_num_concurrent, run.concurrency) if bound is not None]
+    model_concurrency = model.evaluation_num_concurrent if model is not None else None
+    concurrency_bounds = [bound for bound in (model_concurrency, run.concurrency) if bound is not None]
     return CuratedSettings(
         concurrency=min(concurrency_bounds, default=DEFAULT_EVALUATION_CONCURRENCY),
         max_tokens=run.max_tokens,
