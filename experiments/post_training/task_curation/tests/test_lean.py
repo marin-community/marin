@@ -113,6 +113,7 @@ def test_leading_options_attributes_and_comments_keep_the_target(statement):
         ({"helper": "namespace Foo", "name": "Foo.other"}, "ambiguous_target"),
         ({"header": "module\n\npublic import Mathlib\npublic import SomethingElse"}, "non_mathlib_import"),
         ({"header": "module\n\npublic import Mathlib\nimport all Mathlib.Logic.Basic"}, "imports_private_part"),
+        ({"header": "open Nat"}, "no_imports"),
         ({"header": "import Mathlib\nimport SomethingElse"}, "non_mathlib_import"),
         ({"header": "import Mathlib Lean"}, "non_mathlib_import"),
         ({"formal_stmt": ""}, "missing_input"),
@@ -140,6 +141,9 @@ def test_a_statement_the_grader_cannot_freeze_is_a_source_defect(fields, reason)
         ("namespace Foo", "protected theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
         ("namespace Foo", "theorem t : True := by\n  sorry", "t", "Foo.t"),
         ('namespace Foo\n/- end -/\ndef s : String := "end"', "theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
+        ('def q : Char := \'"\'\nnamespace Foo\ndef s := "x"', "theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
+        ("def «x namespace B y» : Nat := 1", "theorem t : True := by\n  sorry", "t", "t"),
+        ("def h' : Nat := 1\nnamespace Foo\ndef h'' : Char := 'a'", "theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
     ],
     ids=[
         "namespace",
@@ -155,6 +159,9 @@ def test_a_statement_the_grader_cannot_freeze_is_a_source_defect(fields, reason)
         "protected",
         "short_name_given",
         "end_in_comment_and_string",
+        "quote_in_character_literal",
+        "keyword_in_guillemet_name",
+        "primes_and_character_literal",
     ],
 )
 def test_a_target_inside_namespaces_is_frozen_by_its_fully_qualified_name(helper, formal_stmt, name, target):
@@ -244,6 +251,30 @@ def test_a_restated_module_file_compiles_as_a_plain_file_after_the_prefixs_impor
     assert candidate_source(NAMESPACED, block) == expected
 
 
+@pytest.mark.parametrize(
+    "header",
+    ["module -- the module system", "/- a header comment -/ module", "/- one\n  two -/\nmodule"],
+    ids=["line_comment", "leading_block_comment", "multiline_comment"],
+)
+def test_a_restated_module_line_is_dropped_whatever_comments_surround_it(header):
+    block = f"{header}\n\npublic import Mathlib\n\nnamespace A\n\ntheorem t : True := trivial\n\nend A"
+    expected = "import Mathlib\n\nnamespace A\n\ntheorem t : True := trivial\n\nend A\n"
+    assert candidate_source(NAMESPACED, block) == expected
+
+
+def test_a_restated_module_file_with_crlf_line_ends_loses_its_header():
+    block = "module\r\npublic import Mathlib\r\n\r\ntheorem A.t : True := trivial\r\n"
+    candidate = candidate_source(NAMESPACED, block)
+    assert candidate.startswith("import Mathlib\n\n")
+    assert "module" not in candidate and "public" not in candidate
+
+
+def test_comments_end_at_character_literals_and_guillemet_names():
+    assert without_comments("def q : Char := '\"' -- c\n", keep_strings=False) == "def q : Char := ' '  \n"
+    assert without_comments("def «a -- b» := h' -- c") == "def «a -- b» := h'  "
+    assert without_comments("x := '\\'' /- c -/ 1") == "x := '\\''   1"
+
+
 def test_a_proof_term_stays_inside_the_prefixs_namespace():
     assert (
         candidate_source(NAMESPACED, "trivial")
@@ -283,6 +314,9 @@ SLOW_BLOCKS = {
     "public_modifiers": "public " * (PROOF_BYTES // 7),
     "public_meta_lines": "public meta \n" * (PROOF_BYTES // 13),
     "module_lines": "module \n" * (PROOF_BYTES // 8),
+    "character_quotes": "'\"" * (PROOF_BYTES // 2),
+    "open_guillemets": "«" * (PROOF_BYTES // 2),
+    "primes": "h'" * (PROOF_BYTES // 2),
 }
 """Proof blocks of the largest graded size shaped to make a backtracking pattern slow."""
 

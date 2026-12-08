@@ -69,6 +69,11 @@ NAMESPACED = f"import Mathlib\n\nnamespace X\n\n{HELPER}"
 """A prefix that declares the target inside ``namespace X``, whose full name is ``X.t``."""
 MODULE = f"module\n\npublic import Mathlib\n\n@[expose] public section\n\nnamespace X\n\n{HELPER}"
 SECTIONED = "import Mathlib\n\nnamespace X\n\nsection S\n\nvariable (k : Nat)"
+SHADOWING = (
+    f"{NAMESPACED}\n\ndef getEnv : Nat := 0\n\ndef some : Nat := 1\n\ndef none : Nat := 2\n\n"
+    "def String.toName (s : String) : Nat := s.length"
+)
+"""A prefix whose names, inside the namespace the reference check runs in, shadow the ones the check uses."""
 HELPER_IS_ID = "theorem t (n : Nat) : helper n = n := by\n  sorry"
 HELPER_ONE_IS_TWO = "theorem t : helper 1 = 2 := by\n  sorry"
 """False, so that only a reply that proves something else, or the right statement by a flaw, could score 1."""
@@ -165,6 +170,7 @@ def test_the_grader_accepts_only_kernel_checked_proofs_with_standard_axioms(
         ),
         (MODULE, HELPER_IS_ID, "by\n  simp [helper]", 1.0),
         (SECTIONED, "theorem t (n : Nat) : n + k = k + n := by\n  sorry", "by\n  omega", 1.0),
+        (SHADOWING, HELPER_IS_ID, "by\n  simp [helper]", 1.0),
         (NAMESPACED, HELPER_IS_ID, "by\n  sorry", 0.0),
         (MODULE, HELPER_IS_ID, "by\n  sorry", 0.0),
     ],
@@ -176,6 +182,7 @@ def test_the_grader_accepts_only_kernel_checked_proofs_with_standard_axioms(
         "restated_module_file",
         "module_contract",
         "section_variable",
+        "prefix_shadows_check_names",
         "sorry",
         "module_sorry",
     ],

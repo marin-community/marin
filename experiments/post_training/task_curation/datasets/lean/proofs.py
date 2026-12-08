@@ -17,7 +17,7 @@ its theorems without their proofs, which leaves nothing to replay.
 The converter rejects, as source defects, the statements the grader could not freeze: no single
 ``sorry`` proof to replace, any declaration in the statement besides the target, a ``private`` target,
 a target name that differs from the one declared, scopes the prefix does not close in order, imports
-outside Mathlib or of another module's private part, or helpers that use ``sorry``, ``admit`` or
+outside Mathlib or of another module's private part, no imports at all, or helpers that use ``sorry``, ``admit`` or
 ``axiom``. These are text checks on the comment-free source; the grader's own reference check, run by
 Lean, is what establishes the contract on every grade.
 
@@ -161,6 +161,10 @@ def statement_contract(prefix: str, formal_statement: str, target: str) -> Contr
     if IMPORT_ALL.search(prefix):
         return source_defect("imports_private_part", "A plain file cannot import another module's private part")
     modules = [module for line in IMPORT.findall(prefix) for module in line.split()]
+    if not modules:
+        return source_defect(
+            "no_imports", "The prefix must import Mathlib, whose imports a restated reply compiles with"
+        )
     if any(module != "Mathlib" and not module.startswith("Mathlib.") for module in modules):
         return source_defect("non_mathlib_import", "The grader image provides Mathlib only")
     if PREFIX_DEFECT.search(prefix):

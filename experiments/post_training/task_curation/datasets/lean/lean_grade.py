@@ -114,31 +114,41 @@ FENCE = re.compile(r"```[ \t]*+(?P<language>[\w+-]*+)[ \t]*+\n(?P<code>.*?)```",
 IMPORT_LINE = re.compile(r"^[ \t]*import\s.*$", re.MULTILINE)
 MODULE_HEADER = re.compile(r"\s*module(?![\w'.!?])")
 """A ``module`` header at the start of a file."""
-HEADER_LINE = re.compile(r"^[ \t]*+(?:module[ \t]*+$|(?:public[ \t]++)?(?:meta[ \t]++)?import\s.*)", re.MULTILINE)
-"""A line of a reply's file header: an import, plain or with the module system's ``public`` and ``meta``, or a
-``module`` line, which would make the candidate a module, whose object file holds no proofs to replay."""
-COMMENT_OR_STRING = re.compile(r'"(?:\\.|\\\Z|[^"\\])*(?:"|\Z)|--[^\n]*|/-', re.DOTALL)
-"""A Lean string literal (one left open runs to the end), a line comment, or the start of a block comment.
-The patterns that read the reply match within a line or run to the end, so each reads it in linear time."""
+HEADER_LINE = re.compile(r"^[ \t]*+(?:module[ \t\r]*+$|(?:public[ \t]++)?(?:meta[ \t]++)?import\s.*)", re.MULTILINE)
+"""A line of a reply's file header, read after its comments: an import, plain or with the module system's
+``public`` and ``meta``, or a ``module`` line, which would make the candidate a module, whose object file holds
+no proofs to replay."""
+COMMENT_OR_STRING = re.compile(
+    r'"(?:\\.|\\\Z|[^"\\])*(?:"|\Z)'
+    r"|(?<![\w'.!?])'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^'\\\n])'"
+    r"|«[^»]*+(?:»|\Z)|--[^\n]*|/-",
+    re.DOTALL,
+)
+"""A Lean string literal (one left open runs to the end), a character literal, a name in ``«»`` (one left open
+runs to the end), a line comment, or the start of a block comment. A ``'`` that ends an identifier starts no
+character literal. The patterns that read the reply match within a line or run to the end, so each reads it in
+linear time."""
+EMPTY = {"'": "' '", "«": "«»"}
+"""What a character literal and a ``«»`` name become when strings are emptied."""
 
 REFERENCE_CHECK = """
-open Lean in
 run_cmd do
-  let env ← getEnv
-  let target := "{target}".toName
-  let some info := env.find? target | throwError "the reference declares no constant {{target}}"
+  let env ← _root_.Lean.MonadEnv.getEnv
+  let target := _root_.String.toName "{target}"
+  let .some info := env.find? target | throwError "the reference declares no constant {{target}}"
   unless info matches .thmInfo _ do throwError "{{target}} is not a theorem"
   let own := env.constants.map₂.toList
-  if let some (name, _) := own.find? (·.2 matches .axiomInfo _) then
+  if let .some (name, _) := own.find? (·.2 matches .axiomInfo _) then
     throwError "the reference declares the axiom {{name}}"
-  if let some (name, _) := own.find? (·.2.type.hasSorry) then
+  if let .some (name, _) := own.find? (·.2.type.hasSorry) then
     throwError "the statement of {{name}} uses sorry"
   let sorried := own.filterMap fun (name, ci) =>
-    if ((ci.value? (allowOpaque := true)).map (·.hasSorry)).getD false then some name else none
+    if ((ci.value? (allowOpaque := true)).map (·.hasSorry)).getD false then .some name else .none
   unless sorried == [target] do
     throwError "only the proof of {{target}} may be sorry, but these use it: {{sorried}}"
 """
-"""Appended to the reference: Lean, not text matching, establishes what the reply must prove."""
+"""Appended to the reference: Lean, not text matching, establishes what the reply must prove. It runs inside the
+prefix's namespaces, so it names the constants it uses from the root, where a prefix's names cannot shadow them."""
 
 
 class Stop(StrEnum):
@@ -212,8 +222,10 @@ def without_comments(source: str, keep_strings: bool = True) -> str:
         pieces.append(source[position : match.start()])
         token = match.group()
         if token != "/-":
-            string = token if keep_strings else '""'
-            pieces.append(string if token.startswith('"') else " ")
+            if token.startswith(("'", "«")):
+                pieces.append(token if keep_strings else EMPTY[token[0]])
+            else:
+                pieces.append((token if keep_strings else '""') if token.startswith('"') else " ")
             position = match.end()
             continue
         depth, index = 1, match.end()
@@ -249,10 +261,10 @@ def reference_source(contract: Contract) -> str:
 
 def candidate_source(contract: Contract, block: str) -> str:
     """The statement followed by the proof term in parentheses, or the prefix's imports followed by the
-    reply's own file, without its header, when it restates the target."""
+    reply's own file, without its comments and its header, when it restates the target."""
     if declares_target(block, contract.target):
         imports = "\n".join(line.strip() for line in IMPORT_LINE.findall(contract.prefix))
-        return f"{imports}\n\n{HEADER_LINE.sub('', block).strip()}\n"
+        return f"{imports}\n\n{HEADER_LINE.sub('', without_comments(block)).strip()}\n"
     body = "\n".join(f"    {line}" if line.strip() else "" for line in block.splitlines())
     return f"{contract.prefix.rstrip()}\n\n{contract.statement.rstrip()}\n  (\n{body}\n  )\n"
 
