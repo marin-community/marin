@@ -18,7 +18,10 @@ from openbao_config import (  # pyrefly: ignore[missing-import]
 
 def main() -> None:
     cfg = pulumi.Config("marin-openbao-config")
-    openbao_address = cfg.get("openbaoAddress") or OPENBAO_PUBLIC_URL
+    openbao_public_url = cfg.get("openbaoAddress") or OPENBAO_PUBLIC_URL
+    # Allow VAULT_ADDR (e.g. a Day-0 local port-forward) to override the provider transport
+    # endpoint without altering the public OIDC issuer, redirect URIs, or CI audience.
+    provider_address = os.environ.get("VAULT_ADDR") or openbao_public_url
     primary_cluster = cfg.get("primaryCluster") or PRIMARY_CLUSTER
     operator_emails = tuple(str(email) for email in cfg.get_object("operatorEmails") or [])
     raw_spokes = cfg.get_object("spokes") or []
@@ -35,14 +38,14 @@ def main() -> None:
     # from the process environment directly.
     vault_provider = vault.Provider(
         "openbao",
-        address=openbao_address,
+        address=provider_address,
         skip_child_token=True,
     )
 
     OpenBaoConfigStack(
         "openbao-config",
         OpenBaoConfigStackArgs(
-            openbao_public_url=openbao_address,
+            openbao_public_url=openbao_public_url,
             operator_emails=operator_emails,
             spokes=spokes,
             primary_cluster=primary_cluster,

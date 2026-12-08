@@ -10,9 +10,9 @@
 #   - Enabling stdout JSON audit device
 #   - Enabling auth/kubernetes + auth/oidc and writing auth/oidc/config (so oidc_client_secret
 #     never enters Pulumi state)
-#   - Seeding the initial `operator-admin` policy so an operator can log in via OIDC and run
-#     `pulumi -C infra/openbao-config up --stack cw-us-east-02a` for all declarative policies,
-#     auth roles, CoreWeave WIF OIDC roles, and PKI signing roles.
+#   - Seeding the initial `operator-admin` policy before the first `pulumi -C infra/openbao-config up`
+#     creates the operator OIDC login role, all declarative policies, auth roles, CoreWeave WIF
+#     OIDC roles, and PKI signing roles.
 #
 # Prerequisites:
 #   1. OpenBao 3-node HA Raft cluster is deployed (`pulumi -C infra/control-plane up`) and initialized:

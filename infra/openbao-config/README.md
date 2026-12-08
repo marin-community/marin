@@ -14,8 +14,8 @@ signing roles on `https://openbao.oa.dev`.
   - Human OIDC login roles (`auth/oidc/role/{operator,human-s3}`).
   - OpenBao Identity OIDC config, `coreweave` signing key, and CoreWeave WIF roles.
   - Short-lived PKI signing roles (`pki_int/roles/*`, `pki_pg_client/roles/*`).
-- **Kept out of Pulumi in Day-0 bootstrap (`infra/control-plane/openbao/bootstrap.sh`):**
-  - Shamir init/unseal (`bao operator init` / `unseal`).
+- **Kept out of Pulumi (manual Day-0 prerequisites and `infra/control-plane/openbao/bootstrap.sh`):**
+  - Manual Shamir init/unseal (`bao operator init` / `unseal`, run before `bootstrap.sh`).
   - Base secrets engines (`secret/`, `pki/`, `pki_int/`, `pki_pg_client/`), immutable Root
     and Intermediate CA private keys, and `secret/shared/internal-ca`.
   - `auth/kubernetes/config` and `auth/oidc/config` (so `oidc_client_secret` never enters
