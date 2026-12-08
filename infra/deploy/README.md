@@ -38,6 +38,25 @@ This also applies to direct `pulumi up` on the `marin-marina` stack. Every Marin
 application uses `marina release` to publish its Postgres package independently;
 a runtime rollout updates the kernel and installed dependencies.
 
+CoreWeave Kubernetes Marina rollouts apply `infra/marina/k8s/cw-us-east-02a.yaml`
+with digest-pinned `ghcr.io/marin-community/marina` images (built, secret-scanned,
+and pushed by `.github/workflows/ops-docker-images.yaml`):
+
+```bash
+uv run --package marin-deploy marin-deploy marina cw-rollout \
+  --image ghcr.io/marin-community/marina:<hash>@sha256:<digest>
+uv run --package marin-deploy marin-deploy marina cw-rollback
+```
+
+Because the CoreWeave manifest uses `imagePullPolicy: IfNotPresent`, `cw-rollout`
+requires a `@sha256:...` digest on both `--image` and any unoverridden manifest
+references (pass `--allow-unpinned` only for local dev/testing). Pass `--pin-manifest`
+with `--image` to write the verified digest back into the manifest after all
+Deployments finish rolling out, `--dry-run` for a server-side `kubectl apply` check,
+and `--yes` to skip confirmation. `cw-rollback` rolls back every Deployment declared
+in the manifest by default, or use `--deployment <name>` (and optionally
+`--to-revision N` for a single Deployment).
+
 Finelog Kubernetes deployments add revision rollback support:
 
 ```bash
