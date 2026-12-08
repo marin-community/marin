@@ -474,7 +474,8 @@ def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatc
         pq.write_table(pa.Table.from_pylist(rows[index::2], schema=ATTEMPT_SCHEMA), path)
     locks = tmp_path / "locks"
     locks.mkdir()
-    (locks / "fixture.lock.json").write_text(json.dumps({"version": parent_version}))
+    locked_version = "2026.12.09.1" if copy_suffix == "-pi-native" else parent_version
+    (locks / "fixture.lock.json").write_text(json.dumps({"version": locked_version}))
     monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", locks)
     monkeypatch.setattr(task_health, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
     monkeypatch.setattr(task_health, "configure_coreweave_s3", lambda: None)
@@ -483,7 +484,7 @@ def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatc
         "capture",
         lambda: task_health.Provenance("test-tree", "test-commit", False, "test-branch", "test"),
     )
-    reference = "fixture" if copy_suffix == "-pi-native" else f"fixture@{parent_version}"
+    reference = "fixture"
     command = ["task_health", "skip", "--selection", reference, "--attempts"]
     monkeypatch.setattr(sys, "argv", [*command, *map(str, attempts)])
     task_health.main()

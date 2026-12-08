@@ -855,8 +855,8 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
         json.dumps(
             {
                 "version": "2026.12.08.1",
+                "definition_sha256": "0" * 64,
                 "build": {
-                    "definition_sha256": "0" * 64,
                     "sources": {},
                     "held_out": {},
                     "skip_lists": [],
@@ -876,6 +876,9 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
         ("name", "definition sets name or version"),
         ("kind", "definition must declare kind"),
         ("held_out", "held-out set eval-lite has no lock"),
+        ("cohort", "held-out set bfcl_parity has kind harbor_cohort"),
+        ("unrelated", "Corpus holds no source of fixture"),
+        ("unknown_skip", "skip names ids that no source holds: ['absent-task']"),
         ("duplicate", "source first is in two corpora"),
         ("manifest", "skip list 2026.12.08.1 has no manifest.json"),
         ("population", "requires an admitted corpus"),
@@ -897,6 +900,15 @@ def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fa
         definition.write_text(json.dumps(fields))
     elif fault == "held_out":
         definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": ["eval-lite"]}))
+    elif fault == "cohort":
+        cohort = "bfcl_parity"
+        lock_name = f"{cohort}.lock.json"
+        (directory / lock_name).write_text((TASK_SETS_DIRECTORY / lock_name).read_text())
+        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": [cohort]}))
+    elif fault == "unrelated":
+        corpus.write_text(json.dumps({**json.loads(corpus.read_text()), "sources": []}))
+    elif fault == "unknown_skip":
+        definition.write_text(json.dumps({**json.loads(definition.read_text()), "skip": {"absent-task": "broken"}}))
     elif fault == "duplicate":
         args.extend(["--corpus", str(corpus)])
     elif fault == "manifest":

@@ -256,6 +256,106 @@ Commit `NAME.json` and `NAME.lock.json` together. Launch training with
 `--tasks NAME` to use the version in the checkout's lock. The run records
 `NAME@VERSION`.
 
+### Training definition examples
+
+Save the first example as `snowball-2k.json`. Its quotas request 2,000 rows
+before skips across three sources. Replace `REPLACE_WITH_TASK_ID` with the ID
+of a known failing row in these sources before running the command.
+
+```json
+{
+  "kind": "selection",
+  "sources": {
+    "MarinSkyRL:eurus2_code": "competitive_coding",
+    "MarinSkyRL:openscience": "stem",
+    "MarinSkyRL:reasoning_gym": "reasoning_gym"
+  },
+  "family_limits": {
+    "competitive_coding": 700,
+    "stem": 700,
+    "reasoning_gym": 600
+  },
+  "heldout": [
+    {
+      "format": "historical",
+      "rows": 910,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-heldout/2026.10.23.1/validation.parquet",
+      "version": "2026.10.23.1"
+    }
+  ],
+  "held_out_sets": [
+    "eval-lite"
+  ],
+  "seed": 20261019,
+  "validation_per_family": 20,
+  "skip": {
+    "REPLACE_WITH_TASK_ID": "Setup fails before grading"
+  }
+}
+```
+
+Save the second example as `snowball-1k-agentic.json`. It requests 500 released
+agentic rows and 500 non-agentic rows from two curated sources.
+
+```json
+{
+  "kind": "selection",
+  "sources": {
+    "MarinSkyRL:eurus2_code": "nonagentic",
+    "MarinSkyRL:openscience": "nonagentic"
+  },
+  "family_limits": {
+    "agentic": 500,
+    "nonagentic": 500
+  },
+  "heldout": [
+    {
+      "format": "historical",
+      "rows": 910,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-heldout/2026.10.23.1/validation.parquet",
+      "version": "2026.10.23.1"
+    }
+  ],
+  "held_out_sets": [
+    "eval-lite"
+  ],
+  "seed": 20261019,
+  "validation_per_family": 20,
+  "released": [
+    {
+      "admission": {
+        "sha256": "304c3db806ab843c9a13c00f9054790ef45ce927186a95d09046106d3b2c0fe8",
+        "uri": "s3://marin-us-east-02a/marin/rl-data/task-health/attempts/checkpoints/snowball-rl/train-medium-agentic-65c84cfbc4-in-9486f87b/2026.11.20.1/attempts.parquet"
+      },
+      "agentic": true,
+      "family": "agentic",
+      "format": "task_spec",
+      "license": "unverified",
+      "rows": 5608,
+      "sha256": "ae53e7a3678a3ef05c5364834644d8eefb5bdc258f78f3b4c4d316fa956a0192",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/swe-verified-task-spec-setup/2026.11.19.1/agentic-train.parquet",
+      "version": "2026.11.19.1"
+    }
+  ]
+}
+```
+
+Run each command with an admitted corpus covering that example's curated
+sources. Add both example locks when storage is reachable.
+
+```bash
+uv run python -m experiments.post_training.task_sets.lock snowball-2k --corpus URI
+uv run python -m experiments.post_training.task_sets.lock snowball-1k-agentic --corpus URI
+```
+
+### Checkpoint evaluation cohorts
+
+A definition with `kind: "harbor_cohort"` pins 30 distinct Harbor package names.
+Run the lock command after editing the packages. The launcher builds the
+checkpoint evaluation artifact at the version in the lock. The lists are
+stratified by BFCL tag, SWE repository, and TBLite category. The selection salt
+is `rl-harbor-subcategories-20261117-v1`.
+
 ## Dataset-owned invocation
 
 An `RlDataSource` binds typed configuration to a callable that builds an

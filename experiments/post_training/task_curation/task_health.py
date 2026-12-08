@@ -272,10 +272,8 @@ def publish_skip_list(
     """Publish the base rows that failed in one training selection."""
     name = selection_ref.partition("@")[0]
     _validate_name(name)
-    version = _name_version(selection_ref)[1] if "@" in selection_ref else read_lock(name).version
     root = StoragePath(artifact_root)
     selection_root = root / SELECTION_PREFIX
-    parent = selection_root / name / version / TRAIN_FILENAME
     output = root / SKIP_PREFIX / name
     inputs: dict[str, str] = {}
 
@@ -290,6 +288,15 @@ def publish_skip_list(
         raise ValueError("Attempts must name one training selection")
     reference = references.pop()
     trained_name, trained_version = _name_version(reference)
+    bare_name = "@" not in selection_ref
+    if not bare_name:
+        version = _name_version(selection_ref)[1]
+    elif trained_name in (name, f"{name}-pi-native"):
+        version = trained_version
+    else:
+        version = read_lock(name).version
+    parent = selection_root / name / version / TRAIN_FILENAME
+    hint = f". Pass {name}@VERSION for the training version" if bare_name else ""
     if trained_name.startswith(f"{name}-pi-native-holdout-") or (
         trained_name == f"{name}-pi-native" and trained_version == version
     ):
@@ -297,9 +304,12 @@ def publish_skip_list(
     elif (trained_name, trained_version) == (name, version) or trained_name.startswith(f"{name}-holdout-"):
         training = parent
     else:
-        raise ValueError(f"Attempts name a different training selection: {reference}")
+        raise ValueError(f"Attempts name a different training selection: {reference}{hint}")
 
-    tasks = _tasks(read(training))
+    try:
+        tasks = _tasks(read(training))
+    except FileNotFoundError as error:
+        raise FileNotFoundError(f"Training selection file is missing: {training}{hint}") from error
     released = {task.id: raw for task, raw in _tasks(read(release)).values()} if release else {}
     parent_tasks = {
         task.id: (digest, task, raw)
@@ -316,9 +326,11 @@ def publish_skip_list(
             and row["task_digest"] not in parent_digests
         ]
         if unknown:
-            raise ValueError(f"Attempts file {path} has {len(unknown)} unmatched digests, first task: {unknown[0]}")
+            raise ValueError(
+                f"Attempts file {path} has {len(unknown)} unmatched digests, first task: {unknown[0]}{hint}"
+            )
         if not any(row["task_digest"] in tasks for row in rows):
-            raise ValueError(f"Attempts file {path} matches no task in {reference}")
+            raise ValueError(f"Attempts file {path} matches no task in {reference}{hint}")
         for row in rows:
             if row["task_digest"] is None:
                 continue

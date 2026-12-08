@@ -162,8 +162,9 @@ qualifying tasks share an image and setup, the list includes the other tasks in 
 `--release FILE` compares repaired task content when producing this list.
 Earlier lists still apply to their stored digests. Refresh the source pin when
 the repaired task is curated.
-A bare selection name takes its version from the checkout's lock. An explicit
-`NAME@VERSION` selects a different base version. The list matches attempts against
+A bare selection name uses the version recorded in base or native attempts.
+For curriculum holdout attempts, it uses the checkout's lock. Pass
+`NAME@VERSION` to select the parent version for an older holdout. The list matches attempts against
 the base or native training rows. Curriculum holdouts preserve those task
 digests and environments. The published list stores the matching base rows. Run the
 [task-set lock command](../references/task-curation.md#define-and-lock-a-task-set)

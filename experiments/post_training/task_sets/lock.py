@@ -27,6 +27,7 @@ from experiments.post_training.task_curation.selection import (
     HeldoutSource,
     PanelFormat,
     SelectionRecipe,
+    UnknownSkipIdsError,
     canonical_source_id,
     task_selection_step,
 )
@@ -34,6 +35,7 @@ from experiments.post_training.task_curation.task_health import SKIP_FILENAME, S
 from experiments.post_training.task_sets import (
     TASK_SETS_DIRECTORY,
     BuildRows,
+    HarborCohort,
     SourcePin,
     TaskSetBuild,
     TaskSetLock,
@@ -42,7 +44,7 @@ from experiments.post_training.task_sets import (
 )
 
 
-def _definition(directory: Path, name: str, version: str) -> tuple[SelectionRecipe, str, tuple[str, ...]]:
+def _definition(directory: Path, name: str, version: str) -> tuple[SelectionRecipe | HarborCohort, str, tuple[str, ...]]:
     _validate_name(name)
     try:
         document = json.loads((directory / f"{name}.json").read_text())
@@ -53,6 +55,8 @@ def _definition(directory: Path, name: str, version: str) -> tuple[SelectionReci
     if "name" in document or "version" in document:
         raise ValueError(f"{name} definition sets name or version")
     digest = canonical_sha256(document)
+    if document.get("kind") == "harbor_cohort":
+        return HarborCohort.model_validate(document), digest, ()
     if document.pop("kind", None) != "selection":
         raise ValueError(f'{name} definition must declare kind "selection"')
     held_out = TypeAdapter(tuple[Annotated[str, Field(strict=True)], ...]).validate_python(
@@ -77,16 +81,22 @@ def lock_problems(directory: Path) -> list[str]:
     for name in sorted(locks | definitions):
         try:
             lock = read_lock(name, directory=directory)
-            if lock.build is None:
+            if lock.definition_sha256 is None and lock.build is None:
                 if name in definitions:
                     problems.append(f"{name} lock has no build")
                 continue
-            _, digest, _ = _definition(directory, name, lock.version)
-            if lock.build.definition_sha256 != digest:
+            recipe, digest, _ = _definition(directory, name, lock.version)
+            if lock.definition_sha256 != digest:
                 problems.append(f"{name} definition hash differs from the lock")
-            for evaluation, version in lock.build.held_out.items():
-                if read_lock(evaluation, directory=directory).version != version:
-                    problems.append(f"{name} holds a different version of {evaluation}")
+            if isinstance(recipe, HarborCohort):
+                if lock.build is not None:
+                    problems.append(f"{name} cohort lock contains a selection build")
+            elif lock.build is None:
+                problems.append(f"{name} lock has no build")
+            else:
+                for evaluation, version in lock.build.held_out.items():
+                    if read_lock(evaluation, directory=directory).version != version:
+                        problems.append(f"{name} holds a different version of {evaluation}")
         except (OSError, ValueError) as error:
             problems.append(f"{name}: {error}")
     return problems
@@ -99,13 +109,17 @@ def _pins(recipe: SelectionRecipe, corpora: tuple[str, ...], previous: TaskSetBu
         saved = corpus_sources(corpus)
         if saved.population != "admitted":
             raise ValueError(f"Training selection requires an admitted corpus: {corpus}")
-        for identifier, root in saved.roots.items():
+        covered = False
+        for identifier, root in sorted(saved.roots.items()):
             source = canonical_source_id(identifier)
             if source not in required:
                 continue
+            covered = True
             if source in supplied:
                 raise ValueError(f"source {source} is in two corpora or appears twice")
             supplied[source] = SourcePin(root=root, source_key=saved.source_keys[identifier])
+        if not covered:
+            raise ValueError(f"Corpus holds no source of {recipe.name}: {corpus}")
     fallback = previous.sources if previous else {}
     resolved = {}
     for source in sorted(required):
@@ -122,9 +136,12 @@ def _held_out(directory: Path, names: tuple[str, ...]) -> dict[str, str]:
     versions = {}
     for name in names:
         try:
-            versions[name] = read_lock(name, directory=directory).version
+            lock = read_lock(name, directory=directory)
         except FileNotFoundError as error:
             raise ValueError(f"held-out set {name} has no lock") from error
+        if lock.definition_sha256 and lock.build is None:
+            raise ValueError(f"held-out set {name} has kind harbor_cohort; expected a selection")
+        versions[name] = lock.version
     return versions
 
 
@@ -165,20 +182,34 @@ def lock_task_set(name: str, corpora: tuple[str, ...], *, directory: Path, artif
     except FileNotFoundError:
         previous = None
     recipe, digest, held_out_names = _definition(directory, name, f"{day:%Y.%m.%d}")
+    if isinstance(recipe, HarborCohort):
+        if corpora:
+            raise ValueError("Harbor cohorts use pinned package lists")
+        if previous and previous.definition_sha256 == digest and previous.build is None:
+            click.echo(f"{name}@{previous.version} is up to date")
+            return previous
+        lock = TaskSetLock(version=content_version({"definition_sha256": digest}, day), definition_sha256=digest)
+        _write_lock(directory, name, lock)
+        click.echo(f"{name}@{lock.version}")
+        return lock
     pins = _pins(recipe, corpora, previous.build if previous else None)
     root = StoragePath(artifact_root)
     held_out = _held_out(directory, held_out_names)
     skip_lists, skip_exclusions = _skip_lists(root / SKIP_PREFIX / name)
     inputs = {
-        "definition_sha256": digest,
         "sources": {source: pin.model_dump(mode="json") for source, pin in pins.items()},
         "held_out": held_out,
         "skip_lists": skip_lists,
     }
-    if previous and previous.build and previous.build.model_dump(mode="json", exclude={"rows"}) == inputs:
+    if (
+        previous
+        and previous.definition_sha256 == digest
+        and previous.build
+        and previous.build.model_dump(mode="json", exclude={"rows"}) == inputs
+    ):
         click.echo(f"{name}@{previous.version} is up to date")
         return previous
-    version = content_version(inputs, day)
+    version = content_version({"definition_sha256": digest, **inputs}, day)
     evaluation_exclusions = []
     for evaluation, panel_version in held_out.items():
         panel = root / SELECTION_PREFIX / evaluation / panel_version
@@ -199,10 +230,17 @@ def lock_task_set(name: str, corpora: tuple[str, ...], *, directory: Path, artif
     }
     step = task_selection_step(curated, recipe)
     with artifact_prefix(artifact_root):
-        output = run(replace(step, expected_fingerprint=step.fingerprint()), max_concurrent=1)[0]
+        try:
+            output = run(replace(step, expected_fingerprint=step.fingerprint()), max_concurrent=1)[0]
+        except RuntimeError as error:
+            if isinstance(error.__cause__, UnknownSkipIdsError):
+                raise error.__cause__ from None
+            raise
     summary = json.loads((StoragePath(output.path) / "summary.json").read_text())
     rows = BuildRows(train=summary["training_rows"], skipped=len(summary["skipped_task_ids"]))
-    lock = TaskSetLock(version=version, build=TaskSetBuild.model_validate({**inputs, "rows": rows}))
+    lock = TaskSetLock(
+        version=version, definition_sha256=digest, build=TaskSetBuild.model_validate({**inputs, "rows": rows})
+    )
     _write_lock(directory, name, lock)
     click.echo(f"{name}@{version}: {rows.train} training rows, {rows.skipped} skipped")
     for task_id in sorted(recipe.skip.keys() - set(summary["skipped_task_ids"])):

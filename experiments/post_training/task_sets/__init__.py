@@ -4,11 +4,13 @@
 """Read the checked-in identities of RL task sets."""
 
 from pathlib import Path
+from typing import Literal
 
 from marin.execution.artifact import CALVER_RE
-from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, field_validator
 
 TASK_SETS_DIRECTORY = Path(__file__).parent
+COHORT_SIZE = 30
 
 
 class SourcePin(BaseModel):
@@ -25,13 +27,15 @@ class BuildRows(BaseModel):
     skipped: NonNegativeInt
 
 
-class TaskSetBuild(BaseModel):
+class BuildInputs(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    definition_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     sources: dict[str, SourcePin]
     held_out: dict[str, str]
     skip_lists: tuple[str, ...]
+
+
+class TaskSetBuild(BuildInputs):
     rows: BuildRows
 
 
@@ -42,6 +46,9 @@ class TaskSetLock(BaseModel):
 
     version: str = Field(pattern=CALVER_RE.pattern)
     build: TaskSetBuild | None = Field(default=None, exclude_if=lambda value: value is None)
+    definition_sha256: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None
+    )
 
 
 def _validate_name(name: str) -> None:
@@ -65,3 +72,26 @@ def read_lock(name: str, *, directory: Path | None = None) -> TaskSetLock:
 def task_set_ref(name: str) -> str:
     """Return the selection reference supplied by a checked-in lock."""
     return f"{name}@{read_lock(name).version}"
+
+
+class HarborCohort(BaseModel):
+    """The fixed package membership of one checkpoint cohort."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["harbor_cohort"]
+    packages: tuple[str, ...] = Field(min_length=COHORT_SIZE, max_length=COHORT_SIZE)
+
+    @field_validator("packages")
+    @classmethod
+    def _distinct_packages(cls, packages: tuple[str, ...]) -> tuple[str, ...]:
+        if not all(packages) or len(set(packages)) != len(packages):
+            raise ValueError(f"Harbor cohort must declare {COHORT_SIZE} distinct package names")
+        return packages
+
+
+def read_cohort(name: str) -> tuple[HarborCohort, TaskSetLock]:
+    """Read checkpoint members and the lock without binding an artifact."""
+    lock = read_lock(name)
+    definition = HarborCohort.model_validate_json((TASK_SETS_DIRECTORY / f"{name}.json").read_text())
+    return definition, lock

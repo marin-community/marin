@@ -9,7 +9,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
 
-import yaml
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -19,6 +18,7 @@ from shellbox.machine import NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
 from skyrlrecipe.declared import EvaluationProfile
 from skyrlrecipe.sampling import EvalSamplingParams
+from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.harbor.config import EnvironmentConfig, read_task_config
 from taskcompendium.importers.harbor.package import JobSettings, lower_package
 from taskcompendium.models import Source, grader_environment
@@ -27,15 +27,14 @@ from zephyr.writers import write_parquet_file
 
 from experiments.evaluation.benchmarks.agentic import BFCL_PARITY_PI, OT_TBLITE_3TRIAL, SWEBENCH_VERIFIED_MINI_SWE
 from experiments.evaluation.benchmarks.harbor import HarborDataset, image_lock
+from experiments.post_training import task_sets
 from experiments.post_training.task_curation.campaign import CampaignRuntime
 from experiments.post_training.task_curation.harbor_packages import ARCHIVE_SUFFIX, extract_package
 from experiments.post_training.task_curation.pipeline import HarborArchiveSource, download_step
 
-CHECKPOINT_EVALUATION_REVISION = "2026.11.23.1"
 CHECKPOINT_TASKS_FILENAME = "tasks.parquet"
 CHECKPOINT_EVALUATION_TIMEOUT = 10_800
 MINIMUM_COHORT_COVERAGE = 0.9
-COHORT_SIZE = 30
 CHECKPOINT_REPLY_TOKENS = 8192
 CHECKPOINT_DAYTONA_TTL = 90
 CHECKPOINT_RETRY_BUDGET = 1
@@ -63,10 +62,6 @@ class CheckpointCohort:
     verifier_timeout: int | None = None
     verifier_timeout_cap: int | None = None
 
-    def __post_init__(self) -> None:
-        if len(self.packages) != COHORT_SIZE or len(set(self.packages)) != COHORT_SIZE:
-            raise ValueError(f"{self.name} must declare {COHORT_SIZE} distinct checkpoint tasks")
-
     @property
     def dataset(self) -> HarborDataset:
         return _COHORT_DATASETS[self.name]
@@ -81,18 +76,18 @@ class CheckpointCohort:
 
 def checkpoint_cohorts() -> tuple[CheckpointCohort, ...]:
     """Load the pinned members and the run policy for each cohort."""
-    packages = yaml.safe_load(Path(__file__).with_name("rl_checkpoint_cohorts.yaml").read_text())
+    packages = {name: task_sets.read_cohort(name)[0].packages for name in _COHORT_DATASETS}
     return (
-        CheckpointCohort(_BFCL, tuple(packages[_BFCL]), 1800, verifier_timeout=300),
+        CheckpointCohort(_BFCL, packages[_BFCL], 1800, verifier_timeout=300),
         CheckpointCohort(
             _SWEBENCH,
-            tuple(packages[_SWEBENCH]),
+            packages[_SWEBENCH],
             4500,
             verifier_timeout=3000,
         ),
         CheckpointCohort(
             _TBLITE,
-            tuple(packages[_TBLITE]),
+            packages[_TBLITE],
             5200,
             verifier_timeout_cap=3600,
         ),
@@ -166,6 +161,7 @@ def write_checkpoint_tasks(
     """Convert every package selected for this cohort and publish SkyRL's rollout column."""
     source = cohort.source
     root = StoragePath(downloaded)
+    version = StoragePath(output).name
 
     def rows() -> Iterator[dict[str, str]]:
         for package in cohort.packages:
@@ -174,7 +170,7 @@ def write_checkpoint_tasks(
                 dataset=source.name,
                 revision=source.revision,
                 row=row_locator(path, 0),
-                importer_revision=CHECKPOINT_EVALUATION_REVISION,
+                importer_revision=version,
             )
             rollout = _rollout_spec(cohort, package, root / path, provenance, image_digests)
             yield {TASK_ROLLOUT_COLUMN: rollout.model_dump_json()}
@@ -184,10 +180,15 @@ def write_checkpoint_tasks(
 
 def checkpoint_tasks(cohort: CheckpointCohort) -> ArtifactStep[Artifact]:
     """Bind a cohort's package acquisition and native rollout publication."""
+    definition, lock = task_sets.read_cohort(cohort.name)
+    if canonical_sha256(definition.model_dump(mode="json")) != lock.definition_sha256:
+        raise ValueError(f"{cohort.name} cohort definition differs from its lock")
+    if cohort.packages != definition.packages:
+        raise ValueError(f"{cohort.name} cohort packages changed since the preset loaded")
     return apply(
         f"data/rl/checkpoint-eval/{cohort.name}",
         write_checkpoint_tasks,
-        version=CHECKPOINT_EVALUATION_REVISION,
+        version=lock.version,
         cohort=cohort,
         image_digests=image_lock(cohort.dataset.image_lock_name),
         downloaded=download_step(cohort.source, CampaignRuntime()),
