@@ -1189,8 +1189,6 @@ def terminate_job(
         dependencies.runtime.federation.cancel_federated(job_id)
         return job_pb2.Empty()
 
-    # cancel_job uses a recursive CTE to walk the full subtree in a single
-    # transaction, so there is no need to recurse manually.
     with dependencies.db.transaction() as cur:
         ops.job.cancel(
             cur,
