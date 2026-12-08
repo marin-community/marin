@@ -92,14 +92,19 @@ CI_BROAD_TRIGGERS: frozenset[str] = frozenset({"infra/ci/select_tests.py", ".git
 BROAD_TRIGGERS = LOCAL_BROAD_TRIGGERS | CI_BROAD_TRIGGERS
 
 _NATIVE_CONFIG = ("vendor/skyrl/cloud/iris/", "vendor/skyrl/skyrl-train/skyrl_train/config/")
+_SKYRL_SOURCES = ("vendor/skyrl/", "lib/skyrlrecipe/")
 MARIN_NATIVE_CONFIG_TESTS = {
     "tests/rl/test_skyrl.py": (
         *_NATIVE_CONFIG,
         "vendor/skyrl/marinskyrl/checkpoint_paths.py",
         "vendor/skyrl/skyrl-train/skyrl_train/utils/tracking.py",
     ),
-    "experiments/post_training/rl_tests/test_rl.py": ("vendor/skyrl/", "lib/skyrlrecipe/"),
+    "experiments/post_training/rl_tests/test_rl.py": _SKYRL_SOURCES,
+    "experiments/post_training/rl_tests/test_rl_submission.py": _SKYRL_SOURCES,
+    "experiments/post_training/rl_tests/test_rl_train_long.py": _SKYRL_SOURCES,
     "experiments/post_training/rl_tests/test_rl_gate.py": _NATIVE_CONFIG,
+    "experiments/post_training/rl_tests/test_rl_gate_configuration.py": _NATIVE_CONFIG,
+    "experiments/post_training/rl_tests/test_rl_gate_report.py": _NATIVE_CONFIG,
     "experiments/post_training/rl_tests/test_rl_publication.py": _NATIVE_CONFIG,
 }
 
@@ -125,7 +130,8 @@ UV_PACKAGE: dict[str, str] = {
 }
 
 UV_EXTRAS: dict[str, list[str]] = {
-    "marin": ["cpu", "dedup"],
+    # Daytona: the evaluation tests that run episodes on Daytona machines need its SDK.
+    "marin": ["cpu", "dedup", "daytona"],
     "iac": ["deploy"],
     "verifyit": ["all"],
 }
@@ -236,10 +242,8 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
         "lib/marin/src/marin/evaluation/harbor/",
         "experiments/post_training/task_curation/calibforge_rebuild.py",
         "experiments/post_training/task_curation/calibforge_fixtures.py",
-        "experiments/post_training/task_curation/daytona_identity.py",
         "experiments/post_training/task_curation/task_tars.py",
         "experiments/post_training/task_curation/tests/test_calibforge_rebuild.py",
-        "experiments/post_training/task_curation/tests/test_daytona_identity.py",
         "experiments/post_training/task_curation/tests/task_tar_fixtures.py",
         "infra/ci/select_tests.py",
         "infra/ci/run_harbor_tests.py",

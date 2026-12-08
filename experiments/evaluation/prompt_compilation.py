@@ -368,7 +368,7 @@ def lm_eval_text_generation(
     return EvaluationBenchmark(
         name=dataset.name.replace("_", "-"),
         variants=tuple(
-            ProtocolVariant("harness", count, form)
+            ProtocolVariant("harness", count, form, trials=None)
             for count in shots
             for form in (
                 (PromptFormat.COMPLETION, PromptFormat.CHAT) if count in chat_options else (PromptFormat.COMPLETION,)
