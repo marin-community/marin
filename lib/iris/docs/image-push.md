@@ -85,12 +85,21 @@ The Iris and Finelog publishing paths run Trivy's secret scanner
 
 - `iris build --push`, cluster start and restart, and `finelog build-image` scan
   the build context Docker would send.
-- `ops-docker-images.yaml` builds each Iris image to a local OCI layout, scans every
-  layer, then pushes.
+- `iris build push` scans every layer and the configuration of the local image
+  before pushing it.
+- `ops-docker-images.yaml` builds each Iris image to a local OCI layout and scans
+  every layer and the configuration before pushing.
+
+Image scans extract each layer and scan it as a directory, because Trivy's image
+mode skips layers it attributes to a base image. Trivy's built-in exemptions for
+test paths, `examples/`, and Markdown are disabled. Installed Python packages
+under `site-packages/` and `dist-packages/` are exempt, since they come from
+public package indexes.
 
 When the scan reports a file, remove it from the checkout or exclude it in the
-Dockerfile's ignore file. Committed Iris test fixtures that look like secrets belong
-in `CONTEXT_SCAN_ALLOWED_PATHS` in `lib/iris/src/iris/cli/build.py`.
+Dockerfile's ignore file. Committed test fixtures that look like secrets belong
+in `CONTEXT_SCAN_ALLOWED_PATHS` in `lib/iris/src/iris/cli/build.py` or
+`lib/finelog/src/finelog/deploy/build.py`.
 
 ## Infrastructure Setup
 

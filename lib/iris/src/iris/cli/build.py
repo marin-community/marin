@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 import click
-from rigging.image_scan import scan_build_context
+from rigging.image_scan import scan_build_context, scan_local_image
 from rigging.provenance import Provenance
 
 from iris.cluster.provenance import provenance_to_env
@@ -160,6 +160,8 @@ def push_to_ghcr(
         raise click.ClickException("Refusing to publish a mutable :latest image; set --version to a SHA")
     dest_tag = f"ghcr.io/{ghcr_org}/{image_name}:{version}"
 
+    # Pushed images are public.
+    scan_local_image(source_tag)
     click.echo(f"Pushing {source_tag} to ghcr.io/{ghcr_org}...")
 
     result = subprocess.run(["docker", "tag", source_tag, dest_tag], check=False)
