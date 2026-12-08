@@ -1641,6 +1641,28 @@ def test_init_container_records_its_log_tail_on_failure():
     assert spec.containers[0]["terminationMessagePolicy"] == "FallbackToLogsOnError"
 
 
+@pytest.mark.parametrize(
+    ("default_image", "expected_policy"),
+    [
+        ("ghcr.io/marin-community/iris-task:latest", "Always"),
+        ("registry.local:5000/iris-task", "Always"),
+        ("ghcr.io/marin-community/iris-task:bfbae86", "IfNotPresent"),
+        ("ghcr.io/marin-community/iris-task@sha256:" + "0" * 64, "IfNotPresent"),
+    ],
+)
+def test_moving_default_image_is_repulled_by_stage_workdir_and_task(default_image, expected_policy):
+    """A node that cached ``:latest`` before it was republished (an amd64-only build on arm64
+    GB200 nodes) kept failing stage-workdir with an exec format error under IfNotPresent."""
+    req = make_run_req("/my-job/task-0")
+    req.bundle_id = "bundle-abc"
+
+    manifest = _build_pod_manifest(req, pod_config(default_image=default_image, controller_address="http://ctrl:8080"))
+
+    stage_workdir = next(c for c in manifest["spec"]["initContainers"] if c["name"] == "stage-workdir")
+    assert stage_workdir["imagePullPolicy"] == expected_policy
+    assert manifest["spec"]["containers"][0]["imagePullPolicy"] == expected_policy
+
+
 def test_no_init_container_when_no_bundle_or_files():
     """No init containers when neither bundle_id nor workdir_files are set."""
     req = make_run_req("/my-job/task-0")

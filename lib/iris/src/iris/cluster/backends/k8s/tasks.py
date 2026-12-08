@@ -659,6 +659,20 @@ class PodConfig:
     egress_allowlist: EgressAllowlistConfig | None = None
 
 
+def _image_pull_policy(image: str) -> str:
+    """Return Kubernetes' default pull policy for ``image``.
+
+    A ``:latest`` or untagged reference moves when it is republished, so it is pulled on every
+    pod start; under ``IfNotPresent`` a node keeps whatever copy it cached first. Other tags and
+    digests are pulled once per node.
+    """
+    reference = image.rsplit("/", 1)[-1]
+    if "@" in reference:
+        return "IfNotPresent"
+    tag = reference.partition(":")[2]
+    return "Always" if tag in ("", "latest") else "IfNotPresent"
+
+
 def _build_task_script(run_req: job_pb2.RunTaskRequest, privileged_gpu_count: int) -> str:
     """Build a shell script that runs the setup steps then the run_command."""
     lines = ["set -e", "ulimit -c 0"]
@@ -748,7 +762,7 @@ def _build_init_container_spec(
         {
             "name": "stage-workdir",
             "image": default_image,
-            "imagePullPolicy": "IfNotPresent",
+            "imagePullPolicy": _image_pull_policy(default_image),
             "command": ["python", "-c", bundle_script],
             "env": init_env,
             "volumeMounts": init_mounts,
@@ -798,7 +812,7 @@ def _build_logship_sidecar(
     return {
         "name": _LOGSHIP_CONTAINER_NAME,
         "image": logship_image,
-        "imagePullPolicy": "IfNotPresent",
+        "imagePullPolicy": _image_pull_policy(logship_image),
         "restartPolicy": "Always",
         # iris is installed in the image's .venv (resolved relative to the image
         # WORKDIR), so launch the same interpreter the controller container does.
@@ -821,7 +835,7 @@ def _build_output_uploader(
     container: dict[str, object] = {
         "name": OUTPUT_CONTAINER_NAME,
         "image": image,
-        "imagePullPolicy": "IfNotPresent",
+        "imagePullPolicy": _image_pull_policy(image),
         "command": [".venv/bin/python", "-m", "iris.cluster.backends.k8s.outputship"],
         "env": [
             *[{"name": name, "value": value} for name, value in task_env.items()],
@@ -1133,7 +1147,7 @@ def _build_pod_manifest(
     container: dict = {
         "name": "task",
         "image": task_image,
-        "imagePullPolicy": "IfNotPresent",
+        "imagePullPolicy": _image_pull_policy(task_image),
         "env": env_list,
         "workingDir": WORKDIR_MOUNT.container_path,
         "volumeMounts": vol_mounts,
