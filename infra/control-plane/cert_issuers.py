@@ -6,11 +6,11 @@
 Public TLS uses cluster-wide ACME DNS-01 `ClusterIssuer`s (`letsencrypt-dns01-prod` /
 `letsencrypt-dns01-staging`) backed by a VSO-synced Cloudflare DNS-01 API token.
 
-Internal TLS and PostgreSQL mTLS deliberately do NOT expose cluster-wide OpenBao PKI
-`ClusterIssuer`s. Instead, each namespace receives a dedicated namespace-scoped `Issuer`,
-ServiceAccount, and single-SA TokenRequest Role bound to a matching OpenBao Kubernetes
-auth role and PKI role, so a workload or `CertificateRequest` in one namespace cannot
-mint certificates for another namespace's DNS names or database roles.
+Internal TLS and PostgreSQL mTLS avoid cluster-wide OpenBao PKI `ClusterIssuer`s.
+`NamespacedOpenBaoIssuer` builds a namespace-scoped `Issuer`, ServiceAccount, and
+single-SA TokenRequest Role bound to a matching OpenBao Kubernetes auth role and PKI
+role; `CertIssuersStack` provisions that issuer for `grafana`, while `postgres` and
+`marina` provision their own namespace-scoped issuers alongside their workloads.
 """
 
 from dataclasses import dataclass
@@ -22,6 +22,7 @@ from openbao import OPENBAO_ACTIVE_SERVICE_URL  # pyrefly: ignore[missing-import
 from substrate import (  # pyrefly: ignore[missing-import]
     CERT_MANAGER_NAMESPACE,
     GRAFANA_NAMESPACE,
+    OPENBAO_NAMESPACE,
     PLANE_LABEL_KEY,
     PLANE_LABEL_VALUE,
 )
@@ -34,6 +35,7 @@ CERT_MANAGER_DNS01_VAULT_ROLE = "cert-manager-dns01"
 CLOUDFLARE_DNS01_SECRET_NAME = "cloudflare-dns01-api-token"
 CLOUDFLARE_DNS01_VAULT_PATH = "cert-manager/cloudflare-dns"
 CLOUDFLARE_DNS01_SECRET_KEY = "api_token"
+DEFAULT_VAULT_CONNECTION_REF = f"{OPENBAO_NAMESPACE}/default"
 
 ACME_DEFAULT_EMAIL = "ops@openathena.ai"
 LETSENCRYPT_PROD_SERVER = "https://acme-v02.api.letsencrypt.org/directory"
@@ -82,18 +84,41 @@ class NamespacedOpenBaoIssuerSpec:
     token_role_name: str = "cert-manager-pki-token-request"
 
 
-def build_cert_manager_dns01_vault_auth_manifest() -> dict[str, Any]:
-    """Build the VSO `VaultAuth` binding `cert-manager-dns01` SA to OpenBao."""
-    return {
-        "apiVersion": "secrets.hashicorp.com/v1beta1",
-        "kind": "VaultAuth",
-        "metadata": {
+@dataclass(frozen=True)
+class _CustomResourceManifest:
+    api_version: str
+    kind: str
+    metadata: dict[str, Any]
+    spec: dict[str, Any]
+
+
+def _create_custom_resource(
+    resource_name: str,
+    manifest: _CustomResourceManifest,
+    *,
+    opts: pulumi.ResourceOptions,
+) -> k8s.apiextensions.CustomResource:
+    return k8s.apiextensions.CustomResource(
+        resource_name,
+        api_version=manifest.api_version,
+        kind=manifest.kind,
+        metadata=manifest.metadata,
+        spec=manifest.spec,
+        opts=opts,
+    )
+
+
+def _dns01_vault_auth_manifest() -> _CustomResourceManifest:
+    return _CustomResourceManifest(
+        api_version="secrets.hashicorp.com/v1beta1",
+        kind="VaultAuth",
+        metadata={
             "name": CERT_MANAGER_DNS01_VAULT_AUTH,
             "namespace": CERT_MANAGER_NAMESPACE,
             "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
         },
-        "spec": {
-            "vaultConnectionRef": "openbao/default",
+        spec={
+            "vaultConnectionRef": DEFAULT_VAULT_CONNECTION_REF,
             "method": "kubernetes",
             "mount": "kubernetes",
             "kubernetes": {
@@ -102,20 +127,19 @@ def build_cert_manager_dns01_vault_auth_manifest() -> dict[str, Any]:
                 "audiences": [OPENBAO_VAULT_AUDIENCE],
             },
         },
-    }
+    )
 
 
-def build_cert_manager_cloudflare_secret_manifest() -> dict[str, Any]:
-    """Build the VSO `VaultStaticSecret` syncing the Cloudflare DNS-01 token."""
-    return {
-        "apiVersion": "secrets.hashicorp.com/v1beta1",
-        "kind": "VaultStaticSecret",
-        "metadata": {
+def _cloudflare_dns01_secret_manifest() -> _CustomResourceManifest:
+    return _CustomResourceManifest(
+        api_version="secrets.hashicorp.com/v1beta1",
+        kind="VaultStaticSecret",
+        metadata={
             "name": CLOUDFLARE_DNS01_SECRET_NAME,
             "namespace": CERT_MANAGER_NAMESPACE,
             "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
         },
-        "spec": {
+        spec={
             "vaultAuthRef": CERT_MANAGER_DNS01_VAULT_AUTH,
             "mount": "secret",
             "type": "kv-v2",
@@ -126,26 +150,25 @@ def build_cert_manager_cloudflare_secret_manifest() -> dict[str, Any]:
                 "name": CLOUDFLARE_DNS01_SECRET_NAME,
             },
         },
-    }
+    )
 
 
-def build_acme_dns01_cluster_issuer_manifest(
+def _acme_dns01_cluster_issuer_manifest(
     *,
     name: str,
     server: str,
     email: str = ACME_DEFAULT_EMAIL,
     secret_name: str = CLOUDFLARE_DNS01_SECRET_NAME,
     secret_key: str = CLOUDFLARE_DNS01_SECRET_KEY,
-) -> dict[str, Any]:
-    """Build a Cloudflare DNS-01 ACME `ClusterIssuer` manifest."""
-    return {
-        "apiVersion": "cert-manager.io/v1",
-        "kind": "ClusterIssuer",
-        "metadata": {
+) -> _CustomResourceManifest:
+    return _CustomResourceManifest(
+        api_version="cert-manager.io/v1",
+        kind="ClusterIssuer",
+        metadata={
             "name": name,
             "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
         },
-        "spec": {
+        spec={
             "acme": {
                 "email": email,
                 "server": server,
@@ -164,24 +187,24 @@ def build_acme_dns01_cluster_issuer_manifest(
                 ],
             }
         },
-    }
+    )
 
 
-def build_namespaced_vault_pki_issuer_manifest(
+def _namespaced_vault_pki_issuer_manifest(
     spec: NamespacedOpenBaoIssuerSpec,
     *,
     server: str = OPENBAO_ACTIVE_SERVICE_URL,
-) -> dict[str, Any]:
-    """Build a namespace-scoped OpenBao PKI `Issuer` using projected SA tokens."""
-    return {
-        "apiVersion": "cert-manager.io/v1",
-        "kind": "Issuer",
-        "metadata": {
+) -> _CustomResourceManifest:
+    """Build a namespace-scoped OpenBao PKI `Issuer` authenticated via Kubernetes TokenRequest."""
+    return _CustomResourceManifest(
+        api_version="cert-manager.io/v1",
+        kind="Issuer",
+        metadata={
             "name": spec.issuer_name,
             "namespace": spec.namespace,
             "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
         },
-        "spec": {
+        spec={
             "vault": {
                 "server": server,
                 "path": spec.pki_sign_path,
@@ -197,7 +220,7 @@ def build_namespaced_vault_pki_issuer_manifest(
                 },
             }
         },
-    }
+    )
 
 
 class NamespacedOpenBaoIssuer(pulumi.ComponentResource):
@@ -275,13 +298,9 @@ class NamespacedOpenBaoIssuer(pulumi.ComponentResource):
             opts=child_opts(depends_on=[self.token_role]),
         )
 
-        issuer_manifest = build_namespaced_vault_pki_issuer_manifest(spec, server=openbao_server)
-        self.issuer = k8s.apiextensions.CustomResource(
+        self.issuer = _create_custom_resource(
             f"{name}-issuer",
-            api_version=issuer_manifest["apiVersion"],
-            kind=issuer_manifest["kind"],
-            metadata=issuer_manifest["metadata"],
-            spec=issuer_manifest["spec"],
+            _namespaced_vault_pki_issuer_manifest(spec, server=openbao_server),
             opts=child_opts(depends_on=[self.token_role_binding]),
         )
 
@@ -289,7 +308,7 @@ class NamespacedOpenBaoIssuer(pulumi.ComponentResource):
 
 
 class CertIssuersStack(pulumi.ComponentResource):
-    """Cloudflare DNS-01 ACME ClusterIssuers and control-plane namespace-scoped OpenBao PKI Issuers."""
+    """Cloudflare DNS-01 ACME ClusterIssuers and Grafana's namespace-scoped OpenBao PKI Issuer."""
 
     def __init__(
         self,
@@ -300,86 +319,9 @@ class CertIssuersStack(pulumi.ComponentResource):
         opts: pulumi.ResourceOptions | None = None,
     ) -> None:
         super().__init__("marin:control-plane:CertIssuersStack", name, None, opts)
+        self._k8s_provider = k8s_provider
 
-        def child_opts(*, depends_on: list[pulumi.Resource] | None = None) -> pulumi.ResourceOptions:
-            return pulumi.ResourceOptions(
-                parent=self,
-                provider=k8s_provider,
-                depends_on=depends_on,
-            )
-
-        def create_custom_resource(
-            resource_name: str,
-            manifest: dict[str, Any],
-            *,
-            depends_on: list[pulumi.Resource],
-        ) -> k8s.apiextensions.CustomResource:
-            return k8s.apiextensions.CustomResource(
-                resource_name,
-                api_version=manifest["apiVersion"],
-                kind=manifest["kind"],
-                metadata=manifest["metadata"],
-                spec=manifest["spec"],
-                opts=child_opts(depends_on=depends_on),
-            )
-
-        self.dns01_service_account = k8s.core.v1.ServiceAccount(
-            "cert-manager-dns01-sa",
-            metadata=k8s.meta.v1.ObjectMetaArgs(
-                name=CERT_MANAGER_DNS01_SA,
-                namespace=CERT_MANAGER_NAMESPACE,
-                labels={PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
-            ),
-            automount_service_account_token=False,
-            opts=child_opts(),
-        )
-
-        vso_deps: list[pulumi.Resource] = [self.dns01_service_account]
-        if args.vso_dependency is not None:
-            vso_deps.append(args.vso_dependency)
-
-        self.dns01_vault_auth = create_custom_resource(
-            "cert-manager-dns01-vault-auth",
-            build_cert_manager_dns01_vault_auth_manifest(),
-            depends_on=vso_deps,
-        )
-
-        self.cloudflare_dns01_secret = create_custom_resource(
-            "vss-cloudflare-dns01-api-token",
-            build_cert_manager_cloudflare_secret_manifest(),
-            depends_on=[self.dns01_vault_auth],
-        )
-
-        acme_specs: tuple[tuple[str, str, str, str], ...] = (
-            (
-                "letsencrypt_dns01_prod",
-                "clusterissuer-letsencrypt-dns01-prod",
-                LETSENCRYPT_DNS01_PROD_ISSUER,
-                LETSENCRYPT_PROD_SERVER,
-            ),
-            (
-                "letsencrypt_dns01_staging",
-                "clusterissuer-letsencrypt-dns01-staging",
-                LETSENCRYPT_DNS01_STAGING_ISSUER,
-                LETSENCRYPT_STAGING_SERVER,
-            ),
-        )
-        created_acme: dict[str, k8s.apiextensions.CustomResource] = {}
-        for attr_name, resource_name, issuer_name, server in acme_specs:
-            manifest = build_acme_dns01_cluster_issuer_manifest(
-                name=issuer_name,
-                server=server,
-                email=args.acme_email,
-            )
-            created_acme[attr_name] = create_custom_resource(
-                resource_name,
-                manifest,
-                depends_on=[self.cloudflare_dns01_secret],
-            )
-
-        self.letsencrypt_dns01_prod = created_acme["letsencrypt_dns01_prod"]
-        self.letsencrypt_dns01_staging = created_acme["letsencrypt_dns01_staging"]
-
+        self._configure_acme_dns01(args)
         self.grafana_postgres_issuer = NamespacedOpenBaoIssuer(
             "grafana-postgres-client",
             NamespacedOpenBaoIssuerSpec(
@@ -395,14 +337,69 @@ class CertIssuersStack(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(parent=self),
         )
 
-        self.issuer_names: tuple[str, ...] = (
+        self.cluster_issuer_names: tuple[str, ...] = (
             LETSENCRYPT_DNS01_PROD_ISSUER,
             LETSENCRYPT_DNS01_STAGING_ISSUER,
         )
         self.namespaced_issuer_names: tuple[str, ...] = (f"{GRAFANA_NAMESPACE}/{OPENBAO_POSTGRES_CLIENT_ISSUER}",)
         self.register_outputs(
             {
-                "certClusterIssuers": list(self.issuer_names),
+                "certClusterIssuers": list(self.cluster_issuer_names),
                 "certNamespacedIssuers": list(self.namespaced_issuer_names),
             }
+        )
+
+    def _child_opts(self, *, depends_on: list[pulumi.Resource] | None = None) -> pulumi.ResourceOptions:
+        return pulumi.ResourceOptions(
+            parent=self,
+            provider=self._k8s_provider,
+            depends_on=depends_on,
+        )
+
+    def _configure_acme_dns01(self, args: CertIssuersStackArgs) -> None:
+        self.dns01_service_account = k8s.core.v1.ServiceAccount(
+            "cert-manager-dns01-sa",
+            metadata=k8s.meta.v1.ObjectMetaArgs(
+                name=CERT_MANAGER_DNS01_SA,
+                namespace=CERT_MANAGER_NAMESPACE,
+                labels={PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            ),
+            automount_service_account_token=False,
+            opts=self._child_opts(),
+        )
+
+        vso_deps: list[pulumi.Resource] = [self.dns01_service_account]
+        if args.vso_dependency is not None:
+            vso_deps.append(args.vso_dependency)
+
+        self.dns01_vault_auth = _create_custom_resource(
+            "cert-manager-dns01-vault-auth",
+            _dns01_vault_auth_manifest(),
+            opts=self._child_opts(depends_on=vso_deps),
+        )
+
+        self.cloudflare_dns01_secret = _create_custom_resource(
+            "vss-cloudflare-dns01-api-token",
+            _cloudflare_dns01_secret_manifest(),
+            opts=self._child_opts(depends_on=[self.dns01_vault_auth]),
+        )
+
+        self.letsencrypt_dns01_prod = _create_custom_resource(
+            "clusterissuer-letsencrypt-dns01-prod",
+            _acme_dns01_cluster_issuer_manifest(
+                name=LETSENCRYPT_DNS01_PROD_ISSUER,
+                server=LETSENCRYPT_PROD_SERVER,
+                email=args.acme_email,
+            ),
+            opts=self._child_opts(depends_on=[self.cloudflare_dns01_secret]),
+        )
+
+        self.letsencrypt_dns01_staging = _create_custom_resource(
+            "clusterissuer-letsencrypt-dns01-staging",
+            _acme_dns01_cluster_issuer_manifest(
+                name=LETSENCRYPT_DNS01_STAGING_ISSUER,
+                server=LETSENCRYPT_STAGING_SERVER,
+                email=args.acme_email,
+            ),
+            opts=self._child_opts(depends_on=[self.cloudflare_dns01_secret]),
         )

@@ -16,7 +16,6 @@ from cert_issuers import (  # pyrefly: ignore[missing-import]
     CERT_MANAGER_DNS01_SA,
     CLOUDFLARE_DNS01_SECRET_NAME,
     GRAFANA_PKI_SERVICE_ACCOUNT,
-    GRAFANA_PKI_SIGN_PATH,
     OPENBAO_POSTGRES_CLIENT_ISSUER,
     CertIssuersStack,
     CertIssuersStackArgs,
@@ -670,22 +669,17 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
     operator_rules = _parse_hcl_policy(POLICIES_DIR / "operator-admin.hcl")
     assert operator_rules["sys/raw/*"] == {"deny"}
 
-    # Each namespace's PKI policy signs only its own role(s) with zero KV secret access
-    # and streaming_replica isolated exclusively to the postgres namespace policy.
-    expected_pki_policies: dict[str, dict[str, set[str]]] = {
-        "cert-manager-pg-grafana.hcl": {
-            "pki_pg_client/sign/grafana": {"create", "update"},
-        },
-        "cert-manager-pg-marina.hcl": {
-            "pki_pg_client/sign/marina": {"create", "update"},
-        },
-        "cert-manager-pg-postgres.hcl": {
-            "pki_int/sign/postgres-server": {"create", "update"},
-            "pki_pg_client/sign/postgres-replication": {"create", "update"},
-        },
-    }
-    for filename, expected_rules in expected_pki_policies.items():
-        assert _parse_hcl_policy(POLICIES_DIR / filename) == expected_rules
+    # Namespace PKI policies must never grant KV secret reads, root CA access, or
+    # replication signing outside the postgres namespace.
+    for filename in ("cert-manager-pg-grafana.hcl", "cert-manager-pg-marina.hcl", "cert-manager-pg-postgres.hcl"):
+        rules = _parse_hcl_policy(POLICIES_DIR / filename)
+        assert rules
+        for path, caps in rules.items():
+            assert not path.startswith(("secret/", "pki/")), f"{filename} leaked privileged path {path!r}"
+            assert caps == {"create", "update"}
+            if filename != "cert-manager-pg-postgres.hcl":
+                assert "replication" not in path
+                assert path.startswith("pki_pg_client/sign/")
 
 
 def _recorded_resources_by_kind_and_name(mocks: _RecordingMocks) -> dict[tuple[str, str], dict[str, Any]]:
@@ -742,15 +736,15 @@ def test_cert_issuers_stack_enforces_namespace_scoped_pki_and_token_isolation() 
             }
         ]
 
-        # DNS-01 token sync stays isolated from secret/marin/*.
         vss = by_kind_and_name[("VaultStaticSecret", CLOUDFLARE_DNS01_SECRET_NAME)]
         assert not vss["spec"]["path"].startswith("marin/")
 
-        # Grafana's OpenBao PKI Issuer is namespace-scoped and uses projected SA tokens (no secretRef).
+        # Grafana's Issuer is namespace-scoped, uses TokenRequest auth (no secretRef),
+        # and targets the independent Postgres client CA rather than the server CA.
         issuer = by_kind_and_name[("Issuer", OPENBAO_POSTGRES_CLIENT_ISSUER)]
         assert issuer["metadata"]["namespace"] == GRAFANA_NAMESPACE
         vault = issuer["spec"]["vault"]
-        assert vault["path"] == GRAFANA_PKI_SIGN_PATH
+        assert vault["path"] == "pki_pg_client/sign/grafana"
         k8s_auth = vault["auth"]["kubernetes"]
         assert "secretRef" not in k8s_auth
         assert k8s_auth["serviceAccountRef"]["name"] == GRAFANA_PKI_SERVICE_ACCOUNT

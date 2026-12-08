@@ -53,16 +53,11 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      (port 10000), and Traefik + cert-manager Ingress (`iris.oa.dev`).
 4. **Certificate Issuers (`cert_issuers.py`)**
    - `letsencrypt-dns01-prod` and `letsencrypt-dns01-staging` `ClusterIssuer`s using Cloudflare
-     DNS-01 (backed by VSO sync of `secret/cert-manager/cloudflare-dns` via dedicated
-     `cert-manager-dns01` ServiceAccount).
-   - Namespace-scoped OpenBao PKI `Issuer`s (no cluster-wide OpenBao PKI `ClusterIssuer`s):
-     `openbao/bootstrap.sh` section 10 creates two independent CAs (`pki/` -> `pki_int/`
-     server-only CA with `allow_ip_sans=false`/`allow_localhost=false`, and `pki_pg_client/`
-     client-only CA for PostgreSQL mTLS) with per-namespace roles (`postgres-server` and
-     `postgres-replication` in `postgres`, `marina` in `marina`, `grafana` in `grafana`).
-     All leaf roles use `no_store=true` with short lifetimes (`72h` default, `168h` max) and
-     omit CRL/AIA URLs; revocation relies on short lifetimes and CA rotation. Public internal
-     root CA PEM is published to `secret/shared/internal-ca` for VSO consumers.
+     DNS-01 (backed by VSO sync of `secret/cert-manager/cloudflare-dns`).
+   - Namespace-scoped OpenBao PKI `Issuer`s backed by two independent OpenBao CAs (internal
+     server TLS vs PostgreSQL mTLS client certs, bootstrapped in `openbao/bootstrap.sh`), with
+     short-lived certificates replacing CRL revocation and the public internal root CA synced
+     from `secret/shared/internal-ca`.
 5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
    - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
      explicit allowlist) and Service Token policy (`iris-grafana`, `iris-loom`, `iris-ci`).

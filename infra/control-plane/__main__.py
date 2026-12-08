@@ -177,7 +177,7 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
     pulumi.export("dnsCutoverEnabled", config.enable_dns_cutover)
     pulumi.export("grafanaCutoverEnabled", config.enable_grafana_cutover)
     pulumi.export("dnsRecords", sorted(cf_access.dns_records.keys()))
-    pulumi.export("certClusterIssuers", list(cert_issuers.issuer_names))
+    pulumi.export("certClusterIssuers", list(cert_issuers.cluster_issuer_names))
     pulumi.export("certNamespacedIssuers", list(cert_issuers.namespaced_issuer_names))
 
 

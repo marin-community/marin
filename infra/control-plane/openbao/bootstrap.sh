@@ -35,7 +35,11 @@ CERT_MANAGER_PG_CLIENT_SA="cert-manager-pg-client"
 CERT_MANAGER_PG_GRAFANA_ROLE="cert-manager-pg-grafana"
 CERT_MANAGER_PG_MARINA_ROLE="cert-manager-pg-marina"
 CERT_MANAGER_PG_POSTGRES_ROLE="cert-manager-pg-postgres"
+PKI_ROOT_MOUNT="pki"
+PKI_SERVER_INT_MOUNT="pki_int"
+PKI_PG_CLIENT_MOUNT="pki_pg_client"
 PKI_ROOT_TTL="87600h"
+PKI_ROOT_KEY_BITS="384"
 PKI_INT_TTL="43800h"
 PKI_LEAF_TTL="72h"
 PKI_LEAF_MAX_TTL="168h"
@@ -362,72 +366,67 @@ echo "==> 10. Configuring OpenBao PKI (isolated server CA and Postgres client CA
 # OpenBao cannot revoke unstored certs and openbao.oa.dev sits behind Cloudflare
 # Access, so CRL/AIA URLs are intentionally left unset and revocation relies on
 # short certificate lifetimes and CA rotation.
-enable_secret_engine "pki" "pki" -max-lease-ttl="${PKI_ROOT_TTL}"
-enable_secret_engine "pki_int" "pki" -max-lease-ttl="${PKI_INT_TTL}"
-enable_secret_engine "pki_pg_client" "pki" -max-lease-ttl="${PKI_ROOT_TTL}"
+enable_secret_engine "${PKI_ROOT_MOUNT}" "pki" -max-lease-ttl="${PKI_ROOT_TTL}"
+enable_secret_engine "${PKI_SERVER_INT_MOUNT}" "pki" -max-lease-ttl="${PKI_INT_TTL}"
+enable_secret_engine "${PKI_PG_CLIENT_MOUNT}" "pki" -max-lease-ttl="${PKI_ROOT_TTL}"
 
-ROOT_DEFAULT_ISSUER="$(bao read -format=json pki/config/issuers | jq -r '.data.default // empty')"
-if [[ -n "${ROOT_DEFAULT_ISSUER}" ]]; then
-  echo "  [ok] pki/ root CA already initialized (${ROOT_DEFAULT_ISSUER})"
-else
-  bao write pki/root/generate/internal \
-    common_name="Marin Internal Root CA" \
-    issuer_name="marin-root-2026" \
-    key_type="ec" \
-    key_bits="384" \
-    ttl="${PKI_ROOT_TTL}" >/dev/null
-  echo "  [created] pki/ root CA (Marin Internal Root CA)"
-fi
+ensure_internal_root_ca() {
+  local mount="$1"
+  local common_name="$2"
+  local issuer_name="$3"
+  local existing_issuer
+  existing_issuer="$(bao read -format=json "${mount}/config/issuers" | jq -r '.data.default // empty')"
+  if [[ -n "${existing_issuer}" ]]; then
+    echo "  [ok] ${mount}/ CA already initialized (${existing_issuer})"
+  else
+    bao write "${mount}/root/generate/internal" \
+      common_name="${common_name}" \
+      issuer_name="${issuer_name}" \
+      key_type="ec" \
+      key_bits="${PKI_ROOT_KEY_BITS}" \
+      ttl="${PKI_ROOT_TTL}" >/dev/null
+    echo "  [created] ${mount}/ CA (${common_name})"
+  fi
+}
 
-bao write pki/config/urls \
-  issuing_certificates="" \
-  crl_distribution_points="" >/dev/null
+clear_pki_urls() {
+  local mount="$1"
+  bao write "${mount}/config/urls" \
+    issuing_certificates="" \
+    crl_distribution_points="" >/dev/null
+}
+
+ensure_internal_root_ca "${PKI_ROOT_MOUNT}" "Marin Internal Root CA" "marin-root-2026"
+ensure_internal_root_ca "${PKI_PG_CLIENT_MOUNT}" "Marin Postgres Client CA" "marin-pg-client-root-2026"
 
 # Publish the public root CA certificate to KV so VSO can sync it to clients
 # verifying internal server TLS (e.g. Marina and Grafana verifying Postgres).
-INTERNAL_ROOT_CA_PEM="$(bao read -field=certificate pki/cert/ca)"
+INTERNAL_ROOT_CA_PEM="$(bao read -field=certificate "${PKI_ROOT_MOUNT}/cert/ca")"
 bao kv put secret/shared/internal-ca "ca.crt=${INTERNAL_ROOT_CA_PEM}" >/dev/null
 
-INT_DEFAULT_ISSUER="$(bao read -format=json pki_int/config/issuers | jq -r '.data.default // empty')"
+INT_DEFAULT_ISSUER="$(bao read -format=json "${PKI_SERVER_INT_MOUNT}/config/issuers" | jq -r '.data.default // empty')"
 if [[ -n "${INT_DEFAULT_ISSUER}" ]]; then
-  echo "  [ok] pki_int/ intermediate CA already initialized (${INT_DEFAULT_ISSUER})"
+  echo "  [ok] ${PKI_SERVER_INT_MOUNT}/ intermediate CA already initialized (${INT_DEFAULT_ISSUER})"
 else
-  INT_CSR="$(bao write -field=csr pki_int/intermediate/generate/internal \
+  INT_CSR="$(bao write -field=csr "${PKI_SERVER_INT_MOUNT}/intermediate/generate/internal" \
     common_name="Marin Internal Server CA" \
     issuer_name="marin-server-intermediate-2026" \
     key_type="ec" \
     key_bits="256")"
-  SIGNED_BUNDLE="$(bao write -field=certificate pki/root/sign-intermediate \
+  SIGNED_BUNDLE="$(bao write -field=certificate "${PKI_ROOT_MOUNT}/root/sign-intermediate" \
     csr="${INT_CSR}" \
     format="pem_bundle" \
     ttl="${PKI_INT_TTL}")"
-  bao write pki_int/intermediate/set-signed certificate="${SIGNED_BUNDLE}" >/dev/null
-  echo "  [created] pki_int/ intermediate CA signed by pki/ root CA"
+  bao write "${PKI_SERVER_INT_MOUNT}/intermediate/set-signed" certificate="${SIGNED_BUNDLE}" >/dev/null
+  echo "  [created] ${PKI_SERVER_INT_MOUNT}/ intermediate CA signed by ${PKI_ROOT_MOUNT}/ root CA"
 fi
 
-bao write pki_int/config/urls \
-  issuing_certificates="" \
-  crl_distribution_points="" >/dev/null
-
-PG_CLIENT_DEFAULT_ISSUER="$(bao read -format=json pki_pg_client/config/issuers | jq -r '.data.default // empty')"
-if [[ -n "${PG_CLIENT_DEFAULT_ISSUER}" ]]; then
-  echo "  [ok] pki_pg_client/ CA already initialized (${PG_CLIENT_DEFAULT_ISSUER})"
-else
-  bao write pki_pg_client/root/generate/internal \
-    common_name="Marin Postgres Client CA" \
-    issuer_name="marin-pg-client-root-2026" \
-    key_type="ec" \
-    key_bits="384" \
-    ttl="${PKI_ROOT_TTL}" >/dev/null
-  echo "  [created] pki_pg_client/ CA (Marin Postgres Client CA)"
-fi
-
-bao write pki_pg_client/config/urls \
-  issuing_certificates="" \
-  crl_distribution_points="" >/dev/null
+for pki_mount in "${PKI_ROOT_MOUNT}" "${PKI_SERVER_INT_MOUNT}" "${PKI_PG_CLIENT_MOUNT}"; do
+  clear_pki_urls "${pki_mount}"
+done
 
 # Namespace-scoped server-only TLS role for CNPG Postgres (*.postgres.svc[.cluster.local]).
-bao write pki_int/roles/postgres-server \
+bao write "${PKI_SERVER_INT_MOUNT}/roles/postgres-server" \
   allowed_domains="postgres.svc,postgres.svc.cluster.local" \
   allow_subdomains="true" \
   allow_bare_domains="false" \
@@ -446,7 +445,7 @@ bao write pki_int/roles/postgres-server \
 write_pg_client_pki_role() {
   local role_name="$1"
   local allowed_cns="$2"
-  bao write "pki_pg_client/roles/${role_name}" \
+  bao write "${PKI_PG_CLIENT_MOUNT}/roles/${role_name}" \
     allowed_domains="${allowed_cns}" \
     allow_bare_domains="true" \
     allow_subdomains="false" \
