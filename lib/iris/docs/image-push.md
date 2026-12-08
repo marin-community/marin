@@ -80,12 +80,12 @@ GHCR images are public. `lib/iris/Dockerfile.dockerignore` admits only the paths
 the Dockerfile copies, and drops hidden files and credential-shaped files such as
 `*.pem` and `*credentials*.json` within them.
 
-The Iris, Finelog, and TPU CI publishing paths run Trivy's secret scanner (`rigging.image_scan`) and
-stops before pushing when it reports a finding:
+The Iris and Finelog publishing paths run Trivy's secret scanner
+(`rigging.image_scan`) and stop before pushing when it reports a finding:
 
 - `iris build --push`, cluster start and restart, and `finelog build-image` scan
   the build context Docker would send.
-- `ops-docker-images.yaml` builds each image to a local OCI layout, scans every
+- `ops-docker-images.yaml` builds each Iris image to a local OCI layout, scans every
   layer, then pushes.
 
 When the scan reports a file, remove it from the checkout or exclude it in the
