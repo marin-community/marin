@@ -12,8 +12,9 @@ Kubernetes tunnel to its port.
 import logging
 from collections.abc import Generator
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
-from rigging.connect import connect, disconnect
+from rigging.connect import IapAuth, NoAuth, connect, disconnect
 from rigging.credentials import iap_provider_for
 from rigging.tunnel import open_tunnel
 
@@ -49,10 +50,13 @@ def open_client(
                 client.close()
         return
 
+    # iap+https URLs without an audience leave the IAP token to the caller; other
+    # schemes (such as cf-access+https) carry their own edge auth.
+    edge_auth = IapAuth(iap_provider_for(name)) if urlsplit(cfg.client_url).scheme == "iap+https" else NoAuth()
     client = connect(
         cfg.client_url,
         lambda ep: LogClient.connect(ep.url, interceptors=ep.interceptors, timeout_ms=timeout_ms),
-        iap_provider=lambda: iap_provider_for(name),
+        auth=edge_auth,
         connect_timeout=tunnel_timeout,
     )
     try:

@@ -28,9 +28,10 @@ from rigging.auth import (
     BearerTokenInjector,
     CfAccessServiceTokenInjector,
     CfAccessTokenInjector,
+    CfAccessTokenProvider,
     IapServiceAccountTokenProvider,
     TokenProvider,
-    resolve_cf_access_credentials,
+    cf_access_service_token_credentials,
 )
 from rigging.tunnel import GcpSshForwardTarget, K8sPortForwardTarget, open_tunnel
 
@@ -142,12 +143,10 @@ class CfAccessServiceAuth:
 
 def cf_access_edge_auth(app_url: str) -> Auth:
     """Resolve Cloudflare Access edge auth: service token when configured, else ``cloudflared`` user token."""
-    provider, service_token = resolve_cf_access_credentials(app_url)
+    service_token = cf_access_service_token_credentials()
     if service_token is not None:
-        client_id, client_secret = service_token
-        return CfAccessServiceAuth(client_id, client_secret)
-    assert provider is not None
-    return CfAccessAuth(provider)
+        return CfAccessServiceAuth(*service_token)
+    return CfAccessAuth(CfAccessTokenProvider(app_url))
 
 
 class ChainedAuth:
@@ -195,11 +194,7 @@ class ParsedTransport:
     path: str
 
 
-def parse_transport(
-    url: str,
-    *,
-    iap_provider: Callable[[], TokenProvider] | None = None,
-) -> ParsedTransport:
+def parse_transport(url: str) -> ParsedTransport:
     """Resolve a generic transport URL into a :class:`ParsedTransport`.
 
     Dispatches on the URL scheme:
@@ -209,13 +204,12 @@ def parse_transport(
       endpoint. With an ``audience`` query param the scheme self-provisions the
       IAP token from service-account credentials (:class:`IapAuth` over
       :class:`~rigging.auth.IapServiceAccountTokenProvider`); without one it
-      calls ``iap_provider`` when supplied, or else attaches no token so the
-      caller can pass ``connect(..., auth=IapAuth(provider))``.
+      attaches no token and the caller must supply the IAP provider via
+      ``connect(..., auth=IapAuth(provider))`` (e.g. a human desktop-OAuth token).
     - ``cf-access+https``: a :class:`DirectTransport` over HTTPS to a Cloudflare
       Access-fronted endpoint. Attaches ``CF_ACCESS_CLIENT_ID`` /
       ``CF_ACCESS_CLIENT_SECRET`` service-token headers when configured, else
-      resolves a user token via ``cloudflared access token`` for the origin (or
-      explicit ``app`` query param).
+      resolves a user token via ``cloudflared access token`` for the URL's origin.
     - ``ssh+gcp``: a :class:`TunnelTransport` over SSH; ``project`` and ``zone``
       query params and a port are required, ``sa`` selects impersonation,
       ``iap=true`` tunnels SSH through IAP.
@@ -239,21 +233,16 @@ def parse_transport(
         if not host:
             raise ValueError(f"iap+https transport requires a host: {url!r}")
         # With an audience, self-provision the IAP token from service-account
-        # creds; without one, fall back to iap_provider or leave edge auth to auth=.
+        # creds; without one, leave edge auth to the caller's auth= provider.
         audience = q.get("audience")
-        if audience:
-            edge_auth: Auth = IapAuth(IapServiceAccountTokenProvider(audience))
-        elif iap_provider is not None:
-            edge_auth = IapAuth(iap_provider())
-        else:
-            edge_auth = NoAuth()
+        edge_auth: Auth = IapAuth(IapServiceAccountTokenProvider(audience)) if audience else NoAuth()
         return ParsedTransport(DirectTransport(f"https://{parts.netloc}"), edge_auth, parts.path)
 
     if scheme == "cf-access+https":
         if not host:
             raise ValueError(f"cf-access+https transport requires a host: {url!r}")
-        app_url = q.get("app") or f"https://{parts.netloc}"
-        return ParsedTransport(DirectTransport(f"https://{parts.netloc}"), cf_access_edge_auth(app_url), parts.path)
+        origin = f"https://{parts.netloc}"
+        return ParsedTransport(DirectTransport(origin), cf_access_edge_auth(origin), parts.path)
 
     if scheme == "ssh+gcp":
         project = q.get("project")
@@ -327,11 +316,7 @@ def _register_finalizer(client: object, stack: ExitStack) -> None:
         raise TypeError(f"connect() requires a weak-referenceable client; {type(client).__name__} is not") from exc
 
 
-def _resolve_transport(
-    transport: Transport | str,
-    *,
-    iap_provider: Callable[[], TokenProvider] | None = None,
-) -> ParsedTransport:
+def _resolve_transport(transport: Transport | str) -> ParsedTransport:
     """Normalize a Transport-or-URL into a :class:`ParsedTransport`.
 
     The single place the ``str`` convenience surface is turned into a concrete
@@ -339,7 +324,7 @@ def _resolve_transport(
     object contributes neither.
     """
     if isinstance(transport, str):
-        return parse_transport(transport, iap_provider=iap_provider)
+        return parse_transport(transport)
     return ParsedTransport(transport, NoAuth(), "")
 
 
@@ -349,7 +334,6 @@ def connect(
     *,
     path: str = "",
     auth: Auth = NoAuth(),
-    iap_provider: Callable[[], TokenProvider] | None = None,
     connect_timeout: float = 60.0,
 ) -> T:
     """Open ``transport``, build an :class:`Endpoint`, and return ``factory(endpoint)``.
@@ -372,7 +356,7 @@ def connect(
             the effective path is malformed.
         TypeError: if the factory returns a client that cannot be weak-referenced.
     """
-    resolved = _resolve_transport(transport, iap_provider=iap_provider)
+    resolved = _resolve_transport(transport)
     if path and resolved.path and path != resolved.path:
         raise ValueError(f"path {path!r} conflicts with the URL path {resolved.path!r}")
     effective_path = _normalize_path(path or resolved.path)

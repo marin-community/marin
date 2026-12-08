@@ -32,12 +32,13 @@ from rigging.auth import (
     BearerTokenInjector,
     CfAccessServiceTokenInjector,
     CfAccessTokenInjector,
+    CfAccessTokenProvider,
     IapRefreshTokenProvider,
     IapServiceAccountTokenProvider,
     OAuthClient,
     StaticTokenProvider,
     TokenProvider,
-    resolve_cf_access_credentials,
+    cf_access_service_token_credentials,
 )
 from rigging.cluster_manifest import AuthProvider, ClusterAuth
 from rigging.credential_store import load_credentials
@@ -184,7 +185,14 @@ def credentials_for(
     cf_access_provider: TokenProvider | None = None
     cf_access_service_token: tuple[str, str] | None = None
     if auth.provider is AuthProvider.CF_ACCESS and auth.cf_access is not None:
-        cf_access_provider, cf_access_service_token = resolve_cf_access_credentials(auth.cf_access.url)
+        service_token = cf_access_service_token_credentials()
+        if service_token is not None:
+            cf_access_service_token = service_token
+        elif auth.cf_access.url:
+            cf_access_provider = CfAccessTokenProvider(
+                auth.cf_access.url,
+                login_hint=f"run `cloudflared access login {auth.cf_access.url}`",
+            )
     return ClientCredentials(
         token_provider=StaticTokenProvider(override) if override else None,
         iap_provider=_edge_provider(cluster, auth),
