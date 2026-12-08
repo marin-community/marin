@@ -1,0 +1,46 @@
+{
+  "admitted_graders": [
+    "in_process",
+    "package",
+    "image",
+    "remote_judge",
+    "harness"
+  ],
+  "exclusions": [
+    {
+      "format": "task_spec",
+      "rows": 384,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/protocol-panel/mochi-closure-115/2026.12.04.2/protocol_full.parquet",
+      "version": "2026.12.04.2"
+    }
+  ],
+  "family_limits": {
+    "polaris": null
+  },
+  "heldout": [],
+  "name": "mochi-115-polaris-v7",
+  "released": [
+    {
+      "agentic": false,
+      "family": "polaris",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 51767,
+      "sha256": "931c83a5737f1834db42942bb4eaf93847e6c0b5807bc36c617b47e025ebe228",
+      "uri": "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v7-20261204-v1@50a68c9be84f3c208ce9000d4ac7fda99eeb60fc/tasks.parquet",
+      "validation_receipt": {
+        "checks": [
+          "conversion",
+          "row_set_diff"
+        ],
+        "sha256": "e512babf73f9f515864c796f966809a4aba81fa8126dc9599201373c6240176e",
+        "uri": "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v7-20261204-v1@50a68c9be84f3c208ce9000d4ac7fda99eeb60fc/manifest.json"
+      },
+      "version": "2026.12.04.1"
+    }
+  ],
+  "seed": 20261204,
+  "sources": {},
+  "validation_per_family": 1,
+  "version": "2026.12.08.1"
+}
