@@ -40,7 +40,7 @@ def rejecting_controller() -> Iterator[tuple[str, list[tuple[str | None, control
             self.end_headers()
             self.wfile.write(response)
 
-        def log_message(self, *args):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - Match the parent keyword API.
             pass
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:

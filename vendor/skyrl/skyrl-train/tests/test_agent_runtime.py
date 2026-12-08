@@ -4,6 +4,7 @@ import asyncio
 import json
 import shutil
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import daytona
 import pytest
@@ -50,6 +51,12 @@ class UnusedDecoder:
 class ProcessTransport:
     def __init__(self):
         self.users = []
+
+    async def upload(self, source, target):
+        Path(target).write_bytes(source.read_bytes())
+
+    async def download(self, source, target):
+        target.write_bytes(Path(source).read_bytes())
 
     async def run(self, command):
         self.users.append(command.user)

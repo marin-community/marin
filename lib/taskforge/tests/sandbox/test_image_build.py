@@ -19,8 +19,7 @@ import tarfile
 from pathlib import Path
 
 from taskforge.sandbox import image_archive, image_build
-
-from .test_image_archive import FakeObjectStore
+from taskforge.sandbox.test_support import FakeObjectStore
 
 
 def rootfs_tar(path: Path, argv: Path | None = None) -> Path:

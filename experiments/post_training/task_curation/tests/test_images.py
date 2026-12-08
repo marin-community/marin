@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import tarfile
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -31,6 +32,7 @@ from experiments.post_training.task_curation.images.build import (
     environment_artifact,
     identity_digest,
 )
+from experiments.post_training.task_curation.registry_images import pinned_registry_reference
 from experiments.post_training.task_curation.tests.image_builds import (
     COMPILED_LOCK,
     DATA_FILES,
@@ -43,6 +45,9 @@ from experiments.post_training.task_curation.tests.image_builds import (
     tracked_fragment,
     tracked_repository,
 )
+
+REGISTRY_DIGEST = "sha256:" + "a" * 64
+REGISTRY_SERVER_ERROR = "received unexpected HTTP status: 500 Internal Server Error"
 
 
 @pytest.fixture
@@ -292,3 +297,65 @@ def test_registered_environment_build_command_resolves_new_grader(tmp_path, monk
     result = CliRunner().invoke(images.main, ["--identity", identity, "--repository", REPOSITORY])
     assert result.exit_code == 0, result.output
     assert StoragePath(built_environment(environment).lock_url).read_text()
+
+
+def test_registry_lookup_recovers_from_transient_failure_and_caches_only_success(monkeypatch):
+    pinned_registry_reference.cache_clear()
+    responses = iter(
+        [
+            SimpleNamespace(stdout="", returncode=1, stderr=REGISTRY_SERVER_ERROR),
+            SimpleNamespace(stdout=REGISTRY_DIGEST, returncode=0, stderr=""),
+        ]
+    )
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: next(responses))
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    reference = "ghcr.io/marin-community/rollout-images:transient-test"
+    expected = reference + "@" + REGISTRY_DIGEST
+    assert pinned_registry_reference(reference) == expected
+    # A cached success must not invoke the exhausted registry fixture again.
+    assert pinned_registry_reference(reference) == expected
+
+
+@pytest.mark.parametrize("failure", ["http_500", "timeout"])
+def test_registry_lookup_exhausts_transient_failures_without_caching_them(monkeypatch, failure):
+    pinned_registry_reference.cache_clear()
+    requests = []
+    delays = []
+
+    def run(command, **kwargs):
+        requests.append(kwargs["timeout"])
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return SimpleNamespace(stdout="", returncode=1, stderr=REGISTRY_SERVER_ERROR)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("time.sleep", delays.append)
+    reference = "ghcr.io/marin-community/rollout-images:unavailable-test"
+    with pytest.raises(ValueError):
+        pinned_registry_reference(reference)
+    assert requests == [30, 30, 30]
+    assert len(delays) == 2 and all(delay > 0 for delay in delays)
+    monkeypatch.setattr(
+        subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout="sha256:" + "b" * 64, returncode=0, stderr="")
+    )
+    assert pinned_registry_reference(reference) == reference + "@sha256:" + "b" * 64
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_registry_lookup_does_not_retry_permanent_errors(monkeypatch, status):
+    pinned_registry_reference.cache_clear()
+    responses = iter([SimpleNamespace(stdout="", returncode=1, stderr=f"received unexpected HTTP status: {status}")])
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: next(responses))
+    monkeypatch.setattr("time.sleep", lambda _: pytest.fail("Permanent registry errors must not retry"))
+    with pytest.raises(ValueError):
+        pinned_registry_reference("ghcr.io/marin-community/rollout-images:permanent-test")
+
+
+def test_registry_lookup_rejects_malformed_success_without_retry(monkeypatch):
+    pinned_registry_reference.cache_clear()
+    monkeypatch.setattr(
+        subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout="sha256:not-a-digest", returncode=0, stderr="")
+    )
+    monkeypatch.setattr("time.sleep", lambda _: pytest.fail("Malformed successful output must fail closed"))
+    with pytest.raises(ValueError):
+        pinned_registry_reference("ghcr.io/marin-community/rollout-images:malformed-test")

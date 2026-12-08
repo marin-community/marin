@@ -153,7 +153,7 @@ def test_check_license_applies_the_dataset_rules():
     )
     assert (third_party.verdict, third_party.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "THIRD_PARTY")
     conflicting = check_license(receipt([evidence(("mit",)), evidence(("made-up-license",))]))
-    assert (conflicting.verdict, conflicting.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "CONFLICT")
+    assert (conflicting.verdict, conflicting.rule_id.name) == (LicenseCheckVerdict.FAIL, "MISSING")
 
 
 def test_check_license_reports_a_recorded_ban():
@@ -451,4 +451,5 @@ def test_require_license_fails_closed_on_each_missing_prerequisite():
         [evidence(("mit",), restrictive_terms=True)],
         [decision(LicenseDecisionKind.EXCEPTION, True)],
     )
-    require_license(excepted, source_id, "ingest", ban=None)
+    with pytest.raises(ValueError):
+        require_license(excepted, source_id, "ingest", ban=None)

@@ -4684,6 +4684,7 @@ dev = [
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
     { name = "marin-marina" },
     { name = "marin-shellbox", extra = ["daytona"] },
+    { name = "marin-taskforge" },
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
     { name = "mkdocs" },
     { name = "mkdocs-git-authors-plugin" },
@@ -4732,6 +4733,7 @@ test = [
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
     { name = "marin-marina" },
     { name = "marin-shellbox", extra = ["daytona"] },
+    { name = "marin-taskforge" },
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
     { name = "openapi-schema-validator" },
     { name = "plotly" },
@@ -4832,6 +4834,7 @@ dev = [
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
     { name = "marin-marina", editable = "infra/marina" },
     { name = "marin-shellbox", extras = ["daytona"], editable = "lib/shellbox" },
+    { name = "marin-taskforge", editable = "lib/taskforge" },
     { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
     { name = "mkdocs", specifier = ">=1.5.0" },
     { name = "mkdocs-git-authors-plugin", specifier = ">=0.9.0" },
@@ -4880,6 +4883,7 @@ test = [
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
     { name = "marin-marina", editable = "infra/marina" },
     { name = "marin-shellbox", extras = ["daytona"], editable = "lib/shellbox" },
+    { name = "marin-taskforge", editable = "lib/taskforge" },
     { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
     { name = "openapi-schema-validator", specifier = "==0.6.3" },
     { name = "plotly" },
@@ -6159,6 +6163,7 @@ shellsim = [
 
 [package.dev-dependencies]
 test = [
+    { name = "marin-shellbox", extra = ["daytona", "iris", "qemu", "shellsim"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-timeout" },
@@ -6180,6 +6185,7 @@ provides-extras = ["qemu", "shellsim", "gvisor", "daytona", "iris"]
 
 [package.metadata.requires-dev]
 test = [
+    { name = "marin-shellbox", extras = ["daytona", "iris", "qemu", "shellsim"], editable = "lib/shellbox" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio" },
     { name = "pytest-timeout" },

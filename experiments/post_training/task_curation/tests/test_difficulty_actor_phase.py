@@ -27,8 +27,8 @@ from experiments.post_training.task_curation.difficulty_prepared import (
 from experiments.post_training.task_curation.difficulty_trials import (
     DEFECTIVE_ACTOR_IMAGES,
     actor_phase_gap_reason,
-    pinned_registry_reference,
 )
+from experiments.post_training.task_curation.registry_images import pinned_registry_reference
 
 FULL_INDEX_PIN = (
     "ghcr.io/marin-community/rl-data-openresearcher@sha256:"
@@ -142,7 +142,7 @@ def test_registry_reference_pins_its_digest(monkeypatch):
 
     calls = []
 
-    def fake_run(command, check, capture_output, text):
+    def fake_run(command, **_kwargs):
         calls.append(command)
         return SimpleNamespace(stdout="sha256:" + "e" * 64 + "\n", returncode=0, stderr="")
 
@@ -156,21 +156,6 @@ def test_registry_reference_pins_its_digest(monkeypatch):
     # One registry lookup per (reference, authfile) pair.
     pinned_registry_reference(reference, authfile="/run/auth.json")
     assert len(calls) == 1
-
-
-def test_registry_reference_reports_the_skopeo_failure(monkeypatch):
-    pinned_registry_reference.cache_clear()
-
-    def fake_run(command, check, capture_output, text):
-        return SimpleNamespace(stdout="", returncode=1, stderr='time="..." level=fatal msg="boom"')
-
-    monkeypatch.setattr("subprocess.run", fake_run)
-    reference = "ghcr.io/marin-community/rollout-images:task-curation-env-0427f1c8ec6612e4"
-    try:
-        pinned_registry_reference(reference, authfile="/run/auth.json")
-        raise AssertionError("expected the digest lookup to raise")
-    except ValueError as error:
-        assert "rc=1" in str(error) and "boom" in str(error)
 
 
 def _spec_with_verifier_resources(*contents: str) -> dict:

@@ -78,7 +78,7 @@ class RecordingCluster:
         """The fake cluster reports every job succeeded, so a blocking wait returns at once."""
         status = job_pb2.JobStatus()
         status.job_id = job_id.to_wire()
-        status.state = job_pb2.JobState.Value("JOB_STATE_SUCCEEDED")
+        status.state = job_pb2.JOB_STATE_SUCCEEDED
         return status
 
     def submit_job(
@@ -560,5 +560,6 @@ def test_the_build_driver_reports_failures_on_stdout(tmp_path):
 
 def submitted_build_constraints(cluster: RecordingCluster, name: str) -> list[object]:
     """The cluster constraints the build job for ``name`` was submitted with."""
-    recorded: dict[str, dict[str, object]] = getattr(cluster, "kwargs", {})
-    return list(recorded.get(name, {}).get("constraints", []))
+    constraints = cluster.kwargs.get(name, {}).get("constraints", [])
+    assert isinstance(constraints, list)
+    return constraints
