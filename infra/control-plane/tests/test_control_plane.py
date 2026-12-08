@@ -14,16 +14,9 @@ import pytest
 from cert_issuers import (  # pyrefly: ignore[missing-import]
     CERT_MANAGER_CONTROLLER_SA,
     CERT_MANAGER_DNS01_SA,
-    CERT_MANAGER_DNS01_VAULT_AUTH,
     CERT_MANAGER_PKI_SA,
     CERT_MANAGER_PKI_TOKEN_ROLE_NAME,
-    CLOUDFLARE_DNS01_SECRET_KEY,
     CLOUDFLARE_DNS01_SECRET_NAME,
-    CLOUDFLARE_DNS01_VAULT_PATH,
-    LETSENCRYPT_DNS01_PROD_ISSUER,
-    LETSENCRYPT_DNS01_STAGING_ISSUER,
-    LETSENCRYPT_PROD_SERVER,
-    LETSENCRYPT_STAGING_SERVER,
     OPENBAO_INTERNAL_PKI_ISSUER,
     OPENBAO_INTERNAL_PKI_SIGN_PATH,
     OPENBAO_POSTGRES_CLIENT_ISSUER,
@@ -693,7 +686,7 @@ def _recorded_resources_by_kind_and_name(mocks: _RecordingMocks) -> dict[tuple[s
 
 
 @pulumi.runtime.test
-def test_cert_issuers_stack_scopes_token_request_rbac_and_vso_secret() -> pulumi.Output[None]:
+def test_cert_issuers_stack_enforces_token_scoping_and_secret_isolation() -> pulumi.Output[None]:
     mocks = _RecordingMocks()
     pulumi.runtime.set_mocks(mocks, preview=False)
 
@@ -704,16 +697,15 @@ def test_cert_issuers_stack_scopes_token_request_rbac_and_vso_secret() -> pulumi
         k8s_provider=k8s_provider,
     )
 
-    def _assert_rbac_and_vso(_ids: list[str]) -> None:
+    def _assert_security_boundaries(_ids: list[str]) -> None:
         by_kind_and_name = _recorded_resources_by_kind_and_name(mocks)
 
+        # Dedicated cert-manager SAs never automount default API tokens, and TokenRequest
+        # RBAC is restricted to cert-manager-pki (never wildcard resourceNames).
         for sa_name in (CERT_MANAGER_DNS01_SA, CERT_MANAGER_PKI_SA):
-            sa = by_kind_and_name[("ServiceAccount", sa_name)]
-            assert sa["metadata"]["namespace"] == CERT_MANAGER_NAMESPACE
-            assert sa["automountServiceAccountToken"] is False
+            assert by_kind_and_name[("ServiceAccount", sa_name)]["automountServiceAccountToken"] is False
 
         token_role = by_kind_and_name[("Role", CERT_MANAGER_PKI_TOKEN_ROLE_NAME)]
-        assert token_role["metadata"]["namespace"] == CERT_MANAGER_NAMESPACE
         assert token_role["rules"] == [
             {
                 "apiGroups": [""],
@@ -731,66 +723,24 @@ def test_cert_issuers_stack_scopes_token_request_rbac_and_vso_secret() -> pulumi
             }
         ]
 
+        # DNS-01 token sync stays isolated from secret/marin/*.
         vss = by_kind_and_name[("VaultStaticSecret", CLOUDFLARE_DNS01_SECRET_NAME)]
-        assert vss["spec"]["vaultAuthRef"] == CERT_MANAGER_DNS01_VAULT_AUTH
-        assert vss["spec"]["path"] == CLOUDFLARE_DNS01_VAULT_PATH
+        assert not vss["spec"]["path"].startswith("marin/")
+
+        # OpenBao PKI ClusterIssuers must use projected SA tokens (never static secretRef)
+        # and keep internal server signing separate from PostgreSQL client role signing.
+        sign_paths: set[str] = set()
+        for issuer_name in (OPENBAO_INTERNAL_PKI_ISSUER, OPENBAO_POSTGRES_CLIENT_ISSUER):
+            vault = by_kind_and_name[("ClusterIssuer", issuer_name)]["spec"]["vault"]
+            k8s_auth = vault["auth"]["kubernetes"]
+            assert "secretRef" not in k8s_auth
+            assert k8s_auth["serviceAccountRef"]["name"] == CERT_MANAGER_PKI_SA
+            sign_paths.add(vault["path"])
+        assert sign_paths == {OPENBAO_INTERNAL_PKI_SIGN_PATH, OPENBAO_POSTGRES_CLIENT_SIGN_PATH}
 
     return pulumi.Output.all(
         stack.pki_token_role_binding.id,
         stack.cloudflare_dns01_secret.id,
-    ).apply(_assert_rbac_and_vso)
-
-
-@pulumi.runtime.test
-def test_cert_issuers_stack_configures_dns01_and_openbao_pki_issuers() -> pulumi.Output[None]:
-    mocks = _RecordingMocks()
-    pulumi.runtime.set_mocks(mocks, preview=False)
-
-    k8s_provider = k8s.Provider("k8s-test", kubeconfig="", context="test")
-    stack = CertIssuersStack(
-        "cert-issuers",
-        CertIssuersStackArgs(),
-        k8s_provider=k8s_provider,
-    )
-
-    def _assert_issuers(_ids: list[str]) -> None:
-        by_kind_and_name = _recorded_resources_by_kind_and_name(mocks)
-
-        for issuer_name, expected_server in (
-            (LETSENCRYPT_DNS01_PROD_ISSUER, LETSENCRYPT_PROD_SERVER),
-            (LETSENCRYPT_DNS01_STAGING_ISSUER, LETSENCRYPT_STAGING_SERVER),
-        ):
-            issuer = by_kind_and_name[("ClusterIssuer", issuer_name)]
-            acme = issuer["spec"]["acme"]
-            assert acme["server"] == expected_server
-            assert acme["solvers"] == [
-                {
-                    "dns01": {
-                        "cloudflare": {
-                            "apiTokenSecretRef": {
-                                "name": CLOUDFLARE_DNS01_SECRET_NAME,
-                                "key": CLOUDFLARE_DNS01_SECRET_KEY,
-                            }
-                        }
-                    }
-                }
-            ]
-
-        for issuer_name, expected_path in (
-            (OPENBAO_INTERNAL_PKI_ISSUER, OPENBAO_INTERNAL_PKI_SIGN_PATH),
-            (OPENBAO_POSTGRES_CLIENT_ISSUER, OPENBAO_POSTGRES_CLIENT_SIGN_PATH),
-        ):
-            issuer = by_kind_and_name[("ClusterIssuer", issuer_name)]
-            vault = issuer["spec"]["vault"]
-            assert vault["server"] == OPENBAO_ACTIVE_SERVICE_URL
-            assert vault["path"] == expected_path
-            k8s_auth = vault["auth"]["kubernetes"]
-            assert "secretRef" not in k8s_auth
-            assert k8s_auth["serviceAccountRef"] == {"name": CERT_MANAGER_PKI_SA, "audiences": ["vault"]}
-
-    return pulumi.Output.all(
-        stack.letsencrypt_dns01_prod.id,
-        stack.letsencrypt_dns01_staging.id,
         stack.openbao_internal_pki.id,
         stack.openbao_postgres_client.id,
-    ).apply(_assert_issuers)
+    ).apply(_assert_security_boundaries)

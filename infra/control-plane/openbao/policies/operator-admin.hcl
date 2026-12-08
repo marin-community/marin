@@ -14,6 +14,10 @@ path "pki_int/*" {
   capabilities = ["create", "read", "update", "delete", "list"]
 }
 
+path "identity/*" {
+  capabilities = ["create", "read", "update", "delete", "list"]
+}
+
 path "sys/policies/acl/*" {
   capabilities = ["create", "read", "update", "delete", "list"]
 }
