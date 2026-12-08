@@ -45,8 +45,6 @@ LETSENCRYPT_DNS01_PROD_ISSUER = "letsencrypt-dns01-prod"
 LETSENCRYPT_DNS01_STAGING_ISSUER = "letsencrypt-dns01-staging"
 
 OPENBAO_POSTGRES_CLIENT_ISSUER = "openbao-postgres-client"
-OPENBAO_POSTGRES_SERVER_ISSUER = "openbao-postgres-server"
-OPENBAO_POSTGRES_REPLICATION_ISSUER = "openbao-postgres-replication"
 
 GRAFANA_PKI_SERVICE_ACCOUNT = "cert-manager-pg-client"
 GRAFANA_PKI_VAULT_ROLE = "cert-manager-pg-grafana"

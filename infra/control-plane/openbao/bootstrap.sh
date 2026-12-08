@@ -33,8 +33,6 @@ CERT_MANAGER_NAMESPACE="cert-manager"
 CERT_MANAGER_DNS01_ROLE="cert-manager-dns01"
 CERT_MANAGER_PG_CLIENT_SA="cert-manager-pg-client"
 CERT_MANAGER_PG_GRAFANA_ROLE="cert-manager-pg-grafana"
-CERT_MANAGER_PG_MARINA_ROLE="cert-manager-pg-marina"
-CERT_MANAGER_PG_POSTGRES_ROLE="cert-manager-pg-postgres"
 PKI_ROOT_MOUNT="pki"
 PKI_SERVER_INT_MOUNT="pki_int"
 PKI_PG_CLIENT_MOUNT="pki_pg_client"
@@ -138,8 +136,6 @@ STATIC_POLICIES=(
   "grafana"
   "${CERT_MANAGER_DNS01_ROLE}"
   "${CERT_MANAGER_PG_GRAFANA_ROLE}"
-  "${CERT_MANAGER_PG_MARINA_ROLE}"
-  "${CERT_MANAGER_PG_POSTGRES_ROLE}"
   "ci-main"
   "snapshot-backup"
   "cw-human-s3"
@@ -233,8 +229,6 @@ write_k8s_role "kubernetes" "loom-profile-ops-report" "loom" "loom-profile-ops-r
 write_k8s_role "kubernetes" "grafana" "grafana" "grafana" "grafana"
 write_k8s_role "kubernetes" "${CERT_MANAGER_DNS01_ROLE}" "${CERT_MANAGER_NAMESPACE}" "${CERT_MANAGER_DNS01_ROLE}" "${CERT_MANAGER_DNS01_ROLE}"
 write_k8s_role "kubernetes" "${CERT_MANAGER_PG_GRAFANA_ROLE}" "grafana" "${CERT_MANAGER_PG_CLIENT_SA}" "${CERT_MANAGER_PG_GRAFANA_ROLE}"
-write_k8s_role "kubernetes" "${CERT_MANAGER_PG_MARINA_ROLE}" "marina" "${CERT_MANAGER_PG_CLIENT_SA}" "${CERT_MANAGER_PG_MARINA_ROLE}"
-write_k8s_role "kubernetes" "${CERT_MANAGER_PG_POSTGRES_ROLE}" "postgres" "${CERT_MANAGER_PG_CLIENT_SA}" "${CERT_MANAGER_PG_POSTGRES_ROLE}"
 write_k8s_role "kubernetes" "iris-spoke-${PRIMARY_CLUSTER}" "iris" "iris-controller" "iris-spoke-${PRIMARY_CLUSTER}"
 write_k8s_role "kubernetes" "finelog-spoke-${PRIMARY_CLUSTER}" "iris" "finelog" "finelog-spoke-${PRIMARY_CLUSTER}"
 
@@ -425,23 +419,6 @@ for pki_mount in "${PKI_ROOT_MOUNT}" "${PKI_SERVER_INT_MOUNT}" "${PKI_PG_CLIENT_
   clear_pki_urls "${pki_mount}"
 done
 
-# Namespace-scoped server-only TLS role for CNPG Postgres (*.postgres.svc[.cluster.local]).
-bao write "${PKI_SERVER_INT_MOUNT}/roles/postgres-server" \
-  allowed_domains="postgres.svc,postgres.svc.cluster.local" \
-  allow_subdomains="true" \
-  allow_bare_domains="false" \
-  allow_glob_domains="false" \
-  allow_ip_sans="false" \
-  allow_localhost="false" \
-  enforce_hostnames="true" \
-  server_flag="true" \
-  client_flag="false" \
-  ext_key_usage="ServerAuth" \
-  key_type="any" \
-  no_store="true" \
-  ttl="${PKI_LEAF_TTL}" \
-  max_ttl="${PKI_LEAF_MAX_TTL}" >/dev/null
-
 write_pg_client_pki_role() {
   local role_name="$1"
   local allowed_cns="$2"
@@ -462,10 +439,8 @@ write_pg_client_pki_role() {
     max_ttl="${PKI_LEAF_MAX_TTL}" >/dev/null
 }
 
-# Per-namespace PostgreSQL client roles: each namespace can mint only its own DB role CNs.
-# streaming_replica (REPLICATION privilege) is isolated exclusively to namespace `postgres`.
-write_pg_client_pki_role "postgres-replication" "streaming_replica"
-write_pg_client_pki_role "marina" "marina,marina_public_ro"
+# Per-namespace PostgreSQL client role for Grafana (additional namespaces register their
+# own PKI roles alongside their workload deployments).
 write_pg_client_pki_role "grafana" "grafana"
 
 echo "==> OpenBao bootstrap complete."

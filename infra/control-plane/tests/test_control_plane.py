@@ -610,8 +610,6 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
         "grafana.hcl",
         "cert-manager-dns01.hcl",
         "cert-manager-pg-grafana.hcl",
-        "cert-manager-pg-marina.hcl",
-        "cert-manager-pg-postgres.hcl",
         "ci-main.hcl",
         "snapshot-backup.hcl",
         "cw-human-s3.hcl",
@@ -670,16 +668,14 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
     assert operator_rules["sys/raw/*"] == {"deny"}
 
     # Namespace PKI policies must never grant KV secret reads, root CA access, or
-    # replication signing outside the postgres namespace.
-    for filename in ("cert-manager-pg-grafana.hcl", "cert-manager-pg-marina.hcl", "cert-manager-pg-postgres.hcl"):
-        rules = _parse_hcl_policy(POLICIES_DIR / filename)
-        assert rules
-        for path, caps in rules.items():
-            assert not path.startswith(("secret/", "pki/")), f"{filename} leaked privileged path {path!r}"
-            assert caps == {"create", "update"}
-            if filename != "cert-manager-pg-postgres.hcl":
-                assert "replication" not in path
-                assert path.startswith("pki_pg_client/sign/")
+    # replication signing.
+    rules = _parse_hcl_policy(POLICIES_DIR / "cert-manager-pg-grafana.hcl")
+    assert rules
+    for path, caps in rules.items():
+        assert not path.startswith(("secret/", "pki/")), f"cert-manager-pg-grafana.hcl leaked privileged path {path!r}"
+        assert caps == {"create", "update"}
+        assert "replication" not in path
+        assert path.startswith("pki_pg_client/sign/")
 
 
 def _recorded_resources_by_kind_and_name(mocks: _RecordingMocks) -> dict[tuple[str, str], dict[str, Any]]:
