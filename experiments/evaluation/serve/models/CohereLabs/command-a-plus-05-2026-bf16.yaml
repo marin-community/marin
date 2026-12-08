@@ -13,9 +13,12 @@ generation:
 resource_hint:
   gpu:
     GB200: 4
+# Long reasoning at 131,072 tokens outlasts the default 30-minute request deadline on a loaded server; the reply cap,
+# not the clock, should end a reply. Not part of the launch identity.
+evaluation_request_timeout: 7200
 serve:
   tensor_parallel_size: 4
-  max_model_len: 73728
+  max_model_len: 131072
   limit_mm_per_prompt: '{"image":0,"video":0}'
   reasoning_parser: cohere_command4
   tool_call_parser: cohere_command4_unique_ids
