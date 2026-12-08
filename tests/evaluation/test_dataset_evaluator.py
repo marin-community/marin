@@ -114,6 +114,12 @@ def test_frontierscience_worker_receives_named_judge(track, tmp_path, created, s
     assert submitted["environment"].secrets[JUDGE_API_KEY] == "fixture-key"
     assert submitted["environment"].secrets[JUDGE_ENDPOINT] == "https://api.together.xyz/v1"
     assert config.judge.default_model == "openai/gpt-oss-120b"
+    expected_profile = (
+        job_pb2.CONTAINER_PROFILE_UNSPECIFIED
+        if track == "frontierscience-olympiad"
+        else job_pb2.CONTAINER_PROFILE_PRIVILEGED
+    )
+    assert submitted["container_profile"] == expected_profile
 
 
 def test_context_admission_uses_server_limit_and_resume_identity_ignores_server_timestamp(created):
@@ -176,6 +182,10 @@ def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_f
     assert (environment.secrets.get(DAYTONA_EVAL_API_KEY_ENV) == "eval-org-key") is daytona
     assert (tuple(submitted["egress_allow"]) == DAYTONA_EGRESS) is daytona
     assert ("daytona" in environment.setup_scripts[0]) is daytona
+    expected_profile = (
+        job_pb2.CONTAINER_PROFILE_PRIVILEGED if backend is Backend.LOCAL else job_pb2.CONTAINER_PROFILE_UNSPECIFIED
+    )
+    assert submitted["container_profile"] == expected_profile
 
 
 def test_agent_worker_receives_task_secrets_as_secrets_its_run_may_resolve(created, submitted):
