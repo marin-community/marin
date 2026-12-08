@@ -31,9 +31,14 @@ OIDC_MEMBER_GROUP="${OIDC_MEMBER_GROUP:-Open-Athena}"
 
 CERT_MANAGER_NAMESPACE="cert-manager"
 CERT_MANAGER_DNS01_ROLE="cert-manager-dns01"
-CERT_MANAGER_PKI_ROLE="cert-manager-pki"
+CERT_MANAGER_PG_CLIENT_SA="cert-manager-pg-client"
+CERT_MANAGER_PG_GRAFANA_ROLE="cert-manager-pg-grafana"
+CERT_MANAGER_PG_MARINA_ROLE="cert-manager-pg-marina"
+CERT_MANAGER_PG_POSTGRES_ROLE="cert-manager-pg-postgres"
 PKI_ROOT_TTL="87600h"
 PKI_INT_TTL="43800h"
+PKI_LEAF_TTL="72h"
+PKI_LEAF_MAX_TTL="168h"
 
 PRIMARY_CLUSTER="cw-us-east-02a"
 SPOKE_CLUSTERS=(
@@ -128,7 +133,9 @@ STATIC_POLICIES=(
   "loom-profile-ops-report"
   "grafana"
   "${CERT_MANAGER_DNS01_ROLE}"
-  "${CERT_MANAGER_PKI_ROLE}"
+  "${CERT_MANAGER_PG_GRAFANA_ROLE}"
+  "${CERT_MANAGER_PG_MARINA_ROLE}"
+  "${CERT_MANAGER_PG_POSTGRES_ROLE}"
   "ci-main"
   "snapshot-backup"
   "cw-human-s3"
@@ -221,7 +228,9 @@ write_k8s_role "kubernetes" "loom-profile-pm" "loom" "loom-profile-pm" "loom-pro
 write_k8s_role "kubernetes" "loom-profile-ops-report" "loom" "loom-profile-ops-report" "loom-profile-ops-report"
 write_k8s_role "kubernetes" "grafana" "grafana" "grafana" "grafana"
 write_k8s_role "kubernetes" "${CERT_MANAGER_DNS01_ROLE}" "${CERT_MANAGER_NAMESPACE}" "${CERT_MANAGER_DNS01_ROLE}" "${CERT_MANAGER_DNS01_ROLE}"
-write_k8s_role "kubernetes" "${CERT_MANAGER_PKI_ROLE}" "${CERT_MANAGER_NAMESPACE}" "${CERT_MANAGER_PKI_ROLE}" "${CERT_MANAGER_PKI_ROLE}"
+write_k8s_role "kubernetes" "${CERT_MANAGER_PG_GRAFANA_ROLE}" "grafana" "${CERT_MANAGER_PG_CLIENT_SA}" "${CERT_MANAGER_PG_GRAFANA_ROLE}"
+write_k8s_role "kubernetes" "${CERT_MANAGER_PG_MARINA_ROLE}" "marina" "${CERT_MANAGER_PG_CLIENT_SA}" "${CERT_MANAGER_PG_MARINA_ROLE}"
+write_k8s_role "kubernetes" "${CERT_MANAGER_PG_POSTGRES_ROLE}" "postgres" "${CERT_MANAGER_PG_CLIENT_SA}" "${CERT_MANAGER_PG_POSTGRES_ROLE}"
 write_k8s_role "kubernetes" "iris-spoke-${PRIMARY_CLUSTER}" "iris" "iris-controller" "iris-spoke-${PRIMARY_CLUSTER}"
 write_k8s_role "kubernetes" "finelog-spoke-${PRIMARY_CLUSTER}" "iris" "finelog" "finelog-spoke-${PRIMARY_CLUSTER}"
 
@@ -340,9 +349,22 @@ write_cw_oidc_role "cw-openbao-backup" "cwobject-openbao-backup" '{"service":"op
 write_cw_oidc_role "cw-task-user" "cwobject-task-user" '{"service":"task-user","cw_role":"cw-task-user"}'
 write_cw_oidc_role "cw-task-belay" "cwobject-task-belay" '{"service":"task-belay","cw_role":"cw-task-belay"}'
 
-echo "==> 10. Configuring OpenBao PKI (root CA, intermediate CA, and cert-manager signing roles)"
+echo "==> 10. Configuring OpenBao PKI (isolated server CA and Postgres client CA)"
+# Two cryptographically independent CA hierarchies:
+#   1. pki/ -> pki_int/ ("Marin Internal Server CA"): server-only TLS certificates
+#      (client_flag=false, allow_ip_sans=false, allow_localhost=false).
+#   2. pki_pg_client/ ("Marin Postgres Client CA"): independent client-only CA
+#      (server_flag=false, client_flag=true) with per-namespace roles so no namespace
+#      can mint certs for another namespace's DB roles or streaming_replica, and no
+#      server certificate from pki_int/ can ever authenticate to PostgreSQL.
+#
+# All leaf roles use no_store=true and short lifetimes (72h default, 168h max).
+# OpenBao cannot revoke unstored certs and openbao.oa.dev sits behind Cloudflare
+# Access, so CRL/AIA URLs are intentionally left unset and revocation relies on
+# short certificate lifetimes and CA rotation.
 enable_secret_engine "pki" "pki" -max-lease-ttl="${PKI_ROOT_TTL}"
 enable_secret_engine "pki_int" "pki" -max-lease-ttl="${PKI_INT_TTL}"
+enable_secret_engine "pki_pg_client" "pki" -max-lease-ttl="${PKI_ROOT_TTL}"
 
 ROOT_DEFAULT_ISSUER="$(bao read -format=json pki/config/issuers | jq -r '.data.default // empty')"
 if [[ -n "${ROOT_DEFAULT_ISSUER}" ]]; then
@@ -358,16 +380,21 @@ else
 fi
 
 bao write pki/config/urls \
-  issuing_certificates="${OPENBAO_PUBLIC_URL}/v1/pki/ca" \
-  crl_distribution_points="${OPENBAO_PUBLIC_URL}/v1/pki/crl" >/dev/null
+  issuing_certificates="" \
+  crl_distribution_points="" >/dev/null
+
+# Publish the public root CA certificate to KV so VSO can sync it to clients
+# verifying internal server TLS (e.g. Marina and Grafana verifying Postgres).
+INTERNAL_ROOT_CA_PEM="$(bao read -field=certificate pki/cert/ca)"
+bao kv put secret/shared/internal-ca "ca.crt=${INTERNAL_ROOT_CA_PEM}" >/dev/null
 
 INT_DEFAULT_ISSUER="$(bao read -format=json pki_int/config/issuers | jq -r '.data.default // empty')"
 if [[ -n "${INT_DEFAULT_ISSUER}" ]]; then
   echo "  [ok] pki_int/ intermediate CA already initialized (${INT_DEFAULT_ISSUER})"
 else
   INT_CSR="$(bao write -field=csr pki_int/intermediate/generate/internal \
-    common_name="Marin Internal Intermediate CA" \
-    issuer_name="marin-intermediate-2026" \
+    common_name="Marin Internal Server CA" \
+    issuer_name="marin-server-intermediate-2026" \
     key_type="ec" \
     key_bits="256")"
   SIGNED_BUNDLE="$(bao write -field=certificate pki/root/sign-intermediate \
@@ -379,37 +406,68 @@ else
 fi
 
 bao write pki_int/config/urls \
-  issuing_certificates="${OPENBAO_PUBLIC_URL}/v1/pki_int/ca" \
-  crl_distribution_points="${OPENBAO_PUBLIC_URL}/v1/pki_int/crl" >/dev/null
+  issuing_certificates="" \
+  crl_distribution_points="" >/dev/null
 
-bao write pki_int/roles/marin-internal \
-  allowed_domains="svc,svc.cluster.local,oa.internal" \
+PG_CLIENT_DEFAULT_ISSUER="$(bao read -format=json pki_pg_client/config/issuers | jq -r '.data.default // empty')"
+if [[ -n "${PG_CLIENT_DEFAULT_ISSUER}" ]]; then
+  echo "  [ok] pki_pg_client/ CA already initialized (${PG_CLIENT_DEFAULT_ISSUER})"
+else
+  bao write pki_pg_client/root/generate/internal \
+    common_name="Marin Postgres Client CA" \
+    issuer_name="marin-pg-client-root-2026" \
+    key_type="ec" \
+    key_bits="384" \
+    ttl="${PKI_ROOT_TTL}" >/dev/null
+  echo "  [created] pki_pg_client/ CA (Marin Postgres Client CA)"
+fi
+
+bao write pki_pg_client/config/urls \
+  issuing_certificates="" \
+  crl_distribution_points="" >/dev/null
+
+# Namespace-scoped server-only TLS role for CNPG Postgres (*.postgres.svc[.cluster.local]).
+bao write pki_int/roles/postgres-server \
+  allowed_domains="postgres.svc,postgres.svc.cluster.local" \
   allow_subdomains="true" \
   allow_bare_domains="false" \
   allow_glob_domains="false" \
+  allow_ip_sans="false" \
+  allow_localhost="false" \
   enforce_hostnames="true" \
   server_flag="true" \
-  client_flag="true" \
+  client_flag="false" \
+  ext_key_usage="ServerAuth" \
   key_type="any" \
   no_store="true" \
-  ttl="72h" \
-  max_ttl="720h" >/dev/null
+  ttl="${PKI_LEAF_TTL}" \
+  max_ttl="${PKI_LEAF_MAX_TTL}" >/dev/null
 
-# Explicitly enumerates allowed non-superuser DB roles and disables server_flag so
-# client certs cannot spoof TLS servers or superuser logins.
-bao write pki_int/roles/postgres-client \
-  allowed_domains="marina,marina_public_ro,grafana,codehealth,streaming_replica" \
-  allow_bare_domains="true" \
-  allow_subdomains="false" \
-  allow_glob_domains="false" \
-  enforce_hostnames="false" \
-  server_flag="false" \
-  client_flag="true" \
-  ext_key_usage="ClientAuth" \
-  key_type="any" \
-  no_store="true" \
-  ttl="72h" \
-  max_ttl="168h" >/dev/null
+write_pg_client_pki_role() {
+  local role_name="$1"
+  local allowed_cns="$2"
+  bao write "pki_pg_client/roles/${role_name}" \
+    allowed_domains="${allowed_cns}" \
+    allow_bare_domains="true" \
+    allow_subdomains="false" \
+    allow_glob_domains="false" \
+    allow_ip_sans="false" \
+    allow_localhost="false" \
+    enforce_hostnames="false" \
+    server_flag="false" \
+    client_flag="true" \
+    ext_key_usage="ClientAuth" \
+    key_type="any" \
+    no_store="true" \
+    ttl="${PKI_LEAF_TTL}" \
+    max_ttl="${PKI_LEAF_MAX_TTL}" >/dev/null
+}
+
+# Per-namespace PostgreSQL client roles: each namespace can mint only its own DB role CNs.
+# streaming_replica (REPLICATION privilege) is isolated exclusively to namespace `postgres`.
+write_pg_client_pki_role "postgres-replication" "streaming_replica"
+write_pg_client_pki_role "marina" "marina,marina_public_ro"
+write_pg_client_pki_role "grafana" "grafana"
 
 echo "==> OpenBao bootstrap complete."
 echo "Next steps:"

@@ -14,13 +14,10 @@ import pytest
 from cert_issuers import (  # pyrefly: ignore[missing-import]
     CERT_MANAGER_CONTROLLER_SA,
     CERT_MANAGER_DNS01_SA,
-    CERT_MANAGER_PKI_SA,
-    CERT_MANAGER_PKI_TOKEN_ROLE_NAME,
     CLOUDFLARE_DNS01_SECRET_NAME,
-    OPENBAO_INTERNAL_PKI_ISSUER,
-    OPENBAO_INTERNAL_PKI_SIGN_PATH,
+    GRAFANA_PKI_SERVICE_ACCOUNT,
+    GRAFANA_PKI_SIGN_PATH,
     OPENBAO_POSTGRES_CLIENT_ISSUER,
-    OPENBAO_POSTGRES_CLIENT_SIGN_PATH,
     CertIssuersStack,
     CertIssuersStackArgs,
 )
@@ -613,7 +610,9 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
         "loom-profile-ops-report.hcl",
         "grafana.hcl",
         "cert-manager-dns01.hcl",
-        "cert-manager-pki.hcl",
+        "cert-manager-pg-grafana.hcl",
+        "cert-manager-pg-marina.hcl",
+        "cert-manager-pg-postgres.hcl",
         "ci-main.hcl",
         "snapshot-backup.hcl",
         "cw-human-s3.hcl",
@@ -649,7 +648,10 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
         "loom-profile-belay.hcl": {"secret/data/loom/profiles/belay/*"},
         "loom-profile-pm.hcl": {"secret/data/loom/profiles/pm/*"},
         "loom-profile-ops-report.hcl": {"secret/data/loom/profiles/ops-report/*"},
-        "grafana.hcl": {"secret/data/grafana/*"},
+        "grafana.hcl": {
+            "secret/data/grafana/*",
+            "secret/data/shared/internal-ca",
+        },
         "cert-manager-dns01.hcl": {"secret/data/cert-manager/cloudflare-dns"},
         "ci-main.hcl": {"secret/data/ci/main/*"},
         "snapshot-backup.hcl": {
@@ -668,11 +670,22 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
     operator_rules = _parse_hcl_policy(POLICIES_DIR / "operator-admin.hcl")
     assert operator_rules["sys/raw/*"] == {"deny"}
 
-    pki_rules = _parse_hcl_policy(POLICIES_DIR / "cert-manager-pki.hcl")
-    assert pki_rules == {
-        OPENBAO_INTERNAL_PKI_SIGN_PATH: {"create", "update"},
-        OPENBAO_POSTGRES_CLIENT_SIGN_PATH: {"create", "update"},
+    # Each namespace's PKI policy signs only its own role(s) with zero KV secret access
+    # and streaming_replica isolated exclusively to the postgres namespace policy.
+    expected_pki_policies: dict[str, dict[str, set[str]]] = {
+        "cert-manager-pg-grafana.hcl": {
+            "pki_pg_client/sign/grafana": {"create", "update"},
+        },
+        "cert-manager-pg-marina.hcl": {
+            "pki_pg_client/sign/marina": {"create", "update"},
+        },
+        "cert-manager-pg-postgres.hcl": {
+            "pki_int/sign/postgres-server": {"create", "update"},
+            "pki_pg_client/sign/postgres-replication": {"create", "update"},
+        },
     }
+    for filename, expected_rules in expected_pki_policies.items():
+        assert _parse_hcl_policy(POLICIES_DIR / filename) == expected_rules
 
 
 def _recorded_resources_by_kind_and_name(mocks: _RecordingMocks) -> dict[tuple[str, str], dict[str, Any]]:
@@ -686,7 +699,7 @@ def _recorded_resources_by_kind_and_name(mocks: _RecordingMocks) -> dict[tuple[s
 
 
 @pulumi.runtime.test
-def test_cert_issuers_stack_enforces_token_scoping_and_secret_isolation() -> pulumi.Output[None]:
+def test_cert_issuers_stack_enforces_namespace_scoped_pki_and_token_isolation() -> pulumi.Output[None]:
     mocks = _RecordingMocks()
     pulumi.runtime.set_mocks(mocks, preview=False)
 
@@ -700,21 +713,27 @@ def test_cert_issuers_stack_enforces_token_scoping_and_secret_isolation() -> pul
     def _assert_security_boundaries(_ids: list[str]) -> None:
         by_kind_and_name = _recorded_resources_by_kind_and_name(mocks)
 
-        # Dedicated cert-manager SAs never automount default API tokens, and TokenRequest
-        # RBAC is restricted to cert-manager-pki (never wildcard resourceNames).
-        for sa_name in (CERT_MANAGER_DNS01_SA, CERT_MANAGER_PKI_SA):
+        # No cluster-wide OpenBao PKI ClusterIssuers may exist; only ACME DNS-01 uses ClusterIssuer.
+        for (kind, _name), doc in by_kind_and_name.items():
+            if kind == "ClusterIssuer":
+                assert "vault" not in doc["spec"]
+
+        # Dedicated SAs never automount default tokens, and TokenRequest RBAC is restricted
+        # to grafana's cert-manager-pg-client SA (never wildcard resourceNames).
+        for sa_name in (CERT_MANAGER_DNS01_SA, GRAFANA_PKI_SERVICE_ACCOUNT):
             assert by_kind_and_name[("ServiceAccount", sa_name)]["automountServiceAccountToken"] is False
 
-        token_role = by_kind_and_name[("Role", CERT_MANAGER_PKI_TOKEN_ROLE_NAME)]
+        token_role = by_kind_and_name[("Role", "cert-manager-pki-token-request")]
+        assert token_role["metadata"]["namespace"] == GRAFANA_NAMESPACE
         assert token_role["rules"] == [
             {
                 "apiGroups": [""],
                 "resources": ["serviceaccounts/token"],
-                "resourceNames": [CERT_MANAGER_PKI_SA],
+                "resourceNames": [GRAFANA_PKI_SERVICE_ACCOUNT],
                 "verbs": ["create"],
             }
         ]
-        token_role_binding = by_kind_and_name[("RoleBinding", CERT_MANAGER_PKI_TOKEN_ROLE_NAME)]
+        token_role_binding = by_kind_and_name[("RoleBinding", "cert-manager-pki-token-request")]
         assert token_role_binding["subjects"] == [
             {
                 "kind": "ServiceAccount",
@@ -727,20 +746,17 @@ def test_cert_issuers_stack_enforces_token_scoping_and_secret_isolation() -> pul
         vss = by_kind_and_name[("VaultStaticSecret", CLOUDFLARE_DNS01_SECRET_NAME)]
         assert not vss["spec"]["path"].startswith("marin/")
 
-        # OpenBao PKI ClusterIssuers must use projected SA tokens (never static secretRef)
-        # and keep internal server signing separate from PostgreSQL client role signing.
-        sign_paths: set[str] = set()
-        for issuer_name in (OPENBAO_INTERNAL_PKI_ISSUER, OPENBAO_POSTGRES_CLIENT_ISSUER):
-            vault = by_kind_and_name[("ClusterIssuer", issuer_name)]["spec"]["vault"]
-            k8s_auth = vault["auth"]["kubernetes"]
-            assert "secretRef" not in k8s_auth
-            assert k8s_auth["serviceAccountRef"]["name"] == CERT_MANAGER_PKI_SA
-            sign_paths.add(vault["path"])
-        assert sign_paths == {OPENBAO_INTERNAL_PKI_SIGN_PATH, OPENBAO_POSTGRES_CLIENT_SIGN_PATH}
+        # Grafana's OpenBao PKI Issuer is namespace-scoped and uses projected SA tokens (no secretRef).
+        issuer = by_kind_and_name[("Issuer", OPENBAO_POSTGRES_CLIENT_ISSUER)]
+        assert issuer["metadata"]["namespace"] == GRAFANA_NAMESPACE
+        vault = issuer["spec"]["vault"]
+        assert vault["path"] == GRAFANA_PKI_SIGN_PATH
+        k8s_auth = vault["auth"]["kubernetes"]
+        assert "secretRef" not in k8s_auth
+        assert k8s_auth["serviceAccountRef"]["name"] == GRAFANA_PKI_SERVICE_ACCOUNT
 
     return pulumi.Output.all(
-        stack.pki_token_role_binding.id,
         stack.cloudflare_dns01_secret.id,
-        stack.openbao_internal_pki.id,
-        stack.openbao_postgres_client.id,
+        stack.letsencrypt_dns01_prod.id,
+        stack.grafana_postgres_issuer.issuer.id,
     ).apply(_assert_security_boundaries)

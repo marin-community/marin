@@ -1,16 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Cluster-wide cert-manager ClusterIssuers backed by Cloudflare DNS-01 and OpenBao PKI.
+"""cert-manager ACME DNS-01 ClusterIssuers and namespace-scoped OpenBao PKI Issuers.
 
-Provisions least-privilege `cert-manager` ServiceAccounts, TokenRequest RBAC,
-Vault Secrets Operator (VSO) sync for the Cloudflare DNS-01 API token, and
-`ClusterIssuer` resources:
-- `letsencrypt-dns01-prod` / `letsencrypt-dns01-staging`: public TLS via ACME DNS-01
-  (supports wildcard certificates and hostnames behind Cloudflare Access).
-- `openbao-internal-pki`: internal service TLS signed by OpenBao `pki_int/sign/marin-internal`.
-- `openbao-postgres-client`: PostgreSQL mTLS client certificates signed by OpenBao
-  `pki_int/sign/postgres-client` (restricted to explicit non-superuser DB roles).
+Public TLS uses cluster-wide ACME DNS-01 `ClusterIssuer`s (`letsencrypt-dns01-prod` /
+`letsencrypt-dns01-staging`) backed by a VSO-synced Cloudflare DNS-01 API token.
+
+Internal TLS and PostgreSQL mTLS deliberately do NOT expose cluster-wide OpenBao PKI
+`ClusterIssuer`s. Instead, each namespace receives a dedicated namespace-scoped `Issuer`,
+ServiceAccount, and single-SA TokenRequest Role bound to a matching OpenBao Kubernetes
+auth role and PKI role, so a workload or `CertificateRequest` in one namespace cannot
+mint certificates for another namespace's DNS names or database roles.
 """
 
 from dataclasses import dataclass
@@ -21,17 +21,15 @@ import pulumi_kubernetes as k8s
 from openbao import OPENBAO_ACTIVE_SERVICE_URL  # pyrefly: ignore[missing-import]
 from substrate import (  # pyrefly: ignore[missing-import]
     CERT_MANAGER_NAMESPACE,
+    GRAFANA_NAMESPACE,
     PLANE_LABEL_KEY,
     PLANE_LABEL_VALUE,
 )
 
 CERT_MANAGER_CONTROLLER_SA = "cert-manager"
 CERT_MANAGER_DNS01_SA = "cert-manager-dns01"
-CERT_MANAGER_PKI_SA = "cert-manager-pki"
 CERT_MANAGER_DNS01_VAULT_AUTH = "cert-manager-dns01-auth"
 CERT_MANAGER_DNS01_VAULT_ROLE = "cert-manager-dns01"
-CERT_MANAGER_PKI_VAULT_ROLE = "cert-manager-pki"
-CERT_MANAGER_PKI_TOKEN_ROLE_NAME = "cert-manager-pki-token-request"
 
 CLOUDFLARE_DNS01_SECRET_NAME = "cloudflare-dns01-api-token"
 CLOUDFLARE_DNS01_VAULT_PATH = "cert-manager/cloudflare-dns"
@@ -43,28 +41,45 @@ LETSENCRYPT_STAGING_SERVER = "https://acme-staging-v02.api.letsencrypt.org/direc
 
 LETSENCRYPT_DNS01_PROD_ISSUER = "letsencrypt-dns01-prod"
 LETSENCRYPT_DNS01_STAGING_ISSUER = "letsencrypt-dns01-staging"
-OPENBAO_INTERNAL_PKI_ISSUER = "openbao-internal-pki"
-OPENBAO_POSTGRES_CLIENT_ISSUER = "openbao-postgres-client"
 
-OPENBAO_INTERNAL_PKI_SIGN_PATH = "pki_int/sign/marin-internal"
-OPENBAO_POSTGRES_CLIENT_SIGN_PATH = "pki_int/sign/postgres-client"
+OPENBAO_POSTGRES_CLIENT_ISSUER = "openbao-postgres-client"
+OPENBAO_POSTGRES_SERVER_ISSUER = "openbao-postgres-server"
+OPENBAO_POSTGRES_REPLICATION_ISSUER = "openbao-postgres-replication"
+
+GRAFANA_PKI_SERVICE_ACCOUNT = "cert-manager-pg-client"
+GRAFANA_PKI_VAULT_ROLE = "cert-manager-pg-grafana"
+GRAFANA_PKI_SIGN_PATH = "pki_pg_client/sign/grafana"
+
 OPENBAO_K8S_AUTH_MOUNT_PATH = "/v1/auth/kubernetes"
 OPENBAO_VAULT_AUDIENCE = "vault"
 
 
 @dataclass(frozen=True)
 class CertIssuersStackArgs:
-    """Arguments for deploying the control-plane cert-manager ClusterIssuers."""
+    """Arguments for deploying ACME DNS-01 ClusterIssuers and Grafana's OpenBao PKI Issuer."""
 
     acme_email: str = ACME_DEFAULT_EMAIL
     openbao_server: str = OPENBAO_ACTIVE_SERVICE_URL
     vso_dependency: pulumi.Resource | None = None
+    grafana_namespace_dependency: pulumi.Resource | None = None
 
     def __post_init__(self) -> None:
         if not self.acme_email or "@" not in self.acme_email:
             raise ValueError(f"acme_email must be a valid email address, got {self.acme_email!r}")
         if not self.openbao_server.startswith(("http://", "https://")):
             raise ValueError(f"openbao_server must be an http(s) URL, got {self.openbao_server!r}")
+
+
+@dataclass(frozen=True)
+class NamespacedOpenBaoIssuerSpec:
+    """Specification for a namespace-scoped OpenBao PKI `Issuer` and its TokenRequest RBAC."""
+
+    issuer_name: str
+    namespace: str
+    service_account: str
+    vault_role: str
+    pki_sign_path: str
+    token_role_name: str = "cert-manager-pki-token-request"
 
 
 def build_cert_manager_dns01_vault_auth_manifest() -> dict[str, Any]:
@@ -152,32 +167,30 @@ def build_acme_dns01_cluster_issuer_manifest(
     }
 
 
-def build_vault_pki_cluster_issuer_manifest(
+def build_namespaced_vault_pki_issuer_manifest(
+    spec: NamespacedOpenBaoIssuerSpec,
     *,
-    name: str,
-    pki_sign_path: str,
     server: str = OPENBAO_ACTIVE_SERVICE_URL,
-    role: str = CERT_MANAGER_PKI_VAULT_ROLE,
-    service_account: str = CERT_MANAGER_PKI_SA,
 ) -> dict[str, Any]:
-    """Build an OpenBao PKI `ClusterIssuer` using projected Kubernetes ServiceAccount tokens."""
+    """Build a namespace-scoped OpenBao PKI `Issuer` using projected SA tokens."""
     return {
         "apiVersion": "cert-manager.io/v1",
-        "kind": "ClusterIssuer",
+        "kind": "Issuer",
         "metadata": {
-            "name": name,
+            "name": spec.issuer_name,
+            "namespace": spec.namespace,
             "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
         },
         "spec": {
             "vault": {
                 "server": server,
-                "path": pki_sign_path,
+                "path": spec.pki_sign_path,
                 "auth": {
                     "kubernetes": {
                         "mountPath": OPENBAO_K8S_AUTH_MOUNT_PATH,
-                        "role": role,
+                        "role": spec.vault_role,
                         "serviceAccountRef": {
-                            "name": service_account,
+                            "name": spec.service_account,
                             "audiences": [OPENBAO_VAULT_AUDIENCE],
                         },
                     }
@@ -187,8 +200,96 @@ def build_vault_pki_cluster_issuer_manifest(
     }
 
 
+class NamespacedOpenBaoIssuer(pulumi.ComponentResource):
+    """Namespace-scoped OpenBao PKI `Issuer` with dedicated SA and single-SA TokenRequest RBAC."""
+
+    def __init__(
+        self,
+        name: str,
+        spec: NamespacedOpenBaoIssuerSpec,
+        *,
+        openbao_server: str = OPENBAO_ACTIVE_SERVICE_URL,
+        k8s_provider: pulumi.ProviderResource,
+        namespace_dependency: pulumi.Resource | None = None,
+        opts: pulumi.ResourceOptions | None = None,
+    ) -> None:
+        super().__init__("marin:control-plane:NamespacedOpenBaoIssuer", name, None, opts)
+
+        base_deps = [namespace_dependency] if namespace_dependency is not None else None
+
+        def child_opts(*, depends_on: list[pulumi.Resource] | None = None) -> pulumi.ResourceOptions:
+            return pulumi.ResourceOptions(
+                parent=self,
+                provider=k8s_provider,
+                depends_on=depends_on,
+            )
+
+        self.service_account = k8s.core.v1.ServiceAccount(
+            f"{name}-sa",
+            metadata=k8s.meta.v1.ObjectMetaArgs(
+                name=spec.service_account,
+                namespace=spec.namespace,
+                labels={PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            ),
+            automount_service_account_token=False,
+            opts=child_opts(depends_on=base_deps),
+        )
+
+        self.token_role = k8s.rbac.v1.Role(
+            f"{name}-token-role",
+            metadata=k8s.meta.v1.ObjectMetaArgs(
+                name=spec.token_role_name,
+                namespace=spec.namespace,
+                labels={PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            ),
+            rules=[
+                k8s.rbac.v1.PolicyRuleArgs(
+                    api_groups=[""],
+                    resources=["serviceaccounts/token"],
+                    resource_names=[spec.service_account],
+                    verbs=["create"],
+                )
+            ],
+            opts=child_opts(depends_on=[self.service_account]),
+        )
+
+        self.token_role_binding = k8s.rbac.v1.RoleBinding(
+            f"{name}-token-rolebinding",
+            metadata=k8s.meta.v1.ObjectMetaArgs(
+                name=spec.token_role_name,
+                namespace=spec.namespace,
+                labels={PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            ),
+            subjects=[
+                k8s.rbac.v1.SubjectArgs(
+                    kind="ServiceAccount",
+                    name=CERT_MANAGER_CONTROLLER_SA,
+                    namespace=CERT_MANAGER_NAMESPACE,
+                )
+            ],
+            role_ref=k8s.rbac.v1.RoleRefArgs(
+                api_group="rbac.authorization.k8s.io",
+                kind="Role",
+                name=spec.token_role_name,
+            ),
+            opts=child_opts(depends_on=[self.token_role]),
+        )
+
+        issuer_manifest = build_namespaced_vault_pki_issuer_manifest(spec, server=openbao_server)
+        self.issuer = k8s.apiextensions.CustomResource(
+            f"{name}-issuer",
+            api_version=issuer_manifest["apiVersion"],
+            kind=issuer_manifest["kind"],
+            metadata=issuer_manifest["metadata"],
+            spec=issuer_manifest["spec"],
+            opts=child_opts(depends_on=[self.token_role_binding]),
+        )
+
+        self.register_outputs({"issuerName": f"{spec.namespace}/{spec.issuer_name}"})
+
+
 class CertIssuersStack(pulumi.ComponentResource):
-    """Cloudflare DNS-01 ACME and OpenBao PKI ClusterIssuers for `cw-us-east-02a`."""
+    """Cloudflare DNS-01 ACME ClusterIssuers and control-plane namespace-scoped OpenBao PKI Issuers."""
 
     def __init__(
         self,
@@ -233,57 +334,6 @@ class CertIssuersStack(pulumi.ComponentResource):
             opts=child_opts(),
         )
 
-        self.pki_service_account = k8s.core.v1.ServiceAccount(
-            "cert-manager-pki-sa",
-            metadata=k8s.meta.v1.ObjectMetaArgs(
-                name=CERT_MANAGER_PKI_SA,
-                namespace=CERT_MANAGER_NAMESPACE,
-                labels={PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
-            ),
-            automount_service_account_token=False,
-            opts=child_opts(),
-        )
-
-        self.pki_token_role = k8s.rbac.v1.Role(
-            "cert-manager-pki-token-role",
-            metadata=k8s.meta.v1.ObjectMetaArgs(
-                name=CERT_MANAGER_PKI_TOKEN_ROLE_NAME,
-                namespace=CERT_MANAGER_NAMESPACE,
-                labels={PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
-            ),
-            rules=[
-                k8s.rbac.v1.PolicyRuleArgs(
-                    api_groups=[""],
-                    resources=["serviceaccounts/token"],
-                    resource_names=[CERT_MANAGER_PKI_SA],
-                    verbs=["create"],
-                )
-            ],
-            opts=child_opts(depends_on=[self.pki_service_account]),
-        )
-
-        self.pki_token_role_binding = k8s.rbac.v1.RoleBinding(
-            "cert-manager-pki-token-rolebinding",
-            metadata=k8s.meta.v1.ObjectMetaArgs(
-                name=CERT_MANAGER_PKI_TOKEN_ROLE_NAME,
-                namespace=CERT_MANAGER_NAMESPACE,
-                labels={PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
-            ),
-            subjects=[
-                k8s.rbac.v1.SubjectArgs(
-                    kind="ServiceAccount",
-                    name=CERT_MANAGER_CONTROLLER_SA,
-                    namespace=CERT_MANAGER_NAMESPACE,
-                )
-            ],
-            role_ref=k8s.rbac.v1.RoleRefArgs(
-                api_group="rbac.authorization.k8s.io",
-                kind="Role",
-                name=CERT_MANAGER_PKI_TOKEN_ROLE_NAME,
-            ),
-            opts=child_opts(depends_on=[self.pki_token_role]),
-        )
-
         vso_deps: list[pulumi.Resource] = [self.dns01_service_account]
         if args.vso_dependency is not None:
             vso_deps.append(args.vso_dependency)
@@ -300,61 +350,59 @@ class CertIssuersStack(pulumi.ComponentResource):
             depends_on=[self.dns01_vault_auth],
         )
 
-        issuer_specs: tuple[tuple[str, str, dict[str, Any], list[pulumi.Resource]], ...] = (
+        acme_specs: tuple[tuple[str, str, str, str], ...] = (
             (
                 "letsencrypt_dns01_prod",
                 "clusterissuer-letsencrypt-dns01-prod",
-                build_acme_dns01_cluster_issuer_manifest(
-                    name=LETSENCRYPT_DNS01_PROD_ISSUER,
-                    server=LETSENCRYPT_PROD_SERVER,
-                    email=args.acme_email,
-                ),
-                [self.cloudflare_dns01_secret],
+                LETSENCRYPT_DNS01_PROD_ISSUER,
+                LETSENCRYPT_PROD_SERVER,
             ),
             (
                 "letsencrypt_dns01_staging",
                 "clusterissuer-letsencrypt-dns01-staging",
-                build_acme_dns01_cluster_issuer_manifest(
-                    name=LETSENCRYPT_DNS01_STAGING_ISSUER,
-                    server=LETSENCRYPT_STAGING_SERVER,
-                    email=args.acme_email,
-                ),
-                [self.cloudflare_dns01_secret],
-            ),
-            (
-                "openbao_internal_pki",
-                "clusterissuer-openbao-internal-pki",
-                build_vault_pki_cluster_issuer_manifest(
-                    name=OPENBAO_INTERNAL_PKI_ISSUER,
-                    pki_sign_path=OPENBAO_INTERNAL_PKI_SIGN_PATH,
-                    server=args.openbao_server,
-                ),
-                [self.pki_token_role_binding],
-            ),
-            (
-                "openbao_postgres_client",
-                "clusterissuer-openbao-postgres-client",
-                build_vault_pki_cluster_issuer_manifest(
-                    name=OPENBAO_POSTGRES_CLIENT_ISSUER,
-                    pki_sign_path=OPENBAO_POSTGRES_CLIENT_SIGN_PATH,
-                    server=args.openbao_server,
-                ),
-                [self.pki_token_role_binding],
+                LETSENCRYPT_DNS01_STAGING_ISSUER,
+                LETSENCRYPT_STAGING_SERVER,
             ),
         )
-        created_issuers: dict[str, k8s.apiextensions.CustomResource] = {}
-        for attr_name, resource_name, manifest, deps in issuer_specs:
-            created_issuers[attr_name] = create_custom_resource(resource_name, manifest, depends_on=deps)
+        created_acme: dict[str, k8s.apiextensions.CustomResource] = {}
+        for attr_name, resource_name, issuer_name, server in acme_specs:
+            manifest = build_acme_dns01_cluster_issuer_manifest(
+                name=issuer_name,
+                server=server,
+                email=args.acme_email,
+            )
+            created_acme[attr_name] = create_custom_resource(
+                resource_name,
+                manifest,
+                depends_on=[self.cloudflare_dns01_secret],
+            )
 
-        self.letsencrypt_dns01_prod = created_issuers["letsencrypt_dns01_prod"]
-        self.letsencrypt_dns01_staging = created_issuers["letsencrypt_dns01_staging"]
-        self.openbao_internal_pki = created_issuers["openbao_internal_pki"]
-        self.openbao_postgres_client = created_issuers["openbao_postgres_client"]
+        self.letsencrypt_dns01_prod = created_acme["letsencrypt_dns01_prod"]
+        self.letsencrypt_dns01_staging = created_acme["letsencrypt_dns01_staging"]
+
+        self.grafana_postgres_issuer = NamespacedOpenBaoIssuer(
+            "grafana-postgres-client",
+            NamespacedOpenBaoIssuerSpec(
+                issuer_name=OPENBAO_POSTGRES_CLIENT_ISSUER,
+                namespace=GRAFANA_NAMESPACE,
+                service_account=GRAFANA_PKI_SERVICE_ACCOUNT,
+                vault_role=GRAFANA_PKI_VAULT_ROLE,
+                pki_sign_path=GRAFANA_PKI_SIGN_PATH,
+            ),
+            openbao_server=args.openbao_server,
+            k8s_provider=k8s_provider,
+            namespace_dependency=args.grafana_namespace_dependency,
+            opts=pulumi.ResourceOptions(parent=self),
+        )
 
         self.issuer_names: tuple[str, ...] = (
             LETSENCRYPT_DNS01_PROD_ISSUER,
             LETSENCRYPT_DNS01_STAGING_ISSUER,
-            OPENBAO_INTERNAL_PKI_ISSUER,
-            OPENBAO_POSTGRES_CLIENT_ISSUER,
         )
-        self.register_outputs({"certClusterIssuers": list(self.issuer_names)})
+        self.namespaced_issuer_names: tuple[str, ...] = (f"{GRAFANA_NAMESPACE}/{OPENBAO_POSTGRES_CLIENT_ISSUER}",)
+        self.register_outputs(
+            {
+                "certClusterIssuers": list(self.issuer_names),
+                "certNamespacedIssuers": list(self.namespaced_issuer_names),
+            }
+        )

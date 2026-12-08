@@ -14,7 +14,7 @@ path "pki_int/*" {
   capabilities = ["create", "read", "update", "delete", "list"]
 }
 
-path "identity/*" {
+path "pki_pg_client/*" {
   capabilities = ["create", "read", "update", "delete", "list"]
 }
 
