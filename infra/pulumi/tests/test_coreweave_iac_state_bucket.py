@@ -194,7 +194,7 @@ def test_iac_state_bucket_component_creates_protected_versioned_bucket_and_polic
         component = CoreweaveIacStateBucket("iac-state", coreweave_provider=provider)
 
         def _assert_all(values: list[Any]) -> None:
-            bucket_name, policy_doc = values
+            bucket_name, _versioning_id, policy_doc = values
             assert bucket_name == IAC_STATE_BUCKET
 
             by_type = {r.typ: r for r in mocks.resources}
@@ -214,6 +214,8 @@ def test_iac_state_bucket_component_creates_protected_versioned_bucket_and_polic
                 assert opts.protect is True
                 assert opts.retain_on_delete is True
 
-        return pulumi.Output.all(component.bucket.name, component.policy.policy).apply(_assert_all)
+        return pulumi.Output.all(component.bucket.name, component.versioning.id, component.policy.policy).apply(
+            _assert_all
+        )
 
     _run()
