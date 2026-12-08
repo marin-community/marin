@@ -9,6 +9,7 @@ job_name="${1:?usage: validate_snowball_h100.sh JOB_NAME}"
 # Exact scoring/AD comparisons require deterministic GPU reductions.
 uv run iris --cluster=marin job run \
   --no-wait \
+  --tracking-category ci-testing \
   --enable-extra-resources \
   --target-cluster cw-us-east-02a \
   --gpu H100x1 \

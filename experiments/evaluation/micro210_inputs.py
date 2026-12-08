@@ -12,7 +12,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import tomli_w
 from rolloutengine.models import TaskRolloutSpec
-from taskcompendium.models import TaskResource, TaskSpec
+from shellbox.image import TaskResource
+from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
 from experiments.evaluation.judge_config import JudgeConfig
@@ -89,7 +90,7 @@ def rebind_judge_inputs(source: str, destination: str, judge: JudgeConfig) -> No
     table = pq.read_table(source)
     rows = []
     for row in table.to_pylist():
-        rollout = TaskRolloutSpec.model_validate_json(row["task_rollout_spec"])
+        rollout = TaskRolloutSpec.from_artifact(row["task_rollout_spec"])
         task = task_with_judge(rollout.task, judge)
         rollout = rollout.model_copy(update={"task": task})
         rows.append({**row, "task_spec": task.model_dump_json(), "task_rollout_spec": rollout.model_dump_json()})

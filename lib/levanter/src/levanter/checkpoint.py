@@ -620,9 +620,8 @@ class Checkpointer:
         my_save_permanent_ckpt = force or requested_retention == CheckpointRetention.PERMANENT
 
         if not force:
-            current_every = self._get_current_step_save_interval(step)
             last_save_time = self._dt_now_injection() - self._last_save_time
-            if current_every is not None and step % current_every == 0:
+            if self._is_permanent_save_step(step):
                 my_should_save = True
                 my_save_permanent_ckpt = True
             elif requested_retention is None and self.save_interval and last_save_time >= self.save_interval:
@@ -643,33 +642,74 @@ class Checkpointer:
                 logger.info(f"Saving temporary checkpoint at step {step}.")
 
         if should_save:
-            destination = f"step-{step}"
-
-            # Route temporary checkpoints to temporary_base_path when configured
-            if not save_permanent_ckpt and self.temporary_base_path is not None:
-                save_base_path = self.temporary_base_path
-            else:
-                save_base_path = self.base_path
-
-            checkpoint_path = os.path.join(save_base_path, destination)
-
-            def callback():
-                if jax.process_index() == 0:
-                    if not save_permanent_ckpt:
-                        self._record_temporary_checkpoint(checkpoint_path)
-                        self._prune_temporary_checkpoints(self.keep_last_temporary_checkpoints)
-                    else:
-                        self._prune_temporary_checkpoints(0)
-
-            self.save_checkpoint(
+            save_base_path = (
+                self.temporary_base_path
+                if not save_permanent_ckpt and self.temporary_base_path is not None
+                else self.base_path
+            )
+            self._save_step(
                 tree=tree,
                 step=step,
-                destination=destination,
-                commit_callback=callback,
+                base_path=save_base_path,
                 is_temporary=not save_permanent_ckpt,
-                base_path_override=save_base_path,
                 metadata=metadata_provider.checkpoint_metadata() if metadata_provider is not None else None,
             )
+
+    def _save_step(
+        self,
+        *,
+        tree: PyTree,
+        step: int,
+        base_path: str,
+        is_temporary: bool,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        destination = f"step-{step}"
+        checkpoint_path = os.path.join(base_path, destination)
+
+        def update_retention():
+            if is_temporary:
+                self._record_temporary_checkpoint(checkpoint_path)
+                self._prune_temporary_checkpoints(self.keep_last_temporary_checkpoints)
+            else:
+                self._prune_temporary_checkpoints(0)
+
+        self.save_checkpoint(
+            tree=tree,
+            step=step,
+            destination=destination,
+            commit_callback=update_retention,
+            is_temporary=is_temporary,
+            base_path_override=base_path,
+            metadata=metadata,
+        )
+
+    def save_preemption_checkpoint(self, *, tree: PyTree, step: int) -> None:
+        """Commit a recovery checkpoint under the caller's rolling root."""
+        rolling_root = self.temporary_base_path
+        if (
+            rolling_root is None
+            or StoragePath(rolling_root) == StoragePath(self.base_path)
+            or self.keep_last_temporary_checkpoints == 0
+            or self._is_permanent_save_step(step)
+        ):
+            # A rolling save at a permanent milestone would let the retry skip that milestone.
+            return
+
+        self._manager.wait_until_finished()
+        if self._last_save_step == step:
+            return
+
+        already_committed = False
+        if jax.process_index() == 0:
+            for root in (self.base_path, rolling_root):
+                path = prefix_join(root, f"step-{step}/{CHECKPOINT_METADATA_FILENAME}")
+                if StoragePath(path).exists():
+                    already_committed = True
+                    break
+        if not broadcast_one_to_all(jnp.array(already_committed)):
+            self._save_step(tree=tree, step=step, base_path=rolling_root, is_temporary=True)
+            self._manager.wait_until_finished()
 
     def _promote_temporary_checkpoint(self, step: int) -> None:
         self._manager.wait_until_finished()
@@ -747,6 +787,10 @@ class Checkpointer:
                 retained.append(record)
 
         self._temporary_checkpoints = sorted(retained, key=_temporary_checkpoint_sort_key)
+
+    def _is_permanent_save_step(self, step: int) -> bool:
+        interval = self._get_current_step_save_interval(step)
+        return interval is not None and step % interval == 0
 
     def _get_current_step_save_interval(self, step):
         # binary search for the correct interval
