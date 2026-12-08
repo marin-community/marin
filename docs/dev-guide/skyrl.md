@@ -283,8 +283,6 @@ uv lock --project vendor/skyrl --check
 
 `Marin - SkyRL CPU Nightly` runs CatCount
 learning and checkpoint/resume gates at 06:00 UTC using the nested lock.
-The GPU nightly workflow (`marin-skyrl-nightly.yaml`) was removed after retiring
-the legacy `hai-gcp-models` GCP authentication setup.
 
 ## Grug training communication
 
