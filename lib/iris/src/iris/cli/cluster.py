@@ -35,7 +35,6 @@ from iris.cli.build import (
     _image_repository,
     _versioned_tag,
     build_image,
-    find_marin_root,
     get_git_provenance,
 )
 from iris.cli.connect import IRIS_CLUSTER_CONFIG_DIRS, require_controller_url, rpc_client_for_ctx
@@ -199,8 +198,8 @@ def _build_and_push_image(
 ) -> None:
     """Build and push a single image to GHCR, parsing org/name/version from the tag.
 
-    The task image uses the ``task`` target in the unified Dockerfile and needs the
-    marin repo root as build context; other targets default to the iris root.
+    All targets build from a clean git checkout of the marin repo root using the
+    unified Dockerfile.
     """
     ghcr_parsed = _parse_ghcr_tag(image_tag)
     if not ghcr_parsed:
@@ -208,7 +207,6 @@ def _build_and_push_image(
 
     org, image_name, version = ghcr_parsed
     local_tag = f"{image_name}:{version}"
-    context = str(find_marin_root()) if image_type == "task" else None
     click.echo(f"Building {image_type} image: {local_tag}")
     click.echo(f"  Registry: ghcr.io/{org}")
     click.echo()
@@ -216,7 +214,7 @@ def _build_and_push_image(
         image_type=image_type,
         tag=local_tag,
         push=True,
-        context=context,
+        context=None,
         platform=platform,
         provenance=provenance,
         ghcr_org=org,

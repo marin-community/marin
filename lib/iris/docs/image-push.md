@@ -76,8 +76,18 @@ In CI (GitHub Actions), use the automatic `GITHUB_TOKEN` secret instead — see
 
 ## Secret scanning
 
-GHCR images are public. `lib/iris/Dockerfile.dockerignore` admits only the paths
-the Dockerfile copies, and drops hidden files and credential-shaped files such as
+GHCR images are public. Iris image builds (`iris build`, `iris cluster start`,
+`iris cluster controller restart`, and `iris cluster worker-restart`) export a
+clean `HEAD` checkout via `git archive` into a temporary directory rather than
+sending the developer's live working tree as the Docker build context, so
+untracked files inside `config/`, `lib/rigging/`, or `lib/iris/config/` cannot
+enter the image. Protobuf regeneration runs inside that temporary checkout
+without modifying the working tree. Publishing (`--push` and cluster deploy
+commands) rejects uncommitted tracked changes and cannot be combined with
+`--context`.
+
+In addition, `lib/iris/Dockerfile.dockerignore` admits only the paths the
+Dockerfile copies, and drops hidden files and credential-shaped files such as
 `*.pem` and `*credentials*.json` within them.
 
 The Iris and Finelog publishing paths run Trivy's secret scanner
