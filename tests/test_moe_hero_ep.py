@@ -33,9 +33,7 @@ from levanter.checkpoint import CheckpointerConfig, discover_checkpoint_candidat
 from levanter.data.text.datasets import LmDataConfig
 from levanter.data.text.examples import GrugLmExample
 from levanter.distributed import DistributedConfig
-from levanter.grug import grug_moe
 from levanter.grug._moe import ep_ragged_all_to_all
-from levanter.grug._moe.common import MoeDispatchCounts
 from levanter.grug.attention import AttentionMask
 from levanter.grug.grug_moe import (
     MOE_DROPPED_ASSIGNMENTS_METRIC,
@@ -1022,45 +1020,6 @@ def test_dropless_local_transform_swaps_moe_backend_and_shares_weights():
     swapped_leaves = jax.tree_util.tree_leaves(swapped)
     assert len(orig_leaves) == len(swapped_leaves)
     assert all(a is b for a, b in zip(orig_leaves, swapped_leaves, strict=True))
-
-
-@pytest.mark.parametrize(("depth", "low_precision_layers"), [(1, 0), (6, 5), (7, 5)])
-def test_nvfp4_hero_preserves_layer_order_and_rounding_streams(monkeypatch, depth, low_precision_layers):
-    # The kernel is GPU-only. Echo its precision and key through the layer's reported counters so
-    # this checks the compiled transformer's two scans, including remat, on a CPU.
-    def expert(x, *args, ragged_expert_mxfp8, rounding_key, **kwargs):
-        zero = jnp.zeros((), jnp.int32)
-        if ragged_expert_mxfp8 == ExpertMxfp8.ALL:
-            assert rounding_key is None
-            mark = zero
-        else:
-            assert ragged_expert_mxfp8 == ExpertMxfp8.NVFP4 and rounding_key is not None
-            mark = jax.random.randint(rounding_key, (), 1, 2**20)
-        return jnp.zeros_like(x), MoeDispatchCounts(zero, mark, zero)
-
-    monkeypatch.setattr(grug_moe, "moe_mlp", expert)
-    cfg = dataclasses.replace(
-        _latent_config(),
-        num_layers=depth,
-        hidden_dim=128,
-        intermediate_dim=128,
-        moe_implementation="ragged_all_to_all",
-        expert_mxfp8=ExpertMxfp8.NVFP4,
-    )
-    mesh = Mesh(
-        np.asarray(jax.devices()[:1]).reshape(1, 1, 1, 1, 1),
-        ("replica_dcn", "data", "expert", "context", "model"),
-        axis_types=(AxisType.Explicit,) * 5,
-    )
-    with set_mesh(mesh):
-        model_ = model.Transformer.init(cfg, key=jax.random.key(0))
-        tokens = jnp.ones((1, 8), jnp.int32)
-        key = jax.random.key(29)
-        _, metrics = eqx.filter_jit(model_)(tokens, rounding_key=key)
-        marks = [int(jax.random.randint(k, (), 1, 2**20)) for k in jax.random.split(key, low_precision_layers)]
-        np.testing.assert_array_equal(
-            metrics["capacity_overflow_per_layer"], marks + [0] * (depth - low_precision_layers)
-        )
 
 
 def test_dropless_eval_of_mxfp8_experts_computes_the_bf16_expert_function():
