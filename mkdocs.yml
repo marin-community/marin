@@ -79,6 +79,7 @@ nav:
   - Explanations:
       - The Language Modeling Pipeline: explanations/lm-pipeline.md
       - Evaluation: explanations/evaluation.md
+      - Eval Policy: explanations/eval-policy.md
       - Experiments: explanations/experiments.md
       - Lazy artifacts: explanations/lazy-artifacts.md
       - Guidelines: explanations/guidelines.md

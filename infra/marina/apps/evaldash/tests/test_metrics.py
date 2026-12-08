@@ -22,6 +22,14 @@ from evalrecords.eval_policy import EVALCHEMY_COMMIT
 from evalrecords.eval_policy_sources import POLICY_SOURCE_DIGESTS, SEPTEMBER_16_VERSION, SEPTEMBER_24_VERSION
 from evalrecords.eval_stats import Completeness, MissingPolicy
 from evalrecords.model_identity import model_config_digest
+from evalrecords.policy_release import (
+    PolicyEvalSpec,
+    PolicyFormatSpec,
+    PolicyRelease,
+    ReleaseAdmission,
+    ReleasedRun,
+    strip_agent_budgets,
+)
 from evalrecords.records import (
     BenchmarkMetadataRef,
     BenchmarkMetricRef,
@@ -41,12 +49,16 @@ from evalrecords.records import (
     ModelRef,
     ModelResourceConfig,
     ModelServeConfig,
+    PromptFormat,
     Provenance,
     ResolvedEvaluationSelection,
     RunStatus,
+    ServingParams,
     TaskCoverage,
     TaskMachineSettings,
+    evaluation_identity,
 )
+from rigging.filesystem.step_status import STATUS_SUCCESS
 from starlette.testclient import TestClient
 
 ITEMS = 1000
@@ -1219,3 +1231,217 @@ def test_historical_harbor_and_curated_agent_scores_share_a_family_and_the_rewar
         "tb2": ("reward", 0.3),
         column: ("reward", 0.4),
     }
+
+
+RELEASE_COMMIT = "c" * 40
+RELEASE_RUNTIME = "taskspec:test-rev"
+
+
+def _curated_policy_run(
+    model: str,
+    eval_name: str,
+    version: str,
+    value: float,
+    *,
+    commit: str = RELEASE_COMMIT,
+    git_dirty: bool = False,
+    source_limit: int | None = None,
+    served_window: int | None = 73_728,
+    n_undecided: int = 0,
+    step_status: str | None = STATUS_SUCCESS,
+) -> EvalRunRecord:
+    base = _record(model, eval_name, version, "2026-11-28T00:00:00+00:00", value)
+    run_id = base.run_id
+    curated = CuratedRef(
+        datasets=(f"{eval_name}@1",),
+        settings=CuratedSettings(source_limit=source_limit),
+        selection=ResolvedEvaluationSelection(benchmark=eval_name, protocol="default"),
+    )
+    model_cfg = _model_config(name=model, location=f"org/{model}", revision="a" * 40, max_model_len=73_728)
+    return base.model_copy(
+        update={
+            "model": base.model.model_copy(update={"config": model_cfg, "source_config": model_cfg}),
+            "results_path": f"s3://records/{run_id}/results",
+            "step_status": step_status,
+            "serving": ServingParams(max_model_len=served_window, effective=served_window is not None),
+            "evaluation": base.evaluation.model_copy(
+                update={"mechanism": "curated", "evalchemy": None, "curated": curated}
+            ),
+            "coverage": {
+                eval_name: TaskCoverage(n_benchmark=ITEMS, n_attempted=ITEMS, n_scored=ITEMS, n_undecided=n_undecided)
+            },
+            "provenance": Provenance(
+                git_sha=commit, git_dirty=git_dirty, eval_runtime=RELEASE_RUNTIME, launch_host="host"
+            ),
+        }
+    )
+
+
+def _eval_spec(record: EvalRunRecord) -> PolicyEvalSpec:
+    fmt_spec = PolicyFormatSpec(identity=strip_agent_budgets(evaluation_identity(record.evaluation)))
+    return PolicyEvalSpec(
+        eval_runtime=RELEASE_RUNTIME,
+        formats={PromptFormat.CHAT.value: fmt_spec, PromptFormat.COMPLETION.value: fmt_spec},
+    )
+
+
+def _pin(record: EvalRunRecord, value: float, *, carried_from: str | None = None) -> ReleasedRun:
+    eval_name = record.evaluation.name
+    return ReleasedRun(
+        model=record.model.name,
+        evaluation=eval_name,
+        run_id=record.run_id,
+        records_prefix="s3://records",
+        inputs_digest="1" * 32,
+        commit=record.provenance.git_sha,
+        record_sha256="0" * 64,
+        archive_version="1",
+        scores={eval_name: {"acc,none": value, "acc_stderr,none": 0.01, "sample_len": float(ITEMS)}},
+        carried_from=carried_from,
+    )
+
+
+def test_released_cohort_admits_pinned_runs_and_verifies_post_release_checkpoints_directly():
+    version = "marin-2026-12-01"
+    pinned = _curated_policy_run("baseline", "mmlu", version, 0.5)
+    checkpoint = _curated_policy_run("checkpoint", "mmlu", version, 0.6)
+    smoke = _curated_policy_run("smoke", "mmlu", version, 0.7, source_limit=20)
+    elsewhere = _curated_policy_run("elsewhere", "mmlu", version, 0.8, commit="d" * 40)
+    dirty = _curated_policy_run("dirty", "mmlu", version, 0.9, git_dirty=True)
+    undecided = _curated_policy_run("undecided", "mmlu", version, 0.4, n_undecided=5)
+    unpinned_baseline = _curated_policy_run("baseline", "mmlu", version, 0.95).model_copy(
+        update={"run_id": "baseline-rerun-a2", "results_path": "s3://records/baseline-rerun-a2/results"}
+    )
+
+    release = PolicyRelease(
+        version=version,
+        commit=RELEASE_COMMIT,
+        baselines=("baseline",),
+        evaluations={"mmlu": _eval_spec(checkpoint)},
+        runs=(_pin(pinned, 0.55),),
+    )
+    store = MemoryRecordStore()
+    store.refresh(
+        [pinned, checkpoint, smoke, elsewhere, dirty, undecided, unpinned_baseline],
+        ReleaseAdmission(releases={version: release}),
+    )
+    panel = store.panel(panel_request(cohort=version), None, include_archived=True)
+
+    assert {row["model"]: row["cells"]["mmlu [default]"]["value"] for row in panel["rows"]} == {
+        "baseline": 0.55,
+        "checkpoint": 0.6,
+    }
+    reasons = {item["run_id"]: item["reasons"] for item in panel["policy_rejections"]}
+    assert reasons.keys() == {smoke.run_id, elsewhere.run_id, dirty.run_id, undecided.run_id, unpinned_baseline.run_id}
+    assert all(reasons.values())
+    assert version in store.meta()["verified_cohorts"]
+
+    # Curated panel filter keeps rejections keyed by comparison column ("mmlu [default]").
+    filtered = store.panel(panel_request(cohort=version, benchmarks=("mmlu [default]",)), None, include_archived=True)
+    assert {item["run_id"] for item in filtered["policy_rejections"]} == reasons.keys()
+    assert {item["benchmark"] for item in filtered["policy_rejections"]} == {"mmlu [default]"}
+
+    # Archived-model filtering preserves release admission on the derived ScoredRecords view.
+    store.set_model_archived("checkpoint", True, "test")
+    without_checkpoint = store.panel(panel_request(cohort=version), None, include_archived=False)
+    assert {row["model"]: row["cells"]["mmlu [default]"]["value"] for row in without_checkpoint["rows"]} == {
+        "baseline": 0.55
+    }
+    assert store.comparison_models(panel_request(cohort=version))["models"] == ["baseline", "checkpoint"]
+    compared = store.comparison(panel_request(cohort=version), ("baseline", "checkpoint"))
+    assert compared["models"] == ["baseline", "checkpoint"]
+    detail = store.model_detail("baseline", panel_request(cohort=version))
+    assert detail is not None
+    pinned_run = next(run for run in detail["runs"] if run["run_id"] == pinned.run_id)
+    assert pinned_run["headline"]["value"] == 0.55
+
+    # Launch member headlines and /runs/{run_id} also serve the pinned manifest score (0.55 vs raw 0.50).
+    config = evaldash_app.EvaldashConfig.from_env({"EVALDASH_STORE": "local", "RECORDS_PREFIXES": " "})
+    api = evaldash_app.build_api(store, evaldash_app.NullClusterGateway(), config)
+    with TestClient(api.app) as client:
+        run_detail = client.get(f"/runs/{pinned.run_id}").json()
+    assert run_detail["headline"]["value"] == 0.55
+    launches = store.launches_with_members(evaldash_app.CatalogFilters(), limit=20)
+    member = next(m for launch in launches for m in launch["evals"] if m["run_id"] == pinned.run_id)
+    assert member["headline"] is not None
+    assert member["headline"]["value"] == 0.55
+
+
+def test_patch_cohort_overlays_carried_runs_without_mutating_base_cohort():
+    base, patch = "marin-2026-12-01", "marin-2026-12-08"
+    carried = _curated_policy_run("baseline", "mmlu", base, 0.5)
+    rerun = _curated_policy_run("baseline", "gsm8k", patch, 0.7, commit="e" * 40)
+    admission = ReleaseAdmission(
+        releases={
+            base: PolicyRelease(
+                version=base,
+                commit=RELEASE_COMMIT,
+                baselines=("baseline",),
+                evaluations={"mmlu": _eval_spec(carried)},
+                runs=(_pin(carried, 0.5),),
+            ),
+            patch: PolicyRelease(
+                version=patch,
+                commit="e" * 40,
+                base=base,
+                baselines=("baseline",),
+                evaluations={"mmlu": _eval_spec(carried), "gsm8k": _eval_spec(rerun)},
+                runs=(_pin(carried, 0.5, carried_from=base), _pin(rerun, 0.7)),
+            ),
+        }
+    )
+    store = MemoryRecordStore()
+    store.refresh([carried, rerun], admission)
+
+    patched = store.panel(panel_request(cohort=patch), None, include_archived=True)
+    assert set(patched["rows"][0]["cells"]) == {"mmlu [default]", "gsm8k [default]"}
+    original = store.panel(panel_request(cohort=base), None, include_archived=True)
+    assert set(original["rows"][0]["cells"]) == {"mmlu [default]"}
+
+    # Model detail lists both base and patch cohorts even when a baseline only has carried runs in the patch.
+    only_carried_patch = "marin-2026-12-15"
+    carried_only_admission = ReleaseAdmission(
+        releases={
+            base: admission.releases[base],
+            only_carried_patch: PolicyRelease(
+                version=only_carried_patch,
+                commit="f" * 40,
+                base=base,
+                baselines=("baseline",),
+                evaluations={"mmlu": _eval_spec(carried)},
+                runs=(_pin(carried, 0.52, carried_from=base),),
+            ),
+        }
+    )
+    store.refresh([carried], carried_only_admission)
+    detail = store.model_detail("baseline", panel_request(cohort=only_carried_patch))
+    assert detail is not None
+    assert {cohort["version"] for cohort in detail["cohorts"]} == {base, only_carried_patch}
+    assert detail["runs"][0]["version"] == only_carried_patch
+    assert detail["runs"][0]["headline"]["value"] == 0.52
+    catalog_page = store.catalog_models("", only_carried_patch, include_archived=True, offset=0, limit=24)
+    assert [row["model"] for row in catalog_page.rows] == ["baseline"]
+
+
+def test_unreleased_policy_run_keeps_headlines_consistently_across_views():
+    unreleased = _curated_policy_run("candidate", "mmlu", "marin-2026-12-99", 0.65)
+    store = MemoryRecordStore()
+    store.refresh([unreleased])
+
+    panel = store.panel(panel_request(cohort="marin-2026-12-99"), None, include_archived=True)
+    assert panel["rows"][0]["cells"]["mmlu [default]"]["value"] == 0.65
+
+    detail = store.model_detail("candidate", panel_request(cohort="marin-2026-12-99"))
+    assert detail is not None
+    assert detail["runs"][0]["headline"]["value"] == 0.65
+
+    launches = store.launches_with_members(evaldash_app.CatalogFilters(), limit=20)
+    launch_headline = launches[0]["evals"][0]["headline"]
+    assert launch_headline is not None
+    assert launch_headline["value"] == 0.65
+
+    config = evaldash_app.EvaldashConfig.from_env({"EVALDASH_STORE": "local", "RECORDS_PREFIXES": " "})
+    api = evaldash_app.build_api(store, evaldash_app.NullClusterGateway(), config)
+    with TestClient(api.app) as client:
+        run_detail = client.get(f"/runs/{unreleased.run_id}").json()
+    assert run_detail["headline"]["value"] == 0.65
