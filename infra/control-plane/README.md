@@ -11,13 +11,16 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      labeled `marin.oa.dev/control-plane=true` and `cks.coreweave.cloud/system-critical=true`,
      tainted `marin.oa.dev/control-plane=true:NoSchedule`, and intentionally omitting
      `iris.kueue=true` so Kueue/Iris GPU and CPU task pods never land on control-plane nodes.
-   - Isolated namespaces (`openbao`, `iris-hub`, `finelog-hub`, `loom`) labeled
+   - Isolated namespaces (`openbao`, `iris-hub`, `finelog-hub`, `loom`, `grafana`) labeled
      `marin.oa.dev/plane=control-plane`.
    - Default-deny + minimal allow `NetworkPolicy` manifests in each control-plane namespace:
-     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `traefik`, and `openbao`;
-       TCP 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is blocked.
-     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, and `iris-hub`.
-     - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, and `finelog-hub`.
+     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `traefik`, and
+       `openbao`; TCP 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is blocked.
+     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
+     - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
+     - `grafana`: TCP 8080 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
+       `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`, and public HTTPS (443 excluding
+       RFC1918 and link-local ranges).
      - `loom`: TCP 7878 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
        public internet (`0.0.0.0/0` excluding RFC1918 `10.0.0.0/8`, `172.16.0.0/12`,
        `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, and `iris-hub:10000`,
@@ -41,15 +44,24 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      (`orgId: "208261"`, `oidcToken`, `durationSeconds` -> `accessKeyId`, `secretKey`, `expiry`).
      CoreWeave Organization Access Policies match principal
      `role/https://openbao.oa.dev/v1/identity/oidc:*` with `cwobject:CreateAccessKeyOIDC` on `*`.
-3. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
+3. **Iris Hub Controller (`iris_hub.py`)**
+   - `iris-hub-controller` ServiceAccount, VSO `VaultAuth` (`iris-hub-auth`), and `VaultStaticSecret`s
+     syncing `iris/hub/signing-key`, `shared/principal-directory`, and `iris/hub/storage-credentials`.
+   - Protected `iris-hub-state` PVC (`protect=True`), `iris-hub-config` ConfigMap rendered from
+     `lib/iris/config/marin.yaml`, Traefik `iris-hub-cloudflare-only` IP allowlist Middleware,
+     control-plane-pinned `iris-hub-controller` Deployment, `iris-hub-controller-svc` Service
+     (port 10000), and Traefik + cert-manager Ingress (`iris.oa.dev`).
+4. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
    - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
      explicit allowlist) and Service Token policy (`iris-grafana`, `iris-loom`, `iris-ci`).
      Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)
      behind a Traefik Cloudflare IP allowlist (no Cloudflare Tunnel).
+   - `grafana.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
+     explicit allowlist).
    - `openbao.oa.dev` self-hosted Access application (4h session): explicit operator emails only.
    - Control-plane DNS CNAME records (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`,
-     `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`) until cutover is
-     explicitly approved.
+     `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`), and `grafana.oa.dev`
+     is independently gated by `enableGrafanaCutover: false` until explicit cutover.
 
 ## Prerequisites & CoreWeave S3 State Backend
 

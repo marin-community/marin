@@ -3,19 +3,38 @@
 
 """Contract tests for the CoreWeave control-plane, OpenBao, and Cloudflare Access stack."""
 
+import json
 import re
 from pathlib import Path
 from typing import Any
 
 import pulumi
+import pulumi_kubernetes as k8s
 import pytest
 from cloudflare_access import (  # pyrefly: ignore[missing-import]
+    GRAFANA_PUBLIC_HOST,
     IRIS_PUBLIC_HOST,
     IRIS_SERVICE_TOKENS,
     OPENBAO_OIDC_WELL_KNOWN_PATHS,
     OPENBAO_PUBLIC_HOST,
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
+)
+from iris_hub import (  # pyrefly: ignore[missing-import]
+    IRIS_HUB_CLOUDFLARE_MIDDLEWARE_NAME,
+    IRIS_HUB_CONFIGMAP_NAME,
+    IRIS_HUB_DEPLOYMENT_NAME,
+    IRIS_HUB_INGRESS_NAME,
+    IRIS_HUB_SERVICE_ACCOUNT,
+    IRIS_HUB_SERVICE_NAME,
+    IRIS_HUB_STATE_PVC_NAME,
+    IRIS_HUB_STATIC_SECRETS,
+    IRIS_HUB_TLS_SECRET_NAME,
+    IRIS_HUB_VAULT_AUTH_NAME,
+    IRIS_HUB_VAULT_ROLE,
+    IrisHubStack,
+    IrisHubStackArgs,
+    serialize_iris_hub_config,
 )
 from openbao import (  # pyrefly: ignore[missing-import]
     OPENBAO_ACTIVE_SERVICE_URL,
@@ -38,6 +57,7 @@ from substrate import (  # pyrefly: ignore[missing-import]
     FINELOG_HUB_PORT,
     GRAFANA_NAMESPACE,
     GRAFANA_PORT,
+    HTTPS_PORT,
     IRIS_HUB_NAMESPACE,
     IRIS_HUB_PORT,
     K8S_NAMESPACE_NAME_LABEL,
@@ -167,7 +187,7 @@ def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
 
     iris_hub_sources = _allowed_ingress_sources_by_port(policies[IRIS_HUB_NAMESPACE])
     assert iris_hub_sources == {
-        IRIS_HUB_PORT: {"traefik", "loom", "iris-hub"},
+        IRIS_HUB_PORT: {"traefik", "loom", "iris-hub", "grafana"},
         ACME_HTTP01_SOLVER_PORT: {"traefik"},
     }
     assert "iris" not in iris_hub_sources[IRIS_HUB_PORT]
@@ -179,12 +199,41 @@ def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
     }
     assert "iris" not in finelog_hub_sources[FINELOG_HUB_PORT]
 
-    grafana_sources = _allowed_ingress_sources_by_port(policies[GRAFANA_NAMESPACE])
+    grafana_policies = policies[GRAFANA_NAMESPACE]
+    grafana_deny = next(p for p in grafana_policies if p["metadata"]["name"] == "grafana-default-deny")
+    assert set(grafana_deny["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+    assert grafana_deny["spec"]["egress"] == []
+
+    grafana_sources = _allowed_ingress_sources_by_port(grafana_policies)
     assert grafana_sources == {
         GRAFANA_PORT: {"traefik"},
         ACME_HTTP01_SOLVER_PORT: {"traefik"},
     }
     assert "iris" not in grafana_sources[GRAFANA_PORT]
+
+    grafana_egress = next(p for p in grafana_policies if p["metadata"]["name"] == "grafana-allow-egress")
+    egress_rules = grafana_egress["spec"]["egress"]
+    ns_egress_ports: dict[str, set[tuple[str, int]]] = {}
+    for rule in egress_rules:
+        for peer in rule.get("to", []):
+            if "namespaceSelector" in peer:
+                target_ns = peer["namespaceSelector"]["matchLabels"][K8S_NAMESPACE_NAME_LABEL]
+                for port in rule.get("ports", []):
+                    ns_egress_ports.setdefault(target_ns, set()).add((port["protocol"], port["port"]))
+
+    assert ns_egress_ports["kube-system"] == {("UDP", DNS_PORT), ("TCP", DNS_PORT)}
+    assert ns_egress_ports[OPENBAO_NAMESPACE] == {("TCP", OPENBAO_API_PORT)}
+    assert ns_egress_ports[IRIS_HUB_NAMESPACE] == {("TCP", IRIS_HUB_PORT)}
+    assert ns_egress_ports[FINELOG_HUB_NAMESPACE] == {("TCP", FINELOG_HUB_PORT)}
+    assert "iris" not in ns_egress_ports
+
+    https_rules = [rule for rule in egress_rules if any("ipBlock" in peer for peer in rule.get("to", []))]
+    assert len(https_rules) == 1
+    assert https_rules[0]["ports"] == [{"protocol": "TCP", "port": HTTPS_PORT}]
+    https_block = https_rules[0]["to"][0]["ipBlock"]
+    assert https_block["cidr"] == "0.0.0.0/0"
+    for rfc1918 in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
+        assert rfc1918 in https_block["except"]
 
 
 def test_loom_network_policy_restricts_ingress_and_blocks_rfc1918_and_iris_egress() -> None:
@@ -270,6 +319,7 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     vso_values = build_vso_helm_values()
     assert vso_values["controller"]["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
     assert vso_values["defaultVaultConnection"]["enabled"] is False
+    assert GRAFANA_NAMESPACE in vso_values["defaultAuthMethod"]["allowedNamespaces"]
 
     vault_conn = build_default_vault_connection_manifest()
     assert vault_conn["apiVersion"] == "secrets.hashicorp.com/v1beta1"
@@ -299,9 +349,20 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     assert "s3://marin-na/openbao-snapshots/" in upload_container["command"][2]
 
 
-@pytest.mark.parametrize("enable_dns_cutover", [False, True])
+@pytest.mark.parametrize(
+    ("enable_dns_cutover", "enable_grafana_cutover"),
+    [
+        (False, False),
+        (True, False),
+        (False, True),
+        (True, True),
+    ],
+)
 @pulumi.runtime.test
-def test_cloudflare_access_gating_and_policy_isolation(enable_dns_cutover: bool) -> pulumi.Output[None]:
+def test_cloudflare_access_gating_and_policy_isolation(
+    enable_dns_cutover: bool,
+    enable_grafana_cutover: bool,
+) -> pulumi.Output[None]:
     mocks = _RecordingMocks()
     pulumi.runtime.set_mocks(mocks, preview=False)
 
@@ -315,20 +376,26 @@ def test_cloudflare_access_gating_and_policy_isolation(enable_dns_cutover: bool)
             iris_allowed_emails=("contractor@example.org",),
             openbao_operator_emails=("ops@openathena.ai",),
             enable_dns_cutover=enable_dns_cutover,
+            enable_grafana_cutover=enable_grafana_cutover,
         ),
     )
 
     def _assert_graph(_: Any) -> None:
         dns_resources = [r for r in mocks.resources if r.typ == "cloudflare:index/dnsRecord:DnsRecord"]
-        if not enable_dns_cutover:
-            assert dns_resources == []
-        else:
-            by_host = {r.inputs["name"]: r.inputs for r in dns_resources}
-            assert set(by_host.keys()) == {"openbao.oa.dev", "iris.oa.dev", "finelog.oa.dev", "loom.oa.dev"}
+        by_host = {r.inputs["name"]: r.inputs for r in dns_resources}
+        expected_hosts: set[str] = set()
+        if enable_dns_cutover:
+            expected_hosts.update({"openbao.oa.dev", "iris.oa.dev", "finelog.oa.dev", "loom.oa.dev"})
+        if enable_grafana_cutover:
+            expected_hosts.add(GRAFANA_PUBLIC_HOST)
+        assert set(by_host.keys()) == expected_hosts
+        if enable_dns_cutover:
             assert by_host["openbao.oa.dev"]["proxied"] is True
             assert by_host["iris.oa.dev"]["proxied"] is True
             assert by_host["finelog.oa.dev"]["proxied"] is False
             assert by_host["loom.oa.dev"]["proxied"] is False
+        if enable_grafana_cutover:
+            assert by_host[GRAFANA_PUBLIC_HOST]["proxied"] is True
 
         token_resources = [
             r
@@ -342,7 +409,12 @@ def test_cloudflare_access_gating_and_policy_isolation(enable_dns_cutover: bool)
             for r in mocks.resources
             if r.typ == "cloudflare:index/zeroTrustAccessApplication:ZeroTrustAccessApplication"
         }
-        expected_domains = {IRIS_PUBLIC_HOST, OPENBAO_PUBLIC_HOST, *(d for _, d in OPENBAO_OIDC_WELL_KNOWN_PATHS)}
+        expected_domains = {
+            IRIS_PUBLIC_HOST,
+            GRAFANA_PUBLIC_HOST,
+            OPENBAO_PUBLIC_HOST,
+            *(d for _, d in OPENBAO_OIDC_WELL_KNOWN_PATHS),
+        }
         assert set(apps.keys()) == expected_domains
         for _, oidc_domain in OPENBAO_OIDC_WELL_KNOWN_PATHS:
             oidc_policies = apps[oidc_domain]["policies"]
@@ -364,6 +436,18 @@ def test_cloudflare_access_gating_and_policy_isolation(enable_dns_cutover: bool)
         assert iris_policies["Iris Service Tokens"]["decision"] == "non_identity"
         assert len(iris_policies["Iris Service Tokens"]["includes"]) == len(IRIS_SERVICE_TOKENS)
 
+        # Grafana permits openathena.ai + explicit email with human SSO only.
+        assert apps[GRAFANA_PUBLIC_HOST]["sessionDuration"] == "8h"
+        grafana_policies = apps[GRAFANA_PUBLIC_HOST]["policies"]
+        assert len(grafana_policies) == 1
+        assert grafana_policies[0]["decision"] == "allow"
+        grafana_includes = grafana_policies[0]["includes"]
+        assert any(
+            inc.get("emailDomain", inc.get("email_domain", {})).get("domain") == "openathena.ai"
+            for inc in grafana_includes
+        )
+        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in grafana_includes)
+
     all_secrets_flagged = pulumi.Output.all(
         *[secret_out.is_secret() for secret_out in component.service_token_client_secrets.values()]
     )
@@ -373,8 +457,112 @@ def test_cloudflare_access_gating_and_policy_isolation(enable_dns_cutover: bool)
 
     return pulumi.Output.all(
         component.iris_aud,
+        component.grafana_aud,
         component.openbao_aud,
         all_secrets_flagged.apply(_assert_secrets),
+    ).apply(_assert_graph)
+
+
+@pulumi.runtime.test
+def test_iris_hub_stack_codifies_live_resources_and_protects_state_pvc() -> pulumi.Output[None]:
+    mocks = _RecordingMocks()
+    pulumi.runtime.set_mocks(mocks, preview=False)
+
+    protected_resources: dict[str, bool | None] = {}
+
+    def _record_protection(
+        args: pulumi.ResourceTransformationArgs,
+    ) -> pulumi.ResourceTransformationResult | None:
+        protected_resources[args.name] = args.opts.protect
+        return None
+
+    k8s_provider = k8s.Provider("k8s-test", kubeconfig="", context="test")
+    stack = IrisHubStack(
+        "iris-hub",
+        IrisHubStackArgs(
+            ingress_class="traefik",
+            cluster_issuer="letsencrypt-http01-prod",
+        ),
+        k8s_provider=k8s_provider,
+        opts=pulumi.ResourceOptions(transformations=[_record_protection]),
+    )
+
+    def _assert_graph(_: Any) -> None:
+        by_kind_and_name: dict[tuple[str, str], dict[str, Any]] = {}
+        for resource in mocks.resources:
+            metadata = resource.inputs.get("metadata") or {}
+            kind = resource.inputs.get("kind") or resource.typ.rsplit(":", 1)[-1]
+            if metadata.get("name"):
+                by_kind_and_name[(kind, metadata["name"])] = resource.inputs
+
+        assert ("ServiceAccount", IRIS_HUB_SERVICE_ACCOUNT) in by_kind_and_name
+        assert (
+            by_kind_and_name[("ServiceAccount", IRIS_HUB_SERVICE_ACCOUNT)]["metadata"]["namespace"] == IRIS_HUB_NAMESPACE
+        )
+
+        vault_auth = by_kind_and_name[("VaultAuth", IRIS_HUB_VAULT_AUTH_NAME)]
+        assert vault_auth["spec"]["vaultConnectionRef"] == "openbao/default"
+        assert vault_auth["spec"]["kubernetes"]["role"] == IRIS_HUB_VAULT_ROLE
+        assert vault_auth["spec"]["kubernetes"]["serviceAccount"] == IRIS_HUB_SERVICE_ACCOUNT
+
+        for spec in IRIS_HUB_STATIC_SECRETS:
+            vss = by_kind_and_name[("VaultStaticSecret", spec.name)]
+            assert vss["spec"]["vaultAuthRef"] == IRIS_HUB_VAULT_AUTH_NAME
+            assert vss["spec"]["path"] == spec.path
+            assert vss["spec"]["destination"] == {"create": True, "name": spec.name}
+
+        pvc = by_kind_and_name[("PersistentVolumeClaim", IRIS_HUB_STATE_PVC_NAME)]
+        assert pvc["spec"]["resources"]["requests"]["storage"] == "20Gi"
+        assert pvc["spec"]["storageClassName"] == "shared-vast"
+        assert protected_resources["iris-hub-state-pvc"] is True
+
+        cm = by_kind_and_name[("ConfigMap", IRIS_HUB_CONFIGMAP_NAME)]
+        parsed_config = json.loads(cm["data"]["config.json"])
+        assert parsed_config["name"] == "marin"
+        assert parsed_config["platform"]["coreweave"]["namespace"] == IRIS_HUB_NAMESPACE
+        assert parsed_config["controller"]["coreweave"]["service_name"] == IRIS_HUB_SERVICE_NAME
+        assert parsed_config["auth"]["signing_key"] == ["file:/run/rigging/secrets/IRIS_SIGNING_KEY"]
+        assert cm["data"]["config.json"] == serialize_iris_hub_config()
+
+        middleware = by_kind_and_name[("Middleware", IRIS_HUB_CLOUDFLARE_MIDDLEWARE_NAME)]
+        assert len(middleware["spec"]["ipAllowList"]["sourceRange"]) > 0
+
+        deploy = by_kind_and_name[("Deployment", IRIS_HUB_DEPLOYMENT_NAME)]
+        pod_spec = deploy["spec"]["template"]["spec"]
+        assert pod_spec["serviceAccountName"] == IRIS_HUB_SERVICE_ACCOUNT
+        assert pod_spec["nodeSelector"][CONTROL_PLANE_LABEL_KEY] == CONTROL_PLANE_LABEL_VALUE
+        assert pod_spec["tolerations"] == [
+            {
+                "key": CONTROL_PLANE_LABEL_KEY,
+                "operator": "Equal",
+                "value": CONTROL_PLANE_LABEL_VALUE,
+                "effect": "NoSchedule",
+            }
+        ]
+        volumes = {v["name"]: v for v in pod_spec["volumes"]}
+        assert "emptyDir" in volumes["local-state"]
+        projected_secret_names = {s["secret"]["name"] for s in volumes["rigging-secrets"]["projected"]["sources"]}
+        assert projected_secret_names == {spec.name for spec in IRIS_HUB_STATIC_SECRETS}
+
+        svc = by_kind_and_name[("Service", IRIS_HUB_SERVICE_NAME)]
+        assert svc["spec"]["ports"][0]["port"] == IRIS_HUB_PORT
+
+        ingress = by_kind_and_name[("Ingress", IRIS_HUB_INGRESS_NAME)]
+        annotations = ingress["metadata"]["annotations"]
+        assert annotations["cert-manager.io/cluster-issuer"] == "letsencrypt-http01-prod"
+        assert (
+            annotations["traefik.ingress.kubernetes.io/router.middlewares"]
+            == f"{IRIS_HUB_NAMESPACE}-{IRIS_HUB_CLOUDFLARE_MIDDLEWARE_NAME}@kubernetescrd"
+        )
+        assert ingress["spec"]["tls"] == [{"hosts": [IRIS_PUBLIC_HOST], "secretName": IRIS_HUB_TLS_SECRET_NAME}]
+        backend = ingress["spec"]["rules"][0]["http"]["paths"][0]["backend"]["service"]
+        assert backend == {"name": IRIS_HUB_SERVICE_NAME, "port": {"number": IRIS_HUB_PORT}}
+
+    return pulumi.Output.all(
+        stack.service_account.id,
+        stack.state_pvc.id,
+        stack.deployment.id,
+        stack.ingress.id,
     ).apply(_assert_graph)
 
 

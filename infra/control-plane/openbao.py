@@ -53,6 +53,7 @@ VSO_ALLOWED_NAMESPACES: tuple[str, ...] = (
     "iris-hub",
     "finelog-hub",
     "loom",
+    "grafana",
     "iris",
 )
 

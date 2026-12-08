@@ -83,6 +83,8 @@ enable_auth_method() {
 }
 
 echo "==> 1. Enabling KV v2 secrets engine at secret/"
+# Shared Pulumi passphrase lives at secret/marin/pulumi (field `passphrase`),
+# accessible to operators via the `operator-admin` policy (`secret/*`).
 enable_secret_engine "secret" "kv-v2"
 
 echo "==> 2. Checking stdout JSON audit device"
@@ -198,6 +200,9 @@ write_k8s_role() {
 
 # Primary cluster (cw-us-east-02a) control-plane and co-located spoke roles.
 # Every role is strictly bound to one (namespace, service_account) pair — never '*'.
+# Matches live VSO VaultAuth specs in iris-hub (`iris-hub`), finelog-hub (`finelog-hub`,
+# policy `finelog-hub` -> secret/data/finelog/hub/*), and grafana (`grafana`,
+# policy `grafana` -> secret/data/grafana/*).
 write_k8s_role "kubernetes" "snapshot-backup" "openbao" "openbao-backup" "snapshot-backup"
 write_k8s_role "kubernetes" "iris-hub" "iris-hub" "iris-hub-controller" "iris-hub"
 write_k8s_role "kubernetes" "finelog-hub" "finelog-hub" "finelog-hub" "finelog-hub"

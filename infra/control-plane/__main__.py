@@ -12,6 +12,11 @@ from cloudflare_access import (  # pyrefly: ignore[missing-import]
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
 )
+from iris_hub import (  # pyrefly: ignore[missing-import]
+    DEFAULT_IRIS_HUB_IMAGE,
+    IrisHubStack,
+    IrisHubStackArgs,
+)
 from openbao import (  # pyrefly: ignore[missing-import]
     OPENBAO_ACTIVE_SERVICE_URL,
     OPENBAO_CHART_VERSION,
@@ -21,6 +26,7 @@ from openbao import (  # pyrefly: ignore[missing-import]
 )
 from substrate import (  # pyrefly: ignore[missing-import]
     CONTROL_PLANE_NAMESPACES,
+    IRIS_HUB_NAMESPACE,
     OPENBAO_NAMESPACE,
     ControlPlaneNodePoolSpec,
     ControlPlaneSubstrate,
@@ -47,6 +53,8 @@ class ControlPlaneConfig:
     r2_snapshot_bucket: str
     r2_snapshot_prefix: str
     enable_dns_cutover: bool
+    enable_grafana_cutover: bool
+    iris_hub_image: str
     iris_allowed_email_domain: str
     iris_allowed_emails: tuple[str, ...]
     openbao_operator_emails: tuple[str, ...]
@@ -72,6 +80,8 @@ class ControlPlaneConfig:
             r2_snapshot_bucket=cfg.require("r2SnapshotBucket"),
             r2_snapshot_prefix=cfg.get("r2SnapshotPrefix") or "openbao-snapshots",
             enable_dns_cutover=cfg.get_bool("enableDnsCutover") or False,
+            enable_grafana_cutover=cfg.get_bool("enableGrafanaCutover") or False,
+            iris_hub_image=cfg.get("irisHubImage") or DEFAULT_IRIS_HUB_IMAGE,
             iris_allowed_email_domain=cfg.get("irisAllowedEmailDomain") or "openathena.ai",
             iris_allowed_emails=tuple(str(e) for e in iris_emails),
             openbao_operator_emails=tuple(str(e) for e in operator_emails),
@@ -102,9 +112,23 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
         namespace_dependency=substrate.namespaces[OPENBAO_NAMESPACE],
         nodepool_dependency=substrate.nodepool,
     )
-    OpenBaoStack(
+    openbao = OpenBaoStack(
         "openbao",
         openbao_args,
+        k8s_provider=k8s_provider,
+    )
+
+    iris_hub_args = IrisHubStackArgs(
+        ingress_class=config.ingress_class,
+        cluster_issuer=config.cluster_issuer,
+        image=config.iris_hub_image,
+        namespace_dependency=substrate.namespaces[IRIS_HUB_NAMESPACE],
+        nodepool_dependency=substrate.nodepool,
+        vso_dependency=openbao.default_vault_connection,
+    )
+    IrisHubStack(
+        "iris-hub",
+        iris_hub_args,
         k8s_provider=k8s_provider,
     )
 
@@ -118,6 +142,7 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
             iris_allowed_emails=config.iris_allowed_emails,
             openbao_operator_emails=config.openbao_operator_emails,
             enable_dns_cutover=config.enable_dns_cutover,
+            enable_grafana_cutover=config.enable_grafana_cutover,
         ),
     )
 
@@ -129,11 +154,15 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
     pulumi.export("openbaoHelmVersion", OPENBAO_CHART_VERSION)
     pulumi.export("vsoHelmVersion", VSO_CHART_VERSION)
     pulumi.export("raftBackupBucketPath", openbao_args.snapshot_s3_uri)
+    pulumi.export("irisHubPublicUrl", f"https://{iris_hub_args.public_host}")
+    pulumi.export("irisHubImage", iris_hub_args.image)
     pulumi.export("irisAccessAud", cf_access.iris_aud)
+    pulumi.export("grafanaAccessAud", cf_access.grafana_aud)
     pulumi.export("openbaoAccessAud", cf_access.openbao_aud)
     pulumi.export("serviceTokenClientIds", cf_access.service_token_client_ids)
     pulumi.export("serviceTokenClientSecrets", cf_access.service_token_client_secrets)
     pulumi.export("dnsCutoverEnabled", config.enable_dns_cutover)
+    pulumi.export("grafanaCutoverEnabled", config.enable_grafana_cutover)
     pulumi.export("dnsRecords", sorted(cf_access.dns_records.keys()))
 
 

@@ -20,6 +20,9 @@ config:
   # Safety gate: keep false until OpenBao, Iris Hub, Finelog Hub, and Loom pass
   # validation on cw-us-east-02a, then flip explicitly in a reviewed PR.
   marin-control-plane:enableDnsCutover: "false"
+  # Independent DNS cutover gate for grafana.oa.dev so Grafana stays untouched until explicit cutover.
+  marin-control-plane:enableGrafanaCutover: "false"
+  marin-control-plane:irisHubImage: ghcr.io/marin-community/iris-controller:logship-friendly-tokens-amd64@sha256:c422d88494f1f287e94c9f1cc1464a547242e44d709de106eeaffe3c6c0589e1
   marin-control-plane:irisAllowedEmailDomain: openathena.ai
   marin-control-plane:irisAllowedEmails: []
   # Explicit operator emails permitted through Cloudflare Access for openbao.oa.dev.

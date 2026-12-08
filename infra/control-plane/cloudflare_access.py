@@ -3,10 +3,11 @@
 
 """Cloudflare Zero Trust Access applications, service tokens, and cutover DNS.
 
-Protects `iris.oa.dev` (human SSO + service tokens for Grafana, Loom, and CI)
-and `openbao.oa.dev` (operator-only SSO). DNS CNAME records pointing control-plane
-hostnames to CoreWeave Traefik are gated behind `enable_dns_cutover` so production
-DNS flips require an explicit configuration change.
+Protects `iris.oa.dev` (human SSO + service tokens for Grafana, Loom, and CI),
+`grafana.oa.dev` (human SSO), and `openbao.oa.dev` (operator-only SSO). DNS CNAME
+records pointing control-plane hostnames to CoreWeave Traefik are gated behind
+`enable_dns_cutover` (and `enable_grafana_cutover` for `grafana.oa.dev`) so
+production DNS flips require an explicit configuration change.
 """
 
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ import pulumi
 import pulumi_cloudflare as cloudflare
 
 IRIS_PUBLIC_HOST = "iris.oa.dev"
+GRAFANA_PUBLIC_HOST = "grafana.oa.dev"
 OPENBAO_PUBLIC_HOST = "openbao.oa.dev"
 OPENBAO_OIDC_WELL_KNOWN_PATHS: tuple[tuple[str, str], ...] = (
     ("openid-config", f"{OPENBAO_PUBLIC_HOST}/v1/identity/oidc/.well-known/openid-configuration"),
@@ -24,6 +26,7 @@ FINELOG_PUBLIC_HOST = "finelog.oa.dev"
 LOOM_PUBLIC_HOST = "loom.oa.dev"
 
 IRIS_SESSION_DURATION = "8h"
+GRAFANA_SESSION_DURATION = "8h"
 OPENBAO_SESSION_DURATION = "4h"
 SERVICE_TOKEN_DURATION = "8760h"
 
@@ -50,6 +53,7 @@ CONTROL_PLANE_DNS_RECORDS: tuple[DnsCutoverRecordSpec, ...] = (
     DnsCutoverRecordSpec("finelog", FINELOG_PUBLIC_HOST, proxied=False),
     DnsCutoverRecordSpec("loom", LOOM_PUBLIC_HOST, proxied=False),
 )
+GRAFANA_DNS_RECORD = DnsCutoverRecordSpec("grafana", GRAFANA_PUBLIC_HOST, proxied=True)
 
 
 @dataclass(frozen=True)
@@ -63,6 +67,7 @@ class CloudflareAccessArgs:
     iris_allowed_emails: tuple[str, ...] = ()
     openbao_operator_emails: tuple[str, ...] = ()
     enable_dns_cutover: bool = False
+    enable_grafana_cutover: bool = False
 
     def __post_init__(self) -> None:
         if not self.zone_id:
@@ -75,8 +80,11 @@ class CloudflareAccessArgs:
             raise ValueError(
                 "CloudflareAccessArgs.openbao_operator_emails must contain at least one explicit operator email"
             )
-        if self.enable_dns_cutover and not self.traefik_target:
-            raise ValueError("CloudflareAccessArgs.traefik_target is required when enable_dns_cutover is True")
+        if (self.enable_dns_cutover or self.enable_grafana_cutover) and not self.traefik_target:
+            raise ValueError(
+                "CloudflareAccessArgs.traefik_target is required when "
+                "enable_dns_cutover or enable_grafana_cutover is True"
+            )
 
 
 def build_iris_human_includes(
@@ -187,6 +195,30 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             opts=cf_opts,
         )
 
+        self.grafana_app = cloudflare.ZeroTrustAccessApplication(
+            "access-app-grafana",
+            account_id=args.account_id,
+            name="Marin Grafana",
+            domain=GRAFANA_PUBLIC_HOST,
+            type="self_hosted",
+            session_duration=GRAFANA_SESSION_DURATION,
+            http_only_cookie_attribute=True,
+            same_site_cookie_attribute="lax",
+            enable_binding_cookie=True,
+            policies=[
+                cloudflare.ZeroTrustAccessApplicationPolicyArgs(
+                    name="Grafana Human SSO",
+                    decision="allow",
+                    precedence=1,
+                    includes=build_iris_human_includes(
+                        email_domain=args.iris_allowed_email_domain,
+                        allowed_emails=args.iris_allowed_emails,
+                    ),
+                ),
+            ],
+            opts=cf_opts,
+        )
+
         self.openbao_app = cloudflare.ZeroTrustAccessApplication(
             "access-app-openbao",
             account_id=args.account_id,
@@ -231,20 +263,26 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
         }
 
         self.dns_records: dict[str, cloudflare.DnsRecord] = {}
+        active_dns_specs: list[DnsCutoverRecordSpec] = []
         if args.enable_dns_cutover:
-            for record_spec in CONTROL_PLANE_DNS_RECORDS:
-                self.dns_records[record_spec.hostname] = cloudflare.DnsRecord(
-                    f"dns-cname-{record_spec.resource_key}",
-                    zone_id=args.zone_id,
-                    name=record_spec.hostname,
-                    type="CNAME",
-                    content=args.traefik_target,
-                    ttl=1 if record_spec.proxied else 300,
-                    proxied=record_spec.proxied,
-                    opts=pulumi.ResourceOptions(parent=self, provider=provider, protect=True),
-                )
+            active_dns_specs.extend(CONTROL_PLANE_DNS_RECORDS)
+        if args.enable_grafana_cutover:
+            active_dns_specs.append(GRAFANA_DNS_RECORD)
+
+        for record_spec in active_dns_specs:
+            self.dns_records[record_spec.hostname] = cloudflare.DnsRecord(
+                f"dns-cname-{record_spec.resource_key}",
+                zone_id=args.zone_id,
+                name=record_spec.hostname,
+                type="CNAME",
+                content=args.traefik_target,
+                ttl=1 if record_spec.proxied else 300,
+                proxied=record_spec.proxied,
+                opts=pulumi.ResourceOptions(parent=self, provider=provider, protect=True),
+            )
 
         self.iris_aud: pulumi.Output[str] = self.iris_app.aud
+        self.grafana_aud: pulumi.Output[str] = self.grafana_app.aud
         self.openbao_aud: pulumi.Output[str] = self.openbao_app.aud
         self.service_token_client_ids: dict[str, pulumi.Output[str]] = {
             token_name: token.client_id for token_name, token in self.service_tokens.items()
@@ -257,10 +295,12 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
         self.register_outputs(
             {
                 "irisAccessAud": self.iris_aud,
+                "grafanaAccessAud": self.grafana_aud,
                 "openbaoAccessAud": self.openbao_aud,
                 "serviceTokenClientIds": self.service_token_client_ids,
                 "serviceTokenClientSecrets": self.service_token_client_secrets,
                 "dnsCutoverEnabled": args.enable_dns_cutover,
+                "grafanaCutoverEnabled": args.enable_grafana_cutover,
                 "dnsRecords": sorted(self.dns_records.keys()),
             }
         )
