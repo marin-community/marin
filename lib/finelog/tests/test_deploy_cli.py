@@ -268,8 +268,7 @@ def test_iap_client_mints_a_service_account_token_without_a_cached_login(monkeyp
             super().__init__(audience)
 
     monkeypatch.setattr(rigging_credentials, "IapServiceAccountTokenProvider", _RecordingProvider)
-    monkeypatch.setattr(deploy_connect, "connect", lambda url, factory, **kw: _FakeLogClient())
-    monkeypatch.setattr(deploy_connect, "disconnect", lambda client: None)
+    monkeypatch.setattr(deploy_connect.LogClient, "connect", lambda url, **kw: _FakeLogClient())
 
     with deploy_connect.open_client(load_finelog_config("marin"), "marin"):
         pass

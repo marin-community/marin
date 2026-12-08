@@ -657,6 +657,18 @@ def run_cf_access_login(url: str) -> None:
         raise CfAccessLoginRequired(f"`cloudflared access login {url}` failed with exit code {result.returncode}")
 
 
+def resolve_cf_access_credentials(
+    app_url: str,
+) -> tuple[CfAccessTokenProvider | None, tuple[str, str] | None]:
+    """Resolve Cloudflare Access client credentials: service token when configured, else ``cloudflared`` user token."""
+    service_token = cf_access_service_token_credentials()
+    if service_token is not None:
+        return None, service_token
+    if not app_url:
+        return None, None
+    return CfAccessTokenProvider(app_url), None
+
+
 class CfAccessServiceTokenInjector:
     """Metadata interceptor attaching Cloudflare Access service-token headers.
 
