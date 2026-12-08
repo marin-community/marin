@@ -18,6 +18,7 @@ from typing import Any, Literal
 import pyarrow as pa
 import pyarrow.parquet as pq
 from finestore.rl.curation import CurationMode
+from finestore.rl.source_identity import canonical_source_id
 from finestore.rl.strata import (
     DifficultyBands,
     MembershipState,
@@ -30,8 +31,8 @@ from finestore.rl.strata import (
 )
 from finestore.schema import arrow_schema
 from marin.execution.artifact import Artifact, is_mutable_version, validate_path_segment, validate_version
-from marin.execution.fingerprint import register_fingerprint
-from marin.execution.lazy import ArtifactStep, StepContext
+from marin.execution.fingerprint import fingerprint_hash, register_fingerprint
+from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact_identity
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_evidence
@@ -43,15 +44,16 @@ from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.evalchemy.assets.code_protocol import mbpp_example
 from taskcompendium.models import (
-    SCHEMA_VERSION,
+    UPGRADABLE_SCHEMA_VERSION,
     ConversationInput,
     EnvironmentRequirements,
+    GraderMachine,
     NoGrader,
     ScriptGrader,
     Source,
     TaskSpec,
     TextMessage,
-    VerifyitGrader,
+    grader_environment,
     grades_in_process,
     grades_with_judge,
 )
@@ -103,6 +105,15 @@ AAII_CATEGORIES = MappingProxyType(
     }
 )
 TASK_MANIFEST_SCHEMA = arrow_schema(SelectionTaskRow)
+TRAINING_HOLDOUT_VERSION = "2026.11.25.1"
+
+
+@dataclass(frozen=True)
+class TrainingHoldout:
+    """A seeded uniform sample removed from a curriculum's training population."""
+
+    count: int
+    seed: int
 
 
 class GraderKind(StrEnum):
@@ -310,7 +321,8 @@ def validation_task(row: dict[str, Any], grader_environments: Mapping[str, Envir
         if not isinstance(converted, NormalizedTask):
             raise ValueError(f"Native structure-closure import failed for {original['id']}: {converted}")
         return converted.task
-    task = TaskSpec.model_validate({**original, "schema_version": SCHEMA_VERSION})
+    # The pinned heldout graders keep the 0.30 shape, so they enter through the 0.30 upgrade.
+    task = TaskSpec.model_validate({**original, "schema_version": UPGRADABLE_SCHEMA_VERSION})
     if document["runtime"]["task_machine"] is not None:
         raise ValueError("Heldout source machine contract changed")
     if document["session"]["task_session"] != "shellbox" or document["session"]["max_turns"] != 1:
@@ -323,9 +335,10 @@ def validation_task(row: dict[str, Any], grader_environments: Mapping[str, Envir
             )
 
             raise ValueError(f"No admitted grader environment for {BLENDS[HELDOUT_BLEND][dataset].id}")
-        task = task.model_copy(
-            update={"grader": task.grader.model_copy(update={"environment": grader_environments[dataset]})}
-        )
+        placement = task.grader.placement
+        assert isinstance(placement, GraderMachine)
+        placement = placement.model_copy(update={"environment": grader_environments[dataset]})
+        task = task.model_copy(update={"grader": task.grader.model_copy(update={"placement": placement})})
     return task
 
 
@@ -390,9 +403,9 @@ def _panel_source_tasks(
         raise ValueError(f"Panel source row count changed: {source.uri}: expected {source.rows}, read {count}")
 
 
-def _parquet_rows(path: StoragePath, column: str) -> Iterator[dict[str, Any]]:
+def _parquet_rows(path: StoragePath, *columns: str) -> Iterator[dict[str, Any]]:
     with path.open("rb") as stream:
-        for batch in pq.ParquetFile(stream).iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[column]):
+        for batch in pq.ParquetFile(stream).iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=list(columns)):
             yield from batch.to_pylist()
 
 
@@ -515,12 +528,16 @@ def _released_records(source: ReleasedSource, attempts: list[dict[str, Any]]) ->
     _check_release_admission(source, released, attempts)
 
 
-def _grader_environments(sources: tuple[SelectionInput, ...]) -> dict[str, EnvironmentRequirements]:
+def _heldout_catalog_ids() -> dict[str, str]:
     from experiments.post_training.task_curation.datasets.nemotron_ultra.components import (  # noqa: PLC0415 - curation-only dependency
         BLENDS,
     )
 
-    components = {BLENDS[HELDOUT_BLEND][dataset].id: dataset for dataset in HELDOUT_FAMILIES}
+    return {dataset: BLENDS[HELDOUT_BLEND][dataset].id for dataset in HELDOUT_FAMILIES}
+
+
+def _grader_environments(sources: tuple[SelectionInput, ...]) -> dict[str, EnvironmentRequirements]:
+    components = {source_id: dataset for dataset, source_id in _heldout_catalog_ids().items()}
     environments = {}
     for source in sources:
         if source.source_id not in components:
@@ -531,7 +548,9 @@ def _grader_environments(sources: tuple[SelectionInput, ...]) -> dict[str, Envir
         task, _ = record
         if not isinstance(task.grader, ScriptGrader) or _grader_kind(task) != GraderKind.PACKAGE:
             raise ValueError(f"Admitted component needs a local script grader: {source.source_id}")
-        environments[components[source.source_id]] = task.grader.environment
+        environment = grader_environment(task.grader)
+        assert environment is not None
+        environments[components[source.source_id]] = environment
     return environments
 
 
@@ -542,9 +561,9 @@ def _grader_kind(task: TaskSpec) -> GraderKind:
         return GraderKind.REMOTE_JUDGE
     if grades_in_process(task.grader):
         return GraderKind.IN_PROCESS
-    if not isinstance(task.grader, ScriptGrader | VerifyitGrader) or task.grader.environment is None:
+    environment = grader_environment(task.grader)
+    if environment is None:
         raise ValueError(f"Task has no runnable grader: {task.id}")
-    environment = task.grader.environment
     return (
         GraderKind.PACKAGE
         if environment.packages_lock is not None or environment.package_spec is not None
@@ -553,14 +572,26 @@ def _grader_kind(task: TaskSpec) -> GraderKind:
 
 
 def _manifest_records(tasks: tuple[TaskSpec, ...], active: set[str]) -> Iterator[dict[str, Any]]:
+    from experiments.post_training.task_curation.datasets import structure_closure  # noqa: PLC0415
+
+    structural_catalog_id = next(
+        source.info.id for source in structure_closure.sources() if source.info.subset == "validation"
+    )
+    catalog_ids = _heldout_catalog_ids()
     for task in tasks:
         family = validation_family(task)
+        structural = family == STRUCTURAL_FAMILY
+        contract = {} if structural else _grader_contract(task)
         row = _selection_row(
             task,
-            TaskStrata(family=family, aai_category=AAII_CATEGORIES[family], source=task.source.dataset),
+            TaskStrata(
+                family=family,
+                aai_category=AAII_CATEGORIES[family],
+                source=structural_catalog_id if structural else catalog_ids[contract["dataset"]],
+            ),
             state=MembershipState.ACTIVE if task.id in active else MembershipState.CANDIDATE,
         )
-        upstream = None if family == STRUCTURAL_FAMILY else _grader_contract(task).get("pass_rate")
+        upstream = contract.get("pass_rate")
         yield row.model_copy(update={"measured_difficulty": 1 - upstream if upstream is not None else None}).model_dump(
             mode="json"
         )
@@ -658,7 +689,7 @@ def write_training(
                     **TaskStrata(
                         family=family,
                         aai_category=AAII_CATEGORIES.get(family, "untagged"),
-                        source=task.source.dataset,
+                        source=row.source_id,
                         difficulty="unrated" if row.source_id in releases else "untagged",
                         agentic="agentic" in task.tags,
                     ).model_dump(),
@@ -666,6 +697,14 @@ def write_training(
 
     write_parquet_file(selected_records(), str(destination), schema=TASK_SCHEMA)
     return counts
+
+
+def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
+    raw = value[TASK_SPEC_COLUMN]
+    tags = TaskStrata.model_validate({key: value[key] for key in TaskStrata.model_fields})
+    row = _selection_row(TaskSpec.model_validate_json(raw), tags, state=MembershipState.ACTIVE)
+    # Digest the stored JSON: a row copied from a parent selection may predate current TaskSpec defaults.
+    return row.model_copy(update={"task_digest": canonical_sha256(json.loads(raw))})
 
 
 def prepare(config: SelectionConfig) -> None:
@@ -706,11 +745,9 @@ def prepare(config: SelectionConfig) -> None:
             yield from annotations
             for batch in pq.ParquetFile(directory / TRAIN_FILENAME).iter_batches(batch_size=PARQUET_BATCH_ROWS):
                 for value in batch.to_pylist():
-                    task = TaskSpec.model_validate_json(value[TASK_SPEC_COLUMN])
-                    tags = TaskStrata.model_validate({key: value[key] for key in TaskStrata.model_fields})
-                    row = _selection_row(task, tags, state=MembershipState.ACTIVE)
+                    row = _active_selection_row(value)
                     if row.grader_kind == GraderKind.HARNESS:
-                        harness_datasets.add(task.source.dataset)
+                        harness_datasets.add(TaskSpec.model_validate_json(value[TASK_SPEC_COLUMN]).source.dataset)
                     yield row.model_dump(mode="json")
 
         write_parquet_file(manifest_rows(), str(directory / TASK_MANIFEST_FILENAME), schema=TASK_MANIFEST_SCHEMA)
@@ -757,6 +794,98 @@ def _publish_selection(directory: Path, output_path: str, task_files: tuple[str,
     (destination / SUMMARY_FILENAME).write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
 
 
+def _sample_training_holdout(train: StoragePath, holdout: TrainingHoldout) -> tuple[int, list[dict[str, Any]]]:
+    """Return the training population and its seeded holdout rows, keyed on task id so row order is irrelevant."""
+    population, validation = seeded_sample(
+        _parquet_rows(train, *TASK_SCHEMA.names),
+        size=holdout.count,
+        key=lambda row: seeded_order(json.loads(row[TASK_SPEC_COLUMN])["id"], holdout.seed),
+    )
+    if population <= holdout.count:
+        raise ValueError("The curriculum must contain more prompts than the holdout")
+    return population, validation
+
+
+def _rows_outside_holdout(train: StoragePath, validation: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """Yield training rows that share no task or prompt identity with a held-out row."""
+    heldout_keys = {
+        key for row in validation for key in _panel_keys(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])).exclusion
+    }
+    for row in _parquet_rows(train, *TASK_SCHEMA.names):
+        if heldout_keys.isdisjoint(_panel_keys(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])).exclusion):
+            yield row
+
+
+def _publish_training_holdout(
+    selection: str, output: str, holdout: TrainingHoldout, parent_identity: str, selection_name: str
+) -> None:
+    source = StoragePath(selection)
+    parent = json.loads((source / SUMMARY_FILENAME).read_text())
+    population, validation = _sample_training_holdout(source / TRAIN_FILENAME, holdout)
+    with TemporaryDirectory(prefix="curriculum-holdout-") as temporary:
+        directory = Path(temporary)
+        write_parquet_file(
+            _rows_outside_holdout(source / TRAIN_FILENAME, validation),
+            str(directory / TRAIN_FILENAME),
+            schema=TASK_SCHEMA,
+        )
+        for filename in (VALIDATION_FILENAME, FULL_VALIDATION_FILENAME):
+            write_parquet_file(iter(validation), str(directory / filename), schema=TASK_SCHEMA)
+        training_families = Counter(
+            row["family"] for row in _parquet_rows(StoragePath(str(directory / TRAIN_FILENAME)), "family")
+        )
+
+        def manifest_rows():
+            for filename in (TRAIN_FILENAME, VALIDATION_FILENAME):
+                for batch in pq.ParquetFile(directory / filename).iter_batches(batch_size=PARQUET_BATCH_ROWS):
+                    for row in batch.to_pylist():
+                        yield _active_selection_row(row).model_dump(mode="json")
+
+        write_parquet_file(manifest_rows(), str(directory / TASK_MANIFEST_FILENAME), schema=TASK_MANIFEST_SCHEMA)
+        summary = {
+            "selection_strata": (
+                SelectionDefinition(
+                    name=selection_name,
+                    version=TRAINING_HOLDOUT_VERSION,
+                    parent=SelectionParent(
+                        root=selection,
+                        name=parent["selection_strata"]["name"],
+                        version=parent["selection_strata"]["version"],
+                    ),
+                    sampling="seeded uniform holdout from train, excluded by task and prompt identity",
+                    task_files=(TRAIN_FILENAME, FULL_VALIDATION_FILENAME),
+                    active_files=(TRAIN_FILENAME, VALIDATION_FILENAME),
+                ).model_dump(mode="json")
+            ),
+            "recipe": parent["recipe"],
+            "training_holdout": {**asdict(holdout), "parent": parent_identity, "population": population},
+            "training_rows": sum(training_families.values()),
+            "training_family_counts": dict(training_families),
+            "validation_rows": len(validation),
+            "full_validation_rows": len(validation),
+            "validation_family_counts": dict(Counter(row["family"] for row in validation)),
+            "validation_task_ids": [json.loads(row[TASK_SPEC_COLUMN])["id"] for row in validation],
+        }
+        _publish_selection(directory, output, (TRAIN_FILENAME, VALIDATION_FILENAME, FULL_VALIDATION_FILENAME), summary)
+
+
+def curriculum_holdout_step(selection: ArtifactStep, holdout: TrainingHoldout) -> ArtifactStep:
+    """Bind a random training holdout and the remaining training rows as one selection."""
+    identity = artifact_identity(selection)
+    suffix = fingerprint_hash(json.dumps((identity, asdict(holdout)), sort_keys=True))
+    name = f"{selection.name}-holdout-{suffix}"
+    return apply(
+        name,
+        _publish_training_holdout,
+        version=TRAINING_HOLDOUT_VERSION,
+        selection=selection,
+        output=OUT,
+        holdout=holdout,
+        parent_identity=identity,
+        selection_name=name,
+    )
+
+
 def _pinned_inputs(name: str, sources: tuple[HeldoutSource, ...]) -> tuple[ArtifactStep, ...]:
     return tuple(
         ArtifactStep.adopt(f"{SELECTION_INPUT_PREFIX}/{name}-{index}", source.version, source.uri)
@@ -773,8 +902,36 @@ def _resolved(
     )
 
 
+def _canonical_ids(sources: dict[str, str]) -> dict[str, str]:
+    """Resolve historical recipe source keys to generated identities, refusing a silent collapse."""
+    canonical: dict[str, str] = {}
+    for key, family in sources.items():
+        resolved = canonical_source_id(key)
+        if resolved in canonical:
+            raise ValueError(f"Selection sources collapse onto one identity: {resolved}")
+        canonical[resolved] = family
+    return canonical
+
+
+def _canonical_eval_lite_sources(parts: tuple[EvalLiteSource, ...]) -> tuple[EvalLiteSource, ...]:
+    """Resolve historical panel source keys to generated identities, refusing a silent collapse."""
+    canonical: dict[str, EvalLiteSource] = {}
+    for part in parts:
+        resolved = canonical_source_id(part.source_id)
+        if resolved in canonical:
+            raise ValueError(f"Panel sources collapse onto one identity: {resolved}")
+        canonical[resolved] = part.model_copy(update={"source_id": resolved})
+    return tuple(canonical.values())
+
+
 def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecipe) -> ArtifactStep[Artifact]:
     """Bind admitted sources and fixed evaluation exclusions to a versioned training selection."""
+    limits = (
+        {canonical_source_id(source_id): limit for source_id, limit in recipe.source_limits.items()}
+        if recipe.source_limits is not None
+        else None
+    )
+    recipe = recipe.model_copy(update={"sources": _canonical_ids(recipe.sources), "source_limits": limits})
     missing = recipe.sources.keys() - curated.keys()
     if missing:
         raise ValueError(f"Selection requires curation sources: {', '.join(sorted(missing))}")
@@ -958,9 +1115,7 @@ def prepare_eval_lite(config: EvalLiteConfig) -> None:
     for task, part in selection.tasks:
         row = _selection_row(
             task,
-            TaskStrata(
-                family=part.family, aai_category=part.aaii_category, source=task.source.dataset, topic=part.topic
-            ),
+            TaskStrata(family=part.family, aai_category=part.aaii_category, source=part.source_id, topic=part.topic),
             state=MembershipState.CANDIDATE,
         ).model_copy(update={"license": part.license})
         if task.id in rows:
@@ -1055,6 +1210,7 @@ def prepare_eval_lite(config: EvalLiteConfig) -> None:
 
 def eval_lite_step(curated: dict[str, ArtifactStep], recipe: EvalLiteRecipe) -> ArtifactStep[Artifact]:
     """Bind panel sources and training/development exclusions to their versioned artifacts."""
+    recipe = recipe.model_copy(update={"sources": _canonical_eval_lite_sources(recipe.sources)})
     missing = {part.source_id for part in recipe.sources} - curated.keys()
     if missing:
         raise ValueError(f"Panel requires corpus sources: {', '.join(sorted(missing))}")

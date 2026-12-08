@@ -144,6 +144,7 @@ jobs:
        github.event.issue.pull_request != null &&
        github.event.comment.user.login == 'loom-oa-dev[bot]' &&
        contains(github.event.comment.body, '<!-- marin-holistic-review:') &&
+       !contains(github.event.comment.body, '<!-- marin-holistic-verdict:needs-rework -->') &&
        contains(github.event.issue.labels.*.name, 'agent-generated')) ||
       (github.event_name == 'pull_request_review' &&
        contains(github.event.review.body, 'deslop') &&
@@ -176,13 +177,12 @@ jobs:
           title: "Deslop PR #${{ github.event.issue.number || github.event.pull_request.number }}"
           goal: >-
             Deslop ${{ github.repository }} PR
-            #${{ github.event.issue.number || github.event.pull_request.number }}
-            following the "Deslop follow-through" section of the
-            review-pr skill in holistic mode. Read the holistic review packet or
-            review ${{ github.event.comment.id || github.event.review.id }},
-            apply only its mechanical items, run the simplify-code skill, run the
-            checks the skill names, push one commit whose subject starts with
-            Deslop, and post one concise 🤖 reply ending with the deslop
-            marker. Publish a typed result.
+            #${{ github.event.issue.number || github.event.pull_request.number }}.
+            Read the review-pr skill's "Deslop follow-through" and the
+            simplify-code skill from the session's initial main revision before
+            checking out the PR. Apply only the mechanical items from the holistic
+            review packet or review ${{ github.event.comment.id || github.event.review.id }}
+            and run simplify-code. Use Deslop follow-through for validation,
+            publishing the cleanup, and replying. Publish a typed result.
           base: main
           github-issue: ${{ github.event.issue.number || github.event.pull_request.number }}

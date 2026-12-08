@@ -10,13 +10,20 @@ import logging
 import sys
 
 import click
-from rigging.auth import MARIN_DESKTOP_OAUTH_CLIENT, IapCredentialsUnavailable, run_iap_desktop_login
+from rigging.auth import (
+    MARIN_DESKTOP_OAUTH_CLIENT,
+    CfAccessLoginRequired,
+    IapCredentialsUnavailable,
+    run_cf_access_login,
+    run_iap_desktop_login,
+)
 from rigging.config_discovery import resolve_cluster_config
 from rigging.credential_store import CredentialRecord, save_credentials
 from rigging.log_setup import configure_logging
 
 from iris.cli.connect import (
     IRIS_CLUSTER_CONFIG_DIRS,
+    cf_access_config,
     client_credentials,
     iap_config,
     require_controller_url,
@@ -143,10 +150,26 @@ def login(ctx, headless):
     config = ctx.obj.get("config")
     cluster_name = ctx.obj.get("cluster_name", "default")
 
+    cf = cf_access_config(config)
+    if cf is not None:
+        if not cf.url:
+            raise click.ClickException("CF Access auth config is missing the ingress 'url'")
+        click.echo(f"Authenticating with Cloudflare Access ({cf.url})...")
+        try:
+            run_cf_access_login(cf.url)
+        except Exception as e:
+            raise click.ClickException(
+                f"Cloudflare Access authentication failed: {e}\n"
+                "For unattended callers (CI / agents), set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET."
+            ) from e
+        click.echo(f"Cloudflare Access credentials cached via cloudflared for cluster '{cluster_name}'.")
+        return
+
     iap = iap_config(config)
     if iap is None:
         raise click.ClickException(
-            "This cluster is not fronted by IAP; no login is needed (in-network / loopback trust applies)."
+            "This cluster is not fronted by IAP or Cloudflare Access; no login is needed "
+            "(in-network / loopback trust applies)."
         )
 
     # Config may front a cluster-specific desktop client; otherwise the Marin
@@ -257,6 +280,7 @@ def budget_list(ctx):
 # always available when the ``iris`` group is used.
 from iris.cli.actor import actor as actor_cmd  # noqa: E402
 from iris.cli.attempt import attempt as attempt_cmd  # noqa: E402
+from iris.cli.auth import auth as auth_cmd  # noqa: E402
 from iris.cli.build import build  # noqa: E402
 from iris.cli.cluster import cluster  # noqa: E402
 from iris.cli.endpoints import endpoints  # noqa: E402
@@ -268,6 +292,7 @@ from iris.cli.task import task  # noqa: E402
 
 iris.add_command(actor_cmd)
 iris.add_command(attempt_cmd)
+iris.add_command(auth_cmd)
 iris.add_command(cluster)
 iris.add_command(build)
 iris.add_command(endpoints)
@@ -295,4 +320,7 @@ def main() -> None:
             "See lib/iris/docs/iap-gclb.md.",
             err=True,
         )
+        sys.exit(1)
+    except CfAccessLoginRequired as exc:
+        click.secho(f"Error: {exc}", fg="red", err=True)
         sys.exit(1)

@@ -26,10 +26,8 @@ from iris.cluster.endpoints import gcp_instance_internal_ip
 from iris.cluster.platforms.types import Labels
 from iris.cluster.platforms.vm_lifecycle import DEFAULT_CONTROLLER_PORT, controller_vm_name
 from rigging.auth import MARIN_DESKTOP_OAUTH_CLIENT
-from rigging.secrets import resolve_secret_spec
 
 from iac.config import (
-    CLOUDFLARE_TOKEN_SECRET,
     GcpGclbSpec,
     Provider,
     load_iac_finelog_config,
@@ -144,21 +142,11 @@ def _build_coreweave(cluster: str, *, imports: ImportRegistrar) -> None:
         "cluster",
         CoreweaveClusterArgs(
             cluster=coreweave_provisioning.cluster,
-            nodepools=derive_nodepools(iris_config, cpu_scale_group=cpu_scale_group),
+            nodepools=derive_nodepools(iris_config, coreweave_provisioning),
         ),
         k8s_provider=k8s_provider,
         imports=imports,
     )
-    if sandbox_runtime := coreweave_provisioning.sandbox_runtime:
-        if kubernetes_provider is None:
-            raise ValueError(f"cluster {cluster!r} configures a sandbox runtime without a Kubernetes provider")
-        k8s.node.v1.RuntimeClass(
-            "sandbox-runtime-class",
-            metadata={"name": kubernetes_provider.sandbox_runtime_class},
-            handler=sandbox_runtime.handler,
-            scheduling={"nodeSelector": sandbox_runtime.node_selector},
-            opts=pulumi.ResourceOptions(provider=k8s_provider, depends_on=[coreweave_cluster]),
-        )
     rbac = IrisRbac(
         "rbac",
         IrisRbacArgs(namespace=namespace, spec=coreweave_provisioning.rbac),
@@ -225,14 +213,7 @@ def _build_coreweave(cluster: str, *, imports: ImportRegistrar) -> None:
 
     federation_dns = coreweave_provisioning.federation_dns
     if federation_dns is not None:
-        cloudflare_api_token = resolve_secret_spec(CLOUDFLARE_TOKEN_SECRET).value
-        FederationDns(
-            "dns",
-            FederationDnsArgs(
-                spec=federation_dns,
-                api_token=pulumi.Output.secret(cloudflare_api_token),
-            ),
-        )
+        FederationDns("dns", FederationDnsArgs(spec=federation_dns))
 
 
 def _iap_backend_identity(cluster: str, iris_config) -> _IapBackendIdentity:

@@ -16,9 +16,13 @@ from pathlib import Path
 
 import click
 from evalrecords.records import RECORD_FILE, TaskEvidence, read_record
+from fray.types import JobTags
 from iris.cli.connect import open_iris_client
+from iris.cli.tracking import tracking_options
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import PRIORITY_BAND_NAMES, priority_band_name, priority_band_value
+from marin.evaluation.dataset_evaluator import CURATED_IMAGE_BACKENDS
 from marin.evaluation.harbor.runner import canonical_served_name
 from marin.evaluation.hardware import Platform, default_platform
 from marin.evaluation.model_config import ModelConfig, load_model_config
@@ -26,7 +30,7 @@ from marin.evaluation.runner import EvaluationBatch, print_record, wait_and_repo
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
-from rigging.secrets import COREWEAVE_SECRET_NAMES, get_secret
+from shellbox.machine import Backend
 
 from experiments.evaluation.curated import load_evaluations
 from experiments.evaluation.evals import EvaluationDefinition, HarborDefinition, resolve_evaluations
@@ -108,24 +112,11 @@ def resolve_judge_model_config(model_key: str | None, config_path: Path | None) 
     )
 
 
-def _require_coreweave_credentials(batch: EvaluationBatch) -> None:
-    """Fail before submission when a CoreWeave target would reject the job for missing storage keys."""
-    if batch.accelerator.target_cluster is None:
-        return
-    missing = [name for name in COREWEAVE_SECRET_NAMES if not get_secret(name)]
-    if missing:
-        raise click.UsageError(
-            f"Target cluster {batch.accelerator.target_cluster} runs on CoreWeave, which requires your own "
-            f"object-storage credentials. Missing: {', '.join(missing)}. Export CW_KEY_ID and CW_KEY_SECRET "
-            "(see lib/iris/docs/secrets.md), or launch on GCP TPU with --platform tpu."
-        )
-
-
 def _print_plan(spec: LaunchSpec, batch: EvaluationBatch) -> None:
     geometry = batch.accelerator.geometry
     serving = geometry.label if geometry is not None else "worker-resolved"
     serving = f"{serving} instances={batch.model.serve.instances}"
-    task_count = (geometry.task_count if geometry is not None else 1) * batch.model.serve.instances
+    task_count = batch.accelerator.task_count(batch.model.serve.instances)
     click.echo(
         f"model: {spec.model.name}  platform: {spec.platform.value}  "
         f"controller_cluster={EVALUATION_CONTROLLER_CLUSTER}  "
@@ -143,9 +134,18 @@ def _print_plan(spec: LaunchSpec, batch: EvaluationBatch) -> None:
         eval_ref = evaluation.identity.eval_ref
         tasks = [task.name for task in eval_ref.tasks]
         harbor = eval_ref.harbor
+        curated = eval_ref.curated
         agent_context = ""
         if harbor is not None:
             agent_context = f"max_input_tokens={harbor.max_input_tokens}  max_output_tokens={harbor.max_output_tokens}  "
+        elif curated is not None and curated.agent is not None:
+            assert curated.settings.task_machine is not None
+            agent_context = (
+                f"agent={curated.agent.harness}@{curated.agent.revision}  "
+                f"task_machine={curated.settings.task_machine.backend}  "
+                f"max_input_tokens={curated.agent.max_input_tokens}  "
+                f"max_output_tokens={curated.agent.max_output_tokens}  "
+            )
         click.echo(
             f"  eval={eval_ref.name}  location={batch.model.location}  "
             f"backend={batch.model.serve.backend.value}  accel={batch.accelerator.label}  "
@@ -228,11 +228,19 @@ def cli() -> None:
     "--seed", type=int, default=None, help="Run seed for curated evaluations. Default: 0, or unseeded on TPU vLLM."
 )
 @click.option(
+    "--task-machine-backend",
+    type=click.Choice([backend.value for backend in CURATED_IMAGE_BACKENDS]),
+    default=None,
+    help="Run curated agent benchmarks' task machines on this backend. Default: each selection's, else daytona.",
+)
+@click.option(
     "--task-evidence",
     type=click.Choice([mode.value for mode in TaskEvidence]),
-    default=TaskEvidence.EMBEDDED.value,
-    show_default=True,
-    help="What curated attempt evidence keeps of each task: a corpus reference, or a full copy with hidden tests.",
+    default=None,
+    help=(
+        "What curated attempt evidence keeps of each task: a corpus reference, or a full copy with hidden tests. "
+        "Default: what the benchmark declares, embedded unless it declares reference."
+    ),
 )
 @click.option(
     "--version",
@@ -243,7 +251,15 @@ def cli() -> None:
         "This is provenance metadata, not an eval-policy conformance claim."
     ),
 )
-@click.option("--description", default=None, help="Free-text note on why this launch was run.")
+@click.option(
+    "--description",
+    default=None,
+    help=(
+        "Free-text note on why this launch was run. The evaluation records keep all of it; its first "
+        f"{MAX_JOB_DESCRIPTION_CHARS} characters are also the orchestrator job's description, which is "
+        "copied to Finelog and kept permanently: no credentials or sensitive content."
+    ),
+)
 @click.option(
     "--resume-results-path",
     default=None,
@@ -278,6 +294,7 @@ def cli() -> None:
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="Frozen judge configuration; enabled by the policy campaign launcher.",
 )
+@tracking_options
 def launch(
     model: str | None,
     model_config: Path | None,
@@ -295,7 +312,8 @@ def launch(
     max_concurrent: int,
     instances: int,
     seed: int | None,
-    task_evidence: str,
+    task_machine_backend: str | None,
+    task_evidence: str | None,
     version: str | None,
     description: str | None,
     resume_results_path: str | None,
@@ -305,6 +323,8 @@ def launch(
     records_prefix: str | None,
     federated_cluster: str | None,
     priority: str | None,
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
 ) -> None:
     """Submit evaluations against a shared candidate endpoint for MODEL."""
     selected_model = resolve_model_config(model, model_config)
@@ -340,7 +360,8 @@ def launch(
         max_concurrent=max_concurrent,
         instances=instances,
         seed=seed,
-        task_evidence=TaskEvidence(task_evidence),
+        task_machine_backend=Backend(task_machine_backend) if task_machine_backend is not None else None,
+        task_evidence=TaskEvidence(task_evidence) if task_evidence is not None else None,
         records_prefix=records_prefix,
         submission_cluster=EVALUATION_CONTROLLER_CLUSTER,
         federated_cluster=federated_cluster,
@@ -350,6 +371,7 @@ def launch(
         retry_unscored_harbor_trials=retry_unscored_harbor_trials,
         version=version,
         description=description,
+        tags=JobTags(category=tracking_category, gh_issue=tracking_gh_issue),
         resume_results_path=resume_results_path,
         run_id=run_id,
         policy_finalization=load_policy_finalization(policy_finalization_config) if policy_finalization_config else None,
@@ -362,7 +384,6 @@ def launch(
         else:
             param_hint = "--evaluation-config/--harbor-config" if evaluation_config or harbor_config else "--evals"
         raise click.BadParameter(str(exc), param_hint=param_hint) from exc
-    _require_coreweave_credentials(batch)
     if dry_run:
         _print_plan(spec, batch)
         return

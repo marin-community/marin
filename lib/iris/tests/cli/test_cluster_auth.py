@@ -17,6 +17,8 @@ import httpx
 import pytest
 from click.testing import CliRunner
 from iris.cli import cluster as cluster_cli
+from iris.cli.connect import connect_controller
+from iris.cli.main import iris as iris_cli
 from iris.cluster.config import (
     AuthConfig,
     IapAuthConfig,
@@ -24,7 +26,12 @@ from iris.cluster.config import (
     UserBudgetTier,
 )
 from iris.rpc import job_pb2
-from rigging.auth import StaticTokenProvider
+from rigging.auth import (
+    CF_ACCESS_CLIENT_ID_ENV,
+    CF_ACCESS_CLIENT_SECRET_ENV,
+    CfAccessTokenProvider,
+    StaticTokenProvider,
+)
 from rigging.credentials import ClientCredentials
 from rigging.timing import Duration, ExponentialBackoff
 
@@ -107,6 +114,33 @@ def test_controller_deploy_with_invalid_auth_leaves_infrastructure_untouched(
     assert not activity.exists()
     assert "private@example.com" not in result.output
     assert "unused-inline-key" not in result.output
+
+
+def test_controller_restart_uses_preflight_pair_for_rollout_record(tmp_path, monkeypatch):
+    state = "s3://test-bucket/iris/state"
+    config = IrisClusterConfig.model_validate({"controller": {"coreweave": {}}, "storage": {"remote_state_dir": state}})
+    record_file = tmp_path / "rollout-record.json"
+    provider = SimpleNamespace(
+        preflight_controller=lambda config: ("deploy-key", "deploy-secret"),
+        restart_controller=lambda config: "https://controller.example",
+    )
+    monkeypatch.setattr(cluster_cli, "provider_bundle", lambda config: SimpleNamespace(controller=provider))
+    monkeypatch.setattr(cluster_cli, "require_controller_url", lambda ctx: "https://controller.example")
+    monkeypatch.setattr(cluster_cli, "_build_forward_image", lambda *args, **kwargs: "iris:test")
+
+    def open_record(url, mode, *, key, secret, token):
+        assert url == f"{state}/rollout-record.json"
+        assert (key, secret, token) == ("deploy-key", "deploy-secret", None)
+        return record_file.open(mode)
+
+    monkeypatch.setattr("iris.cluster.controller.rollout.open_url", open_record)
+    result = CliRunner().invoke(
+        cluster_cli.cluster, ["controller", "restart", "--skip-checkpoint"], obj={"config": config}
+    )
+    assert result.exit_code == 0, result.output
+    record = json.loads(record_file.read_text())
+    assert record["phase"] == "committed"
+    assert record["image"] == "iris:test"
 
 
 @pytest.mark.requires_cluster
@@ -229,3 +263,31 @@ def test_dashboard_proxy_sends_context_credentials_to_upstream(
 
     assert result.exit_code == 0
     assert proxy_authorizations == ["Bearer iap-token"]
+
+
+def test_cf_access_cli_connect_and_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(CF_ACCESS_CLIENT_ID_ENV, raising=False)
+    monkeypatch.delenv(CF_ACCESS_CLIENT_SECRET_ENV, raising=False)
+    cfg_path = tmp_path / "hub.yaml"
+    cfg_path.write_text(
+        "name: hub\n"
+        "auth:\n"
+        "  cf_access:\n"
+        "    url: https://iris-hub.oa.dev\n"
+        "    team_domain: openathena.cloudflareaccess.com\n"
+        "    audience: aud-123\n"
+    )
+    with connect_controller(config_file=cfg_path) as endpoint:
+        assert endpoint.url == "https://iris-hub.oa.dev"
+        assert isinstance(endpoint.credentials.cf_access_provider, CfAccessTokenProvider)
+
+    invoked: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        invoked.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr("rigging.auth.subprocess.run", fake_run)
+    result = CliRunner().invoke(iris_cli, ["--config", str(cfg_path), "login"])
+    assert result.exit_code == 0, result.output
+    assert invoked == [["cloudflared", "access", "login", "https://iris-hub.oa.dev"]]

@@ -6,13 +6,21 @@
 import pytest
 from rigging import credentials as creds
 from rigging.auth import (
+    CF_ACCESS_CLIENT_ID_ENV,
+    CF_ACCESS_CLIENT_ID_HEADER,
+    CF_ACCESS_CLIENT_SECRET_ENV,
+    CF_ACCESS_CLIENT_SECRET_HEADER,
+    CF_ACCESS_TOKEN_HEADER,
     MARIN_DESKTOP_OAUTH_CLIENT,
     BearerTokenInjector,
+    CfAccessServiceTokenInjector,
+    CfAccessTokenInjector,
+    CfAccessTokenProvider,
     IapRefreshTokenProvider,
     IapServiceAccountTokenProvider,
     StaticTokenProvider,
 )
-from rigging.cluster_manifest import AuthProvider, ClusterAuth, IapAuth
+from rigging.cluster_manifest import AuthProvider, CfAccessAuth, ClusterAuth, IapAuth
 from rigging.credential_store import CredentialRecord
 from rigging.credentials import ClientCredentials, credentials_for
 
@@ -117,3 +125,32 @@ def test_headers_repeated_calls_mint_a_fresh_token_each_time():
     c = ClientCredentials(iap_provider=Rotating())
     assert c.headers()["proxy-authorization"] == "Bearer t1"
     assert c.headers()["proxy-authorization"] == "Bearer t2"
+
+
+def test_cf_access_credentials_prefer_service_token_over_cloudflared(monkeypatch):
+    monkeypatch.setenv(CF_ACCESS_CLIENT_ID_ENV, "cid-123")
+    monkeypatch.setenv(CF_ACCESS_CLIENT_SECRET_ENV, "csec-456")
+    auth = ClusterAuth(AuthProvider.CF_ACCESS, cf_access=CfAccessAuth(url="https://iris-hub.oa.dev"))
+    c = credentials_for("hub", auth)
+    assert c.cf_access_service_token == ("cid-123", "csec-456")
+    assert c.cf_access_provider is None
+    assert c.headers() == {
+        CF_ACCESS_CLIENT_ID_HEADER: "cid-123",
+        CF_ACCESS_CLIENT_SECRET_HEADER: "csec-456",
+    }
+    chain = c.interceptors()
+    assert len(chain) == 1 and isinstance(chain[0], CfAccessServiceTokenInjector)
+
+
+def test_cf_access_credentials_fall_back_to_cloudflared_token(monkeypatch):
+    monkeypatch.delenv(CF_ACCESS_CLIENT_ID_ENV, raising=False)
+    monkeypatch.delenv(CF_ACCESS_CLIENT_SECRET_ENV, raising=False)
+    auth = ClusterAuth(AuthProvider.CF_ACCESS, cf_access=CfAccessAuth(url="https://iris-hub.oa.dev"))
+    c = credentials_for("hub", auth)
+    assert c.cf_access_service_token is None
+    assert isinstance(c.cf_access_provider, CfAccessTokenProvider)
+    chain = c.interceptors()
+    assert len(chain) == 1 and isinstance(chain[0], CfAccessTokenInjector)
+
+    static_cf = ClientCredentials(cf_access_provider=StaticTokenProvider("cf.jwt.tok"))
+    assert static_cf.headers() == {CF_ACCESS_TOKEN_HEADER: "cf.jwt.tok"}

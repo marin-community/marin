@@ -8,6 +8,8 @@ export const RUN_STATUS = {
   INFRA_FAILED: 'infra_failed',
 } as const
 
+export const MIXED_LAUNCH_STATUS = 'mixed'
+
 export type RunStatus = (typeof RUN_STATUS)[keyof typeof RUN_STATUS]
 
 export interface RunRow {
@@ -298,6 +300,7 @@ export interface RunMetricRow {
 // the run-detail endpoint computes it (the rolled-up primary metric) and attaches it to the response.
 export interface EvalRecord {
   run_id: string
+  rl_attempt?: { run_id: string; attempt_id: string } | null
   group_id: string
   version: string | null
   description: string | null
@@ -454,6 +457,9 @@ export interface SampleRow {
   target_text: string | null
   trajectory_uri: string | null
   summary_uri: string | null
+  /** The Harbor trial behind an agentic sample, and its verifier output streams by name. */
+  trial_id: string | null
+  verifier_uris: { stdout: string; stderr: string } | null
   grading: SampleGrading | null
   metrics: Record<string, number>
   correct: boolean | null
@@ -471,52 +477,6 @@ export interface ArtifactResponse {
   size: number | null
   truncated: boolean
   text: string | null
-}
-
-// Agent Trajectory Interchange Format (ATIF): one agentic run's steps. A step is either a user
-// turn (the task/observation feed) or an agent turn carrying its message, tool calls, the resulting
-// observation, and per-step token metrics. Fields are optional because ATIF minor versions add them.
-export interface TrajectoryToolCall {
-  tool_call_id?: string
-  function_name: string
-  arguments: Record<string, unknown>
-}
-
-// One observation entry. Most carry `content` (a tool's stdout/terminal state); some carry no
-// content — a sub-agent delegation records a `subagent_trajectory_ref` instead.
-export interface TrajectoryObservationResult {
-  source_call_id?: string
-  content?: string
-  subagent_trajectory_ref?: string
-}
-
-export interface TrajectoryObservation {
-  results?: TrajectoryObservationResult[]
-}
-
-export interface TrajectoryStep {
-  step_id: number
-  timestamp?: string
-  source: string
-  model_name?: string
-  message?: string
-  tool_calls?: TrajectoryToolCall[]
-  observation?: TrajectoryObservation | null
-  metrics?: Record<string, number>
-}
-
-export interface TrajectoryAgent {
-  name: string
-  version?: string
-  model_name?: string
-}
-
-export interface Trajectory {
-  schema_version?: string
-  session_id?: string
-  agent?: TrajectoryAgent
-  steps: TrajectoryStep[]
-  final_metrics?: Record<string, number>
 }
 
 // Unpaginated per-task outcome counts; `ungraded` is its own bucket, apart from `incorrect`.
@@ -633,18 +593,8 @@ export interface ReviewResponse {
   summary: ReviewSummary | null
 }
 
-// One eval within a launch (a serve group), with its headline score.
-export interface GroupMember {
-  run_id: string
-  eval_name: string
-  status: string
-  step_status: string | null
-  created_at: string
-  headline: PanelCell | null
-}
-
-// A launch: all evals run against one model by one serve group, newest first (/api/groups).
-export interface LaunchGroup {
+// One serve group's summary from the paged catalog.
+export interface LaunchRow {
   group_id: string
   model_name: string
   version: string | null
@@ -652,10 +602,25 @@ export interface LaunchGroup {
   user_name: string
   accelerator: string | null
   created_at: string
-  status: RunStatus | 'mixed' | 'running' | 'step_failed'
+  status: RunStatus | typeof MIXED_LAUNCH_STATUS | 'running' | 'step_failed'
   n_evals: number
   n_succeeded: number
-  evals: GroupMember[]
+}
+
+export interface CatalogPage<Row = LaunchRow | RunRow> {
+  rows: Row[]
+  total: number
+  limit: number
+}
+
+export type CatalogFacets = Pick<Meta, 'run_facets'>
+
+export interface ModelCatalogRow {
+  model: string
+  archived: boolean
+  run_count: number
+  benchmark_count: number
+  latest_run: Pick<RunRow, 'run_id' | 'eval_name' | 'status' | 'created_at' | 'version'>
 }
 
 // Playground reports: model feedback saved by the marin-serve dashboard's Report issue button.
