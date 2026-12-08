@@ -23,14 +23,15 @@ COREWEAVE_MULTIPART_EXPIRATION = 7
 # Dedicated CoreWeave S3 bucket holding Pulumi stack state. Workload OIDC roles minted by OpenBao
 # (`infra/control-plane/openbao/bootstrap.sh`) and Belay must be explicitly denied because CoreWeave's
 # org-wide `admin-use-bucket-go-fast` policy otherwise grants broad S3 access to every org principal.
+COREWEAVE_PRIMARY_ZONE = "US-EAST-02A"
 IAC_STATE_BUCKET = "marin-iac-state"
-IAC_STATE_BUCKET_ZONE = "US-EAST-02A"
+IAC_STATE_BUCKET_ZONE = COREWEAVE_PRIMARY_ZONE
 OOD_EVALS_BUCKET = "marin-ood-evals"
-OOD_EVALS_BUCKET_ZONE = "US-EAST-02A"
+OOD_EVALS_BUCKET_ZONE = COREWEAVE_PRIMARY_ZONE
 OOD_EVALS_OIDC_ROLE = "cw-ood-evals"
 OPENBAO_OIDC_ISSUER = "https://openbao.oa.dev/v1/identity/oidc"
 OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL = f"arn:aws:iam::{COREWEAVE_ORGANIZATION_ID}:role/{OPENBAO_OIDC_ISSUER}:*"
-IAC_STATE_OIDC_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:cw_role"
+OPENBAO_OIDC_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:cw_role"
 OPENBAO_OIDC_HUMAN_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:role"
 IAC_STATE_DENIED_OIDC_ROLES = (
     "cw-task-user",
@@ -367,7 +368,7 @@ def coreweave_iac_state_bucket_policy(bucket_name: str = IAC_STATE_BUCKET) -> st
             "Resource": [bucket_arn, objects_arn],
             "Condition": {
                 "StringEquals": {
-                    IAC_STATE_OIDC_ROLE_CLAIM: list(IAC_STATE_DENIED_OIDC_ROLES),
+                    OPENBAO_OIDC_ROLE_CLAIM: list(IAC_STATE_DENIED_OIDC_ROLES),
                 }
             },
         },
@@ -389,7 +390,7 @@ def coreweave_iac_state_bucket_policy(bucket_name: str = IAC_STATE_BUCKET) -> st
 
 
 def coreweave_ood_evals_bucket_policy(bucket_name: str = OOD_EVALS_BUCKET) -> str:
-    """Return the OOD evaluation bucket policy, allowing only the dedicated OIDC role and org admins."""
+    """Return the OOD evaluation bucket policy, denying Belay, human OIDC, and non-OOD workload OIDC roles."""
     bucket_arn = f"arn:aws:s3:::{bucket_name}"
     objects_arn = f"{bucket_arn}/*"
     statements = [
@@ -413,7 +414,7 @@ def coreweave_ood_evals_bucket_policy(bucket_name: str = OOD_EVALS_BUCKET) -> st
             "Resource": [bucket_arn, objects_arn],
             "Condition": {
                 "StringNotEquals": {
-                    IAC_STATE_OIDC_ROLE_CLAIM: [OOD_EVALS_OIDC_ROLE],
+                    OPENBAO_OIDC_ROLE_CLAIM: [OOD_EVALS_OIDC_ROLE],
                 }
             },
         },
@@ -446,6 +447,13 @@ def coreweave_ood_evals_bucket_policy(bucket_name: str = OOD_EVALS_BUCKET) -> st
     )
 
 
+@dataclass(frozen=True)
+class _ProtectedBucketResources:
+    bucket: coreweave.ObjectStorageBucket
+    versioning: coreweave.ObjectStorageBucketVersioning
+    policy: coreweave.ObjectStorageBucketPolicy
+
+
 def _provision_protected_versioned_bucket(
     parent: pulumi.ComponentResource,
     *,
@@ -453,11 +461,7 @@ def _provision_protected_versioned_bucket(
     bucket_name: str,
     zone: str,
     policy_fn: Callable[[str], str],
-) -> tuple[
-    coreweave.ObjectStorageBucket,
-    coreweave.ObjectStorageBucketVersioning,
-    coreweave.ObjectStorageBucketPolicy,
-]:
+) -> _ProtectedBucketResources:
     protected_opts = pulumi.ResourceOptions(
         parent=parent,
         provider=coreweave_provider,
@@ -484,7 +488,7 @@ def _provision_protected_versioned_bucket(
         policy=bucket.name.apply(policy_fn),
         opts=protected_opts,
     )
-    return bucket, versioning, policy
+    return _ProtectedBucketResources(bucket=bucket, versioning=versioning, policy=policy)
 
 
 class CoreweaveIacStateBucket(pulumi.ComponentResource):
@@ -500,13 +504,16 @@ class CoreweaveIacStateBucket(pulumi.ComponentResource):
         opts: pulumi.ResourceOptions | None = None,
     ) -> None:
         super().__init__("marin:buckets:CoreweaveIacStateBucket", name, None, opts)
-        self.bucket, self.versioning, self.policy = _provision_protected_versioned_bucket(
+        resources = _provision_protected_versioned_bucket(
             self,
             coreweave_provider=coreweave_provider,
             bucket_name=bucket_name,
             zone=zone,
             policy_fn=coreweave_iac_state_bucket_policy,
         )
+        self.bucket = resources.bucket
+        self.versioning = resources.versioning
+        self.policy = resources.policy
         self.register_outputs({"bucket": self.bucket.name})
 
 
@@ -523,11 +530,14 @@ class CoreweaveOodEvalsBucket(pulumi.ComponentResource):
         opts: pulumi.ResourceOptions | None = None,
     ) -> None:
         super().__init__("marin:buckets:CoreweaveOodEvalsBucket", name, None, opts)
-        self.bucket, self.versioning, self.policy = _provision_protected_versioned_bucket(
+        resources = _provision_protected_versioned_bucket(
             self,
             coreweave_provider=coreweave_provider,
             bucket_name=bucket_name,
             zone=zone,
             policy_fn=coreweave_ood_evals_bucket_policy,
         )
+        self.bucket = resources.bucket
+        self.versioning = resources.versioning
+        self.policy = resources.policy
         self.register_outputs({"bucket": self.bucket.name})
