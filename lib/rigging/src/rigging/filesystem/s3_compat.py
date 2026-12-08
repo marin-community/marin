@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
@@ -37,7 +38,9 @@ import aiohttp
 import fsspec
 import s3fs
 from aiobotocore.httpsession import AIOHTTPSession
-from botocore.credentials import SharedCredentialProvider
+from botocore.configloader import raw_config_parse
+from botocore.credentials import ProcessProvider, SharedCredentialProvider
+from botocore.exceptions import ConfigNotFound
 
 from rigging.filesystem.cluster_config import StoreType, data_buckets, store_config
 from rigging.filesystem.listing_cache import DEFAULT_LISTINGS_EXPIRY_TIME, configured_listing_cache_options
@@ -145,7 +148,12 @@ def fsspec_s3_conf(endpoint: str) -> dict:
     }
 
 
-def configure_fsspec_s3(endpoint: str, key: str | None = None, secret: str | None = None) -> None:
+def configure_fsspec_s3(
+    endpoint: str,
+    key: str | None = None,
+    secret: str | None = None,
+    token: str | None = None,
+) -> None:
     """Point ``s3://`` access (fsspec and boto alike) at an S3-compatible *endpoint*.
 
     Sets endpoint variables and ``FSSPEC_S3`` without overwriting existing
@@ -169,6 +177,8 @@ def configure_fsspec_s3(endpoint: str, key: str | None = None, secret: str | Non
         config = fsspec.config.conf.setdefault("s3", {})
         config.setdefault("key", key)
         config.setdefault("secret", secret)
+        if token:
+            config.setdefault("token", token)
     s3fs.S3FileSystem.clear_instance_cache()
 
 
@@ -176,14 +186,25 @@ def configure_coreweave_s3() -> None:
     """Configure ``s3://`` access using named CoreWeave credentials from rigging.
 
     For processes outside a CoreWeave cluster (a dev box, a dashboard) that read or write CW
-    buckets. No-op when the keys are absent or an ``FSSPEC_S3`` block is already exported (a CW
+    buckets. No-op when credentials are absent or an ``FSSPEC_S3`` block is already exported (a CW
     pod's runtime config wins).
+
+    When credentials come from a ``credential_process`` entry in ``AWS_SHARED_CREDENTIALS_FILE``,
+    only endpoint and addressing settings are configured so botocore's native refreshable chain
+    handles rotations and session tokens instead of freezing static keys.
     """
-    credentials = s3_credentials(StoreType.COREWEAVE)
-    if credentials is None:
+    source = _resolve_s3_credential_source(StoreType.COREWEAVE)
+    if source is None:
         return
-    key, secret = credentials
-    configure_fsspec_s3(s3_endpoint(StoreType.COREWEAVE), key=key, secret=secret)
+    if isinstance(source, _ProcessS3Credentials):
+        configure_fsspec_s3(s3_endpoint(StoreType.COREWEAVE))
+        return
+    configure_fsspec_s3(
+        s3_endpoint(StoreType.COREWEAVE),
+        key=source.access_key,
+        secret=source.secret_key,
+        token=source.session_token,
+    )
 
 
 def s3_credential_options() -> dict[str, str]:
@@ -191,14 +212,139 @@ def s3_credential_options() -> dict[str, str]:
     configured = fsspec.config.conf.get("s3") or {}
     if configured.get("key") and configured.get("secret"):
         return {name: configured[name] for name in ("key", "secret", "token") if configured.get(name)}
-    return {
-        option: value
-        for option, name in (
-            ("key", "AWS_ACCESS_KEY_ID"),
-            ("secret", "AWS_SECRET_ACCESS_KEY"),
-            ("token", "AWS_SESSION_TOKEN"),
+    access_key = get_secret("AWS_ACCESS_KEY_ID")
+    secret_key = get_secret("AWS_SECRET_ACCESS_KEY")
+    if access_key and secret_key:
+        options = {"key": access_key, "secret": secret_key}
+        if session_token := get_secret("AWS_SESSION_TOKEN"):
+            options["token"] = session_token
+        return options
+    return {}
+
+
+@dataclass(frozen=True)
+class _StaticS3Credentials:
+    """Explicit point-in-time S3 credentials."""
+
+    access_key: str
+    secret_key: str = field(repr=False)
+    session_token: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class _ProcessS3Credentials:
+    """A ``credential_process`` profile declared in ``AWS_SHARED_CREDENTIALS_FILE``."""
+
+    credentials_file: str
+    profile_name: str
+
+
+def _aws_profile_name() -> str:
+    return os.environ.get("AWS_DEFAULT_PROFILE") or os.environ.get("AWS_PROFILE") or "default"
+
+
+def _resolve_s3_credential_source(store: StoreType) -> _StaticS3Credentials | _ProcessS3Credentials | None:
+    config = store_config(store)
+    store_key = get_secret(config.key_id_env)
+    store_secret = get_secret(config.key_secret_env)
+    if store_key and store_secret:
+        # Attach AWS_SESSION_TOKEN only when it matches the same key pair
+        # (e.g. `marin-cw-creds --format env` exports both CW_KEY_* and AWS_*).
+        token = (
+            get_secret("AWS_SESSION_TOKEN")
+            if get_secret("AWS_ACCESS_KEY_ID") == store_key and get_secret("AWS_SECRET_ACCESS_KEY") == store_secret
+            else None
         )
-        if (value := get_secret(name))
+        return _StaticS3Credentials(access_key=store_key, secret_key=store_secret, session_token=token)
+
+    aws_key = get_secret("AWS_ACCESS_KEY_ID")
+    aws_secret = get_secret("AWS_SECRET_ACCESS_KEY")
+    if aws_key and aws_secret:
+        return _StaticS3Credentials(
+            access_key=aws_key,
+            secret_key=aws_secret,
+            session_token=get_secret("AWS_SESSION_TOKEN"),
+        )
+
+    if filename := os.environ.get("AWS_SHARED_CREDENTIALS_FILE"):
+        profile = _aws_profile_name()
+        shared = SharedCredentialProvider(creds_filename=filename, profile_name=profile).load()
+        if shared is not None:
+            frozen = shared.get_frozen_credentials()
+            if frozen.access_key and frozen.secret_key:
+                return _StaticS3Credentials(
+                    access_key=frozen.access_key,
+                    secret_key=frozen.secret_key,
+                    session_token=frozen.token,
+                )
+        try:
+            profiles = raw_config_parse(filename)
+        except ConfigNotFound:
+            return None
+        profile_config = profiles.get(profile)
+        if profile_config and (profile_config.get("credential_process") or "").strip():
+            return _ProcessS3Credentials(credentials_file=filename, profile_name=profile)
+    return None
+
+
+def _load_process_credentials(source: _ProcessS3Credentials) -> _StaticS3Credentials | None:
+    try:
+        profiles = raw_config_parse(source.credentials_file)
+    except ConfigNotFound:
+        return None
+    credentials = ProcessProvider(
+        profile_name=source.profile_name,
+        load_config=lambda: {"profiles": profiles},
+    ).load()
+    if credentials is None:
+        return None
+    frozen = credentials.get_frozen_credentials()
+    if frozen.access_key and frozen.secret_key:
+        return _StaticS3Credentials(
+            access_key=frozen.access_key,
+            secret_key=frozen.secret_key,
+            session_token=frozen.token,
+        )
+    return None
+
+
+def _resolve_static_s3_credentials(store: StoreType) -> _StaticS3Credentials | None:
+    source = _resolve_s3_credential_source(store)
+    if source is None:
+        return None
+    if isinstance(source, _ProcessS3Credentials):
+        return _load_process_credentials(source)
+    return source
+
+
+def s3_filesystem_credential_kwargs(store: StoreType) -> dict[str, Any] | None:
+    """Return ``s3fs.S3FileSystem`` authentication kwargs for *store*, or ``None``.
+
+    Static credential sources (store-named secrets, ``AWS_*`` env vars, or static
+    keys in ``AWS_SHARED_CREDENTIALS_FILE``) return explicit ``key``/``secret``/``token``
+    kwargs. A ``credential_process`` profile in ``AWS_SHARED_CREDENTIALS_FILE`` returns
+    an isolated botocore profile/session config with ``key=secret=token=None`` so
+    aiobotocore's ``AioProcessProvider`` refreshes credentials across rotations and
+    preserves ``SessionToken``.
+    """
+    source = _resolve_s3_credential_source(store)
+    if source is None:
+        return None
+    if isinstance(source, _ProcessS3Credentials):
+        return {
+            "key": None,
+            "secret": None,
+            "token": None,
+            "profile": source.profile_name,
+            "session_vars": {
+                "credentials_file": (None, None, source.credentials_file, None),
+                "config_file": (None, None, os.devnull, None),
+            },
+        }
+    return {
+        "key": source.access_key,
+        "secret": source.secret_key,
+        "token": source.session_token,
     }
 
 
@@ -207,27 +353,17 @@ def s3_credentials(store: StoreType) -> tuple[str, str] | None:
 
     Reads the secrets the backend's :class:`~rigging.filesystem.cluster_config.StoreConfig` names, then
     the generic ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` and the native
-    ``AWS_SHARED_CREDENTIALS_FILE`` profile. Callers that cannot
-    proceed without credentials raise their own error, so a browser can list the buckets it
-    *can* reach instead of failing on the first unconfigured backend.
+    ``AWS_SHARED_CREDENTIALS_FILE`` profile (both static keys and ``credential_process``).
+    Callers that cannot proceed without credentials raise their own error, so a browser can list
+    the buckets it *can* reach instead of failing on the first unconfigured backend.
 
     Raises:
         ValueError: if no cluster config declares *store* as an S3-compatible backend.
     """
-    config = store_config(store)
-    key = get_secret(config.key_id_env) or get_secret("AWS_ACCESS_KEY_ID")
-    secret = get_secret(config.key_secret_env) or get_secret("AWS_SECRET_ACCESS_KEY")
-    if key and secret:
-        return key, secret
-    if filename := os.environ.get("AWS_SHARED_CREDENTIALS_FILE"):
-        credentials = SharedCredentialProvider(
-            creds_filename=filename, profile_name=os.environ.get("AWS_PROFILE", "default")
-        ).load()
-        if credentials is not None:
-            frozen = credentials.get_frozen_credentials()
-            if frozen.access_key and frozen.secret_key:
-                return frozen.access_key, frozen.secret_key
-    return None
+    resolved = _resolve_static_s3_credentials(store)
+    if resolved is None:
+        return None
+    return resolved.access_key, resolved.secret_key
 
 
 def polars_s3_storage_options(url: str) -> dict[str, str]:
@@ -235,20 +371,26 @@ def polars_s3_storage_options(url: str) -> dict[str, str]:
 
     Polars' Rust object-store client authenticates only from its environment
     and the options passed to the scan, while Iris task pods deliver submitted
-    storage keys as files, so scans must supply the pair explicitly here.
-    Undeclared buckets, non-S3 URLs, and stores without available credentials
-    yield ``{}``, leaving the ambient chain in charge.
+    storage keys as files and sidecars write ``credential_process`` profiles, so
+    scans must supply the credentials explicitly here. Undeclared buckets,
+    non-S3 URLs, and stores without available credentials yield ``{}``, leaving
+    the ambient chain in charge.
     """
     if not url.startswith("s3://"):
         return {}
     spec = data_buckets().get(urlparse(url).netloc)
     if spec is None or spec.store not in (StoreType.R2, StoreType.COREWEAVE):
         return {}
-    credentials = s3_credentials(spec.store)
-    if credentials is None:
+    resolved = _resolve_static_s3_credentials(spec.store)
+    if resolved is None:
         return {}
-    key, secret = credentials
-    return {"aws_access_key_id": key, "aws_secret_access_key": secret}
+    options = {
+        "aws_access_key_id": resolved.access_key,
+        "aws_secret_access_key": resolved.secret_key,
+    }
+    if resolved.session_token:
+        options["aws_session_token"] = resolved.session_token
+    return options
 
 
 def s3_endpoint(store: StoreType) -> str:
