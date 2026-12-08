@@ -1,8 +1,7 @@
 name: "Ops - Pulumi Rollout"
 
 on:
-  # Push deploys disabled after retiring hai-gcp-models
-  # (tracking CoreWeave migration in #13022); pull_request still runs unit tests.
+  # Push deploys disabled after retiring hai-gcp-models; pull_request still runs unit tests.
   pull_request:
   workflow_dispatch:
     inputs:

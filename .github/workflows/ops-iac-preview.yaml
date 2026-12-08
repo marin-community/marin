@@ -9,8 +9,7 @@ name: "Ops - IaC preview"
 # main's GCP service accounts.
 
 on:
-  # Automatic triggers disabled after retiring hai-gcp-models
-  # (tracking CoreWeave migration in #13022).
+  # Automatic triggers disabled after retiring hai-gcp-models pending CoreWeave auth migration.
   workflow_dispatch:
 
 permissions:
