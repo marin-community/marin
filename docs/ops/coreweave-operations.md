@@ -175,7 +175,7 @@ uv run iris --cluster=marin job run --cpu 1 --memory 2GB -- \
 
 ### Repeatable CoreWeave test cluster (`cw-us-west-04a`)
 
-`marin_US-WEST-04A` (namespace `iris-ci`, config [cw-us-west-04a.yaml](../../lib/iris/config/cw-us-west-04a.yaml)) is reserved for repeatable CoreWeave end-to-end tests instead of a standing CI spoke. It hosts a control-plane node (`marin.oa.dev/control-plane=true`), a GPU worker node (`iris-ci-h100-8x`), Kueue `ClusterQueue/iris-cq`, `RuntimeClass/iris-ci-gvisor-cpu`, and live OpenBao Kubernetes auth (`k8s-cw-us-west-04a` / `iris-spoke-cw-us-west-04a`, projected token audience `vault`).
+`marin_US-WEST-04A` (namespace `iris-ci`, config `lib/iris/config/cw-us-west-04a.yaml`) is reserved for repeatable CoreWeave end-to-end tests instead of a standing CI spoke. It hosts a control-plane node (`marin.oa.dev/control-plane=true`), a GPU worker node (`iris-ci-h100-8x`), Kueue `ClusterQueue/iris-cq`, `RuntimeClass/iris-ci-gvisor-cpu`, and live OpenBao Kubernetes auth (`k8s-cw-us-west-04a` / `iris-spoke-cw-us-west-04a`, projected token audience `vault`).
 
 To verify per-job CoreWeave S3 credential brokering, rotation, isolation, sandbox stripping, and post-completion revocation end to end from any checkout without pushing a Docker image:
 
