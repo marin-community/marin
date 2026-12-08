@@ -5,9 +5,9 @@
 # Namespace, NetworkPolicies, CNPG Postgres cluster, and Cloudflare Access apps
 # live in infra/control-plane/ and infra/postgres/.
 #
-# Expects the CNPG CA certificate Secret `marin-postgres-ca` (key: `ca.crt`) to
-# be synced into namespace `marina` and OpenBao roles `marina` / `marina-hourly`
-# plus Identity OIDC role `cw-marina` to be bootstrapped.
+# Expects cert-manager ClusterIssuers `openbao-postgres-client` and
+# `letsencrypt-dns01-prod`, OpenBao roles `marina` / `marina-public-applets` /
+# `marina-hourly`, and Identity OIDC role `cw-marina` to be bootstrapped.
 apiVersion: v1
 kind: List
 items:
@@ -15,6 +15,11 @@ items:
     kind: ServiceAccount
     metadata:
       name: marina
+      namespace: marina
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: marina-public-applets
       namespace: marina
   - apiVersion: v1
     kind: ServiceAccount
@@ -81,20 +86,48 @@ items:
         serviceAccount: marina-hourly
         audiences:
           - vault
-  - apiVersion: secrets.hashicorp.com/v1beta1
-    kind: VaultStaticSecret
+  - apiVersion: cert-manager.io/v1
+    kind: Certificate
     metadata:
-      name: marina-db
+      name: marina-postgres-client
       namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
     spec:
-      vaultAuthRef: marina-auth
-      mount: secret
-      type: kv-v2
-      path: marina/db
-      refreshAfter: 5m
-      destination:
-        create: true
-        name: marina-db
+      secretName: marina-postgres-client
+      issuerRef:
+        name: openbao-postgres-client
+        kind: ClusterIssuer
+      commonName: marina
+      duration: 72h
+      renewBefore: 24h
+      privateKey:
+        algorithm: ECDSA
+        size: 256
+      usages:
+        - client auth
+  - apiVersion: cert-manager.io/v1
+    kind: Certificate
+    metadata:
+      name: marina-public-ro-postgres-client
+      namespace: marina
+      labels:
+        app: marina-public-applets
+        marin.oa.dev/plane: control-plane
+    spec:
+      secretName: marina-public-ro-postgres-client
+      issuerRef:
+        name: openbao-postgres-client
+        kind: ClusterIssuer
+      commonName: marina_public_ro
+      duration: 72h
+      renewBefore: 24h
+      privateKey:
+        algorithm: ECDSA
+        size: 256
+      usages:
+        - client auth
   - apiVersion: secrets.hashicorp.com/v1beta1
     kind: VaultStaticSecret
     metadata:
@@ -269,19 +302,15 @@ items:
                       key: MARINA_CF_ACCESS_SERVICE_TOKENS
                       optional: true
                 - name: MARINA_DATABASE_URL
-                  valueFrom:
-                    secretKeyRef:
-                      name: marina-db
-                      key: MARINA_DATABASE_URL
+                  value: postgresql://marina@marin-postgres-rw.postgres.svc.cluster.local:5432/marina
                 - name: MARINA_DATABASE_SSLROOTCERT
-                  value: /etc/postgres-ca/ca.crt
+                  value: /etc/postgres-client/ca.crt
+                - name: MARINA_DATABASE_SSLCERT
+                  value: /etc/postgres-client/tls.crt
+                - name: MARINA_DATABASE_SSLKEY
+                  value: /etc/postgres-client/tls.key
                 - name: MARINA_FINELOG_URL
                   value: http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001
-                - name: FINELOG_SIGNING_KEY
-                  valueFrom:
-                    secretKeyRef:
-                      name: marina-finelog
-                      key: FINELOG_SIGNING_KEY
                 - name: FINELOG_SIGNING_ISSUER
                   valueFrom:
                     secretKeyRef:
@@ -294,11 +323,6 @@ items:
                     secretKeyRef:
                       name: marina-iris-cf-access
                       key: IRIS_CF_ACCESS_CLIENT_ID
-                - name: IRIS_CF_ACCESS_CLIENT_SECRET
-                  valueFrom:
-                    secretKeyRef:
-                      name: marina-iris-cf-access
-                      key: IRIS_CF_ACCESS_CLIENT_SECRET
                 - name: EVALDASH_K8S_CRONJOB
                   value: marina/marina-evaldash
                 - name: AWS_SHARED_CREDENTIALS_FILE
@@ -334,19 +358,41 @@ items:
                 - name: cw-creds
                   mountPath: /run/cw-creds
                   readOnly: true
-                - name: postgres-ca
-                  mountPath: /etc/postgres-ca
+                - name: postgres-client
+                  mountPath: /etc/postgres-client
+                  readOnly: true
+                - name: rigging-secrets
+                  mountPath: /run/rigging/secrets
                   readOnly: true
           volumes:
             - name: cw-creds
               emptyDir:
                 medium: Memory
-            - name: postgres-ca
+            - name: postgres-client
               secret:
-                secretName: marin-postgres-ca
+                secretName: marina-postgres-client
+                defaultMode: 0400
                 items:
                   - key: ca.crt
                     path: ca.crt
+                  - key: tls.crt
+                    path: tls.crt
+                  - key: tls.key
+                    path: tls.key
+            - name: rigging-secrets
+              projected:
+                defaultMode: 0400
+                sources:
+                  - secret:
+                      name: marina-finelog
+                      items:
+                        - key: FINELOG_SIGNING_KEY
+                          path: FINELOG_SIGNING_KEY
+                  - secret:
+                      name: marina-iris-cf-access
+                      items:
+                        - key: IRIS_CF_ACCESS_CLIENT_SECRET
+                          path: IRIS_CF_ACCESS_CLIENT_SECRET
             - name: openbao-sa-token
               projected:
                 sources:
@@ -373,7 +419,7 @@ items:
             app: marina-public-applets
             marin.oa.dev/plane: control-plane
         spec:
-          serviceAccountName: marina
+          serviceAccountName: marina-public-applets
           automountServiceAccountToken: false
           nodeSelector:
             marin.oa.dev/control-plane: "true"
@@ -390,7 +436,7 @@ items:
               command:
                 - marin-cw-creds
                 - --role=cw-marina
-                - --k8s-role=marina
+                - --k8s-role=marina-public-applets
                 - --output-file=/run/cw-creds/.aws-credentials
               env:
                 - name: BAO_ADDR
@@ -408,7 +454,7 @@ items:
               command:
                 - marin-cw-creds
                 - --role=cw-marina
-                - --k8s-role=marina
+                - --k8s-role=marina-public-applets
                 - --output-file=/run/cw-creds/.aws-credentials
                 - --refresh-interval=2400
               env:
@@ -447,12 +493,13 @@ items:
                 - name: MARINA_PUBLIC_APPLET_ORIGIN
                   value: https://public.applets.marina.oa.dev
                 - name: MARINA_DATABASE_URL
-                  valueFrom:
-                    secretKeyRef:
-                      name: marina-db
-                      key: MARINA_DATABASE_URL
+                  value: postgresql://marina_public_ro@marin-postgres-ro.postgres.svc.cluster.local:5432/marina
                 - name: MARINA_DATABASE_SSLROOTCERT
-                  value: /etc/postgres-ca/ca.crt
+                  value: /etc/postgres-client/ca.crt
+                - name: MARINA_DATABASE_SSLCERT
+                  value: /etc/postgres-client/tls.crt
+                - name: MARINA_DATABASE_SSLKEY
+                  value: /etc/postgres-client/tls.key
                 - name: AWS_SHARED_CREDENTIALS_FILE
                   value: /run/cw-creds/.aws-credentials
                 - name: CW_S3_ENDPOINT
@@ -486,19 +533,24 @@ items:
                 - name: cw-creds
                   mountPath: /run/cw-creds
                   readOnly: true
-                - name: postgres-ca
-                  mountPath: /etc/postgres-ca
+                - name: postgres-client
+                  mountPath: /etc/postgres-client
                   readOnly: true
           volumes:
             - name: cw-creds
               emptyDir:
                 medium: Memory
-            - name: postgres-ca
+            - name: postgres-client
               secret:
-                secretName: marin-postgres-ca
+                secretName: marina-public-ro-postgres-client
+                defaultMode: 0400
                 items:
                   - key: ca.crt
                     path: ca.crt
+                  - key: tls.crt
+                    path: tls.crt
+                  - key: tls.key
+                    path: tls.key
             - name: openbao-sa-token
               projected:
                 sources:
@@ -546,24 +598,15 @@ items:
                   command: ["marina", "run", "hourly"]
                   env:
                     - name: MARINA_DATABASE_URL
-                      valueFrom:
-                        secretKeyRef:
-                          name: marina-db
-                          key: MARINA_DATABASE_URL
+                      value: postgresql://marina@marin-postgres-rw.postgres.svc.cluster.local:5432/marina
                     - name: MARINA_DATABASE_SSLROOTCERT
-                      value: /etc/postgres-ca/ca.crt
-                    - name: MARINMIRROR_TOKEN
-                      valueFrom:
-                        secretKeyRef:
-                          name: marina-hourly-secrets
-                          key: MARINMIRROR_TOKEN
+                      value: /etc/postgres-client/ca.crt
+                    - name: MARINA_DATABASE_SSLCERT
+                      value: /etc/postgres-client/tls.crt
+                    - name: MARINA_DATABASE_SSLKEY
+                      value: /etc/postgres-client/tls.key
                     - name: MARINA_FINELOG_URL
                       value: http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001
-                    - name: FINELOG_SIGNING_KEY
-                      valueFrom:
-                        secretKeyRef:
-                          name: marina-finelog
-                          key: FINELOG_SIGNING_KEY
                     - name: FINELOG_SIGNING_ISSUER
                       valueFrom:
                         secretKeyRef:
@@ -577,16 +620,38 @@ items:
                       cpu: "4"
                       memory: 4Gi
                   volumeMounts:
-                    - name: postgres-ca
-                      mountPath: /etc/postgres-ca
+                    - name: postgres-client
+                      mountPath: /etc/postgres-client
+                      readOnly: true
+                    - name: rigging-secrets
+                      mountPath: /run/rigging/secrets
                       readOnly: true
               volumes:
-                - name: postgres-ca
+                - name: postgres-client
                   secret:
-                    secretName: marin-postgres-ca
+                    secretName: marina-postgres-client
+                    defaultMode: 0400
                     items:
                       - key: ca.crt
                         path: ca.crt
+                      - key: tls.crt
+                        path: tls.crt
+                      - key: tls.key
+                        path: tls.key
+                - name: rigging-secrets
+                  projected:
+                    defaultMode: 0400
+                    sources:
+                      - secret:
+                          name: marina-hourly-secrets
+                          items:
+                            - key: MARINMIRROR_TOKEN
+                              path: MARINMIRROR_TOKEN
+                      - secret:
+                          name: marina-finelog
+                          items:
+                            - key: FINELOG_SIGNING_KEY
+                              path: FINELOG_SIGNING_KEY
   - apiVersion: batch/v1
     kind: CronJob
     metadata:
@@ -645,12 +710,13 @@ items:
                   command: ["marina", "run", "evaldash"]
                   env:
                     - name: MARINA_DATABASE_URL
-                      valueFrom:
-                        secretKeyRef:
-                          name: marina-db
-                          key: MARINA_DATABASE_URL
+                      value: postgresql://marina@marin-postgres-rw.postgres.svc.cluster.local:5432/marina
                     - name: MARINA_DATABASE_SSLROOTCERT
-                      value: /etc/postgres-ca/ca.crt
+                      value: /etc/postgres-client/ca.crt
+                    - name: MARINA_DATABASE_SSLCERT
+                      value: /etc/postgres-client/tls.crt
+                    - name: MARINA_DATABASE_SSLKEY
+                      value: /etc/postgres-client/tls.key
                     - name: AWS_SHARED_CREDENTIALS_FILE
                       value: /run/cw-creds/.aws-credentials
                     - name: CW_S3_ENDPOINT
@@ -672,19 +738,24 @@ items:
                     - name: cw-creds
                       mountPath: /run/cw-creds
                       readOnly: true
-                    - name: postgres-ca
-                      mountPath: /etc/postgres-ca
+                    - name: postgres-client
+                      mountPath: /etc/postgres-client
                       readOnly: true
               volumes:
                 - name: cw-creds
                   emptyDir:
                     medium: Memory
-                - name: postgres-ca
+                - name: postgres-client
                   secret:
-                    secretName: marin-postgres-ca
+                    secretName: marina-postgres-client
+                    defaultMode: 0400
                     items:
                       - key: ca.crt
                         path: ca.crt
+                      - key: tls.crt
+                        path: tls.crt
+                      - key: tls.key
+                        path: tls.key
                 - name: openbao-sa-token
                   projected:
                     sources:
@@ -768,7 +839,7 @@ items:
         app: marina
         marin.oa.dev/plane: control-plane
       annotations:
-        cert-manager.io/cluster-issuer: letsencrypt-http01-prod
+        cert-manager.io/cluster-issuer: letsencrypt-dns01-prod
         traefik.ingress.kubernetes.io/router.middlewares: marina-marina-cloudflare-only@kubernetescrd
     spec:
       ingressClassName: traefik
@@ -829,7 +900,7 @@ items:
         app: marina-public-applets
         marin.oa.dev/plane: control-plane
       annotations:
-        cert-manager.io/cluster-issuer: letsencrypt-http01-prod
+        cert-manager.io/cluster-issuer: letsencrypt-dns01-prod
     spec:
       ingressClassName: traefik
       tls:
