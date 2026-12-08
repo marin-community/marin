@@ -13,11 +13,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from rigging.task_errors import setup_exit_is_task_failure
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import (
     DEFAULT_MACHINE_WORKDIR,
     Command,
+    ExitReason,
     Machine,
     MachineCapability,
     MachineSpec,
@@ -402,9 +404,14 @@ async def _open_task_machine(
         commands.extend(setup_commands(environment, request, timeout=ORACLE_TIMEOUT))
         for step in commands:
             result = await machine.run(step)
-            if result.exit_code != 0:
-                detail = result.stderr.decode(errors="replace")[-ORACLE_STDERR_TAIL_CHARS:]
+            if result.reason is ExitReason.EXITED and result.exit_code == 0:
+                continue
+            detail = result.stderr.decode(errors="replace")[-ORACLE_STDERR_TAIL_CHARS:]
+            if result.reason is ExitReason.EXITED and setup_exit_is_task_failure(result.exit_code or 0):
                 raise _TaskSetupFailed(f"Task machine setup exited {result.exit_code}: {detail}")
+            if result.reason is ExitReason.TIMED_OUT:
+                raise RuntimeError(f"Task machine setup timed out: {detail}")
+            raise RuntimeError(f"Task machine setup exited {result.exit_code}: {detail}")
         yield _TaskMachine(machine=machine, environment=environment, request=request)
 
 

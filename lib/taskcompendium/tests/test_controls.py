@@ -417,9 +417,17 @@ def test_static_workspace_and_negative_controls_collect_from_task_machine():
     ) == {"negative": PASS}
 
 
-def test_collecting_empty_control_reports_broken_task_setup_as_failure():
-    task = _collecting_workspace_task(setup_commands=("exit 1",))
-    assert checks(task, Controls(), ShellboxContext((RecordingImages(),))) == {"empty": FAIL}
+@pytest.mark.parametrize(
+    "setup_command, expected",
+    [
+        ("exit 1", FAIL),
+        ("exit 137", CheckStatus.INFRA_ERROR),
+    ],
+    ids=["task_setup_failure", "signal_exit_is_infra_error"],
+)
+def test_collecting_empty_control_classifies_task_setup_exits(setup_command, expected):
+    task = _collecting_workspace_task(setup_commands=(setup_command,))
+    assert checks(task, Controls(), ShellboxContext((RecordingImages(),))) == {"empty": expected}
 
 
 def test_collecting_empty_control_reports_unavailable_task_machine_as_infra_error():
