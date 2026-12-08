@@ -54,6 +54,7 @@ from iris.cluster.controller.scheduling.scheduler import (
     SchedulingContext,
     WorkerSnapshot,
 )
+from iris.cluster.controller.storage_creds import StorageCredentialsSnapshot
 from iris.cluster.controller.task_state import RunningTaskEntry
 from iris.cluster.controller.worker_health import WorkerHealthEvent, WorkerLiveness
 from iris.cluster.types import JobName, PendingTask, WorkerId, WorkerStatusMap
@@ -281,6 +282,7 @@ class DirectReconcileRequest:
 
     tasks_to_run: list[job_pb2.RunTaskRequest] = field(default_factory=list)
     running_tasks: list[RunningTaskEntry] = field(default_factory=list)
+    storage_credentials: StorageCredentialsSnapshot | None = None
 
 
 ReconcileRequest = WorkerFleetReconcileRequest | DirectReconcileRequest

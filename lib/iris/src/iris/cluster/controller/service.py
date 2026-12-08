@@ -60,6 +60,7 @@ class ControllerServiceImpl:
         capability_url_config: attempts.CapabilityUrlConfig | None = None,
         budgets: FederationBudgets | None = None,
         storage_credential_minter: storage_creds.StorageCredentialMinter | None = None,
+        storage_creds_manager: storage_creds.StorageCredentialsManager | None = None,
     ):
         self._db = db
         self._controller = controller
@@ -78,14 +79,17 @@ class ControllerServiceImpl:
             runtime=controller,
             user_budget_defaults=resolved_budget_defaults,
         )
-        self._storage_creds = (
-            storage_creds.StorageCredsDependencies(
+        if storage_creds_manager is not None:
+            self._storage_creds = storage_creds_manager
+        elif storage_credential_minter is not None:
+            self._storage_creds = storage_creds.StorageCredentialsManager(
                 broker=resolved_auth.storage_credentials_broker,
                 minter=storage_credential_minter,
             )
-            if storage_credential_minter is not None
-            else storage_creds.StorageCredsDependencies(broker=resolved_auth.storage_credentials_broker)
-        )
+        else:
+            self._storage_creds = storage_creds.StorageCredentialsManager(
+                broker=resolved_auth.storage_credentials_broker,
+            )
         self._jobs = jobs.JobDependencies(
             db=db,
             runtime=controller,
@@ -94,7 +98,12 @@ class ControllerServiceImpl:
             budgets=resolved_budgets,
             storage_creds=self._storage_creds,
         )
-        self._federation = federation_service.FederationDependencies(db=db, runtime=controller, budgets=resolved_budgets)
+        self._federation = federation_service.FederationDependencies(
+            db=db,
+            runtime=controller,
+            budgets=resolved_budgets,
+            storage_creds=self._storage_creds,
+        )
         self._attempts = attempts.AttemptDependencies(
             db=db,
             runtime=controller,

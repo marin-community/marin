@@ -30,18 +30,25 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
+import botocore.session
 import fsspec
 import s3fs
 from aiobotocore.httpsession import AIOHTTPSession
-from botocore.credentials import SharedCredentialProvider
+from botocore.credentials import ProcessProvider, SharedCredentialProvider
 
 from rigging.filesystem.cluster_config import StoreType, data_buckets, store_config
 from rigging.filesystem.listing_cache import DEFAULT_LISTINGS_EXPIRY_TIME, configured_listing_cache_options
-from rigging.secrets import get_secret
+from rigging.secrets import (
+    AWS_CREDENTIAL_PROCESS_FILENAME,
+    SECRETS_DIR,
+    SECRETS_DIR_ENV,
+    get_secret,
+)
 
 # Endpoint domains that reject path-style requests outright.
 VIRTUAL_HOST_ONLY_S3_DOMAINS = ("cwobject.com", "cwlota.com")
@@ -202,32 +209,98 @@ def s3_credential_options() -> dict[str, str]:
     }
 
 
-def s3_credentials(store: StoreType) -> tuple[str, str] | None:
-    """Resolve a store's key/secret pair, or return ``None`` when unavailable.
+def _read_credential_process_file(directory: Path | None = None) -> tuple[str, str] | None:
+    """Atomically read access key and secret from ``.aws-credential-process.json`` if present."""
+    root = directory if directory is not None else Path(os.environ.get(SECRETS_DIR_ENV, SECRETS_DIR))
+    path = root / AWS_CREDENTIAL_PROCESS_FILENAME
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    access_key = payload.get("AccessKeyId")
+    secret_key = payload.get("SecretAccessKey")
+    if isinstance(access_key, str) and isinstance(secret_key, str) and access_key and secret_key:
+        return access_key, secret_key
+    return None
 
-    Reads the secrets the backend's :class:`~rigging.filesystem.cluster_config.StoreConfig` names, then
-    the generic ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` and the native
-    ``AWS_SHARED_CREDENTIALS_FILE`` profile. Callers that cannot
-    proceed without credentials raise their own error, so a browser can list the buckets it
-    *can* reach instead of failing on the first unconfigured backend.
 
-    Raises:
-        ValueError: if no cluster config declares *store* as an S3-compatible backend.
+def _profile_has_credential_process() -> bool:
+    """Return True when the active AWS shared/config profile uses ``credential_process``."""
+    if not (os.environ.get("AWS_SHARED_CREDENTIALS_FILE") or os.environ.get("AWS_CONFIG_FILE")):
+        return False
+    profile = os.environ.get("AWS_PROFILE", "default")
+    session = botocore.session.Session()
+    profile_cfg = session.full_config.get("profiles", {}).get(profile, {})
+    return bool(profile_cfg.get("credential_process"))
+
+
+def uses_refreshable_s3_credentials(store: StoreType) -> bool:
+    """Return True when *store* is backed by a refreshable ``credential_process`` profile.
+
+    When True, callers building long-lived :class:`s3fs.S3FileSystem` instances
+    should omit literal ``key``/``secret`` arguments so aiobotocore's
+    ``AioProcessProvider`` refreshes credentials before they expire.
     """
+    if store != StoreType.COREWEAVE:
+        return False
     config = store_config(store)
-    key = get_secret(config.key_id_env) or get_secret("AWS_ACCESS_KEY_ID")
-    secret = get_secret(config.key_secret_env) or get_secret("AWS_SECRET_ACCESS_KEY")
-    if key and secret:
-        return key, secret
+    if any(
+        os.environ.get(var)
+        for var in (config.key_id_env, config.key_secret_env, "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
+    ):
+        return False
+    return _profile_has_credential_process()
+
+
+def _load_profile_credentials() -> tuple[str, str] | None:
+    """Load credentials from ``AWS_SHARED_CREDENTIALS_FILE`` / ``AWS_CONFIG_FILE`` without IMDS fallback."""
+    profile = os.environ.get("AWS_PROFILE", "default")
     if filename := os.environ.get("AWS_SHARED_CREDENTIALS_FILE"):
-        credentials = SharedCredentialProvider(
-            creds_filename=filename, profile_name=os.environ.get("AWS_PROFILE", "default")
-        ).load()
+        credentials = SharedCredentialProvider(creds_filename=filename, profile_name=profile).load()
+        if credentials is not None:
+            frozen = credentials.get_frozen_credentials()
+            if frozen.access_key and frozen.secret_key:
+                return frozen.access_key, frozen.secret_key
+    if os.environ.get("AWS_SHARED_CREDENTIALS_FILE") or os.environ.get("AWS_CONFIG_FILE"):
+        session = botocore.session.Session()
+        credentials = ProcessProvider(profile_name=profile, load_config=lambda: session.full_config).load()
         if credentials is not None:
             frozen = credentials.get_frozen_credentials()
             if frozen.access_key and frozen.secret_key:
                 return frozen.access_key, frozen.secret_key
     return None
+
+
+def s3_credentials(store: StoreType) -> tuple[str, str] | None:
+    """Resolve a store's key/secret pair, or return ``None`` when unavailable.
+
+    Reads the secrets the backend's :class:`~rigging.filesystem.cluster_config.StoreConfig` names, then
+    the generic ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` and the native
+    ``AWS_SHARED_CREDENTIALS_FILE`` / ``AWS_CONFIG_FILE`` profile (including
+    ``credential_process``). Callers that cannot proceed without credentials raise
+    their own error, so a browser can list the buckets it *can* reach instead of
+    failing on the first unconfigured backend.
+
+    Raises:
+        ValueError: if no cluster config declares *store* as an S3-compatible backend.
+    """
+    config = store_config(store)
+    # Prefer the atomic credential-process JSON file for CoreWeave when mounted,
+    # avoiding any split read between CW_KEY_ID and CW_KEY_SECRET during rotation.
+    if (
+        store == StoreType.COREWEAVE
+        and not os.environ.get(config.key_id_env)
+        and not os.environ.get(config.key_secret_env)
+    ):
+        if pair := _read_credential_process_file():
+            return pair
+    key = get_secret(config.key_id_env) or get_secret("AWS_ACCESS_KEY_ID")
+    secret = get_secret(config.key_secret_env) or get_secret("AWS_SECRET_ACCESS_KEY")
+    if key and secret:
+        return key, secret
+    return _load_profile_credentials()
 
 
 def polars_s3_storage_options(url: str) -> dict[str, str]:

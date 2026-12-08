@@ -19,7 +19,7 @@ from google.protobuf import json_format
 from iris.cli import auth as auth_cli
 from iris.cli.main import iris as iris_cli
 from iris.cluster.bundle import BundleStore
-from iris.cluster.config import AuthConfig, StorageCredentialsBrokerConfig, load_config
+from iris.cluster.config import AuthConfig, PeerConfig, StorageCredentialsBrokerConfig, load_config
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import (
     ADMIN_ROLE,
@@ -37,12 +37,19 @@ from iris.cluster.controller.codec import reconstruct_launch_job_request
 from iris.cluster.controller.dashboard import ControllerDashboard
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
 from iris.cluster.controller.service import ControllerServiceImpl
+from iris.cluster.controller.storage_creds import StorageCredentialsManager
+from iris.cluster.federation.manager import FederationManager
+from iris.cluster.federation.peer import FederationPeer
+from iris.cluster.federation.store import HandoffSpec
 from iris.cluster.types import JobName
+from iris.managed_thread import get_thread_container
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.auth import DASHBOARD_ROLE, FEDERATION_PEER_ROLE
 from rigging.credentials import ClientCredentials
 from rigging.cw_oidc import TemporaryS3Credentials
+from rigging.secrets import COREWEAVE_EXPIRATION_SECRET_NAME
 from rigging.server_auth import VerifiedIdentity, identity_scope
+from rigging.timing import Duration, Timestamp
 from rigging.token_authority import generate_ed25519_keypair
 
 
@@ -532,3 +539,260 @@ def test_finelog_token_provider_mints_finelog_audience_jwt() -> None:
     claims = pyjwt.decode(token, keypair.public_pem, algorithms=["EdDSA"], audience=FINELOG_AUDIENCE, issuer="marin")
     assert claims["sub"] == "marin"
     assert claims["aud"] == FINELOG_AUDIENCE
+
+
+class _RotatingMinter:
+    """Deterministic fake minter keyed to an injectable clock, with failure injection."""
+
+    def __init__(self, clock) -> None:
+        self._clock = clock
+        self.calls: list[tuple[str, int]] = []
+        self.version = 0
+        self.fail_next = False
+
+    def __call__(
+        self,
+        oidc_role: str,
+        *,
+        bao_addr: str = "",
+        bao_token: str | None = None,
+        k8s_role: str | None = None,
+        k8s_mount: str = "kubernetes",
+        cw_endpoint: str = "https://api.coreweave.com",
+        cw_org_id: str = "208261",
+        duration_seconds: int = 3600,
+    ) -> TemporaryS3Credentials:
+        del bao_addr, bao_token, k8s_role, k8s_mount, cw_endpoint, cw_org_id
+        self.calls.append((oidc_role, duration_seconds))
+        if self.fail_next:
+            raise RuntimeError("openbao temporarily unavailable")
+        self.version += 1
+        expires_at = self._clock().add(Duration.from_seconds(duration_seconds))
+        return TemporaryS3Credentials(
+            access_key_id=f"AKIA-{oidc_role}-v{self.version}",
+            secret_access_key=f"secret-{oidc_role}-v{self.version}",
+            expiration=expires_at.as_formatted_date().replace("+00:00", "Z"),
+            session_token=None,
+        )
+
+
+def test_storage_credentials_manager_caches_rotates_and_survives_transient_outage() -> None:
+    now = [Timestamp.from_seconds(1_800_000_000)]
+    minter = _RotatingMinter(lambda: now[0])
+    manager = StorageCredentialsManager(
+        broker=_broker_config(ttl_seconds=3600),
+        minter=minter,
+        clock=lambda: now[0],
+    )
+
+    first = manager.mint_for_user("alice")
+    # Repeated calls before half-TTL (30m) reuse the cached lease without hitting OpenBao.
+    now[0] = now[0].add(Duration.from_seconds(1200))
+    assert manager.mint_for_user("alice") == first
+    assert len(minter.calls) == 1
+
+    # Passing half-TTL (30m) triggers proactive rotation to a new lease.
+    now[0] = now[0].add(Duration.from_seconds(601))
+    second = manager.mint_for_user("alice")
+    assert second.access_key_id != first.access_key_id
+    assert len(minter.calls) == 2
+
+    # When upstream fails during a later refresh window, the manager keeps serving the
+    # still-unexpired lease and backs off before retrying.
+    now[0] = now[0].add(Duration.from_seconds(1801))
+    minter.fail_next = True
+    assert manager.mint_for_user("alice") == second
+    assert len(minter.calls) == 3
+    # Inside the 30s retry cooldown, upstream is not called again.
+    now[0] = now[0].add(Duration.from_seconds(10))
+    assert manager.mint_for_user("alice") == second
+    assert len(minter.calls) == 3
+
+    # Once upstream recovers after cooldown, refresh succeeds.
+    minter.fail_next = False
+    now[0] = now[0].add(Duration.from_seconds(30))
+    third = manager.mint_for_user("alice")
+    assert third.access_key_id != second.access_key_id
+    assert len(minter.calls) == 4
+
+
+def test_federation_sync_distributes_rotating_leases_to_spoke(
+    state,
+    mock_controller,
+    log_client,
+    tmp_path: Path,
+) -> None:
+    """Hub pushes rotating leases on FederationSync; spoke serves MintStorageCredentials
+    for task tokens and stamps fresh credentials onto child jobs."""
+    now = [Timestamp.from_seconds(1_800_000_000)]
+    minter = _RotatingMinter(lambda: now[0])
+    hub_manager = StorageCredentialsManager(
+        broker=_broker_config(ttl_seconds=3600),
+        minter=minter,
+        clock=lambda: now[0],
+    )
+    spoke_manager = StorageCredentialsManager(clock=lambda: now[0])
+    spoke_auth = create_controller_auth(
+        AuthConfig(trusted_cidrs=["127.0.0.1/32"]),
+        cluster_name="cw-rno2a",
+        signing_key_pem=generate_ed25519_keypair().private_pem,
+    )
+    spoke_service = ControllerServiceImpl(
+        controller=mock_controller,
+        bundle_store=BundleStore(storage_dir=str(tmp_path / "spoke-bundles")),
+        log_client=log_client,
+        db=state._db,
+        auth=spoke_auth,
+        endpoint_service=EndpointServiceImpl(db=state._db),
+        storage_creds_manager=spoke_manager,
+    )
+
+    # First sync delivers V1 leases for both cw-task-user and cw-task-belay.
+    bundle_v1 = hub_manager.federation_bundle()
+    assert bundle_v1 is not None
+    sync_req = controller_pb2.Controller.FederationSyncRequest(
+        requester_id="marin",
+        storage_credentials=bundle_v1,
+    )
+    with identity_scope(VerifiedIdentity(user_id="marin", role=FEDERATION_PEER_ROLE)):
+        spoke_service.federation_sync(sync_req, None)
+
+    with identity_scope(VerifiedIdentity(user_id="alice", role=TASK_ROLE)):
+        alice_v1 = spoke_service.mint_storage_credentials(
+            controller_pb2.Controller.MintStorageCredentialsRequest(), None
+        )
+    with identity_scope(VerifiedIdentity(user_id="belay", role=TASK_ROLE)):
+        belay_v1 = spoke_service.mint_storage_credentials(
+            controller_pb2.Controller.MintStorageCredentialsRequest(), None
+        )
+    assert alice_v1.access_key_id.startswith("AKIA-cw-task-user-")
+    assert belay_v1.access_key_id.startswith("AKIA-cw-task-belay-")
+
+    # Child job submitted to the spoke gets fresh credentials with expiration metadata.
+    child_req = controller_pb2.Controller.LaunchJobRequest(
+        name="/alice/child-job",
+        entrypoint=job_pb2.RuntimeEntrypoint(
+            run_command=job_pb2.CommandEntrypoint(argv=["python", "-c", "print('ok')"]),
+        ),
+        resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
+        environment=job_pb2.EnvironmentConfig(
+            secrets={"CW_KEY_ID": "stale-key", "CW_KEY_SECRET": "stale-secret", "HF_TOKEN": "hf-keep"},
+        ),
+        replicas=1,
+    )
+    with identity_scope(VerifiedIdentity(user_id="alice", role=TASK_ROLE)):
+        spoke_service.launch_job(child_req, None)
+    with state._db.read_snapshot() as q:
+        child_row = reads.get_job_detail(q, JobName.from_wire("/alice/child-job"))
+    assert child_row is not None
+    stored_child = reconstruct_launch_job_request(child_row, workdir_files={})
+    assert stored_child.environment.secrets["CW_KEY_ID"] == alice_v1.access_key_id
+    assert stored_child.environment.secrets[COREWEAVE_EXPIRATION_SECRET_NAME] == alice_v1.expiration
+    assert stored_child.environment.secrets["HF_TOKEN"] == "hf-keep"
+
+    # Advance past half-TTL; hub rotates and next FederationSync updates the spoke to V2.
+    now[0] = now[0].add(Duration.from_seconds(1801))
+    bundle_v2 = hub_manager.federation_bundle()
+    assert bundle_v2 is not None
+    sync_req_v2 = controller_pb2.Controller.FederationSyncRequest(
+        requester_id="marin",
+        storage_credentials=bundle_v2,
+    )
+    with identity_scope(VerifiedIdentity(user_id="marin", role=FEDERATION_PEER_ROLE)):
+        spoke_service.federation_sync(sync_req_v2, None)
+
+    with identity_scope(VerifiedIdentity(user_id="alice", role=TASK_ROLE)):
+        alice_v2 = spoke_service.mint_storage_credentials(
+            controller_pb2.Controller.MintStorageCredentialsRequest(), None
+        )
+    assert alice_v2.access_key_id != alice_v1.access_key_id
+
+
+def test_federation_handoff_refreshes_queued_job_storage_credentials() -> None:
+    """A job queued on the hub while V1 was active is handed off with V2 after rotation."""
+    now = [Timestamp.from_seconds(1_800_000_000)]
+    minter = _RotatingMinter(lambda: now[0])
+    hub_manager = StorageCredentialsManager(
+        broker=_broker_config(ttl_seconds=3600),
+        minter=minter,
+        clock=lambda: now[0],
+    )
+    v1 = hub_manager.mint_for_user("alice")
+
+    queued_req = controller_pb2.Controller.LaunchJobRequest(
+        name="/alice/queued-job",
+        environment=job_pb2.EnvironmentConfig(
+            secrets={
+                "CW_KEY_ID": v1.access_key_id,
+                "CW_KEY_SECRET": v1.secret_access_key,
+                COREWEAVE_EXPIRATION_SECRET_NAME: v1.expiration,
+                "HF_TOKEN": "hf-1",
+            }
+        ),
+    )
+
+    now[0] = now[0].add(Duration.from_seconds(1801))
+    captured: list[controller_pb2.Controller.LaunchJobRequest] = []
+
+    class _FakePeerConn:
+        def launch_job(self, req):
+            captured.append(req)
+            return controller_pb2.Controller.LaunchJobResponse(job_id=req.name)
+
+        def list_backends(self):
+            return []
+
+        def terminate_job(self, job_id):
+            del job_id
+
+        def federation_sync(self, req):
+            del req
+            return controller_pb2.Controller.FederationSyncResponse()
+
+        def shutdown(self):
+            pass
+
+    class _FakeStore:
+        def __init__(self, spec: HandoffSpec) -> None:
+            self._spec = spec
+            self.handed_off: list[JobName] = []
+
+        def pending_handoffs(self):
+            return [self._spec]
+
+        def pending_cancels(self):
+            return []
+
+        def mark_handed_off(self, job_id):
+            self.handed_off.append(job_id)
+
+        def read_cursor(self, peer_id):
+            del peer_id
+            return ""
+
+        def apply_sync_batch(self, *args, **kwargs):
+            del args, kwargs
+
+    peer = FederationPeer("cw-rno2a", PeerConfig(controller_address="http://peer"), _FakePeerConn())
+    spec = HandoffSpec(
+        local_job_id=JobName.from_wire("/alice/queued-job"),
+        peer_id="cw-rno2a",
+        owner_principal="alice",
+        submitting_user="alice",
+        request=queued_req,
+        handoff_nonce="nonce-1",
+    )
+    store = _FakeStore(spec)
+    manager = FederationManager(
+        [peer],
+        threads=get_thread_container(),
+        store=store,
+        cluster_id="marin",
+        storage_creds=hub_manager,
+    )
+    manager.sync_once()
+
+    assert len(captured) == 1
+    delivered = captured[0]
+    assert delivered.environment.secrets["CW_KEY_ID"] != v1.access_key_id
+    assert delivered.environment.secrets["HF_TOKEN"] == "hf-1"

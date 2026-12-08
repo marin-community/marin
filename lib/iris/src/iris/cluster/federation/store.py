@@ -95,6 +95,23 @@ class BudgetExchange(Protocol):
         ...
 
 
+class StorageCredentialsExchange(Protocol):
+    """Short-lived storage credentials carried alongside federation sync and handoffs."""
+
+    def federation_bundle(self) -> controller_pb2.Controller.FederationStorageCredentials | None:
+        """Return the current per-role storage credential bundle for peers, or None."""
+        ...
+
+    def refresh_handoff_request(
+        self,
+        request: controller_pb2.Controller.LaunchJobRequest,
+        *,
+        user_id: str,
+    ) -> None:
+        """Refresh managed storage credentials in ``request`` in place before handoff."""
+        ...
+
+
 class FederationStore(Protocol):
     """Durable operations the federation manager performs against the parent DB."""
 

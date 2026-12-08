@@ -12,7 +12,7 @@ from typing import Protocol
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from connectrpc.request import RequestContext
-from rigging.secrets import COREWEAVE_SECRET_NAMES, validate_secret_name
+from rigging.secrets import validate_secret_name
 from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from sqlalchemy import Row, bindparam, func, select
@@ -45,9 +45,9 @@ from iris.cluster.controller.reads import TaskJobSummary
 from iris.cluster.controller.reconcile.policy import MAX_ACTIVE_TASKS_PER_USER
 from iris.cluster.controller.schema import jobs_table, tasks_table
 from iris.cluster.controller.storage_creds import (
-    StorageCredsDependencies,
-    broker_configured,
-    mint_storage_credentials_for_user,
+    StorageCredentialsManager,
+    apply_storage_credentials,
+    strip_storage_credentials,
 )
 from iris.cluster.egress import MAX_EGRESS_RULES, format_egress_rule, parse_egress_rules, validate_egress_rules
 from iris.cluster.federation.manager import FederationManager
@@ -122,7 +122,7 @@ class JobDependencies:
     bundles: BundleStore
     auth: ControllerAuth
     budgets: FederationBudgets
-    storage_creds: StorageCredsDependencies | None = None
+    storage_creds: StorageCredentialsManager | None = None
 
 
 class JobStatusRow(Protocol):
@@ -1019,33 +1019,26 @@ def _provision_storage_credentials(
     request: controller_pb2.Controller.LaunchJobRequest,
     launch: LaunchIdentity,
 ) -> controller_pb2.Controller.LaunchJobRequest:
-    """Strip user-supplied static CoreWeave keys and auto-mint short-lived WIF keys.
+    """Strip user-supplied static CoreWeave keys and stamp fresh short-lived WIF keys.
 
     Static ``CW_KEY_ID`` / ``CW_KEY_SECRET`` values submitted by callers are
-    always stripped when the storage credential broker is configured; non-sandbox
-    jobs receive freshly minted temporary CoreWeave S3 credentials for the
-    submitting user via OpenBao OIDC -> CoreWeave WIF.
+    always stripped when storage credential management is active; non-sandbox
+    jobs receive the current temporary CoreWeave S3 lease (with expiration metadata
+    for periodic refresh) for the submitting user.
     """
-    if not broker_configured(dependencies.storage_creds):
+    manager = dependencies.storage_creds
+    if manager is None or not manager.is_active:
         return request
-    assert dependencies.storage_creds is not None
 
     updated = controller_pb2.Controller.LaunchJobRequest()
     updated.CopyFrom(request)
-    for name in COREWEAVE_SECRET_NAMES:
-        updated.environment.secrets.pop(name, None)
-        updated.environment.env_vars.pop(name, None)
+    strip_storage_credentials(updated.environment)
 
     if updated.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
         return updated
 
-    creds = mint_storage_credentials_for_user(
-        dependencies.storage_creds,
-        user_id=launch.submitting_user,
-    )
-    key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
-    updated.environment.secrets[key_id_name] = creds.access_key_id
-    updated.environment.secrets[key_secret_name] = creds.secret_access_key
+    creds = manager.mint_for_user(launch.submitting_user)
+    apply_storage_credentials(updated.environment, creds)
     return updated
 
 

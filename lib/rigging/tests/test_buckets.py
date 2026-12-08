@@ -4,6 +4,13 @@
 """Tests for bucket-routed filesystems: which backend a URL resolves to, and the
 endpoint and credentials it is built with."""
 
+import http.server
+import json
+import os
+import sys
+import threading
+from datetime import UTC, datetime, timedelta
+
 import botocore.session
 import pytest
 import rigging.filesystem.cluster_config as cluster_config
@@ -11,8 +18,13 @@ import s3fs
 from fsspec.implementations.local import LocalFileSystem
 from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.cluster_config import StoreType, load_cluster_config, use_data_config
-from rigging.filesystem.s3_compat import polars_s3_storage_options
-from rigging.secrets import secret_file_contents, secret_file_environment
+from rigging.filesystem.s3_compat import polars_s3_storage_options, s3_credentials
+from rigging.secrets import (
+    COREWEAVE_EXPIRATION_SECRET_NAME,
+    coreweave_storage_secret_files,
+    secret_file_contents,
+    secret_file_environment,
+)
 
 CLUSTER_YAML = """
 data:
@@ -178,3 +190,123 @@ def test_gcs_is_not_an_s3_backend(config):
     """GCS uses application default credentials, so asking for its S3 settings is an error."""
     with pytest.raises(ValueError, match="stores"):
         cluster_config.store_config(StoreType.GCS)
+
+
+def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(config, tmp_path, monkeypatch):
+    """Rotating mounted CoreWeave secret files refreshes an already-open s3fs handle,
+    botocore client, and subsequent Polars storage options without restarting the process.
+    """
+    auth_headers: list[str] = []
+
+    class _StubS3Handler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self) -> None:
+            auth_headers.append(self.headers.get("Authorization", ""))
+            self.send_response(200)
+            self.send_header("ETag", '"stub"')
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            auth_headers.append(self.headers.get("Authorization", ""))
+            self.send_response(200)
+            self.send_header("ETag", '"stub"')
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _StubS3Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        secrets_dir = tmp_path / "secrets"
+        secrets_dir.mkdir()
+        # Expire within botocore's 10m mandatory refresh window so the next request
+        # after rotation immediately re-invokes credential_process without sleeping.
+        soon = (datetime.now(UTC) + timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        v1_values = {
+            "CW_KEY_ID": "AKIA_ROTATE_V1",
+            "CW_KEY_SECRET": "SECRET_ROTATE_V1",
+            COREWEAVE_EXPIRATION_SECRET_NAME: soon,
+        }
+        for name, content in secret_file_contents(v1_values, directory=secrets_dir).items():
+            (secrets_dir / name).write_text(content)
+
+        for name in (
+            "CW_KEY_ID",
+            "CW_KEY_SECRET",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "AWS_CONFIG_FILE",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
+        for name, value in secret_file_environment(v1_values, directory=secrets_dir).items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setenv("AWS_PROFILE", "default")
+        monkeypatch.setenv("CW_S3_ENDPOINT", f"http://127.0.0.1:{port}")
+        s3fs.S3FileSystem.clear_instance_cache()
+
+        fs, path = filesystem_for("s3://marin-cw/data/shard.bin")
+        boto_client = botocore.session.get_session().create_client(
+            "s3",
+            endpoint_url=f"http://127.0.0.1:{port}",
+            region_name="US-EAST-02A",
+        )
+        assert fs.cat_file(path) == b"ok"
+        assert "Credential=AKIA_ROTATE_V1/" in auth_headers[-1]
+        boto_client.head_object(Bucket="marin-cw", Key="data/shard.bin")
+        assert "Credential=AKIA_ROTATE_V1/" in auth_headers[-1]
+        assert polars_s3_storage_options("s3://marin-cw/data/shard.parquet")["aws_access_key_id"] == "AKIA_ROTATE_V1"
+
+        # Simulate kubelet updating the mounted Secret volume in place.
+        later = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        v2_files = coreweave_storage_secret_files(
+            "AKIA_ROTATE_V2",
+            "SECRET_ROTATE_V2",
+            expiration=later,
+            directory=secrets_dir,
+        )
+        for name, content in v2_files.items():
+            tmp_target = secrets_dir / f"{name}.tmp"
+            tmp_target.write_text(content)
+            os.replace(tmp_target, secrets_dir / name)
+
+        # The SAME live s3fs handle and botocore client must pick up V2.
+        assert fs.cat_file(path) == b"ok"
+        assert "Credential=AKIA_ROTATE_V2/" in auth_headers[-1]
+        boto_client.head_object(Bucket="marin-cw", Key="data/shard.bin")
+        assert "Credential=AKIA_ROTATE_V2/" in auth_headers[-1]
+        assert polars_s3_storage_options("s3://marin-cw/data/shard.parquet")["aws_access_key_id"] == "AKIA_ROTATE_V2"
+    finally:
+        server.shutdown()
+        s3fs.S3FileSystem.clear_instance_cache()
+
+
+def test_s3_credentials_resolves_aws_config_credential_process(config, tmp_path, monkeypatch):
+    """Local CLI workflows using AWS_CONFIG_FILE credential_process resolve through s3_credentials."""
+    helper = tmp_path / "mint.py"
+    exp = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    payload = json.dumps({"Version": 1, "AccessKeyId": "AKIA_CLI", "SecretAccessKey": "SEC_CLI", "Expiration": exp})
+    helper.write_text(f"print({payload!r})\n")
+    aws_config = tmp_path / "aws-config"
+    aws_config.write_text(f"[default]\ncredential_process = {sys.executable} {helper}\n")
+
+    for name in (
+        "CW_KEY_ID",
+        "CW_KEY_SECRET",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SHARED_CREDENTIALS_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "absent"))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(aws_config))
+    monkeypatch.setenv("AWS_PROFILE", "default")
+
+    assert s3_credentials(StoreType.COREWEAVE) == ("AKIA_CLI", "SEC_CLI")

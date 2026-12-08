@@ -108,6 +108,7 @@ from iris.cluster.controller.scheduling.scheduler import (
     worker_snapshot_from_row,
 )
 from iris.cluster.controller.service import ControllerServiceImpl
+from iris.cluster.controller.storage_creds import StorageCredentialsManager, with_storage_credentials
 from iris.cluster.controller.task_state_stats import TaskStateCollector
 from iris.cluster.controller.tasks import PendingKick
 from iris.cluster.controller.transition_reader import DbTransitionReader
@@ -476,6 +477,9 @@ class Controller:
             parent_id=config.budget_parent,
             peers=config.budget_peers,
         )
+        self._storage_creds = StorageCredentialsManager(
+            broker=config.auth.storage_credentials_broker if config.auth is not None else None,
+        )
         self._federation = FederationManager(
             peers,
             threads=self._threads,
@@ -485,6 +489,7 @@ class Controller:
             bundles=self._bundle_store,
             cluster_id=config.cluster_id,
             budgets=self._budgets,
+            storage_creds=self._storage_creds,
             heartbeat_interval=config.federation_heartbeat_interval,
             max_handoffs_per_cycle=config.max_federation_handoffs_per_cycle,
         )
@@ -527,6 +532,7 @@ class Controller:
             auth=config.auth,
             user_budget_defaults=config.user_budget_defaults,
             budgets=self._budgets,
+            storage_creds_manager=self._storage_creds,
             capability_url_config=CapabilityUrlConfig(
                 cluster_name=config.cluster_id,
                 local_origin=config.dashboard_url,
@@ -1198,11 +1204,18 @@ class Controller:
 
     def _direct_reconcile_request(self) -> DirectReconcileRequest:
         drain = self._drain_dispatch_snapshot()
-        tasks_to_run = [
-            with_task_token(request, JobName.from_wire(request.task_id).require_task()[0], self._config.auth)
-            for request in drain.tasks_to_run
-        ]
-        return DirectReconcileRequest(tasks_to_run=tasks_to_run, running_tasks=drain.running_tasks)
+        storage_snapshot = self._storage_creds.snapshot()
+        tasks_to_run = []
+        for request in drain.tasks_to_run:
+            job_id = JobName.from_wire(request.task_id).require_task()[0]
+            stamped = with_task_token(request, job_id, self._config.auth)
+            stamped = with_storage_credentials(stamped, job_id.user, storage_snapshot)
+            tasks_to_run.append(stamped)
+        return DirectReconcileRequest(
+            tasks_to_run=tasks_to_run,
+            running_tasks=drain.running_tasks,
+            storage_credentials=storage_snapshot,
+        )
 
     def _scheduling_inputs(self, snap: Tx, now: Timestamp) -> _SchedulingInputs:
         budget_context = self._budgets.context(snap)
@@ -1226,15 +1239,17 @@ class Controller:
 
     def _worker_reconcile_request(self, snap: Tx) -> WorkerFleetReconcileRequest:
         control = reads.load_control_snapshot(snap, self._worker_health, scan_timeouts=False)
+        storage_snapshot = self._storage_creds.snapshot()
         templates: dict[JobName, job_pb2.RunTaskRequest | None] = {}
         for row in control.reconcile_rows:
             if row.task_state != job_pb2.TASK_STATE_ASSIGNED:
                 continue
             if row.job_id not in templates:
                 template = snap.caches[RunTemplatesProjection].get(snap, row.job_id)
-                templates[row.job_id] = (
-                    with_task_token(template, row.job_id, self._config.auth) if template is not None else None
-                )
+                if template is not None:
+                    template = with_task_token(template, row.job_id, self._config.auth)
+                    template = with_storage_credentials(template, row.job_id.user, storage_snapshot)
+                templates[row.job_id] = template
         worker_snapshot = reads.ControlSnapshot(
             worker_addresses=control.worker_addresses,
             reconcile_rows=control.reconcile_rows,

@@ -32,6 +32,7 @@ from rigging.filesystem.s3_compat import (
     s3_credentials,
     s3_endpoint,
     s3_python_config_kwargs,
+    uses_refreshable_s3_credentials,
 )
 from rigging.filesystem.storage_path import StoragePath
 
@@ -92,18 +93,22 @@ def _s3_filesystem(spec: BucketSpec, upload_policy: S3UploadPolicy) -> s3fs.S3Fi
     """Build (or reuse) the S3 filesystem serving *spec*'s backend.
 
     The signing region is the bucket's own for CoreWeave, whose endpoint routes on it, and
-    ``"auto"`` for R2, which ignores the AWS region scheme entirely.
+    ``"auto"`` for R2, which ignores the AWS region scheme entirely. When CoreWeave uses
+    a refreshable ``credential_process`` profile, static ``key``/``secret`` arguments are
+    omitted so aiobotocore reloads credentials before expiry.
     """
     credentials = s3_credentials(spec.store)
     if credentials is None:
         raise MissingCredentials(f"no credentials for {spec.store} bucket {spec.name!r}: {credentials_hint(spec.store)}")
-    key, secret = credentials
 
     endpoint = s3_endpoint(spec.store)
     conf = fsspec_s3_conf(endpoint)
+    auth_kwargs: dict[str, Any] = {}
+    if not uses_refreshable_s3_credentials(spec.store):
+        key, secret = credentials
+        auth_kwargs = {"key": key, "secret": secret}
     return s3fs.S3FileSystem(
-        key=key,
-        secret=secret,
+        **auth_kwargs,
         endpoint_url=endpoint,
         client_kwargs={"region_name": spec.signing_region or "auto"},
         # ``fsspec_s3_conf`` is the JSON-safe env shape, so it carries the

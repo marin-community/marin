@@ -24,10 +24,10 @@ For unattended callers (CI, agents, Loom), skip `iris login` and provide a Cloud
 
 Delete static `CW_KEY_ID` and `CW_KEY_SECRET` exports from `~/.zshrc`, `~/.bashrc`, `.marin.yaml`, and `-e` or `--secret` job flags.
 
-On every non-sandbox job submitted to `marin`, `iris-hub` strips caller-supplied `CW_KEY_ID` and `CW_KEY_SECRET` and mints temporary 12-hour CoreWeave S3 credentials through OpenBao OIDC and CoreWeave Workload Identity Federation (WIF). Task pods receive:
+On every non-sandbox job submitted to `marin`, `iris-hub` strips caller-supplied `CW_KEY_ID` and `CW_KEY_SECRET` and provisions short-lived 1-hour CoreWeave S3 credentials through OpenBao OIDC and CoreWeave Workload Identity Federation (WIF). The hub rotates per-role leases every 30 minutes and pushes them to execution spokes over `FederationSync`; spokes stamp fresh credentials at task dispatch/retry and patch active pod Secrets in place. Task pods receive:
 
-- `/run/rigging/secrets/CW_KEY_ID` and `/run/rigging/secrets/CW_KEY_SECRET`
-- `AWS_SHARED_CREDENTIALS_FILE` for native AWS SDK, boto3, and TensorStore clients
+- `/run/rigging/secrets/CW_KEY_ID`, `/run/rigging/secrets/CW_KEY_SECRET`, and `/run/rigging/secrets/.aws-credential-process.json` (kept fresh in place by kubelet Secret projection)
+- `AWS_SHARED_CREDENTIALS_FILE` configured with `credential_process` reading `.aws-credential-process.json` so long-lived boto3, s3fs/aiobotocore, TensorStore, vLLM, and `outputship` clients refresh automatically before expiry
 - `AWS_ENDPOINT_URL=http://cwlota.com` and `FSSPEC_S3` for CoreWeave in-cluster LOTA object storage
 
 Submit jobs with zero S3 environment variables or storage secrets:
@@ -41,7 +41,7 @@ Sandbox jobs (`--container-profile sandbox`) receive no auto-minted storage cred
 
 ## 3. Local CoreWeave S3 access (`fsutil` and scripts)
 
-Mint short-lived CoreWeave S3 credentials through `iris auth cw-s3-creds` (`lib/iris/src/iris/cli/auth.py`). The command prints standard AWS `credential_process` JSON (`Version`, `AccessKeyId`, `SecretAccessKey`, `Expiration`) to stdout and logs CLI status to stderr. Pass `--duration <seconds>` to set the lifetime (`0` uses the controller broker default of 43200s / 12h).
+Mint short-lived CoreWeave S3 credentials through `iris auth cw-s3-creds` (`lib/iris/src/iris/cli/auth.py`). The command prints standard AWS `credential_process` JSON (`Version`, `AccessKeyId`, `SecretAccessKey`, `Expiration`) to stdout and logs CLI status to stderr. Pass `--duration <seconds>` to set the lifetime (`0` uses the controller broker default of 3600s / 1h).
 
 Export temporary keys into your current shell for `fsutil` or local Python scripts:
 
@@ -53,7 +53,7 @@ eval "$(
 uv run fsutil ls s3://marin-us-east-02a/
 ```
 
-For the `aws` CLI or boto3, configure `credential_process` in `~/.aws/config`:
+For `fsutil`, the `aws` CLI, or boto3, configure `credential_process` in `~/.aws/config`:
 
 ```ini
 [profile coreweave]

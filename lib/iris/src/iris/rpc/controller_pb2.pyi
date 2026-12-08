@@ -911,14 +911,16 @@ class Controller(_message.Message):
         peers: _containers.RepeatedCompositeFieldContainer[Controller.PeerSummary]
         def __init__(self, peers: _Optional[_Iterable[_Union[Controller.PeerSummary, _Mapping]]] = ...) -> None: ...
     class FederationSyncRequest(_message.Message):
-        __slots__ = ("requester_id", "cursor", "budget_policy")
+        __slots__ = ("requester_id", "cursor", "budget_policy", "storage_credentials")
         REQUESTER_ID_FIELD_NUMBER: _ClassVar[int]
         CURSOR_FIELD_NUMBER: _ClassVar[int]
         BUDGET_POLICY_FIELD_NUMBER: _ClassVar[int]
+        STORAGE_CREDENTIALS_FIELD_NUMBER: _ClassVar[int]
         requester_id: str
         cursor: str
         budget_policy: Controller.FederationBudgetPolicy
-        def __init__(self, requester_id: _Optional[str] = ..., cursor: _Optional[str] = ..., budget_policy: _Optional[_Union[Controller.FederationBudgetPolicy, _Mapping]] = ...) -> None: ...
+        storage_credentials: Controller.FederationStorageCredentials
+        def __init__(self, requester_id: _Optional[str] = ..., cursor: _Optional[str] = ..., budget_policy: _Optional[_Union[Controller.FederationBudgetPolicy, _Mapping]] = ..., storage_credentials: _Optional[_Union[Controller.FederationStorageCredentials, _Mapping]] = ...) -> None: ...
     class FederationJobLimits(_message.Message):
         __slots__ = ("timeout", "scheduling_timeout", "max_retries_failure", "max_retries_preemption", "max_task_failures", "termination_grace")
         TIMEOUT_FIELD_NUMBER: _ClassVar[int]
@@ -994,6 +996,40 @@ class Controller(_message.Message):
         budget_parent: str
         spend: _containers.ScalarMap[str, int]
         def __init__(self, budget_parent: _Optional[str] = ..., spend: _Optional[_Mapping[str, int]] = ...) -> None: ...
+    class StorageCredentialsLease(_message.Message):
+        __slots__ = ("access_key_id", "secret_access_key", "expiration", "session_token")
+        ACCESS_KEY_ID_FIELD_NUMBER: _ClassVar[int]
+        SECRET_ACCESS_KEY_FIELD_NUMBER: _ClassVar[int]
+        EXPIRATION_FIELD_NUMBER: _ClassVar[int]
+        SESSION_TOKEN_FIELD_NUMBER: _ClassVar[int]
+        access_key_id: str
+        secret_access_key: str
+        expiration: str
+        session_token: str
+        def __init__(self, access_key_id: _Optional[str] = ..., secret_access_key: _Optional[str] = ..., expiration: _Optional[str] = ..., session_token: _Optional[str] = ...) -> None: ...
+    class FederationStorageCredentials(_message.Message):
+        __slots__ = ("default_oidc_role", "user_oidc_roles", "leases")
+        class UserOidcRolesEntry(_message.Message):
+            __slots__ = ("key", "value")
+            KEY_FIELD_NUMBER: _ClassVar[int]
+            VALUE_FIELD_NUMBER: _ClassVar[int]
+            key: str
+            value: str
+            def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+        class LeasesEntry(_message.Message):
+            __slots__ = ("key", "value")
+            KEY_FIELD_NUMBER: _ClassVar[int]
+            VALUE_FIELD_NUMBER: _ClassVar[int]
+            key: str
+            value: Controller.StorageCredentialsLease
+            def __init__(self, key: _Optional[str] = ..., value: _Optional[_Union[Controller.StorageCredentialsLease, _Mapping]] = ...) -> None: ...
+        DEFAULT_OIDC_ROLE_FIELD_NUMBER: _ClassVar[int]
+        USER_OIDC_ROLES_FIELD_NUMBER: _ClassVar[int]
+        LEASES_FIELD_NUMBER: _ClassVar[int]
+        default_oidc_role: str
+        user_oidc_roles: _containers.ScalarMap[str, str]
+        leases: _containers.MessageMap[str, Controller.StorageCredentialsLease]
+        def __init__(self, default_oidc_role: _Optional[str] = ..., user_oidc_roles: _Optional[_Mapping[str, str]] = ..., leases: _Optional[_Mapping[str, Controller.StorageCredentialsLease]] = ...) -> None: ...
     class FederationSyncResponse(_message.Message):
         __slots__ = ("deltas", "next_cursor", "cursor_stale", "endpoints", "budget_usage")
         DELTAS_FIELD_NUMBER: _ClassVar[int]

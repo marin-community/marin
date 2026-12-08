@@ -849,6 +849,9 @@ message Controller {
     // full active-set snapshot (cursor_stale = true).
     string cursor = 2;
     FederationBudgetPolicy budget_policy = 3;
+    // Current short-lived CoreWeave S3 credential leases pushed from a
+    // broker-owning parent to its execution peers for task dispatch and refresh.
+    FederationStorageCredentials storage_credentials = 4;
   }
 
   // Requested limits shown by the hub for jobs created on an execution peer.
@@ -904,6 +907,22 @@ message Controller {
     // counts it only when budget_parent names that parent's cluster.
     string budget_parent = 1;
     map<string, int64> spend = 2;
+  }
+
+  // One short-lived CoreWeave S3 credential lease for an OpenBao OIDC role.
+  message StorageCredentialsLease {
+    string access_key_id = 1;
+    string secret_access_key = 2;
+    string expiration = 3;
+    string session_token = 4;
+  }
+
+  // Current per-role storage credential leases pushed from a broker-owning
+  // parent controller to its execution peers on FederationSync.
+  message FederationStorageCredentials {
+    string default_oidc_role = 1;
+    map<string, string> user_oidc_roles = 2;
+    map<string, StorageCredentialsLease> leases = 3;
   }
 
   message FederationSyncResponse {

@@ -19,6 +19,7 @@ from iris.cluster.backends.k8s.tasks import (
     _LABEL_ATTEMPT_ID,
     _LABEL_JOB_ID,
     _LABEL_MANAGED,
+    _LABEL_MANAGED_STORAGE_CREDS,
     _LABEL_RUNTIME,
     _LABEL_TASK_HASH,
     _LABEL_TASK_ID,
@@ -33,9 +34,11 @@ from iris.cluster.backends.k8s.tasks import (
     _ProfileTarget,
     _sanitize_label_value,
     _task_hash,
+    _task_secret_name,
 )
 from iris.cluster.config import TaskOutputPolicy
 from iris.cluster.controller.backend import ProviderError, TaskTarget
+from iris.cluster.controller.storage_creds import StorageCredentialsSnapshot
 from iris.cluster.controller.task_state import RunningTaskEntry
 from iris.cluster.platforms.k8s.coreweave_topology import RACK_SIZE
 from iris.cluster.platforms.k8s.types import ExecResult, K8sResource, KubectlError
@@ -52,6 +55,13 @@ from iris.testing.k8s import (
     pod_config,
     populate_node,
     populate_pod,
+)
+from rigging.cw_oidc import TemporaryS3Credentials
+from rigging.secrets import (
+    AWS_CREDENTIAL_PROCESS_FILENAME,
+    AWS_CREDENTIALS_FILENAME,
+    AWS_STORAGE_CREDENTIALS_FILENAME,
+    COREWEAVE_EXPIRATION_SECRET_NAME,
 )
 from rigging.timing import Duration
 
@@ -1958,3 +1968,119 @@ def test_gc_skips_gang_with_active_sibling(provider, k8s):
 
     assert k8s.get_json(K8sResource.PODS, "early-failed-gang-pod") is None
     assert k8s.get_json(K8sResource.WORKLOADS, group) is None
+
+
+def _decode_secret_data(secret: dict) -> dict[str, str]:
+    return {name: base64.b64decode(raw).decode() for name, raw in secret.get("data", {}).items()}
+
+
+def test_k8s_provider_patches_managed_pod_secrets_on_credential_rotation(k8s):
+    """Rotating storage credentials patches active managed pod Secrets in place,
+    preserving unrelated application secrets and leaving sandbox pods untouched."""
+    provider = K8sTaskProvider(
+        descriptor=k8s_backend_descriptor(),
+        kubectl=k8s,
+        pods=pod_config(logship_image="iris-controller", task_outputs=TaskOutputPolicy()),
+        cluster_scan_interval=0.0,
+    )
+    v1_user = TemporaryS3Credentials(
+        access_key_id="AKIA-USER-V1",
+        secret_access_key="SECRET-USER-V1",
+        expiration="2026-12-08T04:00:00Z",
+    )
+    v1_belay = TemporaryS3Credentials(
+        access_key_id="AKIA-BELAY-V1",
+        secret_access_key="SECRET-BELAY-V1",
+        expiration="2026-12-08T04:00:00Z",
+    )
+    snap_v1 = StorageCredentialsSnapshot(
+        generation=1,
+        default_oidc_role="cw-task-user",
+        user_oidc_roles={"belay": "cw-task-belay"},
+        leases={"cw-task-user": v1_user, "cw-task-belay": v1_belay},
+    )
+
+    normal_req = make_run_req("/alice/train/0", attempt_uid="aaaa1111")
+    normal_req.environment.secrets.update(
+        {
+            "HF_TOKEN": "hf-keep-me",
+            "CW_KEY_ID": v1_user.access_key_id,
+            "CW_KEY_SECRET": v1_user.secret_access_key,
+            COREWEAVE_EXPIRATION_SECRET_NAME: v1_user.expiration,
+        }
+    )
+    sandbox_req = make_run_req("/alice/sandbox/0", attempt_uid="bbbb2222")
+    sandbox_req.container_profile = job_pb2.CONTAINER_PROFILE_SANDBOX
+    sandbox_req.environment.secrets.update({"SANDBOX_KEY": "sb-only"})
+
+    provider.sync(make_batch(tasks_to_run=[normal_req, sandbox_req], storage_credentials=snap_v1))
+
+    normal_pod_name = _pod_name(JobName.from_wire("/alice/train/0"), 0, "aaaa1111")
+    sandbox_pod_name = _pod_name(JobName.from_wire("/alice/sandbox/0"), 0, "bbbb2222")
+    normal_pod = k8s.get_json(K8sResource.PODS, normal_pod_name)
+    sandbox_pod = k8s.get_json(K8sResource.PODS, sandbox_pod_name)
+    assert normal_pod is not None and sandbox_pod is not None
+    assert normal_pod["metadata"]["labels"].get(_LABEL_MANAGED_STORAGE_CREDS) == "true"
+    assert _LABEL_MANAGED_STORAGE_CREDS not in sandbox_pod["metadata"]["labels"]
+
+    storage_vol = next(v for v in normal_pod["spec"]["volumes"] if v["name"] == "job-storage-secrets")
+    assert storage_vol["secret"]["items"] == [
+        {"key": AWS_STORAGE_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME},
+        {"key": AWS_CREDENTIAL_PROCESS_FILENAME, "path": AWS_CREDENTIAL_PROCESS_FILENAME},
+    ]
+
+    v2_user = TemporaryS3Credentials(
+        access_key_id="AKIA-USER-V2",
+        secret_access_key="SECRET-USER-V2",
+        expiration="2026-12-08T05:00:00Z",
+    )
+    snap_v2 = StorageCredentialsSnapshot(
+        generation=2,
+        default_oidc_role="cw-task-user",
+        user_oidc_roles={"belay": "cw-task-belay"},
+        leases={"cw-task-user": v2_user, "cw-task-belay": v1_belay},
+    )
+    running = [
+        RunningTaskEntry(task_id=JobName.from_wire("/alice/train/0"), attempt_id=0, attempt_uid="aaaa1111"),
+        RunningTaskEntry(task_id=JobName.from_wire("/alice/sandbox/0"), attempt_id=0, attempt_uid="bbbb2222"),
+    ]
+    provider.sync(make_batch(running_tasks=running, storage_credentials=snap_v2))
+
+    normal_secret = k8s.get_json(K8sResource.SECRETS, _task_secret_name(normal_pod_name))
+    assert normal_secret is not None
+    decoded = _decode_secret_data(normal_secret)
+    assert decoded["HF_TOKEN"] == "hf-keep-me"
+    assert decoded["CW_KEY_ID"] == "AKIA-USER-V2"
+    assert decoded["CW_KEY_SECRET"] == "SECRET-USER-V2"
+    assert json.loads(decoded[AWS_CREDENTIAL_PROCESS_FILENAME])["AccessKeyId"] == "AKIA-USER-V2"
+    assert "credential_process = cat " in decoded[AWS_CREDENTIALS_FILENAME]
+    assert "credential_process = cat " in decoded[AWS_STORAGE_CREDENTIALS_FILENAME]
+
+    sandbox_secret = k8s.get_json(K8sResource.SECRETS, _task_secret_name(sandbox_pod_name))
+    assert sandbox_secret is not None
+    assert _decode_secret_data(sandbox_secret) == {"SANDBOX_KEY": "sb-only"}
+
+    # Simulate a controller restart: a fresh K8sTaskProvider resumes refreshing existing pods.
+    restarted = K8sTaskProvider(
+        descriptor=k8s_backend_descriptor(),
+        kubectl=k8s,
+        pods=pod_config(logship_image="iris-controller", task_outputs=TaskOutputPolicy()),
+        cluster_scan_interval=0.0,
+    )
+    v3_user = TemporaryS3Credentials(
+        access_key_id="AKIA-USER-V3",
+        secret_access_key="SECRET-USER-V3",
+        expiration="2026-12-08T06:00:00Z",
+    )
+    snap_v3 = StorageCredentialsSnapshot(
+        generation=3,
+        default_oidc_role="cw-task-user",
+        user_oidc_roles={"belay": "cw-task-belay"},
+        leases={"cw-task-user": v3_user, "cw-task-belay": v1_belay},
+    )
+    restarted.sync(make_batch(running_tasks=running, storage_credentials=snap_v3))
+    restarted_secret = k8s.get_json(K8sResource.SECRETS, _task_secret_name(normal_pod_name))
+    assert restarted_secret is not None
+    restarted_decoded = _decode_secret_data(restarted_secret)
+    assert restarted_decoded["CW_KEY_ID"] == "AKIA-USER-V3"
+    assert restarted_decoded["HF_TOKEN"] == "hf-keep-me"

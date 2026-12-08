@@ -3,20 +3,29 @@
 
 """Behavior tests for rigging.secrets: ordered resolution + absent-vs-failed."""
 
+import json
 import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
 from rigging.secrets import (
+    AWS_CREDENTIAL_PROCESS_FILENAME,
+    AWS_CREDENTIALS_FILENAME,
+    AWS_STORAGE_CREDENTIALS_FILENAME,
+    COREWEAVE_EXPIRATION_SECRET_NAME,
+    COREWEAVE_SESSION_TOKEN_SECRET_NAME,
     ResolvedSecret,
     SecretResolutionError,
     as_secret_spec,
+    coreweave_storage_secret_files,
     get_secret,
     is_secret_reference,
     list_secret_names,
     require_secret,
     resolve_secret_spec,
+    secret_file_contents,
     secret_file_environment,
     secret_path,
 )
@@ -261,3 +270,53 @@ def test_gcp_secret_api_error_fails_hard(monkeypatch, tmp_path):
     fallback.write_text("from-file")
     with pytest.raises(SecretResolutionError):
         resolve_secret_spec(("gcp-secret://projects/p/secrets/s/versions/3", f"file:{fallback}"))
+
+
+def test_expiring_coreweave_secrets_emit_credential_process_without_leaking_metadata(tmp_path):
+    files = secret_file_contents(
+        {
+            "HF_TOKEN": "hf-123",
+            "CW_KEY_ID": "AKIA-V1",
+            "CW_KEY_SECRET": "SECRET-V1",
+            COREWEAVE_EXPIRATION_SECRET_NAME: "2026-12-08T03:00:00Z",
+            COREWEAVE_SESSION_TOKEN_SECRET_NAME: "sess-1",
+        },
+        directory=tmp_path,
+        storage_directory=Path("/run/rigging/storage-secrets"),
+    )
+    for name, content in files.items():
+        (tmp_path / name).write_text(content)
+
+    # Expiration and session token metadata stay inside the derived JSON dotfile,
+    # never surfacing as named secrets for child forwarding.
+    assert list_secret_names(directory=tmp_path) == ("CW_KEY_ID", "CW_KEY_SECRET", "HF_TOKEN")
+    payload = json.loads(files[AWS_CREDENTIAL_PROCESS_FILENAME])
+    assert payload == {
+        "Version": 1,
+        "AccessKeyId": "AKIA-V1",
+        "SecretAccessKey": "SECRET-V1",
+        "Expiration": "2026-12-08T03:00:00Z",
+        "SessionToken": "sess-1",
+    }
+    assert f"credential_process = cat {tmp_path / AWS_CREDENTIAL_PROCESS_FILENAME}" in files[AWS_CREDENTIALS_FILENAME]
+    assert (
+        f"credential_process = cat /run/rigging/storage-secrets/{AWS_CREDENTIAL_PROCESS_FILENAME}"
+        in files[AWS_STORAGE_CREDENTIALS_FILENAME]
+    )
+
+    # Partial patch helper updates only storage files so unrelated app secrets stay intact.
+    patch_files = coreweave_storage_secret_files(
+        "AKIA-V2",
+        "SECRET-V2",
+        expiration="2026-12-08T04:00:00Z",
+        directory=tmp_path,
+        storage_directory=Path("/run/rigging/storage-secrets"),
+    )
+    assert set(patch_files) == {
+        "CW_KEY_ID",
+        "CW_KEY_SECRET",
+        AWS_CREDENTIAL_PROCESS_FILENAME,
+        AWS_CREDENTIALS_FILENAME,
+        AWS_STORAGE_CREDENTIALS_FILENAME,
+    }
+    assert json.loads(patch_files[AWS_CREDENTIAL_PROCESS_FILENAME])["AccessKeyId"] == "AKIA-V2"
