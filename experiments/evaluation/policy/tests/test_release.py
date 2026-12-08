@@ -403,6 +403,45 @@ def test_release_admission_overlays_pinned_scores_and_release_violations_handles
     foreign = scored.model_copy(update={"run_id": "other-run", "version": "unrelated"})
     assert any("release gives" in reason for reason in release_violations(foreign, patch_release))
 
+    # Post-release verification rejects archive-vs-serving window mismatches and missing run descriptors.
+    assert scored.evaluation.curated is not None
+    unpinned_checkpoint = scored.model_copy(
+        update={
+            "run_id": "policy-unpinned-checkpoint-run",
+            "results_path": f"{records}/policy-unpinned-checkpoint-run/results",
+            "model": scored.model.model_copy(update={"name": "marin-ckpt"}),
+        }
+    )
+    assert release_violations(unpinned_checkpoint, pinned_release, require_archive_window=True) == ()
+    mismatched_archive = unpinned_checkpoint.model_copy(
+        update={
+            "evaluation": unpinned_checkpoint.evaluation.model_copy(
+                update={
+                    "curated": unpinned_checkpoint.evaluation.curated.model_copy(
+                        update={"archive_context_window": 32_768}
+                    )
+                }
+            )
+        }
+    )
+    assert any("archive window" in reason for reason in admission.violations(mismatched_archive))
+    missing_descriptor = unpinned_checkpoint.model_copy(
+        update={
+            "evaluation": unpinned_checkpoint.evaluation.model_copy(
+                update={
+                    "curated": unpinned_checkpoint.evaluation.curated.model_copy(update={"archive_context_window": None})
+                }
+            )
+        }
+    )
+    assert any(
+        "run descriptor" in reason
+        for reason in release_violations(missing_descriptor, pinned_release, require_archive_window=True)
+    )
+    assert replace(empty_admission, releases={TWO.version: pinned_release}).pinned_runs(TWO.version) == {
+        pinned.run_id: pinned
+    }
+
     manifests_dir = tmp_path / "manifests"
     manifests_dir.mkdir()
     (manifests_dir / f"{TWO.version}.json").write_bytes(pinned_release.content())

@@ -10,10 +10,11 @@ written, so every stored manifest represents a released version.
 
 import hashlib
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field
 from rigging.filesystem.factory import open_url
 from rigging.filesystem.step_status import STATUS_SUCCESS
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -130,7 +131,9 @@ def record_sha256(records_prefix: str, run_id: str) -> str:
         return hashlib.sha256(handle.read()).hexdigest()
 
 
-def _release_record_violations(record: EvalRunRecord, release: PolicyRelease) -> tuple[str, ...]:
+def _release_record_violations(
+    record: EvalRunRecord, release: PolicyRelease, *, require_archive_window: bool = False
+) -> tuple[str, ...]:
     """Check a non-pinned run against a released policy's frozen manifest."""
     reasons: list[str] = []
     if record.model.name in release.baselines:
@@ -177,6 +180,7 @@ def _release_record_violations(record: EvalRunRecord, release: PolicyRelease) ->
             max_tokens=curated.settings.max_tokens,
             full_run=True,
             step_succeeded=(record.step_status == STATUS_SUCCESS),
+            require_archive_window=require_archive_window,
         )
     )
     served_window = effective_served_window(record)
@@ -200,31 +204,35 @@ def _release_record_violations(record: EvalRunRecord, release: PolicyRelease) ->
     return tuple(reasons)
 
 
-def release_violations(record: EvalRunRecord, release: PolicyRelease) -> tuple[str, ...]:
+def release_violations(
+    record: EvalRunRecord, release: PolicyRelease, *, require_archive_window: bool = False
+) -> tuple[str, ...]:
     """Check ``record`` against one explicit ``release`` manifest, admitting pinned and carried runs."""
     if any(run.run_id == record.run_id for run in release.runs):
         return ()
     if record.version != release.version:
         return (f"version {record.version!r}, release gives {release.version!r}",)
-    return _release_record_violations(record, release)
+    return _release_record_violations(record, release, require_archive_window=require_archive_window)
 
 
-class ReleaseAdmission(BaseModel):
+@dataclass(frozen=True)
+class ReleaseAdmission:
     """Cohort admission rules for released policy versions, falling back to legacy rules for others."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    releases: Mapping[str, PolicyRelease] = field(default_factory=lambda: MappingProxyType({}))
+    _pinned_by_version: Mapping[str, Mapping[str, ReleasedRun]] = field(init=False, repr=False)
 
-    releases: dict[str, PolicyRelease] = Field(default_factory=dict)
-    _pinned_by_version: dict[str, Mapping[str, ReleasedRun]] = PrivateAttr(default_factory=dict)
-
-    def model_post_init(self, __context: Any) -> None:
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "releases", MappingProxyType(dict(self.releases)))
         object.__setattr__(
             self,
             "_pinned_by_version",
-            {
-                version: MappingProxyType({run.run_id: run for run in release.runs})
-                for version, release in self.releases.items()
-            },
+            MappingProxyType(
+                {
+                    version: MappingProxyType({run.run_id: run for run in release.runs})
+                    for version, release in self.releases.items()
+                }
+            ),
         )
 
     def violations(self, record: EvalRunRecord) -> tuple[str, ...]:
