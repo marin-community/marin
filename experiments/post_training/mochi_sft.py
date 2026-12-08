@@ -25,16 +25,17 @@ from experiments.sft.launcher import SFTPreset
 # The v2 run's transport: the most capacity that fit in HBM, without shadowing.
 V2_CAPACITY_FACTOR = 1.625
 
-# This reproduces the eleven-rack `hero-sft-fullab-step393k-v2` run through step 400407.
+# The canonical Mochi SFT recipe. It keeps the eleven-rack `hero-sft-fullab-step393k-v2` setup and replays
+# 10% pretraining data instead of 20.35%. Whole mixture blocks put the plan at 11.06% replay over 6188 updates.
 MOCHI_SFT = MochiSFT(
-    run_id="hero-sft-fullab-step393k-v2",
+    run_id="mochi-sft",
     initialize_from=(
         "s3://marin-us-east-02a/marin/grug/hero-lce-log65536sq-step390k/2026.08.19.2/checkpoints/step-393491"
     ),
     muon_lr=3.2905e-5,
     adam_lr=3.2905e-5,
     max_grad_norm=1.0,
-    replay_fraction=0.2035,
+    replay_fraction=0.10,
     dp_racks=11,
     router_bias_mode=RouterBiasMode.FROZEN,
     capacity_factor=V2_CAPACITY_FACTOR,
@@ -44,8 +45,8 @@ MOCHI_SFT = MochiSFT(
     expert_placement=ExpertPlacement.from_json(
         Path(launch_hero_sft.__file__).with_name("hero_sft_expert_placement_step393491.json").read_text()
     ),
-    version="2026.11.10",
-    source_revision="406dff47f217637ceca499b266989588cb0df5ab",
+    version="2026.12.08",
+    source_revision=None,
     export_resources=ResourceConfig.with_cpu(cpu=64, ram="256g", disk="512g", regions=(ANY_REGION,)),
     # The pinned Hub tokenizer, config, and chat template match the training copy at S3 version 2026.09.18 by SHA-256.
     tokenizer_uri=MOCHI_TOKENIZER_URI,
@@ -104,27 +105,7 @@ V10_1_262K_176NODE = replace(
     ),
     name="v10-1-262k-176node",
 )
-# The production mixture at a 10% target replay share, the share the replay sweep favored over ~20%.
-# Mixture blocks are whole, so the closest plan replays 11.06% of sequences over 6188 updates at eleven racks.
-REPLAY10_262K_176NODE = replace(
-    _preset(
-        replace(
-            MOCHI_SFT,
-            run_id="mochi-sft-replay10",
-            replay_fraction=0.10,
-            source_revision=None,
-            version="2026.12.08",
-        )
-    ),
-    name="replay10-262k-176node",
-)
-MOCHI_SFT_PRESETS = (
-    MIXTURE_262K_176NODE,
-    MIXTURE_262K_16NODE,
-    MIXTURE_262K_48NODE,
-    V10_1_262K_176NODE,
-    REPLAY10_262K_176NODE,
-)
+MOCHI_SFT_PRESETS = (MIXTURE_262K_176NODE, MIXTURE_262K_16NODE, MIXTURE_262K_48NODE, V10_1_262K_176NODE)
 _BY_NAME = {preset.name: preset for preset in MOCHI_SFT_PRESETS}
 
 
