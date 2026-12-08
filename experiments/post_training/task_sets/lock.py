@@ -55,11 +55,9 @@ class Definition:
 
 def _definition(directory: Path, name: str, version: str) -> Definition:
     try:
-        document = json.loads((directory / f"{name}.json").read_text())
+        document = TypeAdapter(dict[str, object]).validate_json((directory / f"{name}.json").read_bytes())
     except FileNotFoundError as error:
         raise ValueError(f"{name} has no definition") from error
-    if not isinstance(document, dict):
-        raise ValueError(f"{name} definition must be a JSON object")
     if "name" in document or "version" in document:
         raise ValueError(f"{name} definition sets name or version")
     if "kind" not in document:
@@ -114,12 +112,12 @@ def _pins(
             article = "an" if population == "admitted" else "a"
             raise ValueError(f"Training selection requires {article} {population} corpus: {corpus}")
         before = len(supplied)
-        for identifier, root in sorted(saved.roots.items()):
-            source = canonical_source_id(identifier)
-            if source in required:
-                if source in supplied:
-                    raise ValueError(f"source {source} is in two corpora or appears twice")
-                supplied[source] = SourcePin(root=root, source_key=saved.source_keys[identifier])
+        for identifier in sorted(saved.roots):
+            if (source := canonical_source_id(identifier)) not in required:
+                continue
+            if source in supplied:
+                raise ValueError(f"source {source} is in two corpora or appears twice")
+            supplied[source] = SourcePin(root=saved.roots[identifier], source_key=saved.source_keys[identifier])
         if len(supplied) == before:
             raise ValueError(f"Corpus holds no source of {name}: {corpus}")
     for source in sorted(required - supplied.keys()):
@@ -205,9 +203,8 @@ def lock_task_set(name: str, corpora: tuple[str, ...], *, directory: Path, artif
         if corpora:
             raise ValueError("Harbor cohorts use pinned package lists")
     else:
-        previous_build = previous.build if previous else None
         required = {canonical_source_id(source) for source in recipe.sources}
-        pins = _pins(name, required, corpora, previous_build, population="admitted")
+        pins = _pins(name, required, corpora, previous.build if previous else None, population="admitted")
         held_out = _held_out_versions(directory, definition.held_out)
         skips = _published_skips(root / SKIP_PREFIX / name)
         inputs = BuildInputs(sources=pins, held_out=held_out, skip_lists=tuple(item.version for item in skips))
@@ -217,17 +214,16 @@ def lock_task_set(name: str, corpora: tuple[str, ...], *, directory: Path, artif
         click.echo(f"{name}@{previous.version} is up to date")
         return previous
     version = content_version({"definition_sha256": definition.digest, **(serialized or {})}, day)
-    if isinstance(recipe, HarborCohort):
-        build = None
-    else:
-        assert inputs is not None
+    build = None
+    if inputs is not None:
+        assert isinstance(recipe, SelectionRecipe)
         summary = _build(recipe.model_copy(update={"version": version}), inputs, skips, root)
         rows = BuildRows(train=summary["training_rows"], skipped=len(summary["skipped_task_ids"]))
         build = TaskSetBuild(**inputs.model_dump(), rows=rows)
     lock = TaskSetLock(version=version, definition_sha256=definition.digest, build=build)
     destination.write_text(json.dumps(lock.model_dump(mode="json"), indent=2, sort_keys=True) + "\n")
-    if isinstance(recipe, SelectionRecipe):
-        click.echo(f"{name}@{version}: {rows.train} training rows, {rows.skipped} skipped")
+    if build is not None and isinstance(recipe, SelectionRecipe):
+        click.echo(f"{name}@{version}: {build.rows.train} training rows, {build.rows.skipped} skipped")
         for task_id in sorted(recipe.skip.keys() - set(summary["skipped_task_ids"])):
             click.echo(f"Skip id was not sampled: {task_id}")
     else:

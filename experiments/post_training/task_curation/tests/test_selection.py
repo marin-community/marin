@@ -842,6 +842,8 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
         ("unknown_skip", "skip names ids that no source holds: ['absent-task']"),
         ("duplicate", "source first is in two corpora"),
         ("manifest", "skip list 2026.12.08.1 has no manifest.json"),
+        ("skip_version", "Invalid skip list version: latest"),
+        ("self_pin", "held_out_sets must contain distinct evaluation sets"),
         ("population", "requires an admitted corpus"),
     ],
 )
@@ -863,8 +865,9 @@ def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fa
         fields = json.loads(definition.read_text())
         del fields["kind"]
         definition.write_text(json.dumps(fields))
-    elif fault == "held_out":
-        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": ["eval-lite"]}))
+    elif fault in ("held_out", "self_pin"):
+        held_out = "fixture" if fault == "self_pin" else "eval-lite"
+        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": [held_out]}))
     elif fault == "cohort":
         cohort = "bfcl_parity"
         lock_name = f"{cohort}.lock.json"
@@ -876,8 +879,9 @@ def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fa
         definition.write_text(json.dumps({**json.loads(definition.read_text()), "skip": {"absent-task": "broken"}}))
     elif fault == "duplicate":
         args.extend(["--corpus", str(corpus)])
-    elif fault == "manifest":
-        (tmp_path / SKIP_PREFIX / "fixture/2026.12.08.1").mkdir(parents=True)
+    elif fault in ("manifest", "skip_version"):
+        version = "2026.12.08.1" if fault == "manifest" else "latest"
+        (tmp_path / SKIP_PREFIX / "fixture" / version).mkdir(parents=True)
     else:
         corpus.write_text(json.dumps({**json.loads(corpus.read_text()), "population": "converted"}))
     result = CliRunner().invoke(lock_command.main, args)
