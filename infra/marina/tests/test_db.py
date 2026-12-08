@@ -14,14 +14,22 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-from marina.database_setup import DEFAULT_SERVICE_ROLE, applet_provisioning_statements
+from marina.database_setup import (
+    DEFAULT_SERVICE_ROLE,
+    PUBLIC_APPLET_READ_TABLES,
+    PUBLIC_APPLET_READER_ROLE,
+    applet_provisioning_statements,
+    public_applet_reader_grant_sql,
+)
 from marina.db import (
     QueryEngineCache,
     UrlDatabase,
     _bare_engine,
     database_from_env,
+    engine_for,
     pg8000_url_and_connect_args,
 )
+from marina.server import MarinaConfig, MarinaSurface, create_app
 from marina.testing import isolated_database
 from sqlalchemy import text
 
@@ -343,3 +351,42 @@ def test_default_non_iam_service_role_provisions_applet_schema(database_url: str
                 assert role == f"applet_{applet_id.hex}"
         finally:
             engine.dispose()
+
+
+def test_public_applet_surface_skips_create_schema_and_grants_readonly_tables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sql = public_applet_reader_grant_sql()
+    assert f"rolname = '{PUBLIC_APPLET_READER_ROLE}'" in sql
+    assert f'GRANT USAGE ON SCHEMA "marina" TO "{PUBLIC_APPLET_READER_ROLE}"' in sql
+    for table in PUBLIC_APPLET_READ_TABLES:
+        assert f'"marina"."{table}"' in sql
+    assert "INSERT" not in sql and "UPDATE" not in sql and "DELETE" not in sql and "ALL" not in sql
+
+    with pytest.raises(ValueError, match="invalid Postgres role"):
+        public_applet_reader_grant_sql("bad;role")
+
+    # engine_for(..., create_schema=False) must never open a DB connection at startup
+    # (which would execute CREATE SCHEMA and fail on a read-only replica / marina_public_ro).
+    def fail_connect(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("read-only engine_for must not connect or run CREATE SCHEMA at startup")
+
+    monkeypatch.setattr(pg8000, "connect", fail_connect)
+    spec = UrlDatabase("postgresql://marina_public_ro@marin-postgres-ro.postgres.svc.cluster.local:5432/marina")
+    ro_engine = engine_for(spec, "marina", create_schema=False)
+    try:
+        assert ro_engine is not None
+    finally:
+        ro_engine.dispose()
+
+    # create_app() on PUBLIC_APPLETS surface constructs AppletStore(read_only=True) without connecting.
+    app = create_app(
+        MarinaConfig(
+            data_root="s3://marin-us-east-02a/marin/marina-data",
+            database=spec,
+            surface=MarinaSurface.PUBLIC_APPLETS,
+            public_applet_origin="https://public.applets.marina.oa.dev",
+            applet_domains=frozenset({"atlas.oa.dev"}),
+        )
+    )
+    assert app is not None

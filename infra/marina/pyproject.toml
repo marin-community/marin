@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "marin-marina"
 version = "0.1.0"
-description = "Marina: one Cloud Run service hosting many small Marin web apps behind one login."
+description = "Marina: one service hosting many small Marin web apps behind one login."
 requires-python = ">=3.12"
 dependencies = [
     "marin-rigging",
@@ -16,10 +16,11 @@ dependencies = [
     "click>=8.3.1",
     "sqlalchemy>=2",
     "pg8000>=1.31",
+    # Retained until legacy GCP Pulumi (`database_grants.py`) is retired post-cutover.
     "cloud-sql-python-connector[pg8000]>=1.9",
     "pgvector>=0.3",
     # evaldash: the per-sample parquet reader and the finestore archive behind it, the LLM
-    # sample review, and the Connect clients plus GCE lookup its live job/log panels use.
+    # sample review, and the Connect clients its live job/log panels use.
     "marin-evalrecords",
     "marin-finestore",
     "marin-taskcompendium",
@@ -28,6 +29,8 @@ dependencies = [
     "pyarrow>=17",
     "anthropic>=0.71.0",
     "connect-python>=0.4",
+    # Unused on CoreWeave; remove alongside a uv 0.13.5+ lockfile refresh to avoid
+    # downgrading uv.lock revision 5.
     "google-cloud-compute>=1.19",
     "google-auth>=2",
     # echo: ONNX embedding and cross-encoder reranking, its CLI's HTTP client, and the YAML
