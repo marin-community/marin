@@ -128,5 +128,5 @@ Graders run in place in the agent's machine (`placement=AgentMachine()`,
 outside the working directory remain visible to the verifier. Each task's archived
 `test.sh` is staged unmodified as `/tests/test.source.sh` behind a `/tests/test.sh`
 wrapper that preserves exit status, writes the CTRF `/logs/verifier/reward.json`
-receipt when `/logs/verifier/reward.txt` starts with a number, and emits the trailing
-12 KiB of verifier stdout.
+receipt when the first line of `/logs/verifier/reward.txt` is a single number, and emits
+the trailing 12 KiB of verifier stdout.

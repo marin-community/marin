@@ -37,13 +37,14 @@ from tempfile import TemporaryDirectory
 import pyarrow.parquet as pq
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
-from shellbox.machine import DEFAULT_MACHINE_WORKDIR, Command, Machine, MachineSpec, NetworkPolicy
+from shellbox.machine import DEFAULT_MACHINE_WORKDIR, Command, Machine, MachineCapability, MachineSpec, NetworkPolicy
 from shellbox.requirements import machine_spec
 from shellbox.users import setup_user
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     AgentMachine,
     ConversationTrace,
+    EnvironmentRequirements,
     ScriptGrader,
     TaskSpec,
     TextMessage,
@@ -59,7 +60,7 @@ from taskcompendium.runtime.grading import (
 )
 from taskcompendium.runtime.staging import resource_files, write_archive
 
-from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
+from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec, MachineShape
 
 logger = logging.getLogger(__name__)
 
@@ -156,68 +157,65 @@ async def _prepare_agent_machine(task: TaskSpec, machine: Machine, request: Mach
     return None
 
 
+def _liveness_request(
+    requirements: EnvironmentRequirements,
+    shape: MachineShape,
+    extra_capabilities: MachineCapability = MachineCapability.NONE,
+) -> MachineSpec:
+    base_request = machine_spec(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR)
+    return replace(
+        base_request,
+        capabilities=base_request.capabilities | extra_capabilities,
+        network=NetworkPolicy.ALLOW,
+        cpus=shape.cpus,
+        memory_mb=shape.memory_mb,
+        storage_mb=shape.storage_mb,
+        startup_timeout=VERIFIER_TIMEOUT,
+    )
+
+
+async def _grade_empty(
+    task: TaskSpec,
+    request: MachineSpec,
+    machines: ShellboxContext,
+    *,
+    in_agent_machine: bool,
+) -> GradeResult | str:
+    if not in_agent_machine:
+        return await grade_empty_in_sandbox(task, machines, request, timeout=VERIFIER_TIMEOUT)
+    async with machines.allocate_machine(request) as machine:
+        setup_error = await _prepare_agent_machine(task, machine, request)
+        if setup_error is not None:
+            return setup_error
+        attempt = GradingAttempt(
+            ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="")))
+        )
+        return await grade_in_agent_machine(task, attempt, machine, timeout=VERIFIER_TIMEOUT)
+
+
 async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> LivenessResult:
     """Grade an empty submission in the declared grader environment (or set-up task machine for AgentMachine)."""
     task = spec.task
-    if _is_agent_machine_grader(task):
+    in_agent_machine = _is_agent_machine_grader(task)
+    if in_agent_machine:
+        requirements = task.environment_requirements
         shape = spec.task_machine
-        if shape.gpus:
+        extra_capabilities = required_verifier_capabilities(task)
+    else:
+        requirements = grader_environment(task.grader)
+        if requirements is None:
             return LivenessResult(
-                task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "CPU qualification cannot provision GPUs"
+                task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "Grader declares no sandbox environment"
             )
-        base_request = machine_spec(task.environment_requirements, package_workspace=DEFAULT_MACHINE_WORKDIR)
-        request = replace(
-            base_request,
-            capabilities=base_request.capabilities | required_verifier_capabilities(task),
-            network=NetworkPolicy.ALLOW,
-            cpus=shape.cpus,
-            memory_mb=shape.memory_mb,
-            storage_mb=shape.storage_mb,
-            startup_timeout=VERIFIER_TIMEOUT,
-        )
-        try:
-            async with machines.allocate_machine(request) as machine:
-                setup_error = await _prepare_agent_machine(task, machine, request)
-                if setup_error is not None:
-                    return LivenessResult(task.id, base, LivenessOutcome.INFRA_ERROR, None, None, setup_error)
-                attempt = GradingAttempt(
-                    ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="")))
-                )
-                result = await grade_in_agent_machine(task, attempt, machine, timeout=VERIFIER_TIMEOUT)
-        except TimeoutError as error:
-            return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, str(error))
-        except Exception as error:
-            logger.exception("liveness grading failed for %s", task.id)
-            return LivenessResult(
-                task.id,
-                base,
-                LivenessOutcome.INFRA_ERROR,
-                None,
-                None,
-                f"{type(error).__name__}: {error}"[:DETAIL_LIMIT],
-            )
-        return classify_result(task.id, base, result)
-
-    requirements = grader_environment(task.grader)
-    if requirements is None:
-        return LivenessResult(
-            task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "Grader declares no sandbox environment"
-        )
-    shape = spec.verifier_machine
+        shape = spec.verifier_machine
+        extra_capabilities = MachineCapability.NONE
     if shape.gpus:
         return LivenessResult(
             task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "CPU qualification cannot provision GPUs"
         )
     try:
-        request = replace(
-            machine_spec(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR),
-            network=NetworkPolicy.ALLOW,
-            cpus=shape.cpus,
-            memory_mb=shape.memory_mb,
-            storage_mb=shape.storage_mb,
-            startup_timeout=VERIFIER_TIMEOUT,
-        )
-        result = await grade_empty_in_sandbox(task, machines, request, timeout=VERIFIER_TIMEOUT)
+        request = _liveness_request(requirements, shape, extra_capabilities)
+        outcome = await _grade_empty(task, request, machines, in_agent_machine=in_agent_machine)
     except TimeoutError as error:
         return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, str(error))
     except Exception as error:
@@ -230,7 +228,9 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
             None,
             f"{type(error).__name__}: {error}"[:DETAIL_LIMIT],
         )
-    return classify_result(task.id, base, result)
+    if isinstance(outcome, str):
+        return LivenessResult(task.id, base, LivenessOutcome.INFRA_ERROR, None, None, outcome)
+    return classify_result(task.id, base, outcome)
 
 
 def classify_result(task_id: str, base: str, result: GradeResult) -> LivenessResult:

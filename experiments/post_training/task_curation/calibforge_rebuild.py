@@ -141,6 +141,7 @@ PRE_SOLVED = {
 """Tasks excluded because their own fixtures satisfy their verifier."""
 
 REPAIR_IMPORTER_REVISION = "6"
+EXECUTABLE_MODE = "0755"
 TB2_VERIFIER_PYTHON = "/opt/verifier/bin/python"
 TEST_WRAPPER_PATH = "test.sh"
 TEST_SOURCE_PATH = "test.source.sh"
@@ -610,6 +611,9 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
         payload = base64.b64encode(content).decode()
         return TaskResource(path=path, source=InlineFile(content_base64=payload), mode=mode)
 
+    def script_mode(content: bytes) -> str | None:
+        return EXECUTABLE_MODE if content.startswith(b"#!") else None
+
     extra_setup = VERIFIER_DEP_SETUP_COMMANDS.get(task_id, ())
     requirements = EnvironmentRequirements(
         capabilities=("shell", "filesystem"),
@@ -627,12 +631,12 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
         staged = path.removeprefix("tests/")
         if staged == TEST_WRAPPER_PATH:
             content = files[path]
-            verifier.append(resource(TEST_SOURCE_PATH, content, "0755" if content.startswith(b"#!") else None))
+            verifier.append(resource(TEST_SOURCE_PATH, content, script_mode(content)))
         else:
             verifier.append(resource(staged, files[path]))
-    verifier.append(resource(TEST_WRAPPER_PATH, agent_machine_test_wrapper(workdir).encode(), "0755"))
+    verifier.append(resource(TEST_WRAPPER_PATH, agent_machine_test_wrapper(workdir).encode(), EXECUTABLE_MODE))
     setup = tuple(
-        resource(path, files[path], "0755" if files[path].startswith(b"#!") else None)
+        resource(path, files[path], script_mode(files[path]))
         for path in sorted(files)
         if path.startswith("setup_files/")
     )
