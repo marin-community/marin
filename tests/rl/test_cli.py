@@ -10,14 +10,19 @@ import sys
 import textwrap
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import click
 import pytest
 from click.testing import CliRunner
-from iris.client.client import IrisClient
+from fray.types import JobTags
+from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
+from iris.cluster.client.job_info import JobInfo, set_job_info
+from iris.cluster.types import JobName
+from iris.rpc import job_pb2
 from marin.execution.artifact import Artifact
-from marin.execution.lazy import ArtifactStep
+from marin.execution.lazy import OUT, ArtifactStep, apply
 from marin.rl.cli import _coordinator_request, rl_build_options
 from marin.rl.skyrl import IrisSkyRLExecution
 from rigging.timing import Duration
@@ -50,14 +55,15 @@ def _execution() -> IrisSkyRLExecution:
     )
 
 
-def test_coordinator_request_replays_the_experiment_main() -> None:
+def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) -> None:
     cluster_config, request = _coordinator_request(
         [_step(_execution())],
         "experiments.test_rl",
-        ("--version", "2026.09.21", "--run"),
-        3,
+        ("--version", "2026.09.21", "--run", "--max-concurrent", "3"),
         Path("/workspace/marin"),
         {"DAYTONA_API_KEY": "secret"},
+        JobTags(),
+        None,
     )
 
     assert cluster_config == "lib/iris/config/marin.yaml"
@@ -79,10 +85,143 @@ def test_coordinator_request_replays_the_experiment_main() -> None:
         "3",
     ]
 
+    def native(output):
+        Path(output).mkdir(parents=True, exist_ok=True)
+        Path(output, "result.txt").write_text("completed")
+        return Artifact(path=output)
+
+    step = apply("tests/direct-in-job", native, version="2026.09.21", output=OUT)
+    step = dataclasses.replace(step, runtime_args={"skyrl_execution": _execution()})
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    monkeypatch.delenv("MARIN_RL_COORDINATOR_GRAPH", raising=False)
+    monkeypatch.setattr(
+        "marin.rl.cli.open_iris_client", lambda **kwargs: pytest.fail("Direct job submitted a coordinator")
+    )
+
+    @click.command()
+    @rl_build_options
+    def direct():
+        return [step]
+
+    info = JobInfo(task_id=JobName.from_wire("/test-user/manual-rl/0"))
+    set_job_info(info)
+    try:
+        with iris_ctx_scope(IrisContext.from_job_info(info)):
+            refused = CliRunner().invoke(direct, ["--version", "2026.09.21", "--run", "--description", "Made-up note."])
+            assert refused.exit_code == 2, (refused.output, refused.exception)
+            assert "Inside an Iris job it runs the graph in place and they would be ignored" in refused.output
+            assert not Path(step.path(str(tmp_path)), "result.txt").exists()
+            result = CliRunner().invoke(direct, ["--version", "2026.09.21", "--run"])
+        assert result.exit_code == 0, (result.output, result.exception)
+        assert Path(step.path(str(tmp_path)), "result.txt").read_text() == "completed"
+    finally:
+        set_job_info(None)
+
+
+class _RecordingIris:
+    """Stands in for the Iris client a launcher submits its coordinator through; records each submission."""
+
+    def __init__(self) -> None:
+        self.submissions: list[dict] = []
+
+    def submit(self, **kwargs):
+        self.submissions.append(kwargs)
+        return SimpleNamespace(job_id=JobName.from_wire("/fixture/rl-coordinator"))
+
+
+@pytest.mark.parametrize(
+    ("decorator", "flags", "expected_tags", "expected_description"),
+    [
+        (rl_build_options, [], job_pb2.JobTags(category="rl"), None),
+        (
+            rl_build_options(tracking_category="evaluation"),
+            [],
+            job_pb2.JobTags(category="evaluation"),
+            None,
+        ),
+        (
+            rl_build_options(tracking_category="evaluation"),
+            [
+                "--tracking-category",
+                "ci-testing",
+                "--tracking-gh-issue",
+                "Marin-Community/marin#7",
+                "--description",
+                "Canary run",
+            ],
+            job_pb2.JobTags(
+                category="ci-testing",
+                gh_issue="https://github.com/marin-community/marin/issues/7",
+            ),
+            "Canary run",
+        ),
+    ],
+    ids=["default", "launcher-category", "flags-win"],
+)
+def test_the_coordinator_is_tagged_and_replays_the_launch_in_place(
+    tmp_path, monkeypatch, decorator, flags, expected_tags, expected_description
+) -> None:
+    def native(output):
+        Path(output).mkdir(parents=True, exist_ok=True)
+        Path(output, "result.txt").write_text("completed")
+        return Artifact(path=output)
+
+    step = dataclasses.replace(
+        apply("tests/tagged-coordinator", native, version="2026.09.21", output=OUT),
+        runtime_args={"skyrl_execution": _execution()},
+    )
+    iris = _RecordingIris()
+    monkeypatch.setattr("marin.rl.cli.open_iris_client", lambda **_kwargs: nullcontext(iris))
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    monkeypatch.delenv("IRIS_TASK_ID", raising=False)
+    monkeypatch.delenv("IRIS_NSYS_TASKS", raising=False)
+    monkeypatch.delenv("MARIN_RL_COORDINATOR_GRAPH", raising=False)
+
+    @click.command()
+    @decorator
+    def launch():
+        return [step]
+
+    argv = ["--version", "2026.09.21", "--run", *flags]
+    monkeypatch.setattr(sys, "argv", ["launch", *argv])
+    launched = CliRunner().invoke(launch, argv)
+
+    assert launched.exit_code == 0, (launched.output, launched.exception)
+    (coordinator,) = iris.submissions
+    assert coordinator["tags"] == expected_tags
+    assert coordinator["description"] == expected_description
+    command = coordinator["entrypoint"].command
+    assert command[:2] == ["python", "-m"] and command[3:] == argv
+    assert not Path(step.path(str(tmp_path)), "result.txt").exists()
+
+    # The coordinator re-enters the launcher with the arguments it was submitted with.
+    replayed = command[3:]
+    monkeypatch.setattr(sys, "argv", ["launch", *replayed])
+    monkeypatch.setenv("MARIN_RL_COORDINATOR_GRAPH", coordinator["environment"].env_vars["MARIN_RL_COORDINATOR_GRAPH"])
+    info = JobInfo(task_id=JobName.from_wire("/fixture/rl-coordinator/0"))
+    set_job_info(info)
+    try:
+        with iris_ctx_scope(IrisContext.from_job_info(info)):
+            in_place = CliRunner().invoke(launch, replayed)
+    finally:
+        set_job_info(None)
+
+    assert in_place.exit_code == 0, (in_place.output, in_place.exception)
+    assert len(iris.submissions) == 1
+    assert Path(step.path(str(tmp_path)), "result.txt").read_text() == "completed"
+
 
 def test_coordinator_request_requires_a_skyrl_step() -> None:
     with pytest.raises(ValueError, match="did not construct a SkyRL artifact step"):
-        _coordinator_request([_step()], "experiments.test_rl", ("--run",), 8, Path("/workspace/marin"), {})
+        _coordinator_request(
+            [_step()],
+            "experiments.test_rl",
+            ("--run",),
+            Path("/workspace/marin"),
+            {},
+            JobTags(),
+            None,
+        )
 
 
 @pytest.mark.parametrize("missing_name", [None, "JUDGE_KEY", "EVAL_KEY"])
@@ -90,6 +229,7 @@ def test_rl_launch_requires_and_forwards_credentials_before_submission(
     monkeypatch: pytest.MonkeyPatch, missing_name: str | None
 ) -> None:
     client = MagicMock(spec=IrisClient)
+    client.submit.return_value.job_id = JobName.from_wire("/atqamar/submitted-coordinator")
     monkeypatch.setattr("marin.rl.cli.open_iris_client", lambda **_kwargs: nullcontext(client))
     monkeypatch.delenv("IRIS_TASK_ID", raising=False)
     expected_env = {
@@ -147,8 +287,16 @@ def test_rl_entrypoint_can_spawn_workers(tmp_path: Path) -> None:
         textwrap.dedent(
             """\
         import multiprocessing
+        import sys
         import click
         from marin.rl.cli import rl_build_options
+        from experiments.post_training import rl
+
+        assert "experiments.post_training.snowball_rl" not in sys.modules
+        from experiments.post_training import snowball_rl
+
+        assert "marin.processing.embeddings.harrier" not in sys.modules
+        assert "levanter" not in sys.modules
 
         @click.command()
         @rl_build_options
@@ -186,18 +334,45 @@ def test_rl_entrypoint_can_spawn_workers(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
 
 
-def test_cat_count_launcher_import_keeps_training_dependencies_unloaded() -> None:
+@pytest.mark.parametrize(
+    ("module", "args"),
+    (
+        ("experiments.post_training.cat_count_canary.launcher", ()),
+        ("experiments.post_training.mochi_rl", ("--help",)),
+        ("experiments.post_training.snowball_rl", ("--help",)),
+    ),
+)
+def test_launcher_startup_keeps_training_dependencies_unloaded(module: str, args: tuple[str, ...]) -> None:
+    program = textwrap.dedent(
+        """
+        import importlib, runpy, sys
+
+        sys.argv = sys.argv[1:]
+        module = sys.argv[0]
+        if len(sys.argv) > 1:
+            try:
+                runpy.run_module(module, run_name="__main__")
+            except SystemExit as error:
+                assert error.code == 0, error
+        else:
+            importlib.import_module(module)
+        heavy = {"levanter", "transformers", "torch", "wandb"}
+        loaded = heavy.intersection(name.split(".")[0] for name in sys.modules)
+        assert not loaded, sorted(loaded)
+        assert not any(
+            name.startswith(("experiments.sft.", "experiments.post_training.mochi_sft",
+                             "experiments.post_training.snowball_sft"))
+            for name in sys.modules
+        )
+        """
+    )
     result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys; import experiments.post_training.cat_count_canary.launcher; "
-            "heavy = {'levanter', 'transformers', 'torch', 'wandb'}; "
-            "loaded = heavy.intersection(name.split('.')[0] for name in sys.modules); "
-            "assert not loaded, sorted(loaded)",
-        ],
+        [sys.executable, "-c", program, module, *args],
+        env={},
         timeout=30,
         capture_output=True,
         text=True,
     )
     assert result.returncode == 0, result.stderr
+    if args:
+        assert "Show this message and exit." in result.stdout

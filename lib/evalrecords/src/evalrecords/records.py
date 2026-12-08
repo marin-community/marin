@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from rigging.filesystem.factory import open_url, url_to_fs
@@ -171,6 +171,16 @@ class SpeculativeServingRef(BaseModel):
     num_speculative_tokens: int
 
 
+class VllmNightlyRef(BaseModel):
+    """Upstream vLLM nightly commit build a model was served with."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    commit: str
+    torch_backend: str
+    cuda_toolchain_version: str
+
+
 class ModelServeConfig(BaseModel):
     """Normalized model-server configuration preserved in an evaluation record."""
 
@@ -180,6 +190,7 @@ class ModelServeConfig(BaseModel):
     tensor_parallel_size: int | None
     data_parallel_size: int | None
     pipeline_parallel_size: int = 1
+    pipeline_layer_partition: tuple[int, ...] = Field(default=(), exclude_if=lambda value: not value)
     instances: int = 1
     gpu_memory_utilization: float | None = None
     max_model_len: int | None
@@ -198,6 +209,7 @@ class ModelServeConfig(BaseModel):
     hf_hub_disable_xet: bool = False
     vllm_source: str | None = None
     vllm_version: str | None = None
+    vllm_nightly: VllmNightlyRef | None = Field(default=None, exclude_if=lambda value: value is None)
     vllm_plugin_requirements: tuple[str, ...] = ()
     object_store_load_mode: str = "stream"
     vllm_extra_args: tuple[str, ...]
@@ -246,6 +258,7 @@ class ModelConfigRef(BaseModel):
     generation: ModelGenerationConfig
     agent: ModelAgentConfig
     evaluation_num_concurrent: int | None = None
+    evaluation_request_timeout: float | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ModelRef(BaseModel):
@@ -359,17 +372,45 @@ class JudgeIdentity(BaseModel):
     default_model: str | None = None
 
 
+class TaskMachineSettings(BaseModel):
+    """Where agent task machines run, and their resources when a task declares none.
+
+    Unset resources take the backend's defaults. ``startup_timeout`` bounds machine creation,
+    including an online image build. ``image_build`` applies to Daytona machines only.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    backend: str = "daytona"
+    cpus: int | None = Field(default=None, gt=0)
+    memory_mb: int | None = Field(default=None, gt=0)
+    storage_mb: int | None = Field(default=None, gt=0)
+    startup_timeout: float = Field(default=600, gt=0)
+    image_build: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class EvaluationOverrides(BaseModel):
     """Run policy supplied by a suite or campaign."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     limit: int | None = Field(default=None, gt=0)
+    source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """A fixed item subset: the corpus source rows the run selects, in place of every row."""
     max_tokens: int | None = Field(default=None, gt=0)
+    concurrency: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    """The most attempts that run at once; a model's ``evaluation_num_concurrent`` also bounds them.
+
+    Agent benchmarks set it because their attempts each hold a task machine and share the agent's
+    wall-clock budget with the model's latency, which grows with load."""
     seed: int | None = None
     judge: JudgeIdentity | None = None
     judge_endpoint: str | None = None
     judge_api_key: tuple[str, ...] = ()
+    task_machine: TaskMachineSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Task machines for agent episodes; agent benchmarks default to :class:`TaskMachineSettings`."""
+    task_secrets: dict[str, tuple[str, ...]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Ordered secret references for each host variable that task machines read through ``${NAME}``."""
 
 
 class PromptFormat(StrEnum):
@@ -385,6 +426,8 @@ class ResolvedEvaluationSelection(BaseModel):
     benchmark: str
     protocol: str
     num_fewshot: int | None = Field(default=None, ge=0)
+    trials: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    """The selected trial count; None runs the benchmark's default, which the corpus protocol records."""
     prompt_format: PromptFormat | None = None
     partitions: tuple[str, ...] = ()
 
@@ -398,6 +441,7 @@ class EvaluationSelection(BaseModel):
     label: str | None = None
     protocol: str | None = None
     num_fewshot: int | None = Field(default=None, ge=0)
+    trials: int | None = Field(default=None, gt=0)
     prompt_format: PromptFormat | None = None
     partitions: tuple[str, ...] = ()
     run: EvaluationOverrides = Field(default_factory=EvaluationOverrides)
@@ -411,9 +455,24 @@ class EvaluationSelection(BaseModel):
             parts.append(self.protocol)
         if self.num_fewshot is not None:
             parts.append(f"{self.num_fewshot}shot")
+        if self.trials is not None:
+            parts.append(f"{self.trials}trial")
         if self.prompt_format is not None:
             parts.append(self.prompt_format)
         return "-".join(parts)
+
+
+class TaskEvidence(StrEnum):
+    """What each curated attempt's saved evidence keeps of its task."""
+
+    REFERENCE = "reference"
+    """The item's task id and source row; the run record's corpus manifest pins the task."""
+    EMBEDDED = "embedded"
+    """A full copy of the TaskSpec, including hidden test resources."""
+
+
+# Omitted when embedded, which matches records and runs written before this setting existed.
+TaskEvidenceSetting = Annotated[TaskEvidence, Field(exclude_if=lambda value: value is TaskEvidence.EMBEDDED)]
 
 
 class CuratedSettings(BaseModel):
@@ -423,14 +482,44 @@ class CuratedSettings(BaseModel):
 
     max_tokens: int | None = Field(default=None, gt=0)
     source_limit: int | None = Field(default=None, gt=0)
+    source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None
     judge: JudgeIdentity | None = None
     concurrency: int = Field(default=DEFAULT_EVALUATION_CONCURRENCY, gt=0)
+    task_machine: TaskMachineSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Required by agent episodes; part of the scoring identity."""
+    task_evidence: TaskEvidenceSetting = TaskEvidence.EMBEDDED
+
+
+# Request scheduling and how much of each task an attempt saves; neither changes a score.
+NON_SCORING_SETTINGS = frozenset({"concurrency", "task_evidence"})
+# The launcher's request deadline bounds retryable infrastructure failures, not scored token or turn budgets.
+NON_SCORING_DEADLINES = frozenset({"model_turn_timeout", "total_turn_timeout", "attempt_timeout"})
 
 
 def scoring_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
-    """Separate request scheduling from settings that govern saved observations."""
-    return {key: value for key, value in settings.items() if key != "concurrency"}
+    """Keep settings that affect scores and define a run's identity."""
+    scoring = {key: value for key, value in settings.items() if key not in NON_SCORING_SETTINGS}
+    if "limits" in scoring:
+        scoring["limits"] = {key: value for key, value in scoring["limits"].items() if key not in NON_SCORING_DEADLINES}
+    return scoring
+
+
+class CuratedAgentRef(BaseModel):
+    """The harness that ran a curated agent-episode benchmark and its per-attempt token budgets.
+
+    ``revision`` is the worker's declared revision of that harness's behavior
+    (``marin.evaluation.task_worker.EPISODE_HARNESS_REVISIONS``), so records separate runs whose
+    prompts, parsing or tools differ. ``max_input_tokens`` is the agent's context limit and
+    ``max_output_tokens`` the limit of each model reply.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    harness: str = Field(min_length=1)
+    revision: str = Field(min_length=1)
+    max_input_tokens: int = Field(gt=0)
+    max_output_tokens: int = Field(gt=0)
 
 
 class CuratedRef(BaseModel):
@@ -441,6 +530,8 @@ class CuratedRef(BaseModel):
     datasets: tuple[str, ...]
     settings: CuratedSettings
     selection: ResolvedEvaluationSelection | None = Field(default=None, exclude_if=lambda value: value is None)
+    agent: CuratedAgentRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Present for agent-episode benchmarks; the backend is ``settings.task_machine.backend``."""
 
     @model_validator(mode="before")
     @classmethod
@@ -632,6 +723,15 @@ class RepeatAggregate(BaseModel):
     source_coverage: TaskCoverage | None = None
 
 
+class RLAttemptRef(BaseModel):
+    """The RL attempt that produced the evaluated model."""
+
+    model_config = ConfigDict(frozen=True)
+
+    run_id: str
+    attempt_id: str
+
+
 class EvalRunRecord(BaseModel):
     """The full account of one eval run, serialized to ``record.json``.
 
@@ -661,6 +761,7 @@ class EvalRunRecord(BaseModel):
     """A free-text note on why the launch was run (``--description``), e.g. ``Trying out a new sweep
     after fixing RL``. Shared by every record in a group and surfaced on the launch in the dashboard."""
     model: ModelRef
+    rl_attempt: RLAttemptRef | None = Field(default=None, exclude_if=lambda value: value is None)
     judge: HostedJudgeRef | None = None
     evaluation: EvalRef = Field(alias="eval")
     hardware: HardwareRef

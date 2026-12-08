@@ -17,6 +17,7 @@ host identities, and chronology in [Echo](https://marina.oa.dev/echo/); use
 | Topic | Reference |
 | --- | --- |
 | Controller deployment gates | [Controller rollout](../../.agents/skills/use-iris/references/controller-rollout.md) |
+| CoreWeave control plane, Pulumi, OpenBao, and rollouts | [CoreWeave operations](../../docs/ops/coreweave-operations.md) |
 | CoreWeave access, storage, networking, node recovery | [CoreWeave](docs/coreweave.md) |
 | GCE ingress and authentication | [IAP and GCLB](docs/iap-gclb.md) |
 | Credentials delivered to tasks | [Secret delivery](docs/secrets.md) |
@@ -58,6 +59,13 @@ A controller restart deploys the current working tree, including uncommitted
 files, and leaves workers running. A full `iris cluster restart` destroys
 workers and jobs; never run it without express approval.
 
+For GCE controller rollouts, the operator needs the `marinInfra` project role
+alongside `marindev`, Token Creator on `iris-controller`, and Service Account
+User on the default Compute service account attached to the hub VM. The
+`marinInfra` role covers VM metadata writes, administrator OS Login, and IAP
+tunnels. Image pushes use GHCR credentials with `write:packages`; GCP IAM does
+not grant GHCR access. See [image deployment](docs/image-push.md#authentication).
+
 ```bash
 uv run --package marin-iris --extra controller iris \
   --cluster=<name> cluster controller restart
@@ -88,6 +96,23 @@ Restarting alone reuses the local database. Preserve the existing database and
 obtain recovery authorization before restoring older state. For Kubernetes,
 check [controller storage and placement](docs/coreweave.md#controller-state).
 
+### Controller checkpoint storage
+
+`IrisControllerCheckpointFailed` pages when the latest periodic checkpoint
+outcome reported by a CoreWeave controller in the last three hours failed. The
+controller retries at its configured interval; the next successful upload clears
+the alert. Missing telemetry does not fire this rule; check controller liveness
+and Finelog health separately.
+
+Check the controller log for the exception under `Periodic checkpoint failed`, then verify
+the controller's storage credentials and write access to `storage.remote_state_dir`
+in its cluster config. The node storage health probe may use a different bucket,
+so a healthy node probe does not establish checkpoint write access.
+If a Secret refresh restores checkpoint uploads but bundle handoffs still fail,
+the bundle store may retain its startup S3 client. Follow the authorized
+[controller rollout](../../.agents/skills/use-iris/references/controller-rollout.md)
+to replace that client.
+
 ## Job Management
 
 ```bash
@@ -115,6 +140,20 @@ Logs default to the last 1,000 lines. Search older output server-side:
 ```bash
 iris job logs /user/job --max-lines 400000 --no-tail --substring 'Saving checkpoint'
 ```
+
+Tag each root job you submit with what it is for: `--tracking-category <kind>`
+and, when the job is for a GitHub issue,
+`--tracking-gh-issue <issue URL or owner/repo#n>`; say what it does with
+`--description "<what it does>"` (SDK:
+`IrisClient.submit(tags=job_pb2.JobTags(...), description=...)`). The categories, a fixed list,
+are in `.agents/skills/use-iris/references/job-tags.md`. On a child job, each
+tag it leaves unset comes from the parent; a description is the job's own and is not inherited.
+The tags go to Finelog `iris.controller_db__job_config.tags` and the description to its `description` column.
+Tags and the description are fixed at submit. To change them, submit the job
+again under a new name, or under the same name once it has finished: that
+replaces the finished job, while `iris job run` refuses to resubmit a running one.
+Put the command's own arguments after `--`: without it, an argument named like
+an iris option (`--memory`, `--tracking-category`, ...) is taken by iris.
 
 Kubernetes rejects `EXISTING_JOB_POLICY_RECREATE` for an active job. Cancel it
 and verify its Pods are gone before submitting the replacement; a terminal job
@@ -220,7 +259,9 @@ complete, sealed result even though its parent lacks a canonical record. See
 for the archive checks. The Iris verdict alone does not establish whether the
 application result is complete.
 
-Default timeout is 60s. Use `--timeout 300` for slow commands, `--timeout -1` for no timeout (last resort).
+The default command timeout is 60 seconds. Use `--timeout 300` for slow commands.
+Use `--timeout -1` to rely on backend limits. The CLI adds time for controller
+and federation hops when setting the RPC deadline.
 
 The exec session is non-interactive and buffers output. To run a command that survives disconnect, wrap with `nohup` + `&`:
 
@@ -371,6 +412,7 @@ schemas and bound the time window before querying; see [query-finelog](../../.ag
 | `iris.task` | Per-attempt resource samples; Kubernetes CPU needs consecutive samples, memory peaks reset with the agent, and disk usage is unavailable |
 | `iris.task_event` | Backend verdicts and controller actions, retained up to 30 days; use `task events` first |
 | `iris.task_state` | Task counts and wait ages per root job every 30 seconds; empty `root_job_id` is the cluster rollup, emitted even when idle |
+| `iris.controller_db__jobs`, `__job_config`, `__tasks`, `__task_attempts` | Durable copies of the controller DB tables of the same names; keys, `cluster` values, which columns are copied, joins, their cost to the controller and how to turn them off (`finelog.controller_rows: false`) are in [observability rows](docs/observability-rows.md) |
 | `iris.admission_probe` | Kubernetes admission canary outcomes every 60 seconds; failure or silence can identify webhook outages |
 | `iris.profile` | CPU/memory/thread captures; filter by `source`, `type`, and time; retention target is seven days |
 | `telemetry_v1.node_agent` | Physical-node gauges, including runtime-filesystem capacity |
@@ -550,72 +592,7 @@ PULUMI_PYTHON_CMD="$PWD/.venv/bin/python" KUBECONFIG="$HOME/.kube/coreweave-iris
 
 The deployment preflight reads the RuntimeClass before creating the controller
 Deployment. A 403 on this GET raises a `KubectlError` with the API status and
-reason; only a 404 is reported as a missing class. On 02a, include the
-RuntimeClass target in the same preview and apply as shown below.
-
-### 02a sandbox runtime rollout
-
-The 02a sandbox RuntimeClass requests CoreWeave's `cw-gvisor-cpu` handler and
-selects `cpu-genoa` nodes labelled for gVisor and that handler. It does not
-install the handler. Require CoreWeave to enable it on the 02a CPU nodes.
-First apply [the CPU topology resources](https://github.com/marin-community/marin/pull/11515)
-for 02a so Kueue can admit CPU work through `iris-cpu`. Apply the RuntimeClass
-before deploying an Iris controller that selects it.
-
-Review a targeted Pulumi preview for the RuntimeClass and the controller
-ClusterRole's RuntimeClass `get` permission. Require only those two changes,
-with no NodePool, ClusterQueue, controller, or unrelated resource change. After
-approval for that exact preview, run the same command with `up`:
-
-```bash
-runtime_urn='urn:pulumi:cw-us-east-02a::marin-iac::kubernetes:node.k8s.io/v1:RuntimeClass::sandbox-runtime-class'
-role_urn='urn:pulumi:cw-us-east-02a::marin-iac::marin:coreweave:IrisRbac$kubernetes:rbac.authorization.k8s.io/v1:ClusterRole::cluster-role'
-PULUMI_PYTHON_CMD="$PWD/.venv/bin/python" KUBECONFIG="$HOME/.kube/coreweave-iris" \
-  pulumi -C infra/pulumi preview --stack cw-us-east-02a \
-    --target "$runtime_urn" --target "$role_urn"
-```
-
-Check the installed handler and eligible nodes with the configured 02a context:
-
-```bash
-kubectl --kubeconfig "$HOME/.kube/coreweave-iris" --context marin-gpu_US-EAST-02A \
-  get runtimeclass iris-gvisor-cpu \
-  -o jsonpath='{.handler}{"\n"}{.scheduling.nodeSelector}{"\n"}'
-kubectl --kubeconfig "$HOME/.kube/coreweave-iris" --context marin-gpu_US-EAST-02A \
-  get nodes -l 'iris-cw-use02a-scale-group=cpu-genoa,node.coreweave.cloud/gvisor=true,node.coreweave.cloud/container-runtime.cw-gvisor-cpu=true' \
-  -o custom-columns='NODE:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,CPU:.status.allocatable.cpu,MEMORY:.status.allocatable.memory'
-```
-
-Before changing the Iris controller, start one bounded public-image sandbox Pod
-with `runtimeClassName: iris-gvisor-cpu` and a hostname selector on each eligible
-CPU node. The 02a pool has four `cpu-genoa` nodes; verify all four carry the
-handler label and pass the canary. Require each Pod to reach Running within
-600 seconds. Read Pod events and the kubelet, containerd, `cw-gvisor-cpu`, and
-`runsc` logs on any failed node;
-the `FailedCreatePodSandBox` event alone does not identify the cause. If the
-direct handler fails, repair it with CoreWeave before routing Iris sandbox work.
-
-After every node passes, deploy the Iris controller through its normal rollout
-procedure. Run an Iris CPU `SANDBOX` canary and confirm its Kueue assignment,
-RuntimeClass, selected node, and process exit. Check a 1 GiB sandbox disk limit
-with a 1152 MiB write: require eviction and Iris `RESOURCE_LIMIT_DISK` rather
-than a generic process failure. Record the expected peak Taskforge sandbox
-concurrency and compare its CPU and memory requests with the allocatable capacity
-and existing reservations on these four nodes. Run a bounded batch at that peak
-only if it fits with headroom. Require every admitted Pod to reach Running within
-600 seconds, without `FailedCreatePodSandBox` events. Runtime shim and cgroup
-counts must return to baseline after teardown.
-
-Fill the CPU pool with bounded canaries, then submit one more Iris `SANDBOX` task.
-Require the Workload to remain gated without an H100 assignment. Inspect its
-Kueue flavor and TAS hostname assignment. If `cw-tas`
-admits it to an H100 hostname, the RuntimeClass selector will keep the Pod
-unschedulable while it holds quota. Block normal sandbox traffic until admission
-prevents this spill. Release the filler canaries after the check. Record
-allocatable CPU and memory, Kueue quota, and each result in
-[#10090](https://github.com/marin-community/marin/issues/10090)
-and [#11343](https://github.com/marin-community/marin/issues/11343) before
-resuming normal 02a sandbox traffic.
+reason; only a 404 is reported as a missing class.
 
 ### Public LoadBalancer reachability
 

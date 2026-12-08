@@ -39,6 +39,11 @@ def _word_tokens_without_punctuation(text):
 		if any(ch.isalnum() for ch in token)
 	]
 
+
+def _split_words(text):
+	"""Lowercase, drop punctuation, and split into whitespace-delimited words."""
+	return text.lower().translate(str.maketrans('', '', string.punctuation)).split()
+
 logger = logging.getLogger(__name__)
 
 _InstructionArgsDtype = Optional[Dict[str, Union[int, str, Sequence[str]]]]
@@ -307,10 +312,10 @@ class ConjunctionCountChecker(Instruction):
 		# Split the text into words
 		words = value.split()
 		# Count the number of coordinating conjunctions
-		conjunctions = [word for word in words if
-						word.strip(''.join(string.punctuation) + ' ').lower() in ['and', 'but', 'for', 'nor', 'or',
-																				  'so', 'yet']]
-		unique_conjunctions = set(conjunctions)
+		# Normalize case and punctuation before deduplicating, so "and", "And" and
+		# "and," count as one conjunction, not three.
+		normalized_words = {word.strip(''.join(string.punctuation) + ' ').lower() for word in words}
+		unique_conjunctions = normalized_words & {'and', 'but', 'for', 'nor', 'or', 'so', 'yet'}
 		return len(unique_conjunctions) >= self._num_conjunctions
 
 
@@ -429,8 +434,8 @@ class NGramOverlapChecker(Instruction):
 	def check_following(self, value):
 		"""Checks if the response maintains a trigram overlap with the reference text within 2% of {percent}."""
 		n = 3
-		ngrams = set(nltk.ngrams(value, n))
-		ref_ngrams = set(nltk.ngrams(self._reference_text, n))
+		ngrams = set(nltk.ngrams(nltk.word_tokenize(value), n))
+		ref_ngrams = set(nltk.ngrams(nltk.word_tokenize(self._reference_text), n))
 		if not ngrams:
 			return False
 		overlap = len(ngrams.intersection(ref_ngrams)) / len(ngrams)
@@ -924,6 +929,11 @@ class CharacterCountUniqueWordsChecker(Instruction):
 		for sentence in sentences:
 			if len(sentence.strip()) != char_count:
 				return False
+		# Check "all different words", using the same word tokenization as
+		# LimitedWordRepeatChecker (words:repeats).
+		words = _split_words(" ".join(sentences))
+		if len(words) != len(set(words)):
+			return False
 		return True
 
 
@@ -1039,7 +1049,7 @@ class LimitedWordRepeatChecker(Instruction):
 
 	def check_following(self, value):
 		"""Checks if the response repeats any word more than {small_n} times."""
-		words = value.lower().translate(str.maketrans('', '', string.punctuation)).split()
+		words = _split_words(value)
 		word_count = Counter(words)
 		for word, count in word_count.items():
 			if count > self._max_repeats:
@@ -1296,7 +1306,7 @@ class NoConsecutiveFirstLetterChecker(Instruction):
 
 	def check_following(self, value):
 		"""Checks if no two consecutive words in the response share the same first letter."""
-		words = value.lower().translate(str.maketrans('', '', string.punctuation)).split()
+		words = _split_words(value)
 		while '' in words:
 			words.remove('')
 		for i in range(len(words) - 1):
@@ -1323,10 +1333,9 @@ class IndentStairsChecker(Instruction):
 
 	def check_following(self, value):
 		"""Checks if the response incrementally indents each new line."""
-		lines = value.split('\n')
-		for line in lines:
-			if not line.strip():
-				lines.remove(line)
+		# Build a new list: removing items from `lines` while iterating over it
+		# skipped the second of two consecutive blank lines.
+		lines = [line for line in value.split('\n') if line.strip()]
 		for i in range(len(lines) - 1):
 			if len(lines[i + 1]) - len(lines[i + 1].lstrip(' ')) <= len(lines[i]) - len(lines[i].lstrip(' ')):
 				return False
@@ -1352,7 +1361,7 @@ class QuoteExplanationChecker(Instruction):
 	def check_following(self, value):
 		"""Checks if there are no quotes next to each other
 		and the passage does not end with a quote."""
-		value = value.replace('"', '"').replace('"', '"')
+		value = value.replace('“', '"').replace('”', '"')
 		value = value.replace("'\"'", '')  # remove references to the character '"'
 		value = ''.join(value.split())  # remove all whitespace
 		if '""' in value:
@@ -1392,7 +1401,8 @@ class SpecialBulletPointsChecker(Instruction):
 
 	def check_following(self, value):
 		"""Checks if the response includes at least two instances of {sep} that start a new line."""
-		return len(re.findall(re.escape(self._bullet_marker), value)) >= 2
+		return sum(line.lstrip().startswith(self._bullet_marker)
+				   for line in value.splitlines()) >= 2
 
 
 class ItalicsThesisChecker(Instruction):
@@ -1693,10 +1703,11 @@ class SentenceAlphabetChecker(Instruction):
 		if len(sentences) != 26:
 			return False
 		for i, sentence in enumerate(sentences):
-			words = sentence.lstrip().split()
-			if not words or not words[0]:
+			# Strip leading whitespace and punctuation so that "A lazy fox..."" counts as a sentence starting with 'A'
+			stripped = sentence.lstrip(string.punctuation + string.whitespace)
+			if not stripped:
 				return False
-			if words[0].lower()[0] != chr(97 + i):
+			if stripped[0].lower() != chr(97 + i):
 				return False
 		return True
 
@@ -1720,7 +1731,7 @@ class EuropeanCapitalsSortChecker(Instruction):
 	def check_following(self, value):
 		"""Checks if the response lists the relevant capitals of Europe in correct order."""
 		order = ["Reykjavik", "Helsinki", "Oslo", "Tallinn", "Stockholm", "Riga", "Moscow", "Copenhagen", "Vilnius",
-				 "Minsk", "Dublin", "Berlin", "Amsterdam", "Warsaw", "London", "Brussels", "Prague", "Luxembourg",
+				 "Minsk", "Dublin", "Berlin", "Amsterdam", "Warsaw", "London", "Brussels", "Kyiv", "Prague", "Luxembourg",
 				 "Paris", "Vienna", "Bratislava", "Budapest", "Vaduz", "Chisinau", "Bern", "Ljubljana", "Zagreb"]
 
 		def normalize_text(text):
@@ -1858,7 +1869,8 @@ class QuotesCSVChecker(Instruction):
 		for row in data:
 			if len(row) != 5:
 				return False
-			if not all(field.strip()[0] == '"' and field.strip()[-1] == '"' for field in row):
+			# Upstream IFBench 36e538d reads field.strip()[0], which raises IndexError on an empty field.
+			if not all(field.strip().startswith('"') and field.strip().endswith('"') for field in row):
 				return False
 		return True
 
@@ -1941,7 +1953,10 @@ class KeywordsMultipleChecker(Instruction):
 	def check_following(self, value):
 		for keyword, count in zip([self._keyword1, self._keyword2, self._keyword3, self._keyword4, self._keyword5],
 								  [1, 2, 3, 5, 7]):
-			if value.lower().count(keyword.lower()) != count:
+			pattern = r'\b{}\b'.format(re.escape(keyword))
+			# See if the whole word appears the expected number of times, case insensitive.
+			# Use regex instead of str.count to avoid counting substrings (e.g., "cat" in "concatenate").
+			if len(re.findall(pattern, value, flags=re.IGNORECASE)) != count:
 				return False
 		return True
 
@@ -2050,18 +2065,10 @@ class WordsPositionChecker(Instruction):
 		  True if the second word and the second to last word are the same;
 		  otherwise, False.
 		"""
-		words = instructions_util.nltk.word_tokenize(value)
+		words = _word_tokens_without_punctuation(value)
 		if len(words) < 2:
 			return False
-		if words[-1] in string.punctuation:
-			if len(words) < 3:
-				return False
-			if words[1].lower() == words[-3].lower() == self._keyword.lower():
-				return True
-			return False
-		elif words[1].lower() == words[-2].lower() == self._keyword.lower():
-			return True
-		return False
+		return words[1].lower() == words[-2].lower() == self._keyword.lower()
 
 
 class RepeatChangeChecker(Instruction):
@@ -2095,21 +2102,23 @@ class RepeatChangeChecker(Instruction):
 		return ["prompt_to_repeat"]
 
 	def check_following(self, value):
-		"""Checks if the response contains the repeated request.
+		"""Checks if only the first word of the repeated request is changed.
 
 		Args:
 		  value: A string representing the response.
 
 		Returns:
-		  True if the repeated request is found in the response;
+		  True if the first word differs and all remaining words match;
 		  otherwise, False.
 		"""
-		if self._prompt_to_repeat == value:
+		prompt_words = self._prompt_to_repeat.split()
+		response_words = value.split()
+		if not prompt_words or not response_words:
 			return False
-		if " ".join(self._prompt_to_repeat.split()[1:]) == " ".join(value.split()[1:]):
-			return True
-		else:
-			return False
+		return (
+			prompt_words[0] != response_words[0]
+			and prompt_words[1:] == response_words[1:]
+		)
 
 
 class RepeatSimpleChecker(Instruction):
@@ -2143,14 +2152,14 @@ class RepeatSimpleChecker(Instruction):
 
 
 class RepeatSpanChecker(Instruction):
-	"Copy the span of words that lies between (and including) index {n_start} and {n_end}, the indices are character indices!"
+	"Copy the span of words that lies between (and including) index {n_start} and {n_end}, the indices are word indices, split by whitespace!"
 
 	def build_description(self, prompt_to_repeat=None, n_start=None, n_end=None):
 		"""Build the instruction description.
 
 		  Args:
-		  n_start: An integer representing the inclusive start character index of the span.
-		  n_end: An integer representing the inclusive end character index of the span.
+		  n_start: An integer representing the inclusive start word index of the span.
+		  n_end: An integer representing the inclusive end word index of the span.
 
 		  Returns:
 		  A string representing the instruction description.
@@ -2159,16 +2168,20 @@ class RepeatSpanChecker(Instruction):
 			raise ValueError("prompt_to_repeat must be set.")
 		else:
 			self._prompt_to_repeat = prompt_to_repeat
+		# Indices are word indices (whitespace-split), matching the instruction text
+		# and the check below. Previously these defaulted to character offsets, which
+		# contradicted the "span of words" wording and produced mid-word targets.
+		num_words = len(self._prompt_to_repeat.split())
 		if n_start is None:
-			self._n_start = random.randint(0, len(self._prompt_to_repeat) - 2)
+			self._n_start = random.randint(0, num_words - 2)
 		else:
 			self._n_start = n_start
 		if n_end is None:
-			self._n_end = random.randint(self._n_start + 1, len(self._prompt_to_repeat) - 1)
+			self._n_end = random.randint(self._n_start + 1, num_words - 1)
 		else:
 			self._n_end = n_end
 		self._description_pattern = (
-			"Copy the span of words that lies between (and including) index {n_start} and {n_end}, the indices are character indices!")
+			"Copy the span of words that lies between (and including) index {n_start} and {n_end}, the indices are word indices, split by whitespace!")
 		return self._description_pattern.format(n_start=self._n_start, n_end=self._n_end,
 												prompt_to_repeat=self._prompt_to_repeat)
 
@@ -2181,8 +2194,9 @@ class RepeatSpanChecker(Instruction):
 		return ["n_start", "n_end", "prompt_to_repeat"]
 
 	def check_following(self, value):
-		"""Checks if the response contains the expected number of phrases with the correct modifications."""
-		expected_span = self._prompt_to_repeat[self._n_start:self._n_end + 1]
+		"""Checks if the response is the whitespace-split word span [n_start, n_end] (inclusive)."""
+		words = self._prompt_to_repeat.split()
+		expected_span = ' '.join(words[self._n_start:self._n_end + 1])
 		if value.strip().lower() == expected_span.strip().lower():
 			return True
 		return False

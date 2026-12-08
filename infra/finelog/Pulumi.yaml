@@ -1,6 +1,6 @@
 name: finelog
 backend:
-  url: gs://marin-iac-state/
+  url: s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2
 runtime:
   name: python
   # Use the shared repo venv, which contains finelog, iac, and the Pulumi providers.

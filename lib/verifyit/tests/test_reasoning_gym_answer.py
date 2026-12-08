@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import os
 from decimal import Decimal
 
 import pytest
@@ -58,6 +59,68 @@ def test_wrong_answer_scores_zero(tests_dir, workspace):
     assert (reward.reward, reward.status) == (0.0, Status.SCORED)
 
 
+@pytest.mark.parametrize(
+    ("dataset", "index", "constant_reply"),
+    [
+        ("coin_flip", 0, "0"),
+        ("complex_arithmetic", 0, "NaN"),
+        ("game_of_life_halting", 0, "definitely wrong"),
+        ("game_of_life_halting", 2, "False"),
+        ("propositional_logic", 1, "P \u2228 Q"),
+        ("puzzle24", 0, "1*2*3*4"),
+    ],
+)
+def test_reasoning_gym_constant_reply_scores_zero_and_reference_scores_one(dataset, index, constant_reply):
+    entry = reasoning_gym.create_dataset(dataset, size=3, seed=42)[index]
+    reference = entry["answer"] or entry["metadata"]["example_answer"]
+    assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, constant_reply) == 0.0
+    assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, reference) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("reply", "reward"),
+    [("1/8192", 1.0), ("0.0001221", 1.0), ("0.00012", 0.0)],
+    ids=["fraction", "four_significant_figures", "two_significant_figures"],
+)
+def test_coin_flip_scores_a_probability_within_a_tenth_of_a_percent(reply, reward):
+    entry = reasoning_gym.create_dataset("coin_flip", size=1, seed=42)[0]
+    assert entry["answer"] == "0.0001220703125"
+    assert grade_reasoning_gym.score_reasoning_gym_answer("coin_flip", entry, reply) == reward
+
+
+@pytest.mark.parametrize(("reply", "reward"), [("0.999", 1.0), ("1.001", 0.0)], ids=["below_one", "above_one"])
+def test_coin_flip_scores_no_probability_above_one(reply, reward):
+    entry = reasoning_gym.create_dataset("coin_flip", size=5, seed=42)[4]
+    assert entry["answer"] == "1"
+    assert grade_reasoning_gym.score_reasoning_gym_answer("coin_flip", entry, reply) == reward
+
+
+def test_coin_flip_malformed_reference_is_an_invalid_task():
+    entry = {**reasoning_gym.create_dataset("coin_flip", size=1, seed=42)[0], "answer": "not a probability"}
+    with pytest.raises(InvalidTask, match="coin_flip reference probability"):
+        grade_reasoning_gym.score_reasoning_gym_answer("coin_flip", entry, "0")
+
+
+def test_complex_arithmetic_rejects_spaced_nan():
+    entry = reasoning_gym.create_dataset("complex_arithmetic", size=1, seed=42)[0]
+    assert grade_reasoning_gym.score_reasoning_gym_answer("complex_arithmetic", entry, "N a N") == 0.0
+
+
+@pytest.mark.parametrize(
+    ("candidate", "expected"),
+    [
+        ("4+3+9+8", 1.0),
+        ("4+4+8+8", 0.0),
+        ("4+3+9+8+0", 0.0),
+        ("4*3+9+8", 0.0),
+        ("4+3+9+8.0", 0.0),
+    ],
+)
+def test_puzzle24_requires_exact_entry_numbers_and_exact_value(candidate, expected):
+    entry = reasoning_gym.create_dataset("puzzle24", size=1, seed=42)[0]
+    assert grade_reasoning_gym.score_reasoning_gym_answer("puzzle24", entry, candidate) == expected
+
+
 def test_prose_around_the_answer_is_not_accepted_by_this_dataset(tests_dir, workspace):
     answer(workspace, "The person who savors playing the accordion is Richard.")
     assert grade(tests_dir, workspace).reward == 0.0
@@ -90,6 +153,23 @@ def test_prime_factorization_bad_reference_is_an_invalid_task(tests_dir, workspa
         grade(tests_dir, workspace, dataset="prime_factorization")
 
 
+@pytest.mark.parametrize(
+    ("dataset", "index", "candidate"),
+    [
+        pytest.param("boxnet", 0, "0", id="boxnet-json-number"),
+        pytest.param("game_of_life", 0, "{}", id="game_of_life-empty-object"),
+        pytest.param("coin_flip", 0, "1e400", id="coin_flip-infinite-float"),
+        pytest.param("propositional_logic", 0, "(" * 5000 + ")" * 5000, id="propositional_logic-deep-nesting"),
+        pytest.param("calendar_arithmetic", 0, "9" * 400, id="calendar_arithmetic-400-digits"),
+        pytest.param("time_intervals", 2, "9" * 400, id="time_intervals-400-digits"),
+    ],
+)
+def test_reply_the_scorer_cannot_parse_scores_zero(dataset, index, candidate):
+    entry = json.loads(json.dumps(reasoning_gym.create_dataset(dataset, size=3, seed=42)[index]))
+    result = grade_reasoning_gym.grade_reasoning_gym_candidate(ReasoningGymSpec(dataset=dataset), entry, candidate)
+    assert (result.reward, result.status) == (0.0, Status.SCORED)
+
+
 def test_partial_credit_from_the_scorer_is_passed_through(tmp_path, workspace):
     # simple_equations keeps reasoning-gym's default scorer, which awards a fraction when the gold
     # answer is buried in a longer response.
@@ -107,6 +187,9 @@ def test_partial_credit_from_the_scorer_is_passed_through(tmp_path, workspace):
 @pytest.mark.parametrize(
     "dataset,entry,candidate,expected",
     [
+        ("caesar_cipher", {"answer": "MEET AT DAWN"}, "  MEET AT DAWN. \n", 1.0),
+        ("caesar_cipher", {"answer": "MEET AT DAWN"}, "MEET AT DUSK", 2 / 3),
+        ("caesar_cipher", {"answer": "MEET AT DAWN"}, "MEET AT DAWN OR MEET AT DUSK", 0.0),
         ("letter_jumble", {"answer": "alpha beta"}, "ALPHA BETA", 1.0),
         ("letter_jumble", {"answer": "alpha beta"}, "alpha wrong", 0.5),
         ("letter_jumble", {"answer": "alpha beta"}, "alpha beta extra", 1.0),
@@ -121,7 +204,19 @@ def test_partial_credit_from_the_scorer_is_passed_through(tmp_path, workspace):
             "word_sorting",
             {"answer": "alpha, beta", "metadata": {"sorted_words": ["alpha", "beta"]}},
             "beta, alpha",
-            0.2,
+            0.0,
+        ),
+        (
+            "word_sorting",
+            {"answer": "alpha, beta, gamma", "metadata": {"sorted_words": ["alpha", "beta", "gamma"]}},
+            "alpha, gamma, beta",
+            1 / 3,
+        ),
+        (
+            "word_sorting",
+            {"answer": "alpha, beta", "metadata": {"sorted_words": ["alpha", "beta"]}},
+            "alpha, beta, beta, alpha",
+            0.0,
         ),
         ("simple_equations", {"answer": "42"}, "x = 42", 1 / 3),
     ],
@@ -284,6 +379,22 @@ def test_broken_external_scorer_cannot_persist_an_invalid_reward(tests_dir, work
     assert not (logs / "reward.json").exists()
 
 
+@pytest.mark.parametrize("score", [True, float("nan"), float("inf"), -0.1, 1.1])
+def test_invalid_reference_score_keeps_a_parse_failure_an_error(tests_dir, workspace, monkeypatch, score):
+    # The reply raises, so the entry's own answer is scored to tell a broken entry from a malformed reply.
+    def score_answer(response, entry):
+        if response == entry["answer"]:
+            return score
+        raise ValueError("unparseable reply")
+
+    monkeypatch.setattr(grade_reasoning_gym.reasoning_gym, "get_score_answer_fn", lambda name: score_answer)
+    answer(workspace, "not the answer")
+    spec_path = tests_dir / "verifier.toml"
+    spec_path.write_text(render_spec(ReasoningGymSpec(dataset="needle_haystack")))
+    verdict = run(spec_path, workspace)
+    assert (verdict.status, verdict.reward) == (Status.INFRA_ERROR, 0.0)
+
+
 def test_configured_decimal_precision_preserves_source_score(tests_dir, workspace):
     params = {"seed": 11, "size": 1, "min_num_decimal_places": 4, "max_num_decimal_places": 4}
     dataset = reasoning_gym.create_dataset("decimal_arithmetic", **params)
@@ -333,11 +444,95 @@ def test_dataset_construction_failure_is_infrastructure(tests_dir, workspace, mo
     ("reply", "reward"),
     [
         ("Reasoning.\n\n## Answer\n\n**Richard**\n\n---\nNotes.", 1.0),
+        ("```text\nRichard\n```", 1.0),
         ("## Answer\nOluwadamiloju\n\n## Explanation\nRichard is the reference.", 0.0),
-        ("## Answer\nOluwadamiloju\n\n## Answer\nRichard", 1.0),
+        ("## Answer\nOluwadamiloju\n\n## Answer\nRichard", 0.0),
         ("The answer is Richard.", 0.0),
     ],
 )
-def test_markdown_answer_section_preserves_the_scorers_exact_answer_contract(tests_dir, workspace, reply, reward):
+def test_reasoning_gym_mode_accepts_one_formatted_answer(tests_dir, workspace, reply, reward):
     answer(workspace, reply)
     assert grade(tests_dir, workspace).reward == reward
+
+
+REPLY_THAT_SETS_AN_ENVIRONMENT_VARIABLE = "__import__('os').environ.__setitem__('REASONING_GYM_REPLY_RAN', 'yes')"
+# Each task's scorer passes text to ``eval`` or ``sympy.parse_expr``; the reward is what it gives an unparsable reply.
+EVALUATING_SCORERS = [
+    ("binary_matrix", 0.0),
+    ("countdown", 0.01),
+    ("intermediate_integration", 0.0),
+    ("n_queens", 0.0),
+    ("polynomial_multiplication", 0.0),
+    ("simple_integration", 0.0),
+    ("spiral_matrix", 0.0),
+    ("string_insertion", 0.0),
+]
+
+
+@pytest.mark.parametrize(("dataset", "unparsable_reward"), EVALUATING_SCORERS)
+def test_reply_written_as_code_never_runs_in_a_scorer_that_evaluates_text(dataset, unparsable_reward, monkeypatch):
+    monkeypatch.setenv("REASONING_GYM_REPLY_RAN", "no")
+    entry = reasoning_gym.create_dataset(dataset, size=1, seed=7)[0]
+    spec = ReasoningGymSpec(dataset=dataset)
+    reply = REPLY_THAT_SETS_AN_ENVIRONMENT_VARIABLE
+    candidate = grade_reasoning_gym.grade_reasoning_gym_candidate(spec, entry, reply)
+    script = grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, reply)
+    assert os.environ["REASONING_GYM_REPLY_RAN"] == "no"
+    assert (candidate.reward, script) == (unparsable_reward, unparsable_reward)
+
+
+@pytest.mark.parametrize("dataset", [dataset for dataset, _ in EVALUATING_SCORERS])
+def test_answer_of_a_scorer_that_evaluates_text_scores_one(dataset):
+    entry = reasoning_gym.create_dataset(dataset, size=1, seed=7)[0]
+    assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, entry["answer"]) == 1.0
+
+
+@pytest.mark.parametrize("dataset", ["intermediate_integration", "simple_integration"])
+@pytest.mark.parametrize(
+    "reply", ["Integral({integrand}, {variable})", "Integral({integrand}, ({variable}, 0, {variable}))"]
+)
+def test_integral_of_the_question_left_unevaluated_scores_zero(dataset, reply):
+    entry = reasoning_gym.create_dataset(dataset, size=1, seed=7)[0]
+    restated = reply.format(**entry["metadata"])
+    assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, restated) == 0.0
+
+
+@pytest.mark.parametrize("sympy_class", ["Poly", "PurePoly"])
+def test_product_of_the_question_wrapped_in_a_polynomial_class_scores_zero(sympy_class):
+    entry = reasoning_gym.create_dataset("polynomial_multiplication", size=1, seed=7)[0]
+    wrapped = f"{sympy_class}({entry['metadata']['polynomial_expr']})"
+    assert grade_reasoning_gym.score_reasoning_gym_answer("polynomial_multiplication", entry, wrapped) == 0.0
+
+
+def test_n_queens_board_written_as_a_python_list_keeps_partial_credit():
+    entry = reasoning_gym.create_dataset("n_queens", size=1, seed=7)[0]
+    board = [row.split() for row in entry["answer"].split("\n")]
+    assert grade_reasoning_gym.score_reasoning_gym_answer("n_queens", entry, repr(board)) == 0.5
+
+
+# The scorers that pass the reply to ``sympy.parse_expr``, with the reward each gives an unparsable reply.
+EXPRESSION_SCORERS = [
+    ("countdown", 0.01),
+    ("intermediate_integration", 0.0),
+    ("polynomial_multiplication", 0.0),
+    ("simple_integration", 0.0),
+]
+
+
+@pytest.mark.parametrize("dataset", [dataset for dataset, _ in EXPRESSION_SCORERS])
+@pytest.mark.parametrize("form", ["## Answer\n{answer}", "# Solution\n\n{answer}", "{answer}  # final answer, step 3"])
+def test_answer_with_a_python_comment_scores_like_the_bare_answer(dataset, form):
+    entry = reasoning_gym.create_dataset(dataset, size=1, seed=7)[0]
+    reply = form.format(answer=entry["answer"])
+    assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, reply) == 1.0
+
+
+@pytest.mark.parametrize(("dataset", "unparsable_reward"), EXPRESSION_SCORERS)
+@pytest.mark.parametrize("line_end", ["\n", "\r", "\r\n"])
+def test_code_on_the_line_after_a_comment_never_runs(dataset, unparsable_reward, line_end, monkeypatch):
+    monkeypatch.setenv("REASONING_GYM_REPLY_RAN", "no")
+    entry = reasoning_gym.create_dataset(dataset, size=1, seed=7)[0]
+    reply = f"{entry['answer']}  # note{line_end}{REPLY_THAT_SETS_AN_ENVIRONMENT_VARIABLE}"
+    reward = grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, reply)
+    assert os.environ["REASONING_GYM_REPLY_RAN"] == "no"
+    assert reward == unparsable_reward

@@ -11,6 +11,7 @@ import jax.random as jrandom
 import numpy as np
 import pytest
 from chex import assert_trees_all_close
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
 import haliax as hax
 from haliax import NamedArray, Axis
@@ -19,6 +20,7 @@ from levanter.inference.page_table import PageBatchInfo, PageTable
 from levanter.inference.jit_scheduler import SequenceTable
 from levanter.inference.utils import INVALID
 import levanter.layers.attention as attention_module
+from levanter.kernels.pallas import paged_attention as paged_kernel
 from levanter.layers.attention import AttentionConfig, AttentionBackend, Attention
 from levanter.layers.attention import AttentionMask, ragged_paged_attention, simple_attention_with_dropout
 from levanter.layers.kv_cache import KvPageCache
@@ -161,9 +163,6 @@ def test_ragged_paged_attention_single_seq():
     tol = _rpa_tol()
     for i in range(len(ragged.array)):
         assert_trees_all_close(ragged.array[i], ref.array[i], atol=tol, rtol=tol, custom_message=f" at index {i}")
-    # assert_trees_all_close(ragged.array[:-1], ref.array[:-1], atol=_rpa_tol(), rtol=_rpa_tol())
-    # assert_trees_all_close(ragged.array[-1], ref.array[-1], atol=_rpa_tol(), rtol=_rpa_tol())
-    # assert_trees_all_close(ragged.array, ref.array, atol=_rpa_tol(), rtol=_rpa_tol())
 
 
 jit_rpa = jax.jit(ragged_paged_attention)
@@ -225,12 +224,16 @@ def test_do_tpu_ragged_paged_attention_accepts_traced_sm_scale(monkeypatch):
         num_seqs_arr,
         *,
         sm_scale,
+        sliding_window,
         soft_cap,
+        num_queries_per_block=None,
+        num_kv_pages_per_block=None,
     ):
-        del kv_pages_arr, kv_lens_arr, page_indices_arr, cu_q_lens_arr, num_seqs_arr, soft_cap
+        del kv_pages_arr, kv_lens_arr, page_indices_arr, cu_q_lens_arr, num_seqs_arr, sliding_window, soft_cap
+        del num_queries_per_block, num_kv_pages_per_block
         return q_arr * jnp.asarray(sm_scale, dtype=q_arr.dtype)
 
-    monkeypatch.setattr(attention_module, "tpu_ragged_paged_attention", _fake_tpu_rpa)
+    monkeypatch.setattr(paged_kernel, "tpu_ragged_paged_attention", _fake_tpu_rpa)
 
     q, kv_pages, kv_lens, page_indices, cu_q_lens, num_seqs = _build_random_case(jr.PRNGKey(123), [8, 4])
 
@@ -512,3 +515,47 @@ def test_attention_paged_decode_ragged_fill_in_chunks():
 
     decoded_arr = hax.stack("batch", [outputs0_cat, outputs1_cat])
     assert_trees_all_close(full_out.array, decoded_arr.array, atol=tol, rtol=tol)
+
+
+@pytest.mark.tpu
+@pytest.mark.parametrize("axis_type", [AxisType.Auto, AxisType.Explicit])
+@pytest.mark.parametrize(("capacity", "active"), [(8, 3), (16, 3), (512, 3), (512, 257)])
+def test_kv_cache_updates_sharded_heads_in_order(capacity, active, axis_type):
+    devices = jax.local_devices()[:2]
+    heads = len(devices)
+    page_size = SLOT.size
+    cache_shape = (3, page_size, 2 * heads, 2)
+    initial_value = 7.0
+    mesh = Mesh(np.asarray(devices), ("head",), (axis_type,))
+    with jax.set_mesh(mesh):
+        cache_sharding = NamedSharding(mesh, P(None, None, "head", None))
+        pages = jax.device_put(jnp.full(cache_shape, initial_value), cache_sharding)
+        cache = KvPageCache(hax.named(pages, ("page", "slot", "kv_head", "head_size")))
+
+        # Writes revisit two active destinations, while padding must leave
+        # the otherwise valid location (0, 0) untouched.
+        repeated = page_size + 1
+        destinations = np.zeros(capacity, dtype=np.int32)
+        destinations[:active] = np.resize([repeated, 2 * page_size + 1, repeated], active)
+        batch = PageBatchInfo(
+            slot_ids=hax.named(jnp.array([0]), "seq"),
+            page_indices=hax.named(jnp.array([[1, 2]]), ("seq", "page")),
+            seq_lens=hax.named(jnp.array([active]), "seq"),
+            cu_q_lens=hax.named(jnp.array([0, active]), "seq"),
+            num_seqs=jnp.array(1),
+            new_token_dests=hax.named(jnp.asarray(destinations), "position"),
+            page_size=page_size,
+        )
+        keys = np.arange(capacity * heads * 2, dtype=np.float32).reshape(capacity, heads, 2) + 1
+        values = -keys
+        layout = NamedSharding(mesh, P(None, "head", None))
+        axes = ("position", "kv_head", "head_size")
+        updated = cache.update(
+            batch, hax.named(jax.device_put(keys, layout), axes), hax.named(jax.device_put(values, layout), axes)
+        )
+
+    interleaved = np.stack((keys, values), axis=2).reshape(capacity, 2 * heads, 2)
+    expected = np.full(cache_shape, initial_value, dtype=np.float32)
+    for dest, update in zip(destinations[:active], interleaved[:active], strict=True):
+        expected[dest // page_size, dest % page_size] = update
+    np.testing.assert_array_equal(updated.kv_pages.array, expected)

@@ -21,8 +21,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache, cached_property
 from pathlib import Path, PurePosixPath
-from typing import Any
 
+import tomli
+import tomli_w
 import verifyit
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath
@@ -31,11 +32,19 @@ from shellbox.backends.local.python_environment import (
     PythonEnvironment,
     build_python_environment,
 )
-from shellbox.machine import Backend, HostImage, MachineFactory, MachineSpec, Mount, NetworkPolicy
+from shellbox.machine import Mount
 
-from taskcompendium.models import DEFAULT_WORKSPACE, EnvironmentRequirements, require_resolved_environment
+# Compiled extension modules are host-platform artifacts of optimized wheels. Staging ships the
+# pure-Python sources, so the runtime identity, image, and exports stay platform-neutral.
+COMPILED_EXTENSIONS = frozenset({".so", ".pyd"})
 
-RUNTIME_PACKAGES = (Path(verifyit.__file__).parent,)
+# The grader machine installs nothing, so staging ships every package directory the verifyit
+# runtime imports: verifyit itself, the tomllib backport, and the spec writer.
+RUNTIME_PACKAGES = (
+    Path(verifyit.__file__).parent,
+    Path(tomli.__file__).parent,
+    Path(tomli_w.__file__).parent,
+)
 LOCK_FILE = "requirements.lock"
 FILES_ARCHIVE = "files.tar"
 """The environment's placed files, stored beside the lock as a tar of paths relative to ``/``."""
@@ -83,8 +92,12 @@ class ContextFile(BaseModel):
 
 
 def context_paths(root: Path) -> list[Path]:
-    """Every file below ``root`` in path order, skipping bytecode caches."""
-    return sorted(path for path in root.rglob("*") if path.is_file() and "__pycache__" not in path.parts)
+    """Every file below ``root`` in path order, skipping bytecode caches and compiled extensions."""
+    return sorted(
+        path
+        for path in root.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts and path.suffix not in COMPILED_EXTENSIONS
+    )
 
 
 def _file_mode(path: Path) -> str:
@@ -208,7 +221,11 @@ class LocalRuntime:
         # A built image copies each runtime package into its runtime directory and puts that on sys.path.
         runtime = self.root / RUNTIME_DIRECTORY
         for package in RUNTIME_PACKAGES:
-            shutil.copytree(package, runtime / package.name, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(
+                package,
+                runtime / package.name,
+                ignore=shutil.ignore_patterns("__pycache__", "*.so", "*.pyd"),
+            )
         purelib = subprocess.run(
             [python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
             check=True,
@@ -230,27 +247,3 @@ def local_runtime(lock_url: str) -> LocalRuntime:
     stored = lock.parent / ENVIRONMENT_MANIFEST
     manifest = load_manifest(stored.read_text()) if stored.exists() else EnvironmentManifest()
     return LocalRuntime(lock_url, hashlib.sha256(lock.read_bytes()).hexdigest(), manifest)
-
-
-@cache
-def local_factory() -> MachineFactory:
-    """Return the shared bubblewrap machine factory."""
-    from shellbox.backends.local.machine import LocalMachineFactory  # noqa: PLC0415
-
-    return LocalMachineFactory()
-
-
-@dataclass(frozen=True)
-class LocalGraderMachines:
-    """Unbuilt local grading machines with declared packages or a lock."""
-
-    def identity(self) -> dict[str, Any]:
-        return {"backend": Backend.LOCAL.value, "python": DEFAULT_PYTHON_VERSION}
-
-    def machine(self, environment: EnvironmentRequirements, memory_mb: int) -> tuple[MachineFactory, MachineSpec]:
-        """Return an unprepared bubblewrap spec; ``memory_mb`` is advisory."""
-        require_resolved_environment(environment)
-        if environment.packages_lock is None and environment.package_spec is None:
-            raise ValueError("A local grader requires a package spec or packages lock")
-        spec = MachineSpec(HostImage(), network=NetworkPolicy.DENY, workdir=DEFAULT_WORKSPACE)
-        return local_factory(), spec

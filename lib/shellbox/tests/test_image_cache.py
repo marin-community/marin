@@ -16,6 +16,7 @@ import pytest
 from shellbox.backends.local.images import prepare_local_image
 from shellbox.backends.qemu.image import QemuAssets, stage_qemu_image
 from shellbox.image import DockerfileSource, ImageCache, PreparedImage, RegistryImage, prepared_image_workdir
+from shellbox.machine import UnsupportedMachineSpec
 
 
 @pytest.mark.parametrize("working_directory,expected", [("/task workspace", "/task workspace"), ("", "/")])
@@ -85,7 +86,14 @@ def test_local_image_unpack_applies_layers_and_keeps_each_member_private(tmp_pat
     assert first.environment == {"PATH": "/bin", "FIXTURE": "from=image"}
     assert first.workdir == "/data"
     assert first.entrypoint + first.arguments == ("/bin/service", "--foreground", "--port", "8000")
-    assert first.user == "0:0"
+
+
+def test_local_image_refuses_nonroot_default_user_before_unpack(tmp_path, oci_image):
+    image = oci_image((), {"User": "1000:1000"})
+    destination = tmp_path / "unpacked"
+    with pytest.raises(UnsupportedMachineSpec):
+        prepare_local_image(image, destination, umoci=tmp_path / "must-not-run")
+    assert not destination.exists()
 
 
 @pytest.mark.parametrize("tampering", ["config", "tag", "manifest-path"])

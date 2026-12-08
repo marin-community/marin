@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import json
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,14 +16,22 @@ import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from rigging.auth import (
+    CF_ACCESS_CLIENT_ID_ENV,
+    CF_ACCESS_CLIENT_ID_HEADER,
+    CF_ACCESS_CLIENT_SECRET_ENV,
+    CF_ACCESS_CLIENT_SECRET_HEADER,
+    CF_ACCESS_TOKEN_HEADER,
     BearerTokenInjector,
+    CfAccessLoginRequired,
+    CfAccessServiceTokenInjector,
+    CfAccessTokenInjector,
+    CfAccessTokenProvider,
     GcpAccessTokenProvider,
     IapCredentialsUnavailable,
     IapLoginRequired,
     IapRefreshTokenProvider,
     IapServiceAccountTokenProvider,
     RefreshingTokenProvider,
-    read_desktop_client,
 )
 
 
@@ -322,14 +330,6 @@ def test_iap_refresh_token_provider_raises_login_required_when_refresh_fails(mon
         provider.get_token()
 
 
-def test_read_desktop_client_rejects_web_client_secret(tmp_path):
-    secret_file = tmp_path / "web_secret.json"
-    secret_file.write_text(json.dumps({"web": {"client_id": "cid", "client_secret": "secret"}}))
-
-    with pytest.raises(ValueError, match="desktop"):
-        read_desktop_client(str(secret_file))
-
-
 @pytest.fixture
 def renewal_tokens():
     def mint(expiry):
@@ -413,3 +413,72 @@ def test_refreshing_token_renews_without_application_requests(renewal_tokens):
     provider = RefreshingTokenProvider(renewal_tokens(1200), exchange, now=lambda: 1000)
     provider.run(stop)
     assert provider.get_token() == renewed
+
+
+def test_cf_access_token_provider_caches_until_refresh_margin_and_attaches_header(monkeypatch, renewal_tokens):
+    now_wall = [1000.0]
+    now_mono = [500.0]
+    tokens = iter([renewal_tokens(2000), renewal_tokens(4000)])
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout=next(tokens) + "\n", stderr="")
+
+    monkeypatch.setattr("rigging.auth.subprocess.run", fake_run)
+    monkeypatch.setattr("rigging.auth.time.time", lambda: now_wall[0])
+    monkeypatch.setattr("rigging.auth.time.monotonic", lambda: now_mono[0])
+
+    provider = CfAccessTokenProvider("https://iris-hub.oa.dev", refresh_margin=300)
+    first = provider.get_token()
+    # Still within cache window (exp=2000, margin=300 -> cached until mono=1200).
+    now_mono[0] = 1100.0
+    assert provider.get_token() == first
+    assert len(calls) == 1
+    assert calls[0] == ["cloudflared", "access", "token", "-app=https://iris-hub.oa.dev"]
+
+    # Attach via CfAccessTokenInjector (no Bearer prefix).
+    headers: dict[str, str] = {}
+    ctx = MagicMock()
+    ctx.request_headers.return_value = headers
+    CfAccessTokenInjector(provider).on_start_sync(ctx)
+    assert headers == {CF_ACCESS_TOKEN_HEADER: first}
+
+    # Past refresh margin -> re-fetches via cloudflared.
+    now_wall[0] = 1800.0
+    now_mono[0] = 1300.0
+    second = provider.get_token()
+    assert second != first
+    assert len(calls) == 2
+
+
+def test_cf_access_token_provider_raises_login_required_when_missing_or_expired(monkeypatch, renewal_tokens):
+    url = "https://iris-hub.oa.dev"
+    monkeypatch.setattr(
+        "rigging.auth.subprocess.run",
+        lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 1, stdout="", stderr="no token"),
+    )
+    provider = CfAccessTokenProvider(url)
+    with pytest.raises(CfAccessLoginRequired, match=f"cloudflared access login {url}"):
+        provider.get_token()
+
+    expired = renewal_tokens(1)
+    monkeypatch.setattr(
+        "rigging.auth.subprocess.run",
+        lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 0, stdout=expired, stderr=""),
+    )
+    with pytest.raises(CfAccessLoginRequired, match=f"cloudflared access login {url}"):
+        provider.get_token()
+
+
+def test_cf_access_service_token_injector_attaches_headers_from_secrets(monkeypatch):
+    monkeypatch.setenv(CF_ACCESS_CLIENT_ID_ENV, "svc-id")
+    monkeypatch.setenv(CF_ACCESS_CLIENT_SECRET_ENV, "svc-secret")
+    headers: dict[str, str] = {}
+    ctx = MagicMock()
+    ctx.request_headers.return_value = headers
+    CfAccessServiceTokenInjector().on_start_sync(ctx)
+    assert headers == {
+        CF_ACCESS_CLIENT_ID_HEADER: "svc-id",
+        CF_ACCESS_CLIENT_SECRET_HEADER: "svc-secret",
+    }
