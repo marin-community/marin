@@ -11,7 +11,7 @@ migration steps, see [Migrating to the CoreWeave Control Plane](coreweave-user-m
 | --- | --- | --- | --- | --- |
 | Control-plane NodePool | `cw-use02a-control-plane` | — | Tainted `marin.oa.dev/control-plane=true:NoSchedule` | 3x `cd-gp-a192-genoa`, no `iris.kueue=true` |
 | OpenBao HA + VSO | `openbao` | `openbao.oa.dev` | Cloudflare Access (operators only, 4h); remote spokes via stateless CKS OIDC `jwt` auth | Raft PVCs + 6h S3 snapshots (`s3://marin-us-east-02a/openbao-snapshots` via `cwobject.com`) |
-| Finelog Hub (`marin-cw`) | `finelog-hub` | `finelog.oa.dev` | Per-cluster Ed25519 JWT (`aud="finelog"`, evaluated first) + loopback-only CIDR | CoreWeave S3 `s3://marin-us-east-02a/finelog/marin-hub` (LOTA) + node-local NVMe |
+| Finelog Hub (`marin-cw`) | `finelog-hub` | `finelog.oa.dev` | Per-cluster Ed25519 JWT (`aud="finelog"`, evaluated first) + loopback-only CIDR | CoreWeave S3 `s3://marin-us-east-02a/finelog/marin-hub-v2` (LOTA) + node-local NVMe |
 | Iris Hub (`marin`) | `iris-hub` | `iris.oa.dev` | Cloudflare Access (`openathena.ai` + Service Tokens), native Rust RS256 (`CfAccessVerifier`) + Traefik Cloudflare IP allowlist (no Cloudflare Tunnel) | Node-local NVMe (`emptyDir`) SQLite state (not `shared-vast` NFS) + S3 checkpoints (`s3://marin-us-east-02a/iris/marin-hub/state`), OpenBao |
 | Loom (`infra/loom-cw`) | `loom` | `loom.oa.dev` | GitHub Org (`Open-Athena:188075292`), `/metrics` blocked | Fresh `loom-state` PVC + ephemeral DinD, OpenBao VSO |
 | Pulumi state | — | — | R2 token (`AWS_*` env) | Cloudflare R2 `s3://marin-iac-state` (off `gs://marin-iac-state`) |
