@@ -58,10 +58,12 @@ HEALTH_PATH = "/health"
 # outside `allowed_buckets` are skipped, so these defaults never silently egress across
 # regions — the allowlist gates them (see QueryRunner._create_catalog_views).
 #
-# finelog's marin deployment writes to us-central2. datakit normalized parquet lives under
-# `<MARIN_PREFIX>/normalized`, so its root is derived from the MARIN_PREFIX env when set
-# (the datakit corpus is canonical in eu-west4); the constant is only a last-resort fallback.
-DEFAULT_FINELOG_ROOT = "gs://marin-us-central2/finelog/marin"
+# The finelog root holds the hub's legacy flat segments, copied from GCS to CoreWeave in
+# December 2026; object-native tables are not in this layout. datakit normalized parquet
+# lives under `<MARIN_PREFIX>/normalized`, so its root is derived from the MARIN_PREFIX env
+# when set (the datakit corpus is canonical in eu-west4); the constant is only a last-resort
+# fallback.
+DEFAULT_FINELOG_ROOT = "s3://marin-us-east-02a/finelog/marin-archive-gcs"
 DEFAULT_DATAKIT_ROOT = "gs://marin-us-east5/normalized"
 _MARIN_PREFIX_ENV = "MARIN_PREFIX"
 

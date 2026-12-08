@@ -105,8 +105,8 @@ are ordinary DuckDB views, so you can `SELECT` from them without spelling out a
 
 Roots are config (`DUCKY_FINELOG_ROOT` / `DUCKY_DATAKIT_ROOT`); set either to empty to
 disable that source's views. The datakit root defaults to `<MARIN_PREFIX>/normalized` (the
-datakit corpus is canonical in eu-west4); finelog defaults to its marin deployment at
-`gs://marin-us-central2/finelog/marin`.
+datakit corpus is canonical in eu-west4); finelog defaults to the hub's legacy flat
+segments at `s3://marin-us-east-02a/finelog/marin-archive-gcs`.
 
 Configuring a catalog root **declares that prefix readable**: the roots join
 `DUCKY_ALLOWED_BUCKETS` to form the effective read-allowlist, so a pre-baked view and a
