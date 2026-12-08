@@ -112,10 +112,10 @@ Configuring a catalog root **declares that prefix readable**: the roots join
 `DUCKY_ALLOWED_BUCKETS` to form the effective read-allowlist, so a pre-baked view and a
 literal `read_parquet` of the same prefix behave identically (a view can't reach a bucket a
 literal URI couldn't). This is how finelog stays queryable even though it lives in
-us-central2, cross-region from a us-east5 ducky — the egress is a deliberate choice encoded
-in `finelog_root`, not a silent bypass. To avoid the finelog egress entirely, set
-`DUCKY_FINELOG_ROOT=` (empty) or point it at a same-region copy. (An empty
-`DUCKY_ALLOWED_BUCKETS` still means allow-all.)
+CoreWeave object storage (`us-east-02a`), outside a us-east5 ducky's GCP region — the
+cross-cloud read is a deliberate choice encoded in `finelog_root`, not a silent bypass. To
+avoid it, set `DUCKY_FINELOG_ROOT=` (empty). (An empty `DUCKY_ALLOWED_BUCKETS` still means
+allow-all.)
 
 ### Cross-region reads are opt-in
 
