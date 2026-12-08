@@ -5,15 +5,17 @@
 
 Each upstream row is a proved Lean 4 agent trajectory where the statement lived in
 ``/work/Main.lean`` inside the training sandbox. This converter extracts the unmodified
-``Main.lean`` from the first pre-edit inspection tool output on segment 0, freezes the
+``Main.lean`` from the first pre-edit read on segment 0 that shows the whole file, freezes the
 protected declaration with ``statement_contract``, and grades proofs via Lean 4.34.1
 kernel replay (``proof_task``).
 
-The header extraction is the root cause of the invalid frozen references a QC pass
-found in the converted release; the repaired population is
-``open-athena/goedel-prover-v3-train-iter12-qc-repair-20261215-v1``, and
-``datasets/lean/goedel_qc_repair.py`` records the per-task transform and why each
-unrepairable defect cannot be recovered from the upstream trajectories.
+A read shows the whole file when the sandbox did not cut its output and the text it gives has the
+byte size that an ``ls -l`` of ``Main.lean`` printed before it: the lines ``nl -ba`` or ``cat -n``
+numbered from 1, or the end of the output when ``cat Main.lean`` ends the command. Without a listed
+size, only a command that prints the file and nothing else, through no pipe or partial reader such
+as ``head``, ``tail``, ``sed`` or ``awk``, counts. The protected declaration is named by its full
+name; the file declares it by its last components inside its ``namespace`` blocks, and
+``statement_contract`` checks that the two agree.
 """
 
 import json
@@ -53,22 +55,40 @@ MAIN_LEAN_WRITE = re.compile(
     r"(?:>>?\s*(?:/work/)?Main\.lean|\btee\b[^;&|]*Main\.lean|\bsed\s+-i\b|\bpython3?\b|\bperl\b|"
     r"\bmv\b[^;&|]*Main\.lean|\bcp\b[^;&|]*Main\.lean)"
 )
-MAIN_LEAN_READ = re.compile(r"\b(?:cat|nl|sed|head|awk)\b[^;&|]*Main\.lean")
-NL_PREFIX = re.compile(r"^[ \t]*\d+\t")
-LEAN_START = re.compile(r"^[ \t]*(?:import\s|/-|module\b|set_option\s|open\s|theorem\s|lemma\s)")
+MAIN_LEAN_READ = re.compile(r"\b(?:cat|nl|sed|head|tail|awk|less|more)\b[^;&|]*Main\.lean")
+MAIN_LEAN = r"(?:\./|/work/)?Main\.lean"
+NUMBERED_VIEW = re.compile(
+    rf"(?:\bnl\s+-ba|\bcat\s+-n)\s+{MAIN_LEAN}"
+    r"(?:\s*\|\s*(?:sed\s+-n\s+(?P<q>['\"]?)1,\d+p(?P=q)|head\s+(?:-n\s*)?-?\d+))?\s*(?:&&|;|$)"
+)
+"""A numbered view of ``Main.lean``, perhaps of its first lines only, which the listed size then tells apart."""
+PLAIN_VIEW = re.compile(rf"(?:cd\s+\S+\s*&&\s*)?cat\s+{MAIN_LEAN}\s*")
+NUMBERED_ALONE = re.compile(rf"(?:cd\s+\S+\s*&&\s*)?(?:nl\s+-ba|cat\s+-n)\s+{MAIN_LEAN}\s*")
+LAST_CAT = re.compile(rf"(?:^|&&|;)\s*cat\s+{MAIN_LEAN}\s*$")
+PARTIAL_READER = re.compile(r"[|`<>]|\$\(|\b(?:sed|head|tail|awk|cut|fold|less|more|grep)\b")
+"""Anything that could show only part of the file or change the text of a view."""
+NUMBERED_LINE = re.compile(r"^ *(\d+)\t(.*)$")
+LS_SIZE = re.compile(
+    rf"^[-l][rwxsStT-]{{9}}[+.@]?\s+\d+\s+\S+\s+\S+\s+(?P<size>\d+)\s+\S+\s+\d+\s+[\d:]+\s+{MAIN_LEAN}$",
+    re.MULTILINE,
+)
+"""``Main.lean``'s byte size in an ``ls -l`` listing."""
+TRUNCATED = re.compile(r"\[output truncated at \d+ bytes\]")
 SORRY_END = re.compile(r":=\s*(?:by\s+)?sorry\b")
 
 
-def _tool_output(content: Any) -> str:
+def _tool_output(content: Any) -> str | None:
+    """A tool call's whole output, or ``None`` if the sandbox kept only its head and tail or cut it."""
     if not isinstance(content, str):
-        return ""
+        return None
     try:
         parsed = json.loads(content)
     except json.JSONDecodeError:
-        return content
-    if isinstance(parsed, dict) and isinstance(parsed.get("output"), str):
-        return parsed["output"]
-    return content
+        parsed = {"output": content}
+    output = parsed.get("output") if isinstance(parsed, dict) else None
+    if not isinstance(output, str) or "output_head" in parsed or TRUNCATED.search(output):
+        return None
+    return output
 
 
 def _bash_command(call: dict[str, Any]) -> str | None:
@@ -82,35 +102,70 @@ def _bash_command(call: dict[str, Any]) -> str | None:
     return args.get("command", "") if isinstance(args, dict) else None
 
 
-def _slice_statement(raw_output: str, target: str) -> tuple[str, str] | None:
-    """Strip ``nl`` prefixes and slice ``(prefix, formal_statement)`` through the target's ``sorry``."""
+def _numbered_lines(output: str) -> str | None:
+    """The text of the lines a numbered view printed, from line 1 until the numbering stops."""
+    lines: list[str] = []
+    for line in output.split("\n"):
+        numbered = NUMBERED_LINE.match(line)
+        if numbered is not None and int(numbered.group(1)) == len(lines) + 1:
+            lines.append(numbered.group(2))
+        elif lines:
+            break
+    return "\n".join(lines) + "\n" if lines else None
+
+
+def _whole_file(command: str, output: str, sizes: list[int]) -> str | None:
+    """The text of ``Main.lean`` if ``command`` showed all of it in ``output``; ``None`` for a partial view.
+    ``sizes`` are the sizes ``ls -l`` listed for it so far; the last one is its size."""
+    command = command.strip()
+    if NUMBERED_VIEW.search(command):
+        text = _numbered_lines(output)
+        if text is None or not sizes:
+            return text if NUMBERED_ALONE.fullmatch(command) else None
+        if len(text.encode()) == sizes[-1]:
+            return text
+        return text[:-1] if len(text.encode()) - 1 == sizes[-1] else None
+    if not sizes:
+        return output if PLAIN_VIEW.fullmatch(command) else None
+    if PARTIAL_READER.search(command) or LAST_CAT.search(command) is None:
+        return None
+    data = output.encode()
+    start = len(data) - sizes[-1]
+    if start < 0 or (start > 0 and data[start - 1 : start] != b"\n"):
+        return None
+    try:
+        return data[start:].decode()
+    except UnicodeDecodeError:
+        return None
+
+
+def _slice_statement(text: str, target: str) -> tuple[str, str] | None:
+    """Slice ``(prefix, formal_statement)`` through the ``sorry`` of the last declaration of ``target``, named
+    by its full name or by its last components inside the file's namespaces."""
+    parts = target.split(".")
+    names = "|".join(re.escape(".".join(parts[start:])) for start in range(len(parts)))
     target_decl = re.compile(
-        rf"^[ \t]*{LEADING_OPTIONS}(?:theorem|lemma)\s+{re.escape(target)}(?![\w'.!?])",
+        rf"^[ \t]*{LEADING_OPTIONS}(?:protected\s+)?(?:theorem|lemma)\s+(?:_root_\.)?(?:{names})(?![\w'.!?])",
         re.MULTILINE,
     )
-    lines = [NL_PREFIX.sub("", line) for line in raw_output.splitlines()]
-    start = next((i for i, line in enumerate(lines) if LEAN_START.match(line)), None)
-    if start is None:
+    decls = list(target_decl.finditer(text))
+    if not decls:
         return None
-    candidate = "\n".join(lines[start:])
-    decl = target_decl.search(candidate)
-    if decl is None:
-        return None
-    sorry = SORRY_END.search(candidate, decl.start())
+    decl = decls[-1]
+    sorry = SORRY_END.search(text, decl.start())
     if sorry is None:
         return None
-    prefix = candidate[: decl.start()].strip()
-    formal_statement = candidate[decl.start() : sorry.end()].strip()
-    return prefix, formal_statement
+    return text[: decl.start()].strip(), text[decl.start() : sorry.end()].strip()
 
 
 def _extract_main_lean(messages: list[dict[str, Any]], target: str) -> tuple[str, str] | None:
-    """Extract ``(prefix, formal_statement)`` from the first pre-edit ``Main.lean`` read output."""
+    """Extract ``(prefix, formal_statement)`` from the first pre-edit read that shows the whole ``Main.lean``."""
     tool_outputs = {
         msg.get("tool_call_id"): _tool_output(msg.get("content"))
         for msg in messages
         if msg.get("role") == "tool" and msg.get("tool_call_id")
     }
+    sizes: list[int] = []
     for msg in messages:
         if msg.get("role") != "assistant":
             continue
@@ -119,18 +174,16 @@ def _extract_main_lean(messages: list[dict[str, Any]], target: str) -> tuple[str
             if command is None:
                 # Unreadable arguments could hide a write to Main.lean; no later read is trustworthy.
                 return None
-            if not MAIN_LEAN_MENTION.search(command):
-                continue
-            if MAIN_LEAN_WRITE.search(command):
+            output = tool_outputs.get(call.get("id"))
+            if MAIN_LEAN_MENTION.search(command) and MAIN_LEAN_WRITE.search(command):
                 return None
+            if output is None:
+                continue
+            sizes.extend(int(size) for size in LS_SIZE.findall(output))
             if not MAIN_LEAN_READ.search(command):
                 continue
-            raw_output = tool_outputs.get(call.get("id"), "")
-            if not raw_output:
-                continue
-            extracted = _slice_statement(raw_output, target)
-            if extracted is not None:
-                return extracted
+            if (text := _whole_file(command, output, sizes)) is not None:
+                return _slice_statement(text, target)
     return None
 
 
@@ -206,7 +259,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     select=_is_initial_segment,
                 ),
                 convert=convert_goedel_prover_v3,
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 controls=LEAN_PROOF_CONTROLS,
                 grader=LEAN_KERNEL_GRADER_PACKAGES,
