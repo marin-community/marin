@@ -95,7 +95,7 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
         launcher.config_task_settings(config)
 
 
-def test_launch_declares_evaluation_backend_and_remote_judge_hosts(tmp_path, monkeypatch):
+def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
     raw = raw_launch_config()
     raw["run"]["submission"] = "detach"
     raw["skyrl"]["environment"] = {

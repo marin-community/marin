@@ -55,7 +55,7 @@ from marinskyrl.resource_locator import (
 from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.ray_ports import RayPort
 from marinskyrl.environment_contract import wandb_launch_environment
-from marinskyrl.runtime_options import shellbox_configs
+from marinskyrl.runtime_options import RemoteJudgeSettings, shellbox_configs
 from skyrlrecipe.rules import sampled_trajectory_storage_requested
 from cloud.iris.runtime_environment import (
     CHECKPOINT_EXPORT_ENTRYPOINT,
@@ -571,9 +571,7 @@ class TaskSettings:
     egress_allow: tuple[str, ...] = ()
 
 
-def config_task_settings(config: DictConfig) -> TaskSettings:
-    """Resolve the task environment and the destinations its backends need."""
-    extra = dict(config.runtime.task_env)
+def _task_environment(extra: DictConfig) -> dict[str, str]:
     skyrl_controls = sorted(str(key) for key in extra if str(key).startswith("SKYRL_"))
     if skyrl_controls:
         raise ValueError(
@@ -587,6 +585,12 @@ def config_task_settings(config: DictConfig) -> TaskSettings:
         if isinstance(v, bool):
             v = int(v)
         out[str(k)] = str(v)
+    return out
+
+
+def config_task_settings(config: DictConfig) -> TaskSettings:
+    """Resolve the task environment and the destinations its backends need."""
+    out = _task_environment(config.runtime.task_env)
     if config.runtime.entrypoint == CHECKPOINT_EXPORT_ENTRYPOINT:
         return TaskSettings(environment=out)
 
@@ -596,9 +600,10 @@ def config_task_settings(config: DictConfig) -> TaskSettings:
     training, evaluation = shellbox_configs(task_sessions)
     credential_names = (*training.credentials(), *evaluation.credentials())
     domains = [*training.egress(), *evaluation.egress()]
-    if judge := task_sessions.get("remote_judge"):
-        credential_names += (judge["api_key_env"],)
-        host = urlparse(judge["base_url"]).hostname
+    if judge_config := task_sessions.get("remote_judge"):
+        judge = RemoteJudgeSettings(**judge_config)
+        credential_names += (judge.api_key_env,)
+        host = urlparse(judge.base_url).hostname
         if host is None:
             raise ValueError("Remote judge base_url must contain a hostname")
         domains.append(host)
