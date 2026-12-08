@@ -55,7 +55,7 @@ jobs:
           echo "matrix=$(jq -c .matrix <<<"$result")" >> "$GITHUB_OUTPUT"
           echo "suites=$(jq -c .suites <<<"$result")" >> "$GITHUB_OUTPUT"
           # Pull requests use the workflow from the merge ref but run the selector from
-          # the checked-out head. Accelerator jobs fall back to their full suite when an
+          # the checked-out head. The torch job falls back to its full suite when an
           # older head predates these path outputs.
           echo "levanter_torch_test_paths=$(jq -r '[.suite_test_paths["levanter-torch"][]? | sub("^lib/levanter/"; "")] | join(" ")' <<<"$result")" >> "$GITHUB_OUTPUT"
 

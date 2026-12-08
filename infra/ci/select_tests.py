@@ -202,7 +202,7 @@ DEFAULT_LEG_TIMEOUT = 15
 # Suites outside the import-selected Python matrix.
 # TaskCompendium, Shellbox, RolloutEngine and Taskforge use the root lock. Iris
 # smoke drives a browser. Harbor uses its own lock and local Marin sources.
-# Levanter's accelerator lanes use its selected files below.
+# The Levanter torch suite uses its selected files below.
 DEPENDENCY_MANIFESTS: tuple[str, ...] = ("uv.lock", "pyproject.toml")
 EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
     "rl-progress": (
@@ -672,7 +672,7 @@ def _node_markers(node: ast.AST) -> set[str]:
 
 
 def markers_for_test_file(path: Path) -> frozenset[str]:
-    """Return markers used to select a test file's accelerator lanes.
+    """Return a test file's pytest markers, which select the torch suite.
 
     Inspect module-level pytestmark, test/class decorators, and parameter marks
     without importing tests. The skip_if_no_torch helper also supplies torch.
