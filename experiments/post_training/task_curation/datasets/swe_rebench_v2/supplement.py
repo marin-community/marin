@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The frozen 100-PR SWE-rebench supplement pilot from #12757."""
+"""Import the frozen 100-task SWE-rebench PR supplement panel."""
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.models import TaskSpec
