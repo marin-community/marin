@@ -29,9 +29,15 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use datafusion::arrow::array::RecordBatch;
-use datafusion::arrow::compute::cast;
-use datafusion::arrow::datatypes::{DataType, Field, Schema as ArrowSchema, SchemaRef};
+use datafusion::arrow::array::{
+    Array, ArrayRef, AsArray, FixedSizeListArray, GenericListArray, GenericListViewArray, MapArray,
+    RecordBatch, StructArray, UnionArray,
+};
+use datafusion::arrow::compute::{can_cast_types, cast};
+use datafusion::arrow::datatypes::{
+    DataType, Field, Schema as ArrowSchema, SchemaRef, UnionFields,
+};
+use datafusion::arrow::error::ArrowError;
 use datafusion::catalog::TableProvider;
 use datafusion::common::config::Dialect;
 use datafusion::common::TableReference;
@@ -429,7 +435,133 @@ fn normalize_data_type(data_type: &DataType) -> DataType {
             normalize_nested_field(run_ends),
             normalize_nested_field(values),
         ),
+        DataType::Union(fields, mode) => {
+            let (type_ids, children): (Vec<i8>, Vec<Arc<Field>>) = fields
+                .iter()
+                .map(|(type_id, field)| (type_id, normalize_nested_field(field)))
+                .unzip();
+            DataType::Union(
+                UnionFields::try_new(type_ids, children).expect("preserve valid UnionFields"),
+                *mode,
+            )
+        }
         _ => data_type.clone(),
+    }
+}
+
+fn normalize_column(column: &ArrayRef, target: &DataType) -> Result<ArrayRef, ArrowError> {
+    if column.data_type() == target {
+        return Ok(Arc::clone(column));
+    }
+    if can_cast_types(column.data_type(), target) {
+        return cast(column, target);
+    }
+    match target {
+        DataType::Union(fields, _) => {
+            let union = column
+                .as_any()
+                .downcast_ref::<UnionArray>()
+                .ok_or_else(|| {
+                    ArrowError::CastError(format!(
+                        "expected UnionArray for {target:?}, got {:?}",
+                        column.data_type()
+                    ))
+                })?;
+            let children = fields
+                .iter()
+                .map(|(type_id, field)| normalize_column(union.child(type_id), field.data_type()))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Arc::new(UnionArray::try_new(
+                fields.clone(),
+                union.type_ids().clone(),
+                union.offsets().cloned(),
+                children,
+            )?))
+        }
+        DataType::List(field) => {
+            let list = column.as_list::<i32>();
+            let values = normalize_column(list.values(), field.data_type())?;
+            Ok(Arc::new(GenericListArray::<i32>::try_new(
+                Arc::clone(field),
+                list.offsets().clone(),
+                values,
+                list.nulls().cloned(),
+            )?))
+        }
+        DataType::LargeList(field) => {
+            let list = column.as_list::<i64>();
+            let values = normalize_column(list.values(), field.data_type())?;
+            Ok(Arc::new(GenericListArray::<i64>::try_new(
+                Arc::clone(field),
+                list.offsets().clone(),
+                values,
+                list.nulls().cloned(),
+            )?))
+        }
+        DataType::ListView(field) => {
+            let list = column.as_list_view::<i32>();
+            let values = normalize_column(list.values(), field.data_type())?;
+            Ok(Arc::new(GenericListViewArray::<i32>::try_new(
+                Arc::clone(field),
+                list.offsets().clone(),
+                list.sizes().clone(),
+                values,
+                list.nulls().cloned(),
+            )?))
+        }
+        DataType::LargeListView(field) => {
+            let list = column.as_list_view::<i64>();
+            let values = normalize_column(list.values(), field.data_type())?;
+            Ok(Arc::new(GenericListViewArray::<i64>::try_new(
+                Arc::clone(field),
+                list.offsets().clone(),
+                list.sizes().clone(),
+                values,
+                list.nulls().cloned(),
+            )?))
+        }
+        DataType::FixedSizeList(field, size) => {
+            let list = column.as_fixed_size_list();
+            let values = normalize_column(list.values(), field.data_type())?;
+            Ok(Arc::new(FixedSizeListArray::try_new(
+                Arc::clone(field),
+                *size,
+                values,
+                list.nulls().cloned(),
+            )?))
+        }
+        DataType::Struct(fields) => {
+            let struct_array = column.as_struct();
+            let columns = struct_array
+                .columns()
+                .iter()
+                .zip(fields.iter())
+                .map(|(child, field)| normalize_column(child, field.data_type()))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Arc::new(StructArray::try_new(
+                fields.clone(),
+                columns,
+                struct_array.nulls().cloned(),
+            )?))
+        }
+        DataType::Map(entries_field, ordered) => {
+            let map = column.as_map();
+            let DataType::Struct(entry_fields) = entries_field.data_type() else {
+                return cast(column, target);
+            };
+            let entries = normalize_column(
+                &(Arc::new(map.entries().clone()) as ArrayRef),
+                &DataType::Struct(entry_fields.clone()),
+            )?;
+            Ok(Arc::new(MapArray::try_new(
+                Arc::clone(entries_field),
+                map.offsets().clone(),
+                entries.as_struct().clone(),
+                map.nulls().cloned(),
+                *ordered,
+            )?))
+        }
+        _ => cast(column, target),
     }
 }
 
@@ -477,13 +609,7 @@ fn normalize_result(
             .columns()
             .iter()
             .zip(normalized.fields())
-            .map(|(c, f)| {
-                if c.data_type() == f.data_type() {
-                    Ok(Arc::clone(c))
-                } else {
-                    cast(c, f.data_type())
-                }
-            })
+            .map(|(c, f)| normalize_column(c, f.data_type()))
             .collect::<Result<Vec<_>, _>>()?;
         out.push(RecordBatch::try_new(Arc::clone(&normalized), columns)?);
     }
@@ -1320,6 +1446,60 @@ mod tests {
         assert!(!contains_utf8_view(
             empty_reader.schema().field(0).data_type()
         ));
+
+        // Union types (which arrow::compute::cast does not cast directly) also
+        // normalize nested Utf8View children cleanly.
+        use datafusion::arrow::array::StringViewArray;
+        use datafusion::arrow::buffer::{OffsetBuffer, ScalarBuffer};
+        use datafusion::arrow::datatypes::UnionMode;
+
+        let union_fields = UnionFields::try_new(
+            vec![0, 1],
+            vec![
+                Arc::new(Field::new("str", DataType::Utf8View, true)),
+                Arc::new(Field::new("num", DataType::Int64, true)),
+            ],
+        )
+        .unwrap();
+        let union_array = UnionArray::try_new(
+            union_fields.clone(),
+            ScalarBuffer::from(vec![0_i8, 1_i8]),
+            None,
+            vec![
+                Arc::new(StringViewArray::from(vec![Some("job-u"), None])) as ArrayRef,
+                Arc::new(Int64Array::from(vec![None, Some(7)])) as ArrayRef,
+            ],
+        )
+        .unwrap();
+        let list_union_item = Arc::new(Field::new(
+            "item",
+            DataType::Union(union_fields, UnionMode::Sparse),
+            true,
+        ));
+        let list_union = ListArray::try_new(
+            Arc::clone(&list_union_item),
+            OffsetBuffer::new(ScalarBuffer::from(vec![0_i32, 2_i32])),
+            Arc::new(union_array),
+            None,
+        )
+        .unwrap();
+        let union_schema: SchemaRef = Arc::new(ArrowSchema::new(vec![Field::new(
+            "items",
+            list_union.data_type().clone(),
+            false,
+        )]));
+        let union_batch =
+            RecordBatch::try_new(Arc::clone(&union_schema), vec![Arc::new(list_union)]).unwrap();
+        let (norm_union_schema, norm_union_batches) =
+            normalize_result(&union_schema, vec![union_batch]).unwrap();
+        assert!(!contains_utf8_view(norm_union_schema.field(0).data_type()));
+        let norm_union_list = norm_union_batches[0].column(0).as_list::<i32>();
+        let norm_union = norm_union_list
+            .values()
+            .as_any()
+            .downcast_ref::<UnionArray>()
+            .unwrap();
+        assert_eq!(norm_union.child(0).as_string::<i32>().value(0), "job-u");
 
         std::fs::remove_dir_all(&dir).ok();
     }
