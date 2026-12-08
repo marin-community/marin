@@ -1,18 +1,27 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Candidate SFT sources using the sealed, accepted Nemotron science subset and the audited Lean proofs.
+"""Candidate SFT sources using the sealed, accepted Nemotron science subset and audited Nemotron partitions.
+
+The Lean proofs drop failed proof attempts, and three competitive-programming partitions drop the rows on their audit
+exclusion lists.
 
 This defines inputs for future materialization; historical caches and training
 launches are unchanged. The private HF dataset requires authorized credentials.
 """
 
+import dataclasses
+from collections.abc import Mapping
+from types import MappingProxyType
+
 from marin.datakit.chat_normalize import normalize_chat_step
 from marin.datakit.download.huggingface import download_hf_step
 from marin.datakit.download.nemotron_sft_v3 import (
+    NEMOTRON_SFT_V3_REPOSITORIES,
     SOURCE_CHAT_SCHEMA,
     TRANSFORM_VERSION,
     load_excluded_uuids,
+    nemotron_sft_v3_chat_normalize_steps,
     transform_chat,
 )
 from marin.datakit.normalize import DedupMode, normalize_step
@@ -32,6 +41,39 @@ LEAN_EXCLUSION_REVISION = "437e11154172dba4e09e6efda005eb7bf9203c6e"
 LEAN_EXCLUSION_FILE = "math_proofs_v1_lean/pinned_97229c59/failed_attempts.parquet"
 # On the pinned source revision the list drops about 6.31B of 9.9B tokens.
 _AUDITED_LEAN_TOKEN_COUNT_B = 3.62
+
+_COMPETITIVE_PROGRAMMING_FAMILY = "competitive_programming_v2"
+# Row lists from the audit of the pinned competitive-programming revision, keyed by `uuid`. A partition drops the
+# rows on any of its lists. They apply to the pinned source revision only, so a new source revision needs new lists.
+#   exclusions.parquet (C++): the final program fails `g++ -fsyntax-only` under all 36 tested configurations,
+#     GCC 9.5 to 16.2 on Linux and MinGW-w64 GCC 14.2, from C++11 to C++26.
+#   exclusions.parquet (Python): the final program is not valid Python for CPython 3.13, PyPy 3.10, CPython 3.8
+#     or CPython 2.7.
+#   official_tests/failed_rows.parquet: the final program fails the official Codeforces tests of its problem in
+#     every run.
+#   failed_rows.parquet (text_to_sql): the final SQL fails on the database engine of its dialect.
+#   schema_not_loaded.parquet (text_to_sql): the schema script in the prompt does not load on the database engine
+#     of its dialect, so the final SQL cannot be run.
+COMPETITIVE_PROGRAMMING_EXCLUSION_DATASET_ID = "Min-Li/marin-sft-data-audit"
+COMPETITIVE_PROGRAMMING_EXCLUSION_REVISION = "e6ee081dc5c72a8993566e72fe6f65c9a23f319d"
+_, _COMPETITIVE_PROGRAMMING_REVISION, _ = NEMOTRON_SFT_V3_REPOSITORIES[_COMPETITIVE_PROGRAMMING_FAMILY]
+_COMPETITIVE_PROGRAMMING_AUDIT_FOLDER = f"pinned_{_COMPETITIVE_PROGRAMMING_REVISION[:8]}"
+COMPETITIVE_PROGRAMMING_EXCLUSION_FILES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "competitive_coding_cpp": (
+            f"comp_prog_cpp/{_COMPETITIVE_PROGRAMMING_AUDIT_FOLDER}/exclusions.parquet",
+            "comp_prog_cpp/official_tests/failed_rows.parquet",
+        ),
+        "competitive_coding_python": (
+            f"comp_prog_python/{_COMPETITIVE_PROGRAMMING_AUDIT_FOLDER}/exclusions.parquet",
+            "comp_prog_python/official_tests/failed_rows.parquet",
+        ),
+        "text_to_sql": (
+            f"comp_prog_text_to_sql/{_COMPETITIVE_PROGRAMMING_AUDIT_FOLDER}/failed_rows.parquet",
+            f"comp_prog_text_to_sql/{_COMPETITIVE_PROGRAMMING_AUDIT_FOLDER}/schema_not_loaded.parquet",
+        ),
+    }
+)
 
 
 def accepted_science_sources() -> dict[str, DatakitSource]:
@@ -97,9 +139,52 @@ def audited_lean_source() -> DatakitChatSource:
     )
 
 
+def _audited_competitive_programming_source(partition_name: str, exclusion_files: tuple[str, ...]) -> DatakitChatSource:
+    family = _COMPETITIVE_PROGRAMMING_FAMILY
+    name = f"nemotron_sft_v3/{family}/{partition_name}"
+    download, processed, normalized = nemotron_sft_v3_chat_normalize_steps()[name]
+    exclusions = download_hf_step(
+        f"raw/nemotron_sft_v3_audit_exclusions/{family}/{partition_name}",
+        hf_dataset_id=COMPETITIVE_PROGRAMMING_EXCLUSION_DATASET_ID,
+        revision=COMPETITIVE_PROGRAMMING_EXCLUSION_REVISION,
+        hf_urls_glob=list(exclusion_files),
+    )
+    # Keep the library step's name and hash attributes; the list download joins its dependencies.
+    audited = dataclasses.replace(
+        processed,
+        deps=[*processed.deps, exclusions],
+        fn=lambda output_path: transform_chat(
+            download.output_path,
+            output_path,
+            family=family,
+            partition_name=partition_name,
+            excluded_uuids=frozenset().union(
+                *(load_excluded_uuids(exclusions.output_path, exclusion_file) for exclusion_file in exclusion_files)
+            ),
+        ),
+    )
+    audited_normalized = normalize_chat_step(name=normalized.name, download=audited, output_schema=SOURCE_CHAT_SCHEMA)
+    return DatakitChatSource(
+        name=name,
+        chat_steps=(download, exclusions, audited, audited_normalized),
+        rough_token_count_b=NEMOTRON_SFT_V3_TOKEN_COUNTS_B[name],
+    )
+
+
+def audited_competitive_programming_sources() -> dict[str, DatakitChatSource]:
+    """Build the competitive-programming partitions that drop the rows on their audit exclusion lists."""
+    return {
+        f"nemotron_sft_v3/{_COMPETITIVE_PROGRAMMING_FAMILY}/{partition_name}": _audited_competitive_programming_source(
+            partition_name, exclusion_files
+        )
+        for partition_name, exclusion_files in COMPETITIVE_PROGRAMMING_EXCLUSION_FILES.items()
+    }
+
+
 def candidate_sft_sources_v1() -> dict[str, DatakitChatSource | DatakitSource]:
-    """Replace the four science components and the Lean proof source in the candidate SFT source map."""
+    """Replace the science components and the audited Lean and competitive-programming sources in the SFT map."""
     sources: dict[str, DatakitChatSource | DatakitSource] = dict(all_sft_sources())
     sources.update(accepted_science_sources())
     sources[LEAN_SOURCE] = audited_lean_source()
+    sources.update(audited_competitive_programming_sources())
     return sources
