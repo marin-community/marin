@@ -348,6 +348,11 @@ which leaves the Iris default in effect. In-pod sandbox graders need namespace c
 `job_pb2.CONTAINER_PROFILE_PRIVILEGED` and give CPU preflight children the same profile. Iris requires
 admin authorization for this elevated profile. Grader commands still run inside their own sandbox.
 
+On clusters that default to an egress allowlist, SkyRL jobs request access to
+their configured Shellbox backends and remote judge. These destinations are
+added to the [Iris allowlist](https://github.com/marin-community/marin/blob/main/lib/iris/docs/container-profiles.md#allowlist)
+for the job.
+
 Use artifact dependencies for model and data handoffs. A raw checkpoint path hides provenance and
 can point at an incomplete export. Keep resume behavior and terminal export explicit. Use Marin's
 temporary-storage helper for checkpoints and trajectories so paths have a bounded lifetime and do
