@@ -40,7 +40,7 @@ from iris.cluster.controller.backend import (
     plans_from_snapshot,
     run_scheduling_decision,
 )
-from iris.cluster.controller.ops.reconcile import apply_observation
+from iris.cluster.controller.ops.reconcile import prepare_observation
 from iris.cluster.controller.ops.task import Assignment
 from iris.cluster.controller.projections.run_templates import RunTemplatesProjection
 from iris.cluster.controller.reconcile import ControllerEffects
@@ -58,7 +58,6 @@ from iris.cluster.controller.reconcile.worker import (
 )
 from iris.cluster.controller.scheduling.scheduler import Scheduler
 from iris.cluster.controller.schema import job_config_table, task_attempts_table
-from iris.cluster.controller.transition_reader import DbTransitionReader
 from iris.cluster.controller.worker_health import (
     BUILD_FAILURE_THRESHOLD,
     MIN_UNREACHABLE_FAILURES,
@@ -671,14 +670,8 @@ def _apply_provider_observation(
     state: ControllerTestState,
     observation: ReconcileObservation,
 ) -> ControllerEffects:
-    application = apply_observation(
-        DbTransitionReader(state._db),
-        observation.task_updates,
-        observation.worker_health_events,
-        worker_health=state._health,
-        now=Timestamp.now(),
-    )
-    return application.effects
+    prepared, _ = prepare_observation(state._db, observation, state._health, now=Timestamp.now())
+    return prepared.effects if prepared is not None else ControllerEffects()
 
 
 def test_dispatch_reconcile_plans_empty_short_circuits(state):
