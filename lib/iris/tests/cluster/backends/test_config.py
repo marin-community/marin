@@ -241,9 +241,9 @@ scale_groups:
         assert loaded_config.scale_groups["tpu_group_b"].resources.device_type == AcceleratorType.TPU
 
     def test_example_eu_west4_config_round_trips(self, tmp_path: Path):
-        """Real example config from config/marin.yaml round-trips correctly."""
+        """Real GCP scale-group config from config/marin-dev.yaml round-trips correctly."""
         iris_root = Path(__file__).parent.parent.parent.parent
-        config_path = iris_root / "config" / "marin.yaml"
+        config_path = iris_root / "config" / "marin-dev.yaml"
 
         original_config = load_config(config_path)
 
@@ -265,6 +265,33 @@ scale_groups:
             loaded_config.scale_groups["tpu_v5e-preemptible_16-europe-west4-b"].resources.device_type
             == AcceleratorType.TPU
         )
+
+    def test_marin_hub_config_round_trips(self, tmp_path: Path):
+        """Production config/marin.yaml round-trips cleanly as the CoreWeave CF Access hub."""
+        iris_root = Path(__file__).parent.parent.parent.parent
+        config_path = iris_root / "config" / "marin.yaml"
+
+        original_config = load_config(config_path)
+        assert original_config.platform.platform_kind() == "coreweave"
+        assert original_config.auth is not None
+        assert original_config.auth.provider_kind() == "cf_access"
+        assert original_config.auth.cf_access is not None
+        assert original_config.auth.cf_access.url == "https://iris.oa.dev"
+        assert original_config.auth.storage_credentials_broker is not None
+        assert set(original_config.peers) >= {"cw-rno2a", "cw-us-east-02a", "cw-us-east-08a"}
+        assert original_config.scale_groups == {}
+
+        config_dict = config_to_dict(original_config)
+        yaml_str = yaml.dump(config_dict, default_flow_style=False)
+        round_trip_path = tmp_path / "round_trip.yaml"
+        round_trip_path.write_text(yaml_str)
+        loaded_config = load_config(round_trip_path)
+
+        assert loaded_config.platform.platform_kind() == "coreweave"
+        assert loaded_config.auth is not None
+        assert loaded_config.auth.provider_kind() == "cf_access"
+        assert loaded_config.auth.storage_credentials_broker is not None
+        assert set(loaded_config.peers) == set(original_config.peers)
 
     @pytest.mark.parametrize(
         "accelerator_type,expected_enum",
@@ -696,7 +723,7 @@ scale_groups:
         """All GCP zones used in example configs must be in KNOWN_GCP_ZONES."""
 
         iris_root = Path(__file__).parent.parent.parent.parent
-        for config_path in [iris_root / "config" / "marin.yaml", iris_root / "config" / "marin-dev.yaml"]:
+        for config_path in [iris_root / "config" / "marin-dev.yaml"]:
             config = load_config(config_path)
             for name, sg in config.scale_groups.items():
                 template = sg.slice_template

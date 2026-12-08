@@ -12,7 +12,7 @@ migration steps, see [Migrating to the CoreWeave Control Plane](coreweave-user-m
 | Control-plane NodePool | `cw-use02a-control-plane` | — | Tainted `marin.oa.dev/control-plane=true:NoSchedule` | 3x `cd-gp-a192-genoa`, no `iris.kueue=true` |
 | OpenBao HA + VSO | `openbao` | `openbao.oa.dev` | Cloudflare Access (operators only, 4h); remote spokes via stateless CKS OIDC `jwt` auth | Raft PVCs + 6h S3 snapshots (`s3://marin-us-east-02a/openbao-snapshots` via `cwobject.com`) |
 | Finelog Hub (`marin-cw`) | `finelog-hub` | `finelog.oa.dev` | Per-cluster Ed25519 JWT (`aud="finelog"`, evaluated first) + loopback-only CIDR | CoreWeave S3 `s3://marin-us-east-02a/finelog/marin-hub` (LOTA) + node-local NVMe |
-| Iris Hub (`marin-cw`) | `iris-hub` | `iris.oa.dev` | Cloudflare Access (`openathena.ai` + Service Tokens), native Rust RS256 (`CfAccessVerifier`) + Traefik Cloudflare IP allowlist (no Cloudflare Tunnel) | Node-local NVMe (`emptyDir`) SQLite state (not `shared-vast` NFS) + S3 checkpoints (`s3://marin-us-east-02a/iris/marin-hub/state`), OpenBao |
+| Iris Hub (`marin`) | `iris-hub` | `iris.oa.dev` | Cloudflare Access (`openathena.ai` + Service Tokens), native Rust RS256 (`CfAccessVerifier`) + Traefik Cloudflare IP allowlist (no Cloudflare Tunnel) | Node-local NVMe (`emptyDir`) SQLite state (not `shared-vast` NFS) + S3 checkpoints (`s3://marin-us-east-02a/iris/marin-hub/state`), OpenBao |
 | Loom (`infra/loom-cw`) | `loom` | `loom.oa.dev` | GitHub Org (`Open-Athena:188075292`), `/metrics` blocked | Fresh `loom-state` PVC + ephemeral DinD, OpenBao VSO |
 | Pulumi state | — | — | R2 token (`AWS_*` env) | Cloudflare R2 `s3://marin-iac-state` (off `gs://marin-iac-state`) |
 
@@ -326,16 +326,16 @@ After all active stacks pass `pulumi preview` against `s3://marin-iac-state`, re
      https://finelog.oa.dev/health
    ```
 
-### 2.2 Deploy Iris Hub (`marin-cw`) and harden all CoreWeave spokes
+### 2.2 Deploy Iris Hub (`marin`) and harden all CoreWeave spokes
 
 Iris Hub runs behind Cloudflare Access using native Rust RS256 JWT verification (`CfAccessVerifier` in `lib/iris/rust/src/auth.rs`) paired with a Traefik Cloudflare IP allowlist (no Cloudflare Tunnel). CoreWeave Iris controllers keep SQLite state on node-local NVMe (`emptyDir`) rather than `shared-vast` NFS, with durable S3 checkpoints (`storage.remote_state_dir`).
 
-1. **Verify Cloudflare Access AUD tag and service tokens in `lib/iris/config/marin-cw.yaml`:**
+1. **Verify Cloudflare Access AUD tag and service tokens in `lib/iris/config/marin.yaml`:**
    ```bash
    IRIS_CF_AUD="$(pulumi -C infra/control-plane stack output irisAccessAud)"
-   echo "Set auth.cf_access.audience in lib/iris/config/marin-cw.yaml to: ${IRIS_CF_AUD}"
+   echo "Set auth.cf_access.audience in lib/iris/config/marin.yaml to: ${IRIS_CF_AUD}"
    ```
-   Also register the `iris-grafana`, `iris-loom`, and `iris-ci` service-token Client IDs from `pulumi -C infra/control-plane stack output --json serviceTokenClientIds` under `auth.cf_access.service_tokens` in `lib/iris/config/marin-cw.yaml` with least-privilege roles.
+   Also register the `iris-grafana`, `iris-loom`, and `iris-ci` service-token Client IDs from `pulumi -C infra/control-plane stack output --json serviceTokenClientIds` under `auth.cf_access.service_tokens` in `lib/iris/config/marin.yaml` with least-privilege roles.
 2. **Rotate Ed25519 Iris signing keys across hub + all CoreWeave spokes:**
    ```bash
    for target in hub cw-us-east-02a cw-rno2a cw-us-east-08a cw-us-west-04a; do
@@ -355,7 +355,7 @@ Iris Hub runs behind Cloudflare Access using native Rust RS256 JWT verification 
 3. **Update CoreWeave spoke federation `ipAllowList` to the new `cw-us-east-02a` hub egress IP** (replacing legacy GCP `34.27.183.11`), then start/redeploy hub and spokes:
    ```bash
    # Deploy Iris Hub on cw-us-east-02a control-plane NodePool (namespace `iris-hub`)
-   uv run iris --cluster=marin-cw cluster start
+   uv run iris --cluster=marin cluster start
    kubectl --context marin-gpu_US-EAST-02A -n iris-hub get pods -o wide
 
    # Redeploy all CoreWeave spokes with loopback-only trusted_cidrs and rotated keys
@@ -505,9 +505,9 @@ Expected: Iris spoke controller returns `401` (or `403`), and both OpenBao and L
 ### Gate 3 — Cloudflare Access `iris login` and federated job submission succeed
 
 ```bash
-uv run iris --cluster=marin-cw login
-uv run iris --cluster=marin-cw cluster status
-uv run iris --cluster=marin-cw job run --target-cluster cw-us-east-02a -- \
+uv run iris --cluster=marin login
+uv run iris --cluster=marin cluster status
+uv run iris --cluster=marin job run --target-cluster cw-us-east-02a -- \
   python -c "import os; print('federated smoke ok on', os.uname().nodename)"
 ```
 
@@ -529,7 +529,7 @@ Do not re-attach GCP TPUs until every item below is complete:
 
 - [ ] Provision a clean GCP project (or complete full forensic audit + authoritative IAM wipe of `hai-gcp-models`, removing all legacy `roles/secretmanager.secretAccessor`, `roles/viewer`, and user-managed SA keys).
 - [ ] Enforce organization/project policies: `compute.requireOsLogin`, `iam.disableServiceAccountKeyCreation`, `compute.vmExternalIpAccess` restricted to controller egress only.
-- [ ] Configure `iris-gcp` as a **pure leaf spoke** under the CoreWeave `marin-cw` hub (`trusted_cidrs: [127.0.0.1/32, "::1/128"]`, dedicated least-privilege worker SA with zero Secret Manager or KMS grants).
-- [ ] Mint a fresh Ed25519 signing key for `iris-gcp`, register its public key on `marin-cw`, and restrict `iris-gcp` federation ingress strictly to `cw-us-east-02a`'s hub egress IP.
+- [ ] Configure `iris-gcp` as a **pure leaf spoke** under the CoreWeave `marin` hub (`trusted_cidrs: [127.0.0.1/32, "::1/128"]`, dedicated least-privilege worker SA with zero Secret Manager or KMS grants).
+- [ ] Mint a fresh Ed25519 signing key for `iris-gcp`, register its public key on `marin`, and restrict `iris-gcp` federation ingress strictly to `cw-us-east-02a`'s hub egress IP.
 - [ ] Configure `finelog` on `iris-gcp` with a fresh Ed25519 JWT key forwarding to `https://finelog.oa.dev`.
 - [ ] Pass Gate 2 (lateral-movement probe from a GCP TPU worker returns `401` on the controller and cannot read hub secrets) before admitting production TPU workloads.
