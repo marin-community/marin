@@ -6,6 +6,7 @@
 import tempfile
 import threading
 import uuid
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import fsspec
@@ -251,6 +252,15 @@ def test_write_parquet_file_captures_nested_fields_appearing_after_first_batch(t
     write_parquet_file([early] * 8 + [late], output_path)
 
     assert pq.read_table(output_path).to_pylist() == [early_read_back] * 8 + [late]
+
+
+def test_write_parquet_file_keeps_instants_when_a_later_batch_has_another_utc_offset(tmp_path):
+    records = [{"t": datetime(2026, 1, 1, hour, tzinfo=UTC)} for hour in range(8)]
+    records.append({"t": datetime(2026, 1, 1, 12, tzinfo=timezone(timedelta(hours=1)))})
+    output_path = str(tmp_path / "test.parquet")
+    write_parquet_file(records, output_path)
+
+    assert pq.read_table(output_path).column("t").to_pylist() == [record["t"] for record in records]
 
 
 def test_write_parquet_file_raises_on_widening_after_file_schema_is_fixed(tmp_path):

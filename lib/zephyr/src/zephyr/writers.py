@@ -109,6 +109,35 @@ def infer_arrow_schema(records: list[dict[str, Any]]) -> pa.Schema:
     return pa.Table.from_pylist(rows).schema
 
 
+def _with_running_timezones(batch_type: pa.DataType, running_type: pa.DataType) -> pa.DataType:
+    """Give each timezone-aware timestamp in *batch_type* the timezone of *running_type* at the same path.
+
+    A timezone only labels how the stored UTC instants display, so converting under the running
+    timezone keeps every value, but ``pa.unify_schemas`` refuses to merge differing timezones.
+    """
+    if pa.types.is_timestamp(batch_type) and pa.types.is_timestamp(running_type):
+        if batch_type.tz and running_type.tz:
+            return pa.timestamp(batch_type.unit, running_type.tz)
+        return batch_type
+    if pa.types.is_struct(batch_type) and pa.types.is_struct(running_type):
+        running_fields = {field.name: field.type for field in running_type}
+        return pa.struct(
+            [
+                (
+                    field.with_type(_with_running_timezones(field.type, running_fields[field.name]))
+                    if field.name in running_fields
+                    else field
+                )
+                for field in batch_type
+            ]
+        )
+    if pa.types.is_list(batch_type) and pa.types.is_list(running_type):
+        return pa.list_(
+            batch_type.value_field.with_type(_with_running_timezones(batch_type.value_type, running_type.value_type))
+        )
+    return batch_type
+
+
 def batchify(batch: Iterable, n: int = 1024) -> Iterable:
     iterator = iter(batch)
     while batch := tuple(itertools.islice(iterator, n)):
@@ -162,7 +191,9 @@ def _accumulate_row_tables(
         ) from e
 
     # Inferred types of the micro-batches that the running schema already
-    # holds. The running schema only widens, so an entry never goes stale.
+    # holds. The running schema only widens, so an entry never goes stale;
+    # the set is cleared at each flush so that it grows with the buffer, not
+    # with the stream.
     covered_batch_types: set[pa.DataType] = set()
 
     def _widen_schema(dicts: list[dict[str, Any]], schema: pa.Schema | None) -> pa.Schema:
@@ -172,6 +203,7 @@ def _accumulate_row_tables(
             return schema
         widened = infer_arrow_schema(dicts)
         if schema is not None:
+            widened = pa.schema(_with_running_timezones(pa.struct(widened), pa.struct(schema)))
             try:
                 widened = pa.unify_schemas([schema, widened], promote_options="permissive")
             except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError) as e:
@@ -208,6 +240,7 @@ def _accumulate_row_tables(
             yield pa.concat_tables(chunks, promote_options="permissive")
             chunks = []
             bytesize = 0
+            covered_batch_types.clear()
 
     if chunks:
         yield pa.concat_tables(chunks, promote_options="permissive")
