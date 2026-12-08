@@ -78,6 +78,11 @@ def test_checkpoint_packages_require_a_new_lock_after_edit(tmp_path, monkeypatch
     monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", tmp_path)
     assert lock_problems(tmp_path) == []
     original = read_lock(name, directory=tmp_path)
+    lock_path = tmp_path / f"{name}.lock.json"
+    build = {"sources": {}, "held_out": {}, "skip_lists": [], "rows": {"train": 0, "skipped": 0}}
+    lock_path.write_text(json.dumps({**original.model_dump(mode="json"), "build": build}))
+    assert lock_problems(tmp_path) == [f"{name} cohort lock contains a selection build"]
+    lock_path.write_text(original.model_dump_json())
     missing_artifacts = tmp_path / "artifacts"
     assert (
         lock_task_set(name, (), directory=tmp_path, artifact_root=str(missing_artifacts), day=date(2026, 12, 8))

@@ -780,6 +780,10 @@ def test_lock_pins_evaluation_and_applies_published_skip_list(tmp_path, lock_fix
     assert {task.id for task in read_tasks(baseline_train)} == {first_tasks[1].id, "second-a"}
     assert baseline_train.read_bytes() == baseline_bytes
     assert lock.build is not None and lock.build.skip_lists == (skip.name,)
+    summary_path = evaluation / "summary.json"
+    moved_summary = summary_path.rename(evaluation / "displaced-summary.json")
+    assert lock_task_set("fixture", (), **options) == lock
+    moved_summary.rename(summary_path)
     root = selection_root / "fixture" / lock.version
     assert {task.id for task in read_tasks(root / TRAIN_FILENAME)} == {first_tasks[1].id}
     summary = json.loads((root / "summary.json").read_text())
@@ -844,6 +848,7 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
         ("manifest", "skip list 2026.12.08.1 has no manifest.json"),
         ("skip_version", "Invalid skip list version: latest"),
         ("self_pin", "held_out_sets must contain distinct evaluation sets"),
+        ("duplicate_holdout", "held_out_sets must contain distinct evaluation sets"),
         ("population", "requires an admitted corpus"),
     ],
 )
@@ -865,9 +870,11 @@ def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fa
         fields = json.loads(definition.read_text())
         del fields["kind"]
         definition.write_text(json.dumps(fields))
-    elif fault in ("held_out", "self_pin"):
-        held_out = "fixture" if fault == "self_pin" else "eval-lite"
-        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": [held_out]}))
+    elif fault in ("held_out", "self_pin", "duplicate_holdout"):
+        held_out = ["fixture"] if fault == "self_pin" else ["eval-lite"]
+        if fault == "duplicate_holdout":
+            held_out *= 2
+        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": held_out}))
     elif fault == "cohort":
         cohort = "bfcl_parity"
         lock_name = f"{cohort}.lock.json"
