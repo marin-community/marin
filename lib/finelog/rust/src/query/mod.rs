@@ -396,8 +396,46 @@ where
     })
 }
 
-/// Normalize a result for the wire: every field nullable, and every `Utf8View`
-/// column materialized back to `Utf8`.
+fn normalize_nested_field(field: &Arc<Field>) -> Arc<Field> {
+    let data_type = normalize_data_type(field.data_type());
+    if &data_type == field.data_type() {
+        Arc::clone(field)
+    } else {
+        Arc::new(field.as_ref().clone().with_data_type(data_type))
+    }
+}
+
+fn normalize_data_type(data_type: &DataType) -> DataType {
+    match data_type {
+        DataType::Utf8View => DataType::Utf8,
+        DataType::List(field) => DataType::List(normalize_nested_field(field)),
+        DataType::ListView(field) => DataType::ListView(normalize_nested_field(field)),
+        DataType::FixedSizeList(field, size) => {
+            DataType::FixedSizeList(normalize_nested_field(field), *size)
+        }
+        DataType::LargeList(field) => DataType::LargeList(normalize_nested_field(field)),
+        DataType::LargeListView(field) => DataType::LargeListView(normalize_nested_field(field)),
+        DataType::Struct(fields) => {
+            DataType::Struct(fields.iter().map(normalize_nested_field).collect())
+        }
+        DataType::Map(field, keys_sorted) => {
+            DataType::Map(normalize_nested_field(field), *keys_sorted)
+        }
+        DataType::Dictionary(key_type, value_type) => DataType::Dictionary(
+            Box::new(normalize_data_type(key_type)),
+            Box::new(normalize_data_type(value_type)),
+        ),
+        DataType::RunEndEncoded(run_ends, values) => DataType::RunEndEncoded(
+            normalize_nested_field(run_ends),
+            normalize_nested_field(values),
+        ),
+        _ => data_type.clone(),
+    }
+}
+
+/// Normalize a result for the wire: every top-level field nullable, and every
+/// `Utf8View` (including nested inside `List`, `Struct`, `Map`, etc.)
+/// materialized back to `Utf8`.
 ///
 /// DuckDB returns ALL result columns as nullable, while
 /// DataFusion propagates source non-nullability (e.g. the store-form `seq`
@@ -409,8 +447,11 @@ where
 ///
 /// The scan reads string columns as `Utf8View` (see
 /// [`crate::query::provider::view_typed_schema`]), which is an in-memory layout
-/// clients do not need to know about. Converting here — after `LIMIT` and after
-/// any aggregation — costs the result's size rather than the scan's.
+/// clients do not need to know about. Aggregates and constructors such as
+/// `array_agg(col)` or `named_struct(...)` wrap `Utf8View` inside nested types;
+/// converting recursively here — after `LIMIT` and after any aggregation —
+/// costs the result's size rather than the scan's and keeps `Utf8View` off the
+/// Arrow IPC wire.
 fn normalize_result(
     schema: &SchemaRef,
     batches: Vec<RecordBatch>,
@@ -419,11 +460,11 @@ fn normalize_result(
         .fields()
         .iter()
         .map(|f| {
-            let f = f.as_ref().clone().with_nullable(true);
-            match f.data_type() {
-                DataType::Utf8View => f.with_data_type(DataType::Utf8),
-                _ => f,
-            }
+            let data_type = normalize_data_type(f.data_type());
+            f.as_ref()
+                .clone()
+                .with_nullable(true)
+                .with_data_type(data_type)
         })
         .collect();
     let normalized: SchemaRef = Arc::new(ArrowSchema::new_with_metadata(
@@ -436,9 +477,12 @@ fn normalize_result(
             .columns()
             .iter()
             .zip(normalized.fields())
-            .map(|(c, f)| match (c.data_type(), f.data_type()) {
-                (DataType::Utf8View, DataType::Utf8) => cast(c, &DataType::Utf8),
-                _ => Ok(Arc::clone(c)),
+            .map(|(c, f)| {
+                if c.data_type() == f.data_type() {
+                    Ok(Arc::clone(c))
+                } else {
+                    cast(c, f.data_type())
+                }
             })
             .collect::<Result<Vec<_>, _>>()?;
         out.push(RecordBatch::try_new(Arc::clone(&normalized), columns)?);
@@ -1063,6 +1107,221 @@ mod tests {
             batches[0].schema().field(0).data_type(),
             &datafusion::arrow::datatypes::DataType::Utf8
         );
+    }
+
+    fn contains_utf8_view(data_type: &DataType) -> bool {
+        match data_type {
+            DataType::Utf8View => true,
+            DataType::List(field)
+            | DataType::ListView(field)
+            | DataType::FixedSizeList(field, _)
+            | DataType::LargeList(field)
+            | DataType::LargeListView(field)
+            | DataType::Map(field, _) => contains_utf8_view(field.data_type()),
+            DataType::Struct(fields) => fields
+                .iter()
+                .any(|field| contains_utf8_view(field.data_type())),
+            DataType::Dictionary(key, value) => {
+                contains_utf8_view(key) || contains_utf8_view(value)
+            }
+            DataType::RunEndEncoded(run_ends, values) => {
+                contains_utf8_view(run_ends.data_type()) || contains_utf8_view(values.data_type())
+            }
+            DataType::Union(fields, _) => fields
+                .iter()
+                .any(|(_, field)| contains_utf8_view(field.data_type())),
+            _ => false,
+        }
+    }
+
+    #[tokio::test]
+    async fn query_normalizes_nested_utf8view_columns_on_ipc_wire() {
+        // Scanned Utf8 columns enter DataFusion as Utf8View; aggregates and
+        // nested constructors (`array_agg`, `named_struct`, `map`, fixed/large
+        // list casts) wrap Utf8View inside composite types that older Arrow IPC
+        // readers (such as the dashboard's apache-arrow JS client) reject with
+        // `Unrecognized type: "undefined" (24)`.
+        use crate::query::provider::NamespaceProvider;
+        use crate::store::segment::{discover_segments, write_segment_to_dir};
+        use datafusion::arrow::array::{
+            AsArray, FixedSizeListArray, LargeListArray, ListArray, MapArray, StringArray,
+            StructArray,
+        };
+        use datafusion::arrow::compute::concat_batches;
+        use datafusion::arrow::ipc::reader::StreamReader;
+
+        let dir = unique_dir("nested_utf8view");
+        let schema: SchemaRef = Arc::new(ArrowSchema::new(vec![
+            Field::new("seq", DataType::Int64, false),
+            Field::new("job_id", DataType::Utf8, false),
+            Field::new("tags", DataType::Utf8, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Int64Array::from(vec![1, 2, 3, 4])),
+                Arc::new(StringArray::from(vec!["job-b", "job-a", "job-c", "job-d"])),
+                Arc::new(StringArray::from(vec![
+                    Some(r#"{"gh_issue":"101"}"#),
+                    Some(r#"{"gh_issue":"101"}"#),
+                    Some(r#"{"gh_issue":"202"}"#),
+                    None,
+                ])),
+            ],
+        )
+        .unwrap();
+        write_segment_to_dir(&dir, 1, 1, &batch).unwrap();
+        let paths: Vec<String> = discover_segments(&dir)
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+
+        let sql = r#"
+            SELECT
+                array_agg(job_id ORDER BY job_id) AS jobs,
+                arrow_cast(array_agg(job_id ORDER BY job_id), 'LargeList(Utf8View)') AS large_jobs,
+                arrow_cast([min(job_id), max(job_id)], 'FixedSizeList(2, Utf8View)') AS bounds,
+                named_struct(
+                    'first_job', min(job_id),
+                    'jobs', array_agg(job_id ORDER BY job_id)
+                ) AS detail,
+                map([min(job_id)], [max(job_id)]) AS span_map,
+                json_get(tags, 'gh_issue') AS gh_issue
+            FROM "iris.controller_db__job_config"
+            WHERE tags IS NOT NULL
+            GROUP BY gh_issue
+            ORDER BY gh_issue
+        "#;
+
+        let provider =
+            NamespaceProvider::build_with_local_artifacts(Arc::clone(&schema), &paths).unwrap();
+        let ctx = make_ctx();
+        let result = run_query_over(
+            &ctx,
+            vec![RegisteredProvider {
+                name: "iris.controller_db__job_config".to_string(),
+                provider,
+            }],
+            sql,
+        )
+        .await
+        .unwrap();
+
+        for field in result.schema.fields() {
+            assert!(
+                !contains_utf8_view(field.data_type()),
+                "field {} leaked Utf8View: {:?}",
+                field.name(),
+                field.data_type()
+            );
+        }
+
+        let wire = encode_ipc(&result.schema, &result.batches).unwrap();
+        let reader = StreamReader::try_new(std::io::Cursor::new(&wire), None).unwrap();
+        let wire_schema = reader.schema();
+        for field in wire_schema.fields() {
+            assert!(
+                !contains_utf8_view(field.data_type()),
+                "wire field {} leaked Utf8View: {:?}",
+                field.name(),
+                field.data_type()
+            );
+        }
+        let wire_batches: Vec<RecordBatch> = reader.map(|b| b.unwrap()).collect();
+        let decoded = concat_batches(&wire_schema, &wire_batches).unwrap();
+        assert_eq!(decoded.num_rows(), 2);
+
+        let strings_of = |values: &datafusion::arrow::array::ArrayRef| -> Vec<String> {
+            values
+                .as_string::<i32>()
+                .iter()
+                .map(|v| v.unwrap().to_string())
+                .collect()
+        };
+
+        let jobs = decoded
+            .column_by_name("jobs")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        assert_eq!(strings_of(&jobs.value(0)), vec!["job-a", "job-b"]);
+        assert_eq!(strings_of(&jobs.value(1)), vec!["job-c"]);
+
+        let large_jobs = decoded
+            .column_by_name("large_jobs")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<LargeListArray>()
+            .unwrap();
+        assert_eq!(strings_of(&large_jobs.value(0)), vec!["job-a", "job-b"]);
+
+        let bounds = decoded
+            .column_by_name("bounds")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<FixedSizeListArray>()
+            .unwrap();
+        assert_eq!(strings_of(&bounds.value(0)), vec!["job-a", "job-b"]);
+
+        let detail = decoded
+            .column_by_name("detail")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<StructArray>()
+            .unwrap();
+        assert_eq!(
+            detail
+                .column_by_name("first_job")
+                .unwrap()
+                .as_string::<i32>()
+                .value(0),
+            "job-a"
+        );
+        let detail_jobs = detail
+            .column_by_name("jobs")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        assert_eq!(strings_of(&detail_jobs.value(0)), vec!["job-a", "job-b"]);
+
+        let span_map = decoded
+            .column_by_name("span_map")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<MapArray>()
+            .unwrap();
+        assert_eq!(span_map.keys().as_string::<i32>().value(0), "job-a");
+        assert_eq!(span_map.values().as_string::<i32>().value(0), "job-b");
+
+        let gh_issue = decoded
+            .column_by_name("gh_issue")
+            .unwrap()
+            .as_string::<i32>();
+        assert_eq!(gh_issue.value(0), "101");
+        assert_eq!(gh_issue.value(1), "202");
+
+        // An empty result still emits the normalized typed-empty schema on the wire.
+        let empty_provider =
+            NamespaceProvider::build_with_local_artifacts(Arc::clone(&schema), &paths).unwrap();
+        let empty = run_query_over(
+            &ctx,
+            vec![RegisteredProvider {
+                name: "iris.controller_db__job_config".to_string(),
+                provider: empty_provider,
+            }],
+            r#"SELECT array_agg(job_id) AS jobs FROM "iris.controller_db__job_config" WHERE FALSE"#,
+        )
+        .await
+        .unwrap();
+        let empty_wire = encode_ipc(&empty.schema, &empty.batches).unwrap();
+        let empty_reader = StreamReader::try_new(std::io::Cursor::new(&empty_wire), None).unwrap();
+        assert!(!contains_utf8_view(
+            empty_reader.schema().field(0).data_type()
+        ));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]
