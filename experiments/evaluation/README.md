@@ -135,8 +135,7 @@ Agent arguments in the Harbor file override the model's agent arguments. Marin s
 endpoint, served model name, output path, local dataset path, and explicit
 `--limit`. Those values cannot be overridden in the Harbor file.
 
-Daytona runs use the Daytona eval org only: `DAYTONA_EVAL_API_KEY` from the launch
-environment, then the `DAYTONA_EVAL_API_KEY` secret in the `hai-gcp-models` GCP project.
+Daytona runs use the Daytona eval org only: the submitter's `DAYTONA_EVAL_API_KEY` file, with the `DAYTONA_EVAL_API_KEY` secret in the `hai-gcp-models` GCP project as a fallback.
 An exported `DAYTONA_API_KEY`, such as an RL or data org key, is ignored.
 
 ## Results

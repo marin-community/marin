@@ -78,7 +78,7 @@ from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.provenance import Provenance, git_output
-from rigging.secrets import SECRETS_DIR, SecretSpec, get_secret, resolve_secret_spec
+from rigging.secrets import SecretSpec, get_secret, resolve_secret_spec
 from shellbox.machine import Backend
 from zephyr.context import ZephyrContext
 
@@ -309,9 +309,7 @@ def _resolve_definitions(
             deployment = evaluation_deployment(settings.task_machine)
             backend_secrets = {DAYTONA_EVAL_API_KEY_ENV: DAYTONA_EVAL_SECRET}
             for credential in deployment.credentials():
-                secret_env[credential] = backend_secrets.get(
-                    credential, (f"file:{SECRETS_DIR}/{credential}", f"env:{credential}")
-                )
+                secret_env[credential] = backend_secrets.get(credential, (f"secret:{credential}",))
             egress_allow += deployment.egress()
             resolved.append(
                 (

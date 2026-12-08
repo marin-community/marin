@@ -579,7 +579,7 @@ def _wait_and_report_endpoint(
     multiple=True,
     type=(str, str),
     help="Deliver a named secret to the serving job as a file (NAME SOURCE), e.g. "
-    "--secret PARALLEL_API_KEY env:PARALLEL_API_KEY. Can be repeated.",
+    "--secret PARALLEL_API_KEY file:/path/to/parallel-key. Can be repeated.",
 )
 @click.option("--dry-run", is_flag=True, help="Print resources, gang placement and named ports without submitting.")
 @click.option("--wait/--no-wait", default=True, help="Wait for readiness and mint a capability URL before blocking.")

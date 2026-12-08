@@ -7,6 +7,7 @@ A secret-bearing config field is a reference (or an ordered list of them)
 rather than an inlined value, so plaintext never reaches a rendered ConfigMap or
 GCE startup-metadata (#6873). Each reference names where a secret lives:
 
+    secret:NAME  (Rigging file, then environment)
     env:NAME
     file:/abs/path
     gcp-secret://projects/<p>/secrets/<n>/versions/<v>
@@ -33,6 +34,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+NAMED_SCHEME = "secret:"
 ENV_SCHEME = "env:"
 FILE_SCHEME = "file:"
 GCP_SECRET_SCHEME = "gcp-secret://"
@@ -184,7 +186,7 @@ def as_secret_spec(spec: str | Sequence[str]) -> SecretSpec:
 
 def is_secret_reference(value: str) -> bool:
     """True if `value` begins with a known secret-source scheme."""
-    return value.startswith((ENV_SCHEME, FILE_SCHEME, GCP_SECRET_SCHEME))
+    return value.startswith(tuple(_FETCHERS))
 
 
 def _fetch_env(ref: str) -> str | None:
@@ -238,6 +240,7 @@ def _fetch_gcp_secret(ref: str) -> str | None:
 
 
 _FETCHERS: dict[str, Callable[[str], str | None]] = {
+    NAMED_SCHEME: lambda ref: get_secret(ref.removeprefix(NAMED_SCHEME)),
     ENV_SCHEME: _fetch_env,
     FILE_SCHEME: _fetch_file,
     GCP_SECRET_SCHEME: _fetch_gcp_secret,
@@ -249,15 +252,15 @@ def _fetch(ref: str) -> str | None:
         if ref.startswith(scheme):
             return fetch(ref)
     if _SCHEME_SHAPED_RE.match(ref):
-        raise SecretResolutionError("unknown secret-source scheme (expected env: / file: / gcp-secret://)")
+        raise SecretResolutionError("unknown secret-source scheme (expected secret: / env: / file: / gcp-secret://)")
     raise SecretResolutionError(
-        "not a secret reference (expected env: / file: / gcp-secret://); "
+        "not a secret reference (expected secret: / env: / file: / gcp-secret://); "
         "a bare literal secret is not permitted in config"
     )
 
 
 def _scheme_of(ref: str) -> str:
-    """The source-scheme category of a reference (``env`` / ``file`` / ``gcp-secret``).
+    """The source-scheme category of a reference.
 
     Returns one of the fixed scheme constants — a locator category, derived from
     ``_FETCHERS`` and never from the secret value or the reference body — so it is

@@ -141,12 +141,11 @@ optimizer:
 ```
 
 The detailed instructions to run the training job can be found in [Getting Started Training](../Getting-Started-Training.md).
-Here is the command to run the training job on TPU:
+On each TPU worker, provide the W&B key as `/run/rigging/secrets/WANDB_API_KEY` and the gated-model token as `/run/rigging/secrets/HF_TOKEN` before running the training command.
 
 ```bash
 gcloud compute tpus tpu-vm ssh finetune-32 --zone us-east1-d --worker=all \
---command="WANDB_API_KEY=${YOUR WANDB TOKEN HERE} \
-HUGGING_FACE_HUB_TOKEN=${YOUR HF TOKEN HERE} \
+--command="HF_TOKEN_PATH=/run/rigging/secrets/HF_TOKEN \
 bash levanter/infra/run.sh python \
 levanter/examples/alpaca/alpaca.py \
     --config_path gs://<config-yaml-file> \
@@ -184,12 +183,11 @@ lora:
   dropout: 0.0  # dropout probability for LoRA layers
 ```
 
-Here is the command to run the training job on TPU:
+Run LoRA on the workers provisioned above.
 
 ```bash
 gcloud compute tpus tpu-vm ssh finetune-32 --zone us-east1-d --worker=all \
---command="WANDB_API_KEY=${YOUR WANDB TOKEN HERE} \
-HUGGING_FACE_HUB_TOKEN=${YOUR HF TOKEN HERE} \
+--command="HF_TOKEN_PATH=/run/rigging/secrets/HF_TOKEN \
 bash levanter/infra/run.sh python \
 levanter/examples/alpaca-lora/alpaca_lora.py \
     --config_path gs://<config-yaml-file> \

@@ -21,7 +21,6 @@ the submitting machine. The job receives it as `/run/rigging/secrets/SERVICE_KEY
 iris job run --secret SERVICE_KEY file:/path/to/service-key -- python app.py
 ```
 
-To read from a local environment variable, use `env:SERVICE_KEY`.
 In Python, pass explicit credentials through `EnvironmentSpec.secrets`.
 
 ```python
@@ -85,14 +84,16 @@ its own explicit secrets, even with `INHERIT`, and no cluster credentials. See
 
 ## Source references
 
-Rigging also resolves explicit source references:
+In a configuration file, `secret:NAME` looks for the named file in the Rigging
+secrets directory, then the local environment. `file:/path` reads a specific
+file. `env:NAME` reads only the local environment. The example below uses
+Google Secret Manager when the named credential is absent.
 
 ```python
 from rigging.secrets import resolve_secret_spec
 
 credential = resolve_secret_spec((
-    "file:/private/service-key",
-    "env:SERVICE_KEY",
+    "secret:SERVICE_KEY",
     "gcp-secret://projects/example/secrets/service-key/versions/1",
 )).value
 ```
@@ -180,13 +181,10 @@ keep their original environment. No HF/W&B cloud resources or grants are needed
 unless an application chooses a cloud reference.
 
 Remove `defaults.inject_env` and any former `defaults.secrets` or worker secret
-source configuration. HF/W&B/CoreWeave credentials are forwarded from the user's client;
-pass other application credentials in the root submission. Each submitting
-client forwards its current bundle unless isolated. Operator object-storage
+source configuration. The client forwards its current application secret files unless isolated. Operator object-storage
 credentials remain in an infrastructure-only read-only mount for the controller
-and storage health agents. Tasks and their output uploaders use the submitter's
-credentials. Resume legacy jobs with personal CoreWeave keys and resubmit queued
-jobs lacking them before rollout; existing submitted values are not refreshed.
+and storage health agents. On the Marin hub, tasks and their uploaders receive temporary storage credentials
+issued for the submitting user.
 Controller auth source references remain in
 `auth.signing_key` and `auth.principal_directory`; Kubernetes deployment resolves
 them into a controller-only Secret and renders file references.

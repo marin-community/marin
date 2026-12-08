@@ -55,16 +55,18 @@ local setup, or not checked.
 6. Check Iris authentication and read-only cluster status. Use `iris login`
    only for an interactive human session; let the browser or headless login flow
    request the human's input.
-7. Check whether `WANDB_API_KEY` and `HF_TOKEN` are present without printing
-   their values. When useful, perform a read-only identity check with the
+7. Check that the secret files needed for the user's jobs (usually `WANDB_API_KEY`
+   and `HF_TOKEN`) are readable and nonempty under `RIGGING_SECRETS_DIR` or
+   `/run/rigging/secrets`. Follow the [credential setup](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
+   Report presence only. When useful, perform a read-only identity check with the
    service's CLI and confirm access to the `marin-community` W&B entity. Do not
    persist a token outside the user's chosen credential store.
-8. Check CoreWeave object-storage access only when the user needs to inspect GPU
-   job outputs. Do not treat storage credentials as proof of GPU scheduling
+8. Check short-lived CoreWeave S3 access through the Marin hub only when the
+   user needs to inspect GPU job outputs. Do not treat storage credentials as proof of GPU scheduling
    access; Iris controls compute access separately.
 
 Distinguish local configuration failures from permissions that a maintainer
-must grant. GCP project access, Iris IAP access, GitHub access, Weights & Biases,
+must grant. GCP project access, Iris hub access, GitHub access, Weights & Biases,
 Hugging Face, Pulumi operator access, and CoreWeave storage are independent.
 
 ## Smoke tests

@@ -12,11 +12,10 @@ import argparse
 import os
 import subprocess
 
+from rigging.secrets import get_secret, require_secret
+
 # Iris tracking category of the drivers: they produce synthetic task data.
 TRACKING_CATEGORY = "data-processing"
-
-SECRETS = ("CW_KEY_ID", "CW_KEY_SECRET", "GLM_API_KEY", "PARALLEL_API_KEY")
-"""Read by the driver with rigging.secrets.get_secret; PARALLEL_API_KEY is optional."""
 
 
 def main() -> None:
@@ -43,10 +42,10 @@ def main() -> None:
     endpoint = tuple(key for key in ("GLM_RELAY_JOB", "GLM_BASE_URL") if os.environ.get(key))
     if len(endpoint) != 1:
         raise ValueError("Set exactly one of GLM_RELAY_JOB and GLM_BASE_URL")
-    if missing := [key for key in SECRETS[:3] if not os.environ.get(key)]:
-        raise ValueError(f"Export {', '.join(missing)}")
-    # By reference only: Iris delivers them as secret files and records this argv in MARIN_PROVENANCE.
-    credentials = [item for key in SECRETS if os.environ.get(key) for item in ("--secret", key, f"env:{key}")]
+    require_secret("GLM_API_KEY")
+    credentials = ["--secret", "GLM_API_KEY", "secret:GLM_API_KEY"]
+    if get_secret("PARALLEL_API_KEY"):
+        credentials.extend(["--secret", "PARALLEL_API_KEY", "secret:PARALLEL_API_KEY"])
     credentials += ["-e", endpoint[0], os.environ[endpoint[0]]]
     options = {
         "target-cluster": args.target_cluster,

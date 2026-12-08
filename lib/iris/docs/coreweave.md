@@ -420,20 +420,9 @@ The cluster config carries two endpoints for the same S3-compatible store:
 
 Both domains require virtual-hosted bucket addressing. Let Iris, Rigging, or
 [`fsutil`](../../../docs/references/fsutil.md) derive it; do not build endpoint
-URLs by hand. Create a personal object-storage access key on the
-[CoreWeave console Access Keys page](https://console.coreweave.com/object-storage/access-keys)
-and export both values before submitting jobs:
-
-```bash
-export CW_KEY_ID=<key-id>
-export CW_KEY_SECRET=<key-secret>
-uv run fsutil buckets
-```
-
-The submitting client forwards these keys into the job's file-delivered secret
-bundle. Iris configures native AWS credential discovery for the task and mounts
-only its storage file into the output uploader. Missing or incomplete keys
-reject a normal CoreWeave submission before replacing an existing job.
+URLs by hand. For local access, use [temporary CoreWeave S3 credentials](../../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
+For jobs submitted through the Marin hub, the hub mints temporary keys for the submitting user. Iris configures native AWS credential discovery for the task and mounts
+only its storage file into the output uploader.
 During deployment, the operator's keys go into `iris-storage-secrets` for the
 controller and node health agents alone. Sandboxes receive only explicit secrets.
 
@@ -515,7 +504,7 @@ Credentials have separate owners and scopes:
 | Checkout-local `.marin.yaml` or explicit job environment | Nonsecret job configuration. |
 | `controller.coreweave.storage_credentials_ref` | Secret Manager version resolved by the deploy operator and projected into the infrastructure storage Secret. |
 | `iris-storage-secrets` Secret | Operator object-storage access for the controller and node health agents alone. |
-| Per-attempt Secret | Submitted and inherited application secrets, including personal CoreWeave keys. The output uploader mounts only the derived storage file. |
+| Per-attempt Secret | Submitted and inherited application secrets, plus hub-issued temporary CoreWeave keys. The output uploader mounts only the derived storage file. |
 | `iris-controller-secrets` Secret | Controller-only credentials such as the cluster signing key; task Pods do not mount it. |
 | `defaults.task_env` | Non-secret cluster defaults written into task Pod environments. |
 
@@ -530,7 +519,7 @@ environment.
 
 The Iris CLI loads `.marin.yaml` only when run from that checkout. SDK
 submissions and commands from another directory must pass checkout-local values
-explicitly; the SDK forwards exported CoreWeave credentials. The deploy path
+explicitly. The deploy path
 rejects literal secrets before writing
 `iris-cluster-config`: references remain in the ConfigMap, while resolved values
 go through the two Secrets above. See [secret delivery](secrets.md) for consumers,

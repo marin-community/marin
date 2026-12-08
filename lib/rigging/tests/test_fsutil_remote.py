@@ -51,6 +51,8 @@ def test_remote_transfer_forwards_saved_hf_token_without_putting_it_in_command(t
     assert result.exit_code == 0, result.output
     submission = json.loads(capture.read_text())
     assert submission["token"] == "saved-token"
+    assert "--cluster=marin" in submission["args"]
+    assert submission["args"][submission["args"].index("--target-cluster") + 1] == "cw-us-east-02a"
     assert all("saved-token" not in argument for argument in submission["args"])
 
 

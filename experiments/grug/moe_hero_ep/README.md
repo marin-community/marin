@@ -269,7 +269,7 @@ offline. Each periodic eval (`HERO_STEPS_PER_EVAL`) runs before that step's chec
 steps since the last checkpoint and fails again on retry. A rehearsal at a new context length should include an eval
 with `--eval-every`.
 
-Both commands below require `WANDB_API_KEY`, an authenticated GitHub CLI (`gh`),
+Both commands below require a `WANDB_API_KEY` file in your Rigging secrets directory, an authenticated GitHub CLI (`gh`),
 and a pristine checkout. Fork creation requires fetched main; subsequent launches
 use the same SHA recorded on the child, even if main advances.
 

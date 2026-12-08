@@ -68,8 +68,8 @@ Detached launches use the trainer’s rolling checkpoint window.
 The 40-H100 `train-long` preset packs samples across two Megatron context ranks. The agentic
 campaign layout splits a 102,400-token request into 20,480 packed token positions per context rank.
 
-`train-medium-tools` runs Linux tasks and image graders on Daytona sandboxes in the RL organization, so set
-`DAYTONA_RL_API_KEY`.
+`train-medium-tools` runs Linux tasks and image graders in the Daytona RL organization.
+Store its key in the `DAYTONA_RL_API_KEY` file.
 
 ### Task selection and native resume
 
@@ -210,7 +210,7 @@ The run's artifact version identifies its storage format.
 Submission without `--wait` returns 0 when accepted. A terminal invocation returns 0 for PASS
 or successful ungated completion, 1 for FAIL, 2 for INVALID, 3 for an unexpected error, failed
 coordinator or unavailable required verdict, and 4 for refusal before execution.
-Set `WANDB_API_KEY` before submission. `WANDB_ENTITY` selects the team and defaults to
+Provide the [W&B secret file](../tutorials/installation.md#credentials-for-iris-jobs) before submission. `WANDB_ENTITY` selects the team and defaults to
 `marin-community`. The `marin-rl` project uses the run-index ID as the run name and group, and the
 native attempt ID as the W&B ID.
 
@@ -445,7 +445,7 @@ The dashboards are available through the [RL Grafana dashboard](https://grafana.
 
 `train-long-checkpoint-eval` uses the pinned
 [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts).
-Set `DAYTONA_RL_API_KEY` for training and `DAYTONA_EVAL_API_KEY` for checkpoint evaluation.
+Use separate credential files for training (`DAYTONA_RL_API_KEY`) and checkpoint evaluation (`DAYTONA_EVAL_API_KEY`).
 Both phases use the same backend order. The cohorts share SkyRL's evaluation pool with EvalLite.
 Daytona builds their task environments in declarative mode, and Terminus-2 evaluates the same
 frozen policy as EvalLite.

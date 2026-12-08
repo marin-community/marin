@@ -354,11 +354,11 @@ gsutil cp my_config.yaml gs://path/to/config.yaml
 If you are using a preemptible TPU VM, or a TRC TPU VM, you should use the babysitting script to automatically restart
 your VM if it gets preempted. A detailed guide to babysitting is available in the
 [babysitting section of the TPU guide](./Getting-Started-TPU-VM.md#using-the-babysitting-script-with-a-preemptible-or-trc-tpu-vm).
-Here is the upshot:
+Provision `/run/rigging/secrets/WANDB_API_KEY` on each worker for online tracking.
 
 ```bash
 infra/babysit-tpu-vm my-tpu -z us-east1-d -t v3-128 -- \
-    WANDB_API_KEY=... levanter/infra/run.sh python levanter/src/levanter/main/train_lm.py --config_path gs://path/to/config.yaml
+    levanter/infra/run.sh python levanter/src/levanter/main/train_lm.py --config_path gs://path/to/config.yaml
 ```
 
 #### Spin up and manual launch
@@ -370,16 +370,17 @@ Here's what that looks like:
 bash infra/spin-up-tpu-vm.sh my-tpu -z us-east1-d -t v3-128
 ```
 
-This will spin up a TPU VM instance and install Levanter on it. You can then run a command like so:
+For `launch.py`, provision named credential files in each worker's persistent Docker volume
+as described in [TPU VM configuration](./Getting-Started-TPU-VM.md#configuration). Configure their paths:
 
 
 ```
 cat > .config <<EOF
 env:
-    WANDB_API_KEY:
+    RIGGING_SECRETS_DIR: /home/levanter/job-secrets
+    HF_TOKEN_PATH: /home/levanter/job-secrets/HF_TOKEN
     WANDB_ENTITY:
     WANDB_PROJECT:
-    HF_TOKEN:
     TPU_STDERR_LOG_LEVEL: 2
     TPU_MIN_LOG_LEVEL: 2
     LIBTPU_INIT_ARGS: <extra args to libtpu>

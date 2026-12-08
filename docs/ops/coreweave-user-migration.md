@@ -18,11 +18,11 @@ uv run iris --cluster=marin login
 uv run iris --cluster=marin cluster status
 ```
 
-For unattended callers (CI, agents, Loom), skip `iris login` and provide a Cloudflare Access service token in `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` (via environment variables or `/run/rigging/secrets`).
+For unattended callers (CI, agents, Loom), skip `iris login` and supply `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` to the submitting client through its service credential store. Keep them outside the directory of application secrets that Iris forwards to jobs.
 
 ## 2. Remove static `CW_KEY_ID` and `CW_KEY_SECRET`
 
-Delete static `CW_KEY_ID` and `CW_KEY_SECRET` exports from `~/.zshrc`, `~/.bashrc`, `.marin.yaml`, and `-e` or `--secret` job flags.
+Remove static `CW_KEY_ID` and `CW_KEY_SECRET` from shell startup files, the job secrets directory, `.marin.yaml`, and job flags.
 
 On every non-sandbox job submitted to `marin`, `iris-hub` strips caller-supplied `CW_KEY_ID` and `CW_KEY_SECRET` and mints temporary 12-hour CoreWeave S3 credentials through OpenBao OIDC and CoreWeave Workload Identity Federation (WIF). Task pods receive:
 
@@ -43,14 +43,21 @@ Sandbox jobs (`--container-profile sandbox`) receive no auto-minted storage cred
 
 Mint short-lived CoreWeave S3 credentials through `iris auth cw-s3-creds` (`lib/iris/src/iris/cli/auth.py`). The command prints standard AWS `credential_process` JSON (`Version`, `AccessKeyId`, `SecretAccessKey`, `Expiration`) to stdout and logs CLI status to stderr. Pass `--duration <seconds>` to set the lifetime (`0` uses the controller broker default of 43200s / 12h).
 
-Export temporary keys into your current shell for `fsutil` or local Python scripts:
+For local `fsutil` or Python commands, write the short-lived pair to a private AWS
+credentials file outside your job secrets directory. This example removes it on exit.
 
 ```bash
-eval "$(
+(
+  set -e -o pipefail
+  AWS_SHARED_CREDENTIALS_FILE=$(mktemp "${TMPDIR:-/tmp}/marin-cw.XXXXXXXX")
+  export AWS_SHARED_CREDENTIALS_FILE AWS_PROFILE=coreweave
+  trap 'rm -f "$AWS_SHARED_CREDENTIALS_FILE"' EXIT
   uv run iris --cluster=marin auth cw-s3-creds --duration 3600 \
-    | jq -r '"export CW_KEY_ID=\(.AccessKeyId | @sh)\nexport CW_KEY_SECRET=\(.SecretAccessKey | @sh)"'
-)"
-uv run fsutil ls s3://marin-us-east-02a/
+    | jq -er '"[coreweave]", "aws_access_key_id=\(.AccessKeyId)", "aws_secret_access_key=\(.SecretAccessKey)",
+        (select(.SessionToken) | "aws_session_token=\(.SessionToken)")' \
+    > "$AWS_SHARED_CREDENTIALS_FILE"
+  uv run fsutil ls s3://marin-us-east-02a/
+)
 ```
 
 For the `aws` CLI or boto3, configure `credential_process` in `~/.aws/config`:
