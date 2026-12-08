@@ -24,7 +24,7 @@ from rigging.timing import Duration, Timestamp
 
 from iris.cluster.composer import make_backend
 from iris.cluster.config import IrisClusterConfig, load_config, resolve_config_secrets, resolve_principal_references
-from iris.cluster.controller.auth import create_controller_auth, require_persistent_signing_key
+from iris.cluster.controller.auth import create_controller_auth, finelog_token_provider, require_persistent_signing_key
 from iris.cluster.controller.budget import reconcile_user_budget_tiers
 from iris.cluster.controller.checkpoint import (
     download_checkpoint_to_local,
@@ -242,11 +242,16 @@ def run_controller_serve(
         cluster_name=cluster_config.name,
         signing_key_pem=signing_key_pem,
     )
+    log_token_provider = (
+        finelog_token_provider(auth.jwt_manager, cluster_name=cluster_config.name)
+        if auth.jwt_manager is not None
+        else None
+    )
     log_stack = build_log_stack(
         log_service_address=log_service_address,
         local_log_dir=local_state_dir / "log-server",
         host=host,
-        worker_token_provider=auth.worker_token_provider,
+        worker_token_provider=log_token_provider,
     )
     if checkpoint_interval is None:
         checkpoint_interval = HOURLY_CHECKPOINT_SECONDS

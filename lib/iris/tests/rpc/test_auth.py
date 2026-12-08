@@ -93,6 +93,29 @@ def test_authorize_method_denies_non_federation_rpcs_for_a_peer(method):
     assert exc.value.code == Code.PERMISSION_DENIED
 
 
+@pytest.mark.parametrize("role", ["admin", "user", "task"])
+def test_authorize_method_allows_mint_storage_credentials_for_permitted_roles(role):
+    # Permitted roles may request short-lived storage credentials.
+    authorize_method(VerifiedIdentity("alice@openathena.ai", role), "MintStorageCredentials")
+
+
+@pytest.mark.parametrize(
+    ("role", "audience"),
+    [
+        ("worker", None),
+        ("endpoint", "/serve/foo"),
+        ("endpoint", None),
+        (DASHBOARD_ROLE, None),
+        (FEDERATION_PEER_ROLE, None),
+        ("user", "/serve/foo"),
+    ],
+)
+def test_authorize_method_denies_mint_storage_credentials_for_restricted_roles(role, audience):
+    with pytest.raises(ConnectError) as exc:
+        authorize_method(VerifiedIdentity("caller", role, audience=audience), "MintStorageCredentials")
+    assert exc.value.code == Code.PERMISSION_DENIED
+
+
 # ---------------------------------------------------------------------------
 # JwtTokenManager (replaces DbTokenVerifier)
 # ---------------------------------------------------------------------------
