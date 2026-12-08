@@ -15,12 +15,14 @@ EvalDash.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from itertools import batched
 
 import sqlalchemy
+from evalrecords.policy_release import PolicyRelease, ReleaseAdmission
 from evalrecords.records import EvalRunRecord
 from evalrecords.repeat_aggregates import normalize_repeat_record
 from sqlalchemy import (
@@ -167,6 +169,24 @@ catalog_state = Table(
     CheckConstraint("singleton", name="eval_catalog_state_singleton"),
 )
 
+policy_releases = Table(
+    "policy_releases",
+    metadata,
+    Column("version", Text, primary_key=True),
+    Column("manifest", json_type, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+policy_releases_state = Table(
+    "policy_releases_state",
+    metadata,
+    Column("singleton", Boolean, primary_key=True),
+    Column("last_probe_at", DateTime(timezone=True)),
+    Column("last_success_at", DateTime(timezone=True)),
+    Column("error", Text),
+    CheckConstraint("singleton", name="policy_releases_state_singleton"),
+)
+
 
 @dataclass(frozen=True)
 class SourceState:
@@ -217,12 +237,22 @@ class PrefixStatus:
 
 
 @dataclass(frozen=True)
+class ReleasesStatus:
+    """Persisted probe health for released policy manifests."""
+
+    last_probe_at: datetime | None
+    last_success_at: datetime | None
+    error: str | None
+
+
+@dataclass(frozen=True)
 class CatalogSnapshot:
     """One committed generation of canonical serving records."""
 
     records: list[EvalRunRecord]
     generation: int
     updated_at: datetime
+    admission: ReleaseAdmission
 
 
 @dataclass(frozen=True)
@@ -402,10 +432,13 @@ def fetch_snapshot(engine: Engine) -> CatalogSnapshot:
         state_stmt = sqlalchemy.select(catalog_state.c.generation, catalog_state.c.updated_at)
         generation, updated_at = conn.execute(state_stmt).one()
         rows = conn.execute(sqlalchemy.select(catalog_runs.c.record).order_by(catalog_runs.c.created_at)).scalars().all()
+        release_rows = conn.execute(sqlalchemy.select(policy_releases.c.version, policy_releases.c.manifest)).all()
+    releases = {version: PolicyRelease.model_validate(manifest) for version, manifest in release_rows}
     return CatalogSnapshot(
         records=[EvalRunRecord.model_validate(row) for row in rows],
         generation=generation,
         updated_at=updated_at,
+        admission=ReleaseAdmission(releases=releases),
     )
 
 
@@ -434,6 +467,88 @@ def source_states(engine: Engine, prefix: str) -> dict[str, SourceState]:
         )
         for row in rows
     }
+
+
+def store_releases(engine: Engine, releases: Mapping[str, PolicyRelease], *, probed_at: datetime | None = None) -> bool:
+    """Sync released policy manifests, returning True if stored releases changed and generation incremented."""
+    desired = {version: release.model_dump(mode="json") for version, release in releases.items()}
+    now = _utc(probed_at or datetime.now(UTC))
+    with engine.begin() as conn:
+        _lock_catalog(conn)
+        previous_success = conn.execute(
+            sqlalchemy.select(policy_releases_state.c.last_success_at).where(policy_releases_state.c.singleton.is_(True))
+        ).scalar_one_or_none()
+        if previous_success is not None and _utc(previous_success) >= now:
+            return False
+        _upsert(
+            conn,
+            policy_releases_state,
+            [{"singleton": True, "last_probe_at": now, "last_success_at": now, "error": None}],
+            "singleton",
+        )
+        existing = dict(conn.execute(sqlalchemy.select(policy_releases.c.version, policy_releases.c.manifest)).all())
+        if existing == desired:
+            return False
+        removed = sorted(set(existing) - set(desired))
+        if removed:
+            conn.execute(policy_releases.delete().where(policy_releases.c.version.in_(removed)))
+        changed = [
+            {"version": version, "manifest": payload, "updated_at": now}
+            for version, payload in sorted(desired.items())
+            if existing.get(version) != payload
+        ]
+        if changed:
+            _upsert(conn, policy_releases, changed, "version")
+        conn.execute(
+            catalog_state.update()
+            .where(catalog_state.c.singleton.is_(True))
+            .values(generation=catalog_state.c.generation + 1, updated_at=sqlalchemy.func.now())
+        )
+    return True
+
+
+def mark_releases_failed(engine: Engine, probed_at: datetime, error: str) -> None:
+    """Record a failed policy-releases probe without disturbing committed manifests."""
+    probe = _utc(probed_at)
+    with engine.begin() as conn:
+        _lock_catalog(conn)
+        row = conn.execute(
+            sqlalchemy.select(
+                policy_releases_state.c.last_probe_at,
+                policy_releases_state.c.last_success_at,
+            ).where(policy_releases_state.c.singleton.is_(True))
+        ).one_or_none()
+        previous_probe = _utc(row.last_probe_at) if row is not None and row.last_probe_at is not None else None
+        previous_success = _utc(row.last_success_at) if row is not None and row.last_success_at is not None else None
+        if (previous_success is not None and previous_success >= probe) or (
+            previous_probe is not None and previous_probe >= probe
+        ):
+            return
+        _upsert(
+            conn,
+            policy_releases_state,
+            [{"singleton": True, "last_probe_at": probe, "last_success_at": previous_success, "error": error}],
+            "singleton",
+        )
+
+
+def releases_status(engine: Engine) -> ReleasesStatus:
+    """Return the persisted probe timestamps and error for policy-release ingestion."""
+    with engine.begin() as conn:
+        row = conn.execute(
+            sqlalchemy.select(
+                policy_releases_state.c.last_probe_at,
+                policy_releases_state.c.last_success_at,
+                policy_releases_state.c.error,
+            ).where(policy_releases_state.c.singleton.is_(True))
+        ).one_or_none()
+    if row is None:
+        return ReleasesStatus(last_probe_at=None, last_success_at=None, error=None)
+    return ReleasesStatus(
+        last_probe_at=row.last_probe_at,
+        last_success_at=row.last_success_at,
+        error=row.error,
+    )
 
 
 def catalog_generation(engine: Engine) -> int:
