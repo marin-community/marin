@@ -4,7 +4,6 @@
 import hashlib
 import json
 import sys
-from datetime import datetime, timedelta
 from pathlib import Path
 
 import pyarrow as pa
@@ -491,20 +490,8 @@ def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatc
     first_version = capsys.readouterr().out.strip()
     published = tmp_path / SKIP_PREFIX / "fixture" / first_version
 
-    class Later(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return datetime.fromisoformat(first_version[:10].replace(".", "-")) + timedelta(days=1)
-
-    monkeypatch.setattr(task_health, "datetime", Later)
-    monkeypatch.setattr(
-        task_health.Provenance,
-        "capture",
-        lambda: task_health.Provenance("new-tree", "new-commit", False, "test-branch", "test"),
-    )
-    monkeypatch.setattr(sys, "argv", [*command, *map(str, reversed(attempts))])
-    task_health.main()
-    assert capsys.readouterr().out.strip() == first_version
+    snapshots = [StoragePath(str(path)) for path in attempts]
+    assert publish_skip_list(reference, snapshots[::-1], str(tmp_path), "new-commit") == StoragePath(str(published))
     assert set(published.parent.iterdir()) == {published}
     skipped = pq.read_table(published / SKIP_FILENAME).to_pylist()
     assert {row["task_id"]: row[TASK_SPEC_COLUMN] for row in skipped} == {

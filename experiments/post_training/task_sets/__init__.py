@@ -13,23 +13,21 @@ TASK_SETS_DIRECTORY = Path(__file__).parent
 COHORT_SIZE = 30
 
 
-class SourcePin(BaseModel):
+class _LockModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+
+class SourcePin(_LockModel):
     root: str
     source_key: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-class BuildRows(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
+class BuildRows(_LockModel):
     train: NonNegativeInt
     skipped: NonNegativeInt
 
 
-class BuildInputs(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
+class BuildInputs(_LockModel):
     sources: dict[str, SourcePin]
     held_out: dict[str, str]
     skip_lists: tuple[str, ...]
@@ -39,10 +37,8 @@ class TaskSetBuild(BuildInputs):
     rows: BuildRows
 
 
-class TaskSetLock(BaseModel):
+class TaskSetLock(_LockModel):
     """The selection version and its build inputs, when available."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     version: str = Field(pattern=CALVER_RE.pattern)
     build: TaskSetBuild | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -82,10 +78,8 @@ def task_set_ref(name: str) -> str:
     return f"{name}@{lock.version}"
 
 
-class HarborCohort(BaseModel):
+class HarborCohort(_LockModel):
     """The fixed package membership of one checkpoint cohort."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal["harbor_cohort"]
     packages: tuple[str, ...] = Field(min_length=COHORT_SIZE, max_length=COHORT_SIZE)

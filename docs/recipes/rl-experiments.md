@@ -154,22 +154,18 @@ The agentic preset's graph writes an `attempts.json` receipt with the snapshot's
 The extractor snapshots the run's full attempt store, including trial records from earlier retries
 at that location. The key identifies the run location and the stopped native attempt.
 
-From a clean commit, run `skip --selection NAME --attempts ADDRESS...`
-to publish a skip list. Repeating a publication with identical inputs returns its existing
-version. A task qualifies after two attempts with a failed setup command or verifier
-reward or result error with test output, provided the task has no graded attempt. When two distinct
-qualifying tasks share an image and setup, the list includes the other tasks in that environment.
-`--release FILE` compares repaired task content when producing this list.
-Earlier lists still apply to their stored digests. Refresh the source pin when
-the repaired task is curated.
-A bare selection name uses the version recorded in base or native attempts.
-For curriculum holdout attempts, it uses the checkout's lock. Pass
-`NAME@VERSION` to select the parent version for an older holdout. The list matches attempts against
-the base or native training rows. Curriculum holdouts preserve those task
-digests and environments. The published list stores the matching base rows. Run the
-[task-set lock command](../references/task-curation.md#define-and-lock-a-task-set)
-again to apply published skip lists after sampling. The selection summary
-records the skipped task IDs.
+Run `skip --selection NAME --attempts ADDRESS...` from a clean commit. Two failed
+setup or verifier attempts with no graded attempt qualify a task. Two qualifying
+tasks with the same image and setup include the other tasks in that environment.
+Identical inputs reuse the published version.
+
+A bare name uses the version in base or native attempts. Curriculum holdouts use the
+checkout lock. Pass `NAME@VERSION` for an older holdout's parent. Lists store the
+matching base rows. `--release FILE` compares repaired content for the current list.
+Earlier lists still apply to their stored digests. Refresh the repaired source pin and
+[lock the task set](../references/task-curation.md#define-and-lock-a-task-set)
+to apply the lists after sampling and record the skipped IDs in the summary.
+
 Released inputs also pin an attempts record. The probe selection must use the same input digest,
 and at least 90% of 50 or more distinct probed tasks must have a graded attempt.
 Run a new probe when the existing receipt identifies a schema-upgraded row

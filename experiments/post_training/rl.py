@@ -1178,11 +1178,13 @@ def command(
             raise click.UsageError(f"missing required environment variables: {', '.join(missing)}")
         provenance = _provenance(control=bool(control))
         from_launcher = get_job_info() is None
-        if tasks_name is not None and "@" not in tasks_name:
-            try:
-                tasks_name = task_set_ref(tasks_name)
-            except (FileNotFoundError, ValueError) as error:
-                raise click.BadParameter(f"{tasks_name}: {error}", param_hint="--tasks") from error
+        if tasks_name is not None:
+            task_set, separator, _ = tasks_name.partition("@")
+            if not separator:
+                try:
+                    tasks_name = task_set_ref(task_set)
+                except (FileNotFoundError, ValueError) as error:
+                    raise click.BadParameter(f"{tasks_name}: {error}", param_hint="--tasks") from error
         run = build_experiment(
             preset,
             table=table,

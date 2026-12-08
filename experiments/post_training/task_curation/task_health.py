@@ -18,6 +18,7 @@ import os
 import re
 import tomllib
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
@@ -25,7 +26,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from finestore.rl.run_records import LaunchState
 from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY, AttemptReceipt, Phase
-from marin.execution.artifact import validate_path_segment
+from marin.execution.artifact import CALVER_RE, validate_path_segment
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from marin.rl.skyrl import read_skyrl_attempt
 from marin.rl.skyrl_records import read_skyrl_launch_config
@@ -262,6 +263,24 @@ def _extract_attempts(config: dict, run: str, output: StoragePath) -> StoragePat
     return output / ATTEMPTS_FILENAME
 
 
+def published_skip_lists(root: StoragePath, *, require_manifest: bool = True) -> Iterator[tuple[StoragePath, dict]]:
+    """Return each list published under ``root`` with its manifest, oldest first."""
+    try:
+        children = sorted(root.ls(), key=lambda path: path.name)
+    except FileNotFoundError:
+        return
+    for child in children:
+        if require_manifest and not CALVER_RE.fullmatch(child.name):
+            raise ValueError(f"Invalid skip list version: {child.name}")
+        try:
+            manifest = json.loads((child / MANIFEST_FILENAME).read_text())
+        except FileNotFoundError as error:
+            if require_manifest:
+                raise ValueError(f"skip list {child.name} has no manifest.json") from error
+            continue
+        yield child, manifest
+
+
 def publish_skip_list(
     selection_ref: str,
     attempts: list[StoragePath],
@@ -270,7 +289,7 @@ def publish_skip_list(
     release: StoragePath | None = None,
 ) -> StoragePath:
     """Publish the base rows that failed in one training selection."""
-    name = selection_ref.partition("@")[0]
+    name, explicit, _ = selection_ref.partition("@")
     _validate_name(name)
     root = StoragePath(artifact_root)
     selection_root = root / SELECTION_PREFIX
@@ -288,24 +307,15 @@ def publish_skip_list(
         raise ValueError("Attempts must name one training selection")
     reference = references.pop()
     trained_name, trained_version = _name_version(reference)
-    bare_name = "@" not in selection_ref
-    native_name = f"{name}-pi-native"
-    native_holdout = trained_name.startswith(f"{native_name}-holdout-")
-    holdout = native_holdout or trained_name.startswith(f"{name}-holdout-")
-    hint = f". Pass {name}@VERSION for the training version" if bare_name else ""
-    if trained_name not in (name, native_name) and not holdout:
+    copy, holdout, _ = trained_name.removeprefix(name).partition("-holdout-")
+    hint = "" if explicit else f". Pass {name}@VERSION for the training version"
+    if not trained_name.startswith(name) or copy not in ("", "-pi-native"):
         raise ValueError(f"Attempts name a different training selection: {reference}{hint}")
-    if not bare_name:
-        version = _name_version(selection_ref)[1]
-    elif holdout:
-        version = read_lock(name).version
-    else:
-        version = trained_version
+    version = _name_version(selection_ref)[1] if explicit else read_lock(name).version if holdout else trained_version
     if not holdout and trained_version != version:
         raise ValueError(f"Attempts name a different training selection: {reference}{hint}")
     parent = selection_root / name / version / TRAIN_FILENAME
-    native = trained_name == native_name or native_holdout
-    training = selection_root / native_name / version / TRAIN_FILENAME if native else parent
+    training = selection_root / f"{name}{copy}" / version / TRAIN_FILENAME
 
     try:
         tasks = _tasks(read(training))
@@ -338,13 +348,8 @@ def publish_skip_list(
             if unique.setdefault(key, row) != row:
                 raise ValueError(f"Conflicting records for attempt {key}")
     inputs = dict(sorted(inputs.items()))
-    try:
-        published = output.ls()
-    except FileNotFoundError:
-        published = []
-    for child in sorted(published, key=str):
-        manifest_path = child / MANIFEST_FILENAME
-        if manifest_path.exists() and json.loads(manifest_path.read_text())["inputs"] == inputs:
+    for child, manifest in published_skip_lists(output, require_manifest=False):
+        if manifest["inputs"] == inputs:
             return child
     rows = unique.values()
     graded = {row["task_digest"] for row in rows if row["outcome"] == Outcome.GRADED}

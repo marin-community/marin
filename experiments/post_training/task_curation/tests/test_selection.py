@@ -56,7 +56,7 @@ from experiments.post_training.task_curation.campaign import error_chain
 from experiments.post_training.task_curation.datasets.nemo_tool_calls import sources as tool_call_sources
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
-from experiments.post_training.task_curation.driver import main
+from experiments.post_training.task_curation.driver import _write_corpus, main
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.selection import (
     AAII_CATEGORIES,
@@ -83,7 +83,7 @@ from experiments.post_training.task_curation.selection import (
 from experiments.post_training.task_curation.swe_verified_release import convert_release
 from experiments.post_training.task_curation.task_health import ATTEMPT_SCHEMA, SKIP_PREFIX, publish_skip_list
 from experiments.post_training.task_curation.tests.conversion import converted_task
-from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, read_lock
+from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, BuildRows, TaskSetBuild, TaskSetLock, read_lock
 from experiments.post_training.task_sets import lock as lock_command
 from experiments.post_training.task_sets.lock import lock_problems, lock_task_set
 
@@ -687,27 +687,8 @@ def lock_fixture(tmp_path):
     admitted_source(first, first_tasks)
     admitted_source(second, [source_task("second-a")])
     corpus = tmp_path / "corpus.json"
-    write_lock_corpus(corpus, {"first": first, "second": second})
+    _write_corpus({"first": str(first), "second": str(second)}, [], str(tmp_path / "report.json"), "admitted")
     return directory, definition, corpus, first_tasks
-
-
-def write_lock_corpus(corpus: Path, sources: dict[str, Path]) -> None:
-    corpus.write_text(
-        json.dumps(
-            {
-                "population": "admitted",
-                "inventory": [],
-                "sources": [
-                    {
-                        "source_id": name,
-                        "root": str(root),
-                        "source_key": canonical_sha256(json.loads((root / "manifest.json").read_text())),
-                    }
-                    for name, root in sources.items()
-                ],
-            }
-        )
-    )
 
 
 def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
@@ -730,55 +711,20 @@ def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
     assert (root / original.version / TRAIN_FILENAME).read_bytes() == original_train
     assert lock_problems(directory) == []
 
-
-def test_lock_refreshes_only_sources_in_partial_corpus(tmp_path, lock_fixture):
-    directory, _, corpus, _ = lock_fixture
-    options = {"directory": directory, "artifact_root": str(tmp_path / "artifacts"), "day": date(2026, 12, 8)}
-    original = lock_task_set("fixture", (str(corpus),), **options)
     target = tmp_path / "first-updated"
-    admitted_source(target, [source_task("updated")])
-    write_lock_corpus(corpus, {"first": target})
+    admitted_source(target, [source_task("updated"), source_task("other-updated")])
+    _write_corpus({"first": str(target)}, [], str(tmp_path / "report.json"), "admitted")
     updated = lock_task_set("fixture", (str(corpus),), **options)
-    assert original.build is not None and updated.build is not None
-    assert updated.version != original.version
-    assert updated.build.sources["second"] == original.build.sources["second"]
+    assert changed.build is not None and updated.build is not None
+    assert updated.version != changed.version
+    assert updated.build.sources["second"] == changed.build.sources["second"]
     assert updated.build.sources["first"].root == str(target)
-    training = tmp_path / "artifacts" / selection_module.SELECTION_PREFIX / "fixture" / updated.version / TRAIN_FILENAME
-    assert {task.id for task in read_tasks(training)} == {"updated", "second-a"}
+    training = root / updated.version / TRAIN_FILENAME
+    assert {task.id for task in read_tasks(training)} == {"updated", "other-updated", "second-a"}
 
 
-@pytest.mark.parametrize("fault", ["missing", "changed"])
-def test_lock_rejects_unpinned_sources(tmp_path, lock_fixture, fault):
-    directory, _, corpus, _ = lock_fixture
-    if fault == "changed":
-        (tmp_path / "first" / "manifest.json").write_text("{}")
-    with pytest.raises(ValueError, match=f"source first .*{fault if fault == 'changed' else 'no pin'}"):
-        lock_task_set(
-            "fixture",
-            (str(corpus),) if fault == "changed" else (),
-            directory=directory,
-            artifact_root=str(tmp_path / "artifacts"),
-            day=date(2026, 12, 8),
-        )
-    assert not (directory / "fixture.lock.json").exists()
-
-
-def test_lock_pins_evaluation_and_applies_published_skip_list(tmp_path, lock_fixture):
-    directory, definition, corpus, first_tasks = lock_fixture
-    artifacts = tmp_path / "artifacts"
-    selection_root = artifacts / selection_module.SELECTION_PREFIX
-    evaluation = selection_root / "eval-lite" / "2026.12.08.1"
-    evaluation.mkdir(parents=True)
-    (directory / "eval-lite.lock.json").write_text('{"version": "2026.12.08.1"}')
-    task_file(evaluation / FULL_VALIDATION_FILENAME, [first_tasks[0]])
-    (evaluation / "summary.json").write_text('{"full_validation_rows": 1}')
-    details = json.loads(definition.read_text())
-    details["held_out_sets"] = ["eval-lite"]
-    definition.write_text(json.dumps(details))
-    options = {"directory": directory, "artifact_root": str(artifacts), "day": date(2026, 12, 8)}
-    baseline = lock_task_set("fixture", (str(corpus),), **options)
-    baseline_train = selection_root / "fixture" / baseline.version / TRAIN_FILENAME
-    baseline_bytes = baseline_train.read_bytes()
+def publish_failed_fixture_task(tmp_path, artifacts, baseline):
+    baseline_train = artifacts / selection_module.SELECTION_PREFIX / "fixture" / baseline.version / TRAIN_FILENAME
     raw = next(
         raw for raw in pq.read_table(baseline_train)["task_spec"].to_pylist() if json.loads(raw)["id"] == "second-a"
     )
@@ -803,7 +749,32 @@ def test_lock_pins_evaluation_and_applies_published_skip_list(tmp_path, lock_fix
         ),
         attempts,
     )
-    skip = publish_skip_list(f"fixture@{baseline.version}", [StoragePath(str(attempts))], str(artifacts), "fixture")
+    return publish_skip_list(f"fixture@{baseline.version}", [StoragePath(str(attempts))], str(artifacts), "fixture")
+
+
+def write_lock_evaluation(directory: Path, definition: Path, artifacts: Path, task: TaskSpec) -> Path:
+    version = "2026.12.08.1"
+    panel = artifacts / selection_module.SELECTION_PREFIX / "eval-lite" / version
+    panel.mkdir(parents=True)
+    (directory / "eval-lite.lock.json").write_text(TaskSetLock(version=version).model_dump_json())
+    task_file(panel / FULL_VALIDATION_FILENAME, [task])
+    (panel / "summary.json").write_text('{"full_validation_rows": 1}')
+    details = json.loads(definition.read_text())
+    details["held_out_sets"] = ["eval-lite"]
+    definition.write_text(json.dumps(details))
+    return panel
+
+
+def test_lock_pins_evaluation_and_applies_published_skip_list(tmp_path, lock_fixture):
+    directory, definition, corpus, first_tasks = lock_fixture
+    artifacts = tmp_path / "artifacts"
+    selection_root = artifacts / selection_module.SELECTION_PREFIX
+    evaluation = write_lock_evaluation(directory, definition, artifacts, first_tasks[0])
+    options = {"directory": directory, "artifact_root": str(artifacts), "day": date(2026, 12, 8)}
+    baseline = lock_task_set("fixture", (str(corpus),), **options)
+    baseline_train = selection_root / "fixture" / baseline.version / TRAIN_FILENAME
+    baseline_bytes = baseline_train.read_bytes()
+    skip = publish_failed_fixture_task(tmp_path, artifacts, baseline)
     lock = lock_task_set("fixture", (), **options)
     assert lock.version != baseline.version
     assert {task.id for task in read_tasks(baseline_train)} == {first_tasks[1].id, "second-a"}
@@ -851,20 +822,8 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
     lock = directory / "fixture.lock.json"
     lock.write_text('{"version": "2026.12.08.1"}')
     assert lock_problems(directory) == ["fixture lock has no build"]
-    lock.write_text(
-        json.dumps(
-            {
-                "version": "2026.12.08.1",
-                "definition_sha256": "0" * 64,
-                "build": {
-                    "sources": {},
-                    "held_out": {},
-                    "skip_lists": [],
-                    "rows": {"train": 0, "skipped": 0},
-                },
-            }
-        )
-    )
+    build = TaskSetBuild(sources={}, held_out={}, skip_lists=(), rows=BuildRows(train=0, skipped=0))
+    lock.write_text(TaskSetLock(version="2026.12.08.1", definition_sha256="0" * 64, build=build).model_dump_json())
     definition.write_text('{"kind": "selection"}')
     assert any("family_limits" in problem for problem in lock_problems(directory))
 
@@ -873,6 +832,8 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
     ("fault", "message"),
     [
         ("missing", "has no definition"),
+        ("missing_pin", "source first has no pin"),
+        ("changed_pin", "source first changed since it was pinned"),
         ("name", "definition sets name or version"),
         ("kind", "definition must declare kind"),
         ("held_out", "held-out set eval-lite has no lock"),
@@ -892,6 +853,10 @@ def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fa
     args = ["fixture", "--corpus", str(corpus)]
     if fault == "missing":
         definition.unlink()
+    elif fault == "missing_pin":
+        args = ["fixture"]
+    elif fault == "changed_pin":
+        (tmp_path / "first" / "manifest.json").write_text("{}")
     elif fault == "name":
         definition.write_text('{"name": "fixture"}')
     elif fault == "kind":

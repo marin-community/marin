@@ -211,17 +211,13 @@ def _quick_conversion(
 
 def source_key(root: str) -> str:
     """Hash a curated source's manifest."""
-    return canonical_sha256(_source_manifest(root))
-
-
-def _source_manifest(root: str) -> dict:
-    return json.loads((StoragePath(root) / "manifest.json").read_text())
+    return canonical_sha256(json.loads((StoragePath(root) / "manifest.json").read_text()))
 
 
 def _write_corpus(roots: dict[str, str], inventory: list[SourceDeclaration], report_path: str, population: str) -> None:
     sources = []
     for identifier, root in roots.items():
-        manifest = _source_manifest(root)
+        manifest = json.loads((StoragePath(root) / "manifest.json").read_text())
         row = {
             "source_id": identifier,
             "root": root,
