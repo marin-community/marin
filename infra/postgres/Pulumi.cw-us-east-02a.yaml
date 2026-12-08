@@ -1,0 +1,19 @@
+# Stack configuration for CloudNativePG PostgreSQL on CoreWeave cw-us-east-02a.
+#
+# Initialize the stack with OpenBao's Pulumi passphrase (`secret/marin/pulumi`):
+#   export PULUMI_CONFIG_PASSPHRASE="$(bao kv get -field=passphrase secret/marin/pulumi)"
+#   pulumi -C infra/postgres stack init cw-us-east-02a --secrets-provider=passphrase
+config:
+  marin-postgres:cluster: cw-us-east-02a
+  marin-postgres:kubeContext: marin-gpu_US-EAST-02A
+  # CoreWeave CKS wipes node-local NVMe (/mnt/local) on every reboot; always use shared-vast PVCs.
+  marin-postgres:storageClass: shared-vast
+  marin-postgres:instances: "3"
+  marin-postgres:storageSize: 500Gi
+  marin-postgres:walStorageSize: 50Gi
+  # Build and digest-pin from infra/postgres/Dockerfile before first production rollout.
+  marin-postgres:postgresImage: ghcr.io/marin-community/postgres-pgvector:16
+  marin-postgres:backupDestinationPath: s3://marin-us-east-02a/postgres-backups/
+  marin-postgres:backupEndpointUrl: https://cwobject.com
+  marin-postgres:backupRetentionPolicy: 30d
+  marin-postgres:backupSchedule: "0 0 3 * * *"

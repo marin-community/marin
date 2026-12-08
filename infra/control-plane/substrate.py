@@ -28,6 +28,8 @@ FINELOG_HUB_NAMESPACE = "finelog-hub"
 LOOM_NAMESPACE = "loom"
 GRAFANA_NAMESPACE = "grafana"
 CERT_MANAGER_NAMESPACE = "cert-manager"
+POSTGRES_NAMESPACE = "postgres"
+MARINA_NAMESPACE = "marina"
 TRAEFIK_NAMESPACE = "traefik"
 KUBE_SYSTEM_NAMESPACE = "kube-system"
 
@@ -37,6 +39,8 @@ CONTROL_PLANE_NAMESPACES: tuple[str, ...] = (
     FINELOG_HUB_NAMESPACE,
     LOOM_NAMESPACE,
     GRAFANA_NAMESPACE,
+    POSTGRES_NAMESPACE,
+    MARINA_NAMESPACE,
 )
 
 OPENBAO_API_PORT = 8200
@@ -45,9 +49,13 @@ IRIS_HUB_PORT = 10000
 FINELOG_HUB_PORT = 10001
 LOOM_PORT = 7878
 GRAFANA_PORT = 8080
+MARINA_PORT = 8080
+POSTGRES_PORT = 5432
+CNPG_WEBHOOK_PORT = 9443
 ACME_HTTP01_SOLVER_PORT = 8089
 DNS_PORT = 53
 HTTPS_PORT = 443
+K8S_API_PORT = 6443
 
 # Blocked private / link-local CIDRs for Loom egress so compromised agent sessions
 # cannot reach the Kubernetes API server, node metadata endpoints, or Iris task pods.
@@ -213,6 +221,183 @@ def _acme_http01_solver_policy(namespace: str) -> dict[str, Any]:
     }
 
 
+def _postgres_network_policies() -> list[dict[str, Any]]:
+    return [
+        _default_deny_policy(POSTGRES_NAMESPACE, policy_types=["Ingress", "Egress"]),
+        {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {
+                "name": "postgres-allow-ingress",
+                "namespace": POSTGRES_NAMESPACE,
+                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            },
+            "spec": {
+                "podSelector": {},
+                "policyTypes": ["Ingress"],
+                "ingress": [
+                    {
+                        "from": [{"podSelector": {}}],
+                    },
+                    {
+                        "from": [
+                            _namespace_peer(MARINA_NAMESPACE),
+                            _namespace_peer(GRAFANA_NAMESPACE),
+                            _namespace_peer(LOOM_NAMESPACE),
+                            _namespace_peer(POSTGRES_NAMESPACE),
+                        ],
+                        "ports": [{"protocol": "TCP", "port": POSTGRES_PORT}],
+                    },
+                ],
+            },
+        },
+        {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {
+                "name": "postgres-allow-cnpg-webhook",
+                "namespace": POSTGRES_NAMESPACE,
+                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            },
+            "spec": {
+                "podSelector": {
+                    "matchLabels": {
+                        "app.kubernetes.io/name": "cloudnative-pg",
+                    }
+                },
+                "policyTypes": ["Ingress"],
+                "ingress": [
+                    {
+                        "ports": [{"protocol": "TCP", "port": CNPG_WEBHOOK_PORT}],
+                    }
+                ],
+            },
+        },
+        {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {
+                "name": "postgres-allow-egress",
+                "namespace": POSTGRES_NAMESPACE,
+                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            },
+            "spec": {
+                "podSelector": {},
+                "policyTypes": ["Egress"],
+                "egress": [
+                    {
+                        "to": [{"podSelector": {}}],
+                    },
+                    {
+                        "to": [_namespace_peer(KUBE_SYSTEM_NAMESPACE)],
+                        "ports": [
+                            {"protocol": "UDP", "port": DNS_PORT},
+                            {"protocol": "TCP", "port": DNS_PORT},
+                        ],
+                    },
+                    {
+                        "ports": [{"protocol": "TCP", "port": K8S_API_PORT}],
+                    },
+                    {
+                        "to": [_namespace_peer(OPENBAO_NAMESPACE)],
+                        "ports": [{"protocol": "TCP", "port": OPENBAO_API_PORT}],
+                    },
+                    {
+                        "to": [
+                            {
+                                "ipBlock": {
+                                    "cidr": "0.0.0.0/0",
+                                    "except": list(LOOM_BLOCKED_EGRESS_CIDRS),
+                                }
+                            }
+                        ],
+                        "ports": [{"protocol": "TCP", "port": HTTPS_PORT}],
+                    },
+                ],
+            },
+        },
+    ]
+
+
+def _marina_network_policies() -> list[dict[str, Any]]:
+    return [
+        _default_deny_policy(MARINA_NAMESPACE, policy_types=["Ingress", "Egress"]),
+        _acme_http01_solver_policy(MARINA_NAMESPACE),
+        {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {
+                "name": "marina-allow-ingress",
+                "namespace": MARINA_NAMESPACE,
+                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            },
+            "spec": {
+                "podSelector": {},
+                "policyTypes": ["Ingress"],
+                "ingress": [
+                    {
+                        "from": [
+                            _namespace_peer(TRAEFIK_NAMESPACE),
+                            _namespace_peer(LOOM_NAMESPACE),
+                            _namespace_peer(IRIS_HUB_NAMESPACE),
+                        ],
+                        "ports": [{"protocol": "TCP", "port": MARINA_PORT}],
+                    }
+                ],
+            },
+        },
+        {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {
+                "name": "marina-allow-egress",
+                "namespace": MARINA_NAMESPACE,
+                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            },
+            "spec": {
+                "podSelector": {},
+                "policyTypes": ["Egress"],
+                "egress": [
+                    {
+                        "to": [_namespace_peer(KUBE_SYSTEM_NAMESPACE)],
+                        "ports": [
+                            {"protocol": "UDP", "port": DNS_PORT},
+                            {"protocol": "TCP", "port": DNS_PORT},
+                        ],
+                    },
+                    {
+                        "to": [_namespace_peer(POSTGRES_NAMESPACE)],
+                        "ports": [{"protocol": "TCP", "port": POSTGRES_PORT}],
+                    },
+                    {
+                        "to": [_namespace_peer(OPENBAO_NAMESPACE)],
+                        "ports": [{"protocol": "TCP", "port": OPENBAO_API_PORT}],
+                    },
+                    {
+                        "to": [_namespace_peer(IRIS_HUB_NAMESPACE)],
+                        "ports": [{"protocol": "TCP", "port": IRIS_HUB_PORT}],
+                    },
+                    {
+                        "to": [_namespace_peer(FINELOG_HUB_NAMESPACE)],
+                        "ports": [{"protocol": "TCP", "port": FINELOG_HUB_PORT}],
+                    },
+                    {
+                        "to": [
+                            {
+                                "ipBlock": {
+                                    "cidr": "0.0.0.0/0",
+                                    "except": list(LOOM_BLOCKED_EGRESS_CIDRS),
+                                }
+                            }
+                        ],
+                        "ports": [{"protocol": "TCP", "port": HTTPS_PORT}],
+                    },
+                ],
+            },
+        },
+    ]
+
+
 def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[str, list[dict[str, Any]]]:
     """Build strict NetworkPolicy manifests keyed by control-plane namespace.
 
@@ -220,14 +405,25 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
     allow rules:
     - `openbao`: port 8200 only from control-plane callers, `cert-manager`, and `traefik`;
       port 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is never permitted.
-    - `iris-hub`: controller port 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
-    - `finelog-hub`: port 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
+    - `iris-hub`: controller port 10000 only from `traefik`, `loom`, `iris-hub`, `grafana`,
+      and `marina`.
+    - `finelog-hub`: port 10001 only from `traefik`, `iris-hub`, `finelog-hub`, `grafana`,
+      and `marina`.
     - `grafana`: ingress port 8080 only from `traefik`; egress allows DNS (53 to `kube-system`),
-      `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`, and public HTTPS (443 excluding
-      RFC1918 and link-local ranges).
+      `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`, `postgres:5432`, and public HTTPS
+      (443 excluding RFC1918 and link-local ranges).
     - `loom`: ingress on `loom_port` only from `traefik`; egress allows DNS (53 to
       `kube-system`), public internet (`0.0.0.0/0` excluding RFC1918 and link-local),
-      `openbao:8200`, and `iris-hub:10000` — blocking K8s API server and `iris` pods.
+      `openbao:8200`, `iris-hub:10000`, and `postgres:5432` — blocking K8s API server and
+      `iris` pods.
+    - `postgres`: internal-only (no public Ingress); ingress allows intra-namespace traffic,
+      TCP 5432 from `marina`, `grafana`, `loom`, and `postgres`, and TCP 9443 to CNPG operator
+      admission webhooks; egress allows self, DNS, TCP 6443 (unscoped by CIDR so pods can reach
+      the cluster's Kubernetes API endpoints), `openbao:8200`, and public HTTPS (443 excluding
+      RFC1918 and link-local) for Barman S3 backups.
+    - `marina`: ingress port 8080 from `traefik`, `loom`, and `iris-hub` plus ACME HTTP-01
+      solver; egress allows DNS, `postgres:5432`, `openbao:8200`, `iris-hub:10000`,
+      `finelog-hub:10001`, and public HTTPS (443 excluding RFC1918 and link-local).
     """
     openbao_policies = [
         _default_deny_policy(OPENBAO_NAMESPACE, policy_types=["Ingress"]),
@@ -251,6 +447,8 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                             _namespace_peer(LOOM_NAMESPACE),
                             _namespace_peer(GRAFANA_NAMESPACE),
                             _namespace_peer(CERT_MANAGER_NAMESPACE),
+                            _namespace_peer(POSTGRES_NAMESPACE),
+                            _namespace_peer(MARINA_NAMESPACE),
                             _namespace_peer(TRAEFIK_NAMESPACE),
                             _namespace_peer(OPENBAO_NAMESPACE),
                         ],
@@ -286,6 +484,7 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                             _namespace_peer(LOOM_NAMESPACE),
                             _namespace_peer(IRIS_HUB_NAMESPACE),
                             _namespace_peer(GRAFANA_NAMESPACE),
+                            _namespace_peer(MARINA_NAMESPACE),
                         ],
                         "ports": [{"protocol": "TCP", "port": IRIS_HUB_PORT}],
                     }
@@ -315,6 +514,7 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                             _namespace_peer(IRIS_HUB_NAMESPACE),
                             _namespace_peer(FINELOG_HUB_NAMESPACE),
                             _namespace_peer(GRAFANA_NAMESPACE),
+                            _namespace_peer(MARINA_NAMESPACE),
                         ],
                         "ports": [{"protocol": "TCP", "port": FINELOG_HUB_PORT}],
                     }
@@ -368,6 +568,10 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                     {
                         "to": [_namespace_peer(IRIS_HUB_NAMESPACE)],
                         "ports": [{"protocol": "TCP", "port": IRIS_HUB_PORT}],
+                    },
+                    {
+                        "to": [_namespace_peer(POSTGRES_NAMESPACE)],
+                        "ports": [{"protocol": "TCP", "port": POSTGRES_PORT}],
                     },
                 ],
             },
@@ -428,6 +632,10 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                         "ports": [{"protocol": "TCP", "port": FINELOG_HUB_PORT}],
                     },
                     {
+                        "to": [_namespace_peer(POSTGRES_NAMESPACE)],
+                        "ports": [{"protocol": "TCP", "port": POSTGRES_PORT}],
+                    },
+                    {
                         "to": [
                             {
                                 "ipBlock": {
@@ -449,6 +657,8 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
         FINELOG_HUB_NAMESPACE: finelog_hub_policies,
         LOOM_NAMESPACE: loom_policies,
         GRAFANA_NAMESPACE: grafana_policies,
+        POSTGRES_NAMESPACE: _postgres_network_policies(),
+        MARINA_NAMESPACE: _marina_network_policies(),
     }
 
 

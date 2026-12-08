@@ -65,9 +65,11 @@ def test_hcl_policies_enforce_least_privilege_isolation() -> None:
     policy_files = sorted(POLICIES_DIR.glob("*.hcl"))
     assert policy_files
 
+    parsed_by_policy: dict[str, dict[str, set[str]]] = {}
     for policy_file in policy_files:
         rules = _parse_hcl_policy(policy_file)
         assert rules, f"{policy_file.name} has no parsed rules"
+        parsed_by_policy[policy_file.name] = rules
         if policy_file.name == "operator-admin.hcl":
             assert rules["sys/raw/*"] == {"deny"}
             assert "update" in rules["identity/*"]
@@ -76,12 +78,23 @@ def test_hcl_policies_enforce_least_privilege_isolation() -> None:
             for path, caps in rules.items():
                 assert not path.startswith(("secret/", "pki/"))
                 assert caps == {"create", "update"}
-                assert "replication" not in path
-                assert path.startswith("pki_pg_client/sign/")
+                if policy_file.name == "cert-manager-pg-postgres.hcl":
+                    assert path.startswith(("pki_int/sign/", "pki_pg_client/sign/"))
+                else:
+                    assert "replication" not in path
+                    assert path.startswith("pki_pg_client/sign/")
             continue
         for secret_path, caps in rules.items():
             assert caps == {"read"}, f"{policy_file.name} path {secret_path!r} must be read-only, got {caps}"
             assert not secret_path.startswith("secret/data/marin/"), f"{policy_file.name} leaked secret/marin/* access"
+
+    # Postgres and Marina policies must list explicit leaf paths (no wildcards), marina-hourly
+    # is the exclusive reader of marinmirror, and marina-public-applets has zero KV access.
+    for filename in ("postgres.hcl", "marina.hcl", "marina-hourly.hcl", "marina-public-applets.hcl"):
+        assert not any("*" in path for path in parsed_by_policy[filename]), f"{filename} must not use wildcards"
+    assert not any(path.startswith("secret/") for path in parsed_by_policy["marina-public-applets.hcl"])
+    marinmirror_readers = [name for name, rules in parsed_by_policy.items() if "secret/data/marina/marinmirror" in rules]
+    assert marinmirror_readers == ["marina-hourly.hcl"]
 
 
 @pulumi.runtime.test
@@ -141,7 +154,7 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
 
 
 @pulumi.runtime.test
-def test_openbao_config_stack_enforces_hardened_pki_client_roles() -> pulumi.Output[None]:
+def test_openbao_config_stack_enforces_hardened_pki_roles() -> pulumi.Output[None]:
     mocks = _RecordingMocks()
     pulumi.runtime.set_mocks(mocks, preview=False)
 
@@ -149,16 +162,37 @@ def test_openbao_config_stack_enforces_hardened_pki_client_roles() -> pulumi.Out
     stack = OpenBaoConfigStack("openbao-config", _load_checked_in_args(), vault_provider=provider)
 
     def _assert_pki_roles(_ids: list[str]) -> None:
-        pki_roles = [r for r in mocks.resources if r.typ == "vault:pkiSecret/secretBackendRole:SecretBackendRole"]
-        assert pki_roles
-        for pki_role in pki_roles:
-            assert pki_role.inputs["backend"] == "pki_pg_client"
-            assert pki_role.inputs["serverFlag"] is False
-            assert pki_role.inputs["clientFlag"] is True
-            assert pki_role.inputs["allowIpSans"] is False
-            assert pki_role.inputs["allowLocalhost"] is False
-            assert pki_role.inputs["noStore"] is True
-            assert int(pki_role.inputs["maxTtl"]) <= 604800
+        pki_roles = {
+            (r.inputs["backend"], r.inputs["name"]): r.inputs
+            for r in mocks.resources
+            if r.typ == "vault:pkiSecret/secretBackendRole:SecretBackendRole"
+        }
+        assert ("pki_int", "postgres-server") in pki_roles
+        assert ("pki_pg_client", "postgres-replication") in pki_roles
+        assert ("pki_pg_client", "marina") in pki_roles
+        assert ("pki_pg_client", "grafana") in pki_roles
+
+        for (backend, name), inputs in pki_roles.items():
+            assert inputs["allowIpSans"] is False
+            assert inputs["allowLocalhost"] is False
+            assert inputs["allowGlobDomains"] is False
+            assert inputs["noStore"] is True
+            assert int(inputs["maxTtl"]) <= 604800
+            if backend == "pki_int":
+                assert inputs["serverFlag"] is True
+                assert inputs["clientFlag"] is False
+                assert inputs["allowBareDomains"] is False
+                assert inputs["allowSubdomains"] is True
+                assert inputs["enforceHostnames"] is True
+                assert inputs["extKeyUsages"] == ["ServerAuth"]
+            else:
+                assert backend == "pki_pg_client"
+                assert inputs["serverFlag"] is False
+                assert inputs["clientFlag"] is True
+                assert inputs["allowSubdomains"] is False
+                assert inputs["extKeyUsages"] == ["ClientAuth"]
+                if name != "postgres-replication":
+                    assert "streaming_replica" not in inputs["allowedDomains"]
 
     return pulumi.Output.all(*(_r.id for _r in stack.pki_roles.values())).apply(_assert_pki_roles)
 

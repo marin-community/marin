@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # CoreWeave cw-us-east-02a deployment for Marin Grafana (namespace: grafana).
-# Namespace and NetworkPolicies live in infra/control-plane/substrate.py.
-# Storage uses an emptyDir mounted at GF_PATHS_DATA (/var/lib/grafana-data) so
-# SQLite never runs on NFS (shared-vast) and /var/lib/grafana/plugins stays
-# visible from the image.
+# Namespace, NetworkPolicies, and the namespace-scoped `Issuer/openbao-postgres-client`
+# live in `infra/control-plane`. Grafana authenticates to CloudNativePG (`marin-postgres`
+# in namespace `postgres`) with a passwordless client certificate minted by cert-manager
+# from `pki_pg_client/sign/grafana` (CN `grafana`), and verifies the server certificate
+# against the independent Marin Internal Root CA synced from `secret/shared/internal-ca`.
+# Local scratch data stays on an emptyDir at GF_PATHS_DATA (/var/lib/grafana-data) so
+# /var/lib/grafana/plugins remains visible from the image.
 apiVersion: v1
 kind: List
 items:
@@ -56,6 +59,38 @@ items:
       destination:
         create: true
         name: grafana-finelog
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: marin-internal-ca
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: shared/internal-ca
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: marin-internal-ca
+  - apiVersion: cert-manager.io/v1
+    kind: Certificate
+    metadata:
+      name: grafana-postgres-client
+      namespace: grafana
+    spec:
+      secretName: grafana-postgres-client
+      duration: 72h
+      renewBefore: 24h
+      privateKey:
+        algorithm: ECDSA
+        size: 256
+      commonName: grafana
+      usages:
+        - client auth
+      issuerRef:
+        name: openbao-postgres-client
+        kind: Issuer
   - apiVersion: apps/v1
     kind: Deployment
     metadata:
@@ -114,6 +149,22 @@ items:
                   value: http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001
                 - name: MARIN_IRIS_URL
                   value: https://iris.oa.dev
+                - name: GF_DATABASE_TYPE
+                  value: postgres
+                - name: GF_DATABASE_HOST
+                  value: marin-postgres-rw.postgres.svc.cluster.local:5432
+                - name: GF_DATABASE_NAME
+                  value: grafana
+                - name: GF_DATABASE_USER
+                  value: grafana
+                - name: GF_DATABASE_SSL_MODE
+                  value: verify-full
+                - name: GF_DATABASE_CA_CERT_PATH
+                  value: /etc/postgres-ca/ca.crt
+                - name: GF_DATABASE_CLIENT_CERT_PATH
+                  value: /etc/postgres-client/tls.crt
+                - name: GF_DATABASE_CLIENT_KEY_PATH
+                  value: /etc/postgres-client/tls.key
                 - name: CF_ACCESS_CLIENT_ID
                   valueFrom:
                     secretKeyRef:
@@ -156,9 +207,22 @@ items:
               volumeMounts:
                 - name: grafana-data
                   mountPath: /var/lib/grafana-data
+                - name: postgres-ca
+                  mountPath: /etc/postgres-ca
+                  readOnly: true
+                - name: postgres-client-tls
+                  mountPath: /etc/postgres-client
+                  readOnly: true
           volumes:
             - name: grafana-data
               emptyDir: {}
+            - name: postgres-ca
+              secret:
+                secretName: marin-internal-ca
+            - name: postgres-client-tls
+              secret:
+                secretName: grafana-postgres-client
+                defaultMode: 0440
   - apiVersion: v1
     kind: Service
     metadata:

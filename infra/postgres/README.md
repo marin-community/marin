@@ -1,0 +1,220 @@
+# Marin CloudNativePG PostgreSQL (`infra/postgres`)
+
+Pulumi project (`marin-postgres`) deploying a 3-node PostgreSQL 16 + `pgvector` cluster
+(`marin-postgres`) in namespace `postgres` on CoreWeave `cw-us-east-02a`, with passwordless
+dual-CA OpenBao PKI mTLS authentication and continuous WAL archiving + daily backups to
+CoreWeave Object Storage (`https://cwobject.com`) via `plugin-barman-cloud`.
+
+## Architecture
+
+- **Namespace & NetworkPolicy ownership:** `infra/control-plane` owns the `postgres` namespace,
+  control-plane `NodePool` (`cw-use02a-control-plane`), OpenBao + VSO, and default-deny
+  `NetworkPolicy` manifests. `infra/openbao-config` owns the declarative OpenBao ACL policies,
+  Kubernetes auth roles (`postgres`, `marina*`, `cert-manager-pg-*`), CoreWeave WIF OIDC role
+  (`cw-marina`), and PKI signing roles (`pki_int/roles/postgres-server`,
+  `pki_pg_client/roles/{postgres-replication,marina,grafana}`).
+- **Namespace-scoped dual-CA PKI (zero OpenBao `ClusterIssuer`s):**
+  - `infra/postgres` provisions `ServiceAccount/cert-manager-pg-client`
+    (`automountServiceAccountToken=false`), a single-SA TokenRequest `Role`/`RoleBinding`
+    (`cert-manager-pki-token-request`) for `system:serviceaccount:cert-manager:cert-manager`,
+    and two namespace-scoped `Issuer`s:
+    - `Issuer/openbao-postgres-server` (`pki_int/sign/postgres-server`, Marin Internal Server CA,
+      ServerAuth only) minting `marin-postgres-server-tls` (`72h` / `24h`).
+    - `Issuer/openbao-postgres-replication` (`pki_pg_client/sign/postgres-replication`,
+      independent Marin Postgres Client CA, ClientAuth only, `CN=streaming_replica`) minting
+      `marin-postgres-replication-tls` (`72h` / `24h`).
+  - CNPG trusts `marin-postgres-server-tls` as `serverCASecret` and the independent
+    `marin-postgres-replication-tls` CA as `clientCASecret`, so no ServerAuth certificate from
+    `pki_int/` can authenticate as a Postgres client.
+- **Operators:** Namespace-scoped `cloudnative-pg` (`0.29.1`, operator `1.30.1`) and
+  `plugin-barman-cloud` (`0.9.0` / `v0.16.0`, required for virtual-hosted S3 addressing on
+  `https://cwobject.com`), both pinned to control-plane nodes.
+- **Storage:** Data (`500Gi`) and WAL (`50Gi`) PVCs use `shared-vast`. CoreWeave CKS wipes
+  node-local NVMe (`/mnt/local`) on every node reboot, so PostgreSQL volumes must never use
+  local NVMe storage classes.
+- **Availability, mTLS & Databases:** Quorum synchronous replication across 3 control-plane
+  nodes, `pg_hba` enforcing `cert` auth for all application roles (`scram-sha-256` over TLS for
+  break-glass `postgres` superuser only), Pulumi-protected `Cluster` and `Database` resources
+  (`marina` with `pgvector`, `context`, and `grafana`), and passwordless non-privileged roles
+  (`marina`, `marina_public_ro`, `grafana`, `codehealth`, `marina_human_ro` — no `SUPERUSER`,
+  `CREATEROLE`, or `CREATEDB`). Only `postgres-superuser` and `postgres-barman-s3` sync from
+  OpenBao KV via VSO (see `cluster.py`).
+
+## Prerequisites
+
+1. Apply `infra/control-plane` and `infra/openbao-config` so the `postgres` namespace,
+   `NetworkPolicy` manifests, `pki_int/sign/postgres-server`, `pki_pg_client/sign/postgres-replication`,
+   `cert-manager-pg-postgres`, and `secret/shared/internal-ca` exist.
+2. Build and push the PostgreSQL 16 + `pgvector` image (amd64) and digest-pin
+   `marin-postgres:postgresImage` in `Pulumi.cw-us-east-02a.yaml`:
+
+```bash
+docker build --platform linux/amd64 \
+  -t ghcr.io/marin-community/postgres-pgvector:16 \
+  -f infra/postgres/Dockerfile infra/postgres
+docker push ghcr.io/marin-community/postgres-pgvector:16
+```
+
+3. Seed the two OpenBao KV v2 secrets under `secret/postgres/*` (never commit values; application
+   roles authenticate with cert-manager mTLS client certificates and need no DB passwords):
+
+```bash
+pw="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+bao kv put secret/postgres/superuser username=postgres password="${pw}"
+
+bao kv put secret/postgres/barman-s3 \
+  ACCESS_KEY_ID="<cw-s3-postgres-backup-key-id>" \
+  SECRET_ACCESS_KEY="<cw-s3-postgres-backup-secret-key>"
+```
+
+## Deploy
+
+Configure the CoreWeave S3 Pulumi state backend and `KUBECONFIG`:
+
+```bash
+uv sync --all-packages --extra deploy
+
+export AWS_ENDPOINT_URL_S3="https://cwobject.com"
+export AWS_REGION="us-east-02a"
+export AWS_ACCESS_KEY_ID="<cw-s3-pulumi-state-access-key-id>"
+export AWS_SECRET_ACCESS_KEY="<cw-s3-pulumi-state-secret-access-key>"
+export PULUMI_CONFIG_PASSPHRASE="$(bao kv get -field=passphrase secret/marin/pulumi)"
+export KUBECONFIG="${HOME}/.kube/coreweave-iris"
+
+# First-time stack initialization
+pulumi -C infra/postgres stack init cw-us-east-02a --secrets-provider=passphrase
+
+# Preview and apply
+pulumi -C infra/postgres preview --stack cw-us-east-02a --diff
+pulumi -C infra/postgres up --stack cw-us-east-02a
+```
+
+Verify cluster health, namespace-scoped `Issuer`s, and cert-manager mTLS certificates (client
+workloads mint their client certs from their own namespace-scoped `Issuer/openbao-postgres-client`
+and sync the public server root CA via VSO from `secret/shared/internal-ca`):
+
+```bash
+kubectl --context marin-gpu_US-EAST-02A -n postgres \
+  get issuer,certificate,cluster,pods,pvc,objectstore,scheduledbackup -o wide
+```
+
+## Storage & Failover Verification
+
+Benchmark `shared-vast` WAL sync latency and verify quorum failover before cutting over workloads:
+
+```bash
+# 1. Measure WAL fsync throughput on the primary's shared-vast WAL volume
+PRIMARY="$(kubectl --context marin-gpu_US-EAST-02A -n postgres get pod \
+  -l cnpg.io/cluster=marin-postgres,cnpg.io/instanceRole=primary -o jsonpath='{.items[0].metadata.name}')"
+kubectl --context marin-gpu_US-EAST-02A -n postgres exec "${PRIMARY}" -- \
+  pg_test_fsync -f /var/lib/postgresql/wal/pg_test_fsync.out -s 5
+
+# 2. Verify synchronous standby replication status
+kubectl --context marin-gpu_US-EAST-02A -n postgres exec "${PRIMARY}" -- \
+  psql -U postgres -c "SELECT application_name, state, sync_state FROM pg_stat_replication;"
+
+# 3. Verify plaintext TCP connections are rejected by pg_hba (expect non-zero exit)
+kubectl --context marin-gpu_US-EAST-02A -n postgres exec "${PRIMARY}" -- \
+  psql "host=marin-postgres-rw port=5432 user=postgres sslmode=disable" -c "SELECT 1;"
+
+# 4. Controlled primary switchover / failover check
+kubectl --context marin-gpu_US-EAST-02A -n postgres cnpg promote marin-postgres marin-postgres-2
+kubectl --context marin-gpu_US-EAST-02A -n postgres cnpg status marin-postgres
+```
+
+## Barman S3 Backup & Restore Drill
+
+Trigger an on-demand backup and restore into a scratch CNPG cluster in `namespace: postgres`
+(never overwrite `marin-postgres`). Add `recoveryTarget: {targetTime: "<RFC3339 timestamp>"}`
+under `bootstrap.recovery` to exercise point-in-time recovery to a specific timestamp:
+
+```bash
+# 1. Trigger an immediate backup via the Barman plugin
+kubectl --context marin-gpu_US-EAST-02A -n postgres apply -f - <<'EOF'
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata:
+  name: marin-postgres-drill-manual
+  namespace: postgres
+spec:
+  cluster:
+    name: marin-postgres
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+EOF
+kubectl --context marin-gpu_US-EAST-02A -n postgres get backup marin-postgres-drill-manual -w
+
+# 2. Restore into a throwaway single-instance cluster using the deployed cluster's image
+POSTGRES_IMAGE="$(kubectl --context marin-gpu_US-EAST-02A -n postgres get cluster marin-postgres \
+  -o jsonpath='{.spec.imageName}')"
+kubectl --context marin-gpu_US-EAST-02A -n postgres apply -f - <<EOF
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: marin-postgres-restore-drill
+  namespace: postgres
+spec:
+  instances: 1
+  imageName: ${POSTGRES_IMAGE}
+  storage:
+    storageClass: shared-vast
+    size: 50Gi
+  bootstrap:
+    recovery:
+      source: marin-postgres-backup
+  externalClusters:
+    - name: marin-postgres-backup
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: cw-s3-postgres-backups
+          serverName: marin-postgres
+EOF
+
+# 3. Verify the restored databases exist and inspect key tables, then delete the drill cluster
+kubectl --context marin-gpu_US-EAST-02A -n postgres exec marin-postgres-restore-drill-1 -- \
+  psql -U postgres -l
+kubectl --context marin-gpu_US-EAST-02A -n postgres delete cluster marin-postgres-restore-drill
+```
+
+## Migrating Cloud SQL (`marin-metadata`) to CNPG
+
+Run the migration during a short maintenance window (pause Marina writers and Grafana before the
+final dump so no writes are missed):
+
+```bash
+# 1. Start Cloud SQL Auth Proxy against hai-gcp-models:us-central1:marin-metadata (localhost:15432)
+cloud-sql-proxy hai-gcp-models:us-central1:marin-metadata --port 15432 &
+
+# 2. Port-forward CNPG primary (localhost:25432) and export the Marin Internal Root CA cert
+kubectl --context marin-gpu_US-EAST-02A -n postgres port-forward svc/marin-postgres-rw 25432:5432 &
+kubectl --context marin-gpu_US-EAST-02A -n postgres get secret marin-postgres-server-tls \
+  -o jsonpath='{.data.ca\.crt}' | base64 -d > /tmp/cnpg-ca.crt
+
+# 3. Dump each database in custom format (--no-owner --no-privileges avoids Cloud SQL IAM role errors)
+for db in marina context grafana; do
+  pg_dump -h 127.0.0.1 -p 15432 -U pulumi_db_admin -Fc --no-owner --no-privileges \
+    -f "/tmp/${db}.dump" "${db}"
+done
+
+# 4. Restore into CNPG over verified TLS as superuser and transfer ownership to each app role
+PGSSLMODE=verify-ca PGSSLROOTCERT=/tmp/cnpg-ca.crt \
+  pg_restore -h 127.0.0.1 -p 25432 -U postgres -d marina --clean --if-exists --no-owner --role=marina /tmp/marina.dump
+
+PGSSLMODE=verify-ca PGSSLROOTCERT=/tmp/cnpg-ca.crt \
+  pg_restore -h 127.0.0.1 -p 25432 -U postgres -d context --clean --if-exists --no-owner --role=codehealth /tmp/context.dump
+
+PGSSLMODE=verify-ca PGSSLROOTCERT=/tmp/cnpg-ca.crt \
+  pg_restore -h 127.0.0.1 -p 25432 -U postgres -d grafana --clean --if-exists --no-owner --role=grafana /tmp/grafana.dump
+
+# 5. Clean up local dump files and temporary CA file
+rm -f /tmp/marina.dump /tmp/context.dump /tmp/grafana.dump /tmp/cnpg-ca.crt
+```
+
+## Running Tests
+
+```bash
+uv run pytest infra/postgres/tests/
+uv run pyrefly check infra/postgres/
+```
