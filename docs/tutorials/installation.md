@@ -64,10 +64,17 @@ Each filename is the secret name. Its contents are the value.
 | GitHub, GCP or Iris login on your workstation | Keep these logins in each tool's own credential store. Use `gh auth login`, `gcloud auth application-default login`, or `uv run iris --cluster=marin login`. |
 | CoreWeave S3 | The Marin hub issues temporary storage credentials to ordinary jobs. For workstation access, follow the [local CoreWeave S3 instructions](../ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts). |
 
-Set `RIGGING_SECRETS_DIR` in your shell profile. Copy the keys your jobs use into that directory.
+Add this line to your shell startup file (for example, `~/.zshrc` for zsh).
+Running it at a prompt sets the path for the current session only.
 
 ```bash
 export RIGGING_SECRETS_DIR="$HOME/.config/marin/job-secrets"
+```
+
+Open a new terminal so the setting takes effect. Then create the directory and
+copy the keys your jobs use into it.
+
+```bash
 install -d -m 700 "$RIGGING_SECRETS_DIR"
 install -m 600 /path/to/wandb-key "$RIGGING_SECRETS_DIR/WANDB_API_KEY"
 install -m 600 /path/to/hf-token "$RIGGING_SECRETS_DIR/HF_TOKEN"
