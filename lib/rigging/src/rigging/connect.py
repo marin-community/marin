@@ -37,6 +37,8 @@ from rigging.tunnel import GcpSshForwardTarget, K8sPortForwardTarget, open_tunne
 
 T = TypeVar("T")
 
+IAP_HTTPS_SCHEME = "iap+https"
+
 
 @dataclass(frozen=True)
 class Endpoint:
@@ -229,7 +231,7 @@ def parse_transport(url: str) -> ParsedTransport:
             raise ValueError(f"{scheme} transport requires a host: {url!r}")
         return ParsedTransport(DirectTransport(f"{scheme}://{parts.netloc}"), NoAuth(), parts.path)
 
-    if scheme == "iap+https":
+    if scheme == IAP_HTTPS_SCHEME:
         if not host:
             raise ValueError(f"iap+https transport requires a host: {url!r}")
         # With an audience, self-provision the IAP token from service-account

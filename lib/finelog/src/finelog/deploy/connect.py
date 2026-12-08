@@ -4,9 +4,11 @@
 """Open a :class:`LogClient` against a named deployment.
 
 A config with ``client_url`` reaches the server through the Iris controller
-proxy (using the edge auth encoded by its Rigging transport scheme, such as
-``cf-access+https://`` or ``iap+https://``); without one, through an SSH or
-Kubernetes tunnel to its port.
+proxy; without one, through an SSH or Kubernetes tunnel to its port.
+
+A ``cf-access+https://`` URL carries its own Cloudflare Access auth. An
+``iap+https://`` URL without an audience gets the deployment's IAP token from
+:func:`rigging.credentials.iap_provider_for`.
 """
 
 import logging
@@ -14,7 +16,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
-from rigging.connect import IapAuth, NoAuth, connect, disconnect
+from rigging.connect import IAP_HTTPS_SCHEME, IapAuth, NoAuth, connect, disconnect
 from rigging.credentials import iap_provider_for
 from rigging.tunnel import open_tunnel
 
@@ -52,7 +54,7 @@ def open_client(
 
     # iap+https URLs without an audience leave the IAP token to the caller; other
     # schemes (such as cf-access+https) carry their own edge auth.
-    edge_auth = IapAuth(iap_provider_for(name)) if urlsplit(cfg.client_url).scheme == "iap+https" else NoAuth()
+    edge_auth = IapAuth(iap_provider_for(name)) if urlsplit(cfg.client_url).scheme == IAP_HTTPS_SCHEME else NoAuth()
     client = connect(
         cfg.client_url,
         lambda ep: LogClient.connect(ep.url, interceptors=ep.interceptors, timeout_ms=timeout_ms),
