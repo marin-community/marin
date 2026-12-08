@@ -53,6 +53,8 @@ def _definition(directory: Path, name: str, version: str) -> tuple[SelectionReci
     if "name" in document or "version" in document:
         raise ValueError(f"{name} definition sets name or version")
     digest = canonical_sha256(document)
+    if document.pop("kind", None) != "selection":
+        raise ValueError(f'{name} definition must declare kind "selection"')
     held_out = TypeAdapter(tuple[Annotated[str, Field(strict=True)], ...]).validate_python(
         document.pop("held_out_sets", [])
     )

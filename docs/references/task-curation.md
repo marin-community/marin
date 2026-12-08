@@ -229,7 +229,8 @@ See the [Snowball RL recipe](../recipes/rl-experiments.md#change-one-input).
 
 ## Define and lock a task set
 
-Put a definition in `experiments/post_training/task_sets/NAME.json`. Use the
+Put a definition with `kind: "selection"` in
+`experiments/post_training/task_sets/NAME.json`. Use the
 selection recipe fields for sources, quotas, seed and development panel. Use
 `held_out_sets` to exclude locked evaluation sets by name, and `skip` to map up
 to 50 known failing task IDs to reasons. The lock command supplies the set name

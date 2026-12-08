@@ -672,6 +672,7 @@ def lock_fixture(tmp_path):
     definition.write_text(
         json.dumps(
             {
+                "kind": "selection",
                 "sources": {"first": "coding", "second": "math"},
                 "family_limits": {"coding": 1, "math": 1},
                 "heldout": [],
@@ -864,7 +865,7 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
             }
         )
     )
-    definition.write_text("{}")
+    definition.write_text('{"kind": "selection"}')
     assert any("family_limits" in problem for problem in lock_problems(directory))
 
 
@@ -873,6 +874,7 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
     [
         ("missing", "has no definition"),
         ("name", "definition sets name or version"),
+        ("kind", "definition must declare kind"),
         ("held_out", "held-out set eval-lite has no lock"),
         ("duplicate", "source first is in two corpora"),
         ("manifest", "skip list 2026.12.08.1 has no manifest.json"),
@@ -889,6 +891,10 @@ def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fa
         definition.unlink()
     elif fault == "name":
         definition.write_text('{"name": "fixture"}')
+    elif fault == "kind":
+        fields = json.loads(definition.read_text())
+        del fields["kind"]
+        definition.write_text(json.dumps(fields))
     elif fault == "held_out":
         definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": ["eval-lite"]}))
     elif fault == "duplicate":
