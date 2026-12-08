@@ -69,7 +69,9 @@ from marin.inference.iris_vllm import (
     notify_iris_vllm_stopped,
     restore_iris_vllm_compilation_cache,
     share_iris_vllm_compilation_cache,
+    silence_iris_vllm_follower_logs,
     wait_for_iris_vllm_shutdown,
+    wait_for_iris_vllm_silence_logs,
 )
 from marin.inference.model_cache import ModelPreparationError, prepare_hf_models
 from marin.inference.model_feedback import model_feedback_prefix
@@ -604,9 +606,19 @@ def _vllm_model_spec(model: ServedModelConfig, num_chips: int, tensor_parallel_s
 
 
 @contextlib.contextmanager
-def _ready_vllm_dashboard(service, model, environment, *, tensor_parallel_size, backend_name):
+def _ready_vllm_dashboard(
+    service,
+    model,
+    environment,
+    *,
+    tensor_parallel_size,
+    backend_name,
+    on_ready: Callable[[], None] | None = None,
+):
     """Wait for vLLM and its router, then publish the serving endpoint."""
     environment.wait_until_ready()
+    if on_ready is not None:
+        on_ready()
     running_model = RunningModel(
         endpoint=OpenAIEndpoint(base_url=environment.server_url, model=model.model_id),
         tokenizer=model.tokenizer,
@@ -702,6 +714,11 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
         spec = _vllm_model_spec(model, num_chips, None)
         with backend.start(spec, extra_args=launch.extra_cli_args, subprocess_env=launch.subprocess_env) as environment:
             if launch.is_leader:
+                silence_followers = (
+                    functools.partial(silence_iris_vllm_follower_logs, launch)
+                    if service.engine.log_forwarding is VllmLogForwarding.STARTUP_ONLY
+                    else None
+                )
                 with iris_vllm_followers(launch):
                     with _ready_vllm_dashboard(
                         service,
@@ -709,23 +726,17 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
                         environment,
                         tensor_parallel_size=geometry.tensor_parallel_size,
                         backend_name=backend.name,
+                        on_ready=silence_followers,
                     ):
                         _block_until_timeout(environment.check_alive, service.timeout_hours)
             else:
-                silenced = False
-
-                def _check_follower_alive() -> None:
-                    nonlocal silenced
-                    environment.check_alive()
-                    if (
-                        not silenced
-                        and service.engine.log_forwarding is VllmLogForwarding.STARTUP_ONLY
-                        and iris_ctx().client.list_endpoint_instances(service.endpoint_name)
-                    ):
-                        environment.stop_log_forwarding()
-                        silenced = True
-
-                wait_for_iris_vllm_shutdown(launch, _check_follower_alive)
+                if service.engine.log_forwarding is VllmLogForwarding.STARTUP_ONLY:
+                    wait_for_iris_vllm_silence_logs(
+                        launch,
+                        environment.check_alive,
+                        environment.stop_log_forwarding,
+                    )
+                wait_for_iris_vllm_shutdown(launch, environment.check_alive)
                 environment.publish_compilation_cache()
         if not launch.is_leader:
             notify_iris_vllm_stopped(launch)
