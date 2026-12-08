@@ -19,6 +19,7 @@ from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
+from enum import StrEnum
 from pathlib import Path
 from typing import NamedTuple
 
@@ -29,6 +30,7 @@ from rigging.secrets import (
     AWS_CREDENTIALS_FILENAME,
     AWS_STORAGE_CREDENTIALS_FILENAME,
     COREWEAVE_EXPIRATION_SECRET_NAME,
+    COREWEAVE_KEY_ID_SECRET_NAME,
     COREWEAVE_SECRET_NAMES,
     SECRETS_DIR,
     SECRETS_DIR_ENV,
@@ -236,6 +238,27 @@ _LABEL_ATTEMPT_UID = "iris.attempt_uid"
 _LABEL_MANAGED_STORAGE_CREDS = "iris.managed_storage_creds"
 _SANDBOX_STORAGE_LIMIT_ANNOTATION = "iris.sandbox_storage_limit_bytes"
 _SECRET_REFRESH_MAX_WORKERS = 16
+
+
+class _SecretPatchOutcome(StrEnum):
+    PATCHED = "patched"
+    NOT_FOUND = "not_found"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class _PodSecretRefreshTask:
+    pod_name: str
+    fingerprint: tuple[str, str]
+    patch_data: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _PodSecretPatchResult:
+    pod_name: str
+    fingerprint: tuple[str, str]
+    outcome: _SecretPatchOutcome
+
 
 # Runtime identifier for pods created by K8sTaskProvider.
 _RUNTIME_LABEL_VALUE = IRIS_KUBERNETES_RUNTIME
@@ -3135,11 +3158,11 @@ class K8sTaskProvider:
             self._apply_pod_owned_resources(pod_name, task_policy, job_secrets)
             if (
                 manifest["metadata"]["labels"].get(_LABEL_MANAGED_STORAGE_CREDS) == "true"
-                and job_secrets.get("CW_KEY_ID")
+                and job_secrets.get(COREWEAVE_KEY_ID_SECRET_NAME)
                 and job_secrets.get(COREWEAVE_EXPIRATION_SECRET_NAME)
             ):
                 self._pod_secret_fingerprints[pod_name] = (
-                    job_secrets["CW_KEY_ID"],
+                    job_secrets[COREWEAVE_KEY_ID_SECRET_NAME],
                     job_secrets[COREWEAVE_EXPIRATION_SECRET_NAME],
                 )
         logger.info(
@@ -3191,7 +3214,7 @@ class K8sTaskProvider:
     ) -> None:
         """Patch active managed pods' Secrets when their role's S3 lease has rotated."""
         active_names: set[str] = set()
-        pending: list[tuple[str, tuple[str, str], dict[str, str]]] = []
+        pending: list[_PodSecretRefreshTask] = []
         for pod in managed_pods:
             phase = pod.get("status", {}).get("phase", "")
             if phase in ("Succeeded", "Failed"):
@@ -3205,10 +3228,16 @@ class K8sTaskProvider:
                 continue
             task_id_wire = meta.get("annotations", {}).get(IRIS_TASK_ID_ANNOTATION, "")
             if not task_id_wire:
+                logger.warning("Skipping storage credential refresh for pod %s: missing task annotation", pod_name)
                 continue
             try:
                 user_id = JobName.from_wire(task_id_wire).user
             except ValueError:
+                logger.warning(
+                    "Skipping storage credential refresh for pod %s: invalid task annotation %r",
+                    pod_name,
+                    task_id_wire,
+                )
                 continue
             creds = snapshot.credentials_for_user(user_id)
             if creds is None or not creds.expiration:
@@ -3224,7 +3253,7 @@ class K8sTaskProvider:
                 directory=SECRETS_DIR,
                 storage_directory=Path(STORAGE_SECRETS_DIR),
             )
-            pending.append((pod_name, fingerprint, patch_data))
+            pending.append(_PodSecretRefreshTask(pod_name=pod_name, fingerprint=fingerprint, patch_data=patch_data))
 
         for stale in list(self._pod_secret_fingerprints):
             if stale not in active_names:
@@ -3233,26 +3262,30 @@ class K8sTaskProvider:
         if not pending:
             return
 
-        def _patch_one(item: tuple[str, tuple[str, str], dict[str, str]]) -> tuple[str, tuple[str, str], bool | None]:
-            pod_name, fingerprint, patch_data = item
+        def _patch_one(task: _PodSecretRefreshTask) -> _PodSecretPatchResult:
             try:
-                patched = self.kubectl.patch_secret(_task_secret_name(pod_name), patch_data)
-                return pod_name, fingerprint, patched
+                patched = self.kubectl.patch_secret(_task_secret_name(task.pod_name), task.patch_data)
+                outcome = _SecretPatchOutcome.PATCHED if patched else _SecretPatchOutcome.NOT_FOUND
+                return _PodSecretPatchResult(pod_name=task.pod_name, fingerprint=task.fingerprint, outcome=outcome)
             except KubectlError as exc:
-                logger.warning("Failed to refresh storage credentials for pod %s: %s", pod_name, exc)
-                return pod_name, fingerprint, None
+                logger.warning("Failed to refresh storage credentials for pod %s: %s", task.pod_name, exc)
+                return _PodSecretPatchResult(
+                    pod_name=task.pod_name,
+                    fingerprint=task.fingerprint,
+                    outcome=_SecretPatchOutcome.FAILED,
+                )
 
         refreshed = 0
         with ThreadPoolExecutor(
             max_workers=min(_SECRET_REFRESH_MAX_WORKERS, len(pending)),
             thread_name_prefix="k8s-secret-refresh",
         ) as pool:
-            for pod_name, fingerprint, patched in pool.map(_patch_one, pending):
-                if patched is True:
-                    self._pod_secret_fingerprints[pod_name] = fingerprint
+            for result in pool.map(_patch_one, pending):
+                if result.outcome is _SecretPatchOutcome.PATCHED:
+                    self._pod_secret_fingerprints[result.pod_name] = result.fingerprint
                     refreshed += 1
-                elif patched is False:
-                    self._pod_secret_fingerprints.pop(pod_name, None)
+                elif result.outcome is _SecretPatchOutcome.NOT_FOUND:
+                    self._pod_secret_fingerprints.pop(result.pod_name, None)
 
         if refreshed:
             logger.info("Refreshed storage credential Secrets for %d active pod(s)", refreshed)

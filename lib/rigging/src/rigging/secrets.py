@@ -40,7 +40,9 @@ FILE_SCHEME = "file:"
 GCP_SECRET_SCHEME = "gcp-secret://"
 SECRETS_DIR = Path("/run/rigging/secrets")
 SECRETS_DIR_ENV = "RIGGING_SECRETS_DIR"
-COREWEAVE_SECRET_NAMES = ("CW_KEY_ID", "CW_KEY_SECRET")
+COREWEAVE_KEY_ID_SECRET_NAME = "CW_KEY_ID"
+COREWEAVE_KEY_SECRET_SECRET_NAME = "CW_KEY_SECRET"
+COREWEAVE_SECRET_NAMES = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SECRET_NAME)
 COREWEAVE_EXPIRATION_SECRET_NAME = "CW_KEY_EXPIRATION"
 COREWEAVE_SESSION_TOKEN_SECRET_NAME = "CW_SESSION_TOKEN"
 COREWEAVE_MANAGED_SECRET_NAMES = (
@@ -172,8 +174,8 @@ def coreweave_storage_secret_files(
     (empty ``expiration``) retain the plain INI credentials format.
     """
     files: dict[str, str] = {
-        "CW_KEY_ID": access_key_id,
-        "CW_KEY_SECRET": secret_access_key,
+        COREWEAVE_KEY_ID_SECRET_NAME: access_key_id,
+        COREWEAVE_KEY_SECRET_SECRET_NAME: secret_access_key,
     }
     if expiration:
         payload: dict[str, object] = {

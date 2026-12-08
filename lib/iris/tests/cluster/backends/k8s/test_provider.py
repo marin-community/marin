@@ -1994,7 +1994,6 @@ def test_k8s_provider_patches_managed_pod_secrets_on_credential_rotation(k8s):
         expiration="2026-12-08T04:00:00Z",
     )
     snap_v1 = StorageCredentialsSnapshot(
-        generation=1,
         default_oidc_role="cw-task-user",
         user_oidc_roles={"belay": "cw-task-belay"},
         leases={"cw-task-user": v1_user, "cw-task-belay": v1_belay},
@@ -2035,7 +2034,6 @@ def test_k8s_provider_patches_managed_pod_secrets_on_credential_rotation(k8s):
         expiration="2026-12-08T05:00:00Z",
     )
     snap_v2 = StorageCredentialsSnapshot(
-        generation=2,
         default_oidc_role="cw-task-user",
         user_oidc_roles={"belay": "cw-task-belay"},
         leases={"cw-task-user": v2_user, "cw-task-belay": v1_belay},
@@ -2073,7 +2071,6 @@ def test_k8s_provider_patches_managed_pod_secrets_on_credential_rotation(k8s):
         expiration="2026-12-08T06:00:00Z",
     )
     snap_v3 = StorageCredentialsSnapshot(
-        generation=3,
         default_oidc_role="cw-task-user",
         user_oidc_roles={"belay": "cw-task-belay"},
         leases={"cw-task-user": v3_user, "cw-task-belay": v1_belay},

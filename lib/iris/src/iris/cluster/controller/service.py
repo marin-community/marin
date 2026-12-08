@@ -59,8 +59,7 @@ class ControllerServiceImpl:
         user_budget_defaults: UserBudgetDefaults | None = None,
         capability_url_config: attempts.CapabilityUrlConfig | None = None,
         budgets: FederationBudgets | None = None,
-        storage_credential_minter: storage_creds.StorageCredentialMinter | None = None,
-        storage_creds_manager: storage_creds.StorageCredentialsManager | None = None,
+        storage_creds_provider: storage_creds.StorageCredentialsProvider | None = None,
     ):
         self._db = db
         self._controller = controller
@@ -79,17 +78,11 @@ class ControllerServiceImpl:
             runtime=controller,
             user_budget_defaults=resolved_budget_defaults,
         )
-        if storage_creds_manager is not None:
-            self._storage_creds = storage_creds_manager
-        elif storage_credential_minter is not None:
-            self._storage_creds = storage_creds.StorageCredentialsManager(
-                broker=resolved_auth.storage_credentials_broker,
-                minter=storage_credential_minter,
-            )
-        else:
-            self._storage_creds = storage_creds.StorageCredentialsManager(
-                broker=resolved_auth.storage_credentials_broker,
-            )
+        self._storage_creds = (
+            storage_creds_provider
+            if storage_creds_provider is not None
+            else storage_creds.create_storage_credentials_provider(resolved_auth.storage_credentials_broker)
+        )
         self._jobs = jobs.JobDependencies(
             db=db,
             runtime=controller,

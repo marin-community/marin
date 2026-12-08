@@ -20,7 +20,9 @@ from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.cluster_config import StoreType, load_cluster_config, use_data_config
 from rigging.filesystem.s3_compat import polars_s3_storage_options, s3_credentials
 from rigging.secrets import (
+    AWS_CREDENTIAL_PROCESS_FILENAME,
     COREWEAVE_EXPIRATION_SECRET_NAME,
+    SecretResolutionError,
     coreweave_storage_secret_files,
     secret_file_contents,
     secret_file_environment,
@@ -310,3 +312,18 @@ def test_s3_credentials_resolves_aws_config_credential_process(config, tmp_path,
     monkeypatch.setenv("AWS_PROFILE", "default")
 
     assert s3_credentials(StoreType.COREWEAVE) == ("AKIA_CLI", "SEC_CLI")
+
+
+def test_s3_credentials_raises_on_corrupt_credential_process_file(config, tmp_path, monkeypatch):
+    """A corrupt credential-process file fails closed with SecretResolutionError instead of falling back."""
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    (secrets_dir / AWS_CREDENTIAL_PROCESS_FILENAME).write_text("{not valid json")
+    (secrets_dir / "CW_KEY_ID").write_text("fallback-should-not-win")
+    (secrets_dir / "CW_KEY_SECRET").write_text("fallback-secret")
+    for name in ("CW_KEY_ID", "CW_KEY_SECRET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
+
+    with pytest.raises(SecretResolutionError):
+        s3_credentials(StoreType.COREWEAVE)

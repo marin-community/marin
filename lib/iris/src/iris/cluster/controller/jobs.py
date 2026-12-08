@@ -45,7 +45,7 @@ from iris.cluster.controller.reads import TaskJobSummary
 from iris.cluster.controller.reconcile.policy import MAX_ACTIVE_TASKS_PER_USER
 from iris.cluster.controller.schema import jobs_table, tasks_table
 from iris.cluster.controller.storage_creds import (
-    StorageCredentialsManager,
+    StorageCredentialsProvider,
     apply_storage_credentials,
     strip_storage_credentials,
 )
@@ -122,7 +122,7 @@ class JobDependencies:
     bundles: BundleStore
     auth: ControllerAuth
     budgets: FederationBudgets
-    storage_creds: StorageCredentialsManager | None = None
+    storage_creds: StorageCredentialsProvider | None = None
 
 
 class JobStatusRow(Protocol):
@@ -1037,7 +1037,7 @@ def _provision_storage_credentials(
     if updated.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
         return updated
 
-    creds = manager.mint_for_user(launch.submitting_user)
+    creds = manager.credentials_for_user(launch.submitting_user)
     apply_storage_credentials(updated.environment, creds)
     return updated
 

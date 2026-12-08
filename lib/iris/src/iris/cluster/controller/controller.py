@@ -108,7 +108,7 @@ from iris.cluster.controller.scheduling.scheduler import (
     worker_snapshot_from_row,
 )
 from iris.cluster.controller.service import ControllerServiceImpl
-from iris.cluster.controller.storage_creds import StorageCredentialsManager, with_storage_credentials
+from iris.cluster.controller.storage_creds import create_storage_credentials_provider, with_storage_credentials
 from iris.cluster.controller.task_state_stats import TaskStateCollector
 from iris.cluster.controller.tasks import PendingKick
 from iris.cluster.controller.transition_reader import DbTransitionReader
@@ -477,8 +477,8 @@ class Controller:
             parent_id=config.budget_parent,
             peers=config.budget_peers,
         )
-        self._storage_creds = StorageCredentialsManager(
-            broker=config.auth.storage_credentials_broker if config.auth is not None else None,
+        self._storage_creds = create_storage_credentials_provider(
+            config.auth.storage_credentials_broker if config.auth is not None else None,
         )
         self._federation = FederationManager(
             peers,
@@ -532,7 +532,7 @@ class Controller:
             auth=config.auth,
             user_budget_defaults=config.user_budget_defaults,
             budgets=self._budgets,
-            storage_creds_manager=self._storage_creds,
+            storage_creds_provider=self._storage_creds,
             capability_url_config=CapabilityUrlConfig(
                 cluster_name=config.cluster_id,
                 local_origin=config.dashboard_url,

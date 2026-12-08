@@ -20,7 +20,7 @@ from iris.cluster.controller.db import ControllerDB, Tx
 from iris.cluster.controller.federation_budget import FederationBudgets
 from iris.cluster.controller.projections.attempt_counts import AttemptCountsProjection
 from iris.cluster.controller.schema import tasks_table
-from iris.cluster.controller.storage_creds import StorageCredentialsManager
+from iris.cluster.controller.storage_creds import StorageCredentialsProvider
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.types import JobName
 from iris.rpc import controller_pb2, job_pb2
@@ -38,7 +38,7 @@ class FederationDependencies:
     db: ControllerDB
     runtime: FederationRuntime
     budgets: FederationBudgets
-    storage_creds: StorageCredentialsManager | None = None
+    storage_creds: StorageCredentialsProvider | None = None
 
 
 def list_peers(

@@ -24,10 +24,10 @@ For unattended callers (CI, agents, Loom), skip `iris login` and provide a Cloud
 
 Delete static `CW_KEY_ID` and `CW_KEY_SECRET` exports from `~/.zshrc`, `~/.bashrc`, `.marin.yaml`, and `-e` or `--secret` job flags.
 
-On every non-sandbox job submitted to `marin`, `iris-hub` strips caller-supplied `CW_KEY_ID` and `CW_KEY_SECRET` and provisions short-lived 1-hour CoreWeave S3 credentials through OpenBao OIDC and CoreWeave Workload Identity Federation (WIF). The hub rotates per-role leases every 30 minutes and pushes them to execution spokes over `FederationSync`; spokes stamp fresh credentials at task dispatch/retry and patch active pod Secrets in place. Task pods receive:
+On every non-sandbox job submitted to `marin`, `iris-hub` strips caller-supplied `CW_KEY_ID` and `CW_KEY_SECRET` and provisions short-lived 1-hour CoreWeave S3 credentials through OpenBao OIDC and CoreWeave Workload Identity Federation (WIF). Active task pods receive automatically refreshed credentials in place (see `lib/iris/docs/secrets.md`):
 
-- `/run/rigging/secrets/CW_KEY_ID`, `/run/rigging/secrets/CW_KEY_SECRET`, and `/run/rigging/secrets/.aws-credential-process.json` (kept fresh in place by kubelet Secret projection)
-- `AWS_SHARED_CREDENTIALS_FILE` configured with `credential_process` reading `.aws-credential-process.json` so long-lived boto3, s3fs/aiobotocore, TensorStore, vLLM, and `outputship` clients refresh automatically before expiry
+- `/run/rigging/secrets/CW_KEY_ID`, `/run/rigging/secrets/CW_KEY_SECRET`, and `/run/rigging/secrets/.aws-credential-process.json`
+- `AWS_SHARED_CREDENTIALS_FILE` configured with `credential_process` so long-lived boto3, s3fs/aiobotocore, TensorStore, vLLM, and `outputship` clients reload rotated credentials before expiry
 - `AWS_ENDPOINT_URL=http://cwlota.com` and `FSSPEC_S3` for CoreWeave in-cluster LOTA object storage
 
 Submit jobs with zero S3 environment variables or storage secrets:

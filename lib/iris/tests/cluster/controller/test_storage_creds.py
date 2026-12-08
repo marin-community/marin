@@ -37,7 +37,11 @@ from iris.cluster.controller.codec import reconstruct_launch_job_request
 from iris.cluster.controller.dashboard import ControllerDashboard
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
 from iris.cluster.controller.service import ControllerServiceImpl
-from iris.cluster.controller.storage_creds import StorageCredentialsManager
+from iris.cluster.controller.storage_creds import (
+    BrokerStorageCredentials,
+    FederatedStorageCredentials,
+    create_storage_credentials_provider,
+)
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.peer import FederationPeer
 from iris.cluster.federation.store import HandoffSpec
@@ -135,6 +139,11 @@ def _make_service(
         cluster_name="cw-hub",
         signing_key_pem=generate_ed25519_keypair().private_pem,
     )
+    storage_provider = (
+        create_storage_credentials_provider(broker, minter=minter)
+        if minter is not None
+        else create_storage_credentials_provider(broker)
+    )
     service = ControllerServiceImpl(
         controller=mock_controller,
         bundle_store=BundleStore(storage_dir=str(tmp_path / "bundles")),
@@ -142,7 +151,7 @@ def _make_service(
         db=state._db,
         auth=auth,
         endpoint_service=EndpointServiceImpl(db=state._db),
-        storage_credential_minter=minter,
+        storage_creds_provider=storage_provider,
     )
     return service, auth
 
@@ -579,39 +588,39 @@ class _RotatingMinter:
 def test_storage_credentials_manager_caches_rotates_and_survives_transient_outage() -> None:
     now = [Timestamp.from_seconds(1_800_000_000)]
     minter = _RotatingMinter(lambda: now[0])
-    manager = StorageCredentialsManager(
+    provider = BrokerStorageCredentials(
         broker=_broker_config(ttl_seconds=3600),
         minter=minter,
         clock=lambda: now[0],
     )
 
-    first = manager.mint_for_user("alice")
+    first = provider.credentials_for_user("alice")
     # Repeated calls before half-TTL (30m) reuse the cached lease without hitting OpenBao.
     now[0] = now[0].add(Duration.from_seconds(1200))
-    assert manager.mint_for_user("alice") == first
+    assert provider.credentials_for_user("alice") == first
     assert len(minter.calls) == 1
 
     # Passing half-TTL (30m) triggers proactive rotation to a new lease.
     now[0] = now[0].add(Duration.from_seconds(601))
-    second = manager.mint_for_user("alice")
+    second = provider.credentials_for_user("alice")
     assert second.access_key_id != first.access_key_id
     assert len(minter.calls) == 2
 
-    # When upstream fails during a later refresh window, the manager keeps serving the
+    # When upstream fails during a later refresh window, the provider keeps serving the
     # still-unexpired lease and backs off before retrying.
     now[0] = now[0].add(Duration.from_seconds(1801))
     minter.fail_next = True
-    assert manager.mint_for_user("alice") == second
+    assert provider.credentials_for_user("alice") == second
     assert len(minter.calls) == 3
     # Inside the 30s retry cooldown, upstream is not called again.
     now[0] = now[0].add(Duration.from_seconds(10))
-    assert manager.mint_for_user("alice") == second
+    assert provider.credentials_for_user("alice") == second
     assert len(minter.calls) == 3
 
     # Once upstream recovers after cooldown, refresh succeeds.
     minter.fail_next = False
     now[0] = now[0].add(Duration.from_seconds(30))
-    third = manager.mint_for_user("alice")
+    third = provider.credentials_for_user("alice")
     assert third.access_key_id != second.access_key_id
     assert len(minter.calls) == 4
 
@@ -626,12 +635,12 @@ def test_federation_sync_distributes_rotating_leases_to_spoke(
     for task tokens and stamps fresh credentials onto child jobs."""
     now = [Timestamp.from_seconds(1_800_000_000)]
     minter = _RotatingMinter(lambda: now[0])
-    hub_manager = StorageCredentialsManager(
+    hub_provider = BrokerStorageCredentials(
         broker=_broker_config(ttl_seconds=3600),
         minter=minter,
         clock=lambda: now[0],
     )
-    spoke_manager = StorageCredentialsManager(clock=lambda: now[0])
+    spoke_provider = FederatedStorageCredentials(clock=lambda: now[0])
     spoke_auth = create_controller_auth(
         AuthConfig(trusted_cidrs=["127.0.0.1/32"]),
         cluster_name="cw-rno2a",
@@ -644,11 +653,11 @@ def test_federation_sync_distributes_rotating_leases_to_spoke(
         db=state._db,
         auth=spoke_auth,
         endpoint_service=EndpointServiceImpl(db=state._db),
-        storage_creds_manager=spoke_manager,
+        storage_creds_provider=spoke_provider,
     )
 
     # First sync delivers V1 leases for both cw-task-user and cw-task-belay.
-    bundle_v1 = hub_manager.federation_bundle()
+    bundle_v1 = hub_provider.federation_bundle()
     assert bundle_v1 is not None
     sync_req = controller_pb2.Controller.FederationSyncRequest(
         requester_id="marin",
@@ -692,7 +701,7 @@ def test_federation_sync_distributes_rotating_leases_to_spoke(
 
     # Advance past half-TTL; hub rotates and next FederationSync updates the spoke to V2.
     now[0] = now[0].add(Duration.from_seconds(1801))
-    bundle_v2 = hub_manager.federation_bundle()
+    bundle_v2 = hub_provider.federation_bundle()
     assert bundle_v2 is not None
     sync_req_v2 = controller_pb2.Controller.FederationSyncRequest(
         requester_id="marin",
@@ -712,12 +721,12 @@ def test_federation_handoff_refreshes_queued_job_storage_credentials() -> None:
     """A job queued on the hub while V1 was active is handed off with V2 after rotation."""
     now = [Timestamp.from_seconds(1_800_000_000)]
     minter = _RotatingMinter(lambda: now[0])
-    hub_manager = StorageCredentialsManager(
+    hub_provider = BrokerStorageCredentials(
         broker=_broker_config(ttl_seconds=3600),
         minter=minter,
         clock=lambda: now[0],
     )
-    v1 = hub_manager.mint_for_user("alice")
+    v1 = hub_provider.credentials_for_user("alice")
 
     queued_req = controller_pb2.Controller.LaunchJobRequest(
         name="/alice/queued-job",
@@ -788,7 +797,7 @@ def test_federation_handoff_refreshes_queued_job_storage_credentials() -> None:
         threads=get_thread_container(),
         store=store,
         cluster_id="marin",
-        storage_creds=hub_manager,
+        storage_creds=hub_provider,
     )
     manager.sync_once()
 
@@ -796,3 +805,21 @@ def test_federation_handoff_refreshes_queued_job_storage_credentials() -> None:
     delivered = captured[0]
     assert delivered.environment.secrets["CW_KEY_ID"] != v1.access_key_id
     assert delivered.environment.secrets["HF_TOKEN"] == "hf-1"
+
+
+def test_federated_provider_ignores_unparseable_expiration() -> None:
+    """Federated leases with malformed expirations are skipped instead of cached with a synthetic TTL."""
+    now = Timestamp.from_seconds(1_800_000_000)
+    spoke = FederatedStorageCredentials(clock=lambda: now)
+    bad_bundle = controller_pb2.Controller.FederationStorageCredentials(
+        default_oidc_role="cw-task-user",
+        leases={
+            "cw-task-user": controller_pb2.Controller.StorageCredentialsLease(
+                access_key_id="AKIA-BAD",
+                secret_access_key="SEC-BAD",
+                expiration="not-an-iso-timestamp",
+            )
+        },
+    )
+    assert not spoke.receive_federated("marin", bad_bundle)
+    assert spoke.snapshot() is None

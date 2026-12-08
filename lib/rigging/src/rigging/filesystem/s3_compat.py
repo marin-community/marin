@@ -47,6 +47,7 @@ from rigging.secrets import (
     AWS_CREDENTIAL_PROCESS_FILENAME,
     SECRETS_DIR,
     SECRETS_DIR_ENV,
+    SecretResolutionError,
     get_secret,
 )
 
@@ -210,20 +211,30 @@ def s3_credential_options() -> dict[str, str]:
 
 
 def _read_credential_process_file(directory: Path | None = None) -> tuple[str, str] | None:
-    """Atomically read access key and secret from ``.aws-credential-process.json`` if present."""
+    """Atomically read access key and secret from ``.aws-credential-process.json`` if present.
+
+    Missing files return ``None`` (absent). Unreadable or malformed files fail
+    closed with :class:`SecretResolutionError` without echoing credential bytes.
+    """
     root = directory if directory is not None else Path(os.environ.get(SECRETS_DIR_ENV, SECRETS_DIR))
     path = root / AWS_CREDENTIAL_PROCESS_FILENAME
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return None
+    except (OSError, UnicodeError):
+        raise SecretResolutionError(f"credential-process file {path} could not be read") from None
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        raise SecretResolutionError(f"credential-process file {path} is not valid JSON") from None
     if not isinstance(payload, dict):
-        return None
+        raise SecretResolutionError(f"credential-process file {path} must contain a JSON object")
     access_key = payload.get("AccessKeyId")
     secret_key = payload.get("SecretAccessKey")
     if isinstance(access_key, str) and isinstance(secret_key, str) and access_key and secret_key:
         return access_key, secret_key
-    return None
+    raise SecretResolutionError(f"credential-process file {path} is missing AccessKeyId or SecretAccessKey")
 
 
 def _profile_has_credential_process() -> bool:
@@ -276,8 +287,11 @@ def _load_profile_credentials() -> tuple[str, str] | None:
 def s3_credentials(store: StoreType) -> tuple[str, str] | None:
     """Resolve a store's key/secret pair, or return ``None`` when unavailable.
 
-    Reads the secrets the backend's :class:`~rigging.filesystem.cluster_config.StoreConfig` names, then
-    the generic ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` and the native
+    For CoreWeave without explicit ``CW_KEY_*`` environment overrides, reads the
+    mounted ``.aws-credential-process.json`` atomically first so rotated keys are
+    never split-read. Otherwise reads the secrets the backend's
+    :class:`~rigging.filesystem.cluster_config.StoreConfig` names, then the generic
+    ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` and the native
     ``AWS_SHARED_CREDENTIALS_FILE`` / ``AWS_CONFIG_FILE`` profile (including
     ``credential_process``). Callers that cannot proceed without credentials raise
     their own error, so a browser can list the buckets it *can* reach instead of
