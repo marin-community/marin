@@ -572,6 +572,30 @@ def test_network_policy_selects_the_egress_policy(monkeypatch, network, egress):
     assert client.submitted["egress_policy"] == egress
 
 
+@pytest.mark.parametrize(("controller_url", "token"), [(None, "task-token"), ("http://other", None)])
+def test_factory_in_a_task_presents_the_task_token_only_to_its_own_controller(monkeypatch, controller_url, token):
+    monkeypatch.setenv("IRIS_TASK_ID", "/fixture/curation/0")
+    monkeypatch.setenv("IRIS_TASK_TOKEN", "task-token")
+    monkeypatch.setenv("IRIS_CONTROLLER_ADDRESS", "http://controller")
+    submitted_with = []
+    client = RecordingClient()
+
+    def remote(_url, *, credentials, **_):
+        submitted_with.append(credentials)
+        return client
+
+    monkeypatch.setattr(iris_backend, "connect_controller", lambda **_: LocalEndpoint())
+    monkeypatch.setattr(iris_backend.IrisClient, "remote", remote)
+    monkeypatch.setattr(iris_backend, "ControllerServiceClientSync", lambda **_: LocalRpc())
+    factory = IrisMachineFactory(controller_url=controller_url)
+
+    with pytest.raises(SubmissionRecorded):
+        asyncio.run(factory.create(MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir="/tmp")))
+
+    [credentials] = submitted_with
+    assert (credentials.token_provider.get_token() if credentials is not None else None) == token
+
+
 @pytest.mark.parametrize("task_missing", [False, True])
 def test_factory_waits_for_a_pending_task_without_holding_an_executor_thread(monkeypatch, tmp_path, task_missing):
     task = LocalTask(TaskState.PENDING)

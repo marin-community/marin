@@ -14,7 +14,7 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
    - Isolated namespaces (`openbao`, `iris-hub`, `finelog-hub`, `loom`, `grafana`) labeled
      `marin.oa.dev/plane=control-plane`.
    - Default-deny + minimal allow `NetworkPolicy` manifests in each control-plane namespace:
-     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `traefik`, and
+     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`, `traefik`, and
        `openbao`; TCP 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is blocked.
      - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
      - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
@@ -51,7 +51,14 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      `lib/iris/config/marin.yaml`, Traefik `iris-hub-cloudflare-only` IP allowlist Middleware,
      control-plane-pinned `iris-hub-controller` Deployment, `iris-hub-controller-svc` Service
      (port 10000), and Traefik + cert-manager Ingress (`iris.oa.dev`).
-4. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
+4. **Certificate Issuers (`cert_issuers.py`)**
+   - `letsencrypt-dns01-prod` and `letsencrypt-dns01-staging` `ClusterIssuer`s using Cloudflare
+     DNS-01 (backed by VSO sync of `secret/cert-manager/cloudflare-dns`).
+   - Namespace-scoped OpenBao PKI `Issuer`s backed by two independent OpenBao CAs (internal
+     server TLS vs PostgreSQL mTLS client certs, bootstrapped in `openbao/bootstrap.sh`), with
+     short-lived certificates replacing CRL revocation and the public internal root CA synced
+     from `secret/shared/internal-ca`.
+5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
    - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
      explicit allowlist) and Service Token policy (`iris-grafana`, `iris-loom`, `iris-ci`).
      Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)
@@ -152,22 +159,26 @@ done
 kubectl --context marin-gpu_US-EAST-02A -n openbao exec -it openbao-0 -- bao operator raft list-peers
 ```
 
-### 3. Run the idempotent bootstrap script
+### 3. Run the Day-0 bootstrap script, then apply `infra/openbao-config`
 
-Port-forward `openbao-active` (before DNS cutover) or point at `https://openbao.oa.dev`:
+`openbao/bootstrap.sh` handles only one-time immutable foundation state (base mounts, Root and
+Intermediate CAs, `auth/kubernetes/config`, and `auth/oidc/config`). Declarative policies, auth
+roles, CoreWeave WIF OIDC roles, and PKI signing roles live in `infra/openbao-config/`:
 
 ```bash
 kubectl --context marin-gpu_US-EAST-02A -n openbao port-forward svc/openbao-active 8200:8200 &
 export BAO_ADDR="http://127.0.0.1:8200"
 export BAO_TOKEN="<initial-root-token>"
 
-# Optional: configure operator OIDC immediately (Google Workspace / GitHub Org Open-Athena)
 export OIDC_DISCOVERY_URL="https://accounts.google.com"
 export OIDC_CLIENT_ID="<oidc-client-id>"
 export OIDC_CLIENT_SECRET="<oidc-client-secret>"
-export OIDC_OPERATOR_GROUP="Open-Athena:operators"
 
 ./infra/control-plane/openbao/bootstrap.sh
+
+export VAULT_ADDR="${BAO_ADDR}"
+export VAULT_TOKEN="${BAO_TOKEN}"
+pulumi -C infra/openbao-config up --stack cw-us-east-02a
 ```
 
 After verifying operator OIDC login (`bao login -method=oidc`), revoke the initial root token:

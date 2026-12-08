@@ -1819,3 +1819,34 @@ def test_prepared_local_task_applies_startup_overrides_with_private_writable_roo
     assert {
         path.relative_to(image.layout): path.read_bytes() for path in image.layout.rglob("*") if path.is_file()
     } == original
+
+
+def test_prepared_local_images_run_root_user_aliases_and_reject_nonroot(executable_oci_image):
+    """Prepared LOCAL image machines run root aliases as uid 0 and reject non-root users."""
+    umoci = shutil.which("umoci")
+    if umoci is None:
+        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
+    factory = make_factory(umoci=Path(umoci))
+
+    for alias in ("0", "0:0", "root", "root:root"):
+        assert factory.matches(
+            MachineSpec(executable_oci_image, workdir="", network=NetworkPolicy.DENY, required_command_user=alias)
+        )
+    for non_root in ("1000", "daemon"):
+        assert not factory.matches(
+            MachineSpec(executable_oci_image, workdir="", network=NetworkPolicy.DENY, required_command_user=non_root)
+        )
+
+    async def scenario():
+        machine = await factory.create(MachineSpec(executable_oci_image, workdir="", network=NetworkPolicy.DENY))
+        try:
+            for alias in (None, "0", "0:0", "root", "root:root"):
+                result = await machine.run(Command(("id", "-u"), user=alias))
+                assert (result.exit_code, result.stdout.strip()) == (0, b"0"), (alias, result.stderr)
+            for non_root in ("1000", "daemon"):
+                with pytest.raises(UnsupportedMachineSpec):
+                    await machine.run(Command(("id", "-u"), user=non_root))
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())

@@ -17,6 +17,7 @@ import pulumi
 import pulumi_kubernetes as k8s
 from cloudflare_access import OPENBAO_PUBLIC_HOST  # pyrefly: ignore[missing-import]
 from substrate import (  # pyrefly: ignore[missing-import]
+    CERT_MANAGER_NAMESPACE,
     CONTROL_PLANE_NODE_SELECTOR,
     CONTROL_PLANE_TOLERATIONS,
     OPENBAO_API_PORT,
@@ -54,6 +55,7 @@ VSO_ALLOWED_NAMESPACES: tuple[str, ...] = (
     "finelog-hub",
     "loom",
     "grafana",
+    CERT_MANAGER_NAMESPACE,
     "iris",
 )
 

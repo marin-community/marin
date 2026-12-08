@@ -545,6 +545,7 @@ class QemuMachineFactory(MachineFactory):
             capabilities=LINUX_PROCESS_CAPABILITIES
             & ~(MachineCapability.NETWORK | MachineCapability.PERSISTENT_PROCESS | MachineCapability.FILE_MTIME),
             image_reference=reference,
+            backend=self.backend,
         )
 
     async def create(self, spec: MachineSpec) -> QemuMachine:

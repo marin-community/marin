@@ -65,6 +65,7 @@ from zephyr.writers import write_parquet_file
 
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
 from experiments.post_training.task_curation.curation_catalog import MANIFEST_FILENAME
+from experiments.post_training.task_curation.lowered_envelope import LoweredSpec
 
 SELECTION_PREFIX = "rl-data/task-selection"
 SELECTION_INPUT_PREFIX = "rl-data/selection-inputs"
@@ -97,10 +98,14 @@ HELDOUT_FAMILIES = MappingProxyType(
 AAII_CATEGORIES = MappingProxyType(
     {
         "agentic": "coding",
+        "calibforge": "coding",
         "calendar": "format",
         "competitive_coding": "coding",
+        "curriculum_easy": "coding",
+        "math_tir": "scientific_reasoning",
         "reasoning_gym": "scientific_reasoning",
         "stem": "scientific_reasoning",
+        "terminal_pivot": "agents",
         STRUCTURAL_FAMILY: "format",
     }
 )
@@ -130,6 +135,7 @@ LOCAL_GRADERS = frozenset((GraderKind.IN_PROCESS, GraderKind.PACKAGE))
 class PanelFormat(StrEnum):
     HISTORICAL = "historical"
     TASK_SPEC = "task_spec"
+    LOWERED = "lowered"
     TASK_DIGEST = "task_digest"
     NORMALIZED = "normalized"
     EVALUATION = "evaluation"
@@ -152,7 +158,7 @@ class ReleaseAdmission(BaseModel):
 
 
 class ReleasedSource(HeldoutSource):
-    format: Literal[PanelFormat.TASK_SPEC]
+    format: Literal[PanelFormat.TASK_SPEC] | Literal[PanelFormat.LOWERED]
     family: str
     sha256: str
     agentic: bool
@@ -379,6 +385,12 @@ def select_heldout(full: tuple[TaskSpec, ...], recipe: SelectionRecipe) -> Heldo
     )
 
 
+def _parse_task_spec(raw: str, column: str) -> TaskSpec:
+    if column != LOWERED_TASK_SPEC_COLUMN:
+        return TaskSpec.model_validate_json(raw)
+    return LoweredSpec.from_document(json.loads(raw, object_pairs_hook=unique_object)).task
+
+
 def _panel_source_tasks(
     source: HeldoutSource, grader_environments: Mapping[str, EnvironmentRequirements]
 ) -> Iterator[TaskSpec]:
@@ -508,7 +520,7 @@ def with_agentic_tag(task: TaskSpec) -> TaskSpec:
     return task if "agentic" in task.tags else task.model_copy(update={"tags": (*task.tags, "agentic")})
 
 
-def _released_records(source: ReleasedSource, attempts: list[dict[str, Any]]) -> Iterator[tuple[TaskSpec, str]]:
+def _release_parquet(source: ReleasedSource) -> pq.ParquetFile:
     contents = StoragePath(source.uri).read_bytes()
     if hashlib.sha256(contents).hexdigest() != source.sha256:
         raise ValueError(f"Released source SHA-256 mismatch: {source.uri}")
@@ -516,10 +528,27 @@ def _released_records(source: ReleasedSource, attempts: list[dict[str, Any]]) ->
     count = parquet.metadata.num_rows
     if count != source.rows:
         raise ValueError(f"Panel source row count changed: {source.uri}: expected {source.rows}, read {count}")
+    return parquet
+
+
+def _release_column(source: ReleasedSource, columns: tuple[str, ...]) -> str:
+    available = set(columns)
+    if source.format == PanelFormat.LOWERED:
+        if LOWERED_TASK_SPEC_COLUMN not in available:
+            raise ValueError(f"Lowered release lacks its envelope column: {source.uri}")
+        return LOWERED_TASK_SPEC_COLUMN
+    if TASK_SPEC_COLUMN not in available:
+        raise ValueError(f"TaskSpec release lacks its task column: {source.uri}")
+    return TASK_SPEC_COLUMN
+
+
+def _release_tasks(source: ReleasedSource, attempts: list[dict[str, Any]]) -> Iterator[tuple[TaskSpec, str]]:
+    parquet = _release_parquet(source)
+    column = _release_column(source, tuple(parquet.schema_arrow.names))
     released = set()
-    for batch in parquet.iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[TASK_SPEC_COLUMN]):
+    for batch in parquet.iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[column]):
         for raw in batch.column(0).to_pylist():
-            task = TaskSpec.model_validate_json(raw)
+            task = _parse_task_spec(raw, column)
             if "agentic" in task.tags and not source.agentic:
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
             published = with_agentic_tag(task) if source.agentic else task
@@ -628,9 +657,7 @@ def write_training(
         for source in sources:
             release = releases.get(source.source_id)
             rows = (
-                _released_records(release, attempts[source.source_id])
-                if release is not None
-                else _admitted_records(source)
+                _release_tasks(release, attempts[source.source_id]) if release is not None else _admitted_records(source)
             )
             for task, task_json in rows:
                 source_counts = counts[source.source_id]
