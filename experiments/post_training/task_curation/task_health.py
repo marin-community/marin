@@ -289,32 +289,31 @@ def publish_skip_list(
     reference = references.pop()
     trained_name, trained_version = _name_version(reference)
     bare_name = "@" not in selection_ref
+    native_name = f"{name}-pi-native"
+    native_holdout = trained_name.startswith(f"{native_name}-holdout-")
+    holdout = native_holdout or trained_name.startswith(f"{name}-holdout-")
+    hint = f". Pass {name}@VERSION for the training version" if bare_name else ""
+    if trained_name not in (name, native_name) and not holdout:
+        raise ValueError(f"Attempts name a different training selection: {reference}{hint}")
     if not bare_name:
         version = _name_version(selection_ref)[1]
-    elif trained_name in (name, f"{name}-pi-native"):
-        version = trained_version
-    else:
+    elif holdout:
         version = read_lock(name).version
-    parent = selection_root / name / version / TRAIN_FILENAME
-    hint = f". Pass {name}@VERSION for the training version" if bare_name else ""
-    if trained_name.startswith(f"{name}-pi-native-holdout-") or (
-        trained_name == f"{name}-pi-native" and trained_version == version
-    ):
-        training = selection_root / f"{name}-pi-native" / version / TRAIN_FILENAME
-    elif (trained_name, trained_version) == (name, version) or trained_name.startswith(f"{name}-holdout-"):
-        training = parent
     else:
+        version = trained_version
+    if not holdout and trained_version != version:
         raise ValueError(f"Attempts name a different training selection: {reference}{hint}")
+    parent = selection_root / name / version / TRAIN_FILENAME
+    native = trained_name == native_name or native_holdout
+    training = selection_root / native_name / version / TRAIN_FILENAME if native else parent
 
     try:
         tasks = _tasks(read(training))
+        base_tasks = tasks if training == parent else _tasks(read(parent))
     except FileNotFoundError as error:
-        raise FileNotFoundError(f"Training selection file is missing: {training}{hint}") from error
+        raise FileNotFoundError(f"Training selection file is missing: {error}{hint}") from error
     released = {task.id: raw for task, raw in _tasks(read(release)).values()} if release else {}
-    parent_tasks = {
-        task.id: (digest, task, raw)
-        for digest, (task, raw) in (tasks if training == parent else _tasks(read(parent))).items()
-    }
+    parent_tasks = {task.id: (digest, task, raw) for digest, (task, raw) in base_tasks.items()}
     parent_digests = {digest for digest, _, _ in parent_tasks.values()}
     unique = {}
     for path, rows in snapshots.items():

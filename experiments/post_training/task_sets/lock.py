@@ -139,8 +139,8 @@ def _held_out(directory: Path, names: tuple[str, ...]) -> dict[str, str]:
             lock = read_lock(name, directory=directory)
         except FileNotFoundError as error:
             raise ValueError(f"held-out set {name} has no lock") from error
-        if lock.definition_sha256 and lock.build is None:
-            raise ValueError(f"held-out set {name} has kind harbor_cohort; expected a selection")
+        if lock.is_cohort:
+            raise ValueError(f"held-out set {name} has kind harbor_cohort. Expected a selection")
         versions[name] = lock.version
     return versions
 

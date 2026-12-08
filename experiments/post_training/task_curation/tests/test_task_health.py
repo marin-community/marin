@@ -525,6 +525,17 @@ def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatc
         (comparison,) = set(published.parent.iterdir()) - {published}
         assert pq.read_table(comparison / SKIP_FILENAME).to_pylist() == skipped
 
+        newer_version = "2026.12.09.1"
+        (locks / "fixture.lock.json").write_text(json.dumps({"version": newer_version}))
+        write_tasks(native.with_name(newer_version) / TRAIN_FILENAME, copied_tasks)
+        monkeypatch.setattr(sys, "argv", [*command, *map(str, attempts)])
+        with pytest.raises(FileNotFoundError, match="Pass fixture@VERSION"):
+            task_health.main()
+        explicit = [f"fixture@{parent_version}" if argument == reference else argument for argument in command]
+        monkeypatch.setattr(sys, "argv", [*explicit, *map(str, attempts)])
+        task_health.main()
+        assert capsys.readouterr().out.strip().splitlines()[-1] == first_version
+
 
 @pytest.mark.parametrize(
     ("reference", "selection_name", "expected"),

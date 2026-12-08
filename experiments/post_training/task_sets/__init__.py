@@ -50,6 +50,11 @@ class TaskSetLock(BaseModel):
         default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None
     )
 
+    @property
+    def is_cohort(self) -> bool:
+        """A cohort locks its definition without a selection build."""
+        return self.definition_sha256 is not None and self.build is None
+
 
 def _validate_name(name: str) -> None:
     if (
@@ -71,7 +76,10 @@ def read_lock(name: str, *, directory: Path | None = None) -> TaskSetLock:
 
 def task_set_ref(name: str) -> str:
     """Return the selection reference supplied by a checked-in lock."""
-    return f"{name}@{read_lock(name).version}"
+    lock = read_lock(name)
+    if lock.is_cohort:
+        raise ValueError(f"{name} has kind harbor_cohort. Expected a selection")
+    return f"{name}@{lock.version}"
 
 
 class HarborCohort(BaseModel):
