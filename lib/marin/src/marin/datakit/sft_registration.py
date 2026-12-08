@@ -42,7 +42,6 @@ from rigging.filesystem.storage_path import StoragePath
 from zephyr.readers import SUPPORTED_EXTENSIONS, load_file
 
 from marin.datakit.chat_normalize import (
-    CHAT_SCHEMA,
     ChatSourceData,
     validate_chat_messages,
     validate_tool_definitions,
@@ -642,24 +641,37 @@ def _measure_preparation_files(config: SftPreparationInput, root: StoragePath) -
     return PreparationFiles(raw_count, dataset_digest(dataset, download), input_manifest, manifests, datasets_by_stage)
 
 
-# Selected training rows are chat-normalized conversations plus the normalized
-# source row id and the tokenized supervision. The explicit schema keeps
-# nullable chat fields (chat_template_kwargs, message name/recipient) stable
-# when the first written batch happens to omit them.
-TRAINING_SCHEMA = pa.schema(
-    [
-        *CHAT_SCHEMA,
-        pa.field("normalized_id", pa.string(), nullable=False),
-        pa.field("input_ids", pa.list_(pa.int64()), nullable=False),
-        pa.field("assistant_masks", pa.list_(pa.int64()), nullable=False),
-    ]
+_TRAINING_EXTRA_FIELDS = (
+    pa.field("normalized_id", pa.string(), nullable=False),
+    pa.field("input_ids", pa.list_(pa.int64()), nullable=False),
+    pa.field("assistant_masks", pa.list_(pa.int64()), nullable=False),
 )
 
 
-def _append_training_batch(writer: pq.ParquetWriter | None, stream: BinaryIO, rows: list[dict]) -> pq.ParquetWriter:
-    table = pa.Table.from_pylist(rows, schema=TRAINING_SCHEMA)
+def training_schema(chat_schema: pa.Schema) -> pa.Schema:
+    """Append the SFT preparation columns to a CHAT-stage Parquet schema."""
+    overlap = {field.name for field in _TRAINING_EXTRA_FIELDS}.intersection(chat_schema.names)
+    if overlap:
+        raise ValueError(f"Chat stage schema collides with training columns: {sorted(overlap)}")
+    return pa.schema([*chat_schema, *_TRAINING_EXTRA_FIELDS])
+
+
+def _chat_stage_training_schema(chat_files: tuple[SftEvidenceReference, ...]) -> pa.Schema:
+    if not chat_files:
+        raise ValueError("SFT preparation has no chat parquet shards")
+    shard_schemas = []
+    for reference in chat_files:
+        with StoragePath(reference.uri).open() as stream:
+            shard_schemas.append(pq.ParquetFile(stream).schema_arrow)
+    return training_schema(pa.unify_schemas(shard_schemas, promote_options="permissive"))
+
+
+def _append_training_batch(
+    writer: pq.ParquetWriter | None, stream: BinaryIO, rows: list[dict], schema: pa.Schema
+) -> pq.ParquetWriter:
+    table = pa.Table.from_pylist(rows, schema=schema)
     if writer is None:
-        writer = pq.ParquetWriter(stream, TRAINING_SCHEMA)
+        writer = pq.ParquetWriter(stream, schema)
     writer.write_table(table)
     rows.clear()
     return writer
@@ -670,6 +682,7 @@ def _write_selected_training(
 ) -> int:
     template = read_pinned(config.chat_template).decode()
     tokenizer = SftFileManifest.model_validate_json(read_pinned(config.tokenizer))
+    schema = _chat_stage_training_schema(datasets_by_stage[SftStage.CHAT].files)
     selected_count = 0
     with tempfile.TemporaryDirectory(prefix="datakit-sft-prepare-") as temporary:
         local = Path(temporary)
@@ -712,9 +725,9 @@ def _write_selected_training(
                     )
                     selected_count += 1
                     if len(batch) == 256:
-                        writer = _append_training_batch(writer, stream, batch)
+                        writer = _append_training_batch(writer, stream, batch, schema)
                 if batch:
-                    writer = _append_training_batch(writer, stream, batch)
+                    writer = _append_training_batch(writer, stream, batch, schema)
             finally:
                 if writer is not None:
                     writer.close()

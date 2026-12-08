@@ -22,15 +22,14 @@ from marin.datakit.chat_normalize import CHAT_SCHEMA, ChatChannel, _normalize_ch
 from marin.datakit.chat_render import render_chat_record
 from marin.datakit.normalize import _make_normalize_fn
 from marin.datakit.sft_registration import (
-    TRAINING_SCHEMA,
     SftEvalRequirement,
     SftFileManifest,
     SftPreparationInput,
     SftRegistrationPlan,
-    _append_training_batch,
     dataset_digest,
     prepare_sft_training,
     qualify_sft_variant,
+    training_schema,
 )
 from marin.execution.artifact import ArtifactRecord
 from marin.execution.step_status import StatusFile
@@ -174,7 +173,7 @@ def registration(tmp_path, request):
         ],
     )
     prepared = {**chats[0], "normalized_id": normalized[0]["id"], "input_ids": [1, 2], "assistant_masks": [0, 1]}
-    training_file = parquet(tmp_path / "training/part-000.parquet", [prepared], schema=TRAINING_SCHEMA)
+    training_file = parquet(tmp_path / "training/part-000.parquet", [prepared], schema=training_schema(CHAT_SCHEMA))
     output = json_file(tmp_path / "output.json", {"files": [training_file.model_dump()], "rows": 1})
     tokenizer_manifest, template = _tokenizer_fixture(tmp_path)
     evals = _eval_fixtures(tmp_path)
@@ -380,7 +379,7 @@ def test_incomplete_or_changed_preparation_never_writes_receipt(registration, de
             prepared["assistant_masks"] = [1, 0]
         else:
             prepared["normalized_id"] = "unmeasured-text-id"
-        parquet(root / "training/part-000.parquet", [prepared], schema=TRAINING_SCHEMA)
+        parquet(root / "training/part-000.parquet", [prepared], schema=training_schema(CHAT_SCHEMA))
         output = json_file(
             root / "output.json", {"files": [pin(root / "training/part-000.parquet").model_dump()], "rows": 1}
         )
@@ -474,36 +473,79 @@ def test_preparation_produces_training_selection_and_qualifies_it(registration, 
     )
 
 
-def test_training_batches_keep_nullable_chat_fields_across_batches(tmp_path):
-    """A nullable chat field set only after the first 256 rows keeps a stable schema."""
-    rows = []
-    for index in range(300):
-        row = {
-            "id": f"chat-{index}",
-            "messages": [{"role": "user", "content": [{"type": "text", "text": f"question {index}"}]}],
-            "source": "fixture",
-            "source_id": "Fixture:source",
-            "normalized_id": f"norm-{index}",
-            "input_ids": [index],
-            "assistant_masks": [1],
-        }
-        if index >= 256:
-            row["chat_template_kwargs"] = '{"enable_thinking": false}'
-        rows.append(row)
-    destination = tmp_path / "training.parquet"
-    with destination.open("wb") as stream:
-        writer = None
-        batch = []
-        for row in rows:
-            batch.append(row)
-            if len(batch) == 256:
-                writer = _append_training_batch(writer, stream, batch)
-        if batch:
-            writer = _append_training_batch(writer, stream, batch)
-        writer.close()
-    table = pq.read_table(destination)
-    assert table.schema.equals(TRAINING_SCHEMA)
-    assert table.num_rows == 300
-    assert table.column("chat_template_kwargs")[256].as_py() == '{"enable_thinking": false}'
+def test_prepare_sft_training_preserves_wider_chat_schema_and_nullable_fields_across_batches(tmp_path):
+    """Wider source chat columns and late-populated nullable chat fields survive across batches."""
+    source_schema = pa.schema([*CHAT_SCHEMA, pa.field("reward", pa.float64(), nullable=True)])
+    chats = []
+    for index in range(260):
+        prompt = " ".join("question" if (index >> bit) & 1 else "different" for bit in range(9))
+        messages = [
+            Message.from_role_and_content(Role.USER, prompt),
+            Message.from_role_and_content(Role.ASSISTANT, "answer").with_channel(ChatChannel.FINAL),
+        ]
+        chat = _normalize_chat_record({"messages": [m.to_dict() for m in messages]}, "messages", "id")
+        chat["reward"] = float(index) if index >= 256 else None
+        chat["chat_template_kwargs"] = '{"enable_thinking": false}' if index >= 256 else None
+        chats.append(chat)
+    parquet(tmp_path / "download/data.parquet", [{"index": index} for index in range(len(chats))])
+    parquet(tmp_path / "chat/outputs/main/part-000.parquet", chats, schema=source_schema)
+    normalized = [_make_normalize_fn("text", "id")(render_chat_record(row)) for row in chats]
+    parquet(tmp_path / "normalize/outputs/main/part-000.parquet", normalized)
+    parquet(
+        tmp_path / "decontam/outputs/main/part-000.parquet",
+        [{"id": row["id"], "contaminated": False, "matched_hashes": []} for row in normalized],
+    )
+    tokenizer_manifest, template = _tokenizer_fixture(tmp_path)
+    artifact(tmp_path / "download", None, config={"hf_dataset_id": "fixture/source", "revision": "a" * 40})
+    artifact(
+        tmp_path / "chat",
+        {
+            "main_output_dir": str(tmp_path / "chat/outputs/main"),
+            "dup_output_dir": str(tmp_path / "chat/dups"),
+            "counters": {"conversion": {}, "normalization": {}},
+        },
+        [tmp_path / "download"],
+    )
+    artifact(
+        tmp_path / "normalize",
+        {
+            "main_output_dir": str(tmp_path / "normalize/outputs/main"),
+            "dup_output_dir": str(tmp_path / "normalize/dups"),
+            "counters": {},
+        },
+        [tmp_path / "chat"],
+    )
+    artifact(
+        tmp_path / "decontam",
+        {
+            "main_output_dir": str(tmp_path / "decontam/outputs/main"),
+            "flagged_output_dir": "",
+            "num_partitions": 1,
+            "eval_hash_index_path": "",
+            "counters": {},
+        },
+        [tmp_path / "normalize"],
+    )
+    configuration = SftPreparationInput(
+        source_id="Fixture:source",
+        variant_id="chat-v1",
+        repository="fixture/source",
+        revision="a" * 40,
+        task_specs_sha256="b" * 64,
+        stage_paths={
+            SftStage.DOWNLOAD: str(tmp_path / "download"),
+            SftStage.CHAT: str(tmp_path / "chat"),
+            SftStage.NORMALIZE: str(tmp_path / "normalize"),
+            SftStage.DECONTAM: str(tmp_path / "decontam"),
+        },
+        tokenizer=tokenizer_manifest,
+        chat_template=template,
+    )
+    prepare_sft_training(configuration, str(tmp_path / "prepared"))
+    table = pq.read_table(tmp_path / "prepared/training.parquet")
+    assert table.schema.equals(training_schema(source_schema))
+    assert table.num_rows == 260
+    assert table.column("reward")[0].as_py() is None
+    assert table.column("reward")[259].as_py() == 259.0
     assert table.column("chat_template_kwargs")[0].as_py() is None
-    assert set(table.column_names) == set(CHAT_SCHEMA.names) | {"normalized_id", "input_ids", "assistant_masks"}
+    assert table.column("chat_template_kwargs")[256].as_py() == '{"enable_thinking": false}'
