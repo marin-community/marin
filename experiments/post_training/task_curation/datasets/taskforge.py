@@ -5,16 +5,17 @@
 
 Each release row serializes one TaskSpec that Taskforge wrote. The converter keeps every
 contract and binds the row's derived identity, recording the Taskforge task id and source it
-replaces. Taskforge ran its simulated-shell tasks in ShellSim: they need a shell but declare no
-environment, which curation cannot provision, so the converter rejects them. A task's authored
-reference solution, in its ``oracle`` resources, is its golden control.
+replaces. It rejects a task that needs a machine but declares no environment (Taskforge ran these
+in its ShellSim sandbox), since curation cannot provision one, and a task whose solution files
+cannot produce a submission its grader reads. A task's authored reference solution, in its
+``oracle`` resources, is its golden control; without one, its in-process grader's reference answer is.
 """
 
 import json
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec, VerifyitGrader
-from taskcompendium.pipeline.controls import answer_reply
+from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
     Controls,
@@ -32,17 +33,19 @@ from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.environment_fidelity import missing_environment
-from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
+from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec, MachineShape
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-CONVERTER_VERSION = "1"
+CONVERTER_VERSION = "2"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 TAGS = ("rlvr", "synthetic", "taskforge")
 IDENTITY_REASON = "release row identity replaces the Taskforge task identity"
 NO_ENVIRONMENT = "no_declared_environment"
+UNBUILDABLE_GOLDEN = "unbuildable_golden_control"
+MACHINE_SHAPE = "machine_shape_not_carried"
 
 ORACLE_SOLVE_SCRIPT = "solution/solve.sh"
 ORACLE_ANSWER_FILE = "solution/answer.txt"
@@ -50,10 +53,26 @@ STAGED_ORACLE_ANSWER = "/solution/answer.txt"
 ORACLE_SOLVE_COMMAND = "bash /solution/solve.sh"
 
 
+def _unbuildable_golden(task: TaskSpec) -> str | None:
+    """Why the task's solution files cannot produce a submission its grader reads, or ``None``."""
+    oracle = {resource.path for resource in task.resources.oracle}
+    replies = task.answer_type in CONVERSATION_ANSWERS
+    if replies and ORACLE_SOLVE_SCRIPT in oracle and ORACLE_ANSWER_FILE not in oracle:
+        return "the solve script of a reply-graded task records no answer to submit"
+    if not replies and ORACLE_ANSWER_FILE in oracle and ORACLE_SOLVE_SCRIPT not in oracle:
+        return "the recorded answer of a file- or state-graded task has no solve script to write it"
+    return None
+
+
 def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection:
     reason = missing_environment(task)
     if reason is not None:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=NO_ENVIRONMENT, detail=f"{task.id}: {reason}")
+    defect = _unbuildable_golden(task)
+    if defect is not None:
+        return ImportRejection(
+            kind=ImportFailureKind.SOURCE_DEFECT, reason=UNBUILDABLE_GOLDEN, detail=f"{task.id}: {defect}"
+        )
     bound = task.model_copy(update={"id": row.id, "source": row.source})
     changes = (
         NormalizationChange(field="id", reason=IDENTITY_REASON, original=task.id, replacement=bound.id),
@@ -73,23 +92,36 @@ def canonical_task(row: RawRow, _context: ConversionContext) -> NormalizedTask |
 
 
 def lowered_task(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
-    """A release row that serializes the lowered envelope: the task spec beside its machine shapes."""
-    return _bound_task(LoweredSpec.from_document(json.loads(row.data[LOWERED_TASK_SPEC_COLUMN])).task, row)
+    """A release row that serializes the lowered envelope: the task spec beside its machine shapes.
+
+    The task keeps only its spec, so a kept task's envelope must declare default machine shapes.
+    """
+    spec = LoweredSpec.from_document(json.loads(row.data[LOWERED_TASK_SPEC_COLUMN]))
+    bound = _bound_task(spec.task, row)
+    if isinstance(bound, ImportRejection) or spec.task_machine == spec.verifier_machine == MachineShape():
+        return bound
+    return ImportRejection(
+        kind=ImportFailureKind.UNSUPPORTED,
+        reason=MACHINE_SHAPE,
+        detail=f"{spec.task.id}: task machine {spec.task_machine}, verifier machine {spec.verifier_machine}",
+    )
 
 
 def reference_solution(task: TaskSpec) -> ControlSubmission | None:
-    """The task's authored reference solution as its golden submission, or ``None`` without one.
+    """The task's authored reference solution as its golden submission.
 
     The solve script writes a file- or state-graded task's submission. A reply-graded task submits
     its recorded answer, after its solve script runs when it has one; a verifyit grader receives the
-    recorded answer directly.
+    recorded answer directly. A task without solution files submits its in-process grader's
+    reference answer, or has no golden submission.
     """
     oracle = {resource.path: resource for resource in task.resources.oracle}
     answer = oracle.get(ORACLE_ANSWER_FILE)
     if ORACLE_SOLVE_SCRIPT not in oracle:
-        return None if answer is None else answer_reply(task, resource_bytes(answer).decode())
-    if answer is None or task.answer_type not in CONVERSATION_ANSWERS:
+        return reference_reply(task) if answer is None else answer_reply(task, resource_bytes(answer).decode())
+    if task.answer_type not in CONVERSATION_ANSWERS:
         return OracleCommand(ORACLE_SOLVE_COMMAND)
+    assert answer is not None, "conversion rejects a reply-graded solve script without a recorded answer"
     if isinstance(task.grader, VerifyitGrader):
         # Verifyit reads only the reply, and controls can grade it in process, with no machine for the script.
         return answer_reply(task, resource_bytes(answer).decode())

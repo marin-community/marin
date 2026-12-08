@@ -1,48 +1,76 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Taskforge release rows keep their contract under the row identity, and their recorded answers grade."""
+"""Taskforge release rows keep their contract under the row identity, and their solutions grade."""
 
 import json
 
 import pytest
+from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import numeric_answer_task
-from taskcompendium.models import EnvironmentRequirements, ResourceGroups, Source, TaskSpec
+from taskcompendium.models import AnswerType, EnvironmentRequirements, ResourceGroups, Source, TaskSpec
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.runtime.resources import inline_resource
 
-from experiments.post_training.task_curation.datasets.taskforge import NO_ENVIRONMENT, sources
+from experiments.post_training.task_curation.datasets.taskforge import (
+    MACHINE_SHAPE,
+    NO_ENVIRONMENT,
+    UNBUILDABLE_GOLDEN,
+    sources,
+)
+from lib.taskcompendium.tests.pipeline_stages import ShellSimImages, script_graded
 
+PASS, FAIL = CheckStatus.PASS, CheckStatus.FAIL
 RELEASES = {source.name: source for source in sources()}
 LOWERED_RELEASE = "forge-main-20261117"
+CANONICAL_RELEASE = "taskforge-kimi-rich-20261207"
 TASKFORGE_ID = "d01.arithmetic.addition/07"
 TASKFORGE_SOURCE = Source(dataset="forge-task-records", revision="0" * 64, row=TASKFORGE_ID, importer_revision="1")
+AGENT_ENVIRONMENT = EnvironmentRequirements(
+    docker_image="agent@sha256:" + "a" * 64,
+    command_semantics=CommandSemantics.LINUX_PROCESS,
+    working_directory="/app",
+    capabilities=("shell",),
+)
+SHELL_WITHOUT_ENVIRONMENT = EnvironmentRequirements(
+    command_semantics=CommandSemantics.SHELL_SIMULATOR, capabilities=("shell",)
+)
 
 
-def taskforge_task(*, recorded_answer: bytes | None = None, simulated_shell: bool = False) -> TaskSpec:
+def numeric_task(**solution: bytes) -> TaskSpec:
+    """A verifyit-graded reply task whose answer is 7, with ``solution/`` files named by their stem."""
     task = numeric_answer_task(
         RawRow(TASKFORGE_ID, TASKFORGE_SOURCE, {}), prompt="What is 3 + 4?", answer="7", tolerance_abs=0, tolerance_rel=0
     )
     assert isinstance(task, TaskSpec)
-    update: dict[str, object] = {}
-    if recorded_answer is not None:
-        update["resources"] = ResourceGroups(oracle=(inline_resource("solution/answer.txt", recorded_answer),))
-    if simulated_shell:
-        update["environment_requirements"] = EnvironmentRequirements(
-            command_semantics=CommandSemantics.SHELL_SIMULATOR, capabilities=("shell",)
-        )
-    return task.model_copy(update=update)
+    files = {"solve": "solution/solve.sh", "answer": "solution/answer.txt"}
+    oracle = tuple(inline_resource(files[name], content) for name, content in solution.items())
+    return task.model_copy(update={"resources": ResourceGroups(oracle=oracle)})
 
 
-def release_row(release: str, task: TaskSpec) -> RawRow:
+def reply_task(**solution: bytes) -> TaskSpec:
+    """A reply graded in the grader image by comparing the staged /app/answer.txt with 7."""
+    return script_graded(numeric_task(**solution), b'test "$(cat answer.txt)" = 7\n')
+
+
+def file_task(**solution: bytes) -> TaskSpec:
+    """A file answer at /app/solution.txt, graded in the grader image by comparing it with 7."""
+    task = numeric_task(**solution).model_copy(
+        update={"answer_type": AnswerType.FILE, "output_paths": ("/app/solution.txt",)}
+    )
+    return script_graded(task, b'test "$(cat solution.txt)" = 7\n', answer_path=None)
+
+
+def release_row(release: str, task: TaskSpec, runtime: dict | None = None) -> RawRow:
     """The row the pipeline reads from a release, under the identity it derives for that row."""
     serialized = task.model_dump_json()
     if release == LOWERED_RELEASE:
-        data = {"path": task.id, "lowered_task_spec": json.dumps({"task": json.loads(serialized), "runtime": {}})}
+        envelope = {"task": json.loads(serialized), "runtime": runtime or {}}
+        data = {"path": task.id, "lowered_task_spec": json.dumps(envelope)}
     else:
         data = {"path": task.id, "task_spec": serialized}
     recipe = RELEASES[release].config
@@ -56,20 +84,31 @@ def release_row(release: str, task: TaskSpec) -> RawRow:
     return RawRow(f"{release}-row-0", source, data)
 
 
-def converted(release: str, task: TaskSpec):
+def converted(release: str, task: TaskSpec, runtime: dict | None = None):
     recipe = RELEASES[release].config
     assert recipe is not None
-    return convert_row(release_row(release, task), recipe.convert, ConversionContext({}, None))
+    return convert_row(release_row(release, task, runtime), recipe.convert, ConversionContext({}, None))
+
+
+def control_checks(task: TaskSpec, machines: ShellboxContext | None = None) -> dict[str, CheckStatus]:
+    """Convert ``task`` from a release and run the release's controls on it, by check name."""
+    recipe = RELEASES[CANONICAL_RELEASE].config
+    assert recipe is not None and recipe.controls is not None
+    result = converted(CANONICAL_RELEASE, task)
+    assert not isinstance(result, ImportRejection)
+    report = run_controls(result.task, controls=recipe.controls, machines=machines)
+    return {check.check: check.status for check in report.checks}
 
 
 @pytest.mark.parametrize("release", sorted(RELEASES))
-def test_a_release_row_keeps_the_taskforge_contract_under_the_row_identity(release):
-    task = taskforge_task()
+def test_a_release_row_keeps_the_taskforge_contract_and_records_the_taskforge_identity(release):
+    task = file_task(solve=b"printf 7 > /app/solution.txt\n").model_copy(
+        update={"environment_requirements": AGENT_ENVIRONMENT}
+    )
 
     result = converted(release, task)
 
     assert not isinstance(result, ImportRejection)
-    assert result.task.id == f"{release}-row-0"
     assert result.task.model_dump(exclude={"id", "source"}) == task.model_dump(exclude={"id", "source"})
     assert {change.field: change.original for change in result.changes} == {
         "id": TASKFORGE_ID,
@@ -78,24 +117,61 @@ def test_a_release_row_keeps_the_taskforge_contract_under_the_row_identity(relea
 
 
 @pytest.mark.parametrize("release", sorted(RELEASES))
-def test_a_simulated_shell_task_without_an_environment_is_rejected_as_unsupported(release):
-    result = converted(release, taskforge_task(simulated_shell=True))
+@pytest.mark.parametrize(("environment", "kept"), [(AGENT_ENVIRONMENT, True), (SHELL_WITHOUT_ENVIRONMENT, False)])
+def test_a_task_that_needs_a_machine_is_kept_only_with_a_declared_environment(release, environment, kept):
+    result = converted(release, numeric_task().model_copy(update={"environment_requirements": environment}))
 
-    assert isinstance(result, ImportRejection)
-    assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, NO_ENVIRONMENT)
+    if kept:
+        assert not isinstance(result, ImportRejection)
+    else:
+        assert isinstance(result, ImportRejection)
+        assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, NO_ENVIRONMENT)
 
 
 @pytest.mark.parametrize(
-    ("recorded_answer", "status"),
-    [(b"7", CheckStatus.PASS), (b"8", CheckStatus.FAIL), (None, CheckStatus.PASS)],
+    "task",
+    [reply_task(solve=b"true\n"), file_task(answer=b"7")],
+    ids=["reply-graded solve script without an answer", "file-graded answer without a solve script"],
 )
-def test_the_recorded_answer_is_the_golden_control(recorded_answer, status):
-    release = "taskforge-kimi-rich-20261207"
-    recipe = RELEASES[release].config
-    assert recipe is not None and recipe.controls is not None
-    result = converted(release, taskforge_task(recorded_answer=recorded_answer))
-    assert not isinstance(result, ImportRejection)
+def test_a_solution_that_cannot_produce_a_graded_submission_is_rejected(task):
+    result = converted(CANONICAL_RELEASE, task)
 
-    report = run_controls(result.task, controls=recipe.controls, machines=None)
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, UNBUILDABLE_GOLDEN)
 
-    assert [check.status for check in report.checks] == [status]
+
+def test_a_lowered_envelope_with_machine_sizes_the_task_cannot_carry_is_rejected():
+    result = converted(LOWERED_RELEASE, numeric_task(), runtime={"task_machine": {"memory_mb": 8192}})
+
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, MACHINE_SHAPE)
+
+
+@pytest.mark.parametrize(
+    ("task", "expected"),
+    [
+        (numeric_task(answer=b"7"), {"golden": PASS}),
+        (numeric_task(answer=b"8"), {"golden": FAIL}),
+        (numeric_task(solve=b"exit 1\n", answer=b"7"), {"golden": PASS}),
+        (numeric_task(solve=b"exit 1\n", answer=b"8"), {"golden": FAIL}),
+        (numeric_task(), {"golden": PASS}),
+    ],
+    ids=["recorded answer", "wrong recorded answer", "script skipped", "script skipped, wrong answer", "no solution"],
+)
+def test_a_verifyit_task_is_graded_in_process_on_its_recorded_or_reference_answer(task, expected):
+    assert control_checks(task) == expected
+
+
+@pytest.mark.parametrize(
+    ("task", "expected"),
+    [
+        (file_task(solve=b"mkdir -p /app; printf 7 > /app/solution.txt\n"), {"golden": PASS}),
+        (file_task(solve=b"mkdir -p /app; printf 8 > /app/solution.txt\n"), {"golden": FAIL}),
+        (reply_task(solve=b"true\n", answer=b"7"), {"golden": PASS}),
+        (reply_task(solve=b"true\n", answer=b"8"), {"golden": FAIL}),
+        (reply_task(), {"empty": PASS}),
+    ],
+    ids=["file written", "wrong file written", "reply after script", "wrong reply after script", "no solution"],
+)
+def test_a_machine_graded_task_runs_its_solve_script_before_grading(task, expected):
+    assert control_checks(task, ShellboxContext((ShellSimImages(),))) == expected
