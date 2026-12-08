@@ -32,15 +32,32 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pyarrow.parquet as pq
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
-from shellbox.machine import DEFAULT_MACHINE_WORKDIR, NetworkPolicy
+from shellbox.machine import DEFAULT_MACHINE_WORKDIR, Command, Machine, MachineSpec, NetworkPolicy
 from shellbox.requirements import machine_spec
+from shellbox.users import setup_user
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import grader_environment
-from taskcompendium.runtime.grading import grade_empty_in_sandbox
+from taskcompendium.models import (
+    AgentMachine,
+    ConversationTrace,
+    ScriptGrader,
+    TaskSpec,
+    TextMessage,
+    VerifyitGrader,
+    grader_environment,
+)
+from taskcompendium.runtime.environment import setup_commands
+from taskcompendium.runtime.grading import (
+    GradingAttempt,
+    grade_empty_in_sandbox,
+    grade_in_agent_machine,
+    required_verifier_capabilities,
+)
+from taskcompendium.runtime.staging import resource_files, write_archive
 
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
 
@@ -66,6 +83,8 @@ class LivenessOutcome(StrEnum):
 
 DETAIL_LIMIT = 500
 """Characters of a provider error kept for a report; the rest is truncation noise."""
+
+_SETUP_ARCHIVE = "/tmp/taskcompendium-setup.tar"
 
 
 @dataclass(frozen=True)
@@ -110,9 +129,75 @@ def sample_by_base(specs: dict[str, LoweredSpec], bases: dict[str, str], per_bas
     return chosen
 
 
+def _is_agent_machine_grader(task: TaskSpec) -> bool:
+    return isinstance(task.grader, (ScriptGrader, VerifyitGrader)) and isinstance(task.grader.placement, AgentMachine)
+
+
+async def _prepare_agent_machine(task: TaskSpec, machine: Machine, request: MachineSpec) -> str | None:
+    """Stage task resources and run setup commands; return an error string if setup fails."""
+    user = setup_user(request)
+    staged = resource_files(task.resources.all + task.resources.worker, "")
+    if staged:
+        with TemporaryDirectory(prefix="taskcompendium-setup-") as directory:
+            archive_path = Path(directory) / "setup.tar"
+            write_archive(archive_path, staged, [])
+            await machine.upload(archive_path, _SETUP_ARCHIVE)
+        for argv, label in (
+            (("tar", "-xf", _SETUP_ARCHIVE, "-C", "/"), "unpack task resources"),
+            (("rm", "-f", _SETUP_ARCHIVE), "remove setup archive"),
+        ):
+            outcome = await machine.run(Command(argv, cwd="/", timeout=VERIFIER_TIMEOUT, user=user))
+            if outcome.exit_code != 0:
+                return f"Could not {label} (exit {outcome.exit_code}): {outcome.stderr}"[:DETAIL_LIMIT]
+    for command in setup_commands(task.environment_requirements, request, timeout=VERIFIER_TIMEOUT):
+        outcome = await machine.run(command)
+        if outcome.exit_code != 0:
+            return f"Setup command failed (exit {outcome.exit_code}): {outcome.stderr}"[:DETAIL_LIMIT]
+    return None
+
+
 async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> LivenessResult:
-    """Grade an empty submission in the declared grader environment."""
+    """Grade an empty submission in the declared grader environment (or set-up task machine for AgentMachine)."""
     task = spec.task
+    if _is_agent_machine_grader(task):
+        shape = spec.task_machine
+        if shape.gpus:
+            return LivenessResult(
+                task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "CPU qualification cannot provision GPUs"
+            )
+        base_request = machine_spec(task.environment_requirements, package_workspace=DEFAULT_MACHINE_WORKDIR)
+        request = replace(
+            base_request,
+            capabilities=base_request.capabilities | required_verifier_capabilities(task),
+            network=NetworkPolicy.ALLOW,
+            cpus=shape.cpus,
+            memory_mb=shape.memory_mb,
+            storage_mb=shape.storage_mb,
+            startup_timeout=VERIFIER_TIMEOUT,
+        )
+        try:
+            async with machines.allocate_machine(request) as machine:
+                setup_error = await _prepare_agent_machine(task, machine, request)
+                if setup_error is not None:
+                    return LivenessResult(task.id, base, LivenessOutcome.INFRA_ERROR, None, None, setup_error)
+                attempt = GradingAttempt(
+                    ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="")))
+                )
+                result = await grade_in_agent_machine(task, attempt, machine, timeout=VERIFIER_TIMEOUT)
+        except TimeoutError as error:
+            return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, str(error))
+        except Exception as error:
+            logger.exception("liveness grading failed for %s", task.id)
+            return LivenessResult(
+                task.id,
+                base,
+                LivenessOutcome.INFRA_ERROR,
+                None,
+                None,
+                f"{type(error).__name__}: {error}"[:DETAIL_LIMIT],
+            )
+        return classify_result(task.id, base, result)
+
     requirements = grader_environment(task.grader)
     if requirements is None:
         return LivenessResult(

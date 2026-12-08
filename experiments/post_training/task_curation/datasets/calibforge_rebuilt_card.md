@@ -47,10 +47,12 @@ rebuild changes the environment and the staging mechanism, not the task.
 
 | Outcome | Count |
 | --- | --- |
-| Rebuilt and admitted | 1,357 |
+| Rebuilt and admitted (including 8 verifier-dependency pre-installs) | 1,347 |
 | Deferred | 732 |
 | Excluded by the decontamination list | 115 |
 | Excluded because its own setup fails | 1 |
+| Excluded because its verifier fails to produce a CTRF receipt within budget | 9 |
+| Excluded because its untouched workspace already grades 1.0 | 1 |
 
 **Seven** distinct snapshot identities, measured through the production path
 (`shellbox.snapshot_identity` with Harbor's `machine_spec`); zero snapshot-build
@@ -75,24 +77,35 @@ Within the unsupported `RUN` steps: python3 build scripts 220, verifier interpre
 express defers the task instead of approximating it, because running a task in an
 environment other than the one it specifies is not admissible.
 
-### Excluded task
+### Excluded tasks
 
 | Task | Reason |
 | --- | --- |
 | `contrastive_solver/software-engineering_20260507_093408_007` | `setup_failure: segfault during pip install, reproducible at 1 worker` |
+| `contrastive_solver/mathematics_20260507_170244_001` | `verifier_failure: tests run but the archive verifier writes no CTRF report` |
+| `contrastive_solver/model-training_20260604_144210_001` | `verifier_failure: tests crash at collection, no module named torch` |
+| `contrastive_solver/software-engineering_20260603_181444_011` | `verifier_failure: tests crash at collection, no module named table_format` |
+| `contrastive_solver/system-administration_20260420_020307_002` | `verifier_failure: tests run but the archive verifier writes no CTRF report` |
+| `contrastive_solver/system-administration_20260606_172554_003` | `verifier_failure: verifier base ships no Python interpreter for pytest` |
+| `contrastive_solver/system-administration_20260610_111702_001` | `verifier_failure: verifier base ships no Python interpreter for pytest` |
+| `contrastive_solver/software-engineering_20260509_154924_024` | `verifier_failure: the archive verifier runs past its own declared 600 s timeout` |
+| `multi_solver/software-engineering_20260416_020953_023` | `verifier_failure: the archive verifier runs past its own declared 600 s timeout` |
+| `contrastive_solver/system-administration_20260604_194036_001` | `verifier_failure: tests run but the archive verifier writes no CTRF report` |
+| `multi_solver/software-engineering_20260416_020953_009` | `pre_solved: the untouched workspace already grades 1.0` |
 
 ## Qualification
 
-The cohort ships no oracle solutions, so execution was qualified without one:
+The cohort ships no oracle solutions, so execution is qualified without one:
 
 - **Payload preservation** — every file the native recipe copies appears in the
   rebuilt setup payload with identical bytes and mode.
 - **Setup execution** — each task's own setup command runs in its declared base image
-  and reproduces the native recipe's files at their native destinations:
-  1,357 of 1,357 pass.
-- **Verifier liveness** — each sampled task's verifier runs in a real sandbox against
-  the untouched workspace: 76 of 76 returned a well-formed negative verdict with
-  reward 0.0 and no infrastructure error.
+  and reproduces the native recipe's files at their native destinations.
+- **Verifier liveness** — `verify_empty_submissions` provisions each sampled task's
+  `AgentMachine`, stages its resources, runs `setup_commands` (including any
+  verifier-dependency pre-installs), and grades the untouched machine in place via
+  `grade_in_agent_machine`, requiring exit code 0, reward below 1.0, and a positive
+  CTRF executed-test count (for TaskCompendium pipeline controls, see #12972).
 
 ## License
 
@@ -104,6 +117,16 @@ with the rest of this repository.
 ## Contents
 
 `tasks.parquet` holds one row per admitted task: `path` (the upstream task id) and
-`lowered_task_spec` (the TaskCompendium spec the rollout consumes). The spec carries
-the instruction as its context, the archived tests as verifier resources, the fixtures
-as `all` resources, the pinned base image, and the setup command that stages them.
+`lowered_task_spec` (the TaskCompendium spec the rollout consumes). Each spec carries
+the instruction as its context, the fixtures as `all` resources, the pinned base image,
+and `environment_requirements.setup_commands` that stage fixtures and (for eight tasks
+whose archived `test.sh` declares grade-time installs) pre-install verifier Python
+dependencies.
+
+Graders run in place in the agent's machine (`placement=AgentMachine()`,
+`answer_type=WORKSPACE_STATE`, `importer_revision="6"`) so system-state deliverables
+outside the working directory remain visible to the verifier. Each task's archived
+`test.sh` is staged unmodified as `/tests/test.source.sh` behind a `/tests/test.sh`
+wrapper that preserves exit status, writes the CTRF `/logs/verifier/reward.json`
+receipt when `/logs/verifier/reward.txt` starts with a number, and emits the trailing
+12 KiB of verifier stdout.

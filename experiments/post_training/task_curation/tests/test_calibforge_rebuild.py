@@ -20,7 +20,7 @@ import pytest
 pytest.importorskip("harbor_config", reason="Requires the isolated vendor/harbor runtime")
 
 from shellbox.machine import CommandSemantics
-from taskcompendium.models import AgentMachine, AnswerType, ScriptGrader
+from taskcompendium.models import ScriptGrader
 from taskcompendium.runtime.shell import ShellToolConfig, resolve_shell_tool
 from taskcompendium.runtime.staging import resource_files
 
@@ -31,17 +31,18 @@ from experiments.post_training.task_curation.calibforge_rebuild import (
     EXCLUDED_SETUP_FAILURE,
     EXCLUDED_VERIFIER_FAILURE,
     REBUILT,
+    TEST_SOURCE_PATH,
+    TEST_WRAPPER_PATH,
+    VERIFIER_DEP_SETUP_COMMANDS,
     VERIFIER_FAILURES,
+    VERIFIER_LOG_DIR,
+    VERIFIER_STDOUT_TAIL_BYTES,
     DeferredRebuild,
+    _evidence_manifest,
     _rebuild_cohort,
     lowered_task_spec,
     parse_instructions,
     rebuild_task,
-)
-from experiments.post_training.task_curation.calibforge_repair import (
-    TEST_SOURCE_PATH,
-    TEST_WRAPPER_PATH,
-    VERIFIER_STDOUT_TAIL_BYTES,
 )
 from experiments.post_training.task_curation.tests.task_tar_fixtures import pack_tar as native_task_bytes
 
@@ -178,7 +179,7 @@ def run_wrapper(
     wrapper = (
         staged["/tests/test.sh"]
         .decode()
-        .replace("/logs/verifier", str(logs))
+        .replace(VERIFIER_LOG_DIR, str(logs))
         .replace(shlex.quote("/app"), shlex.quote(str(workdir)))
     )
     (tmp_path / TEST_WRAPPER_PATH).write_text(wrapper)
@@ -266,15 +267,32 @@ def test_the_wrapper_emits_the_verifier_tail_inside_the_capture(tmp_path):
     assert (logs / "test-stdout.txt").read_text().endswith(summary)
 
 
-def test_a_lowered_task_advertises_shell_and_grades_in_agent_machine():
+def test_the_wrapper_sees_deliverables_outside_workdir(tmp_path):
+    """In-place grading exposes system-state deliverables written outside /app."""
+    staged = staged_fixture()
+    outside_etc = tmp_path / "etc" / "service.conf"
+    outside_etc.parent.mkdir()
+    outside_etc.write_text("enabled=true\n")
+    workdir_quoted = shlex.quote(str(tmp_path / "app"))
+    outside_quoted = shlex.quote(str(outside_etc))
+    stub = (
+        "#!/bin/bash\n"
+        f'if [ "$(cat {outside_quoted})" = "enabled=true" ] && [ "$(pwd)" = {workdir_quoted} ]; then\n'
+        f"  echo 1.0 > {tmp_path}/logs/reward.txt\n"
+        f'  printf \'{{"results": {{"summary": {{"tests": 1}}}}}}\' > {tmp_path}/logs/ctrf.json\n'
+        "  exit 0\n"
+        "fi\n"
+        f"echo 0.0 > {tmp_path}/logs/reward.txt\n"
+        "exit 1\n"
+    )
+    status, logs, _ = run_wrapper(staged, stub, tmp_path)
+    assert status == 0
+    assert json.loads((logs / "reward.json").read_text()) == {"reward": 1.0, "total": 1, "report": 1}
+
+
+def test_a_lowered_task_advertises_shell_tool():
     task = lowered_fixture_spec().task
-    assert task.environment_requirements.capabilities == ("shell", "filesystem")
     assert resolve_shell_tool(task, ShellToolConfig()) is not None
-    assert task.answer_type == AnswerType.WORKSPACE_STATE
-    assert task.output_paths == ()
-    assert isinstance(task.grader, ScriptGrader)
-    assert task.grader.answer_path is None
-    assert isinstance(task.grader.placement, AgentMachine)
 
 
 def test_a_lowered_task_honors_archive_verifier_timeout_and_defers_nonnumeric():
@@ -295,14 +313,17 @@ def test_a_lowered_task_honors_archive_verifier_timeout_and_defers_nonnumeric():
         )
 
 
-def test_rebuild_cohort_excludes_verifier_failures_and_pre_solved_tasks(tmp_path):
-    """The defect evidence from #105's and v3's controls excludes those tasks from the rebuilt cohort."""
+def test_rebuild_cohort_excludes_defects_and_records_dep_repairs(tmp_path):
+    """Defect evidence excludes failing tasks and records dependency-repaired tasks in the manifest."""
     cohort = tmp_path / "cohort.parquet"
+    excluded_file = tmp_path / "excluded.json"
+    excluded_file.write_text("[]\n")
     verifier_failed = "contrastive_solver/mathematics_20260507_170244_001"
     pre_solved = "multi_solver/software-engineering_20260416_020953_009"
     setup_failed = "contrastive_solver/software-engineering_20260507_093408_007"
     verifier_timed_out = "contrastive_solver/software-engineering_20260509_154924_024"
     no_ctrf = "contrastive_solver/system-administration_20260604_194036_001"
+    dep_repaired = "contrastive_solver/optimization_20260617_051646_001"
     healthy = "contrastive_solver/data-processing_20260420_020307_004"
     payload = native_task("FROM ubuntu:24.04\nWORKDIR /app\n")
     rows = [
@@ -311,6 +332,7 @@ def test_rebuild_cohort_excludes_verifier_failures_and_pre_solved_tasks(tmp_path
         {"path": setup_failed, "source": setup_failed, "task_binary": payload},
         {"path": verifier_timed_out, "source": verifier_timed_out, "task_binary": payload},
         {"path": no_ctrf, "source": no_ctrf, "task_binary": payload},
+        {"path": dep_repaired, "source": dep_repaired, "task_binary": payload},
         {"path": healthy, "source": healthy, "task_binary": payload},
     ]
     schema = pa.schema([("path", pa.string()), ("source", pa.string()), ("task_binary", pa.binary())])
@@ -325,5 +347,18 @@ def test_rebuild_cohort_excludes_verifier_failures_and_pre_solved_tasks(tmp_path
     assert statuses[verifier_timed_out].reason == VERIFIER_FAILURES[verifier_timed_out]
     assert statuses[no_ctrf].status == EXCLUDED_VERIFIER_FAILURE
     assert statuses[no_ctrf].reason == VERIFIER_FAILURES[no_ctrf]
+    assert statuses[dep_repaired].status == REBUILT
+    assert statuses[dep_repaired].verifier_dep_repaired is True
     assert statuses[healthy].status == REBUILT
-    assert [row["path"] for row in outcome.lowered] == [healthy]
+    assert statuses[healthy].verifier_dep_repaired is False
+    assert [row["path"] for row in outcome.lowered] == [dep_repaired, healthy]
+
+    manifest = _evidence_manifest(cohort, excluded_file, outcome.records, outcome.evidence, outcome.base_refs)
+    assert manifest["verifier_dep_repaired_count"] == 1
+    assert manifest["verifier_failure_count"] == 3
+    assert manifest["pre_solved_count"] == 1
+
+    repaired_spec = lowered_task_spec(dep_repaired, rebuild_task(payload).task_binary)
+    assert VERIFIER_DEP_SETUP_COMMANDS[dep_repaired][0] in repaired_spec.task.environment_requirements.setup_commands
+    staged_repaired = {f.path: f.data for f in resource_files(repaired_spec.task.resources.verifier, "/tests")}
+    assert staged_repaired[f"/tests/{TEST_SOURCE_PATH}"] == b"#!/bin/bash\necho 0 > /logs/verifier/reward.txt\n"

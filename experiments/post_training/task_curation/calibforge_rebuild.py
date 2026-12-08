@@ -21,8 +21,10 @@ import re
 import shlex
 import tarfile
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -58,16 +60,6 @@ from experiments.post_training.task_curation.calibforge_fixtures import (
     fixture_generator,
     setup_script_name,
     teardown_commands,
-)
-from experiments.post_training.task_curation.calibforge_repair import (
-    REPAIR_IMPORTER_REVISION,
-    TEST_SOURCE_PATH,
-    TEST_WRAPPER_PATH,
-    VERIFIER_DEP_SETUP_COMMANDS,
-    VERIFIER_RECEIPT_PATH,
-    VERIFIER_REWARD_PATH,
-    agent_machine_test_wrapper,
-    rewrite_verifier_pip,
 )
 from experiments.post_training.task_curation.environment import dockerfile_lines
 from experiments.post_training.task_curation.environment_fidelity import (
@@ -147,6 +139,85 @@ PRE_SOLVED = {
     "multi_solver/software-engineering_20260416_020953_009": "pre_solved: the untouched workspace already grades 1.0",
 }
 """Tasks excluded because their own fixtures satisfy their verifier."""
+
+REPAIR_IMPORTER_REVISION = "6"
+TB2_VERIFIER_PYTHON = "/opt/verifier/bin/python"
+TEST_WRAPPER_PATH = "test.sh"
+TEST_SOURCE_PATH = "test.source.sh"
+VERIFIER_LOG_DIR = "/logs/verifier"
+VERIFIER_RECEIPT_PATH = f"{VERIFIER_LOG_DIR}/reward.json"
+VERIFIER_REWARD_PATH = f"{VERIFIER_LOG_DIR}/reward.txt"
+VERIFIER_CTRF_PATH = f"{VERIFIER_LOG_DIR}/ctrf.json"
+VERIFIER_STDOUT_LOG = f"{VERIFIER_LOG_DIR}/test-stdout.txt"
+VERIFIER_STDOUT_TAIL_BYTES = 12288
+
+
+def _tb2_uv_install(*packages: str) -> str:
+    return f"uv pip install --python {TB2_VERIFIER_PYTHON} {' '.join(packages)}"
+
+
+def _ubuntu_pip_install(*packages: str) -> str:
+    return (
+        "apt-get update && apt-get install -y python3-pip"
+        f" && pip3 install --no-cache-dir --break-system-packages {' '.join(packages)}"
+    )
+
+
+_UBUNTU_PYTEST_NUMPY = _ubuntu_pip_install("pytest==8.4.1", "pytest-json-ctrf==0.3.5", "numpy")
+
+# Pre-installs for tasks whose archived test.sh already declares these installs at grade
+# time (failing silently when pip is absent in tb2-verifier-base-v1 or when grading runs
+# offline). By contrast, VERIFIER_FAILURES excludes tasks whose test.sh never declared
+# the missing package (e.g. model-training_20260604_144210_001), whose base ships no
+# Python interpreter at all (the two system-administration tasks), or whose verifier
+# writes no CTRF receipt / exceeds its 600 s timeout.
+VERIFIER_DEP_SETUP_COMMANDS: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "contrastive_solver/optimization_20260617_051646_001": (_tb2_uv_install("numpy"),),
+        "contrastive_solver/model-training_20260605_015435_004": (_tb2_uv_install("pandas", "scikit-learn", "joblib"),),
+        "contrastive_solver/model-training_20260611_205750_001": (_tb2_uv_install("torch==2.5.1"),),
+        "contrastive_solver/machine-learning_20260601_053159_002": (_tb2_uv_install("numpy"),),
+        "contrastive_solver/data-querying_20260604_194036_001": (_tb2_uv_install("duckdb", "pyarrow"),),
+        "contrastive_solver/mathematics_20260514_134238_003": (_UBUNTU_PYTEST_NUMPY,),
+        "multi_solver/debugging_20260416_020953_001": (_UBUNTU_PYTEST_NUMPY,),
+        "contrastive_solver/security_20260507_093408_001": (
+            _ubuntu_pip_install("pytest", "pytest-json-ctrf", "pyyaml"),
+        ),
+    }
+)
+
+
+def agent_machine_test_wrapper(workdir: str) -> str:
+    """Wrapper script that runs ``test.source.sh`` in-place and writes ``reward.json`` when ``reward.txt`` is numeric."""
+    quoted_workdir = shlex.quote(workdir)
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -u\n"
+        f"mkdir -p {quoted_workdir} {VERIFIER_LOG_DIR}\n"
+        f"cd {quoted_workdir} || exit 1\n"
+        f'bash "$(dirname "$0")/{TEST_SOURCE_PATH}" > {VERIFIER_STDOUT_LOG} 2>&1\n'
+        "status=$?\n"
+        f"reward=$(head -n 1 {VERIFIER_REWARD_PATH} 2>/dev/null || true)\n"
+        "receipt=1\n"
+        'case "$reward" in\n'
+        "  ''|*[[:space:]]*) receipt=0 ;;\n"
+        "  *) printf '%s\\n' \"$reward\" | grep -Eq '^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$'"
+        " || receipt=0 ;;\n"
+        "esac\n"
+        'if [ "$receipt" -eq 1 ]; then\n'
+        "  total=$(sed -n 's/.*\"tests\": *\\([0-9][0-9]*\\).*/\\1/p'"
+        f" {VERIFIER_CTRF_PATH} 2>/dev/null | head -n 1)\n"
+        '  case "$total" in\n'
+        "    ''|*[!0-9]*) total=0; report=0 ;;\n"
+        "    *) report=1 ;;\n"
+        "  esac\n"
+        '  printf \'{"reward": %s, "total": %s, "report": %s}\\n\' "$reward" "$total" "$report"'
+        f" > {VERIFIER_RECEIPT_PATH}\n"
+        "fi\n"
+        f"tail -c {VERIFIER_STDOUT_TAIL_BYTES} {VERIFIER_STDOUT_LOG} 2>/dev/null\n"
+        'exit "$status"\n'
+    )
+
 
 _META_COMMANDS = {"from", "cmd", "entrypoint", "label", "expose", "stopsignal", "healthcheck"}
 _INNOCUOUS_RUN = {"mkdir", "chmod", "touch", "ln", "rm"}
@@ -555,7 +626,7 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
             continue
         staged = path.removeprefix("tests/")
         if staged == TEST_WRAPPER_PATH:
-            content = rewrite_verifier_pip(files[path].decode()).encode() if extra_setup else files[path]
+            content = files[path]
             verifier.append(resource(TEST_SOURCE_PATH, content, "0755" if content.startswith(b"#!") else None))
         else:
             verifier.append(resource(staged, files[path]))
@@ -605,6 +676,7 @@ class TaskEvidence:
     payload_sha256: str | None = None
     setup_sha256: str | None = None
     archive_sha256: str | None = None
+    verifier_dep_repaired: bool = False
 
     def to_dict(self) -> dict:
         """The manifest row: only the fields this task's status carries."""
@@ -621,6 +693,7 @@ class TaskEvidence:
             "payload_sha256": self.payload_sha256,
             "setup_sha256": self.setup_sha256,
             "archive_sha256": self.archive_sha256,
+            "verifier_dep_repaired": self.verifier_dep_repaired,
         }
 
 
@@ -670,6 +743,7 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
                 payload_sha256=rebuilt.payload_sha256,
                 setup_sha256=rebuilt.setup_sha256,
                 archive_sha256=hashlib.sha256(rebuilt.task_binary).hexdigest(),
+                verifier_dep_repaired=path in VERIFIER_DEP_SETUP_COMMANDS,
             )
         )
         records.append({"path": path, "source": path, "task_binary": rebuilt.task_binary})
@@ -695,6 +769,7 @@ def _evidence_manifest(
         "verifier_failure_count": sum(1 for row in evidence if row.status == EXCLUDED_VERIFIER_FAILURE),
         "pre_solved_count": sum(1 for row in evidence if row.status == EXCLUDED_PRE_SOLVED),
         "rebuilt_count": len(records),
+        "verifier_dep_repaired_count": sum(1 for row in evidence if row.verifier_dep_repaired),
         "deferred_count": sum(1 for row in evidence if row.status == DEFERRED),
         # The Atlas counter measures the snapshot identities from these refs; the
         # rebuild itself stays free of the Harbor measurement environment.
