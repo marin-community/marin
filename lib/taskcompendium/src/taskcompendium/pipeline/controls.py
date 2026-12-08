@@ -243,7 +243,7 @@ async def _control_checks(
 
 
 class _TaskSetupFailed(Exception):
-    """A task machine setup step exited non-zero."""
+    """A task machine setup step exited with a task-failure exit code."""
 
 
 @dataclass(frozen=True)
