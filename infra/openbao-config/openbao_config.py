@@ -137,11 +137,6 @@ STATIC_POLICY_NAMES: tuple[str, ...] = (
     OPERATOR_ADMIN_POLICY,
     "iris-hub",
     "finelog-hub",
-    "loom-control-plane",
-    "loom-profile-claude",
-    "loom-profile-belay",
-    "loom-profile-pm",
-    "loom-profile-ops-report",
     "grafana",
     "cert-manager-dns01",
     "cert-manager-pg-grafana",
@@ -154,11 +149,6 @@ STATIC_PRIMARY_K8S_ROLES: tuple[K8sAuthRoleSpec, ...] = (
     K8sAuthRoleSpec("snapshot-backup", "openbao", "openbao-backup", "snapshot-backup"),
     K8sAuthRoleSpec("iris-hub", "iris-hub", "iris-hub-controller", "iris-hub"),
     K8sAuthRoleSpec("finelog-hub", "finelog-hub", "finelog-hub", "finelog-hub"),
-    K8sAuthRoleSpec("loom-control-plane", "loom", "loom-control-plane", "loom-control-plane"),
-    K8sAuthRoleSpec("loom-profile-claude", "loom", "loom-profile-claude", "loom-profile-claude"),
-    K8sAuthRoleSpec("loom-profile-belay", "loom", "loom-profile-belay", "loom-profile-belay"),
-    K8sAuthRoleSpec("loom-profile-pm", "loom", "loom-profile-pm", "loom-profile-pm"),
-    K8sAuthRoleSpec("loom-profile-ops-report", "loom", "loom-profile-ops-report", "loom-profile-ops-report"),
     K8sAuthRoleSpec("grafana", "grafana", "grafana", "grafana"),
     K8sAuthRoleSpec("cert-manager-dns01", "cert-manager", "cert-manager-dns01", "cert-manager-dns01"),
     K8sAuthRoleSpec("cert-manager-pg-grafana", "grafana", "cert-manager-pg-client", "cert-manager-pg-grafana"),
@@ -191,7 +181,6 @@ CW_OIDC_ROLES: tuple[CwOidcRoleSpec, ...] = (
         '{"service":"openbao-backup","cw_role":"cw-openbao-backup"}',
     ),
     CwOidcRoleSpec("cw-task-user", "cwobject-task-user", '{"service":"task-user","cw_role":"cw-task-user"}'),
-    CwOidcRoleSpec("cw-task-belay", "cwobject-task-belay", '{"service":"task-belay","cw_role":"cw-task-belay"}'),
 )
 
 PG_CLIENT_PKI_ROLES: tuple[PgClientPkiRoleSpec, ...] = (PgClientPkiRoleSpec("grafana", ("grafana",)),)
@@ -317,14 +306,23 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
                 opts=self._child_opts(),
             )
 
-        all_clusters = (args.primary_cluster, *(spoke.name for spoke in args.spokes))
-        for cluster in all_clusters:
-            for template_name in ("iris-spoke", "finelog-spoke"):
-                policy_name = f"{template_name}-{cluster}"
+        for template_name in ("iris-spoke", "finelog-spoke"):
+            policy_name = f"{template_name}-{args.primary_cluster}"
+            created[policy_name] = vault.Policy(
+                f"policy-{policy_name}",
+                name=policy_name,
+                policy=render_spoke_policy(template_name, args.primary_cluster),
+                opts=self._child_opts(),
+            )
+
+        for spoke in args.spokes:
+            templates = ("iris-spoke", "finelog-spoke") if spoke.enable_finelog else ("iris-spoke",)
+            for template_name in templates:
+                policy_name = f"{template_name}-{spoke.name}"
                 created[policy_name] = vault.Policy(
                     f"policy-{policy_name}",
                     name=policy_name,
-                    policy=render_spoke_policy(template_name, cluster),
+                    policy=render_spoke_policy(template_name, spoke.name),
                     opts=self._child_opts(),
                 )
         return created
