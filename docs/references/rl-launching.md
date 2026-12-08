@@ -50,6 +50,14 @@ Iris forwards available HF/W&B/CoreWeave credentials and the current application
 bundle as read-only files; ordinary child jobs inherit that bundle by default.
 See [secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md).
 
+The command takes `--tracking-category`, `--tracking-gh-issue` and `--description`, which set the
+coordinator's Iris tags and description. The category defaults to `rl`, or to the one the launcher
+declares with `rl_build_options(tracking_category=...)`. The issue is a URL or
+`<owner>/<repo>#<number>`, and the description is at most 1,000 characters. The SkyRL job inherits
+the coordinator's tags. A launcher built with `rl_build_options` refuses these flags when it is
+started inside another Iris job: there it runs the graph in place and submits no coordinator to
+carry them.
+
 Use `--sft PRESET` on the RL command to train a starting model and use its export for RL.
 Both stages run on the RL layout's cluster and use its storage prefix, so the RL preset chooses the
 cluster. CoreWeave clusters read each other's object storage without transfer fees, so an SFT preset
