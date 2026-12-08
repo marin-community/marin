@@ -21,3 +21,7 @@ path "identity/oidc/token/cw-task-user" {
 path "identity/oidc/token/cw-task-belay" {
   capabilities = ["read"]
 }
+
+path "identity/oidc/token/cw-ood-evals" {
+  capabilities = ["read"]
+}

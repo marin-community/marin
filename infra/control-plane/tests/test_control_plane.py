@@ -603,6 +603,7 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
             "identity/oidc/token/cw-iris-hub",
             "identity/oidc/token/cw-task-user",
             "identity/oidc/token/cw-task-belay",
+            "identity/oidc/token/cw-ood-evals",
         },
         "iris-spoke.hcl": {
             "secret/data/iris/spokes/{{cluster}}/*",
@@ -610,6 +611,7 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
             "identity/oidc/token/cw-iris-spoke",
             "identity/oidc/token/cw-task-user",
             "identity/oidc/token/cw-task-belay",
+            "identity/oidc/token/cw-ood-evals",
         },
         "finelog-hub.hcl": {
             "secret/data/finelog/hub/*",

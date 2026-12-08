@@ -329,6 +329,7 @@ write_cw_oidc_role "cw-iris-spoke" "cwobject-iris-spoke" '{"service":"iris-spoke
 write_cw_oidc_role "cw-openbao-backup" "cwobject-openbao-backup" '{"service":"openbao-backup","cw_role":"cw-openbao-backup"}'
 write_cw_oidc_role "cw-task-user" "cwobject-task-user" '{"service":"task-user","cw_role":"cw-task-user"}'
 write_cw_oidc_role "cw-task-belay" "cwobject-task-belay" '{"service":"task-belay","cw_role":"cw-task-belay"}'
+write_cw_oidc_role "cw-ood-evals" "cwobject-ood-evals" '{"service":"ood-evals","cw_role":"cw-ood-evals"}'
 
 echo "==> OpenBao bootstrap complete."
 echo "Next steps:"

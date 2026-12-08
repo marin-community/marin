@@ -16,15 +16,22 @@ from iac.buckets.coreweave import (
     IAC_STATE_BUCKET,
     IAC_STATE_BUCKET_ZONE,
     IAC_STATE_OIDC_ROLE_CLAIM,
+    OOD_EVALS_BUCKET,
+    OOD_EVALS_BUCKET_ZONE,
+    OOD_EVALS_OIDC_ROLE,
     OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL,
+    OPENBAO_OIDC_HUMAN_ROLE_CLAIM,
     CoreweaveIacStateBucket,
+    CoreweaveOodEvalsBucket,
     coreweave_iac_state_bucket_policy,
+    coreweave_ood_evals_bucket_policy,
 )
 from pulumi.runtime import MockCallArgs, MockResourceArgs, Mocks
 
 EXPECTED_DENIED_WORKLOAD_ROLES = (
     "cw-task-user",
     "cw-task-belay",
+    OOD_EVALS_OIDC_ROLE,
     "cw-iris-hub",
     "cw-iris-spoke",
     "cw-finelog-hub",
@@ -66,14 +73,15 @@ def _statement_matches(
     if not _matches_any(statement["Resource"], resource):
         return False
     for operator, conditions in statement.get("Condition", {}).items():
-        if operator != "StringEquals":
+        if operator not in ("StringEquals", "StringNotEquals"):
             raise AssertionError(f"unexpected condition operator: {operator}")
         for key, expected in conditions.items():
             actual = claims.get(key)
-            if actual is None:
-                return False
             expected_values = [expected] if isinstance(expected, str) else expected
-            if actual not in expected_values:
+            if operator == "StringEquals":
+                if actual is None or actual not in expected_values:
+                    return False
+            elif actual is not None and actual in expected_values:
                 return False
     return True
 
@@ -208,6 +216,132 @@ def test_iac_state_bucket_component_creates_protected_versioned_bucket_and_polic
             assert versioning_res.inputs["versioningConfiguration"] == {"status": "Enabled"}
             assert policy_res.inputs["bucket"] == IAC_STATE_BUCKET
             assert policy_doc == coreweave_iac_state_bucket_policy(IAC_STATE_BUCKET)
+
+            for resource_name in (bucket_res.name, versioning_res.name, policy_res.name):
+                opts = options_by_name[resource_name]
+                assert opts.protect is True
+                assert opts.retain_on_delete is True
+
+        return pulumi.Output.all(component.bucket.name, component.versioning.id, component.policy.policy).apply(
+            _assert_all
+        )
+
+    _run()
+
+
+def test_ood_evals_bucket_policy_allows_only_ood_oidc_role_and_org_admins() -> None:
+    policy = coreweave_ood_evals_bucket_policy(OOD_EVALS_BUCKET)
+    bucket_arn = f"arn:aws:s3:::{OOD_EVALS_BUCKET}"
+    object_arn = f"{bucket_arn}/aa-lcr/run-1/summary.json"
+    oidc_principal = OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL.removesuffix("*") + "entity-456"
+
+    denied_roles = (
+        *(role for role in EXPECTED_DENIED_WORKLOAD_ROLES if role != OOD_EVALS_OIDC_ROLE),
+        "cw-future-role",
+    )
+    for role in denied_roles:
+        claims = {
+            "cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID,
+            IAC_STATE_OIDC_ROLE_CLAIM: role,
+        }
+        assert _is_explicitly_denied(
+            policy,
+            principal=oidc_principal,
+            action="s3:ListBucket",
+            resource=bucket_arn,
+            claims=claims,
+        )
+        assert _is_explicitly_denied(
+            policy,
+            principal=oidc_principal,
+            action="s3:GetObject",
+            resource=object_arn,
+            claims=claims,
+        )
+
+    human_oidc_claims = {
+        "cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID,
+        OPENBAO_OIDC_HUMAN_ROLE_CLAIM: "human",
+    }
+    assert _is_explicitly_denied(
+        policy,
+        principal=oidc_principal,
+        action="s3:GetObject",
+        resource=object_arn,
+        claims=human_oidc_claims,
+    )
+
+    belay_claims = {"cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID}
+    assert _is_explicitly_denied(
+        policy,
+        principal=BELAY_BUCKET_POLICY_PRINCIPAL,
+        action="s3:GetObject",
+        resource=object_arn,
+        claims=belay_claims,
+    )
+
+    ood_claims = {
+        "cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID,
+        IAC_STATE_OIDC_ROLE_CLAIM: OOD_EVALS_OIDC_ROLE,
+    }
+    for action, resource in (
+        ("s3:ListBucket", bucket_arn),
+        ("s3:GetObject", object_arn),
+        ("s3:PutObject", object_arn),
+    ):
+        assert _is_allowed(
+            policy,
+            principal=oidc_principal,
+            action=action,
+            resource=resource,
+            claims=ood_claims,
+        )
+
+    assert _is_allowed(
+        policy,
+        principal=f"arn:aws:iam::{COREWEAVE_ORGANIZATION_ID}:coreweave/operator-user",
+        action="s3:PutObject",
+        resource=object_arn,
+        claims={"cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID},
+    )
+
+
+def test_ood_evals_bucket_component_creates_protected_versioned_bucket_and_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mocks = _RecordingMocks()
+    options_by_name: dict[str, pulumi.ResourceOptions] = {}
+    original_register = pulumi.resource.register_resource
+
+    def _recording_register(res: Any, ty: str, name: str, *args: Any, **kwargs: Any) -> Any:
+        opts = args[4] if len(args) > 4 else kwargs.get("opts")
+        if isinstance(opts, pulumi.ResourceOptions):
+            options_by_name[name] = opts
+        return original_register(res, ty, name, *args, **kwargs)
+
+    monkeypatch.setattr(pulumi.resource, "register_resource", _recording_register)
+
+    @pulumi.runtime.test
+    def _run() -> pulumi.Output[None]:
+        pulumi.runtime.set_mocks(mocks, preview=False)
+        provider = coreweave.Provider("cw-test", s3_endpoint="https://cwobject.com")
+        component = CoreweaveOodEvalsBucket("ood-evals", coreweave_provider=provider)
+
+        def _assert_all(values: list[Any]) -> None:
+            bucket_name, _versioning_id, policy_doc = values
+            assert bucket_name == OOD_EVALS_BUCKET
+
+            by_type = {r.typ: r for r in mocks.resources}
+            bucket_res = by_type["coreweave:index/objectStorageBucket:ObjectStorageBucket"]
+            versioning_res = by_type["coreweave:index/objectStorageBucketVersioning:ObjectStorageBucketVersioning"]
+            policy_res = by_type["coreweave:index/objectStorageBucketPolicy:ObjectStorageBucketPolicy"]
+
+            assert bucket_res.inputs["name"] == OOD_EVALS_BUCKET
+            assert bucket_res.inputs["zone"] == OOD_EVALS_BUCKET_ZONE
+            assert versioning_res.inputs["bucket"] == OOD_EVALS_BUCKET
+            assert versioning_res.inputs["versioningConfiguration"] == {"status": "Enabled"}
+            assert policy_res.inputs["bucket"] == OOD_EVALS_BUCKET
+            assert policy_doc == coreweave_ood_evals_bucket_policy(OOD_EVALS_BUCKET)
 
             for resource_name in (bucket_res.name, versioning_res.name, policy_res.name):
                 opts = options_by_name[resource_name]
