@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_CW_OBJECT_ENDPOINT = "https://api.coreweave.com"
 DEFAULT_CW_ORG_ID = "208261"
 DEFAULT_CW_TTL_SECONDS = 3600
+DEFAULT_K8S_AUTH_MOUNT = "kubernetes"
 _REFRESH_RETRY_DELAY = 60
 CW_OIDC_EXCHANGE_PATH = "/v1/cwobject/temporary-credentials/oidc"
 DEFAULT_OPENBAO_ADDR = "https://openbao.oa.dev"
@@ -136,7 +137,7 @@ def k8s_login_openbao(
     role: str,
     *,
     bao_addr: str = DEFAULT_OPENBAO_ADDR,
-    mount: str = "kubernetes",
+    mount: str = DEFAULT_K8S_AUTH_MOUNT,
     jwt_token: str | None = None,
     sa_token_path: Path = DEFAULT_K8S_SA_TOKEN_PATH,
     timeout: float = 10.0,
@@ -314,7 +315,7 @@ def mint_cw_s3_via_openbao(
     bao_addr: str = DEFAULT_OPENBAO_ADDR,
     bao_token: str | None = None,
     k8s_role: str | None = None,
-    k8s_mount: str = "kubernetes",
+    k8s_mount: str = DEFAULT_K8S_AUTH_MOUNT,
     cw_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT,
     cw_org_id: str = DEFAULT_CW_ORG_ID,
     duration_seconds: int = DEFAULT_CW_TTL_SECONDS,
@@ -380,6 +381,25 @@ def write_aws_credentials_file(creds: TemporaryS3Credentials, path: Path, *, pro
     os.replace(tmp_path, path)
 
 
+def _write_and_refresh_credentials_file(
+    mint_once: Callable[[], TemporaryS3Credentials],
+    output_file: Path,
+    refresh_interval: int,
+) -> None:
+    write_aws_credentials_file(mint_once(), output_file)
+    if refresh_interval == 0:
+        return
+    delay = refresh_interval
+    while True:
+        time.sleep(delay)
+        try:
+            write_aws_credentials_file(mint_once(), output_file)
+            delay = refresh_interval
+        except Exception as exc:
+            logger.warning("CoreWeave S3 credential refresh failed: %s", exc)
+            delay = _REFRESH_RETRY_DELAY
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for minting CoreWeave S3 credentials via OpenBao OIDC."""
     parser = argparse.ArgumentParser(
@@ -393,7 +413,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="OpenBao server URL (default: BAO_ADDR or %(default)s).",
     )
     parser.add_argument("--k8s-role", default=None, help="OpenBao Kubernetes auth role for in-cluster login.")
-    parser.add_argument("--k8s-mount", default="kubernetes", help="OpenBao Kubernetes auth mount path.")
+    parser.add_argument("--k8s-mount", default=DEFAULT_K8S_AUTH_MOUNT, help="OpenBao Kubernetes auth mount path.")
     parser.add_argument(
         "--cw-endpoint",
         default=DEFAULT_CW_OBJECT_ENDPOINT,
@@ -446,18 +466,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     if args.output_file is not None:
-        write_aws_credentials_file(mint_once(), args.output_file)
-        if args.refresh_interval == 0:
-            return 0
-        delay = args.refresh_interval
-        while True:
-            time.sleep(delay)
-            try:
-                write_aws_credentials_file(mint_once(), args.output_file)
-                delay = args.refresh_interval
-            except Exception as exc:
-                logger.warning("CoreWeave S3 credential refresh failed: %s", exc)
-                delay = _REFRESH_RETRY_DELAY
+        _write_and_refresh_credentials_file(mint_once, args.output_file, args.refresh_interval)
+        return 0
 
     creds = mint_once()
     output_format = OutputFormat(args.format)

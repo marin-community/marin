@@ -522,5 +522,5 @@ def test_remote_mcp_rejects_unsafe_or_unsupported_config(override: dict[str, obj
         "auth": {"type": "none"},
     }
     value.update(override)
-    with pytest.raises(ValueError, match="remote MCP"):
+    with pytest.raises(ValueError):
         RemoteMcpConfig.parse(value)

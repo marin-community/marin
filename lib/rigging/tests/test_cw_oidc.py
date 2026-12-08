@@ -13,6 +13,7 @@ from email.message import Message
 from pathlib import Path
 
 import pytest
+from botocore.credentials import SharedCredentialProvider
 from rigging.cw_oidc import (
     CW_OIDC_EXCHANGE_PATH,
     DEFAULT_CW_OBJECT_ENDPOINT,
@@ -357,7 +358,7 @@ def test_main_outputs_valid_credential_process_json_and_env_exports(
     assert "export CW_KEY_SECRET=cli-secret" in env_output
 
 
-def test_main_writes_aws_shared_credentials_file_atomically(
+def test_main_replaces_aws_shared_credentials_file_via_new_inode(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ):
@@ -378,14 +379,20 @@ def test_main_writes_aws_shared_credentials_file_atomically(
 
     _install_fake_http(monkeypatch, router)
     output_file = tmp_path / "creds" / "credentials"
+    output_file.parent.mkdir(parents=True)
+    output_file.write_text("[default]\naws_access_key_id = OLD\naws_secret_access_key = OLD\n", encoding="utf-8")
+    original_inode = output_file.stat().st_ino
 
     assert main(["--role", "cw-marina", "--output-file", str(output_file)]) == 0
-    contents = output_file.read_text(encoding="utf-8")
-    assert "[default]" in contents
-    assert "aws_access_key_id = CW_FILE_KEY" in contents
-    assert "aws_secret_access_key = file-secret" in contents
-    assert "aws_session_token = file-session-token" in contents
-    assert not output_file.with_suffix(".tmp").exists()
+    assert output_file.stat().st_ino != original_inode
+    loaded = SharedCredentialProvider(creds_filename=str(output_file), profile_name="default").load()
+    assert loaded is not None
+    frozen = loaded.get_frozen_credentials()
+    assert (frozen.access_key, frozen.secret_key, frozen.token) == (
+        "CW_FILE_KEY",
+        "file-secret",
+        "file-session-token",
+    )
 
 
 def test_main_refresh_loop_retries_promptly_after_transient_error(

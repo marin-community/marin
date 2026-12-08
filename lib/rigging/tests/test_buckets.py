@@ -249,7 +249,7 @@ def test_rotating_shared_credentials_file_refreshes_s3fs_without_stale_cache(con
     assert filesystem_for("s3://marin-cw/data/a.parquet")[0] is not fs_v1
 
 
-def test_cw_oidc_role_mints_and_refreshes_expired_credentials(config, tmp_path, monkeypatch):
+def test_cw_oidc_role_mints_and_refreshes_before_expiry(config, tmp_path, monkeypatch):
     for name in (
         "CW_KEY_ID",
         "CW_KEY_SECRET",
@@ -267,35 +267,35 @@ def test_cw_oidc_role_mints_and_refreshes_expired_credentials(config, tmp_path, 
     s3fs.S3FileSystem.clear_instance_cache()
     reset_s3_credential_caches()
 
-    now_mono = [1000.0]
-    now_wall = dt.datetime(2026, 12, 8, 12, 0, tzinfo=dt.UTC)
+    monotonic_clock = [1000.0]
+    wall_clock = dt.datetime(2026, 12, 8, 12, 0, tzinfo=dt.UTC)
     minted = iter(
         [
             TemporaryS3Credentials(
                 access_key_id="oidc-v1",
                 secret_access_key="oidc-secret-v1",
-                expiration=(now_wall + dt.timedelta(minutes=30)).isoformat(),
+                expiration=(wall_clock + dt.timedelta(minutes=30)).isoformat(),
                 session_token="oidc-tok-v1",
             ),
             TemporaryS3Credentials(
                 access_key_id="oidc-v2",
                 secret_access_key="oidc-secret-v2",
-                expiration=(now_wall + dt.timedelta(minutes=90)).isoformat(),
+                expiration=(wall_clock + dt.timedelta(minutes=90)).isoformat(),
                 session_token="oidc-tok-v2",
             ),
         ]
     )
     monkeypatch.setattr(s3_compat, "mint_cw_s3_via_openbao", lambda *_a, **_kw: next(minted))
-    monkeypatch.setattr(s3_compat.time, "monotonic", lambda: now_mono[0])
-    monkeypatch.setattr(s3_compat.time, "time", lambda: now_wall.timestamp())
+    monkeypatch.setattr(s3_compat.time, "monotonic", lambda: monotonic_clock[0])
+    monkeypatch.setattr(s3_compat.time, "time", lambda: wall_clock.timestamp())
 
     fs_v1, _ = filesystem_for("s3://marin-cw/x")
     assert (fs_v1.key, fs_v1.token) == ("oidc-v1", "oidc-tok-v1")
     # Still within lifetime: cached credentials are reused.
-    now_mono[0] += 600.0
+    monotonic_clock[0] += 600.0
     assert filesystem_for("s3://marin-cw/x")[0].key == "oidc-v1"
 
     # Past refresh margin (30m - 5m = 25m = 1500s): re-mints v2.
-    now_mono[0] += 1000.0
+    monotonic_clock[0] += 1000.0
     fs_v2, _ = filesystem_for("s3://marin-cw/x")
     assert (fs_v2.key, fs_v2.token) == ("oidc-v2", "oidc-tok-v2")

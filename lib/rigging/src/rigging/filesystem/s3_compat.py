@@ -43,7 +43,7 @@ import s3fs
 from aiobotocore.httpsession import AIOHTTPSession
 from botocore.credentials import SharedCredentialProvider
 
-from rigging.cw_oidc import DEFAULT_OPENBAO_ADDR, mint_cw_s3_via_openbao
+from rigging.cw_oidc import DEFAULT_K8S_AUTH_MOUNT, DEFAULT_OPENBAO_ADDR, mint_cw_s3_via_openbao
 from rigging.filesystem.cluster_config import StoreType, data_buckets, store_config
 from rigging.filesystem.listing_cache import DEFAULT_LISTINGS_EXPIRY_TIME, configured_listing_cache_options
 from rigging.secrets import get_secret
@@ -211,31 +211,41 @@ class _CachedOidcCredentials:
     refresh_at: float
 
 
-class _DynamicCredentialCache:
-    """Process-scoped OIDC cache and stale s3fs eviction tracker matching ``S3FileSystem._cache``."""
+class _OidcCredentialCache:
+    """Process-scoped OIDC credential cache keyed by OpenBao role configuration."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._oidc: dict[tuple[str, str | None, str, str], _CachedOidcCredentials] = {}
+        self._entries: dict[tuple[str, str | None, str, str], _CachedOidcCredentials] = {}
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def get(self, cache_key: tuple[str, str | None, str, str], now_monotonic: float) -> S3Credentials | None:
+        with self._lock:
+            cached = self._entries.get(cache_key)
+            if cached is not None and now_monotonic < cached.refresh_at:
+                return cached.credentials
+            return None
+
+    def put(self, cache_key: tuple[str, str | None, str, str], entry: _CachedOidcCredentials) -> None:
+        with self._lock:
+            self._entries[cache_key] = entry
+
+
+class _S3RotationTracker:
+    """Evicts stale ``s3fs.S3FileSystem`` instances when a rotating source swaps keys."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._last_keys: dict[str, str] = {}
 
     def clear(self) -> None:
         with self._lock:
-            self._oidc.clear()
             self._last_keys.clear()
 
-    def get_oidc(self, cache_key: tuple[str, str | None, str, str], now_mono: float) -> S3Credentials | None:
-        with self._lock:
-            cached = self._oidc.get(cache_key)
-            if cached is not None and now_mono < cached.refresh_at:
-                return cached.credentials
-            return None
-
-    def put_oidc(self, cache_key: tuple[str, str | None, str, str], entry: _CachedOidcCredentials) -> None:
-        with self._lock:
-            self._oidc[cache_key] = entry
-
-    def track_rotation(self, source: str, current_key: str) -> None:
+    def record(self, source: str, current_key: str) -> None:
         with self._lock:
             previous_key = self._last_keys.get(source)
             self._last_keys[source] = current_key
@@ -244,17 +254,21 @@ class _DynamicCredentialCache:
         cache = getattr(s3fs.S3FileSystem, "_cache", None)
         if not isinstance(cache, dict):
             return
-        stale_tokens = [token for token, fs in list(cache.items()) if getattr(fs, "key", None) == previous_key]
+        stale_tokens = [
+            token for token, fs in list(cache.items()) if isinstance(fs, s3fs.S3FileSystem) and fs.key == previous_key
+        ]
         for token in stale_tokens:
             cache.pop(token, None)
 
 
-_DYNAMIC_CREDENTIALS = _DynamicCredentialCache()
+_OIDC_CACHE = _OidcCredentialCache()
+_ROTATION_TRACKER = _S3RotationTracker()
 
 
 def reset_s3_credential_caches() -> None:
     """Clear in-process OIDC and rotation caches (for tests)."""
-    _DYNAMIC_CREDENTIALS.clear()
+    _OIDC_CACHE.clear()
+    _ROTATION_TRACKER.clear()
 
 
 def _static_store_credentials(store: StoreType) -> S3Credentials | None:
@@ -280,7 +294,7 @@ def _shared_file_credentials() -> S3Credentials | None:
     frozen = credentials.get_frozen_credentials()
     if not frozen.access_key or not frozen.secret_key:
         return None
-    _DYNAMIC_CREDENTIALS.track_rotation(f"shared_file:{filename}:{profile}", frozen.access_key)
+    _ROTATION_TRACKER.record(f"shared_file:{filename}:{profile}", frozen.access_key)
     return S3Credentials(key=frozen.access_key, secret=frozen.secret_key, token=frozen.token or None)
 
 
@@ -289,11 +303,11 @@ def _oidc_coreweave_credentials() -> S3Credentials | None:
     if not oidc_role:
         return None
     k8s_role = (os.environ.get(_CW_OIDC_K8S_ROLE_ENV) or "").strip() or None
-    k8s_mount = (os.environ.get(_CW_OIDC_K8S_MOUNT_ENV) or "kubernetes").strip() or "kubernetes"
+    k8s_mount = (os.environ.get(_CW_OIDC_K8S_MOUNT_ENV) or "").strip() or DEFAULT_K8S_AUTH_MOUNT
     bao_addr = (os.environ.get("BAO_ADDR") or DEFAULT_OPENBAO_ADDR).strip()
     cache_key = (oidc_role, k8s_role, k8s_mount, bao_addr)
 
-    if cached := _DYNAMIC_CREDENTIALS.get_oidc(cache_key, time.monotonic()):
+    if cached := _OIDC_CACHE.get(cache_key, time.monotonic()):
         return cached
 
     minted = mint_cw_s3_via_openbao(
@@ -307,12 +321,12 @@ def _oidc_coreweave_credentials() -> S3Credentials | None:
         secret=minted.secret_access_key,
         token=minted.session_token,
     )
-    exp_wall = datetime.fromisoformat(minted.expiration.replace("Z", "+00:00")).timestamp()
-    ttl = max(0.0, exp_wall - time.time())
+    expiration_timestamp = datetime.fromisoformat(minted.expiration.replace("Z", "+00:00")).timestamp()
+    ttl = max(0.0, expiration_timestamp - time.time())
     refresh_at = time.monotonic() + max(0.0, ttl - _CW_OIDC_REFRESH_MARGIN)
 
-    _DYNAMIC_CREDENTIALS.put_oidc(cache_key, _CachedOidcCredentials(credentials=resolved, refresh_at=refresh_at))
-    _DYNAMIC_CREDENTIALS.track_rotation(f"cw_oidc:{oidc_role}", resolved.key)
+    _OIDC_CACHE.put(cache_key, _CachedOidcCredentials(credentials=resolved, refresh_at=refresh_at))
+    _ROTATION_TRACKER.record(f"cw_oidc:{oidc_role}", resolved.key)
     return resolved
 
 
