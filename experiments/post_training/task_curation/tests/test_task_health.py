@@ -28,6 +28,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
+from experiments.post_training import task_sets
 from experiments.post_training.task_curation import task_health
 from experiments.post_training.task_curation.selection import (
     SELECTION_PREFIX,
@@ -462,14 +463,20 @@ def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatc
             "outcome": Outcome.INFRA_ERROR,
             "setup_completed": False,
             "setup_exit_code": 1,
+            "address": f"fixture-attempt-{attempt}",
             "docker_image": SHARED_IMAGE,
             "setup_sha256": hashlib.sha256(copy_setup.encode()).hexdigest(),
         }
         for task in copied_tasks[:2]
         for attempt in range(2)
     ]
-    attempts = tmp_path / "attempts.parquet"
-    pq.write_table(pa.Table.from_pylist(rows, schema=ATTEMPT_SCHEMA), attempts)
+    attempts = [tmp_path / f"attempts-{index}.parquet" for index in range(2)]
+    for index, path in enumerate(attempts):
+        pq.write_table(pa.Table.from_pylist(rows[index::2], schema=ATTEMPT_SCHEMA), path)
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    (locks / "fixture.lock.json").write_text(json.dumps({"version": parent_version}))
+    monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", locks)
     monkeypatch.setattr(task_health, "SELECTION_ROOT", str(root))
     monkeypatch.setattr(task_health, "TASK_HEALTH_ROOT", str(tmp_path))
     monkeypatch.setattr(task_health, "configure_coreweave_s3", lambda: None)
@@ -478,13 +485,20 @@ def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatc
         "capture",
         lambda: task_health.Provenance("test-tree", "test-commit", False, "test-branch", "test"),
     )
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["task_health", "skip", "--selection", f"fixture@{parent_version}", "--attempts", str(attempts)],
-    )
+    reference = "fixture" if copy_suffix == "-pi-native" else f"fixture@{parent_version}"
+    command = ["task_health", "skip", "--selection", reference, "--attempts"]
+    monkeypatch.setattr(sys, "argv", [*command, *map(str, attempts), "--version", "2026.12.08.1/extra"])
+    with pytest.raises(SystemExit) as error:
+        task_health.main()
+    assert error.value.code == 2
+    assert not (tmp_path / "skip").exists()
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", [*command, *map(str, attempts)])
     task_health.main()
     manifest = json.loads(capsys.readouterr().out)
+    monkeypatch.setattr(sys, "argv", [*command, *map(str, reversed(attempts))])
+    task_health.main()
+    assert json.loads(capsys.readouterr().out) == manifest
     assert manifest["rows"] == 3
     (published,) = (tmp_path / "skip" / "fixture").iterdir()
     skipped = pq.read_table(published / SKIP_FILENAME).to_pylist()
@@ -498,15 +512,30 @@ def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatc
     }
 
 
-@pytest.mark.parametrize("reference", ["foreign@2026.12.08.1", "fixture@2026.12.08.1"])
-def test_skip_rejects_foreign_or_unmatched_attempts(tmp_path, reference):
+@pytest.mark.parametrize("foreign", [False, True])
+def test_skip_rejects_foreign_or_unmatched_attempts(tmp_path, foreign):
     source = tmp_path / "fixture" / "2026.12.08.1"
-    write_tasks(source / TRAIN_FILENAME, [harbor_task("valid")])
+    task = harbor_task("valid")
+    write_tasks(source / TRAIN_FILENAME, [task])
     path = tmp_path / "attempts.parquet"
-    pq.write_table(
-        pa.Table.from_pylist([{"selection": reference, "task_digest": "0" * 64}], schema=ATTEMPT_SCHEMA), path
-    )
+    rows = [
+        {
+            "selection": f"{'foreign' if foreign else 'fixture'}@2026.12.08.1",
+            "run": "fixture-run@2026.12.08.1",
+            "attempt_id": f"attempt-{index}",
+            "task_id": task.id,
+            "task_digest": selection_digest(task) if foreign else "0" * 64,
+            "outcome": Outcome.INFRA_ERROR,
+            "phase": Phase.TASK_SETUP,
+            "setup_completed": False,
+            "setup_exit_code": 1,
+            "error": SETUP_EXIT,
+        }
+        for index in range(2)
+    ]
+    pq.write_table(pa.Table.from_pylist(rows, schema=ATTEMPT_SCHEMA), path)
     output = StoragePath(str(tmp_path / "skip"))
-    with pytest.raises(ValueError, match=r"names foreign|matches no task"):
+    expected = "names foreign" if foreign else "matches no task"
+    with pytest.raises(ValueError, match=expected):
         publish_skip_list(StoragePath(str(source)), [StoragePath(str(path))], output, "fixture")
     assert not output.exists()

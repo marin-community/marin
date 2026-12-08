@@ -17,7 +17,7 @@ from click.testing import CliRunner
 from finestore.rl.source_identity import canonical_source_id
 from finestore.rl.strata import DifficultyBands, MembershipState, SelectionParent, TaskStrata, read_selection_manifest
 from fray.local_backend import LocalClient
-from marin.execution.lazy import ArtifactStep, materialized_config, run
+from marin.execution.lazy import ArtifactStep, run
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics
@@ -81,7 +81,7 @@ from experiments.post_training.task_curation.selection import (
 )
 from experiments.post_training.task_curation.swe_verified_release import convert_release
 from experiments.post_training.task_curation.tests.conversion import converted_task
-from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, lock_problems
+from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, lock_problems, read_lock
 from experiments.post_training.task_sets.lock import lock_task_set
 
 FAMILIES = (*HELDOUT_FAMILIES.values(), STRUCTURAL_FAMILY)
@@ -651,25 +651,6 @@ def test_selection_skip_preserves_sample_and_deduplication(tmp_path):
     assert set(summary["skipped_task_ids"]) == {first.id, second.id}
 
 
-def test_selection_rejects_unknown_skip_without_publishing(tmp_path):
-    recipe = SelectionRecipe(
-        name="unknown-skip",
-        version="2026.12.08.1",
-        sources={"fixture": "coding"},
-        family_limits={"coding": 1},
-        heldout=(),
-        validation_per_family=1,
-        seed=0,
-        skip={"unknown": "Setup fails"},
-    )
-    source = admitted_source(tmp_path / "source", [source_task("known")])
-    step = task_selection_step({"fixture": source}, recipe)
-    config = materialized_config(step, str(tmp_path / "artifacts"))
-    with pytest.raises(ValueError, match=r"skip names ids that no source holds.*unknown"):
-        selection_module.prepare(config)
-    assert not (Path(step.path()) / "summary.json").exists()
-
-
 @pytest.fixture
 def lock_fixture(tmp_path):
     directory = tmp_path / "definitions"
@@ -735,6 +716,30 @@ def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
     assert lock_problems(directory) == []
 
 
+def test_lock_refuses_missing_output_when_current(tmp_path, lock_fixture):
+    directory, _, corpus, _ = lock_fixture
+    artifacts = tmp_path / "artifacts"
+    options = {"directory": directory, "artifact_root": str(artifacts), "day": date(2026, 12, 8)}
+    lock = lock_task_set("fixture", (str(corpus),), **options)
+    (artifacts / selection_module.SELECTION_PREFIX / "fixture" / lock.version / "summary.json").unlink()
+    with pytest.raises(FileNotFoundError, match=r"summary.json"):
+        lock_task_set("fixture", (), **options)
+
+
+def test_lock_can_retry_after_source_file_is_restored(tmp_path, lock_fixture):
+    directory, _, corpus, _ = lock_fixture
+    source_file = tmp_path / "first/final/part-00000.parquet"
+    contents = source_file.read_bytes()
+    source_file.unlink()
+    options = {"directory": directory, "artifact_root": str(tmp_path / "artifacts"), "day": date(2026, 12, 8)}
+    with pytest.raises(RuntimeError):
+        lock_task_set("fixture", (str(corpus),), **options)
+    assert not (directory / "fixture.lock.json").exists()
+    source_file.write_bytes(contents)
+    lock = lock_task_set("fixture", (str(corpus),), **options)
+    assert lock.build is not None and lock.build.rows.train == 2
+
+
 def test_lock_refreshes_only_sources_in_partial_corpus(tmp_path, lock_fixture):
     directory, _, corpus, _ = lock_fixture
     options = {"directory": directory, "artifact_root": str(tmp_path / "artifacts"), "day": date(2026, 12, 8)}
@@ -747,6 +752,8 @@ def test_lock_refreshes_only_sources_in_partial_corpus(tmp_path, lock_fixture):
     assert updated.version != original.version
     assert updated.build.sources["second"] == original.build.sources["second"]
     assert updated.build.sources["first"].root == str(target)
+    training = tmp_path / "artifacts" / selection_module.SELECTION_PREFIX / "fixture" / updated.version / TRAIN_FILENAME
+    assert {task.id for task in read_tasks(training)} == {"updated", "second-a"}
 
 
 @pytest.mark.parametrize("fault", ["missing", "changed"])
@@ -777,13 +784,18 @@ def test_lock_pins_evaluation_and_applies_published_skip_list(tmp_path, lock_fix
     details = json.loads(definition.read_text())
     details["held_out_sets"] = ["eval-lite"]
     definition.write_text(json.dumps(details))
+    options = {"directory": directory, "artifact_root": str(artifacts), "day": date(2026, 12, 8)}
+    baseline = lock_task_set("fixture", (str(corpus),), **options)
+    baseline_train = selection_root / "fixture" / baseline.version / TRAIN_FILENAME
+    baseline_bytes = baseline_train.read_bytes()
     skip = artifacts / "rl-data/task-health/skip/fixture/2026.12.08.2"
     skip.mkdir(parents=True)
     task_file(skip / "skip.parquet", [source_task("second-a")])
     (skip / "manifest.json").write_text('{"rows": 1}')
-    lock = lock_task_set(
-        "fixture", (str(corpus),), directory=directory, artifact_root=str(artifacts), day=date(2026, 12, 8)
-    )
+    lock = lock_task_set("fixture", (), **options)
+    assert lock.version != baseline.version
+    assert {task.id for task in read_tasks(baseline_train)} == {first_tasks[1].id, "second-a"}
+    assert baseline_train.read_bytes() == baseline_bytes
     assert lock.build is not None and lock.build.skip_lists == ("2026.12.08.2",)
     root = selection_root / "fixture" / lock.version
     assert {task.id for task in read_tasks(root / TRAIN_FILENAME)} == {first_tasks[1].id}
@@ -794,9 +806,18 @@ def test_lock_pins_evaluation_and_applies_published_skip_list(tmp_path, lock_fix
     assert pinned["version"] == "2026.12.08.1"
     (directory / "eval-lite.lock.json").write_text('{"version": "2026.12.08.2"}')
     assert any("different version of eval-lite" in problem for problem in lock_problems(directory))
+    updated_eval = evaluation.with_name("2026.12.08.2")
+    updated_eval.mkdir()
+    task_file(updated_eval / FULL_VALIDATION_FILENAME, [first_tasks[1]])
+    (updated_eval / "summary.json").write_text('{"full_validation_rows": 1}')
+    successor = lock_task_set("fixture", (), **options)
+    assert successor.version != lock.version
+    training = selection_root / "fixture" / successor.version / TRAIN_FILENAME
+    assert {task.id for task in read_tasks(training)} == {first_tasks[0].id}
 
 
-def test_lock_refuses_existing_output_with_different_recipe(tmp_path, lock_fixture):
+@pytest.mark.parametrize("changed", ["recipe", "sources"])
+def test_lock_refuses_existing_output_with_different_build(tmp_path, lock_fixture, changed):
     directory, _, corpus, _ = lock_fixture
     artifacts = tmp_path / "artifacts"
     options = {"directory": directory, "artifact_root": str(artifacts), "day": date(2026, 12, 8)}
@@ -804,7 +825,10 @@ def test_lock_refuses_existing_output_with_different_recipe(tmp_path, lock_fixtu
     (directory / "fixture.lock.json").unlink()
     summary = artifacts / selection_module.SELECTION_PREFIX / "fixture" / lock.version / "summary.json"
     document = json.loads(summary.read_text())
-    document["recipe"]["seed"] += 1
+    if changed == "recipe":
+        document["recipe"]["seed"] += 1
+    else:
+        document["sources"][0]["root"] = str(tmp_path / "other-source")
     summary.write_text(json.dumps(document))
     with pytest.raises(ValueError, match="holds a different build"):
         lock_task_set("fixture", (str(corpus),), **options)
@@ -812,6 +836,7 @@ def test_lock_refuses_existing_output_with_different_recipe(tmp_path, lock_fixtu
 
 
 def test_task_set_lock_checks_include_checked_in_and_missing_locks(lock_fixture):
+    assert read_lock("eval-lite").build is None
     assert lock_problems(TASK_SETS_DIRECTORY) == []
     directory, _, _, _ = lock_fixture
     assert any("fixture.lock.json" in problem for problem in lock_problems(directory))
@@ -999,6 +1024,7 @@ def test_source_shortfall_cannot_be_filled_from_another_source(tmp_path):
         ("development-image", "Development panel requires local graders"),
         ("training-image", "Training selection does not admit image graders"),
         ("training-judge", "Training selection does not admit remote_judge graders"),
+        ("unknown-skip", "skip names ids that no source holds: ['absent-task']"),
     ],
 )
 def test_selection_does_not_publish_for_invalid_source_or_grader(tmp_path, failure, cause):
@@ -1015,12 +1041,16 @@ def test_selection_does_not_publish_for_invalid_source_or_grader(tmp_path, failu
             else verifyit_package(JudgeSpec(references=("target",))).grader
         )
         training[0] = training[0].model_copy(update={"grader": grader})
+    if failure == "unknown-skip":
+        settings = settings.model_copy(update={"skip": {"absent-task": "Setup fails"}})
     source = admitted_source(tmp_path / "source", training, "eval" if failure == "evaluation-source" else "train")
     step = task_selection_step({"fixture:first": source}, settings)
     with pytest.raises(RuntimeError) as error:
         run(step)
     assert cause in error_chain(error.value)
-    assert not (Path(step.path()) / TRAIN_FILENAME).exists()
+    output = Path(step.path(str(tmp_path / "artifacts")))
+    assert not (output / TRAIN_FILENAME).exists()
+    assert not (output / "summary.json").exists()
 
 
 def test_full_cli_appends_selection_and_saved_corpus_can_reselect(tmp_path, monkeypatch):

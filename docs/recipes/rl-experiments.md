@@ -158,7 +158,9 @@ From a clean commit, run `skip --selection NAME --attempts ADDRESS...`
 to publish a skip list. A task qualifies after two attempts with a failed setup command or verifier
 reward or result error with test output, provided the task has no graded attempt. When two distinct
 qualifying tasks share an image and setup, the list includes the other tasks in that environment.
-`--release FILE` clears entries for tasks whose content has changed.
+`--release FILE` compares repaired task content when producing this list.
+Earlier lists still apply to their stored digests. Refresh the source pin when
+the repaired task is curated.
 A bare selection name takes its version from the checkout's lock. An explicit
 `NAME@VERSION` selects a different base version. The list is computed on the
 training copy named in the attempts and stores the matching base rows. Run the
@@ -167,6 +169,8 @@ again to apply published skip lists after sampling. The selection summary
 records the skipped task IDs.
 Released inputs also pin an attempts record. The probe selection must use the same input digest,
 and at least 90% of 50 or more distinct probed tasks must have a graded attempt.
+Run a new probe when the existing receipt identifies a schema-upgraded row
+whose digest differs from the stored release row.
 
 ## The loop
 

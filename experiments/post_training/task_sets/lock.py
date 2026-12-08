@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import click
-from marin.execution.artifact import validate_path_segment
+from marin.execution.artifact import CALVER_RE
 from marin.execution.lazy import ArtifactStep, materialized_config, run
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -23,6 +23,7 @@ from experiments.post_training.task_curation.selection import (
     FULL_VALIDATION_FILENAME,
     SELECTION_INPUT_PREFIX,
     SELECTION_PREFIX,
+    TRAIN_FILENAME,
     HeldoutSource,
     PanelFormat,
     SelectionRecipe,
@@ -152,7 +153,8 @@ def _skip_lists(root: StoragePath) -> tuple[list[str], list[HeldoutSource]]:
         return versions, exclusions
     for child in sorted(children, key=lambda path: path.name):
         version = child.name
-        validate_path_segment("skip version", version)
+        if not CALVER_RE.fullmatch(version):
+            raise ValueError(f"Invalid skip list version: {version}")
         try:
             manifest = json.loads((child / "manifest.json").read_text())
         except FileNotFoundError as error:
@@ -197,9 +199,8 @@ def lock_task_set(name: str, corpora: tuple[str, ...], *, directory: Path, artif
         "skip_lists": skip_lists,
     }
     version = content_version(inputs, day)
-    if previous and previous.build and previous.version == version:
-        if previous.build.model_dump(mode="json", exclude={"rows"}) == inputs:
-            return previous
+    existing = previous if previous and previous.build and previous.version == version else None
+    if existing and existing.build and existing.build.model_dump(mode="json", exclude={"rows"}) != inputs:
         raise ValueError(f"{name}@{version} holds a different build")
     recipe = recipe.model_copy(
         update={"version": version, "exclusions": (*recipe.exclusions, *evaluation_exclusions, *skip_exclusions)}
@@ -209,9 +210,11 @@ def lock_task_set(name: str, corpora: tuple[str, ...], *, directory: Path, artif
         for source, pin in pins.items()
     }
     step = task_selection_step(curated, recipe)
-    with artifact_prefix(artifact_root):
-        output = run(step, max_concurrent=1, force_run_failed=False)[0]
-    summary = json.loads((StoragePath(output.path) / "summary.json").read_text())
+    output = StoragePath(step.path(artifact_root))
+    if existing is None:
+        with artifact_prefix(artifact_root):
+            run(step, max_concurrent=1)
+    summary = json.loads((output / "summary.json").read_text())
     expected = materialized_config(step, artifact_root)
     expected_recipe = expected.recipe.model_dump(mode="json")
     expected_recipe["admitted_graders"] = sorted(expected.recipe.admitted_graders)
@@ -219,6 +222,10 @@ def lock_task_set(name: str, corpora: tuple[str, ...], *, directory: Path, artif
         raise ValueError(f"{name}@{version} holds a different build")
     rows = BuildRows(train=summary["training_rows"], skipped=len(summary["skipped_task_ids"]))
     lock = TaskSetLock(version=version, build=TaskSetBuild.model_validate({**inputs, "rows": rows}))
+    if existing:
+        if existing != lock or not (output / TRAIN_FILENAME).exists():
+            raise ValueError(f"{name}@{version} holds a different build")
+        return existing
     _write_lock(directory, name, lock)
     return lock
 

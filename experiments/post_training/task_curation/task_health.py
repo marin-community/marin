@@ -25,7 +25,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from finestore.rl.run_records import LaunchState
 from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY, AttemptReceipt, Phase
-from marin.execution.artifact import validate_path_segment
+from marin.execution.artifact import CALVER_RE, validate_path_segment
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from marin.rl.skyrl import read_skyrl_attempt
 from marin.rl.skyrl_records import read_skyrl_launch_config
@@ -298,7 +298,7 @@ def _publish_skip_list(
 
     # An attempt of a task outside its run's training selection has no digest.
     unique = {}
-    for path in dict.fromkeys(attempts):
+    for path in sorted(set(attempts), key=str):
         matched = False
         for row in pq.read_table(io.BytesIO(data[str(path)])).to_pylist():
             if row["selection"] != reference:
@@ -380,7 +380,7 @@ def _publish_skip_list(
     if not listed:
         raise ValueError("No tasks meet the skip criteria")
     manifest = {
-        "inputs": {uri: hashlib.sha256(contents).hexdigest() for uri, contents in data.items()},
+        "inputs": {uri: hashlib.sha256(contents).hexdigest() for uri, contents in sorted(data.items())},
         "min_failed_attempts": MIN_FAILED_ATTEMPTS,
         "min_failed_tasks_per_environment": MIN_FAILED_TASKS_PER_ENVIRONMENT,
         "code_commit": code_commit,
@@ -483,7 +483,8 @@ def main() -> None:
                 raise ValueError(f"Attempts name a copy of a different task set version: {trained_name}")
     output = root / "skip" / name
     if args.version is not None:
-        validate_path_segment("skip version", args.version)
+        if not CALVER_RE.fullmatch(args.version):
+            parser.error("--version must be a calendar version")
         output = output / args.version
     manifest = _publish_skip_list(
         selection,
