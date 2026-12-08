@@ -1,0 +1,152 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+# Full evaluations for the marin-2026-12-10 policy: the same 23 benchmarks (17 chat, 6 agent) as
+# configs/mini_2026_11_30/, run on their complete item sets and full benchmark trial counts.
+
+together_judge: &together_judge
+  deployment: together
+  models:
+    openai/gpt-oss-120b: provider-managed:openai/gpt-oss-120b
+  default_model: openai/gpt-oss-120b
+
+glm_judge: &glm_judge
+  deployment: together
+  models:
+    zai-org/GLM-5.3-Flash: provider-managed:zai-org/GLM-5.3-Flash
+  default_model: zai-org/GLM-5.3-Flash
+
+together_key: &together_key
+- env:TOGETHER_API_KEY
+- gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
+
+evaluations:
+  # Chat evaluations (17).
+  gpqa-diamond:
+    benchmark: gpqa-diamond
+    run:
+      max_tokens: 65536
+  arc-agi-2:
+    benchmark: arc-agi-2
+    run:
+      max_tokens: 65536
+  simpleqa-verified:
+    benchmark: simpleqa-verified
+    run:
+      judge: *together_judge
+      judge_endpoint: https://api.together.xyz/v1
+      judge_api_key: *together_key
+  facts-grounding-v2:
+    benchmark: facts-grounding-v2
+    run:
+      judge: *together_judge
+      judge_endpoint: https://api.together.xyz/v1
+      judge_api_key: *together_key
+  imo-answerbench:
+    benchmark: imo-answerbench
+    run:
+      max_tokens: 65536
+      judge: *together_judge
+      judge_endpoint: https://api.together.xyz/v1
+      judge_api_key: *together_key
+  imo-proofbench:
+    benchmark: imo-proofbench
+    run:
+      max_tokens: 65536
+      judge: *glm_judge
+      judge_endpoint: https://api.together.xyz/v1
+      judge_api_key: *together_key
+  genomeqa:
+    benchmark: genomeqa
+    run:
+      max_tokens: 65536
+  physics-verified:
+    benchmark: physics-verified
+    run:
+      max_tokens: 65536
+      judge: *glm_judge
+      judge_endpoint: https://api.together.xyz/v1
+      judge_api_key: *together_key
+  pdbthink:
+    benchmark: pdbthink
+    run:
+      max_tokens: 65536
+  frontierscience-olympiad:
+    benchmark: frontierscience-olympiad
+    run:
+      max_tokens: 65536
+      judge: *together_judge
+      judge_endpoint: https://api.together.xyz/v1
+      judge_api_key: *together_key
+  frontierscience-research:
+    benchmark: frontierscience-research
+    run:
+      max_tokens: 65536
+      judge: *together_judge
+      judge_endpoint: https://api.together.xyz/v1
+      judge_api_key: *together_key
+  ifbench:
+    benchmark: ifbench
+    run:
+      max_tokens: 65536
+  livecodebench-sample:
+    benchmark: livecodebench-sample
+    run:
+      max_tokens: 65536
+  mrcr:
+    benchmark: mrcr
+  longbench-v2:
+    benchmark: longbench-v2
+    protocol: thinking
+  multichallenge:
+    benchmark: multichallenge
+    run:
+      max_tokens: 65536
+      judge: *together_judge
+      judge_endpoint: https://api.together.xyz/v1
+      judge_api_key: *together_key
+  supergpqa-2500:
+    benchmark: supergpqa-2500
+    run:
+      max_tokens: 65536
+
+  # Agent evaluations (6).
+  tb2:
+    benchmark: terminal-bench-2.1
+    protocol: package-timeouts
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative
+  ds-1000:
+    benchmark: ds-1000
+    protocol: package-timeouts
+    run:
+      concurrency: 32
+  ot-tblite:
+    benchmark: ot-tblite
+    protocol: package-timeouts
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative
+  swebench-multilingual:
+    benchmark: swebench-multilingual-100
+    protocol: terminus-2
+    run:
+      concurrency: 32
+      task_machine:
+        image_build: declarative
+  swebench-pro-hard:
+    benchmark: swebench-pro-hard
+    protocol: mini-swe-agent
+    run:
+      concurrency: 10
+      task_machine:
+        image_build: declarative
+  swebench-science:
+    benchmark: swebench-science
+    protocol: pi-xhigh
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative
