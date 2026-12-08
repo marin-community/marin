@@ -5,9 +5,11 @@
 # Namespace, NetworkPolicies, CNPG Postgres cluster, and Cloudflare Access apps
 # live in infra/control-plane/ and infra/postgres/.
 #
-# Expects cert-manager ClusterIssuers `openbao-postgres-client` and
-# `letsencrypt-dns01-prod`, OpenBao roles `marina` / `marina-public-applets` /
-# `marina-hourly`, and Identity OIDC role `cw-marina` to be bootstrapped.
+# Expects cert-manager ClusterIssuer `letsencrypt-dns01-prod`, OpenBao PKI role
+# `pki_pg_client/sign/marina` bound to K8s auth role `cert-manager-pg-marina`,
+# OpenBao KV `secret/shared/internal-ca` (key `ca.crt`), OpenBao roles
+# `marina` / `marina-public-applets` / `marina-hourly`, and Identity OIDC role
+# `cw-marina` to be bootstrapped.
 apiVersion: v1
 kind: List
 items:
@@ -26,6 +28,41 @@ items:
     metadata:
       name: marina-hourly
       namespace: marina
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: cert-manager-pg-client
+      namespace: marina
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: cert-manager-pki-token-request
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+    rules:
+      - apiGroups: [""]
+        resources: ["serviceaccounts/token"]
+        resourceNames: ["cert-manager-pg-client"]
+        verbs: ["create"]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: cert-manager-pki-token-request
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+    subjects:
+      - kind: ServiceAccount
+        name: cert-manager
+        namespace: cert-manager
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: Role
+      name: cert-manager-pki-token-request
   - apiVersion: rbac.authorization.k8s.io/v1
     kind: Role
     metadata:
@@ -87,6 +124,26 @@ items:
         audiences:
           - vault
   - apiVersion: cert-manager.io/v1
+    kind: Issuer
+    metadata:
+      name: openbao-postgres-client
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+    spec:
+      vault:
+        server: http://openbao-active.openbao.svc.cluster.local:8200
+        path: pki_pg_client/sign/marina
+        auth:
+          kubernetes:
+            mountPath: /v1/auth/kubernetes
+            role: cert-manager-pg-marina
+            serviceAccountRef:
+              name: cert-manager-pg-client
+              audiences:
+                - vault
+  - apiVersion: cert-manager.io/v1
     kind: Certificate
     metadata:
       name: marina-postgres-client
@@ -98,7 +155,7 @@ items:
       secretName: marina-postgres-client
       issuerRef:
         name: openbao-postgres-client
-        kind: ClusterIssuer
+        kind: Issuer
       commonName: marina
       duration: 72h
       renewBefore: 24h
@@ -119,7 +176,7 @@ items:
       secretName: marina-public-ro-postgres-client
       issuerRef:
         name: openbao-postgres-client
-        kind: ClusterIssuer
+        kind: Issuer
       commonName: marina_public_ro
       duration: 72h
       renewBefore: 24h
@@ -128,6 +185,20 @@ items:
         size: 256
       usages:
         - client auth
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: marin-internal-ca
+      namespace: marina
+    spec:
+      vaultAuthRef: marina-auth
+      mount: secret
+      type: kv-v2
+      path: shared/internal-ca
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: marin-internal-ca
   - apiVersion: secrets.hashicorp.com/v1beta1
     kind: VaultStaticSecret
     metadata:
@@ -304,7 +375,7 @@ items:
                 - name: MARINA_DATABASE_URL
                   value: postgresql://marina@marin-postgres-rw.postgres.svc.cluster.local:5432/marina
                 - name: MARINA_DATABASE_SSLROOTCERT
-                  value: /etc/postgres-client/ca.crt
+                  value: /etc/postgres-ca/ca.crt
                 - name: MARINA_DATABASE_SSLCERT
                   value: /etc/postgres-client/tls.crt
                 - name: MARINA_DATABASE_SSLKEY
@@ -358,6 +429,9 @@ items:
                 - name: cw-creds
                   mountPath: /run/cw-creds
                   readOnly: true
+                - name: postgres-ca
+                  mountPath: /etc/postgres-ca
+                  readOnly: true
                 - name: postgres-client
                   mountPath: /etc/postgres-client
                   readOnly: true
@@ -368,13 +442,17 @@ items:
             - name: cw-creds
               emptyDir:
                 medium: Memory
+            - name: postgres-ca
+              secret:
+                secretName: marin-internal-ca
+                items:
+                  - key: ca.crt
+                    path: ca.crt
             - name: postgres-client
               secret:
                 secretName: marina-postgres-client
                 defaultMode: 0400
                 items:
-                  - key: ca.crt
-                    path: ca.crt
                   - key: tls.crt
                     path: tls.crt
                   - key: tls.key
@@ -495,7 +573,7 @@ items:
                 - name: MARINA_DATABASE_URL
                   value: postgresql://marina_public_ro@marin-postgres-ro.postgres.svc.cluster.local:5432/marina
                 - name: MARINA_DATABASE_SSLROOTCERT
-                  value: /etc/postgres-client/ca.crt
+                  value: /etc/postgres-ca/ca.crt
                 - name: MARINA_DATABASE_SSLCERT
                   value: /etc/postgres-client/tls.crt
                 - name: MARINA_DATABASE_SSLKEY
@@ -533,6 +611,9 @@ items:
                 - name: cw-creds
                   mountPath: /run/cw-creds
                   readOnly: true
+                - name: postgres-ca
+                  mountPath: /etc/postgres-ca
+                  readOnly: true
                 - name: postgres-client
                   mountPath: /etc/postgres-client
                   readOnly: true
@@ -540,13 +621,17 @@ items:
             - name: cw-creds
               emptyDir:
                 medium: Memory
+            - name: postgres-ca
+              secret:
+                secretName: marin-internal-ca
+                items:
+                  - key: ca.crt
+                    path: ca.crt
             - name: postgres-client
               secret:
                 secretName: marina-public-ro-postgres-client
                 defaultMode: 0400
                 items:
-                  - key: ca.crt
-                    path: ca.crt
                   - key: tls.crt
                     path: tls.crt
                   - key: tls.key
@@ -600,7 +685,7 @@ items:
                     - name: MARINA_DATABASE_URL
                       value: postgresql://marina@marin-postgres-rw.postgres.svc.cluster.local:5432/marina
                     - name: MARINA_DATABASE_SSLROOTCERT
-                      value: /etc/postgres-client/ca.crt
+                      value: /etc/postgres-ca/ca.crt
                     - name: MARINA_DATABASE_SSLCERT
                       value: /etc/postgres-client/tls.crt
                     - name: MARINA_DATABASE_SSLKEY
@@ -620,6 +705,9 @@ items:
                       cpu: "4"
                       memory: 4Gi
                   volumeMounts:
+                    - name: postgres-ca
+                      mountPath: /etc/postgres-ca
+                      readOnly: true
                     - name: postgres-client
                       mountPath: /etc/postgres-client
                       readOnly: true
@@ -627,13 +715,17 @@ items:
                       mountPath: /run/rigging/secrets
                       readOnly: true
               volumes:
+                - name: postgres-ca
+                  secret:
+                    secretName: marin-internal-ca
+                    items:
+                      - key: ca.crt
+                        path: ca.crt
                 - name: postgres-client
                   secret:
                     secretName: marina-postgres-client
                     defaultMode: 0400
                     items:
-                      - key: ca.crt
-                        path: ca.crt
                       - key: tls.crt
                         path: tls.crt
                       - key: tls.key
@@ -712,7 +804,7 @@ items:
                     - name: MARINA_DATABASE_URL
                       value: postgresql://marina@marin-postgres-rw.postgres.svc.cluster.local:5432/marina
                     - name: MARINA_DATABASE_SSLROOTCERT
-                      value: /etc/postgres-client/ca.crt
+                      value: /etc/postgres-ca/ca.crt
                     - name: MARINA_DATABASE_SSLCERT
                       value: /etc/postgres-client/tls.crt
                     - name: MARINA_DATABASE_SSLKEY
@@ -738,6 +830,9 @@ items:
                     - name: cw-creds
                       mountPath: /run/cw-creds
                       readOnly: true
+                    - name: postgres-ca
+                      mountPath: /etc/postgres-ca
+                      readOnly: true
                     - name: postgres-client
                       mountPath: /etc/postgres-client
                       readOnly: true
@@ -745,13 +840,17 @@ items:
                 - name: cw-creds
                   emptyDir:
                     medium: Memory
+                - name: postgres-ca
+                  secret:
+                    secretName: marin-internal-ca
+                    items:
+                      - key: ca.crt
+                        path: ca.crt
                 - name: postgres-client
                   secret:
                     secretName: marina-postgres-client
                     defaultMode: 0400
                     items:
-                      - key: ca.crt
-                        path: ca.crt
                       - key: tls.crt
                         path: tls.crt
                       - key: tls.key
