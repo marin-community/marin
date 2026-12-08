@@ -49,6 +49,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -156,7 +157,7 @@ class FileHeader:
 def file_header(source: str) -> FileHeader:
     """The header of the Lean file ``source``; positions are read on its text with comments blanked out, so
     ``end`` is a position in ``source``. A word the grammar does not expect starts the first command."""
-    text = without_comments(source, keep_layout=True)
+    text = blank_comments(source)
     words, pending = WORD.finditer(text), []
 
     def peek(index: int) -> re.Match[str] | None:
@@ -273,16 +274,14 @@ def proof_block(reply: str) -> str:
     return (blocks[-1][1] if blocks else reply).strip()
 
 
-def without_comments(source: str, keep_strings: bool = True, keep_layout: bool = False) -> str:
-    """``source`` without its Lean comments, nested block comments included. Each comment becomes one space, or
-    with ``keep_layout`` a space for each of its characters except its line breaks, so that every position in the
-    result is the same position in ``source``. Strings, character literals and ``«»`` names are kept, or emptied
-    (``EMPTIED``) unless ``keep_strings``; with ``keep_layout`` their characters become spaces instead."""
-    pieces, position = [], 0
+def lean_tokens(source: str) -> Iterator[tuple[str, str]]:
+    """``source`` cut into pieces ``(kind, text)`` that join back to it: ``"code"``, ``"comment"`` (nested block
+    comments included), or the first character of a string, character literal or ``«»`` name."""
+    position = 0
     while (match := COMMENT_OR_STRING.search(source, position)) is not None:
-        pieces.append(source[position : match.start()])
-        token, position = match.group(), match.end()
-        if token == "/-":
+        yield "code", source[position : match.start()]
+        position = match.end()
+        if match.group() == "/-":
             depth = 1
             while depth and position < len(source):
                 if source.startswith("/-", position):
@@ -291,15 +290,24 @@ def without_comments(source: str, keep_strings: bool = True, keep_layout: bool =
                     depth, position = depth - 1, position + 2
                 else:
                     position += 1
-            token = source[match.start() : position]
-        if token[0] in EMPTIED and keep_strings:
-            pieces.append(token)
-        elif keep_layout:
-            pieces.append(NOT_LINE_BREAK.sub(" ", token))
-        else:
-            pieces.append(EMPTIED.get(token[0], " "))
-    pieces.append(source[position:])
-    return "".join(pieces)
+        text = source[match.start() : position]
+        yield ("comment" if text[0] in "-/" else text[0]), text
+    yield "code", source[position:]
+
+
+def without_comments(source: str, keep_strings: bool = True) -> str:
+    """``source`` with each Lean comment, nested block comments included, replaced by one space. Strings,
+    character literals and ``«»`` names are kept, or emptied as ``EMPTIED`` says unless ``keep_strings``."""
+    return "".join(
+        text if kind == "code" or (kind != "comment" and keep_strings) else EMPTIED.get(kind, " ")
+        for kind, text in lean_tokens(source)
+    )
+
+
+def blank_comments(source: str) -> str:
+    """``source`` with a space for each character of its comments other than line breaks, so that every position
+    in the result is the same position in ``source``."""
+    return "".join(NOT_LINE_BREAK.sub(" ", text) if kind == "comment" else text for kind, text in lean_tokens(source))
 
 
 SIMPLE_GUILLEMET_NAME = re.compile(rf"«([A-Za-z_][{LEAN_ID_REST}]*+)»")

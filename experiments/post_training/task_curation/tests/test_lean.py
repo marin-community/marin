@@ -18,6 +18,7 @@ from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     Contract,
     GraderFailure,
     accepted,
+    blank_comments,
     candidate_source,
     copy_untrusted,
     declares_target,
@@ -338,9 +339,7 @@ def test_comments_end_at_character_literals_and_guillemet_names():
 
 
 def test_comments_can_be_blanked_in_place():
-    source = 'a /- b\n c -/ d -- e\n"f -- g"'
-    assert without_comments(source, keep_layout=True) == 'a     \n      d     \n"f -- g"'
-    assert len(without_comments(source, keep_layout=True)) == len(source)
+    assert blank_comments('a /- b\n c -/ d -- e\n"f -- g"') == 'a     \n      d     \n"f -- g"'
 
 
 def test_a_proof_term_stays_inside_the_prefixs_namespace():
@@ -401,7 +400,7 @@ def test_a_proof_block_is_read_in_linear_time_before_any_step(block):
     candidate_source(ADD_ZERO, block)
     candidate_source(NAMESPACED, block)
     file_header(block)
-    without_comments(block, keep_layout=True)
+    blank_comments(block)
     assert time.monotonic() - start < 2
 
 
