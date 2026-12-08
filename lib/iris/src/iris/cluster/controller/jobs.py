@@ -1005,6 +1005,15 @@ def _insert_local_job(
             submitting_user=launch.submitting_user,
             managed_storage_credentials=managed_storage_credentials,
         )
+    if (
+        managed_storage_credentials
+        and dependencies.storage_creds is not None
+        and dependencies.storage_creds.has_local_broker()
+    ):
+        dependencies.storage_creds.credentials_for_job(
+            launch.job_id.root_job.to_wire(),
+            user_id=launch.submitting_user or launch.job_id.user,
+        )
     dependencies.runtime.wake()
 
     with dependencies.db.read_snapshot() as snapshot:
@@ -1058,8 +1067,6 @@ def _provision_storage_credentials(
     if is_sandbox:
         return updated, False
 
-    if provider.has_local_broker():
-        provider.credentials_for_job(root_job_id, user_id=launch.submitting_user or launch.job_id.user)
     return updated, True
 
 

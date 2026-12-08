@@ -218,15 +218,24 @@ class NativeProxyIdentityAuthenticator:
         role = payload.get("role")
         audience = payload.get("audience")
         job_id = payload.get("job_id")
+        attempt_uid = payload.get("attempt_uid")
         if not isinstance(user_id, str) or not user_id or not isinstance(role, str) or not role:
             return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
         if audience is not None and not isinstance(audience, str):
             return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
         if job_id is not None and not isinstance(job_id, str):
             return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
+        if attempt_uid is not None and not isinstance(attempt_uid, str):
+            return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
         return AuthOutcome(
             AuthDecision.AUTHENTICATED,
-            identity=VerifiedIdentity(user_id=user_id, role=role, audience=audience, job_id=job_id),
+            identity=VerifiedIdentity(
+                user_id=user_id,
+                role=role,
+                audience=audience,
+                job_id=job_id,
+                attempt_uid=attempt_uid,
+            ),
         )
 
 

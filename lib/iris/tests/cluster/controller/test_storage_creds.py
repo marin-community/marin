@@ -7,13 +7,15 @@ import asyncio
 import http.server
 import json
 import threading
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 import jwt as pyjwt
 import pytest
+import uvicorn
 import yaml
 from click.testing import CliRunner
 from connectrpc.code import Code
@@ -31,22 +33,29 @@ from iris.cluster.config import (
     load_config,
 )
 from iris.cluster.controller import reads, writes
+from iris.cluster.controller import storage_creds as storage_creds_mod
 from iris.cluster.controller.auth import (
     ADMIN_ROLE,
     DEFAULT_USER_ROLE,
     ENDPOINT_TOKEN_ROLE,
     FINELOG_AUDIENCE,
     TASK_ROLE,
+    VERIFIED_IDENTITY_HEADER,
     WORKER_ROLE,
+    NativeProxyAuthConfig,
+    NativeProxyAuthMode,
+    NativeProxyIdentityAuthenticator,
     create_controller_auth,
     finelog_token_provider,
     mint_worker_token,
+    native_proxy_auth_policy,
     request_auth_policy,
 )
 from iris.cluster.controller.codec import reconstruct_launch_job_request
 from iris.cluster.controller.controller import with_task_token
 from iris.cluster.controller.dashboard import ControllerDashboard
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
+from iris.cluster.controller.native_proxy import NativeProxy
 from iris.cluster.controller.projections.run_templates import RunTemplatesProjection
 from iris.cluster.controller.reconcile import dispatch as reconcile_dispatch
 from iris.cluster.controller.schema import jobs_table, task_attempts_table
@@ -67,8 +76,8 @@ from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.auth import DASHBOARD_ROLE, FEDERATION_PEER_ROLE
 from rigging.credentials import ClientCredentials
 from rigging.cw_oidc import DEFAULT_K8S_SA_TOKEN_PATH, TemporaryS3Credentials
-from rigging.server_auth import VerifiedIdentity, identity_scope
-from rigging.timing import Duration, Timestamp
+from rigging.server_auth import AuthDecision, AuthRequest, VerifiedIdentity, identity_scope
+from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from rigging.token_authority import generate_ed25519_keypair
 from sqlalchemy import update
 
@@ -881,8 +890,13 @@ def test_federation_handoff_and_sync_distribute_isolated_per_job_leases_to_spoke
         spoke_service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
     assert exc.value.code == Code.FAILED_PRECONDITION
 
-    # Advance past half-TTL; hub rotates job-a and drops job-b (simulating job-b finished on hub).
+    # Advance past half-TTL; first sync triggers background rotation without blocking,
+    # next sync delivers rotated job-a and drops job-b (simulating job-b finished on hub).
     now[0] = now[0].add(Duration.from_seconds(1801))
+    first_bundle = hub_provider.federation_bundle_for_jobs([("/alice/job-a", "alice")])
+    assert first_bundle is not None
+    assert first_bundle.job_leases["/alice/job-a"].access_key_id == lease1_v1.access_key_id
+    hub_provider.flush_refreshes()
     bundle_v2 = hub_provider.federation_bundle_for_jobs([("/alice/job-a", "alice")])
     assert bundle_v2 is not None
     sync_req = controller_pb2.Controller.FederationSyncRequest(requester_id="marin", storage_credentials=bundle_v2)
@@ -1347,3 +1361,221 @@ def test_spoke_persists_managed_flag_across_restart_and_preserves_direct_submiss
         assert bool(sb_detail.managed_storage_credentials) is False
         sb_stored = reconstruct_launch_job_request(sb_detail, workdir_files={})
         assert "CW_KEY_ID" not in sb_stored.environment.secrets
+
+
+def test_broker_cold_cache_delays_bundle_until_background_mint_and_deduplicates_single_flight() -> None:
+    """Cold-cache federation_bundle_for_jobs returns None while background mints run
+    (preventing spoke lease eviction after hub restart), and concurrent mints for the
+    same root_job_id share one single-flight minter call."""
+    now = Timestamp.from_seconds(1_800_000_000)
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def _slow_minter(oidc_role: str, **kwargs: object) -> TemporaryS3Credentials:
+        del kwargs
+        calls.append(oidc_role)
+        entered.set()
+        assert release.wait(timeout=5.0)
+        return TemporaryS3Credentials(
+            access_key_id=f"AKIA-SF-{len(calls)}",
+            secret_access_key="SEC-SF",
+            expiration="2099-12-07T22:00:00Z",
+            session_token=None,
+        )
+
+    broker = BrokerStorageCredentials(broker=_broker_config(ttl_seconds=3600), minter=_slow_minter, clock=lambda: now)
+    try:
+        # Cold cache: first federation sync returns None while background mint is in flight.
+        assert broker.federation_bundle_for_jobs([("/alice/job-1", "alice")]) is None
+        assert entered.wait(timeout=5.0)
+
+        # Concurrent callers for the same root_job_id join the single-flight mint instead of double-minting.
+        results: list[TemporaryS3Credentials | None] = []
+        threads = [
+            threading.Thread(target=lambda: results.append(broker.credentials_for_job("/alice/job-1", user_id="alice")))
+            for _ in range(3)
+        ]
+        for t in threads:
+            t.start()
+        release.set()
+        for t in threads:
+            t.join(timeout=5.0)
+        broker.flush_refreshes()
+
+        assert len(calls) == 1
+        assert len(results) == 3
+        assert all(c is not None and c.access_key_id == "AKIA-SF-1" for c in results)
+
+        # Now warm: federation_bundle_for_jobs returns the minted lease immediately.
+        bundle = broker.federation_bundle_for_jobs([("/alice/job-1", "alice")])
+        assert bundle is not None
+        assert bundle.job_leases["/alice/job-1"].access_key_id == "AKIA-SF-1"
+    finally:
+        broker.close()
+
+
+def test_broker_caches_openbao_client_token_and_refreshes_on_403(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BrokerStorageCredentials reuses its OpenBao client token across job mints and
+    re-authenticates once if OpenBao rejects a cached token with HTTP 403."""
+    now = [Timestamp.from_seconds(1_800_000_000)]
+    login_calls: list[str] = []
+    mint_tokens: list[str | None] = []
+    reject_next_token = [False]
+
+    def _fake_k8s_login(role: str, **kwargs: object) -> tuple[str, int]:
+        del kwargs
+        login_calls.append(role)
+        return f"s.bao-tok-{len(login_calls)}", 3600
+
+    def _fake_mint(oidc_role: str, *, bao_token: str | None = None, **kwargs: object) -> TemporaryS3Credentials:
+        del oidc_role, kwargs
+        mint_tokens.append(bao_token)
+        if reject_next_token[0]:
+            reject_next_token[0] = False
+            raise RuntimeError("HTTP 403 permission denied")
+        return TemporaryS3Credentials(
+            access_key_id=f"AKIA-BAO-{len(mint_tokens)}",
+            secret_access_key="SEC-BAO",
+            expiration="2099-12-07T22:00:00Z",
+            session_token=None,
+        )
+
+    monkeypatch.setattr(storage_creds_mod, "k8s_login_openbao_lease", _fake_k8s_login)
+    monkeypatch.setattr(storage_creds_mod, "mint_cw_s3_via_openbao", _fake_mint)
+
+    broker = BrokerStorageCredentials(
+        broker=_broker_config(ttl_seconds=3600),
+        minter=storage_creds_mod.mint_cw_s3_via_openbao,
+        clock=lambda: now[0],
+    )
+    try:
+        c1 = broker.credentials_for_job("/alice/job-1", user_id="alice")
+        c2 = broker.credentials_for_job("/alice/job-2", user_id="alice")
+        assert c1 is not None and c2 is not None
+        assert len(login_calls) == 1
+        assert mint_tokens == ["s.bao-tok-1", "s.bao-tok-1"]
+
+        # Simulate OpenBao rejecting the cached token with 403 -> forces a single re-login.
+        reject_next_token[0] = True
+        c3 = broker.credentials_for_job("/alice/job-3", user_id="alice")
+        assert c3 is not None
+        assert len(login_calls) == 2
+        assert mint_tokens == ["s.bao-tok-1", "s.bao-tok-1", "s.bao-tok-1", "s.bao-tok-2"]
+    finally:
+        broker.close()
+
+
+def test_task_token_without_attempt_uid_is_denied_and_duplicate_launch_skips_mint(
+    state,
+    mock_controller,
+    log_client,
+    tmp_path: Path,
+) -> None:
+    """Task tokens missing attempt_uid fail closed, and rejected duplicate submissions
+    do not mint unused storage credentials."""
+    minter = _RecordingMinter()
+    service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
+    job_id = _launch_simple_job(service, "/alice/dedup-job", user_id="alice")
+    assert len(minter.calls) == 1
+
+    # Duplicate launch fails with ALREADY_EXISTS without minting a second key.
+    with pytest.raises(ConnectError) as dup_exc:
+        _launch_simple_job(service, "/alice/dedup-job", user_id="alice")
+    assert dup_exc.value.code == Code.ALREADY_EXISTS
+    assert len(minter.calls) == 1
+
+    # A TASK_ROLE token lacking attempt_uid is rejected even while the job is active.
+    with (
+        identity_scope(VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job_id.to_wire(), attempt_uid=None)),
+        pytest.raises(ConnectError) as exc,
+    ):
+        service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
+    assert exc.value.code == Code.PERMISSION_DENIED
+
+
+def test_native_proxy_forwards_attempt_uid_for_storage_credential_revocation(
+    state,
+    mock_controller,
+    log_client,
+    tmp_path: Path,
+) -> None:
+    """Real Rust NativeProxy + NativeProxyIdentityAuthenticator preserve attempt_uid
+    on control-plane task tokens so killing one attempt revokes its token immediately
+    even while the job itself stays running."""
+    auth_checker = NativeProxyIdentityAuthenticator()
+    good_hdr = quote(json.dumps({"user_id": "alice", "role": TASK_ROLE, "job_id": "/alice/j", "attempt_uid": "att-1"}))
+    ok = auth_checker.authenticate(
+        AuthRequest(token=None, headers={VERIFIED_IDENTITY_HEADER: good_hdr}, client_address="127.0.0.1")
+    )
+    assert ok.decision is AuthDecision.AUTHENTICATED
+    assert ok.identity is not None and ok.identity.attempt_uid == "att-1"
+
+    bad_hdr = quote(json.dumps({"user_id": "alice", "role": TASK_ROLE, "attempt_uid": 123}))
+    bad = auth_checker.authenticate(
+        AuthRequest(token=None, headers={VERIFIED_IDENTITY_HEADER: bad_hdr}, client_address="127.0.0.1")
+    )
+    assert bad.decision is AuthDecision.REJECTED
+
+    minter = _RecordingMinter()
+    service, auth = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
+    assert auth.jwt_manager is not None
+    job_id = _launch_simple_job(service, "/alice/native-proxy-job", user_id="alice")
+    uid1 = _create_running_attempt(state, job_id, attempt_id=0)
+    token1 = auth.jwt_manager.create_task_token(job_id, attempt_uid=uid1)
+
+    dashboard = ControllerDashboard(
+        service,
+        auth_provider="cidr",
+        auth_policy=native_proxy_auth_policy(request_auth_policy(auth)),
+    )
+    server = uvicorn.Server(uvicorn.Config(dashboard.app, host="127.0.0.1", port=0, log_level="error", log_config=None))
+    threads = get_thread_container()
+    threads.spawn_server(server, name="native-proxy-storage-upstream")
+    ExponentialBackoff(initial=0.01, maximum=0.1).wait_until(lambda: server.started, timeout=Duration.from_seconds(5))
+    assert server.servers
+    upstream_port = server.servers[0].sockets[0].getsockname()[1]
+
+    issuers, jwks = auth.jwt_manager.native_proxy_verification_material()
+    proxy = NativeProxy(
+        "127.0.0.1",
+        0,
+        f"http://127.0.0.1:{upstream_port}",
+        "native-proxy-storage-test",
+        json.dumps(
+            asdict(
+                NativeProxyAuthConfig(
+                    mode=NativeProxyAuthMode.ENFORCING,
+                    issuers=issuers,
+                    jwks=jwks,
+                    leeway_seconds=0,
+                    cache_capacity=16,
+                    cache_ttl_seconds=60,
+                    trusted_cidrs=(),
+                )
+            )
+        ),
+    )
+    try:
+        url = f"http://127.0.0.1:{proxy.port}/iris.cluster.ControllerService/MintStorageCredentials"
+        headers = {
+            "content-type": "application/json",
+            "connect-protocol-version": "1",
+            "authorization": f"Bearer {token1}",
+        }
+        resp = httpx.post(url, json={}, headers=headers, timeout=10.0)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["accessKeyId"].startswith("AKIA-cw-task-user-")
+
+        # Mark attempt 0 failed while job stays active (e.g. retrying attempt 1).
+        with state._db.transaction() as cur:
+            cur.execute(
+                update(task_attempts_table)
+                .where(task_attempts_table.c.attempt_uid == uid1)
+                .values(state=int(job_pb2.TASK_STATE_FAILED))
+            )
+        revoked = httpx.post(url, json={}, headers=headers, timeout=10.0)
+        assert revoked.status_code == 403, revoked.text
+    finally:
+        proxy.stop()
+        server.should_exit = True

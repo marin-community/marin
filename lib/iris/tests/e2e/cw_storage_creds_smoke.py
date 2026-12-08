@@ -35,12 +35,12 @@ import logging
 import socket
 import subprocess
 import tarfile
-import tempfile
 import textwrap
 import time
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 from collections.abc import Sequence
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -145,7 +145,12 @@ _OVERLAY_CHUNK_BYTES = 512 * 1024
 _OVERLAY_LABEL = "iris-test-overlay"
 
 
-def _tar_gz_bytes(repo_root: Path, rel_paths: tuple[str, ...]) -> bytes:
+def _tar_gz_bytes(
+    repo_root: Path,
+    rel_paths: tuple[str, ...],
+    *,
+    native_wheel: Path | None = None,
+) -> bytes:
     """Create a deterministic gzipped tar archive of ``rel_paths`` under ``repo_root``."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
@@ -161,6 +166,16 @@ def _tar_gz_bytes(repo_root: Path, rel_paths: tuple[str, ...]) -> bytes:
                 return info
 
             tar.add(full, arcname=rel, filter=_filter)
+        if native_wheel is not None:
+            with zipfile.ZipFile(native_wheel) as wheel:
+                for member in wheel.infolist():
+                    if not member.filename.startswith("iris_native/") or member.is_dir():
+                        continue
+                    payload = wheel.read(member.filename)
+                    info = tarfile.TarInfo(name=f"native/{member.filename}")
+                    info.size = len(payload)
+                    info.mode = 0o755 if member.filename.endswith(".so") else 0o644
+                    tar.addfile(info, io.BytesIO(payload))
     return buf.getvalue()
 
 
@@ -170,9 +185,14 @@ def _upload_checkout_overlay(
     kubeconfig: str,
     context: str,
     namespace: str,
+    native_wheel: Path | None = None,
 ) -> list[str]:
-    """Upload checkout ``iris``, ``rigging``, and ``config`` into chunked ConfigMaps."""
-    archive = _tar_gz_bytes(repo_root, ("lib/iris/src/iris", "lib/rigging/src/rigging", "config"))
+    """Upload checkout ``iris``, ``rigging``, ``config``, and optional ``iris_native`` wheel."""
+    archive = _tar_gz_bytes(
+        repo_root,
+        ("lib/iris/src/iris", "lib/rigging/src/rigging", "config"),
+        native_wheel=native_wheel,
+    )
     names: list[str] = []
     for idx, offset in enumerate(range(0, len(archive), _OVERLAY_CHUNK_BYTES)):
         chunk = archive[offset : offset + _OVERLAY_CHUNK_BYTES]
@@ -198,33 +218,6 @@ def _upload_checkout_overlay(
         names.append(cm_name)
     logger.info("Uploaded checkout overlay (%d bytes across %d ConfigMaps)", len(archive), len(names))
     return names
-
-
-def _build_and_push_overlay_image(repo_root: Path, *, base_image: str, tag: str) -> str:
-    """Build a thin Python-overlay controller image from this checkout and push to GHCR."""
-    full_ref = f"ghcr.io/marin-community/iris-controller:{tag}"
-    dockerfile = textwrap.dedent(
-        f"""\
-        FROM {base_image}
-        COPY config /app/config
-        COPY lib/rigging/src/rigging /app/lib/rigging/src/rigging
-        COPY lib/iris/src/iris /app/lib/iris/src/iris
-        """
-    )
-    with tempfile.NamedTemporaryFile("w", suffix=".Dockerfile", delete=False) as handle:
-        handle.write(dockerfile)
-        dockerfile_path = Path(handle.name)
-    try:
-        logger.info("Building overlay controller image %s from %s", full_ref, base_image)
-        subprocess.run(
-            ["docker", "build", "-f", str(dockerfile_path), "-t", full_ref, str(repo_root)],
-            check=True,
-        )
-        logger.info("Pushing %s", full_ref)
-        subprocess.run(["docker", "push", full_ref], check=True)
-    finally:
-        dockerfile_path.unlink(missing_ok=True)
-    return full_ref
 
 
 def _hub_config(namespace: str, *, image: str, ttl_seconds: int) -> dict:
@@ -373,7 +366,12 @@ def _controller_deployment(
                 "volumeMounts": init_mounts,
             }
         )
-        env.append({"name": "PYTHONPATH", "value": "/opt/overlay/lib/iris/src:/opt/overlay/lib/rigging/src"})
+        env.append(
+            {
+                "name": "PYTHONPATH",
+                "value": "/opt/overlay/native:/opt/overlay/lib/iris/src:/opt/overlay/lib/rigging/src",
+            }
+        )
     if mount_openbao_sa_token:
         volume_mounts.append({"name": "openbao-sa-token", "mountPath": OPENBAO_SA_TOKEN_DIR, "readOnly": True})
         volumes.append(
@@ -648,8 +646,13 @@ def _wait_for_no_pods(kubeconfig: str, context: str, namespace: str, label_selec
 @click.option("--kube-context", default="marin_US-WEST-04A", show_default=True)
 @click.option("--namespace", default="iris-ci", show_default=True)
 @click.option("--image", default="", help="Pre-built controller image to deploy (disables checkout overlay).")
-@click.option("--build-overlay-tag", default="", help="Build & push a Docker overlay image to GHCR with this tag.")
 @click.option("--base-image", default=DEFAULT_BASE_IMAGE, show_default=True)
+@click.option(
+    "--native-wheel",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="Optional locally built marin_iris_native wheel to include in the checkout overlay.",
+)
 @click.option("--ttl-seconds", default=120, type=int, show_default=True)
 @click.option("--duration-seconds", default=140, type=int, show_default=True)
 @click.option("--poll-interval", default=15, type=int, show_default=True)
@@ -659,8 +662,8 @@ def main(
     kube_context: str,
     namespace: str,
     image: str,
-    build_overlay_tag: str,
     base_image: str,
+    native_wheel: Path | None,
     ttl_seconds: int,
     duration_seconds: int,
     poll_interval: int,
@@ -669,12 +672,9 @@ def main(
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     repo_root = Path(__file__).resolve().parents[4]
 
-    use_checkout_overlay = False
-    if build_overlay_tag:
-        image = _build_and_push_overlay_image(repo_root, base_image=base_image, tag=build_overlay_tag)
-    elif not image:
+    use_checkout_overlay = not image
+    if not image:
         image = base_image
-        use_checkout_overlay = True
 
     run_id = uuid.uuid4().hex[:8]
     hub_keys = generate_ed25519_keypair()
@@ -688,7 +688,11 @@ def main(
 
         if use_checkout_overlay:
             overlay_configmaps = _upload_checkout_overlay(
-                repo_root, kubeconfig=kubeconfig, context=kube_context, namespace=namespace
+                repo_root,
+                kubeconfig=kubeconfig,
+                context=kube_context,
+                namespace=namespace,
+                native_wheel=native_wheel,
             )
 
         # Apply ephemeral keys and configs.

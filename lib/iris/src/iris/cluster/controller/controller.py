@@ -956,6 +956,8 @@ class Controller:
         if self._task_state_collector is not None:
             self._task_state_collector.close()
         self._federation.stop()
+        if self._storage_creds is not None:
+            self._storage_creds.close()
 
         if self._native_proxy_metrics is not None and self._native_proxy is not None:
             uninstall_native_proxy_metrics(self._native_proxy)
@@ -1244,20 +1246,26 @@ class Controller:
             if row.task_state != job_pb2.TASK_STATE_ASSIGNED:
                 continue
             if row.job_id not in templates:
-                template = snap.caches[RunTemplatesProjection].get(snap, row.job_id)
-                if template is not None:
-                    template = with_task_token(template, row.job_id, self._config.auth)
-                templates[row.job_id] = template
+                templates[row.job_id] = snap.caches[RunTemplatesProjection].get(snap, row.job_id)
         worker_snapshot = reads.ControlSnapshot(
             worker_addresses=control.worker_addresses,
             reconcile_rows=control.reconcile_rows,
             timeout_rows=[],
             job_specs={job_id: spec for job_id, spec in templates.items() if spec is not None},
         )
+        plans = plans_from_snapshot(worker_snapshot)
+        for plan in plans:
+            for desired in plan.request.desired:
+                if desired.WhichOneof("intent") != "run" or not desired.run.HasField("request"):
+                    continue
+                req = desired.run.request
+                job_id = JobName.from_wire(req.task_id).require_task()[0]
+                stamped = with_task_token(req, job_id, self._config.auth)
+                desired.run.request.CopyFrom(stamped)
         return WorkerFleetReconcileRequest(
             targets=[
                 WorkerReconcileTarget(plan=plan, address=worker_snapshot.worker_addresses[plan.worker_id])
-                for plan in plans_from_snapshot(worker_snapshot)
+                for plan in plans
             ]
         )
 

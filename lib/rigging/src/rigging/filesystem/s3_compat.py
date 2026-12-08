@@ -215,15 +215,6 @@ def _active_aws_profile() -> str:
     return os.environ.get(_AWS_PROFILE_ENV, _DEFAULT_AWS_PROFILE)
 
 
-def _profile_has_credential_process() -> bool:
-    """Return True when the active AWS shared/config profile uses ``credential_process``."""
-    if not (os.environ.get(AWS_SHARED_CREDENTIALS_FILE_ENV) or os.environ.get(_AWS_CONFIG_FILE_ENV)):
-        return False
-    session = botocore.session.Session()
-    profile_cfg = session.full_config.get("profiles", {}).get(_active_aws_profile(), {})
-    return bool(profile_cfg.get("credential_process"))
-
-
 def _static_s3_credentials(store: StoreType) -> tuple[str, str] | None:
     """Return explicit static key/secret from env or mounted secret files, or ``None``."""
     config = store_config(store)
@@ -234,22 +225,30 @@ def _static_s3_credentials(store: StoreType) -> tuple[str, str] | None:
     return None
 
 
-def _load_profile_credentials() -> tuple[str, str] | None:
-    """Load credentials from ``AWS_SHARED_CREDENTIALS_FILE`` / ``AWS_CONFIG_FILE`` without IMDS fallback."""
+def _resolve_profile_credentials() -> tuple[tuple[str, str], bool] | None:
+    """Resolve ``AWS_SHARED_CREDENTIALS_FILE`` / ``AWS_CONFIG_FILE`` without IMDS fallback.
+
+    Returns ``((access_key, secret_key), uses_credential_process)`` or ``None``.
+    """
     profile = _active_aws_profile()
-    if filename := os.environ.get(AWS_SHARED_CREDENTIALS_FILE_ENV):
-        credentials = SharedCredentialProvider(creds_filename=filename, profile_name=profile).load()
+    shared_file = os.environ.get(AWS_SHARED_CREDENTIALS_FILE_ENV)
+    if shared_file:
+        credentials = SharedCredentialProvider(creds_filename=shared_file, profile_name=profile).load()
         if credentials is not None:
             frozen = credentials.get_frozen_credentials()
             if frozen.access_key and frozen.secret_key:
-                return frozen.access_key, frozen.secret_key
-    if os.environ.get(AWS_SHARED_CREDENTIALS_FILE_ENV) or os.environ.get(_AWS_CONFIG_FILE_ENV):
+                return (frozen.access_key, frozen.secret_key), False
+    if shared_file or os.environ.get(_AWS_CONFIG_FILE_ENV):
         session = botocore.session.Session()
-        credentials = ProcessProvider(profile_name=profile, load_config=lambda: session.full_config).load()
+        full_config = session.full_config
+        profile_cfg = full_config.get("profiles", {}).get(profile, {})
+        if not profile_cfg.get("credential_process"):
+            return None
+        credentials = ProcessProvider(profile_name=profile, load_config=lambda: full_config).load()
         if credentials is not None:
             frozen = credentials.get_frozen_credentials()
             if frozen.access_key and frozen.secret_key:
-                return frozen.access_key, frozen.secret_key
+                return (frozen.access_key, frozen.secret_key), True
     return None
 
 
@@ -266,12 +265,12 @@ def s3_auth_kwargs(store: StoreType) -> dict[str, str] | None:
     if static is not None:
         key, secret = static
         return {"key": key, "secret": secret}
-    profile_creds = _load_profile_credentials()
-    if profile_creds is None:
+    resolved = _resolve_profile_credentials()
+    if resolved is None:
         return None
-    if store == StoreType.COREWEAVE and _profile_has_credential_process():
+    (key, secret), uses_credential_process = resolved
+    if store == StoreType.COREWEAVE and uses_credential_process:
         return {}
-    key, secret = profile_creds
     return {"key": key, "secret": secret}
 
 
@@ -291,7 +290,8 @@ def s3_credentials(store: StoreType) -> tuple[str, str] | None:
     static = _static_s3_credentials(store)
     if static is not None:
         return static
-    return _load_profile_credentials()
+    resolved = _resolve_profile_credentials()
+    return resolved[0] if resolved is not None else None
 
 
 def polars_s3_storage_options(url: str) -> dict[str, str]:

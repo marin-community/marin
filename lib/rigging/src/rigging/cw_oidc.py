@@ -134,6 +134,41 @@ def _first_nonempty_str(mapping: Mapping[str, object], keys: tuple[str, ...]) ->
     return None
 
 
+def k8s_login_openbao_lease(
+    role: str,
+    *,
+    bao_addr: str = DEFAULT_OPENBAO_ADDR,
+    mount: str = DEFAULT_K8S_AUTH_MOUNT,
+    jwt_token: str | None = None,
+    sa_token_path: Path | None = None,
+    timeout: float = 10.0,
+) -> tuple[str, int]:
+    """Authenticate to OpenBao using a Kubernetes service account JWT.
+
+    Returns ``(client_token, lease_duration_seconds)`` from ``auth``.
+    """
+    token_path = sa_token_path if sa_token_path is not None else DEFAULT_K8S_SA_TOKEN_PATH
+    token = jwt_token.strip() if jwt_token is not None else _read_token_file(token_path, label="Kubernetes SA token")
+    if not token:
+        raise RuntimeError("Kubernetes service account JWT is empty")
+
+    clean_mount = mount.strip("/")
+    url = f"{bao_addr.rstrip('/')}/v1/auth/{clean_mount}/login"
+    response = _request_json(
+        url,
+        method="POST",
+        payload={"role": role, "jwt": token},
+        timeout=timeout,
+    )
+    auth = response.get("auth")
+    client_token = auth.get("client_token") if isinstance(auth, dict) else None
+    if not isinstance(client_token, str) or not client_token:
+        raise RuntimeError(f"OpenBao Kubernetes login at {url} did not return auth.client_token")
+    raw_ttl = auth.get("lease_duration", 0) if isinstance(auth, dict) else 0
+    lease_duration = int(raw_ttl) if isinstance(raw_ttl, (int, float)) and raw_ttl > 0 else 0
+    return client_token, lease_duration
+
+
 def k8s_login_openbao(
     role: str,
     *,
@@ -157,23 +192,14 @@ def k8s_login_openbao(
     Returns:
         OpenBao client token from ``auth.client_token``.
     """
-    token_path = sa_token_path if sa_token_path is not None else DEFAULT_K8S_SA_TOKEN_PATH
-    token = jwt_token.strip() if jwt_token is not None else _read_token_file(token_path, label="Kubernetes SA token")
-    if not token:
-        raise RuntimeError("Kubernetes service account JWT is empty")
-
-    clean_mount = mount.strip("/")
-    url = f"{bao_addr.rstrip('/')}/v1/auth/{clean_mount}/login"
-    response = _request_json(
-        url,
-        method="POST",
-        payload={"role": role, "jwt": token},
+    client_token, _ = k8s_login_openbao_lease(
+        role,
+        bao_addr=bao_addr,
+        mount=mount,
+        jwt_token=jwt_token,
+        sa_token_path=sa_token_path,
         timeout=timeout,
     )
-    auth = response.get("auth")
-    client_token = auth.get("client_token") if isinstance(auth, dict) else None
-    if not isinstance(client_token, str) or not client_token:
-        raise RuntimeError(f"OpenBao Kubernetes login at {url} did not return auth.client_token")
     return client_token
 
 
