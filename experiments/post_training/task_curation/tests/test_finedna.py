@@ -7,10 +7,11 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.conversion import row_source
 from taskcompendium.pipeline.models import ImportRejection, RawRow
-from taskcompendium.pipeline.sources import conversion_shards, staged_file_rows
+from taskcompendium.pipeline.sources import conversion_shards, raw_input_sha256, staged_file_rows
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
@@ -62,14 +63,31 @@ def test_select_and_grade_genomeqa(tmp_path: Path):
         assert score(reply, expected) == 0
 
 
-def test_genomeqa_rejects_held_out_sequence_before_reading_row_data():
+def test_genomeqa_holdout_follows_the_prompt_in_a_reordered_shard(monkeypatch):
     (source,) = genomeqa.sources()
     assert source.config is not None
     recipe = source.config
     context = fixture_context(recipe)
     reader = source_recipe(recipe, {}, context.grader_environment)
-    row = RawRow("fixture", row_source(reader, f"{genomeqa.SHARD}:3865"), {})
+    held_out = {"prompt": [{"role": "user", "content": "Held-out example."}], "answer_text": "A"}
+    retained = {"prompt": [{"role": "user", "content": "Distinct example."}], "answer_text": "A"}
+    monkeypatch.setitem(genomeqa.BINARY_EVAL_ROWS_BY_PROMPT, raw_input_sha256({"prompt": held_out["prompt"]}), 487)
+    row = RawRow("fixture", row_source(reader, f"{genomeqa.SHARD}:0"), held_out)
     result = recipe.convert(row, context)
     assert isinstance(result, ImportRejection)
     assert result.reason == "held_out_sequence"
     assert result.detail.endswith("/binary/train:487")
+    other = RawRow("fixture", row_source(reader, f"{genomeqa.SHARD}:3865"), retained)
+    assert isinstance(recipe.convert(other, context), TaskSpec)
+
+
+def test_new_finedna_pin_requires_a_new_holdout_audit(monkeypatch):
+    monkeypatch.setattr(genomeqa, "RELEASE", "new-source-revision")
+    (source,) = genomeqa.sources()
+    assert source.config is not None
+    recipe = source.config
+    context = fixture_context(recipe)
+    reader = source_recipe(recipe, {}, context.grader_environment)
+    row = RawRow("fixture", row_source(reader, f"{genomeqa.SHARD}:0"), {})
+    with pytest.raises(ValueError, match="Review GenomeQA holdouts"):
+        recipe.convert(row, context)
