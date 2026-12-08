@@ -110,7 +110,7 @@ def build_image(
         cmd.extend(["--tag", tag])
     if push:
         # Pushed images are public.
-        scan_build_context(dockerfile, marin_root)
+        scan_build_context(dockerfile, marin_root, allowed_paths=())
         if cache_image is not None:
             cmd.extend(
                 [

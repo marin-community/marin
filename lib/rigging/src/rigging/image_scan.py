@@ -18,9 +18,11 @@ layout directory. The image publishing workflow runs it before each push.
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 import click
+import yaml
 
 TRIVY_IMAGE = "ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
 # Trivy exits 1 on its own errors, so findings use a distinct code.
@@ -36,20 +38,17 @@ TRIVY_SECRET_ARGS = (
 )
 SCAN_MOUNT = "/scan"
 SECRET_CONFIG_MOUNT = "/trivy-secret.yaml"
-# Committed files whose findings are fixed test fixtures. Paths are regular
-# expressions matched against the scanned file path.
-SECRET_CONFIG = """\
-allow-rules:
-  - id: iris-auth-test-keys
-    description: Fixed signing keys in the Rust auth unit tests
-    path: lib/iris/rust/src/auth\\.rs
-"""
 CONTEXT_EXPORT_DOCKERFILE = "FROM scratch\nCOPY . /\n"
 
 
-def _run_trivy(mount_source: Path, target_args: list[str], description: str) -> None:
+def _secret_config(allowed_paths: Sequence[str]) -> str:
+    rules = [{"id": f"allowed-path-{i}", "path": path} for i, path in enumerate(allowed_paths)]
+    return yaml.safe_dump({"allow-rules": rules})
+
+
+def _run_trivy(mount_source: Path, target_args: list[str], description: str, allowed_paths: Sequence[str]) -> None:
     with tempfile.NamedTemporaryFile("w", prefix="trivy-secret-", suffix=".yaml") as secret_config:
-        secret_config.write(SECRET_CONFIG)
+        secret_config.write(_secret_config(allowed_paths))
         secret_config.flush()
         cmd = [
             "docker",
@@ -76,12 +75,13 @@ def _run_trivy(mount_source: Path, target_args: list[str], description: str) -> 
         raise click.ClickException(f"Secret scanner failed on {description} (exit code {returncode}).")
 
 
-def scan_build_context(dockerfile: Path, context: Path) -> None:
+def scan_build_context(dockerfile: Path, context: Path, *, allowed_paths: Sequence[str]) -> None:
     """Fail if the build context Docker sends for ``dockerfile`` contains secrets.
 
     The export applies the same ignore file as the real build: the
     ``<Dockerfile>.dockerignore`` beside ``dockerfile`` when present, otherwise
-    ``context/.dockerignore``.
+    ``context/.dockerignore``. ``allowed_paths`` are regular expressions for
+    context-relative files whose findings are known, committed test fixtures.
     """
     with tempfile.TemporaryDirectory(prefix="image-context-scan-") as tmp:
         tmp_path = Path(tmp)
@@ -105,12 +105,12 @@ def scan_build_context(dockerfile: Path, context: Path) -> None:
             ],
             check=True,
         )
-        _run_trivy(export_dir, ["fs", SCAN_MOUNT], f"the build context of {dockerfile}")
+        _run_trivy(export_dir, ["fs", SCAN_MOUNT], f"the build context of {dockerfile}", allowed_paths)
 
 
 def scan_image_layout(layout: Path) -> None:
     """Fail if any layer of the image in OCI layout directory ``layout`` contains secrets."""
-    _run_trivy(layout.resolve(), ["image", "--input", SCAN_MOUNT], f"image {layout}")
+    _run_trivy(layout.resolve(), ["image", "--input", SCAN_MOUNT], f"image {layout}", allowed_paths=())
 
 
 @click.command()

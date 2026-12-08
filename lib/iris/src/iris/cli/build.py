@@ -23,6 +23,10 @@ CARGO_PROFILES = (DEFAULT_CARGO_PROFILE, "release")
 # let it reuse the already-built blobs and let GHCR cross-repo blob-mount them.
 PUSH_COMPRESSION = "compression=zstd,compression-level=3"
 
+# Committed files in the build context whose secret-scan findings are fixed
+# test keys. They feed only the Rust builder stage, not the published image.
+CONTEXT_SCAN_ALLOWED_PATHS = (r"lib/iris/rust/src/auth\.rs",)
+
 
 def _is_verbose(ctx: click.Context) -> bool:
     """Walk up the Click context chain to find the top-level --verbose flag."""
@@ -252,7 +256,7 @@ def build_image(
         if image_version in {None, "latest"}:
             raise click.ClickException("Refusing to publish without an explicit immutable image tag")
         # Pushed images are public.
-        scan_build_context(dockerfile_path, context_path)
+        scan_build_context(dockerfile_path, context_path, allowed_paths=CONTEXT_SCAN_ALLOWED_PATHS)
         all_tags = {_ghcr_image_reference(tag, ghcr_org): None}
     else:
         all_tags = dict.fromkeys([tag, sha_tag, latest_tag])
