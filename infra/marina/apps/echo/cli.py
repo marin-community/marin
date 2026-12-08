@@ -44,7 +44,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from echo import okf, repository_identity, search_config, search_feedback
 from echo.search_result import SearchResult
 
-# The Marina service hosting Echo.
 MARINA_URL = os.environ.get("ECHO_MARINA_URL", search_config.MARINA_URL).rstrip("/")
 # Marina serves Echo's pages under /echo/ and mounts its API under /echo/api/.
 APP_URL = f"{MARINA_URL}{search_config.APP_PATH}"
@@ -65,7 +64,7 @@ class EchoAccessDenied(Exception):
 
 
 def auth_headers() -> dict[str, str]:
-    """Resolve Marina authentication headers through ``marina.client``."""
+    """Return Marina auth headers for ``MARINA_URL``, raising ``EchoAccessDenied`` if unavailable."""
     try:
         return marina_auth_headers(MARINA_URL)
     except RuntimeError as error:

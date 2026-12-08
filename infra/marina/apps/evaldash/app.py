@@ -335,6 +335,10 @@ class EvaldashConfig:
         k8s_cronjob = (environ.get(K8S_CRONJOB_ENV) or "").strip() or None
         if k8s_cronjob is not None and not K8S_CRONJOB_PATTERN.fullmatch(k8s_cronjob):
             raise ValueError(f"invalid {K8S_CRONJOB_ENV}={k8s_cronjob!r}")
+        if k8s_cronjob is not None and "/" not in k8s_cronjob:
+            k8s_namespace = (environ.get(K8S_NAMESPACE_ENV) or "").strip()
+            if k8s_namespace:
+                k8s_cronjob = f"{k8s_namespace}/{k8s_cronjob}"
         if ingest_job is not None and k8s_cronjob is not None:
             raise ValueError(f"set at most one of {INGEST_JOB_ENV} and {K8S_CRONJOB_ENV}")
         mode = StoreMode(store)
@@ -365,28 +369,20 @@ def trigger_cloud_run_job(job: str) -> str:
     return name
 
 
-def trigger_k8s_cronjob(
-    cronjob: str,
-    *,
-    namespace: str | None = None,
-    api_base: str | None = None,
-    token: str | None = None,
-    ca_cert: str | bool | None = None,
-    transport: httpx.BaseTransport | None = None,
-) -> str:
-    """Instantiate one Kubernetes Job from an existing CronJob and return ``<namespace>/<job_name>``."""
+def _k8s_cronjob_target(cronjob: str, namespace: str | None) -> tuple[str, str]:
     if "/" in cronjob:
         resolved_ns, cronjob_name = cronjob.split("/", 1)
     else:
-        resolved_ns = (
-            namespace
-            or (os.environ.get(K8S_NAMESPACE_ENV) or "").strip()
-            or (K8S_SERVICEACCOUNT_DIR / "namespace").read_text(encoding="utf-8").strip()
-        )
+        resolved_ns = namespace or (K8S_SERVICEACCOUNT_DIR / "namespace").read_text(encoding="utf-8").strip()
         cronjob_name = cronjob
     if not resolved_ns or not cronjob_name:
         raise ValueError(f"invalid Kubernetes CronJob target {cronjob!r}")
+    return resolved_ns, cronjob_name
 
+
+def _k8s_client_config(
+    api_base: str | None, token: str | None, ca_cert: str | bool | None
+) -> tuple[str, dict[str, str], str | bool]:
     if api_base is None:
         host = os.environ.get("KUBERNETES_SERVICE_HOST")
         port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
@@ -397,42 +393,60 @@ def trigger_k8s_cronjob(
         token if token is not None else (K8S_SERVICEACCOUNT_DIR / "token").read_text(encoding="utf-8").strip()
     )
     verify: str | bool = ca_cert if ca_cert is not None else str(K8S_SERVICEACCOUNT_DIR / "ca.crt")
-
     headers = {"Authorization": f"Bearer {resolved_token}", "Accept": "application/json"}
-    with httpx.Client(
-        base_url=api_base.rstrip("/"), headers=headers, verify=verify, timeout=30.0, transport=transport
-    ) as client:
+    return api_base.rstrip("/"), headers, verify
+
+
+def _job_manifest_from_cronjob(namespace: str, cronjob_name: str, cj_body: dict[str, object]) -> dict[str, object]:
+    spec = cj_body.get("spec")
+    job_template = spec.get("jobTemplate") if isinstance(spec, dict) else None
+    job_spec = job_template.get("spec") if isinstance(job_template, dict) else None
+    if not isinstance(job_spec, dict):
+        raise ValueError(f"CronJob {namespace}/{cronjob_name} has no spec.jobTemplate.spec")
+    template_meta = job_template.get("metadata") if isinstance(job_template, dict) else None
+    raw_annotations = template_meta.get("annotations") if isinstance(template_meta, dict) else None
+    raw_labels = template_meta.get("labels") if isinstance(template_meta, dict) else None
+    metadata: dict[str, object] = {
+        "generateName": f"{cronjob_name}-manual-",
+        "namespace": namespace,
+        "labels": dict(raw_labels) if isinstance(raw_labels, dict) else {},
+        "annotations": {
+            **(dict(raw_annotations) if isinstance(raw_annotations, dict) else {}),
+            "cronjob.kubernetes.io/instantiate": "manual",
+        },
+    }
+    cj_meta = cj_body.get("metadata")
+    uid = cj_meta.get("uid") if isinstance(cj_meta, dict) else None
+    if isinstance(uid, str) and uid:
+        metadata["ownerReferences"] = [
+            {
+                "apiVersion": "batch/v1",
+                "kind": "CronJob",
+                "name": cronjob_name,
+                "uid": uid,
+                "controller": True,
+                "blockOwnerDeletion": True,
+            }
+        ]
+    return {"apiVersion": "batch/v1", "kind": "Job", "metadata": metadata, "spec": job_spec}
+
+
+def trigger_k8s_cronjob(
+    cronjob: str,
+    *,
+    namespace: str | None = None,
+    api_base: str | None = None,
+    token: str | None = None,
+    ca_cert: str | bool | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> str:
+    """Instantiate one Kubernetes Job from an existing CronJob and return ``<namespace>/<job_name>``."""
+    resolved_ns, cronjob_name = _k8s_cronjob_target(cronjob, namespace)
+    base_url, headers, verify = _k8s_client_config(api_base, token, ca_cert)
+    with httpx.Client(base_url=base_url, headers=headers, verify=verify, timeout=30.0, transport=transport) as client:
         cj_response = client.get(f"/apis/batch/v1/namespaces/{resolved_ns}/cronjobs/{cronjob_name}")
         cj_response.raise_for_status()
-        cj_body = cj_response.json()
-        job_template = (cj_body.get("spec") or {}).get("jobTemplate") or {}
-        job_spec = job_template.get("spec")
-        if not isinstance(job_spec, dict):
-            raise ValueError(f"CronJob {resolved_ns}/{cronjob_name} has no spec.jobTemplate.spec")
-        template_meta = job_template.get("metadata") or {}
-        annotations = {
-            **dict(template_meta.get("annotations") or {}),
-            "cronjob.kubernetes.io/instantiate": "manual",
-        }
-        metadata: dict[str, object] = {
-            "generateName": f"{cronjob_name}-manual-",
-            "namespace": resolved_ns,
-            "labels": dict(template_meta.get("labels") or {}),
-            "annotations": annotations,
-        }
-        uid = (cj_body.get("metadata") or {}).get("uid")
-        if isinstance(uid, str) and uid:
-            metadata["ownerReferences"] = [
-                {
-                    "apiVersion": "batch/v1",
-                    "kind": "CronJob",
-                    "name": cronjob_name,
-                    "uid": uid,
-                    "controller": True,
-                    "blockOwnerDeletion": True,
-                }
-            ]
-        job_payload = {"apiVersion": "batch/v1", "kind": "Job", "metadata": metadata, "spec": job_spec}
+        job_payload = _job_manifest_from_cronjob(resolved_ns, cronjob_name, cj_response.json())
         create_response = client.post(f"/apis/batch/v1/namespaces/{resolved_ns}/jobs", json=job_payload)
         create_response.raise_for_status()
         created = create_response.json()
@@ -1585,7 +1599,7 @@ def create_api(services: Services) -> RegisteredApi:
         from .cluster import ClusterGateway  # noqa: PLC0415
 
         configure_coreweave_s3()
-        gateway = ClusterGateway()
+        gateway = ClusterGateway.from_env()
     trigger_ingest: Callable[[], str] | None = None
     if config.k8s_cronjob:
         trigger_ingest = functools.partial(trigger_k8s_cronjob, config.k8s_cronjob)

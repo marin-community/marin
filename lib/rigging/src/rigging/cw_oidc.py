@@ -11,8 +11,10 @@ workflows (existing OpenBao token in ``BAO_TOKEN`` or ``~/.vault-token`` /
 
 import argparse
 import json
+import logging
 import os
 import shlex
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,9 +23,13 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_CW_OBJECT_ENDPOINT = "https://api.coreweave.com"
 DEFAULT_CW_ORG_ID = "208261"
 DEFAULT_CW_TTL_SECONDS = 3600
+DEFAULT_REFRESH_INTERVAL = 2400
+_REFRESH_RETRY_DELAY = 60
 CW_OIDC_EXCHANGE_PATH = "/v1/cwobject/temporary-credentials/oidc"
 DEFAULT_OPENBAO_ADDR = "https://openbao.oa.dev"
 DEFAULT_K8S_SA_TOKEN_PATH = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
@@ -360,6 +366,21 @@ def _format_env_exports(creds: TemporaryS3Credentials) -> str:
     return "\n".join(f"export {name}={shlex.quote(value)}" for name, value in pairs)
 
 
+def write_aws_credentials_file(creds: TemporaryS3Credentials, path: Path, *, profile: str = "default") -> None:
+    """Atomically write an AWS shared credentials INI file for *creds*."""
+    lines = [
+        f"[{profile}]",
+        f"aws_access_key_id = {creds.access_key_id}",
+        f"aws_secret_access_key = {creds.secret_access_key}",
+    ]
+    if creds.session_token is not None:
+        lines.append(f"aws_session_token = {creds.session_token}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(f"{path.suffix}.tmp")
+    tmp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for minting CoreWeave S3 credentials via OpenBao OIDC."""
     parser = argparse.ArgumentParser(
@@ -396,17 +417,47 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=OutputFormat.CREDENTIAL_PROCESS.value,
         help="Output format: AWS SDK credential-process JSON or shell env exports.",
     )
-    args = parser.parse_args(argv)
-
-    creds = mint_cw_s3_via_openbao(
-        args.role,
-        bao_addr=args.bao_addr,
-        k8s_role=args.k8s_role,
-        k8s_mount=args.k8s_mount,
-        cw_endpoint=args.cw_endpoint,
-        cw_org_id=args.cw_org_id,
-        duration_seconds=args.duration,
+    parser.add_argument(
+        "--output-file",
+        type=Path,
+        default=None,
+        help="Atomically write an AWS shared credentials file instead of printing to stdout.",
     )
+    parser.add_argument(
+        "--refresh-interval",
+        type=int,
+        default=0,
+        help="Re-mint and overwrite --output-file every N seconds (0 runs once and exits).",
+    )
+    args = parser.parse_args(argv)
+    if args.refresh_interval > 0 and args.output_file is None:
+        parser.error("--refresh-interval requires --output-file")
+
+    def mint_once() -> TemporaryS3Credentials:
+        return mint_cw_s3_via_openbao(
+            args.role,
+            bao_addr=args.bao_addr,
+            k8s_role=args.k8s_role,
+            k8s_mount=args.k8s_mount,
+            cw_endpoint=args.cw_endpoint,
+            cw_org_id=args.cw_org_id,
+            duration_seconds=args.duration,
+        )
+
+    if args.output_file is not None:
+        write_aws_credentials_file(mint_once(), args.output_file)
+        if args.refresh_interval <= 0:
+            return 0
+        while True:
+            time.sleep(args.refresh_interval)
+            try:
+                write_aws_credentials_file(mint_once(), args.output_file)
+            except Exception as exc:
+                logger.warning("CoreWeave S3 credential refresh failed: %s", exc)
+                time.sleep(_REFRESH_RETRY_DELAY)
+        return 0
+
+    creds = mint_once()
     output_format = OutputFormat(args.format)
     if output_format is OutputFormat.CREDENTIAL_PROCESS:
         print(json.dumps(creds.to_credential_process_dict()))

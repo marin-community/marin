@@ -3,6 +3,7 @@
 
 import datetime as dt
 import ssl
+import uuid
 from pathlib import Path
 
 import pg8000.dbapi
@@ -20,7 +21,7 @@ from marina.db import (
     database_from_env,
     pg8000_url_and_connect_args,
 )
-from marina.runtime import load_runtime_config
+from marina.testing import isolated_database
 from sqlalchemy import text
 
 
@@ -132,10 +133,33 @@ def test_pg8000_tls_strips_libpq_query_params_and_builds_verified_ssl_context(tm
     assert env_ctx.check_hostname is True
     assert env_ctx.verify_mode is ssl.CERT_REQUIRED
 
+    disabled_url, disabled_args = pg8000_url_and_connect_args(
+        "postgresql://marina:secret@pg.internal:5432/marina?sslmode=disable"
+    )
+    assert "sslmode" not in disabled_url.query
+    assert disabled_args == {"ssl_context": False}
 
-def test_database_setup_and_runtime_use_non_iam_roles() -> None:
-    statements = "\n".join(applet_provisioning_statements())
-    assert DEFAULT_SERVICE_ROLE == "marina"
-    assert 'GRANT ALL ON SCHEMA marina TO "marina"' in statements
-    assert "marina_human_ro" in load_runtime_config().named_readers
-    assert "eng-all@openathena.ai" not in load_runtime_config().named_readers
+
+def test_default_non_iam_service_role_provisions_applet_schema(database_url: str) -> None:
+    with isolated_database(database_url) as url:
+        engine = sqlalchemy.create_engine(url)
+        try:
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        f"""DO $$ BEGIN
+                            CREATE ROLE "{DEFAULT_SERVICE_ROLE}" NOLOGIN;
+                        EXCEPTION WHEN duplicate_object THEN NULL;
+                        END $$"""
+                    )
+                )
+                for statement in applet_provisioning_statements():
+                    conn.execute(text(statement))
+                applet_id = uuid.uuid4()
+                role = conn.execute(
+                    text("SELECT marina.provision_applet(CAST(:id AS UUID))"),
+                    {"id": str(applet_id)},
+                ).scalar_one()
+                assert role == f"applet_{applet_id.hex}"
+        finally:
+            engine.dispose()

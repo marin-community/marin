@@ -863,7 +863,9 @@ class DeploymentConfig:
             if isinstance(value, dict) or _raise_object_error(f"OAuth client {client_id!r}")
         ]
 
-        raw_remote_mcps = raw.get("remoteMcps") or []
+        raw_remote_mcps = raw.get("remoteMcps")
+        if raw_remote_mcps is None:
+            raw_remote_mcps = []
         if not isinstance(raw_remote_mcps, list):
             raise ValueError("remoteMcps must be a list")
         remote_mcps = [

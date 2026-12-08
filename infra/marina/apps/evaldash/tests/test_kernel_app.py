@@ -469,7 +469,7 @@ def test_cluster_gateway_uses_direct_urls_with_cf_access_and_finelog_jwt(monkeyp
     monkeypatch.setattr(evaldash_cluster, "ControllerServiceClientSync", FakeIrisClient)
     monkeypatch.setattr(evaldash_cluster, "LogServiceClientSync", FakeLogClient)
 
-    gateway = evaldash_cluster.ClusterGateway()
+    gateway = evaldash_cluster.ClusterGateway.from_env()
     assert gateway.job_status("/user/eval")["reachable"] is True
     assert gateway.fetch_logs("/user/eval", max_lines=50, substring=None)["reachable"] is True
 

@@ -78,7 +78,7 @@ def finelog_auth_cache_key(environ: Mapping[str, str] | None = None) -> tuple[st
 
 
 def finelog_jwt_interceptors(environ: Mapping[str, str] | None = None) -> tuple:
-    """Return a Connect interceptor minting Ed25519 bearer JWTs when ``FINELOG_SIGNING_KEY`` is configured."""
+    """Return a tuple containing the Ed25519 bearer JWT interceptor, or ``()`` when unset."""
     key_pem, issuer = _signing_key_and_issuer(environ)
     if not key_pem:
         return ()

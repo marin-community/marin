@@ -66,11 +66,10 @@ class UrlDatabase:
 DatabaseSpec = CloudSqlDatabase | UrlDatabase
 
 
-def _last_query_value(value: str | tuple[str, ...] | None) -> str | None:
-    if value is None:
+def _last_query_value(values: tuple[str, ...] | None) -> str | None:
+    if not values:
         return None
-    raw = value[-1] if isinstance(value, tuple) else value
-    stripped = raw.strip()
+    stripped = values[-1].strip()
     return stripped or None
 
 
@@ -78,7 +77,8 @@ def pg8000_url_and_connect_args(url: str, *, sslrootcert: str | None = None) -> 
     """Normalize a Postgres URL for pg8000 and translate libpq TLS parameters to ``ssl_context``.
 
     ``pg8000`` rejects libpq ``sslmode`` and ``sslrootcert`` URL parameters with ``TypeError``;
-    it accepts an :class:`ssl.SSLContext` via ``connect_args={"ssl_context": ...}`` instead.
+    it accepts an :class:`ssl.SSLContext` (or ``False`` to disable TLS) via
+    ``connect_args={"ssl_context": ...}`` instead.
     """
     parsed = sqlalchemy.make_url(url)
     if parsed.get_backend_name() != "postgresql":
@@ -88,9 +88,9 @@ def pg8000_url_and_connect_args(url: str, *, sslrootcert: str | None = None) -> 
     if parsed.get_driver_name() != "pg8000":
         return parsed, {}
 
-    query = dict(parsed.query)
-    raw_sslmode = _last_query_value(query.pop("sslmode", None))
-    query_cert = _last_query_value(query.pop("sslrootcert", None))
+    normalized_query = dict(parsed.normalized_query)
+    raw_sslmode = _last_query_value(normalized_query.pop("sslmode", None))
+    query_cert = _last_query_value(normalized_query.pop("sslrootcert", None))
     sslmode = raw_sslmode.lower() if raw_sslmode is not None else None
     effective_cert = sslrootcert or query_cert
 
@@ -99,9 +99,10 @@ def pg8000_url_and_connect_args(url: str, *, sslrootcert: str | None = None) -> 
     if sslmode == "disable" and query_cert is not None:
         raise ValueError("sslmode=disable cannot be combined with sslrootcert")
 
-    cleaned = parsed.set(query=query)
+    remaining_query = {key: value for key, value in parsed.query.items() if key not in {"sslmode", "sslrootcert"}}
+    cleaned = parsed.set(query=remaining_query)
     if sslmode == "disable":
-        return cleaned, {}
+        return cleaned, {"ssl_context": False}
     if effective_cert is not None or sslmode in {"require", "verify-ca", "verify-full"}:
         ctx = ssl.create_default_context(cafile=effective_cert)
         if sslmode == "require" and effective_cert is None:

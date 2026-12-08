@@ -843,7 +843,7 @@ def test_codehealth_database_url_connects_without_cloudsql_connector_and_handles
         }
     )
     assert isinstance(pg_config, review_store.UrlDatabaseConfig)
-    cleaned_url, connect_args = review_store._pg8000_url_and_connect_args(
+    cleaned_url, connect_args = review_store.pg8000_url_and_connect_args(
         pg_config.url, sslrootcert=pg_config.sslrootcert
     )
     assert cleaned_url.drivername == "postgresql+pg8000"

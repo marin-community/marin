@@ -185,27 +185,10 @@ items:
               image: ghcr.io/marin-community/marina:latest
               imagePullPolicy: IfNotPresent
               command:
-                - python
-                - -c
-                - |
-                  import os, pathlib
-                  from rigging.cw_oidc import mint_cw_s3_via_openbao
-                  creds = mint_cw_s3_via_openbao(
-                      "cw-marina",
-                      bao_addr=os.environ["BAO_ADDR"],
-                      k8s_role="marina",
-                  )
-                  lines = [
-                      "[default]",
-                      f"aws_access_key_id = {creds.access_key_id}",
-                      f"aws_secret_access_key = {creds.secret_access_key}",
-                  ]
-                  if creds.session_token:
-                      lines.append(f"aws_session_token = {creds.session_token}")
-                  target = pathlib.Path("/run/cw-creds/credentials")
-                  tmp = target.with_suffix(".tmp")
-                  tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                  os.replace(tmp, target)
+                - marin-cw-creds
+                - --role=cw-marina
+                - --k8s-role=marina
+                - --output-file=/run/cw-creds/credentials
               env:
                 - name: BAO_ADDR
                   value: http://openbao-active.openbao.svc.cluster.local:8200
@@ -221,33 +204,11 @@ items:
               image: ghcr.io/marin-community/marina:latest
               imagePullPolicy: IfNotPresent
               command:
-                - python
-                - -c
-                - |
-                  import os, pathlib, time
-                  from rigging.cw_oidc import mint_cw_s3_via_openbao
-                  while True:
-                      time.sleep(2400)
-                      try:
-                          creds = mint_cw_s3_via_openbao(
-                              "cw-marina",
-                              bao_addr=os.environ["BAO_ADDR"],
-                              k8s_role="marina",
-                          )
-                          lines = [
-                              "[default]",
-                              f"aws_access_key_id = {creds.access_key_id}",
-                              f"aws_secret_access_key = {creds.secret_access_key}",
-                          ]
-                          if creds.session_token:
-                              lines.append(f"aws_session_token = {creds.session_token}")
-                          target = pathlib.Path("/run/cw-creds/credentials")
-                          tmp = target.with_suffix(".tmp")
-                          tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                          os.replace(tmp, target)
-                      except Exception as exc:
-                          print(f"cw-marina refresh failed: {exc}", flush=True)
-                          time.sleep(60)
+                - marin-cw-creds
+                - --role=cw-marina
+                - --k8s-role=marina
+                - --output-file=/run/cw-creds/credentials
+                - --refresh-interval=2400
               env:
                 - name: BAO_ADDR
                   value: http://openbao-active.openbao.svc.cluster.local:8200
@@ -427,27 +388,10 @@ items:
               image: ghcr.io/marin-community/marina:latest
               imagePullPolicy: IfNotPresent
               command:
-                - python
-                - -c
-                - |
-                  import os, pathlib
-                  from rigging.cw_oidc import mint_cw_s3_via_openbao
-                  creds = mint_cw_s3_via_openbao(
-                      "cw-marina",
-                      bao_addr=os.environ["BAO_ADDR"],
-                      k8s_role="marina",
-                  )
-                  lines = [
-                      "[default]",
-                      f"aws_access_key_id = {creds.access_key_id}",
-                      f"aws_secret_access_key = {creds.secret_access_key}",
-                  ]
-                  if creds.session_token:
-                      lines.append(f"aws_session_token = {creds.session_token}")
-                  target = pathlib.Path("/run/cw-creds/credentials")
-                  tmp = target.with_suffix(".tmp")
-                  tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                  os.replace(tmp, target)
+                - marin-cw-creds
+                - --role=cw-marina
+                - --k8s-role=marina
+                - --output-file=/run/cw-creds/credentials
               env:
                 - name: BAO_ADDR
                   value: http://openbao-active.openbao.svc.cluster.local:8200
@@ -462,33 +406,11 @@ items:
               image: ghcr.io/marin-community/marina:latest
               imagePullPolicy: IfNotPresent
               command:
-                - python
-                - -c
-                - |
-                  import os, pathlib, time
-                  from rigging.cw_oidc import mint_cw_s3_via_openbao
-                  while True:
-                      time.sleep(2400)
-                      try:
-                          creds = mint_cw_s3_via_openbao(
-                              "cw-marina",
-                              bao_addr=os.environ["BAO_ADDR"],
-                              k8s_role="marina",
-                          )
-                          lines = [
-                              "[default]",
-                              f"aws_access_key_id = {creds.access_key_id}",
-                              f"aws_secret_access_key = {creds.secret_access_key}",
-                          ]
-                          if creds.session_token:
-                              lines.append(f"aws_session_token = {creds.session_token}")
-                          target = pathlib.Path("/run/cw-creds/credentials")
-                          tmp = target.with_suffix(".tmp")
-                          tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                          os.replace(tmp, target)
-                      except Exception as exc:
-                          print(f"cw-marina refresh failed: {exc}", flush=True)
-                          time.sleep(60)
+                - marin-cw-creds
+                - --role=cw-marina
+                - --k8s-role=marina
+                - --output-file=/run/cw-creds/credentials
+                - --refresh-interval=2400
               env:
                 - name: BAO_ADDR
                   value: http://openbao-active.openbao.svc.cluster.local:8200
@@ -703,27 +625,10 @@ items:
                   image: ghcr.io/marin-community/marina:latest
                   imagePullPolicy: IfNotPresent
                   command:
-                    - python
-                    - -c
-                    - |
-                      import os, pathlib
-                      from rigging.cw_oidc import mint_cw_s3_via_openbao
-                      creds = mint_cw_s3_via_openbao(
-                          "cw-marina",
-                          bao_addr=os.environ["BAO_ADDR"],
-                          k8s_role="marina",
-                      )
-                      lines = [
-                          "[default]",
-                          f"aws_access_key_id = {creds.access_key_id}",
-                          f"aws_secret_access_key = {creds.secret_access_key}",
-                      ]
-                      if creds.session_token:
-                          lines.append(f"aws_session_token = {creds.session_token}")
-                      target = pathlib.Path("/run/cw-creds/credentials")
-                      tmp = target.with_suffix(".tmp")
-                      tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                      os.replace(tmp, target)
+                    - marin-cw-creds
+                    - --role=cw-marina
+                    - --k8s-role=marina
+                    - --output-file=/run/cw-creds/credentials
                   env:
                     - name: BAO_ADDR
                       value: http://openbao-active.openbao.svc.cluster.local:8200

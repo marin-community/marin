@@ -13,7 +13,7 @@ from pathlib import Path
 
 import click
 import requests
-from marina.client import DEFAULT_MARINA_URL, applet_origin, bearer_token, marina_request, marina_token_provider
+from marina.client import DEFAULT_MARINA_URL, applet_origin, auth_headers, marina_request, marina_token_provider
 
 WEB = Path(__file__).resolve().parent
 APP = WEB.parent
@@ -58,7 +58,7 @@ def release(release_branch: str | None, dry_run: bool) -> None:
     version = details["current_version"]
     origin = applet_origin(DEFAULT_MARINA_URL, details["authenticated_url"])
     versions = [version, *(revision["version"] for revision in details["versions"] if revision["version"] != version)]
-    headers = {"Authorization": f"Bearer {bearer_token(provider)}"}
+    headers = auth_headers(origin, token_provider=provider)
 
     with tempfile.TemporaryDirectory(prefix="mochi-sampled-charts-") as directory:
         stage_charts(origin, versions, headers, Path(directory))

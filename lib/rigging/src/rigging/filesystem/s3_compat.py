@@ -150,7 +150,12 @@ def fsspec_s3_conf(endpoint: str) -> dict:
     }
 
 
-def configure_fsspec_s3(endpoint: str, key: str | None = None, secret: str | None = None) -> None:
+def configure_fsspec_s3(
+    endpoint: str,
+    key: str | None = None,
+    secret: str | None = None,
+    token: str | None = None,
+) -> None:
     """Point ``s3://`` access (fsspec and boto alike) at an S3-compatible *endpoint*.
 
     Sets endpoint variables and ``FSSPEC_S3`` without overwriting existing
@@ -174,6 +179,8 @@ def configure_fsspec_s3(endpoint: str, key: str | None = None, secret: str | Non
         config = fsspec.config.conf.setdefault("s3", {})
         config.setdefault("key", key)
         config.setdefault("secret", secret)
+        if token:
+            config.setdefault("token", token)
     s3fs.S3FileSystem.clear_instance_cache()
 
 
@@ -204,31 +211,50 @@ class _CachedOidcCredentials:
     refresh_at: float
 
 
-_CREDENTIAL_LOCK = threading.Lock()
-_OIDC_CACHE: dict[tuple[str, str | None, str, str], _CachedOidcCredentials] = {}
-_LAST_DYNAMIC_KEYS: dict[str, str] = {}
+class _DynamicCredentialCache:
+    """Process-scoped OIDC cache and stale s3fs eviction tracker matching ``S3FileSystem._cache``."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._oidc: dict[tuple[str, str | None, str, str], _CachedOidcCredentials] = {}
+        self._last_keys: dict[str, str] = {}
+
+    def clear(self) -> None:
+        with self._lock:
+            self._oidc.clear()
+            self._last_keys.clear()
+
+    def get_oidc(self, cache_key: tuple[str, str | None, str, str], now_mono: float) -> S3Credentials | None:
+        with self._lock:
+            cached = self._oidc.get(cache_key)
+            if cached is not None and now_mono < cached.refresh_at:
+                return cached.credentials
+            return None
+
+    def put_oidc(self, cache_key: tuple[str, str | None, str, str], entry: _CachedOidcCredentials) -> None:
+        with self._lock:
+            self._oidc[cache_key] = entry
+
+    def track_rotation(self, source: str, current_key: str) -> None:
+        with self._lock:
+            previous_key = self._last_keys.get(source)
+            self._last_keys[source] = current_key
+        if previous_key is None or previous_key == current_key:
+            return
+        cache = getattr(s3fs.S3FileSystem, "_cache", None)
+        if not isinstance(cache, dict):
+            return
+        stale_tokens = [token for token, fs in list(cache.items()) if getattr(fs, "key", None) == previous_key]
+        for token in stale_tokens:
+            cache.pop(token, None)
+
+
+_DYNAMIC_CREDENTIALS = _DynamicCredentialCache()
 
 
 def reset_s3_credential_caches() -> None:
     """Clear in-process OIDC and rotation caches (for tests)."""
-    with _CREDENTIAL_LOCK:
-        _OIDC_CACHE.clear()
-        _LAST_DYNAMIC_KEYS.clear()
-
-
-def _track_dynamic_key(source: str, current_key: str) -> None:
-    """Evict stale s3fs cache entries when a rotating credential source rolls over."""
-    with _CREDENTIAL_LOCK:
-        previous_key = _LAST_DYNAMIC_KEYS.get(source)
-        _LAST_DYNAMIC_KEYS[source] = current_key
-    if previous_key is None or previous_key == current_key:
-        return
-    cache = getattr(s3fs.S3FileSystem, "_cache", None)
-    if not isinstance(cache, dict):
-        return
-    stale_tokens = [token for token, fs in list(cache.items()) if getattr(fs, "key", None) == previous_key]
-    for token in stale_tokens:
-        cache.pop(token, None)
+    _DYNAMIC_CREDENTIALS.clear()
 
 
 def _static_store_credentials(store: StoreType) -> S3Credentials | None:
@@ -253,7 +279,7 @@ def _shared_file_credentials() -> S3Credentials | None:
     frozen = credentials.get_frozen_credentials()
     if not frozen.access_key or not frozen.secret_key:
         return None
-    _track_dynamic_key(f"shared_file:{filename}", frozen.access_key)
+    _DYNAMIC_CREDENTIALS.track_rotation(f"shared_file:{filename}", frozen.access_key)
     return S3Credentials(key=frozen.access_key, secret=frozen.secret_key, token=frozen.token or None)
 
 
@@ -266,10 +292,8 @@ def _oidc_coreweave_credentials() -> S3Credentials | None:
     bao_addr = (os.environ.get("BAO_ADDR") or DEFAULT_OPENBAO_ADDR).strip()
     cache_key = (oidc_role, k8s_role, k8s_mount, bao_addr)
 
-    with _CREDENTIAL_LOCK:
-        cached = _OIDC_CACHE.get(cache_key)
-        if cached is not None and time.monotonic() < cached.refresh_at:
-            return cached.credentials
+    if cached := _DYNAMIC_CREDENTIALS.get_oidc(cache_key, time.monotonic()):
+        return cached
 
     minted = mint_cw_s3_via_openbao(
         oidc_role,
@@ -282,17 +306,12 @@ def _oidc_coreweave_credentials() -> S3Credentials | None:
         secret=minted.secret_access_key,
         token=minted.session_token,
     )
-    now_mono = time.monotonic()
-    try:
-        exp_wall = datetime.fromisoformat(minted.expiration.replace("Z", "+00:00")).timestamp()
-        ttl = max(0.0, exp_wall - time.time())
-        refresh_at = now_mono + max(0.0, ttl - _CW_OIDC_REFRESH_MARGIN)
-    except ValueError:
-        refresh_at = now_mono + _CW_OIDC_REFRESH_MARGIN
+    exp_wall = datetime.fromisoformat(minted.expiration.replace("Z", "+00:00")).timestamp()
+    ttl = max(0.0, exp_wall - time.time())
+    refresh_at = time.monotonic() + max(0.0, ttl - _CW_OIDC_REFRESH_MARGIN)
 
-    with _CREDENTIAL_LOCK:
-        _OIDC_CACHE[cache_key] = _CachedOidcCredentials(credentials=resolved, refresh_at=refresh_at)
-    _track_dynamic_key(f"cw_oidc:{oidc_role}", resolved.key)
+    _DYNAMIC_CREDENTIALS.put_oidc(cache_key, _CachedOidcCredentials(credentials=resolved, refresh_at=refresh_at))
+    _DYNAMIC_CREDENTIALS.track_rotation(f"cw_oidc:{oidc_role}", resolved.key)
     return resolved
 
 
@@ -306,7 +325,7 @@ def configure_coreweave_s3() -> None:
     """
     static = _static_store_credentials(StoreType.COREWEAVE)
     if static is not None:
-        configure_fsspec_s3(s3_endpoint(StoreType.COREWEAVE), key=static.key, secret=static.secret)
+        configure_fsspec_s3(s3_endpoint(StoreType.COREWEAVE), key=static.key, secret=static.secret, token=static.token)
         return
     if _shared_file_credentials() is not None or (os.environ.get(_CW_OIDC_ROLE_ENV) or "").strip():
         configure_fsspec_s3(s3_endpoint(StoreType.COREWEAVE))

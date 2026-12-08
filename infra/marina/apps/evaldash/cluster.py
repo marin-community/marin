@@ -4,10 +4,11 @@
 """Live Iris job status and finelog logs for evaldash.
 
 When ``MARINA_IRIS_URL`` or ``MARINA_FINELOG_URL`` are configured, RPCs target those URLs
-directly using Cloudflare Access service-token headers (for Iris) and Ed25519 JWT bearer
-tokens (for Finelog). Otherwise internal IPs are resolved from GCE instance filters and
-cached briefly. RPCs use the generated Connect clients and protobuf messages; successful
-responses are serialized with protobuf's canonical JSON conversion.
+directly, attaching Cloudflare Access service-token headers (for Iris) and Ed25519 JWT
+bearer tokens (for Finelog) whenever the corresponding credentials are configured. Otherwise
+internal IPs are resolved from GCE instance filters and cached briefly. RPCs use the
+generated Connect clients and protobuf messages; successful responses are serialized with
+protobuf's canonical JSON conversion.
 
 When a backend is unreachable, discovery or RPC failures become reachable=False payloads so
 the dashboard can show recorded fallback data instead of failing the whole run-detail request.
@@ -19,7 +20,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TypeVar
 
@@ -85,29 +86,45 @@ class ClusterGateway:
         iris_cf_client_id: str | None = None,
         iris_cf_client_secret: str | None = None,
         finelog_url: str | None = None,
-        finelog_interceptors: tuple | None = None,
+        finelog_interceptors: tuple = (),
     ) -> None:
         self._timeout_ms = int(timeout * 1000)
         self._ip_ttl = ip_ttl
         self._lock = threading.Lock()
         self._ips: dict[str, _CachedIp] = {}
-
-        resolved_iris_url = (iris_url if iris_url is not None else os.environ.get(MARINA_IRIS_URL_ENV) or "").strip()
-        self._iris_url = resolved_iris_url.rstrip("/") or None
-        client_id = iris_cf_client_id if iris_cf_client_id is not None else get_secret(IRIS_CF_ACCESS_CLIENT_ID_ENV)
-        client_secret = (
-            iris_cf_client_secret if iris_cf_client_secret is not None else get_secret(IRIS_CF_ACCESS_CLIENT_SECRET_ENV)
-        )
+        self._iris_url = (iris_url or "").strip().rstrip("/") or None
         self._iris_interceptors: tuple = (
-            (CfAccessServiceTokenInjector(client_id=client_id, client_secret=client_secret),)
-            if client_id and client_secret
+            (CfAccessServiceTokenInjector(client_id=iris_cf_client_id, client_secret=iris_cf_client_secret),)
+            if iris_cf_client_id and iris_cf_client_secret
             else ()
         )
+        self._finelog_url = (finelog_url or "").strip().rstrip("/") or None
+        self._finelog_interceptors: tuple = tuple(finelog_interceptors)
 
-        resolved_finelog_url = (finelog_url if finelog_url is not None else finelog_url_from_env() or "").strip()
-        self._finelog_url = resolved_finelog_url.rstrip("/") or None
-        self._finelog_interceptors: tuple = (
-            tuple(finelog_interceptors) if finelog_interceptors is not None else finelog_jwt_interceptors()
+    @classmethod
+    def from_env(
+        cls,
+        environ: Mapping[str, str] | None = None,
+        *,
+        timeout: float = RPC_TIMEOUT,
+        ip_ttl: float = IP_CACHE_TTL,
+    ) -> ClusterGateway:
+        """Resolve Iris and Finelog URLs and credentials once from the process environment."""
+        env = os.environ if environ is None else environ
+        if environ is not None:
+            client_id = (env.get(IRIS_CF_ACCESS_CLIENT_ID_ENV) or "").strip() or None
+            client_secret = (env.get(IRIS_CF_ACCESS_CLIENT_SECRET_ENV) or "").strip() or None
+        else:
+            client_id = get_secret(IRIS_CF_ACCESS_CLIENT_ID_ENV)
+            client_secret = get_secret(IRIS_CF_ACCESS_CLIENT_SECRET_ENV)
+        return cls(
+            timeout=timeout,
+            ip_ttl=ip_ttl,
+            iris_url=env.get(MARINA_IRIS_URL_ENV),
+            iris_cf_client_id=client_id,
+            iris_cf_client_secret=client_secret,
+            finelog_url=finelog_url_from_env(environ=env),
+            finelog_interceptors=finelog_jwt_interceptors(environ=environ),
         )
 
     def _resolve(self, instance_filter: str, port: int) -> str:
@@ -133,7 +150,7 @@ class ClusterGateway:
         port: int,
         rpc: Callable[[str], ResponseT],
     ) -> ResponseT:
-        """Run one RPC directly against ``explicit_url``, or re-resolve GCE once after a failure."""
+        """Run one RPC against ``explicit_url``, or re-resolve GCE once after a ConnectError."""
         if explicit_url is not None:
             return rpc(explicit_url)
         for attempt in range(2):

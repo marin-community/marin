@@ -10,17 +10,15 @@ from urllib.parse import urlparse
 
 import requests
 from rigging.auth import (
-    CF_ACCESS_CLIENT_ID_HEADER,
-    CF_ACCESS_CLIENT_SECRET_HEADER,
     CF_ACCESS_TOKEN_HEADER,
     MARIN_DESKTOP_OAUTH_CLIENT,
     CfAccessLoginRequired,
+    CfAccessServiceTokenInjector,
     CfAccessTokenProvider,
     IapCredentialsUnavailable,
     IapLoginRequired,
     IapServiceAccountTokenProvider,
     TokenProvider,
-    cf_access_service_token_credentials,
 )
 from rigging.credential_store import credentials_dir
 from rigging.credentials import iap_edge_provider
@@ -29,6 +27,7 @@ DEFAULT_MARINA_URL = "https://marina.oa.dev"
 DEFAULT_TIMEOUT = 60
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
 MARINA_AUTH_MODE_ENV = "MARINA_AUTH_MODE"
+MARINA_GOOGLE_APPLICATION_CREDENTIALS_ENV = "MARINA_GOOGLE_APPLICATION_CREDENTIALS"
 AppletQuery = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
@@ -58,13 +57,13 @@ def _cached_login_provider() -> TokenProvider | None:
 
 
 def _iap_explicitly_configured() -> bool:
-    return bool(os.environ.get("MARINA_GOOGLE_APPLICATION_CREDENTIALS")) or (
+    return bool(os.environ.get(MARINA_GOOGLE_APPLICATION_CREDENTIALS_ENV)) or (
         os.environ.get(MARINA_AUTH_MODE_ENV, "").strip().lower() == "iap"
     )
 
 
 def _iap_token_provider() -> TokenProvider:
-    if credentials_file := os.environ.get("MARINA_GOOGLE_APPLICATION_CREDENTIALS"):
+    if credentials_file := os.environ.get(MARINA_GOOGLE_APPLICATION_CREDENTIALS_ENV):
         return IapServiceAccountTokenProvider(MARIN_DESKTOP_OAUTH_CLIENT.client_id, credentials_file=credentials_file)
     return _cached_login_provider() or IapServiceAccountTokenProvider(MARIN_DESKTOP_OAUTH_CLIENT.client_id)
 
@@ -100,7 +99,11 @@ def auth_headers(
     *,
     token_provider: TokenProvider | None = None,
 ) -> dict[str, str]:
-    """Return HTTP auth headers for Marina: CF Access service token, CF Access JWT, or explicit IAP."""
+    """Return HTTP auth headers for Marina, or ``{}`` for loopback hosts even when a provider is given.
+
+    Outside loopback, uses ``token_provider`` when supplied, otherwise Cloudflare Access
+    service-token headers, explicit IAP bearer auth, or a ``cloudflared`` user token.
+    """
     if urlparse(service_url).hostname in LOCAL_HOSTS:
         return {}
     if token_provider is not None:
@@ -108,12 +111,8 @@ def auth_headers(
         if isinstance(token_provider, CfAccessTokenProvider):
             return {CF_ACCESS_TOKEN_HEADER: token}
         return {"Authorization": f"Bearer {token}"}
-    if service_token := cf_access_service_token_credentials():
-        client_id, client_secret = service_token
-        return {
-            CF_ACCESS_CLIENT_ID_HEADER: client_id,
-            CF_ACCESS_CLIENT_SECRET_HEADER: client_secret,
-        }
+    if service_headers := CfAccessServiceTokenInjector().headers():
+        return service_headers
     if _iap_explicitly_configured():
         return {"Authorization": f"Bearer {bearer_token(_iap_token_provider(), service_url=service_url)}"}
     token = bearer_token(_cf_access_token_provider(service_url), service_url=service_url)
