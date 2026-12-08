@@ -589,14 +589,19 @@ class ScoredRecords:
             return _model_history([m for m in measurements if m.model == model], scores.protocols).get(benchmark, [])
 
         # Raw evaluation names also identify runs outside the panel, such as smoke suites.
-        raw_records = [
-            record
-            for record in self.records
-            if record.evaluation.name == benchmark and not self.policy_rejection(record, request.cohort_version)
-        ]
-        raw_measurements = {
-            record.run_id: score for record in raw_records if (score := self.measurement(record)) is not None
-        }
+        policy = request.cohort_version if request.cohort_version in self.verified_cohorts else None
+        raw_records: list[EvalRunRecord] = []
+        raw_measurements: dict[str, Measurement] = {}
+        for record in self.records:
+            if record.evaluation.name != benchmark:
+                continue
+            view = self.admission.cohort_record(record, policy)
+            if view is None:
+                continue
+            raw_records.append(view)
+            score = measurement_from_record(view) if view is not record else self.measurement(record)
+            if score is not None:
+                raw_measurements[view.run_id] = score
         protocol = declared_protocols(_dashboard_measurements(raw_records, raw_measurements)).get(benchmark)
         points = [
             {**cell_payload(measurement), "status": record.status.value}
