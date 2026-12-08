@@ -49,12 +49,18 @@ Profile instructions and watch prompts stay in [`infra/loom/profiles/`](../loom/
    - `secret/loom/profiles/belay/env` (`CLAUDE_CODE_OAUTH_TOKEN`, `WANDB_API_KEY`, `CW_KEY_ID`, `CW_KEY_SECRET`)
    - `secret/loom/profiles/pm/env` (`CLAUDE_CODE_OAUTH_TOKEN`, `BOARD_GITHUB_TOKEN`)
    - `secret/loom/profiles/ops-report/env` (`CLAUDE_CODE_OAUTH_TOKEN`)
-3. Local kubeconfig with context `marin-gpu_US-EAST-02A`, GHCR push credentials, and R2 credentials for
-   the `s3://marin-iac-state` Pulumi backend.
+3. Local kubeconfig with context `marin-gpu_US-EAST-02A`, GHCR push credentials, CoreWeave S3
+   credentials for the `s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2`
+   Pulumi backend, and the Pulumi stack passphrase from OpenBao (`secret/marin/pulumi`).
 
 ## Deploy
 
 ```bash
+export AWS_ENDPOINT_URL_S3="https://cwobject.com"
+export AWS_REGION="us-east-02a"
+export AWS_ACCESS_KEY_ID="<cw-s3-pulumi-state-access-key-id>"
+export AWS_SECRET_ACCESS_KEY="<cw-s3-pulumi-state-secret-access-key>"
+export PULUMI_CONFIG_PASSPHRASE="$(bao kv get -field=passphrase secret/marin/pulumi)"
 export KUBECONFIG=~/.kube/coreweave-iris
 pulumi --cwd infra/loom-cw stack select cw-us-east-02a
 pulumi --cwd infra/loom-cw preview

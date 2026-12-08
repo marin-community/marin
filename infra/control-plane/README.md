@@ -51,32 +51,36 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`) until cutover is
      explicitly approved.
 
-## Prerequisites & R2 State Backend
+## Prerequisites & CoreWeave S3 State Backend
 
-`Pulumi.yaml` stores state in Cloudflare R2 (`s3://marin-iac-state`), off the legacy
-`gs://marin-iac-state` bucket. Configure R2 S3 credentials, the CoreWeave kubeconfig, and
-Cloudflare API token strictly in the operator environment (never in Pulumi config or state):
+`Pulumi.yaml` stores state in the dedicated CoreWeave S3 bucket
+(`s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2`), off the legacy
+`gs://marin-iac-state` bucket. CoreWeave S3 requires virtual-hosted style requests (do not set
+`s3ForcePathStyle=true`). Configure CoreWeave S3 credentials, the OpenBao-backed Pulumi
+passphrase, the CoreWeave kubeconfig, and the Cloudflare API token strictly in the operator
+environment (never in Pulumi config or state):
 
 ```bash
 uv sync --all-packages --extra deploy
 
-# Cloudflare R2 S3-compatible Pulumi state backend
-export AWS_ENDPOINT_URL_S3="https://74981a43be0de7712369306c7b19133d.r2.cloudflarestorage.com"
-export AWS_REGION="auto"
-export AWS_ACCESS_KEY_ID="<r2-pulumi-state-access-key-id>"
-export AWS_SECRET_ACCESS_KEY="<r2-pulumi-state-secret-access-key>"
+# CoreWeave S3 Pulumi state backend
+export AWS_ENDPOINT_URL_S3="https://cwobject.com"
+export AWS_REGION="us-east-02a"
+export AWS_ACCESS_KEY_ID="<cw-s3-pulumi-state-access-key-id>"
+export AWS_SECRET_ACCESS_KEY="<cw-s3-pulumi-state-secret-access-key>"
+export PULUMI_CONFIG_PASSPHRASE="$(bao kv get -field=passphrase secret/marin/pulumi)"
 
 # CoreWeave US-EAST-02A cluster credentials & Cloudflare Zero Trust + DNS token
 export KUBECONFIG="${HOME}/.kube/coreweave-iris"
 export CLOUDFLARE_API_TOKEN="<cloudflare-zero-trust-and-dns-token>"
 ```
 
-### Initializing or Migrating Pulumi State to R2
+### Initializing or Migrating Pulumi State to CoreWeave S3
 
-Create the stack on R2 with a non-legacy secrets provider (passphrase on Day 1, or a fresh
-KMS-only key on Day 2):
+Create the stack on CoreWeave S3 using the passphrase stored in OpenBao (`secret/marin/pulumi`):
 
 ```bash
+export PULUMI_CONFIG_PASSPHRASE="$(bao kv get -field=passphrase secret/marin/pulumi)"
 pulumi -C infra/control-plane stack init cw-us-east-02a --secrets-provider=passphrase
 ```
 
@@ -86,7 +90,7 @@ If migrating an existing stack snapshot off `gs://marin-iac-state`:
 # 1. Export state from the legacy GCS backend
 pulumi stack export --stack <legacy-stack> --file /tmp/state.json
 
-# 2. Point at the R2 backend (with AWS_ENDPOINT_URL_S3 / AWS_* set above) and import
+# 2. Point at the CoreWeave S3 backend (with AWS_ENDPOINT_URL_S3 / AWS_* / PULUMI_CONFIG_PASSPHRASE set above) and import
 pulumi -C infra/control-plane stack import --stack cw-us-east-02a --file /tmp/state.json
 rm -f /tmp/state.json
 ```

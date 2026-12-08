@@ -1,0 +1,227 @@
+# CoreWeave Control-Plane Operations
+
+Operator runbook for deploying and maintaining the CoreWeave control plane on `cw-us-east-02a` (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`, `grafana`) and the CoreWeave Iris/Finelog spokes (`cw-us-east-02a`, `cw-rno2a`, `cw-us-east-08a`, `cw-us-west-04a`).
+
+For end-user CLI login and job submission, see [CoreWeave User Migration](coreweave-user-migration.md). For cluster-level node, Kueue, and networking details, see [Iris CoreWeave Docs](../../lib/iris/docs/coreweave.md) and [Pulumi Patterns](../../infra/pulumi.md).
+
+## 1. Operator Prerequisites
+
+Operators need:
+
+1. **CoreWeave kubeconfig** at `~/.kube/coreweave-iris` with contexts:
+   - `marin-gpu_US-EAST-02A` (`cw-us-east-02a` — hosts control plane + spoke)
+   - `marin-rn02a_RNO2A` (`cw-rno2a` spoke)
+   - `marin-us-east-08a_US-EAST-08A` (`cw-us-east-08a` spoke)
+   - `marin_US-WEST-04A` (`cw-us-west-04a` CI spoke, namespace `iris-ci`)
+2. **Cloudflare Access CLI** (`brew install cloudflared`) and an `@openathena.ai` account listed in `openbaoOperatorEmails` in [Pulumi.cw-us-east-02a.yaml](../../infra/control-plane/Pulumi.cw-us-east-02a.yaml) (plus the live Cloudflare Access policy for `openbao.oa.dev`).
+3. **OpenBao CLI** (`brew install openbao`) and **Pulumi CLI** (`brew install pulumi`).
+
+Authenticate to Iris and OpenBao:
+
+```bash
+cloudflared access login https://iris.oa.dev
+cloudflared access login https://openbao.oa.dev
+
+# Browser OIDC login to OpenBao (grants the `operator-admin` policy)
+export BAO_ADDR=https://openbao.oa.dev
+bao login -method=oidc
+```
+
+## 2. Running Pulumi Against CoreWeave S3
+
+Active Pulumi projects (`infra/control-plane`, `infra/loom-cw`, `infra/finelog`, `infra/pulumi`, `infra/pulumi/github`, `infra/buckets`) store state in CoreWeave S3 (`s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2`) using virtual-hosted addressing and passphrase encryption. The shared passphrase lives in OpenBao at `secret/marin/pulumi`.
+
+Export operator credentials into your shell before running `pulumi preview` or `pulumi up`:
+
+```bash
+export KUBECONFIG="${HOME}/.kube/coreweave-iris"
+export AWS_REGION="us-east-02a"
+export AWS_ENDPOINT_URL_S3="https://cwobject.com"
+
+# Mint short-lived CoreWeave S3 credentials through Iris
+CREDS="$(uv run iris --cluster=marin auth cw-s3-creds --duration 3600)"
+export AWS_ACCESS_KEY_ID="$(python3 -c 'import sys,json; print(json.load(sys.stdin)["AccessKeyId"])' <<< "$CREDS")"
+export AWS_SECRET_ACCESS_KEY="$(python3 -c 'import sys,json; print(json.load(sys.stdin)["SecretAccessKey"])' <<< "$CREDS")"
+
+# Fetch the Pulumi passphrase from OpenBao (requires `operator-admin`)
+export PULUMI_CONFIG_PASSPHRASE="$(
+  kubectl --context marin-gpu_US-EAST-02A -n openbao exec openbao-0 -- \
+    env BAO_ADDR=http://127.0.0.1:8200 BAO_TOKEN="$(cat ~/.vault-token)" \
+    bao kv get -field=passphrase secret/marin/pulumi
+)"
+
+# Required only for stacks that touch Cloudflare DNS or Zero Trust Access
+export CLOUDFLARE_API_TOKEN="<cloudflare-api-token>"
+```
+
+Preview and apply a stack (always preview first):
+
+```bash
+uv sync --all-packages --extra deploy
+pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff
+pulumi -C infra/control-plane up --stack cw-us-east-02a
+```
+
+To initialize a fresh stack on CoreWeave S3:
+
+```bash
+pulumi -C <project-dir> stack init <stack-name> --secrets-provider=passphrase
+```
+
+## 3. Rolling Out `iris-controller` and `iris-node-agent`
+
+Task pods launch their `log-shipper` sidecar from `controller.image` inside each spoke's `cm/iris-cluster-config`. Always roll the controller image across:
+
+1. `cm/iris-cluster-config` (`controller.image`) on every spoke,
+2. `deploy/iris-controller` and `ds/iris-node-agent` on every spoke, and
+3. `cm/iris-hub-config` + `deploy/iris-hub-controller` on `cw-us-east-02a` (`namespace: iris-hub`).
+
+### Build and push an immutable `linux/amd64` digest
+
+```bash
+TAG="rollout-$(date +%Y%m%d-%H%M)-amd64"
+docker buildx build --platform linux/amd64 --target controller \
+  --build-arg CARGO_PROFILE=fast \
+  -f lib/iris/Dockerfile \
+  -t "ghcr.io/marin-community/iris-controller:${TAG}" \
+  --push .
+
+DIGEST="$(docker buildx imagetools inspect "ghcr.io/marin-community/iris-controller:${TAG}" \
+  --format '{{json .Manifest}}' | python3 -c 'import sys,json; print(json.load(sys.stdin)["digest"])')"
+IMG="ghcr.io/marin-community/iris-controller:${TAG}@${DIGEST}"
+echo "Pushed: ${IMG}"
+```
+
+### Update ConfigMaps (spokes first, then hub)
+
+Spoke `cm/iris-cluster-config` holds live `defaults.task_env` (`AWS_ENDPOINT_URL=http://cwlota.com`, `FSSPEC_S3`, etc.) and scale groups — patch `controller.image` and `auth.allowed_submitters` in place rather than overwriting the ConfigMap wholesale:
+
+```bash
+IMG="$IMG" uv run python - <<'PY'
+import json, os, subprocess
+from iris.cluster.config import load_config
+
+img = os.environ["IMG"]
+kcfg = os.path.expanduser("~/.kube/coreweave-iris")
+spokes = [
+    ("marin-gpu_US-EAST-02A", "iris", "lib/iris/config/cw-us-east-02a.yaml"),
+    ("marin-rn02a_RNO2A", "iris", "lib/iris/config/cw-rno2a.yaml"),
+    ("marin-us-east-08a_US-EAST-08A", "iris", "lib/iris/config/cw-us-east-08a.yaml"),
+    ("marin_US-WEST-04A", "iris-ci", "lib/iris/config/cw-us-west-04a.yaml"),
+]
+
+def patch_cm(ctx: str, ns: str, cm: str, cfg_json: str) -> None:
+    subprocess.run(
+        ["kubectl", "--kubeconfig", kcfg, "--context", ctx, "-n", ns,
+         "patch", "cm", cm, "--type=merge", "-p", json.dumps({"data": {"config.json": cfg_json}})],
+        check=True,
+    )
+
+for ctx, ns, yaml_path in spokes:
+    repo = load_config(yaml_path)
+    live = json.loads(subprocess.check_output(
+        ["kubectl", "--kubeconfig", kcfg, "--context", ctx, "-n", ns,
+         "get", "cm", "iris-cluster-config", "-o", "jsonpath={.data.config\\.json}"],
+        text=True,
+    ))
+    live.setdefault("controller", {})["image"] = img
+    live.setdefault("auth", {})["allowed_submitters"] = list(repo.auth.allowed_submitters)
+    patch_cm(ctx, ns, "iris-cluster-config", json.dumps(live))
+
+hub_json = load_config("lib/iris/config/marin.yaml").model_dump_json(exclude_none=True)
+patch_cm("marin-gpu_US-EAST-02A", "iris-hub", "iris-hub-config", hub_json)
+PY
+```
+
+### Roll workloads and wait for readiness
+
+```bash
+export KUBECONFIG="${HOME}/.kube/coreweave-iris"
+
+for pair in \
+  "marin-gpu_US-EAST-02A iris" \
+  "marin-rn02a_RNO2A iris" \
+  "marin-us-east-08a_US-EAST-08A iris" \
+  "marin_US-WEST-04A iris-ci"; do
+  ctx=${pair% *}; ns=${pair#* }
+  kubectl --context "$ctx" -n "$ns" set image deploy/iris-controller iris-controller="$IMG"
+  kubectl --context "$ctx" -n "$ns" set image ds/iris-node-agent iris-node-agent="$IMG"
+done
+
+kubectl --context marin-gpu_US-EAST-02A -n iris-hub \
+  set image deploy/iris-hub-controller iris-controller="$IMG"
+
+for pair in \
+  "marin-gpu_US-EAST-02A iris" \
+  "marin-rn02a_RNO2A iris" \
+  "marin-us-east-08a_US-EAST-08A iris" \
+  "marin_US-WEST-04A iris-ci"; do
+  ctx=${pair% *}; ns=${pair#* }
+  kubectl --context "$ctx" -n "$ns" rollout status deploy/iris-controller --timeout=180s
+done
+kubectl --context marin-gpu_US-EAST-02A -n iris-hub \
+  rollout status deploy/iris-hub-controller --timeout=180s
+```
+
+### Post-rollout smoke check
+
+Run an unpinned CPU smoke job with no local S3 credentials and verify logs stream back through `iris.oa.dev`:
+
+```bash
+unset CW_KEY_ID CW_KEY_SECRET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL AWS_ENDPOINT_URL_S3
+uv run iris --cluster=marin job run --cpu 1 --memory 2GB -- \
+  python3 -c 'import os; print("ROLLOUT_OK", os.environ.get("IRIS_TASK_ID"))'
+```
+
+## 4. Finelog and Grafana Operations
+
+- **Finelog hub** runs on `marin-gpu_US-EAST-02A` in namespace `finelog-hub` (`deploy/finelog-marin-hub`, config [lib/finelog/config/marin-cw.yaml](../../lib/finelog/config/marin-cw.yaml)).
+- **Finelog spokes** run in namespace `iris` on each spoke (`finelog-cw-use02a`, `finelog-cw-rno2a`, `finelog-cw-use08a`) and forward to `https://finelog.oa.dev` using Ed25519 JWTs.
+- **Grafana** runs on `marin-gpu_US-EAST-02A` in namespace `grafana` (`deploy/grafana`, manifest [infra/grafana/k8s/cw-us-east-02a.yaml](../../infra/grafana/k8s/cw-us-east-02a.yaml)), with credentials synced from OpenBao via Vault Secrets Operator (`VaultStaticSecret`).
+
+Check Finelog hub and Grafana health:
+
+```bash
+export KUBECONFIG="${HOME}/.kube/coreweave-iris"
+kubectl --context marin-gpu_US-EAST-02A -n finelog-hub get pods
+kubectl --context marin-gpu_US-EAST-02A -n grafana get pods,vaultstaticsecret
+```
+
+## 5. OpenBao HA Operations (`namespace: openbao`)
+
+OpenBao runs as a 3-node Raft cluster (`openbao-0`, `openbao-1`, `openbao-2`) pinned to the `cw-use02a-control-plane` Genoa node pool, with Vault Secrets Operator syncing `secret/*` into K8s Secrets.
+
+Check cluster health and seal status:
+
+```bash
+export KUBECONFIG="${HOME}/.kube/coreweave-iris"
+for pod in openbao-0 openbao-1 openbao-2; do
+  echo "=== $pod ==="
+  kubectl --context marin-gpu_US-EAST-02A -n openbao exec "$pod" -- \
+    env BAO_ADDR=http://127.0.0.1:8200 bao status
+done
+```
+
+### Unsealing after a pod restart
+
+OpenBao uses 3-of-5 Shamir unseal shares held by distinct operators. If a pod restarts and reports `Sealed: true`, three share holders each run:
+
+```bash
+kubectl --context marin-gpu_US-EAST-02A -n openbao exec -it openbao-<N> -- \
+  env BAO_ADDR=http://127.0.0.1:8200 bao operator unseal
+```
+
+### Rotating secrets and taking a manual Raft snapshot
+
+- Update KV secrets under `secret/` (`bao kv put secret/<path> ...`); Vault Secrets Operator refreshes mounted Kubernetes Secrets automatically on its refresh interval (or restart the target Deployment to pick up new env/file mounts immediately).
+- Trigger an on-demand encrypted Raft snapshot to `s3://marin-us-east-02a/openbao-snapshots/`:
+
+```bash
+kubectl --context marin-gpu_US-EAST-02A -n openbao create job \
+  --from=cronjob/openbao-raft-snapshot "openbao-snapshot-manual-$(date +%Y%m%d%H%M)"
+```
+
+## 6. Managing Operators and Service Tokens
+
+- **Add/remove OpenBao operators:** update `marin-control-plane:openbaoOperatorEmails` in [infra/control-plane/Pulumi.cw-us-east-02a.yaml](../../infra/control-plane/Pulumi.cw-us-east-02a.yaml) and run `pulumi -C infra/control-plane up --stack cw-us-east-02a` (or update the `openbao.oa.dev` Access policy in Cloudflare Zero Trust Dashboard to match).
+- **Add/rotate Iris service tokens:** create the service token in Cloudflare Zero Trust, map its `<client-id>.access` to `{ user_id: <friendly-name>, role: user|dashboard }` in [lib/iris/config/marin.yaml](../../lib/iris/config/marin.yaml), add `<friendly-name>` to `auth.allowed_submitters` in `lib/iris/config/cw-*.yaml` (if it submits jobs), and roll the ConfigMaps as in Section 3.
