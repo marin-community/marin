@@ -226,7 +226,7 @@ def test_coordinator_request_requires_a_skyrl_step() -> None:
 
 @pytest.mark.parametrize("missing_name", [None, "JUDGE_KEY", "EVAL_KEY"])
 def test_rl_launch_requires_and_forwards_credentials_before_submission(
-    monkeypatch: pytest.MonkeyPatch, missing_name: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing_name: str | None
 ) -> None:
     client = MagicMock(spec=IrisClient)
     client.submit.return_value.job_id = JobName.from_wire("/atqamar/submitted-coordinator")
@@ -242,8 +242,12 @@ def test_rl_launch_requires_and_forwards_credentials_before_submission(
     }
     for name, value in expected_env.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "WANDB_API_KEY").write_text("file-only-wandb")
+    (tmp_path / "DAYTONA_RL_API_KEY").write_text("mounted-daytona")
+    expected_env["DAYTONA_RL_API_KEY"] = "mounted-daytona"
     monkeypatch.setenv("HF_TOKEN", "test-hf-token")
-    monkeypatch.setenv("WANDB_API_KEY", "test-wandb-key")
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
     if missing_name is not None:
         monkeypatch.delenv(missing_name)
     monkeypatch.setenv("UNRELATED_SECRET", "must-not-forward")
@@ -251,7 +255,7 @@ def test_rl_launch_requires_and_forwards_credentials_before_submission(
     @click.command()
     @rl_build_options
     def main() -> list[ArtifactStep[Artifact]]:
-        train = _step(dataclasses.replace(_execution(), required_env_vars=("JUDGE_KEY",)))
+        train = _step(dataclasses.replace(_execution(), required_env_vars=("WANDB_API_KEY", "JUDGE_KEY")))
         evaluate = dataclasses.replace(
             _step(dataclasses.replace(_execution(), required_env_vars=("EVAL_KEY",))),
             name="checkpoints/test-eval",
@@ -271,7 +275,7 @@ def test_rl_launch_requires_and_forwards_credentials_before_submission(
     environment = client.submit.call_args.kwargs["environment"]
     assert expected_env.items() <= (environment.env_vars | environment.secrets).items()
     assert set(environment.secrets).isdisjoint(environment.env_vars)
-    assert environment.secrets["DAYTONA_RL_API_KEY"] == "test-rl-key"
+    assert environment.secrets["WANDB_API_KEY"] == "file-only-wandb"
     assert {"HF_TOKEN", "WANDB_API_KEY", "UNRELATED_SECRET"}.isdisjoint(environment.env_vars)
 
 

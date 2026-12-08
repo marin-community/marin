@@ -88,7 +88,7 @@ class OpenAIJudge:
     def __post_init__(self) -> None:
         object.__setattr__(self, "response_transport", GenRMResponseTransport(self.response_transport))
 
-    def _resolved_api_key(self) -> str:
+    def resolved_api_key(self) -> str:
         if self.api_key_env is None:
             return self.api_key
         return require_secret(self.api_key_env)
@@ -123,7 +123,7 @@ class OpenAIJudge:
     ) -> str:
         response = _post_json_with_retry(
             url=f"{self.base_url.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {self._resolved_api_key()}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {self.resolved_api_key()}", "Content-Type": "application/json"},
             json_body=self._chat_completion_request(
                 messages,
                 max_tokens=max_tokens,
@@ -180,7 +180,7 @@ class OpenAIJudge:
 
         response = _post_json_with_retry(
             url=f"{self.base_url.rstrip('/')}/responses",
-            headers={"Authorization": f"Bearer {self._resolved_api_key()}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {self.resolved_api_key()}", "Content-Type": "application/json"},
             json_body={
                 "model": self.model,
                 "input": input_messages,
