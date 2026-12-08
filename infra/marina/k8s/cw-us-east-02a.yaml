@@ -188,7 +188,7 @@ items:
                 - marin-cw-creds
                 - --role=cw-marina
                 - --k8s-role=marina
-                - --output-file=/run/cw-creds/credentials
+                - --output-file=/run/cw-creds/.aws-credentials
               env:
                 - name: BAO_ADDR
                   value: http://openbao-active.openbao.svc.cluster.local:8200
@@ -207,7 +207,7 @@ items:
                 - marin-cw-creds
                 - --role=cw-marina
                 - --k8s-role=marina
-                - --output-file=/run/cw-creds/credentials
+                - --output-file=/run/cw-creds/.aws-credentials
                 - --refresh-interval=2400
               env:
                 - name: BAO_ADDR
@@ -302,7 +302,7 @@ items:
                 - name: EVALDASH_K8S_CRONJOB
                   value: marina/marina-evaldash
                 - name: AWS_SHARED_CREDENTIALS_FILE
-                  value: /run/cw-creds/credentials
+                  value: /run/cw-creds/.aws-credentials
                 - name: CW_S3_ENDPOINT
                   value: https://cwobject.com
                 - name: AWS_ENDPOINT_URL
@@ -391,7 +391,7 @@ items:
                 - marin-cw-creds
                 - --role=cw-marina
                 - --k8s-role=marina
-                - --output-file=/run/cw-creds/credentials
+                - --output-file=/run/cw-creds/.aws-credentials
               env:
                 - name: BAO_ADDR
                   value: http://openbao-active.openbao.svc.cluster.local:8200
@@ -409,7 +409,7 @@ items:
                 - marin-cw-creds
                 - --role=cw-marina
                 - --k8s-role=marina
-                - --output-file=/run/cw-creds/credentials
+                - --output-file=/run/cw-creds/.aws-credentials
                 - --refresh-interval=2400
               env:
                 - name: BAO_ADDR
@@ -454,7 +454,7 @@ items:
                 - name: MARINA_DATABASE_SSLROOTCERT
                   value: /etc/postgres-ca/ca.crt
                 - name: AWS_SHARED_CREDENTIALS_FILE
-                  value: /run/cw-creds/credentials
+                  value: /run/cw-creds/.aws-credentials
                 - name: CW_S3_ENDPOINT
                   value: https://cwobject.com
                 - name: AWS_ENDPOINT_URL
@@ -628,7 +628,7 @@ items:
                     - marin-cw-creds
                     - --role=cw-marina
                     - --k8s-role=marina
-                    - --output-file=/run/cw-creds/credentials
+                    - --output-file=/run/cw-creds/.aws-credentials
                   env:
                     - name: BAO_ADDR
                       value: http://openbao-active.openbao.svc.cluster.local:8200
@@ -652,7 +652,7 @@ items:
                     - name: MARINA_DATABASE_SSLROOTCERT
                       value: /etc/postgres-ca/ca.crt
                     - name: AWS_SHARED_CREDENTIALS_FILE
-                      value: /run/cw-creds/credentials
+                      value: /run/cw-creds/.aws-credentials
                     - name: CW_S3_ENDPOINT
                       value: https://cwobject.com
                     - name: AWS_ENDPOINT_URL

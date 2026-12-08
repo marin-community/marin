@@ -29,6 +29,7 @@ DEFAULT_CW_OBJECT_ENDPOINT = "https://api.coreweave.com"
 DEFAULT_CW_ORG_ID = "208261"
 DEFAULT_CW_TTL_SECONDS = 3600
 DEFAULT_K8S_AUTH_MOUNT = "kubernetes"
+AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
 _REFRESH_RETRY_DELAY = 60
 CW_OIDC_EXCHANGE_PATH = "/v1/cwobject/temporary-credentials/oidc"
 DEFAULT_OPENBAO_ADDR = "https://openbao.oa.dev"
@@ -366,19 +367,32 @@ def _format_env_exports(creds: TemporaryS3Credentials) -> str:
     return "\n".join(f"export {name}={shlex.quote(value)}" for name, value in pairs)
 
 
-def write_aws_credentials_file(creds: TemporaryS3Credentials, path: Path, *, profile: str = "default") -> None:
-    """Atomically write an AWS shared credentials INI file for *creds*."""
-    lines = [
-        f"[{profile}]",
-        f"aws_access_key_id = {creds.access_key_id}",
-        f"aws_secret_access_key = {creds.secret_access_key}",
-    ]
-    if creds.session_token is not None:
-        lines.append(f"aws_session_token = {creds.session_token}")
+def _atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(f"{path.suffix}.tmp")
-    tmp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tmp_path = path.with_name(f"{path.name}.tmp")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(content)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
     os.replace(tmp_path, path)
+
+
+def write_aws_credentials_file(creds: TemporaryS3Credentials, path: Path, *, profile: str = "default") -> Path:
+    """Atomically write a ``credential_process`` JSON payload and shared credentials file.
+
+    Writes ``.aws-credential-process.json`` beside *path* first so readers of *path*
+    never observe a dangling ``credential_process`` reference, then writes *path*
+    pointing at that JSON file with ``0600`` permissions.
+    """
+    cred_json_path = path.parent / AWS_CREDENTIAL_PROCESS_FILENAME
+    _atomic_write_text(cred_json_path, json.dumps(creds.to_credential_process_dict()) + "\n")
+    credentials_ini = f"[{profile}]\ncredential_process = cat {shlex.quote(str(cred_json_path))}\n"
+    _atomic_write_text(path, credentials_ini)
+    return cred_json_path
 
 
 def _write_and_refresh_credentials_file(
@@ -440,7 +454,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--output-file",
         type=Path,
         default=None,
-        help="Atomically write an AWS shared credentials file instead of printing to stdout.",
+        help="Atomically write a credential_process AWS credentials file and sibling JSON payload.",
     )
     parser.add_argument(
         "--refresh-interval",

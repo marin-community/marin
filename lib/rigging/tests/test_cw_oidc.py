@@ -5,6 +5,7 @@
 
 import io
 import json
+import stat
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -12,9 +13,11 @@ from dataclasses import dataclass
 from email.message import Message
 from pathlib import Path
 
+import botocore.session
 import pytest
-from botocore.credentials import SharedCredentialProvider
+from botocore.credentials import ProcessProvider
 from rigging.cw_oidc import (
+    AWS_CREDENTIAL_PROCESS_FILENAME,
     CW_OIDC_EXCHANGE_PATH,
     DEFAULT_CW_OBJECT_ENDPOINT,
     DEFAULT_CW_ORG_ID,
@@ -358,41 +361,68 @@ def test_main_outputs_valid_credential_process_json_and_env_exports(
     assert "export CW_KEY_SECRET=cli-secret" in env_output
 
 
-def test_main_replaces_aws_shared_credentials_file_via_new_inode(
+def test_main_writes_credential_process_pair_and_rotates_via_new_inode(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ):
     monkeypatch.setenv("BAO_TOKEN", "s.env-token")
     monkeypatch.delenv("BAO_ADDR", raising=False)
+    minted_responses = iter(
+        [
+            {
+                "access_key_id": "CW_FILE_V1",
+                "secret_access_key": "file-secret-v1",
+                "session_token": "file-session-v1",
+                "expiration": "2099-12-07T21:30:00Z",
+            },
+            {
+                "access_key_id": "CW_FILE_V2",
+                "secret_access_key": "file-secret-v2",
+                "session_token": "file-session-v2",
+                "expiration": "2099-12-07T22:30:00Z",
+            },
+        ]
+    )
 
     def router(req: RecordedRequest) -> tuple[int, object]:
         if req.url == f"{DEFAULT_OPENBAO_ADDR}/v1/identity/oidc/token/cw-marina":
             return 200, {"data": {"token": "marina-oidc-jwt"}}
         if req.url == f"{DEFAULT_CW_OBJECT_ENDPOINT}{CW_OIDC_EXCHANGE_PATH}":
-            return 200, {
-                "access_key_id": "CW_FILE_KEY",
-                "secret_access_key": "file-secret",
-                "session_token": "file-session-token",
-                "expiration": "2026-12-07T21:30:00Z",
-            }
+            return 200, next(minted_responses)
         raise AssertionError(f"unexpected request: {req}")
 
     _install_fake_http(monkeypatch, router)
-    output_file = tmp_path / "creds" / "credentials"
-    output_file.parent.mkdir(parents=True)
-    output_file.write_text("[default]\naws_access_key_id = OLD\naws_secret_access_key = OLD\n", encoding="utf-8")
-    original_inode = output_file.stat().st_ino
+    output_file = tmp_path / "creds" / ".aws-credentials"
+    cred_json_file = output_file.parent / AWS_CREDENTIAL_PROCESS_FILENAME
 
     assert main(["--role", "cw-marina", "--output-file", str(output_file)]) == 0
-    assert output_file.stat().st_ino != original_inode
-    loaded = SharedCredentialProvider(creds_filename=str(output_file), profile_name="default").load()
+    assert stat.S_IMODE(output_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(cred_json_file.stat().st_mode) == 0o600
+    assert f"credential_process = cat {cred_json_file}" in output_file.read_text(encoding="utf-8")
+    assert json.loads(cred_json_file.read_text(encoding="utf-8")) == {
+        "Version": 1,
+        "AccessKeyId": "CW_FILE_V1",
+        "SecretAccessKey": "file-secret-v1",
+        "Expiration": "2099-12-07T21:30:00Z",
+        "SessionToken": "file-session-v1",
+    }
+
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(output_file))
+    monkeypatch.delenv("AWS_CONFIG_FILE", raising=False)
+    session = botocore.session.Session()
+    loaded = ProcessProvider(profile_name="default", load_config=lambda: session.full_config).load()
     assert loaded is not None
     frozen = loaded.get_frozen_credentials()
     assert (frozen.access_key, frozen.secret_key, frozen.token) == (
-        "CW_FILE_KEY",
-        "file-secret",
-        "file-session-token",
+        "CW_FILE_V1",
+        "file-secret-v1",
+        "file-session-v1",
     )
+
+    original_json_inode = cred_json_file.stat().st_ino
+    assert main(["--role", "cw-marina", "--output-file", str(output_file)]) == 0
+    assert cred_json_file.stat().st_ino != original_json_inode
+    assert json.loads(cred_json_file.read_text(encoding="utf-8"))["AccessKeyId"] == "CW_FILE_V2"
 
 
 def test_main_refresh_loop_retries_promptly_after_transient_error(
@@ -423,10 +453,11 @@ def test_main_refresh_loop_retries_promptly_after_transient_error(
 
     monkeypatch.setattr("rigging.cw_oidc.mint_cw_s3_via_openbao", fake_mint)
     monkeypatch.setattr("rigging.cw_oidc.time.sleep", fake_sleep)
-    output_file = tmp_path / "credentials"
+    output_file = tmp_path / ".aws-credentials"
 
     with pytest.raises(_StopLoop):
         main(["--role", "cw-marina", "--output-file", str(output_file), "--refresh-interval", "2400"])
 
     assert sleeps == [2400, 60, 2400]
-    assert "aws_access_key_id = CW_V2" in output_file.read_text(encoding="utf-8")
+    cred_json = json.loads((tmp_path / AWS_CREDENTIAL_PROCESS_FILENAME).read_text(encoding="utf-8"))
+    assert cred_json["AccessKeyId"] == "CW_V2"
