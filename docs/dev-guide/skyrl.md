@@ -488,12 +488,11 @@ It runs an initial publication and two train/sleep/wake/publication/generation c
 After each update it exports the policy checkpoint, then compares the serving ranks'
 dense and expert tensors byte-for-byte with a fresh vLLM load of that export. Fixed-input
 prompt log-probabilities use a maximum absolute tolerance of `2e-3` for BF16 kernel-order
-variation; stale or swapped experts must still fail the exact tensor comparison. Run this
-gate on four H100s before relying on a new runtime revision for colocated training:
+variation; stale or swapped experts must still fail the exact tensor comparison. Run the qualification from a shell on the four-H100 host:
 
 ```bash
-gh workflow run marin-skyrl-nightly.yaml --ref <branch> \
-  -f grug_tests='skyrl-train/tests/gpu/test_grug_megatron.py::test_grug_megatron_four_gpu_colocated_expert_block_matches_fresh_load_after_two_updates'
+GRUG_MEGATRON_TESTS=skyrl-train/tests/gpu/test_grug_megatron.py::test_grug_megatron_four_gpu_colocated_expert_block_matches_fresh_load_after_two_updates \
+  bash vendor/skyrl/skyrl-train/ci/marin_nightly/run_grug_megatron.sh
 ```
 
 ## Train, resume, and evaluate through Marin

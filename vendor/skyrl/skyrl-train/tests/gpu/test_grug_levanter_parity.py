@@ -17,4 +17,4 @@ def test_grug_training_matches_levanter_oracle():
     if not torch.cuda.is_available():
         pytest.skip("the locked tolerances are for the H100 FP32 parity job")
 
-    run_grug_training_parity()
+    run_grug_training_parity(torch.device("cuda"))

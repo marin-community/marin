@@ -5,6 +5,12 @@ import ray
 from tests.gpu.utils import ray_init_for_tests
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        pytest.fail("SkyRL accelerator qualification must run outside GitHub Actions")
+
+
 @pytest.fixture(autouse=True)
 def clear_attention_backend_environment():
     # Megatron Core sets these when a test builds a model in-process, and a Ray cluster started

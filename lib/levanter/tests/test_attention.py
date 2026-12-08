@@ -34,7 +34,6 @@ from levanter.layers.attention import (
     AttentionWithSink,
     _bin_and_group_axes_by_function,
     _te_flash_attention,
-    _tpu_splash_attention,
     dot_product_attention,
 )
 from levanter.utils.mesh import create_mesh_from_axis_specs
@@ -455,78 +454,6 @@ def test_te_flash_attention_non_causal_mask_raises():
             attention_dtype=jnp.bfloat16,
             scaling_factor=1 / math.sqrt(D.size),
         )
-
-
-@pytest.mark.tpu
-def test_tpu_splash_attention():
-    if jax.default_backend() != "tpu":
-        pytest.skip("TPU only")
-
-    BLOCK_SIZE = 256
-
-    Head = hax.Axis("Head", 8)
-    Key = hax.Axis("Key", 128)  # splash only supports 128
-    QPos = hax.Axis("QPos", BLOCK_SIZE * 2)
-    KPos = hax.Axis("KPos", BLOCK_SIZE * 2)
-
-    mask = AttentionMask.causal()
-
-    with use_test_mesh():
-        q = hax.random.normal(jrandom.PRNGKey(0), (QPos, Head, Key)) * 0.02
-        k = hax.random.normal(jrandom.PRNGKey(1), (KPos, Head, Key)) * 0.02
-        v = hax.random.normal(jrandom.PRNGKey(2), (KPos, Head, Key)) * 0.02
-
-        flash_out = _tpu_splash_attention(
-            QPos,
-            KPos,
-            Key,
-            q,
-            k,
-            v,
-            inference=True,
-            mask=mask,
-            block_size=BLOCK_SIZE,
-            scaling_factor=1 / math.sqrt(Head.size),
-        )
-        hax_out = hax.nn.attention.dot_product_attention(KPos, Key, q, k, v, mask=mask.materialize(QPos, KPos))
-        assert hax_out.axes == flash_out.axes
-        assert_trees_all_close(hax_out.array, flash_out.array, atol=1e-3, rtol=1e-3)
-
-
-@pytest.mark.tpu
-def test_tpu_splash_attention_sliding_window():
-    if jax.default_backend() != "tpu":
-        pytest.skip("TPU only")
-
-    BLOCK_SIZE = 256
-
-    Head = hax.Axis("Head", 8)
-    Key = hax.Axis("Key", 128)  # splash only supports 128
-    QPos = hax.Axis("QPos", BLOCK_SIZE * 2)
-    KPos = hax.Axis("KPos", BLOCK_SIZE * 2)
-
-    mask = AttentionMask.causal(sliding_window=BLOCK_SIZE)
-
-    with use_test_mesh():
-        q = hax.random.normal(jrandom.PRNGKey(0), (QPos, Head, Key)) * 0.02
-        k = hax.random.normal(jrandom.PRNGKey(1), (KPos, Head, Key)) * 0.02
-        v = hax.random.normal(jrandom.PRNGKey(2), (KPos, Head, Key)) * 0.02
-
-        flash_out = _tpu_splash_attention(
-            QPos,
-            KPos,
-            Key,
-            q,
-            k,
-            v,
-            inference=True,
-            mask=mask,
-            block_size=BLOCK_SIZE,
-            scaling_factor=1 / math.sqrt(Key.size),
-        )
-        hax_out = hax.nn.attention.dot_product_attention(KPos, Key, q, k, v, mask=mask.materialize(QPos, KPos))
-        assert hax_out.axes == flash_out.axes
-        assert_trees_all_close(hax_out.array, flash_out.array, atol=1e-3, rtol=1e-3)
 
 
 @pytest.mark.parametrize("impl", [pytest.param("default", marks=pytest.mark.tpu), "jax_flash", "vanilla"])

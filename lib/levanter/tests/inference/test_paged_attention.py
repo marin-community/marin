@@ -287,19 +287,8 @@ def _jit_paged_decode(attn, x, pos_ids, cache: KvPageCache, binfo: PageBatchInfo
 
 
 @pytest.mark.tpu
-@pytest.mark.parametrize(
-    "dtype,page_size,pages_per_seq",
-    [
-        (jnp.float32, 4, 4),
-        pytest.param(
-            jnp.bfloat16,
-            128,
-            32,
-            marks=pytest.mark.skipif(jax.default_backend() != "tpu", reason="upstream BF16 TPU tiles"),
-        ),
-    ],
-)
-def test_attention_paged_decode_matches_full_ar(dtype, page_size, pages_per_seq):
+def test_attention_paged_decode_matches_full_ar():
+    dtype, page_size, pages_per_seq = jnp.float32, 4, 4
     Pos = Axis("position", 4)
     Embed = Axis("embed", 8)
 

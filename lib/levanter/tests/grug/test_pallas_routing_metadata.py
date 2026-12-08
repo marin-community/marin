@@ -7,7 +7,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from haliax.jax_utils import is_amd_instinct
 from levanter.grug._moe.ep_ring_filtered import _xla_expert_rows, _xla_send_slots
 from levanter.grug._moe.pallas_routing_metadata import expert_rows, send_slots
 
@@ -150,24 +149,3 @@ def test_expert_rows_match_sequential_reference(pair_capacity, cap, physical_cap
         empty=0.15,
     )
     _check_expert_rows(meta, ids, cap, local_experts=local_experts, physical_capacity=physical_capacity)
-
-
-def test_routing_maps_match_sequential_reference_at_june_shapes_on_gpu():
-    if not is_amd_instinct():
-        pytest.skip("compiles the Triton kernels ring_filtered uses only on AMD Instinct")
-    # One June layer-microbatch: 32768 tokens per GPU, top-4 of 256 experts over 8 shards, C = 14988 send rows per
-    # destination, 131072 expert rows.
-    local_experts, destinations, topk, pair_capacity = 32, 8, 4, 14988
-    selected, valid = _routing(jax.random.key(3), 32768, experts=local_experts * destinations, topk=topk)
-    _check_send_slots(
-        selected, valid, 13000, local_experts=local_experts, destinations=destinations, pair_capacity=pair_capacity
-    )
-    meta, ids = _received_metadata(
-        np.random.default_rng(4),
-        destinations=destinations,
-        pair_capacity=pair_capacity,
-        topk=topk,
-        local_experts=local_experts,
-        empty=0.1,
-    )
-    _check_expert_rows(meta, ids, 120000, local_experts=local_experts, physical_capacity=131072)

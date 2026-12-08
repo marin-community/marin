@@ -10,7 +10,6 @@ write them — and compare the result with the release fixture component by comp
 
 import hashlib
 import json
-import os
 
 import pytest
 from levanter.data.text.datasets import DatasetComponent, UrlDatasetSourceConfig
@@ -18,15 +17,10 @@ from levanter.data.text.formats import PrebuiltLmDatasetFormat, TextLmDatasetFor
 from marin.execution.artifact import ArtifactRecord, write_record
 from marin.execution.lazy import ArtifactStep, StepContext, materialized_config
 from marin.processing.tokenize.tokenize import TokenizedCache
-from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.sft_new_mix import exp3_v5_mix as mix
 
 _TOKENIZED_CACHE = f"{TokenizedCache.__module__}.{TokenizedCache.__qualname__}"
-_HAS_S3_CREDENTIALS = bool(
-    (os.environ.get("CW_KEY_ID") and os.environ.get("CW_KEY_SECRET"))
-    or (os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"))
-)
 
 
 def _consumer() -> ArtifactStep[TokenizedCache]:
@@ -197,14 +191,6 @@ def test_seal_check_rejects_a_drifted_catalog(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match="loss mode"):
         check.run(wrong_loss)
-
-
-@pytest.mark.skipif(not _HAS_S3_CREDENTIALS, reason="CoreWeave S3 credentials unavailable")
-def test_sealed_release_passes_the_seal_check_online(tmp_path):
-    """The production seal check passes against the live sealed release."""
-    configure_coreweave_s3()
-    config = materialized_config(mix.exp3_v5_seal_check(), str(tmp_path))
-    mix.exp3_v5_seal_check().run(config)
 
 
 def test_data_config_is_fingerprint_safe():

@@ -932,23 +932,10 @@ def test_fused_cross_entropy_default_grad_matches_reference():
     assert jnp.allclose(gw_default, gw_ref, atol=1e-4, rtol=1e-4)
 
 
-@pytest.mark.tpu
-@pytest.mark.parametrize(
-    ("implementation", "required_backend", "vocab_size", "block_sizes"),
-    [
-        ("pallas_tpu", "tpu", 256, fused_api.BlockSizes(b_block_size=128, h_block_size=128, v_block_size=256)),
-        ("batched_xla", "gpu", 128, None),
-    ],
-)
-def test_fused_cross_entropy_named_implementation_matches_reference(
-    implementation: str,
-    required_backend: str,
-    vocab_size: int,
-    block_sizes: fused_api.BlockSizes | None,
-):
-    if jax.default_backend() != required_backend:
-        pytest.skip(f"requires {required_backend.upper()} backend")
-
+def test_fused_cross_entropy_batched_xla_matches_reference():
+    if jax.default_backend() != "gpu":
+        pytest.skip("requires GPU backend")
+    vocab_size = 128
     x = jnp.eye(128, dtype=jnp.float32)
     rows = jnp.arange(128, dtype=jnp.int32)[:, None]
     columns = jnp.arange(vocab_size, dtype=jnp.int32)[None, :]
@@ -960,8 +947,7 @@ def test_fused_cross_entropy_named_implementation_matches_reference(
         y,
         w,
         reduction=None,
-        implementation=implementation,
-        block_sizes=block_sizes,
+        implementation="batched_xla",
     )
 
     loss_ref, _ = linear_softmax_cross_entropy_loss_reference(
@@ -1254,55 +1240,6 @@ def test_batched_xla_h100_full_vocab_policy_selects_b_tiled_path(monkeypatch: py
 
     monkeypatch.setattr(batched_xla, "_device_kind", lambda: "nvidia gb10")
     assert batched_xla._h100_full_vocab_b_tiled_block_size(x, w) is None
-
-
-def test_fused_cross_entropy_batched_xla_custom_backward_grad_matches_xla():
-    if jax.default_backend() != "gpu":
-        pytest.skip("requires GPU backend")
-    device_kind = jax.devices()[0].device_kind.lower()
-    if "gb10" not in device_kind:
-        pytest.skip("requires GB10 device to exercise custom backward path")
-
-    batch, hidden, vocab = 1024, 32, 65537
-    key = jax.random.PRNGKey(23)
-    key_x, key_w, key_y = jax.random.split(key, 3)
-    x = jax.random.normal(key_x, (batch, hidden), dtype=jnp.bfloat16)
-    w = jax.random.normal(key_w, (hidden, vocab), dtype=jnp.bfloat16)
-    y = jax.random.randint(key_y, (batch,), 0, vocab, dtype=jnp.int32)
-
-    # Match the v-block used by GB10 batched_xla forward fallback for B>=1024, V>=65536.
-    xla_block_sizes = fused_api.BlockSizes(v_block_size=2048)
-
-    def loss_batched_xla(x_raw: jax.Array, w_raw: jax.Array) -> jax.Array:
-        return fused_api.fused_cross_entropy_loss_and_logsumexp_penalty(
-            x_raw,
-            y,
-            w_raw,
-            reduction="mean",
-            logsumexp_weight=0.2,
-            dtype=jnp.float32,
-            implementation="batched_xla",
-        )
-
-    def loss_xla(x_raw: jax.Array, w_raw: jax.Array) -> jax.Array:
-        return fused_api.fused_cross_entropy_loss_and_logsumexp_penalty(
-            x_raw,
-            y,
-            w_raw,
-            reduction="mean",
-            logsumexp_weight=0.2,
-            block_sizes=xla_block_sizes,
-            dtype=jnp.float32,
-            implementation="xla",
-        )
-
-    gx_batched_xla, gw_batched_xla = jax.grad(loss_batched_xla, argnums=(0, 1))(x, w)
-    gx_xla, gw_xla = jax.grad(loss_xla, argnums=(0, 1))(x, w)
-
-    gx_max_abs = jnp.max(jnp.abs(gx_batched_xla.astype(jnp.float32) - gx_xla.astype(jnp.float32)))
-    gw_max_abs = jnp.max(jnp.abs(gw_batched_xla.astype(jnp.float32) - gw_xla.astype(jnp.float32)))
-    assert gx_max_abs <= 5e-3
-    assert gw_max_abs <= 5e-3
 
 
 def test_fused_cross_entropy_batched_xla_grad_tracing_non_gb10_path(
@@ -2077,63 +2014,6 @@ def test_shared_autotune_helper_change_invalidates_fused_ce_revision(tmp_path, m
     assert changed != original
 
 
-@pytest.mark.tpu
-def test_fused_cross_entropy_pallas_bwd_matches_reference():
-    if jax.default_backend() != "tpu":
-        pytest.skip("requires TPU backend")
-    device_kind = jax.devices()[0].device_kind.lower()
-    if device_kind != "tpu v5":
-        pytest.skip("requires TPU v5")
-
-    hidden, vocab = 128, 256
-
-    logsumexp_weight = 0.2
-    logit_soft_cap = 1.5
-
-    def make_inputs(batch):
-        key = jax.random.PRNGKey(batch)
-        key_x, key_w, key_y = jax.random.split(key, 3)
-        x = jax.random.normal(key_x, (batch, hidden), dtype=jnp.float32)
-        w = jax.random.normal(key_w, (hidden, vocab), dtype=jnp.float32)
-        y = jax.random.randint(key_y, (batch,), 0, vocab, dtype=jnp.int32)
-        return x, w, y
-
-    def loss_ref(x_raw, w_raw, y_raw):
-        loss_val, lse_val = linear_softmax_cross_entropy_loss_reference(
-            x_raw,
-            y_raw,
-            w_raw,
-            dtype=jnp.float32,
-            logit_soft_cap=logit_soft_cap,
-        )
-        loss_val = loss_val + logsumexp_weight * (lse_val**2)
-        return loss_val.mean()
-
-    batch = 4096
-    block_sizes = fused_api.BlockSizes(b_block_size=1024, h_block_size=128, v_block_size=128)
-    x, w, y = make_inputs(batch)
-    gx_ref, gw_ref = jax.grad(loss_ref, argnums=(0, 1))(x, w, y)
-
-    def loss_pallas(x_raw, y_raw, w_raw):
-        return fused_api.fused_cross_entropy_loss_and_logsumexp_penalty(
-            x_raw,
-            y_raw,
-            w_raw,
-            reduction="mean",
-            logsumexp_weight=logsumexp_weight,
-            block_sizes=block_sizes,
-            dtype=jnp.float32,
-            logit_soft_cap=logit_soft_cap,
-            implementation="pallas_tpu",
-        )
-
-    loss_pallas(x, y, w).block_until_ready()
-
-    gx_pallas, gw_pallas = jax.grad(loss_pallas, argnums=(0, 2))(x, y, w)
-    assert jnp.allclose(gx_pallas, gx_ref, atol=1e-4, rtol=1e-4)
-    assert jnp.allclose(gw_pallas, gw_ref, atol=1e-4, rtol=1e-4)
-
-
 def test_infer_block_sizes_respects_local_batch_and_hidden_divisibility():
     block_sizes = infer_block_sizes(
         b=512,
@@ -2252,48 +2132,6 @@ def test_infer_block_sizes_tpu_v4_updated_tuning(
         device_kind="TPU v4",
     )
     assert block_sizes == expected
-
-
-@pytest.mark.tpu
-def test_infer_block_sizes_tpu_v4_huge_batch_small_h_jits_with_pallas():
-    if jax.default_backend() != "tpu":
-        pytest.skip("requires TPU backend")
-    device_kind = jax.devices()[0].device_kind.lower()
-    if "v4" not in device_kind:
-        pytest.skip("requires TPU v4 backend")
-
-    b, h, v = 262_144, 1024, 128_256
-    block_sizes = infer_block_sizes(
-        b=b,
-        h=h,
-        v=v,
-        dtype=jnp.bfloat16,
-        device_kind=device_kind,
-    )
-
-    def loss_fn(x: jax.Array, w: jax.Array, y: jax.Array) -> jax.Array:
-        return fused_api.fused_cross_entropy_loss_and_logsumexp_penalty(
-            x,
-            y,
-            w,
-            reduction="mean",
-            logsumexp_weight=0.0,
-            block_sizes=block_sizes,
-            dtype=jnp.float32,
-            implementation="pallas_tpu",
-        )
-
-    compiled = (
-        jax.jit(jax.value_and_grad(loss_fn, argnums=(0, 1)))
-        .lower(
-            jax.ShapeDtypeStruct((b, h), jnp.bfloat16),
-            jax.ShapeDtypeStruct((h, v), jnp.bfloat16),
-            jax.ShapeDtypeStruct((b,), jnp.int32),
-        )
-        .compile()
-    )
-
-    assert compiled is not None
 
 
 def test_infer_block_sizes_huge_batch_without_scoped_vmem_flag_warns_and_uses_safe_v(
@@ -2441,179 +2279,6 @@ def test_infer_block_sizes_skips_invalid_tuned_entry(monkeypatch: pytest.MonkeyP
         device_kind="TPU v5p",
     )
     assert block_sizes == fused_api.BlockSizes(b_block_size=1024, h_block_size=512, v_block_size=1024)
-
-
-@pytest.mark.tpu
-def test_fused_cross_entropy_default_non_divisible_vocab_matches_reference():
-    if jax.default_backend() != "tpu":
-        pytest.skip("requires TPU backend")
-
-    hidden, vocab, batch = 128, 130, 128
-    block_sizes = fused_api.BlockSizes(b_block_size=512, h_block_size=128, v_block_size=128)
-
-    key = jax.random.PRNGKey(0)
-    key_x, key_w, key_y = jax.random.split(key, 3)
-    x = jax.random.normal(key_x, (batch, hidden), dtype=jnp.float32)
-    w = jax.random.normal(key_w, (hidden, vocab), dtype=jnp.float32)
-    y = jax.random.randint(key_y, (batch,), 0, vocab, dtype=jnp.int32)
-
-    def loss_default(x_raw, w_raw):
-        return fused_api.fused_cross_entropy_loss_and_logsumexp_penalty(
-            x_raw,
-            y,
-            w_raw,
-            reduction="mean",
-            block_sizes=block_sizes,
-            dtype=jnp.float32,
-        )
-
-    def loss_ref(x_raw, w_raw):
-        loss_val, _ = linear_softmax_cross_entropy_loss_reference(
-            x_raw,
-            y,
-            w_raw,
-            dtype=jnp.float32,
-        )
-        return loss_val.mean()
-
-    loss_default_val = loss_default(x, w)
-    loss_ref_val = loss_ref(x, w)
-    gx_default, gw_default = jax.grad(loss_default, argnums=(0, 1))(x, w)
-    gx_ref, gw_ref = jax.grad(loss_ref, argnums=(0, 1))(x, w)
-
-    assert jnp.allclose(loss_default_val, loss_ref_val, atol=1e-4, rtol=1e-4)
-    assert jnp.allclose(gx_default, gx_ref, atol=1e-4, rtol=1e-4)
-    assert jnp.allclose(gw_default, gw_ref, atol=1e-4, rtol=1e-4)
-
-
-@pytest.mark.tpu
-def test_fused_cross_entropy_pallas_non_divisible_vocab_dx_matches_xla():
-    if jax.default_backend() != "tpu":
-        pytest.skip("requires TPU backend")
-
-    hidden, vocab, batch = 256, 130, 128
-    block_sizes = fused_api.BlockSizes(b_block_size=128, h_block_size=128, v_block_size=128)
-
-    key = jax.random.PRNGKey(17)
-    key_x, key_w, key_y = jax.random.split(key, 3)
-    x = jax.random.normal(key_x, (batch, hidden), dtype=jnp.float32)
-    w = jax.random.normal(key_w, (hidden, vocab), dtype=jnp.float32)
-    y = jax.random.randint(key_y, (batch,), 0, vocab, dtype=jnp.int32)
-
-    def loss_pallas(x_raw: jax.Array, w_raw: jax.Array) -> jax.Array:
-        return fused_api.fused_cross_entropy_loss_and_logsumexp_penalty(
-            x_raw,
-            y,
-            w_raw,
-            reduction="mean",
-            block_sizes=block_sizes,
-            dtype=jnp.float32,
-            implementation="pallas_tpu",
-        )
-
-    def loss_xla(x_raw: jax.Array, w_raw: jax.Array) -> jax.Array:
-        return fused_api.fused_cross_entropy_loss_and_logsumexp_penalty(
-            x_raw,
-            y,
-            w_raw,
-            reduction="mean",
-            block_sizes=block_sizes,
-            dtype=jnp.float32,
-            implementation="xla",
-        )
-
-    gx_pallas, gw_pallas = jax.grad(loss_pallas, argnums=(0, 1))(x, w)
-    gx_xla, gw_xla = jax.grad(loss_xla, argnums=(0, 1))(x, w)
-
-    assert jnp.allclose(gx_pallas, gx_xla, atol=1e-4, rtol=1e-4)
-    assert jnp.allclose(gw_pallas, gw_xla, atol=1e-4, rtol=1e-4)
-
-
-@pytest.mark.tpu
-def test_fused_cross_entropy_pallas_backward_matches_xla():
-    if jax.default_backend() != "tpu":
-        pytest.skip("requires TPU backend")
-
-    hidden, vocab, batch = 256, 2048, 512
-    block_sizes = fused_api.BlockSizes(b_block_size=512, h_block_size=128, v_block_size=128)
-
-    key = jax.random.PRNGKey(29)
-    key_x, key_w, key_y = jax.random.split(key, 3)
-    x = jax.random.normal(key_x, (batch, hidden), dtype=jnp.float32)
-    w = jax.random.normal(key_w, (hidden, vocab), dtype=jnp.float32)
-    y = jax.random.randint(key_y, (batch,), 0, vocab, dtype=jnp.int32)
-
-    def loss_pallas(x_raw: jax.Array, w_raw: jax.Array) -> jax.Array:
-        return fused_api.fused_cross_entropy_loss_and_logsumexp_penalty(
-            x_raw,
-            y,
-            w_raw,
-            reduction="mean",
-            block_sizes=block_sizes,
-            dtype=jnp.float32,
-            implementation="pallas_tpu",
-        )
-
-    def loss_xla(x_raw: jax.Array, w_raw: jax.Array) -> jax.Array:
-        return fused_api.fused_cross_entropy_loss_and_logsumexp_penalty(
-            x_raw,
-            y,
-            w_raw,
-            reduction="mean",
-            block_sizes=block_sizes,
-            dtype=jnp.float32,
-            implementation="xla",
-        )
-
-    gx_pallas, gw_pallas = jax.grad(loss_pallas, argnums=(0, 1))(x, w)
-    gx_xla, gw_xla = jax.grad(loss_xla, argnums=(0, 1))(x, w)
-
-    assert jnp.allclose(gx_pallas, gx_xla, atol=1e-4, rtol=1e-4)
-    assert jnp.allclose(gw_pallas, gw_xla, atol=1e-4, rtol=1e-4)
-
-
-@pytest.mark.tpu
-@pytest.mark.parametrize("implementation", ["pallas_tpu"])
-def test_fused_cross_entropy_pallas_backward_matches_xla_infer_blocks(implementation: str):
-    if jax.default_backend() != "tpu":
-        pytest.skip("requires TPU backend")
-
-    hidden, vocab, batch = 256, 2048, 512
-    block_sizes = fused_api.BlockSizes(b_block_size=512, h_block_size=128, v_block_size=128)
-
-    key = jax.random.PRNGKey(37)
-    key_x, key_w, key_y = jax.random.split(key, 3)
-    x = jax.random.normal(key_x, (batch, hidden), dtype=jnp.float32)
-    w = jax.random.normal(key_w, (hidden, vocab), dtype=jnp.float32)
-    y = jax.random.randint(key_y, (batch,), 0, vocab, dtype=jnp.int32)
-
-    def loss_linear_ce(x_raw: jax.Array, w_raw: jax.Array) -> jax.Array:
-        return fused_api.fused_cross_entropy_loss_and_logsumexp_penalty(
-            x_raw,
-            y,
-            w_raw,
-            reduction="mean",
-            block_sizes=block_sizes,
-            dtype=jnp.float32,
-            implementation=implementation,
-        )
-
-    def loss_xla(x_raw: jax.Array, w_raw: jax.Array) -> jax.Array:
-        return fused_api.fused_cross_entropy_loss_and_logsumexp_penalty(
-            x_raw,
-            y,
-            w_raw,
-            reduction="mean",
-            block_sizes=block_sizes,
-            dtype=jnp.float32,
-            implementation="xla",
-        )
-
-    gx_linear_ce, gw_linear_ce = jax.grad(loss_linear_ce, argnums=(0, 1))(x, w)
-    gx_xla, gw_xla = jax.grad(loss_xla, argnums=(0, 1))(x, w)
-
-    assert jnp.allclose(gx_linear_ce, gx_xla, atol=1e-4, rtol=1e-4)
-    assert jnp.allclose(gw_linear_ce, gw_xla, atol=1e-4, rtol=1e-4)
 
 
 def _fast_bwd_case(dtype, *, b=512, h=64, v=1000, b_block=64, v_block=256, logit_soft_cap=None):

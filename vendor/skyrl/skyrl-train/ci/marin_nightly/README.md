@@ -1,6 +1,6 @@
 # Nightly end-to-end gates
 
-The nightly runs synchronous OPD, Grug Megatron training and the asynchronous
+The hardware qualification scripts run synchronous OPD, Grug Megatron training and the asynchronous
 CatCount learning canary on H100s. Colocated synchronous RL is not a production
 mode; CatCount covers learning. All policy updates use Megatron and the frozen
 root environment.
@@ -100,7 +100,7 @@ python3 skyrl-train/ci/marin_nightly/gate.py \
     --wall-clock-seconds 900
 ```
 
-The Grug lane runs `tests/gpu/test_grug_megatron.py`, the Levanter parity oracle
-and the two-GPU CP2
+Operators run `run_grug_megatron.sh` on a provisioned GPU host outside GitHub Actions.
+It runs `tests/gpu/test_grug_megatron.py`, the Levanter parity oracle, and the two-GPU CP2
 FlashAttention forward/backward smoke with the frozen Megatron runtime closure;
 see [SkyRL CI checks](../../../../../docs/dev-guide/skyrl.md#ci-checks) for the Grug tests.

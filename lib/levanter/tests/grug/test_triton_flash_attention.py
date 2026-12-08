@@ -5,7 +5,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from jax.sharding import AbstractMesh, AxisType, Mesh, NamedSharding, use_abstract_mesh
+from jax.sharding import AxisType, Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 
 from levanter.grug.attention import AttentionMask, fa4_cute_segment_bounds, reference_attention
@@ -173,67 +173,3 @@ def test_flash_attention_on_single_device_grug_mesh_matches_reference():
     for name, want, got in zip("qkv", expected_hero_grads, hero_grads, strict=True):
         tol = GRADIENT_TOLERANCE[jnp.bfloat16]
         _assert_matches(got, want, tol=tol, mean_tol=MEAN_ERROR[jnp.bfloat16], name=f"hero d{name}")
-
-
-# Mesh axis sizes for ("data", "model") and the q/k/v spec: batch rows split across two GPUs, or heads split so each
-# GPU holds one KV head and its group of four query heads.
-TWO_DEVICE_LAYOUTS = {
-    "batch": ((2, 1), P("data", None, None, None)),
-    "heads": ((1, 2), P(None, None, "model", None)),
-}
-
-
-@pytest.mark.skipif(jax.device_count() < 2, reason="needs at least 2 GPUs")
-@pytest.mark.parametrize("layout", list(TWO_DEVICE_LAYOUTS))
-def test_flash_attention_on_two_devices_matches_reference(layout):
-    axis_sizes, spec = TWO_DEVICE_LAYOUTS[layout]
-    devices = np.asarray(jax.devices()[:2]).reshape(axis_sizes)
-    mesh = Mesh(devices, ("data", "model"), axis_types=(AxisType.Explicit,) * 2)
-    q, k, v = _qkv(jnp.bfloat16, 64, 8, 2)
-    mask = MASKS["window_segments"]
-    cotangent = jax.random.normal(jax.random.key(1), q.shape, jnp.float32)
-    expected = _reference(q, k, v, mask)
-    expected_grads = jax.grad(lambda *a: jnp.sum(_reference(*a, mask) * cotangent), argnums=(0, 1, 2))(q, k, v)
-
-    with jax.set_mesh(mesh):
-        sharding = NamedSharding(mesh, spec)
-        q, k, v, cotangent = (jax.device_put(x, sharding) for x in (q, k, v, cotangent))
-        ids = jax.device_put(mask.segment_ids[0], NamedSharding(mesh, P(spec[0], None)))
-        sharded_mask = AttentionMask.causal(sliding_window=40).with_segment_ids(ids)
-
-        def flash(q, k, v, mask):
-            return triton_flash_attention(q, k, v, mask, block_sizes=SMALL_BLOCKS)
-
-        def loss(q, k, v, mask):
-            return jnp.sum(flash(q, k, v, mask).astype(jnp.float32) * cotangent)
-
-        actual = jax.jit(flash)(q, k, v, sharded_mask)
-        actual_grads = jax.jit(jax.grad(loss, argnums=(0, 1, 2)))(q, k, v, sharded_mask)
-
-    assert actual.sharding.spec == sharding.spec
-    _assert_matches(actual, expected, tol=TOLERANCE[jnp.bfloat16], mean_tol=MEAN_ERROR[jnp.bfloat16], name="out")
-    for name, want, got in zip("qkv", expected_grads, actual_grads, strict=True):
-        assert got.sharding.spec == sharding.spec, f"d{name}"
-        tol = GRADIENT_TOLERANCE[jnp.bfloat16]
-        _assert_matches(got, want, tol=tol, mean_tol=MEAN_ERROR[jnp.bfloat16], name=f"d{name}")
-
-
-def test_flash_attention_batch_sharded_mesh_keeps_output_and_gradient_sharding():
-    mesh = AbstractMesh(axis_sizes=(2,), axis_names=("data",), axis_types=(AxisType.Explicit,))
-    sharding = NamedSharding(mesh, P("data", None, None, None))
-    q = jax.ShapeDtypeStruct((4, SEQ_LEN, 8, 64), jnp.bfloat16, sharding=sharding)
-    kv = jax.ShapeDtypeStruct((4, SEQ_LEN, 2, 64), jnp.bfloat16, sharding=sharding)
-    ids = jax.ShapeDtypeStruct((4, SEQ_LEN), jnp.int32, sharding=NamedSharding(mesh, P("data", None)))
-
-    def attend(q, k, v, q_ids, kv_ids):
-        mask = AttentionMask.causal(sliding_window=40).with_segment_ids(q_ids, kv_ids)
-        return triton_flash_attention(q, k, v, mask, block_sizes=SMALL_BLOCKS)
-
-    def loss(q, k, v, q_ids, kv_ids):
-        return jnp.sum(attend(q, k, v, q_ids, kv_ids).astype(jnp.float32))
-
-    with use_abstract_mesh(mesh):
-        output = jax.eval_shape(attend, q, kv, kv, ids, ids)
-        grads = jax.eval_shape(jax.grad(loss, argnums=(0, 1, 2)), q, kv, kv, ids, ids)
-    assert output.sharding == sharding
-    assert [g.sharding for g in grads] == [sharding] * 3

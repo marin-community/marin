@@ -233,7 +233,7 @@ def test_grugmoe_real_checkpoint_e2e_static_preconditions() -> None:
 
 @skip_if_no_tpu
 @pytest.mark.slow
-@pytest.mark.data_integration
+@pytest.mark.manual
 def test_grugmoe_real_checkpoint_vllm_output(
     e2e_paths: backend.E2EPaths,
     export_result: dict[str, Any],
@@ -247,7 +247,7 @@ def test_grugmoe_real_checkpoint_vllm_output(
 
 @skip_if_no_tpu
 @pytest.mark.slow
-@pytest.mark.data_integration
+@pytest.mark.manual
 def test_grugmoe_real_checkpoint_levanter_output(
     e2e_paths: backend.E2EPaths,
     levanter_result: dict[str, Any],

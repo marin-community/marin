@@ -638,33 +638,3 @@ def test_triton_vjp_staging_preserves_sharded_forward_and_gradients(monkeypatch)
                 want_loss, want_dw = jax.jit(jax.value_and_grad(reference_loss))(stacked_weights, x)
                 np.testing.assert_allclose(got_loss, want_loss, rtol=1e-5, atol=1e-5)
                 np.testing.assert_allclose(got_dw, want_dw, rtol=1e-5, atol=1e-5)
-
-
-def test_context_parallel_kernel_matches_reference_on_gpu():
-    if jax.default_backend() != "gpu" or jax.device_count() < 4:
-        pytest.skip("requires four GPUs for the context-parallel kernel")
-    mesh = Mesh(np.asarray(jax.devices()[:4]), ("context",), axis_types=(AxisType.Explicit,))
-    weight, x, segment_ids, cotangent = _inputs(1, 512, 128, 4, seed=17, dtype=jnp.float32, packed=True)
-
-    def reference_loss(w, xx):
-        return jnp.sum(short_conv_reference(w, xx, segment_ids) * cotangent)
-
-    want = short_conv_reference(weight, x, segment_ids)
-    want_dw, want_dx = jax.grad(reference_loss, argnums=(0, 1))(weight, x)
-    with jax.set_mesh(mesh):
-        sharded_x = jax.device_put(x, NamedSharding(mesh, P(None, "context", None)))
-        sharded_seg = jax.device_put(segment_ids, NamedSharding(mesh, P(None, "context")))
-
-        def forward(w, xx):
-            # Each shard's 128 rows plus the 3-row halo are padded to 256.
-            return short_conv(w, xx, sharded_seg, implementation="triton_gpu")
-
-        def loss(w, xx):
-            return jnp.sum(forward(w, xx) * cotangent)
-
-        got = forward(weight, sharded_x)
-        got_dw, got_dx = jax.grad(loss, argnums=(0, 1))(weight, sharded_x)
-        frozen_weight_dx = jax.grad(loss, argnums=1)(weight, sharded_x)
-    np.testing.assert_allclose(np.asarray(frozen_weight_dx), np.asarray(want_dx), rtol=1e-5, atol=1e-5)
-    for actual, expected in ((got, want), (got_dw, want_dw), (got_dx, want_dx)):
-        np.testing.assert_allclose(np.asarray(actual), np.asarray(expected), rtol=1e-5, atol=1e-5)

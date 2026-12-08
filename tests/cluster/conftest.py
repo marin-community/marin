@@ -23,6 +23,7 @@ reach the cluster the fixtures skip rather than error:
 
 import contextlib
 import dataclasses
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -85,6 +86,8 @@ def open_cluster_client(cluster_name: str) -> Iterator[IrisClient]:
     Resolves the cluster config and credentials, verifies a credential is available (see the
     module docstring), then yields a connected client bundling ``MARIN_ROOT`` as the job workspace.
     """
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        pytest.fail("Standing-cluster qualification must run outside GitHub Actions")
     info = get_job_info()
     if info is not None and cluster_name == MARIN_TPU_CLUSTER:
         # Nested pytest must act as its task owner, not the worker's IAP identity.
