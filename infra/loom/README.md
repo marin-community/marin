@@ -326,6 +326,10 @@ lint label can request lint at a head that has no existing lint run.
 Review profiles expose the Loom channel MCP group for reporting results.
 `github.pull_request_token_profiles` limits their GitHub App tokens to
 repository contents read and pull request write permissions in Marin.
+`pr-holistic-review` uses that write permission only to maintain its overview
+comment, optional follow-up comment, and its own `REQUEST_CHANGES` review (and
+subsequent dismissal once resolved, never `APPROVE`) when a PR's verdict
+crosses the rework bar.
 
 When retiring an automation profile, stop its launchers and let active
 sessions finish before rolling out the removal. Update any consuming stack

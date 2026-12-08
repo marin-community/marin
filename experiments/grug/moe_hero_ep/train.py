@@ -64,6 +64,8 @@ from levanter.utils.flop_utils import lm_flops_per_token
 from levanter.utils.jax_utils import parameter_count
 from levanter.utils.logging import LoadingTimeTrackerIterator
 from levanter.utils.mesh import MeshConfig
+from rigging.filesystem.storage_path import StoragePath
+from rigging.timing import Duration
 
 from experiments.grug.checkpointing import (
     checkpoint_stores_master,
@@ -88,6 +90,9 @@ from experiments.grug.sharding_dump import dump_grug_state_sharding_run_artifact
 # `.agents/skills/change-grug/`.
 
 logger = logging.getLogger(__name__)
+
+HERO_TERMINATION_GRACE_SECONDS = 600
+
 
 HERO_EP_RUNTIME_ENV = {
     "LD_PRELOAD": "libjemalloc.so.2",
@@ -481,6 +486,8 @@ class GrugRunConfig:
     # GPU processes per task: > 1 runs one JAX process per GPU (multi-controller)
     # via the iris.jax.multigpu_main supervisor instead of one process per node.
     processes_per_task: int = 1
+    # Launchers omit the dispatch grace from recipe fingerprints.
+    termination_grace_seconds: int | None = field(default=None, metadata={"fingerprint_omit_value": None})
     # Retry budgets for the training job. The two are separate gates and the job fails when either
     # one trips, thus raise them together. The defaults make a failure terminal, which is what a run
     # that cannot resume wants: a retry would repeat it from step 0. Only a run that both saves and
@@ -1513,6 +1520,13 @@ def _count_expert_leaves(tree, num_experts: int) -> int:
     )
 
 
+def _has_recoverable_temporary_root(trainer: TrainerConfig, run_id: str) -> bool:
+    root = trainer.checkpointer.expanded_temporary_path(run_id)
+    if trainer.load_checkpoint is False or root is None:
+        return False
+    return StoragePath(root) in {StoragePath(search_path) for search_path in trainer.checkpoint_search_paths(run_id)}
+
+
 def _final_checkpoint_committed(checkpointer: Checkpointer, step: int) -> bool:
     """Whether a complete permanent checkpoint of ``step`` exists under the checkpointer's permanent root."""
     # Every process must take the same branch around the collective save, so process 0 decides for all.
@@ -1590,6 +1604,9 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         if config.trainer.save_checkpoints
         else None
     )
+    recovery_enabled = checkpointer is not None and _has_recoverable_temporary_root(trainer, run_id)
+    if checkpointer is not None and not recovery_enabled and jax.process_index() == 0:
+        logger.info("Preemption recovery requires checkpoint loading and a rolling root in the resume search paths.")
     dashboard = (
         TrainingDashboard(config, checkpointer.request_checkpoint, run_id) if checkpointer is not None else nullcontext()
     )
@@ -1846,8 +1863,9 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     if watch_stats is not None:
                         levanter.tracker.log(watch_stats, step=step)
 
+                preempted = preemption.should_stop(current_step)
                 checkpoint_start = time.perf_counter()
-                if checkpointer is not None:
+                if checkpointer is not None and not preempted:
                     with callbacks.progress_event_scope(
                         state_callbacks.emit_event,
                         callbacks.ProgressEvent.CHECKPOINT_STARTED,
@@ -1864,7 +1882,6 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     step=step,
                 )
 
-                preempted = preemption.should_stop(int(state.step))
                 if preempted:
                     break
         except BaseException:
@@ -1873,7 +1890,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
             )
             raise
         else:
-            # The final checkpoint comes before the forced hooks, whose evals can fail, so a failure there cannot
+            # On normal completion, save before the forced hooks so a failing eval cannot
             # lose it. A retry that restores that checkpoint has nothing left to protect, and it must not repeat a
             # failing eval on every rack or write a second copy of every array into the checkpoint's OCDBT store.
             # It succeeds with no final eval, which can run offline.
@@ -1894,7 +1911,11 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                         callbacks.ProgressEvent.CHECKPOINT_STARTED,
                         callbacks.ProgressEvent.CHECKPOINT_FINISHED,
                     ):
-                        checkpointer.save_final_checkpoint(tree=state, step=int(state.step))
+                        if preempted:
+                            if recovery_enabled:
+                                checkpointer.save_preemption_checkpoint(tree=state, step=current_step)
+                        else:
+                            checkpointer.save_final_checkpoint(tree=state, step=current_step)
                 if not preempted:
                     state_callbacks.run(state, loss=last_loss, step_duration=last_step_duration, force=True)
         finally:
@@ -1927,6 +1948,9 @@ def run_grug(config: GrugRunConfig) -> None:
         processes_per_task=config.processes_per_task,
         max_retries_failure=config.max_retries_failure,
         max_task_failures=config.max_task_failures,
+        termination_grace=(
+            None if config.termination_grace_seconds is None else Duration.from_seconds(config.termination_grace_seconds)
+        ),
     )
 
 

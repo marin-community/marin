@@ -12,13 +12,16 @@ import math
 import os
 import re
 import shlex
+import stat
 import tarfile
 import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 
 import httpx
@@ -26,67 +29,54 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.cli.connect import ControllerEndpoint, connect_controller
 from iris.client import IrisClient, Job, Task
+from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from iris.resources.state import TaskState
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
 from iris.rpc.controller_connect import ControllerServiceClientSync
-from iris.rpc.errors import DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_MAX_ELAPSED
+from iris.rpc.errors import DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_MAX_ELAPSED, extract_error_details
 from rigging.secrets import SecretSpec, resolve_secret_spec
 from rigging.timing import Duration, ExponentialBackoff, retry_with_backoff
 
-from shellbox.image import RegistryImage
+from shellbox.image import RegistryImage, TaskResource
 from shellbox.machine import (
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandOutcomeUnknown,
-    CommandSemantics,
     ExecSetupFailed,
-    ExecutionRequirements,
     ExitReason,
     GuestHelperFailed,
     GuestPathError,
+    Machine,
     MachineCancelled,
+    MachineCapability,
     MachineResourceExhausted,
     MachineSpec,
+    MachineStartupRefused,
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
     ProcessScope,
+    RequestNotSent,
     Result,
     UnsupportedMachineSpec,
-    check_execution_requirements,
+    check_guest_file,
+    matches_execution_requirements,
+    read_file_script,
+    write_file_script,
 )
+from shellbox.process_session import PROBE_PROCESS_GROUP_COMMAND, PROCESS_GROUP_ABSENT_EXIT_CODE
+from shellbox.task import MachineFactory
+from shellbox.transfer import upload_resource_archive
 
 # The worker runs `docker exec` or `kubectl exec` with the command as argv, and Linux caps one
 # argument at 128 KiB (MAX_ARG_STRLEN). An upload chunk travels base64-encoded inside one
 # `sh -c` script, so 64 KiB of data (87,384 encoded bytes) leaves room for the target path.
 TRANSFER_CHUNK_BYTES = 64 * 1024
-# Guest path classes, as exit statuses above those sh and coreutils use for their own failures, and their errnos.
-PATH_ERRNOS = {101: errno.EISDIR, 102: errno.ENOENT, 103: errno.ENOTDIR, 104: errno.EACCES, 106: errno.ENAMETOOLONG}
-# Classifies why "$p" cannot be used, with sh builtins and ``test`` only; falling through means no path fault.
-# The walk drops one trailing component per pass, so it ends within the path's depth. ``test`` cannot tell a
-# looping link from a dangling one, so both report ENOENT.
-CLASSIFY_PATH = (
-    'if [ ${{#p}} -ge 4096 ]; then exit 106; fi; if [ -d "$p" ]; then exit 101; fi; '
-    'if [ -e "$p" ]; then [ -{access} "$p" ] || exit 104; else a=$p; while :; do '
-    'leaf=${{a##*/}}; [ ${{#leaf}} -le 255 ] || exit 106; [ ! -L "$a" ] || exit 102; '
-    "case $a in */*) a=${{a%/*}}; a=${{a:-/}};; *) a=.;; esac; "
-    '[ ! -e "$a" ] || break; done; [ -d "$a" ] || exit 103; [ -x "$a" ] || exit 104; {missing}; fi; '
-)
-# Prints the size of a readable file; a directory exits 101 before anything is read.
-READ_FILE = 'if [ ! -d "$p" ] && [ -r "$p" ]; then wc -c < "$p"; exit; fi; ' + (
-    CLASSIFY_PATH.format(access="r", missing="exit 102") + "exit 1"
-)
-# Creates or truncates a file, then classifies only a failed attempt: a dangling link may still be writable.
-WRITE_FILE = (
-    "case $p in */*) d=${p%/*}; d=${d:-/};; *) d=.;; esac; "
-    # ``true``, not the special builtin ``:``, whose failed redirection would exit a POSIX shell.
-    'if { [ -d "$d" ] || mkdir -p -- "$d"; } && true > "$p"; then exit 0; fi; '
-    + CLASSIFY_PATH.format(access="w", missing='[ -w "$a" ] || exit 104')
-    + "exit 1"
-)
+READ_FILE_SIZE = read_file_script('wc -c < "$p"')
+TRUNCATE_FILE = write_file_script('true > "$p"')
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +87,15 @@ IDLE_ENTRYPOINT = "trap 'exit 0' TERM INT; sleep infinity & wait"
 """Keeps the sandbox alive for exec while exiting promptly when Iris stops it."""
 DEFAULT_JOB_TTL = 6 * 60 * 60
 RPC_PADDING_SECONDS = 60
+# Grace between SIGTERM and SIGKILL when an in-container command timeout fires.
+TIMEOUT_KILL_AFTER = 5.0
+# Controller exec deadline beyond the command timeout: kill-after grace plus exec and RPC latency.
+TIMEOUT_BACKSTOP = 30.0
+TIMEOUT_POLL_INTERVAL = 0.05
+SIGKILL_DRAIN_SECONDS = 5.0
+TIMED_OUT_EXIT_CODE = 124
+EXIT_STATUS_TERMINATOR = "END"
+SESSION_PROBE_EXIT_CODE = 7
 # How long ``close`` waits for admitted execs to end after it cancels the sandbox job.
 CLOSE_DRAIN_SECONDS = 60
 EXEC_SHED_BACKOFF = ExponentialBackoff(initial=0.5, maximum=10.0, factor=2.0)
@@ -128,17 +127,29 @@ def _exec_was_refused(error: BaseException) -> bool:
     )
 
 
+def _exec_timed_out(error: BaseException) -> bool:
+    """The local client deadline or the worker's execution backstop expired."""
+    if not isinstance(error, ConnectError):
+        return False
+    if error.code == Code.DEADLINE_EXCEEDED and isinstance(error.__cause__, TimeoutError):
+        return True
+    details = extract_error_details(error)
+    return details is not None and details.exception_type == "subprocess.TimeoutExpired"
+
+
 def _raise_if_unreachable(error: BaseException) -> None:
     """Report a controller that stayed unreachable through the Iris client's own retry as ``MachineUnavailable``."""
     if isinstance(error, MachineUnavailable):
         return
+    if _never_connected(error):
+        raise RequestNotSent(f"Iris request was never sent: {error}") from error
     if (isinstance(error, ConnectError) and error.code == Code.UNAVAILABLE) or isinstance(
         error, (ConnectionError, httpx.ConnectError)
     ):
         raise MachineUnavailable(f"Iris controller unavailable: {error}") from error
 
 
-def never_connected(error: BaseException) -> bool:
+def _never_connected(error: BaseException) -> bool:
     """The request failed to open a connection, so the controller never received it."""
     cause: BaseException | None = error
     while cause is not None:
@@ -183,6 +194,305 @@ def _command_failure(response: controller_pb2.Controller.ExecInContainerResponse
     if lines and lines[-1].startswith(UNKNOWN_EXEC_STATUS):
         return _exec_status_detail(lines[-1])
     return response.error or None
+
+
+# Starts a child command in a new session when ``setsid`` cannot preserve its exit status.
+PYTHON_SESSION_LAUNCHER = (
+    "import subprocess, sys; "
+    "rc = subprocess.run(sys.argv[1:], start_new_session=True).returncode; "
+    "sys.exit(128 - rc if rc < 0 else rc)"
+)
+
+# Static POSIX shell body for timed Iris commands. ``_timed_script`` prepends a short header of ``_sb_*``
+# assignments and ``set -- <argv>`` so no values are interpolated into this script body.
+TIMED_SUPERVISOR = r"""
+_sb_group_alive() {
+    if [ -r /proc/1/stat ]; then
+        sh -c "$_sb_group_probe" shellbox-probe "$1"
+        [ "$?" -ne "$_sb_absent_rc" ]
+    else
+        kill -0 -"$1" 2>/dev/null
+    fi
+}
+
+_sb_wait_for_group_exit() {
+    _i=0
+    while [ "$_i" -lt "$2" ] && _sb_group_alive "$1"; do
+        sleep "$_sb_poll"
+        _i=$((_i + 1))
+    done
+}
+
+_sb_start_timer() {
+    (
+        _done=0
+        _spid=
+        # The parent sends SIGTERM as soon as the command exits. If SIGTERM arrives before sleep starts
+        # (or before _spid is set), _done=1 makes the subshell exit immediately instead of sleeping or
+        # signaling a finished process group.
+        trap '_done=1; if [ -n "$_spid" ]; then kill "$_spid" 2>/dev/null; exit 0; fi' TERM
+        [ "$_done" = 1 ] && exit 0
+        sleep "$_sb_limit" &
+        _spid=$!
+        [ "$_done" = 1 ] && { kill "$_spid" 2>/dev/null; exit 0; }
+        wait "$_spid" 2>/dev/null || exit 1
+        _spid=
+        [ "$_done" = 0 ] || exit 0
+        true > "$_sb_timed_out" || exit 1
+        # Cold session startup can outlast a short command budget. The RPC backstop bounds this wait;
+        # a failed launcher can still cancel the timer before it records a group.
+        while [ "$_done" = 0 ] && [ ! -s "$_sb_pgid" ]; do
+            sleep 0.02 || exit 1
+        done
+        # Once teardown starts, a racing normal exit must not interrupt it.
+        trap ':' TERM
+        [ "$_done" = 0 ] || exit 0
+        read -r _g < "$_sb_pgid" 2>/dev/null && [ "$_g" -gt 1 ] 2>/dev/null || exit 1
+        kill -TERM -"$_g" 2>/dev/null
+        _sb_wait_for_group_exit "$_g" "$_sb_kill_ticks"
+        if _sb_group_alive "$_g"; then
+            kill -KILL -"$_g" 2>/dev/null
+            _sb_wait_for_group_exit "$_g" "$_sb_drain_ticks"
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+    _sb_tpid=$!
+}
+
+_sb_run_in_session() {
+    set -- sh -c "$_sb_session_entry" shellbox-pgid "$_sb_pgid" "$_sb_in" "$_sb_out" "$_sb_err" "$@"
+    case "$_sb_session_mode" in
+        wait)
+            setsid -w -- "$@"
+            ;;
+        plain)
+            setsid -- "$@"
+            ;;
+        python3)
+            python3 -I -c "$_sb_python_launcher" "$@"
+            ;;
+    esac
+}
+
+_sb_report() {
+    _sb_rc=$1
+    if [ ! -s "$_sb_pgid" ]; then
+        kill -TERM "$_sb_tpid" 2>/dev/null
+        wait "$_sb_tpid" 2>/dev/null
+        printf '%s\n' "$_sb_launch_failed_marker"
+        exit "$_sb_rc"
+    fi
+    # First check avoids interrupting a timer that already fired and started tearing down the group.
+    if [ ! -f "$_sb_timed_out" ]; then
+        kill -TERM "$_sb_tpid" 2>/dev/null
+        wait "$_sb_tpid" 2>/dev/null || exit 1
+        # Second check catches a timer that woke and created $_sb_timed_out just before receiving SIGTERM.
+        if [ ! -f "$_sb_timed_out" ]; then
+            printf '%s %s %s\n' "$_sb_exited_marker" "$_sb_rc" "$_sb_exit_status_end"
+            exit "$_sb_rc"
+        fi
+    fi
+    wait "$_sb_tpid" 2>/dev/null || exit 1
+    if read -r _sb_g < "$_sb_pgid" 2>/dev/null && [ "$_sb_g" -gt 1 ] 2>/dev/null && ! _sb_group_alive "$_sb_g"; then
+        printf '%s\n' "$_sb_timed_out_marker"
+    fi
+    exit "$_sb_timeout_rc"
+}
+
+if ! { true > "$_sb_out" && true > "$_sb_err"; }; then
+    printf '%s\n' "$_sb_launch_failed_marker"
+    exit 1
+fi
+cd "$_sb_cwd" 2>> "$_sb_err" || { printf '%s 1 %s\n' "$_sb_exited_marker" "$_sb_exit_status_end"; exit 1; }
+_sb_session_mode=
+if command -v setsid >/dev/null 2>&1; then
+    setsid -w -- sh -c 'exit "$1"' shellbox-probe "$_sb_probe_status" >/dev/null 2>&1
+    if [ "$?" -eq "$_sb_probe_status" ]; then
+        _sb_session_mode=wait
+    else
+        setsid -- sh -c 'exit "$1"' shellbox-probe "$_sb_probe_status" >/dev/null 2>&1
+        [ "$?" -ne "$_sb_probe_status" ] || _sb_session_mode=plain
+    fi
+fi
+if [ -z "$_sb_session_mode" ] && command -v python3 >/dev/null 2>&1 && python3 -I -c '' >/dev/null 2>&1; then
+    _sb_session_mode=python3
+fi
+if [ -n "$_sb_session_mode" ]; then
+    _sb_start_timer
+    _sb_run_in_session "$@"
+    _sb_report "$?"
+else
+    # No command has started. The caller can dispatch it with an unpadded client deadline.
+    printf '%s\n' "$_sb_no_launcher_marker"
+fi
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class _CommandExec:
+    script: str
+    direct_script: str
+    stdin_path: str
+    stdout_path: str
+    stderr_path: str
+    cleanup_paths: tuple[str, ...]
+    exec_timeout: float | None
+    exited_marker: str
+    timed_out_marker: str
+    launch_failed_marker: str
+    no_launcher_marker: str
+
+
+def _timed_script(
+    *,
+    exports: str,
+    cwd: str,
+    argv: tuple[str, ...],
+    stdin_path: str | None,
+    stdout_path: str,
+    stderr_path: str,
+    pgid_path: str,
+    timed_out_path: str,
+    timeout: float,
+    kill_after: float,
+    exited_marker: str,
+    timed_out_marker: str,
+    launch_failed_marker: str,
+    no_launcher_marker: str,
+) -> str:
+    """Build guest timeout supervision and report the outcome via stdout markers.
+
+    Without a session launcher, report that no command started so the caller can use a direct RPC deadline.
+
+    Contract on exec stdout:
+    - ``<exited_marker> <exit_code> END``: command finished with ``exit_code``,
+      independent of any controller-substituted status if the exec deadline fires while closing.
+    - ``<timed_out_marker>``: command exceeded ``timeout`` and no live process-group members remain;
+      partial output is in ``stdout_path`` / ``stderr_path``.
+    - ``<launch_failed_marker>``: capture setup or session launch failed before starting the command; caller raises
+      ``GuestHelperFailed``.
+    - ``<no_launcher_marker>``: no session launcher is available; no command has started.
+    - No complete marker: completion or teardown could not be confirmed; caller closes the sandbox.
+    """
+    assignments = {
+        "_sb_in": stdin_path if stdin_path is not None else "/dev/null",
+        "_sb_out": stdout_path,
+        "_sb_err": stderr_path,
+        "_sb_pgid": pgid_path,
+        "_sb_timed_out": timed_out_path,
+        "_sb_cwd": cwd,
+        "_sb_limit": format(Decimal(str(timeout)), "f"),
+        "_sb_poll": f"{TIMEOUT_POLL_INTERVAL:g}",
+        "_sb_kill_ticks": str(max(1, math.ceil(kill_after / TIMEOUT_POLL_INTERVAL))),
+        "_sb_drain_ticks": str(max(1, math.ceil(SIGKILL_DRAIN_SECONDS / TIMEOUT_POLL_INTERVAL))),
+        "_sb_exited_marker": exited_marker,
+        "_sb_exit_status_end": EXIT_STATUS_TERMINATOR,
+        "_sb_probe_status": str(SESSION_PROBE_EXIT_CODE),
+        "_sb_timed_out_marker": timed_out_marker,
+        "_sb_launch_failed_marker": launch_failed_marker,
+        "_sb_no_launcher_marker": no_launcher_marker,
+        "_sb_session_entry": (
+            'printf "%s\\n" "$$" > "$1" || exit 1\n'
+            "_in=$2; _out=$3; _err=$4; shift 4; (\n"
+            f"{exports}\n"
+            '"$@"\n) < "$_in" > "$_out" 2> "$_err"'
+        ),
+        "_sb_group_probe": PROBE_PROCESS_GROUP_COMMAND,
+        "_sb_absent_rc": str(PROCESS_GROUP_ABSENT_EXIT_CODE),
+        "_sb_timeout_rc": str(TIMED_OUT_EXIT_CODE),
+        "_sb_python_launcher": PYTHON_SESSION_LAUNCHER,
+    }
+    header = "\n".join(f"{name}={shlex.quote(value)}" for name, value in assignments.items())
+    return "\n".join((header, f"set -- {shlex.join(argv)}", TIMED_SUPERVISOR))
+
+
+def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: str, run_id: str) -> _CommandExec:
+    merged_env = {**spec_env, **command.env}
+    if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) for key in merged_env):
+        raise ValueError("Environment variable names must be shell identifiers")
+    exports = "\n".join(f"export {key}={shlex.quote(value)}" for key, value in merged_env.items())
+    prefix = f"/tmp/.shellbox-{run_id}"
+    stdin_path, stdout_path, stderr_path, pgid_path, timed_out_path = (
+        f"{prefix}-{part}" for part in ("in", "out", "err", "pgid", "timedout")
+    )
+    exited_marker = f"SHELLBOX_EXITED_{run_id}"
+    timed_out_marker = f"SHELLBOX_TIMED_OUT_{run_id}"
+    launch_failed_marker = f"SHELLBOX_LAUNCH_FAILED_{run_id}"
+    no_launcher_marker = f"SHELLBOX_NO_LAUNCHER_{run_id}"
+    cwd = command.cwd or workdir
+    command_line = (
+        f"{shlex.join(command.argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
+        f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
+    )
+    if command.timeout is not None:
+        direct_script = (
+            f"cd {shlex.quote(cwd)} 2>> {shlex.quote(stderr_path)} || {{ "
+            f"printf '%s 1 %s\\n' {exited_marker} {EXIT_STATUS_TERMINATOR}; exit 1; }}\n"
+            f"(\n{exports}\n{command_line}\n)\n_sb_rc=$?\n"
+            f"printf '%s %s %s\\n' {exited_marker} \"$_sb_rc\" {EXIT_STATUS_TERMINATOR}\n"
+            'exit "$_sb_rc"'
+        )
+        script = _timed_script(
+            exports=exports,
+            cwd=cwd,
+            argv=command.argv,
+            stdin_path=stdin_path if command.stdin else None,
+            stdout_path=stdout_path,
+            stderr_path=stderr_path,
+            pgid_path=pgid_path,
+            timed_out_path=timed_out_path,
+            timeout=command.timeout,
+            kill_after=TIMEOUT_KILL_AFTER,
+            exited_marker=exited_marker,
+            timed_out_marker=timed_out_marker,
+            launch_failed_marker=launch_failed_marker,
+            no_launcher_marker=no_launcher_marker,
+        )
+        exec_timeout: float | None = command.timeout + TIMEOUT_BACKSTOP
+        cleanup_paths = (stdin_path, stdout_path, stderr_path, pgid_path, timed_out_path)
+    else:
+        direct_script = f"{exports}\ncd {shlex.quote(cwd)} || exit 1\n{command_line}"
+        script = direct_script
+        exec_timeout = None
+        cleanup_paths = (stdin_path, stdout_path, stderr_path)
+    return _CommandExec(
+        script=script,
+        direct_script=direct_script,
+        stdin_path=stdin_path,
+        stdout_path=stdout_path,
+        stderr_path=stderr_path,
+        cleanup_paths=cleanup_paths,
+        exec_timeout=exec_timeout,
+        exited_marker=exited_marker,
+        timed_out_marker=timed_out_marker,
+        launch_failed_marker=launch_failed_marker,
+        no_launcher_marker=no_launcher_marker,
+    )
+
+
+def _classify_timed_outcome(
+    response: controller_pb2.Controller.ExecInContainerResponse,
+    spec: _CommandExec,
+) -> tuple[ExitReason, int | None] | None:
+    """Classify a timed exec response from its per-run stdout markers.
+
+    Returns ``(ExitReason.EXITED, exit_code)`` or ``(ExitReason.TIMED_OUT, None)`` when the
+    sandbox can stay open, ``None`` when no complete outcome marker is present (caller must
+    close the sandbox), or raises ``GuestHelperFailed`` when the session launcher failed
+    before starting the command.
+    """
+    stdout_lines = response.stdout.splitlines()
+    if spec.launch_failed_marker in stdout_lines:
+        raise GuestHelperFailed(f"Iris command supervisor failed ({response.exit_code}): {response.stderr.strip()}")
+    if spec.timed_out_marker in stdout_lines:
+        return ExitReason.TIMED_OUT, None
+    exited_prefix = f"{spec.exited_marker} "
+    exited_suffix = f" {EXIT_STATUS_TERMINATOR}"
+    for line in stdout_lines:
+        if line.startswith(exited_prefix) and line.endswith(exited_suffix):
+            code_text = line[len(exited_prefix) : -len(exited_suffix)]
+            if code_text.isdigit():
+                return ExitReason.EXITED, int(code_text)
+    return None
 
 
 # Kills processes started since the baseline and empties task roots, keeping mount points and
@@ -236,7 +546,7 @@ class ExecOutput:
     stderr: str
 
 
-class IrisMachine:
+class IrisMachine(Machine):
     """One Iris task container; file transfer uses bounded base64 exec calls."""
 
     def __init__(
@@ -262,16 +572,20 @@ class IrisMachine:
         self._admission = threading.Condition()
         self._in_flight: dict[str, list[str]] = {}
 
-    def _send(self, argv: list[str], timeout: float | None) -> controller_pb2.Controller.ExecInContainerResponse:
-        """Send one exec, retrying only the exec pool's admission refusal."""
+    def _send(
+        self, argv: list[str], timeout: float | None, *, rpc_timeout: float | None = None
+    ) -> controller_pb2.Controller.ExecInContainerResponse:
+        """Send one exec with a fresh RPC deadline per attempt; admission backoff spends no command budget."""
         seconds = math.ceil(timeout) if timeout is not None else -1
         request = controller_pb2.Controller.ExecInContainerRequest(
             task_id=self.task.task_id.to_wire(), command=argv, timeout_seconds=seconds
         )
         timeout_ms = (seconds + RPC_PADDING_SECONDS) * 1000 if seconds >= 0 else DEFAULT_JOB_TTL * 1000
+        if rpc_timeout is not None:
+            timeout_ms = math.ceil(rpc_timeout * 1000)
 
         def attempt() -> controller_pb2.Controller.ExecInContainerResponse:
-            # A timed-out ``run`` closes the machine while this thread may still be retrying.
+            # Closing the machine must prevent a later retry from admitting another exec.
             with self._admission:
                 if self._closed:
                     raise MachineTerminated("Machine is closed")
@@ -367,21 +681,18 @@ class IrisMachine:
         return response.stdout
 
     async def _path_checked(self, script: str, path: str) -> str:
-        """Run a ``READ_FILE`` or ``WRITE_FILE`` script on a caller-chosen ``path``.
+        """Run a file transfer script on a caller-chosen ``path``.
 
         A classified path fault raises ``GuestPathError``; any other failure is the guest helpers'.
         """
         response = await self._script(f"LC_ALL=C; p={shlex.quote(path)}; {script}")
-        if (code := PATH_ERRNOS.get(response.exit_code)) is not None:
-            raise GuestPathError(code, os.strerror(code), path)
-        if response.exit_code:
-            raise GuestHelperFailed(f"Iris command failed ({response.exit_code}): {response.stderr or response.stdout}")
+        check_guest_file(response.exit_code, response.stderr or response.stdout, path)
         return response.stdout
 
     async def _upload_bytes(self, data: bytes, target: str, *, caller_path: bool = False) -> None:
         quoted = shlex.quote(target)
         if caller_path:
-            await self._path_checked(WRITE_FILE, target)
+            await self._path_checked(TRUNCATE_FILE, target)
         else:
             await self._checked(f"mkdir -p {shlex.quote(str(PurePosixPath(target).parent))} && : > {quoted}")
         for offset in range(0, len(data), TRANSFER_CHUNK_BYTES):
@@ -392,7 +703,7 @@ class IrisMachine:
         self, source: str, limit: int | None = None, *, caller_path: bool = False
     ) -> tuple[bytes, bool]:
         quoted = shlex.quote(source)
-        measured = self._path_checked(READ_FILE, source) if caller_path else self._checked(f"wc -c < {quoted}")
+        measured = self._path_checked(READ_FILE_SIZE, source) if caller_path else self._checked(f"wc -c < {quoted}")
         size = int((await measured).strip())
         count = size if limit is None else min(size, limit)
         chunks = []
@@ -403,7 +714,7 @@ class IrisMachine:
             if len(chunks[-1]) != length:
                 # The pipeline reports only its encoder's status; a file that vanished reads as a short chunk.
                 if caller_path:
-                    await self._path_checked(READ_FILE, source)
+                    await self._path_checked(READ_FILE_SIZE, source)
                 raise GuestHelperFailed(f"Read {len(chunks[-1])} of {length} bytes at offset {offset} of {source}")
         return b"".join(chunks), size > count
 
@@ -417,6 +728,16 @@ class IrisMachine:
     async def open_process_scope(self) -> ProcessScope:
         raise UnsupportedMachineSpec("Iris does not provide confirmed scoped descendant teardown")
 
+    async def _close_preserving_outcome(self, outcome: BaseException | None = None) -> None:
+        """Close after an interruption without replacing its classified result or exception."""
+        try:
+            await self.close()
+        except Exception as cleanup_error:
+            if outcome is None:
+                logger.warning("Could not close Iris sandbox after command interruption", exc_info=True)
+            else:
+                outcome.add_note(f"Sandbox cleanup failed: {cleanup_error}")
+
     async def run(self, command: Command) -> Result:
         if self._closed:
             raise MachineTerminated("Machine is closed")
@@ -429,29 +750,25 @@ class IrisMachine:
             raise ValueError("Command argv is empty")
         if command.output_limit_bytes < 0:
             raise ValueError("Output limit must be nonnegative")
-        prefix = f"/tmp/.shellbox-{uuid.uuid4().hex}"
-        stdin_path, stdout_path, stderr_path = (f"{prefix}-{part}" for part in ("in", "out", "err"))
+        if command.timeout is not None:
+            if not math.isfinite(command.timeout):
+                raise ValueError("Command timeout must be finite")
+            if command.timeout <= 0:
+                return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+        command_exec = _build_command_exec(command, self.spec.env, self.spec.workdir, uuid.uuid4().hex)
         if command.stdin:
-            await self._upload_bytes(command.stdin, stdin_path)
-        exports = "\n".join(
-            f"export {key}={shlex.quote(value)}" for key, value in {**self.spec.env, **command.env}.items()
-        )
-        if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) for key in {**self.spec.env, **command.env}):
-            raise ValueError("Environment variable names must be shell identifiers")
-        script = (
-            f"{exports}\ncd {shlex.quote(command.cwd or self.spec.workdir)} || exit 1\n"
-            f"{shlex.join(command.argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
-            f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
-        )
+            await self._upload_bytes(command.stdin, command_exec.stdin_path)
         # The command may be retried on this machine only when it was positively never sent: the connection was
         # refused before any request bytes were written, or the exec pool refused admission before its handler ran.
         #   dispatch  never connected, or admission refused  -> MachineUnavailable (retry)
         #             machine closed before admitting it     -> MachineTerminated
-        #             deadline                               -> TIMED_OUT, machine closed
+        #             backstop deadline                      -> TIMED_OUT, machine closed
         #             any other error                        -> unattributed outcome
         #   decide    reply without the command's exit status, including the WebSocket setup-failure text,
         #             which the Kubernetes client reports after an exec whose upgrade reply was lost
         #                                                    -> unattributed outcome
+        #             missing outcome marker                 -> unattributed outcome, machine closed
+        #             confirmed in-container timeout         -> TIMED_OUT, partial output captured, machine kept open
         #   capture   guest helper failed or sandbox gone    -> GuestHelperFailed / MachineTerminated
         #             any other error                        -> CommandOutcomeUnknown
         #   cleanup   any error or nonzero exit              -> logged; outcome unchanged
@@ -459,34 +776,66 @@ class IrisMachine:
         try:
             try:
                 # An exec without a positive deadline falls back to the controller's short Kubernetes default.
-                sent = asyncio.to_thread(self._send, ["sh", "-c", script], command.timeout)
-                response = await asyncio.wait_for(sent, timeout=command.timeout)
-            except TimeoutError:
-                await self.close()
-                return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+                response = await asyncio.to_thread(
+                    self._send, ["sh", "-c", command_exec.script], command_exec.exec_timeout
+                )
+                if (
+                    command.timeout is not None
+                    and command_exec.no_launcher_marker in response.stdout.splitlines()
+                    and _command_failure(response) is None
+                ):
+                    response = await asyncio.to_thread(
+                        self._send,
+                        ["sh", "-c", command_exec.direct_script],
+                        command.timeout + RPC_PADDING_SECONDS,
+                        rpc_timeout=command.timeout,
+                    )
             except MachineTerminated:
                 raise  # The machine closed before admitting the exec.
             except Exception as error:
-                if _exec_was_refused(error) or never_connected(error):
+                if _exec_was_refused(error) or _never_connected(error):
                     raise MachineUnavailable(f"Iris exec was never sent: {error}") from error
-                raise await asyncio.to_thread(self._unattributed_outcome, repr(error), False) from error
+                if command.timeout is not None and _exec_timed_out(error):
+                    await self._close_preserving_outcome()
+                    return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+                interrupted = await asyncio.to_thread(self._unattributed_outcome, repr(error), False)
+                if isinstance(error, ConnectError) and error.code == Code.DEADLINE_EXCEEDED:
+                    await self._close_preserving_outcome(interrupted)
+                raise interrupted from error
             if (failure := _command_failure(response)) is not None:
                 gone = any(marker in response.error for marker in DEAD_CONTAINER_MARKERS)
                 raise await asyncio.to_thread(self._unattributed_outcome, failure, gone)
+            outcome = ExitReason.EXITED
+            exit_code: int | None = response.exit_code
+            if command.timeout is not None:
+                classified = _classify_timed_outcome(response, command_exec)
+                if classified is None:
+                    interrupted = await asyncio.to_thread(
+                        self._unattributed_outcome,
+                        f"exec ended without outcome marker (exit {response.exit_code})",
+                        False,
+                    )
+                    await self._close_preserving_outcome(interrupted)
+                    raise interrupted
+                outcome, exit_code = classified
             try:
-                stdout, stdout_truncated = await self._download_bytes(stdout_path, command.output_limit_bytes)
-                stderr, stderr_truncated = await self._download_bytes(stderr_path, command.output_limit_bytes)
+                stdout, stdout_truncated = await self._download_bytes(
+                    command_exec.stdout_path, command.output_limit_bytes
+                )
+                stderr, stderr_truncated = await self._download_bytes(
+                    command_exec.stderr_path, command.output_limit_bytes
+                )
             except (GuestHelperFailed, MachineTerminated):
                 raise  # Known outcomes: a broken guest helper holds, and a dead or OOM-killed sandbox keeps its kind.
             except Exception as error:
                 raise CommandOutcomeUnknown(f"The command ran; its output was lost: {error!r}") from error
-            return Result(response.exit_code, stdout, stderr, stdout_truncated, stderr_truncated, ExitReason.EXITED)
-        except asyncio.CancelledError:
-            await self.close()
+            return Result(exit_code, stdout, stderr, stdout_truncated, stderr_truncated, outcome)
+        except asyncio.CancelledError as cancelled:
+            await self._close_preserving_outcome(cancelled)
             raise
         finally:
             if not self._closed:
-                paths = shlex.join((stdin_path, stdout_path, stderr_path))
+                paths = shlex.join(command_exec.cleanup_paths)
                 try:
                     removed = await self._script(f"rm -f {paths}")
                 except Exception as error:
@@ -496,20 +845,40 @@ class IrisMachine:
                         detail = f"(exit {removed.exit_code}): {removed.stderr or removed.stdout}"
                         logger.warning("Could not remove Iris command capture files %s %s", paths, detail)
 
-    async def reset(self) -> None:
+    async def reset(self) -> bool:
         """Exclusively clear task roots and non-runtime processes; preserve mount points."""
         if self.spec.workdir == "/":
             raise MachineTerminated("Cannot reset the filesystem root as a task workdir")
         try:
-            result = await self.run(
-                Command(("python3", "-c", RESET, self._reset_baseline, self.spec.workdir), cwd="/", timeout=30)
-            )
-            if result.exit_code != 0 or result.reason != ExitReason.EXITED:
-                raise MachineTerminated(f"Iris reset failed: {result.stderr.decode(errors='replace')}")
-            self._reset_baseline = result.stdout.decode().strip()
+            # Reset kills new sibling processes, including a command supervisor's timer.
+            # Run this trusted helper with the RPC deadline instead of a guest timer.
+            script = "cd / && " + shlex.join(("python3", "-c", RESET, self._reset_baseline, self.spec.workdir))
+            try:
+                result = await asyncio.to_thread(self._send, ["sh", "-c", script], 30)
+            except MachineTerminated:
+                raise
+            except Exception as error:
+                if _exec_was_refused(error) or _never_connected(error):
+                    raise MachineUnavailable(f"Iris reset was never sent: {error}") from error
+                if _exec_timed_out(error):
+                    raise MachineTerminated("Iris reset timed out") from error
+                raise await asyncio.to_thread(self._unattributed_outcome, repr(error), False) from error
+            if (failure := _command_failure(result)) is not None:
+                gone = any(marker in result.error for marker in DEAD_CONTAINER_MARKERS)
+                raise await asyncio.to_thread(self._unattributed_outcome, failure, gone)
+            if result.exit_code != 0:
+                raise MachineTerminated(f"Iris reset failed: {result.stderr}")
+            self._reset_baseline = result.stdout.strip()
         except BaseException:
             await self.close()
             raise
+        return True
+
+    async def upload_resource(self, resource: TaskResource) -> None:
+        if resource.mtime_ns is None:
+            await super().upload_resource(resource)
+        else:
+            await upload_resource_archive(self, resource)
 
     async def upload(self, source: Path, target: str) -> None:
         if source.is_dir():
@@ -526,12 +895,17 @@ class IrisMachine:
                 await self._script(f"rm -f {shlex.quote(remote_archive)}")
             return
         await self._upload_bytes(source.read_bytes(), target, caller_path=True)
+        mode = stat.S_IMODE(source.stat().st_mode)
+        await self._checked(f"chmod {mode:o} -- {shlex.quote(target)}")
 
     async def download_file(self, source: str, target: Path) -> None:
         """Download one file; a directory raises ``GuestPathError`` with ``EISDIR`` before any transfer."""
         data, _ = await self._download_bytes(source, caller_path=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
+
+    async def _write_file(self, target: str, data: bytes) -> None:
+        await self._upload_bytes(data, target, caller_path=True)
 
     async def download(self, source: str, target: Path) -> None:
         try:
@@ -579,14 +953,22 @@ class IrisMachine:
                 self.endpoint.close()
 
 
-class IrisMachineFactory:
+def _default_iris_controller_url() -> str | None:
+    """Read the controller address available to the current worker."""
+    if url := os.environ.get("IRIS_CONTROLLER_URL"):
+        return url
+    job = get_job_info()
+    return job.controller_address if job is not None else None
+
+
+class IrisMachineFactory(MachineFactory):
     """Submit a CPU-only Iris SANDBOX job from a registry image.
 
     Secret references are resolved only at job submission. A factory configured
     with secrets must be reserved for trusted private grading, never actor jobs.
     """
 
-    backend: Backend = Backend.GVISOR
+    backend: Backend = Backend.IRIS
 
     def __init__(
         self,
@@ -598,8 +980,8 @@ class IrisMachineFactory:
         disk_mb: int = DEFAULT_DISK_MB,
         secret_env: Mapping[str, SecretSpec] | None = None,
     ):
-        if (cluster is None) == (controller_url is None):
-            raise ValueError("Specify exactly one Iris cluster or controller URL")
+        if cluster is not None and controller_url is not None:
+            raise ValueError("Specify either an Iris cluster or a controller URL")
         self.cluster = cluster
         self.controller_url = controller_url
         self.scheduling_timeout = scheduling_timeout
@@ -614,13 +996,14 @@ class IrisMachineFactory:
             raise UnsupportedMachineSpec("Iris requires a registry image reference")
         return spec.source
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        source = self._check_spec(spec)
-        check_execution_requirements(
-            requirements,
+    def matches(self, spec: MachineSpec) -> bool:
+        try:
+            source = self._check_spec(spec)
+        except UnsupportedMachineSpec:
+            return False
+        return matches_execution_requirements(
             spec,
-            semantics=CommandSemantics.LINUX_PROCESS,
-            capabilities=LINUX_PROCESS_CAPABILITIES,
+            capabilities=LINUX_PROCESS_CAPABILITIES & ~MachineCapability.PERSISTENT_PROCESS,
             image_reference=source.reference,
         )
 
@@ -637,9 +1020,16 @@ class IrisMachineFactory:
                         raise
                 else:
                     if status.state == TaskState.RUNNING:
-                        created = await asyncio.to_thread(machine._exec_sync, ["mkdir", "-p", spec.workdir])
-                        if created.exit_code:
-                            raise RuntimeError(f"Failed to create Iris workdir {spec.workdir}: {created.stderr}")
+                        if spec.workdir:
+                            created = await asyncio.to_thread(machine._exec_sync, ["mkdir", "-p", spec.workdir])
+                            if created.exit_code:
+                                raise RuntimeError(f"Failed to create Iris workdir {spec.workdir}: {created.stderr}")
+                        else:
+                            default = await asyncio.to_thread(machine._exec_sync, ["pwd", "-L"])
+                            workdir = default.stdout.removesuffix("\n")
+                            if default.exit_code or not PurePosixPath(workdir).is_absolute():
+                                raise RuntimeError(f"Cannot resolve Iris image workdir: {default.stderr}")
+                            machine.spec = replace(spec, workdir=workdir)
                         return machine
                     if status.state is TaskState.KILLED:
                         raise MachineCancelled(f"Iris sandbox task was killed before running: {status.error_message}")
@@ -655,8 +1045,16 @@ class IrisMachineFactory:
                 error.add_note(f"Sandbox cleanup failed: {cleanup_error}")
             raise
 
+    @cached_property
+    def _controller(self) -> str | None:
+        if self.cluster is not None:
+            return None
+        return self.controller_url or _default_iris_controller_url()
+
     def _submit_sync(self, spec: MachineSpec, source: RegistryImage) -> IrisMachine:
-        endpoint = connect_controller(cluster_name=self.cluster, controller_url=self.controller_url)
+        if self.cluster is None and self._controller is None:
+            raise MachineStartupRefused("Iris requires a controller URL or an active Iris job")
+        endpoint = connect_controller(cluster_name=self.cluster, controller_url=self._controller)
         url, credentials = endpoint.url, endpoint.credentials
         client = None
         job = None

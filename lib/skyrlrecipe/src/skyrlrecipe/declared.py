@@ -6,14 +6,30 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import AfterValidator, Field, NonNegativeInt, PlainSerializer, PositiveInt
 
 from .model import FrozenMap, NumberMap, Section, SectionMap, field, thaw, unset_field
 from .sampling import EvalSamplingParams
 
-DAYTONA_EVAL_BACKEND = "daytona-eval"
+_DEFAULT_FACTORY_ORDER = ("shellsim", "docker")
+
+
+class _DeploymentOptions(TypedDict):
+    order: tuple[str, ...]
+    options: dict[str, dict[str, Any]]
+
+
+def shellbox_options(settings: Mapping[str, Any]) -> tuple[_DeploymentOptions, _DeploymentOptions]:
+    """Read training and evaluation Shellbox configuration from task sessions."""
+    configured = settings.get("factory_order")
+    order = _DEFAULT_FACTORY_ORDER if configured is None else tuple(configured)
+    training = {name: settings[name] for name in order if name in settings}
+    evaluation = dict(training)
+    for name, options in (settings.get("evaluation_backend_options") or {}).items():
+        evaluation[name] = {**training.get(name, {}), **options}
+    return {"order": order, "options": training}, {"order": order, "options": evaluation}
 
 
 class TeacherModel(Section):
@@ -110,6 +126,8 @@ class BestCheckpointCallback(Section):
     expected_tasks: int
     minimum_scored_tasks: int
     selection_metric: str = unset_field()
+    selection_window: PositiveInt = unset_field()
+    selection_interval: PositiveInt = unset_field()
     save_after_fraction: int | float = unset_field()
     preservation_max_drop: NumberMap | None = unset_field()
 
