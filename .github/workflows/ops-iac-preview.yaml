@@ -1,9 +1,12 @@
 name: "Ops - IaC preview"
 
 # Runs `pulumi preview` for each infra/pulumi (marin-iac) stack in parallel and
-# posts one aggregated PR comment. workflow_dispatch can take an optional PR
-# number to preview that PR's head and comment there; omit it for a drift check
-# against the selected ref with no comment.
+# posts one aggregated PR comment. workflow_dispatch runs a drift check against
+# the dispatched ref with no comment.
+#
+# Dispatch must never check out code other than the dispatched ref: a dispatch
+# on main gets main's OIDC identity, so running PR code there hands that code
+# main's GCP service accounts.
 
 on:
   pull_request:
@@ -15,11 +18,6 @@ on:
       - ".github/workflows/ops-iac-preview.yaml"
       - ".github/actions/pulumi-preview/**"
   workflow_dispatch:
-    inputs:
-      pr_number:
-        description: "PR number to preview and comment on (leave empty for drift check only)"
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -40,7 +38,7 @@ jobs:
       id-token: write
     concurrency:
       # Job concurrency cannot use the env context.
-      group: iac-preview-${{ matrix.stack }}-${{ github.event.pull_request.number || inputs.pr_number || github.run_id }}
+      group: iac-preview-${{ matrix.stack }}-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     strategy:
       fail-fast: false
@@ -50,7 +48,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.head.sha || (inputs.pr_number != '' && format('refs/pull/{0}/head', inputs.pr_number)) || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Write kubeconfig
         run: |
@@ -85,13 +83,13 @@ jobs:
       contents: read
       id-token: write
     concurrency:
-      group: iac-preview-marin-${{ github.event.pull_request.number || inputs.pr_number || github.run_id }}
+      group: iac-preview-marin-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.head.sha || (inputs.pr_number != '' && format('refs/pull/{0}/head', inputs.pr_number)) || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Preview marin
         uses: ./.github/actions/pulumi-preview
@@ -104,8 +102,8 @@ jobs:
   comment:
     if: >-
       always()
-      && (github.event_name == 'pull_request' || inputs.pr_number != '')
-      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
     needs: [preview-coreweave, preview-gcp]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -116,7 +114,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.head.sha || (inputs.pr_number != '' && format('refs/pull/{0}/head', inputs.pr_number)) || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Download preview artifacts
         uses: actions/download-artifact@v8
@@ -135,7 +133,7 @@ jobs:
       - name: Upsert sticky PR comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         with:
           script: |
             const fs = require('fs');
