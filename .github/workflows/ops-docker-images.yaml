@@ -87,16 +87,31 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Build and push ${{ matrix.name }} (${{ matrix.arch }})
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      # GHCR images are public, so each image is built to a local OCI layout and
+      # secret-scanned first. The push rebuild reuses the builder's cached layers.
+      - name: Build, scan, and push ${{ matrix.name }} (${{ matrix.arch }})
+        env:
+          CACHE_REF: ghcr.io/marin-community/iris-cache:${{ matrix.target }}-${{ matrix.arch }}
         run: |
-          docker buildx build --file lib/iris/Dockerfile \
-            --target ${{ matrix.target }} \
-            --platform linux/${{ matrix.arch }} \
-            --cache-from type=registry,ref=ghcr.io/marin-community/iris-cache:${{ matrix.target }}-${{ matrix.arch }} \
-            --cache-to type=registry,ref=ghcr.io/marin-community/iris-cache:${{ matrix.target }}-${{ matrix.arch }},mode=max,compression=zstd,compression-level=3,oci-mediatypes=true,image-manifest=true \
+          build_args=(
+            --file lib/iris/Dockerfile
+            --target ${{ matrix.target }}
+            --platform linux/${{ matrix.arch }}
+            --cache-from "type=registry,ref=$CACHE_REF"
+            --provenance=false
+            --build-arg IRIS_GIT_HASH=${{ needs.iris-tags.outputs.hash }}
+          )
+          docker buildx build "${build_args[@]}" \
+            --output "type=oci,tar=false,dest=$RUNNER_TEMP/image,compression=zstd,compression-level=3" \
+            .
+          uv run --frozen --package marin-rigging python -m rigging.image_scan "$RUNNER_TEMP/image"
+          rm -rf "$RUNNER_TEMP/image"
+          docker buildx build "${build_args[@]}" \
+            --cache-to "type=registry,ref=$CACHE_REF,mode=max,compression=zstd,compression-level=3,oci-mediatypes=true,image-manifest=true" \
             --output type=image,compression=zstd,compression-level=3,push=true \
-            --provenance=false \
-            --build-arg IRIS_GIT_HASH=${{ needs.iris-tags.outputs.hash }} \
             --tag ghcr.io/marin-community/${{ matrix.name }}:${{ needs.iris-tags.outputs.hash }}-${{ matrix.arch }} \
             .
 

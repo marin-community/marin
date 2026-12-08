@@ -18,6 +18,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import click
+from rigging.image_scan import scan_build_context
 from rigging.provenance import Provenance
 
 DEFAULT_IMAGE = "ghcr.io/marin-community/finelog:latest"
@@ -108,6 +109,8 @@ def build_image(
     for tag in additional_tags:
         cmd.extend(["--tag", tag])
     if push:
+        # Pushed images are public.
+        scan_build_context(dockerfile, marin_root)
         if cache_image is not None:
             cmd.extend(
                 [

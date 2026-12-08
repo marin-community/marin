@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import click
+from rigging.image_scan import scan_build_context
 from rigging.provenance import Provenance
 
 from iris.cluster.provenance import provenance_to_env
@@ -250,6 +251,8 @@ def build_image(
     if push:
         if image_version in {None, "latest"}:
             raise click.ClickException("Refusing to publish without an explicit immutable image tag")
+        # Pushed images are public.
+        scan_build_context(dockerfile_path, context_path)
         all_tags = {_ghcr_image_reference(tag, ghcr_org): None}
     else:
         all_tags = dict.fromkeys([tag, sha_tag, latest_tag])

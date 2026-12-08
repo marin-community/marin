@@ -74,6 +74,24 @@ In CI (GitHub Actions), use the automatic `GITHUB_TOKEN` secret instead — see
 `.github/workflows/marin-canary-ferry-coreweave.yaml` for an example. The workflow needs
 `packages: write` permission.
 
+## Secret scanning
+
+GHCR images are public. `lib/iris/Dockerfile.dockerignore` admits only the paths
+the Dockerfile copies, and drops hidden files and credential-shaped files such as
+`*.pem` and `*credentials*.json` within them.
+
+Every publishing path runs Trivy's secret scanner (`rigging.image_scan`) and
+stops before pushing when it reports a finding:
+
+- `iris build --push`, cluster start and restart, and `finelog build-image` scan
+  the build context Docker would send.
+- `ops-docker-images.yaml` builds each image to a local OCI layout, scans every
+  layer, then pushes.
+
+When the scan reports a file, remove it from the checkout or exclude it in the
+Dockerfile's ignore file. Committed test fixtures that look like secrets belong in
+the `SECRET_CONFIG` allow rules in `lib/rigging/src/rigging/image_scan.py`.
+
 ## Infrastructure Setup
 
 The mirror repos and their cleanup policies are Infrastructure-as-Code: the
