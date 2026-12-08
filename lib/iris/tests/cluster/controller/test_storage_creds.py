@@ -22,7 +22,14 @@ from google.protobuf import json_format
 from iris.cli import auth as auth_cli
 from iris.cli.main import iris as iris_cli
 from iris.cluster.bundle import BundleStore
-from iris.cluster.config import AuthConfig, PeerConfig, StorageCredentialsBrokerConfig, load_config
+from iris.cluster.config import (
+    OPENBAO_SA_TOKEN_DIR,
+    OPENBAO_SA_TOKEN_PATH,
+    AuthConfig,
+    PeerConfig,
+    StorageCredentialsBrokerConfig,
+    load_config,
+)
 from iris.cluster.controller import reads, writes
 from iris.cluster.controller.auth import (
     ADMIN_ROLE,
@@ -50,12 +57,13 @@ from iris.cluster.credential_process import fetch_storage_credentials
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.peer import FederationPeer
 from iris.cluster.federation.store import HandoffSpec
+from iris.cluster.platforms.k8s.controller import _build_controller_deployment
 from iris.cluster.types import JobName
 from iris.managed_thread import get_thread_container
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.auth import DASHBOARD_ROLE, FEDERATION_PEER_ROLE
 from rigging.credentials import ClientCredentials
-from rigging.cw_oidc import TemporaryS3Credentials
+from rigging.cw_oidc import DEFAULT_K8S_SA_TOKEN_PATH, TemporaryS3Credentials
 from rigging.server_auth import VerifiedIdentity, identity_scope
 from rigging.timing import Duration, Timestamp
 from rigging.token_authority import generate_ed25519_keypair
@@ -71,6 +79,7 @@ class _MintCall:
     cw_endpoint: str
     cw_org_id: str
     duration_seconds: int
+    sa_token_path: Path = DEFAULT_K8S_SA_TOKEN_PATH
 
 
 class _RecordingMinter:
@@ -89,6 +98,7 @@ class _RecordingMinter:
         bao_token: str | None = None,
         k8s_role: str | None = None,
         k8s_mount: str = "kubernetes",
+        sa_token_path: Path | None = None,
         cw_endpoint: str = "https://api.coreweave.com",
         cw_org_id: str = "208261",
         duration_seconds: int = 3600,
@@ -104,6 +114,7 @@ class _RecordingMinter:
                 cw_endpoint=cw_endpoint,
                 cw_org_id=cw_org_id,
                 duration_seconds=duration_seconds,
+                sa_token_path=sa_token_path if sa_token_path is not None else DEFAULT_K8S_SA_TOKEN_PATH,
             )
         )
         return TemporaryS3Credentials(
@@ -721,11 +732,12 @@ class _RotatingMinter:
         bao_token: str | None = None,
         k8s_role: str | None = None,
         k8s_mount: str = "kubernetes",
+        sa_token_path: Path | None = None,
         cw_endpoint: str = "https://api.coreweave.com",
         cw_org_id: str = "208261",
         duration_seconds: int = 3600,
     ) -> TemporaryS3Credentials:
-        del bao_addr, bao_token, k8s_role, k8s_mount, cw_endpoint, cw_org_id
+        del bao_addr, bao_token, k8s_role, k8s_mount, sa_token_path, cw_endpoint, cw_org_id
         self.calls.append((oidc_role, duration_seconds))
         if self.fail_next:
             raise RuntimeError("openbao temporarily unavailable")
@@ -1127,3 +1139,65 @@ def test_credential_process_helper_fails_fast_on_403(tmp_path: Path) -> None:
         assert len(seen_auth) == 1
     finally:
         server.shutdown()
+
+
+def test_credential_process_helper_adapts_default_margin_for_short_ttls(tmp_path: Path) -> None:
+    """With default refresh_margin=None, short leases (e.g. 120s) still cache instead of
+    thrashing on every call against the 900s production margin."""
+    exp_v1 = (datetime.now(UTC) + timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    server, url, seen_auth = _start_mint_http_server(
+        [(200, {"accessKeyId": "AKIA-SHORT", "secretAccessKey": "SECRET-SHORT", "expiration": exp_v1})]
+    )
+    try:
+        token_file = tmp_path / ".iris-task-token"
+        token_file.write_text("signed-task-jwt-short", encoding="utf-8")
+        cache_dir = tmp_path / "cache"
+        first = fetch_storage_credentials(
+            controller_address=url,
+            token_file=str(token_file),
+            attempt_uid="att-short",
+            cache_dir=cache_dir,
+        )
+        second = fetch_storage_credentials(
+            controller_address=url,
+            token_file=str(token_file),
+            attempt_uid="att-short",
+            cache_dir=cache_dir,
+        )
+        assert first == second
+        assert len(seen_auth) == 1
+    finally:
+        server.shutdown()
+
+
+def test_k8s_auth_audience_selects_projected_sa_token_path_and_deployment_mount() -> None:
+    """Configuring k8s_auth_audience passes the projected OpenBao SA token path and
+    mounts the projected serviceAccountToken volume in the controller Deployment."""
+    minter = _RecordingMinter()
+    broker = BrokerStorageCredentials(
+        broker=_broker_config(k8s_auth_audience="vault"),
+        minter=minter,
+    )
+    creds = broker.credentials_for_job("/alice/job-1", user_id="alice")
+    assert creds is not None
+    assert len(minter.calls) == 1
+    assert minter.calls[0].sa_token_path == OPENBAO_SA_TOKEN_PATH
+
+    dep = _build_controller_deployment(
+        namespace="iris-ci",
+        image="ghcr.io/marin-community/iris-controller:test",
+        port=10000,
+        node_selector={"marin.oa.dev/control-plane": "true"},
+        openbao_sa_audience="vault",
+    )
+    pod_spec = dep["spec"]["template"]["spec"]
+    mounts = {m["name"]: m for m in pod_spec["containers"][0]["volumeMounts"]}
+    assert mounts["openbao-sa-token"] == {
+        "name": "openbao-sa-token",
+        "mountPath": OPENBAO_SA_TOKEN_DIR,
+        "readOnly": True,
+    }
+    volumes = {v["name"]: v for v in pod_spec["volumes"]}
+    token_source = volumes["openbao-sa-token"]["projected"]["sources"][0]["serviceAccountToken"]
+    assert token_source["audience"] == "vault"
+    assert token_source["path"] == "token"

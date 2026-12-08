@@ -31,16 +31,17 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Protocol
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from rigging.cw_oidc import TemporaryS3Credentials, mint_cw_s3_via_openbao
+from rigging.cw_oidc import DEFAULT_K8S_SA_TOKEN_PATH, TemporaryS3Credentials, mint_cw_s3_via_openbao
 from rigging.secrets import COREWEAVE_SECRET_NAMES
 from rigging.server_auth import VerifiedIdentity, require_identity
 from rigging.timing import Duration, Timestamp
 
-from iris.cluster.config import StorageCredentialsBrokerConfig
+from iris.cluster.config import OPENBAO_SA_TOKEN_PATH, StorageCredentialsBrokerConfig
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import ADMIN_ROLE, DEFAULT_USER_ROLE, TASK_ROLE, ControllerAuth
 from iris.cluster.controller.db import ControllerDB
@@ -68,6 +69,7 @@ class StorageCredentialMinter(Protocol):
         cw_endpoint: str,
         cw_org_id: str,
         duration_seconds: int,
+        sa_token_path: Path | None = None,
     ) -> TemporaryS3Credentials: ...
 
 
@@ -235,12 +237,14 @@ class BrokerStorageCredentials:
         return True
 
     def _mint_direct(self, *, oidc_role: str, duration_seconds: int) -> TemporaryS3Credentials:
+        sa_token_path = OPENBAO_SA_TOKEN_PATH if self._broker.k8s_auth_audience else DEFAULT_K8S_SA_TOKEN_PATH
         try:
             return self._minter(
                 oidc_role=oidc_role,
                 bao_addr=self._broker.openbao_addr,
                 k8s_role=self._broker.k8s_auth_role,
                 k8s_mount=self._broker.k8s_auth_mount,
+                sa_token_path=sa_token_path,
                 cw_endpoint=self._broker.cw_object_endpoint,
                 cw_org_id=self._broker.cw_org_id,
                 duration_seconds=duration_seconds,

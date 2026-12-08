@@ -647,12 +647,20 @@ class CfAccessAuthConfig(_Config):
     unprovisioned_role: UserRole | None = None
 
 
+OPENBAO_SA_TOKEN_DIR = "/var/run/secrets/openbao"
+OPENBAO_SA_TOKEN_PATH = Path(OPENBAO_SA_TOKEN_DIR) / "token"
+
+
 class StorageCredentialsBrokerConfig(_Config):
     """OpenBao OIDC -> CoreWeave WIF storage credential broker settings."""
 
     openbao_addr: str = ""
     k8s_auth_mount: str = "kubernetes"
     k8s_auth_role: str = ""
+    # Optional projected ServiceAccount JWT audience (e.g. "vault" for remote
+    # CKS OIDC JWT auth mounts). When set, the controller mounts a projected
+    # token at OPENBAO_SA_TOKEN_PATH and authenticates OpenBao with it.
+    k8s_auth_audience: str = ""
     cw_object_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT
     cw_org_id: str = DEFAULT_CW_ORG_ID
     default_oidc_role: str = "cw-task-user"
