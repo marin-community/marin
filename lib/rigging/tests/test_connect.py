@@ -3,20 +3,19 @@
 
 import contextlib
 import gc
+import subprocess
+import time
 from contextlib import ExitStack
 from dataclasses import dataclass
 
+import jwt
 import pytest
 from rigging.auth import (
     CF_ACCESS_CLIENT_ID_ENV,
     CF_ACCESS_CLIENT_SECRET_ENV,
-    CfAccessServiceTokenInjector,
-    CfAccessTokenInjector,
     StaticTokenProvider,
 )
 from rigging.connect import (
-    CfAccessAuth,
-    CfAccessServiceAuth,
     ChainedAuth,
     DirectTransport,
     Endpoint,
@@ -78,27 +77,44 @@ def test_parse_iap_https_without_audience_defers_edge_auth():
     assert parsed.transport.open(ExitStack(), 1.0).url == "https://iris-dev.oa.dev"
 
 
+class _HeaderRecordingCtx:
+    def __init__(self) -> None:
+        self.headers: dict[str, str] = {}
+
+    def request_headers(self) -> dict[str, str]:
+        return self.headers
+
+
+def _emitted_headers(endpoint: Endpoint) -> dict[str, str]:
+    ctx = _HeaderRecordingCtx()
+    for interceptor in endpoint.interceptors:
+        interceptor.on_start_sync(ctx)
+    return ctx.headers
+
+
 def test_parse_cf_access_https_attaches_user_token_auth(monkeypatch):
     monkeypatch.delenv(CF_ACCESS_CLIENT_ID_ENV, raising=False)
     monkeypatch.delenv(CF_ACCESS_CLIENT_SECRET_ENV, raising=False)
-    parsed = parse_transport("cf-access+https://iris.oa.dev/proxy/system.log-server")
-    assert isinstance(parsed.transport, DirectTransport)
-    assert isinstance(parsed.auth, CfAccessAuth)
-    assert parsed.path == "/proxy/system.log-server"
-    assert parsed.transport.open(ExitStack(), 1.0).url == "https://iris.oa.dev"
-    (interceptor,) = parsed.auth.interceptors()
-    assert isinstance(interceptor, CfAccessTokenInjector)
-    assert interceptor._provider.url == "https://iris.oa.dev"
+    token = jwt.encode({"exp": int(time.time()) + 3600}, "test-secret-with-at-least-32-bytes!", algorithm="HS256")
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout=f"{token}\n", stderr="")
+
+    monkeypatch.setattr("rigging.auth.subprocess.run", fake_run)
+    endpoint = connect("cf-access+https://iris.oa.dev/proxy/system.log-server", record_factory)
+    assert endpoint.url == "https://iris.oa.dev/proxy/system.log-server"
+    assert _emitted_headers(endpoint) == {"cf-access-token": token}
+    assert calls == [["cloudflared", "access", "token", "-app=https://iris.oa.dev"]]
 
 
 def test_parse_cf_access_https_prefers_service_token_when_configured(monkeypatch):
     monkeypatch.setenv(CF_ACCESS_CLIENT_ID_ENV, "svc-id.access")
     monkeypatch.setenv(CF_ACCESS_CLIENT_SECRET_ENV, "svc-secret")
-    parsed = parse_transport("cf-access+https://iris.oa.dev/proxy/system.log-server")
-    assert isinstance(parsed.auth, CfAccessServiceAuth)
-    (interceptor,) = parsed.auth.interceptors()
-    assert isinstance(interceptor, CfAccessServiceTokenInjector)
-    assert interceptor.headers() == {
+    endpoint = connect("cf-access+https://iris.oa.dev/proxy/system.log-server", record_factory)
+    assert endpoint.url == "https://iris.oa.dev/proxy/system.log-server"
+    assert _emitted_headers(endpoint) == {
         "cf-access-client-id": "svc-id.access",
         "cf-access-client-secret": "svc-secret",
     }
