@@ -46,7 +46,9 @@ environment variables contain secrets.
 If only an environment value exists, `secret_path` still returns the prospective
 file path; it does not create a file.
 
-Job admission rejects classic GitHub PATs in both secrets and environment variables.
+The submitting client checks the job's environment and secrets before sending them.
+The controller repeats the check before storing the job.
+Both reject classic GitHub PATs in secrets and environment variables.
 Use a fine-grained token or a GitHub App instead.
 Credential env names such as `*_API_KEY` and recognizable token values are rejected in
 job env vars and cluster task env. File locations such as `HF_TOKEN_PATH` belong in env vars.
