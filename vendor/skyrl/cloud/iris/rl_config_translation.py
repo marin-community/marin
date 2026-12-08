@@ -261,6 +261,41 @@ def _apply_trajectory_retention_path(generator: Dict[str, Any], experiments_dir:
         generator["trajectory_retention"] = retention
 
 
+def _apply_loop_judge_trace_root(generator: Dict[str, Any], exp_args: Mapping[str, Any]) -> None:
+    """Bind the judge trace root to the launch's durable trace-jobs root.
+
+    The root comes from the run's durable output tree via ``trace_jobs_root``,
+    never the pod-local ``experiments_dir``; the launch owns this path.
+    """
+    judge = dict(generator.get("loop_judge", {}))
+    if judge.get("enabled"):
+        trace_jobs_root = str(exp_args.get("trace_jobs_root", ""))
+        if not trace_jobs_root:
+            raise ValueError("generator.loop_judge.enabled=true requires the launch to supply trace_jobs_root")
+        judge["trace_root"] = join_resource_path(trace_jobs_root, "loop_judge_traces")
+    if judge:
+        generator["loop_judge"] = judge
+
+
+def _reject_loop_judging_without_a_judge_session(
+    generator: Dict[str, Any], environment: Dict[str, Any]
+) -> None:
+    """Reject judging at launch when no judge endpoint is configured.
+
+    A missing endpoint otherwise surfaces as ``InvalidTask`` on the first judged
+    failure, after the fleet has started; the launch fails before then.
+    """
+    if not generator.get("loop_judge", {}).get("enabled"):
+        return
+    sessions = environment.get("task_sessions", {})
+    if sessions.get("remote_judge") is None:
+        raise ValueError(
+            "generator.loop_judge.enabled=true requires environment.task_sessions.remote_judge "
+            "to name the judge endpoint and credential; judging without one fails at the first "
+            "judged failure"
+        )
+
+
 def _skyrl_config_sections(
     parsed: ParsedRLConfig,
     exp_args: Mapping[str, Any],
@@ -290,6 +325,8 @@ def _skyrl_config_sections(
     elif not trainer.get("ckpt_path") and experiments_dir and job_name:
         trainer["ckpt_path"] = join_resource_path(experiments_dir, job_name, "checkpoints")
     _apply_trajectory_retention_path(generator, experiments_dir, job_name)
+    _apply_loop_judge_trace_root(generator, exp_args)
+    _reject_loop_judging_without_a_judge_session(generator, environment)
     if exp_args.get("trajectory_root"):
         generator.setdefault("trajectory_retention", {})["output_path"] = exp_args["trajectory_root"]
     if exp_args.get("resume_checkpoint_count") is not None:

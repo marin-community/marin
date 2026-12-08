@@ -107,4 +107,8 @@ def build(variant: ProtocolVariant) -> tuple[RlDataSource[EvaluationCorpusRecipe
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
-    return [EvaluationBenchmark("mmlu", tuple(ProtocolVariant("harness", shots, None) for shots in (5, 0)), build)]
+    return [
+        EvaluationBenchmark(
+            "mmlu", tuple(ProtocolVariant("harness", shots, None, trials=None) for shots in (5, 0)), build
+        )
+    ]

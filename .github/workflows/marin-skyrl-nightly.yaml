@@ -127,6 +127,7 @@ jobs:
             iris_args+=(--include 'vendor/skyrl/skyrl-train/tests/**/*')
           fi
           uv run --frozen --package marin-core --extra cpu --no-default-groups iris --cluster marin job run \
+            --tracking-category ci-testing \
             --target-cluster "$TARGET_CLUSTER" \
             --job-name "$JOB_NAME" \
             --gpu "${{ matrix.gpu }}" --enable-extra-resources \
