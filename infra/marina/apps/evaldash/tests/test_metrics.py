@@ -1354,6 +1354,8 @@ def test_released_cohort_admits_pinned_runs_and_verifies_post_release_checkpoint
     assert detail is not None
     pinned_run = next(run for run in detail["runs"] if run["run_id"] == pinned.run_id)
     assert pinned_run["headline"]["value"] == 0.55
+    raw_history = store.history("baseline", "mmlu", panel_request(cohort=version))
+    assert [(point["run_id"], point["value"]) for point in raw_history] == [(pinned.run_id, 0.55)]
 
     # Launch member headlines and /runs/{run_id} also serve the pinned manifest score (0.55 vs raw 0.50).
     config = evaldash_app.EvaldashConfig.from_env({"EVALDASH_STORE": "local", "RECORDS_PREFIXES": " "})
@@ -1419,6 +1421,8 @@ def test_patch_cohort_overlays_carried_runs_without_mutating_base_cohort():
     assert {cohort["version"] for cohort in detail["cohorts"]} == {base, only_carried_patch}
     assert detail["runs"][0]["version"] == only_carried_patch
     assert detail["runs"][0]["headline"]["value"] == 0.52
+    carried_history = store.history("baseline", "mmlu", panel_request(cohort=only_carried_patch))
+    assert [(point["version"], point["value"]) for point in carried_history] == [(only_carried_patch, 0.52)]
     catalog_page = store.catalog_models("", only_carried_patch, include_archived=True, offset=0, limit=24)
     assert [row["model"] for row in catalog_page.rows] == ["baseline"]
 
