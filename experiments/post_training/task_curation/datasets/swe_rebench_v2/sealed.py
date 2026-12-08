@@ -7,29 +7,46 @@
 # through datasets/repair_releases.py and
 # ingest_stages/configs/swe-rebench-sealed-receipt-binding.json.
 
-from finestore.rl.status_taxonomy import DataRestriction
+import hashlib
+import json
 
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_prebuilt
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
+from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
+from taskcompendium.pipeline.models import IntendedUse, RawRow
+
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import lower_repaired_package
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
+from experiments.post_training.task_curation.source import (
+    EXCLUDED_TAG,
+    RlDataSource,
+    SourceInfo,
+    SourceOrigin,
+    TaskFormat,
+)
 
 RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1"
 RELEASE_REVISION = "adaba5629b54ca31f8e6055ae2ae680d5555fd49"
 SOURCE_RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
 SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
-RECIPE_VERSION = "2026.11.20.2"
-COUNT = 7484
 
 
-def sources() -> list[RlDataSource[PrebuiltCohort]]:
+def convert(row: RawRow, context: ConversionContext) -> TaskSpec:
+    if hashlib.sha256(row.data["task_spec"].encode()).hexdigest() != row.data["task_sha256"]:
+        raise ValueError(f"Published SWE-rebench task checksum mismatch at {row.source.row}")
+    return lower_repaired_package(row, json.loads(row.data["task_spec"])).task
+
+
+def sources() -> list[RlDataSource[CurationRecipe]]:
     return [
         RlDataSource(
-            pipeline=import_prebuilt,
-            config=PrebuiltCohort(
+            pipeline=process_rows,
+            config=CurationRecipe(
                 name="swe-rebench-v2-1-repaired-release-20261126-v1",
-                version=RECIPE_VERSION,
-                repo=RELEASE_REPO,
-                revision=RELEASE_REVISION,
-                expected_rows=COUNT,
+                version="2026.12.08.1",
+                source=HfSource(RELEASE_REPO, RELEASE_REVISION, ("tasks.parquet",), SourceFormat.PARQUET),
+                convert=convert,
+                intended_use=IntendedUse.TRAIN,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -40,11 +57,11 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 build_path="Repair Lane",
                 upstream_url=f"https://huggingface.co/datasets/{SOURCE_RELEASE_REPO}/tree/{SOURCE_RELEASE_REVISION}",
                 family="swe-repo",
-                tags=("license:cc-by-4.0", "repair-release", "converted"),
+                tags=("license:cc-by-4.0", "repair-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
-                    "Sealed repaired SWE-rebench-V2.1 cohort (7,484 rows) from the wave campaign "
-                    "pinned to the 2026-11-26 private release."
+                    "Issue-linked SWE-rebench V2.1 repair tasks with a base-only checkout, "
+                    "pending native unchanged-checkout and reference-fix controls on the declared image (#13065)."
                 ),
             ),
         )
