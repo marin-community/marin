@@ -4,8 +4,6 @@
 """Contract tests for the CoreWeave control-plane, OpenBao, and Cloudflare Access stack."""
 
 import json
-import re
-from pathlib import Path
 from typing import Any
 
 import pulumi
@@ -83,25 +81,6 @@ from substrate import (  # pyrefly: ignore[missing-import]
     build_control_plane_network_policies,
     build_control_plane_nodepool_manifest,
 )
-
-CONTROL_PLANE_DIR = Path(__file__).resolve().parents[1]
-POLICIES_DIR = CONTROL_PLANE_DIR / "openbao" / "policies"
-BOOTSTRAP_SCRIPT = CONTROL_PLANE_DIR / "openbao" / "bootstrap.sh"
-
-_HCL_PATH_BLOCK_RE = re.compile(
-    r'path\s+"([^"]+)"\s*\{\s*capabilities\s*=\s*\[([^\]]*)\]\s*\}',
-    re.MULTILINE,
-)
-
-
-def _parse_hcl_policy(path: Path) -> dict[str, set[str]]:
-    text = path.read_text(encoding="utf-8")
-    rules: dict[str, set[str]] = {}
-    for match in _HCL_PATH_BLOCK_RE.finditer(text):
-        secret_path = match.group(1)
-        caps = {cap.strip().strip('"') for cap in match.group(2).split(",") if cap.strip()}
-        rules[secret_path] = caps
-    return rules
 
 
 def _allowed_ingress_sources_by_port(policies: list[dict[str, Any]]) -> dict[int, set[str]]:
@@ -593,89 +572,6 @@ def test_cloudflare_access_rejects_empty_openbao_operators() -> None:
             traefik_target="control-plane.208261-marin-gpu.coreweave.app",
             openbao_operator_emails=(),
         )
-
-
-def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
-    expected_policies = {
-        "operator-admin.hcl",
-        "iris-hub.hcl",
-        "iris-spoke.hcl",
-        "finelog-hub.hcl",
-        "finelog-spoke.hcl",
-        "loom-control-plane.hcl",
-        "loom-profile-claude.hcl",
-        "loom-profile-belay.hcl",
-        "loom-profile-pm.hcl",
-        "loom-profile-ops-report.hcl",
-        "grafana.hcl",
-        "cert-manager-dns01.hcl",
-        "cert-manager-pg-grafana.hcl",
-        "ci-main.hcl",
-        "snapshot-backup.hcl",
-        "cw-human-s3.hcl",
-    }
-    actual_policies = {p.name for p in POLICIES_DIR.glob("*.hcl")}
-    assert actual_policies == expected_policies
-
-    expected_workload_paths: dict[str, set[str]] = {
-        "iris-hub.hcl": {
-            "secret/data/iris/hub/*",
-            "secret/data/shared/principal-directory",
-            "identity/oidc/token/cw-iris-hub",
-            "identity/oidc/token/cw-task-user",
-            "identity/oidc/token/cw-task-belay",
-        },
-        "iris-spoke.hcl": {
-            "secret/data/iris/spokes/{{cluster}}/*",
-            "secret/data/shared/principal-directory",
-            "identity/oidc/token/cw-iris-spoke",
-            "identity/oidc/token/cw-task-user",
-            "identity/oidc/token/cw-task-belay",
-        },
-        "finelog-hub.hcl": {
-            "secret/data/finelog/hub/*",
-            "identity/oidc/token/cw-finelog-hub",
-        },
-        "finelog-spoke.hcl": {
-            "secret/data/finelog/spokes/{{cluster}}/*",
-            "identity/oidc/token/cw-finelog-spoke",
-        },
-        "loom-control-plane.hcl": {"secret/data/loom/control-plane/*"},
-        "loom-profile-claude.hcl": {"secret/data/loom/profiles/claude/*"},
-        "loom-profile-belay.hcl": {"secret/data/loom/profiles/belay/*"},
-        "loom-profile-pm.hcl": {"secret/data/loom/profiles/pm/*"},
-        "loom-profile-ops-report.hcl": {"secret/data/loom/profiles/ops-report/*"},
-        "grafana.hcl": {
-            "secret/data/grafana/*",
-            "secret/data/shared/internal-ca",
-        },
-        "cert-manager-dns01.hcl": {"secret/data/cert-manager/cloudflare-dns"},
-        "ci-main.hcl": {"secret/data/ci/main/*"},
-        "snapshot-backup.hcl": {
-            "sys/storage/raft/snapshot",
-            "identity/oidc/token/cw-openbao-backup",
-        },
-        "cw-human-s3.hcl": {"identity/oidc/token/cw-human"},
-    }
-
-    for filename, expected_paths in expected_workload_paths.items():
-        rules = _parse_hcl_policy(POLICIES_DIR / filename)
-        assert set(rules.keys()) == expected_paths, f"{filename} path set mismatch: {rules}"
-        for secret_path, caps in rules.items():
-            assert caps == {"read"}, f"{filename} path {secret_path!r} must be read-only, got {caps}"
-
-    operator_rules = _parse_hcl_policy(POLICIES_DIR / "operator-admin.hcl")
-    assert operator_rules["sys/raw/*"] == {"deny"}
-
-    # Namespace PKI policies must never grant KV secret reads, root CA access, or
-    # replication signing.
-    rules = _parse_hcl_policy(POLICIES_DIR / "cert-manager-pg-grafana.hcl")
-    assert rules
-    for path, caps in rules.items():
-        assert not path.startswith(("secret/", "pki/")), f"cert-manager-pg-grafana.hcl leaked privileged path {path!r}"
-        assert caps == {"create", "update"}
-        assert "replication" not in path
-        assert path.startswith("pki_pg_client/sign/")
 
 
 def _recorded_resources_by_kind_and_name(mocks: _RecordingMocks) -> dict[tuple[str, str], dict[str, Any]]:

@@ -159,22 +159,25 @@ done
 kubectl --context marin-gpu_US-EAST-02A -n openbao exec -it openbao-0 -- bao operator raft list-peers
 ```
 
-### 3. Run the idempotent bootstrap script
+### 3. Run the Day-0 bootstrap script, then apply `infra/openbao-config`
 
-Port-forward `openbao-active` (before DNS cutover) or point at `https://openbao.oa.dev`:
+`openbao/bootstrap.sh` handles only one-time immutable foundation state (base mounts, Root and
+Intermediate CAs, `auth/kubernetes/config`, and `auth/oidc/config`). Declarative policies, auth
+roles, CoreWeave WIF OIDC roles, and PKI signing roles live in `infra/openbao-config/`:
 
 ```bash
 kubectl --context marin-gpu_US-EAST-02A -n openbao port-forward svc/openbao-active 8200:8200 &
 export BAO_ADDR="http://127.0.0.1:8200"
 export BAO_TOKEN="<initial-root-token>"
 
-# Optional: configure operator OIDC immediately (Google Workspace / GitHub Org Open-Athena)
 export OIDC_DISCOVERY_URL="https://accounts.google.com"
 export OIDC_CLIENT_ID="<oidc-client-id>"
 export OIDC_CLIENT_SECRET="<oidc-client-secret>"
-export OIDC_OPERATOR_GROUP="Open-Athena:operators"
 
 ./infra/control-plane/openbao/bootstrap.sh
+
+export VAULT_TOKEN="${BAO_TOKEN}"
+pulumi -C infra/openbao-config up --stack cw-us-east-02a
 ```
 
 After verifying operator OIDC login (`bao login -method=oidc`), revoke the initial root token:
