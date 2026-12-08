@@ -315,7 +315,9 @@ def blank_comments(source: str) -> str:
 
 
 SIMPLE_GUILLEMET_NAME = re.compile(rf"«([A-Za-z_][{LEAN_ID_REST}]*+)»")
-"""A ``«»`` name that is also a plain identifier, which Lean reads as that identifier."""
+"""A ``«»`` name that is also a plain identifier, which Lean reads as that identifier. ``«theorem»`` and ``«lemma»``
+are names, not keywords, so ``declares_target`` keeps them in ``«»``."""
+DECLARATION_KEYWORDS = frozenset({"theorem", "lemma"})
 
 
 def declares_target(block: str, target: str) -> bool:
@@ -327,7 +329,10 @@ def declares_target(block: str, target: str) -> bool:
     parts = target.split(".")
     suffixes = "|".join(re.escape(".".join(parts[start:])) for start in range(len(parts)))
     declaration = rf"(?<![\w'.!?])(?:theorem|lemma)\s+(?:_root_\.{re.escape(target)}|{suffixes})(?![\w'!?]|\.(?!\{{))"
-    text = without_comments(SIMPLE_GUILLEMET_NAME.sub(r"\1", block), keep_strings=False)
+    unwrapped = SIMPLE_GUILLEMET_NAME.sub(
+        lambda match: match[0] if match[1] in DECLARATION_KEYWORDS else match[1], block
+    )
+    text = without_comments(unwrapped, keep_strings=False)
     return re.search(declaration, text) is not None
 
 

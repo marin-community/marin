@@ -223,6 +223,8 @@ def test_a_restated_theorem_replaces_everything_after_the_imports():
         ("by\n  simp -- theorem t", False),
         ('by\n  let _msg := "theorem t"\n  simp', False),
         ("by\n  exact other_t", False),
+        ("by\n  have «theorem» : True → True := id\n  have t : True := trivial\n  exact «theorem» t", False),
+        ("by\n  have «lemma» : True → True := id\n  exact «lemma» trivial", False),
     ],
 )
 def test_a_reply_restates_the_target_only_with_a_declaration_outside_comments_and_strings(block, restated):

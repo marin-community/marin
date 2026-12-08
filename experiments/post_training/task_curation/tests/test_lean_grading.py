@@ -160,6 +160,12 @@ def leaving_running(script: str, proof: str) -> str:
         (TWO_PLUS_TWO, "by\n  decide", 1.0),
         (ADD_ZERO, "theorem t (n : Nat) : n + 0 = n := by\n  simp", 1.0),
         (ADD_ZERO, 'by\n  let _msg := "theorem t"\n  simp', 1.0),
+        (
+            ADD_ZERO,
+            "by\n  have «theorem» : n + 0 = n → n + 0 = n := id\n  have t : n + 0 = n := Nat.add_zero n\n"
+            "  exact «theorem» t",
+            1.0,
+        ),
         (ADD_ZERO, 'by\n  run_tac do\n    let _ ← IO.Process.spawn { cmd := "sleep", args := #["600"] }\n  simp', 1.0),
         (ADD_ZERO, LEAVES_A_DEEP_DIRECTORY, 1.0),
         (ADD_ZERO, 'by\n  run_tac do\n    let _ ← IO.FS.readFile "/tests/config.json"\n  simp', 0.0),
@@ -176,6 +182,7 @@ def leaving_running(script: str, proof: str) -> str:
         "decide",
         "restated_theorem",
         "string_names_the_target",
+        "local_named_theorem",
         "background_process",
         "deep_directory",
         "reads_grader_files",
