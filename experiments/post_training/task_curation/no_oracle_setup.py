@@ -24,7 +24,6 @@ from taskcompendium.models import TaskSpec
 from experiments.post_training.task_curation.calibforge_fixtures import SETUP_ROOT, setup_script_name
 from experiments.post_training.task_curation.environment_fidelity import DEFAULT_WORKDIR
 from experiments.post_training.task_curation.lowered_envelope import LoweredSpec
-from experiments.post_training.task_curation.no_oracle_liveness import DETAIL_LIMIT
 from experiments.post_training.task_curation.no_oracle_preservation import (
     FileExpectation,
     _compare_workspace,
@@ -34,6 +33,7 @@ from experiments.post_training.task_curation.no_oracle_preservation import (
     workspace_expectations,
 )
 from experiments.post_training.task_curation.task_tars import open_task_tar
+from experiments.post_training.task_curation.verify_empty_submissions import DETAIL_LIMIT
 
 
 def _docker(*arguments: str, **kwargs) -> subprocess.CompletedProcess:

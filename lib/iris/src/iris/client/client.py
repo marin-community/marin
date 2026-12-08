@@ -60,10 +60,12 @@ from iris.cluster.constraints import (
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.log_keys import build_log_source
 from iris.cluster.types import (
+    MAX_JOB_DESCRIPTION_CHARS,
     CoschedulingConfig,
     EndpointAccess,
     Entrypoint,
     EnvironmentSpec,
+    JobCategory,
     JobName,
     Namespace,
     ResourceSpec,
@@ -1001,7 +1003,8 @@ class IrisClient:
             Job handle for the submitted job
 
         Raises:
-            ValueError: If the name is invalid or replicas < 1.
+            ValueError: If the name is invalid, replicas < 1, or a tag or the
+                description is one the controller would refuse.
             JobAlreadyExists: If a job with the same name already exists
         """
         if "/" in name:
@@ -1011,6 +1014,13 @@ class IrisClient:
         replicas = adjust_tpu_replicas(resources.device, replicas)
         if coscheduling is not None:
             coscheduling.validate(replicas)
+        # The controller refuses these too, but only after the workspace bundle is built and sent.
+        if tags is not None and tags.category and tags.category not in JobCategory:
+            raise ValueError(f"Job tag category {tags.category!r} is not one of {', '.join(JobCategory)}")
+        if description is not None and len(description) > MAX_JOB_DESCRIPTION_CHARS:
+            raise ValueError(
+                f"Job description has {len(description)} characters; the limit is {MAX_JOB_DESCRIPTION_CHARS}"
+            )
         if tags is not None and tags.gh_issue:
             sent_tags = job_pb2.JobTags()
             sent_tags.CopyFrom(tags)

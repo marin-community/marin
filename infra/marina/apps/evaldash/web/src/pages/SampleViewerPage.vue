@@ -16,6 +16,7 @@ import { sampleFilters, sampleHint, sampleOutcome, outcomeChipClass } from '@/ut
 import McqSample from '@/components/samples/McqSample.vue'
 import GenerativeSample from '@/components/samples/GenerativeSample.vue'
 import AgenticSample from '@/components/samples/AgenticSample.vue'
+import AnswerStrip from '@/components/samples/AnswerStrip.vue'
 import GradingPanel from '@/components/samples/GradingPanel.vue'
 import ScoringPanel from '@/components/samples/ScoringPanel.vue'
 import SampleMetadata from '@/components/samples/SampleMetadata.vue'
@@ -241,8 +242,17 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
           <template v-if="tab === 'transcript'">
             <McqSample v-if="row.kind === 'multiple_choice'" :sample="row" />
-            <GenerativeSample v-else-if="row.kind === 'generation'" :sample="row" />
-            <AgenticSample v-else v-model:step="step" :sample="row" :run-id="runId" />
+            <AgenticSample
+              v-else-if="row.kind === 'agentic' || row.trajectory_uri"
+              v-model:step="step"
+              :sample="row"
+              :run-id="runId"
+            >
+              <!-- A generation row whose attempt recorded no conversation still has its prompt and output. -->
+              <template v-if="row.kind === 'generation'" #fallback><GenerativeSample :sample="row" /></template>
+              <template v-if="row.kind === 'generation'" #after><AnswerStrip class="mt-4" :sample="row" /></template>
+            </AgenticSample>
+            <GenerativeSample v-else :sample="row" />
           </template>
           <ScoringPanel v-else-if="tab === 'scoring'" :sample="row" :run-id="runId" :primary-metric="primaryMetric" />
           <SampleMetadata v-else-if="tab === 'metadata'" :sample="row" :run-id="runId" />

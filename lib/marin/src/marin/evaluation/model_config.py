@@ -18,6 +18,7 @@ from marin.inference.config import (
     ObjectStoreLoadMode,
     ServingGeometry,
     SpeculativeServingConfig,
+    UpstreamVllmNightly,
     VllmSource,
     resolve_tokenizer_revision,
     uses_native_vllm_group,
@@ -112,6 +113,7 @@ class ServeConfig:
     hf_hub_disable_xet: bool = False
     vllm_source: VllmSource | None = None
     vllm_version: str | None = None
+    vllm_nightly: UpstreamVllmNightly | None = field(default=None, metadata={"fingerprint_omit_value": None})
     vllm_plugin_requirements: tuple[str, ...] = ()
     object_store_load_mode: ObjectStoreLoadMode = ObjectStoreLoadMode.STREAM
     vllm_extra_args: tuple[str, ...] = ()
@@ -124,6 +126,8 @@ class ServeConfig:
             raise ValueError("upstream vLLM serving requires an exact vllm_version")
         if self.vllm_version is not None and self.vllm_source is not VllmSource.UPSTREAM:
             raise ValueError("vllm_version requires vllm_source=upstream")
+        if self.vllm_nightly is not None and self.vllm_version is None:
+            raise ValueError("vllm_nightly requires the exact vllm_version its commit index publishes")
         if self.backend is not ServeBackend.VLLM and (self.vllm_source is not None or self.vllm_plugin_requirements):
             raise ValueError("vLLM source and plugins require the vLLM backend")
         if self.pipeline_parallel_size < 1:
