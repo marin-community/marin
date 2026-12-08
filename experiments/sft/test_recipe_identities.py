@@ -9,9 +9,15 @@ from levanter.utils.mesh import MeshConfig
 from marin.execution.lazy import StepContext
 
 from experiments.grug.moe_hero_ep import launch_hero_sft
+from experiments.grug.moe_hero_ep.hero_recipe import hero_rack_batch_size
 from experiments.post_training.curriculum_sft import math_trial, trial
 from experiments.post_training.iceball_micro import build_workflow
-from experiments.post_training.mochi_sft import MIXTURE_262K_176NODE, V10_1_262K_176NODE
+from experiments.post_training.mochi_sft import (
+    MIXTURE_262K_176NODE,
+    MOCHI_SFT_PRESETS,
+    REPLAY10_262K_176NODE,
+    V10_1_262K_176NODE,
+)
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE, OPENTHOUGHTS_32K_4NODE, OPENTHOUGHTS_SPEC
 from experiments.sft.configs import delphi_1e22
 from experiments.sft.launcher import resources_from_accelerator, sft_step
@@ -101,3 +107,41 @@ def test_mochi_v10_1_rl_reuses_the_shared_full_run(monkeypatch):
     bounded = recipe.train_artifact(V10_1_262K_176NODE.resources, steps=3)
     config = bounded.build_config(StepContext.for_fingerprint(bounded.runtime_args.keys(), bounded.deps))
     assert (config.trainer.trainer.num_train_steps, config.stop_step) == (393491 + 524, 393491 + 3)
+
+
+def test_mochi_replay10_changes_only_the_replay_share(monkeypatch):
+    _stub_mochi_initializer(monkeypatch)
+    production = MIXTURE_262K_176NODE.recipe
+    recipe = REPLAY10_262K_176NODE.recipe
+    assert recipe.replay_fraction == 0.10
+    assert (
+        replace(
+            recipe,
+            run_id=production.run_id,
+            replay_fraction=production.replay_fraction,
+            source_revision=production.source_revision,
+            version=production.version,
+        )
+        == production
+    )
+    assert REPLAY10_262K_176NODE.resources == MIXTURE_262K_176NODE.resources
+    assert len({preset.name for preset in MOCHI_SFT_PRESETS}) == len(MOCHI_SFT_PRESETS)
+
+    seq_len = launch_hero_sft.sft_model_config(recipe.capacity_factor, recipe.shadow_experts).max_seq_len
+    batch_size = hero_rack_batch_size(seq_len) * recipe.dp_racks
+    stores = launch_hero_sft.load_sft_stores()
+    baseline = launch_hero_sft.plan_sft_mixture(
+        stores, batch_size=batch_size, replay_fraction=production.replay_fraction
+    )
+    plan = launch_hero_sft.plan_sft_mixture(stores, batch_size=batch_size, replay_fraction=recipe.replay_fraction)
+    # Whole mixture blocks put the closest plan at 11.06%; one block fewer would replay 5.5%.
+    assert (plan.sft_sequences, plan.block_size) == (baseline.sft_sequences, baseline.block_size)
+    assert (baseline.num_blocks, plan.num_blocks) == (19, 17)
+    assert (plan.steps, plan.decay_steps) == (6188, 619)
+    assert abs(plan.replay_fraction - 0.1106) < 1e-4
+
+    training = recipe.train_artifact(REPLAY10_262K_176NODE.resources)
+    config = training.build_config(StepContext.for_fingerprint(training.runtime_args.keys(), training.deps))
+    assert training.name == "grug/mochi-sft-replay10"
+    assert (config.trainer.trainer.num_train_steps, config.stop_step) == (393491 + 6188, 393491 + 6188)
+    assert config.trainer.trainer.checkpointer.keep == [{"every": 500}]

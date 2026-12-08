@@ -104,7 +104,27 @@ V10_1_262K_176NODE = replace(
     ),
     name="v10-1-262k-176node",
 )
-MOCHI_SFT_PRESETS = (MIXTURE_262K_176NODE, MIXTURE_262K_16NODE, MIXTURE_262K_48NODE, V10_1_262K_176NODE)
+# The production mixture at a 10% target replay share, the share the replay sweep favored over ~20%.
+# Mixture blocks are whole, so the closest plan replays 11.06% of sequences over 6188 updates at eleven racks.
+REPLAY10_262K_176NODE = replace(
+    _preset(
+        replace(
+            MOCHI_SFT,
+            run_id="mochi-sft-replay10",
+            replay_fraction=0.10,
+            source_revision=None,
+            version="2026.12.08",
+        )
+    ),
+    name="replay10-262k-176node",
+)
+MOCHI_SFT_PRESETS = (
+    MIXTURE_262K_176NODE,
+    MIXTURE_262K_16NODE,
+    MIXTURE_262K_48NODE,
+    V10_1_262K_176NODE,
+    REPLAY10_262K_176NODE,
+)
 _BY_NAME = {preset.name: preset for preset in MOCHI_SFT_PRESETS}
 
 
