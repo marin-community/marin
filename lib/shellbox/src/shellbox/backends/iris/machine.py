@@ -36,6 +36,7 @@ from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
 from iris.rpc.controller_connect import ControllerServiceClientSync
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_MAX_ELAPSED, extract_error_details
+from rigging.credentials import ClientCredentials
 from rigging.secrets import SecretSpec, resolve_secret_spec
 from rigging.timing import Duration, ExponentialBackoff, retry_with_backoff
 
@@ -1051,11 +1052,22 @@ class IrisMachineFactory(MachineFactory):
             return None
         return self.controller_url or _default_iris_controller_url()
 
+    def _credentials(self, endpoint: ControllerEndpoint) -> ClientCredentials | None:
+        """Credentials for the sandbox job's controller.
+
+        A factory with no cluster or controller URL submits to the controller of the task it runs in.
+        That controller trusts no in-cluster address, so the task presents its own token.
+        """
+        task = get_job_info() if self.cluster is None and self.controller_url is None else None
+        if task is not None and task.credentials is not None:
+            return task.credentials
+        return endpoint.credentials
+
     def _submit_sync(self, spec: MachineSpec, source: RegistryImage) -> IrisMachine:
         if self.cluster is None and self._controller is None:
             raise MachineStartupRefused("Iris requires a controller URL or an active Iris job")
         endpoint = connect_controller(cluster_name=self.cluster, controller_url=self._controller)
-        url, credentials = endpoint.url, endpoint.credentials
+        url, credentials = endpoint.url, self._credentials(endpoint)
         client = None
         job = None
         try:
