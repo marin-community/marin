@@ -29,6 +29,19 @@ OPENBAO_PUBLIC_URL="${OPENBAO_PUBLIC_URL:-https://openbao.oa.dev}"
 OIDC_OPERATOR_GROUP="${OIDC_OPERATOR_GROUP:-Open-Athena:operators}"
 OIDC_MEMBER_GROUP="${OIDC_MEMBER_GROUP:-Open-Athena}"
 
+CERT_MANAGER_NAMESPACE="cert-manager"
+CERT_MANAGER_DNS01_ROLE="cert-manager-dns01"
+CERT_MANAGER_PG_CLIENT_SA="cert-manager-pg-client"
+CERT_MANAGER_PG_GRAFANA_ROLE="cert-manager-pg-grafana"
+PKI_ROOT_MOUNT="pki"
+PKI_SERVER_INT_MOUNT="pki_int"
+PKI_PG_CLIENT_MOUNT="pki_pg_client"
+PKI_ROOT_TTL="87600h"
+PKI_ROOT_KEY_BITS="384"
+PKI_INT_TTL="43800h"
+PKI_LEAF_TTL="72h"
+PKI_LEAF_MAX_TTL="168h"
+
 PRIMARY_CLUSTER="cw-us-east-02a"
 SPOKE_CLUSTERS=(
   "cw-rno2a"
@@ -121,6 +134,8 @@ STATIC_POLICIES=(
   "loom-profile-pm"
   "loom-profile-ops-report"
   "grafana"
+  "${CERT_MANAGER_DNS01_ROLE}"
+  "${CERT_MANAGER_PG_GRAFANA_ROLE}"
   "ci-main"
   "snapshot-backup"
   "cw-human-s3"
@@ -212,6 +227,8 @@ write_k8s_role "kubernetes" "loom-profile-belay" "loom" "loom-profile-belay" "lo
 write_k8s_role "kubernetes" "loom-profile-pm" "loom" "loom-profile-pm" "loom-profile-pm"
 write_k8s_role "kubernetes" "loom-profile-ops-report" "loom" "loom-profile-ops-report" "loom-profile-ops-report"
 write_k8s_role "kubernetes" "grafana" "grafana" "grafana" "grafana"
+write_k8s_role "kubernetes" "${CERT_MANAGER_DNS01_ROLE}" "${CERT_MANAGER_NAMESPACE}" "${CERT_MANAGER_DNS01_ROLE}" "${CERT_MANAGER_DNS01_ROLE}"
+write_k8s_role "kubernetes" "${CERT_MANAGER_PG_GRAFANA_ROLE}" "grafana" "${CERT_MANAGER_PG_CLIENT_SA}" "${CERT_MANAGER_PG_GRAFANA_ROLE}"
 write_k8s_role "kubernetes" "iris-spoke-${PRIMARY_CLUSTER}" "iris" "iris-controller" "iris-spoke-${PRIMARY_CLUSTER}"
 write_k8s_role "kubernetes" "finelog-spoke-${PRIMARY_CLUSTER}" "iris" "finelog" "finelog-spoke-${PRIMARY_CLUSTER}"
 
@@ -329,6 +346,102 @@ write_cw_oidc_role "cw-iris-spoke" "cwobject-iris-spoke" '{"service":"iris-spoke
 write_cw_oidc_role "cw-openbao-backup" "cwobject-openbao-backup" '{"service":"openbao-backup","cw_role":"cw-openbao-backup"}'
 write_cw_oidc_role "cw-task-user" "cwobject-task-user" '{"service":"task-user","cw_role":"cw-task-user"}'
 write_cw_oidc_role "cw-task-belay" "cwobject-task-belay" '{"service":"task-belay","cw_role":"cw-task-belay"}'
+
+echo "==> 10. Configuring OpenBao PKI (isolated server CA and Postgres client CA)"
+# Two cryptographically independent CA hierarchies:
+#   1. pki/ -> pki_int/ ("Marin Internal Server CA"): server-only TLS certificates
+#      (client_flag=false, allow_ip_sans=false, allow_localhost=false).
+#   2. pki_pg_client/ ("Marin Postgres Client CA"): independent client-only CA
+#      (server_flag=false, client_flag=true) with per-namespace roles so no namespace
+#      can mint certs for another namespace's DB roles or streaming_replica, and no
+#      server certificate from pki_int/ can ever authenticate to PostgreSQL.
+#
+# All leaf roles use no_store=true and short lifetimes (72h default, 168h max).
+# OpenBao cannot revoke unstored certs and openbao.oa.dev sits behind Cloudflare
+# Access, so CRL/AIA URLs are intentionally left unset and revocation relies on
+# short certificate lifetimes and CA rotation.
+enable_secret_engine "${PKI_ROOT_MOUNT}" "pki" -max-lease-ttl="${PKI_ROOT_TTL}"
+enable_secret_engine "${PKI_SERVER_INT_MOUNT}" "pki" -max-lease-ttl="${PKI_INT_TTL}"
+enable_secret_engine "${PKI_PG_CLIENT_MOUNT}" "pki" -max-lease-ttl="${PKI_ROOT_TTL}"
+
+ensure_internal_root_ca() {
+  local mount="$1"
+  local common_name="$2"
+  local issuer_name="$3"
+  local existing_issuer
+  existing_issuer="$(bao read -format=json "${mount}/config/issuers" | jq -r '.data.default // empty')"
+  if [[ -n "${existing_issuer}" ]]; then
+    echo "  [ok] ${mount}/ CA already initialized (${existing_issuer})"
+  else
+    bao write "${mount}/root/generate/internal" \
+      common_name="${common_name}" \
+      issuer_name="${issuer_name}" \
+      key_type="ec" \
+      key_bits="${PKI_ROOT_KEY_BITS}" \
+      ttl="${PKI_ROOT_TTL}" >/dev/null
+    echo "  [created] ${mount}/ CA (${common_name})"
+  fi
+}
+
+clear_pki_urls() {
+  local mount="$1"
+  bao write "${mount}/config/urls" \
+    issuing_certificates="" \
+    crl_distribution_points="" >/dev/null
+}
+
+ensure_internal_root_ca "${PKI_ROOT_MOUNT}" "Marin Internal Root CA" "marin-root-2026"
+ensure_internal_root_ca "${PKI_PG_CLIENT_MOUNT}" "Marin Postgres Client CA" "marin-pg-client-root-2026"
+
+# Publish the public root CA certificate to KV so VSO can sync it to clients
+# verifying internal server TLS (e.g. Marina and Grafana verifying Postgres).
+INTERNAL_ROOT_CA_PEM="$(bao read -field=certificate "${PKI_ROOT_MOUNT}/cert/ca")"
+bao kv put secret/shared/internal-ca "ca.crt=${INTERNAL_ROOT_CA_PEM}" >/dev/null
+
+INT_DEFAULT_ISSUER="$(bao read -format=json "${PKI_SERVER_INT_MOUNT}/config/issuers" | jq -r '.data.default // empty')"
+if [[ -n "${INT_DEFAULT_ISSUER}" ]]; then
+  echo "  [ok] ${PKI_SERVER_INT_MOUNT}/ intermediate CA already initialized (${INT_DEFAULT_ISSUER})"
+else
+  INT_CSR="$(bao write -field=csr "${PKI_SERVER_INT_MOUNT}/intermediate/generate/internal" \
+    common_name="Marin Internal Server CA" \
+    issuer_name="marin-server-intermediate-2026" \
+    key_type="ec" \
+    key_bits="256")"
+  SIGNED_BUNDLE="$(bao write -field=certificate "${PKI_ROOT_MOUNT}/root/sign-intermediate" \
+    csr="${INT_CSR}" \
+    format="pem_bundle" \
+    ttl="${PKI_INT_TTL}")"
+  bao write "${PKI_SERVER_INT_MOUNT}/intermediate/set-signed" certificate="${SIGNED_BUNDLE}" >/dev/null
+  echo "  [created] ${PKI_SERVER_INT_MOUNT}/ intermediate CA signed by ${PKI_ROOT_MOUNT}/ root CA"
+fi
+
+for pki_mount in "${PKI_ROOT_MOUNT}" "${PKI_SERVER_INT_MOUNT}" "${PKI_PG_CLIENT_MOUNT}"; do
+  clear_pki_urls "${pki_mount}"
+done
+
+write_pg_client_pki_role() {
+  local role_name="$1"
+  local allowed_cns="$2"
+  bao write "${PKI_PG_CLIENT_MOUNT}/roles/${role_name}" \
+    allowed_domains="${allowed_cns}" \
+    allow_bare_domains="true" \
+    allow_subdomains="false" \
+    allow_glob_domains="false" \
+    allow_ip_sans="false" \
+    allow_localhost="false" \
+    enforce_hostnames="false" \
+    server_flag="false" \
+    client_flag="true" \
+    ext_key_usage="ClientAuth" \
+    key_type="any" \
+    no_store="true" \
+    ttl="${PKI_LEAF_TTL}" \
+    max_ttl="${PKI_LEAF_MAX_TTL}" >/dev/null
+}
+
+# Per-namespace PostgreSQL client role for Grafana (additional namespaces register their
+# own PKI roles alongside their workload deployments).
+write_pg_client_pki_role "grafana" "grafana"
 
 echo "==> OpenBao bootstrap complete."
 echo "Next steps:"

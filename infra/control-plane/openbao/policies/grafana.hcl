@@ -4,3 +4,7 @@
 path "secret/data/grafana/*" {
   capabilities = ["read"]
 }
+
+path "secret/data/shared/internal-ca" {
+  capabilities = ["read"]
+}
