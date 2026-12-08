@@ -1184,8 +1184,7 @@ def test_build_evaluation_batch_merges_the_shared_daytona_spec(monkeypatch, tmp_
 
     assert batch.secret_env == {
         "DAYTONA_API_KEY": (
-            "file:/run/rigging/secrets/DAYTONA_EVAL_API_KEY",
-            "env:DAYTONA_EVAL_API_KEY",
+            "secret:DAYTONA_EVAL_API_KEY",
             "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest",
         )
     }
@@ -1214,13 +1213,11 @@ def test_build_evaluation_batch_routes_declared_verifier_host_secrets(monkeypatc
 
     assert batch.secret_env == {
         "DAYTONA_API_KEY": (
-            "file:/run/rigging/secrets/DAYTONA_EVAL_API_KEY",
-            "env:DAYTONA_EVAL_API_KEY",
+            "secret:DAYTONA_EVAL_API_KEY",
             "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest",
         ),
         "TOGETHER_API_KEY": (
-            "file:/run/rigging/secrets/TOGETHER_API_KEY",
-            "env:TOGETHER_API_KEY",
+            "secret:TOGETHER_API_KEY",
             "gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest",
         ),
     }
