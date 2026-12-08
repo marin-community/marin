@@ -957,22 +957,21 @@ temporary capacity or placement changes.
 
 ### Default task egress
 
-The CoreWeave spoke configs default new jobs on pod networking to
-`EGRESS_POLICY_ALLOWLIST`. The policy allows the base package and service
-destinations, CoreWeave Object Storage, the node-local LOTA cache, and Iris
-services such as the controller and Finelog. Multi-task GPU jobs keep the
-host network for NCCL over InfiniBand. Sandbox jobs use their own egress
-settings. Jobs can declare additional destinations with `--egress-allow`.
-See [container profiles](container-profiles.md#egress-policy).
+On the CoreWeave spokes, eligible new root jobs default to
+`EGRESS_POLICY_ALLOWLIST`. Each spoke adds its CoreWeave Object Storage
+endpoints, including the node-local LOTA cache. See
+[container profiles](container-profiles.md#egress-policy) for the base
+allowlist, job overrides, and exceptions.
 
 The CoreWeave `infra/pulumi` stacks manage the controller's permission to
 create and patch Cilium policies. Iris installs the namespace policy at
-controller deploy and creates job-specific policies as needed. For an in-place
-spoke ConfigMap update, preserve the existing config and apply the namespace
-policy before rolling the controller onto the new default. Verify that a new
-job can install packages, read and write through LOTA, and ship logs to Finelog.
-Use a controlled external endpoint to verify that unlisted DNS names and
-destination IPs are blocked.
+controller deploy and creates job-specific policies as needed. Before
+deploying, verify that Cilium enforces policy on task nodes and that the LOTA
+selector matches the running cache pods. For an in-place ConfigMap update,
+preserve the other live settings and install the namespace policy before
+rolling the controller. Verify package installs, LOTA reads and writes, and
+Finelog delivery from a new job. Use a controlled external endpoint to verify
+that unlisted DNS names and destination IPs are blocked.
 
 ### Rolling back the egress allowlist
 
