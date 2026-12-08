@@ -40,6 +40,8 @@ PKI_PG_CLIENT_BACKEND = "pki_pg_client"
 OPERATOR_ADMIN_POLICY = "operator-admin"
 CW_HUMAN_S3_POLICY = "cw-human-s3"
 BOUND_CLAIMS_TYPE_STRING = "string"
+BOUND_CLAIMS_TYPE_GLOB = "glob"
+DEFAULT_HUMAN_EMAIL_DOMAIN = "openathena.ai"
 
 WORKLOAD_TOKEN_TTL = 1800
 WORKLOAD_TOKEN_MAX_TTL = 3600
@@ -194,12 +196,17 @@ class OpenBaoConfigStackArgs:
     operator_emails: tuple[str, ...]
     spokes: tuple[SpokeClusterSpec, ...]
     primary_cluster: str = PRIMARY_CLUSTER
+    human_allowed_email_domain: str = DEFAULT_HUMAN_EMAIL_DOMAIN
 
     def __post_init__(self) -> None:
         if not self.openbao_public_url.startswith("https://"):
             raise ValueError(f"openbao_public_url must use https://, got {self.openbao_public_url!r}")
         if not self.operator_emails:
             raise ValueError("operator_emails must contain at least one explicit operator email")
+        if not self.human_allowed_email_domain or "*" in self.human_allowed_email_domain:
+            raise ValueError(
+                f"human_allowed_email_domain must be a concrete domain, got {self.human_allowed_email_domain!r}"
+            )
 
 
 def read_static_policy(name: str, *, policies_dir: Path = POLICIES_DIR) -> str:
@@ -441,7 +448,8 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             user_claim="email",
             allowed_redirect_uris=redirect_uris,
             oidc_scopes=list(OIDC_SCOPES),
-            bound_claims_type=BOUND_CLAIMS_TYPE_STRING,
+            bound_claims_type=BOUND_CLAIMS_TYPE_GLOB,
+            bound_claims={"email": f"*@{args.human_allowed_email_domain}"},
             token_policies=[CW_HUMAN_S3_POLICY],
             token_ttl=HUMAN_TOKEN_TTL,
             token_max_ttl=HUMAN_TOKEN_MAX_TTL,

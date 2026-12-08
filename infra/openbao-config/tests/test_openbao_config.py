@@ -121,7 +121,10 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
             "environment": "production",
         }
         assert "email" in jwt_roles[("oidc", "operator")]["boundClaims"]
-        assert jwt_roles[("oidc", "human-s3")]["tokenPolicies"] == ["cw-human-s3"]
+        human_s3 = jwt_roles[("oidc", "human-s3")]
+        assert human_s3["tokenPolicies"] == ["cw-human-s3"]
+        assert human_s3["boundClaimsType"] == "glob"
+        assert human_s3["boundClaims"] == {"email": "*@openathena.ai"}
 
         # Spoke JWT roles require audience "vault" and a concrete K8s serviceaccount subject.
         for (backend, _role_name), inputs in jwt_roles.items():

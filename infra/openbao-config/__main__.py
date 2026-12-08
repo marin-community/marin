@@ -8,6 +8,7 @@ import os
 import pulumi
 import pulumi_vault as vault
 from openbao_config import (  # pyrefly: ignore[missing-import]
+    DEFAULT_HUMAN_EMAIL_DOMAIN,
     OPENBAO_PUBLIC_URL,
     PRIMARY_CLUSTER,
     OpenBaoConfigStack,
@@ -23,6 +24,7 @@ def main() -> None:
     # endpoint without altering the public OIDC issuer, redirect URIs, or CI audience.
     provider_address = os.environ.get("VAULT_ADDR") or openbao_public_url
     primary_cluster = cfg.get("primaryCluster") or PRIMARY_CLUSTER
+    human_allowed_email_domain = cfg.get("humanAllowedEmailDomain") or DEFAULT_HUMAN_EMAIL_DOMAIN
     operator_emails = tuple(str(email) for email in cfg.get_object("operatorEmails") or [])
     raw_spokes = cfg.get_object("spokes") or []
     spokes = parse_spokes_config(raw_spokes)
@@ -49,6 +51,7 @@ def main() -> None:
             operator_emails=operator_emails,
             spokes=spokes,
             primary_cluster=primary_cluster,
+            human_allowed_email_domain=human_allowed_email_domain,
         ),
         vault_provider=vault_provider,
     )

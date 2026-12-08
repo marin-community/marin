@@ -2,6 +2,7 @@
 config:
   marin-openbao-config:openbaoAddress: https://openbao.oa.dev
   marin-openbao-config:primaryCluster: cw-us-east-02a
+  marin-openbao-config:humanAllowedEmailDomain: openathena.ai
   marin-openbao-config:operatorEmails:
     - russell.power@openathena.ai
     - rafal.wojdyla@openathena.ai

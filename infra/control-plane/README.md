@@ -176,6 +176,7 @@ export OIDC_CLIENT_SECRET="<oidc-client-secret>"
 
 ./infra/control-plane/openbao/bootstrap.sh
 
+export VAULT_ADDR="${BAO_ADDR}"
 export VAULT_TOKEN="${BAO_TOKEN}"
 pulumi -C infra/openbao-config up --stack cw-us-east-02a
 ```
