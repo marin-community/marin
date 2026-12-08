@@ -227,6 +227,35 @@ reads the selection from the default CoreWeave artifact root. Data presets
 require the default selection's heldout input and use EvalLite for evaluation.
 See the [Snowball RL recipe](../recipes/rl-experiments.md#change-one-input).
 
+## Define and lock a task set
+
+Put a definition in `experiments/post_training/task_sets/NAME.json`. Use the
+selection recipe fields for sources, quotas, seed and development panel. Use
+`held_out_sets` to exclude locked evaluation sets by name, and `skip` to map up
+to 50 known failing task IDs to reasons. The lock command supplies the set name
+and version.
+
+Every completed FULL campaign writes an admitted `corpus.json` beside its
+`campaign.json`. Pass the corpus URI from the latest FULL campaign covering
+the sources you want to update. For a campaign under the canonical artifact
+root, that URI takes the form
+`s3://marin-us-east-02a/marin/rl-data/campaigns/RUN/corpus.json`.
+
+```bash
+uv run python -m experiments.post_training.task_sets.lock NAME --corpus URI
+```
+
+Repeat `--corpus` when the pins come from separate campaigns. Sources absent
+from the supplied corpora retain the pins in the existing lock. Each run
+verifies the source manifests and reads the evaluation locks and published skip
+lists. The builder samples first and leaves out the failing rows from that draw.
+A definition with unchanged inputs keeps the same version when locked again on
+the same UTC day.
+
+Commit `NAME.json` and `NAME.lock.json` together. Launch training with
+`--tasks NAME` to use the version in the checkout's lock. The run records
+`NAME@VERSION`.
+
 ## Dataset-owned invocation
 
 An `RlDataSource` binds typed configuration to a callable that builds an

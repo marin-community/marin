@@ -209,10 +209,19 @@ def _quick_conversion(
     return roots
 
 
+def source_key(root: str) -> str:
+    """Hash a curated source's manifest."""
+    return canonical_sha256(_source_manifest(root))
+
+
+def _source_manifest(root: str) -> dict:
+    return json.loads((StoragePath(root) / "manifest.json").read_text())
+
+
 def _write_corpus(roots: dict[str, str], inventory: list[SourceDeclaration], report_path: str, population: str) -> None:
     sources = []
     for identifier, root in roots.items():
-        manifest = json.loads((StoragePath(root) / "manifest.json").read_text())
+        manifest = _source_manifest(root)
         row = {
             "source_id": identifier,
             "root": root,
@@ -246,8 +255,7 @@ def _corpus_sources(corpus: str) -> _CorpusSources:
     inventory = [SourceDeclaration.model_validate(row) for row in document["inventory"]]
     roots = {}
     for row in document["sources"]:
-        manifest = json.loads((StoragePath(row["root"]) / "manifest.json").read_text())
-        if canonical_sha256(manifest) != row["source_key"]:
+        if source_key(row["root"]) != row["source_key"]:
             raise ValueError(f"Corpus source manifest changed: {row['source_id']}")
         if row["source_id"] in roots:
             raise ValueError(f"Duplicate corpus source: {row['source_id']}")
@@ -303,8 +311,7 @@ def _embedding_pass(
 ) -> None:
     curated = {}
     for source_id, root in roots.items():
-        manifest = json.loads((StoragePath(root) / "manifest.json").read_text())
-        digest = canonical_sha256(manifest)
+        digest = source_key(root)
         curated[source_id] = ArtifactStep.adopt(f"rl-semantics/source-{digest[:16]}", INPUTS_VERSION, source=root)
     curriculum = TASK_CURRICULUM
     if catalog_root is not None:
@@ -827,7 +834,7 @@ def main(
             raise
         else:
             _publish_campaign(report_path, selected, publication_root)
-        if selection_step is not None or embedding is not None:
+        if processing_mode == SourceProcessingMode.FULL or embedding is not None:
             roots = {source.info.id: step.path() for source, step in zip(selected.values(), curation_steps, strict=True)}
             _write_corpus(roots, inventory, report_path, "admitted")
         if selection_step is not None:

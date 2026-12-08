@@ -33,7 +33,7 @@ from finestore.schema import arrow_schema
 from marin.execution.artifact import Artifact, is_mutable_version, validate_path_segment, validate_version
 from marin.execution.fingerprint import fingerprint_hash, register_fingerprint
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact_identity
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.structure_closure import structure_closure_task
@@ -182,6 +182,14 @@ class SelectionRecipe(BaseModel):
     seed: int
     admitted_graders: frozenset[GraderKind] = LOCAL_GRADERS
     released: tuple[ReleasedSource, ...] = Field(default=(), exclude_if=lambda sources: not sources)
+    skip: dict[str, str] = Field(default_factory=dict, max_length=50, exclude_if=lambda skip: not skip)
+
+    @field_validator("skip")
+    @classmethod
+    def _validate_skip_reasons(cls, skip: dict[str, str]) -> dict[str, str]:
+        if any(not reason.strip() for reason in skip.values()):
+            raise ValueError("Every skipped task needs a reason")
+        return skip
 
 
 def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, Any]:
@@ -191,6 +199,8 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, Any]:
         fields.pop("admitted_graders")
     if not recipe.released:
         fields.pop("released")
+    if not recipe.skip:
+        fields.pop("skip")
     recipe_type = type(recipe)
     return {"__repr__": f"{recipe_type.__module__}.{recipe_type.__qualname__}", "vars": fields}
 
@@ -307,6 +317,7 @@ class SourceCounts:
     duplicate: int = 0
     eligible: int = 0
     selected: int = 0
+    skipped: int = 0
 
 
 def _grader_contract(task: TaskSpec) -> dict[str, Any]:
@@ -642,11 +653,13 @@ def write_training(
     destination: Path,
     *,
     excluded_digests: frozenset[str] = frozenset(),
-) -> dict[str, SourceCounts]:
+) -> tuple[dict[str, SourceCounts], list[str]]:
     """Sample admitted training tasks after excluding panel overlaps and duplicates."""
     heldout_keys = {key for task in heldout for key in _panel_keys(task).exclusion}
     excluded_keys = {key for task in exclusions for key in _panel_keys(task).exclusion}
     selected_ids: set[str] = set()
+    unknown_skip_ids = set(config.recipe.skip)
+    skipped_ids: list[str] = []
     selected_contracts: set[str] = set()
     releases = {source.uri: source for source in config.recipe.released}
     attempts = {uri: _release_admission_attempts(source) for uri, source in releases.items()}
@@ -665,6 +678,7 @@ def write_training(
             for task, task_json in rows:
                 source_counts = counts[source.source_id]
                 source_counts.input += 1
+                unknown_skip_ids.discard(task.id)
                 grader = _grader_kind(task)
                 if grader not in config.recipe.admitted_graders:
                     raise ValueError(f"Training selection does not admit {grader} graders: {task.id}")
@@ -674,9 +688,7 @@ def write_training(
                 if not heldout_keys.isdisjoint(exclusion):
                     source_counts.heldout_overlap += 1
                     continue
-                if not excluded_keys.isdisjoint(exclusion) or (
-                    excluded_digests and canonical_sha256(json.loads(task_json)) in excluded_digests
-                ):
+                if not excluded_keys.isdisjoint(exclusion):
                     source_counts.excluded += 1
                     continue
                 contract = deduplication_key(task)
@@ -711,6 +723,12 @@ def write_training(
             for row in sample:
                 selected_ids.add(row.task_id)
                 selected_contracts.add(row.contract)
+                if row.task_id in config.recipe.skip or (
+                    excluded_digests and canonical_sha256(json.loads(row.task_json)) in excluded_digests
+                ):
+                    counts[row.source_id].skipped += 1
+                    skipped_ids.append(row.task_id)
+                    continue
                 counts[row.source_id].selected += 1
                 task = TaskSpec.model_validate_json(row.task_json)
                 family = families[row.source_id]
@@ -726,7 +744,9 @@ def write_training(
                 }
 
     write_parquet_file(selected_records(), str(destination), schema=TASK_SCHEMA)
-    return counts
+    if unknown_skip_ids:
+        raise ValueError(f"skip names ids that no source holds: {sorted(unknown_skip_ids)}")
+    return counts, skipped_ids
 
 
 def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
@@ -756,9 +776,14 @@ def prepare(config: SelectionConfig) -> None:
                 digests.update(canonical_sha256(json.loads(row[TASK_SPEC_COLUMN])) for row in rows)
             else:
                 excluded.extend(_panel_source_tasks(source, environments))
-        counts = write_training(
+        counts, skipped_ids = write_training(
             config, selection.full, tuple(excluded), directory / TRAIN_FILENAME, excluded_digests=frozenset(digests)
         )
+        training_families = dict.fromkeys(sorted(config.recipe.family_limits), 0)
+        for source in config.sources:
+            training_families[source.family] += counts[source.source_id].selected
+        for release in config.recipe.released:
+            training_families[release.family] += counts[release.uri].selected
         annotations = tuple(_manifest_records(selection.full, {task.id for task in selection.sample}))
         strata = {
             row["task_id"]: TaskStrata.model_validate({key: row[key] for key in TaskStrata.model_fields})
@@ -799,7 +824,8 @@ def prepare(config: SelectionConfig) -> None:
             "sources": [asdict(source) for source in config.sources],
             "source_counts": {source: asdict(count) for source, count in counts.items()},
             "training_rows": sum(count.selected for count in counts.values()),
-            "training_family_counts": dict(sorted(config.recipe.family_limits.items())),
+            "training_family_counts": training_families,
+            "skipped_task_ids": skipped_ids,
             "validation_rows": len(selection.sample),
             "full_validation_rows": len(selection.full),
             "validation_family_counts": selection.family_counts,

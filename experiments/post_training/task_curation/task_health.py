@@ -19,6 +19,7 @@ import re
 import tomllib
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -39,13 +40,14 @@ from taskcompendium.runtime.environment import environment_identity
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.rl_compose import SELECTION_ROOT, artifact_prefix
-from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT, publish_once
+from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT, content_version, publish_once
 from experiments.post_training.task_curation.selection import (
     SELECTION_PREFIX,
     TASK_SPEC_COLUMN,
     TRAIN_FILENAME,
     with_agentic_tag,
 )
+from experiments.post_training.task_sets import _validate_name, read_lock
 
 MIN_FAILED_ATTEMPTS = 2
 MIN_FAILED_TASKS_PER_ENVIRONMENT = 2
@@ -264,21 +266,53 @@ def publish_skip_list(
     output: StoragePath,
     code_commit: str,
     release: StoragePath | None = None,
+    parent: StoragePath | None = None,
 ) -> dict:
     """Publish the selection's training rows whose tasks or environments fail setup or verification."""
+    return _publish_skip_list(selection, attempts, output, code_commit, release, parent)
+
+
+def _publish_skip_list(
+    selection: StoragePath,
+    attempts: list[StoragePath],
+    output: StoragePath,
+    code_commit: str,
+    release: StoragePath | None,
+    parent: StoragePath | None,
+    *,
+    day: date | None = None,
+    snapshots: dict[str, bytes] | None = None,
+) -> dict:
     training = selection / TRAIN_FILENAME
-    data = {str(path): path.read_bytes() for path in (training, *attempts, *([release] if release else []))}
+    parent_training = parent / TRAIN_FILENAME if parent else training
+    inputs = dict.fromkeys((training, parent_training, *([release] if release else [])))
+    data = {str(path): path.read_bytes() for path in inputs}
+    data.update(snapshots if snapshots is not None else {str(path): path.read_bytes() for path in attempts})
     tasks = _tasks(data[str(training)])
+    parent_tasks = (
+        {task.id: (digest, task, raw) for digest, (task, raw) in _tasks(data[str(parent_training)]).items()}
+        if parent
+        else {}
+    )
+    reference = f"{selection.parent.name}@{selection.name}"
+
     # An attempt of a task outside its run's training selection has no digest.
     unique = {}
     for path in dict.fromkeys(attempts):
+        matched = False
         for row in pq.read_table(io.BytesIO(data[str(path)])).to_pylist():
-            if row["task_digest"] is None:
+            if row["selection"] != reference:
+                raise ValueError(f"Attempts file {path} names {row['selection']}, expected {reference}")
+            digest = row["task_digest"]
+            if digest not in tasks or tasks[digest][0].id != row["task_id"]:
                 continue
+            matched = True
             key = (row["run"], row["attempt_id"])
             row.setdefault("setup_exit_code", None)
             if unique.setdefault(key, row) != row:
                 raise ValueError(f"Conflicting records for attempt {key}")
+        if not matched:
+            raise ValueError(f"Attempts file {path} matches no task in {reference}")
     rows = unique.values()
     graded = {row["task_digest"] for row in rows if row["outcome"] == Outcome.GRADED}
     attempted = Counter(row["task_digest"] for row in rows)
@@ -320,18 +354,21 @@ def publish_skip_list(
         unit = "task" if digest in broken else "environment" if _environment(task) in broken_environments else None
         if unit is None:
             continue
+        if parent and task.id not in parent_tasks:
+            raise ValueError(f"Task {task.id} is missing from parent selection {parent}")
+        parent_digest, parent_task, parent_raw = parent_tasks.get(task.id, (digest, task, raw))
         replacement = released.get(task.id)
         if replacement is not None:
             replacement_task, replacement_json = replacement
-            if "agentic" in task.tags:
+            if "agentic" in parent_task.tags:
                 replacement_json = with_agentic_tag(replacement_task, replacement_json)
-            if canonical_sha256(json.loads(replacement_json)) != digest:
+            if canonical_sha256(json.loads(replacement_json)) != parent_digest:
                 continue
         failed = failures.get(digest, [])
         lines = Counter(row["error"].partition("\n")[0] for row in failed if row["error"])
         listed.append(
             {
-                TASK_SPEC_COLUMN: raw,
+                TASK_SPEC_COLUMN: parent_raw,
                 "task_id": task.id,
                 "unit": unit,
                 "attempts": attempted[digest],
@@ -349,6 +386,8 @@ def publish_skip_list(
         "code_commit": code_commit,
         "rows": len(listed),
     }
+    if day is not None:
+        output = output / content_version(manifest, day)
     publish_once(
         output,
         {
@@ -401,9 +440,9 @@ def main() -> None:
     extract.add_argument("--cluster", required=True, help="Iris cluster whose storage prefix holds the run")
     extract.add_argument("--run", required=True, help="run artifact NAME@VERSION")
     skip = commands.add_parser("skip", help="publish a versioned skip list for a task selection")
-    skip.add_argument("--selection", required=True, help="task selection NAME@VERSION")
+    skip.add_argument("--selection", required=True, help="task selection NAME or NAME@VERSION")
     skip.add_argument("--attempts", nargs="+", required=True, help="attempts.parquet files from completed run snapshots")
-    skip.add_argument("--version", required=True, help="skip list version, YYYY.MM.DD.N")
+    skip.add_argument("--version", help="skip list version, YYYY.MM.DD.N (default: derived from manifest inputs)")
     skip.add_argument("--release", help="fixed task file; a listed task whose digest differs there leaves the list")
     args = parser.parse_args()
     configure_coreweave_s3()
@@ -417,13 +456,44 @@ def main() -> None:
     provenance = Provenance.capture()
     if provenance.dirty or not provenance.base_commit:
         raise SystemExit("Publish from a clean commit so the manifest identifies the code")
-    name, version = _name_version(args.selection)
-    manifest = publish_skip_list(
-        StoragePath(SELECTION_ROOT) / name / version,
-        [StoragePath(address) for address in args.attempts],
-        root / "skip" / name / args.version,
+    name, version = _name_version(args.selection) if "@" in args.selection else (args.selection, None)
+    _validate_name(name)
+    version = version or read_lock(name).version
+    selection_root = StoragePath(SELECTION_ROOT)
+    parent = selection_root / name / version
+    attempts = [StoragePath(address) for address in args.attempts]
+    snapshots = {str(path): path.read_bytes() for path in dict.fromkeys(attempts)}
+    references = {
+        ref
+        for contents in snapshots.values()
+        for ref in pq.read_table(io.BytesIO(contents), columns=["selection"])["selection"].to_pylist()
+    }
+    if len(references) != 1 or None in references:
+        raise ValueError("Attempts must name one training selection")
+    trained_name, trained_version = _name_version(references.pop())
+    selection = selection_root / trained_name / trained_version
+    if (trained_name, trained_version) != (name, version):
+        if trained_name != f"{name}-pi-native" and not trained_name.startswith(f"{name}-pi-native-holdout-"):
+            raise ValueError(f"Attempts name a different task set: {trained_name}")
+        if trained_name == f"{name}-pi-native" and trained_version != version:
+            raise ValueError(f"Attempts name a different task set version: {trained_version}")
+        if trained_name != f"{name}-pi-native":
+            summary = json.loads((selection / "summary.json").read_text())
+            if (summary["recipe"]["name"], summary["recipe"]["version"]) != (name, version):
+                raise ValueError(f"Attempts name a copy of a different task set version: {trained_name}")
+    output = root / "skip" / name
+    if args.version is not None:
+        validate_path_segment("skip version", args.version)
+        output = output / args.version
+    manifest = _publish_skip_list(
+        selection,
+        attempts,
+        output,
         provenance.base_commit,
         StoragePath(args.release) if args.release else None,
+        parent if selection != parent else None,
+        day=datetime.now(UTC).date() if args.version is None else None,
+        snapshots=snapshots,
     )
     print(json.dumps(manifest))
 

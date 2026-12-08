@@ -19,6 +19,7 @@ from fray.local_backend import LocalClient
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import HostImage, Mount, NetworkPolicy
+from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.controls import control_machine_spec
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.runtime.environment import resolve_host_environment
@@ -517,3 +518,11 @@ def test_full_campaign_grades_incomplete_curation_before_reporting_failure(tmp_p
     recovered = json.loads((cache / "campaigns/campaign.json").read_text())
     assert recovered["sources"][0]["status"] == "completed"
     assert recovered["sources"][0]["path"] != outcome["path"]
+
+    corpus = json.loads((cache / "campaigns/corpus.json").read_text())
+    assert corpus["population"] == "admitted"
+    (pin,) = corpus["sources"]
+    assert pin["source_id"] == source.info.id
+    manifest = Path(pin["root"]) / "manifest.json"
+    assert pin["source_key"] == canonical_sha256(json.loads(manifest.read_text()))
+    assert list((manifest.parent / "final").glob("*.parquet"))

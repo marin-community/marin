@@ -112,18 +112,18 @@ def test_native_receipts_drive_task_health_without_the_harbor_trial_store(tmp_pa
         path.write_text("\n".join(row.model_dump_json() for row in (failed_setup, killed_setup)) + "\n")
     config = {
         "skyrl": {"trainer": {"export_path": str(export)}},
-        "inputs": {"train_data": [{"identity": f"{SELECTION_PREFIX}/fixture-pi:1"}]},
+        "inputs": {"train_data": [{"identity": f"{SELECTION_PREFIX}/fixture-pi@2026.11.20.1:1"}]},
     }
     snapshot = task_health._extract_attempts(config, "fixture@1", StoragePath(str(tmp_path / "snapshot")))
     rows = pq.read_table(str(snapshot)).to_pylist()
 
-    assert {row["selection"] for row in rows} == {"fixture-pi"}
+    assert {row["selection"] for row in rows} == {"fixture-pi@2026.11.20.1"}
     assert {row["address"] for row in rows} == {str(first), str(second)}
     assert {(row["task_digest"], row["setup_exit_code"]) for row in rows} == {
         (receipt.task_digest, 1),
         (selection_digest(killed), 137),
     }
-    training = write_tasks(tmp_path / TRAIN_FILENAME, [task, killed])
+    training = write_tasks(tmp_path / "fixture-pi" / "2026.11.20.1" / TRAIN_FILENAME, [task, killed])
     skip = StoragePath(str(tmp_path / "skip"))
     publish_skip_list(StoragePath(str(training.parent)), [snapshot], skip, "fixture")
     assert pq.read_table(str(skip / SKIP_FILENAME))["task_id"].to_pylist() == [task.id]
@@ -354,7 +354,12 @@ def test_skip_lists_tasks_and_environments_that_fail_setup_or_verification(tmp_p
         inputs.append(tmp_path / f"run-{index}" / "attempts.parquet")
         inputs[-1].parent.mkdir()
         records = [
-            {**row, "run": f"fixture-{index}@2026.11.20.1", "attempt_id": f"attempt-{ordinal}"}
+            {
+                **row,
+                "run": f"fixture-{index}@2026.11.20.1",
+                "selection": "fixture@2026.11.20.1",
+                "attempt_id": f"attempt-{ordinal}",
+            }
             for ordinal, row in enumerate(rows)
         ]
         pq.write_table(pa.Table.from_pylist(records, schema=ATTEMPT_SCHEMA), inputs[-1])
@@ -430,3 +435,78 @@ def test_skip_lists_tasks_and_environments_that_fail_setup_or_verification(tmp_p
             "test-commit",
         )
     assert not empty.exists()
+
+
+@pytest.mark.parametrize("copy_suffix", ["-pi-native", "-pi-native-holdout-x"])
+def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatch, capsys, copy_suffix):
+    root = tmp_path / "selections"
+    parent_version = "2026.12.08.1"
+    copy_version = parent_version if copy_suffix == "-pi-native" else "2026.11.25.1"
+    copy_name = f"fixture{copy_suffix}"
+    parent = root / "fixture" / parent_version
+    native = root / copy_name / copy_version
+    base_tasks = [harbor_task(name, SHARED_IMAGE) for name in ("first", "second", "neighbour")]
+    copy_setup = "export PATH=/opt/pi:$PATH"
+    copied_tasks = [harbor_task(task.id, SHARED_IMAGE, copy_setup) for task in base_tasks]
+    write_tasks(parent / TRAIN_FILENAME, base_tasks)
+    write_tasks(native / TRAIN_FILENAME, copied_tasks)
+    (native / "summary.json").write_text(json.dumps({"recipe": {"name": "fixture", "version": parent_version}}))
+    rows = [
+        {
+            "selection": f"{copy_name}@{copy_version}",
+            "run": "fixture-run@2026.12.08.1",
+            "attempt_id": f"{task.id}-{attempt}",
+            "task_id": task.id,
+            "task_digest": selection_digest(task),
+            "phase": Phase.TASK_SETUP,
+            "outcome": Outcome.INFRA_ERROR,
+            "setup_completed": False,
+            "setup_exit_code": 1,
+            "docker_image": SHARED_IMAGE,
+            "setup_sha256": hashlib.sha256(copy_setup.encode()).hexdigest(),
+        }
+        for task in copied_tasks[:2]
+        for attempt in range(2)
+    ]
+    attempts = tmp_path / "attempts.parquet"
+    pq.write_table(pa.Table.from_pylist(rows, schema=ATTEMPT_SCHEMA), attempts)
+    monkeypatch.setattr(task_health, "SELECTION_ROOT", str(root))
+    monkeypatch.setattr(task_health, "TASK_HEALTH_ROOT", str(tmp_path))
+    monkeypatch.setattr(task_health, "configure_coreweave_s3", lambda: None)
+    monkeypatch.setattr(
+        task_health.Provenance,
+        "capture",
+        lambda: task_health.Provenance("test-tree", "test-commit", False, "test-branch", "test"),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["task_health", "skip", "--selection", f"fixture@{parent_version}", "--attempts", str(attempts)],
+    )
+    task_health.main()
+    manifest = json.loads(capsys.readouterr().out)
+    assert manifest["rows"] == 3
+    (published,) = (tmp_path / "skip" / "fixture").iterdir()
+    skipped = pq.read_table(published / SKIP_FILENAME).to_pylist()
+    assert {row["task_id"]: row[TASK_SPEC_COLUMN] for row in skipped} == {
+        task.id: task.model_dump_json() for task in base_tasks
+    }
+    assert {row["task_id"]: row["unit"] for row in skipped} == {
+        "first": "task",
+        "second": "task",
+        "neighbour": "environment",
+    }
+
+
+@pytest.mark.parametrize("reference", ["foreign@2026.12.08.1", "fixture@2026.12.08.1"])
+def test_skip_rejects_foreign_or_unmatched_attempts(tmp_path, reference):
+    source = tmp_path / "fixture" / "2026.12.08.1"
+    write_tasks(source / TRAIN_FILENAME, [harbor_task("valid")])
+    path = tmp_path / "attempts.parquet"
+    pq.write_table(
+        pa.Table.from_pylist([{"selection": reference, "task_digest": "0" * 64}], schema=ATTEMPT_SCHEMA), path
+    )
+    output = StoragePath(str(tmp_path / "skip"))
+    with pytest.raises(ValueError, match=r"names foreign|matches no task"):
+        publish_skip_list(StoragePath(str(source)), [StoragePath(str(path))], output, "fixture")
+    assert not output.exists()

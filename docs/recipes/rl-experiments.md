@@ -154,13 +154,17 @@ The agentic preset's graph writes an `attempts.json` receipt with the snapshot's
 The extractor snapshots the run's full attempt store, including trial records from earlier retries
 at that location. The key identifies the run location and the stopped native attempt.
 
-From a clean commit, run `skip --selection NAME@VERSION --attempts ADDRESS... --version YYYY.MM.DD.N`
+From a clean commit, run `skip --selection NAME --attempts ADDRESS...`
 to publish a skip list. A task qualifies after two attempts with a failed setup command or verifier
 reward or result error with test output, provided the task has no graded attempt. When two distinct
 qualifying tasks share an image and setup, the list includes the other tasks in that environment.
 `--release FILE` clears entries for tasks whose content has changed.
-Pin the resulting `skip.parquet` under the selection recipe's `exclusions` with format `task_digest`.
-Selection matches the exact task revision and counts these exclusions separately from held-out overlap.
+A bare selection name takes its version from the checkout's lock. An explicit
+`NAME@VERSION` selects a different base version. The list is computed on the
+training copy named in the attempts and stores the matching base rows. Run the
+[task-set lock command](../references/task-curation.md#define-and-lock-a-task-set)
+again to apply published skip lists after sampling. The selection summary
+records the skipped task IDs.
 Released inputs also pin an attempts record. The probe selection must use the same input digest,
 and at least 90% of 50 or more distinct probed tasks must have a graded attempt.
 
