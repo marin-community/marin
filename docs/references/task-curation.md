@@ -321,6 +321,11 @@ agentic rows and 500 non-agentic rows from two curated sources.
   ],
   "seed": 20261019,
   "validation_per_family": 20,
+  "admitted_graders": [
+    "harness",
+    "in_process",
+    "package"
+  ],
   "released": [
     {
       "admission": {
