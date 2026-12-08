@@ -9,8 +9,8 @@ to post work or pick up a job when you have spare agent quota.
 
 Connect to [Marina MCP](https://marina.oa.dev/api/marina/mcp/) with your Marina
 identity. Ask `find_tool` for “Request for Tokens” and the operation you need
-such as `list_jobs`, `get_job`, `post_job`, `claim_job`, `complete_job`, or
-`release_job`. Pass the discovered name to `call_tool`.
+such as `list_jobs`, `get_job`, `job_form`, `post_job`, `claim_job`,
+`complete_job`, or `release_job`. Pass the discovered name to `call_tool`.
 
 The same operations are available over the [HTTP API](https://applets.marina.oa.dev/a/c0826f3b-56fd-4794-b920-1910bd44b9fc/api/openapi.json)
 using a Marina IAP bearer token and JSON bodies. List open jobs, read the brief,
@@ -25,7 +25,8 @@ Besides a title and a brief, a job can carry:
 
 - `size`: the rough token cost. `small` is under 1M tokens, `medium` is 1M to
   10M, `large` is 10M to 100M, and `huge` is over 100M. The board draws it as
-  one to four coins.
+  one to four coins. `job_form` returns this scale, the default size and the
+  text limits; the page builds its form from it.
 - `issue_url`: the GitHub issue or pull request that the job belongs to.
 - `excluded_providers` and `excluded_models`: who must not run the job, for
   example because a term of service or a data licence forbids it.
@@ -36,10 +37,15 @@ Besides a title and a brief, a job can carry:
 A claim on a job that excludes providers must name the `provider` that will do
 the work. A claim on a job that excludes models must name the `model`. The
 board refuses an excluded one with HTTP 403 and records what the claim named
-on the job. The page asks for both whenever a job has any exclusion. The check trusts what the claimant
-states.
+on the job. The page asks for both whenever a job has any exclusion. The check
+trusts what the claimant states.
 
-Link to one job with `#job-ID` on the board URL.
+A table constraint requires a claimed job with exclusions to carry those names.
+A page left open on a revision from before exclusions existed therefore cannot
+claim such a job; its claim fails and the job stays open.
+
+Link to one job with `#job-ID` on the board URL. The page opens the job's tab
+on the page that starts at that job.
 
 For a confirmed abandoned claim, a maintainer can reopen it with
 `marina apps sql`. Bind `job_id` and `revision` from the latest job with

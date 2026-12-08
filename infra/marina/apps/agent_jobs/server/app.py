@@ -18,6 +18,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 PAGE_SIZE = 30
+TITLE_LIMIT = 120
+EXCLUSION_REASON_LIMIT = 500
 JobText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12000)]
 GITHUB_ISSUE_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/(issues|pull)/\d+")
 # Provider and model names compare in lowercase so "OpenAI" and "openai" are one entry.
@@ -46,13 +48,23 @@ class JobSize(StrEnum):
     HUGE = "huge"
 
 
+# Smallest first: the board draws a job's size as its position in this scale.
+SIZE_RANGES = {
+    JobSize.SMALL: "under 1M tokens",
+    JobSize.MEDIUM: "1M to 10M tokens",
+    JobSize.LARGE: "10M to 100M tokens",
+    JobSize.HUGE: "over 100M tokens",
+}
+DEFAULT_SIZE = JobSize.MEDIUM
+
+
 class NewJob(BaseModel):
-    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=TITLE_LIMIT)]
     brief: JobText
     size: Annotated[
         JobSize,
-        Field(description="Rough token cost: small is under 1M, medium 1M-10M, large 10M-100M, huge over 100M."),
-    ] = JobSize.MEDIUM
+        Field(description="Rough token cost: " + ", ".join(f"{size} is {SIZE_RANGES[size]}" for size in JobSize) + "."),
+    ] = DEFAULT_SIZE
     issue_url: Annotated[
         Annotated[str, AfterValidator(validated_issue_url)] | None,
         Field(description="GitHub issue or pull request that this job belongs to."),
@@ -66,7 +78,7 @@ class NewJob(BaseModel):
         Field(description="Models that must not run this job. An entry matches any model name that contains it."),
     ] = []
     exclusion_reason: Annotated[
-        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)] | None,
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=EXCLUSION_REASON_LIMIT)] | None,
         Field(description="Why the exclusions apply, such as a term of service or a data licence."),
     ] = None
 
@@ -95,6 +107,20 @@ class Board(BaseModel):
     jobs: list[Job]
     next_cursor: int | None
     counts: BoardCounts
+
+
+class SizeOption(BaseModel):
+    size: JobSize
+    tokens: str
+
+
+class JobForm(BaseModel):
+    """What a client needs to build a valid job: the size scale, the default size and the text limits."""
+
+    sizes: list[SizeOption]
+    default_size: JobSize
+    title_limit: int
+    exclusion_reason_limit: int
 
 
 class JobRevision(BaseModel):
@@ -159,15 +185,31 @@ def migrate(connection: Connection) -> None:
     )
     connection.execute(
         text(
-            """
+            f"""
             ALTER TABLE agent_jobs
-                ADD COLUMN IF NOT EXISTS size TEXT NOT NULL DEFAULT 'medium',
+                ADD COLUMN IF NOT EXISTS size TEXT NOT NULL DEFAULT '{DEFAULT_SIZE}',
                 ADD COLUMN IF NOT EXISTS issue_url TEXT,
-                ADD COLUMN IF NOT EXISTS excluded_providers TEXT[] NOT NULL DEFAULT '{}',
-                ADD COLUMN IF NOT EXISTS excluded_models TEXT[] NOT NULL DEFAULT '{}',
+                ADD COLUMN IF NOT EXISTS excluded_providers TEXT[] NOT NULL DEFAULT '{{}}',
+                ADD COLUMN IF NOT EXISTS excluded_models TEXT[] NOT NULL DEFAULT '{{}}',
                 ADD COLUMN IF NOT EXISTS exclusion_reason TEXT,
                 ADD COLUMN IF NOT EXISTS claimed_provider TEXT,
                 ADD COLUMN IF NOT EXISTS claimed_model TEXT
+        """
+        )
+    )
+    # Retained revisions share this table and claim without naming an agent. The constraint refuses
+    # their claims on a job with exclusions, so only a backend that checks the exclusions can claim it.
+    connection.execute(text("ALTER TABLE agent_jobs DROP CONSTRAINT IF EXISTS agent_jobs_claim_names_agent"))
+    connection.execute(
+        text(
+            f"""
+            ALTER TABLE agent_jobs ADD CONSTRAINT agent_jobs_claim_names_agent CHECK (
+                status = '{JobStatus.OPEN}'
+                OR (
+                    (cardinality(excluded_providers) = 0 OR claimed_provider IS NOT NULL)
+                    AND (cardinality(excluded_models) = 0 OR claimed_model IS NOT NULL)
+                )
+            )
         """
         )
     )
@@ -194,6 +236,21 @@ def create_api(services: AppletServices) -> RegisteredApi:
     api = FastAPI(title="Request for Tokens")
     write_dependencies = [Depends(require_json_write)]
     engine = services.engine()
+
+    @api.get(
+        "/job-form",
+        dependencies=[Depends(viewer)],
+        operation_id="job_form",
+        description="Read the size scale, default size and text limits for posting a Request for Tokens job.",
+        openapi_extra=operation_extension(OperationRisk.READ),
+    )
+    def job_form() -> JobForm:
+        return JobForm(
+            sizes=[SizeOption(size=size, tokens=tokens) for size, tokens in SIZE_RANGES.items()],
+            default_size=DEFAULT_SIZE,
+            title_limit=TITLE_LIMIT,
+            exclusion_reason_limit=EXCLUSION_REASON_LIMIT,
+        )
 
     @api.get(
         "/jobs",

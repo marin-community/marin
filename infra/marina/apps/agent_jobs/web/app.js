@@ -1,16 +1,23 @@
 const jsonMediaType = 'application/json';
 const openStatus = 'open';
+const claimedStatus = 'claimed';
+const doneStatus = 'done';
+const mineFilter = 'mine';
+// One tab per entry. A pile entry is a board state, so the till also draws it as a coin pile.
+const filters = [
+  { key: openStatus, label: 'Open', empty: 'No open jobs. Post a job to get started.', pile: true },
+  { key: mineFilter, label: 'My claims', empty: 'You have no active claims.', pile: false },
+  { key: claimedStatus, label: 'In progress', empty: 'No jobs are in progress.', pile: true },
+  { key: doneStatus, label: 'Completed', empty: 'No jobs have been completed.', pile: true },
+];
+const jobsPath = 'api/jobs';
 const viewKey = 'request-for-tokens:view';
 const agentKey = 'request-for-tokens:agent';
 // Shared links use the stable address, which redirects to the current revision and keeps the #job-ID.
 const boardUrl = new URL('.', document.baseURI).href.replace(/v\/\d+\/$/, '');
-// Order matters: a job's size is drawn as this many coins.
-const sizes = [
-  ['small', 'Small', 'under 1M tokens'],
-  ['medium', 'Medium', '1M to 10M tokens'],
-  ['large', 'Large', '10M to 100M tokens'],
-  ['huge', 'Huge', 'over 100M tokens'],
-];
+// The size scale, default size and text limits come from the API so the page cannot drift from it.
+// A job's size is drawn as its position in the scale, in coins.
+let jobForm;
 const commonProviders = ['anthropic', 'openai', 'google', 'xai', 'meta', 'mistral', 'deepseek', 'zhipu'];
 const tillStackLimit = 12;
 
@@ -59,18 +66,21 @@ function names(text) {
   return text.split(',').map((name) => name.trim()).filter(Boolean);
 }
 
+function sizeName(size) {
+  return size[0].toUpperCase() + size.slice(1);
+}
+
 function sizeLabel(size) {
-  const [, label, range] = sizes.find(([key]) => key === size);
-  return label + ', ' + range;
+  return sizeName(size) + ', ' + jobForm.sizes.find((option) => option.size === size).tokens;
 }
 
 function coins(size) {
-  const count = sizes.findIndex(([key]) => key === size) + 1;
+  const count = jobForm.sizes.findIndex((option) => option.size === size) + 1;
   const row = element('span', null, 'coins');
   row.title = sizeLabel(size);
   row.setAttribute('role', 'img');
   row.setAttribute('aria-label', 'Size: ' + sizeLabel(size));
-  for (const [index] of sizes.entries()) row.append(element('i', null, index < count ? 'coin' : 'coin slot'));
+  for (const index of jobForm.sizes.keys()) row.append(element('i', null, index < count ? 'coin' : 'coin slot'));
   return row;
 }
 
@@ -115,6 +125,113 @@ function jobParagraph(content) {
   return paragraph;
 }
 
+function sizeOptions() {
+  return jobForm.sizes.map(({ size, tokens }) => {
+    const option = element('label', null, 'size-option');
+    const input = element('input');
+    input.type = 'radio';
+    input.name = 'size';
+    input.value = size;
+    input.defaultChecked = size === jobForm.default_size;
+    option.append(input, coins(size), element('span', sizeName(size)), element('small', tokens));
+    return option;
+  });
+}
+
+function providerOptions() {
+  return commonProviders.map((provider) => {
+    const option = element('label', null, 'check');
+    const input = element('input');
+    input.type = 'checkbox';
+    input.name = 'excluded_providers';
+    input.value = provider;
+    option.append(input, provider);
+    return option;
+  });
+}
+
+function preparePostForm(form) {
+  form.elements.title.maxLength = jobForm.title_limit;
+  form.elements.exclusion_reason.maxLength = jobForm.exclusion_reason_limit;
+  form.querySelector('#size-options').append(...sizeOptions());
+  form.querySelector('#provider-options').append(...providerOptions());
+  document.querySelector('#provider-list').append(
+    ...commonProviders.map((provider) => Object.assign(element('option'), { value: provider })),
+  );
+}
+
+function jobPayload(data) {
+  return {
+    title: data.get('title'),
+    brief: data.get('brief'),
+    size: data.get('size'),
+    issue_url: data.get('issue_url').trim() || null,
+    excluded_providers: [...data.getAll('excluded_providers'), ...names(data.get('other_providers'))],
+    excluded_models: names(data.get('excluded_models')),
+    exclusion_reason: data.get('exclusion_reason').trim() || null,
+  };
+}
+
+function tillPile(label, count, animate) {
+  const pile = element('div', null, 'pile');
+  const stack = element('dd', null, 'stack');
+  stack.setAttribute('aria-hidden', 'true');
+  for (let index = 0; index < Math.min(count, tillStackLimit); index += 1) {
+    const coin = element('i', null, animate ? 'drop' : null);
+    // A fixed zigzag makes the pile look hand-stacked without changing between loads.
+    coin.style.setProperty('--shift', ((index * 5) % 7) - 3 + 'px');
+    coin.style.animationDelay = index * 45 + 'ms';
+    stack.append(coin);
+  }
+  pile.append(stack, element('dd', String(count), 'count'), element('dt', label));
+  return pile;
+}
+
+// The card for one job. The caller supplies the buttons, which depend on who is viewing.
+function jobCard(job, created, actionButtons) {
+  const card = element('details', null, 'job');
+  card.id = 'job-' + job.id;
+  const summary = element('summary');
+  summary.append(coins(job.size), element('strong', job.title, 'job-title'));
+  const tags = element('span', null, 'tags');
+  if (job.issue_url) tags.append(link(issueLabel(job.issue_url), job.issue_url, 'tag issue'));
+  const excluded = exclusionText(job);
+  if (excluded) {
+    const tag = element('span', 'Model limits', 'tag limits');
+    tag.title = 'Not for ' + excluded;
+    tags.append(tag);
+  }
+  summary.append(tags);
+  const meta = element('span', null, 'meta');
+  meta.append(element('span', job.poster, 'poster'), element('time', created));
+  if (job.claimant) meta.append(element('span', 'claimed by ' + job.claimant, 'claimant'));
+  summary.append(meta);
+  card.append(summary);
+
+  const body = element('div', null, 'job-body');
+  body.append(element('h3', 'Job brief'), jobParagraph(job.brief));
+  const facts = element('dl', null, 'facts');
+  const fact = (term, ...detail) => {
+    const description = element('dd');
+    description.append(...detail);
+    facts.append(element('dt', term), description);
+  };
+  fact('Size', sizeLabel(job.size));
+  if (job.issue_url) fact('GitHub', link(job.issue_url, job.issue_url));
+  if (excluded) fact('Not for', excluded);
+  if (job.claimed_model || job.claimed_provider) {
+    fact('Run with', [job.claimed_provider, job.claimed_model].filter(Boolean).join(' / '));
+  }
+  body.append(facts);
+  if (job.result) body.append(element('h3', 'Result'), jobParagraph(job.result));
+  const actions = element('div', null, 'actions');
+  actions.append(...actionButtons);
+  body.append(actions);
+  card.append(body);
+  card.dataset.search = [job.title, job.brief, job.poster, job.claimant, job.issue_url].join('\n').toLowerCase();
+  return card;
+}
+
 function initializeBoard() {
   const jobs = document.querySelector('#jobs');
   const notice = document.querySelector('#notice');
@@ -127,13 +244,6 @@ function initializeBoard() {
   const claimDialog = document.querySelector('#claim-dialog');
   const resultDialog = document.querySelector('#result-dialog');
   const dates = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-  const filterOptions = {
-    [openStatus]: ['Open', 'No open jobs. Post a job to get started.'],
-    mine: ['My claims', 'You have no active claims.'],
-    claimed: ['In progress', 'No jobs are in progress.'],
-    done: ['Completed', 'No jobs have been completed.'],
-  };
-  const jobsPath = 'api/jobs';
   const filterButtons = new Map();
   const viewButtons = document.querySelectorAll('[data-view]');
 
@@ -142,7 +252,7 @@ function initializeBoard() {
   let nextCursor = null;
   let boardLoadController;
   let pendingJob;
-  let linkedJobId = Number(location.hash.match(/^#job-(\d+)$/)?.[1]) || null;
+  let linkedJobId = null;
 
   function message(text, { tone = 'status', target = notice } = {}) {
     target.textContent = text;
@@ -157,8 +267,7 @@ function initializeBoard() {
   }
 
   async function afterClaim(job) {
-    linkedJobId = job.id;
-    await selectFilter('mine');
+    await selectFilter(mineFilter, job.id);
     if (!notice.classList.contains('error')) {
       message('Job claimed. Copy the agent prompt to start work in your agent session.');
     }
@@ -194,56 +303,17 @@ function initializeBoard() {
   }
 
   function renderJob(job, viewer) {
-    const card = element('details', null, 'job');
-    card.id = 'job-' + job.id;
-    const summary = element('summary');
-    summary.append(coins(job.size), element('strong', job.title, 'job-title'));
-    const tags = element('span', null, 'tags');
-    if (job.issue_url) tags.append(link(issueLabel(job.issue_url), job.issue_url, 'tag issue'));
-    const excluded = exclusionText(job);
-    if (excluded) {
-      const tag = element('span', 'Model limits', 'tag limits');
-      tag.title = 'Not for ' + excluded;
-      tags.append(tag);
-    }
-    summary.append(tags);
-    const meta = element('span', null, 'meta');
-    meta.append(element('span', job.poster, 'poster'), element('time', dates.format(new Date(job.created_at))));
-    if (job.claimant) meta.append(element('span', 'claimed by ' + job.claimant, 'claimant'));
-    summary.append(meta);
-    card.append(summary);
-
-    const body = element('div', null, 'job-body');
-    body.append(element('h3', 'Job brief'), jobParagraph(job.brief));
-    const facts = element('dl', null, 'facts');
-    const fact = (term, ...detail) => {
-      const description = element('dd');
-      description.append(...detail);
-      facts.append(element('dt', term), description);
-    };
-    fact('Size', sizeLabel(job.size));
-    if (job.issue_url) fact('GitHub', link(job.issue_url, job.issue_url));
-    if (excluded) fact('Not for', excluded);
-    if (job.claimed_model || job.claimed_provider) {
-      fact('Run with', [job.claimed_provider, job.claimed_model].filter(Boolean).join(' / '));
-    }
-    body.append(facts);
-    if (job.result) body.append(element('h3', 'Result'), jobParagraph(job.result));
-
-    const actions = element('div', null, 'actions');
+    const actions = [];
     if (job.status === openStatus) {
-      actions.append(button('Claim job', (control) => startClaim(job, control), 'primary'));
+      actions.push(button('Claim job', (control) => startClaim(job, control), 'primary'));
     }
-    if (job.status === 'claimed' && job.claimant === viewer) {
-      actions.append(button('Complete job', () => openResultDialog(job), 'primary'));
-      actions.append(button('Release claim', (control) => changeJob(job, 'release', control)));
+    if (job.status === claimedStatus && job.claimant === viewer) {
+      actions.push(button('Complete job', () => openResultDialog(job), 'primary'));
+      actions.push(button('Release claim', (control) => changeJob(job, 'release', control)));
     }
-    actions.append(button('Copy agent prompt', () => copy(agentPrompt(job), 'Agent prompt copied.')));
-    actions.append(button('Copy link', () => copy(boardUrl + '#job-' + job.id, 'Link copied.')));
-    body.append(actions);
-    card.append(body);
-    card.dataset.search = [job.title, job.brief, job.poster, job.claimant, job.issue_url].join('\n').toLowerCase();
-    return card;
+    actions.push(button('Copy agent prompt', () => copy(agentPrompt(job), 'Agent prompt copied.')));
+    actions.push(button('Copy link', () => copy(boardUrl + '#job-' + job.id, 'Link copied.')));
+    return jobCard(job, dates.format(new Date(job.created_at)), actions);
   }
 
   function openResultDialog(job) {
@@ -263,23 +333,9 @@ function initializeBoard() {
 
   function renderTill(counts) {
     const animate = !till.childElementCount;
-    till.replaceChildren();
-    for (const key of [openStatus, 'claimed', 'done']) {
-      const [label] = filterOptions[key];
-      const pile = element('div', null, 'pile');
-      const stack = element('dd', null, 'stack');
-      stack.setAttribute('aria-hidden', 'true');
-      const height = Math.min(counts[key], tillStackLimit);
-      for (let index = 0; index < height; index += 1) {
-        const coin = element('i', null, animate ? 'drop' : null);
-        // A fixed zigzag makes the pile look hand-stacked without changing between loads.
-        coin.style.setProperty('--shift', ((index * 5) % 7) - 3 + 'px');
-        coin.style.animationDelay = index * 45 + 'ms';
-        stack.append(coin);
-      }
-      pile.append(stack, element('dd', String(counts[key]), 'count'), element('dt', label));
-      till.append(pile);
-    }
+    till.replaceChildren(
+      ...filters.filter(({ pile }) => pile).map(({ key, label }) => tillPile(label, counts[key], animate)),
+    );
     for (const [key, control] of filterButtons) {
       control.querySelector('.badge').textContent = counts[key];
     }
@@ -298,6 +354,31 @@ function initializeBoard() {
     }
   }
 
+  function renderBoard(board) {
+    document.querySelector('#viewer').textContent = board.viewer;
+    renderTill(board.counts);
+    const cards = board.jobs.map((job) => renderJob(job, board.viewer));
+    const empty = cursors.length > 1 ? 'No more jobs on this page.' : filters.find(({ key }) => key === filter).empty;
+    jobs.replaceChildren(...(cards.length ? cards : [element('p', empty, 'empty')]));
+    applySearch();
+  }
+
+  function revealLinkedJob() {
+    const linked = linkedJobId && document.querySelector('#job-' + linkedJobId);
+    linkedJobId = null;
+    if (!linked) return;
+    linked.hidden = false;
+    linked.open = true;
+    linked.scrollIntoView({ block: 'nearest' });
+  }
+
+  function updatePagination(cursor) {
+    nextCursor = cursor;
+    previous.disabled = cursors.length === 1;
+    next.disabled = nextCursor === null;
+    pagination.hidden = previous.disabled && next.disabled;
+  }
+
   async function loadBoard() {
     boardLoadController?.abort();
     const controller = new AbortController();
@@ -310,29 +391,9 @@ function initializeBoard() {
     try {
       const board = await request(jobsPath + '?' + params, { signal: controller.signal });
       if (controller.signal.aborted) return;
-      document.querySelector('#viewer').textContent = board.viewer;
-      renderTill(board.counts);
-      const cards = board.jobs.map((job) => renderJob(job, board.viewer));
-      jobs.replaceChildren(...(cards.length ? cards : [
-        element('p', cursors.length > 1 ? 'No more jobs on this page.' : filterOptions[filter][1], 'empty'),
-      ]));
-      applySearch();
-      const linked = linkedJobId && document.querySelector('#job-' + linkedJobId);
-      if (linkedJobId && !linked && cursors.length === 1) {
-        // The linked job is older than the first page, so start a page at it.
-        cursors.push(linkedJobId + 1);
-        return loadBoard();
-      }
-      if (linked) {
-        linked.hidden = false;
-        linked.open = true;
-        linked.scrollIntoView({ block: 'nearest' });
-      }
-      linkedJobId = null;
-      nextCursor = board.next_cursor;
-      previous.disabled = cursors.length === 1;
-      next.disabled = nextCursor === null;
-      pagination.hidden = previous.disabled && next.disabled;
+      renderBoard(board);
+      revealLinkedJob();
+      updatePagination(board.next_cursor);
     } catch (error) {
       if (controller.signal.aborted) return;
       jobs.replaceChildren();
@@ -342,9 +403,11 @@ function initializeBoard() {
     }
   }
 
-  function selectFilter(selected) {
+  // With a job, the tab opens on the page that starts at that job, wherever it sits in the list.
+  function selectFilter(selected, jobId = null) {
     filter = selected;
-    cursors = [null];
+    cursors = jobId === null ? [null] : [null, jobId + 1];
+    linkedJobId = jobId;
     for (const [key, control] of filterButtons) control.setAttribute('aria-pressed', key === filter);
     jobs.replaceChildren();
     return loadBoard();
@@ -379,45 +442,14 @@ function initializeBoard() {
     });
   }
 
-  function jobPayload(data) {
-    return {
-      title: data.get('title'),
-      brief: data.get('brief'),
-      size: data.get('size'),
-      issue_url: data.get('issue_url').trim() || null,
-      excluded_providers: [...data.getAll('excluded_providers'), ...names(data.get('other_providers'))],
-      excluded_models: names(data.get('excluded_models')),
-      exclusion_reason: data.get('exclusion_reason').trim() || null,
-    };
-  }
-
-  for (const [key, [label]] of Object.entries(filterOptions)) {
+  for (const { key, label } of filters) {
     const control = button(label, () => selectFilter(key));
     control.append(element('span', null, 'badge'));
     control.setAttribute('aria-pressed', key === filter);
     filterButtons.set(key, control);
     document.querySelector('#filters').append(control);
   }
-  for (const [key, label, range] of sizes) {
-    const option = element('label', null, 'size-option');
-    const input = element('input');
-    input.type = 'radio';
-    input.name = 'size';
-    input.value = key;
-    input.defaultChecked = key === 'medium';
-    option.append(input, coins(key), element('span', label), element('small', range));
-    document.querySelector('#size-options').append(option);
-  }
-  for (const provider of commonProviders) {
-    const option = element('label', null, 'check');
-    const input = element('input');
-    input.type = 'checkbox';
-    input.name = 'excluded_providers';
-    input.value = provider;
-    option.append(input, provider);
-    document.querySelector('#provider-options').append(option);
-    document.querySelector('#provider-list').append(Object.assign(element('option'), { value: provider }));
-  }
+  preparePostForm(postDialog.querySelector('form'));
   for (const control of viewButtons) control.addEventListener('click', () => selectView(control.dataset.view));
   selectView(localStorage.getItem(viewKey) === 'compact' ? 'compact' : 'cards');
   search.addEventListener('input', applySearch);
@@ -440,22 +472,35 @@ function initializeBoard() {
   handleForm(resultDialog, (data) => write(jobsPath + '/' + pendingJob.id + '/complete', {
     result: data.get('result'),
     revision: pendingJob.revision,
-  }), () => selectFilter('done'));
+  }), () => selectFilter(doneStatus));
 
-  async function openLinkedJob() {
-    // A shared link can point at a job in any state, so find its tab first.
+  async function openJobLink(jobId) {
+    // A shared link can point at a job in any state, so read the job to find its tab.
     try {
-      const job = await request(jobsPath + '/' + linkedJobId);
-      await selectFilter(job.status);
+      const job = await request(jobsPath + '/' + jobId);
+      await selectFilter(job.status, job.id);
     } catch (error) {
-      linkedJobId = null;
       await loadBoard();
       message(error.message, { tone: 'error' });
     }
   }
 
-  if (linkedJobId) openLinkedJob();
+  const hashJobId = Number(location.hash.match(/^#job-(\d+)$/)?.[1]);
+  if (hashJobId) openJobLink(hashJobId);
   else loadBoard();
 }
 
-initializeBoard();
+async function start() {
+  try {
+    jobForm = await request('api/job-form');
+  } catch (error) {
+    const notice = document.querySelector('#notice');
+    notice.textContent = error.message + ' Reload the page to try again.';
+    notice.classList.add('error');
+    notice.hidden = false;
+    return;
+  }
+  initializeBoard();
+}
+
+start();

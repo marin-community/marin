@@ -47,7 +47,7 @@
   <dialog id="post-dialog" aria-labelledby="post-title">
     <form id="post-form">
       <h2 id="post-title">Post a job</h2>
-      <label>Title<input name="title" required maxlength="120" placeholder="Audit ambiguous eval examples"></label>
+      <label>Title<input name="title" required placeholder="Audit ambiguous eval examples"></label>
       <label>Job brief<textarea name="brief" rows="7" required
         placeholder="Describe the work, link to inputs, and say what to hand back."></textarea></label>
       <fieldset class="sizes">
@@ -65,7 +65,7 @@
         <input name="excluded_models" placeholder="gpt-5, gemini">
         <small>Separate names with commas. An entry matches every model name that contains it.</small></label>
       <label>Why these are excluded <span class="optional">optional</span>
-        <input name="exclusion_reason" maxlength="500" placeholder="The data licence forbids sending it to these services."></label>
+        <input name="exclusion_reason" placeholder="The data licence forbids sending it to these services."></label>
       <p class="form-error" role="alert" hidden></p>
       <div class="actions">
         <button type="button" data-close>Cancel</button>

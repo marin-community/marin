@@ -3,6 +3,8 @@
 
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from shutil import copy2, copytree
 from threading import Barrier
@@ -15,13 +17,21 @@ from marina.applets import AppletRuntime, AppletStore, package_applet, read_appl
 from marina.database_setup import ensure_applet_provisioning
 from marina.db import UrlDatabase
 from rigging.server_auth import VerifiedIdentity, identity_scope
+from sqlalchemy.exc import DBAPIError
 
 Send = Callable[..., Response]
+Sql = Callable[[str, dict[str, object]], dict[str, object]]
+
+
+@dataclass(frozen=True)
+class ReleasedBoard:
+    send: Send
+    sql: Sql
 
 
 @pytest.fixture(scope="module")
-def send(database_url: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Send]:
-    """Release the app into the test database and send requests as a named user."""
+def board(database_url: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[ReleasedBoard]:
+    """Release the app into the test database."""
     source = Path(__file__).resolve().parents[1]
     tmp_path = tmp_path_factory.mktemp("agent_jobs")
     copy2(source / "applet.toml", tmp_path)
@@ -41,12 +51,14 @@ def send(database_url: str, tmp_path_factory: pytest.TempPathFactory) -> Iterato
             with identity_scope(VerifiedIdentity(user, "admin")), TestClient(api) as client:
                 return client.request(method, path, **kwargs)
 
-        yield send
+        yield ReleasedBoard(send, partial(store.query, app_id))
     finally:
         store.engine.dispose()
 
 
-def test_claims_are_exclusive_and_revision_guarded(send: Send) -> None:
+def test_claims_are_exclusive_and_revision_guarded(board: ReleasedBoard) -> None:
+    send = board.send
+
     def post(user: str, path: str, **kwargs) -> Response:
         return send(user, "POST", path, **kwargs)
 
@@ -83,7 +95,8 @@ def test_claims_are_exclusive_and_revision_guarded(send: Send) -> None:
     assert done.json()["result"] == completion["result"]
 
 
-def test_excluded_providers_and_models_cannot_claim(send: Send) -> None:
+def test_excluded_providers_and_models_cannot_claim(board: ReleasedBoard) -> None:
+    send = board.send
     brief = {
         "title": "Review licensed traces",
         "brief": "Read each trace and flag leaked fixes",
@@ -121,3 +134,26 @@ def test_excluded_providers_and_models_cannot_claim(send: Send) -> None:
     released = send("volunteer", "POST", f"{path}/release", json={"revision": claimed.json()["revision"]})
     assert released.json()["claimed_provider"] is None
     assert released.json()["claimed_model"] is None
+
+
+def test_retained_revision_cannot_claim_a_job_with_exclusions(board: ReleasedBoard) -> None:
+    brief = {"title": "Review licensed traces", "brief": "Flag leaked fixes", "excluded_providers": ["openai"]}
+    job = board.send("poster", "POST", "/jobs", json=brief).json()
+    # The claim statement of the revisions released before exclusions existed.
+    stale_claim = "UPDATE agent_jobs SET status = 'claimed', claimant = 'stale', revision = revision + 1 WHERE id = :id"
+
+    with pytest.raises(DBAPIError, match="agent_jobs_claim_names_agent"):
+        board.sql(stale_claim, {"id": job["id"]})
+
+    assert board.send("volunteer", "GET", f"/jobs/{job['id']}").json()["status"] == "open"
+
+
+def test_job_form_matches_what_post_job_accepts(board: ReleasedBoard) -> None:
+    send = board.send
+    form = send("poster", "GET", "/job-form").json()
+    brief = {"title": "t" * form["title_limit"], "brief": "Label examples"}
+
+    assert send("poster", "POST", "/jobs", json=brief).json()["size"] == form["default_size"]
+    assert send("poster", "POST", "/jobs", json=brief | {"title": brief["title"] + "t"}).status_code == 422
+    for option in form["sizes"]:
+        assert send("poster", "POST", "/jobs", json=brief | {"size": option["size"]}).status_code == 201
