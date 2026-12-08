@@ -202,18 +202,16 @@ def test_judge_deadline_change_preserves_launch_identity_and_saved_results(tmp_p
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_coreweave_launch_without_storage_credentials_fails_before_submission(
-    tmp_path, submitted_batches, monkeypatch, dry_run
-):
+def test_coreweave_launch_without_static_storage_credentials_succeeds(tmp_path, submitted_batches, monkeypatch, dry_run):
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "no-secrets"))
-    monkeypatch.delenv("CW_KEY_ID")
+    monkeypatch.delenv("CW_KEY_ID", raising=False)
+    monkeypatch.delenv("CW_KEY_SECRET", raising=False)
     command = [*_command(tmp_path), "--federated_cluster", "cw-rno2a", *(["--dry-run"] if dry_run else [])]
 
     result = CliRunner().invoke(cli, command)
 
-    assert result.exit_code != 0
-    assert "CW_KEY_ID" in result.output
-    assert submitted_batches == []
+    assert result.exit_code == 0, result.output
+    assert len(submitted_batches) == (0 if dry_run else 1)
 
 
 @pytest.mark.parametrize(

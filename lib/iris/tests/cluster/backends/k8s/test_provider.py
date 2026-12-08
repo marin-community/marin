@@ -105,7 +105,7 @@ def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile
     provider = K8sTaskProvider(
         descriptor=k8s_backend_descriptor(),
         kubectl=k8s,
-        pods=pod_config(require_coreweave_credentials=True, task_outputs=TaskOutputPolicy()),
+        pods=pod_config(task_outputs=TaskOutputPolicy()),
         cluster_scan_interval=0.0,
     )
     req = make_run_req("/test-user/job/0", attempt_uid="abcdef0123456789")
