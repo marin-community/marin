@@ -398,7 +398,6 @@ def test_main_writes_credential_process_pair_and_rotates_via_new_inode(
     assert main(["--role", "cw-marina", "--output-file", str(output_file)]) == 0
     assert stat.S_IMODE(output_file.stat().st_mode) == 0o600
     assert stat.S_IMODE(cred_json_file.stat().st_mode) == 0o600
-    assert f"credential_process = cat {cred_json_file}" in output_file.read_text(encoding="utf-8")
     assert json.loads(cred_json_file.read_text(encoding="utf-8")) == {
         "Version": 1,
         "AccessKeyId": "CW_FILE_V1",

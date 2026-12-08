@@ -382,11 +382,11 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
 
 def write_aws_credentials_file(creds: TemporaryS3Credentials, path: Path, *, profile: str = "default") -> Path:
-    """Atomically write a ``credential_process`` JSON payload and shared credentials file.
+    """Write the ``credential_process`` JSON payload and shared credentials file.
 
-    Writes ``.aws-credential-process.json`` beside *path* first so readers of *path*
-    never observe a dangling ``credential_process`` reference, then writes *path*
-    pointing at that JSON file with ``0600`` permissions.
+    Each file is replaced atomically with ``0600`` permissions; the sibling
+    ``.aws-credential-process.json`` payload is written before *path* so readers
+    never see a dangling ``credential_process`` reference.
     """
     cred_json_path = path.parent / AWS_CREDENTIAL_PROCESS_FILENAME
     _atomic_write_text(cred_json_path, json.dumps(creds.to_credential_process_dict()) + "\n")
@@ -409,7 +409,7 @@ def _write_and_refresh_credentials_file(
         try:
             write_aws_credentials_file(mint_once(), output_file)
             delay = refresh_interval
-        except Exception as exc:
+        except (RuntimeError, OSError) as exc:
             logger.warning("CoreWeave S3 credential refresh failed: %s", exc)
             delay = _REFRESH_RETRY_DELAY
 
@@ -467,6 +467,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--refresh-interval must be non-negative")
     if args.refresh_interval > 0 and args.output_file is None:
         parser.error("--refresh-interval requires --output-file")
+    if args.output_file is not None and OutputFormat(args.format) is not OutputFormat.CREDENTIAL_PROCESS:
+        parser.error("--output-file only supports --format=credential-process")
 
     def mint_once() -> TemporaryS3Credentials:
         return mint_cw_s3_via_openbao(

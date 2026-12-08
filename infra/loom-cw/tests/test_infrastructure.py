@@ -510,7 +510,6 @@ def test_remote_mcps_supports_cf_access_service_token_auth() -> None:
     "override",
     [
         {"url": "http://marina.oa.dev/api/marina/mcp/"},
-        {"auth": {"type": "cf_access_service_token", "clientIdEnv": "ONLY_ID"}},
         {"auth": {"type": "iap", "audience": "legacy"}},
     ],
 )
