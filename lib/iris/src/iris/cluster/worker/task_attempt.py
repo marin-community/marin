@@ -23,11 +23,7 @@ from finelog.client import LogClient, Table
 from finelog.rpc import logging_pb2
 from rigging.port_lease import PortAllocator
 from rigging.secrets import (
-    AWS_CREDENTIALS_FILENAME,
-    AWS_SHARED_CREDENTIALS_FILE_ENV,
     SECRETS_DIR,
-    SECRETS_DIR_ENV,
-    secret_file_environment,
     validate_secret_name,
 )
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
@@ -65,11 +61,9 @@ from iris.cluster.runtime.types import (
     RuntimeLogReader,
 )
 from iris.cluster.secrets import (
-    managed_storage_secret_files,
-    task_secret_values,
-    uses_managed_storage_credentials,
+    build_task_secret_bundle,
     worker_secret_root,
-    write_task_secrets,
+    write_task_secret_files,
 )
 from iris.cluster.stats.tables import TASK_STATS_NAMESPACE, IrisTaskStat, build_task_stat
 from iris.cluster.types import AttemptUid, JobName, WellKnownAttribute, is_task_finished
@@ -817,13 +811,12 @@ class TaskAttempt:
 
     def _prepare_task_secrets(self, env: dict[str, str], mounts: list[MountSpec]) -> None:
         """Materialize per-attempt secret files and credential_process helpers on host tmpfs."""
-        secret_values = task_secret_values(self.request.environment)
-        managed_storage = uses_managed_storage_credentials(
+        bundle = build_task_secret_bundle(
             self.request,
             controller_address=self._controller_address,
-            job_secrets=secret_values,
+            attempt_uid=str(self.attempt_uid),
         )
-        if not (secret_values or managed_storage):
+        if not bundle.files:
             return
         validate_secret_name(str(self.attempt_uid))
         root = worker_secret_root(self._cache_dir)
@@ -831,27 +824,14 @@ class TaskAttempt:
         self._secret_dir = root / str(self.attempt_uid)
         assert self.workdir is not None
         owner = self.workdir.stat()
-        extra_files: dict[str, str] | None = None
-        if managed_storage:
-            assert self._controller_address is not None
-            extra_files = managed_storage_secret_files(
-                controller_address=self._controller_address,
-                task_token=self.request.task_token,
-                attempt_uid=str(self.attempt_uid),
-            )
-        write_task_secrets(
-            secret_values,
+        write_task_secret_files(
+            bundle.files,
             self._secret_dir,
             uid=owner.st_uid,
             gid=owner.st_gid,
-            extra_files=extra_files,
         )
         mounts.append(MountSpec("task-secrets", str(SECRETS_DIR), MountKind.SECRET, read_only=True))
-        env[SECRETS_DIR_ENV] = str(SECRETS_DIR)
-        for name, value in secret_file_environment(secret_values).items():
-            env.setdefault(name, value)
-        if managed_storage:
-            env.setdefault(AWS_SHARED_CREDENTIALS_FILE_ENV, str(SECRETS_DIR / AWS_CREDENTIALS_FILENAME))
+        bundle.apply_env(env)
 
     def _create_container(self) -> None:
         """Create container handle from config.

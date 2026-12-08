@@ -22,7 +22,6 @@ import uvicorn
 from finelog.client import RemoteLogHandler
 from rigging import telemetry
 from rigging.filesystem.storage_path import prefix_join
-from rigging.secrets import has_coreweave_secret_pair
 from rigging.server_auth import IAP_ISSUER, IAP_PUBLIC_KEYS_URL, CfAccessServiceToken, TokenVerifier
 from rigging.timing import Duration, ExponentialBackoff, RateLimiter, Timestamp, TokenBucket
 from sqlalchemy import Row
@@ -234,8 +233,6 @@ def with_task_token(
     stamped = job_pb2.RunTaskRequest()
     stamped.CopyFrom(request)
     stamped.task_token = auth.jwt_manager.create_task_token(job_id, attempt_uid=request.attempt_uid)
-    if has_coreweave_secret_pair(stamped.environment.secrets):
-        stamped.managed_storage_credentials = False
     return stamped
 
 
