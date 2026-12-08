@@ -9,7 +9,6 @@ import base64
 import errno
 import logging
 import math
-import os
 import re
 import shlex
 import stat
@@ -21,7 +20,6 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from functools import cached_property
 from pathlib import Path, PurePosixPath
 
 import httpx
@@ -954,14 +952,6 @@ class IrisMachine(Machine):
                 self.endpoint.close()
 
 
-def _default_iris_controller_url() -> str | None:
-    """Read the controller address available to the current worker."""
-    if url := os.environ.get("IRIS_CONTROLLER_URL"):
-        return url
-    job = get_job_info()
-    return job.controller_address if job is not None else None
-
-
 class IrisMachineFactory(MachineFactory):
     """Submit a CPU-only Iris SANDBOX job from a registry image.
 
@@ -1046,28 +1036,24 @@ class IrisMachineFactory(MachineFactory):
                 error.add_note(f"Sandbox cleanup failed: {cleanup_error}")
             raise
 
-    @cached_property
-    def _controller(self) -> str | None:
-        if self.cluster is not None:
-            return None
-        return self.controller_url or _default_iris_controller_url()
+    def _endpoint(self) -> ControllerEndpoint:
+        """The controller that runs the sandbox job.
 
-    def _credentials(self, endpoint: ControllerEndpoint) -> ClientCredentials | None:
-        """Credentials for the sandbox job's controller.
-
-        A factory with no cluster or controller URL submits to the controller of the task it runs in.
-        That controller trusts no in-cluster address, so the task presents its own token.
+        Without a cluster or controller URL, this is the controller of the Iris task the factory runs in,
+        reached with that task's own token.
         """
-        task = get_job_info() if self.cluster is None and self.controller_url is None else None
-        if task is not None and task.credentials is not None:
-            return task.credentials
-        return endpoint.credentials
+        if self.cluster is not None or self.controller_url is not None:
+            return connect_controller(cluster_name=self.cluster, controller_url=self.controller_url)
+        task = get_job_info()
+        if task is None or task.controller_address is None:
+            raise MachineStartupRefused("Iris requires a controller URL or an active Iris job")
+        return ControllerEndpoint(
+            url=task.controller_address, credentials=task.credentials or ClientCredentials(), config=None
+        )
 
     def _submit_sync(self, spec: MachineSpec, source: RegistryImage) -> IrisMachine:
-        if self.cluster is None and self._controller is None:
-            raise MachineStartupRefused("Iris requires a controller URL or an active Iris job")
-        endpoint = connect_controller(cluster_name=self.cluster, controller_url=self._controller)
-        url, credentials = endpoint.url, self._credentials(endpoint)
+        endpoint = self._endpoint()
+        url, credentials = endpoint.url, endpoint.credentials
         client = None
         job = None
         try:

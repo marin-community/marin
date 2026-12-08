@@ -576,7 +576,7 @@ def test_network_policy_selects_the_egress_policy(monkeypatch, network, egress):
 def test_factory_in_a_task_presents_the_task_token_only_to_its_own_controller(monkeypatch, controller_url, token):
     monkeypatch.setenv("IRIS_TASK_ID", "/fixture/curation/0")
     monkeypatch.setenv("IRIS_TASK_TOKEN", "task-token")
-    monkeypatch.setenv("IRIS_CONTROLLER_URL", "http://controller")
+    monkeypatch.setenv("IRIS_CONTROLLER_ADDRESS", "http://controller")
     submitted_with = []
     client = RecordingClient()
 
