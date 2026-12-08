@@ -249,8 +249,7 @@ Repeat `--corpus` when the pins come from separate campaigns. Sources absent
 from the supplied corpora retain the pins in the existing lock. Each run
 verifies the source manifests and reads the evaluation locks and published skip
 lists. The builder samples first and leaves out the failing rows from that draw.
-A definition with unchanged inputs keeps the same version when locked again on
-the same UTC day.
+A definition with unchanged inputs keeps the same version when locked again.
 
 Commit `NAME.json` and `NAME.lock.json` together. Launch training with
 `--tasks NAME` to use the version in the checkout's lock. The run records

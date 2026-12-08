@@ -5,10 +5,10 @@
 
 from pathlib import Path
 
+from marin.execution.artifact import CALVER_RE
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt
 
 TASK_SETS_DIRECTORY = Path(__file__).parent
-_VERSION_PATTERN = r"^\d{4}\.\d{2}\.\d{2}(\.\d+)?$"
 
 
 class SourcePin(BaseModel):
@@ -40,7 +40,7 @@ class TaskSetLock(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    version: str = Field(pattern=_VERSION_PATTERN)
+    version: str = Field(pattern=CALVER_RE.pattern)
     build: TaskSetBuild | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -65,11 +65,3 @@ def read_lock(name: str, *, directory: Path | None = None) -> TaskSetLock:
 def task_set_ref(name: str) -> str:
     """Return the selection reference supplied by a checked-in lock."""
     return f"{name}@{read_lock(name).version}"
-
-
-def lock_problems(directory: Path) -> list[str]:
-    """Return local definition and lock validation failures."""
-    # Recipe validation depends on the builder, which imports the lock models above.
-    from experiments.post_training.task_sets.lock import _lock_problems  # noqa: PLC0415
-
-    return _lock_problems(directory)

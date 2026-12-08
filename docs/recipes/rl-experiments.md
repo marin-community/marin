@@ -155,7 +155,8 @@ The extractor snapshots the run's full attempt store, including trial records fr
 at that location. The key identifies the run location and the stopped native attempt.
 
 From a clean commit, run `skip --selection NAME --attempts ADDRESS...`
-to publish a skip list. A task qualifies after two attempts with a failed setup command or verifier
+to publish a skip list. Repeating a publication with identical inputs returns its existing
+version. A task qualifies after two attempts with a failed setup command or verifier
 reward or result error with test output, provided the task has no graded attempt. When two distinct
 qualifying tasks share an image and setup, the list includes the other tasks in that environment.
 `--release FILE` compares repaired task content when producing this list.

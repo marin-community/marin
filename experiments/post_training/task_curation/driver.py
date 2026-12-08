@@ -244,26 +244,29 @@ def _write_corpus(roots: dict[str, str], inventory: list[SourceDeclaration], rep
 
 
 @dataclass(frozen=True)
-class _CorpusSources:
+class CorpusSources:
     roots: dict[str, str]
     inventory: list[SourceDeclaration]
     population: str
+    source_keys: dict[str, str]
 
 
-def _corpus_sources(corpus: str) -> _CorpusSources:
+def corpus_sources(corpus: str) -> CorpusSources:
+    """Read a corpus and verify the saved source manifest keys."""
     document = json.loads(StoragePath(corpus).read_text())
     inventory = [SourceDeclaration.model_validate(row) for row in document["inventory"]]
-    roots = {}
+    roots, keys = {}, {}
     for row in document["sources"]:
         if source_key(row["root"]) != row["source_key"]:
-            raise ValueError(f"Corpus source manifest changed: {row['source_id']}")
+            raise ValueError(f"source {row['source_id']} changed since it was pinned")
         if row["source_id"] in roots:
             raise ValueError(f"Duplicate corpus source: {row['source_id']}")
         roots[row["source_id"]] = row["root"]
-    return _CorpusSources(roots, inventory, document["population"])
+        keys[row["source_id"]] = row["source_key"]
+    return CorpusSources(roots, inventory, document["population"], keys)
 
 
-def _corpus_inputs(corpus: _CorpusSources, population: str, name: str, version: str) -> dict[str, ArtifactStep]:
+def _corpus_inputs(corpus: CorpusSources, population: str, name: str, version: str) -> dict[str, ArtifactStep]:
     if corpus.population != population:
         raise click.UsageError("EvalLite requires a converted corpus; training selection requires an admitted corpus")
     return {
@@ -579,11 +582,11 @@ def main(
     if corpus is not None and embed is None:
         if eval_lite is not None:
             panel = EvalLiteRecipe.model_validate_json(StoragePath(eval_lite).read_text())
-            inputs = _corpus_inputs(_corpus_sources(corpus), "converted", panel.name, panel.version)
+            inputs = _corpus_inputs(corpus_sources(corpus), "converted", panel.name, panel.version)
             step = eval_lite_step(inputs, panel)
         else:
             assert selection_recipe is not None
-            inputs = _corpus_inputs(_corpus_sources(corpus), "admitted", selection_recipe.name, selection_recipe.version)
+            inputs = _corpus_inputs(corpus_sources(corpus), "admitted", selection_recipe.name, selection_recipe.version)
             step = task_selection_step(inputs, selection_recipe)
         _selection_pass(step, cache_dir=cache_dir, do_run=do_run)
         return
@@ -654,7 +657,7 @@ def main(
     declarations = {source.declaration.id: source.declaration for source in {**all_sources(), **selected}.values()}
     inventory = list(declarations.values())
     if corpus is not None:
-        restored = _corpus_sources(corpus)
+        restored = corpus_sources(corpus)
         assert embedding is not None
         # Refresh recorded inventory entries by ID while retaining entries no longer in the catalog.
         corpus_inventory: dict[str, SourceDeclaration] = {}

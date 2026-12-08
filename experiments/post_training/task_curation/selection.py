@@ -13,7 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -33,7 +33,7 @@ from finestore.schema import arrow_schema
 from marin.execution.artifact import Artifact, is_mutable_version, validate_path_segment, validate_version
 from marin.execution.fingerprint import fingerprint_hash, register_fingerprint
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact_identity
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.structure_closure import structure_closure_task
@@ -41,7 +41,7 @@ from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_cases
 from taskcompendium.evaluation.spec import ChatGeneration, TextGeneration
 from taskcompendium.grader import grader_config
 from taskcompendium.grading_result import Outcome
-from taskcompendium.identity import canonical_sha256
+from taskcompendium.identity import canonical_sha256, stored_task_digest
 from taskcompendium.importers.evalchemy.assets.code_protocol import mbpp_example
 from taskcompendium.models import (
     UPGRADABLE_SCHEMA_VERSION,
@@ -182,14 +182,9 @@ class SelectionRecipe(BaseModel):
     seed: int
     admitted_graders: frozenset[GraderKind] = LOCAL_GRADERS
     released: tuple[ReleasedSource, ...] = Field(default=(), exclude_if=lambda sources: not sources)
-    skip: dict[str, str] = Field(default_factory=dict, max_length=50, exclude_if=lambda skip: not skip)
-
-    @field_validator("skip")
-    @classmethod
-    def _validate_skip_reasons(cls, skip: dict[str, str]) -> dict[str, str]:
-        if any(not reason.strip() for reason in skip.values()):
-            raise ValueError("Every skipped task needs a reason")
-        return skip
+    skip: dict[str, Annotated[str, Field(min_length=1)]] = Field(
+        default_factory=dict, max_length=50, exclude_if=lambda skip: not skip
+    )
 
 
 def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, Any]:
@@ -526,11 +521,13 @@ def _check_release_admission(
         )
 
 
-def with_agentic_tag(task: TaskSpec, task_json: str) -> str:
-    """Add the agentic tag to a stored row while preserving its schema."""
-    if "agentic" in task.tags:
+def with_agentic_tag(task_json: str) -> str:
+    """Add the agentic tag without migrating the stored TaskSpec."""
+    document = json.loads(task_json)
+    tags = document.get("tags", [])
+    if "agentic" in tags:
         return task_json
-    document = {**json.loads(task_json), "tags": [*task.tags, "agentic"]}
+    document["tags"] = [*tags, "agentic"]
     return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -565,8 +562,8 @@ def _release_tasks(source: ReleasedSource, attempts: list[dict[str, Any]]) -> It
             task = _parse_task_spec(raw, column)
             if "agentic" in task.tags and not source.agentic:
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
-            task_json = with_agentic_tag(task, raw) if source.agentic else raw
-            released.add((task.id, canonical_sha256(json.loads(task_json))))
+            task_json = with_agentic_tag(raw) if source.agentic else raw
+            released.add((task.id, stored_task_digest(task_json)))
             yield task, task_json
     _check_release_admission(source, released, attempts)
 
@@ -653,7 +650,7 @@ def write_training(
     destination: Path,
     *,
     excluded_digests: frozenset[str] = frozenset(),
-) -> tuple[dict[str, SourceCounts], list[str]]:
+) -> tuple[dict[str, SourceCounts], list[str], dict[str, int]]:
     """Sample admitted training tasks after excluding panel overlaps and duplicates."""
     heldout_keys = {key for task in heldout for key in _panel_keys(task).exclusion}
     excluded_keys = {key for task in exclusions for key in _panel_keys(task).exclusion}
@@ -724,7 +721,7 @@ def write_training(
                 selected_ids.add(row.task_id)
                 selected_contracts.add(row.contract)
                 if row.task_id in config.recipe.skip or (
-                    excluded_digests and canonical_sha256(json.loads(row.task_json)) in excluded_digests
+                    excluded_digests and stored_task_digest(row.task_json) in excluded_digests
                 ):
                     counts[row.source_id].skipped += 1
                     skipped_ids.append(row.task_id)
@@ -746,7 +743,10 @@ def write_training(
     write_parquet_file(selected_records(), str(destination), schema=TASK_SCHEMA)
     if unknown_skip_ids:
         raise ValueError(f"skip names ids that no source holds: {sorted(unknown_skip_ids)}")
-    return counts, skipped_ids
+    family_counts = dict.fromkeys(sorted(config.recipe.family_limits), 0)
+    for source, count in counts.items():
+        family_counts[families[source]] += count.selected
+    return counts, skipped_ids, family_counts
 
 
 def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
@@ -773,17 +773,12 @@ def prepare(config: SelectionConfig) -> None:
                 rows = list(_parquet_rows(StoragePath(source.uri), TASK_SPEC_COLUMN))
                 if len(rows) != source.rows:
                     raise ValueError(f"Panel source row count changed: {source.uri}: expected {source.rows}")
-                digests.update(canonical_sha256(json.loads(row[TASK_SPEC_COLUMN])) for row in rows)
+                digests.update(stored_task_digest(row[TASK_SPEC_COLUMN]) for row in rows)
             else:
                 excluded.extend(_panel_source_tasks(source, environments))
-        counts, skipped_ids = write_training(
+        counts, skipped_ids, training_families = write_training(
             config, selection.full, tuple(excluded), directory / TRAIN_FILENAME, excluded_digests=frozenset(digests)
         )
-        training_families = dict.fromkeys(sorted(config.recipe.family_limits), 0)
-        for source in config.sources:
-            training_families[source.family] += counts[source.source_id].selected
-        for release in config.recipe.released:
-            training_families[release.family] += counts[release.uri].selected
         annotations = tuple(_manifest_records(selection.full, {task.id for task in selection.sample}))
         strata = {
             row["task_id"]: TaskStrata.model_validate({key: row[key] for key in TaskStrata.model_fields})

@@ -17,6 +17,7 @@ from click.testing import CliRunner
 from finestore.rl.source_identity import canonical_source_id
 from finestore.rl.strata import DifficultyBands, MembershipState, SelectionParent, TaskStrata, read_selection_manifest
 from fray.local_backend import LocalClient
+from marin.execution.artifact import RECORD_FILENAME, FingerprintMismatchError
 from marin.execution.lazy import ArtifactStep, run
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.image import DockerBuildContext
@@ -80,9 +81,11 @@ from experiments.post_training.task_curation.selection import (
     validation_task,
 )
 from experiments.post_training.task_curation.swe_verified_release import convert_release
+from experiments.post_training.task_curation.task_health import ATTEMPT_SCHEMA, SKIP_PREFIX, publish_skip_list
 from experiments.post_training.task_curation.tests.conversion import converted_task
-from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, lock_problems, read_lock
-from experiments.post_training.task_sets.lock import lock_task_set
+from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, read_lock
+from experiments.post_training.task_sets import lock as lock_command
+from experiments.post_training.task_sets.lock import lock_problems, lock_task_set
 
 FAMILIES = (*HELDOUT_FAMILIES.values(), STRUCTURAL_FAMILY)
 
@@ -601,7 +604,11 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
     }
     rows = pq.read_table(root / TRAIN_FILENAME).to_pylist()
     released_row = next(row["task_spec"] for row in rows if row["agentic"])
-    assert json.loads(released_row) == json.loads(released_agentic_json(repaired))
+    released_document = json.loads(released_row)
+    original_document = json.loads(schema_030_json(repaired))
+    assert released_document.pop("tags") == ["harbor", "agentic"]
+    original_document.pop("tags")
+    assert released_document == original_document
     labels = {}
     for row in rows:
         task = TaskSpec.model_validate_json(row["task_spec"])
@@ -612,8 +619,10 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
     }
 
 
-def test_selection_skip_preserves_sample_and_deduplication(tmp_path):
+@pytest.mark.parametrize("with_spare", [True, False])
+def test_selection_skip_preserves_sample_and_deduplication(tmp_path, with_spare):
     first, second, kept, later = (source_task(name) for name in ("first", "second", "kept", "later"))
+    spare = [source_task("spare-3")] if with_spare else []
     copy = first.model_copy(update={"id": "copy"})
     heldout = source_task("validation", dataset="structure-closure")
     recipe = SelectionRecipe(
@@ -627,28 +636,32 @@ def test_selection_skip_preserves_sample_and_deduplication(tmp_path):
         seed=0,
     )
     inputs = {
-        "first": admitted_source(tmp_path / "first", [first, second, kept]),
+        "first": admitted_source(tmp_path / "first", [first, second, kept, *spare]),
         "later": admitted_source(tmp_path / "later", [copy, later]),
     }
     exclusion = task_file(tmp_path / "skip.parquet", [second]).model_copy(update={"format": PanelFormat.TASK_DIGEST})
     baseline = Path(run(task_selection_step(inputs, recipe))[0].path)
+    sampled = {task.id for task in read_tasks(baseline / TRAIN_FILENAME)}
+    assert {first.id, second.id, later.id} <= sampled
+
     changed = recipe.model_copy(
-        update={"version": "2026.12.08.2", "skip": {first.id: "Setup fails"}, "exclusions": (exclusion,)}
+        update={
+            "version": "2026.12.08.2",
+            "skip": {first.id: "Setup fails"},
+            "exclusions": (exclusion,) if with_spare else (),
+        }
     )
+    skipped_ids = {first.id, second.id} if with_spare else {first.id}
     output = Path(run(task_selection_step(inputs, changed))[0].path)
-    assert (
-        {task.id for task in read_tasks(output / TRAIN_FILENAME)}
-        == {task.id for task in read_tasks(baseline / TRAIN_FILENAME)} - {first.id, second.id}
-        == {kept.id, later.id}
-    )
+    assert {task.id for task in read_tasks(output / TRAIN_FILENAME)} == sampled - skipped_ids
     for filename in (VALIDATION_FILENAME, FULL_VALIDATION_FILENAME):
         assert pq.read_table(output / filename).equals(pq.read_table(baseline / filename))
     summary = json.loads((output / "summary.json").read_text())
-    assert summary["training_rows"] == 2
-    assert summary["training_family_counts"] == {"coding": 2}
-    assert summary["source_counts"]["first"]["skipped"] == 2
+    assert summary["training_rows"] == len(sampled - skipped_ids)
+    assert summary["training_family_counts"] == {"coding": len(sampled - skipped_ids)}
+    assert summary["source_counts"]["first"]["skipped"] == len(skipped_ids)
     assert summary["source_counts"]["later"]["duplicate"] == 1
-    assert set(summary["skipped_task_ids"]) == {first.id, second.id}
+    assert set(summary["skipped_task_ids"]) == skipped_ids
 
 
 @pytest.fixture
@@ -682,6 +695,7 @@ def write_lock_corpus(corpus: Path, sources: dict[str, Path]) -> None:
         json.dumps(
             {
                 "population": "admitted",
+                "inventory": [],
                 "sources": [
                     {
                         "source_id": name,
@@ -702,7 +716,7 @@ def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
     original = lock_task_set("fixture", (str(corpus),), **options)
     root = artifact_root / selection_module.SELECTION_PREFIX / "fixture"
     original_train = (root / original.version / TRAIN_FILENAME).read_bytes()
-    assert lock_task_set("fixture", (), **options) == original
+    assert lock_task_set("fixture", (), **{**options, "day": date(2026, 12, 9)}) == original
     assert sorted(path.name for path in root.iterdir()) == [original.version]
 
     updated = json.loads(definition.read_text())
@@ -714,30 +728,6 @@ def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
     assert len(read_tasks(root / changed.version / TRAIN_FILENAME)) == 3
     assert (root / original.version / TRAIN_FILENAME).read_bytes() == original_train
     assert lock_problems(directory) == []
-
-
-def test_lock_refuses_missing_output_when_current(tmp_path, lock_fixture):
-    directory, _, corpus, _ = lock_fixture
-    artifacts = tmp_path / "artifacts"
-    options = {"directory": directory, "artifact_root": str(artifacts), "day": date(2026, 12, 8)}
-    lock = lock_task_set("fixture", (str(corpus),), **options)
-    (artifacts / selection_module.SELECTION_PREFIX / "fixture" / lock.version / "summary.json").unlink()
-    with pytest.raises(FileNotFoundError, match=r"summary.json"):
-        lock_task_set("fixture", (), **options)
-
-
-def test_lock_can_retry_after_source_file_is_restored(tmp_path, lock_fixture):
-    directory, _, corpus, _ = lock_fixture
-    source_file = tmp_path / "first/final/part-00000.parquet"
-    contents = source_file.read_bytes()
-    source_file.unlink()
-    options = {"directory": directory, "artifact_root": str(tmp_path / "artifacts"), "day": date(2026, 12, 8)}
-    with pytest.raises(RuntimeError):
-        lock_task_set("fixture", (str(corpus),), **options)
-    assert not (directory / "fixture.lock.json").exists()
-    source_file.write_bytes(contents)
-    lock = lock_task_set("fixture", (str(corpus),), **options)
-    assert lock.build is not None and lock.build.rows.train == 2
 
 
 def test_lock_refreshes_only_sources_in_partial_corpus(tmp_path, lock_fixture):
@@ -788,15 +778,36 @@ def test_lock_pins_evaluation_and_applies_published_skip_list(tmp_path, lock_fix
     baseline = lock_task_set("fixture", (str(corpus),), **options)
     baseline_train = selection_root / "fixture" / baseline.version / TRAIN_FILENAME
     baseline_bytes = baseline_train.read_bytes()
-    skip = artifacts / "rl-data/task-health/skip/fixture/2026.12.08.2"
-    skip.mkdir(parents=True)
-    task_file(skip / "skip.parquet", [source_task("second-a")])
-    (skip / "manifest.json").write_text('{"rows": 1}')
+    raw = next(
+        raw for raw in pq.read_table(baseline_train)["task_spec"].to_pylist() if json.loads(raw)["id"] == "second-a"
+    )
+    attempts = tmp_path / "attempts.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "run": "fixture-run",
+                    "attempt_id": str(index),
+                    "selection": f"fixture@{baseline.version}",
+                    "task_id": "second-a",
+                    "task_digest": canonical_sha256(json.loads(raw)),
+                    "phase": "task_setup",
+                    "outcome": Outcome.INFRA_ERROR,
+                    "setup_completed": False,
+                    "setup_exit_code": 1,
+                }
+                for index in range(2)
+            ],
+            schema=ATTEMPT_SCHEMA,
+        ),
+        attempts,
+    )
+    skip = publish_skip_list(f"fixture@{baseline.version}", [StoragePath(str(attempts))], str(artifacts), "fixture")
     lock = lock_task_set("fixture", (), **options)
     assert lock.version != baseline.version
     assert {task.id for task in read_tasks(baseline_train)} == {first_tasks[1].id, "second-a"}
     assert baseline_train.read_bytes() == baseline_bytes
-    assert lock.build is not None and lock.build.skip_lists == ("2026.12.08.2",)
+    assert lock.build is not None and lock.build.skip_lists == (skip.name,)
     root = selection_root / "fixture" / lock.version
     assert {task.id for task in read_tasks(root / TRAIN_FILENAME)} == {first_tasks[1].id}
     summary = json.loads((root / "summary.json").read_text())
@@ -816,30 +827,80 @@ def test_lock_pins_evaluation_and_applies_published_skip_list(tmp_path, lock_fix
     assert {task.id for task in read_tasks(training)} == {first_tasks[0].id}
 
 
-@pytest.mark.parametrize("changed", ["recipe", "sources"])
-def test_lock_refuses_existing_output_with_different_build(tmp_path, lock_fixture, changed):
+def test_lock_refuses_existing_output_with_different_build(tmp_path, lock_fixture):
     directory, _, corpus, _ = lock_fixture
     artifacts = tmp_path / "artifacts"
     options = {"directory": directory, "artifact_root": str(artifacts), "day": date(2026, 12, 8)}
     lock = lock_task_set("fixture", (str(corpus),), **options)
     (directory / "fixture.lock.json").unlink()
-    summary = artifacts / selection_module.SELECTION_PREFIX / "fixture" / lock.version / "summary.json"
-    document = json.loads(summary.read_text())
-    if changed == "recipe":
-        document["recipe"]["seed"] += 1
-    else:
-        document["sources"][0]["root"] = str(tmp_path / "other-source")
-    summary.write_text(json.dumps(document))
-    with pytest.raises(ValueError, match="holds a different build"):
+    record = artifacts / selection_module.SELECTION_PREFIX / "fixture" / lock.version / RECORD_FILENAME
+    document = json.loads(record.read_text())
+    document["fingerprint"] = "00000000"
+    record.write_text(json.dumps(document))
+    with pytest.raises(FingerprintMismatchError, match="pinned to expected_fingerprint"):
         lock_task_set("fixture", (str(corpus),), **options)
     assert not (directory / "fixture.lock.json").exists()
 
 
-def test_task_set_lock_checks_include_checked_in_and_missing_locks(lock_fixture):
+def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
     assert read_lock("eval-lite").build is None
     assert lock_problems(TASK_SETS_DIRECTORY) == []
-    directory, _, _, _ = lock_fixture
+    directory, definition, _, _ = lock_fixture
     assert any("fixture.lock.json" in problem for problem in lock_problems(directory))
+    lock = directory / "fixture.lock.json"
+    lock.write_text('{"version": "2026.12.08.1"}')
+    assert lock_problems(directory) == ["fixture lock has no build"]
+    lock.write_text(
+        json.dumps(
+            {
+                "version": "2026.12.08.1",
+                "build": {
+                    "definition_sha256": "0" * 64,
+                    "sources": {},
+                    "held_out": {},
+                    "skip_lists": [],
+                    "rows": {"train": 0, "skipped": 0},
+                },
+            }
+        )
+    )
+    definition.write_text("{}")
+    assert any("family_limits" in problem for problem in lock_problems(directory))
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("missing", "has no definition"),
+        ("name", "definition sets name or version"),
+        ("held_out", "held-out set eval-lite has no lock"),
+        ("duplicate", "source first is in two corpora"),
+        ("manifest", "skip list 2026.12.08.1 has no manifest.json"),
+        ("population", "requires an admitted corpus"),
+    ],
+)
+def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fault, message):
+    directory, definition, corpus, _ = lock_fixture
+    monkeypatch.setattr(lock_command, "TASK_SETS_DIRECTORY", directory)
+    monkeypatch.setattr(lock_command, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
+    monkeypatch.setattr(lock_command, "configure_coreweave_s3", lambda: None)
+    args = ["fixture", "--corpus", str(corpus)]
+    if fault == "missing":
+        definition.unlink()
+    elif fault == "name":
+        definition.write_text('{"name": "fixture"}')
+    elif fault == "held_out":
+        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": ["eval-lite"]}))
+    elif fault == "duplicate":
+        args.extend(["--corpus", str(corpus)])
+    elif fault == "manifest":
+        (tmp_path / SKIP_PREFIX / "fixture/2026.12.08.1").mkdir(parents=True)
+    else:
+        corpus.write_text(json.dumps({**json.loads(corpus.read_text()), "population": "converted"}))
+    result = CliRunner().invoke(lock_command.main, args)
+    assert isinstance(result.exception, ValueError)
+    assert message in str(result.exception)
+    assert not (directory / "fixture.lock.json").exists()
 
 
 @pytest.mark.parametrize(
