@@ -55,18 +55,17 @@ local setup, or not checked.
 6. Check Iris authentication and read-only cluster status. Use `iris login`
    only for an interactive human session; let the browser or headless login flow
    request the human's input.
-7. Verify `HF_TOKEN` for jobs that use Hugging Face and `WANDB_API_KEY` for jobs
-   that use W&B. Run the check in the environment the developer uses to submit.
-   For example, this command checks the named file first, then the exported
-   variable if the file is absent. It succeeds silently for a nonempty token.
+7. Check the credentials an ordinary Iris job inherits from the current shell.
+   Run plain `uv run` so the check uses the developer's existing environment.
+   For Hugging Face, check `HF_TOKEN`. For W&B, substitute `WANDB_API_KEY`.
+   Rigging reads the named file first and uses the exported variable if the
+   file is absent.
 
    ```bash
    uv run python -c 'from rigging.secrets import require_secret; require_secret("HF_TOKEN")'
    ```
 
-   Use the same `--env-file .env` flag if the developer loads the keys with
-   `uv run --env-file .env`. For other keys, verify the named file or the source
-   passed to `--secret`. Follow the [credential setup](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
+   If a required key is missing, point the developer to the [credential setup](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
    Report presence only. When useful, perform a read-only identity check with the
    service's CLI and confirm access to the `marin-community` W&B entity. Do not
    persist a token outside the user's chosen credential store.
