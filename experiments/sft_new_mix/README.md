@@ -40,3 +40,54 @@ see the dataset card for attribution and provenance details.
 
 This directory defines sources for a future matched-token control and candidate
 comparison using the Snowball SFT launcher.
+
+## Updated 10/05 recipe
+
+`mochi_1005_update.py` defines the updated recipe for the 10/05 mix, the 216 stores that
+both Snowball and Mochi trained on
+([manifest](../grug/moe_hero_ep/hero_sft_stores_2026_09_29.json)). It keeps the 10/05
+recipe and changes only the leaves below. Every other leaf is the 10/05 store itself.
+
+| Change | Leaves | Share of 10/05 packed sequences | Source |
+| --- | ---: | ---: | --- |
+| Drop `nemotron_sft_v3/multilingual_v1` | 17 | 10.26% | [#12674](https://github.com/marin-community/marin/issues/12674) |
+| Drop failed Lean proof attempts | 1 | 4.03% | [#13018](https://github.com/marin-community/marin/pull/13018) |
+| Drop audited competitive-programming rows | 3 | 11.81% | [#13017](https://github.com/marin-community/marin/pull/13017) |
+| Unquote OpenCode prompts, drop empty system turns | 9 | 8.19% | [#11193](https://github.com/marin-community/marin/pull/11193) |
+| Drop translation damage in `multilingual_v2` math | 4 | 0.66% | [#12810](https://github.com/marin-community/marin/pull/12810) |
+| Add long-context rows (4,049 rows, 519 packed sequences, two passes) | 2 | 0.11% | [#12772](https://github.com/marin-community/marin/issues/12772) |
+
+A fix changes the identity of its leaves' store steps, and the build makes a new store
+for each leaf whose identity changed. A fix that is not in the checkout leaves the
+identity as it was, so the plan keeps the 10/05 store and reports `fix-absent`. Once
+#11193 or #12810 is in the checkout, the same command builds their leaves too.
+
+The plan stops if any other leaf no longer reproduces the identity of its 10/05 store.
+Eight 10/05 stores cannot be reproduced from the registry today and are kept as they
+are; `KEPT_WITHOUT_IDENTITY` lists them.
+
+The two long-context caches were built outside Datakit and are added as they are. They
+hold packed rows with their own loss weights, so the Mochi SFT launcher needs a change
+to read them. They sit under a 30-day prefix; copy them to a durable prefix before
+training.
+
+Print the plan without storage access:
+
+```bash
+uv run python experiments/sft_new_mix/mochi_1005_update.py --dry-run
+```
+
+Build the changed leaves with a CPU coordinator on the cluster that holds the 10/05
+stores. The job reads private Hugging Face datasets, so it needs `HF_TOKEN`:
+
+```bash
+uv run iris --cluster=marin job run --no-wait --job-name sft-1005-update-stores \
+  --target-cluster cw-us-east-02a --region US-EAST-02A \
+  --cpu 4 --memory 16G --disk 10G --extra cpu --priority interactive \
+  -e HF_TOKEN "$HF_TOKEN" \
+  -- python experiments/sft_new_mix/mochi_1005_update.py \
+    --manifest-output s3://marin-us-east-02a/marin/grug_sft/stores/1005-update-2026.12.08.json
+```
+
+The manifest lists every store in the layout of the 10/05 manifest and the two added
+caches under `adopted_caches`.
