@@ -101,12 +101,47 @@ defaults:
     port: 10001
     runtime: kubernetes
 
-# User budget tiers for budget_peers enforcement.
+
+# ---------------------------------------------------------------------------
+# Budget tiers by Iris job owner ID. Admin access comes from auth above.
+#
+# Active INTERACTIVE, PRODUCTION, and SYSTEM tasks count toward spend.
+# Only INTERACTIVE tasks can be downgraded to BATCH for exceeding the limit.
+#
+# At startup, later tiers override earlier ones. Removing an ID leaves its
+# saved budget in place. Users without a saved budget use the defaults.
+# ---------------------------------------------------------------------------
 user_budgets:
-  - user_ids: [runner, power, dlwh, rav, romain, held, larry, wmoss]
-    budget_limit: 75000
-    max_band: PRIORITY_BAND_PRODUCTION
+  # Production-ceiling budget.
   - user_ids:
+      - runner
+      - power
+      - dlwh
+      - rav
+      - romain
+      - held
+      - larry
+      - benjaminfeuer
+      - karan
+      - chrismcconnell
+      - dml
+      - betsy
+      - muchanem
+      - amysartran
+      - tim
+      - eczech
+      - ryan
+      - mwittmann
+    budget_limit: 250000
+    max_band: PRIORITY_BAND_PRODUCTION
+  # Loom service jobs keep their existing Interactive budget.
+  - user_ids: [loom]
+    budget_limit: 75000
+    max_band: PRIORITY_BAND_INTERACTIVE
+  # Collaborator Scavenger ceiling.
+  - user_ids:
+      - principal:human-079
+      - principal:human-080
       - ruili
       - quevedo
       - pc0618
@@ -114,20 +149,13 @@ user_budgets:
       - ahmedah
       - ahmed
       - rohith
-      - tim
-      - eczech
       - tonyhlee
       - kevin
       - calvinxu
       - moojink
       - michaelryan
       - kaiyue
-      - ryan
       - marinazh
-      - benjaminfeuer
       - morrisy
-      - loom
-      - karan
-      - chrismcconnell
-    budget_limit: 75000
-    max_band: PRIORITY_BAND_INTERACTIVE
+    budget_limit: 0
+    max_band: PRIORITY_BAND_SCAVENGER
