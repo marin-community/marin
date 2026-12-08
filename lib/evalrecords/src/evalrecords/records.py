@@ -532,6 +532,7 @@ class CuratedRef(BaseModel):
     settings: CuratedSettings
     selection: ResolvedEvaluationSelection | None = Field(default=None, exclude_if=lambda value: value is None)
     agent: CuratedAgentRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    archive_context_window: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
     @model_validator(mode="before")
     @classmethod
@@ -884,6 +885,7 @@ def evaluation_identity(evaluation: EvalRef) -> dict[str, Any]:
     identity = evaluation.model_dump(mode="json", exclude=excluded)
     if evaluation.curated is not None:
         identity["tasks"] = []
+        identity["curated"].pop("archive_context_window", None)
         identity["curated"]["settings"] = scoring_settings(evaluation.curated.settings.model_dump(mode="json"))
     return identity
 

@@ -159,6 +159,7 @@ def curated_archive_problems(
     full_run: bool,
     expected_results_path: str | None = None,
     step_succeeded: bool | None = None,
+    require_archive_window: bool = False,
 ) -> list[str]:
     """Check archive ownership, completion status, served context window, and trial coverage."""
     problems: list[str] = []
@@ -176,6 +177,12 @@ def curated_archive_problems(
     if record.evaluation.curated is None or served is None:
         problems.append("record has no effective served context window")
         return problems
+    archive_window = record.evaluation.curated.archive_context_window
+    if archive_window is None:
+        if require_archive_window:
+            problems.append("archive has no run descriptor")
+    elif archive_window != served:
+        problems.append(f"archive window {archive_window} differs from served window {served}")
     if expected_model_window is not None and served != expected_model_window:
         problems.append(f"server window {served}, model config gives {expected_model_window}")
     if protocol_context_window is not None and served < protocol_context_window:

@@ -357,12 +357,8 @@ def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
     return scores
 
 
-def archive_context_window(results_path: str) -> int | None:
-    """Return the positive integer context window recorded in ``results_path``'s run descriptor, or None."""
-    payload = ReadView(results_path).read_blob(RUN_OBJECT)
-    if payload is None:
-        return None
-    raw_window = json.loads(payload).get("config", {}).get("model", {}).get("context_window")
+def _archive_context_window(run: dict[str, Any]) -> int | None:
+    raw_window = run.get("config", {}).get("model", {}).get("context_window")
     return raw_window if isinstance(raw_window, int) and not isinstance(raw_window, bool) and raw_window > 0 else None
 
 
@@ -400,7 +396,12 @@ def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:
             "evaluation": record.evaluation.model_copy(
                 update={
                     "tasks": tuple(tasks),
-                    "curated": record.evaluation.curated.model_copy(update={"selection": selection}),
+                    "curated": record.evaluation.curated.model_copy(
+                        update={
+                            "selection": selection,
+                            "archive_context_window": _archive_context_window(run),
+                        }
+                    ),
                 }
             ),
         }
