@@ -1,0 +1,75 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+import runpy
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.conversion import row_source
+from taskcompendium.pipeline.models import ImportRejection, RawRow
+from taskcompendium.pipeline.sources import conversion_shards, staged_file_rows
+from taskcompendium.runtime.resources import resource_bytes
+
+from experiments.post_training.task_curation.datasets.finedna import genomeqa
+from experiments.post_training.task_curation.pipeline import source_recipe
+from experiments.post_training.task_curation.tests.conversion import fixture_context
+
+
+def test_select_and_grade_genomeqa(tmp_path: Path):
+    (source,) = genomeqa.sources()
+    assert source.config is not None
+    recipe = source.config
+    context = fixture_context(recipe)
+    reader = source_recipe(recipe, {}, context.grader_environment)
+    prompt = [{"role": "system", "content": "Use the choices."}, {"role": "user", "content": "Choose A or B."}]
+    path = tmp_path / genomeqa.SHARD
+    path.parent.mkdir(parents=True)
+    pq.write_table(
+        pa.Table.from_pylist(
+            [{"task_group": group, "prompt": prompt, "answer_text": "B"} for group in ("bio_mcq", "genomeqa")]
+        ),
+        path,
+    )
+    (shard,) = conversion_shards(str(tmp_path), reader.source)
+    (selected,) = staged_file_rows(str(tmp_path), shard, reader.source, context)
+    assert selected["locator"] == f"{genomeqa.SHARD}:1"
+    task = recipe.convert(RawRow("fixture", row_source(reader, selected["locator"]), selected["data"]), context)
+    assert isinstance(task, TaskSpec)
+    assert [event.model_dump(include={"role", "content"}) for event in task.context.events] == prompt
+    for resource in task.resources.verifier:
+        (tmp_path / resource.path).write_bytes(resource_bytes(resource))
+    score = runpy.run_path(str(tmp_path / "grade.py"))["score"]
+    expected = json.loads((tmp_path / "config.json").read_text())["answer_text"]
+    assert recipe.controls and recipe.controls.golden
+    assert score(recipe.controls.golden(task).event.content, expected) == 1
+    for reply in ("B", " b\n", "ANSWER: B", "Answer: b.", "   \nANSWER: B"):
+        assert score(reply, expected) == 1
+    assert score("First guess.\nANSWER: A\nCorrection.\nanswer: b.\n", expected) == 1
+    incorrect = (
+        "A",
+        "",
+        "I select B",
+        "B or C",
+        "Choice.\nB",
+        "Choice.\nANSWER: **B**",
+        "Choice.\nANSWER: B\nMore.",
+        "Choice.\nANSWER: A",
+    )
+    for reply in incorrect:
+        assert score(reply, expected) == 0
+
+
+def test_genomeqa_rejects_held_out_sequence_before_reading_row_data():
+    (source,) = genomeqa.sources()
+    assert source.config is not None
+    recipe = source.config
+    context = fixture_context(recipe)
+    reader = source_recipe(recipe, {}, context.grader_environment)
+    row = RawRow("fixture", row_source(reader, f"{genomeqa.SHARD}:3865"), {})
+    result = recipe.convert(row, context)
+    assert isinstance(result, ImportRejection)
+    assert result.reason == "held_out_sequence"
+    assert result.detail.endswith("/binary/train:487")
