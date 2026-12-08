@@ -180,6 +180,9 @@ def run_controller_serve(
     dry_run: bool = False,
     fresh: bool = False,
     state_dir: Path | None = None,
+    tls_cert_path: Path | None = None,
+    tls_key_path: Path | None = None,
+    loopback_http_port: int | None = None,
 ) -> None:
     """Start the Iris controller, block until SIGTERM/SIGINT.
 
@@ -280,6 +283,9 @@ def run_controller_serve(
             budget_limit=cluster_config.user_budget_defaults.budget_limit,
             max_band=cluster_config.user_budget_defaults.max_band,
         ),
+        tls_cert_path=tls_cert_path,
+        tls_key_path=tls_key_path,
+        loopback_http_port=loopback_http_port or None,
     )
 
     backend = make_backend(
@@ -394,6 +400,24 @@ def controller_serve_options(command):
                 "Override the local state dir (default: /var/cache/iris/controller, or /tmp/dry-run/{today} in dry-run)"
             ),
         ),
+        click.option(
+            "--tls-cert-path",
+            default=None,
+            type=click.Path(path_type=Path),
+            help="PEM certificate chain path to enable TLS on the controller listener",
+        ),
+        click.option(
+            "--tls-key-path",
+            default=None,
+            type=click.Path(path_type=Path),
+            help="PEM private key path paired with --tls-cert-path",
+        ),
+        click.option(
+            "--loopback-http-port",
+            default=None,
+            type=int,
+            help="Optional loopback-only (127.0.0.1) HTTP port for kubectl port-forward when TLS is enabled",
+        ),
     ]
     for option in reversed(options):
         command = option(command)
@@ -420,6 +444,9 @@ def serve(
     dry_run: bool,
     fresh: bool,
     state_dir: Path | None,
+    tls_cert_path: Path | None,
+    tls_key_path: Path | None,
+    loopback_http_port: int | None,
 ):
     """Start the Iris controller service."""
     configure_logging(level=getattr(logging, log_level))
@@ -436,6 +463,9 @@ def serve(
         dry_run=dry_run,
         fresh=fresh,
         state_dir=state_dir,
+        tls_cert_path=tls_cert_path,
+        tls_key_path=tls_key_path,
+        loopback_http_port=loopback_http_port or None,
     )
 
 

@@ -79,6 +79,12 @@ def test_hcl_policies_enforce_least_privilege_isolation() -> None:
                 assert "replication" not in path
                 assert path.startswith("pki_pg_client/sign/")
             continue
+        if policy_file.name.startswith("cert-manager-iris-"):
+            for path, caps in rules.items():
+                assert not path.startswith(("secret/", "pki/"))
+                assert caps == {"create", "update"}
+                assert path.startswith("pki_int/sign/")
+            continue
         for secret_path, caps in rules.items():
             assert caps == {"read"}, f"{policy_file.name} path {secret_path!r} must be read-only, got {caps}"
             assert not secret_path.startswith("secret/data/marin/"), f"{policy_file.name} leaked secret/marin/* access"
@@ -127,11 +133,15 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
         assert human_s3["boundClaims"] == {"email": "*@openathena.ai"}
 
         # Spoke JWT roles require audience "vault" and a concrete K8s serviceaccount subject.
+        # CI spoke (iris-ci) must only bind to the CI PKI policy, never prod iris-controller.
         for (backend, _role_name), inputs in jwt_roles.items():
             if backend.startswith("k8s-"):
                 assert inputs["boundAudiences"] == ["vault"]
                 assert inputs["boundSubject"].startswith("system:serviceaccount:")
                 assert "*" not in inputs["boundSubject"]
+        assert ("k8s-cw-us-west-04a", "cert-manager-iris-ci-controller") in jwt_roles
+        assert ("k8s-cw-us-west-04a", "cert-manager-iris-controller") not in jwt_roles
+        assert ("k8s-cw-rno2a", "cert-manager-iris-controller") in jwt_roles
 
     return pulumi.Output.all(
         stack.github_auth_backend.id,
@@ -151,14 +161,24 @@ def test_openbao_config_stack_enforces_hardened_pki_client_roles() -> pulumi.Out
     def _assert_pki_roles(_ids: list[str]) -> None:
         pki_roles = [r for r in mocks.resources if r.typ == "vault:pkiSecret/secretBackendRole:SecretBackendRole"]
         assert pki_roles
+        server_roles: dict[str, dict[str, Any]] = {}
         for pki_role in pki_roles:
-            assert pki_role.inputs["backend"] == "pki_pg_client"
-            assert pki_role.inputs["serverFlag"] is False
-            assert pki_role.inputs["clientFlag"] is True
             assert pki_role.inputs["allowIpSans"] is False
             assert pki_role.inputs["allowLocalhost"] is False
             assert pki_role.inputs["noStore"] is True
             assert int(pki_role.inputs["maxTtl"]) <= 604800
+            if pki_role.inputs["backend"] == "pki_pg_client":
+                assert pki_role.inputs["serverFlag"] is False
+                assert pki_role.inputs["clientFlag"] is True
+            else:
+                assert pki_role.inputs["backend"] == "pki_int"
+                assert pki_role.inputs["serverFlag"] is True
+                assert pki_role.inputs["clientFlag"] is False
+                server_roles[pki_role.inputs["name"]] = pki_role.inputs
+        assert server_roles["iris-controller"]["allowedDomains"] == ["iris-controller-svc.iris.svc.cluster.local"]
+        assert server_roles["iris-ci-controller"]["allowedDomains"] == [
+            "iris-ci-controller-svc.iris-ci.svc.cluster.local"
+        ]
 
     return pulumi.Output.all(*(_r.id for _r in stack.pki_roles.values())).apply(_assert_pki_roles)
 

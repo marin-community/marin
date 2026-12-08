@@ -141,6 +141,44 @@ manifest builders](../src/iris/cluster/platforms/k8s/network_manifests.py), the
 [Pulumi Traefik component](../../../infra/pulumi/src/iac/coreweave/traefik.py),
 and the [federation reference](federation.md) for the handoff protocol.
 
+#### Intra-cluster controller TLS
+
+Clusters with `controller.coreweave.tls` configured encrypt in-cluster
+controller RPCs and bundle downloads using short-lived OpenBao PKI certificates:
+
+- **Controller listener**: The controller serves HTTPS on its Service port
+  (`10000`) from `secret_name` (default `iris-controller-tls`), reloads rotated
+  certificates automatically, and serves kubelet `/health` probes over `HTTPS`.
+- **Operator port-forwarding**: When `loopback_http_port` is non-zero (default
+  `10080`), the controller also binds plaintext HTTP strictly on
+  `127.0.0.1:<loopback_http_port>` for `kubectl port-forward`, so operator CLI
+  commands do not need the internal CA installed locally.
+- **Task and sidecar trust**: Task containers (excluding isolated sandboxes),
+  `stage-workdir` init containers, and `log-shipper` sidecars mount only the
+  public `ca.crt` key from `ca_secret_name` (default `iris-internal-ca`, mode
+  `0444`) at `/etc/iris/ca/ca.crt` and set `IRIS_TLS_CA_FILE`. `SSL_CERT_FILE`
+  stays unset so public HTTPS endpoints keep the default system root store.
+- **Federation backend**: `TraefikAddon` provisions a Traefik `ServersTransport`
+  (`iris-controller-tls`) verifying the controller Service against
+  `ca_secret_name`.
+
+Enabling TLS on an existing HTTP cluster is a **flag-day cutover**: in-flight
+task Pods created before cutover still point at `http://` without a CA mount and
+will fail controller RPCs once port `10000` switches to HTTPS. Schedule a
+maintenance window (or drain running tasks) and apply in order:
+
+1. Apply `infra/openbao-config` (`pulumi up`) to register the server PKI role
+   (`pki_int/roles/iris-controller`), policy, and K8s/JWT auth role.
+2. Apply `infra/control-plane` (`pulumi up`) to create the namespace-scoped
+   `Issuer` (`iris/openbao-iris-controller`), `Certificate`
+   (`iris/iris-controller-tls`), and VSO `VaultStaticSecret`
+   (`iris/iris-internal-ca`). Wait until `Certificate` is `Ready=True`.
+3. Apply `infra/pulumi` (`pulumi up`) to create `ServersTransport/iris/iris-controller-tls`.
+4. Build/publish the controller image, set `controller.coreweave.tls` and
+   `kubernetes_provider.controller_address: https://...`, and run
+   `iris --cluster=<cluster> cluster controller restart`. `verify_prerequisites()`
+   checks that both Secrets and the `ServersTransport` exist before restarting.
+
 ### GPU topology and Kueue safety
 
 H100 gangs use preferred InfiniBand leaf-group colocation. GB200 and GB300

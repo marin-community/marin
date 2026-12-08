@@ -133,7 +133,8 @@ kubernetes_provider:
   cache_dir: /mnt/local/iris-cache  # NVMe; default /cache hits the 15GB ramdisk on bare-metal nodes
   cache_max_age:
     seconds: 604800
-  controller_address: http://iris-controller-svc.iris.svc.cluster.local:10000
+  # Intra-cluster TLS via OpenBao PKI; see lib/iris/docs/coreweave.md#intra-cluster-controller-tls.
+  controller_address: https://iris-controller-svc.iris.svc.cluster.local:10000
   cilium:
     egress_endpoints:
       # LOTA resolves to an in-cluster endpoint that FQDN rules do not cover.
@@ -154,6 +155,10 @@ controller:
     service_name: iris-controller-svc
     scale_group: cpu-genoa
     hostname: g530e1c
+    tls:
+      secret_name: iris-controller-tls
+      ca_secret_name: iris-internal-ca
+      loopback_http_port: 10080
     # Off-cluster reach is the operator-managed, IP-locked federation ingress
     # (docs/coreweave.md, scripts/install_cw_network.py).
 

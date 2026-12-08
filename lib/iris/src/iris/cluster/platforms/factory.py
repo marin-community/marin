@@ -9,7 +9,7 @@ from iris.cluster.config import GcpPlatformConfig, IrisClusterConfig, PlatformCo
 from iris.cluster.platforms.gcp.controller import GcpControllerProvider
 from iris.cluster.platforms.gcp.fake import InMemoryGcpService
 from iris.cluster.platforms.gcp.workers import GcpWorkerProvider
-from iris.cluster.platforms.k8s.controller import K8sControllerProvider
+from iris.cluster.platforms.k8s.controller import K8sControllerProvider, controller_tunnel_port
 from iris.cluster.platforms.manual.controller import ManualControllerProvider
 from iris.cluster.platforms.manual.workers import ManualWorkerProvider
 from iris.cluster.platforms.protocols import ControllerProvider, WorkerInfraProvider
@@ -102,9 +102,11 @@ def create_provider_bundle(
         )
 
     if which == "coreweave":
+        cw_controller = cluster_config.controller.coreweave if cluster_config is not None else None
         controller = K8sControllerProvider(
             config=platform_config.coreweave,
             label_prefix=label_prefix,
+            tunnel_port=controller_tunnel_port(cw_controller),
         )
         return ProviderBundle(
             controller=controller,

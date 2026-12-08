@@ -27,7 +27,7 @@ path = "src/lib.rs"
 axum = "0.7"
 blake3 = "1"
 http = "1"
-hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-rustls = { version = "0.27", default-features = false, features = [
     "http1",
     "http2",
@@ -40,6 +40,9 @@ hyper-util = { version = "0.1", features = [
     "client-legacy",
     "http1",
     "http2",
+    "server-auto",
+    "server-graceful",
+    "service",
     "tokio",
 ] }
 ipnet = "2"
@@ -50,6 +53,8 @@ jsonwebtoken = { version = "10", default-features = false, features = [
 moka = { version = "0.12", features = ["sync"] }
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = [
@@ -59,6 +64,8 @@ tokio = { version = "1", features = [
     "sync",
     "time",
 ] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-stream = { version = "0.1", features = ["time"] }
+tower-service = "0.3"
 tracing = "0.1"
 url = "2"

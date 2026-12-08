@@ -20,6 +20,7 @@ from iris.cluster.config import (
     CiliumConfig,
     ControllerVmConfig,
     CoreweaveControllerConfig,
+    CoreweaveControllerTlsConfig,
     CoreweavePlatformConfig,
     CoreweaveSliceConfig,
     EgressAllowlistConfig,
@@ -1424,4 +1425,78 @@ def test_coreweave_controller_config_wires_scheduling_and_ordered_storage_refs(t
     assert secret is not None
     assert base64.b64decode(secret["data"]["AWS_ACCESS_KEY_ID"]) == b"list-key"
     assert base64.b64decode(secret["data"]["AWS_SECRET_ACCESS_KEY"]) == b"list-secret"
+    provider.shutdown()
+
+
+def test_start_controller_tls_mounts_cert_enables_https_probes_and_loopback_port(monkeypatch):
+    """Enabling controller.coreweave.tls configures HTTPS on the Service port,
+    HTTPS probes, Traefik ServersTransport annotations, and a loopback-only HTTP
+    port for kubectl port-forward tunnels."""
+    monkeypatch.delenv("CW_KEY_ID", raising=False)
+    monkeypatch.delenv("CW_KEY_SECRET", raising=False)
+    provider, k8s = _make_provider()
+    config = _make_cluster_config(remote_state_dir="gs://test-bucket/state")
+    config.kubernetes_provider.controller_address = "https://iris-controller-svc.iris.svc.cluster.local:10000"
+    config.controller.coreweave.tls = CoreweaveControllerTlsConfig(
+        secret_name="iris-controller-tls",
+        ca_secret_name="iris-internal-ca",
+        loopback_http_port=10080,
+    )
+    _seed_prerequisites(k8s, config)
+
+    # Missing TLS Secret, CA Secret, and Traefik ServersTransport must fail verify_prerequisites.
+    with pytest.raises(
+        PrerequisitesNotProvisionedError,
+        match=r"Secret/iris/iris-controller-tls.*Secret/iris/iris-internal-ca.*ServersTransport/iris/iris-controller-tls",
+    ):
+        provider.verify_prerequisites(config)
+
+    k8s.apply_json(
+        {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "iris-controller-tls", "namespace": "iris"}}
+    )
+    k8s.apply_json({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "iris-internal-ca", "namespace": "iris"}})
+    k8s.apply_json(
+        {
+            "apiVersion": "traefik.io/v1alpha1",
+            "kind": "ServersTransport",
+            "metadata": {"name": "iris-controller-tls", "namespace": "iris"},
+        }
+    )
+
+    discovered = provider.start_controller(config)
+    # discover_controller keeps returning the controller's real Service port; tunnel() uses loopback_http_port.
+    assert discovered == "iris-controller-svc.iris.svc.cluster.local:10000"
+    forwarded: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        k8s,
+        "port_forward",
+        lambda service_name, remote_port, local_port=None, timeout=90.0: forwarded.append((service_name, remote_port)),
+    )
+    provider.tunnel(discovered)
+    assert forwarded == [("iris-controller-svc", 10080)]
+
+    deploy = k8s.get_json(K8sResource.DEPLOYMENTS, "iris-controller")
+    assert deploy is not None
+    pod_spec = deploy["spec"]["template"]["spec"]
+    container = pod_spec["containers"][0]
+    assert "--tls-cert-path=/etc/iris/tls/tls.crt" in container["command"]
+    assert "--tls-key-path=/etc/iris/tls/tls.key" in container["command"]
+    assert "--loopback-http-port=10080" in container["command"]
+    assert container["readinessProbe"]["httpGet"]["scheme"] == "HTTPS"
+    assert container["livenessProbe"]["httpGet"]["scheme"] == "HTTPS"
+    assert {"name": "controller-tls", "mountPath": "/etc/iris/tls", "readOnly": True} in container["volumeMounts"]
+    tls_vol = next(v for v in pod_spec["volumes"] if v["name"] == "controller-tls")
+    assert tls_vol["secret"]["secretName"] == "iris-controller-tls"
+    assert tls_vol["secret"]["defaultMode"] == 0o440
+    assert pod_spec["securityContext"]["fsGroup"] == 2000
+
+    svc = k8s.get_json(K8sResource.SERVICES, "iris-controller-svc")
+    assert svc is not None
+    assert svc["metadata"]["annotations"]["traefik.ingress.kubernetes.io/service.serversscheme"] == "https"
+    assert (
+        svc["metadata"]["annotations"]["traefik.ingress.kubernetes.io/service.serverstransport"]
+        == "iris-iris-controller-tls@kubernetescrd"
+    )
+    ports_by_name = {p["name"]: p["port"] for p in svc["spec"]["ports"]}
+    assert ports_by_name == {"https": 10000, "loopback-http": 10080}
     provider.shutdown()

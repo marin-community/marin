@@ -1177,7 +1177,19 @@ def controller(ctx):
 @controller.command("serve")
 @controller_serve_options
 @click.pass_context
-def controller_serve(ctx, host, port, checkpoint_path, checkpoint_interval, dry_run, fresh, state_dir):
+def controller_serve(
+    ctx,
+    host,
+    port,
+    checkpoint_path,
+    checkpoint_interval,
+    dry_run,
+    fresh,
+    state_dir,
+    tls_cert_path,
+    tls_key_path,
+    loopback_http_port,
+):
     """Start a local controller process.
 
     Loads the cluster config, restores from checkpoint, and runs the full
@@ -1207,6 +1219,9 @@ def controller_serve(ctx, host, port, checkpoint_path, checkpoint_interval, dry_
         dry_run=dry_run,
         fresh=fresh,
         state_dir=state_dir,
+        tls_cert_path=tls_cert_path,
+        tls_key_path=tls_key_path,
+        loopback_http_port=loopback_http_port,
     )
 
 

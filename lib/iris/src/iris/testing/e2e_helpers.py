@@ -16,6 +16,7 @@ from rigging.timing import Duration
 from iris.cluster.client import get_job_info
 from iris.rpc import controller_pb2
 from iris.rpc.controller_connect import EndpointServiceClientSync
+from iris.rpc.tls import controller_http_client
 
 
 class TestJobs:
@@ -101,7 +102,11 @@ class TestJobs:
         if info is None:
             raise ValueError("JobInfo not available")
 
-        client = EndpointServiceClientSync(address=info.controller_address, timeout_ms=5000)
+        client = EndpointServiceClientSync(
+            address=info.controller_address,
+            timeout_ms=5000,
+            http_client=controller_http_client(info.controller_address),
+        )
         try:
             endpoint_name = f"{prefix}/actor1"
             request = controller_pb2.Controller.RegisterEndpointRequest(

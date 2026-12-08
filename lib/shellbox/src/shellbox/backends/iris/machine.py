@@ -34,6 +34,7 @@ from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
 from iris.rpc.controller_connect import ControllerServiceClientSync
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_MAX_ELAPSED, extract_error_details
+from iris.rpc.tls import controller_http_client
 from rigging.credentials import ClientCredentials
 from rigging.secrets import SecretSpec, resolve_secret_spec
 from rigging.timing import Duration, ExponentialBackoff, retry_with_backoff
@@ -1065,6 +1066,7 @@ class IrisMachineFactory(MachineFactory):
                 interceptors=credentials.interceptors() if credentials is not None else [],
                 accept_compression=IRIS_RPC_COMPRESSIONS,
                 send_compression=None,
+                http_client=controller_http_client(url),
             )
             job = client.submit(
                 # Process 1 must exit on the stop signal, or a cancelled machine keeps its node

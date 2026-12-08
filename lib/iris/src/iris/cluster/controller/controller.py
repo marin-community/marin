@@ -383,6 +383,16 @@ class ControllerConfig:
     burst of over-assignment against a single (possibly stale) availability
     observation, on top of the reservation ledger."""
 
+    tls_cert_path: Path | None = None
+    """PEM certificate chain path for TLS termination on the controller listener."""
+
+    tls_key_path: Path | None = None
+    """PEM private key path paired with ``tls_cert_path``."""
+
+    loopback_http_port: int | None = None
+    """Optional loopback-only (127.0.0.1) plaintext HTTP port when TLS is enabled,
+    used by ``kubectl port-forward`` tunnels."""
+
 
 class Controller:
     """Unified controller managing all components and lifecycle.
@@ -423,6 +433,10 @@ class Controller:
                 "remote_state_dir is required. Set via ControllerConfig.remote_state_dir. "
                 "Example: remote_state_dir='gs://my-bucket/iris/state'"
             )
+        if (config.tls_cert_path is None) != (config.tls_key_path is None):
+            raise ValueError("tls_cert_path and tls_key_path must both be set when enabling controller TLS")
+        if config.loopback_http_port is not None and config.tls_cert_path is None:
+            raise ValueError("loopback_http_port requires tls_cert_path and tls_key_path")
         self._config = config
         self._stopped = False
         self._started = False
@@ -801,12 +815,20 @@ class Controller:
         assert self._server is not None
         assert self._server.servers
         private_port = self._server.servers[0].sockets[0].getsockname()[1]
+        tls_kwargs: dict[str, str | int | None] = {}
+        if self._config.tls_cert_path is not None and self._config.tls_key_path is not None:
+            tls_kwargs = {
+                "tls_cert_path": str(self._config.tls_cert_path),
+                "tls_key_path": str(self._config.tls_key_path),
+                "loopback_http_port": self._config.loopback_http_port,
+            }
         self._native_proxy = NativeProxy(
             self._config.host,
             self._config.port,
             f"http://{_PRIVATE_CONTROLLER_HOST}:{private_port}",
             self._dashboard.proxy_decision_secret,
             json.dumps(asdict(self._native_proxy_auth_config())),
+            **tls_kwargs,
         )
         telemetry.configure(
             endpoint=self._log_service_address.rstrip("/") + TELEMETRY_ENDPOINT_PATH,

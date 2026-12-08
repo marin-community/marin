@@ -39,6 +39,7 @@ from iris.cluster.endpoints import LOG_SERVER_ENDPOINT_NAME
 from iris.cluster.log_keys import classify_log_level
 from iris.rpc import controller_pb2
 from iris.rpc.controller_connect import EndpointServiceClientSync
+from iris.rpc.tls import controller_http_client
 
 logger = logging.getLogger(__name__)
 
@@ -342,6 +343,7 @@ def _connect_log_client(controller_address: str | None, *, log_server_url: str |
     endpoint_client = EndpointServiceClientSync(
         address=controller_address,
         timeout_ms=10_000,
+        http_client=controller_http_client(controller_address),
     )
     return LogClient.connect(
         LOG_SERVER_ENDPOINT_NAME,

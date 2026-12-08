@@ -35,7 +35,9 @@ from rigging.secrets import (
 from rigging.timing import Deadline, Duration
 
 from iris.cluster.config import (
+    DEFAULT_COREWEAVE_CONTROLLER_PORT,
     ControllerVmConfig,
+    CoreweaveControllerConfig,
     CoreweavePlatformConfig,
     IrisClusterConfig,
     assert_no_inlined_secrets,
@@ -62,6 +64,7 @@ from iris.cluster.platforms.k8s.kueue_manifests import (
     IRIS_WORKLOAD_PRIORITY_CLASSES,
     build_workload_priority_class,
 )
+from iris.cluster.platforms.k8s.network_manifests import CONTROLLER_SERVERS_TRANSPORT_NAME
 from iris.cluster.platforms.k8s.nodepool_manifests import nodepool_name
 from iris.cluster.platforms.k8s.rbac_manifests import TASK_SECRET_ROLE_NAME, cluster_role_name
 from iris.cluster.platforms.k8s.service import CloudK8sService, K8sService
@@ -75,6 +78,7 @@ from iris.cluster.platforms.k8s.types import (
 from iris.cluster.platforms.types import InfraError, Labels, local_queue_name
 from iris.cluster.runtime.env import IRIS_NAMESPACE_ENV, IRIS_NODE_NAME_ENV
 from iris.cluster.runtime.sandbox import EGRESS_BLOCKED_CIDRS, TaskNetwork
+from iris.rpc.tls import CONTROLLER_TLS_CERT_FILE, CONTROLLER_TLS_DIR, CONTROLLER_TLS_KEY_FILE
 
 logger = logging.getLogger(__name__)
 
@@ -232,10 +236,16 @@ def _build_controller_deployment(
     state_mount_path: str = _DEFAULT_STATE_MOUNT_PATH,
     local_state_hostpath: bool = False,
     checkpoint_interval_seconds: float = 0,
+    tls_secret_name: str | None = None,
+    loopback_http_port: int | None = None,
 ) -> dict:
     """Build the controller Deployment manifest as a dict.
 
-    Controller credentials are mounted separately from task credentials.
+    Controller credentials are mounted separately from task credentials. When
+    ``tls_secret_name`` is set, the controller serves HTTPS on ``port`` using the
+    mounted cert-manager Secret and probes ``/health`` over HTTPS; an optional
+    ``loopback_http_port`` binds plaintext HTTP strictly on ``127.0.0.1`` for
+    ``kubectl port-forward`` tunnels.
     """
     mounts = [
         {
@@ -245,6 +255,16 @@ def _build_controller_deployment(
         }
         for name in secret_names
     ]
+    tls_enabled = bool(tls_secret_name)
+    if tls_secret_name:
+        mounts.append({"name": "controller-tls", "mountPath": CONTROLLER_TLS_DIR, "readOnly": True})
+    has_secrets = bool(secret_names) or tls_enabled
+    probe_http_get: dict = {"path": "/health", "port": port}
+    if tls_enabled:
+        probe_http_get["scheme"] = "HTTPS"
+    container_ports: list[dict] = [{"name": "https" if tls_enabled else "http", "containerPort": port}]
+    if tls_enabled and loopback_http_port:
+        container_ports.append({"name": "loopback-http", "containerPort": loopback_http_port})
     # Reserve controller CPU/memory so Kubernetes doesn't classify this Pod as
     # BestEffort. Only memory has a limit, so the Pod is Burstable (not
     # Guaranteed): the controller can burst onto spare node CPU during reconcile
@@ -267,7 +287,7 @@ def _build_controller_deployment(
             "metadata": {"labels": {"app": "iris-controller"}},
             "spec": {
                 "serviceAccountName": "iris-controller",
-                **({"securityContext": {"fsGroup": SECRET_GROUP}} if secret_names else {}),
+                **({"securityContext": {"fsGroup": SECRET_GROUP}} if has_secrets else {}),
                 # Keep the controller at SYSTEM so lower-band pods cannot preempt
                 # it off the shared control node (see IRIS_PRIORITY_CLASSES).
                 "priorityClassName": IRIS_PRIORITY_CLASS_SYSTEM,
@@ -302,8 +322,21 @@ def _build_controller_deployment(
                                 if checkpoint_interval_seconds
                                 else []
                             ),
+                            *(
+                                [
+                                    f"--tls-cert-path={CONTROLLER_TLS_CERT_FILE}",
+                                    f"--tls-key-path={CONTROLLER_TLS_KEY_FILE}",
+                                ]
+                                if tls_enabled
+                                else []
+                            ),
+                            *(
+                                [f"--loopback-http-port={loopback_http_port}"]
+                                if tls_enabled and loopback_http_port
+                                else []
+                            ),
                         ],
-                        "ports": [{"containerPort": port}],
+                        "ports": container_ports,
                         "env": [{"name": name, "value": value} for name, value in (environment or {}).items()],
                         "securityContext": {"capabilities": {"add": ["SYS_PTRACE"]}},
                         "resources": controller_resources,
@@ -313,14 +346,14 @@ def _build_controller_deployment(
                             {"name": "local-state", "mountPath": state_mount_path},
                         ],
                         "readinessProbe": {
-                            "httpGet": {"path": "/health", "port": port},
+                            "httpGet": dict(probe_http_get),
                             "initialDelaySeconds": 10,
                             "periodSeconds": 10,
                             "timeoutSeconds": _CONTROLLER_PROBE_TIMEOUT_SECONDS,
                             "failureThreshold": _CONTROLLER_PROBE_FAILURE_THRESHOLD,
                         },
                         "livenessProbe": {
-                            "httpGet": {"path": "/health", "port": port},
+                            "httpGet": dict(probe_http_get),
                             "initialDelaySeconds": 30,
                             "periodSeconds": 30,
                             "timeoutSeconds": _CONTROLLER_PROBE_TIMEOUT_SECONDS,
@@ -333,6 +366,16 @@ def _build_controller_deployment(
                         {"name": name, "secret": {"secretName": name, "defaultMode": SECRET_FILE_MODE}}
                         for name in secret_names
                     ],
+                    *(
+                        [
+                            {
+                                "name": "controller-tls",
+                                "secret": {"secretName": tls_secret_name, "defaultMode": SECRET_FILE_MODE},
+                            }
+                        ]
+                        if tls_secret_name
+                        else []
+                    ),
                     {"name": "config", "configMap": {"name": "iris-cluster-config"}},
                     (
                         {"name": "local-state", "hostPath": {"path": state_mount_path, "type": "DirectoryOrCreate"}}
@@ -614,6 +657,13 @@ def _build_s3_task_env(endpoint: str) -> dict[str, str]:
 # ============================================================================
 
 
+def controller_tunnel_port(cw: CoreweaveControllerConfig | None) -> int | None:
+    """Return the loopback HTTP port for ``kubectl port-forward`` when controller TLS is enabled."""
+    if cw is not None and cw.tls is not None and cw.tls.loopback_http_port > 0:
+        return cw.tls.loopback_http_port
+    return None
+
+
 class K8sControllerProvider:
     """Controller lifecycle + connectivity for Kubernetes (CoreWeave CKS) clusters.
 
@@ -627,6 +677,7 @@ class K8sControllerProvider:
         label_prefix: str,
         poll_interval: float = _DEFAULT_POLL_INTERVAL,
         kubectl: K8sService | None = None,
+        tunnel_port: int | None = None,
     ):
         self._config = config
         self._namespace = config.namespace or "iris"
@@ -646,6 +697,7 @@ class K8sControllerProvider:
                 timeout=_KUBECTL_TIMEOUT,
             )
         self._poll_interval = poll_interval
+        self._tunnel_port = tunnel_port or None
         self._shutdown_event = threading.Event()
         self._s3_enabled = False
         self._controller_secret_specs: tuple[tuple[str, ...], ...] = ()
@@ -670,7 +722,7 @@ class K8sControllerProvider:
     def discover_controller(self, controller_config: ControllerVmConfig) -> str:
         cw = controller_config.coreweave
         service_name = cw.service_name or "iris-controller-svc"
-        port = cw.port or 10000
+        port = cw.port or DEFAULT_COREWEAVE_CONTROLLER_PORT
         return f"{service_name}.{self._namespace}.svc.cluster.local:{port}"
 
     def preflight_controller(self, config: IrisClusterConfig) -> tuple[str, str] | None:
@@ -818,6 +870,8 @@ class K8sControllerProvider:
             )
             if projected
         ]
+        tls = cw.tls
+        self._tunnel_port = controller_tunnel_port(cw)
         deploy_kwargs = dict(
             namespace=self._namespace,
             image=config.controller.image,
@@ -834,6 +888,8 @@ class K8sControllerProvider:
             state_mount_path=state_mount_path,
             local_state_hostpath=local_state_hostpath,
             checkpoint_interval_seconds=config.controller.checkpoint_interval_seconds,
+            tls_secret_name=tls.secret_name if tls is not None else None,
+            loopback_http_port=(tls.loopback_http_port or None) if tls is not None else None,
         )
         deploy_manifest = _build_controller_deployment(**deploy_kwargs, fresh=fresh)
         # Always stop the old controller before starting the new one. The
@@ -848,13 +904,30 @@ class K8sControllerProvider:
         self._kubectl.apply_json(deploy_manifest)
         logger.info("Controller Deployment iris-controller applied")
 
+        svc_metadata: dict = {"name": service_name, "namespace": self._namespace}
+        svc_ports: list[dict] = [{"name": "https" if tls is not None else "http", "port": port, "targetPort": port}]
+        if tls is not None:
+            svc_metadata["annotations"] = {
+                "traefik.ingress.kubernetes.io/service.serversscheme": "https",
+                "traefik.ingress.kubernetes.io/service.serverstransport": (
+                    f"{self._namespace}-{CONTROLLER_SERVERS_TRANSPORT_NAME}@kubernetescrd"
+                ),
+            }
+            if tls.loopback_http_port > 0:
+                svc_ports.append(
+                    {
+                        "name": "loopback-http",
+                        "port": tls.loopback_http_port,
+                        "targetPort": tls.loopback_http_port,
+                    }
+                )
         svc_manifest = {
             "apiVersion": "v1",
             "kind": "Service",
-            "metadata": {"name": service_name, "namespace": self._namespace},
+            "metadata": svc_metadata,
             "spec": {
                 "selector": {"app": "iris-controller"},
-                "ports": [{"port": port, "targetPort": port}],
+                "ports": svc_ports,
                 "type": "ClusterIP",
             },
         }
@@ -957,7 +1030,7 @@ class K8sControllerProvider:
         # address is like "iris-controller-svc.iris.svc.cluster.local:10000"
         host, port_str = address.rsplit(":", 1)
         service_name = host.split(".")[0]
-        remote_port = int(port_str)
+        remote_port = self._tunnel_port if self._tunnel_port is not None else int(port_str)
         return self._kubectl.port_forward(
             service_name=service_name,
             remote_port=remote_port,
@@ -1069,6 +1142,15 @@ class K8sControllerProvider:
         ingress_class = _ingress_class_from_provisioning(config)
         if ingress_class and self._kubectl.get_json(K8sResource.INGRESS_CLASSES, ingress_class) is None:
             missing.append(f"IngressClass/{ingress_class}")
+
+        cw_controller = config.controller.coreweave
+        if cw_controller is not None and cw_controller.tls is not None:
+            if self._kubectl.get_json(K8sResource.SECRETS, cw_controller.tls.secret_name) is None:
+                missing.append(f"Secret/{self._namespace}/{cw_controller.tls.secret_name}")
+            if self._kubectl.get_json(K8sResource.SECRETS, cw_controller.tls.ca_secret_name) is None:
+                missing.append(f"Secret/{self._namespace}/{cw_controller.tls.ca_secret_name}")
+            if self._kubectl.get_json(K8sResource.SERVERS_TRANSPORTS, CONTROLLER_SERVERS_TRANSPORT_NAME) is None:
+                missing.append(f"ServersTransport/{self._namespace}/{CONTROLLER_SERVERS_TRANSPORT_NAME}")
 
         if missing:
             raise PrerequisitesNotProvisionedError(

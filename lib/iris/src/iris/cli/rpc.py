@@ -20,6 +20,7 @@ from rigging.credentials import ClientCredentials
 
 from iris.cli.connect import require_controller_url
 from iris.rpc import actor_connect, controller_connect, worker_connect
+from iris.rpc.tls import controller_http_client
 
 PROTO_TYPE_TO_CLICK: dict[int, click.ParamType] = {
     FieldDescriptor.TYPE_STRING: click.STRING,
@@ -180,7 +181,7 @@ def call_rpc(
         raise ValueError(f"Unknown method '{method_name}' on service '{service_name}'. Available: {available}")
 
     interceptors = credentials.interceptors() if credentials is not None else []
-    client = service.client_class(url, interceptors=interceptors)
+    client = service.client_class(url, interceptors=interceptors, http_client=controller_http_client(url))
     try:
         method_fn = getattr(client, method.method_fn_name)
         return method_fn(request)

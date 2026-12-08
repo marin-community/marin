@@ -38,6 +38,7 @@ from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
 from iris.rpc.controller_connect import ControllerServiceClientSync, EndpointServiceClientSync
 from iris.rpc.errors import call_with_retry, format_connect_error, poll_with_retries
+from iris.rpc.tls import controller_http_client
 from iris.time_proto import duration_to_proto
 from iris.version import client_revision_date
 
@@ -112,12 +113,14 @@ class RemoteClusterClient:
         self._bundle_blob: bytes | None = None
         self._timeout_ms = timeout_ms
         self._use_controller_proxy = use_controller_proxy
+        http_client = controller_http_client(controller_address)
         self._client = ControllerServiceClientSync(
             address=controller_address,
             timeout_ms=timeout_ms,
             interceptors=interceptors,
             accept_compression=IRIS_RPC_COMPRESSIONS,
             send_compression=None,
+            http_client=http_client,
         )
         # Endpoint registry on its own service. EndpointClient owns the RPC stub
         # and the background lease renewal: register() keeps the endpoint alive
@@ -130,6 +133,7 @@ class RemoteClusterClient:
                 interceptors=interceptors,
                 accept_compression=IRIS_RPC_COMPRESSIONS,
                 send_compression=None,
+                http_client=http_client,
             )
         )
         # In-cluster clients resolve the finelog endpoint and write direct so

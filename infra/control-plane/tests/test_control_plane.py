@@ -14,6 +14,11 @@ from cert_issuers import (  # pyrefly: ignore[missing-import]
     CERT_MANAGER_DNS01_SA,
     CLOUDFLARE_DNS01_SECRET_NAME,
     GRAFANA_PKI_SERVICE_ACCOUNT,
+    IRIS_CONTROLLER_TLS_SECRET,
+    IRIS_INTERNAL_CA_SECRET,
+    IRIS_NAMESPACE,
+    IRIS_PKI_SERVICE_ACCOUNT,
+    OPENBAO_IRIS_CONTROLLER_ISSUER,
     OPENBAO_POSTGRES_CLIENT_ISSUER,
     CertIssuersStack,
     CertIssuersStackArgs,
@@ -574,14 +579,14 @@ def test_cloudflare_access_rejects_empty_openbao_operators() -> None:
         )
 
 
-def _recorded_resources_by_kind_and_name(mocks: _RecordingMocks) -> dict[tuple[str, str], dict[str, Any]]:
-    by_kind_and_name: dict[tuple[str, str], dict[str, Any]] = {}
+def _recorded_resources_by_kind_ns_and_name(mocks: _RecordingMocks) -> dict[tuple[str, str, str], dict[str, Any]]:
+    by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
     for resource in mocks.resources:
         metadata = resource.inputs.get("metadata") or {}
         kind = resource.inputs.get("kind") or resource.typ.rsplit(":", 1)[-1]
         if metadata.get("name"):
-            by_kind_and_name[(kind, metadata["name"])] = resource.inputs
-    return by_kind_and_name
+            by_key[(kind, metadata.get("namespace") or "", metadata["name"])] = resource.inputs
+    return by_key
 
 
 @pulumi.runtime.test
@@ -597,52 +602,76 @@ def test_cert_issuers_stack_enforces_namespace_scoped_pki_and_token_isolation() 
     )
 
     def _assert_security_boundaries(_ids: list[str]) -> None:
-        by_kind_and_name = _recorded_resources_by_kind_and_name(mocks)
+        by_key = _recorded_resources_by_kind_ns_and_name(mocks)
 
         # No cluster-wide OpenBao PKI ClusterIssuers may exist; only ACME DNS-01 uses ClusterIssuer.
-        for (kind, _name), doc in by_kind_and_name.items():
+        for (kind, _ns, _name), doc in by_key.items():
             if kind == "ClusterIssuer":
                 assert "vault" not in doc["spec"]
 
         # Dedicated SAs never automount default tokens, and TokenRequest RBAC is restricted
-        # to grafana's cert-manager-pg-client SA (never wildcard resourceNames).
-        for sa_name in (CERT_MANAGER_DNS01_SA, GRAFANA_PKI_SERVICE_ACCOUNT):
-            assert by_kind_and_name[("ServiceAccount", sa_name)]["automountServiceAccountToken"] is False
+        # per namespace to that namespace's PKI SA (never wildcard resourceNames).
+        for ns, sa_name in (
+            (CERT_MANAGER_NAMESPACE, CERT_MANAGER_DNS01_SA),
+            (GRAFANA_NAMESPACE, GRAFANA_PKI_SERVICE_ACCOUNT),
+            (IRIS_NAMESPACE, IRIS_PKI_SERVICE_ACCOUNT),
+        ):
+            assert by_key[("ServiceAccount", ns, sa_name)]["automountServiceAccountToken"] is False
 
-        token_role = by_kind_and_name[("Role", "cert-manager-pki-token-request")]
-        assert token_role["metadata"]["namespace"] == GRAFANA_NAMESPACE
-        assert token_role["rules"] == [
-            {
-                "apiGroups": [""],
-                "resources": ["serviceaccounts/token"],
-                "resourceNames": [GRAFANA_PKI_SERVICE_ACCOUNT],
-                "verbs": ["create"],
-            }
-        ]
-        token_role_binding = by_kind_and_name[("RoleBinding", "cert-manager-pki-token-request")]
-        assert token_role_binding["subjects"] == [
-            {
-                "kind": "ServiceAccount",
-                "name": CERT_MANAGER_CONTROLLER_SA,
-                "namespace": CERT_MANAGER_NAMESPACE,
-            }
-        ]
+        for ns, sa_name in (
+            (GRAFANA_NAMESPACE, GRAFANA_PKI_SERVICE_ACCOUNT),
+            (IRIS_NAMESPACE, IRIS_PKI_SERVICE_ACCOUNT),
+        ):
+            token_role = by_key[("Role", ns, "cert-manager-pki-token-request")]
+            assert token_role["rules"] == [
+                {
+                    "apiGroups": [""],
+                    "resources": ["serviceaccounts/token"],
+                    "resourceNames": [sa_name],
+                    "verbs": ["create"],
+                }
+            ]
+            token_role_binding = by_key[("RoleBinding", ns, "cert-manager-pki-token-request")]
+            assert token_role_binding["subjects"] == [
+                {
+                    "kind": "ServiceAccount",
+                    "name": CERT_MANAGER_CONTROLLER_SA,
+                    "namespace": CERT_MANAGER_NAMESPACE,
+                }
+            ]
 
-        vss = by_kind_and_name[("VaultStaticSecret", CLOUDFLARE_DNS01_SECRET_NAME)]
+        vss = by_key[("VaultStaticSecret", CERT_MANAGER_NAMESPACE, CLOUDFLARE_DNS01_SECRET_NAME)]
         assert not vss["spec"]["path"].startswith("marin/")
 
-        # Grafana's Issuer is namespace-scoped, uses TokenRequest auth (no secretRef),
-        # and targets the independent Postgres client CA rather than the server CA.
-        issuer = by_kind_and_name[("Issuer", OPENBAO_POSTGRES_CLIENT_ISSUER)]
-        assert issuer["metadata"]["namespace"] == GRAFANA_NAMESPACE
-        vault = issuer["spec"]["vault"]
-        assert vault["path"] == "pki_pg_client/sign/grafana"
-        k8s_auth = vault["auth"]["kubernetes"]
-        assert "secretRef" not in k8s_auth
-        assert k8s_auth["serviceAccountRef"]["name"] == GRAFANA_PKI_SERVICE_ACCOUNT
+        # Grafana's Issuer targets the independent Postgres client CA rather than the server CA.
+        grafana_issuer = by_key[("Issuer", GRAFANA_NAMESPACE, OPENBAO_POSTGRES_CLIENT_ISSUER)]
+        grafana_vault = grafana_issuer["spec"]["vault"]
+        assert grafana_vault["path"] == "pki_pg_client/sign/grafana"
+        assert "secretRef" not in grafana_vault["auth"]["kubernetes"]
+        assert grafana_vault["auth"]["kubernetes"]["serviceAccountRef"]["name"] == GRAFANA_PKI_SERVICE_ACCOUNT
+
+        # Iris's Issuer targets the server CA and issues a short-lived cert for the controller Service.
+        iris_issuer = by_key[("Issuer", IRIS_NAMESPACE, OPENBAO_IRIS_CONTROLLER_ISSUER)]
+        iris_vault = iris_issuer["spec"]["vault"]
+        assert iris_vault["path"] == "pki_int/sign/iris-controller"
+        assert "secretRef" not in iris_vault["auth"]["kubernetes"]
+        assert iris_vault["auth"]["kubernetes"]["serviceAccountRef"]["name"] == IRIS_PKI_SERVICE_ACCOUNT
+
+        iris_cert = by_key[("Certificate", IRIS_NAMESPACE, IRIS_CONTROLLER_TLS_SECRET)]
+        assert iris_cert["spec"]["secretName"] == IRIS_CONTROLLER_TLS_SECRET
+        assert iris_cert["spec"]["dnsNames"] == ["iris-controller-svc.iris.svc.cluster.local"]
+        assert iris_cert["spec"]["usages"] == ["server auth"]
+        assert iris_cert["spec"]["issuerRef"] == {"name": OPENBAO_IRIS_CONTROLLER_ISSUER, "kind": "Issuer"}
+
+        iris_ca = by_key[("VaultStaticSecret", IRIS_NAMESPACE, IRIS_INTERNAL_CA_SECRET)]
+        assert iris_ca["spec"]["path"] == "shared/internal-ca"
+        assert iris_ca["spec"]["destination"]["name"] == IRIS_INTERNAL_CA_SECRET
 
     return pulumi.Output.all(
         stack.cloudflare_dns01_secret.id,
         stack.letsencrypt_dns01_prod.id,
         stack.grafana_postgres_issuer.issuer.id,
+        stack.iris_controller_issuer.issuer.id,
+        stack.iris_controller_certificate.id,
+        stack.iris_internal_ca_secret.id,
     ).apply(_assert_security_boundaries)
