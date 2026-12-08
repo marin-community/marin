@@ -110,7 +110,6 @@ from iris.cluster.controller.scheduling.scheduler import (
 )
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.controller.storage_creds import (
-    StorageCredentialsProvider,
     create_storage_credentials_provider,
 )
 from iris.cluster.controller.task_state_stats import TaskStateCollector
@@ -221,9 +220,8 @@ def with_task_token(
     request: job_pb2.RunTaskRequest,
     job_id: JobName,
     auth: ControllerAuth | None,
-    storage_creds: StorageCredentialsProvider | None = None,
 ) -> job_pb2.RunTaskRequest:
-    """Return a copy of ``request`` carrying an attempt-bound task token and managed storage flag.
+    """Return a copy of ``request`` carrying an attempt-bound task token.
 
     Only an enforcing controller mints a task token: under null auth every caller
     is already admitted, and a token would only lower the task's role. A profile
@@ -236,12 +234,8 @@ def with_task_token(
     stamped = job_pb2.RunTaskRequest()
     stamped.CopyFrom(request)
     stamped.task_token = auth.jwt_manager.create_task_token(job_id, attempt_uid=request.attempt_uid)
-    if (
-        storage_creds is not None
-        and storage_creds.is_managed_job(job_id.root_job.to_wire())
-        and not has_coreweave_secret_pair(stamped.environment.secrets)
-    ):
-        stamped.managed_storage_credentials = True
+    if has_coreweave_secret_pair(stamped.environment.secrets):
+        stamped.managed_storage_credentials = False
     return stamped
 
 
@@ -1216,7 +1210,7 @@ class Controller:
         tasks_to_run = []
         for request in drain.tasks_to_run:
             job_id = JobName.from_wire(request.task_id).require_task()[0]
-            stamped = with_task_token(request, job_id, self._config.auth, self._storage_creds)
+            stamped = with_task_token(request, job_id, self._config.auth)
             tasks_to_run.append(stamped)
         return DirectReconcileRequest(
             tasks_to_run=tasks_to_run,
@@ -1252,7 +1246,7 @@ class Controller:
             if row.job_id not in templates:
                 template = snap.caches[RunTemplatesProjection].get(snap, row.job_id)
                 if template is not None:
-                    template = with_task_token(template, row.job_id, self._config.auth, self._storage_creds)
+                    template = with_task_token(template, row.job_id, self._config.auth)
                 templates[row.job_id] = template
         worker_snapshot = reads.ControlSnapshot(
             worker_addresses=control.worker_addresses,

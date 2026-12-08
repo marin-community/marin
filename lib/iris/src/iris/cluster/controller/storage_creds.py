@@ -80,10 +80,6 @@ class StorageCredentialsProvider(Protocol):
         """Return True when this controller can mint directly from OpenBao."""
         ...
 
-    def is_managed_job(self, root_job_id: str) -> bool:
-        """Return True when tasks of ``root_job_id`` should pull credentials via credential_process."""
-        ...
-
     def credentials_for_job(self, root_job_id: str, *, user_id: str) -> TemporaryS3Credentials | None:
         """Return active credentials for ``root_job_id``, or None if unavailable."""
         ...
@@ -230,10 +226,6 @@ class BrokerStorageCredentials:
         self._leases: dict[str, _CachedLease] = {}
 
     def has_local_broker(self) -> bool:
-        return True
-
-    def is_managed_job(self, root_job_id: str) -> bool:
-        del root_job_id
         return True
 
     def _mint_direct(self, *, oidc_role: str, duration_seconds: int) -> TemporaryS3Credentials:
@@ -401,16 +393,9 @@ class FederatedStorageCredentials:
         self._clock = clock
         self._lock = threading.Lock()
         self._leases_by_peer: dict[str, dict[str, _CachedLease]] = {}
-        self._has_received_credentials = False
 
     def has_local_broker(self) -> bool:
         return False
-
-    def is_managed_job(self, root_job_id: str) -> bool:
-        with self._lock:
-            if any(root_job_id in peer_leases for peer_leases in self._leases_by_peer.values()):
-                return True
-            return self._has_received_credentials
 
     def credentials_for_job(self, root_job_id: str, *, user_id: str) -> TemporaryS3Credentials | None:
         del user_id
@@ -460,7 +445,6 @@ class FederatedStorageCredentials:
         with self._lock:
             peer_leases = self._leases_by_peer.setdefault(source_peer_id, {})
             peer_leases[root_job_id] = parsed
-            self._has_received_credentials = True
         return True
 
     def receive_federated(
@@ -475,7 +459,6 @@ class FederatedStorageCredentials:
             if parsed is not None:
                 incoming[root_job_id] = parsed
         with self._lock:
-            self._has_received_credentials = True
             previous = self._leases_by_peer.get(source_peer_id, {})
             unchanged = {job_id: item.creds for job_id, item in previous.items()} == {
                 job_id: item.creds for job_id, item in incoming.items()

@@ -126,6 +126,7 @@ def submit(
     ts: Timestamp,
     priority_band: int,
     submitting_user: str | None = None,
+    managed_storage_credentials: bool = False,
 ) -> None:
     """Insert the job row and expand its tasks. Caller owns the transaction.
 
@@ -140,6 +141,7 @@ def submit(
         ts=ts,
         priority_band=priority_band,
         submitting_user=submitting_user,
+        managed_storage_credentials=managed_storage_credentials,
     )
     if inserted.validation_error is None:
         _materialize_tasks(
@@ -171,6 +173,7 @@ def insert_job_and_config(
     priority_band: int,
     cluster: str = LOCAL_CLUSTER,
     submitting_user: str | None = None,
+    managed_storage_credentials: bool = False,
 ) -> JobInsertResult:
     """Insert the ``jobs`` + ``job_config`` (+ workdir file) rows for one job.
 
@@ -313,6 +316,7 @@ def insert_job_and_config(
         fail_if_exists=bool(request.fail_if_exists),
         tags_json=json.dumps(tags) if tags else None,
         description=request.description or None,
+        managed_storage_credentials=managed_storage_credentials,
     )
     observability_rows.record_job_submit(cur, job_id)
 

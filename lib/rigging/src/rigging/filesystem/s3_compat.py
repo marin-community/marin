@@ -181,13 +181,18 @@ def configure_coreweave_s3() -> None:
 
     For processes outside a CoreWeave cluster (a dev box, a dashboard) that read or write CW
     buckets. No-op when the keys are absent or an ``FSSPEC_S3`` block is already exported (a CW
-    pod's runtime config wins).
+    pod's runtime config wins). When credentials come from a ``credential_process`` profile,
+    omits literal ``key``/``secret`` from ``fsspec.config.conf`` so ``s3fs`` reloads rotated
+    keys before expiry.
     """
-    credentials = s3_credentials(StoreType.COREWEAVE)
-    if credentials is None:
+    auth_kwargs = s3_auth_kwargs(StoreType.COREWEAVE)
+    if auth_kwargs is None:
         return
-    key, secret = credentials
-    configure_fsspec_s3(s3_endpoint(StoreType.COREWEAVE), key=key, secret=secret)
+    configure_fsspec_s3(
+        s3_endpoint(StoreType.COREWEAVE),
+        key=auth_kwargs.get("key"),
+        secret=auth_kwargs.get("secret"),
+    )
 
 
 def s3_credential_options() -> dict[str, str]:

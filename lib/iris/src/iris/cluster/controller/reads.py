@@ -126,6 +126,7 @@ class PendingDispatchRow:
     container_profile: int  # job_pb2.ContainerProfile
     egress_policy: int  # job_pb2.EgressPolicy
     egress_allow_json: list[str]  # rule strings; see iris.cluster.egress
+    managed_storage_credentials: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -661,11 +662,21 @@ def get_job_detail(tx: Tx, job_id: JobName):
             job_config_table.c.fail_if_exists,
             job_config_table.c.tags_json,
             job_config_table.c.description,
+            job_config_table.c.managed_storage_credentials,
         )
         .select_from(jobs_table.join(job_config_table, jobs_table.c.job_id == job_config_table.c.job_id))
         .where(jobs_table.c.job_id == bindparam("job_id")),
         {"job_id": job_id},
     ).first()
+
+
+def is_job_managed_storage_credentials(tx: Tx, job_id: JobName) -> bool:
+    """Return whether ``job_id`` was persisted with broker-managed storage credentials."""
+    row = tx.execute(
+        select(job_config_table.c.managed_storage_credentials).where(job_config_table.c.job_id == bindparam("job_id")),
+        {"job_id": job_id},
+    ).first()
+    return bool(row.managed_storage_credentials) if row is not None else False
 
 
 def bulk_get_job_configs(tx: Tx, job_ids: Iterable[JobName]) -> dict[JobName, dict]:
@@ -1708,6 +1719,7 @@ PENDING_DISPATCH_COLS = (
     job_config_table.c.container_profile,
     job_config_table.c.egress_policy,
     job_config_table.c.egress_allow_json,
+    job_config_table.c.managed_storage_credentials,
 )
 
 
@@ -1740,6 +1752,7 @@ def pending_dispatch_row(r) -> PendingDispatchRow:
         container_profile=int(r.container_profile),
         egress_policy=int(r.egress_policy),
         egress_allow_json=list(r.egress_allow_json),
+        managed_storage_credentials=bool(r.managed_storage_credentials),
     )
 
 

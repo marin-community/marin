@@ -292,6 +292,7 @@ def insert_job_config(
     tags_json: str | None = None,
     description: str | None = None,
     coscheduling_group_sizes: Sequence[int] = (),
+    managed_storage_credentials: bool = False,
 ) -> None:
     """Insert one row into ``job_config``."""
     tx.execute(
@@ -327,6 +328,7 @@ def insert_job_config(
             fail_if_exists=fail_if_exists,
             tags_json=tags_json,
             description=description,
+            managed_storage_credentials=managed_storage_credentials,
         )
     )
 

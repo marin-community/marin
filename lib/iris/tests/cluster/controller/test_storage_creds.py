@@ -44,8 +44,11 @@ from iris.cluster.controller.auth import (
     request_auth_policy,
 )
 from iris.cluster.controller.codec import reconstruct_launch_job_request
+from iris.cluster.controller.controller import with_task_token
 from iris.cluster.controller.dashboard import ControllerDashboard
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
+from iris.cluster.controller.projections.run_templates import RunTemplatesProjection
+from iris.cluster.controller.reconcile import dispatch as reconcile_dispatch
 from iris.cluster.controller.schema import jobs_table, task_attempts_table
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.controller.storage_creds import (
@@ -1201,3 +1204,146 @@ def test_k8s_auth_audience_selects_projected_sa_token_path_and_deployment_mount(
     token_source = volumes["openbao-sa-token"]["projected"]["sources"][0]["serviceAccountToken"]
     assert token_source["audience"] == "vault"
     assert token_source["path"] == "token"
+
+
+def test_spoke_persists_managed_flag_across_restart_and_preserves_direct_submissions(
+    state,
+    mock_controller,
+    log_client,
+    tmp_path: Path,
+) -> None:
+    """Managed storage credentials are persisted per job in job_config:
+    1. An empty FederationSync on a spoke must not strip static CW keys from direct
+       local submissions.
+    2. After a spoke restart (empty in-memory FederatedStorageCredentials before the
+       first hub sync), a federated job still dispatches with managed_storage_credentials=True
+       and child jobs inherit the managed flag."""
+    now = Timestamp.from_seconds(1_800_000_000)
+    hub_keys = generate_ed25519_keypair()
+    spoke_auth = create_controller_auth(
+        AuthConfig(
+            trusted_cidrs=["127.0.0.1/32"],
+            federation_peers={"marin": hub_keys.public_pem},
+            allowed_submitters=["alice", "bob"],
+        ),
+        cluster_name="cw-rno2a",
+        signing_key_pem=generate_ed25519_keypair().private_pem,
+    )
+    spoke_provider = FederatedStorageCredentials(clock=lambda: now)
+    spoke_service = ControllerServiceImpl(
+        controller=mock_controller,
+        bundle_store=BundleStore(storage_dir=str(tmp_path / "spoke-bundles")),
+        log_client=log_client,
+        db=state._db,
+        auth=spoke_auth,
+        endpoint_service=EndpointServiceImpl(db=state._db),
+        storage_creds_provider=spoke_provider,
+    )
+
+    # Empty FederationSync arrives from hub before any local submission.
+    empty_sync = controller_pb2.Controller.FederationSyncRequest(
+        requester_id="marin",
+        storage_credentials=controller_pb2.Controller.FederationStorageCredentials(),
+    )
+    with identity_scope(VerifiedIdentity(user_id="marin", role=FEDERATION_PEER_ROLE)):
+        spoke_service.federation_sync(empty_sync, None)
+
+    # Direct local submission to the spoke keeps its static CW keys and managed=False.
+    local_job_id = _launch_simple_job(
+        spoke_service,
+        "/bob/local-job",
+        user_id="bob",
+        secrets={"CW_KEY_ID": "bob-static-key", "CW_KEY_SECRET": "bob-static-secret"},
+    )
+    with state._db.read_snapshot() as q:
+        local_detail = reads.get_job_detail(q, local_job_id)
+        assert local_detail is not None
+        assert bool(local_detail.managed_storage_credentials) is False
+        local_stored = reconstruct_launch_job_request(local_detail, workdir_files={})
+        assert local_stored.environment.secrets["CW_KEY_ID"] == "bob-static-key"
+        assert local_stored.environment.secrets["CW_KEY_SECRET"] == "bob-static-secret"
+        local_template = q.caches[RunTemplatesProjection].get(q, local_job_id)
+        assert local_template is not None
+        assert with_task_token(local_template, local_job_id, spoke_auth).managed_storage_credentials is False
+
+    # Federated handoff carrying an initial lease persists managed_storage_credentials=True.
+    handoff_req = controller_pb2.Controller.LaunchJobRequest(
+        name="/alice/federated-job",
+        entrypoint=job_pb2.RuntimeEntrypoint(
+            run_command=job_pb2.CommandEntrypoint(argv=["python", "-c", "print('ok')"]),
+        ),
+        resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
+        environment=job_pb2.EnvironmentConfig(secrets={"HF_TOKEN": "hf-1"}),
+        replicas=1,
+        federation=controller_pb2.Controller.FederationHandoff(
+            requester_id="marin",
+            owner_principal="alice",
+            submitting_user="alice",
+            handoff_nonce="nonce-fed-1",
+            storage_credentials=controller_pb2.Controller.StorageCredentialsLease(
+                access_key_id="AKIA-FED-V1",
+                secret_access_key="SEC-FED-V1",
+                expiration="2099-12-07T22:00:00Z",
+            ),
+        ),
+    )
+    with identity_scope(VerifiedIdentity(user_id="marin", role=FEDERATION_PEER_ROLE)):
+        spoke_service.launch_job(handoff_req, None)
+
+    fed_job_id = JobName.from_wire("/alice/federated-job")
+
+    # Simulate spoke controller restart: brand-new empty FederatedStorageCredentials before first sync.
+    restarted_provider = FederatedStorageCredentials(clock=lambda: now)
+    restarted_service = ControllerServiceImpl(
+        controller=mock_controller,
+        bundle_store=BundleStore(storage_dir=str(tmp_path / "spoke-bundles")),
+        log_client=log_client,
+        db=state._db,
+        auth=spoke_auth,
+        endpoint_service=EndpointServiceImpl(db=state._db),
+        storage_creds_provider=restarted_provider,
+    )
+
+    # Both worker-daemon templates and direct K8s dispatch keep managed_storage_credentials=True.
+    with state._db.read_snapshot() as q:
+        fed_template = q.caches[RunTemplatesProjection].get(q, fed_job_id)
+        assert fed_template is not None
+        assert with_task_token(fed_template, fed_job_id, spoke_auth).managed_storage_credentials is True
+
+    with state._db.transaction() as cur:
+        rows = reconcile_dispatch._dispatch_query(cur, reads.local_tasks.c.job_id == fed_job_id)
+        assert len(rows) == 1
+        direct_req = reconcile_dispatch.build_run_request(cur, rows[0], attempt_id=0)
+        assert with_task_token(direct_req, fed_job_id, spoke_auth).managed_storage_credentials is True
+
+    # Child jobs submitted under the federated root after restart inherit managed=True
+    # (and strip any caller CW keys); sandbox children keep managed=False.
+    child_id = _launch_simple_job(
+        restarted_service,
+        "/alice/federated-job/child",
+        user_id="alice",
+        role=TASK_ROLE,
+        job_id_claim="/alice/federated-job",
+        secrets={"CW_KEY_ID": "stale-key", "CW_KEY_SECRET": "stale-secret"},
+    )
+    sandbox_child_id = _launch_simple_job(
+        restarted_service,
+        "/alice/federated-job/sandbox-child",
+        user_id="alice",
+        role=TASK_ROLE,
+        job_id_claim="/alice/federated-job",
+        container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
+        secrets={"CW_KEY_ID": "stale-key", "CW_KEY_SECRET": "stale-secret"},
+    )
+    with state._db.read_snapshot() as q:
+        child_detail = reads.get_job_detail(q, child_id)
+        assert child_detail is not None
+        assert bool(child_detail.managed_storage_credentials) is True
+        child_stored = reconstruct_launch_job_request(child_detail, workdir_files={})
+        assert "CW_KEY_ID" not in child_stored.environment.secrets
+
+        sb_detail = reads.get_job_detail(q, sandbox_child_id)
+        assert sb_detail is not None
+        assert bool(sb_detail.managed_storage_credentials) is False
+        sb_stored = reconstruct_launch_job_request(sb_detail, workdir_files={})
+        assert "CW_KEY_ID" not in sb_stored.environment.secrets
