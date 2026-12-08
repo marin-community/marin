@@ -114,52 +114,6 @@ def build_cert_manager_cloudflare_secret_manifest() -> dict[str, Any]:
     }
 
 
-def build_cert_manager_pki_token_role_manifest() -> dict[str, Any]:
-    """Build the Role allowing cert-manager to mint short-lived tokens for `cert-manager-pki`."""
-    return {
-        "apiVersion": "rbac.authorization.k8s.io/v1",
-        "kind": "Role",
-        "metadata": {
-            "name": CERT_MANAGER_PKI_TOKEN_ROLE_NAME,
-            "namespace": CERT_MANAGER_NAMESPACE,
-            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
-        },
-        "rules": [
-            {
-                "apiGroups": [""],
-                "resources": ["serviceaccounts/token"],
-                "resourceNames": [CERT_MANAGER_PKI_SA],
-                "verbs": ["create"],
-            }
-        ],
-    }
-
-
-def build_cert_manager_pki_token_rolebinding_manifest() -> dict[str, Any]:
-    """Bind the cert-manager controller SA to `cert-manager-pki-token-request`."""
-    return {
-        "apiVersion": "rbac.authorization.k8s.io/v1",
-        "kind": "RoleBinding",
-        "metadata": {
-            "name": CERT_MANAGER_PKI_TOKEN_ROLE_NAME,
-            "namespace": CERT_MANAGER_NAMESPACE,
-            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
-        },
-        "subjects": [
-            {
-                "kind": "ServiceAccount",
-                "name": CERT_MANAGER_CONTROLLER_SA,
-                "namespace": CERT_MANAGER_NAMESPACE,
-            }
-        ],
-        "roleRef": {
-            "apiGroup": "rbac.authorization.k8s.io",
-            "kind": "Role",
-            "name": CERT_MANAGER_PKI_TOKEN_ROLE_NAME,
-        },
-    }
-
-
 def build_acme_dns01_cluster_issuer_manifest(
     *,
     name: str,
@@ -253,42 +207,80 @@ class CertIssuersStack(pulumi.ComponentResource):
                 depends_on=depends_on,
             )
 
+        def create_custom_resource(
+            resource_name: str,
+            manifest: dict[str, Any],
+            *,
+            depends_on: list[pulumi.Resource],
+        ) -> k8s.apiextensions.CustomResource:
+            return k8s.apiextensions.CustomResource(
+                resource_name,
+                api_version=manifest["apiVersion"],
+                kind=manifest["kind"],
+                metadata=manifest["metadata"],
+                spec=manifest["spec"],
+                opts=child_opts(depends_on=depends_on),
+            )
+
         self.dns01_service_account = k8s.core.v1.ServiceAccount(
             "cert-manager-dns01-sa",
-            metadata={
-                "name": CERT_MANAGER_DNS01_SA,
-                "namespace": CERT_MANAGER_NAMESPACE,
-                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
-            },
+            metadata=k8s.meta.v1.ObjectMetaArgs(
+                name=CERT_MANAGER_DNS01_SA,
+                namespace=CERT_MANAGER_NAMESPACE,
+                labels={PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            ),
             automount_service_account_token=False,
             opts=child_opts(),
         )
 
         self.pki_service_account = k8s.core.v1.ServiceAccount(
             "cert-manager-pki-sa",
-            metadata={
-                "name": CERT_MANAGER_PKI_SA,
-                "namespace": CERT_MANAGER_NAMESPACE,
-                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
-            },
+            metadata=k8s.meta.v1.ObjectMetaArgs(
+                name=CERT_MANAGER_PKI_SA,
+                namespace=CERT_MANAGER_NAMESPACE,
+                labels={PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            ),
             automount_service_account_token=False,
             opts=child_opts(),
         )
 
-        token_role_manifest = build_cert_manager_pki_token_role_manifest()
         self.pki_token_role = k8s.rbac.v1.Role(
             "cert-manager-pki-token-role",
-            metadata=token_role_manifest["metadata"],
-            rules=token_role_manifest["rules"],
+            metadata=k8s.meta.v1.ObjectMetaArgs(
+                name=CERT_MANAGER_PKI_TOKEN_ROLE_NAME,
+                namespace=CERT_MANAGER_NAMESPACE,
+                labels={PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            ),
+            rules=[
+                k8s.rbac.v1.PolicyRuleArgs(
+                    api_groups=[""],
+                    resources=["serviceaccounts/token"],
+                    resource_names=[CERT_MANAGER_PKI_SA],
+                    verbs=["create"],
+                )
+            ],
             opts=child_opts(depends_on=[self.pki_service_account]),
         )
 
-        token_rb_manifest = build_cert_manager_pki_token_rolebinding_manifest()
         self.pki_token_role_binding = k8s.rbac.v1.RoleBinding(
             "cert-manager-pki-token-rolebinding",
-            metadata=token_rb_manifest["metadata"],
-            subjects=token_rb_manifest["subjects"],
-            role_ref=token_rb_manifest["roleRef"],
+            metadata=k8s.meta.v1.ObjectMetaArgs(
+                name=CERT_MANAGER_PKI_TOKEN_ROLE_NAME,
+                namespace=CERT_MANAGER_NAMESPACE,
+                labels={PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            ),
+            subjects=[
+                k8s.rbac.v1.SubjectArgs(
+                    kind="ServiceAccount",
+                    name=CERT_MANAGER_CONTROLLER_SA,
+                    namespace=CERT_MANAGER_NAMESPACE,
+                )
+            ],
+            role_ref=k8s.rbac.v1.RoleRefArgs(
+                api_group="rbac.authorization.k8s.io",
+                kind="Role",
+                name=CERT_MANAGER_PKI_TOKEN_ROLE_NAME,
+            ),
             opts=child_opts(depends_on=[self.pki_token_role]),
         )
 
@@ -296,81 +288,68 @@ class CertIssuersStack(pulumi.ComponentResource):
         if args.vso_dependency is not None:
             vso_deps.append(args.vso_dependency)
 
-        dns01_vault_auth_manifest = build_cert_manager_dns01_vault_auth_manifest()
-        self.dns01_vault_auth = k8s.apiextensions.CustomResource(
+        self.dns01_vault_auth = create_custom_resource(
             "cert-manager-dns01-vault-auth",
-            api_version=dns01_vault_auth_manifest["apiVersion"],
-            kind=dns01_vault_auth_manifest["kind"],
-            metadata=dns01_vault_auth_manifest["metadata"],
-            spec=dns01_vault_auth_manifest["spec"],
-            opts=child_opts(depends_on=vso_deps),
+            build_cert_manager_dns01_vault_auth_manifest(),
+            depends_on=vso_deps,
         )
 
-        cf_secret_manifest = build_cert_manager_cloudflare_secret_manifest()
-        self.cloudflare_dns01_secret = k8s.apiextensions.CustomResource(
+        self.cloudflare_dns01_secret = create_custom_resource(
             "vss-cloudflare-dns01-api-token",
-            api_version=cf_secret_manifest["apiVersion"],
-            kind=cf_secret_manifest["kind"],
-            metadata=cf_secret_manifest["metadata"],
-            spec=cf_secret_manifest["spec"],
-            opts=child_opts(depends_on=[self.dns01_vault_auth]),
+            build_cert_manager_cloudflare_secret_manifest(),
+            depends_on=[self.dns01_vault_auth],
         )
 
-        prod_dns01_manifest = build_acme_dns01_cluster_issuer_manifest(
-            name=LETSENCRYPT_DNS01_PROD_ISSUER,
-            server=LETSENCRYPT_PROD_SERVER,
-            email=args.acme_email,
+        issuer_specs: tuple[tuple[str, str, dict[str, Any], list[pulumi.Resource]], ...] = (
+            (
+                "letsencrypt_dns01_prod",
+                "clusterissuer-letsencrypt-dns01-prod",
+                build_acme_dns01_cluster_issuer_manifest(
+                    name=LETSENCRYPT_DNS01_PROD_ISSUER,
+                    server=LETSENCRYPT_PROD_SERVER,
+                    email=args.acme_email,
+                ),
+                [self.cloudflare_dns01_secret],
+            ),
+            (
+                "letsencrypt_dns01_staging",
+                "clusterissuer-letsencrypt-dns01-staging",
+                build_acme_dns01_cluster_issuer_manifest(
+                    name=LETSENCRYPT_DNS01_STAGING_ISSUER,
+                    server=LETSENCRYPT_STAGING_SERVER,
+                    email=args.acme_email,
+                ),
+                [self.cloudflare_dns01_secret],
+            ),
+            (
+                "openbao_internal_pki",
+                "clusterissuer-openbao-internal-pki",
+                build_vault_pki_cluster_issuer_manifest(
+                    name=OPENBAO_INTERNAL_PKI_ISSUER,
+                    pki_sign_path=OPENBAO_INTERNAL_PKI_SIGN_PATH,
+                    server=args.openbao_server,
+                ),
+                [self.pki_token_role_binding],
+            ),
+            (
+                "openbao_postgres_client",
+                "clusterissuer-openbao-postgres-client",
+                build_vault_pki_cluster_issuer_manifest(
+                    name=OPENBAO_POSTGRES_CLIENT_ISSUER,
+                    pki_sign_path=OPENBAO_POSTGRES_CLIENT_SIGN_PATH,
+                    server=args.openbao_server,
+                ),
+                [self.pki_token_role_binding],
+            ),
         )
-        self.letsencrypt_dns01_prod = k8s.apiextensions.CustomResource(
-            "clusterissuer-letsencrypt-dns01-prod",
-            api_version=prod_dns01_manifest["apiVersion"],
-            kind=prod_dns01_manifest["kind"],
-            metadata=prod_dns01_manifest["metadata"],
-            spec=prod_dns01_manifest["spec"],
-            opts=child_opts(depends_on=[self.cloudflare_dns01_secret]),
-        )
+        created_issuers: dict[str, k8s.apiextensions.CustomResource] = {}
+        for attr_name, resource_name, manifest, deps in issuer_specs:
+            created_issuers[attr_name] = create_custom_resource(resource_name, manifest, depends_on=deps)
 
-        staging_dns01_manifest = build_acme_dns01_cluster_issuer_manifest(
-            name=LETSENCRYPT_DNS01_STAGING_ISSUER,
-            server=LETSENCRYPT_STAGING_SERVER,
-            email=args.acme_email,
-        )
-        self.letsencrypt_dns01_staging = k8s.apiextensions.CustomResource(
-            "clusterissuer-letsencrypt-dns01-staging",
-            api_version=staging_dns01_manifest["apiVersion"],
-            kind=staging_dns01_manifest["kind"],
-            metadata=staging_dns01_manifest["metadata"],
-            spec=staging_dns01_manifest["spec"],
-            opts=child_opts(depends_on=[self.cloudflare_dns01_secret]),
-        )
-
-        internal_pki_manifest = build_vault_pki_cluster_issuer_manifest(
-            name=OPENBAO_INTERNAL_PKI_ISSUER,
-            pki_sign_path=OPENBAO_INTERNAL_PKI_SIGN_PATH,
-            server=args.openbao_server,
-        )
-        self.openbao_internal_pki = k8s.apiextensions.CustomResource(
-            "clusterissuer-openbao-internal-pki",
-            api_version=internal_pki_manifest["apiVersion"],
-            kind=internal_pki_manifest["kind"],
-            metadata=internal_pki_manifest["metadata"],
-            spec=internal_pki_manifest["spec"],
-            opts=child_opts(depends_on=[self.pki_token_role_binding]),
-        )
-
-        pg_client_pki_manifest = build_vault_pki_cluster_issuer_manifest(
-            name=OPENBAO_POSTGRES_CLIENT_ISSUER,
-            pki_sign_path=OPENBAO_POSTGRES_CLIENT_SIGN_PATH,
-            server=args.openbao_server,
-        )
-        self.openbao_postgres_client = k8s.apiextensions.CustomResource(
-            "clusterissuer-openbao-postgres-client",
-            api_version=pg_client_pki_manifest["apiVersion"],
-            kind=pg_client_pki_manifest["kind"],
-            metadata=pg_client_pki_manifest["metadata"],
-            spec=pg_client_pki_manifest["spec"],
-            opts=child_opts(depends_on=[self.pki_token_role_binding]),
-        )
+        self.letsencrypt_dns01_prod = created_issuers["letsencrypt_dns01_prod"]
+        self.letsencrypt_dns01_staging = created_issuers["letsencrypt_dns01_staging"]
+        self.openbao_internal_pki = created_issuers["openbao_internal_pki"]
+        self.openbao_postgres_client = created_issuers["openbao_postgres_client"]
 
         self.issuer_names: tuple[str, ...] = (
             LETSENCRYPT_DNS01_PROD_ISSUER,

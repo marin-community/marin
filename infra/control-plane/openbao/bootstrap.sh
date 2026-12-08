@@ -29,6 +29,12 @@ OPENBAO_PUBLIC_URL="${OPENBAO_PUBLIC_URL:-https://openbao.oa.dev}"
 OIDC_OPERATOR_GROUP="${OIDC_OPERATOR_GROUP:-Open-Athena:operators}"
 OIDC_MEMBER_GROUP="${OIDC_MEMBER_GROUP:-Open-Athena}"
 
+CERT_MANAGER_NAMESPACE="cert-manager"
+CERT_MANAGER_DNS01_ROLE="cert-manager-dns01"
+CERT_MANAGER_PKI_ROLE="cert-manager-pki"
+PKI_ROOT_TTL="87600h"
+PKI_INT_TTL="43800h"
+
 PRIMARY_CLUSTER="cw-us-east-02a"
 SPOKE_CLUSTERS=(
   "cw-rno2a"
@@ -121,8 +127,8 @@ STATIC_POLICIES=(
   "loom-profile-pm"
   "loom-profile-ops-report"
   "grafana"
-  "cert-manager-dns01"
-  "cert-manager-pki"
+  "${CERT_MANAGER_DNS01_ROLE}"
+  "${CERT_MANAGER_PKI_ROLE}"
   "ci-main"
   "snapshot-backup"
   "cw-human-s3"
@@ -214,8 +220,8 @@ write_k8s_role "kubernetes" "loom-profile-belay" "loom" "loom-profile-belay" "lo
 write_k8s_role "kubernetes" "loom-profile-pm" "loom" "loom-profile-pm" "loom-profile-pm"
 write_k8s_role "kubernetes" "loom-profile-ops-report" "loom" "loom-profile-ops-report" "loom-profile-ops-report"
 write_k8s_role "kubernetes" "grafana" "grafana" "grafana" "grafana"
-write_k8s_role "kubernetes" "cert-manager-dns01" "cert-manager" "cert-manager-dns01" "cert-manager-dns01"
-write_k8s_role "kubernetes" "cert-manager-pki" "cert-manager" "cert-manager-pki" "cert-manager-pki"
+write_k8s_role "kubernetes" "${CERT_MANAGER_DNS01_ROLE}" "${CERT_MANAGER_NAMESPACE}" "${CERT_MANAGER_DNS01_ROLE}" "${CERT_MANAGER_DNS01_ROLE}"
+write_k8s_role "kubernetes" "${CERT_MANAGER_PKI_ROLE}" "${CERT_MANAGER_NAMESPACE}" "${CERT_MANAGER_PKI_ROLE}" "${CERT_MANAGER_PKI_ROLE}"
 write_k8s_role "kubernetes" "iris-spoke-${PRIMARY_CLUSTER}" "iris" "iris-controller" "iris-spoke-${PRIMARY_CLUSTER}"
 write_k8s_role "kubernetes" "finelog-spoke-${PRIMARY_CLUSTER}" "iris" "finelog" "finelog-spoke-${PRIMARY_CLUSTER}"
 
@@ -335,18 +341,19 @@ write_cw_oidc_role "cw-task-user" "cwobject-task-user" '{"service":"task-user","
 write_cw_oidc_role "cw-task-belay" "cwobject-task-belay" '{"service":"task-belay","cw_role":"cw-task-belay"}'
 
 echo "==> 10. Configuring OpenBao PKI (root CA, intermediate CA, and cert-manager signing roles)"
-enable_secret_engine "pki" "pki" -max-lease-ttl=87600h
-enable_secret_engine "pki_int" "pki" -max-lease-ttl=43800h
+enable_secret_engine "pki" "pki" -max-lease-ttl="${PKI_ROOT_TTL}"
+enable_secret_engine "pki_int" "pki" -max-lease-ttl="${PKI_INT_TTL}"
 
-if bao read -field=certificate pki/cert/ca >/dev/null 2>&1; then
-  echo "  [ok] pki/ root CA already initialized"
+ROOT_DEFAULT_ISSUER="$(bao read -format=json pki/config/issuers | jq -r '.data.default // empty')"
+if [[ -n "${ROOT_DEFAULT_ISSUER}" ]]; then
+  echo "  [ok] pki/ root CA already initialized (${ROOT_DEFAULT_ISSUER})"
 else
   bao write pki/root/generate/internal \
     common_name="Marin Internal Root CA" \
     issuer_name="marin-root-2026" \
     key_type="ec" \
     key_bits="384" \
-    ttl="87600h" >/dev/null
+    ttl="${PKI_ROOT_TTL}" >/dev/null
   echo "  [created] pki/ root CA (Marin Internal Root CA)"
 fi
 
@@ -354,8 +361,9 @@ bao write pki/config/urls \
   issuing_certificates="${OPENBAO_PUBLIC_URL}/v1/pki/ca" \
   crl_distribution_points="${OPENBAO_PUBLIC_URL}/v1/pki/crl" >/dev/null
 
-if bao read -field=certificate pki_int/cert/ca >/dev/null 2>&1; then
-  echo "  [ok] pki_int/ intermediate CA already initialized"
+INT_DEFAULT_ISSUER="$(bao read -format=json pki_int/config/issuers | jq -r '.data.default // empty')"
+if [[ -n "${INT_DEFAULT_ISSUER}" ]]; then
+  echo "  [ok] pki_int/ intermediate CA already initialized (${INT_DEFAULT_ISSUER})"
 else
   INT_CSR="$(bao write -field=csr pki_int/intermediate/generate/internal \
     common_name="Marin Internal Intermediate CA" \
@@ -365,7 +373,7 @@ else
   SIGNED_BUNDLE="$(bao write -field=certificate pki/root/sign-intermediate \
     csr="${INT_CSR}" \
     format="pem_bundle" \
-    ttl="43800h")"
+    ttl="${PKI_INT_TTL}")"
   bao write pki_int/intermediate/set-signed certificate="${SIGNED_BUNDLE}" >/dev/null
   echo "  [created] pki_int/ intermediate CA signed by pki/ root CA"
 fi
@@ -374,7 +382,6 @@ bao write pki_int/config/urls \
   issuing_certificates="${OPENBAO_PUBLIC_URL}/v1/pki_int/ca" \
   crl_distribution_points="${OPENBAO_PUBLIC_URL}/v1/pki_int/crl" >/dev/null
 
-# Internal service TLS role (*.svc, *.svc.cluster.local, *.oa.internal).
 bao write pki_int/roles/marin-internal \
   allowed_domains="svc,svc.cluster.local,oa.internal" \
   allow_subdomains="true" \
@@ -388,8 +395,8 @@ bao write pki_int/roles/marin-internal \
   ttl="72h" \
   max_ttl="720h" >/dev/null
 
-# PostgreSQL mTLS client cert role — explicitly enumerates allowed non-superuser DB roles
-# and disables server_flag so client certs cannot spoof TLS servers or superuser logins.
+# Explicitly enumerates allowed non-superuser DB roles and disables server_flag so
+# client certs cannot spoof TLS servers or superuser logins.
 bao write pki_int/roles/postgres-client \
   allowed_domains="marina,marina_public_ro,grafana,codehealth,streaming_replica" \
   allow_bare_domains="true" \

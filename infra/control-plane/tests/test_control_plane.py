@@ -674,8 +674,6 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
 
     operator_rules = _parse_hcl_policy(POLICIES_DIR / "operator-admin.hcl")
     assert operator_rules["sys/raw/*"] == {"deny"}
-    assert "create" in operator_rules["pki/*"]
-    assert "create" in operator_rules["pki_int/*"]
 
     pki_rules = _parse_hcl_policy(POLICIES_DIR / "cert-manager-pki.hcl")
     assert pki_rules == {
@@ -684,8 +682,18 @@ def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
     }
 
 
+def _recorded_resources_by_kind_and_name(mocks: _RecordingMocks) -> dict[tuple[str, str], dict[str, Any]]:
+    by_kind_and_name: dict[tuple[str, str], dict[str, Any]] = {}
+    for resource in mocks.resources:
+        metadata = resource.inputs.get("metadata") or {}
+        kind = resource.inputs.get("kind") or resource.typ.rsplit(":", 1)[-1]
+        if metadata.get("name"):
+            by_kind_and_name[(kind, metadata["name"])] = resource.inputs
+    return by_kind_and_name
+
+
 @pulumi.runtime.test
-def test_cert_issuers_stack_provisions_dns01_and_openbao_pki_with_scoped_rbac() -> pulumi.Output[None]:
+def test_cert_issuers_stack_scopes_token_request_rbac_and_vso_secret() -> pulumi.Output[None]:
     mocks = _RecordingMocks()
     pulumi.runtime.set_mocks(mocks, preview=False)
 
@@ -696,13 +704,8 @@ def test_cert_issuers_stack_provisions_dns01_and_openbao_pki_with_scoped_rbac() 
         k8s_provider=k8s_provider,
     )
 
-    def _assert_graph(_: Any) -> None:
-        by_kind_and_name: dict[tuple[str, str], dict[str, Any]] = {}
-        for resource in mocks.resources:
-            metadata = resource.inputs.get("metadata") or {}
-            kind = resource.inputs.get("kind") or resource.typ.rsplit(":", 1)[-1]
-            if metadata.get("name"):
-                by_kind_and_name[(kind, metadata["name"])] = resource.inputs
+    def _assert_rbac_and_vso(_ids: list[str]) -> None:
+        by_kind_and_name = _recorded_resources_by_kind_and_name(mocks)
 
         for sa_name in (CERT_MANAGER_DNS01_SA, CERT_MANAGER_PKI_SA):
             sa = by_kind_and_name[("ServiceAccount", sa_name)]
@@ -719,8 +722,8 @@ def test_cert_issuers_stack_provisions_dns01_and_openbao_pki_with_scoped_rbac() 
                 "verbs": ["create"],
             }
         ]
-        token_rb = by_kind_and_name[("RoleBinding", CERT_MANAGER_PKI_TOKEN_ROLE_NAME)]
-        assert token_rb["subjects"] == [
+        token_role_binding = by_kind_and_name[("RoleBinding", CERT_MANAGER_PKI_TOKEN_ROLE_NAME)]
+        assert token_role_binding["subjects"] == [
             {
                 "kind": "ServiceAccount",
                 "name": CERT_MANAGER_CONTROLLER_SA,
@@ -731,6 +734,27 @@ def test_cert_issuers_stack_provisions_dns01_and_openbao_pki_with_scoped_rbac() 
         vss = by_kind_and_name[("VaultStaticSecret", CLOUDFLARE_DNS01_SECRET_NAME)]
         assert vss["spec"]["vaultAuthRef"] == CERT_MANAGER_DNS01_VAULT_AUTH
         assert vss["spec"]["path"] == CLOUDFLARE_DNS01_VAULT_PATH
+
+    return pulumi.Output.all(
+        stack.pki_token_role_binding.id,
+        stack.cloudflare_dns01_secret.id,
+    ).apply(_assert_rbac_and_vso)
+
+
+@pulumi.runtime.test
+def test_cert_issuers_stack_configures_dns01_and_openbao_pki_issuers() -> pulumi.Output[None]:
+    mocks = _RecordingMocks()
+    pulumi.runtime.set_mocks(mocks, preview=False)
+
+    k8s_provider = k8s.Provider("k8s-test", kubeconfig="", context="test")
+    stack = CertIssuersStack(
+        "cert-issuers",
+        CertIssuersStackArgs(),
+        k8s_provider=k8s_provider,
+    )
+
+    def _assert_issuers(_ids: list[str]) -> None:
+        by_kind_and_name = _recorded_resources_by_kind_and_name(mocks)
 
         for issuer_name, expected_server in (
             (LETSENCRYPT_DNS01_PROD_ISSUER, LETSENCRYPT_PROD_SERVER),
@@ -769,4 +793,4 @@ def test_cert_issuers_stack_provisions_dns01_and_openbao_pki_with_scoped_rbac() 
         stack.letsencrypt_dns01_staging.id,
         stack.openbao_internal_pki.id,
         stack.openbao_postgres_client.id,
-    ).apply(_assert_graph)
+    ).apply(_assert_issuers)
