@@ -2,7 +2,7 @@ name: "Marin - Canary - Hero GB200"
 
 # See "Daily hero canary" in experiments/grug/moe_hero_ep/README.md.
 on:
-  # Automatic triggers disabled after retiring hai-gcp-models pending CoreWeave auth migration.
+  # Manual dispatch only: GCP authentication against hai-gcp-models is retired.
   workflow_dispatch:
 
 permissions:

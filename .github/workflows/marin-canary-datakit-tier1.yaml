@@ -1,7 +1,7 @@
 name: "Marin - Canary - Datakit - Tier 1"
 
 on:
-  # Automatic triggers disabled after retiring hai-gcp-models pending CoreWeave auth migration.
+  # Manual dispatch only: GCP authentication against hai-gcp-models is retired.
   workflow_dispatch:
 
 permissions:

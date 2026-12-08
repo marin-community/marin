@@ -2,7 +2,7 @@ name: Marin - SkyRL Nightly
 
 
 on:
-  # Scheduled runs disabled after retiring hai-gcp-models pending CoreWeave auth migration.
+  # Scheduled runs disabled: GCP authentication against hai-gcp-models is retired.
   issue_comment:
     types: [created]
   workflow_dispatch:

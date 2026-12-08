@@ -3,7 +3,7 @@ name: "Ops - CoreWeave Storage"
 # Record current CoreWeave object-storage use and zone quotas in Finelog.
 
 on:
-  # Automatic triggers disabled after retiring hai-gcp-models pending CoreWeave auth migration.
+  # Manual dispatch only: GCP authentication against hai-gcp-models is retired.
   workflow_dispatch:
     inputs:
       dry_run:
