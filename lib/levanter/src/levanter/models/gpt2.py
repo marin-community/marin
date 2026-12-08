@@ -66,6 +66,7 @@ class Gpt2Config(HFCompatConfig):
     # loads it instead of fetching the reference tokenizer from HF Hub — mirrors the other model
     # configs and lets from-scratch training/export run without Hub access.
     tokenizer: Optional[str] = None
+    reference_checkpoint: str | None = "gpt2"
 
     # Axes
     @property
@@ -88,7 +89,7 @@ class Gpt2Config(HFCompatConfig):
         # never requires Hub access.
         return HfLmCheckpointConverter(
             self.__class__,
-            reference_checkpoint=ref_checkpoint or "gpt2",
+            reference_checkpoint=self.reference_checkpoint if ref_checkpoint is None else ref_checkpoint,
             HfConfigClass=HfGpt2Config,
             tokenizer=ref_checkpoint if self.tokenizer is None else self.tokenizer,
             ignore_prefix="transformer",

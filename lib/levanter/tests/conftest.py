@@ -9,6 +9,10 @@ from pathlib import Path
 import pytest
 from tokenizers import Tokenizer as HfBaseTokenizer
 
+from tokenizers.processors import TemplateProcessing
+from transformers import PreTrainedTokenizerFast
+
+from levanter.testing.chat_templates import MULTI_TOOL_TEMPLATE
 from levanter.testing.tokenizer import stage_gpt2_tokenizer
 from levanter.tokenizers import HfMarinTokenizer, load_tokenizer
 
@@ -32,6 +36,24 @@ def local_gpt2_tokenizer_path(tmp_path_factory) -> str:
     source_dir = Path(__file__).parent
     output_dir = tmp_path_factory.mktemp("gpt2_tokenizer")
     return str(stage_gpt2_tokenizer(source_dir, output_dir))
+
+
+@pytest.fixture(scope="session")
+def local_chat_tokenizer_path(tmp_path_factory, local_gpt2_tokenizer_path) -> str:
+    """Byte-level chat tokenizer with distinct BOS, EOS and end-of-turn tokens."""
+    path = tmp_path_factory.mktemp("chat_tokenizer")
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_file=str(Path(local_gpt2_tokenizer_path) / "tokenizer.json"),
+        bos_token="<|begin_of_text|>",
+        eos_token="<|end_of_text|>",
+        extra_special_tokens=["<|start_header_id|>", "<|end_header_id|>", "<|eot_id|>"],
+        chat_template=MULTI_TOOL_TEMPLATE,
+    )
+    tokenizer.backend_tokenizer.post_processor = TemplateProcessing(
+        single="<|begin_of_text|> $A", special_tokens=[(tokenizer.bos_token, tokenizer.bos_token_id)]
+    )
+    tokenizer.save_pretrained(path)
+    return str(path)
 
 
 @pytest.fixture(scope="session")

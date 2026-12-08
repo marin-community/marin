@@ -24,7 +24,7 @@ def _write_tiny_corpus(path):
             f.write("\n")
 
 
-def tiny_corpus_config(path):
+def tiny_corpus_config(path, *, tokenizer: str):
     _write_tiny_corpus(path)
     component = DatasetComponent(
         source=UrlDatasetSourceConfig(
@@ -33,11 +33,11 @@ def tiny_corpus_config(path):
         ),
         cache_dir=f"{path}/cache",
     )
-    return LmDataConfig(components={"tiny": component})
+    return LmDataConfig(components={"tiny": component}, tokenizer=tokenizer)
 
 
 def construct_small_data_cache(
-    path, num_shards=8, chunk_size=512, doc_len=128, vocab_size=1024, tokenizer="gpt2"
+    path, num_shards=8, chunk_size=512, doc_len=128, vocab_size=1024, *, tokenizer: str
 ) -> tuple[LmDataConfig, dict[str, TreeCache]]:
     rng = np.random.default_rng(0)
 

@@ -15,6 +15,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  HF_HUB_OFFLINE: "1"
+  WANDB_MODE: offline
+  WANDB_ERROR_REPORTING: "false"
+
 jobs:
   select:
     runs-on: ubuntu-latest
@@ -99,7 +104,6 @@ jobs:
         run: python3 scripts/rust_mode.py dev
 
       - env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           # A job-local JAX compilation cache lets xdist workers and tests reuse each
           # other's compiled programs. Entries are keyed by host CPU type, which varies
           # across hosted runners, so the cache is not carried between jobs.
@@ -175,7 +179,6 @@ jobs:
 
       - name: Run slow CPU tests
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           PYTHONPATH: lib/zephyr/tests:lib/levanter/tests
         run: |
           status=0

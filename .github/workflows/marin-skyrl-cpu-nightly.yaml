@@ -28,6 +28,9 @@ jobs:
         run: uv sync --frozen --group dev --extra cpu --extra telemetry
       - name: Check learning, reversed rewards and async checkpoint resume
         env:
+          HF_HUB_OFFLINE: "1"
+          WANDB_MODE: disabled
+          WANDB_ERROR_REPORTING: "false"
           PYTHONPATH: ${{ github.workspace }}/vendor/skyrl/skyrl-train:${{ github.workspace }}/vendor/skyrl/skyrl-gym
           AWS_ACCESS_KEY_ID: ${{ secrets.CW_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CW_SECRET_ACCESS_KEY }}
