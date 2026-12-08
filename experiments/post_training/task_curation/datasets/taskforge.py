@@ -30,14 +30,14 @@ from taskcompendium.pipeline.models import (
 )
 from taskcompendium.runtime.resources import resource_bytes
 
+from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.environment_fidelity import missing_environment
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
+from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 CONVERTER_VERSION = "1"
-TASKS_FILE = "tasks.parquet"
-TASK_SPEC_COLUMN = "task_spec"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 TAGS = ("rlvr", "synthetic", "taskforge")
@@ -81,7 +81,8 @@ def reference_solution(task: TaskSpec) -> ControlSubmission | None:
     """The task's authored reference solution as its golden submission, or ``None`` without one.
 
     The solve script writes a file- or state-graded task's submission. A reply-graded task submits
-    its recorded answer, after its solve script runs when it has one.
+    its recorded answer, after its solve script runs when it has one; a verifyit grader receives the
+    recorded answer directly.
     """
     oracle = {resource.path: resource for resource in task.resources.oracle}
     answer = oracle.get(ORACLE_ANSWER_FILE)
@@ -113,7 +114,7 @@ def _release(
         config=CurationRecipe(
             name=name,
             version=CONVERTER_VERSION,
-            source=HfSource(repository, revision, (TASKS_FILE,), SourceFormat.PARQUET),
+            source=HfSource(repository, revision, (TASKS_FILENAME,), SourceFormat.PARQUET),
             convert=convert,
             intended_use=IntendedUse.TRAIN,
             controls=Controls(golden=reference_solution),
