@@ -24,31 +24,6 @@ from shellbox.machine import (
 
 DOCKER_IMAGE_PATTERN = r"^[^\s@]+@sha256:[0-9a-f]{64}$"
 
-# Inside container backends, `nproc`, `os.cpu_count()` and similar counts report the host's CPUs,
-# not the machine's CPU limit. Runtimes, test runners and build tools read these variables to size
-# their worker and thread pools.
-CPU_LIMIT_ENV_VARS = (
-    "OMP_NUM_THREADS",
-    "OMP_THREAD_LIMIT",
-    "OPENBLAS_NUM_THREADS",
-    "MKL_NUM_THREADS",
-    "NUMEXPR_NUM_THREADS",
-    "VECLIB_MAXIMUM_THREADS",
-    "BLIS_NUM_THREADS",
-    "PYTHON_CPU_COUNT",
-    "NUMBA_NUM_THREADS",
-    "LOKY_MAX_CPU_COUNT",
-    "POLARS_MAX_THREADS",
-    "PYTEST_XDIST_AUTO_NUM_WORKERS",
-    "DJANGO_TEST_PROCESSES",
-    "GOMAXPROCS",
-    "CARGO_BUILD_JOBS",
-    "RAYON_NUM_THREADS",
-    "RUST_TEST_THREADS",
-    "UV_THREADPOOL_SIZE",
-    "CMAKE_BUILD_PARALLEL_LEVEL",
-)
-
 
 def validate_workspace_path(path: str) -> PurePosixPath:
     """Require an absolute POSIX workspace path interpreted by the runtime."""
@@ -225,10 +200,7 @@ def machine_spec(
     required_capabilities: MachineCapability = MachineCapability.NONE,
     resources: Iterable[TaskResource] = (),
 ) -> MachineSpec:
-    """Bind the task requirements and deployment settings into one request.
-
-    A CPU limit sets each of ``CPU_LIMIT_ENV_VARS`` to the limit in the machine environment.
-    """
+    """Bind the task requirements and deployment settings into one request."""
     if requirements.docker_image is not None:
         source = RegistryImage(requirements.docker_image)
     elif requirements.docker_build is not None:
@@ -258,7 +230,4 @@ def machine_spec(
             startup_timeout=runtime.startup_timeout,
         )
     capabilities = required_capabilities | resource_capabilities(resources)
-    spec = apply_machine_requirements(requirements, replace(spec, capabilities=capabilities))
-    if spec.cpus is None:
-        return spec
-    return replace(spec, env={**dict.fromkeys(CPU_LIMIT_ENV_VARS, str(spec.cpus)), **spec.env})
+    return apply_machine_requirements(requirements, replace(spec, capabilities=capabilities))

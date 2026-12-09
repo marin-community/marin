@@ -41,10 +41,10 @@ from shellbox.backends.local.python_environment import (
     resolve_python_environment,
 )
 from shellbox.backends.local.transfers import unpack_local_archive
+from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpRequest, HttpResponse, serve_http
 from shellbox.machine import (
     Command,
-    CommandSemantics,
     DockerImage,
     ExitReason,
     GuestPathError,
@@ -57,7 +57,6 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
-from shellbox.requirements import MachineRequirements, MachineRuntimeSpec, machine_spec
 from shellbox.task import ContainerSpec, ReadinessProbe, ServiceEndpoint, TaskSpec, single_container_task
 from shellbox.transfer import download_files
 
@@ -228,26 +227,13 @@ def test_local_numeric_limits_allow_execution_without_delegation(undelegated_fac
     asyncio.run(check())
 
 
-def test_machine_spec_cpu_limit_sets_nproc_to_the_limit(undelegated_factory):
+def test_cpu_limited_machine_reports_the_limit_through_nproc(undelegated_factory):
     # The local backend leaves every host CPU visible, so `nproc` reports the limit only through the machine environment.
-    requirements = MachineRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, package_spec=PackageSpec())
-    runtime = MachineRuntimeSpec(
-        network=NetworkPolicy.DENY,
-        cpus=1,
-        memory_mb=None,
-        storage_mb=None,
-        gpus=0,
-        startup_timeout=None,
-        cleanup_timeout=None,
-    )
-
     async def check():
-        machine = await undelegated_factory.create(machine_spec(requirements, runtime))
-        try:
-            result = await machine.run(Command(("nproc",)))
-            assert (result.exit_code, result.stdout) == (0, b"1\n")
-        finally:
-            await machine.close()
+        async with ShellboxContext((undelegated_factory,)) as context:
+            async with context.allocate_machine(replace(SPEC, cpus=1)) as machine:
+                result = await machine.run(Command(("nproc",)))
+        assert (result.exit_code, result.stdout) == (0, b"1\n")
 
     asyncio.run(check())
 
