@@ -399,7 +399,9 @@ class PiHarness(Harness):
     def context_recovery(self) -> ContextRecovery:
         return self.harness.context_recovery
 
-    def tool_batch(self, task: TaskSpec, turn: ModelTurn, observations: tuple[dict[str, Any], ...]) -> ToolBatch | None:
+    def tool_batch(
+        self, _task: TaskSpec, turn: ModelTurn, observations: tuple[dict[str, Any], ...], /
+    ) -> ToolBatch | None:
         return chat_tool_batch(turn.message, observations, shell_arguments={"bash": "command"})
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:

@@ -47,6 +47,7 @@ def chat_tool_batch(
     try:
         action = assistant_message(message)
     except (TypeError, ValueError):
+        # A malformed message breaks the chain of confirmed tool batches.
         logger.debug("Tool stall check skipped a malformed assistant message")
         return None
     if not isinstance(action, AssistantToolCalls):

@@ -87,11 +87,12 @@ class ModelSession(Protocol):
     raises, so a harness that asks again in a loop does not stop other attempts.
     """
 
-    async def start(self, prompt: Prompt) -> ModelTurn:
+    async def start(self, prompt: Prompt, *, observations: tuple[dict[str, Any], ...] = ()) -> ModelTurn:
         """Start a new conversation with ``prompt`` and return the model's turn.
 
         A later ``start`` replaces the chat, for example after the harness makes its history shorter or
-        changes its tools. The rollout keeps the earlier conversations.
+        changes its tools. The rollout keeps the earlier conversations. A harness can supply
+        the last turn's observations when the new prompt includes them.
         """
         ...
 
@@ -148,7 +149,9 @@ class Harness(Protocol):
         """Run one attempt. Return when the task is done, and let ``RolloutEnded`` and ``LimitReached`` propagate."""
         ...
 
-    def tool_batch(self, task: TaskSpec, turn: ModelTurn, observations: tuple[dict[str, Any], ...]) -> ToolBatch | None:
+    def tool_batch(
+        self, task: TaskSpec, turn: ModelTurn, observations: tuple[dict[str, Any], ...], /
+    ) -> ToolBatch | None:
         """Recognize the actions and results of a completed tool turn."""
         return chat_tool_batch(
             turn.message,

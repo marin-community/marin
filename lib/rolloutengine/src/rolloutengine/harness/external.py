@@ -90,7 +90,8 @@ async def complete_agent_prompt(
     A prompt that extends the last turn exactly is a reply. Under ``ReplyMatch.NORMALIZED``, so is one whose
     messages match it after normalization, unless that turn was cut by its output limit. ``length_stop``
     decides whether a prompt that extends a cut turn exactly is a reply, which ends the attempt, or a new
-    conversation.
+    conversation. When recording restart observations, the normalized prefix identifies which messages
+    belong to the previous turn.
     """
     if last is not None:
         previous, turn = last
@@ -116,7 +117,7 @@ async def complete_agent_prompt(
                 prompt.messages[len(history) :], token_ids=prompt.token_ids, options=prompt.options
             )
         if record_restart_observations and len(prompt.messages) > len(history) and _messages_equal(prefix, history):
-            session.record(observations=prompt.messages[len(history) :])
+            return await session.start(prompt, observations=prompt.messages[len(history) :])
     return await session.start(prompt)
 
 

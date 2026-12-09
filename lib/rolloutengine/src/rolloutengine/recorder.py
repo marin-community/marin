@@ -249,19 +249,20 @@ class _Recorder:
             return conversation.record(self._incomplete())
         return next((record for record in reversed(self.earlier) if record.steps), None)
 
-    async def start(self, prompt: Prompt) -> ModelTurn:
+    async def start(self, prompt: Prompt, *, observations: tuple[dict[str, Any], ...] = ()) -> ModelTurn:
         await self._enter()
         current = self.conversation
+        previous_observations = observations or self.step_observations
         if current is not None and (
             self.budget_reached or (self.limits.max_turns is not None and self.turns >= self.limits.max_turns)
         ):
             # The turn and token limits end the attempt before a new conversation. A length stop does not.
-            self._stop_at_limit(self.step_observations, None)
-        tool_batch = self._check_stall(self.step_observations, None)
+            self._stop_at_limit(previous_observations, None)
+        tool_batch = self._check_stall(previous_observations, None)
         if current is None:
             self.begin_turn_budget()
         conversation = _Conversation(prompt, self.mode)
-        request = _Request(self.step_observations, None, conversation, self._waited(), tool_batch)
+        request = _Request(previous_observations, None, conversation, self._waited(), tool_batch)
         return await self._send(request, conversation.request((), prompt.token_ids))
 
     def begin_turn_budget(self) -> None:

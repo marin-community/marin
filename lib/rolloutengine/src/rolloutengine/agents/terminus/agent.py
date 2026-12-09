@@ -960,6 +960,19 @@ so ask everything you need to know."""
 
         return self._limit_output_length(await session.get_incremental_output()), commands
 
+    def _record_terminal_batch(self, commands: list[Command], observation: str) -> None:
+        if not commands or self._record_tool_batch is None:
+            return
+        self._record_tool_batch(
+            ToolBatch(
+                actions=tuple(
+                    ("keystrokes", json.dumps((command.keystrokes, command.duration_sec))) for command in commands
+                ),
+                observations=(observation,),
+                wait_only=all(is_wait_command(command.keystrokes) for command in commands),
+            )
+        )
+
     async def _run_agent_loop(self, initial_prompt: str, chat: Chat, original_instruction: str) -> None:
         prompt = initial_prompt
 
@@ -1018,17 +1031,7 @@ so ask everything you need to know."""
                     )
                 else:
                     observation = self._limit_output_length(terminal_output)
-                if commands and self._record_tool_batch is not None:
-                    self._record_tool_batch(
-                        ToolBatch(
-                            actions=tuple(
-                                ("keystrokes", json.dumps((command.keystrokes, command.duration_sec)))
-                                for command in commands
-                            ),
-                            observations=(observation,),
-                            wait_only=all(is_wait_command(command.keystrokes) for command in commands),
-                        )
-                    )
+                self._record_terminal_batch(commands, observation)
 
             if is_task_complete and was_pending_completion:
                 # Task is confirmed complete (this is the second time task_complete was True)

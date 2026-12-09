@@ -292,7 +292,7 @@ async def replay_rollout(
     *,
     limits: RolloutLimits | None = None,
 ) -> Rollout:
-    """Run a harness on one user instruction, with ``model`` serving its chat model, and no turn limit.
+    """Run a harness on one user instruction with ``model`` as its chat endpoint.
 
     ``harness`` builds the harness from the endpoint's client, for a harness that also calls the server directly.
     """
