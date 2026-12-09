@@ -20,6 +20,7 @@ Usage: python -m scratch_bpb.analyze <tables dir> <plots dir> [--resamples 2000]
 
 import argparse
 import itertools
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,18 +33,79 @@ import pandas as pd
 
 INK, MUTED, GRID = "#1f1f1e", "#6b6a64", "#e4e3de"
 BLUE, ORANGE, GREEN = "#2a78d6", "#eb6834", "#1baf7a"
-MIX25_BASE = {"d512": 1.00161e19, "d768": 5.48053e19, "d1024": 2.73590e20, "d1536": 1.83131e21}
-LCE, SFT = 1.34, 1.3577
-MOCHI_LOGGED = 2.79981e24
-FLOPS = {
-    **{f"mix25_sft_{r}": f * SFT for r, f in MIX25_BASE.items()},
-    **{f"mix25_lce_{r}": f * LCE for r, f in MIX25_BASE.items()},
-    "mochi_sft": MOCHI_LOGGED * SFT / LCE,
-    "mochi_base": MOCHI_LOGGED,
-    "snowflake_sft_d512": 1.5639e20 * (1 + 7.55e9 / 105_825_435_648),
-    "snowflake_sft_d768": 8.7136e20 * (1 + 7.55e9 / 308_518_322_176),
-    "snowball_sft": 1.650e23 * (1 + 10.51e9 / 9.93e12),
+PURPLE = "#8a5cd6"
+RUNGS = ("d512", "d768", "d1024", "d1536")
+# exact_flops.csv: one row per training phase, from each run's logged FLOPs counter or the repo's ``_compute_flops``
+# on its recorded config (sources are in the file). A model's training FLOPs are the cumulative value after the named
+# phase of its lineage.
+FLOPS_PHASE = {
+    **{f"mix25_base_{r}": (f"mix25-{r}", "base") for r in RUNGS},
+    **{f"mix25_lce_{r}": (f"mix25-{r}", "lce65k") for r in RUNGS},
+    **{f"mix25_sft_{r}": (f"mix25-{r}", "sft") for r in RUNGS},
+    "mochi_base": ("mochi-base", "LCE 65K"),
+    "mochi_sft": ("mochi-sft", "SFT"),
+    "snowflake_sft_d512": ("snowflake-d512", "SFT"),
+    "snowflake_sft_d768": ("snowflake-d768", "SFT"),
+    "snowball_sft": ("snowball-sft-10.05", "SFT"),
 }
+
+
+def exact_flops() -> pd.DataFrame:
+    return pd.read_csv(Path(__file__).with_name("exact_flops.csv"))
+
+
+def cumulative_flops() -> dict[str, float]:
+    table = exact_flops().set_index(["model", "phase"]).cumulative_flops
+    return {label: float(table[key]) for label, key in FLOPS_PHASE.items()}
+
+
+FLOPS = cumulative_flops()
+ARM_COLORS = {"control": INK, "pivot50": "#c2408f"}
+SFT_TOKENS_PER_UPDATE = {"m25": 64 * 65536, "sf": 4 * 262144}
+SFT_UPDATES = {"m25": 56, "sf": 228}
+
+
+def ablation_flops() -> dict[tuple[str, str], float]:
+    """Cumulative FLOPs of the marin#12857 ablation arms: the starting checkpoint plus the short SFT phase.
+
+    The SFT phase is priced at the per-token rate of the same rung's full SFT phase (same context and
+    architecture). The Snowflake d1024 rung has no full SFT run to take a rate from, so it has no entry.
+    """
+    table = exact_flops().set_index(["model", "phase"])
+    out = {}
+    for ladder, model, start, sft, widths in (
+        ("m25", "mix25-d{w}", "lce65k", "sft", (512, 768, 1024, 1536)),
+        ("sf", "snowflake-d{w}", "LCE 262K", "SFT", (512, 768)),
+    ):
+        for width in widths:
+            name = model.format(w=width)
+            phase = table.loc[(name, sft)]
+            per_token = phase.phase_flops / phase.tokens
+            tokens = SFT_UPDATES[ladder] * SFT_TOKENS_PER_UPDATE[ladder]
+            out[ladder, f"d{width}"] = float(table.loc[(name, start)].cumulative_flops + per_token * tokens)
+    return out
+
+
+def ablation_points(tables: Path) -> pd.DataFrame:
+    flops = ablation_flops()
+    rows = []
+    for label, frame in load(tables, wanted=None).items():
+        if not label.startswith("abl_"):
+            continue
+        _, ladder, width, arm, seed = label.split("_")
+        rows.append(
+            {
+                "ladder": ladder,
+                "width": width,
+                "arm": arm,
+                "seed": seed,
+                "bpb": frame.bits_args.sum() / frame.bytes_args.sum(),
+                "flops": flops.get((ladder, width), np.nan),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 # Harness README, "Released Model Ladders": non-embedding parameters -> dev AgenticBPB. One epoch of the 64.65B-token
 # mix; the FLOPs axis position is the 6 * parameters * tokens approximation.
 REFERENCE_TOKENS = 64.65e9
@@ -72,16 +134,19 @@ class Ladder:
 
 
 LADDERS = [
-    Ladder("Mix25 SFT", [f"mix25_sft_{r}" for r in MIX25_BASE], "mochi_sft", "Mochi-SFT", BLUE, "o"),
+    Ladder("Mix25 SFT", [f"mix25_sft_{r}" for r in RUNGS], "mochi_sft", "Mochi-SFT", BLUE, "o"),
     Ladder("Snowflake SFT", ["snowflake_sft_d512", "snowflake_sft_d768"], "snowball_sft", "Snowball SFT", ORANGE, "s"),
-    Ladder("Mix25 LCE", [f"mix25_lce_{r}" for r in MIX25_BASE], "mochi_base", "Mochi base", GREEN, "^"),
+    Ladder("Mix25 LCE", [f"mix25_lce_{r}" for r in RUNGS], "mochi_base", "Mochi base", GREEN, "^"),
+    # 4K-context models: scored in 4,095-token windows, so their BPB also carries the shorter context.
+    Ladder("Mix25 base (4K windows)", [f"mix25_base_{r}" for r in RUNGS], "", "", PURPLE, "v"),
 ]
 
 
-def load(tables: Path) -> dict[str, pd.DataFrame]:
+def load(tables: Path, wanted: Collection[str] | None = FLOPS) -> dict[str, pd.DataFrame]:
+    """Per-session bits and bytes of each scored model; ``wanted`` limits the labels (None reads all)."""
     models = {}
     for path in sorted((tables / "sessions").glob("*.csv")):
-        if path.stem not in FLOPS:
+        if wanted is not None and path.stem not in wanted:
             continue
         frame = pd.read_csv(path).set_index("session").sort_index()
         frame["bits_reply"] = frame.bits_output - frame.bits_tool_call
@@ -144,6 +209,7 @@ def forecasts(samples: dict[str, np.ndarray], rungs: list[str], target: str) -> 
             {
                 "form": form,
                 "fit_rungs": len(rungs),
+                "fit_points": "; ".join(f"{r} {FLOPS[r]:.4g} {samples[r][0]:.4f}" for r in rungs),
                 "target": target,
                 "observed": observed[0],
                 "forecast": predicted[0],
@@ -164,8 +230,33 @@ def style(ax) -> None:
     ax.tick_params(colors=MUTED, labelsize=8)
 
 
-def plot_flops(samples: dict[str, np.ndarray], forecast_rows: pd.DataFrame, out: Path) -> None:
-    fig, ax = plt.subplots(figsize=(10, 6.2))
+def plot_ablation_dots(ax, ablation: pd.DataFrame) -> None:
+    """Each ablation run's BPB relative to its size's control seed mean, one column per size."""
+    groups = list(ablation.groupby(["ladder", "width"], sort=False).groups)
+    groups.sort(key=lambda g: (g[0] != "m25", int(g[1][1:])))
+    for i, (ladder, width) in enumerate(groups):
+        runs = ablation[(ablation.ladder == ladder) & (ablation.width == width)]
+        center = runs[runs.arm == "control"].bpb.mean()
+        for arm, color in ARM_COLORS.items():
+            ys = 100 * (runs[runs.arm == arm].bpb / center - 1)
+            offset = -0.15 if arm == "control" else 0.15
+            ax.plot([i + offset] * len(ys), ys, "x", color=color, ms=6, mew=1.4, label=arm if i == 0 else None)
+    ax.axhline(0, color=MUTED, lw=0.8)
+    names = {"m25": "Mix25", "sf": "Snowfl."}
+    ax.set_xticks(range(len(groups)), [f"{names[g[0]]}\n{g[1]}" for g in groups], fontsize=7)
+    ax.set_ylabel("BPB relative to control seed mean (%)", color=INK)
+    ax.set_title("SFT ablation runs, 3 seeds per arm", fontsize=10, loc="left", color=INK)
+    style(ax)
+    ax.legend(frameon=False, fontsize=8)
+
+
+def plot_flops(samples: dict[str, np.ndarray], forecast_rows: pd.DataFrame, ablation: pd.DataFrame, out: Path) -> None:
+    fig, (ax, dots) = plt.subplots(1, 2, figsize=(15, 6.4), width_ratios=[2.6, 1])
+    plot_ablation_dots(dots, ablation)
+    placed = ablation.dropna(subset="flops")
+    for arm, color in ARM_COLORS.items():
+        runs = placed[placed.arm == arm]
+        ax.plot(runs.flops, runs.bpb, "x", color=color, ms=6, mew=1.3, zorder=5, label=f"SFT ablation: {arm}")
     for (name, points), ls in zip(REFERENCE.items(), ("--", ":"), strict=True):
         xs = [6 * n * REFERENCE_TOKENS for n in points]
         ax.plot(
@@ -175,7 +266,7 @@ def plot_flops(samples: dict[str, np.ndarray], forecast_rows: pd.DataFrame, out:
         present = [r for r in ladder.rungs if r in samples]
         if not present:
             continue
-        held_out = ladder.rungs[-1] if ladder.name == "Mix25 SFT" else None
+        held_out = ladder.rungs[-1] if len(ladder.rungs) == 4 else None
         xs = [FLOPS[r] for r in present]
         ys = [samples[r][0] for r in present]
         ax.plot(xs, ys, "-", color=ladder.color, lw=1.5, alpha=0.5)
@@ -217,7 +308,7 @@ def plot_flops(samples: dict[str, np.ndarray], forecast_rows: pd.DataFrame, out:
     ax.set_yticks([0.05, 0.075, 0.1, 0.15, 0.2, 0.25])
     ax.get_yaxis().set_major_formatter(mpl.ticker.FormatStrFormatter("%.3g"))
     ax.minorticks_off()
-    ax.set_xlabel("training FLOPs", color=INK)
+    ax.set_xlabel("cumulative training FLOPs (exact, all phases)", color=INK)
     ax.set_ylabel("dev AgenticBPB (bits per byte of tool-call arguments, lower is better)", color=INK)
     ax.set_title(
         "AgenticBPB against training compute; 95% session-bootstrap intervals", fontsize=11, loc="left", color=INK
@@ -361,7 +452,7 @@ def main() -> None:
     for ladder in LADDERS:
         present = [r for r in ladder.rungs if r in models]
         for metric in ("bpb_tool_args", "args_novel", "args_copy", "dev_bpb"):
-            if ladder.name == "Mix25 SFT" and len(present) == 4:
+            if len(present) == 4:
                 rows += [
                     {"ladder": ladder.name, "metric": metric, **row}
                     for row in forecasts(samples[metric], present[:3], present[3])
@@ -398,7 +489,9 @@ def main() -> None:
     table.to_csv(args.tables / "table_copy.csv", index=False)
 
     args.plots.mkdir(parents=True, exist_ok=True)
-    plot_flops(samples["bpb_tool_args"], forecast_table, args.plots / "agentic_bpb_vs_flops.png")
+    plot_flops(
+        samples["bpb_tool_args"], forecast_table, ablation_points(args.tables), args.plots / "agentic_bpb_vs_flops.png"
+    )
     plot_copy(models, draws, args.plots / "agentic_bpb_copy_vs_novel.png")
     print(f"\nplots in {args.plots}")
 

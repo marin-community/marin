@@ -90,9 +90,13 @@ async def prompt_logprobs(client: httpx.AsyncClient, url: str, model: str, ids: 
         delay = min(delay * 2, 120.0)
 
 
-async def window_logprobs(client: httpx.AsyncClient, url: str, model: str, ids: list[int]) -> np.ndarray:
-    """Logprob of each token of ``ids`` given its prefix (NaN for the first), for windows up to MAX_WINDOW tokens."""
-    if len(ids) < MAX_WINDOW:
+async def window_logprobs(client: httpx.AsyncClient, url: str, model: str, ids: list[int], limit: int) -> np.ndarray:
+    """Logprob of each token of ``ids`` given its prefix (NaN for the first).
+
+    ``limit`` is the served context length: a window that fills it is sent without its last token, whose logprob is
+    read from the generated position.
+    """
+    if len(ids) < limit:
         return token_logprobs(await prompt_logprobs(client, url, model, ids), ids)
     choice = await prompt_logprobs(client, url, model, ids[:-1], top=VOCAB_SIZE)
     last = choice["logprobs"]["top_logprobs"][0][f"token_id:{ids[-1]}"]
@@ -235,7 +239,7 @@ async def score(args: argparse.Namespace) -> None:
                 w = queue.get_nowait()
                 ids = [int(t) for t in labelled[w.session].ids[w.lo : w.hi]]
                 prompt = [spans.BOS_ID, *ids] if w.prepend else ids
-                logprobs = await window_logprobs(client, url, model, prompt)
+                logprobs = await window_logprobs(client, url, model, prompt, args.served_context or window + 1)
                 offset = 1 if w.prepend else 0
                 start = max(w.scored_from, w.lo + 1 - offset)  # an un-prefixed first token has no prediction
                 pending[w.session][start : w.hi] = -logprobs[start - w.lo + offset :] / LN2
@@ -300,6 +304,12 @@ def main() -> None:
     parser.add_argument("--sessions", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--context", type=int, required=True, help="the model's context length in tokens")
+    parser.add_argument(
+        "--served-context",
+        type=int,
+        default=0,
+        help="the server's max-model-len when it exceeds the window (every window then fits in one prompt)",
+    )
     parser.add_argument("--tag", default="")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--concurrency", type=int, default=2, help="concurrent windows per server URL")

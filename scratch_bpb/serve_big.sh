@@ -40,5 +40,14 @@ snowball)
   done
   wait
   ;;
-*) echo "usage: serve_big.sh mochi-sft|mochi-base|snowball [replicas]"; exit 1 ;;
+grug67)
+  # A 67B-A2B export (Snowball lineage) on one H100x4, TP1/DP4/EP4: serve_big.sh grug67 <job name> <model dir>
+  uv run marin-serve iris "$3" "${common[@]}" --gpu H100x4 --target-cluster "${BPB_CLUSTER:-cw-rno2a}" \
+    --data-parallel-size 4 --max-num-batched-tokens 4096 --memory 256g --disk 300g --cpu 32 \
+    --name "$2" --endpoint-name "/serve/$2" \
+    '--vllm-arg=--tokenizer=marin-community/marin-tokenizer-tools' \
+    '--vllm-arg=--tokenizer-revision=3f6879acdaf3dae7874b2d48c7d11b9d8c6faf09' \
+    "--vllm-arg=--max-num-seqs=16" "${@:4}" 2>&1 | grep -E "^  job|Error|error"
+  ;;
+*) echo "usage: serve_big.sh mochi-sft|mochi-base|snowball [replicas] | grug67 <job name> <model dir>"; exit 1 ;;
 esac
