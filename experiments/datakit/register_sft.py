@@ -7,7 +7,6 @@ import argparse
 from functools import partial
 
 from finestore.sft import (
-    SFT_NGRAM_LENGTH,
     DatasetVariantInput,
     SftEvalFamily,
     SftEvidenceReference,
@@ -15,9 +14,14 @@ from finestore.sft import (
     SftRecord,
     SftStage,
 )
-from marin.datakit.decon import build_eval_bloom_step, decon_step
+from marin.datakit.decon import (
+    ScoreWorkers,
+    decon_keys_step,
+    decon_mark_step,
+    decon_scan_step,
+    decon_score_step,
+)
 from marin.datakit.sft_registration import (
-    SFT_MIN_MATCHED_FEATURES,
     TRAINING_MANIFEST_FILENAME,
     PreparedSftData,
     SftEvalRequirement,
@@ -34,7 +38,20 @@ from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
+from experiments.datakit.decontam.config import (
+    CPU_SCORE_WORKERS,
+    CUTOFF,
+    FLAGGED_SAMPLE_SIZE,
+    GPU_SCORE_WORKERS,
+    REFERENCE_SEED,
+    REFERENCE_SHARDS_PER_SOURCE,
+    decon_models,
+)
+from experiments.datakit.decontam.items import prepared_items_step
 from experiments.datakit.decontam.required_binding import required_eval_binding
+from experiments.datakit.reference_pipeline import DEFAULT_SCALE, require_prebuilt_inputs
+
+_SCORE_WORKERS = {"gpu": GPU_SCORE_WORKERS, "cpu": CPU_SCORE_WORKERS}
 
 
 class SftRegistrationRequest(SftRecord):
@@ -120,7 +137,12 @@ def _register(
     return qualify_sft_variant(plan, prefix_join(output_path, "receipt.json"))
 
 
-def registration_step(request: SftRegistrationRequest, *, output_prefix: str | None = None) -> StepSpec:
+def registration_step(
+    request: SftRegistrationRequest,
+    *,
+    output_prefix: str | None = None,
+    score_workers: ScoreWorkers = GPU_SCORE_WORKERS,
+) -> StepSpec:
     source = all_sft_sources()[request.registry_source]
     stages = {
         SftStage.DOWNLOAD: registered_download(source, request.repository, request.revision),
@@ -128,24 +150,54 @@ def registration_step(request: SftRegistrationRequest, *, output_prefix: str | N
         SftStage.RENDER: source.rendered,
         SftStage.NORMALIZE: source.normalized,
     }
-    binding = required_eval_binding()
-    bloom = build_eval_bloom_step(
-        name="datakit/sft-eval-bloom",
-        eval_data_sources=[binding.root],
-        ngram_length=SFT_NGRAM_LENGTH,
-        min_matched_features=SFT_MIN_MATCHED_FEATURES,
-        **binding.bloom_options(),
+    worker_resources = DEFAULT_SCALE.pool.worker
+    max_workers = DEFAULT_SCALE.pool.n_workers
+    items = prepared_items_step()
+    keys = decon_keys_step(
+        name=f"datakit/sft-decontam-keys/{request.registry_source}",
+        items=items,
+        sources={request.registry_source: source.normalized},
+        shards_per_source=REFERENCE_SHARDS_PER_SOURCE,
+        seed=REFERENCE_SEED,
+        worker_resources=worker_resources,
+        max_workers=max_workers,
         output_path_prefix=output_prefix,
     )
-    marks = decon_step(
+    scan = decon_scan_step(
+        name=f"datakit/sft-decontam-scan/{request.registry_source}",
+        normalized=source.normalized,
+        keys=keys,
+        worker_resources=worker_resources,
+        max_workers=max_workers,
+        output_path_prefix=output_prefix,
+    )
+    scores = decon_score_step(
+        name=f"datakit/sft-decontam-score/{request.registry_source}",
+        scan=scan,
+        keys=keys,
+        scorer=decon_models(),
+        score_workers=score_workers,
+        output_path_prefix=output_prefix,
+    )
+    marks = decon_mark_step(
         name=f"datakit/sft-decontamination/{request.registry_source}",
         normalized=source.normalized,
-        prebuilt_bloom=bloom,
-        ngram_length=SFT_NGRAM_LENGTH,
-        min_matched_features=SFT_MIN_MATCHED_FEATURES,
+        scores=scores,
+        cutoff=CUTOFF,
+        flagged_sample_size=FLAGGED_SAMPLE_SIZE,
+        worker_resources=worker_resources,
+        max_workers=max_workers,
         output_path_prefix=output_prefix,
     )
-    stages.update({SftStage.EVAL_BLOOM: bloom, SftStage.DECONTAM: marks})
+    stages.update(
+        {
+            SftStage.EVAL_ITEMS: items,
+            SftStage.DECON_KEYS: keys,
+            SftStage.DECON_SCAN: scan,
+            SftStage.DECON_SCORE: scores,
+            SftStage.DECONTAM: marks,
+        }
+    )
     preparation = SftPreparationInput(
         source_id=request.source_id,
         variant_id=request.variant_id,
@@ -184,12 +236,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--request", required=True, help="Source identity and pinned tokenizer/template JSON")
     parser.add_argument("--output-prefix")
+    parser.add_argument("--score-workers", choices=tuple(_SCORE_WORKERS), default="gpu")
     parser.add_argument("--run", action="store_true")
     args = parser.parse_args()
     request = SftRegistrationRequest.model_validate_json(StoragePath(args.request).read_bytes())
-    step = registration_step(request, output_prefix=args.output_prefix)
+    step = registration_step(request, output_prefix=args.output_prefix, score_workers=_SCORE_WORKERS[args.score_workers])
     print(step.output_path)
     if args.run:
+        require_prebuilt_inputs([prepared_items_step()])
         StepRunner().run([step], max_concurrent=1)
 
 

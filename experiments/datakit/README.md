@@ -322,18 +322,20 @@ uv run fsutil ls s3://marin-us-east-02a/marin/datakit/
 ## SFT registration receipt
 
 Chat sources use the [chat registration workflow](../../docs/tutorials/add-chat-dataset.md)
-and `marin.datakit.sft_sources.all_sft_sources`. Prepare the required eval corpus
-first. The final SFT workflow builds a thirteen-word Bloom from the same required
-Artificial Analysis, lm-eval, Uncheatable and Atlas-reference binding used by
-Datakit preparation. It then builds full-source decontamination marks, removes
-contaminated conversations and exact token-and-mask duplicates, and writes the
-prepared training Parquet. SFT, the PT pipeline, and RL curation all use
-13-word n-grams.
+and `marin.datakit.sft_sources.all_sft_sources`. Prepare the required eval corpus,
+the eval item table (`python -m experiments.datakit.decontam.items`), and the
+decontamination models first. The final SFT workflow runs the two-stage key-scan
+and encoder-scorer decontamination against the same required Artificial Analysis,
+lm-eval, Uncheatable and Atlas-reference item table used by Datakit preparation.
+It then removes contaminated conversations and exact token-and-mask duplicates,
+and writes the prepared training Parquet.
 
 ```bash
 uv run python -m experiments.datakit.register_sft --request registration-request.json
 uv run python -m experiments.datakit.register_sft --request registration-request.json --run
 ```
+
+Pass `--score-workers cpu` on clusters without GPUs.
 
 `SftRegistrationRequest` names the registered source and the exact source ID,
 variant ID, repository and revision. It pins the tokenizer-file manifest and
@@ -360,16 +362,16 @@ variant's observed content, prepared output, all completed stages, file
 manifests and decontamination policy. `training_tokens` and `supervised_tokens`
 count only the retained training population.
 
-`decontaminated_against` records `eval_corpus_version`, `ngram_length`,
-`min_matched_features`, `eval_bloom_uri`, and the benchmark names in `aa`,
-`lm_eval`, `uncheatable`, and `atlas_references`. The lm-eval list includes
-every leaf task in the verified manifest. `matched_evals` counts contaminated
-conversations once per matching benchmark using the Bloom hash index. One
-conversation can match several benchmarks. A Bloom hit without a matching
-index entry can contribute to `dropped_rows` without benchmark attribution.
-Registration checks coverage against the Bloom configuration and the pinned
-manifests. `eval_manifests` and `eval_policy_sha256` retain the SHA-256 evidence
-for the manifests and matching policy.
+`decontaminated_against` records `eval_corpus_version`, `items_version`,
+`key_width`, `scorer_version`, `cutoff`, `eval_keys_uri`, and the benchmark
+names in `aa`, `lm_eval`, `uncheatable`, and `atlas_references`. The lm-eval
+list includes every required leaf task covered by the item table. `matched_evals`
+counts contaminated conversations once per matching benchmark by mapping each
+row's `matched_items` through the key locator table. One conversation can match
+several benchmarks. Registration checks coverage against the prepared item table,
+the keys/scan/score/mark stage lineage, and the pinned manifests. `eval_manifests`
+and `eval_policy_sha256` retain the SHA-256 evidence for the manifests and
+matching policy.
 
 The receipt has `status` `clean` when there are zero contaminated drops and
 `remediated` when registration removed contaminated conversations. The sum

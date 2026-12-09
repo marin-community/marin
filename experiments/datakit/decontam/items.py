@@ -46,9 +46,10 @@ from typing import Any, NamedTuple, Protocol
 
 import pyarrow as pa
 from fray.types import ResourceConfig
-from marin.datakit.decon import ITEM_SCHEMA
+from marin.datakit.decon import ITEM_SCHEMA, ITEMS_SUBDIR
 from marin.datakit.decon_keys import WINDOW, text_stream
 from marin.datakit.decon_tables import read_table, write_table
+from marin.datakit.eval_manifests import CorpusGate
 from marin.datakit.source_key import DatakitArtifactPath
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
@@ -59,42 +60,24 @@ from rigging.log_setup import configure_logging
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset, ShardInfo
 
-from experiments.datakit.decontam.eval_manifests import (
-    BestEffortEvalSuite,
-    CorpusGate,
-    RequiredEvalManifest,
-    RequiredEvalSuite,
-)
 from experiments.datakit.decontam.lmh_loader import (
     flatten_task_dict,
     materialize_first_nonempty_split,
     patch_hf_dataset_loading,
 )
-from experiments.datakit.decontam.pinned_references import (
-    COVERAGE_MANIFEST,
-    COVERAGE_RELATIVE,
-    COVERAGE_VERSION,
-    reference_catalog,
-    reference_sources_sha256,
-)
+from experiments.datakit.decontam.pinned_references import COVERAGE_VERSION
 from experiments.datakit.decontam.prepare_eval_corpus import (
     _PASSAGE_FIELDS,
-    AA_BENCHMARK_NAMES,
     AA_EVALS,
-    AA_MANIFEST_RELATIVE,
     EVAL_CORPUS_VERSION,
-    EVALS_RELATIVE,
-    LMH_MANIFEST_RELATIVE,
-    UNCHEATABLE_BENCHMARK_NAMES,
-    UNCHEATABLE_MANIFEST_RELATIVE,
     UNCHEATABLE_RECORDS,
     AARecordType,
     _aa_records,
     _iter_aa_rows,
     _row_identifier,
     _uncheatable_records,
-    required_lmh_tasks,
 )
+from experiments.datakit.decontam.required_binding import required_eval_binding
 
 logger = logging.getLogger(__name__)
 
@@ -517,7 +500,7 @@ def _make_part(lmh_manifest_path: str, coverage_manifest_path: str, output_path:
                 for result in source:
                     if result.rows:
                         table = pa.Table.from_pylist(result.rows, schema=ITEM_SCHEMA)
-                        write_table(table, prefix_join(output_path, f"items/{result.name}.parquet"))
+                        write_table(table, prefix_join(output_path, f"{ITEMS_SUBDIR}/{result.name}.parquet"))
                     counts = summary(result.rows) if result.rows else {"items": 0}
                     report[result.name] = {"error": result.error, **counts}
                     logger.info("%s: %d items %s", result.name, counts["items"], result.error)
@@ -576,41 +559,10 @@ def build_items(
     merged = {name: {**entry, "expected_records": expected.get(name)} for name, entry in report.items()}
     StoragePath(report_path).write_text(json.dumps(merged, indent=1))
     return ItemTable(
-        items_dir=prefix_join(output_path, "items"),
+        items_dir=prefix_join(output_path, ITEMS_SUBDIR),
         report_path=report_path,
         counters={"evals": len(report), "items": sum(entry["items"] for entry in report.values())},
     )
-
-
-def required_gate() -> CorpusGate:
-    """The sealed corpora under the current storage prefix that the item table must cover."""
-    eval_root = prefix_join(marin_prefix(), EVALS_RELATIVE)
-    return CorpusGate(
-        corpus_version=EVAL_CORPUS_VERSION,
-        required_suites=(
-            RequiredEvalSuite(prefix_join(eval_root, AA_MANIFEST_RELATIVE), AA_BENCHMARK_NAMES),
-            RequiredEvalSuite(prefix_join(eval_root, UNCHEATABLE_MANIFEST_RELATIVE), UNCHEATABLE_BENCHMARK_NAMES),
-        ),
-        required_manifests=(
-            RequiredEvalManifest(
-                path=coverage_manifest_path(),
-                version=COVERAGE_VERSION,
-                names=tuple(source.name for source in reference_catalog()),
-                source_catalog_sha256=reference_sources_sha256(reference_catalog()),
-            ),
-        ),
-        best_effort_suite=BestEffortEvalSuite(
-            prefix_join(eval_root, LMH_MANIFEST_RELATIVE), EVAL_CORPUS_VERSION, required_lmh_tasks()
-        ),
-    )
-
-
-def coverage_manifest_path() -> str:
-    """The Atlas supplement's manifest. GCS reads go through ``mirror://``, which fetches a release the region
-    lacks from a Marin bucket that has it; CoreWeave reads the shared prefix."""
-    prefix = marin_prefix()
-    root = "mirror://" if prefix.startswith("gs://") else prefix
-    return prefix_join(prefix_join(root, COVERAGE_RELATIVE), COVERAGE_MANIFEST)
 
 
 def prepared_items_step() -> StepSpec:
@@ -625,13 +577,13 @@ def prepared_items_step() -> StepSpec:
 def main() -> None:
     configure_logging(logging.INFO)
     registered = prepared_items_step()
-    lmh_manifest = prefix_join(prefix_join(marin_prefix(), EVALS_RELATIVE), LMH_MANIFEST_RELATIVE)
+    binding = required_eval_binding()
     build = dataclasses.replace(
         registered,
         fn=lambda output_path: build_items(
-            gate=required_gate(),
-            lmh_manifest_path=lmh_manifest,
-            coverage_manifest_path=coverage_manifest_path(),
+            gate=binding.corpus_gate(),
+            lmh_manifest_path=binding.lmh.manifest_path,
+            coverage_manifest_path=binding.atlas.path,
             output_path=output_path,
             parts=ITEM_PARTS,
             worker_resources=PART_RESOURCES,

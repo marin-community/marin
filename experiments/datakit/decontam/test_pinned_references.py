@@ -17,11 +17,11 @@ from fray.local_backend import LocalClient
 from fray.types import ResourceConfig
 from marin.datakit.decon import ITEM_SCHEMA, build_keys
 from marin.datakit.decon_keys import KeyTable, record_pairs
+from marin.datakit.eval_manifests import validate_required_manifest
 from rigging.filesystem import mirror
 from rigging.filesystem.storage_path import prefix_join
 
 from experiments.datakit.decontam import pinned_references
-from experiments.datakit.decontam.eval_manifests import validate_required_manifest
 from experiments.datakit.decontam.items import coverage_rows, item_row
 from experiments.datakit.decontam.pinned_references import (
     ReferenceFile,

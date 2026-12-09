@@ -82,6 +82,7 @@ DECON_ATTRIBUTES_VERSION = 6
 KEYS_VERSION = 1
 # Bump when the scan's pairs change (key matching, readings, excerpts).
 SCAN_VERSION = 1
+ITEMS_SUBDIR = "items"
 KEYS_FILENAME = "keys.parquet"
 LOCATORS_FILENAME = "locators.parquet"
 _WINDOWS_FILENAME = "windows.npz"
@@ -718,7 +719,7 @@ def decon_keys_step(
     def run(output_path: str) -> DeconKeys:
         directories = [read_artifact(step.output_path, NormalizedData).main_output_dir for step in source_steps]
         return build_keys(
-            items_dir=prefix_join(items.output_path, "items"),
+            items_dir=prefix_join(items.output_path, ITEMS_SUBDIR),
             reference_shards=reference_shards(directories, shards_per_source, seed),
             output_path=output_path,
             width=width,

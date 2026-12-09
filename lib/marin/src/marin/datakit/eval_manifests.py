@@ -36,8 +36,8 @@ class BestEffortEvalSuite:
     """A sealed eval manifest that lists the artifacts that loaded.
 
     The item table loads the manifest's required tasks through lm-eval; the
-    artifacts it lists are validated against their hashes and must be below the
-    manifest directory.
+    artifacts it lists are validated against their record counts and must be
+    below the manifest directory.
 
     Args:
         manifest_path: Manifest that lists the suite's artifacts.
@@ -70,15 +70,17 @@ def validate_required_manifest(
     *,
     text_field: str = "text",
     expected_source_catalog_sha256: str | None = None,
+    manifest: object | None = None,
 ) -> None:
     """Validate a sealed required suite: the manifest is complete, required and of
     the expected version and source pins, it names exactly *expected_names*, and every artifact matches its
     record count and checksum."""
-    manifest_storage = StoragePath(manifest_path)
-    if not manifest_storage.exists():
-        raise ValueError(f"required eval manifest does not exist: {manifest_path}")
-    with manifest_storage.open("r") as source:
-        manifest = json.load(source)
+    if manifest is None:
+        manifest_storage = StoragePath(manifest_path)
+        if not manifest_storage.exists():
+            raise ValueError(f"required eval manifest does not exist: {manifest_path}")
+        with manifest_storage.open("r") as source:
+            manifest = json.load(source)
     if not isinstance(manifest, Mapping):
         raise ValueError(f"required eval manifest must be an object: {manifest_path}")
     if manifest.get("corpus_version") != expected_corpus_version:
@@ -138,13 +140,16 @@ def validate_best_effort_manifest(
     manifest_path: str,
     expected_corpus_version: str,
     required_tasks: Mapping[str, int],
+    *,
+    manifest: object | None = None,
 ) -> None:
     """Validate a best-effort manifest and the exact artifacts it lists."""
-    manifest_storage = StoragePath(manifest_path)
-    if not manifest_storage.exists():
-        raise ValueError(f"best-effort eval manifest does not exist: {manifest_path}")
-    with manifest_storage.open("r") as source:
-        manifest = json.load(source)
+    if manifest is None:
+        manifest_storage = StoragePath(manifest_path)
+        if not manifest_storage.exists():
+            raise ValueError(f"best-effort eval manifest does not exist: {manifest_path}")
+        with manifest_storage.open("r") as source:
+            manifest = json.load(source)
     if not isinstance(manifest, Mapping):
         raise ValueError(f"best-effort eval manifest must be an object: {manifest_path}")
     if manifest.get("corpus_version") != expected_corpus_version:
