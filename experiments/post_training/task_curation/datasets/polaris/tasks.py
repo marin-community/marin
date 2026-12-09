@@ -176,6 +176,11 @@ def _choice_task(
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
+    """The converter's own recipe, which reproduces the published canonical release.
+
+    The catalog serves POLARIS-53K through the prebuilt canonical cohort declared in
+    ``campaign_releases``; this registration exists to run and test the converter.
+    """
     return [
         RlDataSource(
             pipeline=process_rows,

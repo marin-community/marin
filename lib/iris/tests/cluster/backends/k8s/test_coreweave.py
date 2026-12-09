@@ -1352,3 +1352,76 @@ def test_storage_health_agent_receives_service_credentials_and_rolls_on_changes(
     assert "first-test-token" not in original_config
     assert "rotated-test-token" not in updated_config
     provider.shutdown()
+
+
+def test_nodepool_manifest_emits_node_taints_only_when_configured():
+    untainted = nodepool_manifest(
+        "iris-cpu",
+        "cd-gp-i64-erapids",
+        node_labels={"iris.scale-group": "cpu"},
+        min_nodes=1,
+        max_nodes=2,
+        target_nodes=1,
+    )
+    assert "nodeTaints" not in untainted["spec"]
+
+    taints = [{"key": "iris.marin.community/control-plane", "value": "true", "effect": "NoSchedule"}]
+    tainted = nodepool_manifest(
+        "iris-control-plane",
+        "cd-gp-i64-erapids",
+        node_labels={"iris.scale-group": "control-plane"},
+        node_taints=taints,
+        min_nodes=1,
+        max_nodes=1,
+        target_nodes=1,
+    )
+    assert tainted["spec"]["nodeTaints"] == taints
+
+
+def test_coreweave_controller_config_wires_scheduling_and_ordered_storage_refs(tmp_path):
+    fallback_file = tmp_path / "storage.json"
+    fallback_file.write_text(json.dumps({"CW_KEY_ID": "list-key", "CW_KEY_SECRET": "list-secret"}))
+    missing_file = tmp_path / "absent.json"
+
+    cw_cfg = CoreweaveControllerConfig.model_validate(
+        {
+            "port": 10000,
+            "service_name": "iris-controller-svc",
+            "storage_credentials_ref": [f"file:{missing_file}", f"file:{fallback_file}"],
+            "node_selector": {"role": "control-plane"},
+            "tolerations": [
+                {
+                    "key": "iris.marin.community/control-plane",
+                    "operator": "Equal",
+                    "value": "true",
+                    "effect": "NoSchedule",
+                }
+            ],
+        }
+    )
+    assert cw_cfg.storage_credentials_ref == (f"file:{missing_file}", f"file:{fallback_file}")
+
+    provider, k8s = _make_provider()
+    config = _make_cluster_config(remote_state_dir="s3://test-bucket/state")
+    config.scale_groups.clear()
+    config.controller.coreweave = cw_cfg
+    _seed_prerequisites(k8s, config)
+
+    assert provider.preflight_controller(config) == ("list-key", "list-secret")
+    provider.start_controller(config)
+
+    deploy = k8s.get_json(K8sResource.DEPLOYMENTS, "iris-controller")
+    assert deploy is not None
+    pod_spec = deploy["spec"]["template"]["spec"]
+    assert pod_spec["nodeSelector"] == {"kubernetes.io/arch": "amd64", "role": "control-plane"}
+    assert {
+        "key": "iris.marin.community/control-plane",
+        "operator": "Equal",
+        "value": "true",
+        "effect": "NoSchedule",
+    } in pod_spec["tolerations"]
+    secret = k8s.get_json(K8sResource.SECRETS, "iris-storage-secrets")
+    assert secret is not None
+    assert base64.b64decode(secret["data"]["AWS_ACCESS_KEY_ID"]) == b"list-key"
+    assert base64.b64decode(secret["data"]["AWS_SECRET_ACCESS_KEY"]) == b"list-secret"
+    provider.shutdown()

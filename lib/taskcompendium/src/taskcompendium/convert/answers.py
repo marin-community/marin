@@ -12,6 +12,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from shellbox.image import TaskResource
 from verifyit.grade import InvalidTask
 from verifyit.modes.extract import extract_boxed
 from verifyit.modes.grade_math import grade_math_candidate, math_reference_choice
@@ -37,7 +38,6 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     PlainText,
     ResourceGroups,
-    TaskResource,
     TaskSpec,
     TextMessage,
 )

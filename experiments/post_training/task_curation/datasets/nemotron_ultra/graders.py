@@ -19,6 +19,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue
+from shellbox.image import TaskResource
 from taskcompendium.convert.answers import math_type, source_defect, unsupported
 from taskcompendium.convert.code import (
     CODE_GRADER_MEMORY_MB,
@@ -51,7 +52,6 @@ from taskcompendium.models import (
     ReasoningMarkupPolicy,
     ResourceGroups,
     StatedFormat,
-    TaskResource,
     TaskSpec,
 )
 from taskcompendium.pipeline.controls import answer_reply, reference_reply

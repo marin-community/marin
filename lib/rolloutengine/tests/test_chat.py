@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 import openai
 import pytest
+from shellbox.context import ShellboxContext
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
@@ -167,7 +168,7 @@ async def test_a_managed_agent_runs_host_tools_against_a_chat_endpoint_with_no_m
         grader=NoGrader(reason="The agent's work has no grader"),
     )
     engine = RolloutEngine(
-        {}, {"agent": ShellHarness(command_timeout=None, tools={LOOKUP_INTERFACE: Lookup({"a": "12"})})}
+        ShellboxContext(), {"agent": ShellHarness(command_timeout=None, tools={LOOKUP_INTERFACE: Lookup({"a": "12"})})}
     )
 
     result = await engine.run_task(
@@ -184,7 +185,7 @@ async def test_a_managed_agent_runs_host_tools_against_a_chat_endpoint_with_no_m
 
 async def test_a_response_without_usage_is_a_model_failure():
     server = ChatServer([completion({"content": "12"}, usage=False)])
-    engine = RolloutEngine({}, {"agent": ShellHarness(command_timeout=None)})
+    engine = RolloutEngine(ShellboxContext(), {"agent": ShellHarness(command_timeout=None)})
     spec = rollout_spec(arithmetic_task(), harness="agent", trace=TraceMode.MESSAGES, max_total_tokens=100)
 
     with pytest.raises(GradedRolloutInterrupted) as caught:
@@ -209,7 +210,7 @@ async def test_assistant_prefix_harness_reaches_chat_endpoint_as_text_without_pi
     )
     model = server.model()
     try:
-        result = await RolloutEngine({}, {"assistant_prefix": AssistantPrefixHarness()}).run_task(
+        result = await RolloutEngine(ShellboxContext(), {"assistant_prefix": AssistantPrefixHarness()}).run_task(
             rollout_spec(task, harness="assistant_prefix", trace=TraceMode.MESSAGES), model
         )
     finally:
@@ -236,7 +237,7 @@ async def test_assistant_prefix_rejects_reasoning_parsed_by_a_chat_endpoint(chan
     model = server.model()
     try:
         with pytest.raises(GradedRolloutInterrupted) as caught:
-            await RolloutEngine({}, {"assistant_prefix": AssistantPrefixHarness()}).run_task(
+            await RolloutEngine(ShellboxContext(), {"assistant_prefix": AssistantPrefixHarness()}).run_task(
                 rollout_spec(task, harness="assistant_prefix", trace=TraceMode.MESSAGES), model
             )
     finally:
@@ -308,7 +309,7 @@ async def test_exact_chat_preserves_source_conversation_without_appending_submis
     )
     model = server.model()
     try:
-        result = await RolloutEngine({}, {EXACT_CHAT_HARNESS: ExactChatHarness()}).run_task(
+        result = await RolloutEngine(ShellboxContext(), {EXACT_CHAT_HARNESS: ExactChatHarness()}).run_task(
             rollout_spec(task, harness=EXACT_CHAT_HARNESS, trace=TraceMode.MESSAGES), model
         )
     finally:

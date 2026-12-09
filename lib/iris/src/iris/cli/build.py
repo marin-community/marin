@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import click
+from rigging.image_scan import scan_build_context, scan_local_image
 from rigging.provenance import Provenance
 
 from iris.cluster.provenance import provenance_to_env
@@ -21,6 +22,10 @@ CARGO_PROFILES = (DEFAULT_CARGO_PROFILE, "release")
 # (the dominant cost of "exporting cache to registry"), whereas aligned settings
 # let it reuse the already-built blobs and let GHCR cross-repo blob-mount them.
 PUSH_COMPRESSION = "compression=zstd,compression-level=3"
+
+# Committed files in the build context whose secret-scan findings are fixed
+# test keys. They feed only the Rust builder stage, not the published image.
+CONTEXT_SCAN_ALLOWED_PATHS = (r"lib/iris/rust/src/auth\.rs",)
 
 
 def _is_verbose(ctx: click.Context) -> bool:
@@ -155,6 +160,8 @@ def push_to_ghcr(
         raise click.ClickException("Refusing to publish a mutable :latest image; set --version to a SHA")
     dest_tag = f"ghcr.io/{ghcr_org}/{image_name}:{version}"
 
+    # Pushed images are public.
+    scan_local_image(source_tag)
     click.echo(f"Pushing {source_tag} to ghcr.io/{ghcr_org}...")
 
     result = subprocess.run(["docker", "tag", source_tag, dest_tag], check=False)
@@ -250,6 +257,8 @@ def build_image(
     if push:
         if image_version in {None, "latest"}:
             raise click.ClickException("Refusing to publish without an explicit immutable image tag")
+        # Pushed images are public.
+        scan_build_context(dockerfile_path, context_path, allowed_paths=CONTEXT_SCAN_ALLOWED_PATHS)
         all_tags = {_ghcr_image_reference(tag, ghcr_org): None}
     else:
         all_tags = dict.fromkeys([tag, sha_tag, latest_tag])
