@@ -917,28 +917,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__nemotron-gym-math-advanced-calculations-v4",
-                upstream_name="laion/nemotron-gym-math-advanced-calculations-v4",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="math-answer",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes=(
-                    "Instruction refers to tools that do not exist and only the last number is graded. "
-                    "Ground-truth expression tree is present, so rewrite with a calculator tool and grade "
-                    "every subexpression."
-                ),
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__nemotron-gym-multichallenge-vanilla-v3",
                 upstream_name="laion/nemotron-gym-multichallenge-vanilla-v3",
                 subset=None,
