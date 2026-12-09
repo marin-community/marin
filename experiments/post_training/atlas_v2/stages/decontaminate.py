@@ -43,6 +43,7 @@ CANONICAL_OVERLAP_THRESHOLD = 0.5
 CANONICAL_STRIDE = 0
 CANONICAL_MIN_MATCHED_FEATURES = 2
 _ARTIFACT_LOAD_WORKERS = 16
+_BLOOM_INDEX_CACHE: dict[str, tuple[datakit_decon.dupekit.Bloom, dict[str, datakit_decon.dupekit.Bloom]]] = {}
 
 
 def _normalize_for_decon(text: str) -> str:
@@ -165,6 +166,9 @@ class BenchmarkCorpusPin:
     def build_bloom_index(self) -> tuple[datakit_decon.dupekit.Bloom, dict[str, datakit_decon.dupekit.Bloom]]:
         """Build a combined pre-filter bloom and one per-benchmark dupekit.Bloom."""
         self.validate_non_empty()
+        cache_key = self.sha256
+        if self.artifact_paths and cache_key in _BLOOM_INDEX_CACHE:
+            return _BLOOM_INDEX_CACHE[cache_key]
         ngram = self.ngram_config()
         blooms: dict[str, datakit_decon.dupekit.Bloom] = {}
 
@@ -200,6 +204,8 @@ class BenchmarkCorpusPin:
                 f"BenchmarkCorpusPin {self.name!r} produced zero matchable bloom features across "
                 f"{self.benchmark_count} configured benchmark(s)"
             )
+        if self.artifact_paths:
+            _BLOOM_INDEX_CACHE[cache_key] = (combined, blooms)
         return combined, blooms
 
 
