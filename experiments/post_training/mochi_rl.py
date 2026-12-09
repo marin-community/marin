@@ -287,7 +287,7 @@ def _three_rack_agentic_preset() -> Preset:
         environment=sections.Environment(
             task_sessions={
                 "factory_order": ["shellsim", image_backend, "local"],
-                # Use the Daytona profile for older image tasks without a declared backend.
+                # Use the Daytona profile when tasks leave backend selection to the runtime.
                 "task_spec": {"task_machine": templates[image_backend]},
             },
         ),
