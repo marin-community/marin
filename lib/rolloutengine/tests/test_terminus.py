@@ -12,7 +12,7 @@ from taskcompendium.importers.harbor.package import HARBOR_SHELL_PREFIX
 from rolloutengine.agents.terminus.agent import TerminusOptions, TerminusParser, terminus_harness
 from rolloutengine.agents.terminus.terminus_json_plain_parser import TerminusJSONPlainParser
 from rolloutengine.agents.terminus.terminus_xml_plain_parser import TerminusXMLPlainParser
-from rolloutengine.models import Rollout
+from rolloutengine.models import Rollout, RolloutLimits
 from rolloutengine.test_support import (
     ReplayEndpoint,
     ReplayMachine,
@@ -20,6 +20,7 @@ from rolloutengine.test_support import (
     recorded_requests,
     replay_rollout,
     replay_scenarios,
+    rollout_limits,
     without_stream,
 )
 
@@ -34,12 +35,17 @@ def replay_machine(exchanges: list[dict[str, Any]]) -> ReplayMachine:
 
 
 async def terminus_rollout(
-    recorded: dict[str, Any], model: ReplayEndpoint, machine: ReplayMachine, **options: Any
+    recorded: dict[str, Any],
+    model: ReplayEndpoint,
+    machine: ReplayMachine,
+    *,
+    limits: RolloutLimits | None = None,
+    **options: Any,
 ) -> Rollout:
     """Run Terminus with the recorded options, overridden by ``options``, against the replayed model and machine."""
     options = {**recorded["options"], "parser": TerminusParser(recorded["options"]["parser"]), **options}
     harness = terminus_harness(TerminusOptions(**options))
-    return await replay_rollout(lambda client: harness, recorded["instruction"], model, machine)
+    return await replay_rollout(lambda client: harness, recorded["instruction"], model, machine, limits=limits)
 
 
 @pytest.mark.parametrize("scenario", sorted(REPLAY))
@@ -77,6 +83,32 @@ async def test_terminus_main_turn_limit_keeps_the_last_command():
         command for command in recorded_commands(recorded["machine"]) if "send-keys" in command.get("command", "")
     )
     assert command in machine.commands
+
+
+async def test_terminus_stops_after_repeating_a_terminal_command_and_its_output():
+    recorded = REPLAY["turns"]
+    model = ReplayEndpoint(recorded["model"][:1] * 3)
+    exchanges = recorded["machine"]
+    first_action = next(index for index, exchange in enumerate(exchanges) if "send-keys" in exchange["command"])
+    action = exchanges[first_action]
+    more_output = "ls\nran ls\nroot@fixture:/app# "
+    repeated_actions = [
+        {**action, "stdout": action["stdout"].rstrip("\n") + more_output * count + "\n\n"} for count in range(3)
+    ]
+    cleanup = exchanges[-3:]
+    interrupt_probe = {**cleanup[0], "exit_code": 1}
+    machine = replay_machine([*exchanges[:first_action], *repeated_actions, interrupt_probe, *cleanup])
+
+    rollout = await terminus_rollout(
+        recorded, model, machine, limits=rollout_limits(max_turns=None, repeat_stall_batches=2)
+    )
+
+    assert rollout.stop_reason == "repeat_stall"
+    assert rollout.failure is None
+    assert len(model.requests) == 3
+    steps = rollout.conversations[0].steps
+    assert "ran ls" in steps[-1].transition.observations[0]["content"]
+    assert machine.commands == recorded_commands(machine.exchanges)
 
 
 async def test_terminus_reply_cut_after_its_context_summary_ends_its_attempt():

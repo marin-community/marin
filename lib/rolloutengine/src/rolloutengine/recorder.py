@@ -217,6 +217,7 @@ class _Recorder:
         self.context_recovery = harness.context_recovery
         self.tool_stall = None if limits.repeat_stall_batches is None else ToolStallWindow(limits.repeat_stall_batches)
         self.tool_batch = None if self.tool_stall is None else partial(harness.tool_batch, task)
+        self.step_tool_batch: ToolBatch | None = None
         self.earlier: list[ConversationRecord] = []
         self.conversation: _Conversation | None = None
         self.request: tuple[_Request, ModelRequest] | None = None
@@ -387,10 +388,15 @@ class _Recorder:
         conversation = self.conversation
         if self.tool_stall is None or self.tool_batch is None or conversation is None or conversation.pending is None:
             return None
-        batch = self.tool_batch(conversation.pending.turn, observations)
+        batch = self.step_tool_batch
+        if batch is None:
+            batch = self.tool_batch(conversation.pending.turn, observations)
         if self.tool_stall.stalls_with(batch):
             self._stop_at_limit(observations, token_ids, reason=REPEAT_STALL_STOP_REASON)
         return batch
+
+    def record_tool_batch(self, batch: ToolBatch) -> None:
+        self.step_tool_batch = batch
 
     def _stop_at_limit(
         self,
@@ -488,6 +494,7 @@ class _Recorder:
         self.budget_reached = max_total is not None and self.spent_tokens + turn.request_tokens >= max_total
         self.stop_reason = turn.stop_reason
         self.step_observations, self.step_data, self.step_metrics = (), None, {}
+        self.step_tool_batch = None
         self.events.emit(
             ModelTurnCompleted(
                 self.turns,
@@ -662,6 +669,7 @@ async def harness_rollout(
             _CleanupScope(stopped, released, cleanup),
             rollout_id,
             recorder.begin_turn_budget,
+            recorder.record_tool_batch if recorder.tool_stall is not None else None,
         )
         failure = await _run_harness(harness, context, recorder, attempt_deadline=None)
     rollout = recorder.rollout(rollout_id, {})

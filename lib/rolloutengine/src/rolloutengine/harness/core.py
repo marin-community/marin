@@ -69,6 +69,8 @@ class HarnessContext:
     rollout_id: str
     begin_turn_budget: Callable[[], None]
     """Start the total turn deadline after explicit agent setup. By default the first model request starts it."""
+    record_tool_batch: Callable[[ToolBatch], None] | None = None
+    """Supply a completed tool batch when the harness uses a protocol other than chat tool calls."""
 
 
 class ModelSession(Protocol):

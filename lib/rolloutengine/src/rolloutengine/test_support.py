@@ -289,6 +289,8 @@ async def replay_rollout(
     instruction: str,
     model: ReplayEndpoint,
     machine: Machine | None = None,
+    *,
+    limits: RolloutLimits | None = None,
 ) -> Rollout:
     """Run a harness on one user instruction, with ``model`` serving its chat model, and no turn limit.
 
@@ -300,7 +302,7 @@ async def replay_rollout(
             harness(client),
             task,
             ChatModel(client, REPLAY_MODEL, max_tokens=None),
-            limits=rollout_limits(max_turns=None),
+            limits=limits if limits is not None else rollout_limits(max_turns=None),
             machine=machine,
             trace=TraceMode.MESSAGES,
         )

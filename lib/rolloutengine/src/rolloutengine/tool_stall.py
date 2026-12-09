@@ -4,6 +4,7 @@
 """Detect repeated batches of tool actions and observations."""
 
 import json
+import logging
 import re
 from collections import deque
 from dataclasses import dataclass
@@ -12,12 +13,14 @@ from typing import Any
 from taskcompendium.chat import assistant_message
 from taskcompendium.models import AssistantToolCalls
 
+logger = logging.getLogger(__name__)
+
 MAX_TOOL_PERIOD = 8
 _WAIT_COMMANDS = frozenset({"jobs", "ps", "sleep", "wait"})
 _SHELL_SYNTAX = re.compile(r"[;&|<>`$()\\\n\r]")
 
 
-def wait_command(command: str) -> bool:
+def is_wait_command(command: str) -> bool:
     """Recognize a simple shell wait or process poll."""
     command = command.strip()
     return not command or (command.split(maxsplit=1)[0] in _WAIT_COMMANDS and _SHELL_SYNTAX.search(command) is None)
@@ -44,6 +47,7 @@ def chat_tool_batch(
     try:
         action = assistant_message(message)
     except (TypeError, ValueError):
+        logger.debug("Tool stall check skipped a malformed assistant message")
         return None
     if not isinstance(action, AssistantToolCalls):
         return None
@@ -61,7 +65,7 @@ def chat_tool_batch(
             if shell_argument is not None and isinstance(call.arguments, dict)
             else None
         )
-        waits.append(isinstance(command, str) and wait_command(command))
+        waits.append(isinstance(command, str) and is_wait_command(command))
 
     # Call IDs are transport bookkeeping. Keep the exact content of all messages.
     contents = tuple(

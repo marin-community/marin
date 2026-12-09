@@ -9,9 +9,10 @@ import rolloutengine
 from marin.evaluation.task_worker import EPISODE_HARNESS_REVISIONS
 
 ROLLOUTENGINE = Path(rolloutengine.__file__).parent
-AGENT_HARNESS = ("harness/core.py", "harness/external.py", "agents/environment.py")
+TOOL_HARNESS = ("harness/core.py", "tool_stall.py")
+AGENT_HARNESS = (*TOOL_HARNESS, "harness/external.py", "agents/environment.py")
 HARNESS_SOURCES = {
-    "shell": ("harness/core.py", "harness/shell.py"),
+    "shell": (*TOOL_HARNESS, "harness/shell.py"),
     "terminus-2": (*AGENT_HARNESS, "agents/terminus"),
     "pi": (*AGENT_HARNESS, "agents/model_relay.py", "agents/pi"),
     "mini-swe-agent": (*AGENT_HARNESS, "agents/model_relay.py", "agents/mini_swe"),
@@ -19,10 +20,10 @@ HARNESS_SOURCES = {
 # The revision each harness's sources were last reviewed at, and their digest. An edit to these sources changes
 # what an episode is graded on; bump the harness's revision in EPISODE_HARNESS_REVISIONS and update its pin.
 PINNED = {
-    "shell": ("2026.12.04.4", "dc4f8884fd83cb139088928fc3b52c512c31489f0b45c058784ab1ba58c152bc"),
-    "terminus-2": ("2026.12.04.2", "8102754cc48007cf33708ad32005f4a366477279044374c7c62d777eaeb26978"),
-    "pi": ("2026.12.04.2", "b136a50fb4fb95884219f6e1448c1c39104fc743661f2ab1818fef98c7e79e31"),
-    "mini-swe-agent": ("2026.12.04.2", "4a69f174fad529eaa2a7cd6bb3f430a0b9ce23d2aad990cf36e05512b4c157d0"),
+    "shell": ("2026.12.09.1", "8a780608098c9a87c80050a8eea0d6fbc19df79065fffc20dbd43fd66edb1981"),
+    "terminus-2": ("2026.12.09.1", "3757d8adb35e802f83f7d629cd07a8c212cae5d2cf4afa02fdaf6f5705af599d"),
+    "pi": ("2026.12.09.1", "8a1ea0ae9745e6d58d22aa4463645a19c52547ced20f072b157502f5917646b7"),
+    "mini-swe-agent": ("2026.12.09.1", "8d4dc0c70d33fedbc5d6ed90a30af920aec5f2419ee4b9a1d3e42870145d00d5"),
 }
 
 

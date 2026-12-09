@@ -16,7 +16,6 @@ from rolloutengine.cleanup import _retain_task
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, reply_options_match
 from rolloutengine.harness.shell import task_prompt
 from rolloutengine.models import LENGTH_STOP_REASON, ContextRecovery, ModelTurn, Prompt, RolloutEnded, RolloutLimits
-from rolloutengine.tool_stall import ToolBatch
 
 
 class AgentCompletion(Protocol):
@@ -136,12 +135,6 @@ class AgentHarness(Harness):
     agent: AgentRun
     length_stop: LengthStopPolicy = LengthStopPolicy.END
     reply_match: ReplyMatch = ReplyMatch.NORMALIZED
-    identify_tool_batch: Callable[[ModelTurn, tuple[dict[str, Any], ...]], ToolBatch | None] | None = None
-
-    def tool_batch(self, task: TaskSpec, turn: ModelTurn, observations: tuple[dict[str, Any], ...]) -> ToolBatch | None:
-        if self.identify_tool_batch is not None:
-            return self.identify_tool_batch(turn, observations)
-        return super().tool_batch(task, turn, observations)
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
         # The agent does not get the tools that the task's own prompt advertises. A shell binding is exempt,
