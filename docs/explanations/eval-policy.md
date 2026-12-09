@@ -190,11 +190,11 @@ sequenceDiagram
     participant DB as Postgres (evaldash)
     participant VIEW as EvalDash Views
 
-    CLI->>S3: Read v1.0.json; carry unchanged baselines (same inputs_digest)
-    CLI->>S3: Push tag eval-policy-v1.1 & write v1.1.json
+    CLI->>S3: Read v1.0.json and carry unchanged baselines (same inputs_digest)
+    CLI->>S3: Push tag eval-policy-v1.1 and write v1.1.json
     ING->>S3: load_releases()
     ING->>DB: store_releases() under _lock_catalog
-    Note over DB: Ignores stale probe_at; bumps serving<br/>generation only when manifests change
+    Note over DB: Ignores stale probed_at and bumps serving<br/>generation only when manifests change
     DB->>VIEW: CatalogSnapshot(records, ReleaseAdmission)
     Note over VIEW: cohort_record(record, "v1.1") overlays<br/>version="v1.1" and pinned scores<br/>without mutating stored records or v1.0
 ```
