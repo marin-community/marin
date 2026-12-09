@@ -12,8 +12,8 @@ pre-baked as views; the rest are reachable via the browse example query.
 
 Views are created eagerly (DuckDB binds a view's schema at ``CREATE`` time), so a
 view over an absent or unreachable dataset fails to create — the runner treats that
-as best-effort and skips it. The example queries are plain text and always
-available regardless of which views materialized.
+as best-effort and skips it. The example queries are plain text that reads the root
+directly; they are offered whenever at least one view materialized.
 """
 
 from __future__ import annotations
