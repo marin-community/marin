@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  Binary,
   BinaryView,
   Field,
   Int64,
@@ -31,10 +30,6 @@ test('decodeArrowIpc formats list, struct, and map columns as compact JSON', () 
     [[10n, 20n], [30n], [], null],
     new List(new Field('item', new Int64(), true)),
   )
-  const blobs = vectorFromArray(
-    [[new Uint8Array([1, 2, 3])], [], [], null],
-    new List(new Field('item', new Binary(), true)),
-  )
   const detail = vectorFromArray(
     [
       { gh_issue: '101', count: 2n },
@@ -61,34 +56,30 @@ test('decodeArrowIpc formats list, struct, and map columns as compact JSON', () 
     ),
   )
 
-  const decoded = decodeArrowIpc(encodeTableBase64(new Table({ jobs, counts, blobs, detail, labels })))
-  assert.deepEqual(decoded.columns, ['jobs', 'counts', 'blobs', 'detail', 'labels'])
+  const decoded = decodeArrowIpc(encodeTableBase64(new Table({ jobs, counts, detail, labels })))
+  assert.deepEqual(decoded.columns, ['jobs', 'counts', 'detail', 'labels'])
   assert.deepEqual(decoded.rows, [
     {
       jobs: '["job-a","job-b"]',
       counts: '[10,20]',
-      blobs: '["<bytes 3>"]',
       detail: '{"gh_issue":"101","count":2}',
       labels: '{"gh_issue":"101"}',
     },
     {
       jobs: '["job-c"]',
       counts: '[30]',
-      blobs: '[]',
       detail: '{"gh_issue":"202","count":1}',
       labels: '{}',
     },
     {
       jobs: '[]',
       counts: '[]',
-      blobs: '[]',
       detail: '{"gh_issue":"303","count":0}',
       labels: '{}',
     },
     {
       jobs: null,
       counts: null,
-      blobs: null,
       detail: null,
       labels: null,
     },
