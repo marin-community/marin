@@ -13,8 +13,8 @@ from marin.datakit.sft_sources import all_sft_sources
 
 from experiments.sft_new_mix.sources import (
     COMPETITIVE_PROGRAMMING_EXCLUSION_FILES,
-    LEAN_EXCLUSION_FILE,
     LEAN_SOURCE,
+    LEAN_UPGRADE_FILE,
     candidate_sft_sources_v1,
 )
 
@@ -57,12 +57,12 @@ def test_accepted_science_preserves_duplicate_rows_and_serialized_text(tmp_path,
     all_sft_sources.cache_clear()
 
 
-def test_audited_lean_source_drops_the_listed_failed_attempts(tmp_path, monkeypatch):
+def test_audited_lean_source_keeps_the_rows_that_pass_on_lean_v4_34_1(tmp_path, monkeypatch):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
     all_sft_sources.cache_clear()
     original = all_sft_sources()[LEAN_SOURCE]
-    download, exclusions, processed, _ = candidate_sft_sources_v1()[LEAN_SOURCE].chat_steps
-    assert processed.deps == [download, exclusions]
+    download, upgrade, processed, _ = candidate_sft_sources_v1()[LEAN_SOURCE].chat_steps
+    assert processed.deps == [download, upgrade]
     assert processed.output_path != original.chat_steps[1].output_path
 
     source = Path(download.output_path) / "data" / "lean.jsonl"
@@ -79,16 +79,17 @@ def test_audited_lean_source_drops_the_listed_failed_attempts(tmp_path, monkeypa
                 }
             )
             + "\n"
-            for uuid in ("failed-attempt", "verified-proof")
+            for uuid in ("failed-attempt", "passes-as-is")
         )
     )
-    exclusion_list = Path(exclusions.output_path) / LEAN_EXCLUSION_FILE
-    exclusion_list.parent.mkdir(parents=True)
-    pq.write_table(pa.table({"uuid": ["failed-attempt"]}), exclusion_list)
+    upgrade_file = Path(upgrade.output_path) / LEAN_UPGRADE_FILE
+    upgrade_file.parent.mkdir(parents=True)
+    with gzip.open(upgrade_file, "wt") as stream:
+        stream.write(json.dumps({"uuid": "passes-as-is", "name": "two", "verified_by": "as_is", "lean": ""}) + "\n")
     with set_current_client(LocalClient()):
         processed.fn(processed.output_path)
     rows = [row for path in Path(processed.output_path).glob("*.parquet") for row in pq.read_table(path).to_pylist()]
-    assert [row["source_id"] for row in rows] == ["verified-proof"]
+    assert [row["source_id"] for row in rows] == ["passes-as-is"]
     all_sft_sources.cache_clear()
 
 

@@ -21,9 +21,6 @@ from typing import NamedTuple
 from rigging.filesystem.storage_path import prefix_join
 from zephyr.readers import load_jsonl
 
-UPGRADE_DATASET_ID = "robertboy18/Nemotron-Math-Proofs-Lean-v4.34.1"
-UPGRADE_REVISION = "d0de90c015c8ba74bfcb10f14001983cbd179f94"
-UPGRADE_FILE = "proofs.jsonl.gz"
 # `verified_by` values whose proof is the source's own: unchanged, or passing only with a 120-second time limit.
 # The other values except `mechanical` mark proofs that a model rewrote, which the source's reasoning does not describe.
 UNCHANGED_PROOF_VERIFICATIONS = frozenset({"as_is", "retry_120s"})
@@ -61,11 +58,11 @@ class LeanUpgrade:
 _Change = tuple[tuple[str, ...], tuple[str, ...]]
 
 
-def load_lean_upgrade(upgrade_path: str) -> LeanUpgrade:
-    """Load the rows that keep their own proof from a download of the upgrade dataset."""
+def load_lean_upgrade(upgrade_path: str, upgrade_file: str) -> LeanUpgrade:
+    """Load the rows that keep their own proof from a JSONL file under a downloaded upgrade artifact."""
     unchanged: set[str] = set()
     renamed: dict[str, RenamedProof] = {}
-    for proof in load_jsonl(prefix_join(upgrade_path, UPGRADE_FILE)):
+    for proof in load_jsonl(prefix_join(upgrade_path, upgrade_file)):
         if proof["verified_by"] in UNCHANGED_PROOF_VERIFICATIONS:
             unchanged.add(proof["uuid"])
         elif proof["verified_by"] == RENAMED_PROOF_VERIFICATION:

@@ -29,6 +29,7 @@ from marin.datakit.chat_normalize import (
 )
 from marin.datakit.download.huggingface import download_hf_step
 from marin.datakit.download.nemotron_chat_prompts import SEED_DATASET_REVISIONS, restore_chat_prompts
+from marin.datakit.download.nemotron_lean_upgrade import LeanUpgrade, upgrade_messages
 from marin.datakit.download.rollout_transforms import load_parquet_batched, openai_chat_document
 from marin.execution.step_spec import StepSpec
 
@@ -63,6 +64,7 @@ _SWE_V2_FAMILY = "swe_v2"
 _SWE_V2_AGENTLESS_PARTITION = "agentless"
 _UUID_FIELD = "uuid"
 _EXCLUDED_UUIDS_KEY = "excluded_uuids"
+_LEAN_UPGRADE_KEY = "lean_upgrade"
 # The source response uses separate reasoning_content, so this wire-format request conflicts with Marin's template.
 _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
     "\n\nOutput format requirement: Please put your reasoning tokens in a separate code block, starting with <think> "
@@ -468,6 +470,32 @@ def _drop_excluded_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
         yield row
 
 
+def _upgrade_lean_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
+    """Keep the Lean rows whose own proof passes on Lean v4.34.1, with the upgrade's renames.
+
+    The upgrade held in Zephyr shared data lists the rows to keep. Rows it leaves out, or whose renames do not carry
+    over into the conversation, are dropped.
+    """
+    upgrade: LeanUpgrade = zephyr_worker_ctx().get_shared(_LEAN_UPGRADE_KEY)
+    counter = "nemotron_sft_v3/lean_upgrade"
+    for row in rows:
+        uuid = row[_UUID_FIELD]
+        if uuid in upgrade.unchanged:
+            counters.pipeline.update_counter(f"{counter}/unchanged", 1)
+            yield row
+            continue
+        proof = upgrade.renamed.get(uuid)
+        if proof is None:
+            counters.pipeline.update_counter(f"{counter}/not_kept", 1)
+            continue
+        messages = upgrade_messages(_parse_messages(row.get("messages")), proof)
+        if messages is None:
+            counters.pipeline.update_counter(f"{counter}/renames_not_carried", 1)
+            continue
+        counters.pipeline.update_counter(f"{counter}/renamed", 1)
+        yield {**row, "messages": messages}
+
+
 def transform_chat(
     input_path: str,
     output_path: str,
@@ -475,8 +503,13 @@ def transform_chat(
     family: str,
     partition_name: str,
     excluded_uuids: frozenset[str] = frozenset(),
+    lean_upgrade: LeanUpgrade | None = None,
 ) -> None:
-    """Convert one pinned partition to chat documents, dropping rows whose `uuid` is in `excluded_uuids`."""
+    """Convert one pinned partition to chat documents.
+
+    Rows whose `uuid` is in `excluded_uuids` are dropped. With `lean_upgrade`, only the rows it keeps remain, with its
+    renames carried into the conversation.
+    """
     _, _, partitions = NEMOTRON_SFT_V3_REPOSITORIES[family]
     file_glob = partitions[partition_name]
     files = Dataset.from_files(prefix_join(input_path, file_glob))
@@ -493,6 +526,10 @@ def transform_chat(
     if excluded_uuids:
         context.put(_EXCLUDED_UUIDS_KEY, excluded_uuids)
         rows = rows.map_shard(_drop_excluded_rows)
+    if lean_upgrade is not None:
+        # The upgrade holds about 280 MB of renamed proofs, so it goes to shared data rather than into the plan.
+        context.put(_LEAN_UPGRADE_KEY, lean_upgrade)
+        rows = rows.map_shard(_upgrade_lean_rows)
     pipeline = rows.flat_map(
         lambda row: row_to_chat_doc(row, family=family, partition_name=partition_name)
     ).write_parquet(
