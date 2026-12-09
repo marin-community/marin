@@ -1250,4 +1250,57 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-xiaomimimo__mimo-v2.6-rl-oss__music",
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-mimo-v2-6-rl-oss-music-qc-drop-20261207-v1",
+                revision="7994dbf91202035a8b85fbd3ab7c3905d84bab08",
+                expected_rows=992,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="XiaomiMiMo__MiMo-V2.6-RL-oss__music",
+                upstream_name="XiaomiMiMo/MiMo-V2.6-RL-oss__music",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="music",
+                tags=(
+                    "agentic",
+                    "multi-turn",
+                    "license:apache-2.0",
+                    "language:zh",
+                    "language:en",
+                    "campaign-release",
+                    "converted",
+                ),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop (8/1,000 defective tasks removed) followed by 100-task "
+                        "Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 91 good, 5 some_issues, "
+                        "4 unknown, 0 bad (issue_rate=0.050)."
+                    ),
+                    reviewed=100,
+                    evidence_url=(
+                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
+                        "tasktrove-xiaomimimo__mimo-v2.6-rl-oss__music/sample/"
+                        "ae971e6b-646d-4277-93f5-43d7cfd39e40.parquet"
+                    ),
+                ),
+                daytona_snapshot_count=1000,
+                daytona_count_basis=(
+                    "production snapshot_identity over the pinned release payloads; task.toml environment config"
+                ),
+                notes=(
+                    "Canonical prompts with the complete native ABC-to-MIDI continuous scorer; no shipped "
+                    "solutions. Repaired via Atlas v2 qc-drop: 8 defective tasks dropped from the "
+                    "1,000-task deduped pool, leaving 992 tasks published in canonical TaskSpec layout to "
+                    "a private open-athena repository. Post-drop 100-task Sample QC improved "
+                    "from 0.130 (Some issues) to 0.050 (Good, 0 bad)."
+                ),
+            ),
+        ),
     ]

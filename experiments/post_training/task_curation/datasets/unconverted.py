@@ -1249,26 +1249,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="XiaomiMiMo__MiMo-V2.6-RL-oss__music",
-                upstream_name="XiaomiMiMo/MiMo-V2.6-RL-oss__music",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="music",
-                tags=("agentic", "multi-turn", "license:apache-2.0", "language:zh", "language:en"),
-                notes=(
-                    "Canonical prompts with the complete native ABC-to-MIDI continuous scorer; no shipped " "solutions."
-                ),
-                dataset=TASKTROVE_RELEASE,
-                daytona_snapshot_count=1000,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned release payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="XiaomiMiMo__MiMo-V2.6-RL-oss__webdev",
                 upstream_name="XiaomiMiMo/MiMo-V2.6-RL-oss__webdev",
                 subset=None,
