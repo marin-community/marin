@@ -286,6 +286,69 @@ def test_remote_artifact_step_round_trips_typed_result(tmp_path, monkeypatch):
     assert record.fingerprint == step.fingerprint()
 
 
+def _make_ckpt_kwargs(out: str, data: str, lr: float, steps: int) -> Ckpt:
+    return Ckpt(out=out, data=data, lr=lr, steps=steps)
+
+
+def test_apply_with_remote_fn_records_the_job_result(tmp_path, monkeypatch):
+    """``apply(name, remote(fn))`` must submit ``fn`` to Fray and record its typed return.
+
+    Calling the ``RemoteCallable`` from inside the step would submit a job whose return is lost
+    and write a record with ``result: null``.
+    """
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    resources = ResourceConfig.with_cpu(cpu=2, ram="8g")
+    step = apply(
+        "checkpoints/apply_remote",
+        remote(_make_ckpt_kwargs, resources=resources),
+        version="2026.12.09",
+        artifact_type=Ckpt,
+        out=OUT,
+        data="gs://d",
+        lr=3e-3,
+        steps=10,
+    )
+    inline = apply(
+        "checkpoints/apply_remote",
+        _make_ckpt_kwargs,
+        version="2026.12.09",
+        artifact_type=Ckpt,
+        out=OUT,
+        data="gs://d",
+        lr=3e-3,
+        steps=10,
+    )
+    assert step.fingerprint() == inline.fingerprint()
+
+    inner = current_client()
+    submitted = []
+
+    class _SubmitSpy:
+        def submit(self, request, adopt_existing: bool = True):
+            submitted.append(request)
+            return inner.submit(request, adopt_existing=adopt_existing)
+
+        def __getattr__(self, item):
+            return getattr(inner, item)
+
+    with set_current_client(_SubmitSpy()):
+        [result] = run(step)
+
+    assert len(submitted) == 1
+    assert submitted[0].resources == resources
+    out = str(tmp_path / "checkpoints/apply_remote/2026.12.09")
+    assert result == Ckpt(path=out, out=out, data="gs://d", lr=3e-3, steps=10)
+    record = read_record(out)
+    assert record is not None
+    assert record.result == result.result_payload()
+    assert Ckpt.raw_load(out) == result
+
+
+def test_apply_rejects_inputs_the_remote_fn_cannot_bind():
+    with pytest.raises(TypeError, match="cannot bind"):
+        apply("x/remote", remote(_make_ckpt_kwargs), version="2026.12.09", out=OUT, nope=1)
+
+
 def test_runtime_arg_is_live_at_run_but_not_in_identity():
     """A runtime arg is declared on the step and pulled via ``ctx.runtime_arg()``: it reaches the
     config at run time but is a ``<key>`` placeholder at fingerprint time."""

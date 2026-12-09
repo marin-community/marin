@@ -543,10 +543,15 @@ def apply(
     Raises :class:`TypeError` if ``fn``'s signature cannot bind the inputs.
     """
     version = resolve_version(name, version)
+    # Bind and call the wrapped function; the ``RemoteCallable`` wrapper is kept on ``run`` so
+    # lowering submits the step to Fray and records its return inside the job. Calling the
+    # wrapper itself would submit a job whose return value is lost.
+    remote_fn = fn if isinstance(fn, RemoteCallable) else None
+    inner_fn = remote_fn.fn if remote_fn is not None else fn
     try:
-        inspect.signature(fn).bind(**inputs)
+        inspect.signature(inner_fn).bind(**inputs)
     except TypeError as e:
-        fn_name = getattr(fn, "__name__", repr(fn))
+        fn_name = getattr(inner_fn, "__name__", repr(inner_fn))
         raise TypeError(f"apply({name!r}): {fn_name} cannot bind the given inputs: {e}") from e
 
     deps = _collect_deps(inputs)
@@ -554,14 +559,14 @@ def apply(
     def build_config(ctx: StepContext) -> dict[str, Any]:
         return {key: _resolve_input(value, ctx) for key, value in inputs.items()}
 
-    def step_fn(config: dict[str, Any], _fn: Callable[..., Any] = fn) -> Any:
+    def step_fn(config: dict[str, Any], _fn: Callable[..., Any] = inner_fn) -> Any:
         return _fn(**config)
 
     return ArtifactStep(
         name=name,
         version=version,
         artifact_type=artifact_type,
-        run=step_fn,
+        run=replace(remote_fn, fn=step_fn) if remote_fn is not None else step_fn,
         build_config=build_config,
         deps=tuple(deps),
         override_path=pin,
