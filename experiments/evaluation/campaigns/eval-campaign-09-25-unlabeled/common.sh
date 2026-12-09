@@ -107,9 +107,7 @@ resolve_coreweave_credentials() {
     AWS_SHARED_CREDENTIALS_FILE=$(mktemp "${TMPDIR:-/tmp}/marin-campaign.XXXXXXXX")
     export AWS_SHARED_CREDENTIALS_FILE AWS_PROFILE=coreweave
     trap 'rm -f "$AWS_SHARED_CREDENTIALS_FILE"' EXIT
-    uv run --project "$MARIN_DIR" iris --cluster=marin auth cw-s3-creds \
-      | jq -er '"[coreweave]", "aws_access_key_id=\(.AccessKeyId)", "aws_secret_access_key=\(.SecretAccessKey)",
-        (select(.SessionToken) | "aws_session_token=\(.SessionToken)")' \
+    printf '[coreweave]\ncredential_process = uv run --project %q iris --cluster=marin auth cw-s3-creds\n' "$MARIN_DIR" \
       > "$AWS_SHARED_CREDENTIALS_FILE"
   fi
   export CW_S3_ENDPOINT="${CW_S3_ENDPOINT:-https://cwobject.com}"
