@@ -862,7 +862,7 @@ def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fa
         definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": ["eval-lite"]}))
     elif fault == "training":
         lock_name = "snowball-2k.lock.json"
-        (directory / lock_name).write_text((TASK_SETS_DIRECTORY / lock_name).read_text())
+        (directory / lock_name).write_text('{"kind": "selection", "version": "2026.12.09"}')
         definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": ["snowball-2k"]}))
     elif fault == "unknown_skip":
         definition.write_text(json.dumps({**json.loads(definition.read_text()), "skip": {"absent-task": "broken"}}))
