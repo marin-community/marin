@@ -5,6 +5,7 @@ import copy
 import json
 import threading
 
+import httpx
 import pytest
 from omegaconf import DictConfig, OmegaConf
 from rigging.task_errors import AGENT_TIMEOUT_ERROR
@@ -32,7 +33,7 @@ from skyrl_train.trajectory_runners.types import (
     TrajectoryID,
 )
 from taskcompendium.grading_result import Outcome
-from verifyit.modes.grade_judge import JudgeReply
+from verifyit.modes.grade_judge import JudgeConnection, JudgeReply
 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
@@ -90,6 +91,58 @@ def timeout_callback(tmp_path, **overrides):
         LoopJudgeConfig(enabled=True, trace_root=str(tmp_path), judge_masked_timeouts=True, **overrides),
         Tokenizer(),
     )
+
+
+@pytest.mark.asyncio
+async def test_model_change_reaches_together_and_changes_persisted_judge_identity(tmp_path, monkeypatch):
+    requests = []
+
+    def respond(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        return httpx.Response(
+            200,
+            json={
+                "id": "fixture-judge",
+                "object": "chat.completion",
+                "created": 0,
+                "model": payload["model"],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": json.dumps(verdict(looping=True))},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    current_model = loop_judge.MODEL
+    receipts = []
+    for index, model in enumerate(("zai-org/GLM-5.3-Flash", current_model)):
+        monkeypatch.setattr(loop_judge, "MODEL", model)
+        connection = JudgeConnection(
+            "https://api.together.xyz/v1", "fixture-key", transport=httpx.MockTransport(respond)
+        )
+        callback = LoopJudgeCallback(
+            LoopJudgeConfig(enabled=True, trace_root=str(tmp_path / str(index))), Tokenizer(), connection
+        )
+        request, output = batch([0.0])
+        await callback.apply(request, output)
+        assert output["rewards"] == [-1.0]
+        (receipt,) = traces(tmp_path / str(index))
+        receipts.append(receipt)
+
+    expected_models = ["zai-org/GLM-5.3-Flash", "deepseek-ai/DeepSeek-V4.1-Flash-1017"]
+    assert [request["model"] for request in requests] == expected_models
+    assert [receipt["model"] for receipt in receipts] == expected_models
+    assert receipts[0]["rubric_sha256"] == receipts[1]["rubric_sha256"]
+    assert receipts[0]["judge_sha256"] != receipts[1]["judge_sha256"]
+    for request in requests:
+        assert "provider" not in request
+        assert "temperature" not in request
+        assert request["max_completion_tokens"] == 8192
+        assert request["reasoning_effort"] == "low"
 
 
 @pytest.mark.asyncio

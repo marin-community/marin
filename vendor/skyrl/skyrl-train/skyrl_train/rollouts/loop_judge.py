@@ -39,7 +39,7 @@ from skyrl_train.trajectory_runners.types import (
 # Frozen validation artifact: https://github.com/marin-community/marin-logbooks/issues/103
 # Preserve the rubric bytes, including its historical preamble, to retain its identity.
 RUBRIC_SHA256 = "23bdcf6ee4f715b9063bbfdcef1a9398147f79e68d8c0b3787be67100ceab59c"
-MODEL = "zai-org/GLM-5.3-Flash"
+MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 CONTEXT_LIMIT = 480_000
 CONTEXT_HEAD = 120_000
 CONTEXT_TAIL = 120_000
@@ -208,6 +208,7 @@ class JudgeResult:
 class JudgeTrace:
     schema_version: int
     rubric_sha256: str
+    judge_sha256: str
     model: str
     sampling: dict[str, Any]
     trajectory_id: str
@@ -375,6 +376,13 @@ class LoopJudgeCallback:
             transport_budget=1800.0,
         )
         validated_judge_spec(self.spec)
+        self.judge_sha256 = hashlib.sha256(
+            json.dumps(
+                {"rubric_sha256": RUBRIC_SHA256, "judge": asdict(self.spec)},
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
 
     async def apply(self, request: TrajectoryRequestBatch, output: TrajectoryBatch) -> None:
         if output.get("reward_shaping_components") is None:
@@ -472,8 +480,9 @@ class LoopJudgeCallback:
         outcomes = output.get("unshaped_rewards")
         assert outcomes is not None
         trace = JudgeTrace(
-            schema_version=1,
+            schema_version=2,
             rubric_sha256=RUBRIC_SHA256,
+            judge_sha256=self.judge_sha256,
             model=self.spec.model,
             sampling={"temperature": self.spec.sampling.temperature, "reasoning_effort": self.spec.reasoning_effort},
             trajectory_id=identity.to_string(),

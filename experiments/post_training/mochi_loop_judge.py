@@ -36,10 +36,6 @@ from experiments.post_training.rl_presets import (
 # vLLM splitting ops for piecewise CUDA graphs, shared with main's Mochi preset.
 _SPLITTING_OPS = ("vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv")
 
-# The loop judge's model, matching skyrl_train.rollouts.loop_judge.MODEL so the
-# treatment's judge_endpoint names the model the callback pins.
-_JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
-
 # The original step-2100 export lacked the tokenizer files required for vocabulary validation.
 # The move to step-400407 changes the initializer relative to the .131 baseline. See logbook #105.
 _INITIALIZER = ArtifactHfModel(
