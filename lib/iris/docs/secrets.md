@@ -114,11 +114,13 @@ The named AWS credentials are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 the optional `AWS_SESSION_TOKEN`.
 On CoreWeave, `iris-hub` strips any caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET`
 and automatically mints short-lived temporary WIF credentials via OpenBao OIDC
-for non-sandbox jobs. Rigging prepares a native AWS credentials file alongside
-the named files; Iris sets `AWS_SHARED_CREDENTIALS_FILE` so boto3, TensorStore
-and other native clients use the minted pair. The output uploader receives only
-that storage file, through a separate projection of the attempt Secret. Tasks
-never mount the operator's storage Secret.
+for non-sandbox jobs. Rigging prepares a native AWS `credential_process` profile
+(`.aws-credentials` reading `.aws-credential-process.json`) alongside the named
+files; Iris sets `AWS_SHARED_CREDENTIALS_FILE` so boto3, `s3fs`, TensorStore,
+and other native clients all authenticate through `credential_process`. The
+output uploader receives only that storage profile and payload, through a
+separate projection of the attempt Secret. Tasks never mount the operator's
+storage Secret.
 
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;

@@ -8,12 +8,18 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from rigging.secrets import COREWEAVE_SECRET_NAMES, secret_file_contents
+from rigging.secrets import (
+    AWS_CREDENTIAL_PROCESS_FILENAME,
+    COREWEAVE_SECRET_NAMES,
+    render_aws_credential_process_ini,
+    secret_file_contents,
+)
 
 from iris.rpc import job_pb2
 
 WORKER_SECRETS_ROOT = Path(f"/dev/shm/iris-secrets-{os.getuid()}")
 VM_WORKER_SECRETS_ROOT = Path("/dev/shm/iris-secrets-0")
+AWS_STORAGE_CREDENTIALS_FILENAME = ".aws-storage-credentials"
 
 
 def task_secret_values(environment: job_pb2.EnvironmentConfig) -> dict[str, str]:
@@ -26,6 +32,16 @@ def task_secret_values(environment: job_pb2.EnvironmentConfig) -> dict[str, str]
         **environment.secrets,
         **{name: environment.env_vars[name] for name in COREWEAVE_SECRET_NAMES if name in environment.env_vars},
     }
+
+
+def task_secret_files(values: Mapping[str, str], *, storage_directory: Path | None = None) -> dict[str, str]:
+    """Prepare Secret files for a task container and optional isolated storage sidecar."""
+    files = secret_file_contents(values)
+    if storage_directory is not None and AWS_CREDENTIAL_PROCESS_FILENAME in files:
+        files[AWS_STORAGE_CREDENTIALS_FILENAME] = render_aws_credential_process_ini(
+            storage_directory / AWS_CREDENTIAL_PROCESS_FILENAME
+        )
+    return files
 
 
 def worker_secret_root(cache_dir: Path) -> Path:

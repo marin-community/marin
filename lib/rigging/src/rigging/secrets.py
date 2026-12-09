@@ -21,12 +21,12 @@ Kubernetes Secrets and CSI providers project files; applications need no
 Kubernetes API access. Named lookups prefer files and fall back to env for absent keys.
 """
 
-import io
+import json
 import logging
 import os
 import re
+import shlex
 from collections.abc import Callable, Collection, Mapping, Sequence
-from configparser import ConfigParser
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -38,8 +38,12 @@ FILE_SCHEME = "file:"
 GCP_SECRET_SCHEME = "gcp-secret://"
 SECRETS_DIR = Path("/run/rigging/secrets")
 SECRETS_DIR_ENV = "RIGGING_SECRETS_DIR"
-COREWEAVE_SECRET_NAMES = ("CW_KEY_ID", "CW_KEY_SECRET")
+COREWEAVE_KEY_ID_SECRET_NAME = "CW_KEY_ID"
+COREWEAVE_KEY_SECRET_SECRET_NAME = "CW_KEY_SECRET"
+COREWEAVE_SECRET_NAMES = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SECRET_NAME)
 AWS_CREDENTIALS_FILENAME = ".aws-credentials"
+AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
+AWS_SHARED_CREDENTIALS_FILE_ENV = "AWS_SHARED_CREDENTIALS_FILE"
 _FORWARDED_SECRET_NAMES = ("HF_TOKEN", "WANDB_API_KEY")
 _SECRET_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 
@@ -125,6 +129,11 @@ def forwarded_secrets(*, exclude: Collection[str] = ()) -> dict[str, str]:
     }
 
 
+def has_coreweave_secret_pair(values: Mapping[str, str]) -> bool:
+    """Return True when ``values`` supplies both static CoreWeave S3 credential keys."""
+    return bool(values.get(COREWEAVE_KEY_ID_SECRET_NAME) and values.get(COREWEAVE_KEY_SECRET_SECRET_NAME))
+
+
 def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS_DIR) -> dict[str, str]:
     """Return nonsecret file locations understood by native credential clients."""
     env = {"HF_TOKEN_PATH": str(directory / "HF_TOKEN")} if "HF_TOKEN" in names else {}
@@ -133,23 +142,32 @@ def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS
     return env
 
 
-def secret_file_contents(values: Mapping[str, str]) -> dict[str, str]:
+def render_aws_credential_process_ini(payload_path: Path, *, profile: str = "default") -> str:
+    """Render an AWS shared-credentials INI block reading a ``credential_process`` JSON file."""
+    return f"[{profile}]\ncredential_process = cat {shlex.quote(str(payload_path))}\n"
+
+
+def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS_DIR) -> dict[str, str]:
     """Prepare named files and native credential formats for a delivered bundle.
 
     Derived dotfiles are excluded from named-secret discovery and inheritance.
+    CoreWeave S3 credentials are exposed through an AWS ``credential_process``
+    profile reading ``.aws-credential-process.json`` so native AWS SDKs,
+    ``s3fs``/``aiobotocore``, TensorStore, and rigging clients all exercise the
+    same refreshable credential interface regardless of how the backing key
+    material is delivered or rotated.
     """
     for name in values:
         validate_secret_name(name)
     files = dict(values)
-    if all(values.get(name) for name in COREWEAVE_SECRET_NAMES):
-        credentials = ConfigParser(interpolation=None)
-        credentials["default"] = {
-            "aws_access_key_id": values["CW_KEY_ID"],
-            "aws_secret_access_key": values["CW_KEY_SECRET"],
+    if has_coreweave_secret_pair(values):
+        payload = {
+            "Version": 1,
+            "AccessKeyId": values[COREWEAVE_KEY_ID_SECRET_NAME],
+            "SecretAccessKey": values[COREWEAVE_KEY_SECRET_SECRET_NAME],
         }
-        output = io.StringIO()
-        credentials.write(output)
-        files[AWS_CREDENTIALS_FILENAME] = output.getvalue()
+        files[AWS_CREDENTIAL_PROCESS_FILENAME] = json.dumps(payload) + "\n"
+        files[AWS_CREDENTIALS_FILENAME] = render_aws_credential_process_ini(directory / AWS_CREDENTIAL_PROCESS_FILENAME)
     return files
 
 
