@@ -4,13 +4,15 @@
 import ast
 import json
 import re
-import runpy
 import shutil
 import subprocess
+import sys
+from importlib import import_module
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from experiments import post_training
 from experiments.post_training import task_sets
 from experiments.post_training.rl_presets import ModelPresets
 from experiments.post_training.task_curation.selection import EvalLiteRecipe, SelectionRecipe
@@ -140,7 +142,14 @@ def test_preset_launch_values_follow_the_lock_checkout(tmp_path, monkeypatch):
     for path in POST_TRAINING.glob("*.py"):
         if "ModelPresets(" not in path.read_text():
             continue
-        for table in (value for value in runpy.run_path(str(path)).values() if isinstance(value, ModelPresets)):
+        module_name = f"{post_training.__name__}.{path.stem}"
+        with monkeypatch.context() as imports:
+            # Import publishes the module in both places. Save their original state for teardown.
+            imports.setitem(sys.modules, module_name, None)
+            imports.setattr(post_training, path.stem, None, raising=False)
+            del sys.modules[module_name]
+            module = import_module(module_name)
+        for table in (value for value in vars(module).values() if isinstance(value, ModelPresets)):
             for preset in table.presets:
                 for reference in (preset.tasks, preset.held_out_tasks):
                     if reference is not None:
