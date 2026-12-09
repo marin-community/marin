@@ -47,11 +47,11 @@ rebuild changes the environment and the staging mechanism, not the task.
 
 | Outcome | Count |
 | --- | --- |
-| Rebuilt and admitted (including 8 verifier-dependency pre-installs) | 1,347 |
+| Rebuilt and admitted (including 8 verifier-dependency pre-installs) | 1,346 |
 | Deferred | 732 |
 | Excluded by the decontamination list | 115 |
 | Excluded because its own setup fails | 1 |
-| Excluded because its verifier fails to produce a CTRF receipt within budget | 9 |
+| Excluded because its verifier fails to produce a CTRF receipt within budget | 10 |
 | Excluded because its untouched workspace already grades 1.0 | 1 |
 
 **Seven** distinct snapshot identities, measured through the production path
@@ -91,6 +91,7 @@ environment other than the one it specifies is not admissible.
 | `contrastive_solver/software-engineering_20260509_154924_024` | `verifier_failure: the archive verifier runs past its own declared 600 s timeout` |
 | `multi_solver/software-engineering_20260416_020953_023` | `verifier_failure: the archive verifier runs past its own declared 600 s timeout` |
 | `contrastive_solver/system-administration_20260604_194036_001` | `verifier_failure: tests run but the archive verifier writes no CTRF report` |
+| `contrastive_solver/data-processing_20260503_182123_004` | `verifier_failure: tests run but the archive verifier writes no CTRF report` |
 | `multi_solver/software-engineering_20260416_020953_009` | `pre_solved: the untouched workspace already grades 1.0` |
 
 ## Qualification
@@ -98,14 +99,19 @@ environment other than the one it specifies is not admissible.
 The cohort ships no oracle solutions, so execution is qualified without one:
 
 - **Payload preservation** — every file the native recipe copies appears in the
-  rebuilt setup payload with identical bytes and mode.
+  rebuilt setup payload with identical bytes and mode (1,346 of 1,346 pass).
 - **Setup execution** — each task's own setup command runs in its declared base image
   and reproduces the native recipe's files at their native destinations.
 - **Verifier liveness** — `verify_empty_submissions` provisions each sampled task's
   `AgentMachine`, stages its resources, runs `setup_commands` (including any
   verifier-dependency pre-installs), and grades the untouched machine in place via
   `grade_in_agent_machine`, requiring exit code 0, reward below 1.0, and a positive
-  CTRF executed-test count (for TaskCompendium pipeline controls, see #12972).
+  CTRF executed-test count (for TaskCompendium pipeline controls, see #12972). In the
+  stratified `US-EAST-02A` sample across all 7 bases, 43 of 43 retained tasks returned
+  `negative_verdict` with reward 0.0 and 389 executed tests recorded via CTRF receipts
+  (0 infrastructure errors, 0 verifier errors, 0 pre-solved; the 1 no-CTRF task found in
+  the 44-task sample, `contrastive_solver/data-processing_20260503_182123_004`, is
+  excluded above).
 
 ## License
 

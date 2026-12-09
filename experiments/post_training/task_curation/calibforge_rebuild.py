@@ -132,6 +132,9 @@ VERIFIER_FAILURES = {
     "contrastive_solver/system-administration_20260604_194036_001": (
         "verifier_failure: tests run but the archive verifier writes no CTRF report"
     ),
+    "contrastive_solver/data-processing_20260503_182123_004": (
+        "verifier_failure: tests run but the archive verifier writes no CTRF report"
+    ),
 }
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt within budget."""
 
