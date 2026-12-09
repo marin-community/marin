@@ -9,11 +9,11 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import closing, contextmanager, nullcontext
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, TypedDict, cast
+from typing import Any, Literal, Protocol, TypedDict, cast
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
@@ -54,6 +54,8 @@ logger = logging.getLogger(__name__)
 MINUTE_MS = 60_000
 DAY_MS = 24 * 60 * MINUTE_MS
 LOOKBACK_DAYS = 7
+ATTEMPT_HISTORY_START_MS = int(datetime(2026, 6, 1, tzinfo=UTC).timestamp() * 1000)
+ATTEMPT_MARGIN_MS = 5 * MINUTE_MS
 SUMMARY_SCAN_MS = 4 * 60 * MINUTE_MS
 BACKGROUND_SUMMARY_SCAN_MS = 60 * MINUTE_MS
 INFERENCE_TAB_FIRST_PAGE_MS = 20 * MINUTE_MS
@@ -64,10 +66,14 @@ MAX_RESPONSE_BYTES = 24 * 1024 * 1024
 # Leave time for Marina to encode the response before Cloud Run's 60-second deadline.
 READ_BUDGET = 50
 RPC_TIMEOUT = 22
+DISCOVERY_TIMEOUT = 5
 NO_STORE = {"Cache-Control": "private, no-store"}
 
-type ReadRows = Callable[[str, int], list[dict[str, Any]]]
 type RunChoice = dict[str, str | int | None]
+
+
+class ReadRows(Protocol):
+    def __call__(self, sql: str, max_rows: int, *, reserve_seconds: int = 0) -> list[dict[str, Any]]: ...
 
 
 class SummaryRow(TypedDict):
@@ -125,17 +131,17 @@ class RunError(Exception):
         self.retry_after = retry_after
 
 
-def _connect(url: str | None) -> LogClient:
+def _connect(url: str | None, timeout_ms: int = RPC_TIMEOUT * 1000) -> LogClient:
     # Same hub and internal discovery as Zephyr. The override can use devbox's existing Marin IAP login.
     if url:
         interceptors = IapAuth(iap_provider_for("marin")).interceptors() if url.startswith("iap+") else ()
-        return LogClient.connect(url.removeprefix("iap+"), timeout_ms=RPC_TIMEOUT * 1000, interceptors=interceptors)
+        return LogClient.connect(url.removeprefix("iap+"), timeout_ms=timeout_ms, interceptors=interceptors)
 
     def resolve(_endpoint: str) -> str:
-        ip = resolve_internal_ip("hai-gcp-models", "us-central1-a", "name = finelog-marin", timeout=5.0)
+        ip = resolve_internal_ip("hai-gcp-models", "us-central1-a", "name = finelog-marin", timeout=DISCOVERY_TIMEOUT)
         return f"http://{ip}:10001"
 
-    return LogClient.connect("finelog-marin", resolver=resolve, timeout_ms=RPC_TIMEOUT * 1000)
+    return LogClient.connect("finelog-marin", resolver=resolve, timeout_ms=timeout_ms)
 
 
 def _requested_window(start: str | None, end: str | None) -> Window | None:
@@ -182,36 +188,106 @@ def _search_window(date_hint: str | None) -> Window:
     return Window(day, min(now, day + DAY_MS + MAX_OVERVIEW_MS))
 
 
+def _lifecycle_matches(read: ReadRows, run: str, search: Window) -> list[RunMatch]:
+    return [RunMatch(**row) for row in read(queries.lifecycle_sql(run, search), queries.CHOICE_LIMIT + 1)]
+
+
+def _older_attempt_windows(read: ReadRows, run: str, recent: Window) -> tuple[Window, ...]:
+    history = Window(ATTEMPT_HISTORY_START_MS, recent.end)
+    # Allow the recent activity read and a fresh endpoint lookup if the archive fails.
+    [bounds] = read(queries.attempt_bounds_sql(run, history), 1, reserve_seconds=RPC_TIMEOUT + DISCOVERY_TIMEOUT + 1)
+    started, finished = bounds["start_ms"], bounds["end_ms"]
+    if started is None or started - ATTEMPT_MARGIN_MS >= recent.start:
+        return ()
+    # The archive locates the attempt. SkyRL records supply the chart bounds.
+    start = started - ATTEMPT_MARGIN_MS
+    search_end = finished if finished is not None else started + MAX_OVERVIEW_MS
+    end = min(recent.end, search_end + ATTEMPT_MARGIN_MS)
+    if start >= end:
+        return ()
+    tail = Window(max(start, end - MAX_OVERVIEW_MS - 2 * ATTEMPT_MARGIN_MS), end)
+    if tail.start == start:
+        return (tail,)
+    # Keep the recorded start of a long run whose chart covers its last seven days.
+    return Window(start, min(start + DAY_MS, tail.start)), tail
+
+
+def _merge_runs(earlier: list[RunMatch], later: list[RunMatch]) -> list[RunMatch]:
+    matches = {match.execution: match for match in earlier}
+    for match in later:
+        if previous := matches.get(match.execution):
+            starts = [stamp for stamp in (previous.start_ms, match.start_ms) if stamp is not None]
+            ends = [stamp for stamp in (previous.end_ms, match.end_ms) if stamp is not None]
+            match = replace(
+                previous,
+                run_id=match.run_id or previous.run_id,
+                first_ms=min(previous.first_ms, match.first_ms),
+                last_ms=max(previous.last_ms, match.last_ms),
+                start_ms=min(starts, default=None),
+                end_ms=max(ends, default=None),
+            )
+        matches[match.execution] = match
+    return sorted(matches.values(), key=lambda match: match.last_ms, reverse=True)
+
+
+def _matches_with_activity(read: ReadRows, run: str, search: Window, lifecycle: list[RunMatch]) -> list[RunMatch]:
+    if len(lifecycle) > 1:
+        return lifecycle
+    if lifecycle:
+        [match] = lifecycle
+        if match.start_ms is not None and match.end_ms is not None:
+            return lifecycle
+        run = match.execution.link_id
+        if match.start_ms is not None:
+            search = Window(max(search.start, match.start_ms), search.end)
+    activity = [RunMatch(**row) for row in read(queries.activity_sql(run, search), queries.CHOICE_LIMIT + 1)]
+    return _merge_runs(lifecycle, activity) if lifecycle else activity
+
+
+def _matches_with_archive(read: ReadRows, run: str, recent: Window, lifecycle: list[RunMatch]) -> list[RunMatch]:
+    try:
+        windows = _older_attempt_windows(read, run, recent)
+    except (StatsError, ConnectError, OSError, RuntimeError, RunError) as error:
+        matches = _matches_with_activity(read, run, recent, lifecycle)
+        if not matches:
+            raise
+        logger.warning("Hublot archive lookup failed (%s). Using recent SkyRL records.", type(error).__name__)
+        return matches
+    if not windows:
+        return []
+    historical: list[RunMatch] = []
+    for window in windows:
+        historical = _merge_runs(historical, _lifecycle_matches(read, run, window))
+    matches = _matches_with_activity(read, run, windows[-1], _merge_runs(historical, lifecycle))
+    if len(matches) == 1 and matches[0].end_ms is None and windows[-1].end < recent.end:
+        matches = _matches_with_activity(read, run, recent, matches)
+    return matches
+
+
 def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None) -> RunMatch:
-    limit = queries.CHOICE_LIMIT + 1
-    if date_hint and queries.is_execution_id(run) and search.end - search.start > DAY_MS:
+    exact = queries.is_execution_id(run)
+    if exact and date_hint and search.end - search.start > DAY_MS:
         # A run that ended on its start date needs only one day of records.
         day = Window(search.start, search.start + DAY_MS)
-        rows = read(queries.lifecycle_sql(run, day), limit)
-        if len(rows) == 1:
-            match = RunMatch(**rows[0])
+        matches = _lifecycle_matches(read, run, day)
+        if len(matches) == 1:
+            [match] = matches
             if match.start_ms is not None and match.end_ms is not None:
                 return match
 
+    lifecycle = _lifecycle_matches(read, run, search) if exact else []
     matches: list[RunMatch] = []
-    if queries.is_execution_id(run):
-        matches = [RunMatch(**row) for row in read(queries.lifecycle_sql(run, search), limit)]
-        if len(matches) == 1:
-            match = matches[0]
-            if match.start_ms is not None and match.end_ms is not None:
-                return match
-            run = match.execution.link_id
-            if match.start_ms is not None:
-                search = Window(match.start_ms, search.end)
-    if len(matches) < 2:
-        matches = [RunMatch(**row) for row in read(queries.activity_sql(run, search), limit)]
+    if exact and date_hint is None and (not lifecycle or (len(lifecycle) == 1 and lifecycle[0].start_ms is None)):
+        matches = _matches_with_archive(read, run, search, lifecycle)
     if not matches:
-        message = (
-            f"No matching run starting near {date_hint} UTC."
-            if date_hint
-            else (f"No matching run in the last {LOOKBACK_DAYS} days.")
-        )
-        raise RunError(404, message)
+        matches = _matches_with_activity(read, run, search, lifecycle)
+
+    if not matches:
+        if date_hint:
+            raise RunError(404, f"No matching run starting near {date_hint} UTC.")
+        if exact:
+            raise RunError(404, "No matching execution in recent Finelog records or retained Iris history.")
+        raise RunError(404, f"No matching run in the last {LOOKBACK_DAYS} days.")
     if len(matches) > 1:
         choices = [match.choice() for match in matches[: queries.CHOICE_LIMIT]]
         raise RunError(409, "This ID matches more than one execution. Choose one.", choices=choices)
@@ -302,10 +378,11 @@ def _run_metadata(read: ReadRows, run: str, search: Window, date_hint: str | Non
     resolved = _resolve_execution(read, run, search, date_hint)
     execution = resolved.execution
     start, end = resolved.start_ms, resolved.end_ms
-    if start is None or end is None or end < start:
+    first = start if start is not None else resolved.first_ms
+    if end is not None and end < first:
         end = None
     newest = (end if end is not None else resolved.last_ms) + 1
-    earliest = max(start if start is not None else resolved.first_ms, newest - MAX_OVERVIEW_MS)
+    earliest = max(first, newest - MAX_OVERVIEW_MS)
     visible = Window(earliest, max(newest, earliest + MIN_WINDOW_MS))
     return {
         "deployment": "marin",
@@ -391,11 +468,15 @@ def create_api(_services: Services) -> FastAPI:
         started = time.monotonic()
         deadline = started + READ_BUDGET
 
-        def read(sql: str, max_rows: int) -> list[dict[str, Any]]:
-            if time.monotonic() + RPC_TIMEOUT > deadline:
+        def read(sql: str, max_rows: int, *, reserve_seconds: int = 0) -> list[dict[str, Any]]:
+            remaining = deadline - time.monotonic()
+            timeout = min(RPC_TIMEOUT, math.floor(remaining - reserve_seconds)) if reserve_seconds else RPC_TIMEOUT
+            if timeout <= 0 or timeout > remaining:
                 raise _read_timeout()
             try:
-                return client.query(sql, max_rows=max_rows).to_pylist()
+                connection = closing(_connect(url, timeout * 1000)) if timeout < RPC_TIMEOUT else nullcontext(client)
+                with connection as query_client:
+                    return query_client.query(sql, max_rows=max_rows).to_pylist()
             except TimeoutError as error:
                 raise _read_timeout() from error
             except StatsError as error:

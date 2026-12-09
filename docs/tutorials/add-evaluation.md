@@ -33,7 +33,7 @@ machine with a pinned Python environment.
 
 | Piece | Location |
 | --- | --- |
-| Prompt rendering, row conversion, item builder | `lib/taskcompendium/src/taskcompendium/importers/evalchemy/<family>.py` |
+| Prompt rendering, row conversion, item builder | `lib/taskcompendium/src/taskcompendium/importers/`, under the benchmark's source package |
 | New answer scorer | `lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/`, registered in `scorers/main.py` and `importers/evalchemy/grader.py` |
 | Source pin, protocol | `experiments/evaluation/benchmarks/<family>.py`, exposing `benchmarks()` |
 | Catalog registration | `experiments/evaluation/catalog.py` |
@@ -131,12 +131,20 @@ def convert_mmlu_redux(row: RawRow, context: ConversionContext) -> TaskSpec:
 
 
 def mmlu_redux_item(task: TaskSpec) -> EvaluationItem:
-    return chat_item(task).model_copy(update={"groups": {"subject": source_evidence(task)["config"]}})
+    return chat_item(task, response_selection="final_only").model_copy(
+        update={"groups": {"subject": source_evidence(task)["config"]}}
+    )
 ```
 
 The item builder maps each task to an `EvaluationItem`. Use `chat_item` alone
 unless the benchmark reports subgroup scores; with `groups`, the reducer adds
 one score per group, such as `subject=anatomy/accuracy`.
+
+Every chat item states which part of the reply is graded. Generation evals
+grade the final answer (`final_only`), so graders never see reasoning and a
+reply cut off mid-reasoning scores as empty. Choose a content-first selection
+only when the benchmark's reference harness requires it, as MATH500, AIME and
+MMLU-Pro do.
 
 ## 4. Grade responses
 
@@ -149,9 +157,11 @@ text, and returns a `verifyit` `Reward`. To add one:
 4. Add its third-party requirements to an `Environment` in
    `experiments/evaluation/benchmarks/environments.py`, or reuse `BASIC_GRADER`.
 
-`scorer_revision(name)` hashes the scorer files, so a scorer change publishes a
-new corpus automatically. Grade the final answer only; a response the scorer
-cannot parse is a scored zero, not an infrastructure failure. Use the
+For a standalone source package, keep the grader alongside the converter and
+stage it with `grade_script`, as in `importers/tatsu_lab/`. Include the grader's
+content digest in the corpus recipe version. For Evalchemy scorers,
+`scorer_revision(name)` supplies that digest. Grade the final answer only. A
+response the scorer cannot parse is a scored zero. Use the
 `audit-grader` skill before relying on a new LLM judge.
 
 ## 5. Declare the benchmark

@@ -742,6 +742,7 @@ def promote_for_dispatch(
         )
     )
     observability_rows.record_task_changes(tx, [task_id])
+    record_federation_change(tx, task_id.parent, task_index=task_id.task_index)
 
 
 # ---------------------------------------------------------------------------

@@ -37,6 +37,8 @@ class GradingFailure(StrEnum):
     EXECUTION = "execution"
     GRADER_EXIT = "grader_exit"
     GRADER_TIMEOUT = "grader_timeout"
+    VERIFIER_DEADLINE = "verifier_deadline"
+    """Grading, from output capture through the verifier, outlasted the engine's verifier deadline."""
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,7 @@ _GRADING_ERROR_TYPES = MappingProxyType(
         GradingFailure.EXECUTION: VERIFIER_RUNTIME_ERROR,
         GradingFailure.GRADER_EXIT: VERIFIER_RUNTIME_ERROR,
         GradingFailure.GRADER_TIMEOUT: VERIFIER_TIMEOUT_ERROR,
+        GradingFailure.VERIFIER_DEADLINE: VERIFIER_TIMEOUT_ERROR,
     }
 )
 

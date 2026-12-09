@@ -127,11 +127,14 @@ for publication, execution, and retry/resume contracts.
 A task has one final result. TaskSpec does not define ordered task stages or stage-reward aggregation.
 
 Shellbox transfers the regular files selected by `output_paths`, recursively
-expanding directories. Missing paths are omitted; explicitly selected symlinks
-are rejected and symlinks inside directories are skipped. The runtime limits the
-submission to 1,024 files and 16 MiB total, with a per-file limit from its output
-budget. Overflow fails the whole transfer. Selections cannot overlap `/tests`,
-`/logs/verifier` or `/solution`. The grader receives only declared submission paths.
+expanding directories. Missing paths are omitted. A declared path that is a
+symlink is captured from its target under the declared path; symlinks inside
+directories are skipped. A declared link that leads to neither a file nor a
+directory, a non-regular file, or a file over the per-file limit from the
+runtime's output budget fails the submission with reward 0. A submission over
+1,024 files or 16 MiB total fails the whole transfer and interrupts grading.
+Selections cannot overlap `/tests`, `/logs/verifier` or `/solution`. The grader
+receives only declared submission paths.
 
 `ConversationInput.events` is the model-visible conversation prefix. A text event retains its role and content. Historical assistant calls and tool results retain their call IDs and order; a runtime preserves this history when presenting the task to the model. `answer_type` does not prescribe a wrapper such as JSON; `answer_format` does.
 
@@ -178,6 +181,10 @@ The caller selects a Shellbox factory; shared runtime preparation checks that it
 can satisfy the requirements and binds the image or lock-backed dependencies.
 Agent and grader requirements remain separate. Conversation-only tasks need no
 command semantics, and missing packaging never implies simulation.
+`required_backend` pins the machine whose environment declares it: SkyRL replaces
+that machine's default template with `task_machine_by_backend[backend]`, and the
+machine refuses any factory of another backend. A declaration on one machine
+leaves the other machine's template and factory choice unchanged.
 
 | Field | Meaning |
 | --- | --- |
@@ -185,6 +192,7 @@ command semantics, and missing packaging never implies simulation.
 | `command_semantics` | `LINUX_PROCESS` for native execution, `SHELL_SIMULATOR` for the simulated command language and virtual filesystem, or `None` when no shell execution is required. |
 | `docker_image` | Optional immutable image reference, such as `registry/project@sha256:<64 lowercase hex digits>`. Tags alone are rejected. |
 | `docker_build` | Optional `DockerBuildContext(files=...)` containing inline regular files relative to the build-context root, including `Dockerfile`. Backends that support builds build it when they create the machine. |
+| `required_backend` | Optional Shellbox backend name, such as `local` or `docker`. A machine whose environment declares it refuses any factory of another backend. |
 | `working_directory` | Optional normalized absolute POSIX path for the main workspace. Omission declares no required working directory. |
 | `setup_commands` | Ordered commands required to establish the initial workspace. |
 | `environment_variables` | String values required in the worker or grading machine environment. |
@@ -345,6 +353,8 @@ The runtime presents the source turns and function definitions and retains the f
 
 A `VerifyitGrader` without a `placement` grades the extracted answer in process; for a `file` answer with exactly one output path, the answer is the captured file's UTF-8 text, and a missing or undecodable file is a submission failure. Its mode must be one of `verifyit.candidate.IN_PROCESS_MODES`: `exact`, `numeric`, `mcq`, `math`, `ifeval`, `json-schema`, `xml-elements`, `csv-columns`, `structured_exact`, `structure_closure`, `reasoning_markup`, or `predicted_action`. `reasoning_markup` grades the final assistant message's text, including the text before its function calls, and scores one when its reasoning markup is well formed; the attempt's stop reason excuses a span left open by a length stop. A `VerifyitGrader` with a `placement` runs the verifyit command in that machine, with verifier resources under `/tests` and the verifyit specification at `/tests/verifier.toml`. Modes that execute code, such as `pytest` and `stdio`, grade only there. `grade_task` and RolloutEngine grade a `judge` grader on the host, through its judge service (`grade_remote_judge_answer`). Construction validates `parameters` with verifyit.
 
+When `workspace_task` builds a `pytest` grader, it adds import names from declared Python output files under the verifier workspace to the stored `candidate_modules`. For example, `/app/calculator.py` declares `calculator` when the workspace is `/app`. A pytest collection failure attributable to missing candidate modules scores zero. A missing grader dependency still yields `invalid_task`. For directory captures such as `/app`, name the expected modules in `candidate_modules`.
+
 A `ScriptGrader` declares:
 
 | Field | Meaning |
@@ -421,6 +431,8 @@ A `text`, `number`, `json`, or `native_action` task must use a format that carri
 Answer formats preserve the task's advertised functions. `AnswerCall` adds `submit_answer` with an answer string. `FinalAction(require_call=True)` requires a call, and `FinalAction(max_calls=1)` limits the submission to one call. Missing required calls and excessive call counts are `submission_failure` with reward `0.0`.
 
 `taskcompendium.submission` builds model requests from the task alone. `submission_instruction(answer_format)` returns the format's final-answer instruction, and `answer_call_tool()` returns the `submit_answer` tool definition. `chat_request(task)` and `render_instruction(task)` combine them with the public conversation and final tools. These helpers perform no execution.
+
+`PlainText(instruction=...)` supplies a task-specific final-answer instruction while extracting the whole final message.
 
 ## Optional terminal ejection
 
@@ -506,12 +518,12 @@ def score_final_response(content: str):
     return grade_answer(spec, GradingAttempt(conversation))
 ```
 
-Three functions grade an attempt:
+Use the grading entry point for the task's placement.
 
 - `taskcompendium.grading.grade_answer(task, attempt)` grades with an in-process `VerifyitGrader`. The answer format extracts the submission, or `attempt.state` supplies it for a `state` answer, and `verifyit.candidate.grade_candidate` scores it. It raises `TypeError` for other graders.
-- `taskcompendium.runtime.grading.grade_in_sandbox(task, attempt, factory, machine_spec, *, task_machine=None, timeout=None)` is asynchronous. It grades with a `GraderMachine` placement in a fresh machine from `factory`. `task_machine` is the agent's machine, required for `collect` and `artifacts`. Machine exceptions propagate.
+- `taskcompendium.runtime.grading.grade_in_sandbox(task, attempt, machines, request, *, task_machine=None, timeout=None)` runs a `GraderMachine` placement using a `ShellboxContext` and a `MachineSpec`. Collect hooks and artifacts need the live agent machine. Machine exceptions propagate.
 - `taskcompendium.runtime.grading.grade_in_agent_machine(task, attempt, task_machine, *, timeout=None)` is asynchronous. It grades with an `AgentMachine` placement in the agent's machine after its harness has returned. Machine exceptions propagate.
-- `taskcompendium.runtime.task_grading.grade_task(task, attempt, *, machine_factory=None, machine_spec=None, judge_connection=None)` grades any task synchronously. A `NoGrader` task is `unavailable`. A judge grader uses `grade_remote_judge_answer` with `judge_connection`; an in-process grader uses `grade_answer`; a `GraderMachine` grader uses shared environment preparation and `grade_in_sandbox`; an `AgentMachine` grader is `infra_error`, because its machine ended with the attempt. Unsupported requirements raise before machine creation. A missing factory or machine specification, and machine `RuntimeError` or `OSError`, become `infra_error`.
+- `taskcompendium.runtime.task_grading.grade_task(task, attempt, *, machines=None, request=None, judge_connection=None)` grades synchronously. A `NoGrader` task is `unavailable`. A judge grader uses `grade_remote_judge_answer` with `judge_connection`. An in-process grader uses `grade_answer`. A `GraderMachine` grader needs the context and request. An `AgentMachine` grader requires a live task machine and returns `infra_error` through this entry point.
 
 RolloutEngine calls `grade_answer`, `grade_remote_judge_answer`, `grade_in_sandbox`, or `grade_in_agent_machine` after the harness ends; see [task rollouts](../../docs/references/task-rollouts.md).
 
