@@ -93,6 +93,8 @@ logger = logging.getLogger(__name__)
 SFT_WANDB_PROJECT = "marin_moe_sft"
 # CoreWeave copies of gs://marin-us-central2/grug_sft/stores/full-ab-packed-2026.09.29.json, the 10.05 stores.
 SFT_STORES_MANIFEST = Path(__file__).with_name("hero_sft_stores_2026_09_29.json")
+# The 10.05 stores with the #12738 data fixes: built by `experiments/sft_new_mix/exp12738_mochi_sft_stores.py`.
+SFT_STORES_MANIFEST_2026_12_08 = Path(__file__).with_name("hero_sft_stores_2026_12_08.json")
 SFT_TOKENIZER = SFT_MIX_TOKENIZER
 # The 10.05 run's 64,000-sequence mixture blocks, rounded up to whole training steps.
 SFT_TARGET_BLOCK_SIZE = 64_000
@@ -399,10 +401,12 @@ def build_sft_run(
     checkpoints: Literal["periodic", "final", "none"] = "periodic",
     prepared_data: PreparedData | None = None,
     updates: int | None = None,
+    stores_manifest: Path = SFT_STORES_MANIFEST,
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
     ``stop_after_steps`` bounds a smoke test to that many updates of the full one-epoch schedule.
+    ``stores_manifest`` lists the SFT stores of the Harrier store plan.
     ``prepared_data`` replaces the Harrier store plan with a published LM data manifest. A manifest
     defines no epoch, so ``updates`` is then required and sets the optimizer horizon and decay; the
     mixture clock starts at ``start_step``.
@@ -437,7 +441,7 @@ def build_sft_run(
         )
     batch_size = hero_rack_batch_size(model.max_seq_len) * dp_racks
     if prepared_data is None:
-        stores = load_sft_stores()
+        stores = load_sft_stores(stores_manifest)
         plan = plan_sft_mixture(stores, batch_size=batch_size, replay_fraction=replay_fraction)
         updates = plan.steps
         decay_steps = plan.decay_steps
@@ -504,7 +508,7 @@ def build_sft_run(
         run_id,
         updates,
         batch_size,
-        prepared_data.step.name if prepared_data is not None else str(SFT_STORES_MANIFEST),
+        prepared_data.step.name if prepared_data is not None else stores_manifest.name,
         decay_steps,
         router_bias_mode.value,
         capacity_factor,
@@ -543,7 +547,7 @@ def build_sft_run(
                     "moe",
                     "hero",
                     "sft",
-                    "full-ab-2026.09.29",
+                    _stores_tag(stores_manifest),
                     f"racks-{dp_racks}",
                     f"router-bias-{router_bias_mode.value}",
                     f"capacity-{capacity_factor:g}",
@@ -620,6 +624,14 @@ def build_sft_run(
         deps=data_deps,
         runtime_args={"train_resources": train_resources},
     )
+
+
+def _stores_tag(manifest: Path) -> str:
+    """W&B tag of a store manifest: ``hero_sft_stores_2026_09_29.json`` is ``full-ab-2026.09.29``."""
+    date = manifest.stem.removeprefix("hero_sft_stores_")
+    if date == manifest.stem:
+        raise ValueError(f"store manifest {manifest.name} is not named hero_sft_stores_<date>.json")
+    return f"full-ab-{date.replace('_', '.')}"
 
 
 def _placement_label(placement: ExpertPlacement) -> str:

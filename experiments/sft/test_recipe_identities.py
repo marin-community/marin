@@ -11,7 +11,11 @@ from marin.execution.lazy import StepContext
 from experiments.grug.moe_hero_ep import launch_hero_sft
 from experiments.post_training.curriculum_sft import math_trial, trial
 from experiments.post_training.iceball_micro import build_workflow
-from experiments.post_training.mochi_sft import MIXTURE_262K_176NODE, V10_1_262K_176NODE
+from experiments.post_training.mochi_sft import (
+    MIXTURE_262K_176NODE,
+    MIXTURE_1208_262K_64NODE,
+    V10_1_262K_176NODE,
+)
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE, OPENTHOUGHTS_32K_4NODE, OPENTHOUGHTS_SPEC
 from experiments.sft.configs import delphi_1e22
 from experiments.sft.launcher import resources_from_accelerator, sft_step
@@ -102,3 +106,21 @@ def test_mochi_v10_1_rl_reuses_the_shared_full_run(monkeypatch):
     bounded = recipe.train_artifact(V10_1_262K_176NODE.resources, steps=3)
     config = bounded.build_config(StepContext.for_fingerprint(bounded.runtime_args.keys(), bounded.deps))
     assert (config.trainer.trainer.num_train_steps, config.stop_step) == (393491 + 524, 393491 + 3)
+
+
+def test_mochi_four_rack_preset_trains_one_epoch_of_the_1208_stores(monkeypatch):
+    _stub_mochi_initializer(monkeypatch)
+    preset = MIXTURE_1208_262K_64NODE
+    assert preset.recipe.stores_manifest == launch_hero_sft.SFT_STORES_MANIFEST_2026_12_08
+    assert len(launch_hero_sft.load_sft_stores(preset.recipe.stores_manifest)) == 199
+
+    full = preset.recipe.train_artifact(preset.resources)
+    config = full.build_config(StepContext.for_fingerprint(full.runtime_args.keys(), full.deps))
+    assert (config.trainer.trainer.train_batch_size, config.optimizer.decay) == (64, 1400)
+    assert config.stop_step == config.trainer.trainer.num_train_steps == 393491 + 14000
+    assert "full-ab-2026.12.08" in config.trainer.trainer.tracker.tags
+    assert (full.name, full.version, full.fingerprint()) == ("grug/mochi-sft-1208-4-rack", "2026.12.09", "0d0d18ca")
+
+    bounded = preset.recipe.train_artifact(preset.resources, steps=1400)
+    config = bounded.build_config(StepContext.for_fingerprint(bounded.runtime_args.keys(), bounded.deps))
+    assert (config.trainer.trainer.num_train_steps, config.stop_step) == (393491 + 14000, 393491 + 1400)
