@@ -44,9 +44,6 @@ from experiments.post_training.task_curation.datasets.tasktrove import repositor
 from experiments.post_training.task_curation.datasets.tasktrove import structured_outputs as tasktrove_structured_outputs
 from experiments.post_training.task_curation.source import GRANDFATHERED_MARINSKYRL_SOURCES, RlDataSource, TaskFormat
 
-# Declaration status shared by a published, runnable catalog source.
-AVAILABLE_STATUS = "Available"
-
 
 def all_sources() -> dict[str, RlDataSource]:
     evaluation_sources = {}
@@ -126,7 +123,7 @@ def require_accepted_task_format(source: RlDataSource) -> None:
 
 def runnable_sources() -> dict[str, RlDataSource]:
     """Available sources with dataset-owned execution, keyed by invocation name."""
-    sources = [source for source in all_sources().values() if source.declaration.status == AVAILABLE_STATUS]
+    sources = [source for source in all_sources().values() if source.declaration.status == "Available"]
     for source in sources:
         require_accepted_task_format(source)
     names = [source.name for source in sources]

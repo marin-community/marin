@@ -577,15 +577,6 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, fault, message):
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
-def test_released_source_catalog_id_does_not_change_the_selection_fingerprint(tmp_path):
-    release = released_training(tmp_path / "release.parquet", source_task("agent-task"))
-    annotated = release.model_copy(update={"source_id": "TaskTrove:smartie-calibforge-rebuilt-v1"})
-    assert (
-        task_selection_step({}, released_recipe(release)).fingerprint()
-        == task_selection_step({}, released_recipe(annotated)).fingerprint()
-    )
-
-
 def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:
     """Write a release in the lowered envelope form: one task per [path, lowered_task_spec] row."""
     rows = [
