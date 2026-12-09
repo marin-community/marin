@@ -112,7 +112,6 @@ import posixpath
 import threading
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 
 from fray.types import ResourceConfig
@@ -177,6 +176,7 @@ from experiments.datakit.decontam.config import (
     REFERENCE_SEED,
     REFERENCE_SHARDS_PER_SOURCE,
     decon_models,
+    require_decon_models,
 )
 from experiments.datakit.decontam.items import prepared_items_step
 from experiments.datakit.embeddings.luxical.pipeline import (
@@ -642,11 +642,6 @@ class DecontaminationSteps:
     marks: dict[str, StepSpec]
     report: StepSpec
 
-    @property
-    def shared_pool_steps(self) -> list[StepSpec]:
-        """The stages that receive the shared Zephyr context; scoring runs on its own workers."""
-        return [self.keys, *self.scans.values(), *self.marks.values()]
-
 
 @dataclass(frozen=True)
 class ZephyrDatakitSteps:
@@ -755,7 +750,6 @@ def decontamination_steps(
     sources: dict[str, StepSpec],
     *,
     scale: PipelineScale = DEFAULT_SCALE,
-    zephyr_context: ZephyrContext | None = None,
     mark_source_names: list[str] | None = None,
     output_prefix: str | None = None,
 ) -> DecontaminationSteps:
@@ -763,14 +757,16 @@ def decontamination_steps(
 
     ``mark_source_names`` selects marks without changing the source set used to
     choose the shared keys. Thus, a subset mark has the same identity as its
-    mark in the complete reference graph.
+    mark in the complete reference graph. Keys, scan, and score use dedicated
+    ``InlineRunner`` pools so per-worker tables and models stay cached across
+    shards instead of reloading per subprocess.
     """
     selected_names = set(sources if mark_source_names is None else mark_source_names)
     unknown_names = selected_names - sources.keys()
     if unknown_names:
         raise ValueError(f"unknown mark sources: {sorted(unknown_names)}")
 
-    worker_resources = scale.pool.task if zephyr_context is not None else scale.pool.worker
+    worker_resources = scale.pool.worker
     items = prepared_items_step()
     keys = decon_keys_step(
         name="datakit/decontam/_keys",
@@ -780,7 +776,6 @@ def decontamination_steps(
         seed=REFERENCE_SEED,
         worker_resources=worker_resources,
         max_workers=scale.pool.n_workers,
-        zephyr_context=zephyr_context,
         output_path_prefix=output_prefix,
     )
     selected = {name: step for name, step in sources.items() if name in selected_names}
@@ -791,7 +786,6 @@ def decontamination_steps(
             keys=keys,
             worker_resources=worker_resources,
             max_workers=scale.pool.n_workers,
-            zephyr_context=zephyr_context,
             output_path_prefix=output_prefix,
         )
         for name, normalize_step in selected.items()
@@ -816,7 +810,6 @@ def decontamination_steps(
             flagged_sample_size=FLAGGED_SAMPLE_SIZE,
             worker_resources=worker_resources,
             max_workers=scale.pool.n_workers,
-            zephyr_context=zephyr_context,
             output_path_prefix=output_prefix,
         )
         for name, normalize_step in selected.items()
@@ -904,9 +897,7 @@ def reference_datakit_steps(
         domain_centroids, cluster, centroids_version
     )
     quality_model_hash = _resolve_quality_model_version(quality_model, quality_model_version)
-    decontamination = decontamination_steps(
-        sources, scale=scale, zephyr_context=zephyr_context, output_prefix=output_prefix
-    )
+    decontamination = decontamination_steps(sources, scale=scale, output_prefix=output_prefix)
 
     # ---- Per-source steps ------------------------------------------------------
     per_source: dict[str, dict[str, StepSpec]] = {}
@@ -1129,7 +1120,7 @@ def reference_datakit_steps(
         sources=sources,
         output_buckets=store,
         all_steps=all_steps,
-        shared_pool_steps=zephyr_steps.shared_pool_steps + decontamination.shared_pool_steps,
+        shared_pool_steps=zephyr_steps.shared_pool_steps,
     )
 
 
@@ -1173,6 +1164,8 @@ def run_reference_steps(steps: DatakitSteps, zephyr_context: ZephyrContext, *, m
     pools then do not wait for hosts that idle shared workers hold.
     """
     require_prebuilt_inputs(steps.all_steps)
+    if any(step.name.startswith("datakit/decontam/score/") for step in steps.all_steps):
+        require_decon_models()
     runner = StepRunner()
     runner.run(steps.sources.values(), max_concurrent=max_concurrent)
     stop = threading.Event()
@@ -1332,6 +1325,7 @@ def _decontamination_target_steps(result: DecontaminationSteps, target: str) -> 
         missing = [step.name for step in (result.items, result.keys) if not step_is_built(step)]
         if missing:
             raise RuntimeError(f"decontamination preparation is not complete: {', '.join(missing)}")
+        require_decon_models()
         return list(result.marks.values())
     if target == "decon-report":
         _require_built_steps(result.marks, "decontamination marks")
@@ -1442,16 +1436,13 @@ def main() -> None:
         run_reference_steps(result, zephyr_context, max_concurrent=args.max_concurrent)
         return
 
-    zephyr_context = None if args.target == "decon-report" else shared_zephyr_context(scale)
     decontamination = decontamination_steps(
         sources,
         scale=scale,
-        zephyr_context=zephyr_context,
         mark_source_names=mark_source_names,
     )
     target_steps = _decontamination_target_steps(decontamination, args.target)
-    with zephyr_context if zephyr_context is not None else nullcontext():
-        StepRunner().run(target_steps, max_concurrent=args.max_concurrent)
+    StepRunner().run(target_steps, max_concurrent=args.max_concurrent)
 
 
 if __name__ == "__main__":

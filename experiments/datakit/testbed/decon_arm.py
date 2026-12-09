@@ -32,7 +32,7 @@ from rigging.filesystem.cluster_config import check_path_in_region, marin_prefix
 from rigging.filesystem.storage_path import prefix_join
 from rigging.log_setup import configure_logging
 
-from experiments.datakit.decontam.config import CPU_SCORE_WORKERS
+from experiments.datakit.decontam.config import CPU_SCORE_WORKERS, require_decon_models
 from experiments.datakit.reference_pipeline import (
     DEFAULT_SCALE,
     DecontaminationSteps,
@@ -119,6 +119,7 @@ def main() -> None:
         exclude_sources=frozenset(args.exclude or ()),
     )
     require_prebuilt_inputs([steps.items])
+    require_decon_models()
     StepRunner().run([steps.keys, *steps.scans.values(), *steps.scores.values(), *steps.marks.values()])
 
 

@@ -50,6 +50,7 @@ from marin.datakit.decon import ITEMS_SUBDIR, DeconAttributes, DeconKeys, DeconS
 from marin.datakit.eval_manifests import validate_best_effort_manifest, validate_required_manifest
 from marin.datakit.low_value.model import read_pinned_bytes
 from marin.datakit.normalize import NormalizedData
+from marin.datakit.source_key import datakit_source_key, datakit_source_path
 from marin.execution.artifact import ARTIFACT_LOAD_CONTEXT_KEY, RECORD_FILENAME, ArtifactRecord
 from marin.execution.step_status import StatusFile
 
@@ -63,6 +64,7 @@ _DECON_STAGES = (
     SftStage.DECON_SCORE,
     SftStage.DECONTAM,
 )
+_COPIED_PREBUILT_STAGES = frozenset({SftStage.EVAL_ITEMS, SftStage.DECON_KEYS})
 
 
 class SftFileManifest(SftRecord):
@@ -208,10 +210,30 @@ class _DeconPolicy:
     attribute_schema_version: Any
 
 
+def _stage_dir(plan: SftRegistrationPlan, stage: SftStage) -> str:
+    return str(StoragePath(plan.stages[stage].uri).parent)
+
+
+def _matches_stage_location(actual_dir: str, recorded_output_path: str, *, allow_copied: bool) -> bool:
+    if str(StoragePath(actual_dir)) == str(StoragePath(recorded_output_path)):
+        return True
+    if not allow_copied:
+        return False
+    try:
+        return datakit_source_key(actual_dir) == datakit_source_key(recorded_output_path)
+    except ValueError:
+        return False
+
+
 def _validate_decon_pipeline(
+    plan: SftRegistrationPlan,
     records: dict[SftStage, ArtifactRecord],
-) -> tuple[DeconKeys, _DeconPolicy]:
-    normalize_path = records[SftStage.NORMALIZE].output_path
+) -> tuple[DeconKeys, _DeconPolicy, str]:
+    normalize_dir = _stage_dir(plan, SftStage.NORMALIZE)
+    items_stage_dir = _stage_dir(plan, SftStage.EVAL_ITEMS)
+    keys_stage_dir = _stage_dir(plan, SftStage.DECON_KEYS)
+    scan_stage_dir = _stage_dir(plan, SftStage.DECON_SCAN)
+    score_stage_dir = _stage_dir(plan, SftStage.DECON_SCORE)
     items_record = records[SftStage.EVAL_ITEMS]
     keys_record = records[SftStage.DECON_KEYS]
     scan_record = records[SftStage.DECON_SCAN]
@@ -219,13 +241,13 @@ def _validate_decon_pipeline(
     mark_record = records[SftStage.DECONTAM]
 
     if (
-        items_record.output_path not in keys_record.dep_paths
-        or keys_record.output_path not in scan_record.dep_paths
-        or normalize_path not in scan_record.dep_paths
-        or scan_record.output_path not in score_record.dep_paths
-        or keys_record.output_path not in score_record.dep_paths
-        or score_record.output_path not in mark_record.dep_paths
-        or normalize_path not in mark_record.dep_paths
+        not any(_matches_stage_location(items_stage_dir, dep, allow_copied=True) for dep in keys_record.dep_paths)
+        or keys_stage_dir not in scan_record.dep_paths
+        or normalize_dir not in scan_record.dep_paths
+        or scan_stage_dir not in score_record.dep_paths
+        or keys_stage_dir not in score_record.dep_paths
+        or score_stage_dir not in mark_record.dep_paths
+        or normalize_dir not in mark_record.dep_paths
     ):
         raise ValueError("SFT decontamination stages do not form one items->keys->scan->score->mark chain")
 
@@ -233,13 +255,15 @@ def _validate_decon_pipeline(
     items_version = items_config.get("version")
     if not isinstance(items_version, str) or not items_version:
         raise ValueError("SFT eval items stage lacks an item-table version")
-    expected_items_dir = prefix_join(items_record.output_path, ITEMS_SUBDIR)
-    if isinstance(items_record.result, dict) and items_record.result.get("items_dir") not in {None, expected_items_dir}:
-        raise ValueError("SFT eval items record points to another item directory")
+    expected_items_dir = prefix_join(items_stage_dir, ITEMS_SUBDIR)
+    if isinstance(items_record.result, dict) and (raw_items_dir := items_record.result.get("items_dir")) is not None:
+        resolved_items_dir = datakit_source_path(str(raw_items_dir))
+        if not _matches_stage_location(expected_items_dir, resolved_items_dir, allow_copied=True):
+            raise ValueError("SFT eval items record points to another item directory")
 
     keys_evidence = DeconKeys.model_validate(keys_record.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
     keys_config = keys_record.config or {}
-    if keys_evidence.items_dir != expected_items_dir:
+    if not _matches_stage_location(expected_items_dir, keys_evidence.items_dir, allow_copied=True):
         raise ValueError("SFT decontamination keys use another eval item table")
     if keys_evidence.width <= 0 or keys_config.get("width") != keys_evidence.width or "keys_version" not in keys_config:
         raise ValueError("SFT decontamination keys lack a valid key configuration")
@@ -279,14 +303,14 @@ def _validate_decon_pipeline(
         cutoff=float(cutoff),
         attribute_schema_version=mark_config["attribute_schema_version"],
     )
-    return keys_evidence, policy
+    return keys_evidence, policy, expected_items_dir
 
 
 def _validate_evals(plan: SftRegistrationPlan, records: dict[SftStage, ArtifactRecord]) -> ValidatedSftEvals:
     """Return the validated corpus coverage and its evidence-and-policy digest."""
     if plan.evals.keys() != REQUIRED_SFT_EVAL_FAMILIES:
         raise ValueError("SFT qualification requires every mandatory eval family")
-    keys_evidence, policy = _validate_decon_pipeline(records)
+    keys_evidence, policy, items_dir = _validate_decon_pipeline(plan, records)
     aa = plan.evals[SftEvalFamily.AA]
     uncheatable = plan.evals[SftEvalFamily.UNCHEATABLE]
     lmh = plan.evals[SftEvalFamily.LM_EVAL]
@@ -324,7 +348,7 @@ def _validate_evals(plan: SftRegistrationPlan, records: dict[SftStage, ArtifactR
         expected_item_counts[leaf] = lmh_records[leaf]
 
     for benchmark, expected_count in sorted(expected_item_counts.items()):
-        item_path = StoragePath(prefix_join(keys_evidence.items_dir, f"{benchmark}.parquet"))
+        item_path = StoragePath(prefix_join(items_dir, f"{benchmark}.parquet"))
         if not item_path.exists():
             raise ValueError(f"SFT eval item table is missing required benchmark: {benchmark}")
         with item_path.open("rb") as stream:
@@ -381,10 +405,14 @@ def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, 
     if plan.stage_files.keys() != SFT_FILE_STAGES:
         raise ValueError("SFT preparation requires content-pinned stage manifests")
     records = {stage: ArtifactRecord.model_validate_json(read_pinned(ref)) for stage, ref in plan.stages.items()}
+    stage_dirs = {stage: _stage_dir(plan, stage) for stage in SftStage}
     for stage, record in records.items():
-        if plan.stages[stage].uri != str(StoragePath(record.output_path) / RECORD_FILENAME):
+        stage_dir = stage_dirs[stage]
+        if plan.stages[stage].uri != str(StoragePath(stage_dir) / RECORD_FILENAME) or not _matches_stage_location(
+            stage_dir, record.output_path, allow_copied=stage in _COPIED_PREBUILT_STAGES
+        ):
             raise ValueError("SFT stage record does not identify its pinned output")
-        if not record.name or StatusFile(record.output_path, worker_id="sft-registration").status != STATUS_SUCCESS:
+        if not record.name or StatusFile(stage_dir, worker_id="sft-registration").status != STATUS_SUCCESS:
             raise ValueError("SFT qualification refuses incomplete stage records")
     download = records[SftStage.DOWNLOAD]
     download_config = download.config or {}
@@ -401,21 +429,32 @@ def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, 
             raise ValueError("SFT input files are outside the pinned download")
     if dataset_digest(inputs, StoragePath(download.output_path)) != plan.input.data_sha256:
         raise ValueError("SFT input manifest does not match the dataset variant")
-    pending = [records[SftStage.TRAINING].output_path]
+    stage_by_dir = {directory: stage for stage, directory in stage_dirs.items()}
+    pending = [stage_dirs[SftStage.TRAINING]]
     ancestors = set()
     while pending:
         path = pending.pop()
         if path in ancestors:
             continue
         ancestors.add(path)
+        stage = stage_by_dir.get(path)
         artifact_path = StoragePath(path) / RECORD_FILENAME
-        pinned = next((ref for ref in plan.stages.values() if StoragePath(ref.uri) == artifact_path), None)
+        pinned = plan.stages[stage] if stage is not None else None
         raw = read_pinned(pinned) if pinned is not None else artifact_path.read_bytes()
         record = ArtifactRecord.model_validate_json(raw)
-        if record.output_path != path or StatusFile(path, worker_id="sft-registration").status != STATUS_SUCCESS:
+        if not _matches_stage_location(path, record.output_path, allow_copied=stage in _COPIED_PREBUILT_STAGES) or (
+            StatusFile(path, worker_id="sft-registration").status != STATUS_SUCCESS
+        ):
             raise ValueError("SFT lineage contains an incomplete upstream stage")
-        pending.extend(record.dep_paths)
-    if any(record.output_path not in ancestors for record in records.values()):
+        if stage is SftStage.DECON_KEYS:
+            # Key rarity counts draw from the PT reference corpus; only the eval item table enters
+            # this SFT variant's audit lineage.
+            items_stage_dir = stage_dirs[SftStage.EVAL_ITEMS]
+            if any(_matches_stage_location(items_stage_dir, dep, allow_copied=True) for dep in record.dep_paths):
+                pending.append(items_stage_dir)
+        else:
+            pending.extend(record.dep_paths)
+    if any(stage_dir not in ancestors for stage_dir in stage_dirs.values()):
         raise ValueError("SFT preparation does not descend from every required stage")
     return inputs, records
 

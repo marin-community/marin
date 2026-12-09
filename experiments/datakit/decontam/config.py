@@ -10,7 +10,7 @@ The models, the cutoff and the key settings come from the measurements in
 from fray.types import ResourceConfig
 from marin.datakit.decon import ScoreWorkers
 from rigging.filesystem.cluster_config import marin_prefix
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.datakit.decontam.encoder_models import EncoderModels
 
@@ -48,3 +48,13 @@ def decon_models() -> EncoderModels:
     """The decontamination models under the current storage prefix."""
     paths = tuple(prefix_join(marin_prefix(), f"{MODELS_RELATIVE}/{name}") for name in MODEL_NAMES)
     return EncoderModels(paths=paths, version=MODELS_VERSION)
+
+
+def require_decon_models() -> None:
+    """Fail before a run starts when any configured decontamination model directory is missing."""
+    missing = [path for path in decon_models().paths if not StoragePath(prefix_join(path, "*")).glob()]
+    if missing:
+        raise RuntimeError(
+            f"decontamination models are missing: {missing}. Copy {MODELS_RELATIVE}/{MODEL_NAMES} "
+            f"under MARIN_PREFIX before running."
+        )

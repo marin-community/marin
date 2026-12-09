@@ -50,6 +50,7 @@ from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset, ShardInfo
 from zephyr.input_file import InputFileSpec
 from zephyr.readers import load_file
+from zephyr.runners import InlineRunner
 from zephyr.writers import write_parquet_file
 
 from marin.datakit.decon_keys import (
@@ -373,7 +374,10 @@ def build_keys(
     windows_path = prefix_join(output_path, _WINDOWS_FILENAME)
     counts_dir = prefix_join(output_path, "counts")
     context = zephyr_context or ZephyrContext(
-        name="decon-keys", resources=worker_resources, max_workers=min(max_workers, len(reference_shards))
+        name="decon-keys",
+        resources=worker_resources,
+        max_workers=min(max_workers, len(reference_shards)),
+        stage_runner_factory=InlineRunner,
     )
     streams = _one_task(context, lambda: _prepare_windows(items_dir, windows_path, width), worker_resources)
     context.execute(
@@ -620,7 +624,10 @@ def scan_source(
     files = _shards(normalized)
     pairs_dir = prefix_join(output_path, "pairs")
     context = zephyr_context or ZephyrContext(
-        name="decon-scan", resources=worker_resources, max_workers=min(max_workers, len(files))
+        name="decon-scan",
+        resources=worker_resources,
+        max_workers=min(max_workers, len(files)),
+        stage_runner_factory=InlineRunner,
     )
     scan = context.execute(
         Dataset.from_list(files).map_shard(
@@ -656,6 +663,7 @@ def score_pairs(
             resources=score_workers.resources,
             worker_environment=score_workers.environment(),
             max_workers=max(min(score_workers.max_workers, len(groups), wanted), 1),
+            stage_runner_factory=InlineRunner,
         ).execute(
             Dataset.from_list(groups).map_shard(_make_score(scorer, keys.items_dir, scores_dir, score_workers.device)),
             map_task_resources=score_workers.resources,

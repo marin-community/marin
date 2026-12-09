@@ -335,7 +335,9 @@ uv run python -m experiments.datakit.register_sft --request registration-request
 uv run python -m experiments.datakit.register_sft --request registration-request.json --run
 ```
 
-Pass `--score-workers cpu` on clusters without GPUs.
+Pass `--score-workers cpu` on clusters without GPUs, and `--keys-path <dir>` to
+reuse a pre-built `DeconKeys` directory instead of referencing the full PT
+reference corpus.
 
 `SftRegistrationRequest` names the registered source and the exact source ID,
 variant ID, repository and revision. It pins the tokenizer-file manifest and

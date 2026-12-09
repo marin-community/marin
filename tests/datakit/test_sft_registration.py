@@ -590,3 +590,37 @@ def test_prepare_sft_training_preserves_wider_chat_schema_and_nullable_fields_ac
     assert table.column("reward")[259].as_py() == 259.0
     assert table.column("chat_template_kwargs")[0].as_py() is None
     assert table.column("chat_template_kwargs")[256].as_py() == '{"enable_thinking": false}'
+
+
+def test_registration_accepts_copied_relative_item_table_and_pt_key_deps(registration, monkeypatch):
+    """Real ItemTable artifacts serialize relative DatakitArtifactPaths and may be copied across regions,
+    and shared PT keys carry unrelated PT reference sources in their dep_paths."""
+    plan, root = registration.plan, registration.root
+    monkeypatch.setenv("MARIN_PREFIX", str(root))
+
+    stages = dict(plan.stages)
+    items_record = json.loads(Path(stages[SftStage.EVAL_ITEMS].uri).read_text())
+    items_record["output_path"] = "s3://marin-us-east-02a/marin/eval_items"
+    items_record["result"]["items_dir"] = "eval_items/items"
+    stages[SftStage.EVAL_ITEMS] = json_file(Path(stages[SftStage.EVAL_ITEMS].uri), items_record)
+
+    keys_record = json.loads(Path(stages[SftStage.DECON_KEYS].uri).read_text())
+    keys_record["output_path"] = "s3://marin-us-east-02a/marin/decon_keys"
+    keys_record["dep_paths"] = [
+        "s3://marin-us-east-02a/marin/eval_items",
+        "s3://marin-us-east-02a/marin/datakit/normalize/unrelated_pt_source",
+    ]
+    keys_record["result"]["items_dir"] = "eval_items/items"
+    keys_record["result"]["keys_path"] = "decon_keys/keys.parquet"
+    keys_record["result"]["locators_path"] = "decon_keys/locators.parquet"
+    stages[SftStage.DECON_KEYS] = json_file(Path(stages[SftStage.DECON_KEYS].uri), keys_record)
+
+    receipt = qualify_sft_variant(plan.model_copy(update={"stages": stages}), str(root / "copied-receipt.json"))
+    assert receipt.status is DeconReceiptStatus.REMEDIATED
+    assert receipt.decontaminated_against.matched_evals == {"aa": 1, "core": 1}
+
+    # Dropping the eval item table from DECON_KEYS lineage must still be refused.
+    keys_record["dep_paths"] = ["s3://marin-us-east-02a/marin/datakit/normalize/unrelated_pt_source"]
+    stages[SftStage.DECON_KEYS] = json_file(Path(stages[SftStage.DECON_KEYS].uri), keys_record)
+    with pytest.raises(ValueError, match="descend from every required stage"):
+        qualify_sft_variant(plan.model_copy(update={"stages": stages}), str(root / "bad-lineage.json"))

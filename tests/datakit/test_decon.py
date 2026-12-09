@@ -13,6 +13,7 @@ import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from fray.types import ResourceConfig
+from marin.datakit import decon as decon_module
 from marin.datakit.decon import (
     ATTRIBUTE_SCHEMA,
     ITEM_SCHEMA,
@@ -38,6 +39,8 @@ from marin.datakit.decon_keys import (
 )
 from marin.datakit.decon_tables import parquet_files, read_table
 from marin.datakit.normalize import NormalizedData
+from zephyr.context import ZephyrContext
+from zephyr.runners import InlineRunner
 
 PLANETS = "Which planet in our solar system has the largest number of known moons today?"
 PLANET_CHOICES = ["Jupiter", "Saturn", "Uranus", "Neptune"]
@@ -264,3 +267,20 @@ def test_an_excerpt_lands_on_the_exact_copy_after_a_changed_version_when_the_pro
     without, _, _ = excerpt(record_readings(record), len(questions["gsm8k-0"]), question, key, offset)
     assert "four pets, how many total" not in with_prompt
     assert "four pets, how many total" in without
+
+
+def test_decon_stages_use_inline_runner_for_worker_caches(tmp_path, monkeypatch):
+    factories: dict[str, object] = {}
+    original_init = ZephyrContext.__init__
+
+    def recording_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        factories[kwargs.get("name", "")] = kwargs.get("stage_runner_factory")
+
+    monkeypatch.setattr(decon_module.ZephyrContext, "__init__", recording_init)
+    calls = tmp_path / "calls"
+    calls.mkdir()
+    _mark(tmp_path, _keys(tmp_path), QuestionInExcerpt(str(calls)))
+    assert factories["decon-keys"] is InlineRunner
+    assert factories["decon-scan"] is InlineRunner
+    assert factories["decon-score"] is InlineRunner
