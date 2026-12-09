@@ -7,13 +7,12 @@ import pytest
 
 from experiments.grug.moe_hero_ep.launch_hero_sft import SftStore, load_sft_stores
 from experiments.sft_new_mix.mochi_1005_update import (
-    ADOPTED_CACHES,
     DROPPED_PREFIX,
     LeafAction,
     build_steps,
+    manifest_stores,
     plan_leaves,
     recipe_sources,
-    store_manifest,
 )
 from experiments.sft_new_mix.sources import COMPETITIVE_PROGRAMMING_EXCLUSION_FILES, LEAN_SOURCE
 
@@ -37,14 +36,11 @@ def test_plan_rebuilds_the_audited_leaves_and_keeps_the_other_stores():
 
     steps = build_steps(leaves, sources)
     built = {name: SftStore(f"new/{name}", "tokenizer", 262_144, 7) for name in steps}
-    manifest = store_manifest(base, leaves, built)
-    stores = manifest["stores"]
-    assert isinstance(stores, dict)
+    stores = manifest_stores(base, leaves, built)
     assert stores.keys() == base.keys() - dropped
     assert all(stores[name]["cache_path"] == f"new/{name}" for name in _AUDITED_LEAVES)
     kept = stores.keys() - steps.keys()
     assert all(stores[name] == dataclasses.asdict(base[name]) for name in kept)
-    assert manifest["adopted_caches"].keys() == ADOPTED_CACHES.keys()
 
 
 def test_plan_stops_when_an_unlisted_leaf_no_longer_reproduces_its_store():

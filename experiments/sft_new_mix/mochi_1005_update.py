@@ -7,12 +7,11 @@ The 10/05 mix that Snowball and Mochi trained on is one Levanter store per sourc
 registry by tokenizing each source's normalized text. This module keeps that recipe and changes only these leaves:
 
 - the 17 ``nemotron_sft_v3/multilingual_v1`` leaves are dropped (#12674);
-- the leaves in :data:`CHANGED_LEAVES` are rebuilt from their repaired sources;
-- the two prebuilt long-context caches in :data:`ADOPTED_CACHES` are added (#12772).
+- the leaves in :data:`CHANGED_LEAVES` are rebuilt from their repaired sources.
 
 Every other leaf is the 10/05 store itself, at the path its manifest records. A leaf is reused only while the
-registry still gives its store step the identity under which the 10/05 store was built, so an unplanned change to a
-source definition stops the plan instead of mixing old and new data.
+registry still gives its store step the identity under which the 10/05 store was built, so a source change that
+alters a step hash stops the plan. A code change that leaves the hash as it was goes unnoticed.
 
 Print the plan, with no storage access::
 
@@ -92,11 +91,13 @@ CHANGED_LEAVES: Mapping[str, str] = MappingProxyType(
         f"{_NEMOTRON}/instruction_following_chat_v2/reasoning_off": "#11193",
         f"{_NEMOTRON}/instruction_following_chat_v2/reasoning_on": "#11193",
         **{f"{_NEMOTRON}/multilingual_v2/math_{language}": "#12810" for language in ("hi", "ja", "ko", "pt")},
+        **{f"open_swe_traces/v1_2/minisweagent/qwen38_27b/{task}": "#10881" for task in ("scale_swe", "swe_rebench_v2")},
     }
 )
 
-# 10/05 stores that the registry no longer reproduces: three have no registry source, and the registry has since
-# changed the definition of the other five. No fix in this recipe touches them, so their 10/05 stores are kept.
+# 10/05 stores that the registry does not reproduce, kept as they are. Three have no registry source. The three
+# Nemotron stores were built from definitions that never landed on main: main has given these leaves the same step
+# hashes from 2026-10-01 to now, and none equals the 10/05 one.
 KEPT_WITHOUT_IDENTITY = frozenset(
     {
         "identity-data",
@@ -105,35 +106,6 @@ KEPT_WITHOUT_IDENTITY = frozenset(
         "nemotron_sft_v3/instruction_following_chat_v3/chat",
         "nemotron_sft_v3/math_v3/train",
         "nemotron_sft_v3/science_v2/vendor",
-        "open_swe_traces/v1_2/minisweagent/qwen38_27b/scale_swe",
-        "open_swe_traces/v1_2/minisweagent/qwen38_27b/swe_rebench_v2",
-    }
-)
-
-
-@dataclass(frozen=True)
-class AdoptedCache:
-    """A cache built outside Datakit that the recipe adds as it is.
-
-    Unlike a Datakit store, it holds packed rows with their own loss weights, and the recipe reads it ``passes``
-    times in one run.
-    """
-
-    cache_path: str
-    packed_sequences: int
-    passes: int
-
-
-# The 4,049 long-context rows of #12772 that the Mochi 535B ablation trained on, at two passes. The caches sit under a
-# 30-day prefix; copy them to a durable prefix and update these paths before training on the recipe.
-ADOPTED_CACHES: Mapping[str, AdoptedCache] = MappingProxyType(
-    {
-        "mrcr/pillar2_real_trace": AdoptedCache(
-            "s3://marin-us-east-08a/tmp/ttl=30d/mrcr-acc-684/2026.12.04e/caches/pillar2", packed_sequences=260, passes=2
-        ),
-        "mrcr/pillar3_acc": AdoptedCache(
-            "s3://marin-us-east-08a/tmp/ttl=30d/mrcr-acc-684/2026.12.04e/caches/pillar3", packed_sequences=259, passes=2
-        ),
     }
 )
 
@@ -247,24 +219,19 @@ def _built_record(name: str, step: StepSpec) -> SftStore:
     return SftStore(store.cache_path, SFT_TOKENIZER, HERO_MODEL_CONFIG.max_seq_len, _packed_sequences(store.cache_path))
 
 
-def store_manifest(
+def manifest_stores(
     base: Mapping[str, SftStore], leaves: list[Leaf], built: Mapping[str, SftStore]
-) -> dict[str, dict[str, object] | str]:
-    """The recipe's stores in the layout of the 10/05 manifest, with the adopted caches beside them."""
-    stores = {
+) -> dict[str, dict[str, object]]:
+    """The recipe's store records, in the layout of the 10/05 manifest's ``stores``."""
+    return {
         leaf.name: asdict(built[leaf.name] if leaf.action is LeafAction.BUILD else base[leaf.name])
         for leaf in leaves
         if leaf.action is not LeafAction.DROP
     }
-    return {
-        "source_manifest": SFT_STORES_MANIFEST.name,
-        "stores": stores,
-        "adopted_caches": {name: asdict(cache) for name, cache in ADOPTED_CACHES.items()},
-    }
 
 
 def describe_plan(base: Mapping[str, SftStore], leaves: list[Leaf], steps: Mapping[str, StepSpec]) -> str:
-    """The plan as text: a count and packed-sequence total per action, then each changed leaf and added cache."""
+    """The plan as text: a count and packed-sequence total per action, then each changed leaf."""
     total = sum(store.packed_sequences for store in base.values())
     lines = [f"10/05 mix: {len(base)} stores, {total:,} packed sequences"]
     for action in LeafAction:
@@ -276,8 +243,6 @@ def describe_plan(base: Mapping[str, SftStore], leaves: list[Leaf], steps: Mappi
             lines.append(f"build {leaf.name} ({leaf.fix}) -> {steps[leaf.name].name_with_hash}")
         elif leaf.action is LeafAction.FIX_ABSENT:
             lines.append(f"fix-absent {leaf.name}: {leaf.fix} is not in this checkout; the 10/05 store is kept")
-    for name, cache in ADOPTED_CACHES.items():
-        lines.append(f"adopt {name}: {cache.packed_sequences} sequences x {cache.passes} passes at {cache.cache_path}")
     return "\n".join(lines)
 
 
@@ -297,11 +262,14 @@ def main() -> None:
     print(describe_plan(base, leaves, steps), flush=True)
     if args.dry_run:
         return
+    absent = [f"{leaf.name} ({leaf.fix})" for leaf in leaves if leaf.action is LeafAction.FIX_ABSENT]
+    if absent:
+        raise SystemExit(f"These leaves' fixes are not in this checkout, so the build would keep their stores: {absent}")
 
     if steps:
         StepRunner().run(list(steps.values()), max_concurrent=args.max_concurrent)
     built = {name: _built_record(name, step) for name, step in steps.items()}
-    manifest = store_manifest(base, leaves, built)
+    manifest = {"source_manifest": SFT_STORES_MANIFEST.name, "stores": manifest_stores(base, leaves, built)}
     StoragePath(args.manifest_output).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     logger.info("Built %d leaves and wrote the store manifest to %s", len(built), args.manifest_output)
 
