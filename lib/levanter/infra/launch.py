@@ -9,6 +9,8 @@ import subprocess
 import sys
 import time
 
+import click
+
 import levanter.infra.cli_helpers as cli
 import levanter.infra.docker as docker
 import levanter.infra.tpus
@@ -109,13 +111,17 @@ def main():
     base_image, base_tag = docker.split_image_and_tag(args.docker_base_image)
     build_args = {"IMAGE": base_image, "TAG": base_tag}
 
-    local_id = docker.build_docker(
-        docker_file=str(docker_file),
-        image_name=image_id,
-        tag=tag,
-        build_args=build_args,
-        context=str(repo_root),
-    )
+    try:
+        local_id = docker.build_docker(
+            docker_file=str(docker_file),
+            image_name=image_id,
+            tag=tag,
+            build_args=build_args,
+            context=str(repo_root),
+        )
+    except click.ClickException as e:
+        print(f"Error: {e.format_message()}", file=sys.stderr)
+        sys.exit(e.exit_code)
 
     if registry == "ghcr":
         full_image_id = docker.push_to_github(
