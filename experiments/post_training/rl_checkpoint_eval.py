@@ -12,6 +12,7 @@ from types import MappingProxyType
 
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply
+from pydantic import TypeAdapter
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, RolloutLimits, TaskRolloutSpec
@@ -64,7 +65,7 @@ class CheckpointCohort:
     verifier_timeout_cap: int | None = None
 
     def __post_init__(self) -> None:
-        if len(self.packages) != COHORT_SIZE or len(set(self.packages)) != COHORT_SIZE:
+        if len(self.packages) != COHORT_SIZE or len(set(self.packages) - {""}) != COHORT_SIZE:
             raise ValueError(f"{self.name} must declare {COHORT_SIZE} distinct checkpoint tasks")
 
     @property
@@ -82,7 +83,9 @@ class CheckpointCohort:
 def checkpoint_cohorts() -> tuple[CheckpointCohort, ...]:
     """Load the pinned members and the run policy for each cohort."""
     directory = task_sets.TASK_SETS_DIRECTORY
-    packages = {name: json.loads((directory / f"{name}.json").read_text())["packages"] for name in _COHORT_DATASETS}
+    packages = TypeAdapter(dict[str, list[str]]).validate_python(
+        {name: json.loads((directory / f"{name}.json").read_text())["packages"] for name in _COHORT_DATASETS}
+    )
     return (
         CheckpointCohort(_BFCL, tuple(packages[_BFCL]), 1800, verifier_timeout=300),
         CheckpointCohort(

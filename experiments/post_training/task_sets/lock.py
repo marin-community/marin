@@ -53,7 +53,6 @@ class LockRequest:
 
 
 def _recipe(name: str, version: str, document: dict) -> SelectionRecipe:
-    """Read a selection definition as a recipe. The file name and the lock supply name and version."""
     if document.keys() & {"name", "version"}:
         raise ValueError(f"{name} definition sets name or version")
     fields = {key: value for key, value in document.items() if key not in ("kind", "held_out_sets")}
@@ -145,7 +144,6 @@ def _selection(request: LockRequest) -> Resolved:
 
 
 def _harbor_cohort(request: LockRequest) -> Resolved:
-    """A cohort is its package list. The launcher builds the artifact at the locked version."""
     if request.corpora:
         raise ValueError("Harbor cohorts use pinned package lists")
     return {}, lambda version: {}
