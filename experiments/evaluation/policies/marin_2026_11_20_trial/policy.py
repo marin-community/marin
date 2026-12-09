@@ -13,7 +13,6 @@ from evalrecords.records import (
     EvaluationOverrides,
     EvaluationSelection,
     PromptFormat,
-    TaskImageBuild,
     TaskMachineSettings,
 )
 
@@ -35,7 +34,7 @@ SERVED_CONTEXT = 73_728
 OCTOBER_SEED = 42
 # Daytona machines that build each task image without creating a snapshot, for the benchmarks whose
 # images would together exceed the account's snapshot quota.
-DECLARATIVE_BUILDS = TaskMachineSettings(image_build=TaskImageBuild.DECLARATIVE)
+DECLARATIVE_BUILDS = TaskMachineSettings(image_build="declarative")
 
 _CATALOG = models()
 GLIMMER = PolicyCandidate(model=_CATALOG["muse-glimmer-30b"], max_context=131_072)

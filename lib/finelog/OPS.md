@@ -1,41 +1,37 @@
 # Finelog Operations
 
-## Access through the Iris IAP endpoint
+## Access through the Iris controller endpoint
 
 The Iris controller exposes its finelog server as the `/system/log-server`
 endpoint. For `iris.oa.dev`, the public path prefix is
-`https://iris.oa.dev/proxy/system.log-server/`.
+`https://iris.oa.dev/proxy/system.log-server/`, fronted by Cloudflare Access.
 
-Authenticate once with the built-in Marin desktop OAuth client (it is
-registered as an IAP programmatic client):
+Authenticate once with `cloudflared` through the Iris CLI:
 
 ```bash
-uv run iris --cluster marin login
+uv run iris --cluster=marin login
 ```
 
-The command caches a refresh token in `~/.config/marin/credentials/marin.json`.
-That refresh token mints a short-lived ID token without opening the browser
-again:
+`iris login` runs `cloudflared access login https://iris.oa.dev` and caches an
+Access JWT under `~/.cloudflared/` (or supply `CF_ACCESS_CLIENT_ID` and
+`CF_ACCESS_CLIENT_SECRET` for unattended callers):
 
 ```bash
-IAP_TOKEN="$(uv run python -c 'from rigging.credentials import iap_edge_provider; print(iap_edge_provider("marin").get_token())')"
+CF_TOKEN="$(cloudflared access token -app=https://iris.oa.dev)"
 curl --fail-with-body \
-  --header "Proxy-Authorization: Bearer ${IAP_TOKEN}" \
+  --header "cf-access-token: ${CF_TOKEN}" \
   https://iris.oa.dev/proxy/system.log-server/health
 ```
-
-IAP consumes `Proxy-Authorization`. Use `Authorization` separately if the
-target Iris route also requires an Iris JWT.
 
 The endpoint proxy replaces `/` in endpoint names with `.`. Use
 `system.log-server` for `/system/log-server`; `/proxy/system/finelog` addresses
 a different endpoint and does not reach finelog.
 
-The finelog CLI uses the same cached credentials when its deployment config
-sets `client_url`:
+The finelog CLI uses the same cached Cloudflare Access credentials when its
+deployment config sets a `cf-access+https://` `client_url`:
 
 ```bash
-uv run finelog query marin 'SELECT * FROM "iris.profile" LIMIT 10'
+uv run finelog query marin-cw 'SELECT * FROM "iris.profile" LIMIT 10'
 ```
 
 `query` prints JSONL by default. Pass a short query as one shell-quoted
@@ -347,6 +343,32 @@ Semantic namespaces have independent limits: typed Levanter metrics and
 Levanter automated telemetry each have 32 GiB, node-agent telemetry has 15 GiB,
 Iris RPC has 1 GiB, vLLM has 2 GiB, and other telemetry services have 2 GiB.
 All `levanter.metrics` objects share its retention budget.
+
+### SkyRL rejected-group diagnostics
+
+With `trainer.rollout_spans` enabled, new SkyRL runs emit
+`rollout_group_disposition` and `rollout_rejected_trajectory` events in
+`telemetry_v1.marinskyrl`. A disposition records `primary_rejection` and
+`masked_reasons`, a JSON-encoded map of exception-type counts for rows without
+loss tokens (`no_loss_tokens` when no exception is recorded). The event body
+stays flat for the telemetry wire schema. These counts describe observed
+exceptions; they do not infer a cause for otherwise masked rows.
+
+Rejected groups keep one small summary per projected trajectory row even when
+no token payload is stored: UID, task ID, source, exception type, verifier reason
+and status, grade outcome, stop reason, loss-mask and baseline eligibility.
+Verifier reasons are capped at 4,096 UTF-8 bytes and carry an explicit truncation
+flag. Prompts, response tokens and logprob arrays are omitted. `row_index` and
+`is_last_step` distinguish rows in step projections; row counts need not equal
+physical rollout counts.
+
+Use the body's `batch_id` for the batch admission was evaluated against. For
+a stale group this is the earliest open batch, since no batch accepted it.
+`rollout_policy_step` identifies the generating policy. The `step` attribute is the driver step that drained the
+event, which can differ during lookahead. Bound queries by `timestamp_ms` and
+select both event names plus `attributes_json` and `body_json`; join summaries
+by job/execution, UID, batch ID and generating policy. Older runs lack these
+fields and cannot be backfilled from discarded payloads.
 
 ### Migrate the root telemetry hot set
 
@@ -740,7 +762,10 @@ A growing `segment_count` in `finelog namespaces <name>`, with `maintenance cycl
 waited for a slot` reporting waits of many minutes, means compaction is falling
 behind flushes. Reads then open every L0 because an L0
 spans the whole key range. `segment_count_by_level` in the same output lists the
-count at each compaction level, L0 first, so the first number is the backlog.
+count at each compaction level, L0 first, so the first number is the backlog. On the
+marin hub the Grafana rule `FinelogSegmentBacklog` fires on the L0 count, and the
+Clusters dashboard lists it per table; see
+[`infra/grafana/README.md`](../../infra/grafana/README.md#alerting).
 
 `slow batch stage breakdown` reports `read_ms`, `chunk_encode_ms`, and `push_ms`
 for one turn, with its source cursor range, row count, chunk count, and encoded

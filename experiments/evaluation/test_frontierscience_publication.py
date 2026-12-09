@@ -4,6 +4,7 @@
 import json
 
 import pytest
+from taskcompendium.evaluation.corpus import EvaluationCorpus
 from taskcompendium.evaluation.selection import select_cases
 
 from experiments.evaluation.catalog import evaluation_benchmarks
@@ -35,7 +36,7 @@ def test_an_uncapped_run_admits_a_problem_with_the_window_its_prompt_leaves(name
     protocol = source.config.protocol
     # With no run cap, the run's reply budget is the window less one token.
     [decision] = select_cases(
-        root,
+        EvaluationCorpus(root),
         protocol,
         dataset_id=name,
         context_window=WINDOW,

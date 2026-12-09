@@ -20,6 +20,7 @@ guards against drift.
 """
 
 import dataclasses
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple, Optional, Type, cast
 
@@ -39,7 +40,7 @@ from haliax import Axis, NamedArray
 from haliax.jax_utils import named_call
 from haliax.state_dict import ModuleWithStateDictSerialization, StateDict
 
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, HFCompatConfig
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
 from levanter.grug._moe.common import MoeDispatchCounts, _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS, _init_weight
 from levanter.grug.attention import (
     AttentionMask,
@@ -48,7 +49,6 @@ from levanter.grug.attention import (
     align_kv_heads,
     apply_rotary_embedding,
     attention,
-    ragged_paged_attention,
     token_validity_from_attention_mask,
 )
 from levanter.grug.grug_moe import MoEExpertMlpPspecs, MoeImplementation, MoEExpertMlp
@@ -63,6 +63,7 @@ from levanter.grug.sharding import (
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.layers.attention import AttentionMask as LmHeadAttentionMask
 from levanter.layers.kv_cache import KvPageCache, ListCache
+from levanter.layers.paged_attention import ragged_paged_attention_append
 from levanter.metrics import Metric, ReductionType
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
 from levanter.sharding import partition_spec_of
@@ -204,7 +205,7 @@ class SnowballConfig(HFCompatConfig):
     Only shape/size knobs are configurable; the architectural switches (QB-routed MoE, GatedNorm,
     XSA, half-RoPE on short layers, NoPE + full-causal on long layers, PKO disabled) are pinned to
     the June recipe. All fields are defaulted so the config is no-arg constructible, which the HF
-    discovery path (``HFCheckpointConverter.from_hf``) requires.
+    discovery path (``HfLmCheckpointConverter.from_hf``) requires.
     """
 
     vocab_size: int = 128256
@@ -351,9 +352,9 @@ class SnowballConfig(HFCompatConfig):
 
     def hf_checkpoint_converter(  # pyrefly: ignore[bad-override]
         self, ref_checkpoint: Optional[str] = None
-    ) -> HFCheckpointConverter["SnowballConfig"]:  # type: ignore[type-var]
+    ) -> HfLmCheckpointConverter["SnowballConfig"]:  # type: ignore[type-var]
         ref = self.reference_checkpoint if ref_checkpoint is None else ref_checkpoint
-        return HFCheckpointConverter(
+        return HfLmCheckpointConverter(
             self.__class__,
             reference_checkpoint=ref,
             HfConfigClass=GrugMoeHfConfig,
@@ -556,24 +557,21 @@ class SnowballAttention(eqx.Module):
         cfg = self.cfg
         head_dim = cfg.inferred_head_dim
         q, k, v = self._project_qkv(x, disable_rope=mode == "long", position_ids=pos_ids[:, None])
-        token_axis = batch_info.new_token_dests.axes[0]
-        kv_axes = (token_axis, Axis("kv_head", cfg.num_kv_heads), Axis("head_size", head_dim))
         cache_k = reshard(k[:, 0], P(None, "model", None))
         cache_v = reshard(v[:, 0], P(None, "model", None))
-        cache = cache.update(batch_info, hax.named(cache_k, kv_axes), hax.named(cache_v, kv_axes))
         q = q.reshape(x.shape[0], cfg.num_kv_heads, cfg.num_heads // cfg.num_kv_heads, head_dim)
         q = reshard(q, P(None, "model", None, None))
-        out = ragged_paged_attention(
+        out, pages = ragged_paged_attention_append(
             q,
             cache.kv_pages.array,
-            batch_info.seq_lens.array,
-            batch_info.page_indices.array,
-            batch_info.cu_q_lens.array,
-            batch_info.num_seqs,
+            batch_info,
+            k=cache_k,
+            v=cache_v,
             sm_scale=head_dim**-0.5,
             sliding_window=cfg.sliding_window if mode == "short" else None,
-        ).reshape(x.shape[0], 1, cfg.num_heads, head_dim)
-        return self._project_output(x, out, v), cache
+        )
+        out = out.reshape(x.shape[0], 1, cfg.num_heads, head_dim)
+        return self._project_output(x, out, v), KvPageCache(hax.named(pages, cache.kv_pages.axes))
 
 
 def _partition_match(aligned_v: jax.Array, attn_out: jax.Array) -> jax.Array:
@@ -1101,6 +1099,16 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     def get_lm_head(self) -> NamedArray:
         return hax.named(reshard(self.transformer.output_proj, P(None, "model")), (self.Embed, self.Vocab))
 
+    def scale_token_updates(self, token_ids: Sequence[int], multiplier: float) -> "SnowballLMHeadModel":
+        """Scale selected embedding rows and LM-head columns in the update tree."""
+        embed, head = self.transformer.token_embed, self.transformer.output_proj
+        if any(i < 0 or i >= embed.shape[0] for i in token_ids):
+            raise ValueError(f"token ids {tuple(token_ids)} must lie in the {embed.shape[0]}-token vocabulary")
+        scales = jnp.ones((embed.shape[0],), dtype=jnp.float32).at[jnp.asarray(token_ids)].set(multiplier)
+        embed = embed * scales[:, None].astype(embed.dtype)
+        head = head * scales[None, :].astype(head.dtype)
+        return eqx.tree_at(lambda m: (m.transformer.token_embed, m.transformer.output_proj), self, (embed, head))
+
     def resize_vocab(self, new_size: int, key: Optional[PRNGKeyArray] = None) -> "SnowballLMHeadModel":
         old = self._config.vocab_size
         if new_size == old:
@@ -1132,11 +1140,13 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         kv_cache: ListCache[KvPageCache],
         batch_info: PageBatchInfo,
         pos_ids: NamedArray,
+        *,
+        logit_positions: NamedArray | None = None,
     ) -> tuple[NamedArray, ListCache[KvPageCache]]:
-        """Prefill or decode packed sequences using absolute positions and paged KV state.
+        """Update paged KV state and return logits for the requested input rows.
 
-        Tokens occupy a flat position axis, with a valid prefix described by batch_info.
-        Expert assignments are independent of other requests and padding.
+        When supplied, logit_positions indexes the flat input array. Its axes
+        replace the input position axis in the returned logits.
         """
         if input_ids.ndim != 1 or pos_ids.axes != input_ids.axes:
             raise ValueError("Snowball decode requires matching flat token and position arrays")
@@ -1159,10 +1169,15 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
         hidden, cache_pages = jax.lax.scan(layer_step, hidden, (stacked, cache_pages, long_schedule))
         hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
+        caches = ListCache(tuple(KvPageCache(hax.named(cache_pages[i], cache_axes)) for i in range(len(kv_cache))))
+        if logit_positions is not None:
+            rows = hidden[:, 0].at[logit_positions.array].get(out_sharding=P())
+            logits = jnp.einsum("...d,dv->...v", rows, self.transformer.output_proj, out_sharding=P())
+            return hax.named(logits, (*logit_positions.axes, self.Vocab)), caches
+
         logits = jnp.einsum(
             "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
         )
-        caches = ListCache(tuple(KvPageCache(hax.named(cache_pages[i], cache_axes)) for i in range(len(kv_cache))))
         return hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), caches
 
     def _stacked_inference_blocks(self) -> SnowballBlock:

@@ -18,6 +18,8 @@ from finestore.rl.strata import DifficultyBands, MembershipState, SelectionParen
 from fray.local_backend import LocalClient
 from marin.execution.lazy import ArtifactStep, run
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.grader import verifyit_package
@@ -26,9 +28,7 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     AnswerType,
     Boxed,
-    CommandSemantics,
     ConversationInput,
-    DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
     NoGrader,
@@ -640,6 +640,44 @@ def test_selection_requires_matching_released_task_admission(tmp_path, monkeypat
         run(step)
     assert error in error_chain(raised.value)
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
+
+
+def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:
+    """Write a release in the lowered envelope form: one task per [path, lowered_task_spec] row."""
+    rows = [
+        {
+            "lowered_task_spec": json.dumps(
+                {"task": task.model_dump(mode="json"), "runtime": {"task_machine": None, "verifier_machine": None}}
+            )
+        }
+        for task in tasks
+    ]
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    return ReleasedSource(
+        uri=str(path),
+        version="2026.11.04",
+        rows=len(tasks),
+        format=PanelFormat.LOWERED,
+        family="agentic",
+        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        agentic=True,
+        license="Apache-2.0",
+    )
+
+
+def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
+    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
+    monkeypatch.setattr(selection_module, "MIN_PROBED_TASKS", 3)
+    tasks = tuple(selection_module.with_agentic_tag(source_task(f"lowered-{index}")) for index in range(3))
+    release = lowered_release(tmp_path / "lowered.parquet", *tasks)
+    release = release.model_copy(update={"admission": released_probe(tmp_path, release, tasks, graded=len(tasks))})
+    step = task_selection_step({}, released_recipe(release, family_limits={"agentic": 1}))
+    root = Path(run(step)[0].path)
+    selected = [
+        TaskSpec.model_validate_json(row["task_spec"]) for row in pq.read_table(root / TRAIN_FILENAME).to_pylist()
+    ]
+    assert len(selected) == 1
+    assert selected[0].id.startswith("lowered-")
 
 
 def test_grader_admission_preserves_published_selection_fingerprints():

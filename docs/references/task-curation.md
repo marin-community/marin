@@ -189,7 +189,8 @@ schema for the complete training and heldout pool: task digest, strata, active
 membership, grader metadata and measured difficulty. `summary.json` stores the
 versioned `SelectionDefinition` with its pool and active files. Upstream pass
 rates remain measured difficulty values; they are not inferred tags. SkyRL chooses
-rollout limits, harnesses and verifier backends when it loads these canonical tasks.
+rollout limits and harnesses when it loads these canonical tasks. Shellbox
+allocates both agent and verifier machines from the worker's deployment context.
 
 ### EvalLite
 
@@ -414,16 +415,10 @@ their reasons, the license, and the research-artifact warning. The Atlas entry f
 converted dataset points at that repository and its pinned revision, with the upstream
 source recorded as provenance.
 
-Measurement runs that production path rather than reimplementing it
-(`experiments/post_training/task_curation/daytona_identity.py`): each pinned
-task's environment is materialized to a build context, the `MachineSpec` is
-built through Harbor's own task-config mapping
-(`harbor.environments.daytona.machine_spec`), and the name comes from
-`shellbox.backends.daytona.snapshot.snapshot_request_for_spec` — the same
-derivation the Daytona factory uses to name and create snapshots. A task the
-production validation rejects (for example a Dockerfile with `ADD`, which
-Daytona cannot build) counts as a failure and is reported, not treated as safe.
-No Daytona API calls are made. `oracle_validation` separately records how
+For a quota measurement, construct each task's machine request using the execution
+path and count distinct names with the
+[offline Daytona snapshot procedure](https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#making-a-dataset-daytona-safe).
+`oracle_validation` records how
 execution was qualified; see
 [Sources without oracle solutions](#sources-without-oracle-solutions). A
 `SourceReference` groups a
@@ -716,7 +711,7 @@ the runtime never executes must not count as evidence. Container DNS may need an
 explicit resolver (`--docker-dns 1.1.1.1`); package installation runs for real,
 because the rebuilt setup installs the task's declared dependencies verbatim.
 
-**Empty-submission grading (sandbox).** `no_oracle_liveness` samples tasks by
+**Empty-submission grading (sandbox).** `verify_empty_submissions` samples tasks by
 base and calls `grade_empty_in_sandbox` on a fresh grading machine. The task
 machine's setup commands do not run in this path; the grader's declared setup
 commands do. A `negative_verdict` requires exit code zero, a reward below one,
@@ -743,7 +738,8 @@ The report's `summary` prints the offline rates. Run the empty-submission
 sample over lowered tasks with:
 
 ```bash
-uv run python -m experiments.post_training.task_curation.no_oracle_liveness \
+uv run python -m experiments.post_training.task_curation.verify_empty_submissions \
+    --deployment /path/to/shellbox.json \
     --lowered /path/to/lowered-tasks.parquet \
     --manifest /path/to/manifest.json \
     --output /path/to/liveness.jsonl \
@@ -753,9 +749,11 @@ uv run python -m experiments.post_training.task_curation.no_oracle_liveness \
 Pass the resulting JSONL to the offline command with `--liveness /path/to/liveness.jsonl`
 to combine the receipts. That command rejects duplicate and unknown task IDs.
 
-This phase needs a Daytona credential for image-graded tasks. It records each
-sample's outcome and snapshot name in the JSONL file. Hand snapshot names to an
-operator for cleanup as `.agents/ops/daytona.md` describes.
+The deployment file contains a Shellbox backend order and options. Use
+`{"order":["local"],"options":{"local":{"image_mode":"host_only"}}}` for host-only
+grading. Add an image backend to the order to grade image-based tasks. Daytona
+options include the name of the configured API key secret. The JSONL file records
+each sample's verdict, verifier exit status, and executed-test count.
 
 ## Conversion modes
 
@@ -843,7 +841,7 @@ uv run --with-editable './lib/taskcompendium[pipeline]' python -m \
   --review-cache CACHE_PREFIX --mode sample \
   --max-workers 64 --coordinator-memory 16g --concurrent-sources 10 \
   --normalized-shards 32 \
-  --image-backend gvisor \
+  --image-backend iris \
   --worker-image ghcr.io/marin-community/iris-task@sha256:DIGEST \
   --report-path CAMPAIGN_PREFIX/sample.json
 ```
@@ -883,14 +881,17 @@ self-contained Python environment (a uv-managed CPython 3.12 and a venv) under
 `files.tar`; the sandbox mounts that directory, the system directories and each
 placed file at its declared path, runs graders with the declared `env`, and
 concurrent graders on one host build it once.
-Image grading requires `--image-backend gvisor` or `--image-backend daytona`.
-The gvisor backend (Iris SANDBOX jobs) uses the enclosing Iris job's controller, or
+Shellbox tries ShellSim, the configured image factory, and Local in that order.
+Set `--image-backend iris` or `--image-backend daytona` to add a remote image factory.
+The Iris backend uses the enclosing Iris job's controller, or
 `--controller-url` outside a job, to create sandbox jobs. Daytona creates remote
 sandboxes through its API.
-Neither path requires a Docker daemon in the Zephyr worker. Without an image backend,
-controls can still use package locks through Local or explicit simulator requirements
-through ShellSim. Programmatic callers pass grading machines through `RecipeSettings.machines`.
-Grading machines never have network access. Add `--run` to execute, with `GLM_BULK_TOKEN` in the driver environment;
+Neither remote backend requires a Docker daemon in the Zephyr worker.
+CPU and memory limits on Local depend on cgroup delegation.
+Package locks run in the local host environment.
+Programmatic callers pass grading machines through `RecipeSettings.machines`.
+Control machines run with network denied.
+Add `--run` to execute, with `GLM_BULK_TOKEN` in the driver environment;
 the review endpoint is resolved from the Iris GLM relay job (`--relay-job`) unless
 `--base-url` overrides it. `--mode sample` is a test run that
 converts and gates only each source's panel. `--mode full` runs each source on
