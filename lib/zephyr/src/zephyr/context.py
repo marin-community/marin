@@ -32,6 +32,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import ExponentialBackoff
 
 from zephyr.coordinator import (
+    DEFAULT_HEARTBEAT_TIMEOUT,
     MAX_CONCURRENT_PIPELINES,
     MAX_SHARD_FAILURES,
     MAX_SHARD_INFRA_FAILURES,
@@ -80,13 +81,11 @@ def _generate_execution_id(name: str | None = None) -> str:
     return f"{prefix}-{suffix}" if prefix else suffix
 
 
-# Application errors that should never be retried by the execute() retry loop.
-# These are deterministic errors (bad plan, invalid config, programming bugs)
-# that would fail identically on every attempt. Infrastructure errors (OSError,
-# RuntimeError from dead actors, backend actor errors) are NOT listed here so they
-# remain retryable. TransferBudgetExceeded is deterministic: the cross-region
-# budget is global and persists for the life of the process, so every retry hits
-# the same wall while re-transferring data across regions.
+class _PoolCancellationError(RuntimeError):
+    """The backend did not acknowledge cancellation of the old pool."""
+
+
+# The cross-region transfer budget persists across attempts.
 _NON_RETRYABLE_ERRORS = (
     ZephyrWorkerError,
     ValueError,
@@ -95,6 +94,7 @@ _NON_RETRYABLE_ERRORS = (
     AttributeError,
     MemoryError,
     TransferBudgetExceeded,
+    _PoolCancellationError,
 )
 
 
@@ -196,14 +196,22 @@ class _OwnedPool:
     coordinator: ActorHandle
     worker_count: int
 
-    def shutdown(self) -> None:
+    def shutdown(self, *, require_cancellation: bool = False) -> None:
         """Stop the workers, then the coordinator that owns them."""
         with suppress(Exception):
             self.coordinator.stop_workers.remote().result(timeout=30.0)
         with suppress(Exception):
             self.coordinator.shutdown.remote().result(timeout=10.0)
-        with suppress(Exception):
-            self.coordinator_group.shutdown()
+        _cancel_coordinator_group(self.coordinator_group, required=require_cancellation)
+
+
+def _cancel_coordinator_group(group: ActorGroup, *, required: bool) -> None:
+    try:
+        group.shutdown()
+    except Exception as exc:
+        if required:
+            raise _PoolCancellationError("Could not cancel the previous Zephyr pool") from exc
+        logger.warning("Could not cancel the Zephyr pool during teardown", exc_info=True)
 
 
 def _distributed_worker_limit(configured: int | None) -> int:
@@ -233,7 +241,9 @@ class ZephyrContext:
             Parquet ranges target four tasks per worker; overlapping row groups
             are reread.
         resources: CPU, memory, and device resources for each worker.
-        coordinator_resources: Resources for the coordinator actor.
+        coordinator_resources: Resources for the coordinator actor. On Iris
+            Kubernetes clusters, preemption is governed by the job's priority
+            even if these resources specify `preemptible=False`.
         chunk_storage_prefix: Storage prefix for shared data, chunks, and results.
         name: Name prefix for actor groups.
         no_workers_timeout: Maximum wait for a live worker during one stage.
@@ -262,7 +272,7 @@ class ZephyrContext:
     no_workers_timeout: float | None = None
     max_execution_retries: int = 100
     stage_runner_factory: Callable[[], StageRunner] | None = None
-    heartbeat_timeout: float = 120.0
+    heartbeat_timeout: float = DEFAULT_HEARTBEAT_TIMEOUT
     max_shard_failures: int = MAX_SHARD_FAILURES
     max_shard_infra_failures: int = MAX_SHARD_INFRA_FAILURES
     max_concurrent_pipelines: int = MAX_CONCURRENT_PIPELINES
@@ -366,6 +376,8 @@ class ZephyrContext:
         self,
         worker_count: int,
         idle_policy: _IdleWorkerPolicy,
+        *,
+        retry_on_failure: bool,
     ) -> _OwnedPool:
         """Start one coordinator job and its worker group."""
         assert self.client is not None
@@ -393,13 +405,15 @@ class ZephyrContext:
             name=coordinator_name,
             count=1,
             resources=self.coordinator_resources,
-            actor_config=ActorConfig(max_concurrency=100, tags=PIPELINE_JOB_TAGS),
+            # A restarted coordinator would miss the driver's start_workers call.
+            actor_config=ActorConfig(max_concurrency=100, max_restarts=0, tags=PIPELINE_JOB_TAGS),
         )
         try:
             coordinator = coordinator_group.wait_ready(count=1)[0]
-        except Exception:
-            with suppress(Exception):
-                coordinator_group.shutdown()
+        except Exception as error:
+            _cancel_coordinator_group(
+                coordinator_group, required=retry_on_failure and not isinstance(error, _NON_RETRYABLE_ERRORS)
+            )
             raise
 
         pool = _OwnedPool(coordinator_group, coordinator, worker_count)
@@ -417,8 +431,8 @@ class ZephyrContext:
             ready_wait = float(os.environ.get("ZEPHYR_WORKERS_READY_WAIT") or 12 * 60 * 60)
             coordinator.worker_handles.remote(1, ready_wait).result(timeout=ready_wait)
             return pool
-        except Exception:
-            pool.shutdown()
+        except Exception as error:
+            pool.shutdown(require_cancellation=retry_on_failure and not isinstance(error, _NON_RETRYABLE_ERRORS))
             raise
 
     def start(self) -> "ZephyrContext":
@@ -440,7 +454,9 @@ class ZephyrContext:
         backoff = _pool_retry_backoff()
         for attempt in range(self.max_execution_retries + 1):
             try:
-                return self._start_pool(self._worker_limit(), _IdleWorkerPolicy.RETAIN)
+                return self._start_pool(
+                    self._worker_limit(), _IdleWorkerPolicy.RETAIN, retry_on_failure=attempt < self.max_execution_retries
+                )
             except _NON_RETRYABLE_ERRORS:
                 raise
             except Exception as error:
@@ -559,12 +575,14 @@ class ZephyrContext:
             execution_id = _generate_execution_id(name)
             logger.info("Starting dedicated Zephyr pipeline %s", execution_id)
             pool: _OwnedPool | None = None
+            retry_delay: float | None = None
             try:
                 self._upload_shared_data(execution_id)
                 needed_workers = max(parallelism, math.ceil(plan.num_shards / tasks_per_worker))
                 pool = self._start_pool(
                     min(self._worker_limit(), needed_workers),
                     _IdleWorkerPolicy.DRAIN,
+                    retry_on_failure=attempt < self.max_execution_retries,
                 )
                 backoff.reset()
                 return self._run_on_coordinator(
@@ -583,20 +601,21 @@ class ZephyrContext:
                 last_exception = error
                 if attempt >= self.max_execution_retries:
                     raise
-                delay = backoff.next_interval()
+                retry_delay = backoff.next_interval()
                 logger.warning(
                     "Pipeline %s attempt %d failed (%d retries left), retrying in %.1fs: %s",
                     execution_id,
                     attempt,
                     self.max_execution_retries - attempt,
-                    delay,
+                    retry_delay,
                     error,
                 )
-                time.sleep(delay)
             finally:
                 if pool is not None:
-                    pool.shutdown()
+                    pool.shutdown(require_cancellation=retry_delay is not None)
                 _cleanup_execution(self.chunk_storage_prefix, execution_id)
+            if retry_delay is not None:
+                time.sleep(retry_delay)
 
         raise last_exception  # type: ignore[misc]
 
