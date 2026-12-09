@@ -19,7 +19,7 @@ from experiments.post_training.mochi_assets import (
     MOCHI_TOKENIZER_REVISION,
     MOCHI_TOKENIZER_URI,
 )
-from experiments.post_training.mochi_combined_105_115 import MOCHI_COMBINED_CONTROL
+from experiments.post_training.mochi_loop_judge import MOCHI_LOOP_JUDGE_CONTROL
 from experiments.post_training.rl_agentic_recipe import agentic_limits, agentic_preset
 from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
@@ -276,15 +276,23 @@ _AGENTIC_UPDATES = 30
 _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", limits=_AGENTIC_LIMITS).with_updates(
     _AGENTIC_UPDATES
 )
+_LOOP_JUDGE_CONTROL_RECIPE = MOCHI_LOOP_JUDGE_CONTROL.recipe
+_CONTROL_TASK_SPEC = _LOOP_JUDGE_CONTROL_RECIPE.config.to_skyrl()["environment"]["task_sessions"]["task_spec"]
 _TRAIN_LONG_AGENTIC_3RACK = replace(
-    MOCHI_COMBINED_CONTROL,
+    MOCHI_LOOP_JUDGE_CONTROL,
     name="train-long-agentic-3rack",
     recipe=replace(
-        MOCHI_COMBINED_CONTROL.recipe,
-        layout=replace(
-            MOCHI_COMBINED_CONTROL.recipe.layout,
-            coordinator_timeout_hours=ONE_RACK.coordinator_timeout_hours,
-            job_timeout_seconds=ONE_RACK.job_timeout_seconds,
+        _LOOP_JUDGE_CONTROL_RECIPE,
+        config=_LOOP_JUDGE_CONTROL_RECIPE.config.merge(
+            RecipePatch(
+                environment=sections.Environment(
+                    task_sessions={
+                        "factory_order": ["shellsim", "daytona", "local"],
+                        # Route older image tasks without a declared backend through Daytona.
+                        "task_spec": {"task_machine": _CONTROL_TASK_SPEC["task_machine_by_backend"]["daytona"]},
+                    },
+                ),
+            ),
         ),
     ),
     checkpoints="latest",
