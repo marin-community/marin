@@ -910,6 +910,8 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
     assert lock_problems(directory) == ["fixture lock has kind harbor_cohort"]
     lock.write_text(locked.model_copy(update={"kind": "selection"}).model_dump_json())
     assert any("family_limits" in problem for problem in lock_problems(directory))
+    definition.unlink()
+    assert lock_problems(directory) == ["fixture: fixture definition differs from its lock. Run `lock fixture`."]
 
 
 @pytest.mark.parametrize(
