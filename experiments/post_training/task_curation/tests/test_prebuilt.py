@@ -33,6 +33,7 @@ from taskcompendium.pipeline.source_processing import SourceProcessingMode
 from experiments.post_training.task_curation import prebuilt
 from experiments.post_training.task_curation.campaign import CampaignRuntime
 from experiments.post_training.task_curation.config import PipelineOptions
+from experiments.post_training.task_curation.datasets.swe_rebench_v2 import sealed
 from experiments.post_training.task_curation.driver import _write_corpus
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
@@ -102,6 +103,20 @@ def _cohort(rows: int):
     return prebuilt.PrebuiltCohort(name="c", version="2026.11.12.1", repo="org/repo", revision="rev", expected_rows=rows)
 
 
+def _source(pipeline, rows: int) -> RlDataSource:
+    return RlDataSource(
+        config=_cohort(rows),
+        pipeline=pipeline,
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="static",
+            upstream_name="static",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+        ),
+    )
+
+
 def test_a_published_cohort_is_downloaded_and_validated(tmp_path, monkeypatch):
     path = _write(tmp_path, [_task("a"), _task("b")])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
@@ -169,18 +184,7 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
     monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
-    source = RlDataSource(
-        config=_cohort(2),
-        pipeline=pipeline,
-        info=SourceInfo(
-            data_restriction=DataRestriction.OPEN,
-            upstream_dataset="static",
-            upstream_name="static",
-            build_path="test",
-            origin=SourceOrigin.MARIN,
-        ),
-    )
-    artifact = run(pipeline(source, PipelineOptions(mode, CampaignRuntime())))[0]
+    artifact = run(pipeline(_source(pipeline, 2), PipelineOptions(mode, CampaignRuntime())))[0]
     destination = Path(artifact.path)
     manifest = json.loads((destination / "manifest.json").read_text())
     assert (manifest["mode"], manifest["intended_use"]) == (mode.value, "train")
@@ -192,3 +196,27 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     _write_corpus({"fixture": str(destination)}, [], str(tmp_path / "report.json"), "converted")
     corpus = json.loads((tmp_path / "corpus.json").read_text())
     assert corpus["sources"][0]["converted_rows"] == 2
+
+
+def test_a_sealed_swe_rebench_task_keeps_its_machine_size_without_the_sibling_fields(tmp_path, monkeypatch):
+    requirements = {"cpus": 4, "memory_mb": 8192, "storage_mb": 10240, "agent_timeout_sec": 3000.0}
+    sibling = {"execution_requirements": requirements, "integrity_contract": {"id": "shared-source", "version": 2}}
+    rows = [_canonical_row(task_id, extra_fields=sibling) for task_id in ("a", "b")]
+    for row in rows:
+        del row["path"]
+    published = tmp_path / "tasks.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), published)
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
+    monkeypatch.setattr(prebuilt, "ROW_BATCH", 1)
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
+    monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
+
+    with pytest.raises(ValueError, match="execution_requirements"):
+        prebuilt.canonical_cohort(_cohort(2))
+    options = PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime())
+    artifact = run(sealed.import_sealed_release(_source(sealed.import_sealed_release, 2), options))[0]
+    admitted = pq.read_table(next((Path(artifact.path) / "final").glob("*.parquet"))).to_pylist()
+    tasks = [TaskSpec.model_validate_json(row["task_json"]) for row in admitted]
+    assert [task.id for task in tasks] == ["a", "b"]
+    sizes = {(task.environment_requirements.cpus, task.environment_requirements.memory_mb) for task in tasks}
+    assert sizes == {(4, 8192)}

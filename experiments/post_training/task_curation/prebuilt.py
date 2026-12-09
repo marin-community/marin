@@ -13,10 +13,14 @@ source's oversight level and evidence describe the qualification the publish rec
 """
 
 import hashlib
+import itertools
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -60,14 +64,26 @@ class PrebuiltCohort:
 
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
+ROW_BATCH = 256
+"""Rows read and written at once, so an import's memory does not grow with the cohort."""
+
+ReadTask = Callable[[dict[str, Any]], tuple[TaskSpec, str | None]]
+"""Reads a published row's task spec and the package path it was published from, if the cohort records one."""
 
 
-def canonical_cohort(config: PrebuiltCohort) -> str:
+def canonical_task(row: dict[str, Any]) -> tuple[TaskSpec, str | None]:
+    """A canonical row's task spec and its package path."""
+    return TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]), row["path"]
+
+
+def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = canonical_task) -> str:
     """Download a cohort published as canonical task specs, validating every row.
 
     Rows carrying data this schema never defined fail validation; only their sibling-publisher
-    explicit nulls are dropped by the schema upgrade. A cohort whose size differs from the recorded
-    count fails here: admitting it would put tasks into training the published cohort never held.
+    explicit nulls are dropped by the schema upgrade. A source whose published rows need more
+    than that supplies its own ``read_task``; the recorded hash still covers the published
+    document. A cohort whose size differs from the recorded count fails here: admitting it would
+    put tasks into training the published cohort never held.
     """
     local = Path(
         hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
@@ -75,7 +91,7 @@ def canonical_cohort(config: PrebuiltCohort) -> str:
     seen = set()
     for batch in pq.ParquetFile(local).iter_batches(batch_size=32):
         for row in batch.to_pylist():
-            task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
+            task, _path = read_task(row)
             if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
                 raise ValueError(f"Published task differs from its recorded hash: {task.id}")
             if task.id in seen:
@@ -119,24 +135,23 @@ class PrebuiltImport:
     output_path: str
     cohort: PrebuiltCohort
     mode: SourceProcessingMode
-    read_rows: Callable[[Path], list[tuple[TaskSpec, str]]]
+    read_rows: Callable[[Path], Iterator[tuple[TaskSpec, str | None]]]
 
 
-def _lowered_rows(local: Path) -> list[tuple[TaskSpec, str]]:
+def _lowered_rows(local: Path) -> Iterator[tuple[TaskSpec, str | None]]:
     """The lowered envelopes' tasks: each row is the task spec plus its machine shapes."""
-    return [
-        (LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, row["path"])
-        for row in _table_rows(local)
-    ]
+    for row in _table_rows(local):
+        yield LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, row["path"]
 
 
-def _canonical_rows(local: Path) -> list[tuple[TaskSpec, str]]:
+def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[TaskSpec, str | None]]:
     """The canonical task specs, re-validated under the admission predicates by ``canonical_cohort``."""
-    return [(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]), row["path"]) for row in _table_rows(local)]
+    return map(read_task, _table_rows(local))
 
 
-def _table_rows(local: Path) -> list[dict]:
-    return pq.read_table(local).to_pylist()
+def _table_rows(local: Path) -> Iterator[dict[str, Any]]:
+    for batch in pq.ParquetFile(local).iter_batches(batch_size=ROW_BATCH):
+        yield from batch.to_pylist()
 
 
 def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
@@ -145,17 +160,22 @@ def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptio
 
 
 def import_canonical_prebuilt(
-    source: RlDataSource[PrebuiltCohort], options: PipelineOptions
+    source: RlDataSource[PrebuiltCohort], options: PipelineOptions, read_task: ReadTask = canonical_task
 ) -> ArtifactStep[CampaignArtifact]:
     """Read a cohort published as canonical task specs back and admit its tasks."""
-    return _prebuilt_artifact(source, options, canonical_cohort, _canonical_rows)
+    return _prebuilt_artifact(
+        source,
+        options,
+        partial(canonical_cohort, read_task=read_task),
+        partial(_canonical_rows, read_task=read_task),
+    )
 
 
 def _prebuilt_artifact(
     source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
     import_cohort_rows: Callable[[PrebuiltCohort], str],
-    read_rows: Callable[[Path], list[tuple[TaskSpec, str]]],
+    read_rows: Callable[[Path], Iterator[tuple[TaskSpec, str | None]]],
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the published cohort back and admit its tasks."""
     if EXCLUDED_TAG in source.info.tags:
@@ -174,20 +194,26 @@ def _prebuilt_artifact(
         destination.mkdirs(exist_ok=True)
         tasks_path = destination / TASKS_FILENAME
         tasks_path.upload_from(str(local))
-        tasks = []
-        for task, original_path in invocation.read_rows(local):
-            tasks.append(normalization_columns(task.id, task.source, task, None, (), original_path))
-        for view in ("normalize", "final"):
-            folder = destination / view
-            folder.mkdirs(exist_ok=True)
-            with (folder / "part-00000.parquet").open("wb") as handle:
-                pq.write_table(pa.Table.from_pylist(tasks, schema=NORMALIZED_SCHEMA), handle)
+        admitted = 0
+        with ExitStack() as stack:
+            writers = []
+            for view in ("normalize", "final"):
+                folder = destination / view
+                folder.mkdirs(exist_ok=True)
+                handle = stack.enter_context((folder / "part-00000.parquet").open("wb"))
+                writers.append(stack.enter_context(pq.ParquetWriter(handle, NORMALIZED_SCHEMA)))
+            for batch in itertools.batched(invocation.read_rows(local), ROW_BATCH):
+                rows = [normalization_columns(task.id, task.source, task, None, (), path) for task, path in batch]
+                table = pa.Table.from_pylist(rows, schema=NORMALIZED_SCHEMA)
+                for writer in writers:
+                    writer.write_table(table)
+                admitted += len(rows)
         manifest = {
             "mode": invocation.mode.value,
             "intended_use": "train",
-            "input_rows": len(tasks),
-            "converted_rows": len(tasks),
-            "admitted_rows": len(tasks),
+            "input_rows": admitted,
+            "converted_rows": admitted,
+            "admitted_rows": admitted,
             "rejections": {},
             "status": "completed",
             "repo": config.repo,
