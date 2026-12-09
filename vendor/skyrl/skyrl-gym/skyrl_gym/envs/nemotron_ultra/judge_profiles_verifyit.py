@@ -21,6 +21,7 @@ from skyrl_gym.envs.nemotron_ultra.answer_extraction import (
     last_boxed_answer,
 )
 from skyrl_gym.envs.nemotron_ultra.jailbreak import _configuration
+from skyrl_gym.envs.nemotron_ultra.judge import OpenAIJudge
 from skyrl_gym.envs.nemotron_ultra.judge_verifiers import (
     _MULTICHALLENGE_PROMPT,
     _MULTICHALLENGE_SYSTEM,
@@ -45,9 +46,7 @@ def _evaluate(data: dict[str, Any], root: Path) -> dict[str, Any]:
         raise InvalidTask("Missing judge task configuration")
     os.environ["VERIFYIT_JUDGE_BASE_URL"] = judge["base_url"]
     os.environ["VERIFYIT_JUDGE_MODEL"] = judge["model"]
-    os.environ["VERIFYIT_JUDGE_API_KEY"] = os.environ.get(
-        judge.get("api_key_env") or "", judge.get("api_key", "dummy_key")
-    )
+    os.environ["VERIFYIT_JUDGE_API_KEY"] = OpenAIJudge(**judge).resolved_api_key()
     candidate_file, spec_file = root / "answer.txt", root / "verifier.toml"
 
     def decide(

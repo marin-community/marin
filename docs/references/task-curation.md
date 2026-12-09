@@ -463,9 +463,9 @@ Package locks run in local bubblewrap. Iris workers default to
 `CONTAINER_PROFILE_PRIVILEGED` for in-pod grading. CPU and memory limits on
 Local depend on cgroup delegation.
 
-Add `--run` to execute. For model review, set `GLM_BULK_TOKEN` in the driver
-environment and select the Iris relay with `--relay-job` or override its URL
-with `--base-url`. Repeat `--source NAME` for a subset. The
+Add `--run` to execute. The GLM review client reads its API key from the
+`GLM_BULK_TOKEN` driver secret. Select the Iris relay with `--relay-job` or
+override its URL with `--base-url`. Repeat `--source NAME` for a subset. The
 [source procedure](#source-procedure) describes the SAMPLE and FULL gates.
 
 FULL runs append a post-curation assessment; SAMPLE can opt in with `--assess`.

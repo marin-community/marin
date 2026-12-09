@@ -43,7 +43,7 @@ from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, Constra
 from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from marin.evaluation.dataset_evaluator import DatasetEvaluator, evaluation_deployment
-from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV, EVAL_ENV_KEYS, env_vars_from_keys
+from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV, EVAL_ENV_KEYS, EVAL_SECRET_KEYS, env_vars_from_keys
 from marin.evaluation.harbor.dataset import validate_harbor_dataset_source
 from marin.evaluation.harbor.driver_config import (
     ValidatedHarborConfig,
@@ -78,7 +78,7 @@ from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.provenance import Provenance, git_output
-from rigging.secrets import SecretSpec, resolve_secret_spec
+from rigging.secrets import SecretSpec, get_secret, resolve_secret_spec
 from shellbox.machine import Backend
 from zephyr.context import ZephyrContext
 
@@ -309,7 +309,7 @@ def _resolve_definitions(
             deployment = evaluation_deployment(settings.task_machine)
             backend_secrets = {DAYTONA_EVAL_API_KEY_ENV: DAYTONA_EVAL_SECRET}
             for credential in deployment.credentials():
-                secret_env[credential] = backend_secrets.get(credential, (f"env:{credential}",))
+                secret_env[credential] = backend_secrets.get(credential, (f"secret:{credential}",))
             egress_allow += deployment.egress()
             resolved.append(
                 (
@@ -771,13 +771,13 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
         constraints = [region_constraint([batch.accelerator.region])]
     launch_env = env_vars_from_keys(EVAL_ENV_KEYS)
     launch_env.pop("MARIN_PREFIX", None)
-    for name, spec in sorted(batch.secret_env.items()):
-        launch_env[name] = resolve_secret_spec(spec).value
+    secrets = {name: value for name in EVAL_SECRET_KEYS if (value := get_secret(name))}
+    secrets.update({name: resolve_secret_spec(spec).value for name, spec in batch.secret_env.items()})
     job = client.submit(
         entrypoint=Entrypoint.from_callable(run_evaluation_group, batch),
         name=f"eval-{batch.group_id}-{uuid.uuid4().hex[:8]}",
         resources=ResourceSpec(cpu=_ORCHESTRATOR_CPU, memory=_ORCHESTRATOR_MEMORY, disk=_ORCHESTRATOR_DISK),
-        environment=EnvironmentSpec(env_vars=launch_env),
+        environment=EnvironmentSpec(env_vars=launch_env, secrets=secrets),
         # Child grader workers can inherit this profile, but cannot elevate a default parent.
         container_profile=(
             job_pb2.CONTAINER_PROFILE_PRIVILEGED

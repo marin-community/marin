@@ -39,6 +39,7 @@ from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field
+from rigging.secrets import get_secret
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
@@ -859,6 +860,7 @@ async def _score_rollout(
     *,
     machines: ShellboxContext,
     harnesses: Mapping[str, HarnessFactory],
+    task_secrets: Mapping[str, str],
     judge_connection: JudgeConnection | None,
     retry_turn: ModelTurn | None,
     stored: tuple[dict[str, str], ModelTurn] | None,
@@ -870,9 +872,7 @@ async def _score_rollout(
     if isinstance(operation, AgentEpisode):
         assert case.item.episode is not None and config.task_machine is not None
         harness = operation.harness.kind
-        engine = RolloutEngine(
-            machines, {harness: _episode_harness(operation, harnesses, config.model.context_window, max_tokens)}
-        )
+        runner = _episode_harness(operation, harnesses, config.model.context_window, max_tokens)
         task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
         limits = episode_limits(config.limits, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
@@ -885,8 +885,8 @@ async def _score_rollout(
         )
     else:
         assert isinstance(operation, ChatGeneration | TextGeneration)
-        engine = RolloutEngine(machines, {EXACT_CHAT_HARNESS: ExactChatHarness(options)})
         harness = EXACT_CHAT_HARNESS
+        runner = ExactChatHarness(options)
         # A mixed run's task machine serves only the generation tasks that need one.
         task_machine = config.task_machine if task_machine_reason(task) is not None else None
         limits = config.limits
@@ -898,6 +898,7 @@ async def _score_rollout(
             if retry_turn is not None
             else partial(generation_turn, model=transport, operation=operation)
         )
+    engine = RolloutEngine(machines, {harness: runner}, host_environment=task_secrets)
     # A host judge grades without a machine; an agent-machine grader uses the task machine and its network.
     grader_build = (
         None
@@ -1080,7 +1081,7 @@ def _validate_judge(task: TaskSpec, identity: JudgeIdentity | None) -> None:
 
 
 def _validate_task_secrets(task: TaskSpec, supplied: tuple[str, ...]) -> None:
-    """The runtime resolves templates from the worker's environment, so each name must be one the run supplies."""
+    """Reject task templates that request an undeclared secret."""
     unsupplied = host_variables(task.environment_requirements.environment_variables) - set(supplied)
     if unsupplied:
         raise ValueError(f"Task machine reads host variables the run does not supply: {sorted(unsupplied)} ({task.id})")
@@ -1118,6 +1119,7 @@ async def run_evaluation(
         judge_connection = dataclasses.replace(
             judge_connection, default_model=config.judge.default_model or "", extra_body=config.judge.extra_body
         )
+    task_secrets = {name: value for name in config.task_secrets if (value := get_secret(name)) is not None}
     corpora = [(root, *evaluation_protocol(root)) for root in datasets]
     if len({canonical_sha256(manifest.model_dump(mode="json", exclude_none=True)) for _, _, manifest in corpora}) != len(
         corpora
@@ -1334,6 +1336,7 @@ async def run_evaluation(
                     selection.max_tokens,
                     machines=machines,
                     harnesses=harnesses,
+                    task_secrets=task_secrets,
                     judge_connection=judge_connection,
                     retry_turn=retry_turn,
                     stored=stored,

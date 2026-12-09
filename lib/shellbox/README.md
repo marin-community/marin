@@ -347,9 +347,10 @@ Daytona records process-group leader PIDs as root in a root-only directory befor
 Daytona images require `setsid`. Non-root commands require an account in the task machine and util-linux `su --session-command`.
 Model commands that run as root can stop other root-owned processes.
 
-For Daytona, set `DAYTONA_API_KEY`. The API URL and target region are constants
-(`https://app.daytona.io/api` and `us`).
-Alternatively, supply a function that creates a configured `AsyncDaytona` client to `DaytonaMachineFactory`.
+For Daytona, store the account key in a [named credential file](../../docs/tutorials/installation.md#credentials-for-iris-jobs)
+and set `options.daytona.api_key_env` to its filename. The deployment uses
+`https://app.daytona.io/api` and the `us` region. If you construct
+`DaytonaMachineFactory` directly, pass a function that creates your configured `AsyncDaytona` client.
 Each machine owns and closes its client. In the default build mode, the factory
 creates sandboxes from shared snapshots. Snapshot names derive from the registry
 reference or build-context contents and the requested resources. Use immutable

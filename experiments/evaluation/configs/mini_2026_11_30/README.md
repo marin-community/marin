@@ -41,7 +41,7 @@ chat server four at a time: each chat evaluation keeps up to 64 requests in flig
 catalog window; the mini's reference runs served every model at 131,072 tokens.
 
 The judges (`openai/gpt-oss-120b` and `z-ai/glm-5.3-flash` through OpenRouter, pinned to its Together host) read
-`OPENROUTER_API_KEY` from the environment, agent task machines run on Daytona, and a CoreWeave checkpoint needs
+`OPENROUTER_API_KEY` from the submitter's job secrets directory. Agent task machines run on Daytona, and a CoreWeave checkpoint needs
 CoreWeave storage credentials. `--version marin-2026-11-30-mini` groups the runs in EvalDash; they carry their item count as an item
 cap, so EvalDash marks them as capped.
 

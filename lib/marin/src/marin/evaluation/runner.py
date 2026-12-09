@@ -44,7 +44,7 @@ from iris.client.client import Job, iris_ctx
 from iris.rpc.proto_display import job_state_friendly
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
-from rigging.secrets import SecretSpec
+from rigging.secrets import SecretSpec, get_secret
 from rigging.timing import retry_with_backoff
 
 from marin.evaluation.eval_env import EVAL_RUNTIME_ENV_KEYS, env_vars_from_keys
@@ -636,7 +636,7 @@ def run_evaluation_steps(
     runtime_env = env_vars_from_keys(EVAL_RUNTIME_ENV_KEYS)
     evaluation_env = {
         **runtime_env,
-        **env_vars_from_keys(tuple(batch.secret_env)),
+        **{name: value for name in batch.secret_env if (value := get_secret(name))},
     }
 
     # Start every pending step immediately so StepRunner acquires all StatusFile leases before
