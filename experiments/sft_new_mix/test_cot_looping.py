@@ -25,7 +25,10 @@ STEP = "We count the solutions of the equation by splitting it into cases on the
 
 
 def _render(thought: str, visible: str) -> str:
-    return f"{USER}<|start_header_id|>assistant<|end_header_id|>\n\n<|start_think|>{thought}<|end_think|>{visible}<|eot_id|>"
+    assistant = (
+        f"<|start_header_id|>assistant<|end_header_id|>\n\n<|start_think|>{thought}<|end_think|>{visible}<|eot_id|>"
+    )
+    return USER + assistant
 
 
 LOOPING = _render(
