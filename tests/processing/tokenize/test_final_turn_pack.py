@@ -6,7 +6,7 @@ import asyncio
 import numpy as np
 import pytest
 from haliax import Axis
-from levanter.data.text.datasets import PrebuiltLmDataset
+from levanter.data.text.datasets import dataset_for_component
 from levanter.store.cache import TreeCache
 from marin.processing.tokenize.final_turn_pack import (
     build_final_turn_cache,
@@ -103,14 +103,13 @@ def test_cache_reads_back_through_the_prebuilt_loader(tmp_path):
     assert data.supervised_tokens == int(sum(d.loss_weights.sum() for d in documents))
 
     exemplar = {"input_ids": np.zeros(0, np.int32), "loss_weights": np.zeros(0, np.float32)}
-    dataset = PrebuiltLmDataset(
-        TreeCache.load(data.cache_path, exemplar),
+    dataset = dataset_for_component(
+        data.as_component(),
         Axis("position", seq_len),
-        input_ids_key="input_ids",
-        loss_weights_key="loss_weights",
-        loss_weight_transform=None,
+        TreeCache.load(data.cache_path, exemplar),
         eos_id=EOS,
         block_cross_document_attention=True,
+        remainder="drop",
     )
     examples = asyncio.run(dataset.get_batch(list(range(data.packed_sequences))))
     supervised = 0
