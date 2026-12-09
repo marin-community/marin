@@ -17,7 +17,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
@@ -49,19 +48,18 @@ _servers_lock = threading.Lock()
 def call_forked(function: Callable[..., T], *args: object, timeout: float, preload: Sequence[str]) -> T:
     """Call one trusted top-level function in a child forked from a server that imported ``preload``.
 
-    Raises ``DeadlineExceeded`` when the call misses ``timeout`` and ``ForkFailure`` when no result
-    comes back. An exception the function raises is re-raised here.
+    ``timeout`` starts once the child is running. Raises ``DeadlineExceeded`` when the call misses it
+    and ``ForkFailure`` when no result comes back. An exception the function raises is re-raised here.
     """
     if not isinstance(function, FunctionType) or function.__qualname__ != function.__name__:
         raise TypeError("forked grading requires an importable top-level function")
-    deadline = time.monotonic() + timeout
     try:
         with _connect(tuple(preload)) as connection:
-            if not connection.poll(max(0.0, deadline - time.monotonic())):
-                raise DeadlineExceeded("the fork server did not start a child before the deadline")
+            if not connection.poll(timeout):
+                raise ForkFailure("the fork server did not start a child")
             pid = connection.recv()
             connection.send((function, args))
-            if not connection.poll(max(0.0, deadline - time.monotonic())):
+            if not connection.poll(timeout):
                 os.killpg(pid, signal.SIGKILL)
                 raise DeadlineExceeded("forked grading exceeded its deadline")
             succeeded, value = connection.recv()
