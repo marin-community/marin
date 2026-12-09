@@ -5,10 +5,15 @@ import asyncio
 
 import numpy as np
 import pytest
+from fray.types import ResourceConfig
 from haliax import Axis
 from levanter.data.text.datasets import dataset_for_component
 from levanter.store.cache import TreeCache
+from marin.execution.artifact import read_record
+from marin.execution.lazy import OUT, apply, run
+from marin.execution.remote import remote
 from marin.processing.tokenize.final_turn_pack import (
+    FinalTurnCache,
     build_final_turn_cache,
     check_packed_sequence,
     pack_first_fit_decreasing,
@@ -120,3 +125,39 @@ def test_cache_reads_back_through_the_prebuilt_loader(tmp_path):
         supervised += int(weights.sum())
         assert tokens[-1] == EOS
     assert supervised == data.supervised_tokens
+
+
+def _build_fixture_cache(output_path: str, seq_len: int, max_docs: int) -> FinalTurnCache:
+    rows = [_row(f"r{k}", turns=k, reply="x" * (3 * k + 1)) for k in range(5)]
+    return build_final_turn_cache(
+        rows,
+        tokenizer=LlamaLikeTokenizer(),
+        tokenizer_name="fixture",
+        output_path=output_path,
+        seq_len=seq_len,
+        max_docs=max_docs,
+    )
+
+
+def test_remote_cache_step_records_every_cache_field(tmp_path, monkeypatch):
+    """The cache step runs as ``apply(..., remote(fn))``; its record must carry the cache result."""
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    step = apply(
+        "sft/fixture",
+        remote(_build_fixture_cache, resources=ResourceConfig.with_cpu()),
+        version="2026.12.09",
+        artifact_type=FinalTurnCache,
+        output_path=OUT,
+        seq_len=96,
+        max_docs=3,
+    )
+    [built] = run(step)
+
+    record = read_record(built.path)
+    assert record is not None and record.result is not None
+    fields = set(FinalTurnCache.model_fields) - {"path"}
+    assert len(fields) == 8
+    assert fields <= set(record.result)
+    loaded = FinalTurnCache.raw_load(built.path)
+    assert loaded == built
+    assert loaded.documents == 5 and loaded.tokenizer == "fixture" and loaded.eos_id == EOS
