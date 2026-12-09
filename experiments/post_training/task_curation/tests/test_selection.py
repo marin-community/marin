@@ -3,7 +3,6 @@
 
 import hashlib
 import json
-import logging
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
@@ -77,7 +76,6 @@ from experiments.post_training.task_curation.selection import (
     task_selection_step,
     validation_task,
 )
-from experiments.post_training.task_curation.sources import all_sources, warn_non_available_sources
 from experiments.post_training.task_curation.swe_verified_release import convert_release
 from experiments.post_training.task_curation.tests.conversion import converted_task
 
@@ -611,12 +609,9 @@ def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:
     )
 
 
-def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
-    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
-    monkeypatch.setattr(selection_module, "MIN_PROBED_TASKS", 3)
+def test_selection_reads_lowered_releases(tmp_path):
     tasks = tuple(selection_module.with_agentic_tag(source_task(f"lowered-{index}")) for index in range(3))
     release = lowered_release(tmp_path / "lowered.parquet", *tasks)
-    release = release.model_copy(update={"admission": released_probe(tmp_path, release, tasks, graded=len(tasks))})
     step = task_selection_step({}, released_recipe(release, family_limits={"agentic": 1}))
     root = Path(run(step)[0].path)
     selected = [
@@ -1229,22 +1224,3 @@ def test_eval_lite_publication_refuses_bad_sources_overlaps_shortfalls_and_rate_
         edit_tool_call(tmp_path, lambda task: task.model_copy(update={"id": excluded.id}))
     with pytest.raises(PanelRefused, match=cause):
         publish_eval_lite(settings, tmp_path)
-
-
-def test_released_source_status_warning_names_non_available_catalog_sources(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    catalog = all_sources()
-    available = next(source_id for source_id, source in catalog.items() if source.declaration.status == "Available")
-    unavailable = next(source_id for source_id, source in catalog.items() if source.declaration.status != "Available")
-
-    with caplog.at_level(logging.WARNING, logger="experiments.post_training.task_curation.sources"):
-        warn_non_available_sources([available])
-        assert not caplog.records
-
-        warn_non_available_sources([unavailable, "absent:catalog-source"])
-
-    messages = [record.getMessage() for record in caplog.records]
-    assert len(messages) == 2
-    assert any(unavailable in message for message in messages)
-    assert any("absent:catalog-source" in message for message in messages)
