@@ -23,6 +23,10 @@ from taskcompendium.evaluation.spec import (
 )
 from taskcompendium.importers.evalchemy.grader import scorer_revision
 from taskcompendium.importers.evalchemy.long_context import (
+    O200K_BASE_FILENAME,
+    O200K_BASE_INPUT,
+    O200K_BASE_SHA256,
+    O200K_BASE_URL,
     convert_graphwalks,
     convert_mrcr,
     graphwalks_item,
@@ -46,10 +50,11 @@ from verifyit.modes.grade_nonce_similarity import PREFIX_HIT_RATE_METRIC
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.environments import BASIC_GRADER
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
-from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, UrlSource
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 MRCR_REVISION = "f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d"
+O200K_BASE_SOURCE = UrlSource(O200K_BASE_URL, O200K_BASE_SHA256, O200K_BASE_FILENAME, SourceFormat.GENERATED)
 LONG_CONTEXT_RESOURCE_BYTES = 64 * 1024 * 1024
 MRCR_FILES = (
     "2needle/2needle_0.parquet",
@@ -111,6 +116,7 @@ def mrcr_source(*, name: str, max_context: int) -> RlDataSource[EvaluationCorpus
                 intended_use=IntendedUse.EVAL,
                 resource_budget_bytes=LONG_CONTEXT_RESOURCE_BYTES,
                 grader=None,
+                inputs={O200K_BASE_INPUT: O200K_BASE_SOURCE},
             ),
             EvaluationProtocol(
                 benchmark=name,

@@ -23,7 +23,7 @@ from verifyit.spec import EmptyOutputPolicy, McqExtraction, McqSpec
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.spec import ChatGeneration, ChatPromptVariant, EvaluationItem
 from taskcompendium.grader import verifyit_package
-from taskcompendium.importers.evalchemy.long_context import official_tokenizer
+from taskcompendium.importers.evalchemy.long_context import official_tokenizer, stage_o200k_cache
 from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
@@ -67,7 +67,8 @@ def _slug(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
 
 
-def convert_longbench_v2(row: RawRow, _context: ConversionContext) -> TaskSpec:
+def convert_longbench_v2(row: RawRow, context: ConversionContext) -> TaskSpec:
+    stage_o200k_cache(context)
     data = row.data
     if data["answer"] not in LONGBENCH_V2_CHOICES or data["length"] not in LONGBENCH_V2_LENGTHS:
         raise ValueError(f"LongBench v2 row {data['_id']} has answer {data['answer']!r}, length {data['length']!r}")
