@@ -9,8 +9,6 @@ A policy is a YAML file naming how the trainer orders prompts, as an RL preset c
   ``groups_per_family`` and a preset's ``BatchMix``. Give either ``groups_per_family`` or exact
   ``shares`` such as ``"13/64"``. Each family is drawn in its own seeded passes without replacement.
 - ``uniform``: one seeded pass over all rows after another, with no family quota.
-- ``domain_weighted``: ``data.sampling.kind=domain_weighted``, which composes every batch-sized
-  window of draws from per-family ``weights``.
 
 The replay runs the trainer's own ``PromptLoader`` in the SkyRL runtime
 (``vendor/skyrl/cloud/iris/prompt_draws.py``) and reports, for each horizon, how many draws each
@@ -34,21 +32,17 @@ from marin.rl.skyrl import prepare_skyrl_cpu_python, run_skyrl_cpu, skyrl_projec
 from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveInt, model_validator
 
 from experiments.post_training.rl_presets import BatchMix
-from experiments.post_training.task_curation.mix_report import markdown_table, write_tables
+from experiments.post_training.task_curation.mix_report import markdown_sections, write_tables
 
 REPLAY_MODULE = "cloud.iris.prompt_draws"
 REPLAY_PREPARATION_TIMEOUT = 600
 REPLAY_TIMEOUT = 600
-# Samples per prompt group in the Mochi presets: a group with every sample passing or every sample
-# failing carries no RLOO advantage.
-GROUP_SIZE = 8
 EXPOSURE_STRATA = ("family", "source", "subsource", "difficulty", "agentic", "topic")
 
 
 class PolicyKind(StrEnum):
     FAMILY_QUOTA = "family_quota"
     UNIFORM = "uniform"
-    DOMAIN_WEIGHTED = "domain_weighted"
 
 
 class SamplingPolicy(BaseModel):
@@ -64,9 +58,10 @@ class SamplingPolicy(BaseModel):
     shuffle: bool
     max_staleness_steps: NonNegativeInt
     horizons: tuple[PositiveInt, ...]
+    # Samples per prompt group (n_samples_per_prompt); a group whose samples all pass or all fail has no RLOO advantage.
+    samples_per_prompt: PositiveInt
     groups_per_family: dict[str, PositiveInt] | None = None
     shares: dict[str, str] | None = None
-    weights: dict[str, float] | None = None
 
     @model_validator(mode="after")
     def matching_fields(self) -> "SamplingPolicy":
@@ -75,8 +70,6 @@ class SamplingPolicy(BaseModel):
             raise ValueError("a family_quota policy needs exactly one of groups_per_family or shares")
         if self.kind is not PolicyKind.FAMILY_QUOTA and quota:
             raise ValueError(f"a {self.kind} policy takes no groups_per_family or shares")
-        if (self.kind is PolicyKind.DOMAIN_WEIGHTED) != (self.weights is not None):
-            raise ValueError("weights belong to, and are required by, a domain_weighted policy")
         return self
 
     def family_groups(self, families: set[str]) -> dict[str, int]:
@@ -112,8 +105,6 @@ def replay_request(families: Sequence[str], policy: SamplingPolicy) -> dict:
     }
     if policy.kind is PolicyKind.FAMILY_QUOTA:
         payload["groups_per_family"] = policy.family_groups(set(families))
-    if policy.weights is not None:
-        payload["weights"] = policy.weights
     return {"families": list(families), "steps": max(policy.horizons), "policy": payload}
 
 
@@ -130,9 +121,9 @@ def replay_draws(families: Sequence[str], policy: SamplingPolicy) -> list[np.nda
     return [np.asarray(step, dtype=np.int64) for step in json.loads(result.stdout)["draws"]]
 
 
-def informative_rate(pass_rate: pd.Series) -> pd.Series:
-    """Chance that a group of ``GROUP_SIZE`` samples mixes passes and failures, so RLOO gives it an advantage."""
-    return 1 - pass_rate**GROUP_SIZE - (1 - pass_rate) ** GROUP_SIZE
+def informative_rate(pass_rate: pd.Series, group_size: int) -> pd.Series:
+    """Chance that a group of ``group_size`` samples mixes passes and failures, so RLOO gives it an advantage."""
+    return 1 - pass_rate**group_size - (1 - pass_rate) ** group_size
 
 
 def family_schedule(facts: pd.DataFrame, policy: SamplingPolicy) -> pd.DataFrame:
@@ -145,12 +136,8 @@ def family_schedule(facts: pd.DataFrame, policy: SamplingPolicy) -> pd.DataFrame
     tasks = facts["family"].value_counts()
     if policy.kind is PolicyKind.FAMILY_QUOTA:
         groups = pd.Series(policy.family_groups(set(tasks.index)), dtype=float)
-    elif policy.kind is PolicyKind.UNIFORM:
-        groups = policy.batch_size * tasks / tasks.sum()
     else:
-        assert policy.weights is not None
-        weights = pd.Series(policy.weights, dtype=float)
-        groups = policy.batch_size * weights / weights.sum()
+        groups = policy.batch_size * tasks / tasks.sum()
     rated = facts.dropna(subset=["pass_rate"])
     schedule = pd.DataFrame({"tasks": tasks, "groups_per_step": groups.reindex(tasks.index)})
     schedule["task_share"] = schedule["tasks"] / schedule["tasks"].sum()
@@ -160,7 +147,9 @@ def family_schedule(facts: pd.DataFrame, policy: SamplingPolicy) -> pd.DataFrame
     for horizon in policy.horizons:
         schedule[f"coverage_at_{horizon}"] = np.minimum(1.0, horizon / schedule["steps_per_pass"])
     schedule["rated_tasks"] = rated["family"].value_counts().reindex(tasks.index).fillna(0).astype(int)
-    schedule["informative_rate"] = informative_rate(rated["pass_rate"]).groupby(rated["family"]).mean()
+    schedule["informative_rate"] = (
+        informative_rate(rated["pass_rate"], policy.samples_per_prompt).groupby(rated["family"]).mean()
+    )
     return schedule.rename_axis("family").reset_index()
 
 
@@ -214,8 +203,7 @@ def write_simulation(facts: pd.DataFrame, simulation: Simulation, directory: Pat
     (directory / "policy.json").write_text(policy.model_dump_json(indent=1) + "\n")
     lines = [f"# Sampling simulation: {policy.name}", "", policy.description, ""]
     lines += [f"`{policy.kind}`, {policy.batch_size} groups per step, seed {policy.seed}, shuffle {policy.shuffle}."]
-    for name, table in tables.items():
-        lines += ["", f"## {name.replace('_', ' ')}", "", markdown_table(table)]
+    lines += markdown_sections(tables)
     (directory / "simulation.md").write_text("\n".join(lines) + "\n")
     return tables
 

@@ -43,8 +43,10 @@ from experiments.post_training.task_curation.selection import (
 TASK_FACTS_FILENAME = "tasks.parquet"
 TABLES_FILENAME = "tables.json"
 REPORT_FILENAME = "report.md"
+LABEL_JOIN_FILENAME = "label_join.json"
 UNRATED = "unrated"
-MISSING_VALUES = frozenset({"", "untagged", UNRATED})
+UNTAGGED = "untagged"
+MISSING_VALUES = frozenset({"", UNTAGGED, UNRATED})
 NO_SUBSOURCE = "-"
 # Label keys with more distinct values than this are identifiers, not strata.
 MAX_LABEL_VALUES = 50
@@ -181,11 +183,7 @@ def subsource(task: TaskSpec) -> str:
 
 
 def grader_kind(task: TaskSpec) -> GraderKind:
-    """The selection's grader kind, counting a script graded on the agent's own machine as a package grader.
-
-    Selections built on ``benfeuer/combined-105-115`` (Ben Feuer's branch) count those graders that way; main's
-    ``_grader_kind`` rejects them until that change lands.
-    """
+    """The selection's grader kind, where a script graded on the agent's own machine is a package grader."""
     if isinstance(task.grader, ScriptGrader) and isinstance(task.grader.placement, AgentMachine):
         return GraderKind.PACKAGE
     return _grader_kind(task)
@@ -197,6 +195,11 @@ def difficulty_bucket(pass_rate: float) -> str:
     if pass_rate == 1:
         return "always_solved"
     return "hard" if pass_rate <= 0.25 else "easy" if pass_rate >= 0.75 else "medium"
+
+
+def read_parquet(location: str, columns: list[str] | None = None) -> pd.DataFrame:
+    with StoragePath(location).open("rb") as stream:
+        return pd.read_parquet(stream, columns=columns)
 
 
 def _rows(path: StoragePath) -> Iterator[dict]:
@@ -228,8 +231,8 @@ def read_selection(path: StoragePath) -> SelectionRead:
                 family=row["family"],
                 source=short_source(row.get("source") or task.source.dataset),
                 subsource=subsource(task),
-                aai_category=row.get("aai_category") or "untagged",
-                topic=row.get("topic") or "untagged",
+                aai_category=row.get("aai_category") or UNTAGGED,
+                topic=row.get("topic") or UNTAGGED,
                 difficulty=difficulty,
                 difficulty_origin=DifficultyOrigin.NONE if difficulty in MISSING_VALUES else DifficultyOrigin.SELECTION,
                 pass_rate=None,
@@ -405,13 +408,13 @@ def build_report(
     facts = read.facts
     join = None
     if difficulty_labels is not None:
-        join = join_pass_rates(read.prompts, pd.read_parquet(difficulty_labels))
+        join = join_pass_rates(read.prompts, read_parquet(difficulty_labels))
         facts = apply_pass_rates(facts, join)
     tables = report_tables(facts)
     tables["labels"] = read.labels
     tables["unknown_fields"] = bucket_counts(facts[facts["unknown_fields"] != ""], ("family", "unknown_fields"))
     if drops is not None:
-        tables["drops"] = drop_overlap(facts, pd.read_parquet(drops, columns=["task_digest", "reason"]))
+        tables["drops"] = drop_overlap(facts, read_parquet(drops, columns=["task_digest", "reason"]))
     summary_path = StoragePath(summary) if summary is not None else train.parent / SUMMARY_FILENAME
     checks = summary_checks(facts, json.loads(summary_path.read_text())) if summary_path.exists() else []
     return SelectionReport(facts, tables, checks, join)
@@ -425,8 +428,7 @@ def load_facts(location: str) -> pd.DataFrame:
     """
     facts = StoragePath(location) / TASK_FACTS_FILENAME
     if facts.exists():
-        with facts.open("rb") as stream:
-            return pd.read_parquet(stream)
+        return read_parquet(str(facts))
     return read_selection(selection_train_path(location)).facts
 
 
@@ -472,6 +474,13 @@ def markdown_table(table: pd.DataFrame) -> str:
     return "\n".join(lines)
 
 
+def markdown_sections(tables: Mapping[str, pd.DataFrame]) -> list[str]:
+    lines = []
+    for name, table in tables.items():
+        lines += ["", f"## {name.replace('_', ' ')}", "", markdown_table(table)]
+    return lines
+
+
 def write_tables(directory: Path, tables: Mapping[str, pd.DataFrame]) -> None:
     (directory / "tables").mkdir(parents=True, exist_ok=True)
     for name, table in tables.items():
@@ -492,8 +501,7 @@ def report_markdown(selection: str, report: SelectionReport) -> str:
             f"Difficulty labels matched {len(join.rates):,} tasks; {join.unmatched:,} label rows matched no task "
             f"and {join.ambiguous:,} matched several distinct prompts and were skipped.",
         ]
-    for name, table in report.tables.items():
-        lines += ["", f"## {name.replace('_', ' ')}", "", markdown_table(table)]
+    lines += markdown_sections(report.tables)
     return "\n".join(lines) + "\n"
 
 
@@ -502,6 +510,14 @@ def write_report(selection: str, report: SelectionReport, directory: Path) -> No
     pq.write_table(pa.Table.from_pandas(report.facts, preserve_index=False), directory / TASK_FACTS_FILENAME)
     write_tables(directory, report.tables)
     (directory / "checks.json").write_text(json.dumps(report.checks, indent=1) + "\n")
+    if report.label_join is not None:
+        join = report.label_join
+        counts = {
+            "matched_tasks": len(join.rates),
+            "unmatched_labels": join.unmatched,
+            "ambiguous_labels": join.ambiguous,
+        }
+        (directory / LABEL_JOIN_FILENAME).write_text(json.dumps(counts, indent=1) + "\n")
     (directory / REPORT_FILENAME).write_text(report_markdown(selection, report))
 
 
@@ -509,6 +525,5 @@ def write_comparison(old: str, new: str, tables: Mapping[str, pd.DataFrame], dir
     directory.mkdir(parents=True, exist_ok=True)
     write_tables(directory, tables)
     lines = ["# Task mix comparison", "", f"- old: `{old}`", f"- new: `{new}`"]
-    for name, table in tables.items():
-        lines += ["", f"## {name.replace('_', ' ')}", "", markdown_table(table)]
+    lines += markdown_sections(tables)
     (directory / REPORT_FILENAME).write_text("\n".join(lines) + "\n")

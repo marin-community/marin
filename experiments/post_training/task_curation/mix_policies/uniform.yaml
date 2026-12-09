@@ -8,3 +8,4 @@ seed: 20261020
 shuffle: true
 max_staleness_steps: 3
 horizons: [50, 200, 1000]
+samples_per_prompt: 8

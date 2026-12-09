@@ -147,7 +147,8 @@ def test_difficulty_labels_match_prompts_inside_labelled_prompts_and_skip_ambigu
     assert facts.loc["alpha-2", "difficulty"] == "medium"
     assert facts.loc["beta-0", "difficulty_origin"] == "none"
     assert (facts["difficulty_origin"] == "labels").sum() == 1
-    assert "1 matched several distinct prompts" in (tmp_path / "out" / "report.md").read_text()
+    join = json.loads((tmp_path / "out" / "label_join.json").read_text())
+    assert join == {"matched_tasks": 1, "unmatched_labels": 1, "ambiguous_labels": 1}
 
 
 def test_compare_reads_an_earlier_report_and_reports_bucket_and_membership_changes(tmp_path):
@@ -181,6 +182,7 @@ def policy(kind: PolicyKind, horizons: tuple[int, ...], **fields) -> SamplingPol
         shuffle=True,
         max_staleness_steps=0,
         horizons=horizons,
+        samples_per_prompt=8,
         **fields,
     )
 

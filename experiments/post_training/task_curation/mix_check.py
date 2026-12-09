@@ -20,8 +20,8 @@ from experiments.post_training.task_curation.mix_report import (
     REPORT_FILENAME,
     build_report,
     compare_facts,
-    markdown_table,
     load_facts,
+    markdown_table,
     write_comparison,
     write_report,
 )

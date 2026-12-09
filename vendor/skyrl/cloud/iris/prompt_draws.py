@@ -6,8 +6,7 @@
 Selection tooling outside this runtime (``experiments/post_training/task_curation/mix_simulation.py``)
 runs this module to see what a sampling policy feeds training. It drives the real ``PromptLoader``
 with the same prompt order the trainer builds: per-family seeded passes under
-``groups_per_family``, one seeded pass over all rows otherwise, or ``DomainWeightedOrder`` for
-``data.sampling.kind=domain_weighted``. A row stays live from its draw until its batch trains, and
+``groups_per_family``, or one seeded pass over all rows otherwise. A row stays live from its draw until its batch trains, and
 with ``full_batch`` up to ``max_staleness_steps`` later batches are leased before that, so the
 replay treats a row as live for ``max_staleness_steps + 1`` batches.
 
@@ -22,14 +21,11 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-import datasets
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN, SPARE_PROMPTS_PER_POOL, validate_family_pools
-from skyrl_train.domain_sampling import ROUTE_COLUMN, DomainWeightedOrder
-from skyrl_train.rollouts.loader import PromptLoader, PromptOrder, SeededPasses
+from skyrl_train.rollouts.loader import PromptLoader, SeededPasses
 
 FAMILY_QUOTA = "family_quota"
 UNIFORM = "uniform"
-DOMAIN_WEIGHTED = "domain_weighted"
 # The loader's quarantine logic never fires in a replay, so any positive limit is equivalent.
 _UNUSED_UNUSABLE_LIMIT = 1
 
@@ -67,7 +63,6 @@ def replay_draws(request: Mapping[str, Any]) -> list[list[int]]:
     dataset = _RowDataset(len(families))
     passes = SeededPasses(len(families), seed=seed, shuffle=bool(policy["shuffle"]))
     groups: dict[str, int] = {}
-    order: PromptOrder = passes
     family_map: dict[str, str] = {}
     if kind == FAMILY_QUOTA:
         groups = {family: int(count) for family, count in policy["groups_per_family"].items()}
@@ -75,14 +70,11 @@ def replay_draws(request: Mapping[str, Any]) -> list[list[int]]:
             raise ValueError(f"groups_per_family sums to {sum(groups.values())}, not batch_size {batch_size}")
         validate_family_pools(groups, collections.Counter(families), staleness)
         family_map = {str(index): family for index, family in enumerate(families)}
-    elif kind == DOMAIN_WEIGHTED:
-        frame = datasets.Dataset.from_dict({ROUTE_COLUMN: list(families)})
-        order = DomainWeightedOrder(frame, policy["weights"], seed=seed, window_size=batch_size)
     elif kind != UNIFORM:
         raise ValueError(f"unknown sampling policy kind: {kind}")
     loader = PromptLoader(
         dataset,
-        order,
+        passes,
         batch_size=batch_size,
         minimum_pool_size=(staleness + 1) * batch_size + SPARE_PROMPTS_PER_POOL,
         max_stale_retries=0,
