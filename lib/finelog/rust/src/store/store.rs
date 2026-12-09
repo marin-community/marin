@@ -4154,10 +4154,9 @@ mod tests {
 
     /// Retiring a version-0 import releases the legacy segment keys that the
     /// published catalog listed. Those keys name flat archive files outside the
-    /// object-table layout, which the table never deletes, so collection must
-    /// settle them instead of failing every maintenance cycle.
+    /// object-table layout, so collection must pass them without failing.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn collection_settles_released_legacy_segments_without_deleting_them() {
+    async fn collection_after_a_retired_import_keeps_the_archive() {
         let table = archived_legacy_table("legacy_release_gc", &["archived", "live"]).await;
         let store = &table.store;
         store
@@ -4187,20 +4186,13 @@ mod tests {
                 .unwrap()
                 .unwrap(),
         ));
-        let legacy_releases = || async {
-            state_store
-                .load("iris.worker")
-                .await
-                .unwrap()
-                .unwrap()
+        let published = state_store.load("iris.worker").await.unwrap().unwrap();
+        assert!(
+            published
                 .pending_releases
                 .iter()
                 .filter_map(|released| released.object.as_option()?.object_id.clone())
-                .filter(|object_id| !crate::store::object_store::ObjectId::is_table_key(object_id))
-                .collect::<Vec<_>>()
-        };
-        assert!(
-            !legacy_releases().await.is_empty(),
+                .any(|object_id| !crate::store::object_store::ObjectId::is_table_key(&object_id)),
             "retirement released no legacy key; the test exercises nothing"
         );
         let archived_before = archived_objects(&table.remote_dir);
@@ -4219,16 +4211,6 @@ mod tests {
             )
             .await
             .unwrap();
-        // Pruned releases persist at the next checkpoint, which this many
-        // publications are certain to write.
-        for index in 0..=crate::store::state_store::object::MAX_DELTA_DEPTH {
-            write_legacy_row(store, "after", 256 + i64::from(index)).await;
-            store.publish_object_catalog("iris.worker").await.unwrap();
-        }
-        assert!(
-            legacy_releases().await.is_empty(),
-            "collection settles every expired legacy release, and the published state drops it"
-        );
         assert_eq!(
             archived_objects(&table.remote_dir),
             archived_before,

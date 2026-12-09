@@ -32,7 +32,7 @@ pub const TABLE_STATE_FORMAT_VERSION: u64 = 2;
 pub(crate) const LEGACY_TABLE_STATE_FORMAT_VERSION: u64 = 1;
 const HEAD_KEY: &str = "HEAD.json";
 const STATES_PREFIX: &str = "catalogs";
-pub(crate) const MAX_DELTA_DEPTH: u32 = 64;
+const MAX_DELTA_DEPTH: u32 = 64;
 const MAX_DELTA_BYTES: u64 = 1024 * 1024;
 const MAX_RECOVERY_NODES: usize = MAX_DELTA_DEPTH as usize + 1;
 
@@ -1850,6 +1850,76 @@ mod tests {
             1
         );
         assert!(remote.read(&object_id).await.unwrap().is_none());
+        std::fs::remove_dir_all(remote_dir).ok();
+    }
+
+    #[tokio::test]
+    async fn garbage_collection_settles_a_released_archive_key_without_deleting_it() {
+        let remote_dir = crate::test_support::unique_dir("object_state_archive_release_gc");
+        let remote = build_remote_object_store(remote_dir.to_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let states = ObjectTableStateStore::new(Arc::new(remote.clone()));
+        let fence = WriterFence::new(1);
+        // A version-0 import lists flat archive keys outside the table root.
+        let archive_key = "seg_L1_0000000000000000001.parquet";
+        let archive_file = remote_dir.join(TABLE).join(archive_key);
+        std::fs::create_dir_all(archive_file.parent().unwrap()).unwrap();
+        std::fs::write(&archive_file, b"archived").unwrap();
+        let mut archived = segment(1);
+        archived.source = buffa::MessageField::some(ObjectRef {
+            object_id: Some(archive_key.to_string()),
+            byte_size: Some(100),
+            ..Default::default()
+        });
+        let released = segment(2);
+        let table_key = released
+            .source
+            .as_option()
+            .unwrap()
+            .object_id
+            .clone()
+            .unwrap();
+        let table_object = ObjectId::parse(&table_key).unwrap();
+        remote
+            .write(&table_object, Bytes::from_static(b"released"))
+            .await
+            .unwrap();
+        let first = states
+            .commit(
+                TABLE,
+                fence,
+                None,
+                state_with_segments(1, vec![archived, released]),
+            )
+            .await
+            .unwrap();
+        states
+            .commit(TABLE, fence, Some(&first), state_with_segments(2, vec![]))
+            .await
+            .unwrap();
+        let published = states.load(TABLE).await.unwrap().unwrap();
+
+        let collected = states
+            .gc_selected(
+                TABLE,
+                i64::MAX,
+                StateGcPolicy {
+                    pin_retention_ms: 0,
+                    state_retention_ms: 0,
+                    orphan_grace_ms: 0,
+                    sweep_orphans: false,
+                },
+                &published,
+            )
+            .await
+            .unwrap();
+
+        let mut settled = collected.settled_releases;
+        settled.sort();
+        assert_eq!(settled, vec![table_key, archive_key.to_string()]);
+        assert!(remote.read(&table_object).await.unwrap().is_none());
+        assert!(archive_file.exists(), "collection deletes no archive file");
         std::fs::remove_dir_all(remote_dir).ok();
     }
 
