@@ -4,6 +4,7 @@
 """Build Mochi SFT training and export its final checkpoint for policy initialization."""
 
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -28,6 +29,7 @@ from rigging.filesystem.storage_path import StoragePath
 from experiments.grug.moe_hero_ep.expert_placement import ExpertPlacement
 from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
 from experiments.grug.moe_hero_ep.launch_hero_sft import (
+    FinalTurnPasses,
     SFT_STORES_MANIFEST,
     SFT_TARGET_BLOCK_SIZE,
     build_sft_run,
@@ -86,6 +88,8 @@ class MochiSFT:
     """Replaces the Harrier store as the replay source; requires ``replay_length_stats``."""
     replay_length_stats: ArtifactStep[Artifact] | None = None
     """The document-length statistics of ``replay_store``."""
+    final_turn_caches: Sequence[FinalTurnPasses] = ()
+    """Pre-packed final-turn caches added to the store plan, each with its pass count."""
 
     def trained(
         self,
@@ -157,6 +161,7 @@ class MochiSFT:
             target_block_size=self.target_block_size,
             replay_store=self.replay_store,
             replay_length_stats=self.replay_length_stats,
+            final_turn_caches=self.final_turn_caches,
         )
         if prefix is None:
             return step
