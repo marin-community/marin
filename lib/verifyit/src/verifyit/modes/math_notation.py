@@ -17,7 +17,7 @@ _ROOT = re.compile(
     rf"(?P<unit>\s+(?:{MATH_UNITS}))?",
     re.IGNORECASE,
 )
-_CARDINALS = MappingProxyType(
+_CARDINALS: MappingProxyType[str, int] = MappingProxyType(
     {
         word: number
         for number, word in enumerate(

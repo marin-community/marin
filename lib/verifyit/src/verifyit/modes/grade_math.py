@@ -21,7 +21,7 @@ Expected text outside a choice that math-verify cannot parse raises ``InvalidTas
 import math
 import re
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Sequence, Set
 from contextlib import contextmanager
 from dataclasses import replace
 from fractions import Fraction
@@ -555,22 +555,32 @@ def _members_match(expected: list[list], candidate: list[list]) -> bool:
     )
 
 
-def _scalar_answer(value: object) -> object | None:
+def _named_value(target: object, reference_symbols: Set) -> object:
+    """Return the value that a ``symbol = value`` equation names, else the target itself.
+
+    The symbol is a label only when the reference does not use it. An equation like 3=4 does not name 4.
+    """
     from sympy import Eq, Symbol  # noqa: PLC0415
+
+    if isinstance(target, Eq) and isinstance(target.lhs, Symbol) and target.lhs not in reference_symbols:
+        return target.rhs
+    return target
+
+
+def _scalar_answer(value: object, reference_symbols: Set) -> object | None:
     from sympy.core.relational import Relational  # noqa: PLC0415
 
-    if not isinstance(value, Relational):
-        return value
-    # A variable assignment names a value. An equation like 3=4 does not name 4.
-    return value.rhs if isinstance(value, Eq) and isinstance(value.lhs, Symbol) else None
+    named = _named_value(value, reference_symbols)
+    return None if isinstance(named, Relational) else named
 
 
 def _single_answer_targets(expected: list, candidates: list) -> list:
     from sympy import Expr  # noqa: PLC0415
 
-    if not isinstance(expected[0], Expr):
+    gold = expected[0]
+    if not isinstance(gold, Expr):
         return candidates
-    return [value for candidate in candidates if (value := _scalar_answer(candidate)) is not None]
+    return [value for candidate in candidates if (value := _scalar_answer(candidate, gold.free_symbols)) is not None]
 
 
 def _additive_constant_match(expected: list, candidate: list) -> bool:
@@ -598,14 +608,8 @@ def _additive_constant_match(expected: list, candidate: list) -> bool:
 def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tuple[str, ...]) -> bool:
     """Prove scalar equality after applying only the contract's positive assumptions."""
     from math_verify.utils import timeout  # noqa: PLC0415
-    from sympy import Eq, Expr, Symbol, simplify  # noqa: PLC0415
+    from sympy import Expr, Symbol, simplify  # noqa: PLC0415
     from sympy.matrices.expressions import MatrixExpr  # noqa: PLC0415
-
-    def value_of(target, gold):
-        # A single equation can label the scalar result with a symbol absent from the reference.
-        if isinstance(target, Eq) and isinstance(target.lhs, Symbol) and target.lhs not in gold.free_symbols:
-            return target.rhs
-        return target
 
     @timeout(_timeout())
     def equal_under_assumptions(gold, target) -> bool:
@@ -623,7 +627,7 @@ def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tu
         and not isinstance(gold, MatrixExpr)
         and gold.is_commutative
         and not _is_undefined(gold)
-        for target in (value_of(reply, gold) for reply in candidate)
+        for target in (_named_value(reply, gold.free_symbols) for reply in candidate)
         if isinstance(target, Expr)
         and not isinstance(target, MatrixExpr)
         and target.is_commutative
@@ -885,7 +889,9 @@ def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
         if candidate and preceding:
             with _deadline_phase(MATH_DEADLINE_CANDIDATE_PARSE):
                 previous = _parse_single_answer(preceding, False)
-            if any(spec.math_type is not MathType.SCALAR or _scalar_answer(value) is not None for value in previous):
+            # Any earlier assignment competes with the final claim, whichever symbol it labels.
+            competing = [_scalar_answer(value, frozenset()) is not None for value in previous]
+            if any(spec.math_type is not MathType.SCALAR or scalar for scalar in competing):
                 candidate = ""
         return grade_math_candidate(spec, candidate)
     if BOXED in text:
