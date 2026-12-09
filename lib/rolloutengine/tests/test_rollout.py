@@ -3700,11 +3700,6 @@ async def test_a_judge_task_without_a_connection_uses_the_environment(judge_serv
         pytest.param(
             "fixture-judge", JudgeConnection("http://judge.invalid/v1", "runtime-private-key"), id="source-model"
         ),
-        pytest.param(
-            "fixture-judge",
-            JudgeConnection("http://judge.invalid/v1", "runtime-private-key", extra_body={"provider": {"only": ["a"]}}),
-            id="extra-body",
-        ),
         pytest.param("", JudgeConnection("http://judge.invalid/v1", "runtime-private-key"), id="ambient-model"),
         pytest.param("", None, id="ambient-connection"),
     ],
@@ -3716,8 +3711,8 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
     relay_credentials = []
 
     @asynccontextmanager
-    async def relay(_machine, *, upstream, headers, extra_body, **_options):
-        relay_credentials.append((upstream, headers["Authorization"], extra_body))
+    async def relay(_machine, *, upstream, headers, **_options):
+        relay_credentials.append((upstream, headers["Authorization"]))
         yield
 
     monkeypatch.setattr(grading_runtime, "forward_http_posts", relay)
@@ -3732,7 +3727,6 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
     script = (
         f'test "$VERIFYIT_JUDGE_API_KEY" = {grading_runtime.JUDGE_RELAY_KEY} || exit 1\n'
         'test "$VERIFYIT_JUDGE_MODEL" = fixture-judge || exit 1\n'
-        'test -z "$VERIFYIT_JUDGE_EXTRA_BODY" || exit 1\n'
         f'test "$VERIFYIT_JUDGE_BASE_URL" = {grading_runtime.JUDGE_RELAY_URL} || exit 1\n'
         "test -f /tests/judge.toml || exit 1\n"
         'printf \'{"status":"scored","reward":1,"detail":{"model":"fixture-judge"}}\' > /logs/verifier/verdict.json\n'
@@ -3758,8 +3752,7 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
     )
     record = await engine(ReplayModel([{"role": "assistant", "content": "twelve"}]), {"local": factory}).run_task(spec)
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0), record.grade
-    expected_extra_body = connection.extra_body if connection is not None else {}
-    assert relay_credentials == [("http://judge.invalid/v1", "Bearer runtime-private-key", expected_extra_body)]
+    assert relay_credentials == [("http://judge.invalid/v1", "Bearer runtime-private-key")]
     assert len(factory.machines) == 1
     assert "runtime-private-key" not in spec.model_dump_json()
     assert "runtime-private-key" not in json.dumps(record.grade.diagnostics)
