@@ -238,6 +238,8 @@ def plot_copy(models: dict[str, pd.DataFrame], draws: np.ndarray, out: Path) -> 
         strict=True,
     ):
         samples = values(models, metric, draws)
+        ax.set_xscale("log")
+        ax.set_yscale("log")
         for ladder in LADDERS:
             present = [r for r in ladder.rungs if r in samples]
             if not present:
@@ -270,8 +272,8 @@ def plot_copy(models: dict[str, pd.DataFrame], draws: np.ndarray, out: Path) -> 
                     fontsize=8,
                     color=INK,
                 )
-        ax.set_xscale("log")
-        ax.set_yscale("log")
+        plotted = [FLOPS[m] for m in samples if m in FLOPS]
+        ax.set_xlim(min(plotted) / 3, max(plotted) * 6)
         ax.get_yaxis().set_major_formatter(mpl.ticker.FormatStrFormatter("%.3g"))
         ax.get_yaxis().set_minor_formatter(mpl.ticker.FormatStrFormatter("%.3g"))
         ax.set_title(title, fontsize=10, loc="left", color=INK)

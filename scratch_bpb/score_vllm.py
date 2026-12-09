@@ -122,10 +122,14 @@ async def alignment_check(client: httpx.AsyncClient, url: str, model: str, ids: 
     p = len(ids) // 2
     changed = ids[: p + 1] + ids[p + 1 :][::-1]
     other = token_logprobs(await prompt_logprobs(client, url, model, changed), changed)
+    again = token_logprobs(await prompt_logprobs(client, url, model, ids), ids)  # the server's run-to-run noise
     return {
         "tokens": len(ids),
         "generation": generation,
         "causal_max_diff": float(np.nanmax(np.abs(other[: p + 1] - base[: p + 1]))),
+        "causal_total_relative_diff": float(np.nansum(other[: p + 1] - base[: p + 1]) / np.nansum(base[: p + 1])),
+        "repeat_max_diff": float(np.nanmax(np.abs(again - base))),
+        "repeat_total_relative_diff": float(np.nansum(again - base) / np.nansum(base)),
     }
 
 
