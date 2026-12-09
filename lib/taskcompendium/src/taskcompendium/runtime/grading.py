@@ -32,7 +32,7 @@ from shellbox.http_service import HTTP_SERVICE_CAPABILITIES, forward_http_posts
 from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result
 from shellbox.requirements import apply_machine_requirements, resource_capabilities
 from shellbox.users import setup_user, with_user
-from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
+from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, EXTRA_BODY_ENV, MODEL_ENV, JudgeConnection
 from verifyit.spec import Spec, render_spec
 
 from taskcompendium.grading import answer_submission, gradeable_empty_text, parse_grade_result, terminal_grade
@@ -559,7 +559,8 @@ class Verifier:
         relay = nullcontext()
         if judge is not None and connection is not None:
             relay = _relay_script_judge(machine, connection, judge.request_timeout)
-            connection = replace(connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
+            # The relay adds the connection's request-body fields, whatever client the script uses.
+            connection = replace(connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY, extra_body={})
         env = _grading_env(self._grading, self._attempt, connection)
         try:
             async with relay:
@@ -655,6 +656,8 @@ def _grading_env(
         if not model:
             raise ValueError("A script judge requires an explicit model")
         env.update({BASE_URL_ENV: judge_connection.base_url, API_KEY_ENV: judge_connection.api_key, MODEL_ENV: model})
+        if judge_connection.extra_body:
+            env[EXTRA_BODY_ENV] = json.dumps(judge_connection.extra_body)
     return env
 
 
@@ -668,6 +671,7 @@ def _relay_script_judge(
         routes=JUDGE_RELAY_ROUTES,
         headers={"Authorization": f"Bearer {connection.api_key}", "Content-Type": "application/json"},
         timeout=request_timeout,
+        extra_body=connection.extra_body,
     )
 
 

@@ -42,8 +42,8 @@ lm-eval-harness package:
         -- python experiments/datakit/decontam/prepare_eval_corpus.py
 
 The job needs an ``HF_TOKEN`` with access to the gated ``Idavidrein/gpqa``
-dataset, which the required ``leaderboard_gpqa`` task reads. The Iris CLI
-copies the token from the shell or from ``.marin.yaml`` at the checkout root.
+dataset, which the required ``leaderboard_gpqa`` task reads. Iris forwards
+the named token file from the submitter's Rigging secrets directory.
 
 The Iris worker installs lm-eval through the Levanter ``lm_eval`` extra. The
 script monkey-patches ``datasets.load_dataset`` to force
