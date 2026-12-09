@@ -32,6 +32,32 @@ _MARINA_IMAGE_LINE_RE = re.compile(
     r"(?P=quote)(?P<suffix>\s*(?:#.*)?)$",
     re.MULTILINE,
 )
+_CLUSTER_SCOPED_KINDS = frozenset(
+    {
+        "APIService",
+        "CertificateSigningRequest",
+        "ClusterIssuer",
+        "ClusterRole",
+        "ClusterRoleBinding",
+        "CSIDriver",
+        "CSINode",
+        "CustomResourceDefinition",
+        "FlowSchema",
+        "IngressClass",
+        "MutatingWebhookConfiguration",
+        "Namespace",
+        "Node",
+        "PersistentVolume",
+        "PriorityClass",
+        "PriorityLevelConfiguration",
+        "RuntimeClass",
+        "StorageClass",
+        "ValidatingAdmissionPolicy",
+        "ValidatingAdmissionPolicyBinding",
+        "ValidatingWebhookConfiguration",
+        "VolumeAttachment",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -87,15 +113,15 @@ def validate_marina_image(image: str, *, allow_unpinned: bool = False) -> str:
     )
 
 
-def _iter_manifest_objects(manifest_text: str) -> list[dict[str, Any]]:
-    """Parse a K8s manifest (List or multi-document YAML) into resource dicts."""
+def _parse_manifest_documents(manifest_text: str) -> list[dict[str, Any]]:
+    """Parse a K8s manifest into validated non-empty top-level YAML mapping documents."""
     try:
-        documents = list(yaml.safe_load_all(manifest_text))
+        raw_documents = list(yaml.safe_load_all(manifest_text))
     except yaml.YAMLError as exc:
         raise click.ClickException(f"Failed to parse Kubernetes manifest YAML: {exc}") from exc
 
-    objects: list[dict[str, Any]] = []
-    for document in documents:
+    documents: list[dict[str, Any]] = []
+    for document in raw_documents:
         if document is None:
             continue
         if not isinstance(document, dict):
@@ -107,10 +133,55 @@ def _iter_manifest_objects(manifest_text: str) -> list[dict[str, Any]]:
             for item in items:
                 if not isinstance(item, dict):
                     raise click.ClickException("Every entry in Kubernetes List 'items' must be a mapping.")
-                objects.append(item)
+        documents.append(document)
+    return documents
+
+
+def _iter_document_resources(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expand top-level documents (unwrapping ``kind: List``) into individual resource dicts."""
+    objects: list[dict[str, Any]] = []
+    for document in documents:
+        if document.get("kind") == "List":
+            objects.extend(document.get("items") or [])
         else:
             objects.append(document)
     return objects
+
+
+def _iter_manifest_objects(manifest_text: str) -> list[dict[str, Any]]:
+    """Parse a K8s manifest (List or multi-document YAML) into resource dicts."""
+    return _iter_document_resources(_parse_manifest_documents(manifest_text))
+
+
+def normalize_manifest_namespaces(
+    manifest_text: str,
+    *,
+    default_namespace: str = DEFAULT_CW_NAMESPACE,
+) -> str:
+    """Fill missing ``metadata.namespace`` on namespaced resources with ``default_namespace``.
+
+    Preserves explicitly declared namespaces, leaves cluster-scoped resources untouched, and
+    returns ``manifest_text`` unchanged when no resource requires normalization.
+    """
+    if not default_namespace:
+        return manifest_text
+
+    documents = _parse_manifest_documents(manifest_text)
+    modified = False
+    for resource in _iter_document_resources(documents):
+        kind = str(resource.get("kind") or "")
+        if not kind or kind in _CLUSTER_SCOPED_KINDS:
+            continue
+        metadata = resource.get("metadata")
+        if not isinstance(metadata, dict):
+            continue
+        if not metadata.get("namespace"):
+            metadata["namespace"] = default_namespace
+            modified = True
+
+    if not modified:
+        return manifest_text
+    return yaml.safe_dump_all(documents, sort_keys=False)
 
 
 def _pod_spec(resource: dict[str, Any]) -> dict[str, Any] | None:
@@ -309,11 +380,13 @@ def _cw_rollout(
         click.echo("Aborted.")
         return
 
+    apply_manifest = normalize_manifest_namespaces(rendered_manifest, default_namespace=namespace)
+
     apply_args = ["apply"]
     if dry_run:
         apply_args.append("--dry-run=server")
     apply_args.extend(["-f", "-"])
-    _run_kubectl(*apply_args, context=context, kubeconfig=kubeconfig, stdin=rendered_manifest)
+    _run_kubectl(*apply_args, context=context, kubeconfig=kubeconfig, stdin=apply_manifest)
 
     if dry_run:
         click.echo("Server-side dry-run succeeded.")
@@ -438,7 +511,7 @@ def attach_marina_cw_commands(group: click.Group) -> None:
         "--namespace",
         default=DEFAULT_CW_NAMESPACE,
         show_default=True,
-        help="Fallback Kubernetes namespace when a Deployment omits metadata.namespace.",
+        help="Fallback Kubernetes namespace when a manifest resource omits metadata.namespace.",
     )
     @click.option(
         "--timeout",

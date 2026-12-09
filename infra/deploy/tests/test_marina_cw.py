@@ -15,6 +15,7 @@ from marin_deploy.cli import cli
 from marin_deploy.marina_cw import (
     DEFAULT_CW_CONTEXT,
     inspect_marina_manifest,
+    normalize_manifest_namespaces,
     rewrite_marina_manifest_image,
     validate_marina_image,
 )
@@ -476,3 +477,154 @@ def test_cw_rollout_edge_cases(
         f"--context {DEFAULT_CW_CONTEXT} apply -f -",
     ]
     assert manifest_file.read_text(encoding="utf-8") == SAMPLE_MANIFEST
+
+
+def test_normalize_manifest_namespaces_fills_missing_and_preserves_explicit_and_cluster_scoped() -> None:
+    # A manifest where every resource already declares metadata.namespace is returned untouched.
+    assert normalize_manifest_namespaces(SAMPLE_MANIFEST, default_namespace="marina-custom") == SAMPLE_MANIFEST
+
+    mixed_manifest = """apiVersion: v1
+kind: List
+items:
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: marina-custom
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: marina-reader
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: marina
+    spec:
+      template:
+        spec:
+          containers:
+            - name: marina
+              image: ghcr.io/marin-community/marina:latest
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: marina-public-applets
+      namespace: marina-explicit
+    spec:
+      template:
+        spec:
+          containers:
+            - name: marina-public-applets
+              image: ghcr.io/marin-community/marina:latest
+  - apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: marina-hourly
+      namespace: ""
+    spec:
+      schedule: "0 * * * *"
+      jobTemplate:
+        spec:
+          template:
+            spec:
+              containers:
+                - name: marina-hourly
+                  image: ghcr.io/marin-community/marina:latest
+"""
+    normalized = normalize_manifest_namespaces(mixed_manifest, default_namespace="marina-custom")
+    parsed = yaml.safe_load(normalized)
+    by_kind_name = {(item["kind"], item["metadata"]["name"]): item for item in parsed["items"]}
+
+    assert "namespace" not in by_kind_name[("Namespace", "marina-custom")]["metadata"]
+    assert "namespace" not in by_kind_name[("ClusterRole", "marina-reader")]["metadata"]
+    assert by_kind_name[("Deployment", "marina")]["metadata"]["namespace"] == "marina-custom"
+    assert by_kind_name[("Deployment", "marina-public-applets")]["metadata"]["namespace"] == "marina-explicit"
+    assert by_kind_name[("CronJob", "marina-hourly")]["metadata"]["namespace"] == "marina-custom"
+
+
+def test_cw_rollout_normalizes_missing_namespaces_for_apply_and_status(
+    kubectl_record: KubectlRecord, tmp_path: Path
+) -> None:
+    manifest_text = """# Preserve this comment when pinning
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: marina-custom
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: marina
+spec:
+  template:
+    spec:
+      containers:
+        - name: marina
+          image: ghcr.io/marin-community/marina:latest
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: marina-public-applets
+  namespace: marina-explicit
+spec:
+  template:
+    spec:
+      containers:
+        - name: marina-public-applets
+          image: ghcr.io/marin-community/marina:latest
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: marina-hourly
+spec:
+  schedule: "0 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: marina-hourly
+              image: ghcr.io/marin-community/marina:latest
+"""
+    manifest = tmp_path / "missing-ns.yaml"
+    manifest.write_text(manifest_text, encoding="utf-8")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "marina",
+            "cw-rollout",
+            "--manifest",
+            str(manifest),
+            "--image",
+            PINNED_IMAGE_A,
+            "--namespace",
+            "marina-custom",
+            "--pin-manifest",
+            "--yes",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert kubectl_record.calls.read_text(encoding="utf-8").splitlines() == [
+        f"--context {DEFAULT_CW_CONTEXT} apply -f -",
+        f"--context {DEFAULT_CW_CONTEXT} rollout status deployment/marina -n marina-custom --timeout=10m",
+        f"--context {DEFAULT_CW_CONTEXT} "
+        "rollout status deployment/marina-public-applets -n marina-explicit --timeout=10m",
+    ]
+
+    applied_docs = list(yaml.safe_load_all(kubectl_record.stdin.read_text(encoding="utf-8")))
+    by_kind_name = {(doc["kind"], doc["metadata"]["name"]): doc for doc in applied_docs}
+    assert "namespace" not in by_kind_name[("Namespace", "marina-custom")]["metadata"]
+    assert by_kind_name[("Deployment", "marina")]["metadata"]["namespace"] == "marina-custom"
+    assert by_kind_name[("Deployment", "marina-public-applets")]["metadata"]["namespace"] == "marina-explicit"
+    assert by_kind_name[("CronJob", "marina-hourly")]["metadata"]["namespace"] == "marina-custom"
+
+    # --pin-manifest preserves original comments/formatting on disk without serializing injected namespaces.
+    pinned_on_disk = manifest.read_text(encoding="utf-8")
+    assert "# Preserve this comment when pinning" in pinned_on_disk
+    assert PINNED_IMAGE_A in pinned_on_disk
+    disk_docs = list(yaml.safe_load_all(pinned_on_disk))
+    disk_by_kind_name = {(doc["kind"], doc["metadata"]["name"]): doc for doc in disk_docs}
+    assert "namespace" not in disk_by_kind_name[("Deployment", "marina")]["metadata"]
