@@ -237,10 +237,12 @@ Configure Daytona and verifier credentials through the secret references declare
 by the selected Harbor policy. `--judge-model` and `--judge-accelerator` configure
 Harbor's hosted verifier. See [Harbor integration](../harbor-integration.md).
 
-Curated agent benchmarks on Daytona use the same eval-org key as Harbor:
-the named `DAYTONA_EVAL_API_KEY` credential on the submitter, with Google Secret Manager
-in the `hai-gcp-models` project as a fallback. The evaluation worker receives it as its
-`DAYTONA_EVAL_API_KEY` secret and may reach `app.daytona.io`. When the task machines are on
+Curated agent benchmarks and Harbor use the Daytona eval organization's key.
+Save it as `DAYTONA_EVAL_API_KEY` in the submitter's
+[job secrets directory](installation.md#credentials-for-iris-jobs).
+If that named credential is absent locally, the launcher tries its
+[configured Google Secret Manager fallback](https://github.com/marin-community/marin/blob/main/experiments/evaluation/evals.py).
+The evaluation worker receives `DAYTONA_EVAL_API_KEY` as a secret and may reach `app.daytona.io`. When the task machines are on
 Daytona, package tests that grade in a separate verifier machine run on Daytona too, so
 the agent's changes execute only on Daytona. Graders run on the task machines' backend
 in general, and in the worker's local sandbox when a run has no task machines. Judged agent graders use the

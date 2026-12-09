@@ -69,7 +69,9 @@ The 40-H100 `train-long` preset packs samples across two Megatron context ranks.
 campaign layout splits a 102,400-token request into 20,480 packed token positions per context rank.
 
 `train-medium-tools` runs Linux tasks and image graders in the Daytona RL organization.
-Store its key in the `DAYTONA_RL_API_KEY` file.
+Save the RL organization's key as `DAYTONA_RL_API_KEY` in the
+[job secrets directory](../tutorials/installation.md#credentials-for-iris-jobs)
+on the machine that submits the run.
 
 ### Task selection and native resume
 

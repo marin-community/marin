@@ -11,14 +11,17 @@ CLI `-e` values and cluster `defaults.task_env` retain environment delivery.
 ## Submit and read secrets
 
 Keep one file per credential in `/run/rigging/secrets` on the submitting machine,
-or set `RIGGING_SECRETS_DIR` to another dedicated directory. Iris forwards named
-files such as `HF_TOKEN` and `WANDB_API_KEY` automatically.
+or set `RIGGING_SECRETS_DIR` to another dedicated directory. Iris uses each
+filename as the secret name and forwards every named file there to ordinary jobs.
+You can replace one key at a time and use it without exporting its value in
+your shell.
 
-To submit a credential stored elsewhere, give Iris the path to the file on
-the submitting machine. The job receives it as `/run/rigging/secrets/SERVICE_KEY`.
+To give a job a single application credential, keep its file outside the shared
+directory and pass its path at submission. The job receives it as
+`/run/rigging/secrets/SERVICE_KEY`.
 
 ```bash
-iris job run --secret SERVICE_KEY file:/path/to/service-key -- python app.py
+iris job run --secret-behavior isolate --secret SERVICE_KEY file:/path/to/service-key -- python app.py
 ```
 
 In Python, pass explicit credentials through `EnvironmentSpec.secrets`.

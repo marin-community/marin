@@ -51,21 +51,10 @@ Running on shared TPU/GPU capacity is handled by [Iris](https://github.com/marin
 
 ### Credentials for Iris jobs
 
-Iris forwards `WANDB_API_KEY` and `HF_TOKEN` to ordinary jobs as secret files.
-For each key, Rigging reads the named file first. If the file is absent, it
-uses the value from the environment where you submit the job.
-
-If you keep these keys in a private `.env` file, load it when you submit.
-For example, this job checks that it received your Hugging Face token.
-
-```bash
-uv run --env-file .env iris --cluster=marin job run -- test -s /run/rigging/secrets/HF_TOKEN
-```
-
-If your shell already exports the keys, plain `uv run iris` picks them up.
-For file-based setup, keep shared credentials in a private directory outside
-the checkout. Iris forwards every named file there to ordinary jobs, including
-child jobs. Each filename is the secret name. Its contents are the value.
+On your workstation, keep one file per shared job credential in a private
+directory outside the checkout. Name each file after the credential and put
+only its value inside. Iris forwards every named file in this directory to
+ordinary jobs, including child jobs. Keep keys for individual jobs elsewhere.
 
 | What needs access | Where to store the credential |
 | --- | --- |
