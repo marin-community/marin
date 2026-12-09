@@ -94,3 +94,12 @@ def test_rollout_summary_distinguishes_verification_and_generation(reward, text,
 
     assert summary.outcome == outcome
     assert summary.member_count == 2
+
+
+def test_checked_url_accepts_s3_and_rejects_gs() -> None:
+    assert app.checked_url("s3://marin-us-east-08a/path/to/rollouts/") == "s3://marin-us-east-08a/path/to/rollouts/"
+    with pytest.raises(app.HTTPException) as exc:
+        app.checked_url("gs://marin-bucket/path/to/rollouts/")
+    assert exc.value.status_code == 400
+    assert "s3://" in str(exc.value.detail)
+    assert "gs://" not in str(exc.value.detail)

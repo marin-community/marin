@@ -14,16 +14,32 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-from marina.database_setup import DEFAULT_SERVICE_ROLE, applet_provisioning_statements
+from marina.applets import (
+    AppletMode,
+    AppletStore,
+    IndexFallback,
+    applet_role,
+    package_applet,
+    read_applet_package,
+)
+from marina.database_setup import (
+    DEFAULT_SERVICE_ROLE,
+    PUBLIC_APPLET_READER_ROLE,
+    applet_provisioning_statements,
+    ensure_applet_provisioning,
+)
 from marina.db import (
     QueryEngineCache,
     UrlDatabase,
     _bare_engine,
     database_from_env,
+    engine_for,
     pg8000_url_and_connect_args,
 )
+from marina.server import MarinaConfig, MarinaSurface, create_app, sqlstate
 from marina.testing import isolated_database
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 
 @pytest.mark.parametrize("retirement", ["evict", "close"])
@@ -343,3 +359,131 @@ def test_default_non_iam_service_role_provisions_applet_schema(database_url: str
                 assert role == f"applet_{applet_id.hex}"
         finally:
             engine.dispose()
+
+
+def test_public_applet_surface_skips_create_schema_at_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    # engine_for(..., create_schema=False) must never open a DB connection at startup
+    # (which would execute CREATE SCHEMA and fail on a read-only replica / marina_public_ro).
+    def fail_connect(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("read-only engine_for must not connect or run CREATE SCHEMA at startup")
+
+    monkeypatch.setattr(pg8000, "connect", fail_connect)
+    spec = UrlDatabase("postgresql://marina_public_ro@marin-postgres-ro.postgres.svc.cluster.local:5432/marina")
+    ro_engine = engine_for(spec, "marina", create_schema=False)
+    try:
+        assert ro_engine is not None
+    finally:
+        ro_engine.dispose()
+
+    # create_app() on PUBLIC_APPLETS surface constructs AppletStore(read_only=True) without connecting.
+    app = create_app(
+        MarinaConfig(
+            data_root="s3://marin-us-east-02a/marin/marina-data",
+            database=spec,
+            surface=MarinaSurface.PUBLIC_APPLETS,
+            public_applet_origin="https://public.applets.marina.oa.dev",
+            applet_domains=frozenset({"atlas.oa.dev"}),
+        )
+    )
+    assert app is not None
+
+
+def test_public_applet_reader_grants_allow_reads_and_deny_writes(tmp_path: Path, database_url: str) -> None:
+    role = PUBLIC_APPLET_READER_ROLE
+    password = f"marina-ro-{uuid.uuid4().hex}"
+    created_role = False
+    published_role: str | None = None
+    admin = sqlalchemy.create_engine(database_url)
+    try:
+        with admin.begin() as conn:
+            exists = conn.execute(
+                text("SELECT 1 FROM pg_roles WHERE rolname = :role"),
+                {"role": role},
+            ).scalar()
+            if exists is None:
+                conn.execute(text(f"CREATE ROLE \"{role}\" LOGIN PASSWORD '{password}'"))
+                created_role = True
+            else:
+                conn.execute(text(f"ALTER ROLE \"{role}\" LOGIN PASSWORD '{password}'"))
+
+        with isolated_database(database_url) as url:
+            db_name = sqlalchemy.make_url(url).database
+            assert db_name is not None
+            with admin.begin() as conn:
+                conn.execute(text(f'GRANT CONNECT ON DATABASE "{db_name}" TO "{role}"'))
+
+            store = AppletStore(UrlDatabase(url))
+            try:
+                ensure_applet_provisioning(store.engine)
+                store.migrate()
+
+                applet_dir = tmp_path / "public-demo"
+                (applet_dir / "dist").mkdir(parents=True)
+                (applet_dir / "applet.toml").write_text('title = "Public Demo"\ndescription = "Static public demo"\n')
+                (applet_dir / "dist" / "index.html").write_text("<!doctype html><h1>hello</h1>")
+
+                published = store.publish(
+                    read_applet_package(package_applet(applet_dir)),
+                    "owner",
+                    mode=AppletMode.PUBLIC,
+                )
+                published_role = applet_role(published.applet_id)
+                store.bind_host("demo.atlas.oa.dev", published.applet_id)
+            finally:
+                store.close()
+
+            ro_url = sqlalchemy.make_url(url).set(username=role, password=password).render_as_string(hide_password=False)
+            ro_store = AppletStore(UrlDatabase(ro_url), read_only=True)
+            try:
+                # Verify SELECT on every applet registry table by explicit name rather than
+                # deriving expectations from PUBLIC_APPLET_READ_TABLES.
+                with ro_store.engine.connect() as conn:
+                    for table in ("applets", "applet_versions", "blobs", "applet_files", "applet_hosts"):
+                        assert conn.execute(text(f'SELECT COUNT(*) FROM "marina"."{table}"')).scalar_one() >= 1
+
+                # Exercise the public-applet serving read paths under marina_public_ro.
+                assert ro_store.host_applet("demo.atlas.oa.dev") == published.applet_id
+                assert ro_store.access_mode(published.applet_id) is AppletMode.PUBLIC
+                assert ro_store.current_version(published.applet_id) == 1
+                stored = ro_store.file(
+                    published.applet_id,
+                    1,
+                    "",
+                    accept_gzip=False,
+                    index_fallback=IndexFallback.ANY_PATH,
+                )
+                assert stored.body == b"<!doctype html><h1>hello</h1>"
+
+                # Verify DML and DDL writes are rejected with insufficient_privilege (42501).
+                denied_writes = (
+                    (
+                        'INSERT INTO "marina"."applets" (id, title, description, owner) '
+                        "VALUES (:id, 'denied', 'denied', 'denied')",
+                        {"id": uuid.uuid4()},
+                    ),
+                    (
+                        'UPDATE "marina"."applets" SET title = \'denied\' WHERE id = :id',
+                        {"id": published.applet_id},
+                    ),
+                    (
+                        'DELETE FROM "marina"."applet_hosts" WHERE hostname = :hostname',
+                        {"hostname": "demo.atlas.oa.dev"},
+                    ),
+                    ('CREATE TABLE "marina"."unauthorized_write" (id INTEGER)', {}),
+                    ('CREATE SCHEMA "unauthorized_schema"', {}),
+                )
+                for statement, params in denied_writes:
+                    with pytest.raises(DBAPIError) as exc_info:
+                        with ro_store.engine.begin() as conn:
+                            conn.execute(text(statement), params)
+                    assert sqlstate(exc_info.value) == "42501"
+                    assert "permission denied" in str(exc_info.value).lower()
+            finally:
+                ro_store.close()
+    finally:
+        with admin.begin() as conn:
+            if published_role is not None:
+                conn.execute(text(f'DROP ROLE IF EXISTS "{published_role}"'))
+            if created_role:
+                conn.execute(text(f'DROP ROLE IF EXISTS "{role}"'))
+        admin.dispose()

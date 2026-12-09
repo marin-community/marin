@@ -268,10 +268,13 @@ def grant_read_on_connection(connection: Connection, schema: str, role: str) -> 
     connection.execute(text(f'ALTER DEFAULT PRIVILEGES IN SCHEMA "{schema}" GRANT SELECT ON SEQUENCES TO "{role}"'))
 
 
-def engine_for(spec: DatabaseSpec, app: str) -> Engine:
+def engine_for(spec: DatabaseSpec, app: str, *, create_schema: bool = True) -> Engine:
     """An engine with its own pool whose connections search the app's schema first.
 
-    The schema is created if it does not exist, so the first app to run owns no setup step.
+    When ``create_schema`` is True (the default), the schema is created if it does not exist,
+    so the first app to run owns no setup step. Pass ``create_schema=False`` for read-only
+    connections (such as ``marina-public-applets`` against a standby replica under
+    ``marina_public_ro``) where ``CREATE SCHEMA`` fails in a read-only transaction.
     """
     schema = schema_name(app)
     engine = _bare_engine(spec)
@@ -286,8 +289,9 @@ def engine_for(spec: DatabaseSpec, app: str) -> Engine:
         # rollback undoes the SET and the connection falls back to public.
         dbapi_connection.commit()
 
-    with engine.begin() as conn:
-        conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
+    if create_schema:
+        with engine.begin() as conn:
+            conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
     return engine
 
 
