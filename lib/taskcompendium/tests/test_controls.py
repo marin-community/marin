@@ -61,6 +61,7 @@ PASS, FAIL, DEFECT = CheckStatus.PASS, CheckStatus.FAIL, CheckStatus.DEFECT
 ROW = RawRow("task", Source(dataset="fixture", revision="1", row="0", importer_revision="1"), {})
 REFERENCE_CONTROLS = Controls(golden=reference_reply)
 AGENT_IMAGE = "agent@sha256:" + "a" * 64
+SERVICE_CONF = "/etc/service.conf"
 
 
 @dataclass(eq=False)
@@ -380,45 +381,6 @@ def _collecting_workspace_task(
 
 
 @pytest.mark.parametrize(
-    "script, status",
-    [
-        (b'test "$(cat /collected/state.txt)" = solved\n', PASS),
-        (b'test "$(cat /collected/state.txt)" = initial\n', DEFECT),
-    ],
-    ids=["grader_rejects_untouched_workspace", "grader_accepts_untouched_workspace"],
-)
-def test_empty_control_boots_clean_task_machine_for_collecting_grader(script, status):
-    images = RecordingImages()
-    task = _collecting_workspace_task(script=script)
-    assert checks(task, Controls(), ShellboxContext((images,))) == {"empty": status}
-    assert [machine.image for machine in images.created] == [AGENT_IMAGE, GRADER_IMAGE]
-    assert "/solution/solve.sh" not in images.created[0].uploads
-
-
-def test_oracle_control_keeps_task_machine_alive_for_collecting_grader():
-    images = RecordingImages()
-    task = _collecting_workspace_task()
-    controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"))
-    assert checks(task, controls, ShellboxContext((images,))) == {"golden": PASS}
-    assert [machine.image for machine in images.created] == [AGENT_IMAGE, GRADER_IMAGE]
-    assert "/solution/solve.sh" in images.created[0].uploads
-
-
-def test_static_workspace_and_negative_controls_collect_from_task_machine():
-    task = _collecting_workspace_task()
-    assert checks(
-        task,
-        Controls(golden=lambda _: WorkspaceFiles({"/workspace/state.txt": b"solved"})),
-        ShellboxContext((ShellSimImages(),)),
-    ) == {"golden": PASS}
-    assert checks(
-        task,
-        Controls(negative=lambda _: answer_reply(task, "no-op")),
-        ShellboxContext((ShellSimImages(),)),
-    ) == {"negative": PASS}
-
-
-@pytest.mark.parametrize(
     "setup_command, expected",
     [
         ("exit 1", FAIL),
@@ -433,8 +395,8 @@ def test_collecting_empty_control_classifies_task_setup_exits(setup_command, exp
 
 def _agent_machine_task(
     *,
-    script: bytes = b'test "$(cat /etc/service.conf)" = ready\n',
-    setup_commands: tuple[str, ...] = ("mkdir -p /etc && cp /data/initial.txt /etc/service.conf",),
+    script: bytes = f'test "$(cat {SERVICE_CONF})" = ready\n'.encode(),
+    setup_commands: tuple[str, ...] = (f"mkdir -p /etc && cp /data/initial.txt {SERVICE_CONF}",),
     answer_path: str | None = None,
 ) -> TaskSpec:
     agent_env = EnvironmentRequirements(
@@ -450,7 +412,7 @@ def _agent_machine_task(
             "environment_requirements": agent_env,
             "resources": ResourceGroups(
                 worker=(inline_resource("data/initial.txt", b"initial"),),
-                oracle=(inline_resource("solution/solve.sh", b"printf ready > /etc/service.conf\n"),),
+                oracle=(inline_resource("solution/solve.sh", f"printf ready > {SERVICE_CONF}\n".encode()),),
                 verifier=(inline_resource("grade.sh", script),),
             ),
             "grader": ScriptGrader(
@@ -466,18 +428,35 @@ def _agent_machine_task(
 
 
 @pytest.mark.parametrize(
-    "script, status",
+    "build_task, script, status, expected_images",
     [
-        (b'test "$(cat /etc/service.conf)" = ready\n', PASS),
-        (b'test "$(cat /etc/service.conf)" = initial\n', DEFECT),
+        (
+            _collecting_workspace_task,
+            b'test "$(cat /collected/state.txt)" = solved\n',
+            PASS,
+            [AGENT_IMAGE, GRADER_IMAGE],
+        ),
+        (
+            _collecting_workspace_task,
+            b'test "$(cat /collected/state.txt)" = initial\n',
+            DEFECT,
+            [AGENT_IMAGE, GRADER_IMAGE],
+        ),
+        (_agent_machine_task, f'test "$(cat {SERVICE_CONF})" = ready\n'.encode(), PASS, [AGENT_IMAGE]),
+        (_agent_machine_task, f'test "$(cat {SERVICE_CONF})" = initial\n'.encode(), DEFECT, [AGENT_IMAGE]),
     ],
-    ids=["grader_rejects_untouched_machine", "grader_accepts_untouched_machine"],
+    ids=[
+        "collecting_grader_rejects_untouched_workspace",
+        "collecting_grader_accepts_untouched_workspace",
+        "agent_machine_rejects_untouched_machine",
+        "agent_machine_accepts_untouched_machine",
+    ],
 )
-def test_empty_control_grades_agent_machine_in_place(script, status):
+def test_empty_control_grades_where_the_grader_reads(build_task, script, status, expected_images):
     images = RecordingImages()
-    task = _agent_machine_task(script=script)
+    task = build_task(script=script)
     assert checks(task, Controls(), ShellboxContext((images,))) == {"empty": status}
-    assert [machine.image for machine in images.created] == [AGENT_IMAGE]
+    assert [machine.image for machine in images.created] == expected_images
     assert "/solution/solve.sh" not in images.created[0].uploads
 
 
@@ -489,19 +468,36 @@ def test_empty_control_stages_empty_answer_file_for_agent_machine_text_grader():
     assert checks(task, Controls(), ShellboxContext((ShellSimImages(),))) == {"empty": DEFECT}
 
 
-def test_oracle_control_grades_agent_machine_in_same_machine():
+@pytest.mark.parametrize(
+    "build_task, expected_images",
+    [
+        (_collecting_workspace_task, [AGENT_IMAGE, GRADER_IMAGE]),
+        (_agent_machine_task, [AGENT_IMAGE]),
+    ],
+    ids=["collecting_grader", "agent_machine"],
+)
+def test_oracle_control_keeps_task_machine_alive_for_grading(build_task, expected_images):
     images = RecordingImages()
-    task = _agent_machine_task()
+    task = build_task()
     controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"))
     assert checks(task, controls, ShellboxContext((images,))) == {"golden": PASS}
-    assert [machine.image for machine in images.created] == [AGENT_IMAGE]
+    assert [machine.image for machine in images.created] == expected_images
+    assert "/solution/solve.sh" in images.created[0].uploads
 
 
-def test_static_workspace_and_negative_controls_grade_in_agent_machine():
-    task = _agent_machine_task()
+@pytest.mark.parametrize(
+    "build_task, workspace_file, workspace_content",
+    [
+        (_collecting_workspace_task, "/workspace/state.txt", b"solved"),
+        (_agent_machine_task, SERVICE_CONF, b"ready"),
+    ],
+    ids=["collecting_grader", "agent_machine"],
+)
+def test_static_workspace_and_negative_controls_grade_in_task_machine(build_task, workspace_file, workspace_content):
+    task = build_task()
     assert checks(
         task,
-        Controls(golden=lambda _: WorkspaceFiles({"/etc/service.conf": b"ready"})),
+        Controls(golden=lambda _: WorkspaceFiles({workspace_file: workspace_content})),
         ShellboxContext((ShellSimImages(),)),
     ) == {"golden": PASS}
     assert checks(

@@ -60,6 +60,7 @@ from taskcompendium.models import (
     TextSubmission,
     VerifierArtifact,
     VerifyitGrader,
+    grader_collects_task_machine,
     grader_workspace,
     under_grader_root,
     validate_output_paths,
@@ -476,11 +477,7 @@ def _sandbox_grading(task: TaskSpec, timeout: float | None) -> _SandboxGrading:
 
 def grader_requires_task_machine(task: TaskSpec) -> bool:
     """Whether ``task`` uses a separate grading machine that collects inputs or artifacts from the task machine."""
-    grader = task.grader
-    if not isinstance(grader, VerifyitGrader | ScriptGrader):
-        return False
-    placement = grader.placement
-    return isinstance(placement, GraderMachine) and bool(placement.collect or placement.artifacts)
+    return grader_collects_task_machine(task.grader)
 
 
 def _grader_machine_grading(
