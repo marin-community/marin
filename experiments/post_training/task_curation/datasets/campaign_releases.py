@@ -1250,4 +1250,57 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-swe-gym__swe-gym",
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-swe-gym-qc-drop-20261207-v1",
+                revision="5ee0ad172c5fd208247ee10dcc887676cfc861d7",
+                expected_rows=2401,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="SWE-Gym__SWE-Gym",
+                upstream_name="SWE-Gym/SWE-Gym",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="swe",
+                tags=(
+                    "agentic",
+                    "multi-turn",
+                    "license:mit",
+                    "language:python",
+                    "campaign-release",
+                    "converted",
+                ),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop (9/2,410 defective tasks removed) followed by 100-task "
+                        "Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 87 good, 4 some_issues, "
+                        "9 unknown, 0 bad (issue_rate=0.040)."
+                    ),
+                    reviewed=100,
+                    evidence_url=(
+                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
+                        "tasktrove-swe-gym__swe-gym/sample/"
+                        "54371858-652d-4256-b95b-47df87d33678.parquet"
+                    ),
+                ),
+                daytona_snapshot_count=2163,
+                daytona_count_basis=(
+                    "production snapshot_identity over pinned shard contexts; one Dockerfile but "
+                    "2,163 distinct per-task setup_repo.sh payloads"
+                ),
+                notes=(
+                    "Canonical SWE-Gym tasks with native test selection and grading; oracle patches "
+                    "remain separate. Repaired via Atlas v2 qc-drop: 9 defective tasks dropped from the "
+                    "2,410-task deduped pool, leaving 2,401 tasks published in canonical TaskSpec layout "
+                    "to a private open-athena repository. Post-drop 100-task Sample QC improved "
+                    "from 0.150 (Some issues) to 0.040 (Good, 0 bad)."
+                ),
+            ),
+        ),
     ]

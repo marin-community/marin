@@ -1147,27 +1147,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="SWE-Gym__SWE-Gym",
-                upstream_name="SWE-Gym/SWE-Gym",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="swe",
-                tags=("agentic", "multi-turn", "license:mit", "language:python"),
-                notes=(
-                    "Canonical SWE-Gym tasks with native test selection and grading; oracle patches " "remain separate."
-                ),
-                dataset=TASKTROVE_RELEASE,
-                daytona_snapshot_count=2163,
-                daytona_count_basis=(
-                    "production snapshot_identity over pinned shard contexts; one Dockerfile but "
-                    "2,163 distinct per-task setup_repo.sh payloads"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="XiaomiMiMo__MiMo-V2.6-RL-oss__code",
                 upstream_name="XiaomiMiMo/MiMo-V2.6-RL-oss__code",
                 subset=None,
