@@ -529,7 +529,7 @@ def test_the_node_agent_joins_through_node_name_without_a_run_id(store, contende
         competing = [
             _row(
                 service="marinskyrl",
-                name="process_cpu_percent",
+                name="policy_step",
                 value=1,
                 moment=WINDOW_START + timedelta(minutes=5 * bucket),
                 seq=seq,

@@ -303,7 +303,9 @@ def test_domain_source_counts_stay_within_the_declared_budget() -> None:
         "serving": 2,
         "training": 4,
         "runs": 2,
-        "rl": 2,
+        # One source per engine view family: a single source over every family cannot
+        # finish inside the query deadline once a run forwards tens of millions of rows.
+        "rl": 7,
         "rl_gpu": 1,
         "accelerator": 3,
         "jobs": 5,

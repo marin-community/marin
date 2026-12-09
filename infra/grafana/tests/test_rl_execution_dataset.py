@@ -720,11 +720,28 @@ def _long_run_nodes(database, nodes):
                    '{{}}', '{{}}', 'long-node-0', NULL
             FROM long_node_template, (VALUES {names}) n(name), (SELECT range AS gpu FROM range(8)) g"""
         )
+        # One name per engine view family, so every per-view engine source has rows to reduce.
+        engine_names = ",".join(
+            "(" + repr(name) + ")"
+            for name in (
+                "generation_tokens_total",
+                "prompt_tokens_total",
+                "num_requests_running",
+                "num_requests_waiting",
+                "kv_cache_usage_perc",
+                "prefix_cache_hits_total",
+                "prefix_cache_queries_total",
+                "num_preemptions_total",
+                "request_success_total",
+                "request_queue_time_seconds_sum",
+                "request_queue_time_seconds_count",
+            )
+        )
         database.execute(
-            """INSERT INTO "telemetry_v1.vllm"
+            f"""INSERT INTO "telemetry_v1.vllm"
             SELECT cluster, 'vllm', run_id, job_id, execution_uid, timestamp_ms, seq,
-                   'generation_tokens_total', CAST(seq AS DOUBLE), '{}', '{}', '{}', node_name, process_index
-            FROM long_node_template"""
+                   n.name, CAST(seq AS DOUBLE), '{{}}', '{{}}', '{{}}', node_name, process_index
+            FROM long_node_template, (VALUES {engine_names}) n(name)"""
         )
     else:
         database.execute(
