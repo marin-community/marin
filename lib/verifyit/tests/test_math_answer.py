@@ -527,7 +527,7 @@ def test_math_comparison_past_its_deadline_scores_zero_on_a_worker_thread():
         daemon=True,
     )
     worker.start()
-    worker.join(grade_math.GRADE_PROCESS_TIMEOUT + 10)
+    worker.join(60)
     assert results, "the grade did not return within its deadline"
     assert (results[0].status, results[0].reward) == (Status.SCORED, 0.0)
     assert results[0].detail["reason"] == grade_math.MATH_VERIFIER_DEADLINE
