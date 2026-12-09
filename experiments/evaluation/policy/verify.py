@@ -151,9 +151,14 @@ def newest_compliant(
 
 def find_record(run_id: str, prefixes: tuple[str, ...] = POLICY_RECORDS_PREFIXES) -> tuple[EvalRunRecord, str]:
     """Read a run's record and return it with the records prefix that holds it."""
+    read_error: OSError | None = None
     for prefix in prefixes:
         try:
             return read_record(record_path(prefix, run_id)), prefix
         except FileNotFoundError:
             continue
+        except OSError as error:
+            read_error = error
+    if read_error is not None:
+        raise read_error
     raise FileNotFoundError(f"no record for {run_id} under {prefixes}")

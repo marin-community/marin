@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import pytest
 from evalrecords.policy_runs import Verdict, json_differences
-from evalrecords.records import PromptFormat, RunStatus, evaluation_identity
+from evalrecords.records import PromptFormat, RunStatus, evaluation_identity, read_record
 from evalrecords.rollout_results import score_curated_record
 
 from experiments.evaluation.curated import selection_dataset
@@ -22,7 +22,7 @@ from experiments.evaluation.policy.tests.support import (
     write_archive,
     write_policy_record,
 )
-from experiments.evaluation.policy.verify import check_record
+from experiments.evaluation.policy.verify import check_record, find_record
 
 
 def test_compliant_full_run_and_protocol_exclusions_pass(qwen, tmp_path):
@@ -178,3 +178,21 @@ def test_curated_evaluation_identity_keeps_empty_tasks_key_before_and_after_scor
     launch_identity = evaluation_identity(planned.eval_ref)
     assert launch_identity["tasks"] == []
     assert evaluation_identity(scored.evaluation) == launch_identity
+
+
+def test_find_record_checks_later_prefixes_after_permission_error_and_propagates_if_missing(qwen, tmp_path, monkeypatch):
+    records = str(tmp_path / "records")
+    planned = plan_for(qwen, {"aime24"}, records_prefix=records)["aime24"]
+    record = write_policy_record(planned)
+
+    def flaky_read(path: str):
+        if path.startswith("gs://forbidden/"):
+            raise PermissionError("Forbidden")
+        return read_record(path)
+
+    monkeypatch.setattr("experiments.evaluation.policy.verify.read_record", flaky_read)
+    found, prefix = find_record(record.run_id, ("gs://forbidden/evals", records))
+    assert found.run_id == record.run_id
+    assert prefix == records
+    with pytest.raises(PermissionError, match="Forbidden"):
+        find_record("missing-run", ("gs://forbidden/evals", records))
