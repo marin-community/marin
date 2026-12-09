@@ -4,7 +4,7 @@
 """Tests for the narrow cluster-manifest slice rigging models (identity + auth)."""
 
 import pytest
-from rigging.cluster_manifest import AuthProvider, load_manifest, parse_manifest
+from rigging.cluster_manifest import AuthProvider, CfAccessAuth, load_manifest, parse_manifest
 
 
 def test_iap_provider_parsed_with_audiences():
@@ -58,3 +58,26 @@ def test_load_manifest_from_dir(tmp_path):
     assert m.name == "demo"
     assert m.auth.provider is AuthProvider.IAP
     assert m.auth.iap is not None and m.auth.iap.url == "https://demo.example"
+
+
+def test_cf_access_provider_parsed_and_requires_url():
+    doc = {
+        "identity": {"name": "hub"},
+        "auth": {
+            "cf_access": {
+                "url": "https://iris-hub.oa.dev",
+                "team_domain": "openathena.cloudflareaccess.com",
+                "audience": "aud-tag-123",
+            }
+        },
+    }
+    m = parse_manifest(doc, name="hub")
+    assert m.auth.provider is AuthProvider.CF_ACCESS
+    assert m.auth.cf_access == CfAccessAuth(
+        url="https://iris-hub.oa.dev",
+        team_domain="openathena.cloudflareaccess.com",
+        audience="aud-tag-123",
+    )
+
+    with pytest.raises(ValueError, match=r"auth\.cf_access requires a 'url'"):
+        parse_manifest({"auth": {"cf_access": {"team_domain": "openathena.cloudflareaccess.com"}}}, name="hub")

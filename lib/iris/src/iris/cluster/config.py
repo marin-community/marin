@@ -28,6 +28,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, field_validator, model_validator
+from rigging.cw_oidc import DEFAULT_CW_OBJECT_ENDPOINT, DEFAULT_CW_ORG_ID, DEFAULT_CW_TTL_SECONDS
 from rigging.port_lease import DYNAMIC_TCP_PORTS
 from rigging.secrets import (
     as_secret_spec,
@@ -519,10 +520,13 @@ class CoreweaveControllerConfig(_Config):
     service_name: str = ""  # K8s Service name for discovery
     scale_group: str = ""  # scale group whose NodePool runs the controller
     hostname: str = ""  # pins node-local controller state across restarts
-    storage_credentials_ref: str | None = None  # deploy-only reference to the S3 key pair
+    storage_credentials_ref: SecretRefSpec = ""  # deploy-only reference(s) to the S3 key pair
     # IngressClass the operator-managed federation ingress binds to; see
     # scripts/install_cw_network.py and docs/coreweave.md.
     ingress_class: str = "traefik"
+    # Optional pod scheduling constraints (e.g. targeting a tainted control-plane NodePool).
+    node_selector: dict[str, str] = Field(default_factory=dict)
+    tolerations: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ControllerVmConfig(_OneofConfig):
@@ -616,9 +620,57 @@ class IapAuthConfig(_Config):
     unprovisioned_role: UserRole = "dashboard"
 
 
+class CfAccessServiceTokenConfig(_Config):
+    """Friendly principal name and role granted to a Cloudflare Access service token."""
+
+    user_id: str
+    role: UserRole = "user"
+
+    @field_validator("user_id")
+    @classmethod
+    def _non_empty_user_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("service_tokens[].user_id must not be empty")
+        return stripped
+
+
+class CfAccessAuthConfig(_Config):
+    url: str = ""
+    team_domain: str = ""
+    audience: str = ""
+    allowed_domains: list[str] = Field(default_factory=list)
+    domain_role: UserRole = "user"
+    service_tokens: dict[str, CfAccessServiceTokenConfig] = Field(default_factory=dict)
+    # Role for an authenticated email outside user_roles/admin_users/allowed_domains.
+    # None (default) fails closed and rejects unprovisioned callers.
+    unprovisioned_role: UserRole | None = None
+
+
+class StorageCredentialsBrokerConfig(_Config):
+    """OpenBao OIDC -> CoreWeave WIF storage credential broker settings."""
+
+    openbao_addr: str = ""
+    k8s_auth_mount: str = "kubernetes"
+    k8s_auth_role: str = ""
+    cw_object_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT
+    cw_org_id: str = DEFAULT_CW_ORG_ID
+    default_oidc_role: str = "cw-task-user"
+    user_oidc_roles: dict[str, str] = Field(default_factory=dict)
+    ttl_seconds: int = DEFAULT_CW_TTL_SECONDS
+
+    @field_validator("ttl_seconds")
+    @classmethod
+    def _positive_ttl(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("storage_credentials_broker.ttl_seconds must be positive")
+        return value
+
+
 class AuthConfig(_OneofConfig):
-    _ONEOF_ARMS = ("iap",)
+    _ONEOF_ARMS = ("iap", "cf_access")
     iap: IapAuthConfig | None = None
+    cf_access: CfAccessAuthConfig | None = None
     # Network-location trust, orthogonal to the login-provider arm: a tokenless
     # request whose *direct transport peer* is inside one of these CIDRs
     # authenticates as the anonymous admin identity (like loopback). Requests
@@ -656,6 +708,7 @@ class AuthConfig(_OneofConfig):
     # it explicitly, e.g. ["*@openathena.ai"]. A local_admin (CIDR/loopback) identity
     # is never a valid federation submitter regardless of this list.
     allowed_submitters: list[str] = Field(default_factory=list)
+    storage_credentials_broker: StorageCredentialsBrokerConfig | None = None
 
     @field_validator("trusted_cidrs")
     @classmethod
@@ -919,7 +972,8 @@ class IrisClusterConfig(_OneofConfig):
 
 def _validate_provider_platform_compat(config: IrisClusterConfig) -> None:
     is_coreweave = config.platform.platform_kind() == "coreweave"
-    if is_coreweave and config.provider_kind() == "worker_provider":
+    is_pure_federation_hub = not config.scale_groups and bool(config.peers)
+    if is_coreweave and config.provider_kind() == "worker_provider" and not is_pure_federation_hub:
         raise ValueError(
             "CoreWeave platform does not support worker_provider (CoreweavePlatform no longer "
             "manages slices). Use kubernetes_provider instead."

@@ -1,0 +1,14 @@
+name: marin-control-plane
+# Dedicated CoreWeave S3 state backend (migrated off legacy gs://marin-iac-state).
+# Operators configure AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION=us-east-02a,
+# AWS_ENDPOINT_URL_S3=https://cwobject.com, and PULUMI_CONFIG_PASSPHRASE before running
+# `pulumi preview` / `up`. See infra/control-plane/README.md for exact backend setup.
+backend:
+  url: s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2
+runtime:
+  name: python
+  # Use the shared repo venv, which contains pulumi, pulumi-kubernetes, and pulumi-cloudflare.
+  # Run `uv sync --all-packages --extra deploy` before previewing or updating.
+  options:
+    virtualenv: ../../.venv
+description: CoreWeave control-plane substrate, OpenBao HA, VSO, and Cloudflare Zero Trust Access.

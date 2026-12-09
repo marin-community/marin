@@ -181,6 +181,10 @@ The caller selects a Shellbox factory; shared runtime preparation checks that it
 can satisfy the requirements and binds the image or lock-backed dependencies.
 Agent and grader requirements remain separate. Conversation-only tasks need no
 command semantics, and missing packaging never implies simulation.
+`required_backend` pins the machine whose environment declares it: SkyRL replaces
+that machine's default template with `task_machine_by_backend[backend]`, and the
+machine refuses any factory of another backend. A declaration on one machine
+leaves the other machine's template and factory choice unchanged.
 
 | Field | Meaning |
 | --- | --- |
@@ -188,6 +192,7 @@ command semantics, and missing packaging never implies simulation.
 | `command_semantics` | `LINUX_PROCESS` for native execution, `SHELL_SIMULATOR` for the simulated command language and virtual filesystem, or `None` when no shell execution is required. |
 | `docker_image` | Optional immutable image reference, such as `registry/project@sha256:<64 lowercase hex digits>`. Tags alone are rejected. |
 | `docker_build` | Optional `DockerBuildContext(files=...)` containing inline regular files relative to the build-context root, including `Dockerfile`. Backends that support builds build it when they create the machine. |
+| `required_backend` | Optional Shellbox backend name, such as `local` or `docker`. A machine whose environment declares it refuses any factory of another backend. |
 | `working_directory` | Optional normalized absolute POSIX path for the main workspace. Omission declares no required working directory. |
 | `setup_commands` | Ordered commands required to establish the initial workspace. |
 | `environment_variables` | String values required in the worker or grading machine environment. |

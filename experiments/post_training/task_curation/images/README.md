@@ -12,7 +12,7 @@ image, and the pipeline places each one:
   `task` stage of `lib/iris/Dockerfile`), runs in a sandbox of an image built
   for the environment;
 - every other environment runs in the Zephyr worker, in a uv environment built
-  from its lock ([`../environment_runtime.py`](../environment_runtime.py)).
+  from its lock ([local grader runtime](../../../../lib/taskcompendium/src/taskcompendium/runtime/local.py)).
 
 Agent environments name their image. Iris workers and training pull images
 anonymously, so new agent images use the public
@@ -52,6 +52,12 @@ prebuilt oleans under `/opt/lean/mathlib`, and Prime Intellect's `lean-export` a
 `lean-verify` under `/opt/lean/verify`, each pinned by checksum or commit. The Lean proof grader
 [`../datasets/lean/lean_grade.py`](../datasets/lean/lean_grade.py) runs `lean` directly with the `LEAN_PATH` the
 build records, so grading needs neither the network nor Lake.
+
+`CURRICULUM_EASY_GRADER_PACKAGES` extends the `requirements` with the packages
+the curriculum-easy (TaskTrove) hidden tests import: torch, tensorflow, pyarrow,
+boto3, vcrpy, shapely and pytest-asyncio. Only
+`tasktrove-curriculum_easy` uses it, and it runs in the Zephyr worker like
+`GRADER_PACKAGES`.
 
 A `dockerfile` fragment is self-contained: it downloads what it installs inside
 its own `RUN` steps, so the build context carries only the lock, the placed

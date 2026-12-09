@@ -107,7 +107,6 @@ from b200_utilization_alert import (
 from cache import TtlCache
 from config import (
     BRIDGE_PORT,
-    CLUSTERS,
     DEFAULT_OPERATOR_BEHAVIOR,
     FINELOG_HUB_CLUSTER,
     FINELOG_SLOW_THRESHOLD_MS,
@@ -1619,8 +1618,22 @@ def create_app(
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     config = BridgeConfig.from_environment()
-    finelog_sources = {c.name: FinelogSource(c, timeout_ms=config.query_timeout_ms) for c in CLUSTERS}
-    iris_sources = {c.name: IrisSource(c, timeout=config.http_timeout) for c in CLUSTERS}
+    finelog_sources = {
+        c.name: FinelogSource(
+            c,
+            timeout_ms=config.query_timeout_ms,
+            auth=config.finelog_auth if c.finelog_url else None,
+        )
+        for c in config.clusters
+    }
+    iris_sources = {
+        c.name: IrisSource(
+            c,
+            timeout=config.http_timeout,
+            cf_access=config.cf_access_credentials if c.iris_url else None,
+        )
+        for c in config.clusters
+    }
     if config.github_app_credentials is None:
         logger.warning("no GitHub App credentials; GitHub panels run unauthenticated and the build panel shows no data")
     # The shared GitHub client reads the main repo (ferries/builds) and every nightly
