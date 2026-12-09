@@ -75,6 +75,8 @@ class JudgingRun:
     output: str
     priority_band: int
     limit: int | None
+    rubric: str
+    """The judge prompt's rubric text, read where the job is submitted."""
 
 
 @dataclass(frozen=True)
@@ -196,7 +198,7 @@ async def judge_pair(client: AsyncOpenAI, rubric: str, pair: Pair, limiter: asyn
 
 
 async def judge_parts(run: JudgingRun, endpoint: OpenAIEndpoint) -> None:
-    rubric = RUBRIC.read_text().strip()
+    rubric = run.rubric
     limiter = asyncio.Semaphore(JUDGE_SEQUENCES * JUDGE_REPLICAS)
     fs, root = filesystem_for(f"{run.samples}/{TERMINAL_FAMILY}")
     parts = sorted(entry.rstrip("/").rsplit("/", 1)[1] for entry in fs.ls(root, detail=False))
@@ -283,7 +285,9 @@ def main(
     regrade: str, samples: str, candidates: str, output: str, priority: str, limit: int | None, job_name: str | None
 ) -> None:
     """Submit the judging job to the cluster that serves the judge."""
-    run = JudgingRun(regrade, samples, candidates, output, priority_band_value(priority), limit)
+    run = JudgingRun(
+        regrade, samples, candidates, output, priority_band_value(priority), limit, RUBRIC.read_text().strip()
+    )
     accelerator = MARIN_EVAL_HARDWARE.select(judge_model_config(), Platform.GPU, JUDGE_ACCELERATOR)
     env = env_vars_from_keys(EVAL_ENV_KEYS)
     env.pop("MARIN_PREFIX", None)
