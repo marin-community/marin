@@ -116,13 +116,15 @@ def _build_loop_credit(
     excluded: Sequence[bool],
     config: LoopCreditConfig,
 ) -> tuple[list[list[RewardShapingLoopSpan]], list[list[float]]]:
+    advantages = [[0.0] * len(response) for response in response_ids]
+    if config.penalty_source is LoopPenaltySource.CUTOFF and not config.advantage_penalty_per_token:
+        return [[] for _ in response_ids], advantages
     final_indices = {group[-1] for group in groups}
     detected_spans = [
         _tail_loop_span(response, loss_mask, config) if index in final_indices else None
         for index, (response, loss_mask) in enumerate(zip(response_ids, loss_masks))
     ]
     spans = [[span] if span is not None else [] for span in detected_spans]
-    advantages = [[0.0] * len(response) for response in response_ids]
     for group in groups:
         final_index = group[-1]
         span = detected_spans[final_index]
@@ -184,16 +186,28 @@ def _loop_family_hits(
     loss_masks: Sequence[Sequence[int]],
     groups: Sequence[Sequence[int]],
     excluded: Sequence[bool],
-    identities: Sequence[Sequence[str] | None],
+    evidence_messages: Sequence[Sequence[dict[str, Any]] | None] | None,
     config: LoopCreditConfig,
 ) -> list[bool]:
     """Detect the family on each eligible final row, regardless of outcome or penalty magnitude."""
-    hits = [False] * len(response_ids)
+    batch_size = len(response_ids)
+    if evidence_messages is not None and len(evidence_messages) != batch_size:
+        raise ValueError("evidence_messages must have one entry per generated row")
+    hits = [False] * batch_size
+    if config.penalty_source is LoopPenaltySource.CUTOFF:
+        return hits
+    if config.penalty > 0 and (evidence_messages is None or any(messages is None for messages in evidence_messages)):
+        raise ValueError(
+            "loop.penalty requires evidence_messages with one message list per generated row; "
+            "the shaping path derives each row's acting assistant turns from them"
+        )
     for group in groups:
         index = group[-1]
         if excluded[index]:
             continue
-        hits[index] = _loop_family_hit(response_ids[index], loss_masks[index], identities[index], config)
+        messages = None if evidence_messages is None else evidence_messages[index]
+        identities = None if messages is None else action_identities(messages)
+        hits[index] = _loop_family_hit(response_ids[index], loss_masks[index], identities, config)
     return hits
 
 
@@ -512,38 +526,15 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
 
     reasoning_violations, violation_tokens, _ = _reasoning_span_evidence(output, batch_size)
 
-    evidence_messages = output.get("evidence_messages")
-    if evidence_messages is not None and len(evidence_messages) != batch_size:
-        raise ValueError("evidence_messages must have one entry per generated row")
-    use_family = config.loop.penalty_source is LoopPenaltySource.FAMILY
-    if use_family and config.loop.penalty > 0 and (
-        evidence_messages is None or any(messages is None for messages in evidence_messages)
-    ):
-        raise ValueError(
-            "loop.penalty requires evidence_messages with one message list per generated row; "
-            "the shaping path derives each row's acting assistant turns from them"
-        )
-    identities = (
-        [None] * batch_size
-        if evidence_messages is None or not use_family
-        else [None if messages is None else action_identities(messages) for messages in evidence_messages]
-    )
-
     token_penalties = [0.0] * batch_size
     components = [_empty_components() for _ in range(batch_size)]
     shaped_rewards = [reward.to_output() for reward in normalized_rewards]
     response_lengths = [sum(bool(value) for value in loss_mask) for loss_mask in loss_masks]
     accepted_stops = set(config.non_termination.accepted_stop_reasons)
     groups = shaping_groups(output.get("is_last_step"), batch_size)
-    if use_family or config.loop.advantage_penalty_per_token:
-        all_loop_spans, loop_advantages = _build_loop_credit(response_ids, loss_masks, groups, excluded, config.loop)
-    else:
-        all_loop_spans = [[] for _ in response_ids]
-        loop_advantages = [[0.0] * len(response) for response in response_ids]
-    loop_family_hits = (
-        _loop_family_hits(response_ids, loss_masks, groups, excluded, identities, config.loop)
-        if use_family
-        else [False] * batch_size
+    all_loop_spans, loop_advantages = _build_loop_credit(response_ids, loss_masks, groups, excluded, config.loop)
+    loop_family_hits = _loop_family_hits(
+        response_ids, loss_masks, groups, excluded, output.get("evidence_messages"), config.loop
     )
 
     for group in groups:
@@ -565,7 +556,11 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
             # timeout- or stall-stopped episode can still pass final-state grading.
             if normalized_stop not in accepted_stops and outcomes[final_index] <= 0:
                 final_components["non_termination"] = -config.non_termination.penalty
-            confirmed_loop = loop_family_hits[final_index] if use_family else normalized_stop in LOOP_CUTOFF_REASONS
+            confirmed_loop = (
+                normalized_stop in LOOP_CUTOFF_REASONS
+                if config.loop.penalty_source is LoopPenaltySource.CUTOFF
+                else loop_family_hits[final_index]
+            )
             if config.loop.penalty > 0 and outcomes[final_index] <= 0 and confirmed_loop:
                 final_components["loop"] = -config.loop.penalty
             # The overrun signals cap jointly: a timeout that also fired the loop
