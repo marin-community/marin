@@ -393,24 +393,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__exp_rpt_nemotron-junit-v6",
-                upstream_name="laion/exp_rpt_nemotron-junit-v6",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="unit-test-gen",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="20% of sampled tasks contain unconditional fail() stubs the verifier restores.",
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__exp_rpt_scaffold-v3",
                 upstream_name="laion/exp_rpt_scaffold-v3",
                 subset=None,
