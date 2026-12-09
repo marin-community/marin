@@ -649,11 +649,14 @@ def test_verifier_source_change_selects_the_grader_interpreter_sweep(tmp_path: P
     write(tmp_path, "lib/verifyit/src/verifyit/modes/__init__.py")
     write(tmp_path, "lib/verifyit/src/verifyit/modes/ifeval.py", "PATTERN = 'x'\n")
     write(tmp_path, "lib/verifyit/tests/test_grader_interpreters.py", "import verifyit\n\ndef test_sweep(): ...\n")
-    write(tmp_path, "lib/verifyit/tests/test_grade.py", "def test_grade(): ...\n")
+    write(tmp_path, "lib/verifyit/tests/test_grade.py", "import verifyit.modes.ifeval\n\ndef test_grade(): ...\n")
 
     matrix = select_matrix(["lib/verifyit/src/verifyit/modes/ifeval.py"], tmp_path)
 
-    assert leg_paths(matrix, "verifyit") == ["lib/verifyit/tests/test_grader_interpreters.py"]
+    assert leg_paths(matrix, "verifyit") == [
+        "lib/verifyit/tests/test_grade.py",
+        "lib/verifyit/tests/test_grader_interpreters.py",
+    ]
 
 
 @pytest.mark.parametrize("run_all_tests", [False, True])
