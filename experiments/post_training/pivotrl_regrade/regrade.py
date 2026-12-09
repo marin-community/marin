@@ -133,9 +133,16 @@ def swe_verdict(
     r_name, r_cat, r_args = swe.extract_tool_info(calls[0])
     if not swe.verify_tool_name_match(r_name, r_cat, e_name, e_cat):
         return 0.0, "tool_name_mismatch", None, False
-    if not swe.verify_target_match(r_cat, r_args, e_cat, e_args):
+    # Upstream ``verify`` scores any exception from its checks 0 as ``unknown_error``; arguments that parse to a
+    # non-object (``null``, a list) raise there.
+    try:
+        target_match = swe.verify_target_match(r_cat, r_args, e_cat, e_args)
+        similarity = swe.compute_argument_similarity(r_cat, r_args, e_cat, e_args) if target_match else None
+    except Exception:
+        return 0.0, "unknown_error", None, True
+    if not target_match:
         return 0.0, "target_mismatch", None, True
-    similarity = swe.compute_argument_similarity(r_cat, r_args, e_cat, e_args)
+    assert similarity is not None
     if similarity < SWE_SIMILARITY_FULL_CREDIT:
         return 0.0, "similarity_below_threshold", similarity, True
     return 1.0, "none", similarity, True
