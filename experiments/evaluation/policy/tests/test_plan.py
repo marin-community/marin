@@ -4,17 +4,22 @@
 """Policy planning checks compatibility, builds stable run IDs, and decides launch actions."""
 
 import subprocess
+import threading
+import time
 from dataclasses import replace
-from types import MappingProxyType
+from functools import partial
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 from evalrecords.policy_runs import PolicyRunId, Verdict
 from evalrecords.records import RunStatus, ServingParams, read_record
-from marin.evaluation.runner import _record
+from marin.evaluation import runner as evaluation_runner
+from marin.evaluation.runner import _record, run_evaluation_steps
 from marin.execution.step_status import StatusFile
 from marin.inference import vllm_backend
 from rigging.filesystem.step_status import STATUS_RUNNING
 
+from experiments.evaluation.launch import build_evaluation_steps
 from experiments.evaluation.policy.identity import CheckoutState, current_checkout
 from experiments.evaluation.policy.plan import (
     BlockedInvalid,
@@ -313,3 +318,88 @@ def test_plan_launch_batch_produces_record_that_passes_check_record(qwen, tmp_pa
     planned = plan_for(qwen, {"math500"}, records_prefix=records)["math500"]
     check = check_record(record, planned, POLICY, step_succeeded=True)
     assert check.verdict is Verdict.VALID, check.problems
+
+
+def test_run_evaluation_steps_leases_every_step_before_sessions_open_and_bounds_concurrency(qwen, tmp_path, monkeypatch):
+    records = str(tmp_path / "records")
+    small_policy = replace(POLICY, evaluations_per_server=2)
+    eval_names = {"aime24", "math500", "mrcr-32k"}
+    initial_plan = plan_launch(
+        small_policy,
+        qwen,
+        baseline=True,
+        checkout=HEAD_CHECKOUT,
+        evaluations=eval_names,
+        records_prefix=records,
+    )
+    (batch,) = initial_plan.batches
+    assert len(batch.evaluations) == 3 > batch.max_concurrent == 2
+
+    opening = threading.Event()
+    allow_open = threading.Event()
+    active_lock = threading.Lock()
+    active = 0
+    peak_active = 0
+    ran: list[str] = []
+
+    def fake_prepare(configs):
+        return configs
+
+    def fake_open(_stack, _prepared):
+        opening.set()
+        assert allow_open.wait(timeout=10)
+        return SimpleNamespace(), None
+
+    def fake_run_step(evaluation, _output_path, **_kwargs):
+        nonlocal active, peak_active
+        with active_lock:
+            active += 1
+            peak_active = max(peak_active, active)
+        time.sleep(0.05)
+        with active_lock:
+            ran.append(evaluation.identity.eval_ref.name)
+            active -= 1
+        return {"record_path": ""}
+
+    monkeypatch.setattr(evaluation_runner, "iris_ctx", lambda: SimpleNamespace(job_id="orchestrator-test"))
+    monkeypatch.setattr(evaluation_runner, "_prepare_all", fake_prepare)
+    monkeypatch.setattr(evaluation_runner, "_open_sessions", fake_open)
+    monkeypatch.setattr(evaluation_runner, "run_evaluation_step", fake_run_step)
+
+    errors: list[BaseException] = []
+
+    def worker():
+        try:
+            run_evaluation_steps(batch, partial(build_evaluation_steps, batch), str(tmp_path / "group"))
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    try:
+        assert opening.wait(timeout=5)
+        # Wait until all 3 steps have acquired their leases while sessions are still opening.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            live = plan_launch(
+                small_policy,
+                qwen,
+                baseline=True,
+                checkout=HEAD_CHECKOUT,
+                evaluations=eval_names,
+                records_prefix=records,
+            )
+            if all(isinstance(decision, SkipRunning) for decision in live.decisions.values()):
+                break
+            time.sleep(0.02)
+        assert {name: type(decision) for name, decision in live.decisions.items()} == {
+            name: SkipRunning for name in eval_names
+        }
+        assert live.batches == ()
+    finally:
+        allow_open.set()
+        thread.join(timeout=10)
+
+    assert not errors
+    assert sorted(ran) == sorted(eval_names)
+    assert peak_active <= 2
