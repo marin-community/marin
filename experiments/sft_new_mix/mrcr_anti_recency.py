@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pre-packed Mochi SFT caches of the MRCR anti-recency dataset (#12772).
+"""Pre-packed Mochi SFT caches of the MRCR anti-recency dataset.
 
 The pinned Hugging Face dataset holds two slices of chat rows, each with Pillar 2 (MRCR real traces) and
 Pillar 3 (ACC search) rows:
@@ -11,14 +11,7 @@ Pillar 3 (ACC search) rows:
 
 Only each row's final assistant message is a target; its earlier turns are context. One cache is built per
 slice and pillar, packed at the hero context with the SFT tokenizer. A cache's ``FinalTurnCacheData`` record
-carries its path, tokenizer, context and packed sequence count. Read it as a training component with::
-
-    DatasetComponent(
-        cache_dir=data.cache_path,
-        format=PrebuiltLmDatasetFormat(input_ids_key="input_ids", loss_weights_key="loss_weights"),
-        pack=None,
-        flat_cache=True,
-    )
+carries its path, tokenizer, context and packed sequence count; ``as_component()`` gives its training component.
 
 Print the plan, with no storage access::
 
@@ -35,16 +28,16 @@ import json
 import logging
 from collections.abc import Iterator
 
-import fsspec
 from fray.types import ResourceConfig
 from levanter.compat.hf_checkpoints import load_tokenizer
 from marin.datakit.download.huggingface import download_hf_step
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
-from marin.processing.tokenize.final_turn_pack import FinalTurnCacheData, build_final_turn_cache
-from rigging.filesystem.storage_path import prefix_join
+from marin.processing.tokenize.final_turn_pack import LOSS_MODE, FinalTurnCacheData, build_final_turn_cache
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.log_setup import configure_logging
 
+from experiments.grug.moe_hero_ep.hero_recipe import HERO_MODEL_CONFIG
 from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER
 
 logger = logging.getLogger(__name__)
@@ -53,20 +46,27 @@ MRCR_REPO = "open-athena/marin-mrcr-anti-recency-sft"
 MRCR_REVISION = "5f70c919c6c0f488f9c5b94452d92ecf85fbecab"
 SLICES = ("v4e", "30k")
 PILLARS = ("pillar2", "pillar3")
-# The hero context (``HERO_MODEL_CONFIG.max_seq_len``) and the per-sequence document cap of the V10 packing.
-SEQ_LEN = 262_144
+SEQ_LEN = HERO_MODEL_CONFIG.max_seq_len
+# The same document cap as the V10.1 SFT mix (``pack=256`` in ``experiments/post_training/sft_mixes.py``).
 MAX_DOCS = 256
 VERSION = "2026.12.08"
 _RESOURCES = ResourceConfig(cpu=4, ram="64g", disk="64g")
 
 
 def slice_rows(rows_path: str, pillar: str) -> Iterator[dict]:
-    """Yield the rows of one pillar from a slice's JSONL file."""
-    with fsspec.open(rows_path, "rt", encoding="utf-8") as stream:
+    """Yield the rows of one pillar from a slice's JSONL file.
+
+    Each final reply must carry native ``reasoning_content`` and no literal think tags: the SFT chat template
+    renders the reasoning itself.
+    """
+    with StoragePath(rows_path).open("r") as stream:
         for line in stream:
             row = json.loads(line)
             if row["pillar"] not in PILLARS:
                 raise ValueError(f"{row['id']}: unknown pillar {row['pillar']!r}")
+            reply = row["messages"][-1]
+            if not reply.get("reasoning_content") or "<think>" in reply["content"]:
+                raise ValueError(f"{row['id']}: the final reply needs reasoning_content and no think tags")
             if row["pillar"] == pillar:
                 yield row
 
@@ -110,7 +110,7 @@ def mrcr_cache_steps() -> dict[str, StepSpec]:
                     "tokenizer": SFT_MIX_TOKENIZER,
                     "seq_len": SEQ_LEN,
                     "max_docs": MAX_DOCS,
-                    "loss": "final_assistant_only",
+                    "loss": LOSS_MODE,
                 },
                 resources=_RESOURCES,
             )
