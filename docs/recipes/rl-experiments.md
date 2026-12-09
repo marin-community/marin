@@ -161,8 +161,6 @@ qualifying tasks share an image and setup, the list includes the other tasks in 
 `--release FILE` clears entries for tasks whose content has changed.
 Pin the resulting `skip.parquet` under the selection recipe's `exclusions` with format `task_digest`.
 Selection matches the exact task revision and counts these exclusions separately from held-out overlap.
-Released inputs also pin an attempts record. The probe selection must use the same input digest,
-and at least 90% of 50 or more distinct probed tasks must have a graded attempt.
 
 ## The loop
 
