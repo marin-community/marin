@@ -1,11 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
+import hashlib
+import json
 import os
+import shlex
 import subprocess
+import tomllib
 from pathlib import Path
 
-from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import base_only_setup
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.repair_release import repaired_row
 
 
 def test_solver_checkout_contains_base_tree_and_no_later_objects(tmp_path):
@@ -35,14 +40,35 @@ def test_solver_checkout_contains_base_tree_and_no_later_objects(tmp_path):
         f"git reset --hard {base}\ngit remote remove origin"
     )
     checkout = tmp_path / "checkout"
-    command = base_only_setup(original).replace("/testbed", str(checkout))
+    setup = shlex.join(["bash", "-c", "set -eu\n" + original + "\nprintf '%s' \"done\""])
+    manifest = "[environment.setup]\ncommand = " + json.dumps(setup) + "\n"
+    resource = {"path": "task.toml", "source": {"content_base64": base64.b64encode(manifest.encode()).decode()}}
+    task = {
+        "id": "fixture",
+        "environment_requirements": {"setup_commands": [setup]},
+        "resources": {"verifier": [resource]},
+        "grader": {"kind": "none", "reason": "native harness"},
+        "tags": ["harbor"],
+    }
+    encoded = json.dumps(task)
+    row = repaired_row(
+        {"path": "fixture", "task_spec": encoded, "task_sha256": hashlib.sha256(encoded.encode()).hexdigest()}
+    )
+    assert hashlib.sha256(row["task_spec"].encode()).hexdigest() == row["task_sha256"]
+    repaired = json.loads(row["task_spec"])
+    (command,) = repaired["environment_requirements"]["setup_commands"]
+    (resource,) = repaired["resources"]["verifier"]
+    manifest = base64.b64decode(resource["source"]["content_base64"]).decode()
+    assert tomllib.loads(manifest)["environment"]["setup"]["command"] == command
+    assert repaired["id"] == task["id"] and repaired["grader"] == task["grader"] and repaired["tags"] == task["tags"]
+    command = command.replace("/testbed", str(checkout))
     env = {
         **os.environ,
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": f"url.{upstream.as_uri()}.insteadOf",
         "GIT_CONFIG_VALUE_0": url,
     }
-    subprocess.run(["bash", "-eu", "-c", command], env=env, check=True)
+    subprocess.run(["sh", "-c", command], env=env, check=True)
     assert git("rev-parse", "HEAD", cwd=checkout) == base
     assert git("write-tree", cwd=checkout) == tree
     assert (checkout / "link").is_symlink()
