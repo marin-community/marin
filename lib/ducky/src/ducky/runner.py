@@ -35,7 +35,7 @@ from rigging.filesystem.cluster_config import get_bucket_location
 from rigging.filesystem.cross_region import MARIN_CROSS_REGION_OVERRIDE_ENV, cached_marin_region, is_cross_region_url
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
-from ducky.catalog import DATAKIT_SCHEMA, FINELOG_SCHEMA, View, build_catalog
+from ducky.catalog import DATAKIT_SCHEMA, View, build_catalog
 from ducky.config import DuckyConfig
 
 logger = logging.getLogger(__name__)
@@ -308,7 +308,7 @@ class QueryRunner:
         return frozenset(self._created_view_names)
 
     def _create_catalog_views(self) -> None:
-        """Create the pre-baked catalog views (finelog.*, datakit.*) on the shared connection.
+        """Create the pre-baked catalog views (datakit.*) on the shared connection.
 
         DuckDB binds a view's schema at CREATE time, so each view reads its dataset's footer
         now — this both validates the view and warms the parquet-metadata cache. A view over
@@ -335,8 +335,6 @@ class QueryRunner:
 
     def _root_for(self, view: View) -> str | None:
         """The configured object-store root backing a catalog view (by its schema)."""
-        if view.schema == FINELOG_SCHEMA:
-            return self._config.finelog_root
         if view.schema == DATAKIT_SCHEMA:
             return self._config.datakit_root
         return None
