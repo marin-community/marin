@@ -88,7 +88,7 @@ from experiments.post_training.task_curation.swesmith_training import SWESMITH_D
 REPO_ROOT = find_project_root(Path(__file__))
 SELECTION_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX)
 # Version of the stored run artifact. Preset versions are composed configuration hashes.
-RUN_ARTIFACT_VERSION = "2026.11.25"
+RUN_ARTIFACT_VERSION = "2026.12.08.1"
 
 
 def override_document(settings: tuple[str, ...]) -> dict:
