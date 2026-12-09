@@ -329,13 +329,14 @@ def _ensure_protos(iris_root: Path) -> None:
     The hatch build hook handles staleness for normal ``uv sync`` / ``uv run``,
     but Docker has no ``npx`` so it cannot regenerate inside the image.
     """
-    generate_script = iris_root / "scripts" / "generate_protos.py"
+    resolved_iris_root = iris_root.resolve()
+    generate_script = resolved_iris_root / "scripts" / "generate_protos.py"
     if not generate_script.exists():
         raise click.ClickException(f"Proto generation script not found: {generate_script}")
     click.echo("Regenerating protobuf bindings...")
     result = subprocess.run(
         [sys.executable, str(generate_script)],
-        cwd=iris_root,
+        cwd=resolved_iris_root,
         capture_output=True,
         text=True,
     )
@@ -502,7 +503,7 @@ def _resolve_build_source(
     """Yield ``(context_path, dockerfile_path, revision_date)`` for a build."""
     if context is not None:
         iris_root = find_iris_root()
-        context_path = Path(context)
+        context_path = Path(context).resolve()
         context_iris_root = context_path / "lib" / "iris"
         target_iris_root = context_iris_root if context_iris_root.is_dir() else iris_root
         dockerfile_path = (

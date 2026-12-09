@@ -571,3 +571,41 @@ def test_build_all_reuses_single_clean_checkout(
     assert len(set(observed_contexts)) == 1
     assert observed_contexts[0] != repo_root
     assert not observed_contexts[0].exists()
+
+
+def test_build_image_relative_context_regenerates_protos(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_root = tmp_path / "marin"
+    repo_root.mkdir()
+    iris_root = _init_fake_marin_repo(repo_root)
+
+    monkeypatch.chdir(repo_root)
+    monkeypatch.setattr(image_build, "find_marin_root", lambda: repo_root)
+    monkeypatch.setattr(image_build, "find_iris_root", lambda: iris_root)
+
+    real_run = subprocess.run
+    observed_contexts: list[Path] = []
+
+    def intercept_docker(command, *args, **kwargs):
+        if command and command[0] == "docker":
+            if len(command) >= 3 and command[1] == "buildx" and command[2] == "build":
+                observed_contexts.append(_buildx_context_dir(command))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", intercept_docker)
+
+    image_build.build_image(
+        image_type="worker",
+        tag="iris-worker:abc1234",
+        push=False,
+        context=".",
+        platform="linux/amd64",
+        provenance=_provenance(False),
+        ensure_protos=True,
+    )
+
+    assert observed_contexts == [repo_root.resolve()]
+    assert (iris_root / "src" / "iris" / "rpc" / "generated_pb2.py").exists()
