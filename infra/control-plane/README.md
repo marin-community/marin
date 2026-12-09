@@ -17,9 +17,10 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`,
        `postgres`, `marina`, `traefik`, and `openbao`; TCP 8201 Raft peer-to-peer within `openbao`
        only. The `iris` task namespace is blocked.
-     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, `grafana`, and `marina`.
+     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, `grafana`, and `marina` pods
+       labeled `app: marina`.
      - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, `grafana`, and
-       `marina`.
+       `marina` pods labeled `app: marina` or `app: marina-hourly`.
      - `grafana`: TCP 8080 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
        `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`, `postgres:5432`, and public HTTPS
        (443 excluding RFC1918 and link-local ranges).
@@ -32,8 +33,10 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
        webhooks; egress allows self, CoreDNS, K8s API (6443), `openbao:8200`, and public HTTPS
        (443 excluding RFC1918 and link-local) for Barman S3 backups.
      - `marina`: TCP 8080 ingress from `traefik`, `loom`, and `iris-hub` plus ACME HTTP-01 solver;
-       egress allows CoreDNS, `postgres:5432`, `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`,
-       and public HTTPS (443 excluding RFC1918 and link-local).
+       baseline egress allows CoreDNS, `postgres:5432`, `openbao:8200`, and public HTTPS (443
+       excluding RFC1918 and link-local); `iris-hub:10000` and `finelog-hub:10001` egress is
+       restricted to `app: marina` (with `finelog-hub:10001` also permitted for
+       `app: marina-hourly`), never `app: marina-public-applets`.
 2. **OpenBao HA + VSO + S3 Raft Backups (`openbao.py`)**
    - `openbao` Helm release (`0.30.8`, 3-node HA integrated Raft) pinned to control-plane nodes
      with hostname anti-affinity, JSON logging, UI enabled, `disable_mlock = true`, and

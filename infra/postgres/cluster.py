@@ -151,6 +151,17 @@ POSTGRES_DATABASES: tuple[DatabaseSpec, ...] = (
     DatabaseSpec(name="grafana", owner="grafana"),
 )
 
+# Explicit `(database, role)` mTLS client-cert bindings enforced by `pg_hba`.
+# Every other `(database, role)` combination falls through to `hostssl all all ... reject`.
+POSTGRES_HBA_CERT_BINDINGS: tuple[tuple[str, str], ...] = (
+    ("marina", "marina"),
+    ("marina", "marina_public_ro"),
+    ("marina", "marina_human_ro"),
+    ("grafana", "grafana"),
+    ("context", "codehealth"),
+    ("context", "marina_human_ro"),
+)
+
 
 @dataclass(frozen=True)
 class PostgresStackArgs:
@@ -604,8 +615,16 @@ def build_cluster_manifest(args: PostgresStackArgs) -> dict[str, Any]:
                     "hostnossl all all ::/0 reject",
                     "hostssl all postgres 0.0.0.0/0 scram-sha-256",
                     "hostssl all postgres ::/0 scram-sha-256",
-                    "hostssl all all 0.0.0.0/0 cert",
-                    "hostssl all all ::/0 cert",
+                    *(
+                        rule
+                        for database, role in POSTGRES_HBA_CERT_BINDINGS
+                        for rule in (
+                            f"hostssl {database} {role} 0.0.0.0/0 cert",
+                            f"hostssl {database} {role} ::/0 cert",
+                        )
+                    ),
+                    "hostssl all all 0.0.0.0/0 reject",
+                    "hostssl all all ::/0 reject",
                 ],
             },
             "managed": {

@@ -74,8 +74,11 @@ from substrate import (  # pyrefly: ignore[missing-import]
     KUEUE_NODE_LABEL_KEY,
     LOOM_NAMESPACE,
     LOOM_PORT,
+    MARINA_HOURLY_APP,
     MARINA_NAMESPACE,
     MARINA_PORT,
+    MARINA_PUBLIC_APPLETS_APP,
+    MARINA_WEB_APP,
     OPENBAO_API_PORT,
     OPENBAO_NAMESPACE,
     OPENBAO_RAFT_PORT,
@@ -112,6 +115,21 @@ def _allowed_egress_ports_by_namespace(egress_rules: list[dict[str, Any]]) -> di
                 for port in rule.get("ports", []):
                     by_ns.setdefault(target_ns, set()).add((port["protocol"], port["port"]))
     return by_ns
+
+
+def _effective_egress_rules_for_pod(
+    policies: list[dict[str, Any]],
+    pod_labels: dict[str, str],
+) -> list[dict[str, Any]]:
+    matched: list[dict[str, Any]] = []
+    for policy in policies:
+        spec = policy["spec"]
+        if "Egress" not in spec.get("policyTypes", []):
+            continue
+        match_labels = spec["podSelector"].get("matchLabels", {})
+        if all(pod_labels.get(k) == v for k, v in match_labels.items()):
+            matched.extend(spec.get("egress", []))
+    return matched
 
 
 def _assert_public_https_egress_blocks_rfc1918(egress_rules: list[dict[str, Any]]) -> None:
@@ -290,15 +308,71 @@ def test_postgres_and_marina_network_policies_enforce_isolation() -> None:
     }
     assert "iris" not in marina_ingress[MARINA_PORT]
 
-    marina_egress = next(p for p in marina_policies if p["metadata"]["name"] == "marina-allow-egress")["spec"]["egress"]
-    marina_ns_egress = _allowed_egress_ports_by_namespace(marina_egress)
-    assert marina_ns_egress["kube-system"] == {("UDP", DNS_PORT), ("TCP", DNS_PORT)}
-    assert marina_ns_egress[POSTGRES_NAMESPACE] == {("TCP", POSTGRES_PORT)}
-    assert marina_ns_egress[OPENBAO_NAMESPACE] == {("TCP", OPENBAO_API_PORT)}
-    assert marina_ns_egress[IRIS_HUB_NAMESPACE] == {("TCP", IRIS_HUB_PORT)}
-    assert marina_ns_egress[FINELOG_HUB_NAMESPACE] == {("TCP", FINELOG_HUB_PORT)}
-    assert "iris" not in marina_ns_egress
-    _assert_public_https_egress_blocks_rfc1918(marina_egress)
+    marina_web_egress = _effective_egress_rules_for_pod(marina_policies, {"app": MARINA_WEB_APP})
+    marina_web_ns = _allowed_egress_ports_by_namespace(marina_web_egress)
+    assert marina_web_ns == {
+        "kube-system": {("UDP", DNS_PORT), ("TCP", DNS_PORT)},
+        POSTGRES_NAMESPACE: {("TCP", POSTGRES_PORT)},
+        OPENBAO_NAMESPACE: {("TCP", OPENBAO_API_PORT)},
+        IRIS_HUB_NAMESPACE: {("TCP", IRIS_HUB_PORT)},
+        FINELOG_HUB_NAMESPACE: {("TCP", FINELOG_HUB_PORT)},
+    }
+    _assert_public_https_egress_blocks_rfc1918(marina_web_egress)
+
+    marina_hourly_egress = _effective_egress_rules_for_pod(marina_policies, {"app": MARINA_HOURLY_APP})
+    marina_hourly_ns = _allowed_egress_ports_by_namespace(marina_hourly_egress)
+    assert marina_hourly_ns == {
+        "kube-system": {("UDP", DNS_PORT), ("TCP", DNS_PORT)},
+        POSTGRES_NAMESPACE: {("TCP", POSTGRES_PORT)},
+        OPENBAO_NAMESPACE: {("TCP", OPENBAO_API_PORT)},
+        FINELOG_HUB_NAMESPACE: {("TCP", FINELOG_HUB_PORT)},
+    }
+    assert IRIS_HUB_NAMESPACE not in marina_hourly_ns
+    _assert_public_https_egress_blocks_rfc1918(marina_hourly_egress)
+
+    # Unauthenticated public applets never reach iris-hub or finelog-hub.
+    public_applets_egress = _effective_egress_rules_for_pod(marina_policies, {"app": MARINA_PUBLIC_APPLETS_APP})
+    public_applets_ns = _allowed_egress_ports_by_namespace(public_applets_egress)
+    assert public_applets_ns == {
+        "kube-system": {("UDP", DNS_PORT), ("TCP", DNS_PORT)},
+        POSTGRES_NAMESPACE: {("TCP", POSTGRES_PORT)},
+        OPENBAO_NAMESPACE: {("TCP", OPENBAO_API_PORT)},
+    }
+    assert IRIS_HUB_NAMESPACE not in public_applets_ns
+    assert FINELOG_HUB_NAMESPACE not in public_applets_ns
+    _assert_public_https_egress_blocks_rfc1918(public_applets_egress)
+
+    # Hub ingress rules also restrict marina peers by pod label (defense-in-depth).
+    iris_marina_peers = [
+        peer
+        for policy in policies[IRIS_HUB_NAMESPACE]
+        for rule in policy["spec"].get("ingress", [])
+        for peer in rule.get("from", [])
+        if peer.get("namespaceSelector", {}).get("matchLabels", {}).get(K8S_NAMESPACE_NAME_LABEL) == MARINA_NAMESPACE
+    ]
+    assert iris_marina_peers == [
+        {
+            "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: MARINA_NAMESPACE}},
+            "podSelector": {"matchLabels": {"app": MARINA_WEB_APP}},
+        }
+    ]
+    finelog_marina_peers = [
+        peer
+        for policy in policies[FINELOG_HUB_NAMESPACE]
+        for rule in policy["spec"].get("ingress", [])
+        for peer in rule.get("from", [])
+        if peer.get("namespaceSelector", {}).get("matchLabels", {}).get(K8S_NAMESPACE_NAME_LABEL) == MARINA_NAMESPACE
+    ]
+    assert finelog_marina_peers == [
+        {
+            "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: MARINA_NAMESPACE}},
+            "podSelector": {"matchLabels": {"app": MARINA_WEB_APP}},
+        },
+        {
+            "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: MARINA_NAMESPACE}},
+            "podSelector": {"matchLabels": {"app": MARINA_HOURLY_APP}},
+        },
+    ]
 
 
 def test_loom_network_policy_restricts_ingress_and_blocks_rfc1918_and_iris_egress() -> None:

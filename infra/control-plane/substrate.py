@@ -30,6 +30,9 @@ GRAFANA_NAMESPACE = "grafana"
 CERT_MANAGER_NAMESPACE = "cert-manager"
 POSTGRES_NAMESPACE = "postgres"
 MARINA_NAMESPACE = "marina"
+MARINA_WEB_APP = "marina"
+MARINA_HOURLY_APP = "marina-hourly"
+MARINA_PUBLIC_APPLETS_APP = "marina-public-applets"
 TRAEFIK_NAMESPACE = "traefik"
 KUBE_SYSTEM_NAMESPACE = "kube-system"
 
@@ -170,6 +173,21 @@ def _namespace_peer(namespace: str) -> dict[str, Any]:
                 K8S_NAMESPACE_NAME_LABEL: namespace,
             }
         }
+    }
+
+
+def _namespace_pod_peer(namespace: str, *, app: str) -> dict[str, Any]:
+    return {
+        "namespaceSelector": {
+            "matchLabels": {
+                K8S_NAMESPACE_NAME_LABEL: namespace,
+            }
+        },
+        "podSelector": {
+            "matchLabels": {
+                "app": app,
+            }
+        },
     }
 
 
@@ -374,14 +392,6 @@ def _marina_network_policies() -> list[dict[str, Any]]:
                         "ports": [{"protocol": "TCP", "port": OPENBAO_API_PORT}],
                     },
                     {
-                        "to": [_namespace_peer(IRIS_HUB_NAMESPACE)],
-                        "ports": [{"protocol": "TCP", "port": IRIS_HUB_PORT}],
-                    },
-                    {
-                        "to": [_namespace_peer(FINELOG_HUB_NAMESPACE)],
-                        "ports": [{"protocol": "TCP", "port": FINELOG_HUB_PORT}],
-                    },
-                    {
                         "to": [
                             {
                                 "ipBlock": {
@@ -391,6 +401,56 @@ def _marina_network_policies() -> list[dict[str, Any]]:
                             }
                         ],
                         "ports": [{"protocol": "TCP", "port": HTTPS_PORT}],
+                    },
+                ],
+            },
+        },
+        {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {
+                "name": "marina-web-allow-hub-egress",
+                "namespace": MARINA_NAMESPACE,
+                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            },
+            "spec": {
+                "podSelector": {
+                    "matchLabels": {
+                        "app": MARINA_WEB_APP,
+                    }
+                },
+                "policyTypes": ["Egress"],
+                "egress": [
+                    {
+                        "to": [_namespace_peer(IRIS_HUB_NAMESPACE)],
+                        "ports": [{"protocol": "TCP", "port": IRIS_HUB_PORT}],
+                    },
+                    {
+                        "to": [_namespace_peer(FINELOG_HUB_NAMESPACE)],
+                        "ports": [{"protocol": "TCP", "port": FINELOG_HUB_PORT}],
+                    },
+                ],
+            },
+        },
+        {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {
+                "name": "marina-hourly-allow-finelog-egress",
+                "namespace": MARINA_NAMESPACE,
+                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            },
+            "spec": {
+                "podSelector": {
+                    "matchLabels": {
+                        "app": MARINA_HOURLY_APP,
+                    }
+                },
+                "policyTypes": ["Egress"],
+                "egress": [
+                    {
+                        "to": [_namespace_peer(FINELOG_HUB_NAMESPACE)],
+                        "ports": [{"protocol": "TCP", "port": FINELOG_HUB_PORT}],
                     },
                 ],
             },
@@ -406,9 +466,9 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
     - `openbao`: port 8200 only from control-plane callers, `cert-manager`, and `traefik`;
       port 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is never permitted.
     - `iris-hub`: controller port 10000 only from `traefik`, `loom`, `iris-hub`, `grafana`,
-      and `marina`.
+      and `marina` pods labeled `app: marina`.
     - `finelog-hub`: port 10001 only from `traefik`, `iris-hub`, `finelog-hub`, `grafana`,
-      and `marina`.
+      and `marina` pods labeled `app: marina` or `app: marina-hourly`.
     - `grafana`: ingress port 8080 only from `traefik`; egress allows DNS (53 to `kube-system`),
       `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`, `postgres:5432`, and public HTTPS
       (443 excluding RFC1918 and link-local ranges).
@@ -422,8 +482,10 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
       the cluster's Kubernetes API endpoints), `openbao:8200`, and public HTTPS (443 excluding
       RFC1918 and link-local) for Barman S3 backups.
     - `marina`: ingress port 8080 from `traefik`, `loom`, and `iris-hub` plus ACME HTTP-01
-      solver; egress allows DNS, `postgres:5432`, `openbao:8200`, `iris-hub:10000`,
-      `finelog-hub:10001`, and public HTTPS (443 excluding RFC1918 and link-local).
+      solver; baseline egress allows DNS, `postgres:5432`, `openbao:8200`, and public HTTPS
+      (443 excluding RFC1918 and link-local); `iris-hub:10000` and `finelog-hub:10001` egress
+      is restricted to `app: marina`, with `finelog-hub:10001` also allowed for
+      `app: marina-hourly` (never `app: marina-public-applets`).
     """
     openbao_policies = [
         _default_deny_policy(OPENBAO_NAMESPACE, policy_types=["Ingress"]),
@@ -484,7 +546,7 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                             _namespace_peer(LOOM_NAMESPACE),
                             _namespace_peer(IRIS_HUB_NAMESPACE),
                             _namespace_peer(GRAFANA_NAMESPACE),
-                            _namespace_peer(MARINA_NAMESPACE),
+                            _namespace_pod_peer(MARINA_NAMESPACE, app=MARINA_WEB_APP),
                         ],
                         "ports": [{"protocol": "TCP", "port": IRIS_HUB_PORT}],
                     }
@@ -514,7 +576,8 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                             _namespace_peer(IRIS_HUB_NAMESPACE),
                             _namespace_peer(FINELOG_HUB_NAMESPACE),
                             _namespace_peer(GRAFANA_NAMESPACE),
-                            _namespace_peer(MARINA_NAMESPACE),
+                            _namespace_pod_peer(MARINA_NAMESPACE, app=MARINA_WEB_APP),
+                            _namespace_pod_peer(MARINA_NAMESPACE, app=MARINA_HOURLY_APP),
                         ],
                         "ports": [{"protocol": "TCP", "port": FINELOG_HUB_PORT}],
                     }

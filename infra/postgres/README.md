@@ -10,8 +10,8 @@ CoreWeave Object Storage (`https://cwobject.com`) via `plugin-barman-cloud`.
 - **Namespace & NetworkPolicy ownership:** `infra/control-plane` owns the `postgres` namespace,
   control-plane `NodePool` (`cw-use02a-control-plane`), OpenBao + VSO, and default-deny
   `NetworkPolicy` manifests. `infra/openbao-config` owns the declarative OpenBao ACL policies,
-  Kubernetes auth roles (`postgres`, `marina*`, `cert-manager-pg-*`), CoreWeave WIF OIDC role
-  (`cw-marina`), and PKI signing roles (`pki_int/roles/postgres-server`,
+  Kubernetes auth roles (`postgres`, `marina*`, `cert-manager-pg-*`), CoreWeave WIF OIDC roles
+  (`cw-marina`, `cw-marina-public-ro`), and PKI signing roles (`pki_int/roles/postgres-server`,
   `pki_pg_client/roles/{postgres-replication,marina,grafana}`).
 - **Namespace-scoped dual-CA PKI (zero OpenBao `ClusterIssuer`s):**
   - `infra/postgres` provisions `ServiceAccount/cert-manager-pg-client`
@@ -33,8 +33,9 @@ CoreWeave Object Storage (`https://cwobject.com`) via `plugin-barman-cloud`.
   node-local NVMe (`/mnt/local`) on every node reboot, so PostgreSQL volumes must never use
   local NVMe storage classes.
 - **Availability, mTLS & Databases:** Quorum synchronous replication across 3 control-plane
-  nodes, `pg_hba` enforcing `cert` auth for all application roles (`scram-sha-256` over TLS for
-  break-glass `postgres` superuser only), Pulumi-protected `Cluster` and `Database` resources
+  nodes, `pg_hba` enforcing explicit `(database, role)` `cert` rules followed by a default
+  `reject` fallback (`scram-sha-256` over TLS for break-glass `postgres` superuser only),
+  Pulumi-protected `Cluster` and `Database` resources
   (`marina` with `pgvector`, `context`, and `grafana`), and passwordless non-privileged roles
   (`marina`, `marina_public_ro`, `grafana`, `codehealth`, `marina_human_ro` — no `SUPERUSER`,
   `CREATEROLE`, or `CREATEDB`). Only `postgres-superuser` and `postgres-barman-s3` sync from

@@ -212,6 +212,11 @@ CW_OIDC_ROLES: tuple[CwOidcRoleSpec, ...] = (
         '{"service":"openbao-backup","cw_role":"cw-openbao-backup"}',
     ),
     CwOidcRoleSpec("cw-marina", "cwobject-marina", '{"service":"marina","cw_role":"cw-marina"}'),
+    CwOidcRoleSpec(
+        "cw-marina-public-ro",
+        "cwobject-marina-public-ro",
+        '{"service":"marina-public-applets","cw_role":"cw-marina-public-ro"}',
+    ),
     CwOidcRoleSpec("cw-task-user", "cwobject-task-user", '{"service":"task-user","cw_role":"cw-task-user"}'),
 )
 

@@ -259,13 +259,28 @@ def test_postgres_cluster_enforces_shared_vast_quorum_mtls_hba_and_protection() 
             "dataDurability": "required",
             "failoverQuorum": True,
         }
-        assert pg["pg_hba"] == [
+        pg_hba = pg["pg_hba"]
+        assert "hostssl all all 0.0.0.0/0 cert" not in pg_hba
+        assert "hostssl all all ::/0 cert" not in pg_hba
+        assert pg_hba == [
             "hostnossl all all 0.0.0.0/0 reject",
             "hostnossl all all ::/0 reject",
             "hostssl all postgres 0.0.0.0/0 scram-sha-256",
             "hostssl all postgres ::/0 scram-sha-256",
-            "hostssl all all 0.0.0.0/0 cert",
-            "hostssl all all ::/0 cert",
+            "hostssl marina marina 0.0.0.0/0 cert",
+            "hostssl marina marina ::/0 cert",
+            "hostssl marina marina_public_ro 0.0.0.0/0 cert",
+            "hostssl marina marina_public_ro ::/0 cert",
+            "hostssl marina marina_human_ro 0.0.0.0/0 cert",
+            "hostssl marina marina_human_ro ::/0 cert",
+            "hostssl grafana grafana 0.0.0.0/0 cert",
+            "hostssl grafana grafana ::/0 cert",
+            "hostssl context codehealth 0.0.0.0/0 cert",
+            "hostssl context codehealth ::/0 cert",
+            "hostssl context marina_human_ro 0.0.0.0/0 cert",
+            "hostssl context marina_human_ro ::/0 cert",
+            "hostssl all all 0.0.0.0/0 reject",
+            "hostssl all all ::/0 reject",
         ]
 
         expected_db_owners = {"marina": "marina", "context": "codehealth", "grafana": "grafana"}

@@ -89,10 +89,26 @@ def test_hcl_policies_enforce_least_privilege_isolation() -> None:
             assert not secret_path.startswith("secret/data/marin/"), f"{policy_file.name} leaked secret/marin/* access"
 
     # Postgres and Marina policies must list explicit leaf paths (no wildcards), marina-hourly
-    # is the exclusive reader of marinmirror, and marina-public-applets has zero KV access.
+    # is the exclusive reader of marinmirror, marina reads its VSO runtime secrets, and
+    # marina-public-applets has zero KV access and uses its dedicated read-only WIF role.
     for filename in ("postgres.hcl", "marina.hcl", "marina-hourly.hcl", "marina-public-applets.hcl"):
         assert not any("*" in path for path in parsed_by_policy[filename]), f"{filename} must not use wildcards"
-    assert not any(path.startswith("secret/") for path in parsed_by_policy["marina-public-applets.hcl"])
+    marina_rules = parsed_by_policy["marina.hcl"]
+    assert {
+        "secret/data/marina/storage-credentials",
+        "secret/data/marina/cf-access",
+        "secret/data/marina/iris-cf-access",
+        "secret/data/marina/finelog",
+        "secret/data/shared/internal-ca",
+        "identity/oidc/token/cw-marina",
+    } == set(marina_rules.keys())
+    assert "secret/data/marina/marinmirror" not in marina_rules
+
+    public_applets_rules = parsed_by_policy["marina-public-applets.hcl"]
+    assert not any(path.startswith("secret/") for path in public_applets_rules)
+    assert "identity/oidc/token/cw-marina" not in public_applets_rules
+    assert public_applets_rules == {"identity/oidc/token/cw-marina-public-ro": {"read"}}
+
     marinmirror_readers = [name for name, rules in parsed_by_policy.items() if "secret/data/marina/marinmirror" in rules]
     assert marinmirror_readers == ["marina-hourly.hcl"]
 
@@ -146,10 +162,18 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
                 assert inputs["boundSubject"].startswith("system:serviceaccount:")
                 assert "*" not in inputs["boundSubject"]
 
+        # CoreWeave WIF OIDC roles include a dedicated read-only role for marina-public-applets.
+        oidc_roles = {r.inputs["name"]: r.inputs for r in mocks.resources if r.typ == "vault:identity/oidcRole:OidcRole"}
+        assert oidc_roles["cw-marina-public-ro"]["clientId"] == "cwobject-marina-public-ro"
+        assert oidc_roles["cw-marina-public-ro"]["template"] == (
+            '{"service":"marina-public-applets","cw_role":"cw-marina-public-ro"}'
+        )
+
     return pulumi.Output.all(
         stack.github_auth_backend.id,
         *(_r.id for _r in stack.primary_k8s_roles.values()),
         *(_r.id for _r in stack.human_oidc_roles.values()),
+        *(_r.id for _r in stack.cw_oidc_roles.values()),
     ).apply(_assert_auth_bindings)
 
 
