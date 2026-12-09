@@ -17,6 +17,7 @@ host identities, and chronology in [Echo](https://marina.oa.dev/echo/); use
 | Topic | Reference |
 | --- | --- |
 | Controller deployment gates | [Controller rollout](../../.agents/skills/use-iris/references/controller-rollout.md) |
+| CoreWeave control plane, Pulumi, OpenBao, and rollouts | [CoreWeave operations](../../docs/ops/coreweave-operations.md) |
 | CoreWeave access, storage, networking, node recovery | [CoreWeave](docs/coreweave.md) |
 | GCE ingress and authentication | [IAP and GCLB](docs/iap-gclb.md) |
 | Credentials delivered to tasks | [Secret delivery](docs/secrets.md) |

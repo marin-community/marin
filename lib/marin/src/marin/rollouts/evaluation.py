@@ -1120,7 +1120,9 @@ async def run_evaluation(
         raise ValueError("A judge requires both an explicit connection and a recorded judge identity")
     if config.judge is not None:
         assert judge_connection is not None
-        judge_connection = dataclasses.replace(judge_connection, default_model=config.judge.default_model or "")
+        judge_connection = dataclasses.replace(
+            judge_connection, default_model=config.judge.default_model or "", extra_body=config.judge.extra_body
+        )
     corpora = [(root, *evaluation_protocol(root)) for root in datasets]
     if len({canonical_sha256(manifest.model_dump(mode="json", exclude_none=True)) for _, _, manifest in corpora}) != len(
         corpora

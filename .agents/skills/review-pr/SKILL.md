@@ -32,21 +32,26 @@ A reviewable Marin pull request:
   neither condition.
   Check source provenance; downloading artifacts or executing builds is not
   required for this review.
-- Uses tests for behavior rather than implementation details, incidental prose,
-  private state, tautologies, or mocks below an I/O boundary.
-- Keeps abstraction proportional to demonstrated reuse. Flag a maintainability
-  problem only when the change creates a concrete structural obstacle, hidden
-  assumption, or distant coupling that materially constrains nearby work.
-- Keeps documentation synchronized with behavior. The pull-request title and
-  body must follow `docs/dev-guide/writing-style/pull-requests.md`; the body is
-  the squash-merge commit message, not a template, file inventory, or test log.
+- Uses tests for observable behavior rather than implementation details,
+  incidental prose, private state, tautologies, input-echoing stubs, or mocks
+  below an I/O boundary.
+- Keeps scope unified and abstraction proportional to demonstrated reuse. Flag
+  conflated unrelated changes, parallel mechanisms where an existing system
+  owns the job, overlapping concepts, policy baked into storage schemas,
+  round-tripping structured config through strings, and avoidable indirection —
+  not only hard contract bugs.
+- Keeps documentation synchronized with behavior, user-facing, and
+  deduplicated. The pull-request title and body must follow
+  `docs/dev-guide/writing-style/pull-requests.md`; the body is the squash-merge
+  commit message, not a template, file inventory, or test log.
 
 Report only actionable defects introduced by the pull request. Validate every
 finding against the diff, relevant surrounding code, and applicable
-instructions. For design findings, evidence can be an obligation the change
-places on real callers or maintainers. Show where they pay that cost and how
-the proposed change removes it. Omit style preferences, speculative failures,
-harmless duplication in `experiments/grug`, and pre-existing problems.
+instructions. For design and simplification findings, show the avoidable
+complexity, ambiguity, or maintenance cost the change introduces and name the
+simpler replacement or existing repository concept. Omit style preferences,
+speculative failures, harmless duplication in `experiments/grug`, and
+pre-existing problems.
 
 ## Choose the review mode
 

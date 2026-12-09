@@ -87,6 +87,8 @@ from the task image or Dockerfile and the task's resource request. Snapshot name
 automatic snapshots, forced rebuilds and policy-level target overrides are not
 policy settings. Inventory, preflight and reclamation use `shellbox-daytona-snapshots`; see the
 [Daytona operations runbook](https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#snapshot-preflight-and-reclamation).
+The [Daytona validation record](experiments/agentic-daytona-validation.md) captures
+an earlier Terminal-Bench integration smoke run.
 
 `image_build` selects how each sandbox gets its image. The default, `snapshot`, builds each
 distinct task environment once into a named Daytona snapshot and starts sandboxes from it.
