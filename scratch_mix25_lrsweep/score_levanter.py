@@ -47,7 +47,8 @@ logger = logging.getLogger(__name__)
 PAD_SEGMENT = -1
 # Hopper's local dropless MoE kernel; the trainer's default ``sonic_cute`` is the Blackwell path.
 DROPLESS_IMPLEMENTATION = "sonic"
-ASSISTANT_HEADER_TEXT = "<|start_header_id|>assistant<|end_header_id|>\n\n"
+# The SFT stores render one newline after each role header.
+ASSISTANT_HEADER_TEXT = "<|start_header_id|>assistant<|end_header_id|>\n"
 END_OF_TURN_TEXT = "<|eot_id|>"
 
 
@@ -130,6 +131,8 @@ def main() -> None:
     # Per document: [nll over all predicted tokens, predicted tokens, nll over assistant tokens, assistant tokens].
     totals = np.zeros((len(ids), 4), dtype=np.float64)
     masks = [assistant_mask(x, header, end_of_turn) for x in ids]
+    if not any(mask.any() for mask in masks):
+        raise ValueError(f"assistant header {header} matches no document")
     sharding = NamedSharding(mesh, P(_BATCH_AXES, None))
     metadata_digest = digest(json.loads((StoragePath(args.checkpoint) / "metadata.json").read_text()))
 
