@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { Binary, Field, Int64, List, Map_, Struct, Table, tableToIPC, Utf8, vectorFromArray } from 'apache-arrow'
+import {
+  Binary,
+  BinaryView,
+  Field,
+  Int64,
+  List,
+  Map_,
+  Struct,
+  Table,
+  tableToIPC,
+  Utf8,
+  Utf8View,
+  vectorFromArray,
+} from 'apache-arrow'
 
 import { decodeArrowIpc } from './arrow.ts'
 
@@ -78,6 +91,35 @@ test('decodeArrowIpc formats list, struct, and map columns as compact JSON', () 
       blobs: null,
       detail: null,
       labels: null,
+    },
+  ])
+})
+
+test('decodeArrowIpc decodes Utf8View and BinaryView IPC payloads directly', () => {
+  const gh_issue = vectorFromArray(['101', 'issue-with-long-identifier', null], new Utf8View())
+  const jobs = vectorFromArray(
+    [['job-alpha-exceeding-inline-view-bytes', 'job-b'], [], null],
+    new List(new Field('item', new Utf8View(), true)),
+  )
+  const payload = vectorFromArray([new Uint8Array([1, 2, 3, 4]), null, new Uint8Array([9])], new BinaryView())
+
+  const decoded = decodeArrowIpc(encodeTableBase64(new Table({ gh_issue, jobs, payload })))
+  assert.deepEqual(decoded.columns, ['gh_issue', 'jobs', 'payload'])
+  assert.deepEqual(decoded.rows, [
+    {
+      gh_issue: '101',
+      jobs: '["job-alpha-exceeding-inline-view-bytes","job-b"]',
+      payload: '<bytes 4>',
+    },
+    {
+      gh_issue: 'issue-with-long-identifier',
+      jobs: '[]',
+      payload: null,
+    },
+    {
+      gh_issue: null,
+      jobs: null,
+      payload: '<bytes 1>',
     },
   ])
 })
