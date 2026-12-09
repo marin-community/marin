@@ -32,14 +32,10 @@ from marin.execution.step_spec import StepSpec
 _LEAN_FAMILY = "math_proofs_v1"
 _LEAN_PARTITION = "lean"
 LEAN_SOURCE = f"nemotron_sft_v3/{_LEAN_FAMILY}/{_LEAN_PARTITION}"
-# Failed proof attempts in Nemotron-Math-Proofs-v1 at revision 97229c59, keyed by `uuid`, from the Marin SFT data
-# audit. The source keeps every round of its prove, compile and fix loop as a row, so the failed rounds are rows too.
-# A row is listed when its proof is the failed proof that a "fix this proof" prompt of the same source quotes with
-# its compiler errors. The list applies to that source revision only.
 LEAN_EXCLUSION_DATASET_ID = "open-athena/marin-sft-data-audit"
 LEAN_EXCLUSION_REVISION = "d6d0211e8e22cdb0529a77f1668d3ae979e41f42"
 LEAN_EXCLUSION_FILE = "math_proofs_v1_lean/pinned_97229c59/failed_attempts.parquet"
-# On the pinned source revision the list drops about 6.31B of 9.9B tokens.
+# The list drops 6.31B of 9.9B tokens.
 _AUDITED_LEAN_TOKEN_COUNT_B = 3.62
 
 _COMPETITIVE_PROGRAMMING_FAMILY = "competitive_programming_v2"
@@ -124,7 +120,6 @@ def audited_lean_source() -> DatakitChatSource:
             partition_name=_LEAN_PARTITION,
             excluded_uuids=load_excluded_uuids(exclusions.output_path, LEAN_EXCLUSION_FILE),
         ),
-        # The exclusion download is a dependency, so the list revision is part of the step hash.
         hash_attrs={"family": _LEAN_FAMILY, "partition": _LEAN_PARTITION, "version": TRANSFORM_VERSION},
     )
     normalized = normalize_chat_step(
