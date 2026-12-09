@@ -3,9 +3,6 @@
 
 """Candidate SFT sources using the sealed, accepted Nemotron science subset and audited Nemotron partitions.
 
-The Lean proofs drop failed proof attempts, and three competitive-programming partitions drop the rows on their audit
-exclusion lists.
-
 This defines inputs for future materialization; historical caches and training
 launches are unchanged. The private HF dataset requires authorized credentials.
 """
@@ -39,17 +36,6 @@ LEAN_EXCLUSION_FILE = "math_proofs_v1_lean/pinned_97229c59/failed_attempts.parqu
 _AUDITED_LEAN_TOKEN_COUNT_B = 3.62
 
 _COMPETITIVE_PROGRAMMING_FAMILY = "competitive_programming_v2"
-# Row lists from the audit of the pinned competitive-programming revision, keyed by `uuid`. A partition drops the
-# rows on any of its lists. They apply to the pinned source revision only, so a new source revision needs new lists.
-#   exclusions.parquet (C++): the final program fails `g++ -fsyntax-only` under all 36 tested configurations,
-#     GCC 9.5 to 16.2 on Linux and MinGW-w64 GCC 14.2, from C++11 to C++26.
-#   exclusions.parquet (Python): the final program is not valid Python for CPython 3.13, PyPy 3.10, CPython 3.8
-#     or CPython 2.7.
-#   official_tests/failed_rows.parquet: the final program fails the official Codeforces tests of its problem in
-#     every run.
-#   failed_rows.parquet (text_to_sql): the final SQL fails on the database engine of its dialect.
-#   schema_not_loaded.parquet (text_to_sql): the schema script in the prompt does not load on the database engine
-#     of its dialect, so the final SQL cannot be run.
 COMPETITIVE_PROGRAMMING_EXCLUSION_DATASET_ID = "open-athena/marin-sft-data-audit"
 COMPETITIVE_PROGRAMMING_EXCLUSION_REVISION = "d6d0211e8e22cdb0529a77f1668d3ae979e41f42"
 _, _COMPETITIVE_PROGRAMMING_REVISION, _ = NEMOTRON_SFT_V3_REPOSITORIES[_COMPETITIVE_PROGRAMMING_FAMILY]
