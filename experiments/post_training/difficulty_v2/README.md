@@ -40,7 +40,7 @@ Each trace is a SHA-addressed JSONL object uploaded before its SQL receipt.
 An interruption between these operations can leave an unreferenced trace;
 resume still cannot duplicate a completed SQL slot.
 
-Rollouts use `OpenAIChatClient` through the canonical `RolloutEngine` and
+Rollouts use `rolloutengine.chat.ChatModel` over `openai.AsyncOpenAI` through the canonical `RolloutEngine` and
 `ShellHarness`. The engine owns tool calls, task-machine setup, captured outputs,
 placed grading, and cleanup on one event loop. TaskCompendium supplies
 `grade_answer`/verifyit, fresh grading machines, and grading in the still-live
@@ -162,8 +162,9 @@ checked before reading. Small local fixtures are supported for offline tests.
 
 The importer verifies the complete compact file's size and SHA-256, the scored
 count, unique original attempt IDs, and task-version consistency before committing.
-Panels, scored trials and the import receipt commit together. Repeating the same
-snapshot is a no-op; changed content or conflicting task identities fail. Batches
+Panels, scored trials and the import receipt are written idempotently (atomically on
+direct PostgreSQL connections, and resumable per batch over `marina://`). Repeating a
+completed snapshot is a no-op; changed content or conflicting task identities fail. Batches
 preserve every scored record, including repeated observations of a task.
 Unscored legacy reason strings are not written into the new taxonomy.
 

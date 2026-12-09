@@ -4,33 +4,38 @@
 """Marina HTTP SQL adapter for DifficultyDb using single-statement idempotent PostgreSQL queries."""
 
 import json
-import os
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.sql import Executable
 
-from experiments.post_training.atlas_v2.models import LockHeldError
 from experiments.post_training.difficulty_v2.db import (
-    LOCKS,
-    TRIALS,
     DifficultyDb,
     postgres_schema,
     utc_now,
 )
-from experiments.post_training.difficulty_v2.models import CellLease, SolverConfig
 
 MarinaQuery = Callable[[str, dict[str, Any]], dict[str, Any]]
 _PG_NAMED_DIALECT = postgres_dialect(paramstyle="named")
 _PG_PARAM_CAST_RE = re.compile(r":([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)")
 _BULK_INSERT_CHUNK = 200
+_TIMESTAMP_COLUMNS = frozenset({"created_at", "updated_at", "lease_expires_at"})
+
+
+def _deserialize_row(row: dict[str, Any]) -> dict[str, Any]:
+    parsed: dict[str, Any] = {}
+    for key, value in row.items():
+        if key in _TIMESTAMP_COLUMNS and isinstance(value, str):
+            parsed[key] = datetime.fromisoformat(value)
+        else:
+            parsed[key] = value
+    return parsed
 
 
 def _normalize_pg_casts(sql: str) -> str:
@@ -76,7 +81,7 @@ class _MarinaScalars:
 class _MarinaResult:
     def __init__(self, response: dict[str, Any]) -> None:
         self._columns: list[str] = list(response.get("columns", []))
-        self._rows: list[dict[str, Any]] = list(response.get("rows", []))
+        self._rows: list[dict[str, Any]] = [_deserialize_row(row) for row in response.get("rows", [])]
         self.rowcount: int = int(response.get("row_count", len(self._rows)))
 
     def mappings(self) -> _MarinaMappings:
@@ -187,7 +192,7 @@ def parse_marina_dsn(dsn: str) -> tuple[str, str | None]:
     if not applet_id:
         raise ValueError(f"Marina DSN is missing an applet UUID: {dsn}")
     query_params = parse_qs(parsed.query)
-    service_url = query_params.get("url", [None])[0] or os.environ.get("MARINA_URL")
+    service_url = query_params.get("url", [None])[0]
     return applet_id, service_url
 
 
@@ -223,53 +228,3 @@ class MarinaDifficultyDb(DifficultyDb):
             elif statement.startswith("CREATE INDEX ") and "IF NOT EXISTS" not in statement:
                 statement = statement.replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)
             self._query(statement, {})
-
-    @contextmanager
-    def cell_lease(
-        self, panel_id: str, config: SolverConfig, run_id: str, iris_job_id: str | None, ttl: int
-    ) -> Iterator[CellLease]:
-        """Claim a cell atomically via single-statement ON CONFLICT DO UPDATE without RETURNING."""
-        if self.panel(panel_id).origin is not None:
-            raise ValueError("Frozen archive panels are immutable and cannot run new trials")
-        if ttl < 1:
-            raise ValueError("Lease TTL must be positive")
-        now = self.now()
-        expires = now + timedelta(seconds=ttl)
-        with self.engine.begin() as conn:
-            statement = self.conflict_insert(conn, LOCKS).values(
-                panel_id=panel_id,
-                solver_id=config.solver_id,
-                run_id=run_id,
-                iris_job_id=iris_job_id,
-                lease_expires_at=expires,
-            )
-            result = conn.execute(
-                statement.on_conflict_do_update(
-                    index_elements=[LOCKS.c.panel_id, LOCKS.c.solver_id],
-                    set_={"run_id": run_id, "iris_job_id": iris_job_id, "lease_expires_at": expires},
-                    where=LOCKS.c.lease_expires_at <= now,
-                )
-            )
-            if result.rowcount != 1:
-                raise LockHeldError(f"Cell is leased: {panel_id}/{config.solver_id}")
-            fingerprints = (
-                conn.execute(
-                    select(TRIALS.c.solver_fingerprint)
-                    .where(TRIALS.c.panel_id == panel_id, TRIALS.c.solver_id == config.solver_id)
-                    .distinct()
-                )
-                .scalars()
-                .all()
-            )
-            if any(value != config.fingerprint for value in fingerprints):
-                raise ValueError("Solver configuration changed; use a new solver_id")
-        lease = CellLease(panel_id, config.solver_id, run_id, expires, config.fingerprint, config.attempts)
-        try:
-            yield lease
-        finally:
-            with self.engine.begin() as conn:
-                conn.execute(
-                    delete(LOCKS).where(
-                        LOCKS.c.panel_id == panel_id, LOCKS.c.solver_id == config.solver_id, LOCKS.c.run_id == run_id
-                    )
-                )

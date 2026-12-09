@@ -27,8 +27,9 @@ logger = logging.getLogger(__name__)
 _PARQUET_BATCH_SIZE = 64
 
 
-def _iter_verified_rows(store: ObjectStore, source: SourcePin) -> Iterator[tuple[str, str]]:
-    """Stream verified (task_id, grader_config_json) pairs from a local file without full-file RAM buffering."""
+def _iter_verified_rows(store: ObjectStore, source: SourcePin) -> Iterator[tuple[str, str, str]]:
+    """Stream verified (task_key, task_id, grader_config_json) tuples and enforce population invariants."""
+    seen: set[str] = set()
     with store.open_verified_file(source.tasks_uri, source.tasks_sha256) as path:
         parquet_file = pq.ParquetFile(path)
         for batch in parquet_file.iter_batches(
@@ -36,8 +37,15 @@ def _iter_verified_rows(store: ObjectStore, source: SourcePin) -> Iterator[tuple
         ):
             task_ids = batch.column("task_id").to_pylist()
             configs = batch.column("grader_config_json").to_pylist()
-            for task_id, config_json in zip(task_ids, configs, strict=True):
-                yield str(task_id), str(config_json or "{}")
+            for raw_task_id, config_json in zip(task_ids, configs, strict=True):
+                task_id = str(raw_task_id)
+                key = format_task_key(source.source_id, task_id)
+                if key in seen:
+                    raise ValueError(f"Inconsistent or duplicate task identity: {key}")
+                seen.add(key)
+                yield key, task_id, str(config_json or "{}")
+    if len(seen) != source.task_count:
+        raise ValueError("Final task count differs from the pinned Atlas population")
 
 
 def _decode_task(source_id: str, task_id: str, config_json: str) -> TaskSpec:
@@ -56,18 +64,11 @@ def read_tasks(
 ) -> dict[str, TaskSpec]:
     """Verify the pinned parquet and decode Atlas v2's canonical TaskCompendium payloads."""
     wanted = set(only_task_keys) if only_task_keys is not None else None
-    seen: set[str] = set()
     tasks: dict[str, TaskSpec] = {}
-    for task_id, config_json in _iter_verified_rows(store, source):
-        key = format_task_key(source.source_id, task_id)
-        if key in seen:
-            raise ValueError(f"Inconsistent or duplicate task identity: {key}")
-        seen.add(key)
+    for key, task_id, config_json in _iter_verified_rows(store, source):
         if wanted is not None and key not in wanted:
             continue
         tasks[key] = _decode_task(source.source_id, task_id, config_json)
-    if len(seen) != source.task_count:
-        raise ValueError("Final task count differs from the pinned Atlas population")
     return tasks
 
 
@@ -108,14 +109,9 @@ def sample_panel(
         if identifier in existing:
             result.append(db.panel(identifier))
             continue
-        seen: set[str] = set()
         subsets: dict[str, list[TaskRow]] = defaultdict(list)
         try:
-            for task_id, config_json in _iter_verified_rows(store, source):
-                key = format_task_key(source.source_id, task_id)
-                if key in seen:
-                    raise ValueError(f"Inconsistent or duplicate task identity: {key}")
-                seen.add(key)
+            for key, task_id, config_json in _iter_verified_rows(store, source):
                 task = _decode_task(source.source_id, task_id, config_json)
                 subsets[task_subset(task)].append(TaskRow(key, f"{seed}:{key}", task.tags, task.labels, 0, 0))
         except MissingObjectError as error:
@@ -124,8 +120,6 @@ def sample_panel(
             logger.warning("Skipping unmaterialized source %s (%s): %s", source.source_id, source.tasks_uri, error)
             on_missing(source)
             continue
-        if len(seen) != source.task_count:
-            raise ValueError("Final task count differs from the pinned Atlas population")
         cohorts = [
             _candidate_rows(subsets[name], CohortPolicy(order=CohortOrder.SHUFFLED), 1) for name in sorted(subsets)
         ]

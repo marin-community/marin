@@ -17,7 +17,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.cluster_config import data_buckets, get_bucket_location
 from rigging.filesystem.storage_path import StoragePath
-from sqlalchemy import case, func, insert, select
+from sqlalchemy import case, func, select
 from sqlalchemy.engine import Connection
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.task_key import TaskKey
@@ -213,28 +213,19 @@ def staged_panels(frozen: FrozenSeal) -> Iterator[PanelImport]:
 
 
 def import_seal(db: DifficultyDb, frozen: FrozenSeal) -> dict[str, Any]:
-    """Atomically archive every scored outcome, preserving identity without claiming Atlas population equivalence."""
+    """Archive every scored outcome idempotently, preserving identity without claiming Atlas population equivalence."""
     manifest = frozen.manifest
     expected = manifest.summary["outcomes"]["scored"]
     if len(frozen.outcomes) != expected:
         raise ValueError("Incomplete scored outcome archive")
+    # Validate and stage all panel batches before issuing any database writes.
+    batches = list(staged_panels(frozen))
     with db.engine.begin() as conn:
-        claimed = conn.execute(
-            db.conflict_insert(conn, IMPORTS)
-            .values(
-                snapshot_id=manifest.snapshot_id,
-                manifest_uri=frozen.manifest_uri,
-                manifest_sha256=frozen.manifest_sha256,
-                scored_count=expected,
-                created_at=db.now(),
-            )
-            .on_conflict_do_nothing()
-            .returning(IMPORTS.c.snapshot_id)
-        ).scalar_one_or_none()
-        if claimed is None:
-            existing = (
-                conn.execute(select(IMPORTS).where(IMPORTS.c.snapshot_id == manifest.snapshot_id)).mappings().one()
-            )
+        existing_rows = (
+            conn.execute(select(IMPORTS).where(IMPORTS.c.snapshot_id == manifest.snapshot_id)).mappings().all()
+        )
+        if existing_rows:
+            existing = existing_rows[0]
             if (existing["manifest_uri"], existing["manifest_sha256"], existing["scored_count"]) != (
                 frozen.manifest_uri,
                 frozen.manifest_sha256,
@@ -242,10 +233,34 @@ def import_seal(db: DifficultyDb, frozen: FrozenSeal) -> dict[str, Any]:
             ):
                 raise ValueError("Frozen import receipt conflicts with existing content")
         else:
-            for batch in staged_panels(frozen):
-                conn.execute(insert(PANELS).values(**panel_values(batch.panel, db.now())))
+            conn.execute(
+                db.conflict_insert(conn, IMPORTS)
+                .values(
+                    snapshot_id=manifest.snapshot_id,
+                    manifest_uri=frozen.manifest_uri,
+                    manifest_sha256=frozen.manifest_sha256,
+                    scored_count=expected,
+                    created_at=db.now(),
+                )
+                .on_conflict_do_nothing()
+            )
+        before = conn.execute(
+            select(func.count())
+            .select_from(TRIALS.join(PANELS))
+            .where(PANELS.c.origin_snapshot_id == manifest.snapshot_id)
+        ).scalar_one()
+        if before < expected:
+            for batch in batches:
+                conn.execute(
+                    db.conflict_insert(conn, PANELS)
+                    .values(**panel_values(batch.panel, db.now()))
+                    .on_conflict_do_nothing()
+                )
                 for start in range(0, len(batch.rows), IMPORT_BATCH_SIZE):
-                    conn.execute(insert(TRIALS), batch.rows[start : start + IMPORT_BATCH_SIZE])
+                    conn.execute(
+                        db.conflict_insert(conn, TRIALS).on_conflict_do_nothing(),
+                        batch.rows[start : start + IMPORT_BATCH_SIZE],
+                    )
         actual = conn.execute(
             select(func.count())
             .select_from(TRIALS.join(PANELS))
@@ -256,7 +271,7 @@ def import_seal(db: DifficultyDb, frozen: FrozenSeal) -> dict[str, Any]:
     return {
         "snapshot_id": manifest.snapshot_id,
         "scored_outcomes": expected,
-        "inserted_outcomes": expected if claimed is not None else 0,
+        "inserted_outcomes": actual - before,
         "manifest_sha256": frozen.manifest_sha256,
     }
 

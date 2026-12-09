@@ -221,7 +221,8 @@ class DifficultyDb:
             raise ValueError("Frozen archive panels are immutable and cannot run new trials")
         if ttl < 1:
             raise ValueError("Lease TTL must be positive")
-        expires = self.now() + timedelta(seconds=ttl)
+        now = self.now()
+        expires = now + timedelta(seconds=ttl)
         with self.engine.begin() as conn:
             statement = self.conflict_insert(conn, LOCKS).values(
                 panel_id=panel_id,
@@ -230,29 +231,29 @@ class DifficultyDb:
                 iris_job_id=iris_job_id,
                 lease_expires_at=expires,
             )
-            claimed = conn.execute(
+            result = conn.execute(
                 statement.on_conflict_do_update(
                     index_elements=[LOCKS.c.panel_id, LOCKS.c.solver_id],
                     set_={"run_id": run_id, "iris_job_id": iris_job_id, "lease_expires_at": expires},
-                    where=LOCKS.c.lease_expires_at <= self.now(),
-                ).returning(LOCKS.c.run_id)
-            ).scalar_one_or_none()
-            if claimed is None:
-                raise LockHeldError(f"Cell is leased: {panel_id}/{config.solver_id}")
-            fingerprints = (
-                conn.execute(
-                    select(TRIALS.c.solver_fingerprint)
-                    .where(TRIALS.c.panel_id == panel_id, TRIALS.c.solver_id == config.solver_id)
-                    .distinct()
+                    where=LOCKS.c.lease_expires_at <= now,
                 )
-                .scalars()
-                .all()
             )
+            if result.rowcount != 1:
+                raise LockHeldError(f"Cell is leased: {panel_id}/{config.solver_id}")
+        try:
+            with self.engine.connect() as conn:
+                fingerprints = (
+                    conn.execute(
+                        select(TRIALS.c.solver_fingerprint)
+                        .where(TRIALS.c.panel_id == panel_id, TRIALS.c.solver_id == config.solver_id)
+                        .distinct()
+                    )
+                    .scalars()
+                    .all()
+                )
             if any(value != config.fingerprint for value in fingerprints):
                 raise ValueError("Solver configuration changed; use a new solver_id")
-        lease = CellLease(panel_id, config.solver_id, run_id, expires, config.fingerprint, config.attempts)
-        try:
-            yield lease
+            yield CellLease(panel_id, config.solver_id, run_id, expires, config.fingerprint, config.attempts)
         finally:
             with self.engine.begin() as conn:
                 conn.execute(

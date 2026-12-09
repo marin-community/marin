@@ -7,6 +7,10 @@ import asyncio
 import json
 import re
 import sqlite3
+import sys
+import threading
+import types
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,10 +21,11 @@ from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
 
 from experiments.post_training.atlas_v2.db import TABLES as ATLAS_TABLES
 from experiments.post_training.atlas_v2.db import open_atlas_db
-from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY, GraderType, LockHeldError
+from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY, GraderType, LockHeldError, sha256_bytes
 from experiments.post_training.atlas_v2.models import TaskSpec as AtlasTask
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from experiments.post_training.difficulty_v2.db import DifficultyDb
+from experiments.post_training.difficulty_v2.import_seal import import_seal, read_frozen_seal
 from experiments.post_training.difficulty_v2.marina_db import MarinaDifficultyDb, parse_marina_dsn
 from experiments.post_training.difficulty_v2.models import TrialStatus
 from experiments.post_training.difficulty_v2.run_trials import TrialExecution, run_trials
@@ -47,8 +52,9 @@ class StrictMarinaSimulator:
     """Emulates Marina's /a/<applet_id>/query endpoint over SQLite with strict contract checks."""
 
     def __init__(self, db_path: Path) -> None:
-        self._conn = sqlite3.connect(str(db_path))
+        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
         self.recorded_sql: list[str] = []
 
     def close(self) -> None:
@@ -78,21 +84,22 @@ class StrictMarinaSimulator:
         sqlite_sql = re.sub(r"\bDOUBLE PRECISION\b", "REAL", sqlite_sql)
         sqlite_sql = re.sub(r"\bJSONB\b", "TEXT", sqlite_sql)
 
-        cursor = self._conn.execute(sqlite_sql, parameters)
-        self._conn.commit()
-        if command in {"SELECT", "WITH"}:
-            columns = [desc[0] for desc in cursor.description or ()]
-            rows = []
-            for raw in cursor.fetchall():
-                row: dict[str, Any] = {}
-                for col in columns:
-                    val = raw[col]
-                    if col in _JSONB_COLUMNS and isinstance(val, str):
-                        val = json.loads(val)
-                    row[col] = val
-                rows.append(row)
-            return {"columns": columns, "rows": rows, "row_count": len(rows)}
-        return {"columns": [], "rows": [], "row_count": cursor.rowcount}
+        with self._lock:
+            cursor = self._conn.execute(sqlite_sql, parameters)
+            self._conn.commit()
+            if command in {"SELECT", "WITH"}:
+                columns = [desc[0] for desc in cursor.description or ()]
+                rows = []
+                for raw in cursor.fetchall():
+                    row: dict[str, Any] = {}
+                    for col in columns:
+                        val = raw[col]
+                        if col in _JSONB_COLUMNS and isinstance(val, str):
+                            val = json.loads(val)
+                        row[col] = val
+                    rows.append(row)
+                return {"columns": columns, "rows": rows, "row_count": len(rows)}
+            return {"columns": [], "rows": [], "row_count": cursor.rowcount}
 
 
 def _seed_atlas_population(db_path: Path, store: LocalObjectStore, tasks: list[Any]) -> str:
@@ -162,7 +169,14 @@ def test_parse_marina_dsn_and_open_dispatch(monkeypatch):
         captured.append((service_url, app_id))
         return lambda _sql, _params: {"columns": [], "rows": [], "row_count": 0}
 
-    monkeypatch.setattr("marina.client.applet_query", fake_applet_query)
+    fake_marina = types.ModuleType("marina")
+    fake_client = types.ModuleType("marina.client")
+    fake_client.DEFAULT_MARINA_URL = "https://marina.default"  # type: ignore[attr-defined]
+    fake_client.applet_query = fake_applet_query  # type: ignore[attr-defined]
+    fake_marina.client = fake_client  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "marina", fake_marina)
+    monkeypatch.setitem(sys.modules, "marina.client", fake_client)
+
     db = DifficultyDb.open("marina://c9742a15-fb46-4d56-bc88-aa916351ebd3?url=https://marina.example")
     assert isinstance(db, MarinaDifficultyDb)
     assert captured == [("https://marina.example", "c9742a15-fb46-4d56-bc88-aa916351ebd3")]
@@ -211,6 +225,13 @@ def test_marina_difficulty_db_end_to_end_single_statement_contract(tmp_path: Pat
         )
         assert written == 4
 
+        # A mismatched solver must release the lease immediately rather than holding it for the full TTL.
+        with pytest.raises(ValueError, match="Solver configuration changed"):
+            with db.cell_lease(panel.panel_id, replace(solver, temperature=0.5), "run-mismatch", "iris-2", 600):
+                pass
+        with db.cell_lease(panel.panel_id, solver, "run-after-mismatch", "iris-3", 600):
+            pass
+
         now_box[0] = now_box[0] + timedelta(minutes=5)
         report = status(db, solvers=[solver], sample_size=2, seed=0, since="24h")
         assert report["load_id"] == load_id
@@ -219,6 +240,44 @@ def test_marina_difficulty_db_end_to_end_single_statement_contract(tmp_path: Pat
 
         sealed = seal(db, store, solvers=[solver], manifest_root="s3://regional/manifests", sample_size=2, seed=0)
         assert sealed["load_id"] == load_id
+
+        # Frozen import and historical sealing must also run cleanly without RETURNING or string timestamps.
+        frozen_dir = tmp_path / "frozen"
+        frozen_dir.mkdir()
+        attempt_row = {
+            "outcome": "scored",
+            "attempt_id": "frozen-attempt-1",
+            "source_id": "source-a",
+            "task_id": "task-0",
+            "task_sha256": sha256_bytes(b"task-0"),
+            "solver": "small",
+            "solver_protocol_id": "atlas-difficulty-v3",
+            "registry_revision": "r1",
+            "queue_sha256": None,
+            "reward": 1.0,
+            "recorded_at": "2026-12-01T00:00:00Z",
+        }
+        payload = (json.dumps(attempt_row) + "\n").encode()
+        (frozen_dir / "attempts.jsonl").write_bytes(payload)
+        manifest_raw = json.dumps(
+            {
+                "schema_version": 1,
+                "snapshot_id": "d" * 64,
+                "sealed_at": "2026-12-05T00:00:00Z",
+                "files": {"attempts.jsonl": {"bytes": len(payload), "sha256": sha256_bytes(payload)}},
+                "summary": {"outcomes": {"scored": 1}},
+            }
+        ).encode()
+        manifest_path = frozen_dir / "manifest.json"
+        manifest_path.write_bytes(manifest_raw)
+        frozen = read_frozen_seal(str(manifest_path), expected_sha256=sha256_bytes(manifest_raw))
+        imported = import_seal(db, frozen)
+        assert imported["inserted_outcomes"] == 1
+        assert import_seal(db, frozen)["inserted_outcomes"] == 0
+        frozen_sealed = seal(
+            db, store, import_snapshot_id=frozen.manifest.snapshot_id, manifest_root="s3://regional/history"
+        )
+        assert frozen_sealed["load_id"] == f"frozen:{frozen.manifest.snapshot_id}"
         assert len(sim.recorded_sql) > 10
     finally:
         sim.close()

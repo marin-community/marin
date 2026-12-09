@@ -5,11 +5,11 @@
 
 import asyncio
 import json
-from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
 import httpx
+import openai
 import pytest
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
@@ -22,17 +22,37 @@ from verifyit.spec import RUBRIC_LABELS, JudgeSpec
 from experiments.post_training.difficulty_v2.run_trials import RuntimeExecutor
 
 
-class Replies:
-    def __init__(self, messages):
-        self.messages = iter(messages)
-        self.requests = []
+def mock_chat_client(
+    responses: list[dict[str, Any] | httpx.Response],
+) -> tuple[openai.AsyncOpenAI, list[dict[str, Any]]]:
+    items = iter(responses)
+    requests: list[dict[str, Any]] = []
 
-    def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
-        self.requests.append(body)
-        return {
-            "choices": [{"message": next(self.messages), "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 2},
-        }
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        item = next(items)
+        if isinstance(item, httpx.Response):
+            return item
+        return httpx.Response(
+            200,
+            json={
+                "id": f"resp-{len(requests)}",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "fixture-model",
+                "choices": [{"index": 0, "message": item, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+            },
+        )
+
+    client = openai.AsyncOpenAI(
+        base_url="https://fixture/v1",
+        api_key="fixture-secret",
+        default_headers={"x-priority": "bulk"},
+        max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    return client, requests
 
 
 @pytest.mark.parametrize("placement", ["grader", "agent"])
@@ -86,18 +106,18 @@ def test_placed_grader_uses_real_submission_and_keeps_agent_state(tasks, solver,
                 ],
             },
         )
-    provider = Replies(messages)
+    client, requests = mock_chat_client(messages)
 
     async def run():
-        async with ShellboxContext((ShellSimMachineFactory(),)) as machines:
-            return await RuntimeExecutor(machines, provider, solver)(task)
+        async with client, ShellboxContext((ShellSimMachineFactory(),)) as machines:
+            return await RuntimeExecutor(machines, client, solver)(task)
 
     outcome = asyncio.run(run())
     assert outcome.status.value == "scored", outcome.evidence
     assert outcome.reward == reward and outcome.gap is None
     assert outcome.completion_tokens == 2 * len(messages)
     assert outcome.evidence["grade"]["status"] == "graded"
-    assert len(provider.requests) == len(messages)
+    assert len(requests) == len(messages)
     if placement == "agent":
         history = outcome.evidence["rollout"]["conversations"][0]["messages"]
         assert any(message["role"] == "tool" for message in history)
@@ -139,11 +159,11 @@ def test_remote_judge_uses_the_pinned_route_without_local_gate_bias(tasks, solve
     configured = replace(solver, runtime=solver.runtime.model_copy(update={"judge_base_url": "https://fixture/v1"}))
     connection = JudgeConnection("https://fixture/v1", "fixture-secret", transport=httpx.MockTransport(judge))
 
+    client, _ = mock_chat_client([{"role": "assistant", "content": "a distinct answer"}])
+
     async def run():
-        async with ShellboxContext() as machines:
-            return await RuntimeExecutor(
-                machines, Replies([{"role": "assistant", "content": "a distinct answer"}]), configured, connection
-            )(task)
+        async with client, ShellboxContext() as machines:
+            return await RuntimeExecutor(machines, client, configured, connection)(task)
 
     outcome = asyncio.run(run())
     assert outcome.reward == 1.0 and outcome.status.value == "scored"
@@ -151,7 +171,7 @@ def test_remote_judge_uses_the_pinned_route_without_local_gate_bias(tasks, solve
     assert "a distinct answer" in json.dumps(requests[0]["messages"])
 
 
-def test_unsupported_machine_spec_records_infra_error_instead_of_crashing(tasks, solver):
+def test_unsupported_machine_spec_records_terminal_gap(tasks, solver):
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.SHELL_SIMULATOR,
         working_directory="/workspace",
@@ -167,13 +187,36 @@ def test_unsupported_machine_spec_records_infra_error_instead_of_crashing(tasks,
             ),
         }
     )
+    client, _ = mock_chat_client([{"role": "assistant", "content": "ok"}])
 
     async def run():
-        async with ShellboxContext() as machines:
-            return await RuntimeExecutor(machines, Replies([{"role": "assistant", "content": "ok"}]), solver)(task)
+        async with client, ShellboxContext() as machines:
+            return await RuntimeExecutor(machines, client, solver)(task)
 
     outcome = asyncio.run(run())
-    assert outcome.status.value == "infra_error"
+    assert outcome.status.value == "invalid_task"
     assert outcome.reward is None
-    assert outcome.gap is not None and outcome.gap.name == "NO_QUALIFIED_MEASUREMENT_RECORDED"
+    assert outcome.gap is not None and outcome.gap.name == "SHARED_EXECUTOR_REQUIRED"
     assert outcome.evidence["error"]["type"] == "UnsupportedMachineSpec"
+
+
+def test_context_length_rejection_records_terminal_budget_gap(tasks, solver):
+    error_response = httpx.Response(
+        400,
+        json={
+            "error": {
+                "message": "This model's maximum context length is 8192 tokens.",
+                "code": "context_length_exceeded",
+            }
+        },
+    )
+    client, _ = mock_chat_client([error_response])
+
+    async def run():
+        async with client, ShellboxContext() as machines:
+            return await RuntimeExecutor(machines, client, solver)(tasks[0])
+
+    outcome = asyncio.run(run())
+    assert outcome.status.value == "invalid_task"
+    assert outcome.reward is None
+    assert outcome.gap is not None and outcome.gap.name == "PROTOCOL_INPUT_BUDGET_EXCEEDED"

@@ -10,8 +10,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import openai
 from iris.cluster.client.job_info import JobInfo, get_job_info
-from marin.inference.openai_chat import OpenAIChatClient
 from shellbox.deployment import ShellboxConfig
 from taskcompendium.task_key import format_task_key
 from verifyit.modes.grade_judge import JudgeConnection
@@ -128,7 +128,13 @@ def trial_command(db: DifficultyDb, args: argparse.Namespace, config: SolverConf
             source,
             only_task_keys={format_task_key(ref.source_id, ref.task_id) for ref in panel.task_keys},
         ),
-        client=OpenAIChatClient(args.base_url, os.environ[args.token_env], args.timeout),
+        client=openai.AsyncOpenAI(
+            base_url=args.base_url,
+            api_key=os.environ[args.token_env],
+            timeout=args.timeout,
+            default_headers={"x-priority": "bulk"},
+            max_retries=0,
+        ),
         deployment=deployment,
         trace_root=args.trace_root,
         iris_job_id=job_id,

@@ -8,22 +8,21 @@ import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from time import monotonic
-from typing import Any, Protocol
+from typing import Any
 from uuid import uuid4
 
+import openai
 from finestore.rl.difficulty import DifficultyGap
-from marin.inference.openai_chat import OpenAIChatClient
 from pydantic_core import to_jsonable_python
 from rigging.filesystem.storage_path import StoragePath
+from rolloutengine.chat import ChatModel, _rejects_context_length
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.models import (
+    ContextRejected,
     GradedRolloutInterrupted,
-    ModelRequest,
-    ModelTurn,
     RolloutOperation,
     TaskRolloutSpec,
-    TokenUsage,
     TraceMode,
 )
 from rolloutengine.validation import task_machine_reason
@@ -44,10 +43,6 @@ DEFAULT_LEASE_TTL = 3600
 HARNESS = "shell"
 
 
-class ChatClient(Protocol):
-    def complete(self, body: Mapping[str, Any]) -> dict[str, Any]: ...
-
-
 @dataclass(frozen=True)
 class TrialExecution:
     status: TrialStatus
@@ -58,29 +53,10 @@ class TrialExecution:
     completion_tokens: int = 0
 
 
-@dataclass(frozen=True)
-class ChatModel:
-    """Bridge the canonical one-request transport to the canonical rollout engine."""
-
-    client: ChatClient
-    config: SolverConfig
-
-    async def __call__(self, request: ModelRequest) -> ModelTurn:
-        if request.continuation is not None or request.prompt_token_ids is not None:
-            raise ValueError("Difficulty chat trials require message traces")
-        response = await asyncio.to_thread(
-            self.client.complete, self.config.request | request.options | {"messages": list(request.messages)}
-        )
-        (choice,) = response["choices"]
-        usage = response["usage"]
-        return ModelTurn(
-            choice["message"],
-            (),
-            (),
-            None,
-            choice.get("finish_reason", "stop"),
-            usage=TokenUsage(usage["prompt_tokens"], usage["completion_tokens"]),
-        )
+def _is_context_rejection(error: BaseException | None) -> bool:
+    if isinstance(error, ContextRejected):
+        return True
+    return isinstance(error, openai.BadRequestError) and _rejects_context_length(error)
 
 
 def classified_execution(
@@ -111,7 +87,7 @@ def classified_execution(
 @dataclass(frozen=True)
 class RuntimeExecutor:
     machines: ShellboxContext
-    client: ChatClient
+    client: openai.AsyncOpenAI
     config: SolverConfig
     judge_connection: JudgeConnection | None = None
 
@@ -132,16 +108,23 @@ class RuntimeExecutor:
             judge_connection=self.judge_connection,
         )
         engine = RolloutEngine(self.machines, {HARNESS: ShellHarness(command_timeout=runtime.command_timeout)})
-        interrupted_gap = None
+        model = ChatModel(
+            client=self.client,
+            model=self.config.model,
+            max_tokens=self.config.max_tokens,
+            extra_body={"temperature": self.config.temperature},
+        )
+        interrupted_gap: DifficultyGap | None = None
+        interrupted_status: TrialStatus | None = None
         try:
-            result = await engine.run_task(spec, ChatModel(self.client, self.config))
+            result = await engine.run_task(spec, model)
             rollout, grade = result.rollout, result.grade
         except UnsupportedMachineSpec as error:
-            grade = GradeResult(Outcome.INFRA_ERROR, None, str(error))
+            grade = GradeResult(Outcome.UNAVAILABLE, None, str(error))
             return TrialExecution(
-                TrialStatus.INFRA_ERROR,
+                TrialStatus.INVALID_TASK,
                 None,
-                DifficultyGap.NO_QUALIFIED_MEASUREMENT_RECORDED,
+                DifficultyGap.SHARED_EXECUTOR_REQUIRED,
                 {
                     "grade": to_jsonable_python(grade, bytes_mode="base64"),
                     "error": {"type": type(error).__name__, "message": str(error)},
@@ -150,12 +133,17 @@ class RuntimeExecutor:
         except GradedRolloutInterrupted as error:
             # Preserve partial transcripts, while an interrupted attempt never supplies a solver score.
             rollout = error.rollout
-            grade = GradeResult(Outcome.INFRA_ERROR, None, str(error))
-            interrupted_gap = (
-                DifficultyGap.HOSTED_DISPATCH_INTERRUPTED
-                if error.operation is RolloutOperation.MODEL
-                else DifficultyGap.NO_QUALIFIED_MEASUREMENT_RECORDED
-            )
+            if error.operation is RolloutOperation.MODEL and _is_context_rejection(error.__cause__):
+                grade = GradeResult(Outcome.INVALID_TASK, None, str(error))
+                interrupted_status = TrialStatus.INVALID_TASK
+                interrupted_gap = DifficultyGap.PROTOCOL_INPUT_BUDGET_EXCEEDED
+            else:
+                grade = GradeResult(Outcome.INFRA_ERROR, None, str(error))
+                interrupted_gap = (
+                    DifficultyGap.HOSTED_DISPATCH_INTERRUPTED
+                    if error.operation is RolloutOperation.MODEL
+                    else DifficultyGap.NO_QUALIFIED_MEASUREMENT_RECORDED
+                )
         evidence = {
             "grade": to_jsonable_python(grade, bytes_mode="base64"),
             "rollout": to_jsonable_python(rollout, bytes_mode="base64"),
@@ -167,7 +155,11 @@ class RuntimeExecutor:
             sum(turn.usage.prompt_tokens for turn in turns if turn.usage is not None),
             sum(turn.usage.completion_tokens for turn in turns if turn.usage is not None),
         )
-        return replace(execution, gap=interrupted_gap) if interrupted_gap is not None else execution
+        if interrupted_gap is not None:
+            execution = replace(execution, gap=interrupted_gap)
+        if interrupted_status is not None:
+            execution = replace(execution, status=interrupted_status)
+        return execution
 
 
 async def run_trials(
@@ -234,7 +226,7 @@ async def run_trials(
                 round((monotonic() - started) * 1000),
             )
             async with write_lock:
-                db.write_trial(lease, trial, lease_ttl)
+                await asyncio.to_thread(db.write_trial, lease, trial, lease_ttl)
                 written += 1
 
         if concurrency == 1:
@@ -260,7 +252,7 @@ def run_with_runtime(
     panel_id: str,
     config: SolverConfig,
     tasks: Mapping[str, TaskSpec],
-    client: OpenAIChatClient,
+    client: openai.AsyncOpenAI,
     deployment: ShellboxConfig,
     trace_root: str,
     iris_job_id: str,
@@ -270,7 +262,7 @@ def run_with_runtime(
     """Own machines, agent tools, grading and cleanup on the same event loop."""
 
     async def execute() -> int:
-        async with deployment.context() as machines:
+        async with client, deployment.context() as machines:
             return await run_trials(
                 db,
                 store,

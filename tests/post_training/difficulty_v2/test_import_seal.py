@@ -14,7 +14,7 @@ from experiments.post_training.atlas_v2.db import TABLES
 from experiments.post_training.atlas_v2.models import sha256_bytes
 from experiments.post_training.difficulty_v2.cli import main
 from experiments.post_training.difficulty_v2.db import IMPORTS, PANELS, SEAL_LOADS, TRIALS
-from experiments.post_training.difficulty_v2.import_seal import import_seal, read_frozen_seal
+from experiments.post_training.difficulty_v2.import_seal import IMPORT_BATCH_SIZE, import_seal, read_frozen_seal
 from experiments.post_training.difficulty_v2.seal import seal
 
 
@@ -54,24 +54,26 @@ def frozen_files(root: Path, scored: int = 4) -> tuple[str, str]:
     return str(path), sha256_bytes(raw)
 
 
-def test_import_cli_is_idempotent_and_historical_seal_preserves_outcomes(db, store, tmp_path, capsys):
-    uri, digest = frozen_files(tmp_path / "frozen")
+@pytest.mark.parametrize("scored", [4, IMPORT_BATCH_SIZE + 1])
+def test_import_cli_is_idempotent_and_historical_seal_preserves_outcomes(db, store, tmp_path, capsys, scored):
+    uri, digest = frozen_files(tmp_path / "frozen", scored=scored)
     argv = ["import-seal", "--dsn", str(db.engine.url), "--manifest-uri", uri, "--manifest-sha256", digest]
     main(argv)
     first = json.loads(capsys.readouterr().out)
     main(argv)
     second = json.loads(capsys.readouterr().out)
-    assert first["inserted_outcomes"] == 4 and second["inserted_outcomes"] == 0
+    assert first["inserted_outcomes"] == scored and second["inserted_outcomes"] == 0
     with db.engine.connect() as conn:
         rows = conn.execute(select(TRIALS)).mappings().all()
-        assert len(rows) == 4
-        assert {row["origin_attempt_id"] for row in rows} == {f"attempt-{idx}" for idx in range(4)}
-        assert {row["task_key"] for row in rows} == {
-            "source/b::task::0",
-            "source/a::task::1",
-            "source/b::task::2",
-            "source/a::task::3",
-        }
+        assert len(rows) == scored
+        assert {row["origin_attempt_id"] for row in rows} == {f"attempt-{idx}" for idx in range(scored)}
+        if scored == 4:
+            assert {row["task_key"] for row in rows} == {
+                "source/b::task::0",
+                "source/a::task::1",
+                "source/b::task::2",
+                "source/a::task::3",
+            }
         assert all(row["gap_reason"] is None for row in rows)
         assert conn.execute(select(TABLES["current"].c.load_id)).scalar_one() == "load-1"
     frozen = read_frozen_seal(uri, expected_sha256=digest)
@@ -81,7 +83,7 @@ def test_import_cli_is_idempotent_and_historical_seal_preserves_outcomes(db, sto
     )
     saved = store.read_json_verified(result["manifest_uri"], result["manifest_sha256"])
     assert [cell["source_id"] for cell in saved["cells"]] == ["source/a", "source/b"]
-    assert sum(cell["scored_attempts"] for cell in saved["cells"]) == 4
+    assert sum(cell["scored_attempts"] for cell in saved["cells"]) == scored
     assert all(
         cell["measurement_status"] == "not_measured" and cell["origin"] == "frozen_archive" for cell in saved["cells"]
     )
@@ -107,24 +109,13 @@ def test_import_rolls_back_conflicting_task_versions(db, tmp_path):
     uri, digest = frozen_files(tmp_path / "frozen")
     frozen = read_frozen_seal(uri, expected_sha256=digest)
     duplicate = frozen.outcomes[0].model_copy(update={"attempt_id": "another-attempt", "task_sha256": "a" * 64})
-    changed = replace(frozen, outcomes=(duplicate, *frozen.outcomes[1:]))
     # Two outcomes for one source/task under one frozen registry cannot disagree about its version.
-    conflicting = replace(changed, outcomes=(duplicate, frozen.outcomes[0], *frozen.outcomes[2:]))
+    conflicting = replace(frozen, outcomes=(duplicate, frozen.outcomes[0], *frozen.outcomes[2:]))
     with pytest.raises(ValueError, match="conflicting task hashes"):
         import_seal(db, conflicting)
     with db.engine.connect() as conn:
         assert conn.execute(select(func.count()).select_from(IMPORTS)).scalar_one() == 0
         assert conn.execute(select(func.count()).select_from(PANELS)).scalar_one() == 0
-
-
-def test_import_preserves_all_67388_outcomes_in_batches(db, store, tmp_path):
-    uri, digest = frozen_files(tmp_path / "frozen", scored=67388)
-    frozen = read_frozen_seal(uri, expected_sha256=digest)
-    assert import_seal(db, frozen)["scored_outcomes"] == 67388
-    assert import_seal(db, frozen)["inserted_outcomes"] == 0
-    result = seal(db, store, import_snapshot_id=frozen.manifest.snapshot_id, manifest_root="s3://regional/history")
-    saved = store.read_json_verified(result["manifest_uri"], result["manifest_sha256"])
-    assert sum(cell["scored_attempts"] for cell in saved["cells"]) == 67388
 
 
 def test_frozen_panels_refuse_new_solver_trials(db, solver, tmp_path):

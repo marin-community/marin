@@ -4,17 +4,16 @@
 """Behavioral contracts for pinned panels, resumable trials and live Atlas seals."""
 
 import asyncio
-import io
 import json
-from collections.abc import Mapping
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
+import openai
 import pytest
 from finestore.rl.difficulty import DifficultyGap, MeasurementStatus
-from marin.inference.openai_chat import OpenAIChatClient
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from sqlalchemy import func, insert, select, text, update
@@ -48,34 +47,57 @@ from experiments.post_training.difficulty_v2.seal import seal
 from experiments.post_training.difficulty_v2.status import status
 
 
-class Solver:
-    def __init__(self, replies: list[str | Exception]):
-        self.replies = iter(replies)
+def mock_solver_client(replies: list[str | Exception]) -> openai.AsyncOpenAI:
+    items = iter(replies)
+    call_idx = 0
 
-    def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
-        reply = next(self.replies)
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        call_idx += 1
+        reply = next(items)
         if isinstance(reply, Exception):
             raise reply
-        return {
-            "choices": [{"message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 1},
-        }
+        return httpx.Response(
+            200,
+            json={
+                "id": f"resp-{call_idx}",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "fixture-model",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11},
+            },
+        )
+
+    return openai.AsyncOpenAI(
+        base_url="https://fixture/v1",
+        api_key="fixture-secret",
+        default_headers={"x-priority": "bulk"},
+        max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+
+
+class Solver:
+    def __init__(self, replies: list[str | Exception]):
+        self.replies = replies
 
 
 def execute(
     db: DifficultyDb, store: LocalObjectStore, source: SourcePin, solver: SolverConfig, provider: Solver, size: int = 2
 ) -> int:
     panel = sample_panel(db, store, sample_size=size)[0]
+    client = mock_solver_client(provider.replies)
 
     async def run():
-        async with ShellboxContext() as machines:
+        async with client, ShellboxContext() as machines:
             return await run_trials(
                 db,
                 store,
                 panel_id=panel.panel_id,
                 config=solver,
                 tasks=read_tasks(store, source),
-                execute=RuntimeExecutor(machines, provider, solver),
+                execute=RuntimeExecutor(machines, client, solver),
                 trace_root="s3://regional/traces",
                 iris_job_id="fixture-job",
             )
@@ -358,18 +380,31 @@ def test_equal_task_ids_from_different_sources_remain_distinct(db, store, source
     ]
 
 
-def test_runtime_uses_openai_transport_and_canonical_verifier(db, store, source, solver, monkeypatch):
-    response = {
-        "choices": [{"message": {"role": "assistant", "content": "B"}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 7, "completion_tokens": 1},
-    }
-    requests = []
+def test_runtime_uses_openai_transport_and_canonical_verifier(db, store, source, solver):
+    requests: list[tuple[dict[str, Any], str | None]] = []
 
-    def http_response(request, timeout):
-        requests.append(json.loads(request.data))
-        return io.BytesIO(json.dumps(response).encode())
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append((json.loads(request.content), request.headers.get("x-priority")))
+        return httpx.Response(
+            200,
+            json={
+                "id": f"resp-{len(requests)}",
+                "object": "chat.completion",
+                "created": 0,
+                "model": solver.model,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "B"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 7, "completion_tokens": 1, "total_tokens": 8},
+            },
+        )
 
-    monkeypatch.setattr("urllib.request.urlopen", http_response)
+    client = openai.AsyncOpenAI(
+        base_url="https://fixture/v1",
+        api_key="fixture-token",
+        timeout=60,
+        default_headers={"x-priority": "bulk"},
+        max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
     panel = sample_panel(db, store, sample_size=1)[0]
     assert (
         run_with_runtime(
@@ -378,14 +413,14 @@ def test_runtime_uses_openai_transport_and_canonical_verifier(db, store, source,
             panel_id=panel.panel_id,
             config=solver,
             tasks=read_tasks(store, source),
-            client=OpenAIChatClient("https://fixture/v1", "fixture-token", 60),
+            client=client,
             deployment=ShellboxConfig(),
             trace_root="s3://regional/traces",
             iris_job_id="iris-fixture",
         )
         == 2
     )
-    assert len(requests) == 2 and all(body["model"] == solver.model for body in requests)
+    assert len(requests) == 2 and all(body["model"] == solver.model and prio == "bulk" for body, prio in requests)
     report = status(db, solvers=[solver], sample_size=1)
     assert report["cells"][0]["pass_rate"] == 1.0
     with db.engine.connect() as conn:
