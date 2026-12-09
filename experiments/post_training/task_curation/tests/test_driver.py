@@ -19,7 +19,6 @@ from fray.local_backend import LocalClient
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import HostImage, Mount, NetworkPolicy
-from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.controls import control_machine_spec
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.runtime.environment import resolve_host_environment
@@ -29,7 +28,7 @@ from zephyr.readers import load_parquet
 from experiments.post_training.glm import GLM_BULK_TOKEN_ENV
 from experiments.post_training.task_curation import pipeline as processor
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
-from experiments.post_training.task_curation.driver import main
+from experiments.post_training.task_curation.driver import corpus_sources, main
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.images.build import environment_artifact
 from experiments.post_training.task_curation.pipeline import (
@@ -520,10 +519,7 @@ def test_full_campaign_grades_incomplete_curation_before_reporting_failure(tmp_p
     assert recovered["sources"][0]["status"] == "completed"
     assert recovered["sources"][0]["path"] != outcome["path"]
 
-    corpus = json.loads((cache / "campaigns/corpus.json").read_text())
-    assert corpus["population"] == "admitted"
-    (pin,) = corpus["sources"]
-    assert pin["source_id"] == source.info.id
-    manifest = Path(pin["root"]) / "manifest.json"
-    assert pin["source_key"] == canonical_sha256(json.loads(manifest.read_text()))
-    assert list((manifest.parent / "final").glob("*.parquet"))
+    corpus = corpus_sources(str(cache / "campaigns/corpus.json"))
+    assert corpus.population == "admitted"
+    assert corpus.roots.keys() == {source.info.id}
+    assert list((Path(corpus.roots[source.info.id]) / "final").glob("*.parquet"))

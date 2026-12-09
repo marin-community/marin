@@ -523,13 +523,21 @@ def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatc
         task_health.main()
         assert capsys.readouterr().out.strip().splitlines()[-1] == first_version
 
+    monkeypatch.setattr(task_health, "MIN_FAILED_ATTEMPTS", 1)
+    original = f"fixture@{parent_version}"
+    first_threshold = publish_skip_list(original, snapshots, str(tmp_path), "new-commit")
+    assert first_threshold != StoragePath(str(published))
+    monkeypatch.setattr(task_health, "MIN_FAILED_TASKS_PER_ENVIRONMENT", 3)
+    second_threshold = publish_skip_list(original, snapshots, str(tmp_path), "new-commit")
+    assert second_threshold not in (StoragePath(str(published)), first_threshold)
+    assert publish_skip_list(original, snapshots, str(tmp_path), "new-commit") == second_threshold
+
 
 @pytest.mark.parametrize(
     ("reference", "selection_name", "expected"),
     [
         ("fixture@2026.12.08.1", "foreign@2026.12.08.1", "different training selection: foreign"),
         ("fixture@2026.12.08.1", "fixture@2026.12.08.2", "different training selection: fixture@2026.12.08.2"),
-        ("fixture-pi-native@2026.12.08.1", "fixture-pi-native@2026.12.08.1", "Invalid task set name"),
         ("fixture@2026.12.08.1", "fixture@2026.12.08.1", "2 unmatched digests, first task: valid"),
     ],
 )

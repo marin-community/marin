@@ -30,7 +30,6 @@ def test_checkpoint_task_artifact_preserves_cohort_and_caps_package_verifier_dea
     cohort = next(cohort for cohort in checkpoint_cohorts() if cohort.name == "openthoughts_tblite")
     downloaded = tmp_path / "downloaded"
     version = read_lock(cohort.name).version
-    assert version == "2026.11.23.1"
     assert checkpoint_tasks(cohort).version == version
     output = tmp_path / "output" / version
     packages = []

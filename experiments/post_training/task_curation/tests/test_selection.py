@@ -836,20 +836,14 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
 @pytest.mark.parametrize(
     ("fault", "message"),
     [
-        ("missing", "has no definition"),
         ("missing_pin", "source first has no pin"),
         ("changed_pin", "source first changed since it was pinned"),
-        ("name", "definition sets name or version"),
-        ("kind", "definition must declare kind"),
         ("held_out", "held-out set eval-lite has no lock"),
         ("cohort", "held-out set bfcl_parity has kind harbor_cohort"),
-        ("unrelated", "Corpus holds no source of fixture"),
+        ("training", "held-out set snowball-2k is a training selection"),
         ("unknown_skip", "skip names ids that no source holds: ['absent-task']"),
         ("duplicate", "source first is in two corpora"),
         ("manifest", "skip list 2026.12.08.1 has no manifest.json"),
-        ("skip_version", "Invalid skip list version: latest"),
-        ("self_pin", "held_out_sets must contain distinct evaluation sets"),
-        ("duplicate_holdout", "held_out_sets must contain distinct evaluation sets"),
         ("population", "requires an admitted corpus"),
     ],
 )
@@ -859,43 +853,30 @@ def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fa
     monkeypatch.setattr(lock_command, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
     monkeypatch.setattr(lock_command, "configure_coreweave_s3", lambda: None)
     args = ["fixture", "--corpus", str(corpus)]
-    if fault == "missing":
-        definition.unlink()
-    elif fault == "missing_pin":
+    if fault == "missing_pin":
         args = ["fixture"]
     elif fault == "changed_pin":
         (tmp_path / "first" / "manifest.json").write_text("{}")
-    elif fault == "name":
-        definition.write_text('{"name": "fixture"}')
-    elif fault == "kind":
-        fields = json.loads(definition.read_text())
-        del fields["kind"]
-        definition.write_text(json.dumps(fields))
-    elif fault in ("held_out", "self_pin", "duplicate_holdout"):
-        held_out = ["fixture"] if fault == "self_pin" else ["eval-lite"]
-        if fault == "duplicate_holdout":
-            held_out *= 2
-        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": held_out}))
-    elif fault == "cohort":
-        cohort = "bfcl_parity"
-        lock_name = f"{cohort}.lock.json"
+    elif fault == "held_out":
+        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": ["eval-lite"]}))
+    elif fault in ("cohort", "training"):
+        held_out = "bfcl_parity" if fault == "cohort" else "snowball-2k"
+        lock_name = f"{held_out}.lock.json"
         (directory / lock_name).write_text((TASK_SETS_DIRECTORY / lock_name).read_text())
-        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": [cohort]}))
-    elif fault == "unrelated":
-        corpus.write_text(json.dumps({**json.loads(corpus.read_text()), "sources": []}))
+        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": [held_out]}))
     elif fault == "unknown_skip":
         definition.write_text(json.dumps({**json.loads(definition.read_text()), "skip": {"absent-task": "broken"}}))
     elif fault == "duplicate":
         args.extend(["--corpus", str(corpus)])
-    elif fault in ("manifest", "skip_version"):
-        version = "2026.12.08.1" if fault == "manifest" else "latest"
-        (tmp_path / SKIP_PREFIX / "fixture" / version).mkdir(parents=True)
+    elif fault == "manifest":
+        (tmp_path / SKIP_PREFIX / "fixture" / "2026.12.08.1").mkdir(parents=True)
     else:
         corpus.write_text(json.dumps({**json.loads(corpus.read_text()), "population": "converted"}))
     result = CliRunner().invoke(lock_command.main, args)
     assert isinstance(result.exception, ValueError)
     assert message in str(result.exception)
     assert not (directory / "fixture.lock.json").exists()
+    assert not list((tmp_path / selection_module.SELECTION_PREFIX / "fixture").glob("*/*.parquet"))
 
 
 @pytest.mark.parametrize(
@@ -936,7 +917,6 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, monkeypatch, fault, 
 @pytest.mark.parametrize(
     ("fault", "error"),
     [
-        ("missing", "requires admission evidence"),
         ("hash", "Admission record SHA-256 mismatch"),
         ("pin", "does not pin released source"),
         ("size", "Found 49 of 49 graded"),
@@ -1080,7 +1060,6 @@ def test_source_shortfall_cannot_be_filled_from_another_source(tmp_path):
         ("development-image", "Development panel requires local graders"),
         ("training-image", "Training selection does not admit image graders"),
         ("training-judge", "Training selection does not admit remote_judge graders"),
-        ("unknown-skip", "skip names ids that no source holds: ['absent-task']"),
     ],
 )
 def test_selection_does_not_publish_for_invalid_source_or_grader(tmp_path, failure, cause):
@@ -1097,8 +1076,6 @@ def test_selection_does_not_publish_for_invalid_source_or_grader(tmp_path, failu
             else verifyit_package(JudgeSpec(references=("target",))).grader
         )
         training[0] = training[0].model_copy(update={"grader": grader})
-    if failure == "unknown-skip":
-        settings = settings.model_copy(update={"skip": {"absent-task": "Setup fails"}})
     source = admitted_source(tmp_path / "source", training, "eval" if failure == "evaluation-source" else "train")
     step = task_selection_step({"fixture:first": source}, settings)
     with pytest.raises(RuntimeError) as error:

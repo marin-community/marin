@@ -48,7 +48,7 @@ from experiments.post_training.task_curation.selection import (
     TRAIN_FILENAME,
     with_agentic_tag,
 )
-from experiments.post_training.task_sets import _validate_name, read_lock
+from experiments.post_training.task_sets import read_lock, validate_task_set_name
 
 MIN_FAILED_ATTEMPTS = 2
 MIN_FAILED_TASKS_PER_ENVIRONMENT = 2
@@ -290,7 +290,7 @@ def publish_skip_list(
 ) -> StoragePath:
     """Publish the base rows that failed in one training selection."""
     name, explicit, _ = selection_ref.partition("@")
-    _validate_name(name)
+    validate_task_set_name(name)
     root = StoragePath(artifact_root)
     selection_root = root / SELECTION_PREFIX
     output = root / SKIP_PREFIX / name
@@ -347,9 +347,13 @@ def publish_skip_list(
             row.setdefault("setup_exit_code", None)
             if unique.setdefault(key, row) != row:
                 raise ValueError(f"Conflicting records for attempt {key}")
-    inputs = dict(sorted(inputs.items()))
+    identity = {
+        "inputs": dict(sorted(inputs.items())),
+        "min_failed_attempts": MIN_FAILED_ATTEMPTS,
+        "min_failed_tasks_per_environment": MIN_FAILED_TASKS_PER_ENVIRONMENT,
+    }
     for child, manifest in published_skip_lists(output, require_manifest=False):
-        if manifest["inputs"] == inputs:
+        if all(manifest.get(key) == value for key, value in identity.items()):
             return child
     rows = unique.values()
     graded = {row["task_digest"] for row in rows if row["outcome"] == Outcome.GRADED}
@@ -416,13 +420,11 @@ def publish_skip_list(
     if not listed:
         raise ValueError("No tasks meet the skip criteria")
     manifest = {
-        "inputs": inputs,
-        "min_failed_attempts": MIN_FAILED_ATTEMPTS,
-        "min_failed_tasks_per_environment": MIN_FAILED_TASKS_PER_ENVIRONMENT,
+        **identity,
         "code_commit": code_commit,
         "rows": len(listed),
     }
-    output = output / content_version(inputs, datetime.now(UTC).date())
+    output = output / content_version(identity, datetime.now(UTC).date())
     publish_once(
         output,
         {

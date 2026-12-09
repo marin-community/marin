@@ -40,8 +40,8 @@ from experiments.post_training.task_sets import (
     SourcePin,
     TaskSetBuild,
     TaskSetLock,
-    _validate_name,
     read_lock,
+    validate_task_set_name,
 )
 
 _KIND = TypeAdapter(Literal["selection", "harbor_cohort"])
@@ -139,7 +139,9 @@ def _held_out_versions(directory: Path, names: tuple[str, ...]) -> dict[str, str
         except FileNotFoundError as error:
             raise ValueError(f"held-out set {name} has no lock") from error
         if lock.is_cohort:
-            raise ValueError(f"held-out set {name} has kind harbor_cohort. Expected a selection")
+            raise ValueError(f"held-out set {name} has kind harbor_cohort. Expected an evaluation set")
+        if lock.build is not None:
+            raise ValueError(f"held-out set {name} is a training selection. Expected an evaluation set")
         versions[name] = lock.version
     return versions
 
@@ -195,7 +197,7 @@ def _build(
 
 def lock_task_set(name: str, corpora: tuple[str, ...], *, directory: Path, artifact_root: str, day: date) -> TaskSetLock:
     """Resolve one definition and write its build lock."""
-    _validate_name(name)
+    validate_task_set_name(name)
     destination = directory / f"{name}.lock.json"
     previous = read_lock(name, directory=directory) if destination.exists() else None
     definition = _definition(directory, name, f"{day:%Y.%m.%d}")

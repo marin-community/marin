@@ -105,38 +105,6 @@ and lock supply the name and version. For training selections, set `kind` to
 `validation_per_family`, and `seed`. Use `held_out_sets` for named evaluation
 locks and `skip` for up to 50 failing task IDs with reasons.
 
-```json
-{
-  "kind": "selection",
-  "sources": {
-    "MarinSkyRL:nemotron_ultra_rlvr1/ultra_sft_step3200_calendar_v2": "calendar",
-    "MarinSkyRL:nemotron_ultra_rlvr1/ultra_sft_step3200_comp_coding": "competitive_coding",
-    "MarinSkyRL:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym": "reasoning_gym",
-    "MarinSkyRL:nemotron_ultra_rlvr1/ultra_sft_step3200_stem_mcqa": "stem",
-    "MarinSkyRL:nemotron_ultra_rlvr1/ultra_sft_step3200_structured_outputs_v2": "structural"
-  },
-  "family_limits": {
-    "calendar": 400,
-    "competitive_coding": 400,
-    "reasoning_gym": 400,
-    "stem": 400,
-    "structural": 400
-  },
-  "heldout": [
-    {
-      "format": "historical",
-      "rows": 910,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-heldout/2026.10.23.1/validation.parquet",
-      "version": "2026.10.23.1"
-    }
-  ],
-  "held_out_sets": [
-    "eval-lite"
-  ],
-  "validation_per_family": 20,
-  "seed": 20261019
-}
-```
 
 See the checked-in [Snowball 2K](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-2k.json) and
 [Snowball 1K agentic](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-1k-agentic.json) definitions.

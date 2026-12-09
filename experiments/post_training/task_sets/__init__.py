@@ -52,7 +52,7 @@ class TaskSetLock(_LockModel):
         return self.definition_sha256 is not None and self.build is None
 
 
-def _validate_name(name: str) -> None:
+def validate_task_set_name(name: str) -> None:
     if (
         not name
         or name in {".", ".."}
@@ -65,7 +65,7 @@ def _validate_name(name: str) -> None:
 
 def read_lock(name: str, *, directory: Path | None = None) -> TaskSetLock:
     """Read the lock for a base task set."""
-    _validate_name(name)
+    validate_task_set_name(name)
     path = (directory or TASK_SETS_DIRECTORY) / f"{name}.lock.json"
     return TaskSetLock.model_validate_json(path.read_text())
 
