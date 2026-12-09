@@ -26,6 +26,7 @@ from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from fractions import Fraction
+from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,7 @@ GRADE_PROCESS_TIMEOUT = 30.0
 """Wall time for one math grade requested from a worker thread. The grade runs in a child
 process whose math-verify timeouts bound each parse and comparison; this deadline also
 covers SymPy work those timeouts cannot interrupt, such as one huge integer power."""
+# A fork server forks children from a process without the caller's threads, with SymPy preloaded.
 _GRADE_PROCESSES = multiprocessing.get_context("forkserver")
 
 
@@ -625,8 +627,7 @@ def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[s
     """Grade in a child process, whose main thread arms math-verify's timeouts.
 
     A thread running SymPy cannot be stopped, so a child that misses
-    ``GRADE_PROCESS_TIMEOUT`` is killed and the reply scores 0. A fork server started
-    without threads forks each child with SymPy already imported.
+    ``GRADE_PROCESS_TIMEOUT`` is killed and the reply scores 0.
     """
     _GRADE_PROCESSES.set_forkserver_preload([__name__, "math_verify"])
     receiver, sender = _GRADE_PROCESSES.Pipe(duplex=False)
@@ -652,7 +653,9 @@ def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[s
     raise value
 
 
-def _send_grade(connection: Any, spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> None:
+def _send_grade(
+    connection: Connection, spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]
+) -> None:
     try:
         result = (True, _grade_with_deadlines(spec, candidate, parse_candidate))
     except Exception as error:
