@@ -9,17 +9,19 @@ import datetime as dt
 import hashlib
 import json
 import os
+import ssl
 import subprocess
+import threading
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import batched
 
 import sqlalchemy
-from google.cloud.sql.connector import Connector
 from pydantic import BaseModel, ConfigDict
+from rigging.secrets import get_secret
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -51,9 +53,15 @@ from .github_review_corpus import (
     review_event_fingerprint,
 )
 
-DEFAULT_CLOUDSQL_CONNECTION = "hai-gcp-models:us-central1:marin-metadata"
-DEFAULT_DATABASE = "context"
-DEFAULT_DATABASE_USER = "loom-vm@hai-gcp-models.iam"
+CODEHEALTH_DATABASE_URL_ENV = "CODEHEALTH_DATABASE_URL"
+CODEHEALTH_DATABASE_SSLROOTCERT_ENV = "CODEHEALTH_DATABASE_SSLROOTCERT"
+CODEHEALTH_DATABASE_SSLCERT_ENV = "CODEHEALTH_DATABASE_SSLCERT"
+CODEHEALTH_DATABASE_SSLKEY_ENV = "CODEHEALTH_DATABASE_SSLKEY"
+PGSSLROOTCERT_ENV = "PGSSLROOTCERT"
+PGSSLCERT_ENV = "PGSSLCERT"
+PGSSLKEY_ENV = "PGSSLKEY"
+_SUPPORTED_SSLMODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
+_LIBPQ_TLS_PARAMS = frozenset({"sslmode", "sslrootcert", "sslcert", "sslkey"})
 DEFAULT_BACKFILL_DAYS = 30
 MAX_SYNC_ATTEMPTS = 3
 MAX_ACTIVITY_RESULTS = 500
@@ -401,19 +409,18 @@ class SyncRun:
 
 @dataclass(frozen=True)
 class DatabaseConfig:
-    instance: str
-    database: str
-    user: str
+    url: str
+    sslrootcert: str | None = None
+    sslcert: str | None = None
+    sslkey: str | None = None
 
 
 @dataclass(frozen=True)
 class DatabaseResources:
     engine: Engine
-    connector: Connector
 
     def close(self) -> None:
         self.engine.dispose()
-        self.connector.close()
 
 
 @dataclass(frozen=True)
@@ -422,34 +429,176 @@ class LintRecordRows:
     findings: list[LintFindingRecord]
 
 
-def database_config_from_environment() -> DatabaseConfig:
-    return DatabaseConfig(
-        instance=os.environ.get("CLOUDSQL_CONNECTION", DEFAULT_CLOUDSQL_CONNECTION),
-        database=os.environ.get("PGDATABASE", DEFAULT_DATABASE),
-        user=os.environ.get("PGUSER", DEFAULT_DATABASE_USER),
-    )
+def _last_query_value(values: tuple[str, ...] | None) -> str | None:
+    if not values:
+        return None
+    stripped = values[-1].strip()
+    return stripped or None
+
+
+def _build_ssl_context(
+    *,
+    sslmode: str | None,
+    sslrootcert: str | None,
+    sslcert: str | None,
+    sslkey: str | None,
+) -> ssl.SSLContext:
+    ctx = ssl.create_default_context(cafile=sslrootcert)
+    if sslmode == "require" and sslrootcert is None:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    elif sslmode == "verify-ca":
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+    else:
+        ctx.check_hostname = True
+        ctx.verify_mode = ssl.CERT_REQUIRED
+    if sslcert is not None and sslkey is not None:
+        ctx.load_cert_chain(certfile=sslcert, keyfile=sslkey)
+    return ctx
+
+
+class _TlsContextCache:
+    """Cache an SSLContext keyed by mounted file mtimes so rotated certs reload on new connections."""
+
+    def __init__(
+        self,
+        *,
+        sslmode: str | None,
+        sslrootcert: str | None,
+        sslcert: str | None,
+        sslkey: str | None,
+    ) -> None:
+        self._sslmode = sslmode
+        self._sslrootcert = sslrootcert
+        self._sslcert = sslcert
+        self._sslkey = sslkey
+        self._lock = threading.Lock()
+        self._cached_mtimes: tuple[int | None, int | None, int | None] | None = None
+        self._cached_context: ssl.SSLContext | None = None
+
+    def _file_mtimes(self) -> tuple[int | None, int | None, int | None]:
+        return (
+            os.stat(self._sslrootcert).st_mtime_ns if self._sslrootcert is not None else None,
+            os.stat(self._sslcert).st_mtime_ns if self._sslcert is not None else None,
+            os.stat(self._sslkey).st_mtime_ns if self._sslkey is not None else None,
+        )
+
+    def get_context(self) -> ssl.SSLContext:
+        mtimes = self._file_mtimes()
+        with self._lock:
+            if self._cached_context is not None and self._cached_mtimes == mtimes:
+                return self._cached_context
+            context = _build_ssl_context(
+                sslmode=self._sslmode,
+                sslrootcert=self._sslrootcert,
+                sslcert=self._sslcert,
+                sslkey=self._sslkey,
+            )
+            self._cached_context = context
+            self._cached_mtimes = mtimes
+            return context
+
+
+def _prepare_pg8000_connection(
+    url: str,
+    *,
+    sslrootcert: str | None = None,
+    sslcert: str | None = None,
+    sslkey: str | None = None,
+) -> tuple[sqlalchemy.URL, dict[str, object], _TlsContextCache | None]:
+    parsed = sqlalchemy.make_url(url)
+    if parsed.get_backend_name() != "postgresql":
+        return parsed, {}, None
+    if parsed.drivername in {"postgresql", "postgres"}:
+        parsed = parsed.set(drivername="postgresql+pg8000")
+    if parsed.get_driver_name() != "pg8000":
+        return parsed, {}, None
+
+    normalized_query = dict(parsed.normalized_query)
+    raw_sslmode = _last_query_value(normalized_query.pop("sslmode", None))
+    query_rootcert = _last_query_value(normalized_query.pop("sslrootcert", None))
+    query_cert = _last_query_value(normalized_query.pop("sslcert", None))
+    query_key = _last_query_value(normalized_query.pop("sslkey", None))
+    sslmode = raw_sslmode.lower() if raw_sslmode is not None else None
+    effective_rootcert = sslrootcert or query_rootcert
+    effective_cert = sslcert or query_cert
+    effective_key = sslkey or query_key
+
+    if sslmode is not None and sslmode not in _SUPPORTED_SSLMODES:
+        raise ValueError(f"unsupported sslmode {sslmode!r}")
+    if bool(effective_cert) != bool(effective_key):
+        raise ValueError("sslcert and sslkey must both be set or both be unset")
+    if sslmode == "disable" and any((effective_rootcert, effective_cert, effective_key)):
+        raise ValueError("sslmode=disable cannot be combined with TLS certificate parameters")
+
+    remaining_query = {key: value for key, value in parsed.query.items() if key not in _LIBPQ_TLS_PARAMS}
+    cleaned = parsed.set(query=remaining_query)
+    if sslmode == "disable":
+        return cleaned, {"ssl_context": False}, None
+    has_files = any((effective_rootcert, effective_cert, effective_key))
+    if has_files:
+        cache = _TlsContextCache(
+            sslmode=sslmode,
+            sslrootcert=effective_rootcert,
+            sslcert=effective_cert,
+            sslkey=effective_key,
+        )
+        return cleaned, {"ssl_context": cache.get_context()}, cache
+    if sslmode in {"require", "verify-ca", "verify-full"}:
+        ctx = _build_ssl_context(sslmode=sslmode, sslrootcert=None, sslcert=None, sslkey=None)
+        return cleaned, {"ssl_context": ctx}, None
+    return cleaned, {}, None
+
+
+def _pg8000_url_and_connect_args(
+    url: str,
+    *,
+    sslrootcert: str | None = None,
+    sslcert: str | None = None,
+    sslkey: str | None = None,
+) -> tuple[sqlalchemy.URL, dict[str, object]]:
+    """Normalize a PostgreSQL URL for pg8000 and build its TLS/mTLS connect_args."""
+    cleaned, connect_args, _ = _prepare_pg8000_connection(url, sslrootcert=sslrootcert, sslcert=sslcert, sslkey=sslkey)
+    return cleaned, connect_args
+
+
+def database_config_from_environment(environ: Mapping[str, str] | None = None) -> DatabaseConfig:
+    if environ is None:
+        url = (get_secret(CODEHEALTH_DATABASE_URL_ENV) or "").strip() or None
+        env: Mapping[str, str] = os.environ
+    else:
+        url = (environ.get(CODEHEALTH_DATABASE_URL_ENV) or "").strip() or None
+        env = environ
+    if not url:
+        raise ValueError(f"{CODEHEALTH_DATABASE_URL_ENV} is not set")
+    sslrootcert = (env.get(CODEHEALTH_DATABASE_SSLROOTCERT_ENV) or env.get(PGSSLROOTCERT_ENV) or "").strip() or None
+    sslcert = (env.get(CODEHEALTH_DATABASE_SSLCERT_ENV) or env.get(PGSSLCERT_ENV) or "").strip() or None
+    sslkey = (env.get(CODEHEALTH_DATABASE_SSLKEY_ENV) or env.get(PGSSLKEY_ENV) or "").strip() or None
+    return DatabaseConfig(url=url, sslrootcert=sslrootcert, sslcert=sslcert, sslkey=sslkey)
 
 
 def create_database_resources(config: DatabaseConfig) -> DatabaseResources:
-    """Connect to Marin's metadata database with the supplied IAM identity."""
-    connector = Connector(refresh_strategy="lazy")
-    engine = sqlalchemy.create_engine(
-        "postgresql+pg8000://",
-        creator=lambda: connector.connect(
-            config.instance,
-            "pg8000",
-            user=config.user,
-            db=config.database,
-            enable_iam_auth=True,
-        ),
-        pool_pre_ping=True,
+    """Build a lazy SQLAlchemy engine for Marin's codehealth database URL."""
+    cleaned_url, connect_args, tls_cache = _prepare_pg8000_connection(
+        config.url,
+        sslrootcert=config.sslrootcert,
+        sslcert=config.sslcert,
+        sslkey=config.sslkey,
     )
-    return DatabaseResources(engine, connector)
+    engine = sqlalchemy.create_engine(cleaned_url, connect_args=connect_args, pool_pre_ping=True)
+    if tls_cache is not None:
+
+        @sqlalchemy.event.listens_for(engine, "do_connect")
+        def _refresh_ssl_context(_dialect, _conn_rec, _cargs, cparams) -> None:
+            cparams["ssl_context"] = tls_cache.get_context()
+
+    return DatabaseResources(engine)
 
 
 @contextmanager
 def database_engine(config: DatabaseConfig) -> Iterator[Engine]:
-    """Own a database engine and connector for one CLI operation."""
+    """Own a database engine for one CLI operation."""
     resources = create_database_resources(config)
     try:
         yield resources.engine

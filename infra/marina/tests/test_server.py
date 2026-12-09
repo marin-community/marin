@@ -3,12 +3,17 @@
 
 import asyncio
 import gzip
+import json
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from marina.applet_mcp import ReleasedApplications
@@ -20,6 +25,7 @@ from marina.applets import (
     package_applet,
     read_applet_package,
 )
+from marina.auth import ADMIN_ROLE, USER_ROLE, CfAccessConfig, build_policy, parse_cf_access_service_tokens
 from marina.db import UrlDatabase
 from marina.mcp import marina_mcp
 from marina.preview import install_preview_sources
@@ -27,12 +33,15 @@ from marina.runtime import JobPermission, JobRunner, RuntimeConfig
 from marina.server import (
     AGENT_ORIGIN_ENV,
     CANONICAL_ORIGIN_ENV,
-    CLOUD_RUN_SERVICE_ENV,
+    CF_ACCESS_ALLOWED_DOMAINS_ENV,
+    CF_ACCESS_AUDIENCE_ENV,
+    CF_ACCESS_SERVICE_TOKENS_ENV,
+    CF_ACCESS_TEAM_DOMAIN_ENV,
     DATA_ROOT_ENV,
-    IAP_AUDIENCE_ENV,
     MARINA_SURFACE_ENV,
     MCP_PATH,
     MCP_READ_PATH,
+    REQUIRE_REGISTERED_APPS_ENV,
     AgentPanelService,
     MarinaConfig,
     MarinaSurface,
@@ -41,7 +50,8 @@ from marina.server import (
 from marina.sources import discover_apps, load_manifest
 from marina.testing import isolated_database
 from mcp_types import LATEST_PROTOCOL_VERSION
-from rigging.server_auth import ANONYMOUS_ADMIN, identity_scope
+from rigging.auth import CF_ACCESS_JWT_ASSERTION_HEADER
+from rigging.server_auth import ANONYMOUS_ADMIN, CfAccessServiceToken, identity_scope
 from starlette.testclient import TestClient
 
 TASKTROVE_MANIFEST = """
@@ -135,7 +145,7 @@ def config_for(tmp_path: Path, source_database: str) -> MarinaConfig:
     (data_root / "tasktrove").mkdir(parents=True, exist_ok=True)
     database = UrlDatabase(source_database)
     install_preview_sources(tmp_path / "apps", database)
-    return MarinaConfig(data_root=str(data_root), iap_audience=None, database=database)
+    return MarinaConfig(data_root=str(data_root), database=database)
 
 
 @pytest.fixture
@@ -434,7 +444,7 @@ def test_data_file_range_uses_s3_compatible_arguments(client: TestClient, monkey
     assert response.content == b"2345"
 
 
-def test_non_loopback_without_iap_is_denied(tmp_path: Path, source_database: str) -> None:
+def test_non_loopback_without_edge_auth_is_denied(tmp_path: Path, source_database: str) -> None:
     write_app(tmp_path / "apps", "tasktrove")
     app = create_app(config_for(tmp_path, source_database))
     remote = TestClient(app, client=("10.0.0.7", 1234))
@@ -443,15 +453,22 @@ def test_non_loopback_without_iap_is_denied(tmp_path: Path, source_database: str
     assert remote.get("/healthz").status_code == 200
 
 
-def test_public_applet_cloud_run_config_does_not_require_iap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(CLOUD_RUN_SERVICE_ENV, "public-service")
+def test_public_applet_surface_config_does_not_require_cf_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv(DATA_ROOT_ENV, str(tmp_path / "data"))
     monkeypatch.setenv(MARINA_SURFACE_ENV, MarinaSurface.PUBLIC_APPLETS)
-    monkeypatch.delenv(IAP_AUDIENCE_ENV, raising=False)
+    for name in (
+        CF_ACCESS_TEAM_DOMAIN_ENV,
+        CF_ACCESS_AUDIENCE_ENV,
+        CF_ACCESS_ALLOWED_DOMAINS_ENV,
+        CF_ACCESS_SERVICE_TOKENS_ENV,
+    ):
+        monkeypatch.delenv(name, raising=False)
 
     config = MarinaConfig.from_env()
 
-    assert config.iap_audience is None
+    assert config.cf_access is None
     assert config.surface is MarinaSurface.PUBLIC_APPLETS
 
 
@@ -657,3 +674,104 @@ def test_backend_factory_retries_after_transient_failure(tmp_path: Path, source_
         response = client.get("/tasktrove/api/whoami")
         assert response.status_code == 200
         assert response.json() == {"user": "anonymous"}
+
+
+def test_cf_access_auth_grants_admin_to_allowed_humans_and_user_role_to_service_tokens(
+    tmp_path: Path, source_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key()
+    fake_jwks = SimpleNamespace(get_signing_key_from_jwt=lambda _token: SimpleNamespace(key=public_key))
+    team_domain = "openathena.cloudflareaccess.com"
+    audience = "marina-aud-123"
+
+    real_build_policy = build_policy
+    monkeypatch.setattr(
+        "marina.server.build_policy",
+        lambda cf_access=None: real_build_policy(cf_access, cf_jwks_client=fake_jwks),
+    )
+
+    write_app(tmp_path / "apps", "tasktrove")
+    config = replace(
+        config_for(tmp_path, source_database),
+        cf_access=CfAccessConfig(
+            team_domain=team_domain,
+            audience=audience,
+            allowed_domains=frozenset({"openathena.ai"}),
+            service_tokens=parse_cf_access_service_tokens("svc-abc.access=marina-loom"),
+        ),
+    )
+
+    def sign(claims: dict[str, object]) -> str:
+        now = int(time.time())
+        payload = {"iss": f"https://{team_domain}", "aud": [audience], "iat": now, "exp": now + 300, **claims}
+        return jwt.encode(payload, private_key, algorithm="RS256")
+
+    # Non-loopback peer forces edge-assertion verification.
+    with TestClient(create_app(config), client=("198.51.100.10", 44321)) as client:
+        assert client.get("/api/marina/me").status_code == 401
+
+        allowed_user = client.get(
+            "/api/marina/me",
+            headers={CF_ACCESS_JWT_ASSERTION_HEADER: sign({"email": "Alice@OpenAthena.ai"})},
+        )
+        assert allowed_user.status_code == 200
+        assert allowed_user.json() == {"user": "alice@openathena.ai", "role": ADMIN_ROLE}
+
+        disallowed_user = client.get(
+            "/api/marina/me",
+            headers={CF_ACCESS_JWT_ASSERTION_HEADER: sign({"email": "outsider@example.com"})},
+        )
+        assert disallowed_user.status_code == 401
+
+        service_token = client.get(
+            "/api/marina/me",
+            headers={CF_ACCESS_JWT_ASSERTION_HEADER: sign({"common_name": "svc-abc.access"})},
+        )
+        assert service_token.status_code == 200
+        assert service_token.json() == {"user": "marina-loom", "role": USER_ROLE}
+
+        unknown_token = client.get(
+            "/api/marina/me",
+            headers={CF_ACCESS_JWT_ASSERTION_HEADER: sign({"common_name": "other.access"})},
+        )
+        assert unknown_token.status_code == 401
+
+
+def test_config_from_env_parses_cf_access_and_require_registered_apps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in (
+        CF_ACCESS_TEAM_DOMAIN_ENV,
+        CF_ACCESS_AUDIENCE_ENV,
+        CF_ACCESS_ALLOWED_DOMAINS_ENV,
+        CF_ACCESS_SERVICE_TOKENS_ENV,
+        REQUIRE_REGISTERED_APPS_ENV,
+        MARINA_SURFACE_ENV,
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(DATA_ROOT_ENV, "s3://marin-us-east-02a/marin/marina-data")
+    monkeypatch.setenv(CF_ACCESS_TEAM_DOMAIN_ENV, "openathena.cloudflareaccess.com")
+    monkeypatch.setenv(CF_ACCESS_AUDIENCE_ENV, "aud-tag")
+    monkeypatch.setenv(CF_ACCESS_ALLOWED_DOMAINS_ENV, "openathena.ai")
+    monkeypatch.setenv(
+        CF_ACCESS_SERVICE_TOKENS_ENV,
+        json.dumps({"loom.access": {"user_id": "loom-bot"}}),
+    )
+    monkeypatch.setenv(REQUIRE_REGISTERED_APPS_ENV, "true")
+
+    config = MarinaConfig.from_env()
+    assert config.has_edge_auth is True
+    assert config.require_registered_apps is True
+    assert config.cf_access is not None
+    assert config.cf_access.allowed_domains == frozenset({"openathena.ai"})
+    assert config.cf_access.service_tokens == {"loom.access": CfAccessServiceToken(user_id="loom-bot", role=USER_ROLE)}
+
+    assert parse_cf_access_service_tokens("a.access=bot-a, b.access=bot-b") == {
+        "a.access": CfAccessServiceToken(user_id="bot-a", role=USER_ROLE),
+        "b.access": CfAccessServiceToken(user_id="bot-b", role=USER_ROLE),
+    }
+
+    monkeypatch.delenv(CF_ACCESS_AUDIENCE_ENV)
+    with pytest.raises(ValueError, match=CF_ACCESS_AUDIENCE_ENV):
+        MarinaConfig.from_env()

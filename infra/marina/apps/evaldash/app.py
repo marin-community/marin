@@ -41,7 +41,6 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Protocol
 
-import google.auth
 from evalrecords.eval_policy import record_policy_violations
 from evalrecords.eval_stats import (
     DEFAULT_MIN_COVERAGE,
@@ -50,7 +49,8 @@ from evalrecords.eval_stats import (
     SelectionRequest,
 )
 from evalrecords.records import (
-    DEFAULT_SCAN_PREFIXES,
+    CW_RECORDS_PREFIX,
+    LEGACY_CW_RECORDS_PREFIX,
     EvalRunRecord,
     RecordParseFailure,
     RepeatAggregate,
@@ -60,7 +60,6 @@ from evalrecords.records import (
 from evalrecords.repeat_aggregates import normalize_repeat_record
 from evalrecords.rollout_results import score_curated_record
 from fastapi import APIRouter, FastAPI
-from google.auth.transport.requests import AuthorizedSession
 from marina.apps import RegisteredApi, Services, registered_api
 from marina.mcp import OperationRisk, operation_extension
 from pydantic import BaseModel, ConfigDict
@@ -84,6 +83,7 @@ from .catalog import (
     RunRow,
 )
 from .db_migrations import apply_migrations
+from .k8s_jobs import k8s_api_base_from_env, trigger_k8s_cronjob
 from .metrics import (
     ALL_COHORTS,
     RUN_FACETS,
@@ -137,15 +137,17 @@ DEFAULT_REVALIDATE_AFTER = 86400.0
 # The review model is cheap and fast by design; override with EVALDASH_REVIEW_MODEL.
 DEFAULT_REVIEW_MODEL = "claude-haiku-4-5-20251001"
 
+DEFAULT_RECORDS_PREFIXES = (CW_RECORDS_PREFIX, LEGACY_CW_RECORDS_PREFIX)
 PREFIXES_ENV = "RECORDS_PREFIXES"
 REPORT_PREFIXES_ENV = "PLAYGROUND_REPORT_PREFIXES"
 STORE_ENV = "EVALDASH_STORE"
 INGEST_INTERVAL_ENV = "EVALDASH_INGEST_INTERVAL"
 REVALIDATE_AFTER_ENV = "EVALDASH_REVALIDATE_AFTER"
 REVIEW_MODEL_ENV = "EVALDASH_REVIEW_MODEL"
-INGEST_JOB_ENV = "EVALDASH_INGEST_JOB"
-CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
-CLOUD_RUN_JOB_PATTERN = re.compile(r"^projects/[a-z][a-z0-9-]+/locations/[a-z0-9-]+/jobs/[a-z][a-z0-9-]+$")
+K8S_CRONJOB_ENV = "EVALDASH_K8S_CRONJOB"
+K8S_NAMESPACE_ENV = "EVALDASH_K8S_NAMESPACE"
+K8S_DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+K8S_CRONJOB_PATTERN = re.compile(rf"^(?:{K8S_DNS_LABEL}/)?{K8S_DNS_LABEL}$")
 
 
 class PanelCellResponse(BaseModel):
@@ -309,19 +311,24 @@ class EvaldashConfig:
     ingest_interval: float
     revalidate_after: float
     review_model: str
-    ingest_job: str | None
+    k8s_cronjob: str | None = None
+    k8s_api_base: str | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> EvaldashConfig:
         """Resolve the configuration, failing on an unknown store rather than guessing one."""
-        raw_prefixes = environ.get(PREFIXES_ENV) or ",".join(DEFAULT_SCAN_PREFIXES)
+        raw_prefixes = environ.get(PREFIXES_ENV) or ",".join(DEFAULT_RECORDS_PREFIXES)
         raw_report_prefixes = environ.get(REPORT_PREFIXES_ENV, ",".join(playground_reports.DEFAULT_REPORT_PREFIXES))
         store = environ.get(STORE_ENV, StoreMode.POSTGRES).strip().lower()
         if store not in tuple(StoreMode):
             raise ValueError(f"unknown {STORE_ENV}={store!r}; expected one of {[mode.value for mode in StoreMode]}")
-        ingest_job = environ.get(INGEST_JOB_ENV)
-        if ingest_job is not None and not CLOUD_RUN_JOB_PATTERN.fullmatch(ingest_job):
-            raise ValueError(f"invalid {INGEST_JOB_ENV}={ingest_job!r}")
+        k8s_cronjob = (environ.get(K8S_CRONJOB_ENV) or "").strip() or None
+        if k8s_cronjob is not None and not K8S_CRONJOB_PATTERN.fullmatch(k8s_cronjob):
+            raise ValueError(f"invalid {K8S_CRONJOB_ENV}={k8s_cronjob!r}")
+        if k8s_cronjob is not None and "/" not in k8s_cronjob:
+            k8s_namespace = (environ.get(K8S_NAMESPACE_ENV) or "").strip()
+            if k8s_namespace:
+                k8s_cronjob = f"{k8s_namespace}/{k8s_cronjob}"
         mode = StoreMode(store)
         if mode is StoreMode.POSTGRES and INGEST_INTERVAL_ENV in environ:
             raise ValueError(f"{INGEST_INTERVAL_ENV} is only supported with {StoreMode.LOCAL.value!r} storage")
@@ -332,21 +339,9 @@ class EvaldashConfig:
             ingest_interval=float(environ.get(INGEST_INTERVAL_ENV, DEFAULT_INGEST_INTERVAL)),
             revalidate_after=float(environ.get(REVALIDATE_AFTER_ENV, DEFAULT_REVALIDATE_AFTER)),
             review_model=environ.get(REVIEW_MODEL_ENV, DEFAULT_REVIEW_MODEL),
-            ingest_job=ingest_job,
+            k8s_cronjob=k8s_cronjob,
+            k8s_api_base=k8s_api_base_from_env(environ),
         )
-
-
-def trigger_cloud_run_job(job: str) -> str:
-    """Start one Cloud Run job execution and return the long-running operation name."""
-    credentials, _project = google.auth.default(scopes=(CLOUD_PLATFORM_SCOPE,))
-    with AuthorizedSession(credentials) as session:
-        response = session.post(f"https://run.googleapis.com/v2/{job}:run", timeout=30)
-        response.raise_for_status()
-        operation = response.json()
-    name = operation.get("name")
-    if not isinstance(name, str) or not name:
-        raise ValueError("Cloud Run returned an operation without a name")
-    return name
 
 
 # --------------------------------------------------------------------------------------
@@ -1492,8 +1487,12 @@ def create_api(services: Services) -> RegisteredApi:
         from .cluster import ClusterGateway  # noqa: PLC0415
 
         configure_coreweave_s3()
-        gateway = ClusterGateway()
-    trigger_ingest = functools.partial(trigger_cloud_run_job, config.ingest_job) if config.ingest_job else None
+        gateway = ClusterGateway.from_env()
+    trigger_ingest = (
+        functools.partial(trigger_k8s_cronjob, config.k8s_cronjob, api_base=config.k8s_api_base)
+        if config.k8s_cronjob
+        else None
+    )
     return build_api(create_store(services, config), gateway, config, trigger_ingest)
 
 

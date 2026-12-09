@@ -1,0 +1,1019 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# CoreWeave cw-us-east-02a deployment for Marina (namespace: marina).
+# Namespace, NetworkPolicies, CNPG Postgres cluster, and Cloudflare Access apps
+# live in infra/control-plane/ and infra/postgres/.
+#
+# Expects cert-manager ClusterIssuer `letsencrypt-dns01-prod`, OpenBao PKI role
+# `pki_pg_client/sign/marina` bound to K8s auth role `cert-manager-pg-marina`,
+# OpenBao KV `secret/shared/internal-ca` (key `ca.crt`), OpenBao roles
+# `marina` / `marina-public-applets` / `marina-hourly`, and Identity OIDC role
+# `cw-marina` to be bootstrapped.
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: marina
+      namespace: marina
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: marina-public-applets
+      namespace: marina
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: marina-hourly
+      namespace: marina
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: cert-manager-pg-client
+      namespace: marina
+    automountServiceAccountToken: false
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: cert-manager-pki-token-request
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+    rules:
+      - apiGroups: [""]
+        resources: ["serviceaccounts/token"]
+        resourceNames: ["cert-manager-pg-client"]
+        verbs: ["create"]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: cert-manager-pki-token-request
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+    subjects:
+      - kind: ServiceAccount
+        name: cert-manager
+        namespace: cert-manager
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: Role
+      name: cert-manager-pki-token-request
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: marina-evaldash-trigger
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+    rules:
+      - apiGroups: ["batch"]
+        resources: ["cronjobs"]
+        resourceNames: ["marina-evaldash"]
+        verbs: ["get"]
+      - apiGroups: ["batch"]
+        resources: ["jobs"]
+        verbs: ["create"]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: marina-evaldash-trigger
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+    subjects:
+      - kind: ServiceAccount
+        name: marina
+        namespace: marina
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: Role
+      name: marina-evaldash-trigger
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultAuth
+    metadata:
+      name: marina-auth
+      namespace: marina
+    spec:
+      vaultConnectionRef: openbao/default
+      method: kubernetes
+      mount: kubernetes
+      kubernetes:
+        role: marina
+        serviceAccount: marina
+        audiences:
+          - vault
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultAuth
+    metadata:
+      name: marina-hourly-auth
+      namespace: marina
+    spec:
+      vaultConnectionRef: openbao/default
+      method: kubernetes
+      mount: kubernetes
+      kubernetes:
+        role: marina-hourly
+        serviceAccount: marina-hourly
+        audiences:
+          - vault
+  - apiVersion: cert-manager.io/v1
+    kind: Issuer
+    metadata:
+      name: openbao-postgres-client
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+    spec:
+      vault:
+        server: http://openbao-active.openbao.svc.cluster.local:8200
+        path: pki_pg_client/sign/marina
+        auth:
+          kubernetes:
+            mountPath: /v1/auth/kubernetes
+            role: cert-manager-pg-marina
+            serviceAccountRef:
+              name: cert-manager-pg-client
+              audiences:
+                - vault
+  - apiVersion: cert-manager.io/v1
+    kind: Certificate
+    metadata:
+      name: marina-postgres-client
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+    spec:
+      secretName: marina-postgres-client
+      issuerRef:
+        name: openbao-postgres-client
+        kind: Issuer
+      commonName: marina
+      duration: 72h
+      renewBefore: 24h
+      privateKey:
+        algorithm: ECDSA
+        size: 256
+      usages:
+        - client auth
+  - apiVersion: cert-manager.io/v1
+    kind: Certificate
+    metadata:
+      name: marina-public-ro-postgres-client
+      namespace: marina
+      labels:
+        app: marina-public-applets
+        marin.oa.dev/plane: control-plane
+    spec:
+      secretName: marina-public-ro-postgres-client
+      issuerRef:
+        name: openbao-postgres-client
+        kind: Issuer
+      commonName: marina_public_ro
+      duration: 72h
+      renewBefore: 24h
+      privateKey:
+        algorithm: ECDSA
+        size: 256
+      usages:
+        - client auth
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: marin-internal-ca
+      namespace: marina
+    spec:
+      vaultAuthRef: marina-auth
+      mount: secret
+      type: kv-v2
+      path: shared/internal-ca
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: marin-internal-ca
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: marina-cf-access
+      namespace: marina
+    spec:
+      vaultAuthRef: marina-auth
+      mount: secret
+      type: kv-v2
+      path: marina/cf-access
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: marina-cf-access
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: marina-iris-cf-access
+      namespace: marina
+    spec:
+      vaultAuthRef: marina-auth
+      mount: secret
+      type: kv-v2
+      path: marina/iris-cf-access
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: marina-iris-cf-access
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: marina-finelog
+      namespace: marina
+    spec:
+      vaultAuthRef: marina-auth
+      mount: secret
+      type: kv-v2
+      path: marina/finelog
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: marina-finelog
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: marina-hourly-secrets
+      namespace: marina
+    spec:
+      vaultAuthRef: marina-hourly-auth
+      mount: secret
+      type: kv-v2
+      path: marina/hourly
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: marina-hourly-secrets
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: marina
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+    spec:
+      replicas: 2
+      selector:
+        matchLabels:
+          app: marina
+      template:
+        metadata:
+          labels:
+            app: marina
+            marin.oa.dev/plane: control-plane
+        spec:
+          serviceAccountName: marina
+          nodeSelector:
+            marin.oa.dev/control-plane: "true"
+          tolerations:
+            - key: marin.oa.dev/control-plane
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+          terminationGracePeriodSeconds: 30
+          initContainers:
+            - name: cw-marina-creds-init
+              # Pin to a verified digest before production cutover.
+              image: ghcr.io/marin-community/marina:latest
+              imagePullPolicy: IfNotPresent
+              command:
+                - marin-cw-creds
+                - --role=cw-marina
+                - --k8s-role=marina
+                - --output-file=/run/cw-creds/.aws-credentials
+              env:
+                - name: BAO_ADDR
+                  value: http://openbao-active.openbao.svc.cluster.local:8200
+              volumeMounts:
+                - name: cw-creds
+                  mountPath: /run/cw-creds
+                - name: openbao-sa-token
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                  readOnly: true
+          containers:
+            - name: cw-marina-creds-refresher
+              # Pin to a verified digest before production cutover.
+              image: ghcr.io/marin-community/marina:latest
+              imagePullPolicy: IfNotPresent
+              command:
+                - marin-cw-creds
+                - --role=cw-marina
+                - --k8s-role=marina
+                - --output-file=/run/cw-creds/.aws-credentials
+                - --refresh-interval=2400
+              env:
+                - name: BAO_ADDR
+                  value: http://openbao-active.openbao.svc.cluster.local:8200
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 200m
+                  memory: 256Mi
+              volumeMounts:
+                - name: cw-creds
+                  mountPath: /run/cw-creds
+                - name: openbao-sa-token
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                  readOnly: true
+            - name: marina
+              # Pin to a verified digest before production cutover.
+              image: ghcr.io/marin-community/marina:latest
+              imagePullPolicy: IfNotPresent
+              command: ["marina", "serve"]
+              ports:
+                - name: http
+                  containerPort: 8080
+                  protocol: TCP
+              env:
+                - name: PORT
+                  value: "8080"
+                - name: MARINA_SURFACE
+                  value: authenticated
+                - name: MARINA_REQUIRE_REGISTERED_APPS
+                  value: "true"
+                - name: MARINA_DATA_ROOT
+                  value: s3://marin-us-east-02a/marin/marina-data
+                - name: MARINA_CANONICAL_ORIGIN
+                  value: https://marina.oa.dev
+                - name: MARINA_APPLET_ORIGIN
+                  value: https://applets.marina.oa.dev
+                - name: MARINA_PUBLIC_APPLET_ORIGIN
+                  value: https://public.applets.marina.oa.dev
+                - name: MARINA_HOST_APPS
+                  value: echo.oa.dev=echo,evaldash.oa.dev=evaldash
+                - name: MARINA_AGENT_ORIGIN
+                  value: https://loom.oa.dev
+                - name: MARINA_CF_ACCESS_TEAM_DOMAIN
+                  value: openathena.cloudflareaccess.com
+                - name: MARINA_CF_ACCESS_ALLOWED_DOMAINS
+                  value: openathena.ai
+                - name: MARINA_CF_ACCESS_AUDIENCE
+                  valueFrom:
+                    secretKeyRef:
+                      name: marina-cf-access
+                      key: MARINA_CF_ACCESS_AUDIENCE
+                - name: MARINA_CF_ACCESS_SERVICE_TOKENS
+                  valueFrom:
+                    secretKeyRef:
+                      name: marina-cf-access
+                      key: MARINA_CF_ACCESS_SERVICE_TOKENS
+                      optional: true
+                - name: MARINA_DATABASE_URL
+                  value: postgresql://marina@marin-postgres-rw.postgres.svc.cluster.local:5432/marina
+                - name: MARINA_DATABASE_SSLROOTCERT
+                  value: /etc/postgres-ca/ca.crt
+                - name: MARINA_DATABASE_SSLCERT
+                  value: /etc/postgres-client/tls.crt
+                - name: MARINA_DATABASE_SSLKEY
+                  value: /etc/postgres-client/tls.key
+                - name: MARINA_FINELOG_URL
+                  value: http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001
+                - name: FINELOG_SIGNING_ISSUER
+                  valueFrom:
+                    secretKeyRef:
+                      name: marina-finelog
+                      key: FINELOG_SIGNING_ISSUER
+                - name: MARINA_IRIS_URL
+                  value: https://iris.oa.dev
+                - name: IRIS_CF_ACCESS_CLIENT_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: marina-iris-cf-access
+                      key: IRIS_CF_ACCESS_CLIENT_ID
+                - name: EVALDASH_K8S_CRONJOB
+                  value: marina/marina-evaldash
+                - name: AWS_SHARED_CREDENTIALS_FILE
+                  value: /run/cw-creds/.aws-credentials
+                - name: CW_S3_ENDPOINT
+                  value: https://cwobject.com
+                - name: AWS_ENDPOINT_URL
+                  value: https://cwobject.com
+                - name: AWS_REGION
+                  value: auto
+                - name: AWS_DEFAULT_REGION
+                  value: auto
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: 4Gi
+                limits:
+                  cpu: "4"
+                  memory: 8Gi
+              readinessProbe:
+                httpGet:
+                  path: /healthz
+                  port: http
+                initialDelaySeconds: 10
+                periodSeconds: 10
+              livenessProbe:
+                httpGet:
+                  path: /healthz
+                  port: http
+                initialDelaySeconds: 30
+                periodSeconds: 20
+              volumeMounts:
+                - name: cw-creds
+                  mountPath: /run/cw-creds
+                  readOnly: true
+                - name: postgres-ca
+                  mountPath: /etc/postgres-ca
+                  readOnly: true
+                - name: postgres-client
+                  mountPath: /etc/postgres-client
+                  readOnly: true
+                - name: rigging-secrets
+                  mountPath: /run/rigging/secrets
+                  readOnly: true
+          volumes:
+            - name: cw-creds
+              emptyDir:
+                medium: Memory
+            - name: postgres-ca
+              secret:
+                secretName: marin-internal-ca
+                items:
+                  - key: ca.crt
+                    path: ca.crt
+            - name: postgres-client
+              secret:
+                secretName: marina-postgres-client
+                defaultMode: 0400
+                items:
+                  - key: tls.crt
+                    path: tls.crt
+                  - key: tls.key
+                    path: tls.key
+            - name: rigging-secrets
+              projected:
+                defaultMode: 0400
+                sources:
+                  - secret:
+                      name: marina-finelog
+                      items:
+                        - key: FINELOG_SIGNING_KEY
+                          path: FINELOG_SIGNING_KEY
+                  - secret:
+                      name: marina-iris-cf-access
+                      items:
+                        - key: IRIS_CF_ACCESS_CLIENT_SECRET
+                          path: IRIS_CF_ACCESS_CLIENT_SECRET
+            - name: openbao-sa-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      audience: vault
+                      expirationSeconds: 3600
+                      path: token
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: marina-public-applets
+      namespace: marina
+      labels:
+        app: marina-public-applets
+        marin.oa.dev/plane: control-plane
+    spec:
+      replicas: 2
+      selector:
+        matchLabels:
+          app: marina-public-applets
+      template:
+        metadata:
+          labels:
+            app: marina-public-applets
+            marin.oa.dev/plane: control-plane
+        spec:
+          serviceAccountName: marina-public-applets
+          automountServiceAccountToken: false
+          nodeSelector:
+            marin.oa.dev/control-plane: "true"
+          tolerations:
+            - key: marin.oa.dev/control-plane
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+          terminationGracePeriodSeconds: 30
+          initContainers:
+            - name: cw-marina-creds-init
+              image: ghcr.io/marin-community/marina:latest
+              imagePullPolicy: IfNotPresent
+              command:
+                - marin-cw-creds
+                - --role=cw-marina
+                - --k8s-role=marina-public-applets
+                - --output-file=/run/cw-creds/.aws-credentials
+              env:
+                - name: BAO_ADDR
+                  value: http://openbao-active.openbao.svc.cluster.local:8200
+              volumeMounts:
+                - name: cw-creds
+                  mountPath: /run/cw-creds
+                - name: openbao-sa-token
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                  readOnly: true
+          containers:
+            - name: cw-marina-creds-refresher
+              image: ghcr.io/marin-community/marina:latest
+              imagePullPolicy: IfNotPresent
+              command:
+                - marin-cw-creds
+                - --role=cw-marina
+                - --k8s-role=marina-public-applets
+                - --output-file=/run/cw-creds/.aws-credentials
+                - --refresh-interval=2400
+              env:
+                - name: BAO_ADDR
+                  value: http://openbao-active.openbao.svc.cluster.local:8200
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 200m
+                  memory: 256Mi
+              volumeMounts:
+                - name: cw-creds
+                  mountPath: /run/cw-creds
+                - name: openbao-sa-token
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                  readOnly: true
+            - name: marina-public-applets
+              image: ghcr.io/marin-community/marina:latest
+              imagePullPolicy: IfNotPresent
+              command: ["marina", "serve"]
+              ports:
+                - name: http
+                  containerPort: 8080
+                  protocol: TCP
+              env:
+                - name: PORT
+                  value: "8080"
+                - name: MARINA_SURFACE
+                  value: public_applets
+                - name: MARINA_REQUIRE_REGISTERED_APPS
+                  value: "false"
+                - name: MARINA_DATA_ROOT
+                  value: s3://marin-us-east-02a/marin/marina-data
+                - name: MARINA_PUBLIC_APPLET_ORIGIN
+                  value: https://public.applets.marina.oa.dev
+                - name: MARINA_DATABASE_URL
+                  value: postgresql://marina_public_ro@marin-postgres-ro.postgres.svc.cluster.local:5432/marina
+                - name: MARINA_DATABASE_SSLROOTCERT
+                  value: /etc/postgres-ca/ca.crt
+                - name: MARINA_DATABASE_SSLCERT
+                  value: /etc/postgres-client/tls.crt
+                - name: MARINA_DATABASE_SSLKEY
+                  value: /etc/postgres-client/tls.key
+                - name: AWS_SHARED_CREDENTIALS_FILE
+                  value: /run/cw-creds/.aws-credentials
+                - name: CW_S3_ENDPOINT
+                  value: https://cwobject.com
+                - name: AWS_ENDPOINT_URL
+                  value: https://cwobject.com
+                - name: AWS_REGION
+                  value: auto
+                - name: AWS_DEFAULT_REGION
+                  value: auto
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 2Gi
+                limits:
+                  cpu: "2"
+                  memory: 4Gi
+              readinessProbe:
+                httpGet:
+                  path: /healthz
+                  port: http
+                initialDelaySeconds: 10
+                periodSeconds: 10
+              livenessProbe:
+                httpGet:
+                  path: /healthz
+                  port: http
+                initialDelaySeconds: 30
+                periodSeconds: 20
+              volumeMounts:
+                - name: cw-creds
+                  mountPath: /run/cw-creds
+                  readOnly: true
+                - name: postgres-ca
+                  mountPath: /etc/postgres-ca
+                  readOnly: true
+                - name: postgres-client
+                  mountPath: /etc/postgres-client
+                  readOnly: true
+          volumes:
+            - name: cw-creds
+              emptyDir:
+                medium: Memory
+            - name: postgres-ca
+              secret:
+                secretName: marin-internal-ca
+                items:
+                  - key: ca.crt
+                    path: ca.crt
+            - name: postgres-client
+              secret:
+                secretName: marina-public-ro-postgres-client
+                defaultMode: 0400
+                items:
+                  - key: tls.crt
+                    path: tls.crt
+                  - key: tls.key
+                    path: tls.key
+            - name: openbao-sa-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      audience: vault
+                      expirationSeconds: 3600
+                      path: token
+  - apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: marina-hourly
+      namespace: marina
+      labels:
+        app: marina-hourly
+        marin.oa.dev/plane: control-plane
+    spec:
+      schedule: "0 * * * *"
+      concurrencyPolicy: Forbid
+      successfulJobsHistoryLimit: 3
+      failedJobsHistoryLimit: 3
+      jobTemplate:
+        spec:
+          backoffLimit: 0
+          activeDeadlineSeconds: 7500
+          template:
+            metadata:
+              labels:
+                app: marina-hourly
+                marin.oa.dev/plane: control-plane
+            spec:
+              serviceAccountName: marina-hourly
+              automountServiceAccountToken: false
+              restartPolicy: Never
+              nodeSelector:
+                marin.oa.dev/control-plane: "true"
+              tolerations:
+                - key: marin.oa.dev/control-plane
+                  operator: Equal
+                  value: "true"
+                  effect: NoSchedule
+              containers:
+                - name: marina-hourly
+                  image: ghcr.io/marin-community/marina:latest
+                  imagePullPolicy: IfNotPresent
+                  command: ["marina", "run", "hourly"]
+                  env:
+                    - name: MARINA_DATABASE_URL
+                      value: postgresql://marina@marin-postgres-rw.postgres.svc.cluster.local:5432/marina
+                    - name: MARINA_DATABASE_SSLROOTCERT
+                      value: /etc/postgres-ca/ca.crt
+                    - name: MARINA_DATABASE_SSLCERT
+                      value: /etc/postgres-client/tls.crt
+                    - name: MARINA_DATABASE_SSLKEY
+                      value: /etc/postgres-client/tls.key
+                    - name: MARINA_FINELOG_URL
+                      value: http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001
+                    - name: FINELOG_SIGNING_ISSUER
+                      valueFrom:
+                        secretKeyRef:
+                          name: marina-finelog
+                          key: FINELOG_SIGNING_ISSUER
+                  resources:
+                    requests:
+                      cpu: "2"
+                      memory: 4Gi
+                    limits:
+                      cpu: "4"
+                      memory: 4Gi
+                  volumeMounts:
+                    - name: postgres-ca
+                      mountPath: /etc/postgres-ca
+                      readOnly: true
+                    - name: postgres-client
+                      mountPath: /etc/postgres-client
+                      readOnly: true
+                    - name: rigging-secrets
+                      mountPath: /run/rigging/secrets
+                      readOnly: true
+              volumes:
+                - name: postgres-ca
+                  secret:
+                    secretName: marin-internal-ca
+                    items:
+                      - key: ca.crt
+                        path: ca.crt
+                - name: postgres-client
+                  secret:
+                    secretName: marina-postgres-client
+                    defaultMode: 0400
+                    items:
+                      - key: tls.crt
+                        path: tls.crt
+                      - key: tls.key
+                        path: tls.key
+                - name: rigging-secrets
+                  projected:
+                    defaultMode: 0400
+                    sources:
+                      - secret:
+                          name: marina-hourly-secrets
+                          items:
+                            - key: MARINMIRROR_TOKEN
+                              path: MARINMIRROR_TOKEN
+                      - secret:
+                          name: marina-finelog
+                          items:
+                            - key: FINELOG_SIGNING_KEY
+                              path: FINELOG_SIGNING_KEY
+  - apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: marina-evaldash
+      namespace: marina
+      labels:
+        app: marina-evaldash
+        marin.oa.dev/plane: control-plane
+    spec:
+      schedule: "*/10 * * * *"
+      concurrencyPolicy: Forbid
+      successfulJobsHistoryLimit: 3
+      failedJobsHistoryLimit: 3
+      jobTemplate:
+        spec:
+          backoffLimit: 0
+          activeDeadlineSeconds: 2100
+          template:
+            metadata:
+              labels:
+                app: marina-evaldash
+                marin.oa.dev/plane: control-plane
+            spec:
+              serviceAccountName: marina
+              automountServiceAccountToken: false
+              restartPolicy: Never
+              nodeSelector:
+                marin.oa.dev/control-plane: "true"
+              tolerations:
+                - key: marin.oa.dev/control-plane
+                  operator: Equal
+                  value: "true"
+                  effect: NoSchedule
+              initContainers:
+                - name: cw-marina-creds-init
+                  image: ghcr.io/marin-community/marina:latest
+                  imagePullPolicy: IfNotPresent
+                  command:
+                    - marin-cw-creds
+                    - --role=cw-marina
+                    - --k8s-role=marina
+                    - --output-file=/run/cw-creds/.aws-credentials
+                  env:
+                    - name: BAO_ADDR
+                      value: http://openbao-active.openbao.svc.cluster.local:8200
+                  volumeMounts:
+                    - name: cw-creds
+                      mountPath: /run/cw-creds
+                    - name: openbao-sa-token
+                      mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                      readOnly: true
+              containers:
+                - name: marina-evaldash
+                  image: ghcr.io/marin-community/marina:latest
+                  imagePullPolicy: IfNotPresent
+                  command: ["marina", "run", "evaldash"]
+                  env:
+                    - name: MARINA_DATABASE_URL
+                      value: postgresql://marina@marin-postgres-rw.postgres.svc.cluster.local:5432/marina
+                    - name: MARINA_DATABASE_SSLROOTCERT
+                      value: /etc/postgres-ca/ca.crt
+                    - name: MARINA_DATABASE_SSLCERT
+                      value: /etc/postgres-client/tls.crt
+                    - name: MARINA_DATABASE_SSLKEY
+                      value: /etc/postgres-client/tls.key
+                    - name: AWS_SHARED_CREDENTIALS_FILE
+                      value: /run/cw-creds/.aws-credentials
+                    - name: CW_S3_ENDPOINT
+                      value: https://cwobject.com
+                    - name: AWS_ENDPOINT_URL
+                      value: https://cwobject.com
+                    - name: AWS_REGION
+                      value: auto
+                    - name: AWS_DEFAULT_REGION
+                      value: auto
+                  resources:
+                    requests:
+                      cpu: "2"
+                      memory: 8Gi
+                    limits:
+                      cpu: "4"
+                      memory: 16Gi
+                  volumeMounts:
+                    - name: cw-creds
+                      mountPath: /run/cw-creds
+                      readOnly: true
+                    - name: postgres-ca
+                      mountPath: /etc/postgres-ca
+                      readOnly: true
+                    - name: postgres-client
+                      mountPath: /etc/postgres-client
+                      readOnly: true
+              volumes:
+                - name: cw-creds
+                  emptyDir:
+                    medium: Memory
+                - name: postgres-ca
+                  secret:
+                    secretName: marin-internal-ca
+                    items:
+                      - key: ca.crt
+                        path: ca.crt
+                - name: postgres-client
+                  secret:
+                    secretName: marina-postgres-client
+                    defaultMode: 0400
+                    items:
+                      - key: tls.crt
+                        path: tls.crt
+                      - key: tls.key
+                        path: tls.key
+                - name: openbao-sa-token
+                  projected:
+                    sources:
+                      - serviceAccountToken:
+                          audience: vault
+                          expirationSeconds: 3600
+                          path: token
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: marina
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+    spec:
+      type: ClusterIP
+      selector:
+        app: marina
+      ports:
+        - name: http
+          port: 8080
+          targetPort: http
+          protocol: TCP
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: marina-public-applets
+      namespace: marina
+      labels:
+        app: marina-public-applets
+        marin.oa.dev/plane: control-plane
+    spec:
+      type: ClusterIP
+      selector:
+        app: marina-public-applets
+      ports:
+        - name: http
+          port: 8080
+          targetPort: http
+          protocol: TCP
+  - apiVersion: traefik.io/v1alpha1
+    kind: Middleware
+    metadata:
+      name: marina-cloudflare-only
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+    spec:
+      ipAllowList:
+        sourceRange:
+          - 173.245.48.0/20
+          - 103.21.244.0/22
+          - 103.22.200.0/22
+          - 103.31.4.0/22
+          - 141.101.64.0/18
+          - 108.162.192.0/18
+          - 190.93.240.0/20
+          - 188.114.96.0/20
+          - 197.234.240.0/22
+          - 198.41.128.0/17
+          - 162.158.0.0/15
+          - 104.16.0.0/13
+          - 104.24.0.0/14
+          - 172.64.0.0/13
+          - 131.0.72.0/22
+          - 2400:cb00::/32
+          - 2606:4700::/32
+          - 2803:f800::/32
+          - 2405:b500::/32
+          - 2405:8100::/32
+          - 2a06:98c0::/29
+          - 2c0f:f248::/32
+  - apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: marina-auth
+      namespace: marina
+      labels:
+        app: marina
+        marin.oa.dev/plane: control-plane
+      annotations:
+        cert-manager.io/cluster-issuer: letsencrypt-dns01-prod
+        traefik.ingress.kubernetes.io/router.middlewares: marina-marina-cloudflare-only@kubernetescrd
+    spec:
+      ingressClassName: traefik
+      tls:
+        - hosts:
+            - marina.oa.dev
+            - applets.marina.oa.dev
+            - echo.oa.dev
+            - evaldash.oa.dev
+          secretName: marina-auth-tls
+      rules:
+        - host: marina.oa.dev
+          http:
+            paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: marina
+                    port:
+                      number: 8080
+        - host: applets.marina.oa.dev
+          http:
+            paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: marina
+                    port:
+                      number: 8080
+        - host: echo.oa.dev
+          http:
+            paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: marina
+                    port:
+                      number: 8080
+        - host: evaldash.oa.dev
+          http:
+            paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: marina
+                    port:
+                      number: 8080
+  - apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: marina-public
+      namespace: marina
+      labels:
+        app: marina-public-applets
+        marin.oa.dev/plane: control-plane
+      annotations:
+        cert-manager.io/cluster-issuer: letsencrypt-dns01-prod
+    spec:
+      ingressClassName: traefik
+      tls:
+        - hosts:
+            - public.applets.marina.oa.dev
+          secretName: marina-public-tls
+      rules:
+        - host: public.applets.marina.oa.dev
+          http:
+            paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: marina-public-applets
+                    port:
+                      number: 8080
