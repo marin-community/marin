@@ -49,7 +49,7 @@ class DnsCutoverRecordSpec:
 
 
 CONTROL_PLANE_DNS_RECORDS: tuple[DnsCutoverRecordSpec, ...] = (
-    DnsCutoverRecordSpec("openbao", OPENBAO_PUBLIC_HOST, proxied=True),
+    DnsCutoverRecordSpec("openbao", OPENBAO_PUBLIC_HOST, proxied=False),
     DnsCutoverRecordSpec("openbao-api", OPENBAO_API_PUBLIC_HOST, proxied=False),
     DnsCutoverRecordSpec("iris", IRIS_PUBLIC_HOST, proxied=True),
     DnsCutoverRecordSpec("finelog", FINELOG_PUBLIC_HOST, proxied=False),

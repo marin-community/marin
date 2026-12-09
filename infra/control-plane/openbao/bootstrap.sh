@@ -163,9 +163,10 @@ enable_auth_method "oidc" "oidc"
 if [[ -n "${OIDC_DISCOVERY_URL:-}" && -n "${OIDC_CLIENT_ID:-}" && -n "${OIDC_CLIENT_SECRET:-}" ]]; then
   bao write auth/oidc/config \
     oidc_discovery_url="${OIDC_DISCOVERY_URL}" \
+    bound_issuer="${OIDC_DISCOVERY_URL}" \
     oidc_client_id="${OIDC_CLIENT_ID}" \
     oidc_client_secret="${OIDC_CLIENT_SECRET}" \
-    default_role="operator"
+    default_role="human-s3"
   echo "  [configured] auth/oidc/config"
 else
   echo "  [skipped] auth/oidc/config (set OIDC_DISCOVERY_URL, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET to configure)"

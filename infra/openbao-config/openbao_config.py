@@ -47,8 +47,9 @@ IRIS_TASK_TOKEN_ROLE = "iris-task"
 # restricted teams should use dedicated per-team token roles (`iris-task-<team>`).
 IRIS_TASK_ALLOWED_POLICIES: tuple[str, ...] = ("default", TASK_TEAM_RESEARCH_POLICY)
 IRIS_TASK_DISALLOWED_POLICIES: tuple[str, ...] = (OPERATOR_ADMIN_POLICY, USER_SELF_POLICY)
-IRIS_TASK_TOKEN_TTL = 86400
+IRIS_TASK_TOKEN_PERIOD = 86400
 IRIS_TASK_TOKEN_EXPLICIT_MAX_TTL = 604800
+IRIS_TASK_TOKEN_TYPE = "service"
 BOUND_CLAIMS_TYPE_STRING = "string"
 BOUND_CLAIMS_TYPE_GLOB = "glob"
 DEFAULT_HUMAN_EMAIL_DOMAIN = "openathena.ai"
@@ -268,6 +269,7 @@ def build_pg_client_pki_role_args(spec: PgClientPkiRoleSpec) -> vault.pkisecret.
         allow_bare_domains=True,
         allow_subdomains=False,
         allow_glob_domains=False,
+        allow_wildcard_certificates=False,
         allow_ip_sans=False,
         allow_localhost=False,
         enforce_hostnames=False,
@@ -372,15 +374,16 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
         return created
 
     def _create_token_roles(self) -> dict[str, vault.tokenauth.AuthBackendRole]:
-        """Create token auth roles enforcing strict policy and TTL ceilings for Iris tasks."""
+        """Create token auth roles enforcing strict policy, type, and TTL ceilings for Iris tasks."""
         iris_task_role = vault.tokenauth.AuthBackendRole(
             f"token-role-{IRIS_TASK_TOKEN_ROLE}",
             role_name=IRIS_TASK_TOKEN_ROLE,
             orphan=True,
             renewable=True,
+            token_type=IRIS_TASK_TOKEN_TYPE,
             allowed_policies=list(IRIS_TASK_ALLOWED_POLICIES),
             disallowed_policies=list(IRIS_TASK_DISALLOWED_POLICIES),
-            token_ttl=IRIS_TASK_TOKEN_TTL,
+            token_period=IRIS_TASK_TOKEN_PERIOD,
             token_explicit_max_ttl=IRIS_TASK_TOKEN_EXPLICIT_MAX_TTL,
             opts=self._child_opts(depends_on=[self.policies[TASK_TEAM_RESEARCH_POLICY]]),
         )
@@ -528,7 +531,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             algorithm="RS256",
             rotation_period=CW_OIDC_ROTATION_SECONDS,
             verification_ttl=CW_OIDC_ROTATION_SECONDS,
-            allowed_client_ids=["*"],
+            allowed_client_ids=[spec.client_id for spec in CW_OIDC_ROLES],
             opts=self._child_opts(depends_on=[identity_oidc]),
         )
         roles: dict[str, vault.identity.OidcRole] = {}

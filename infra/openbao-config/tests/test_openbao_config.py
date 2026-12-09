@@ -12,6 +12,7 @@ import pulumi_vault as vault
 import pytest
 import yaml
 from openbao_config import (  # pyrefly: ignore[missing-import]
+    CW_OIDC_ROLES,
     OPENBAO_PUBLIC_URL,
     POLICIES_DIR,
     OpenBaoConfigStack,
@@ -183,6 +184,7 @@ def test_openbao_config_stack_enforces_hardened_pki_client_roles() -> pulumi.Out
             assert pki_role.inputs["clientFlag"] is True
             assert pki_role.inputs["allowIpSans"] is False
             assert pki_role.inputs["allowLocalhost"] is False
+            assert pki_role.inputs["allowWildcardCertificates"] is False
             assert pki_role.inputs["noStore"] is True
             assert int(pki_role.inputs["maxTtl"]) <= 604800
 
@@ -207,12 +209,18 @@ def test_openbao_config_iris_task_token_role_blocks_ops_delegation() -> pulumi.O
         role = token_roles["iris-task"]
         assert role["orphan"] is True
         assert role["renewable"] is True
+        assert role["tokenType"] == "service"
+        assert role["tokenPeriod"] == 86400
         assert role["tokenExplicitMaxTtl"] == 604800
         assert "operator-admin" in role["disallowedPolicies"]
         assert "user-self" in role["disallowedPolicies"]
 
         assert not role.get("allowedPoliciesGlobs"), "iris-task role must enumerate allowed policies without globs"
         assert set(role.get("allowedPolicies", [])) == {"default", "task-team-research"}
+
+        oidc_keys = {r.inputs["name"]: r.inputs for r in mocks.resources if r.typ == "vault:identity/oidcKey:OidcKey"}
+        assert set(oidc_keys["coreweave"]["allowedClientIds"]) == {spec.client_id for spec in CW_OIDC_ROLES}
+        assert "*" not in oidc_keys["coreweave"]["allowedClientIds"]
 
         policies = {
             r.inputs["name"]: r.inputs["policy"] for r in mocks.resources if r.typ == "vault:index/policy:Policy"
@@ -223,6 +231,7 @@ def test_openbao_config_iris_task_token_role_blocks_ops_delegation() -> pulumi.O
 
     return pulumi.Output.all(
         stack.policies["user-self"].id,
+        stack.cw_oidc_key.id,
         *(_r.id for _r in stack.token_roles.values()),
     ).apply(_assert_iris_task_isolation)
 
