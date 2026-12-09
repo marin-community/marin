@@ -10,13 +10,16 @@ from types import MappingProxyType
 
 import msgspec
 import pyarrow as pa
+import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from openai_harmony import Message
+from rigging.filesystem.factory import open_url
 from rigging.filesystem.storage_path import prefix_join
 from zephyr import counters
 from zephyr.context import ZephyrContext
-from zephyr.dataset import Dataset
+from zephyr.dataset import Dataset, ShardInfo
 from zephyr.readers import open_file
+from zephyr.worker_context import zephyr_worker_ctx
 
 from marin.datakit.chat_normalize import (
     CHAT_SCHEMA,
@@ -58,6 +61,8 @@ _PARTITION_REPAIR_VERSIONS = MappingProxyType(
 )
 _SWE_V2_FAMILY = "swe_v2"
 _SWE_V2_AGENTLESS_PARTITION = "agentless"
+_UUID_FIELD = "uuid"
+_EXCLUDED_UUIDS_KEY = "excluded_uuids"
 # The source response uses separate reasoning_content, so this wire-format request conflicts with Marin's template.
 _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
     "\n\nOutput format requirement: Please put your reasoning tokens in a separate code block, starting with <think> "
@@ -447,7 +452,31 @@ def download_nemotron_sft_v3_step(family: str) -> StepSpec:
     )
 
 
-def _transform_chat(input_path: str, output_path: str, *, family: str, partition_name: str) -> None:
+def load_excluded_uuids(exclusion_path: str, exclusion_file: str) -> frozenset[str]:
+    """Load the `uuid` column of a parquet row list under a downloaded exclusion artifact."""
+    with open_url(prefix_join(exclusion_path, exclusion_file), "rb") as source:
+        return frozenset(pq.read_table(source, columns=[_UUID_FIELD]).column(_UUID_FIELD).to_pylist())
+
+
+def _drop_excluded_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
+    """Drop the rows whose uuid is in the excluded set held in Zephyr shared data."""
+    excluded_uuids: frozenset[str] = zephyr_worker_ctx().get_shared(_EXCLUDED_UUIDS_KEY)
+    for row in rows:
+        if row[_UUID_FIELD] in excluded_uuids:
+            counters.pipeline.update_counter("nemotron_sft_v3/excluded_uuid", 1)
+            continue
+        yield row
+
+
+def transform_chat(
+    input_path: str,
+    output_path: str,
+    *,
+    family: str,
+    partition_name: str,
+    excluded_uuids: frozenset[str] = frozenset(),
+) -> None:
+    """Convert one pinned partition to chat documents, dropping rows whose `uuid` is in `excluded_uuids`."""
     _, _, partitions = NEMOTRON_SFT_V3_REPOSITORIES[family]
     file_glob = partitions[partition_name]
     files = Dataset.from_files(prefix_join(input_path, file_glob))
@@ -458,6 +487,12 @@ def _transform_chat(input_path: str, output_path: str, *, family: str, partition
     else:
         rows = files.load_jsonl()
 
+    context = ZephyrContext(
+        name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
+    )
+    if excluded_uuids:
+        context.put(_EXCLUDED_UUIDS_KEY, excluded_uuids)
+        rows = rows.map_shard(_drop_excluded_rows)
     pipeline = rows.flat_map(
         lambda row: row_to_chat_doc(row, family=family, partition_name=partition_name)
     ).write_parquet(
@@ -465,9 +500,7 @@ def _transform_chat(input_path: str, output_path: str, *, family: str, partition
         schema=SOURCE_CHAT_SCHEMA,
         skip_existing=True,
     )
-    ZephyrContext(
-        name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
-    ).execute(pipeline)
+    context.execute(pipeline)
 
 
 def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str) -> StepSpec:
@@ -477,7 +510,7 @@ def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str
     return StepSpec(
         name=f"processed-chat/nemotron_sft_v3/{family}/{partition_name}",
         deps=[download],
-        fn=lambda output_path: _transform_chat(
+        fn=lambda output_path: transform_chat(
             download.output_path, output_path, family=family, partition_name=partition_name
         ),
         hash_attrs=hash_attrs,
