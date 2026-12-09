@@ -101,6 +101,7 @@ from experiments.post_training.rl_measurements import (
 )
 from experiments.post_training.task_curation.selection import FULL_VALIDATION_FILENAME
 from experiments.post_training.task_sets import task_set_ref
+from experiments.post_training.task_sets.lock import check_task_set_definition
 
 _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60
@@ -1182,6 +1183,8 @@ def command(
             task_set, separator, _ = tasks_name.partition("@")
             try:
                 locked = tasks_name if separator else task_set_ref(task_set)
+                if not separator:
+                    check_task_set_definition(task_set)
             except (FileNotFoundError, ValueError) as error:
                 raise click.BadParameter(f"{tasks_name}: {error}", param_hint="--tasks") from error
             if not separator:
