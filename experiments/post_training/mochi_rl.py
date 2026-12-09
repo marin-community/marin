@@ -19,6 +19,7 @@ from experiments.post_training.mochi_assets import (
     MOCHI_TOKENIZER_REVISION,
     MOCHI_TOKENIZER_URI,
 )
+from experiments.post_training.mochi_combined_105_115 import MOCHI_COMBINED_CONTROL
 from experiments.post_training.rl_agentic_recipe import agentic_limits, agentic_preset
 from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
@@ -275,6 +276,21 @@ _AGENTIC_UPDATES = 30
 _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", limits=_AGENTIC_LIMITS).with_updates(
     _AGENTIC_UPDATES
 )
+_TRAIN_LONG_AGENTIC_3RACK = replace(
+    MOCHI_COMBINED_CONTROL,
+    name="train-long-agentic-3rack",
+    recipe=replace(
+        MOCHI_COMBINED_CONTROL.recipe,
+        layout=replace(
+            MOCHI_COMBINED_CONTROL.recipe.layout,
+            coordinator_timeout_hours=ONE_RACK.coordinator_timeout_hours,
+            job_timeout_seconds=ONE_RACK.job_timeout_seconds,
+        ),
+    ),
+    checkpoints="latest",
+    checkpoint_every=10,
+    export="latest",
+)
 
 MOCHI = ModelPresets(
     model="mochi",
@@ -286,9 +302,7 @@ MOCHI = ModelPresets(
         _TRAIN_LONG_3RACK,
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
-        agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(
-            _AGENTIC_UPDATES
-        ),
+        _TRAIN_LONG_AGENTIC_3RACK,
         # 72 * 32 * 8 prompt groups match the RL reference in issue #11337 (comment 7056588184).
         curriculum_preset(
             _TRAIN_LONG_AGENTIC.with_updates(72),

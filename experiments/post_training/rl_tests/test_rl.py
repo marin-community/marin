@@ -23,6 +23,7 @@ from finestore.rl.run_records import (
     read_attempt,
     write_attempt,
 )
+from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_rack_slice_size
 from iris.resources.state import JobState
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply, materialized_config, run
@@ -53,7 +54,12 @@ from experiments.post_training.rl_tests.fixtures import (
     write_published_artifact,
 )
 from experiments.post_training.rl_tests.fixtures import write_json as _json
-from experiments.post_training.skyrl_test_support import read_skyrl_metrics, run_native_test, selection_summary
+from experiments.post_training.skyrl_test_support import (
+    read_skyrl_metrics,
+    run_native_test,
+    selection_summary,
+    write_training_families,
+)
 from experiments.post_training.snowball_sft import OPENTHOUGHTS_32K_4NODE
 from experiments.post_training.task_curation.selection import FULL_VALIDATION_FILENAME, VALIDATION_FILENAME
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
@@ -475,6 +481,34 @@ def test_mochi_three_rack_launch_configures_evaluation_without_model_exports(sel
     callbacks = {row["type"] for row in config["skyrl"]["trainer"]["callbacks"]}
     assert "evaluation" in callbacks
     assert callbacks.isdisjoint({"checkpoint", "best_checkpoint", "hf_model_save"})
+
+
+def test_mochi_three_rack_control_plans_balanced_rack_slices(selection, tmp_path):
+    preset = MOCHI.by_name["train-long-agentic-3rack"]
+    tasks = recipe.selection_artifact("mochi-combined-105-115@2026.12.07.3")
+    root = Path(tasks.path())
+    families = dict.fromkeys(("calibforge", "goedel", "math_tir", "polaris", "reasoning_gym", "swe_rebench"), 80)
+    summary = selection_summary(0)
+    summary["training_rows"] = sum(families.values())
+    summary["training_family_counts"] = families
+    _json(root / "summary.json", summary)
+    write_training_families(StoragePath(str(root)), families)
+
+    (step,) = snowball.build_experiment(preset, table=MOCHI, tasks=tasks).runs
+    path = tmp_path / "mochi-combined.yaml"
+    path.write_text(materialized_config(step, str(tmp_path)).launch_config_yaml)
+
+    (config,) = gate.compose_configs([str(path)], validate_driver=True)
+    allocation = config["iris"]["allocation"]
+    assert config["iris"].get("role_topology") is None
+    assert allocation["num_nodes"] == 48
+    assert gpu_gang_rack_slice_size(allocation["gpus_per_node"], allocation["num_nodes"]) == 16
+    assert config["skyrl"]["trainer"]["placement"]["policy_num_nodes"] == 24
+    assert config["skyrl"]["generator"]["num_inference_engines"] == 6
+    assert config["run"]["export_hf"]
+    callbacks = {callback["type"]: callback for callback in config["skyrl"]["trainer"]["callbacks"]}
+    assert callbacks["checkpoint"]["save_steps"] == 10
+    assert "evaluation" not in callbacks
 
 
 def test_snowball_omits_default_draft_for_an_alternate_initializer(selection, tmp_path):
