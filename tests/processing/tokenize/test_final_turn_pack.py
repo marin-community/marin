@@ -95,7 +95,7 @@ def test_cache_reads_back_through_the_prebuilt_loader(tmp_path):
         rows,
         tokenizer=tokenizer,
         tokenizer_name="fixture",
-        cache_path=str(tmp_path / "train"),
+        output_path=str(tmp_path),
         seq_len=seq_len,
         max_docs=3,
     )

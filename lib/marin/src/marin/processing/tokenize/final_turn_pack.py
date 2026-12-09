@@ -28,13 +28,15 @@ import numpy as np
 from levanter.data.text.datasets import DatasetComponent
 from levanter.data.text.formats import PrebuiltLmDatasetFormat
 from levanter.store.cache import write_levanter_cache
-from pydantic import BaseModel
+from rigging.filesystem.storage_path import prefix_join
 
-from marin.datakit.source_key import DatakitArtifactPath
+from marin.execution.artifact import Artifact
 
 logger = logging.getLogger(__name__)
 
 LOSS_MODE = "final_assistant_only"
+# The Levanter cache directory under an artifact's path.
+CACHE_DIR = "train"
 EOT_TOKEN = "<|eot_id|>"
 EOS_TOKEN = "<|end_of_text|>"
 # The byte-level space token between a row's final <|eot_id|> and its <|end_of_text|>.
@@ -129,10 +131,9 @@ def check_packed_sequence(input_ids: np.ndarray, loss_weights: np.ndarray, *, eo
         raise ValueError("supervised end-of-text targets do not match the document count")
 
 
-class FinalTurnCacheData(BaseModel):
-    """A pre-packed final-turn SFT cache: one Levanter row per training sequence."""
+class FinalTurnCache(Artifact):
+    """A pre-packed final-turn SFT cache under ``path``: one Levanter row per training sequence."""
 
-    cache_path: DatakitArtifactPath
     tokenizer: str
     max_length: int
     packed_sequences: int
@@ -141,6 +142,10 @@ class FinalTurnCacheData(BaseModel):
     supervised_tokens: int
     max_docs_per_sequence: int
     eos_id: int
+
+    @property
+    def cache_path(self) -> str:
+        return prefix_join(self.path, CACHE_DIR)
 
     def as_component(self) -> DatasetComponent:
         """A Levanter mixture component that reads each cache row as one training sequence."""
@@ -157,11 +162,11 @@ def build_final_turn_cache(
     *,
     tokenizer: ChatTokenizer,
     tokenizer_name: str,
-    cache_path: str,
+    output_path: str,
     seq_len: int,
     max_docs: int,
-) -> FinalTurnCacheData:
-    """Render ``rows``, pack them first-fit decreasing, and write the Levanter cache at ``cache_path``."""
+) -> FinalTurnCache:
+    """Render ``rows``, pack them first-fit decreasing, and write the Levanter cache under ``output_path``."""
     documents = [render_final_turn(row, tokenizer) for row in rows]
     if not documents:
         raise ValueError("no rows to pack")
@@ -175,11 +180,12 @@ def build_final_turn_cache(
             yield packed_sequence([documents[k] for k in members], seq_len=seq_len, eos_id=eos_id)
 
     metadata = {"loss": LOSS_MODE, "seq_len": seq_len, "max_docs": max_docs, "eos_id": eos_id}
+    cache_path = prefix_join(output_path, CACHE_DIR)
     written = write_levanter_cache(sequences(), cache_path, metadata=metadata, batch_size=8, max_pending_batches=2)
     if written["count"] != len(bins):
         raise RuntimeError(f"wrote {written['count']} sequences, expected {len(bins)}")
-    data = FinalTurnCacheData(
-        cache_path=cache_path,
+    cache = FinalTurnCache(
+        path=output_path,
         tokenizer=tokenizer_name,
         max_length=seq_len,
         packed_sequences=len(bins),
@@ -189,5 +195,5 @@ def build_final_turn_cache(
         max_docs_per_sequence=max_docs,
         eos_id=eos_id,
     )
-    logger.info("final-turn cache %s", json.dumps(data.model_dump(mode="json")))
-    return data
+    logger.info("final-turn cache %s: %s", output_path, json.dumps(cache.result_payload()))
+    return cache
