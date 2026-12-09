@@ -10,12 +10,19 @@ Hero alert enrollment is a launch naming contract. The last root component is `<
 
 An eligible job alerts when either condition holds:
 
-- Training has started and `progress_time_seconds` is at least 15 minutes old. An explicit training phase or a positive `step` identifies training.
+- Training has started and `progress_time_seconds` is at least 15 minutes old. If there is no
+  positive progress timestamp, the rule uses 15 minutes since the start of the current attempt.
+  An explicit training phase or a positive `step` identifies training.
 - The root job has remained running for at least 45 minutes without entering training. Missing telemetry has the same initialization timeout.
 
 The first case is labeled `training_stalled`; the second is `initializing_stale`. Missing and stale optimizer progress share one label so a delayed sample cannot replace one firing alert instance with another. Finished and progressing jobs emit zero-valued rows, which removes the firing series and resolves its original fingerprint. An idle fleet also emits an explicit zero.
 
-A run whose newest sample of any of these metrics is more than ten minutes old is labeled `telemetry_gone` and emits a zero. Levanter republishes phase every minute, so silence that long is the telemetry path or the process rather than a slow step, and [`TrainingTelemetryGone`](hero-run-health-alerts.md) names it. Deferring keeps one incident to one page. A run that has published nothing at all is still this rule's `initializing_stale` case, which allows the full startup budget.
+A run whose newest sample of these metrics is more than ten minutes old is labeled
+`telemetry_gone` and emits a zero. [`TrainingTelemetryGone`](hero-run-health-alerts.md)
+can page when the last phase was training. If the last phase was initializing, both
+rules stay quiet while that stale phase row is in the 24-hour lookback. Check Iris
+task state and logs for a run stuck in that window.
+[Startup alert coverage](https://github.com/marin-community/marin/issues/12479) tracks this gap.
 
 The bridge derives `hero-20260819` from the root job, then queries the structured `run_id` column with exact equality from `levanter.metrics`. Finelog uses that predicate to prune exact run partitions. With concurrent hero runs the bridge emits one `run_id IN (...)` predicate rather than a broad pattern scan. The newest `phase` row in the trailing day selects one `execution_uid`; the indexed `step` column and `progress_time_seconds` from older task attempts cannot keep the run healthy. Iris derives `execution_uid` from the controller-minted `attempt_uid`, which stays unique if a new controller uses the same numeric task attempt. Progress spans 30 minutes so a sample remains observable after crossing the 15-minute stall threshold.
 

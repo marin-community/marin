@@ -16,6 +16,23 @@
 # is needed now; compiled artifacts (target/) are excluded below.
 !lib/finelog/rust/
 
+# Images are published publicly. Drop hidden files and credential-shaped files
+# from the re-included directories even when they sit in a developer's checkout.
+**/.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.kubeconfig
+**/*.tfstate
+**/*.tfstate.*
+**/id_rsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/*credentials*.json
+**/*service-account*.json
+
 # Exclude build artifacts within included paths.
 lib/finelog/rust/**/target/
 **/__pycache__

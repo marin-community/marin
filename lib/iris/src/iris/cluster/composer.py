@@ -45,6 +45,7 @@ from iris.cluster.platforms.k8s.constants import DEFAULT_TASK_CACHE_DIR
 from iris.cluster.platforms.k8s.coreweave_topology import KueueTopologyBinding
 from iris.cluster.platforms.k8s.service import CloudK8sService
 from iris.cluster.platforms.types import local_queue_name
+from iris.cluster.runtime.sandbox import SANDBOX_IMAGE_WORKDIR_CAPABILITY
 from iris.cluster.types import DEFAULT_BACKEND_ID
 from iris.rpc.proto_display import PRIORITY_BAND_VALUES, priority_band_name
 
@@ -61,6 +62,8 @@ def make_task_backend(
     task_event_table: Table | None = None,
     profile_table: Table | None = None,
     autoscaler: Autoscaler | None = None,
+    local_scheduling_enabled: bool = True,
+    log_server_address: str | None = None,
 ) -> TaskBackend:
     """Create a TaskBackend from cluster configuration.
 
@@ -118,16 +121,21 @@ def make_task_backend(
                 default_image=config.defaults.worker.default_task_image,
                 logship_image=config.controller.image,
                 service_account=kp.service_account or "",
+                sandbox_runtime_class=kp.sandbox_runtime_class,
                 host_network=kp.host_network,
                 cache_dir=kp.cache_dir or DEFAULT_TASK_CACHE_DIR,
                 controller_address=kp.controller_address or None,
+                log_server_address=log_server_address or None,
                 managed_label=managed_label,
                 task_env=dict(config.defaults.task_env),
-                require_coreweave_credentials=config.platform.coreweave is not None,
                 task_outputs=config.task_outputs.model_copy(deep=True) if config.task_outputs is not None else None,
                 local_queue=local_queue,
                 kueue_topologies=topologies or dict(_CW_DEFAULT_TOPOLOGIES),
                 priority_class_names=pod_priority_classes,
+                # Kubernetes enforces ALLOWLIST only through Cilium.
+                egress_allowlist=(
+                    config.defaults.egress_allowlist.model_copy(deep=True) if kp.cilium is not None else None
+                ),
             ),
             node_health=kp.node_health,
             task_event_table=task_event_table,
@@ -138,6 +146,8 @@ def make_task_backend(
             descriptor=descriptor,
             stub_factory=RpcWorkerStubFactory(),
             autoscaler=autoscaler,
+            egress_allowlist_default=config.defaults.egress_allowlist.default,
+            local_scheduling_enabled=local_scheduling_enabled,
         )
     raise ValueError(
         "IrisClusterConfig.provider must be set. Add either:\n"
@@ -176,6 +186,7 @@ def build_base_worker_config(
     worker_config.platform = config.platform.model_copy(deep=True)
     worker_config.storage_prefix = storage_prefix
     worker_config.task_outputs = config.task_outputs.model_copy(deep=True) if config.task_outputs is not None else None
+    worker_config.egress_allow = list(config.defaults.egress_allowlist.allow)
     if auth_token:
         worker_config.auth_token = auth_token
     return worker_config
@@ -211,6 +222,9 @@ def make_backend(
         advertised_attributes={key: frozenset(values) for key, values in backend_attribute_sets(config).items()},
         scale_groups=frozenset(config.scale_groups),
         capabilities=capabilities,
+        task_capabilities=(
+            frozenset({SANDBOX_IMAGE_WORKDIR_CAPABILITY}) if which == "kubernetes_provider" else frozenset()
+        ),
     )
     if which == "kubernetes_provider":
         provider = make_task_backend(
@@ -218,6 +232,7 @@ def make_backend(
             descriptor=descriptor,
             task_event_table=log_stack.task_event_table,
             profile_table=log_stack.profile_table,
+            log_server_address=log_stack.address or None,
         )
         logger.info("Backend created: %s", type(provider).__name__)
         return provider
@@ -232,6 +247,7 @@ def make_backend(
         )
 
     autoscaler = None
+    local_scheduling_enabled = True
     if dry_run:
         logger.info("Dry-run mode: skipping autoscaler and provider bundle creation")
     else:
@@ -239,28 +255,32 @@ def make_backend(
         workers = bundle.workers
         logger.info("Provider bundle created")
 
-        base_worker_config = None
-        if config.defaults.worker.docker_image:
-            controller_address = config.defaults.worker.controller_address
-            if not controller_address:
-                controller_address = bundle.controller.discover_controller(config.controller)
-            base_worker_config = build_base_worker_config(
-                config,
-                controller_address=controller_address,
-                storage_prefix=remote_state_dir,
-                auth_token=auth.worker_token or "",
-            )
+        if workers is None:
+            local_scheduling_enabled = False
+            logger.info("Platform provides no worker infra; skipping autoscaler creation")
+        else:
+            base_worker_config = None
+            if config.defaults.worker.docker_image:
+                controller_address = config.defaults.worker.controller_address
+                if not controller_address:
+                    controller_address = bundle.controller.discover_controller(config.controller)
+                base_worker_config = build_base_worker_config(
+                    config,
+                    controller_address=controller_address,
+                    storage_prefix=remote_state_dir,
+                    auth_token=auth.worker_token or "",
+                )
 
-        autoscaler = create_autoscaler(
-            platform=workers,
-            autoscaler_config=config.defaults.autoscaler,
-            scale_groups=config.scale_groups,
-            label_prefix=config.platform.label_prefix or "iris",
-            base_worker_config=base_worker_config,
-            worker_token_provider=auth.worker_token_provider,
-            provisioning_table=log_stack.provisioning_table,
-        )
-        logger.info("Autoscaler created with %d scale groups", len(autoscaler.groups))
+            autoscaler = create_autoscaler(
+                platform=workers,
+                autoscaler_config=config.defaults.autoscaler,
+                scale_groups=config.scale_groups,
+                label_prefix=config.platform.label_prefix or "iris",
+                base_worker_config=base_worker_config,
+                worker_token_provider=auth.worker_token_provider,
+                provisioning_table=log_stack.provisioning_table,
+            )
+            logger.info("Autoscaler created with %d scale groups", len(autoscaler.groups))
 
     provider = make_task_backend(
         config,
@@ -268,6 +288,7 @@ def make_backend(
         task_event_table=log_stack.task_event_table,
         profile_table=log_stack.profile_table,
         autoscaler=autoscaler,
+        local_scheduling_enabled=local_scheduling_enabled,
     )
     logger.info("Backend created: %s", type(provider).__name__)
     return provider

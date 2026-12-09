@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from omegaconf import OmegaConf
+
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 import yaml
+from skyrl_train.callbacks.base import CallbackHandler, TrainerControl, TrainerState
+from skyrl_train.callbacks.builtin import create_default_callbacks
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(_REPO_ROOT) not in sys.path:
@@ -46,7 +50,7 @@ def math_rl_config_path(tmp_path):
 
 
 def test_math_config_composes_environment_and_caps_into_hydra_config(math_rl_config_path):
-    parsed = parse_rl_config(str(math_rl_config_path))
+    parsed = parse_rl_config(OmegaConf.load(math_rl_config_path))
     exp_args = {"job_name": "math-rl-test", "experiments_dir": "/tmp/exp", "num_nodes": 4}
     cfg = compose_skyrl_config(parsed, exp_args, _HPCStub()).config
     assert cfg.environment.env_class == "aime"
@@ -57,26 +61,8 @@ def test_math_config_composes_environment_and_caps_into_hydra_config(math_rl_con
     assert "model_num_attention_heads" not in cfg
 
 
-def test_launch_without_hub_destination_does_not_publish(math_rl_config_path):
-    parsed = parse_rl_config(str(math_rl_config_path))
-
-    cfg = compose_skyrl_config(
-        parsed,
-        {
-            "job_name": "artifact-only-run",
-            "export_hf_artifact": True,
-            "hf_hub_repo_id": None,
-            "num_nodes": 4,
-        },
-        _HPCStub(),
-    ).config
-
-    assert cfg.trainer.export_hf_artifact is True
-    assert cfg.trainer.get("hf_hub_repo_id") is None
-
-
 def test_iris_derives_durable_training_trajectory_path(math_rl_config_path):
-    parsed = parse_rl_config(str(math_rl_config_path))
+    parsed = parse_rl_config(OmegaConf.load(math_rl_config_path))
     cfg = compose_skyrl_config(
         parsed,
         {"job_name": "retained-run", "experiments_dir": "s3://bucket/iris/", "num_nodes": 4},
@@ -88,36 +74,71 @@ def test_iris_derives_durable_training_trajectory_path(math_rl_config_path):
     )
 
 
-def test_model_source_locator_reaches_trainer_config(math_rl_config_path):
-    parsed = parse_rl_config(str(math_rl_config_path))
-    exp_args = {
-        "job_name": "exportable-run",
-        "model_path": "/tmp/materialized-model",
-        "model_source_uri": "s3://models/policy",
-        "model_source_identity": "policy@abc123",
-        "num_nodes": 4,
-    }
-
-    cfg = compose_skyrl_config(parsed, exp_args, _HPCStub()).config
-    assert cfg.trainer.policy.model.source_uri == "s3://models/policy"
-    assert cfg.trainer.policy.model.source_identity == "policy@abc123"
-
-
-def test_policy_revision_override_reaches_trainer_config(math_rl_config_path):
-    parsed = parse_rl_config(str(math_rl_config_path))
-    revision = "68c46c4b3498877f3ef123c856ecfde50c39f404"
-
+def test_iris_derives_durable_loop_judge_trace_root_when_enabled(math_rl_config_path):
+    source = OmegaConf.load(math_rl_config_path)
+    OmegaConf.update(source, "generator.loop_judge.enabled", True, force_add=True)
+    _add_remote_judge_session(source)
+    parsed = parse_rl_config(source)
+    # The Marin launcher supplies the pod-local /app/experiments as experiments_dir;
+    # the durable root must come from the launch's trace_jobs_root, never that path.
     cfg = compose_skyrl_config(
         parsed,
         {
-            "job_name": "revision-pinned-run",
-            "model_path": "Qwen/Qwen3.5-9B-Base",
-            "model_revision": revision,
+            "job_name": "judged-run",
+            "experiments_dir": "/app/experiments",
+            "trace_jobs_root": "s3://bucket/runs/judged-run/trace_jobs",
             "num_nodes": 4,
         },
         _HPCStub(),
     ).config
-    assert cfg.trainer.policy.model.revision == revision
+    assert cfg.generator.loop_judge.trace_root == "s3://bucket/runs/judged-run/trace_jobs/loop_judge_traces"
+
+
+def _add_remote_judge_session(source) -> None:
+    """Judging needs a judge endpoint configured before the fleet starts."""
+    OmegaConf.update(
+        source,
+        "environment.task_sessions.remote_judge",
+        {"base_url": "https://judge.internal", "api_key_env": "VERIFYIT_JUDGE_API_KEY"},
+        force_add=True,
+    )
+
+
+def test_iris_requires_a_trace_jobs_root_when_judging(math_rl_config_path):
+    source = OmegaConf.load(math_rl_config_path)
+    OmegaConf.update(source, "generator.loop_judge.enabled", True, force_add=True)
+    _add_remote_judge_session(source)
+    parsed = parse_rl_config(source)
+    with pytest.raises(ValueError, match="trace_jobs_root"):
+        compose_skyrl_config(parsed, {"job_name": "judged-run", "experiments_dir": "/app/experiments"}, _HPCStub())
+
+
+def test_iris_requires_a_judge_session_when_judging(math_rl_config_path):
+    """A missing endpoint must fail the launch, not the first judged failure."""
+    source = OmegaConf.load(math_rl_config_path)
+    OmegaConf.update(source, "generator.loop_judge.enabled", True, force_add=True)
+    parsed = parse_rl_config(source)
+    with pytest.raises(ValueError, match="remote_judge"):
+        compose_skyrl_config(
+            parsed,
+            {
+                "job_name": "judged-run",
+                "experiments_dir": "/app/experiments",
+                "trace_jobs_root": "s3://bucket/runs/judged-run/trace_jobs",
+            },
+            _HPCStub(),
+        )
+
+
+def test_iris_leaves_loop_judge_trace_root_unset_when_disabled(math_rl_config_path):
+    parsed = parse_rl_config(OmegaConf.load(math_rl_config_path))
+    cfg = compose_skyrl_config(
+        parsed,
+        {"job_name": "unjudged-run", "experiments_dir": "/app/experiments", "num_nodes": 4},
+        _HPCStub(),
+    ).config
+    assert cfg.generator.loop_judge.enabled is False
+    assert cfg.generator.loop_judge.trace_root == ""
 
 
 def test_parse_rejects_bad_tp_against_declared_heads(tmp_path):
@@ -133,4 +154,23 @@ def test_parse_rejects_bad_tp_against_declared_heads(tmp_path):
         "  inference_engine_tensor_parallel_size: 8\n"
     )
     with pytest.raises(ValueError, match="does not divide"):
-        parse_rl_config(str(bad))
+        parse_rl_config(OmegaConf.load(bad))
+
+
+@pytest.mark.parametrize("export_artifact", [False, True])
+def test_artifact_only_launch_schedules_exports_on_the_requested_steps(math_rl_config_path, export_artifact):
+    cfg = compose_skyrl_config(
+        parse_rl_config(OmegaConf.load(math_rl_config_path)),
+        {"job_name": "artifact-only", "num_nodes": 4, "export_hf_artifact": export_artifact, "hf_hub_repo_id": None},
+        _HPCStub(),
+    ).config
+    cfg.trainer.hf_save_interval = 2
+    cfg.trainer.ckpt_interval = 2
+    handler = CallbackHandler(create_default_callbacks(cfg))
+    exports = []
+    for step in (1, 2, 3):
+        state = TrainerState(global_step=step, epoch=0, total_steps=4, num_steps_per_epoch=4)
+        control = handler.call_event("on_step_end", state, TrainerControl())
+        exports.append(control.should_save_hf_model)
+
+    assert exports == ([False, True, False] if export_artifact else [False, False, False])

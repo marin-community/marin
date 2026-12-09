@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
+from shellbox.context import ShellboxContext
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
@@ -53,7 +54,7 @@ async def test_assistant_prefix_harness_grades_one_continuation_with_actual_mode
     # Exercise serialized TaskSpecs rather than selecting semantics from the final role implicitly.
     task = closure_task()
     task = type(task).model_validate_json(task.model_dump_json())
-    result = await RolloutEngine({}, {"assistant_prefix": AssistantPrefixHarness()}).run_task(
+    result = await RolloutEngine(ShellboxContext(), {"assistant_prefix": AssistantPrefixHarness()}).run_task(
         rollout_spec(task, harness="assistant_prefix"), model
     )
     assert result.grade.reward == 1.0
@@ -74,7 +75,7 @@ async def test_parsed_assistant_prefix_is_an_invalid_attempt_instead_of_a_normal
         message[channel] = [{"id": "call", "type": "function", "function": {"name": "write_result", "arguments": "{}"}}]
     model = ReplayModel([message])
     with pytest.raises(GradedRolloutInterrupted) as caught:
-        await RolloutEngine({}, {"assistant_prefix": AssistantPrefixHarness()}).run_task(
+        await RolloutEngine(ShellboxContext(), {"assistant_prefix": AssistantPrefixHarness()}).run_task(
             rollout_spec(closure_task(), harness="assistant_prefix"), model.complete
         )
     assert caught.value.grade.reward is None
@@ -85,7 +86,7 @@ async def test_assistant_prefix_advertises_final_tool_schemas_without_executing_
     tool = FunctionDefinition(name="write_result", parameters={"type": "object"})
     task = closure_task().model_copy(update={"final_tools": (tool,)})
     model = ReplayModel([{"role": "assistant", "content": "1}"}])
-    result = await RolloutEngine({}, {"assistant_prefix": AssistantPrefixHarness()}).run_task(
+    result = await RolloutEngine(ShellboxContext(), {"assistant_prefix": AssistantPrefixHarness()}).run_task(
         rollout_spec(task, harness="assistant_prefix"), model.complete
     )
     assert result.grade.reward == 1
@@ -105,7 +106,7 @@ async def test_finished_assistant_history_keeps_ordinary_chat_and_tool_harness_s
     assert chat_request(task)["messages"][-1]["role"] == "user"
     assert "extra_body" not in chat_request(task)
     model = ReplayModel([{"role": "assistant", "content": "12"}])
-    result = await RolloutEngine({}, {"shell": ShellHarness(command_timeout=None)}).run_task(
+    result = await RolloutEngine(ShellboxContext(), {"shell": ShellHarness(command_timeout=None)}).run_task(
         rollout_spec(task, harness="shell"), model.complete
     )
     assert result.grade.reward == 1

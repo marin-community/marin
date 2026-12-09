@@ -32,6 +32,7 @@ from iris.cluster.controller.backend import (
     BackendRecoveryRequest,
     BackendRecoveryResult,
     DeviceCapacity,
+    EgressAllowlistMode,
     JobFeasibilityRequest,
     ProviderError,
     ReconcileObservation,
@@ -55,6 +56,7 @@ from iris.cluster.controller.worker_health import (
     WorkerHealthEventKind,
 )
 from iris.cluster.types import WellKnownAttribute, WorkerId
+from iris.preemption import MAX_RPC_TERMINATION_GRACE
 from iris.rpc import controller_pb2, job_pb2, vm_pb2, worker_pb2
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
 from iris.rpc.worker_connect import WorkerServiceClient
@@ -164,6 +166,11 @@ class RpcTaskBackend:
     # composer at construction after it builds the autoscaler from the provider
     # bundle; None for clusters with no scale groups, where capacity calls are no-ops.
     autoscaler: Autoscaler | None = None
+    # Resolve an UNSPECIFIED egress policy to ALLOWLIST (defaults.egress_allowlist.default).
+    egress_allowlist_default: bool = False
+    # False on a pure federation hub with no local worker infra so the router
+    # always delegates unpinned jobs to federated peers instead of queueing locally.
+    local_scheduling_enabled: bool = True
     # One shared scheduler instance reused across cycles; the controller supplies
     # the complete per-tick workspace.
     _scheduler: Scheduler = field(default_factory=Scheduler, init=False, repr=False)
@@ -322,9 +329,17 @@ class RpcTaskBackend:
         )
 
     def validate_job(self, request: controller_pb2.Controller.LaunchJobRequest) -> str | None:
+        if request.termination_grace.milliseconds > MAX_RPC_TERMINATION_GRACE.to_ms():
+            return f"termination_grace above {MAX_RPC_TERMINATION_GRACE.to_seconds():g} seconds requires Kubernetes"
         return None
 
+    def egress_allowlist_mode(self, request: controller_pb2.Controller.LaunchJobRequest) -> EgressAllowlistMode:
+        """Workers enforce ALLOWLIST only on DNS (see ``iris.cluster.worker.egress_dns``)."""
+        return EgressAllowlistMode.DEFAULT if self.egress_allowlist_default else EgressAllowlistMode.OPT_IN
+
     def job_feasibility(self, request: JobFeasibilityRequest) -> str | None:
+        if not self.local_scheduling_enabled:
+            return "No local worker capacity configured on this controller"
         if self.autoscaler is None:
             return None
         return self.autoscaler.job_feasibility(

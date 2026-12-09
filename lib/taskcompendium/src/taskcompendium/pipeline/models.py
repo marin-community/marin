@@ -128,6 +128,7 @@ class Controls:
     golden: Callable[[TaskSpec], ControlSubmission | None] | None = None
     negative: Callable[[TaskSpec], ControlSubmission | None] | None = None
     memory_mb: int = 512
+    """Memory requested for image and simulated controls. Native package controls use the worker's limits."""
     negative_reward: Callable[[TaskSpec], float] | None = None
 
 
@@ -221,10 +222,14 @@ class VerificationReport:
 
 @dataclass(frozen=True)
 class CheckSuite:
+    """Control execution and its report metadata. Runtime parameters are used for trial identity."""
+
     id: str
     revision: str
     parameters: Mapping[str, Any]
     run: Callable[[TaskSpec], VerificationReport]
+    runtime_parameters: Mapping[str, Any] = field(default_factory=dict)
+    reuse_trials: bool = True
 
 
 class Quality(StrEnum):

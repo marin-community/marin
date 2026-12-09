@@ -9,16 +9,19 @@ and Kubernetes paths, plus workdir file writing utilities.
 
 import json
 import logging
+import os
 import posixpath
 from collections.abc import Sequence
 from pathlib import Path
 
 from google.protobuf import json_format
+from rigging.timing import Duration
 
 from iris.cluster.constraints import INHERITED_CONSTRAINT_KEYS
 from iris.cluster.runtime.types import MountKind, MountSpec
 from iris.cluster.setup_scripts import DEFAULT_UV_LINK_MODE, UV_LINK_MODE_ENV
 from iris.cluster.tpu_topology import get_tpu_topology
+from iris.preemption import TERMINATION_GRACE_ENV
 from iris.rpc import job_pb2
 
 logger = logging.getLogger(__name__)
@@ -32,6 +35,7 @@ IRIS_NODE_NAME_ENV = "IRIS_NODE_NAME"
 IRIS_NAMESPACE_ENV = "IRIS_NAMESPACE"
 IRIS_WORKER_REGION_ENV = "IRIS_WORKER_REGION"
 IRIS_OUTPUT_DIR_ENV = "IRIS_OUTPUT_DIR"
+PORT_ENV_PREFIX = "IRIS_PORT_"
 TASK_OUTPUT_FINALIZING_STATUS = "finalizing task outputs"
 
 # Container paths shared across runtimes: the bundle unpacks into WORKDIR_PATH and
@@ -50,10 +54,12 @@ UV_CACHE_RECOVERY_SIGNAL_PREFIX = ".iris-recovery-"
 HF_HUB_CACHE_PATH = "/hf/cache"
 CARGO_HOME_PATH = "/cargo"
 # Unclaimed node-local scratch, for anything that needs a real directory on the
-# node rather than a bucket. Tasks pick their own subdirectory; nothing prunes
-# it. `iris.jax.init` puts XLA's per-fusion autotune cache under
-# `/cache/xla` because XLA opens that directory from C++ through `tsl::Env`,
-# which has no object-store filesystem.
+# node rather than a bucket. Tasks pick their own subdirectory; the Kubernetes
+# node-agent reclaims inactive top-level entries. Launched GPU tasks use a
+# daily per-fusion autotune entry, with a 15-minute UTC rollover grace. Tasks
+# without launch provenance use `/cache/xla/per-fusion-autotune`. XLA opens
+# these directories from C++ through `tsl::Env`, which has no object-store
+# filesystem.
 SCRATCH_CACHE_PATH = "/cache"
 
 # The task container filesystem, as mounted by every runtime. Each runtime binds
@@ -76,6 +82,19 @@ STANDARD_MOUNTS: tuple[MountSpec, ...] = (
     MountSpec("cargo", CARGO_HOME_PATH, kind=MountKind.CACHE),
     MountSpec("scratch-cache", SCRATCH_CACHE_PATH, kind=MountKind.CACHE),
 )
+
+
+def port_env_var(name: str) -> str:
+    return f"{PORT_ENV_PREFIX}{name.upper()}"
+
+
+def task_ports_from_env() -> dict[str, int]:
+    """Read scheduler-assigned ports keyed by lowercase name."""
+    return {
+        key.removeprefix(PORT_ENV_PREFIX).lower(): int(value)
+        for key, value in os.environ.items()
+        if key.startswith(PORT_ENV_PREFIX)
+    }
 
 
 def cache_host_dirname(container_path: str) -> str:
@@ -238,6 +257,7 @@ def build_common_iris_env(
     constraints: Sequence[job_pb2.Constraint],
     ports: Sequence[str],
     resources: job_pb2.ResourceSpecProto | None,
+    termination_grace: Duration,
 ) -> dict[str, str]:
     """Build the Iris system env vars shared by both worker and k8s paths.
 
@@ -260,6 +280,7 @@ def build_common_iris_env(
         env[IRIS_ATTEMPT_UID_ENV] = attempt_uid
     env["IRIS_NUM_TASKS"] = str(num_tasks)
     env["IRIS_BUNDLE_ID"] = bundle_id
+    env[TERMINATION_GRACE_ENV] = str(termination_grace.to_ms())
 
     # Controller connectivity
     if controller_address:
@@ -299,7 +320,9 @@ def build_common_iris_env(
     env["IRIS_JOB_SETUP_SCRIPTS"] = json.dumps(list(environment.setup_scripts))
 
     if environment.env_vars:
-        env["IRIS_JOB_ENV"] = json.dumps(dict(environment.env_vars))
+        env["IRIS_JOB_ENV"] = json.dumps(
+            {key: value for key, value in environment.env_vars.items() if key != TERMINATION_GRACE_ENV}
+        )
 
     # Only propagate region/zone constraints to children; device constraints
     # are re-derived from each child's own resource spec.
@@ -309,10 +332,10 @@ def build_common_iris_env(
             [json_format.MessageToDict(c, preserving_proto_field_name=True) for c in inheritable]
         )
 
-    # Ports: k8s sets "0" (kernel-assigned at runtime), worker path overrides
+    # Ports: k8s sets "0" (allocated at runtime), worker path overrides
     # with real allocated ports after calling this function.
     for port_name in ports:
-        env[f"IRIS_PORT_{port_name.upper()}"] = "0"
+        env[port_env_var(port_name)] = "0"
 
     # Device env vars (TPU/GPU platform selection)
     if resources is not None and resources.HasField("device"):

@@ -17,18 +17,18 @@ import jax.numpy as jnp
 from einops import rearrange
 from haliax import Axis
 from haliax.jax_utils import named_call
-from haliax.nn import ArrayStacked
 from jax import core, random
 from jax.sharding import NamedSharding, get_abstract_mesh, reshard
 from jax.sharding import PartitionSpec as P
+from levanter.layers.stacked import ArrayStacked
 
 try:
     from jax.shard_map import shard_map
 except ModuleNotFoundError:
     from jax.experimental.shard_map import shard_map
 from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
-from levanter.compat.hf_checkpoints import HFCheckpointConverter
-from levanter.grug._moe.common import _CHECKPOINT_DISPATCH_OUTPUT
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
+from levanter.grug._moe.common import _CHECKPOINT_DISPATCH_OUTPUT, _CHECKPOINT_SELECTED_EXPERTS
 from levanter.grug.attention import (
     AttentionMask,
     GrugAttentionImplementation,
@@ -66,6 +66,14 @@ _CE_BLOCK_SIZES = BlockSizes(v_block_size=4096)
 # the tag worth its C2C traffic: keeping it stops the backward from re-running the expert GEMMs and
 # the expert-weight all-gather that feeds them.
 _MOE_OFFLOAD_NAMES = (_CHECKPOINT_DISPATCH_OUTPUT,)
+# The top-k expert choice stays on device beside it: recomputed, a near-tie can flip it and send the
+# offloaded output's gradients to other tokens and experts.
+OFFLOAD_MOE_REMAT_POLICY = jax.checkpoint_policies.save_and_offload_only_these_names(
+    names_which_can_be_saved=(_CHECKPOINT_SELECTED_EXPERTS,),
+    names_which_can_be_offloaded=_MOE_OFFLOAD_NAMES,
+    offload_src="device",
+    offload_dst="pinned_host",
+)
 # The embedding is fully replicated for a local lookup. The language-model head
 # is replicated across racks and FSDP-sharded within each rack.
 _EMBED_PARTITION_SPEC = P(None, None)
@@ -249,8 +257,8 @@ class GrugModelConfig:
     def hf_checkpoint_converter(
         self,
         ref_checkpoint: str | None = None,
-    ) -> HFCheckpointConverter["GrugModelConfig"]:  # type: ignore[type-var]
-        return HFCheckpointConverter(
+    ) -> HfLmCheckpointConverter["GrugModelConfig"]:  # type: ignore[type-var]
+        return HfLmCheckpointConverter(
             self.__class__,
             reference_checkpoint=ref_checkpoint,
             HfConfigClass=GrugMoeHfConfig,
@@ -938,12 +946,7 @@ class Transformer(eqx.Module):
         if cfg.remat_mode == "save_moe":
             remat_policy = jax.checkpoint_policies.save_only_these_names(*MOE_REMAT_SAVE_NAMES)
         elif cfg.remat_mode == "offload_moe":
-            remat_policy = jax.checkpoint_policies.save_and_offload_only_these_names(
-                names_which_can_be_saved=(),
-                names_which_can_be_offloaded=_MOE_OFFLOAD_NAMES,
-                offload_src="device",
-                offload_dst="pinned_host",
-            )
+            remat_policy = OFFLOAD_MOE_REMAT_POLICY
         else:
             remat_policy = None
 
@@ -1066,9 +1069,9 @@ def debug_mesh_and_token_pspec(num_devices: int) -> tuple[jax.sharding.AbstractM
         raise ValueError(f"num_devices must be positive, got {num_devices}")
     expert = 2 if num_devices % 2 == 0 else 1
     data = max(1, num_devices // expert)
-    axis_names = ("replica_dcn", "data", "context", "expert", "model")
+    axis_names = ("replica_dcn", "data", "expert", "context", "model")
     mesh = jax.sharding.AbstractMesh(
-        axis_sizes=(1, data, 1, expert, 1),
+        axis_sizes=(1, data, expert, 1, 1),
         axis_names=axis_names,
         axis_types=(jax.sharding.AxisType.Explicit,) * len(axis_names),
     )

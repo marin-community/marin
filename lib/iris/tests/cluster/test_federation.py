@@ -9,6 +9,7 @@ live backends, the ListPeers view, and the submit router's decision matrix
 """
 
 import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pydantic
 import pytest
@@ -41,6 +42,7 @@ from iris.cluster.federation.router import PeerRouter, RoutingRequest, SubmitDis
 from iris.cluster.types import AcceleratorType, CapacityType, JobName
 from iris.managed_thread import get_thread_container, thread_container_scope
 from iris.rpc import controller_pb2, job_pb2
+from iris.rpc.proto_display import PRIORITY_BAND_VALUES
 from rigging.timing import Duration, ExponentialBackoff
 
 
@@ -182,6 +184,7 @@ def test_list_peers_view_surfaces_heartbeat_backends():
     assert forwarded.kind == "worker-daemon"
     assert forwarded.worker_count == 3
     assert summary.last_contact_ms > 0
+    assert summary.last_sync_ms == 0
 
 
 def _availability_backend(backend_id: str, version: int) -> controller_pb2.Controller.BackendSummary:
@@ -222,6 +225,19 @@ def test_availability_at_a_known_version_is_read_in_full():
     assert backend.supplies_metric is True
     assert backend.amounts == {"h100": 8}
     assert backend.held_by_band == {job_pb2.PRIORITY_BAND_BATCH: {"h100": 16}}
+
+
+def test_availability_held_at_an_unknown_band_is_not_reclaimable():
+    # A peer on a newer version can report a band this parent cannot rank. Ranking it
+    # would raise in every assignment pass, so the parent leaves that capacity out.
+    unknown_band = max(PRIORITY_BAND_VALUES) + 1
+    backend = _availability_backend("gpu", AVAILABILITY_METRIC_VERSION)
+    backend.availability.held_by_band.add(band=unknown_band, amounts={"h100": 8})
+    peer = _peer("cw", _StubConnection((backend,)))
+    manager = FederationManager([peer], threads=get_thread_container())
+    peer.probe()
+    ((projected,),) = [p.backends for p in manager.peer_availability()]
+    assert projected.held_by_band == {job_pb2.PRIORITY_BAND_BATCH: {"h100": 16}}
 
 
 def test_availability_from_an_older_metric_version_is_still_read():
@@ -294,6 +310,53 @@ def test_heartbeat_rpc_has_a_finite_deadline(monkeypatch):
     connection.list_backends()
 
     assert stub.list_backends_timeout_ms is not None
+
+
+@pytest.mark.parametrize("method, stall", [("sync", "body"), ("cancel", "headers")])
+def test_peer_rpc_stall_times_out_and_next_sync_succeeds(monkeypatch, method, stall):
+    monkeypatch.setattr(peer_module, "_PEER_RPC_TIMEOUT_MS", 200)
+    release = threading.Event()
+    response = controller_pb2.Controller.FederationSyncResponse(next_cursor="recovered").SerializeToString()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, _format, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if stall == "headers" and not release.is_set():
+                release.wait(timeout=3)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/proto")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            if not release.is_set():
+                release.wait(timeout=3)
+                return
+            self.wfile.write(response)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    connection = peer_module._PeerRpcConnection(f"http://127.0.0.1:{server.server_port}", [])
+    request = controller_pb2.Controller.FederationSyncRequest(requester_id="parent")
+    try:
+        with pytest.raises(ConnectError) as exc_info:
+            if method == "sync":
+                connection.federation_sync(request)
+            else:
+                connection.terminate_job(JobName.from_string("/u/job"))
+        assert exc_info.value.code == Code.DEADLINE_EXCEEDED
+
+        release.set()
+        assert connection.federation_sync(request).next_cursor == "recovered"
+    finally:
+        release.set()
+        connection.shutdown()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 class _BlockingStub(_StubConnection):

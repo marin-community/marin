@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from ducky.catalog import DATAKIT_SCHEMA, FINELOG_SCHEMA, build_catalog
+from ducky.catalog import DATAKIT_SCHEMA, build_catalog
 from ducky.config import DuckyConfig
 
 
@@ -9,22 +9,8 @@ def _config(**overrides) -> DuckyConfig:
     return DuckyConfig(scratch_bucket="/tmp/ducky", **overrides)
 
 
-def test_build_catalog_finelog_views_glob_lsm_segments():
-    catalog = build_catalog(_config(finelog_root="gs://marin-us-central2/finelog/marin", datakit_root=None))
-
-    finelog = {v.name: v for v in catalog.views if v.schema == FINELOG_SCHEMA}
-    assert "log" in finelog and "iris.task" in finelog and "zephyr.stage" in finelog
-    assert not any(v.schema == DATAKIT_SCHEMA for v in catalog.views)  # datakit disabled
-    # dotted namespaces must be quoted in the qualified identifier
-    assert finelog["iris.task"].qualified_name == 'finelog."iris.task"'
-    assert (
-        finelog["iris.task"].definition_sql
-        == "SELECT * FROM read_parquet('gs://marin-us-central2/finelog/marin/iris.task/seg_L*.parquet')"
-    )
-
-
 def test_build_catalog_datakit_views_glob_hashed_dirs():
-    catalog = build_catalog(_config(finelog_root=None, datakit_root="gs://marin-us-east5/normalized"))
+    catalog = build_catalog(_config(datakit_root="gs://marin-us-east5/normalized"))
 
     datakit = {v.name: v for v in catalog.views if v.schema == DATAKIT_SCHEMA}
     assert "finetranslations" in datakit
@@ -37,28 +23,18 @@ def test_build_catalog_datakit_views_glob_hashed_dirs():
 
 
 def test_build_catalog_trailing_slash_on_root_is_normalized():
-    catalog = build_catalog(_config(finelog_root="gs://b/finelog/", datakit_root=None))
-    log = next(v for v in catalog.views if v.name == "log")
-    assert "finelog//log" not in log.definition_sql
-    assert "read_parquet('gs://b/finelog/log/seg_L*.parquet')" in log.definition_sql
-
-
-def test_build_catalog_examples_reference_existing_views():
-    catalog = build_catalog(_config(finelog_root="gs://b/finelog", datakit_root="gs://b/normalized"))
-    view_idents = {v.qualified_name for v in catalog.views}
-    finelog_examples = [e for e in catalog.examples if "finelog." in e.sql]
-    assert finelog_examples  # finelog contributed examples
-    # every finelog example query targets a view we actually built
-    for example in finelog_examples:
-        assert any(ident in example.sql for ident in view_idents)
-    # the datakit examples reference the configured root directly (browse glob + read_parquet)
-    assert any("gs://b/normalized" in e.sql for e in catalog.examples)
+    catalog = build_catalog(_config(datakit_root="gs://b/normalized/"))
+    view = next(v for v in catalog.views if v.name == "finepdfs")
+    assert "read_parquet('gs://b/normalized/finepdfs_*/outputs/main/*.parquet')" in view.definition_sql
+    # the examples build their globs from the same root
+    assert catalog.examples
+    assert not any("normalized//" in e.sql for e in catalog.examples)
 
 
 def test_example_queries_avoid_unbounded_scans():
     """Every example is bounded — a LIMIT, an aggregate, or a metadata-only glob — never a
     bulk `SELECT *` over a view, which would pull the multi-GB text/data column."""
-    catalog = build_catalog(_config(finelog_root="gs://b/finelog", datakit_root="gs://b/normalized"))
+    catalog = build_catalog(_config(datakit_root="gs://b/normalized"))
     for example in catalog.examples:
         assert "SELECT *" not in example.sql, f"{example.title!r} bulk-selects all columns"
         bounded = any(token in example.sql for token in ("LIMIT", "count(", "GROUP BY", "glob("))
@@ -66,23 +42,20 @@ def test_example_queries_avoid_unbounded_scans():
 
 
 def test_build_catalog_empty_without_roots():
-    catalog = build_catalog(_config(finelog_root=None, datakit_root=None))
+    catalog = build_catalog(_config(datakit_root=None))
     assert catalog.views == ()
     assert catalog.examples == ()
 
 
-def test_build_catalog_available_filters_views_and_examples():
-    # only the `log` view is available; the catalog must drop the other views and any example
-    # that references a view we didn't create.
-    catalog = build_catalog(_config(finelog_root="gs://b/finelog", datakit_root=None), available={'finelog."log"'})
-    assert {v.qualified_name for v in catalog.views} == {'finelog."log"'}
-    assert catalog.examples  # log-only examples survive
-    for example in catalog.examples:
-        assert 'finelog."iris.task"' not in example.sql
-        assert 'finelog."iris.worker"' not in example.sql
+def test_build_catalog_available_filters_views():
+    # only the `finepdfs` view was created; the catalog must drop the other views but keep the
+    # examples, which read the root directly rather than through a view.
+    catalog = build_catalog(_config(datakit_root="gs://b/normalized"), available={'datakit."finepdfs"'})
+    assert {v.qualified_name for v in catalog.views} == {'datakit."finepdfs"'}
+    assert catalog.examples
 
 
 def test_build_catalog_available_empty_drops_source_entirely():
-    catalog = build_catalog(_config(finelog_root="gs://b/finelog", datakit_root="gs://b/normalized"), available=set())
+    catalog = build_catalog(_config(datakit_root="gs://b/normalized"), available=set())
     assert catalog.views == ()
     assert catalog.examples == ()  # no examples advertised for a source with no created views

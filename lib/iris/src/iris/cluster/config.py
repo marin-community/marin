@@ -28,6 +28,8 @@ from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, field_validator, model_validator
+from rigging.cw_oidc import DEFAULT_CW_OBJECT_ENDPOINT, DEFAULT_CW_ORG_ID, DEFAULT_CW_TTL_SECONDS
+from rigging.port_lease import DYNAMIC_TCP_PORTS
 from rigging.secrets import (
     as_secret_spec,
     is_secret_reference,
@@ -35,6 +37,8 @@ from rigging.secrets import (
 )
 from rigging.timing import Duration
 
+from iris.cluster.egress import parse_egress_rules
+from iris.cluster.platforms.k8s.constants import DEFAULT_SANDBOX_RUNTIME_CLASS
 from iris.cluster.platforms.k8s.coreweave_topology import TopologyMode
 from iris.cluster.tpu_topology import TPU_FAMILY_VARIANT_PREFIX, get_tpu_topology, tpu_variant_name
 from iris.cluster.types import (
@@ -49,7 +53,6 @@ from iris.cluster.types import (
     availability_key,
     parse_memory_string,
 )
-from iris.cluster.worker.port_allocator import DEFAULT_TASK_PORT_RANGE
 from iris.rpc import job_pb2
 
 logger = logging.getLogger(__name__)
@@ -452,9 +455,8 @@ class WorkerConfig(_Config):
     docker_image: str = ""
     host: str = "0.0.0.0"
     port: int = 10001
-    # Task named-port allocation range (end exclusive); see
-    # DEFAULT_TASK_PORT_RANGE for why it sits below the ephemeral floor.
-    port_range: str = f"{DEFAULT_TASK_PORT_RANGE[0]}-{DEFAULT_TASK_PORT_RANGE[1]}"
+    # Task port range, end exclusive.
+    port_range: str = f"{DYNAMIC_TCP_PORTS.start}-{DYNAMIC_TCP_PORTS.stop}"
     worker_id: str = ""  # auto-generated if empty
     controller_address: str = ""
     cache_dir: str = "/dev/shm/iris"
@@ -474,6 +476,8 @@ class WorkerConfig(_Config):
     storage_prefix: str = ""  # task-artifact prefix; empty disables profile upload
     task_outputs: TaskOutputPolicy | None = None
     auth_token: str = ""  # worker→controller bearer token; empty when auth disabled
+    # The cluster's additions to the base egress allowlist (defaults.egress_allowlist.allow).
+    egress_allow: list[str] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -516,9 +520,13 @@ class CoreweaveControllerConfig(_Config):
     service_name: str = ""  # K8s Service name for discovery
     scale_group: str = ""  # scale group whose NodePool runs the controller
     hostname: str = ""  # pins node-local controller state across restarts
+    storage_credentials_ref: SecretRefSpec = ""  # deploy-only reference(s) to the S3 key pair
     # IngressClass the operator-managed federation ingress binds to; see
     # scripts/install_cw_network.py and docs/coreweave.md.
     ingress_class: str = "traefik"
+    # Optional pod scheduling constraints (e.g. targeting a tainted control-plane NodePool).
+    node_selector: dict[str, str] = Field(default_factory=dict)
+    tolerations: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ControllerVmConfig(_OneofConfig):
@@ -546,11 +554,37 @@ class AutoscalerConfig(_Config):
     scale_down_delay: DurationField = Field(default_factory=lambda: Duration.from_seconds(600))
 
 
+class EgressAllowlistConfig(_Config):
+    """The cluster's ``EGRESS_POLICY_ALLOWLIST`` settings.
+
+    An ALLOWLIST task reaches Iris's base allowlist
+    (``iris.cluster.egress.BASE_EGRESS_ALLOWLIST``), ``allow``, its job's own
+    rules, and the cluster's internal services. Kubernetes enforces this with
+    Cilium policies (see ``KubernetesProviderConfig.cilium``). Docker workers
+    filter only DNS: names outside the allowlist do not resolve, but
+    connections to literal addresses are not blocked.
+    """
+
+    # Resolve an UNSPECIFIED egress policy to ALLOWLIST for every job except
+    # SANDBOX jobs. On Kubernetes, GPU jobs with more than one task keep host
+    # networking for InfiniBand, so the allowlist does not restrict them.
+    default: bool = False
+    # Cluster additions to the base allowlist, in egress rule syntax.
+    allow: list[str] = Field(default_factory=list)
+
+    @field_validator("allow")
+    @classmethod
+    def _valid_rules(cls, value: list[str]) -> list[str]:
+        parse_egress_rules(value)  # ValueError on a malformed rule — fail at load
+        return value
+
+
 class DefaultsConfig(_Config):
     ssh: SshConfig = Field(default_factory=SshConfig)
     autoscaler: AutoscalerConfig = Field(default_factory=AutoscalerConfig)
     worker: WorkerConfig = Field(default_factory=WorkerConfig)
     task_env: dict[str, str] = Field(default_factory=dict)  # injected into every task
+    egress_allowlist: EgressAllowlistConfig = Field(default_factory=EgressAllowlistConfig)
 
     @model_validator(mode="after")
     def _propagate_task_env(self) -> DefaultsConfig:
@@ -586,9 +620,57 @@ class IapAuthConfig(_Config):
     unprovisioned_role: UserRole = "dashboard"
 
 
+class CfAccessServiceTokenConfig(_Config):
+    """Friendly principal name and role granted to a Cloudflare Access service token."""
+
+    user_id: str
+    role: UserRole = "user"
+
+    @field_validator("user_id")
+    @classmethod
+    def _non_empty_user_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("service_tokens[].user_id must not be empty")
+        return stripped
+
+
+class CfAccessAuthConfig(_Config):
+    url: str = ""
+    team_domain: str = ""
+    audience: str = ""
+    allowed_domains: list[str] = Field(default_factory=list)
+    domain_role: UserRole = "user"
+    service_tokens: dict[str, CfAccessServiceTokenConfig] = Field(default_factory=dict)
+    # Role for an authenticated email outside user_roles/admin_users/allowed_domains.
+    # None (default) fails closed and rejects unprovisioned callers.
+    unprovisioned_role: UserRole | None = None
+
+
+class StorageCredentialsBrokerConfig(_Config):
+    """OpenBao OIDC -> CoreWeave WIF storage credential broker settings."""
+
+    openbao_addr: str = ""
+    k8s_auth_mount: str = "kubernetes"
+    k8s_auth_role: str = ""
+    cw_object_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT
+    cw_org_id: str = DEFAULT_CW_ORG_ID
+    default_oidc_role: str = "cw-task-user"
+    user_oidc_roles: dict[str, str] = Field(default_factory=dict)
+    ttl_seconds: int = DEFAULT_CW_TTL_SECONDS
+
+    @field_validator("ttl_seconds")
+    @classmethod
+    def _positive_ttl(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("storage_credentials_broker.ttl_seconds must be positive")
+        return value
+
+
 class AuthConfig(_OneofConfig):
-    _ONEOF_ARMS = ("iap",)
+    _ONEOF_ARMS = ("iap", "cf_access")
     iap: IapAuthConfig | None = None
+    cf_access: CfAccessAuthConfig | None = None
     # Network-location trust, orthogonal to the login-provider arm: a tokenless
     # request whose *direct transport peer* is inside one of these CIDRs
     # authenticates as the anonymous admin identity (like loopback). Requests
@@ -626,6 +708,7 @@ class AuthConfig(_OneofConfig):
     # it explicitly, e.g. ["*@openathena.ai"]. A local_admin (CIDR/loopback) identity
     # is never a valid federation submitter regardless of this list.
     allowed_submitters: list[str] = Field(default_factory=list)
+    storage_credentials_broker: StorageCredentialsBrokerConfig | None = None
 
     @field_validator("trusted_cidrs")
     @classmethod
@@ -688,11 +771,27 @@ class NodeHealthConfig(_Config):
     max_cordoned_nodes: int = Field(default=1, ge=0)
 
 
+class EgressEndpointsConfig(_Config):
+    """Pods outside the Iris namespace that ALLOWLIST tasks may reach, such as a node-local cache."""
+
+    namespace: str
+    labels: dict[str, str] = Field(default_factory=dict)  # empty selects every pod in the namespace
+
+
+class CiliumConfig(_Config):
+    """The cluster runs Cilium; Iris enforces ``EGRESS_POLICY_ALLOWLIST`` with CiliumNetworkPolicies."""
+
+    # In-cluster pods outside the Iris namespace that ALLOWLIST tasks may reach.
+    # Domain rules cannot admit them, even when a task addresses them by name.
+    egress_endpoints: list[EgressEndpointsConfig] = Field(default_factory=list)
+
+
 class KubernetesProviderConfig(_Config):
     namespace: str = ""  # default: "iris"
     kubeconfig: str = ""  # empty = in-cluster auth
     kube_context: str = ""  # kubeconfig context to bind to; empty = the file's current-context
     service_account: str = ""
+    sandbox_runtime_class: str = Field(default=DEFAULT_SANDBOX_RUNTIME_CLASS, min_length=1)
     host_network: bool = False
     cache_dir: str = ""  # hostPath base for cache mounts (default: "/cache")
     cache_max_age: DurationField | None = None  # enables cache reclamation
@@ -704,6 +803,8 @@ class KubernetesProviderConfig(_Config):
     service_cidr: str = ""
     kueue: KueueConfig = Field(default_factory=KueueConfig)
     priority_classes: dict[str, str] = Field(default_factory=dict)  # band -> PriorityClass
+    # Absent on a cluster without Cilium, which then runs EGRESS_POLICY_ALLOWLIST jobs on the cluster network.
+    cilium: CiliumConfig | None = None
 
     @field_validator("service_cidr")
     @classmethod
@@ -800,6 +901,12 @@ class ClusterFinelogConfig(_Config):
     """
 
     config: str = ""  # finelog deploy-config name; iris derives /system/log-server from it
+    # Copy the controller DB's jobs, job_config, tasks and task_attempts rows to
+    # iris.controller_db__*. Set false to stop the copy if it slows the controller;
+    # it takes effect when the controller restarts, and the controller still emits
+    # iris_controller_write_lock_held_seconds to compare against. See
+    # docs/observability-rows.md.
+    controller_rows: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -865,7 +972,8 @@ class IrisClusterConfig(_OneofConfig):
 
 def _validate_provider_platform_compat(config: IrisClusterConfig) -> None:
     is_coreweave = config.platform.platform_kind() == "coreweave"
-    if is_coreweave and config.provider_kind() == "worker_provider":
+    is_pure_federation_hub = not config.scale_groups and bool(config.peers)
+    if is_coreweave and config.provider_kind() == "worker_provider" and not is_pure_federation_hub:
         raise ValueError(
             "CoreWeave platform does not support worker_provider (CoreweavePlatform no longer "
             "manages slices). Use kubernetes_provider instead."
@@ -875,6 +983,15 @@ def _validate_provider_platform_compat(config: IrisClusterConfig) -> None:
             "kubernetes_provider.controller_address is required. Task pods need it to fetch "
             "bundles from the controller. Set it to the in-cluster service URL, e.g. "
             "http://iris-controller-svc.<namespace>.svc.cluster.local:<port>"
+        )
+
+
+def _validate_egress_allowlist(config: IrisClusterConfig) -> None:
+    kubernetes = config.kubernetes_provider
+    if config.defaults.egress_allowlist.default and kubernetes is not None and kubernetes.cilium is None:
+        raise ValueError(
+            "defaults.egress_allowlist.default requires kubernetes_provider.cilium: Kubernetes clusters "
+            "enforce the allowlist with CiliumNetworkPolicies"
         )
 
 
@@ -1116,6 +1233,7 @@ def validate_config(config: IrisClusterConfig) -> None:
     _validate_cluster_name(config)
     _validate_peers(config)
     _validate_provider_platform_compat(config)
+    _validate_egress_allowlist(config)
     _validate_accelerator_types(config)
     validate_scale_group_resources(config.scale_groups)
     _validate_slice_templates(config)

@@ -25,11 +25,12 @@ from click.testing import CliRunner
 from fray.types import ANY_REGION, ResourceConfig, create_environment
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.constraints import WellKnownAttribute
+from iris.cluster.controller.auth import MAX_ENDPOINT_TOKEN_TTL_SECONDS
 from iris.cluster.types import JobName
-from iris.rpc import controller_pb2
+from iris.rpc import controller_pb2, job_pb2
 from iris.time_proto import timestamp_to_proto
 from marin.external_dependencies import CUDA_TOOLCHAIN_VERSION_BY_BACKEND, VLLM_GPU_RELEASE
-from marin.inference import iris_vllm
+from marin.inference import iris_vllm, vllm_server
 from marin.inference.backend import ModelSpec
 from marin.inference.broker import InferenceBroker
 from marin.inference.config import (
@@ -71,7 +72,7 @@ from marin.inference.model_preparation import resolve_model_path, select_tensor_
 from marin.inference.proxy import serve_inference_proxy
 from marin.inference.serve import local_inference
 from marin.inference.serve_cli import main as serve_main
-from marin.inference.types import OpenAIEndpoint, RunningModel
+from marin.inference.types import InferenceWorkerMetadata, OpenAIEndpoint, RunningModel
 from marin.inference.vllm_backend import VllmBackend, vllm_launcher
 from marin.inference.vllm_release import (
     vllm_gpu_wheel_for_architecture,
@@ -84,13 +85,12 @@ from marin.inference.vllm_server import (
     VllmType,
 )
 from marin.inference.worker import InferenceWorker, run_inference_worker
+from marin.testing.inference.fake_vllm_server import FakeVllmLauncher
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import Timestamp
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from starlette.routing import Route
-
-from tests.inference.fake_vllm_server import FakeVllmLauncher
 
 
 @pytest.mark.parametrize(
@@ -131,7 +131,7 @@ def test_resolve_model_path_passthrough(model, ttl_days):
 def test_resolve_model_path_includes_revision_in_cache_key(monkeypatch):
     observed: list[tuple[str, int, str]] = []
 
-    def resolve(model: str, *, cache_ttl_days: int, cache_prefix: str) -> str:
+    def resolve(model: str, *, cache_ttl_days: int, cache_prefix: str, cache_mode) -> str:
         observed.append((model, cache_ttl_days, cache_prefix))
         return "gs://cache/pinned-model"
 
@@ -176,6 +176,7 @@ def test_mirrored_model_keeps_tokenizer_revision_independent(
         yield SimpleNamespace(
             model_id="public-model",
             server_url="http://127.0.0.1:8000/v1",
+            metrics_url="http://127.0.0.1:8000/metrics",
             wait_until_ready=lambda: None,
         )
 
@@ -238,6 +239,7 @@ def test_vllm_backend_serves_model_and_tokenizer_revisions_independently(monkeyp
         yield SimpleNamespace(
             model_id="public-model",
             server_url="http://127.0.0.1:8000/v1",
+            metrics_url="http://127.0.0.1:8000/metrics",
             wait_until_ready=lambda: None,
         )
 
@@ -346,6 +348,43 @@ def test_resolved_model_keeps_requested_id_as_served_name(monkeypatch):
     assert resolved.model_id == "Qwen/Qwen3-0.6B"
 
 
+@pytest.mark.parametrize("dp_args,rank_count", [((), 4), (("--data-parallel-size", "1"), 1)])
+def test_local_cli_explicit_dp_overrides_native_args(monkeypatch, tmp_path, unused_tcp_port, dp_args, rank_count):
+    monkeypatch.setattr("marin.inference.vllm_backend.vllm_launcher", lambda _: FakeVllmLauncher("serve"))
+
+    def probe_then_stop(_seconds):
+        for rank, status in ((rank_count - 1, 200), (rank_count, 400)):
+            response = requests.post(
+                f"http://127.0.0.1:{unused_tcp_port}/v1/chat/completions",
+                json={"model": "fake-model", "messages": [{"role": "user", "content": "hello"}]},
+                headers={"X-data-parallel-rank": str(rank)},
+                timeout=10,
+            )
+            assert response.status_code == status
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("marin.inference.serve_cli.time", SimpleNamespace(sleep=probe_then_stop))
+    template = tmp_path / "chat.jinja"
+    template.write_text("{{ messages }}")
+    result = CliRunner().invoke(
+        serve_main,
+        [
+            "local",
+            str(tmp_path),
+            "--tensor-parallel-size",
+            "1",
+            "--port",
+            str(unused_tcp_port),
+            "--chat-template",
+            str(template),
+            "--vllm-arg=-dp",
+            "--vllm-arg=4",
+            *dp_args,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+
 def test_staged_model_downloads_remote_weights_to_temporary_directory(monkeypatch):
     observed: dict[str, object] = {}
 
@@ -392,6 +431,7 @@ def test_speculative_model_uses_resolved_uri_in_vllm_launch(monkeypatch):
         yield SimpleNamespace(
             model_id="target",
             server_url="http://127.0.0.1:8000/v1",
+            metrics_url="http://127.0.0.1:8000/metrics",
             wait_until_ready=lambda: None,
         )
 
@@ -492,7 +532,7 @@ def test_isolated_cuda_vllm_marin_fork_rejects_unpublished_architecture(monkeypa
         IsolatedCudaVllm(source=VllmType.MARIN_FORK).command()
 
 
-def test_isolated_cuda_vllm_bootstrap_exposes_wheel_nvcc(tmp_path):
+def test_isolated_cuda_vllm_bootstrap_exposes_wheel_nvcc_and_flashinfer_kernels(tmp_path, monkeypatch):
     site_packages = tmp_path / "site-packages"
     nvcc = site_packages / "nvidia" / "cu13" / "bin" / "nvcc"
     nvcc.parent.mkdir(parents=True)
@@ -508,6 +548,14 @@ def test_isolated_cuda_vllm_bootstrap_exposes_wheel_nvcc(tmp_path):
     dist_info.mkdir()
     (dist_info / "METADATA").write_text("Metadata-Version: 2.4\nName: nvidia-cuda-nvcc\nVersion: 13.0.88\n")
     (dist_info / "RECORD").write_text("nvidia/cu13/bin/nvcc,,\n")
+    flashinfer_info = site_packages / "flashinfer_python-0.7.3.dist-info"
+    flashinfer_info.mkdir()
+    (flashinfer_info / "METADATA").write_text("Metadata-Version: 2.4\nName: flashinfer-python\nVersion: 0.7.3\n")
+    # A node cache that already holds this FlashInfer version's kernel wheel.
+    node_cache = tmp_path / "node-cache"
+    flashinfer_kernels = node_cache / "flashinfer-cubin" / "0.7.3"
+    flashinfer_kernels.mkdir(parents=True)
+    monkeypatch.setattr(vllm_server, "SCRATCH_CACHE_PATH", str(node_cache))
 
     tool_bin = tmp_path / "tool-bin"
     tool_bin.mkdir()
@@ -517,7 +565,8 @@ def test_isolated_cuda_vllm_bootstrap_exposes_wheel_nvcc(tmp_path):
         "#!/usr/bin/env python3\n"
         "import json, os, pathlib, sys\n"
         "pathlib.Path(os.environ['CAPTURE']).write_text(json.dumps({"
-        "'args': sys.argv[1:], 'cuda_home': os.environ['CUDA_HOME'], 'path': os.environ['PATH']}))\n"
+        "'args': sys.argv[1:], 'cuda_home': os.environ['CUDA_HOME'], 'path': os.environ['PATH'], "
+        "'pythonpath': os.environ['PYTHONPATH']}))\n"
     )
     vllm.chmod(0o755)
 
@@ -530,6 +579,8 @@ def test_isolated_cuda_vllm_bootstrap_exposes_wheel_nvcc(tmp_path):
         "nvidia-nvvm==13.0.88",
     }
     assert not any(requirement.startswith("nvidia-cuda-nvrtc==") for requirement in requirements)
+    # The vllm[runai] extra only sets a floor, so the streamer must be pinned exactly.
+    assert any(requirement.startswith("runai-model-streamer[s3]==") for requirement in requirements)
     assert "addressing_style = virtual" in Path(launcher.env()["AWS_CONFIG_FILE"]).read_text()
     bootstrap_index = command.index("-c")
     bootstrap = command[bootstrap_index + 1]
@@ -549,6 +600,7 @@ def test_isolated_cuda_vllm_bootstrap_exposes_wheel_nvcc(tmp_path):
     assert (nvcc.parent.parent / "lib64").resolve() == cuda_lib.resolve()
     assert (cuda_lib / "libcudart.so").resolve() == cudart.resolve()
     assert (cuda_lib / "libnvrtc.so").resolve() == nvrtc.resolve()
+    assert observed["pythonpath"].split(os.pathsep)[0] == str(flashinfer_kernels)
 
 
 def test_isolated_cuda_vllm_upstream_requires_version():
@@ -713,9 +765,10 @@ def test_marin_fork_requires_gpu():
         _plan(vllm_source=VllmSource.MARIN_FORK)  # default tpu path
 
 
-def test_resolve_serving_plan_rejects_multihost_slices():
+def test_resolve_serving_plan_allows_multihost_vllm_but_not_levanter():
+    assert _plan(tpu="v4-32").engine.launcher is VllmLauncherType.TPU
     with pytest.raises(click.ClickException, match="multi-host"):
-        _plan(tpu="v6e-16")
+        _plan(tpu="v6e-16", backend="levanter")
 
 
 def test_resolve_serving_plan_accepts_compatible_tpu_alternatives():
@@ -732,6 +785,7 @@ def test_run_iris_service_registers_without_worker_placement_metadata(monkeypatc
     def prepared_local_inference(*_args, **_kwargs):
         yield SimpleNamespace(
             model=RunningModel(OpenAIEndpoint("http://127.0.0.1:1/v1", model_id)),
+            metrics_url="http://127.0.0.1:1/metrics",
             backend_name="vllm",
             tensor_parallel_size=1,
             chat_template_content="{{ messages }}",
@@ -782,12 +836,16 @@ def test_run_iris_service_registers_without_worker_placement_metadata(monkeypatc
 @pytest.mark.parametrize("task_index", [0, 1])
 @pytest.mark.parametrize("fail", [False, True])
 @pytest.mark.parametrize("tensor_parallel_size,data_parallel_size", [(8, 1), (1, 8)])
+@pytest.mark.parametrize("load_mode", [ObjectStoreLoadMode.STREAM, ObjectStoreLoadMode.STAGE_LOCAL])
 def test_pipeline_service_endpoint_and_shutdown_lifecycle(
-    monkeypatch, task_index, fail, tensor_parallel_size, data_parallel_size
+    monkeypatch, tmp_path, task_index, fail, tensor_parallel_size, data_parallel_size, load_mode
 ):
     events = []
     endpoints = []
     argv = []
+    served_paths = []
+    weights = StoragePath(f"memory://pipeline-models/{tmp_path.name}")
+    (weights / "config.json").write_text('{"model_type": "fake"}')
     coordinator = iris_vllm.VllmCoordinatorActor("127.0.0.1")
     if task_index == 0:
         coordinator.follower_stopped(1)
@@ -800,7 +858,7 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
 
     rpc = SimpleNamespace(
         vllm_primary_address=coordinator.vllm_primary_address,
-        shutdown_requested=coordinator.shutdown_requested,
+        state=coordinator.state,
         request_shutdown=coordinator.request_shutdown,
         followers_stopped=coordinator.followers_stopped,
         follower_stopped=acknowledge,
@@ -829,12 +887,19 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
     @contextmanager
     def process(**kwargs):
         argv.extend(kwargs["extra_args"])
+        served_path = kwargs["model"].path
+        served_paths.append(served_path)
+        if load_mode is ObjectStoreLoadMode.STAGE_LOCAL:
+            # Each task serves its own local copy, already complete when vLLM starts.
+            assert Path(served_path, "config.json").read_text() == '{"model_type": "fake"}'
         events.append("started")
         try:
             yield SimpleNamespace(
                 wait_until_ready=ready,
                 check_alive=check_alive,
+                publish_compilation_cache=lambda: events.append("published cache"),
                 server_url="http://127.0.0.1:1/v1",
+                metrics_url="http://127.0.0.1:1/metrics",
             )
         finally:
             events.append("stopped")
@@ -842,16 +907,22 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
     monkeypatch.setattr("marin.inference.vllm_backend.VllmEnvironment", process)
     service = IrisServiceConfig(
         model=ServedModelConfig(
-            weights="org/model",
+            weights=str(weights),
             tensor_parallel_size=tensor_parallel_size,
             max_model_len=4096,
             chat_template_content="{{ messages }}",
+            object_store_load_mode=load_mode,
         ),
         engine=VllmEngineConfig(extra_args=("--enable-prefix-caching",)),
         iris=IrisConfig(
             worker_resources=ResourceConfig.with_gpu("H100", count=8, replicas=2),
             worker_environment=create_environment(docker_image="test"),
-            serving_geometry=ServingGeometry(tensor_parallel_size, data_parallel_size, 2, 8),
+            serving_geometry=ServingGeometry(
+                tensor_parallel_size=tensor_parallel_size,
+                data_parallel_size=data_parallel_size,
+                pipeline_parallel_size=2,
+                gpus_per_task=8,
+            ),
             cache_ttl_days=0,
         ),
         endpoint_name="/serve/pipeline",
@@ -884,18 +955,20 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
     assert options.node_rank == task_index
     assert options.data_parallel_start_rank == (0 if data_parallel_size > 1 else None)
     assert options.headless == (task_index == 1)
+    if load_mode is ObjectStoreLoadMode.STAGE_LOCAL:
+        assert not Path(served_paths[0]).exists()
+    else:
+        assert served_paths == [str(weights)]
     if fail:
         assert events == ["started", "stopped"]
-        assert not coordinator.shutdown_requested()
         assert endpoints == []
     elif task_index == 0:
         assert events == ["started", "ready", "registered", "stopped"]
         assert len(endpoints) == 1
         assert endpoints[0]["pipeline_parallel_size"] == "2"
         assert endpoints[0]["tensor_parallel_size"] == str(tensor_parallel_size)
-        assert coordinator.shutdown_requested()
     else:
-        assert events == ["started", "stopped", "acknowledged"]
+        assert events == ["started", "published cache", "stopped", "acknowledged"]
         assert endpoints == []
 
 
@@ -939,6 +1012,7 @@ def _invoke_iris_serve(monkeypatch, *args: str):
         yield client
 
     services = []
+    monkeypatch.setattr("marin.inference.iris_cli.prepare_hf_models", lambda model, engine, *_a, **_k: (model, engine))
     monkeypatch.setattr("marin.inference.iris_cli.find_project_root", lambda: Path.cwd())
     monkeypatch.setattr("marin.inference.iris_cli.connect_controller", connect)
     monkeypatch.setattr("marin.inference.iris_cli.IrisClient.remote", remote)
@@ -967,6 +1041,33 @@ def test_iris_serve_mints_capability(monkeypatch):
     )
 
 
+def test_iris_serve_tags_the_service_job_inference_by_default(monkeypatch):
+    result, client, _services, _mint = _invoke_iris_serve(monkeypatch, "--no-wait")
+
+    assert result.exit_code == 0, result.output
+    assert client.submit.call_args.kwargs["tags"] == job_pb2.JobTags(category="inference")
+    assert client.submit.call_args.kwargs["description"] is None
+
+
+def test_iris_serve_passes_the_tracking_flags_and_description_to_the_service_job(monkeypatch):
+    result, client, _services, _mint = _invoke_iris_serve(
+        monkeypatch,
+        "--no-wait",
+        "--tracking-category",
+        "evaluation",
+        "--tracking-gh-issue",
+        "Marin-Community/marin#7",
+        "--description",
+        "Made-up serving note.",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert client.submit.call_args.kwargs["tags"] == job_pb2.JobTags(
+        category="evaluation", gh_issue="https://github.com/marin-community/marin/issues/7"
+    )
+    assert client.submit.call_args.kwargs["description"] == "Made-up serving note."
+
+
 def test_iris_serve_no_wait_is_an_explicit_opt_out_of_minting(monkeypatch):
     result, _client, _services, mint = _invoke_iris_serve(monkeypatch, "--no-wait")
 
@@ -990,6 +1091,22 @@ def test_iris_serve_proxy_timeout_covers_broker_worker_and_lease(monkeypatch):
     assert broker.proxy.request_timeout_seconds == 3600
     assert broker.worker.request_timeout_seconds == 3240
     assert broker.request_lease_timeout_seconds == 3420
+
+
+def test_iris_serve_delivers_secret_without_putting_it_in_the_service_config(monkeypatch):
+    monkeypatch.setenv("TEST_PARALLEL_KEY", "parallel-key")
+
+    result, client, services, _mint = _invoke_iris_serve(
+        monkeypatch,
+        "--secret",
+        "PARALLEL_API_KEY",
+        "env:TEST_PARALLEL_KEY",
+        "--no-wait",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert client.submit.call_args.kwargs["environment"].secrets == {"PARALLEL_API_KEY": "parallel-key"}
+    assert "parallel-key" not in repr(services[0])
 
 
 def test_iris_serve_resolves_additive_metric_families_before_submission(monkeypatch, tmp_path):
@@ -1047,6 +1164,59 @@ def test_iris_serve_configures_region_placement(
     constraints = client.submit.call_args.kwargs["constraints"]
     assert ("region" in {constraint.key for constraint in constraints}) is expects_coordinator_region
     assert services[0].iris.worker_resources.regions == expected_worker_regions
+
+
+@pytest.mark.parametrize(("flags", "non_preemptible"), [([], False), (["--no-preemptible"], True)])
+def test_iris_serve_no_preemptible_sets_the_preemptible_constraint(monkeypatch, flags, non_preemptible):
+    result, client, services, _mint = _invoke_iris_serve(monkeypatch, "--tpu", "v4-32", *flags)
+
+    assert result.exit_code == 0, result.output
+    constraints = client.submit.call_args.kwargs["constraints"] or []
+    preemptible = [c for c in constraints if c.key == WellKnownAttribute.PREEMPTIBLE]
+    assert bool(preemptible) is non_preemptible
+    if non_preemptible:
+        assert [value.value for value in preemptible[0].values] == ["false"]
+    # Brokered workers are submitted from these resources, so they get the same constraint.
+    assert services[0].iris.worker_resources.preemptible is not non_preemptible
+
+
+@pytest.mark.parametrize(
+    ("flags", "band"), [([], "PRIORITY_BAND_INHERIT"), (["--priority", "production"], "PRIORITY_BAND_PRODUCTION")]
+)
+def test_iris_serve_priority_sets_job_band(monkeypatch, flags, band):
+    result, client, services, _mint = _invoke_iris_serve(monkeypatch, *flags)
+
+    assert result.exit_code == 0, result.output
+    assert client.submit.call_args.kwargs["priority_band"] == job_pb2.PriorityBand.Value(band)
+    # Serving's own submissions (model preparation, brokered workers) read the same band.
+    assert services[0].iris.priority == job_pb2.PriorityBand.Value(band)
+
+
+def test_iris_serve_no_timeout_runs_until_cancelled(monkeypatch):
+    result, client, services, mint = _invoke_iris_serve(monkeypatch, "--no-timeout")
+
+    assert result.exit_code == 0, result.output
+    assert services[0].timeout_hours is None
+    # The Iris job itself carries no wall-clock limit either.
+    assert client.submit.call_args.kwargs.get("timeout") is None
+    assert mint.call_args.args[3] == MAX_ENDPOINT_TOKEN_TTL_SECONDS / 3600
+
+
+def test_iris_serve_served_model_name_names_the_api_model(monkeypatch):
+    result, _client, services, _mint = _invoke_iris_serve(monkeypatch, "--served-model-name", "snowball-10-05")
+
+    assert result.exit_code == 0, result.output
+    assert services[0].model.model_id == "snowball-10-05"
+    assert services[0].model.weights == "Qwen/Qwen3-0.6B"
+
+
+@pytest.mark.parametrize("vllm_arg", ["--vllm-arg=--served-model-name=other", "--vllm-arg=--served_model_name=other"])
+def test_iris_serve_rejects_served_model_name_in_vllm_args(monkeypatch, vllm_arg):
+    result, client, _services, _mint = _invoke_iris_serve(monkeypatch, vllm_arg)
+
+    assert result.exit_code != 0
+    assert "Use --served-model-name, not --vllm-arg=--served-model-name." in result.output
+    client.submit.assert_not_called()
 
 
 def test_iris_serve_submits_compatible_tpu_alternatives(monkeypatch):
@@ -1169,7 +1339,11 @@ def test_dashboard_serves_ui_and_reverse_proxies_streaming_without_tool_catalog(
             assert page.status_code == 200
             assert "marin · serve" in page.text
 
-            assert requests.get(f"{base}/info", timeout=10).json() == dataclasses.asdict(info)
+            assert requests.get(f"{base}/info", timeout=10).json() == {
+                **dataclasses.asdict(info),
+                "web_search": False,
+                "feedback": False,
+            }
             assert requests.get(f"{base}/health", timeout=10).json() == {"status": "ok", "model": "fake-model"}
             assert requests.get(f"{base}/v1/models", timeout=10).json()["data"][0]["id"] == "fake-model"
             assert "vllm:generation_tokens_total 42" in requests.get(f"{base}/metrics", timeout=10).text
@@ -1211,6 +1385,7 @@ def test_dashboard_tokenization_preserves_backend_payload_and_errors(topology):
         upstream_base_url = f"http://127.0.0.1:{upstream_port}"
         if topology == "brokered":
             broker = InferenceBroker(request_lease_timeout_seconds=30)
+            broker.register_worker("test-worker", InferenceWorkerMetadata(1, "vllm", upstream_base_url))
             worker = InferenceWorker(
                 worker_id="test-worker",
                 broker=broker,
@@ -1266,3 +1441,65 @@ def test_dashboard_health_reports_loading_when_upstream_down():
         response = requests.get(f"http://127.0.0.1:{dashboard_port}/health", timeout=10)
     assert response.status_code == 503
     assert response.json()["status"] == "loading"
+
+
+def test_iris_serve_multihost_allocates_one_slice_and_ray_ports(monkeypatch):
+    result, client, services, _mint = _invoke_iris_serve(monkeypatch, "--tpu", "v4-32", "--no-wait")
+    assert result.exit_code == 0, result.output
+    submission = client.submit.call_args.kwargs
+    assert submission["replicas"] == 4
+    assert submission["coscheduling"].group_by == "tpu-name"
+    assert set(submission["ports"]) == {"http", "ray-gcs", "ray-client", "ray-dashboard", "ray-dashboard-agent"}
+    assert services[0].iris.worker_resources.device.variant == "v4-32"
+
+
+@pytest.mark.parametrize("broker_args", [("--instances", "2"), ("--broker",)])
+def test_iris_serve_rejects_brokered_multihost_before_submission(monkeypatch, broker_args):
+    result, client, services, _mint = _invoke_iris_serve(monkeypatch, "--tpu", "v4-32", *broker_args, "--no-wait")
+    assert result.exit_code != 0
+    assert "one instance and no broker" in result.output
+    client.submit.assert_not_called()
+    assert services == []
+
+
+def test_iris_serve_multihost_dry_run_does_not_submit(monkeypatch):
+    result, client, _services, _mint = _invoke_iris_serve(monkeypatch, "--tpu", "v4-32", "--dry-run")
+    assert result.exit_code == 0, result.output
+    client.submit.assert_not_called()
+    # Submission geometry is covered by the adjacent submission test; dry-run
+    # promises no controller allocation rather than a particular display format.
+    client.resolve_endpoint.assert_not_called()
+
+
+def test_iris_serve_tpu_session_router_and_dp_submission(monkeypatch):
+    result, _client, services, _mint = _invoke_iris_serve(
+        monkeypatch,
+        "--tpu",
+        "v6e-4",
+        "--tensor-parallel-size",
+        "1",
+        "--data-parallel-size",
+        "4",
+        "--session-router",
+        "--no-wait",
+    )
+    assert result.exit_code == 0, result.output
+    service = services[0]
+    assert isinstance(service.engine, VllmEngineConfig)
+    assert service.engine.launcher is VllmLauncherType.TPU
+    assert service.engine.router is not None
+    assert service.iris.serving_geometry is None
+    assert service.engine.extra_args[:2] == ("--data-parallel-size", "4")
+
+
+@pytest.mark.parametrize(
+    ("tpu", "tp", "dp", "accepted"),
+    [("v4-32", "16", "1", True), ("v6e-4", "1", "4", True), ("v6e-4", "2", "4", False), ("v5p-8", "2", "2", True)],
+)
+def test_iris_serve_checks_tpu_layout_against_the_slice(monkeypatch, tpu, tp, dp, accepted):
+    result, client, _services, _mint = _invoke_iris_serve(
+        monkeypatch, "--tpu", tpu, "--tensor-parallel-size", tp, "--data-parallel-size", dp, "--no-wait"
+    )
+
+    assert (result.exit_code == 0) is accepted, result.output
+    assert client.submit.called is accepted

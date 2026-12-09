@@ -20,6 +20,8 @@ Read only the material needed for the request:
 
 Resolve cluster facts from `lib/iris/config/<cluster>.yaml`; do not copy live coordinates from memory.
 
+When you submit a root job, tag it with `--tracking-category`, say what it does with `--description`, and pass the GitHub issue URL with `--tracking-gh-issue` when the job is for an issue; the categories are in [references/job-tags.md](references/job-tags.md).
+
 Use `manage-hero-run` for production lineage, checkpoint retention, and recovery
 decisions; `launch-rl` and `run-ferries` own their recipes. This skill supplies
 execution operations without replacing those workflows' authorization or

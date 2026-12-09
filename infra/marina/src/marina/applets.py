@@ -127,6 +127,16 @@ class AppletMode(StrEnum):
     PUBLIC = "public"
 
 
+class IndexFallback(StrEnum):
+    """When a missing applet path is answered with the frontend's index page."""
+
+    NONE = "none"
+    EXTENSIONLESS = "extensionless"
+    """Any-type requests: a final segment with an extension is a missing asset, not a route."""
+    ANY_PATH = "any_path"
+    """Page navigations ask for HTML explicitly, so client routes such as `/runs/model-v0.1` load."""
+
+
 @dataclass(frozen=True)
 class AppletManifest:
     title: str
@@ -190,6 +200,16 @@ class AppletVersionSummary:
 
 
 @dataclass(frozen=True)
+class AppletRelease:
+    applet_id: uuid.UUID
+    version: int
+    name: str | None
+    title: str
+    description: str
+    published_at: datetime
+
+
+@dataclass(frozen=True)
 class StoredFile:
     body: bytes
     media_type: str
@@ -205,7 +225,11 @@ class PublishResult:
 
     @property
     def path(self) -> str:
-        return f"/a/{self.applet_id}/v/{self.version}/"
+        return applet_revision_path(self.applet_id, self.version)
+
+
+def applet_revision_path(applet_id: uuid.UUID, version: int) -> str:
+    return f"/a/{applet_id}/v/{version}/"
 
 
 class _InlineScriptParser(HTMLParser):
@@ -862,6 +886,31 @@ class AppletStore:
                 return applet
         raise AppletNotFound(name)
 
+    def recent_releases(self, limit: int) -> list[AppletRelease]:
+        """Return the newest retained releases of active apps."""
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT v.applet_id, v.version, a.name, v.manifest->>'title' AS title, "
+                    "v.manifest->>'description' AS description, v.published_at "
+                    "FROM applet_versions v JOIN applets a ON a.id = v.applet_id "
+                    "WHERE a.archived_at IS NULL "
+                    "ORDER BY v.published_at DESC, v.applet_id, v.version DESC LIMIT :limit"
+                ),
+                {"limit": limit},
+            ).mappings()
+            return [
+                AppletRelease(
+                    applet_id=row["applet_id"],
+                    version=row["version"],
+                    name=row["name"],
+                    title=row["title"],
+                    description=row["description"],
+                    published_at=row["published_at"],
+                )
+                for row in rows
+            ]
+
     def schema(self, applet_id: uuid.UUID) -> str:
         with self.engine.connect() as connection:
             row = connection.execute(text("SELECT name FROM applets WHERE id = :id"), {"id": applet_id}).first()
@@ -1031,14 +1080,17 @@ class AppletStore:
         version: int,
         path: str,
         accept_gzip: bool,
-        accept_html: bool,
+        index_fallback: IndexFallback,
     ) -> StoredFile:
         self.version(applet_id, version)
         requested = path.strip("/")
         candidates = [f"{DIST_PREFIX}{requested}" if requested else INDEX_FILE]
         if requested.endswith("/"):
             candidates.append(f"{DIST_PREFIX}{requested}index.html")
-        elif requested and "." not in PurePosixPath(requested).name and accept_html:
+        elif requested and (
+            index_fallback is IndexFallback.ANY_PATH
+            or (index_fallback is IndexFallback.EXTENSIONLESS and "." not in PurePosixPath(requested).name)
+        ):
             candidates.append(INDEX_FILE)
         for candidate in candidates:
             variants = [(candidate + ".gz", "gzip"), (candidate, None)] if accept_gzip else [(candidate, None)]

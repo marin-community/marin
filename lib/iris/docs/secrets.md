@@ -2,7 +2,7 @@
 
 Iris delivers entries in `EnvironmentSpec.secrets` as read-only files. By default,
 the submitting client includes its current rigging secrets bundle and available
-`HF_TOKEN`, `WANDB_API_KEY`, `CW_KEY_ID` and `CW_KEY_SECRET` defaults, using file-first lookup with environment
+`HF_TOKEN` and `WANDB_API_KEY` defaults, using file-first lookup with environment
 fallback. Explicit secrets or environment entries take precedence.
 `SecretBehavior.ISOLATE` sends only explicitly supplied secrets.
 Iris supplies no cluster default application credentials. Ordinary `env_vars`,
@@ -10,7 +10,7 @@ CLI `-e` values and cluster `defaults.task_env` retain environment delivery.
 
 ## Submit and read secrets
 
-Use the default HF/W&B/CoreWeave forwarding, or pass other credentials explicitly:
+Use the default HF/W&B forwarding, or pass other credentials explicitly:
 
 ```python
 from iris.cluster.types import EnvironmentSpec
@@ -112,13 +112,13 @@ credential explicitly. Supplying a value in `env_vars` keeps it in the process
 environment even if its name looks sensitive.
 The named AWS credentials are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 the optional `AWS_SESSION_TOKEN`.
-CoreWeave tasks require the submitter's complete `CW_KEY_ID`/`CW_KEY_SECRET`
-pair. Rigging prepares a native AWS credentials file alongside the named files;
-Iris sets `AWS_SHARED_CREDENTIALS_FILE` so boto3, TensorStore and other native
-clients use the submitted pair. Explicit CW environment entries retain their
-precedence and supply the same file. The output uploader receives only that
-storage file, through a separate projection of the attempt Secret. Tasks never
-mount the operator's storage Secret.
+On CoreWeave, `iris-hub` strips any caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET`
+and automatically mints short-lived temporary WIF credentials via OpenBao OIDC
+for non-sandbox jobs. Rigging prepares a native AWS credentials file alongside
+the named files; Iris sets `AWS_SHARED_CREDENTIALS_FILE` so boto3, TensorStore
+and other native clients use the minted pair. The output uploader receives only
+that storage file, through a separate projection of the attempt Secret. Tasks
+never mount the operator's storage Secret.
 
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;

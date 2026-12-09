@@ -20,6 +20,9 @@ const IAP_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const ADMIN_ROLE: &str = "admin";
 pub(crate) const IAP_ASSERTION_HEADER: HeaderName =
     HeaderName::from_static("x-goog-iap-jwt-assertion");
+pub(crate) const CF_ACCESS_ASSERTION_HEADER: HeaderName =
+    HeaderName::from_static("cf-access-jwt-assertion");
+const CF_ACCESS_COOKIE_NAME: &str = "CF_Authorization";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,6 +30,12 @@ pub enum NativeAuthMode {
     Permissive,
     Optional,
     Enforcing,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CfAccessServiceToken {
+    pub user_id: String,
+    pub role: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -48,6 +57,18 @@ pub struct NativeAuthConfig {
     pub iap_issuer: String,
     #[serde(default)]
     pub iap_audience: Option<String>,
+    #[serde(default)]
+    pub cf_access_team_domain: Option<String>,
+    #[serde(default)]
+    pub cf_access_audience: Option<String>,
+    #[serde(default)]
+    pub cf_access_allowed_domains: Vec<String>,
+    #[serde(default = "default_user_role")]
+    pub cf_access_domain_role: String,
+    #[serde(default)]
+    pub cf_access_service_tokens: HashMap<String, CfAccessServiceToken>,
+    #[serde(default)]
+    pub cf_access_unprovisioned_role: Option<String>,
     #[serde(default)]
     pub federation_keys: HashMap<String, String>,
     #[serde(default)]
@@ -92,6 +113,7 @@ pub struct NativeVerifier {
     keys: Vec<(Option<String>, DecodingKey)>,
     federation_keys: Vec<(String, DecodingKey)>,
     iap: Option<IapVerifier>,
+    cf_access: Option<CfAccessVerifier>,
     cache: Cache<[u8; 32], VerifiedIdentity>,
     stats: Arc<CacheStats>,
     trusted_networks: Vec<IpNet>,
@@ -140,6 +162,15 @@ struct IapClaims {
     _iss: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct CfAccessClaims {
+    exp: u64,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    common_name: Option<String>,
+}
+
 fn default_user_role() -> String {
     "user".to_string()
 }
@@ -156,6 +187,20 @@ struct IapVerifier {
     admin_users: Vec<String>,
     user_roles: HashMap<String, String>,
     default_user_role: String,
+    client: reqwest::Client,
+    cache: Mutex<IapKeyCache>,
+}
+
+struct CfAccessVerifier {
+    audience: String,
+    certs_url: String,
+    issuer: String,
+    allowed_domains: Vec<String>,
+    domain_role: String,
+    service_tokens: HashMap<String, CfAccessServiceToken>,
+    unprovisioned_role: Option<String>,
+    admin_users: Vec<String>,
+    user_roles: HashMap<String, String>,
     client: reqwest::Client,
     cache: Mutex<IapKeyCache>,
 }
@@ -203,11 +248,28 @@ impl NativeVerifier {
                 )
             })
             .transpose()?;
+        let cf_access = match (
+            config.cf_access_team_domain.as_ref(),
+            config.cf_access_audience.as_ref(),
+        ) {
+            (Some(team_domain), Some(audience)) => Some(CfAccessVerifier::new(
+                team_domain.clone(),
+                audience.clone(),
+                config.cf_access_allowed_domains.clone(),
+                config.cf_access_domain_role.clone(),
+                config.cf_access_service_tokens.clone(),
+                config.cf_access_unprovisioned_role.clone(),
+                config.admin_users.clone(),
+                config.user_roles.clone(),
+            )?),
+            _ => None,
+        };
         Ok(Self {
             config,
             keys,
             federation_keys,
             iap,
+            cf_access,
             cache,
             stats,
             trusted_networks,
@@ -248,6 +310,27 @@ impl NativeVerifier {
             let verified = match &self.iap {
                 Some(iap) => iap.verify(assertion, self.config.leeway_seconds).await,
                 None => Err("IAP assertion verification is not configured".to_string()),
+            };
+            return self.cache_result(key, verified);
+        }
+        let cf_assertion = headers
+            .get(&CF_ACCESS_ASSERTION_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+            .or_else(|| {
+                self.cf_access
+                    .as_ref()
+                    .and_then(|_| session_cookie(headers, CF_ACCESS_COOKIE_NAME))
+            });
+        if let Some(assertion) = cf_assertion {
+            let key = *blake3::hash(assertion.as_bytes()).as_bytes();
+            if let Some(identity) = self.cached_identity(&key) {
+                return VerifyOutcome::Verified(identity);
+            }
+            self.stats.misses.fetch_add(1, Ordering::Relaxed);
+            let verified = match &self.cf_access {
+                Some(cf) => cf.verify(&assertion, self.config.leeway_seconds).await,
+                None => Err("CF Access assertion verification is not configured".to_string()),
             };
             return self.cache_result(key, verified);
         }
@@ -536,6 +619,187 @@ impl IapVerifier {
     }
 }
 
+impl CfAccessVerifier {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        team_domain: String,
+        audience: String,
+        allowed_domains: Vec<String>,
+        domain_role: String,
+        service_tokens: HashMap<String, CfAccessServiceToken>,
+        unprovisioned_role: Option<String>,
+        admin_users: Vec<String>,
+        user_roles: HashMap<String, String>,
+    ) -> Result<Self, String> {
+        let normalized_domain = team_domain
+            .trim()
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .to_string();
+        if normalized_domain.is_empty() || audience.is_empty() {
+            return Err("CF Access team_domain and audience must not be empty".to_string());
+        }
+        for (common_name, entry) in &service_tokens {
+            if entry.user_id.trim().is_empty() || entry.role.trim().is_empty() {
+                return Err(format!(
+                    "CF Access service token {common_name:?} requires non-empty user_id and role"
+                ));
+            }
+        }
+        let issuer = format!("https://{normalized_domain}");
+        let certs_url = format!("{issuer}/cdn-cgi/access/certs");
+        let normalized_domains = allowed_domains
+            .into_iter()
+            .map(|d| {
+                d.trim()
+                    .to_ascii_lowercase()
+                    .trim_start_matches('@')
+                    .to_string()
+            })
+            .filter(|d| !d.is_empty())
+            .collect();
+        let client = reqwest::Client::builder()
+            .timeout(IAP_FETCH_TIMEOUT)
+            .build()
+            .map_err(|error| format!("failed to build CF Access key client: {error}"))?;
+        Ok(Self {
+            audience,
+            certs_url,
+            issuer,
+            allowed_domains: normalized_domains,
+            domain_role,
+            service_tokens,
+            unprovisioned_role,
+            admin_users,
+            user_roles,
+            client,
+            cache: Mutex::new(IapKeyCache {
+                expires_at: Instant::now(),
+                keys: HashMap::new(),
+            }),
+        })
+    }
+
+    async fn fetch_keys(&self) -> Result<HashMap<String, DecodingKey>, String> {
+        let jwk_set = self
+            .client
+            .get(&self.certs_url)
+            .send()
+            .await
+            .map_err(|error| format!("failed to fetch CF Access JWKS: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("CF Access JWKS endpoint failed: {error}"))?
+            .json::<JwkSet>()
+            .await
+            .map_err(|error| format!("invalid CF Access JWKS response: {error}"))?;
+        let mut keys = HashMap::new();
+        for jwk in &jwk_set.keys {
+            if let Some(kid) = &jwk.common.key_id {
+                let key = DecodingKey::from_jwk(jwk)
+                    .map_err(|error| format!("invalid CF Access JWK {kid:?}: {error}"))?;
+                keys.insert(kid.clone(), key);
+            }
+        }
+        Ok(keys)
+    }
+
+    async fn verify(&self, token: &str, leeway_seconds: u64) -> Result<VerifiedIdentity, String> {
+        let header = decode_header(token)
+            .map_err(|error| format!("invalid CF Access JWT header: {error}"))?;
+        if header.alg != Algorithm::RS256 {
+            return Err("CF Access JWT must use RS256".to_string());
+        }
+        let kid = header
+            .kid
+            .ok_or_else(|| "CF Access JWT has no key id".to_string())?;
+        let key = {
+            let mut cache = self.cache.lock().await;
+            if cache.expires_at <= Instant::now() || !cache.keys.contains_key(&kid) {
+                let keys = self.fetch_keys().await?;
+                cache.keys = keys;
+                cache.expires_at = Instant::now() + IAP_KEYS_TTL;
+            }
+            cache
+                .keys
+                .get(&kid)
+                .cloned()
+                .ok_or_else(|| format!("CF Access JWT key {kid:?} is unavailable"))?
+        };
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.set_audience(&[&self.audience]);
+        validation.set_issuer(&[&self.issuer]);
+        validation.leeway = leeway_seconds;
+        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+        let claims = decode::<CfAccessClaims>(token, &key, &validation)
+            .map_err(|error| format!("CF Access JWT verification failed: {error}"))?
+            .claims;
+
+        if let Some(raw_email) = claims.email.as_deref() {
+            let email = raw_email.trim().to_ascii_lowercase();
+            if !email.is_empty() {
+                let role = if let Some(role) = self.user_roles.get(&email) {
+                    Some(role.clone())
+                } else if self.admin_users.contains(&email) {
+                    Some(ADMIN_ROLE.to_string())
+                } else if email
+                    .rsplit_once('@')
+                    .is_some_and(|(_, domain)| self.allowed_domains.iter().any(|d| d == domain))
+                {
+                    Some(self.domain_role.clone())
+                } else {
+                    self.unprovisioned_role.clone()
+                };
+                let role = role.ok_or_else(|| "caller not authorized".to_string())?;
+                return Ok(VerifiedIdentity {
+                    user_id: email,
+                    role,
+                    audience: None,
+                    job_id: None,
+                    endpoint: None,
+                    federation_peer: None,
+                    expires_at: claims.exp,
+                });
+            }
+        }
+
+        if let Some(raw_cn) = claims.common_name.as_deref() {
+            let common_name = raw_cn.trim();
+            if !common_name.is_empty() {
+                if let Some(entry) = self.service_tokens.get(common_name) {
+                    return Ok(VerifiedIdentity {
+                        user_id: entry.user_id.clone(),
+                        role: entry.role.clone(),
+                        audience: None,
+                        job_id: None,
+                        endpoint: None,
+                        federation_peer: None,
+                        expires_at: claims.exp,
+                    });
+                }
+                let role = if let Some(role) = self.user_roles.get(common_name) {
+                    Some(role.clone())
+                } else if self.admin_users.iter().any(|u| u == common_name) {
+                    Some(ADMIN_ROLE.to_string())
+                } else {
+                    None
+                };
+                let role = role.ok_or_else(|| "service token not authorized".to_string())?;
+                return Ok(VerifiedIdentity {
+                    user_id: common_name.to_string(),
+                    role,
+                    audience: None,
+                    job_id: None,
+                    endpoint: None,
+                    federation_peer: None,
+                    expires_at: claims.exp,
+                });
+            }
+        }
+
+        Err("CF Access assertion missing email and common_name".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,6 +862,52 @@ C/edCMRM78P8eQTBCDUTK1ywSYaszvQZvneiW6gNtWEJndSreEcyyUdVvg==
         .unwrap()
     }
 
+    const RSA_PRIVATE_KEY: &[u8] = br#"-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCzjwe1Pilr3HNh
+mMFEZUIl4vDFeCKYuT6xVKG7sdeUIcS7OJUG1TjKVqKaNvjpYaUS7ovgJO8OXysY
+h7bxXCpHTDRI52GXDgD9DglNpV1Ew+rgStyQcpRhk9SoXZWZONs+S99FCZmLPb4G
+mFWI0TStksA+AHGl5+B0KmWf/7UwxcVypWkwjfGK72RF5+SP1O4iLD4aC9JaUUfx
+UON25dZK4yAk/ydwDvv3Pg9ncenigyf0kro9jGAsARPs1+BC+FojiFY0/ljtay/E
+fWQUc0WB5dXr+1KLngfdAfteliGDHtnlpHyOWHPpsGNECcdNwYS0W6k5o5WoB+Zm
+PkAVkpA5AgMBAAECggEAAU+HFoA3iG9lorXdHEkSbmkdiY120C9S+TOlUhPKX20P
+LPAs6025YkW3XmGOF9MEA9M8r2RJn+zbKUzNTa3264oPfCQ/Or1qDa7Ra9EMER1O
+fLhjK4VAlsU/2UJEnieTdx0R6kS3i5QF6/Gm9y6SwD0Y3OL/MV8zzNlF4GD7Eznt
+NYa6YDLjh6LACz9LO2EOqbs9y3dY96vW0ybzZItCHdc3t3OjXtJaDuIiTpFwsx8g
+9W0L5mZrchkQauyFKeWJ0O/FRFAebTUaLXAszJVhYV66j8GJVtlMYQvq6wS71tgb
+PGb8z+JcCEVTnPcrKqH4Dacr+i8x7JHUnxOygGqSoQKBgQDZ88Y+D/rNwa19LsT6
+2UBVP3VHac1yIfTXIu/dqgMqJw3Fk2IVQ/QjsEUNqqIZZFTZJexFuBQ3eenhEl+T
+WOpMbub6xu0aAAeNTXHsv/thcKE0YIfwpFNQlhTeFG7sag7rWI6tuCMjOcvFE39y
+i+rmnVleieQittYPMYyV8lBBoQKBgQDS53WYvMMuNVc2XDCjHYILlixY1+bqRwwa
+pwg7QDH9GDdBMUxb+hVshTbZF5ZX/DuCfICv0TjTqkJE/OLhmGdxUqcARty9g+If
+zRTWg6pqHv1cDQmBrBWudpiUmCLeXNqkXKszC10HCO+3p0I3bjdhFcBVEKaS16OX
+K/YN4an3mQKBgAEkBHqYrNBc3iKUlxVVA8Aud9eq1xds1BI4LZc0Z5XV5H2POukv
+lNyG9KWQqg6F9ue4CheHUhvEOJQj+3oS8g76WZ0gY2dKbr+vkxQRISiuZTmX874v
+rfvy/SL4amg0WeWjbgO8vfpWOBnM81LPJqiUVD5pbFc+K7qioMC8Ju1hAoGBAIqT
+BISP+prA94XDOz3h5JGiYY8ahSIH/p8AgvsTagUHRT7zml2Qy0TbnrcztVgoZh2N
+mqxrBzCkXRihJJ3gGo+uJAadiOqI3inRAVEVgAJsTEKQWl+2ZySTzhtMfxSl5A88
+yEwouj4mFAQSxQJQy9hhh1cdMqWnRFjOzMRAMwJ5AoGAasu6tnwP/YLh2MQdbLeY
+Kjd6MjEAYuFcKabTyK+GKyOAmPyIjZrVLVqCCbn3DX5PARQpBYAxBgzbqK6O9UyO
+fMEmvcF9qoYs5SC67tMJ2NO3LOXuNiUXicxYOslbYbdwptt16N6dBJt+k8RhAgky
+g23g7FY0B7vYQ+P0/sLsEK0=
+-----END PRIVATE KEY-----"#;
+    const RSA_PUBLIC_KEY: &[u8] = br#"-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs48HtT4pa9xzYZjBRGVC
+JeLwxXgimLk+sVShu7HXlCHEuziVBtU4ylaimjb46WGlEu6L4CTvDl8rGIe28Vwq
+R0w0SOdhlw4A/Q4JTaVdRMPq4ErckHKUYZPUqF2VmTjbPkvfRQmZiz2+BphViNE0
+rZLAPgBxpefgdCpln/+1MMXFcqVpMI3xiu9kRefkj9TuIiw+GgvSWlFH8VDjduXW
+SuMgJP8ncA779z4PZ3Hp4oMn9JK6PYxgLAET7NfgQvhaI4hWNP5Y7WsvxH1kFHNF
+geXV6/tSi54H3QH7XpYhgx7Z5aR8jlhz6bBjRAnHTcGEtFupOaOVqAfmZj5AFZKQ
+OQIDAQAB
+-----END PUBLIC KEY-----"#;
+
+    #[derive(Serialize)]
+    struct TestCfServiceTokenClaims<'a> {
+        aud: [&'a str; 1],
+        exp: u64,
+        iss: &'a str,
+        common_name: &'a str,
+    }
+
     #[tokio::test]
     async fn iap_verifier_checks_signature_and_audience() {
         let verifier = verifier().await;
@@ -607,5 +917,104 @@ C/edCMRM78P8eQTBCDUTK1ywSYaszvQZvneiW6gNtWEJndSreEcyyUdVvg==
         assert_eq!(identity.role, "dashboard");
         assert_eq!(identity.audience, None);
         assert!(verifier.verify(&token("wrong-audience"), 0).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn cf_access_verifier_maps_service_token_common_name_to_friendly_user_id() {
+        let mut service_tokens = HashMap::new();
+        service_tokens.insert(
+            "b0e517057fc3832af4f804ee2c1e0c2f.access".to_string(),
+            CfAccessServiceToken {
+                user_id: "iris-ci".to_string(),
+                role: "user".to_string(),
+            },
+        );
+        let verifier = CfAccessVerifier::new(
+            "openathena-ai-pages.cloudflareaccess.com".to_string(),
+            "cf-aud".to_string(),
+            vec!["openathena.ai".to_string()],
+            "user".to_string(),
+            service_tokens,
+            None,
+            vec![],
+            HashMap::new(),
+        )
+        .unwrap();
+        {
+            let mut cache = verifier.cache.lock().await;
+            cache.keys.insert(
+                "cf-key".to_string(),
+                DecodingKey::from_rsa_pem(RSA_PUBLIC_KEY).unwrap(),
+            );
+            cache.expires_at = Instant::now() + Duration::from_secs(60);
+        }
+
+        let sign = |common_name: &str| {
+            let mut header = Header::new(Algorithm::RS256);
+            header.kid = Some("cf-key".to_string());
+            encode(
+                &header,
+                &TestCfServiceTokenClaims {
+                    aud: ["cf-aud"],
+                    exp: unix_time() + 60,
+                    iss: "https://openathena-ai-pages.cloudflareaccess.com",
+                    common_name,
+                },
+                &EncodingKey::from_rsa_pem(RSA_PRIVATE_KEY).unwrap(),
+            )
+            .unwrap()
+        };
+
+        let identity = verifier
+            .verify(&sign("b0e517057fc3832af4f804ee2c1e0c2f.access"), 0)
+            .await
+            .unwrap();
+        assert_eq!(identity.user_id, "iris-ci");
+        assert_eq!(identity.role, "user");
+
+        assert!(verifier.verify(&sign("unknown.access"), 0).await.is_err());
+    }
+
+    #[test]
+    fn native_auth_config_deserializes_cf_access_service_tokens() {
+        let json = r#"{
+            "mode": "enforcing",
+            "issuers": [],
+            "jwks": {"keys": []},
+            "leeway_seconds": 0,
+            "cache_capacity": 16,
+            "cache_ttl_seconds": 60,
+            "control_audience": "iris",
+            "proxy_audience": "iris-proxy",
+            "proxy_scope": "proxy",
+            "federation_audience": "federation",
+            "session_cookie": "iris_session",
+            "iap_public_keys_url": "https://www.gstatic.com/iap/verify/public_key",
+            "iap_issuer": "https://cloud.google.com/iap",
+            "cf_access_service_tokens": {
+                "b0e517057fc3832af4f804ee2c1e0c2f.access": {"user_id": "iris-ci", "role": "user"},
+                "852955793d8c6ddb3704dde1aff513eb.access": {"user_id": "iris-grafana", "role": "dashboard"}
+            },
+            "default_user_role": "user"
+        }"#;
+        let config: NativeAuthConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            config
+                .cf_access_service_tokens
+                .get("b0e517057fc3832af4f804ee2c1e0c2f.access"),
+            Some(&CfAccessServiceToken {
+                user_id: "iris-ci".to_string(),
+                role: "user".to_string(),
+            })
+        );
+        assert_eq!(
+            config
+                .cf_access_service_tokens
+                .get("852955793d8c6ddb3704dde1aff513eb.access"),
+            Some(&CfAccessServiceToken {
+                user_id: "iris-grafana".to_string(),
+                role: "dashboard".to_string(),
+            })
+        );
     }
 }

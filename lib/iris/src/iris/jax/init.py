@@ -13,15 +13,17 @@ import atexit
 import logging
 import os
 import time
+from collections.abc import Callable
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from rigging.port_lease import allocate_tcp_port
 from rigging.timing import Deadline, Duration, ExponentialBackoff
 
 from iris.actor.resolver import Resolver
 from iris.client.client import iris_ctx
 from iris.cluster.client.job_info import JobInfo, get_job_info
-from iris.cluster.platforms.types import find_free_port
+from iris.cluster.runtime.env import port_env_var
 from iris.jax.compile_cache import configure_jax_compilation_cache
 from iris.jax.compile_guard import install_gpu_compile_guard
 from iris.jax.multigpu import (
@@ -45,32 +47,19 @@ _JAX_DIST_HEARTBEAT_TIMEOUT = 100
 # Rank 0 can spend up to 60 seconds in tracker teardown before joining peers.
 # Leave the same margin again while bounding a rank stuck below Python.
 _JAX_DIST_SHUTDOWN_TIMEOUT = 120
+_JAX_PORT_NAME = "jax"
 
 
 _JAX_ENV_KEYS = (
     "IRIS_TASK_ID",
     "IRIS_NUM_TASKS",
-    "IRIS_PORT_JAX",
+    port_env_var(_JAX_PORT_NAME),
     IRIS_MULTIGPU_PROCESS_COUNT_ENV,
     IRIS_MULTIGPU_PROCESS_INDEX_ENV,
     IRIS_MULTIGPU_LOCAL_DEVICE_IDS_ENV,
     "JAX_COORDINATOR_ADDRESS",
     "JAX_COORDINATOR_BIND_ADDRESS",
 )
-
-
-def resolve_coordinator_port(job_info: JobInfo, explicit: int | None = None) -> int:
-    """Resolve the JAX coordinator port from Iris, the caller, or the kernel."""
-    allocated = job_info.ports.get("jax", 0)
-    if allocated:
-        logger.info("JAX coordinator port %d (assigned as IRIS_PORT_JAX)", allocated)
-        return allocated
-    if explicit is not None:
-        logger.info("JAX coordinator port %d (pinned by the caller)", explicit)
-        return explicit
-    port = find_free_port()
-    logger.info("JAX coordinator port %d (selected by the kernel)", port)
-    return port
 
 
 def _log_jax_bootstrap_inputs(job_info, *, port: int | None, endpoint_name: str) -> None:
@@ -108,7 +97,7 @@ _COORDINATOR_PENDING_CODES = frozenset({Code.NOT_FOUND, Code.UNIMPLEMENTED, Code
 
 def _poll_for_coordinator(
     resolver: Resolver,
-    endpoint_name: str,
+    endpoint_name: Callable[[], str],
     timeout: float,
     poll_interval: float,
 ) -> str:
@@ -116,7 +105,7 @@ def _poll_for_coordinator(
 
     Args:
         resolver: Namespaced resolver for this job.
-        endpoint_name: Name of the coordinator endpoint.
+        endpoint_name: Return the coordinator's current attempt endpoint name.
         timeout: Maximum seconds to wait.
         poll_interval: Initial backoff delay in seconds.
 
@@ -128,16 +117,18 @@ def _poll_for_coordinator(
     """
     backoff = ExponentialBackoff(initial=poll_interval, maximum=max(poll_interval, 30.0))
     deadline = Deadline.from_now(Duration.from_seconds(timeout))
+    name = "coordinator"
     while True:
         try:
-            resolved = resolver.resolve(endpoint_name)
+            name = endpoint_name()
+            resolved = resolver.resolve(name)
             if not resolved.is_empty:
                 return resolved.first().url
         except ConnectError as e:
             if e.code not in _COORDINATOR_PENDING_CODES:
                 raise
         if deadline.expired():
-            raise TimeoutError(f"Timed out after {timeout}s waiting for coordinator endpoint '{endpoint_name}'")
+            raise TimeoutError(f"Timed out after {timeout}s waiting for coordinator endpoint '{name}'")
         interval = min(backoff.next_interval(), deadline.remaining_seconds())
         if interval > 0:
             time.sleep(interval)
@@ -154,13 +145,26 @@ def _attempt_endpoint_name(endpoint_name: str, attempt_id: int) -> str:
     return f"{endpoint_name}-attempt-{attempt_id}"
 
 
-def _register_coordinator(job_info: JobInfo, port: int | None, endpoint_name: str) -> str:
-    """Choose and publish global process 0's coordinator address."""
-    coordinator = f"{job_info.advertise_host}:{resolve_coordinator_port(job_info, port)}"
+def _coordinator_endpoint_name(job_info: JobInfo, endpoint_name: str) -> str:
+    ctx = iris_ctx()
+    if ctx.client is None:
+        raise RuntimeError("Iris client is required for coordinator discovery")
+    coordinator_task = job_info.job_id.task(0)
+    attempt_id = ctx.client.task_status(coordinator_task).current_attempt_number
+    return _attempt_endpoint_name(endpoint_name, attempt_id)
+
+
+def _register_coordinator(job_info: JobInfo, port: int, endpoint_name: str) -> str:
+    """Publish global process 0's coordinator address."""
+    coordinator = f"{job_info.advertise_host}:{port}"
     ctx = iris_ctx()
     endpoint_id = ctx.registry.register(endpoint_name, coordinator)
     atexit.register(ctx.registry.unregister, endpoint_id)
     return coordinator
+
+
+def _coordinator_port(job_info: JobInfo, port: int | None) -> int:
+    return allocate_tcp_port(job_info.ports.get(_JAX_PORT_NAME) or port or 0)
 
 
 def _initialize_supervised_jax(
@@ -199,10 +203,18 @@ def _initialize_supervised_jax(
         raise RuntimeError("multi-process JAX initialization requires an Iris job context")
 
     if proc_index == 0:
-        coordinator = _register_coordinator(job_info, port, endpoint_name)
+        resolved_port = _coordinator_port(job_info, port)
+        coordinator = _register_coordinator(
+            job_info, resolved_port, _attempt_endpoint_name(endpoint_name, job_info.attempt_id)
+        )
     else:
         ctx = iris_ctx()
-        coordinator = _poll_for_coordinator(ctx.resolver, endpoint_name, poll_timeout, poll_interval)
+        coordinator = _poll_for_coordinator(
+            ctx.resolver,
+            lambda: _coordinator_endpoint_name(job_info, endpoint_name),
+            poll_timeout,
+            poll_interval,
+        )
 
     logger.info(
         "initialize_jax (supervised): process_id=%d/%d local_device_ids=%s coordinator=%s",
@@ -242,11 +254,10 @@ def initialize_jax(
     multi-task jobs.
 
     Args:
-        port: Coordinator port. ``None`` (the default) prefers an
-            ``IRIS_PORT_JAX`` named port and otherwise asks the kernel to select
-            an available port. Pass a port only to pin it.
+        port: Coordinator port used when Iris has no named port. If neither
+            Iris nor the caller supplies a port, allocate one for the process.
         endpoint_name: Base name for coordinator discovery. Iris scopes the
-            registered name to the current task attempt.
+            registered name to the coordinator task's current attempt.
         poll_timeout: Maximum seconds for non-coordinator tasks to wait for the
             coordinator endpoint to register. Defaults to ``_JAX_DIST_INIT_TIMEOUT``
             so a slow coordinator host on a large-gang cold restart does not abort
@@ -275,7 +286,8 @@ def initialize_jax(
         return
 
     job_info = get_job_info()
-    if job_info is not None:
+    base_endpoint_name = endpoint_name
+    if job_info is not None and job_info.task_index == 0:
         endpoint_name = _attempt_endpoint_name(endpoint_name, job_info.attempt_id)
     _log_jax_bootstrap_inputs(job_info, port=port, endpoint_name=endpoint_name)
 
@@ -288,7 +300,7 @@ def initialize_jax(
             jax,
             job_info,
             port=port,
-            endpoint_name=endpoint_name,
+            endpoint_name=base_endpoint_name,
             poll_timeout=poll_timeout,
             poll_interval=poll_interval,
             heartbeat_timeout=heartbeat_timeout,
@@ -300,43 +312,36 @@ def initialize_jax(
     if job_info is None:
         return
 
+    task_index = job_info.task_index
     if job_info.num_tasks <= 1:
-        coordinator = f"{job_info.advertise_host}:{resolve_coordinator_port(job_info, port)}"
+        resolved_port = _coordinator_port(job_info, port)
         jax.distributed.initialize(
-            coordinator,
+            f"{job_info.advertise_host}:{resolved_port}",
             num_processes=1,
             process_id=0,
             shutdown_timeout_seconds=_JAX_DIST_SHUTDOWN_TIMEOUT,
         )
         return
 
-    task_index = job_info.task_index
-
     if task_index == 0:
-        coordinator = _register_coordinator(job_info, port, endpoint_name)
-        # Register the endpoint first so other tasks can discover the
-        # coordinator address. jax.distributed.initialize() blocks until
-        # all processes connect, so registering after would deadlock.
-        # JAX's internal gRPC retry handles the brief window between
-        # endpoint registration and the coordinator starting to listen.
-        jax.distributed.initialize(
-            coordinator,
-            job_info.num_tasks,
-            task_index,
-            initialization_timeout=_JAX_DIST_INIT_TIMEOUT,
-            heartbeat_timeout_seconds=heartbeat_timeout,
-            shutdown_timeout_seconds=_JAX_DIST_SHUTDOWN_TIMEOUT,
-        )
+        resolved_port = _coordinator_port(job_info, port)
+        # Initialization blocks until peers connect, so publish the address first.
+        coordinator = _register_coordinator(job_info, resolved_port, endpoint_name)
     else:
         ctx = iris_ctx()
-        coordinator = _poll_for_coordinator(ctx.resolver, endpoint_name, poll_timeout, poll_interval)
-        jax.distributed.initialize(
-            coordinator,
-            job_info.num_tasks,
-            task_index,
-            initialization_timeout=_JAX_DIST_INIT_TIMEOUT,
-            heartbeat_timeout_seconds=heartbeat_timeout,
-            shutdown_timeout_seconds=_JAX_DIST_SHUTDOWN_TIMEOUT,
+        coordinator = _poll_for_coordinator(
+            ctx.resolver,
+            lambda: _coordinator_endpoint_name(job_info, base_endpoint_name),
+            poll_timeout,
+            poll_interval,
         )
+    jax.distributed.initialize(
+        coordinator,
+        job_info.num_tasks,
+        task_index,
+        initialization_timeout=_JAX_DIST_INIT_TIMEOUT,
+        heartbeat_timeout_seconds=heartbeat_timeout,
+        shutdown_timeout_seconds=_JAX_DIST_SHUTDOWN_TIMEOUT,
+    )
     if jax.distributed.is_initialized():
         install_gpu_compile_guard()

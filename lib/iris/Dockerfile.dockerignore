@@ -23,7 +23,13 @@
 
 !lib/iris/pyproject.toml
 !lib/iris/hatch_build.py
-!lib/iris/rust/
+!lib/iris/rust/Cargo.toml
+!lib/iris/rust/Cargo.lock
+!lib/iris/rust/pyproject.toml
+!lib/iris/rust/iris_native.pyi
+!lib/iris/rust/src/
+!lib/iris/rust/pyext/Cargo.toml
+!lib/iris/rust/pyext/src/
 !lib/iris/src/
 !lib/iris/config/
 !lib/iris/dashboard/package.json
@@ -36,8 +42,10 @@
 !lib/iris/dashboard/favicon.ico
 !lib/iris/dashboard/src/
 
-!lib/rigging/
-!lib/finestore/
+!lib/rigging/pyproject.toml
+!lib/rigging/src/
+!lib/finestore/pyproject.toml
+!lib/finestore/src/
 
 # Repo-root cluster YAMLs. marin-rigging's wheel force-includes config/ as
 # rigging/clusters, so its editable build in the deps stage needs them present.
@@ -48,6 +56,23 @@
 !lib/finelog/pyproject.toml
 !lib/finelog/src/
 !lib/finelog/config/
+
+# Images are published publicly. Drop hidden files and credential-shaped files
+# from the re-included directories even when they sit in a developer's checkout.
+**/.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.kubeconfig
+**/*.tfstate
+**/*.tfstate.*
+**/id_rsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/*credentials*.json
+**/*service-account*.json
 
 # Exclude build artifacts within included paths
 **/__pycache__

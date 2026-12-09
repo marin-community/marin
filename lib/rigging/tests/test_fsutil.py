@@ -4,8 +4,10 @@
 """Tests for fsutil's copy semantics and file rendering, over local paths — which
 ``filesystem_for`` routes exactly as it routes an object store."""
 
+import base64
 import bz2
 import gzip
+import hashlib
 import io
 import json
 import lzma
@@ -216,6 +218,104 @@ def test_verified_copy_rejects_alias_for_source_as_destination(tmp_path):
     assert source_file.read_bytes() == b"weights"
 
 
+class _GcsRewriteDestination:
+    """Simulate GCS rewrites assigning copied objects fresh ETags.
+
+    ``md5Hash`` is derived from the object's bytes, as GCS reports it, so a
+    corrupted promotion reports a different digest.
+    """
+
+    protocol = "gcs"
+
+    def __init__(self, filesystem):
+        self.filesystem = filesystem
+        self.etags: dict[str, str] = {}
+        self.generations = 0
+        self.reads = 0
+
+    def __getattr__(self, name):
+        return getattr(self.filesystem, name)
+
+    def _new_etag(self, path):
+        self.generations += 1
+        self.etags[path] = f"GENERATION-{self.generations}="
+
+    def _etag_for(self, path):
+        if path not in self.etags:
+            self._new_etag(path)
+        return self.etags[path]
+
+    def cp_file(self, source_path, destination_path, **kwargs):
+        self.filesystem.cp_file(source_path, destination_path, **kwargs)
+        self._new_etag(destination_path)
+
+    def open(self, path, mode, **kwargs):
+        if mode == "rb" and path.endswith("weights.bin"):
+            self.reads += 1
+        return self.filesystem.open(path, mode, **kwargs)
+
+    def _metadata(self, info):
+        if info.get("type") != "directory":
+            info["md5Hash"] = base64.b64encode(
+                hashlib.md5(Path(info["name"]).read_bytes(), usedforsecurity=False).digest()
+            ).decode()
+            info["etag"] = self._etag_for(info["name"])
+        return info
+
+    def info(self, path):
+        return self._metadata(self.filesystem.info(path))
+
+    def find(self, path, *, detail):
+        found = self.filesystem.find(path, detail=detail)
+        if detail:
+            for info in found.values():
+                self._metadata(info)
+        return found
+
+
+@pytest.mark.parametrize("corrupt_promotion", [False, True])
+def test_verified_copy_promotes_gcs_objects_whose_copy_changes_the_etag(tmp_path, monkeypatch, corrupt_promotion):
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    source.mkdir()
+    (source / "weights.bin").write_bytes(b"abcdefghij")
+
+    destination_filesystem, destination_path = verified_copy_module.filesystem_for(str(destination))
+    original_filesystem_for = verified_copy_module.filesystem_for
+
+    rewrite_destination = _GcsRewriteDestination(destination_filesystem)
+
+    if corrupt_promotion:
+        original_cp_file = rewrite_destination.cp_file
+
+        def corrupt_cp_file(source_path, destination_path, **kwargs):
+            original_cp_file(source_path, destination_path, **kwargs)
+            Path(destination_path).write_bytes(b"x" * 10)
+
+        rewrite_destination.cp_file = corrupt_cp_file
+
+    def routed_filesystem(url, *, s3_upload_policy=S3UploadPolicy.STANDARD):
+        if url == str(destination):
+            return rewrite_destination, destination_path
+        return original_filesystem_for(url, s3_upload_policy=s3_upload_policy)
+
+    monkeypatch.setattr(verified_copy_module, "filesystem_for", routed_filesystem)
+
+    if corrupt_promotion:
+        with pytest.raises(VerifiedCopyError, match="promoted object does not match"):
+            verified_copy_prefix(str(source), str(destination), workers=1)
+        assert not (destination / COMPLETION_MANIFEST).exists()
+        return
+
+    result = verified_copy_prefix(str(source), str(destination), workers=1)
+
+    assert result.copied_files == 1
+    assert (destination / "weights.bin").read_bytes() == b"abcdefghij"
+    # The staged object is read back once for its copy-time sha256; the rewrite
+    # preserves md5Hash, so promotion must not download the object again.
+    assert rewrite_destination.reads == 1
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_verified_copy_rejects_contained_prefixes(tmp_path, reverse):
     parent = tmp_path / "parent"
@@ -400,6 +500,56 @@ def test_verified_copy_same_size_source_overwrite_invalidates_completion(tmp_pat
     assert (destination / "weights.bin").read_bytes() == b"first!!"
 
 
+@pytest.mark.parametrize(
+    ("listed_version", "head_version"),
+    [(None, "null"), (None, "version-1"), ("null", "null")],
+)
+def test_verified_copy_s3_head_metadata_preserves_copy_and_detects_overwrite(
+    tmp_path, monkeypatch, listed_version, head_version
+):
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    source.mkdir()
+    source_file = source / "weights.bin"
+    source_file.write_bytes(b"first!!")
+    source_filesystem, source_path = verified_copy_module.filesystem_for(str(source))
+    original_filesystem_for = verified_copy_module.filesystem_for
+
+    def object_info(path, version):
+        info = source_filesystem.info(path)
+        result = {"name": path, "size": info["size"], "type": info["type"]}
+        result["ETag"] = f'"{hashlib.md5(Path(path).read_bytes(), usedforsecurity=False).hexdigest()}"'
+        if version is not None:
+            result["VersionId"] = version
+        return result
+
+    class S3Source:
+        def __getattr__(self, name):
+            return getattr(source_filesystem, name)
+
+        def find(self, path, *, detail):
+            return {name: object_info(name, listed_version) for name in source_filesystem.find(path)}
+
+        def info(self, path):
+            return object_info(path, head_version)
+
+    def route(url, *, s3_upload_policy=S3UploadPolicy.STANDARD):
+        if url == str(source):
+            return S3Source(), source_path
+        return original_filesystem_for(url, s3_upload_policy=s3_upload_policy)
+
+    monkeypatch.setattr(verified_copy_module, "filesystem_for", route)
+    result = verified_copy_prefix(str(source), str(destination), workers=1)
+    assert result.copied_files == 1
+    assert (destination / "weights.bin").read_bytes() == b"first!!"
+
+    source_file.write_bytes(b"second!")
+    with pytest.raises(VerifiedCopyError, match="source identity changed"):
+        verified_copy_prefix(str(source), str(destination), workers=1)
+
+    assert (destination / "weights.bin").read_bytes() == b"first!!"
+
+
 def test_verified_copy_identityless_source_rereads_content_on_completion(tmp_path, monkeypatch):
     source = tmp_path / "source"
     destination = tmp_path / "destination"
@@ -452,19 +602,13 @@ def test_verified_copy_hash_mismatch_removes_object_and_withholds_completion(tmp
             self.file = file
             self.path = path
 
-        def __enter__(self):
-            self.file.__enter__()
-            return self
-
-        def __exit__(self, exc_type, exc_value, traceback):
-            result = self.file.__exit__(exc_type, exc_value, traceback)
-            if exc_type is None:
-                path = Path(self.path)
-                path.write_bytes(b"x" * path.stat().st_size)
-            return result
-
         def write(self, data):
             return self.file.write(data)
+
+        def close(self):
+            self.file.close()
+            path = Path(self.path)
+            path.write_bytes(b"x" * path.stat().st_size)
 
     class CorruptingDestination:
         def __getattr__(self, name):
@@ -527,13 +671,13 @@ class _EtagDestination:
 
 
 @pytest.mark.parametrize(
-    ("contents", "etag"),
+    ("contents", "etag", "allow_reads"),
     [
-        (b"abc", "900150983cd24fb0d6963f7d28e17f72"),
-        (b"abcdefghij", "446feba4c1b5cc7ad93bf4d44a0e36ac-3"),
+        (b"abc", "af5da9f45af7a300e3aded972f8ff687-1", True),
+        (b"abcdefghij", "446feba4c1b5cc7ad93bf4d44a0e36ac-3", False),
     ],
 )
-def test_verified_copy_uses_s3_etag_without_destination_reads(tmp_path, monkeypatch, contents, etag):
+def test_verified_copy_verifies_s3_staging_objects(tmp_path, monkeypatch, contents, etag, allow_reads):
     source = tmp_path / "source"
     destination = tmp_path / "destination"
     source.mkdir()
@@ -545,7 +689,7 @@ def test_verified_copy_uses_s3_etag_without_destination_reads(tmp_path, monkeypa
         destination_filesystem,
         etag,
         fixed_upload_size=True,
-        allow_reads=False,
+        allow_reads=allow_reads,
     )
 
     def routed_filesystem(url, *, s3_upload_policy=S3UploadPolicy.STANDARD):
@@ -562,6 +706,63 @@ def test_verified_copy_uses_s3_etag_without_destination_reads(tmp_path, monkeypa
 
     assert first.copied_files == 1
     assert second.resumed_files == 1
+    if allow_reads:
+        assert etag_destination.reads > 0
+    else:
+        assert etag_destination.reads == 0
+
+
+def test_verified_copy_promotes_small_s3_multipart_object_without_etag_preservation(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    source.mkdir()
+    (source / "weights.bin").write_bytes(b"abc")
+
+    destination_filesystem, destination_path = verified_copy_module.filesystem_for(str(destination))
+    original_filesystem_for = verified_copy_module.filesystem_for
+
+    class SmallMultipartDestination:
+        protocol = "s3"
+        fixed_upload_size = False
+
+        def __getattr__(self, name):
+            return getattr(destination_filesystem, name)
+
+        def info(self, path):
+            info = destination_filesystem.info(path)
+            if path.endswith("weights.bin"):
+                info["ETag"] = (
+                    '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"'
+                    if STAGING_SUFFIX in path
+                    else '"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'
+                )
+            return info
+
+        def find(self, path, *, detail):
+            found = destination_filesystem.find(path, detail=detail)
+            if detail:
+                for name in found:
+                    found[name] = self.info(name)
+            return found
+
+        def cp_file(self, source_path, destination_path, **kwargs):
+            if kwargs.get("preserve_etag"):
+                raise OSError("CoreWeave rejects small multipart UploadPartCopy")
+            destination_filesystem.cp_file(source_path, destination_path)
+
+    routed_destination = SmallMultipartDestination()
+
+    def routed_filesystem(url, *, s3_upload_policy=S3UploadPolicy.STANDARD):
+        if url == str(destination):
+            return routed_destination, destination_path
+        return original_filesystem_for(url, s3_upload_policy=s3_upload_policy)
+
+    monkeypatch.setattr(verified_copy_module, "filesystem_for", routed_filesystem)
+    result = verified_copy_prefix(str(source), str(destination), workers=1)
+
+    assert result.copied_files == 1
+    assert (destination / "weights.bin").read_bytes() == b"abc"
+    assert (destination / COMPLETION_MANIFEST).exists()
 
 
 def test_verified_copy_rejects_s3_etag_mismatch(tmp_path, monkeypatch):
@@ -592,6 +793,137 @@ def test_verified_copy_rejects_s3_etag_mismatch(tmp_path, monkeypatch):
         verified_copy_prefix(str(source), str(destination), workers=1)
 
     assert not (destination / "weights.bin").exists()
+    assert not (destination / COMPLETION_MANIFEST).exists()
+
+
+@pytest.mark.parametrize("corrupt_promotion", [False, True])
+def test_verified_copy_checks_content_when_multipart_etag_changes(tmp_path, monkeypatch, corrupt_promotion):
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    source.mkdir()
+    (source / "weights.bin").write_bytes(b"abcdefghij")
+
+    destination_filesystem, destination_path = verified_copy_module.filesystem_for(str(destination))
+    original_filesystem_for = verified_copy_module.filesystem_for
+
+    class ChangingEtagDestination(_EtagDestination):
+        def cp_file(self, source_path, destination_path, **kwargs):
+            self.filesystem.cp_file(source_path, destination_path, **kwargs)
+            if corrupt_promotion:
+                Path(destination_path).write_bytes(b"x" * 10)
+
+        def info(self, path):
+            info = super().info(path)
+            if path == str(destination / "weights.bin"):
+                info["ETag"] = '"00000000000000000000000000000000-3"'
+            return info
+
+        def find(self, path, *, detail):
+            found = super().find(path, detail=detail)
+            if detail:
+                for name, info in found.items():
+                    if name == str(destination / "weights.bin"):
+                        info["ETag"] = '"00000000000000000000000000000000-3"'
+            return found
+
+    etag_destination = ChangingEtagDestination(
+        destination_filesystem,
+        "446feba4c1b5cc7ad93bf4d44a0e36ac-3",
+        fixed_upload_size=True,
+        allow_reads=True,
+    )
+
+    def routed_filesystem(url, *, s3_upload_policy=S3UploadPolicy.STANDARD):
+        if url == str(destination):
+            return etag_destination, destination_path
+        return original_filesystem_for(url, s3_upload_policy=s3_upload_policy)
+
+    monkeypatch.setattr(verified_copy_module, "S3_UPLOAD_PART_BYTES", 4)
+    monkeypatch.setattr(verified_copy_module, "filesystem_for", routed_filesystem)
+
+    if corrupt_promotion:
+        with pytest.raises(VerifiedCopyError, match="promoted object does not match"):
+            verified_copy_prefix(str(source), str(destination), workers=1)
+        assert not (destination / "weights.bin").exists()
+        assert not (destination / COMPLETION_MANIFEST).exists()
+        return
+
+    first = verified_copy_prefix(str(source), str(destination), workers=1)
+    (destination / COMPLETION_MANIFEST).unlink()
+    second = verified_copy_prefix(str(source), str(destination), workers=1)
+
+    assert first.copied_files == 1
+    assert second.resumed_files == 1
+    assert (destination / "weights.bin").read_bytes() == b"abcdefghij"
+
+
+def test_verified_copy_failed_s3_upload_does_not_publish_partial_staging(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    source.mkdir()
+    (source / "weights.bin").write_bytes(b"abcdefghij")
+
+    destination_filesystem, destination_path = verified_copy_module.filesystem_for(str(destination))
+    original_filesystem_for = verified_copy_module.filesystem_for
+
+    class FailingUpload:
+        def __init__(self, path, *, autocommit):
+            self.path = Path(path)
+            self.parts = bytearray()
+            self.autocommit = autocommit
+            self.closed = False
+
+        def __del__(self):
+            if not self.closed:
+                self.close()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.close()
+
+        def write(self, data):
+            if self.parts:
+                raise OSError("UploadPart request timeout")
+            self.parts.extend(data)
+
+        def close(self):
+            if self.autocommit:
+                self.commit()
+            self.closed = True
+
+        def commit(self):
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_bytes(self.parts)
+
+        def discard(self):
+            self.parts.clear()
+
+    class FailingDestination:
+        protocol = "s3"
+        fixed_upload_size = True
+
+        def __getattr__(self, name):
+            return getattr(destination_filesystem, name)
+
+        def open(self, path, mode, **kwargs):
+            if mode == "wb" and path.endswith("weights.bin"):
+                return FailingUpload(path, autocommit=kwargs.get("autocommit", True))
+            return destination_filesystem.open(path, mode, **kwargs)
+
+    def routed_filesystem(url, *, s3_upload_policy=S3UploadPolicy.STANDARD):
+        if url == str(destination):
+            return FailingDestination(), destination_path
+        return original_filesystem_for(url, s3_upload_policy=s3_upload_policy)
+
+    monkeypatch.setattr(verified_copy_module, "COPY_CHUNK_BYTES", 4)
+    monkeypatch.setattr(verified_copy_module, "filesystem_for", routed_filesystem)
+
+    with pytest.raises(OSError, match="UploadPart request timeout"):
+        verified_copy_prefix(str(source), str(destination), workers=1)
+
+    assert not (Path(f"{destination}{STAGING_SUFFIX}") / "weights.bin").exists()
     assert not (destination / COMPLETION_MANIFEST).exists()
 
 

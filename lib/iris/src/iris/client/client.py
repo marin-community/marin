@@ -57,17 +57,21 @@ from iris.cluster.constraints import (
     merge_constraints,
     region_constraint,
 )
+from iris.cluster.egress import parse_egress_rules
 from iris.cluster.log_keys import build_log_source
 from iris.cluster.types import (
+    MAX_JOB_DESCRIPTION_CHARS,
     CoschedulingConfig,
     EndpointAccess,
     Entrypoint,
     EnvironmentSpec,
+    JobCategory,
     JobName,
     Namespace,
     ResourceSpec,
     TaskAttempt,
     adjust_tpu_replicas,
+    gh_issue_url,
 )
 from iris.resources.state import TERMINAL_TASK_STATES, JobState, TaskState, is_job_finished
 from iris.rpc import controller_pb2, job_pb2
@@ -928,6 +932,7 @@ class IrisClient:
         max_retries_preemption: int = 1000,
         max_task_failures: int = 0,
         timeout: Duration | None = None,
+        termination_grace: Duration | None = None,
         user: str | None = None,
         preemption_policy: job_pb2.JobPreemptionPolicy = job_pb2.JOB_PREEMPTION_POLICY_UNSPECIFIED,
         existing_job_policy: job_pb2.ExistingJobPolicy = job_pb2.EXISTING_JOB_POLICY_UNSPECIFIED,
@@ -935,7 +940,10 @@ class IrisClient:
         priority_band: job_pb2.PriorityBand = job_pb2.PRIORITY_BAND_INHERIT,
         container_profile: job_pb2.ContainerProfile = job_pb2.CONTAINER_PROFILE_UNSPECIFIED,
         egress_policy: job_pb2.EgressPolicy = job_pb2.EGRESS_POLICY_UNSPECIFIED,
+        egress_allow: Sequence[str] = (),
         submit_argv: list[str] | None = None,
+        tags: job_pb2.JobTags | None = None,
+        description: str | None = None,
     ) -> Job:
         """Submit a job with automatic job_id hierarchy.
 
@@ -957,6 +965,7 @@ class IrisClient:
                 it fails (default: 0 = fail on the first failure). Counts across retries,
                 so set this to allow a job to ride out a few inconsistent failures.
             timeout: Per-task timeout (None = no timeout)
+            termination_grace: Time for graceful SIGTERM shutdown (None uses the controller default)
             user: Optional explicit user override for top-level jobs
             task_image: Optional override for the task container image. When None,
                 the worker uses its cluster-configured default_task_image. Used for
@@ -968,16 +977,34 @@ class IrisClient:
                 explicit env vars, secrets, and setup scripts without a workspace
                 bundle or parent environment inheritance (see
                 ``EnvironmentSpec.to_sandbox_proto``).
-            egress_policy: What the job's network reaches: CLUSTER, INTERNET
-                (public addresses only) or NONE. UNSPECIFIED resolves to
-                INTERNET for SANDBOX and CLUSTER otherwise; SANDBOX rejects
-                CLUSTER.
+            egress_policy: What the job's network reaches: CLUSTER, ALLOWLIST,
+                INTERNET (public addresses only) or NONE. UNSPECIFIED inherits
+                the parent job's policy, or takes the cluster's default:
+                INTERNET for SANDBOX, ALLOWLIST on a cluster whose
+                allowlist is the default, and CLUSTER otherwise. SANDBOX
+                rejects CLUSTER and ALLOWLIST. A cluster that cannot
+                enforce ALLOWLIST runs the job under CLUSTER.
+            egress_allow: Destinations the job needs beyond the cluster's
+                allowlist, such as ``"api.openai.com"``,
+                ``"*.anthropic.com:443"`` or ``"203.0.113.0/24"`` (syntax in
+                ``iris.cluster.egress``). They take effect when the job runs
+                under ALLOWLIST, so a launcher can declare them on every
+                cluster. An explicit ``egress_policy`` must be ALLOWLIST.
+            tags: What the job is for (category, GitHub issue), for
+                compute accounting. ``gh_issue`` is the issue URL,
+                ``https://github.com/<owner>/<repo>/issues/<n>``, or
+                ``<owner>/<repo>#<n>``; either is sent as the lowercase URL.
+                On a child job, each unset field comes from the parent.
+            description: Free-form text on what this job does, up to
+                ``MAX_JOB_DESCRIPTION_CHARS`` characters. A child job does not
+                take its parent's. Copied to Finelog and kept permanently.
 
         Returns:
             Job handle for the submitted job
 
         Raises:
-            ValueError: If the name is invalid or replicas < 1.
+            ValueError: If the name is invalid, replicas < 1, or a tag or the
+                description is one the controller would refuse.
             JobAlreadyExists: If a job with the same name already exists
         """
         if "/" in name:
@@ -985,6 +1012,20 @@ class IrisClient:
         if replicas < 1:
             raise ValueError(f"replicas must be >= 1, got {replicas}")
         replicas = adjust_tpu_replicas(resources.device, replicas)
+        if coscheduling is not None:
+            coscheduling.validate(replicas)
+        # The controller refuses these too, but only after the workspace bundle is built and sent.
+        if tags is not None and tags.category and tags.category not in JobCategory:
+            raise ValueError(f"Job tag category {tags.category!r} is not one of {', '.join(JobCategory)}")
+        if description is not None and len(description) > MAX_JOB_DESCRIPTION_CHARS:
+            raise ValueError(
+                f"Job description has {len(description)} characters; the limit is {MAX_JOB_DESCRIPTION_CHARS}"
+            )
+        if tags is not None and tags.gh_issue:
+            sent_tags = job_pb2.JobTags()
+            sent_tags.CopyFrom(tags)
+            sent_tags.gh_issue = gh_issue_url(tags.gh_issue)
+            tags = sent_tags
 
         # iris is a dumb scheduler: it runs the entrypoint verbatim. Multi-process GPU
         # execution and profiling are composed into the command by the caller
@@ -1085,13 +1126,17 @@ class IrisClient:
                 max_retries_preemption=max_retries_preemption,
                 max_task_failures=max_task_failures,
                 timeout=timeout,
+                termination_grace=termination_grace,
                 preemption_policy=preemption_policy,
                 existing_job_policy=existing_job_policy,
                 task_image=task_image,
                 priority_band=priority_band,
                 container_profile=container_profile,
                 egress_policy=egress_policy,
+                egress_allow=parse_egress_rules(egress_allow),
                 submit_argv=submit_argv,
+                tags=tags,
+                description=description,
             )
         except ConnectError as e:
             if e.code == Code.ALREADY_EXISTS:

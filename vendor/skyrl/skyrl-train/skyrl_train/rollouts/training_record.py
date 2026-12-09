@@ -1,12 +1,24 @@
 """SkyRL training signals projected from Marin's graded attempt records."""
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
-from rolloutengine.models import ConversationRecord, GradedRollout, ModelTurn, RolloutFailure, TaskRolloutSpec
-from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, StepReward, fold_grades
-from taskcompendium.grading_result import GradeResult
+from rigging.task_errors import ErrorIdentity
+from rolloutengine.models import ConversationRecord, GradedRollout, ModelRequest, ModelTurn, TaskGradeSource, TaskRolloutSpec
+from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, fold_grades, step_reward
+from taskcompendium.grading_result import GradeResult, Outcome, grading_failure_identity
 from taskcompendium.models import NoGrader
+from verifyit.reasoning_markup import ReasoningViolation
+
+REASONING_VIOLATIONS_DIAGNOSTIC = "reasoning_violations"
+REASONING_VIOLATION_TOKEN_METADATA_KEY = "reasoning_violation_token"
+
+
+@dataclass(frozen=True)
+class TurnReasoningViolation:
+    conversation: int
+    turn: int
+    violation: ReasoningViolation
 
 
 @dataclass(frozen=True)
@@ -27,7 +39,7 @@ class TrainingStep:
     turn: ModelTurn
     transition: TrainingTransition
     response_end: int
-    messages: tuple[dict[str, Any], ...]
+    message_index: int
 
 
 @dataclass(frozen=True)
@@ -45,8 +57,13 @@ class TrainingRollout:
     steps: tuple[TrainingStep, ...] = ()
     metrics: dict[str, Any] = field(default_factory=dict)
     outputs: dict[str, bytes] = field(default_factory=dict)
-    failure: RolloutFailure | None = None
+    failure: ErrorIdentity | None = None
     conversations: tuple[ConversationRecord, ...] = ()
+    rollout_id: str | None = None
+    task_grade: tuple[TaskGradeSource, GradeResult] | None = None
+    grade_from_group: bool = False
+    """Whether the cohort grader supplied the effective grade."""
+    rejected_request: ModelRequest | None = None
 
 
 def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRollout:
@@ -70,10 +87,10 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
                     metrics=step.transition.metrics,
                 ),
                 step.response_end,
-                step.messages,
+                step.message_index,
             )
             for step in conversation.steps
-            for data in [step.transition.data if isinstance(step.transition.data, StepReward) else StepReward()]
+            for data in [step_reward(step.transition)]
         )
     grade = result.grade
     if isinstance(spec.task.grader, NoGrader) and steps:
@@ -96,4 +113,49 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
         outputs=rollout.outputs,
         failure=rollout.failure,
         conversations=rollout.conversations,
+        rollout_id=rollout.rollout_id,
+        task_grade=None if result.grade_source is None else (result.grade_source, result.grade),
+        rejected_request=rollout.rejected_request,
     )
+
+
+def reasoning_violations(rollout: TrainingRollout) -> list[TurnReasoningViolation]:
+    return [
+        TurnReasoningViolation(index, turn, step.turn.reasoning_violation)
+        for index, conversation in enumerate(rollout.conversations)
+        for turn, step in enumerate(conversation.steps)
+        if step.turn.reasoning_violation is not None
+    ]
+
+
+def reject_malformed_reasoning(rollout: TrainingRollout) -> TrainingRollout:
+    """Grade a rollout with a malformed reasoning span in any turn as a reward-0 submission failure.
+
+    Step rewards are cleared so the zero grade is the whole reward.
+    """
+    violations = reasoning_violations(rollout)
+    if not violations:
+        return rollout
+    grade = GradeResult(
+        Outcome.SUBMISSION_FAILURE,
+        0.0,
+        "Malformed reasoning span",
+        passed=False,
+        diagnostics={
+            **rollout.grade.diagnostics,
+            REASONING_VIOLATIONS_DIAGNOSTIC: [asdict(violation) for violation in violations],
+        },
+    )
+    steps = tuple(
+        replace(step, transition=replace(step.transition, reward=None, token_rewards=None, reward_components={}))
+        for step in rollout.steps
+    )
+    return replace(rollout, grade=grade, steps=steps)
+
+
+def rollout_with_verifier_failure(rollout: TrainingRollout) -> TrainingRollout:
+    """Retain an attempt's failure or attach the verifier's shared identity."""
+    if rollout.failure is not None:
+        return rollout
+    failure = grading_failure_identity(rollout.grade)
+    return rollout if failure is None else replace(rollout, failure=failure)

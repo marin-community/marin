@@ -1,4 +1,4 @@
-# RL data curation
+# Task data curation
 
 [Dataset declarations](datasets/README.md) feed TaskSpec conversion and the RL
 Data Atlas through [all_sources()](sources.py). See the
@@ -10,11 +10,67 @@ reviewed SAMPLE/FULL campaigns and artifact outputs.
 Pass `--selection RECIPE.json` to a FULL campaign to append a
 `rl-data/task-selection/<name>/<version>` artifact after source admission.
 The recipe names the source IDs, assigns them to selection families, sets
-family quotas and pins the complete heldout source in retained storage.
+family quotas and pins the complete heldout inputs in retained storage.
 The step filters heldout overlap and cross-source duplicates before sampling,
 then writes canonical `task_spec` Parquet for training and evaluation.
-See [task selection](../../../docs/references/task-curation.md#final-task-selection)
-for the recipe and resume commands.
+See [task selection](../../../docs/references/task-curation.md#final-task-selection) for the recipe and
+resume commands, and [train on a Snowball selection](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
+for the handoff to [Snowball RL experiments](../../../docs/recipes/rl-experiments.md).
+
+## EvalLite
+
+`--corpus <converted-corpus.json> --eval-lite
+experiments/post_training/task_curation/recipes/eval-lite.json`
+builds EvalLite. The original full pool has 1,500 evaluation-only benchmark
+tasks, and its fast subset has 100 tasks. RL grades them without containers or
+judges. The [panel reference](../../../docs/references/task-curation.md#evallite)
+explains how to change the selection. The versioned selection manifest records
+current active membership.
+
+| Family | Sources in the original pool | Fast subset |
+| --- | --- | ---: |
+| scientific_reasoning | MATH500 (500), AIME24 (20) | 35 |
+| general | MMLU-Pro (200), GPQA-Diamond (50) | 17 |
+| competitive_coding | HumanEval+ (164), MBPP+ (111) | 18 |
+| structural | IFEval (150), IFBench (140) | 19 |
+| agents | NeMo next tool call (165) | 11 |
+
+Benchmark tasks come from the catalog's Evalchemy corpora and are asked once
+in chat form without examples. An agents task shows a tool-use conversation
+and asks for the next call. Only the exact function name and JSON arguments
+score 1, so this part measures tool-call accuracy, not agent ability. It stays
+in the active set only while the starting model passes 5%–95% of its answers;
+the published panel measured 19.2%. Each later selection version records its
+reference model measurements and any retired tasks in `task_manifest.parquet`.
+
+## Snowball training selections
+
+The [snowball-100k recipe](recipes/snowball-100k.json) declares quotas for twelve
+admitted training sources. The mixed
+[snowball-100k-agentic recipe](recipes/snowball-100k-agentic.json) adds released
+SWE v4 agent tasks beside the one-turn rows. The selection manifests record the
+exact source revisions and row counts used by each published version.
+
+The ungated [Snowball](../snowball_rl.py) and [Mochi](../mochi_rl.py) presets
+default to `snowball-100k@2026.11.25.1` for training and
+`eval-lite@2026.11.25.1` for held-out evaluation. The published mixed selection
+`snowball-100k-agentic@2026.11.19.2` can be passed with `--tasks` to an agentic
+preset; its [experiment record](https://github.com/marin-community/marin/pull/11728)
+includes the release and run evidence.
+
+The original Snowball development input contains 910 tasks with string columns
+`lowered_task_spec` (TaskSpec 0.27) and `teacher_route`. Its pinned upstream is
+[`cb728a7` on Hugging Face](https://huggingface.co/datasets/open-athena/Snowball-Smartie-RL-2026.10.15.32-Data/tree/cb728a7636caad3fc6fa6b6ba85a49194d9d69a3).
+Historical Nemotron panel tasks use the package environment from an admitted
+task in their matching training component; their private grader resources and
+command stay attached to each task. Historical structural heldout tasks use the
+shared closure converter.
+
+The published `snowball-100k@2026.11.04.1` selection predates EvalLite and has
+no `exclusions`. The later panel build excludes that selection, and existing
+Snowball controls use it. A training selection with both `heldout` and
+`exclusions` excludes both panels. The checked-in recipe can differ from the
+latest published selection; follow the manifest and its parent references.
 
 ## Local conversion loop
 
@@ -33,11 +89,25 @@ review, grader execution, resource admission and deduplication. Outputs are
 `normalize/*.parquet`, `manifest.json` and `campaign.json`, with no admitted
 `final/` view. Failed sources are recorded while the rest continue.
 
+Evaluation sources also use QUICK, with stricter publication checks that preserve
+the complete benchmark population. They publish canonical TaskSpec rows and
+evaluation protocol sidecars. See [evaluation tasks](../../../docs/references/evaluation-tasks.md)
+for declarations, outputs and the standard evaluation driver.
+`experiments.evaluation.preparation` binds `EvaluationCorpusRecipe` inputs to
+`taskcompendium.pipeline.evaluation.publish_evaluation_corpus`. Evaluation
+configuration and prompt compilation belong to `experiments/evaluation/`;
+shot counts are recorded with the resulting immutable tasks. Shared curation
+provides acquisition and inventory/catalog integration. Evaluation
+protocols use schema version 3 from `taskcompendium.evaluation.spec`; source
+adapters live under `taskcompendium.importers` and `taskcompendium.convert`,
+including reusable benchmark modules in `taskcompendium.importers.evalchemy`.
+
 Select `--mode quick`, `sample` or `full`, or resume with `--corpus` as described
 below. Omit `--run` to print a plan without downloading, converting or starting
 workers. QUICK preserves named sources in request order, ignoring repeated names.
-SAMPLE/FULL select sources in catalog order. Omitting `--source` selects every
-runnable source. Local QUICK needs no review model, controller, worker image or
+SAMPLE/FULL select sources in catalog order. Omitting `--source` selects runnable
+training sources. Select evaluation sources explicitly with `--mode quick`.
+Local QUICK needs no review model, controller, worker image or
 coordinator settings.
 
 Remote artifacts default to `s3://marin-us-east-02a/marin` on CW, independently
@@ -81,9 +151,10 @@ catalog beside it. `--report-path` chooses another report
 location. Review requests are cached under `CACHE_DIR/review-cache` unless
 `--review-cache` selects another location. `GLM_BULK_TOKEN` supplies credentials.
 Package-backed and image graders retain their normal environment prerequisites.
-`--image-backend` and `--controller-url` can explicitly select a remote image
-grader while curation runs locally; worker-image and coordinator flags apply only
-to Iris execution.
+`--image-backend daytona` selects a remote image grader for local curation.
+`--image-backend iris` requires an authenticated Iris driver inside the
+execution cluster with Pod networking; a controller URL alone is insufficient.
+Worker-image and coordinator flags apply only to Iris execution.
 Use `--input-root`, `--input-file` or `--input` only when deliberately replacing
 the pinned inputs; the local rollout can use real sources without overrides.
 Keep the same `--quality-sample-size` and `--seed` when moving from SAMPLE to
@@ -157,7 +228,8 @@ before executing a campaign from a new root. `--publish-catalog` alone does not
 change either cache location. The shared catalog retains run history
 and accumulates assessments. Omit the option for local previews and SAMPLE campaigns.
 Use `--source` to grade only new or changed sources; other production sources keep
-their declarations and grades without executing their pipelines. Older attempts
+their declarations and grades without executing their pipelines. Inventory-only
+sources take their declarations from the current code at every publication. Older attempts
 are ignored per source, and removing a declaration does not retire its published entry.
 After publication, run the Atlas loader to refresh Postgres; no inference is repeated.
 
@@ -329,7 +401,7 @@ Add `--run` to execute. List runnable source names with:
 uv run python -c 'from experiments.post_training.task_curation.sources import runnable_sources; print("\n".join(runnable_sources()))'
 ```
 
-Repeat `--source NAME` to select sources; omit it for every runnable source. QUICK skips grading and admission, preserves
+Repeat `--source NAME` to select sources; omit it for runnable training sources. QUICK skips grading and admission, preserves
 converter rejections, and writes `corpus.json` after all selected sources finish.
 Conversion artifacts retain their pinned acquisition graph and recipe identities.
 The manifest includes completed source roots, immutable source-manifest hashes,

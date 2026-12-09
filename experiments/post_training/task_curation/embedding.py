@@ -308,7 +308,7 @@ def _publish(
         source_key = canonical_sha256(manifest)
         counted = counts.get(source_id)
         row = (
-            AlignmentSource(**asdict(counted))
+            AlignmentSource(**asdict(counted), basis="matched")
             if counted is not None
             else AlignmentSource(
                 source_id=source_id,
@@ -318,6 +318,7 @@ def _publish(
                 task_count=0,
                 ready_count=0,
                 insufficient_context_count=0,
+                basis="matched",
             )
         )
         if (row.source_key, row.population, row.intended_use) != (source_key, population, manifest["intended_use"]):
@@ -352,6 +353,8 @@ def _publish(
         curriculum_key=alignment.curriculum_key,
         population=population,
         sample_size=sample_size,
+        # Release totals stay the curriculum-processed population, which the coverage
+        # statistics and the release total report.
         task_count=sum(row.task_count for row in sources),
         ready_count=sum(row.ready_count for row in sources),
         insufficient_context_count=sum(row.insufficient_context_count for row in sources),

@@ -20,8 +20,6 @@ dependencies = [
 
 [dependency-groups]
 test = [
-    # Root pytest defaults load marin.pytest_timeout_guard before collection.
-    "marin-core",
     "pytest>=8.3.2",
     "pytest-timeout",
     "pytest-xdist",
@@ -43,6 +41,7 @@ deploy = [
     "pulumi-command>=1,<2",
     "pulumi-coreweave>=1,<2",
     "google-cloud-kms>=2.24.0",
+    "pulumi-vault>=6,<8",
 ]
 
 # marin-iris / marin-rigging resolve via the root workspace [tool.uv.sources]

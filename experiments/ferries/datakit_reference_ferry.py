@@ -5,14 +5,14 @@
 
 Each datakit ferry supplies its normalized sources and a :class:`PipelineScale`;
 the DAG itself comes from :func:`reference_datakit_steps`, so the canaries test
-the production pipeline. Every step output goes to a one-day temporary prefix
-below ``MARIN_PREFIX``. The quality model and the decontamination eval corpus
-resolve against ``MARIN_PREFIX``, so they must be staged in the ferry's region.
+the production pipeline. Step outputs use a temporary prefix from
+:func:`marin_temp_bucket` with a one-day TTL request. The quality model and base
+decontamination eval corpus resolve against ``MARIN_PREFIX``. On GCS, the Atlas
+supplement uses the storage mirror.
 """
 
 import logging
 
-from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
 from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.timing import log_time
@@ -22,6 +22,7 @@ from experiments.datakit.reference_pipeline import (
     PipelineScale,
     quality_model_path,
     reference_datakit_steps,
+    run_reference_steps,
     shared_zephyr_context,
 )
 from infra.ci.run_status import run_status
@@ -60,5 +61,5 @@ def run_reference_ferry(
         output_prefix=output_prefix,
     )
     with run_status(status_path, marin_prefix=output_prefix):
-        with log_time(f"{ferry_name} total wall time"), zephyr_context:
-            StepRunner().run(steps.all_steps, max_concurrent=FERRY_MAX_CONCURRENT_STEPS)
+        with log_time(f"{ferry_name} total wall time"):
+            run_reference_steps(steps, zephyr_context, max_concurrent=FERRY_MAX_CONCURRENT_STEPS)

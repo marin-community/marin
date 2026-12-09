@@ -40,7 +40,7 @@ SECRETS_DIR = Path("/run/rigging/secrets")
 SECRETS_DIR_ENV = "RIGGING_SECRETS_DIR"
 COREWEAVE_SECRET_NAMES = ("CW_KEY_ID", "CW_KEY_SECRET")
 AWS_CREDENTIALS_FILENAME = ".aws-credentials"
-_FORWARDED_SECRET_NAMES = ("HF_TOKEN", "WANDB_API_KEY", *COREWEAVE_SECRET_NAMES)
+_FORWARDED_SECRET_NAMES = ("HF_TOKEN", "WANDB_API_KEY")
 _SECRET_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 
 # A scheme-shaped prefix (``foo:``): used to tell an unknown-scheme reference
@@ -117,7 +117,7 @@ def require_secret(name: str, *, directory: Path | None = None) -> str:
 
 
 def forwarded_secrets(*, exclude: Collection[str] = ()) -> dict[str, str]:
-    """Read the current mounted bundle and available HF/W&B/CoreWeave defaults."""
+    """Read the current mounted bundle and available HF/W&B defaults."""
     return {
         name: value
         for name in dict.fromkeys((*list_secret_names(), *_FORWARDED_SECRET_NAMES))

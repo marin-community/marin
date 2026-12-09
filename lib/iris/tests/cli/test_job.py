@@ -26,9 +26,10 @@ from iris.cluster.constraints import (
     preemptible_constraint,
     region_constraint,
 )
-from iris.cluster.types import JobName
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, JobName
 from iris.rpc import job_pb2 as _job_pb2
 from rigging.secrets import SecretBehavior
+from rigging.timing import Duration
 
 
 def _make_config_with_zones(zones: list[str]) -> IrisClusterConfig:
@@ -65,6 +66,61 @@ def test_job_run_resolves_secret_reference_and_isolation(recorded_job_submission
     assert environment.secret_behavior == SecretBehavior.ISOLATE
     assert "arbitrary" not in environment.env_vars
     assert value not in result.output
+
+
+def test_job_run_sends_tags_only_when_given(recorded_job_submissions):
+    issue = "https://github.com/marin-community/marin/issues/1"
+    assert _run_cli(["--tracking-category", "data-processing"]).exit_code == 0
+    assert _run_cli(["--tracking-gh-issue", issue]).exit_code == 0
+    assert _run_cli(["--description", "made-up description"]).exit_code == 0
+    assert _run_cli([]).exit_code == 0
+    assert [(s["tags"], s["description"]) for s in recorded_job_submissions] == [
+        (_job_pb2.JobTags(category="data-processing"), None),
+        (_job_pb2.JobTags(gh_issue=issue), None),
+        (None, "made-up description"),
+        (None, None),
+    ]
+
+
+def test_job_run_stores_a_short_github_issue_as_its_url(recorded_job_submissions):
+    assert _run_cli(["--tracking-gh-issue", "Marin-Community/marin#7"]).exit_code == 0
+    assert _run_cli(["--tracking-gh-issue", "https://github.com/Marin-Community/Marin/issues/7"]).exit_code == 0
+    stored = [s["tags"].gh_issue for s in recorded_job_submissions]
+    assert stored == ["https://github.com/marin-community/marin/issues/7"] * 2
+
+
+def test_job_run_refuses_a_github_issue_in_another_form_before_submitting(recorded_job_submissions):
+    result = _run_cli(["--tracking-gh-issue", "#7"])
+    assert result.exit_code == 2
+    assert recorded_job_submissions == []
+
+
+def test_job_run_refuses_an_over_long_description_before_submitting(recorded_job_submissions):
+    result = _run_cli(["--description", "x" * (MAX_JOB_DESCRIPTION_CHARS + 1)])
+    assert result.exit_code == 2
+    assert "--description" in result.output
+    assert recorded_job_submissions == []
+
+
+def test_job_run_refuses_a_category_outside_the_list_before_submitting(recorded_job_submissions):
+    result = _run_cli(["--tracking-category", "post-training"])
+    assert result.exit_code == 2
+    assert recorded_job_submissions == []
+
+
+def test_job_run_leaves_everything_after_double_dash_to_the_command(recorded_job_submissions):
+    # Iris options may come before or after the command's first word; everything
+    # after '--' is the command's, including its own --tracking-category and --memory.
+    result = CliRunner().invoke(
+        run,
+        ["--no-wait", "script.py", "--memory", "2G", "--", "--tracking-category", "rl", "--memory", "3G"],
+        obj={"controller_url": "http://controller.test", "config": None, "credentials": None},
+    )
+    assert result.exit_code == 0, result.output
+    [submission] = recorded_job_submissions
+    assert submission["entrypoint"].command[-5:] == ["script.py", "--tracking-category", "rl", "--memory", "3G"]
+    assert submission["resources"].memory == "2G"
+    assert submission["tags"] is None
 
 
 def test_validate_region_zone_valid_region(recorded_job_submissions):
@@ -282,14 +338,6 @@ def test_build_job_constraints_preemptible_none_runs_heuristic():
     assert _preemptible_values(constraints) == ["false"]
 
 
-def test_build_job_constraints_preemptible_true_overrides_heuristic():
-    resources_proto = build_resources(tpu=None, gpu=None, cpu=0.5, memory="1GB", disk="5GB").to_proto()
-
-    constraints = build_job_constraints(resources_proto, tpu_variants=[], replicas=1, preemptible=True)
-
-    assert _preemptible_values(constraints) == ["true"]
-
-
 def test_build_job_constraints_target_cluster_appends_cluster_pin():
     resources_proto = build_resources(tpu=None, gpu=None, cpu=0.5, memory="1GB", disk="5GB").to_proto()
 
@@ -310,7 +358,7 @@ def test_build_job_constraints_no_target_cluster_omits_cluster_pin():
     assert [c for c in constraints if c.key == CLUSTER_CONSTRAINT_KEY] == []
 
 
-def test_job_run_cli_accepts_task_image_override(monkeypatch):
+def test_job_run_cli_accepts_task_image_and_termination_grace(monkeypatch):
     captured: dict[str, object] = {}
 
     class FakeJob:
@@ -334,6 +382,8 @@ def test_job_run_cli_accepts_task_image_override(monkeypatch):
         [
             "--task-image",
             "ghcr.io/marin-community/iris-task-cuda-devel:test",
+            "--termination-grace",
+            "60",
             "--no-wait",
             "--",
             "python",
@@ -344,6 +394,7 @@ def test_job_run_cli_accepts_task_image_override(monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert captured["task_image"] == "ghcr.io/marin-community/iris-task-cuda-devel:test"
+    assert captured["termination_grace"] == Duration.from_seconds(60)
     assert captured["controller_url"] == "http://controller.test"
     assert captured["entrypoint"].command == ["python", "train.py"]
 

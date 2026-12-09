@@ -16,10 +16,17 @@ from dataclasses import dataclass, field
 from google.protobuf import json_format
 from rigging.auth import StaticTokenProvider
 from rigging.credentials import ClientCredentials
+from rigging.timing import Duration
 
 from iris.cluster.constraints import Constraint
-from iris.cluster.runtime.env import IRIS_ATTEMPT_UID_ENV, IRIS_TASK_TOKEN_ENV, IRIS_WORKER_REGION_ENV
+from iris.cluster.runtime.env import (
+    IRIS_ATTEMPT_UID_ENV,
+    IRIS_TASK_TOKEN_ENV,
+    IRIS_WORKER_REGION_ENV,
+    task_ports_from_env,
+)
 from iris.cluster.types import JobName, TaskAttempt
+from iris.preemption import DEFAULT_TERMINATION_GRACE, TERMINATION_GRACE_ENV, resolve_termination_grace
 from iris.rpc import job_pb2
 
 logger = logging.getLogger(__name__)
@@ -31,6 +38,7 @@ class JobInfo:
 
     task_id: JobName
     num_tasks: int = 1
+    termination_grace: Duration = field(default_factory=lambda: DEFAULT_TERMINATION_GRACE)
     attempt_id: int = 0
     attempt_uid: str | None = None
     worker_id: str | None = None
@@ -120,9 +128,13 @@ def get_job_info() -> JobInfo | None:
             for item in json.loads(constraints_json):
                 constraints.append(Constraint.from_proto(json_format.ParseDict(item, job_pb2.Constraint())))
 
+        # Workers deployed before termination-grace metadata use the controller's default.
         info = JobInfo(
             task_id=task_id,
             num_tasks=int(os.environ.get("IRIS_NUM_TASKS", "1")),
+            termination_grace=resolve_termination_grace(
+                Duration.from_ms(int(os.environ.get(TERMINATION_GRACE_ENV, DEFAULT_TERMINATION_GRACE.to_ms())))
+            ),
             attempt_id=attempt_id,
             attempt_uid=os.environ.get(IRIS_ATTEMPT_UID_ENV),
             worker_id=os.environ.get("IRIS_WORKER_ID"),
@@ -133,7 +145,7 @@ def get_job_info() -> JobInfo | None:
                 json.loads(os.environ["IRIS_JOB_SETUP_SCRIPTS"]) if "IRIS_JOB_SETUP_SCRIPTS" in os.environ else None
             ),
             bundle_id=os.environ.get("IRIS_BUNDLE_ID"),
-            ports=_parse_ports_from_env(),
+            ports=task_ports_from_env(),
             env=job_env,
             constraints=constraints,
             worker_region=os.environ.get(IRIS_WORKER_REGION_ENV),
@@ -184,13 +196,3 @@ def resolve_job_user(explicit_user: str | None = None) -> str:
         logger.warning("Falling back to default Iris job user 'root': local user was empty")
         return "root"
     return resolved
-
-
-def _parse_ports_from_env(env: dict[str, str] | None = None) -> dict[str, int]:
-    source = env if env is not None else os.environ
-    ports = {}
-    for key, value in source.items():
-        if key.startswith("IRIS_PORT_"):
-            port_name = key[len("IRIS_PORT_") :].lower()
-            ports[port_name] = int(value)
-    return ports

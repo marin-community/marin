@@ -15,7 +15,8 @@ from typing import Any, NamedTuple, Protocol
 from google.protobuf import json_format
 
 from iris.cluster.constraints import Constraint, get_device_variant
-from iris.cluster.types import get_gpu_count, get_tpu_count
+from iris.cluster.egress import parse_egress_rules
+from iris.cluster.types import get_gpu_count, get_tpu_count, job_tags_from_dict
 from iris.rpc import controller_pb2, job_pb2
 
 
@@ -178,6 +179,7 @@ def reconstruct_launch_job_request(
         task_image=job.task_image,
         container_profile=job.container_profile,
         egress_policy=job.egress_policy,
+        egress_allow=parse_egress_rules(job.egress_allow_json),
         fail_if_exists=job.fail_if_exists,
     )
     req.entrypoint.CopyFrom(proto_from_json(job.entrypoint_json, job_pb2.RuntimeEntrypoint))
@@ -194,15 +196,23 @@ def reconstruct_launch_job_request(
         req.ports.append(port)
     for arg in job.submit_argv_json:
         req.submit_argv.append(arg)
+    if job.tags_json is not None:
+        req.tags.CopyFrom(job_tags_from_dict(json.loads(job.tags_json)))
+    if job.description is not None:
+        req.description = job.description
 
     if job.has_coscheduling:
-        req.coscheduling.CopyFrom(job_pb2.CoschedulingConfig(group_by=job.coscheduling_group_by))
+        req.coscheduling.CopyFrom(
+            job_pb2.CoschedulingConfig(group_by=job.coscheduling_group_by, group_sizes=job.coscheduling_group_sizes)
+        )
 
     if job.scheduling_timeout_ms is not None and job.scheduling_timeout_ms > 0:
         req.scheduling_timeout.milliseconds = job.scheduling_timeout_ms
 
     if job.timeout_ms is not None and job.timeout_ms > 0:
         req.timeout.milliseconds = job.timeout_ms
+
+    req.termination_grace.milliseconds = job.termination_grace_ms
 
     return req
 

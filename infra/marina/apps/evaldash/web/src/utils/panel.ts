@@ -1,8 +1,16 @@
 import { INTERVAL_KIND, type IntervalKind, type Meta, type PanelCell, type PanelRow } from '@/types/api'
+import { formatCoverage } from './formatting'
 import { compareCells } from './ranking'
 
-export function cohortWarning(cohort: string, meta: Meta): string | null {
-  if (cohort === 'all') return 'All cohorts may mix evaluation settings. Check run configurations before comparing scores.'
+// Cohort query values that name no version label; the API reads them the same way.
+export const ALL_COHORTS = 'all'
+export const UNVERSIONED_COHORT = 'unversioned'
+
+export function cohortWarning(cohort: string, meta: Pick<Meta, 'verified_cohorts'>): string | null {
+  if (cohort === ALL_COHORTS) return 'All cohorts may mix evaluation settings. Check run configurations before comparing scores.'
+  if (cohort === UNVERSIONED_COHORT) {
+    return 'Runs launched without a version label have no settings contract and may mix settings. Check run configurations before comparing scores.'
+  }
   if (!meta.verified_cohorts.includes(cohort)) {
     return 'This historical cohort has no verified settings contract. Check run configurations before comparing scores.'
   }
@@ -10,15 +18,13 @@ export function cohortWarning(cohort: string, meta: Meta): string | null {
 }
 
 // The fleet best on one benchmark and the model that holds it — the rail caret and the panel column
-// marker. Ranked by the score, as the panel sorts; Compare is where an ordering claim is made and it
-// ranks on the interval instead.
-export interface BestCell {
-  value: number
+// marker. The panel sorts by the score. Compare orders by the interval lower bound.
+export interface BestCell extends Pick<PanelCell, 'value' | 'metric_kind'> {
   model: string
 }
 
 // Index panel rows by model name for O(1) cell lookup. Used wherever a page reads a specific model's
-// cells out of the fleet panel (panel page, model index, compare).
+// cells out of the fleet panel.
 export function cellsByModel(rows: PanelRow[]): Record<string, Record<string, PanelCell>> {
   const out: Record<string, Record<string, PanelCell>> = {}
   for (const row of rows) out[row.model] = row.cells
@@ -34,7 +40,7 @@ export function fleetBest(rows: PanelRow[], benchmarks: string[]): Record<string
       const cell = row.cells[benchmark]
       if (cell && (best === null || compareCells(cell, best.cell) < 0)) best = { cell, model: row.model }
     }
-    if (best) out[benchmark] = { value: best.cell.value, model: best.model }
+    if (best) out[benchmark] = { value: best.cell.value, metric_kind: best.cell.metric_kind, model: best.model }
   }
   return out
 }
@@ -57,4 +63,20 @@ export interface Covered {
 // at all: that is unknown coverage, not partial coverage, and the interval kind already says so.
 export function isPartialCoverage(cell: Covered): boolean {
   return cell.interval_kind === INTERVAL_KIND.IDENTIFIED && cell.coverage !== null && cell.coverage < 1
+}
+
+export function scoredItemsLabel(cell: PanelCell): string {
+  const repeat = cell.repeat_aggregation
+  return repeat ? `${repeat.n_items} items × ${repeat.n_repeats} repeats` : `${cell.n_scored} items`
+}
+
+export function cellCoverageLabel(cell: PanelCell): string {
+  const coverage = formatCoverage(cell.coverage)
+  if (cell.repeat_aggregation?.coverage_basis === 'source') {
+    return coverage ? `${coverage} (source units)` : 'source coverage unreported'
+  }
+  if (cell.repeat_aggregation?.coverage_basis === 'item_lower_bound') {
+    return coverage ? `at least ${coverage}` : 'item coverage lower bound unreported'
+  }
+  return coverage
 }

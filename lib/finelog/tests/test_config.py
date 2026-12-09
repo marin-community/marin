@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from finelog.deploy.config import (
+    CidrAuthLayer,
     Deployment,
     FinelogConfig,
     ForwardingConfig,
@@ -16,6 +17,8 @@ from finelog.deploy.config import (
     JwtAuthLayer,
     K8sCacheStorage,
     K8sDeployment,
+    K8sIngress,
+    K8sToleration,
     _bundled_config_dir,
     auth_policy_json,
     derive_endpoint_uri,
@@ -332,3 +335,83 @@ def test_bundled_forwarding_configs_use_node_local_k8s_storage() -> None:
             assert (
                 cfg.deployment.k8s.cache_storage is K8sCacheStorage.NODE_LOCAL
             ), f"{name}: forwarding cache uses shared persistent storage"
+
+
+def test_marin_cw_hub_loads_with_jwt_and_loopback_cidr_and_hub_k8s_knobs() -> None:
+    """The CoreWeave hub config parses k8s placement, VSO secrets, and ingress, and
+    pairs per-cluster JWT keys with loopback-only CIDR auth."""
+    cfg = load_finelog_config("marin-cw")
+    k8s = cfg.deployment.k8s
+    assert k8s is not None
+    assert k8s.cache_storage is K8sCacheStorage.NODE_LOCAL
+    assert dict(k8s.node_selector) == {"marin.oa.dev/control-plane": "true"}
+    assert k8s.tolerations == (
+        K8sToleration(
+            key="marin.oa.dev/control-plane",
+            operator="Equal",
+            value="true",
+            effect="NoSchedule",
+        ),
+    )
+    assert k8s.secrets_volume_secret_name == "finelog-hub-secrets"
+    assert k8s.ingress == K8sIngress(
+        host="finelog.oa.dev",
+        ingress_class="traefik",
+        cluster_issuer="letsencrypt-http01-prod",
+        tls_secret="finelog-hub-tls",
+        allow_source_ranges=("192.112.160.0/20", "166.19.0.0/16", "10.0.0.0/8"),
+    )
+
+    cidr_layers = [layer for layer in cfg.auth if isinstance(layer, CidrAuthLayer)]
+    assert [layer.cidrs for layer in cidr_layers] == [("127.0.0.1/32", "::1/128")]
+    jwt_clusters = {entry.cluster for layer in cfg.auth if isinstance(layer, JwtAuthLayer) for entry in layer.keys}
+    assert jwt_clusters >= {"marin", "cw-rno2a", "cw-us-east-02a", "cw-us-east-08a"}
+
+
+def test_forwarding_signing_key_list_preserves_resolution_order(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "cw-list.yaml"
+    _write_config(
+        cfg_path,
+        """
+        name: finelog-cw
+        port: 10001
+        image: ghcr.io/test/finelog:latest
+        remote_log_dir: s3://bucket/x
+        deployment:
+          k8s:
+            namespace: iris
+        forwarding:
+          target: https://finelog.oa.dev
+          cluster: cw-rno2a
+          signing_key:
+            - file:/run/rigging/secrets/FINELOG_SIGNING_KEY
+            - gcp-secret://projects/p/secrets/s/versions/1
+        """,
+    )
+    forwarding = load_finelog_config(str(cfg_path)).forwarding
+    assert forwarding is not None
+    assert forwarding.signing_key == (
+        "file:/run/rigging/secrets/FINELOG_SIGNING_KEY",
+        "gcp-secret://projects/p/secrets/s/versions/1",
+    )
+
+
+def test_k8s_ingress_rejects_malformed_source_range(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "bad-ingress.yaml"
+    _write_config(
+        cfg_path,
+        """
+        name: finelog-hub
+        port: 10001
+        image: ghcr.io/test/finelog:latest
+        remote_log_dir: s3://bucket/x
+        deployment:
+          k8s:
+            namespace: finelog-hub
+            ingress:
+              host: finelog.oa.dev
+              allow_source_ranges: [not-a-cidr]
+        """,
+    )
+    with pytest.raises(ValueError, match="does not appear to be"):
+        load_finelog_config(str(cfg_path))

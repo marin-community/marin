@@ -47,6 +47,12 @@ FEDERATION_RPCS: frozenset[str] = frozenset({"LaunchJob", "TerminateJob", "Feder
 # validates ownership against the peer's received handoff.
 FEDERATION_SCOPED_RPCS: frozenset[str] = frozenset({"ProfileTask", "ExecInContainer", "GetProcessStatus", "KickTasks"})
 
+# Storage credential brokering RPC: restricted strictly to interactive users,
+# admins, and running tasks. Workers, endpoint-scoped tokens, read-only
+# dashboard identities, and federation peers must never mint storage creds.
+MINT_STORAGE_CREDENTIALS_RPC = "MintStorageCredentials"
+STORAGE_CREDENTIALS_ALLOWED_ROLES: frozenset[str] = frozenset({"admin", "user", "task"})
+
 
 class AuthzAction(StrEnum):
     """Actions requiring authorization. Add new actions here; policy is in POLICY."""
@@ -54,6 +60,7 @@ class AuthzAction(StrEnum):
     ACT_AS_WORKER = "act_as_worker"
     MANAGE_BUDGETS = "manage_budgets"
     SET_CONTAINER_PROFILE = "set_container_profile"
+    MINT_STORAGE_CREDENTIALS = "mint_storage_credentials"
 
 
 # Action → frozenset of roles allowed. Admin is implicitly always allowed.
@@ -61,6 +68,7 @@ POLICY: dict[AuthzAction, frozenset[str]] = {
     AuthzAction.ACT_AS_WORKER: frozenset({"worker"}),
     AuthzAction.MANAGE_BUDGETS: frozenset(),  # admin only
     AuthzAction.SET_CONTAINER_PROFILE: frozenset(),  # admin only (elevated container profiles)
+    AuthzAction.MINT_STORAGE_CREDENTIALS: frozenset({"user", "task"}),
 }
 
 
@@ -131,6 +139,11 @@ def authorize_method(identity: VerifiedIdentity, method_name: str) -> None:
         raise ConnectError(
             Code.PERMISSION_DENIED,
             f"Federation-peer identity cannot call {method_name}; it is scoped to the federation RPC subset",
+        )
+    if method_name == MINT_STORAGE_CREDENTIALS_RPC and identity.role not in STORAGE_CREDENTIALS_ALLOWED_ROLES:
+        raise ConnectError(
+            Code.PERMISSION_DENIED,
+            f"Role '{identity.role}' cannot call {MINT_STORAGE_CREDENTIALS_RPC}",
         )
 
 

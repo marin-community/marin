@@ -16,6 +16,7 @@ from iris.cluster.controller import (
     diagnostics,
     federation_service,
     jobs,
+    storage_creds,
     tasks,
     workers,
 )
@@ -58,6 +59,7 @@ class ControllerServiceImpl:
         user_budget_defaults: UserBudgetDefaults | None = None,
         capability_url_config: attempts.CapabilityUrlConfig | None = None,
         budgets: FederationBudgets | None = None,
+        storage_credential_minter: storage_creds.StorageCredentialMinter | None = None,
     ):
         self._db = db
         self._controller = controller
@@ -76,12 +78,21 @@ class ControllerServiceImpl:
             runtime=controller,
             user_budget_defaults=resolved_budget_defaults,
         )
+        self._storage_creds = (
+            storage_creds.StorageCredsDependencies(
+                broker=resolved_auth.storage_credentials_broker,
+                minter=storage_credential_minter,
+            )
+            if storage_credential_minter is not None
+            else storage_creds.StorageCredsDependencies(broker=resolved_auth.storage_credentials_broker)
+        )
         self._jobs = jobs.JobDependencies(
             db=db,
             runtime=controller,
             bundles=bundle_store,
             auth=resolved_auth,
             budgets=resolved_budgets,
+            storage_creds=self._storage_creds,
         )
         self._federation = federation_service.FederationDependencies(db=db, runtime=controller, budgets=resolved_budgets)
         self._attempts = attempts.AttemptDependencies(
@@ -257,6 +268,14 @@ class ControllerServiceImpl:
         ctx: RequestContext,
     ) -> controller_pb2.Controller.MintEndpointTokenResponse:
         return attempts.mint_endpoint_token(self._attempts, request, ctx)
+
+    def mint_storage_credentials(
+        self,
+        request: controller_pb2.Controller.MintStorageCredentialsRequest,
+        ctx: RequestContext,
+    ) -> controller_pb2.Controller.MintStorageCredentialsResponse:
+        del ctx
+        return storage_creds.mint_storage_credentials(self._storage_creds, request)
 
     def get_current_user(
         self,

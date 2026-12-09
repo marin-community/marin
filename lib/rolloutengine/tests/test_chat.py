@@ -3,12 +3,13 @@
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx
 import openai
 import pytest
+from shellbox.context import ShellboxContext
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     ConversationInput,
@@ -22,12 +23,13 @@ from taskcompendium.models import (
 from rolloutengine.chat import ChatModel
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import AssistantPrefixHarness
+from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
 from rolloutengine.harness.shell import ShellHarness, ToolCallResult, ToolContext
 from rolloutengine.models import (
+    ContextRejected,
     Continuation,
     GradedRolloutInterrupted,
     ModelRequest,
-    RolloutFailure,
     TokenUsage,
     TraceMode,
 )
@@ -148,7 +150,10 @@ async def test_a_managed_agent_runs_host_tools_against_a_chat_endpoint_with_no_m
     tool_call = {"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": '{"key": "a"}'}}
     server = ChatServer(
         [
-            completion({"content": None, "tool_calls": [tool_call]}, finish_reason="tool_calls"),
+            completion(
+                {"content": None, "tool_calls": [tool_call], "reasoning": "Look up a before answering."},
+                finish_reason="tool_calls",
+            ),
             completion({"content": "The value of a is 12."}),
         ]
     )
@@ -159,7 +164,7 @@ async def test_a_managed_agent_runs_host_tools_against_a_chat_endpoint_with_no_m
         grader=NoGrader(reason="The agent's work has no grader"),
     )
     engine = RolloutEngine(
-        {}, {"agent": ShellHarness(command_timeout=None, tools={LOOKUP_INTERFACE: Lookup({"a": "12"})})}
+        ShellboxContext(), {"agent": ShellHarness(command_timeout=None, tools={LOOKUP_INTERFACE: Lookup({"a": "12"})})}
     )
 
     result = await engine.run_task(
@@ -176,15 +181,16 @@ async def test_a_managed_agent_runs_host_tools_against_a_chat_endpoint_with_no_m
 
 async def test_a_response_without_usage_is_a_model_failure():
     server = ChatServer([completion({"content": "12"}, usage=False)])
-    engine = RolloutEngine({}, {"agent": ShellHarness(command_timeout=None)})
+    engine = RolloutEngine(ShellboxContext(), {"agent": ShellHarness(command_timeout=None)})
     spec = rollout_spec(arithmetic_task(), harness="agent", trace=TraceMode.MESSAGES, max_total_tokens=100)
 
     with pytest.raises(GradedRolloutInterrupted) as caught:
         await engine.run_task(spec, server.model())
 
-    assert caught.value.rollout.failure == RolloutFailure(
-        "ValueError", {"operation": "model", "error": "The chat endpoint reported no token usage"}
-    )
+    failure_record = caught.value.rollout.failure
+    assert failure_record is not None
+    assert failure_record.exception_type == "ModelResponseError"
+    assert failure_record.operation == "model"
 
 
 async def test_assistant_prefix_harness_reaches_chat_endpoint_as_text_without_pinned_tokens():
@@ -200,7 +206,7 @@ async def test_assistant_prefix_harness_reaches_chat_endpoint_as_text_without_pi
     )
     model = server.model()
     try:
-        result = await RolloutEngine({}, {"assistant_prefix": AssistantPrefixHarness()}).run_task(
+        result = await RolloutEngine(ShellboxContext(), {"assistant_prefix": AssistantPrefixHarness()}).run_task(
             rollout_spec(task, harness="assistant_prefix", trace=TraceMode.MESSAGES), model
         )
     finally:
@@ -227,9 +233,86 @@ async def test_assistant_prefix_rejects_reasoning_parsed_by_a_chat_endpoint(chan
     model = server.model()
     try:
         with pytest.raises(GradedRolloutInterrupted) as caught:
-            await RolloutEngine({}, {"assistant_prefix": AssistantPrefixHarness()}).run_task(
+            await RolloutEngine(ShellboxContext(), {"assistant_prefix": AssistantPrefixHarness()}).run_task(
                 rollout_spec(task, harness="assistant_prefix", trace=TraceMode.MESSAGES), model
             )
     finally:
         await model.client.close()
     assert caught.value.rollout.failure.exception_type == "ValueError"
+
+
+async def test_an_uncapped_chat_request_omits_both_output_limit_fields():
+    server = ChatServer([completion({"content": "12"})])
+    model = replace(server.model(), max_tokens=None)
+    async with model.client:
+        result = await model(ModelRequest(messages=({"role": "user", "content": "Return 12"},), options={}))
+    assert result.message["content"] == "12"
+    assert "max_tokens" not in server.requests[0] and "max_completion_tokens" not in server.requests[0]
+
+
+@pytest.mark.parametrize(("context_window", "stop_reason"), [(17, "length"), (18, "tool_calls"), (None, "tool_calls")])
+async def test_a_tool_call_that_fills_the_context_window_is_a_length_stop(context_window, stop_reason):
+    tool_call = {"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    server = ChatServer([completion({"content": None, "tool_calls": [tool_call]}, finish_reason="tool_calls")])
+    model = replace(server.model(), context_window=context_window)
+    async with model.client:
+        turn = await model(ModelRequest(messages=({"role": "user", "content": "What is a?"},), options={}))
+    assert turn.stop_reason == stop_reason
+
+
+VLLM_CONTEXT_REJECTION = {
+    "object": "error",
+    "message": "This model's maximum context length is 32768 tokens. However, your request has 40000 input tokens.",
+    "type": "BadRequestError",
+    "param": None,
+    "code": 400,
+}
+OPENAI_CONTEXT_REJECTION = {
+    "error": {"message": "Input too large.", "type": "invalid_request_error", "code": "context_length_exceeded"}
+}
+INVALID_REQUEST = {**VLLM_CONTEXT_REJECTION, "message": "temperature must be non-negative"}
+
+
+@pytest.mark.parametrize(
+    ("body", "rejected"),
+    [(VLLM_CONTEXT_REJECTION, True), (OPENAI_CONTEXT_REJECTION, True), (INVALID_REQUEST, False)],
+    ids=["vllm-message", "openai-code", "other-bad-request"],
+)
+async def test_a_context_length_rejection_is_a_context_rejection_and_other_bad_requests_fail(body, rejected):
+    client = openai.AsyncOpenAI(
+        api_key="test-key",
+        base_url="http://chat.test/v1",
+        max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: httpx.Response(400, json=body))),
+    )
+    request = ModelRequest(({"role": "user", "content": "What is a?"},), {})
+    async with client:
+        with pytest.raises(ContextRejected if rejected else openai.BadRequestError) as caught:
+            await ChatModel(client, "chat-model", max_tokens=1024)(request)
+    if rejected:
+        assert isinstance(caught.value.error, openai.BadRequestError)
+
+
+async def test_exact_chat_preserves_source_conversation_without_appending_submission_instructions():
+    server = ChatServer([completion({"content": "12"})])
+    task = arithmetic_task(
+        context=ConversationInput(
+            events=(
+                TextMessage(role="system", content="Preserve this system instruction."),
+                TextMessage(role="user", content="  What is six plus six?\nAnswer:"),
+            )
+        )
+    )
+    model = server.model()
+    try:
+        result = await RolloutEngine(ShellboxContext(), {EXACT_CHAT_HARNESS: ExactChatHarness()}).run_task(
+            rollout_spec(task, harness=EXACT_CHAT_HARNESS, trace=TraceMode.MESSAGES), model
+        )
+    finally:
+        await model.client.close()
+    assert server.requests[0]["messages"] == [
+        {"role": "system", "content": "Preserve this system instruction."},
+        {"role": "user", "content": "  What is six plus six?\nAnswer:"},
+    ]
+    assert result.grade.status is Outcome.GRADED
+    assert result.grade.reward == 1

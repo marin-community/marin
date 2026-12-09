@@ -22,22 +22,13 @@ import json
 import sys
 from datetime import datetime, timedelta
 
-from finestore.eval import (
-    SAMPLES_PREFIX,
-    SAMPLES_SUFFIX,
-    Choice,
-    EvalSample,
-    Grading,
-    Message,
-    SampleKind,
-    write_sample_parquet,
-)
-from fsspec.core import url_to_fs
-from marin.evaluation.metric_selection import base_metric, declared_metric
-from marin.evaluation.records import (
+from evalrecords.metric_selection import base_metric, declared_metric
+from evalrecords.records import (
     RECORD_FILE,
     BenchmarkMetadataRef,
     BenchmarkMetricRef,
+    CuratedRef,
+    CuratedSettings,
     EvalRef,
     EvalRunRecord,
     EvalTaskRef,
@@ -46,12 +37,33 @@ from marin.evaluation.records import (
     MetricKind,
     ModelRef,
     Provenance,
+    ResolvedEvaluationSelection,
     RunStatus,
     RunTiming,
     ServingParams,
     TaskCoverage,
     write_record,
 )
+from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase
+from finestore.eval import (
+    SAMPLES_PREFIX,
+    SAMPLES_SUFFIX,
+    Choice,
+    EvalSample,
+    EvaluationStore,
+    Grading,
+    Message,
+    SampleKind,
+    sample_to_archive_row,
+    write_sample_parquet,
+)
+from finestore.schema import arrow_schema
+from finestore.store import DataStore
+from fsspec.core import url_to_fs
+from rigging.filesystem.storage_path import prefix_join
+from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
+from taskcompendium.evaluation.spec import EvaluationProtocol, LikelihoodMetric, Metric, Sampling, TrialPolicy
+from taskcompendium.grading_result import Outcome
 
 # The one model with a run in every suite, so a view that compares models has a complete series.
 REFERENCE_MODEL = "snowball"
@@ -285,6 +297,32 @@ def _mcq_sample(task: str, doc_id: str, *, model_choice: int, target_choice: int
     )
 
 
+def _attempt_evidence(index: int, score: float) -> dict:
+    """A curated attempt's evidence blob: the exchange, with reasoning and usage on the model's turn."""
+    answer = f"The answer is {42 if score else 0}."
+    reply = {"role": "assistant", "content": answer}
+    messages = [{"role": "user", "content": f"Solve problem {index}. Give the final answer."}, reply]
+    return {
+        "conversations": [
+            {
+                "messages": messages,
+                "steps": [
+                    {
+                        "message_index": 1,
+                        "turn": {
+                            "message": reply,
+                            "text": answer,
+                            "metadata": {"reasoning": f"Problem {index} asks for a sum; adding the terms."},
+                            "usage": {"prompt_tokens": 16, "completion_tokens": 8},
+                            "stop_reason": "stop",
+                        },
+                    }
+                ],
+            }
+        ]
+    }
+
+
 def _generation_sample(task: str, doc_id: str, *, extracted: str, target: str) -> EvalSample:
     correct = extracted.strip() == target.strip()
     score = 1.0 if correct else 0.0
@@ -317,16 +355,31 @@ def _write_trajectory(fs, results_path: str, task: str, doc_id: str, *, reward: 
     steps = [
         {
             "step_id": 0,
+            "timestamp": "2026-07-20T12:00:00Z",
             "source": "user",
             "message": f"[{task}] Task {doc_id}: compute the requested value in the sandbox.",
         },
         {
             "step_id": 1,
             "source": "agent",
+            "timestamp": "2026-07-20T12:00:42Z",
             "model_name": "snowball",
+            "reasoning_content": "The task needs one multiplication; record the result before checking it.",
             "message": "I'll compute it step by step and run the check.",
-            "tool_calls": [{"tool_call_id": "c1", "function_name": "python", "arguments": {"code": "print(6*7)"}}],
-            "observation": {"results": [{"source_call_id": "c1", "content": "42\n"}]},
+            "tool_calls": [
+                {"tool_call_id": "c1", "function_name": "python", "arguments": {"code": "print(6*7)"}},
+                {
+                    "tool_call_id": "c1b",
+                    "function_name": "edit_file",
+                    "arguments": {"path": "answer.txt", "old_str": "TODO", "new_str": "42"},
+                },
+            ],
+            "observation": {
+                "results": [
+                    {"source_call_id": "c1", "content": "42\n"},
+                    {"source_call_id": "c1b", "content": "edited answer.txt"},
+                ]
+            },
             "metrics": {"prompt_tokens": 120.0, "completion_tokens": 44.0},
         },
         {
@@ -384,6 +437,27 @@ def _write_samples(fs, results_path: str, task: str, samples: list[EvalSample]) 
     write_sample_parquet(fs, dest, samples)
 
 
+def _write_harbor_trials(fs, results_path: str, samples: list[EvalSample]) -> None:
+    """Archive agentic samples as Harbor trials, each with the verifier output of its selected attempt."""
+    with EvaluationStore.open(results_path, writer_id="harbor") as store:
+        for sample in samples:
+            trial_id = f"{sample.task}-{sample.doc_id}__fixture"
+            store.add_sample(sample, trial_id=trial_id)
+            trial_dir = f"{results_path}/harbor_jobs/harbor_{sample.task}_fixture/{trial_id}"
+            verifier_dir = f"{trial_dir}/attempts/000/verifier"
+            fs.makedirs(verifier_dir, exist_ok=True)
+            with fs.open(f"{trial_dir}/result.json", "w") as handle:
+                handle.write(json.dumps({"trial_relpath": f"{trial_id}/attempts/000"}))
+            outcome = "PASSED" if sample.correct else "FAILED"
+            with fs.open(f"{verifier_dir}/test-stdout.txt", "w") as handle:
+                handle.write(
+                    "tests/test_outputs.py::test_answer_file_exists PASSED\n"
+                    f"tests/test_outputs.py::test_answer_matches {outcome}\n"
+                    f"reward: {sample.metrics['reward']}\n"
+                )
+        store.seal()
+
+
 def _write_broken_record(fs, dest: str) -> str:
     """Write one record.json missing ``launch_host`` and return its path."""
     run_id = "20260722-000000-legacy-mmlu-broken"
@@ -420,6 +494,7 @@ _HEADLINE = {
     "arc-challenge": ("acc_norm,none", "acc_norm_stderr,none"),
     "gsm8k": ("exact_match,flexible-extract", "exact_match_stderr,flexible-extract"),
     "gsm8k-0shot": ("exact_match,flexible-extract", "exact_match_stderr,flexible-extract"),
+    "gsm8k-5shot": ("exact_match,flexible-extract", "exact_match_stderr,flexible-extract"),
     "humaneval": ("pass@1", "pass@1_stderr"),
     "math500": ("accuracy", None),
     "aime24": ("accuracy_avg", "accuracy_std_err"),
@@ -630,10 +705,9 @@ def build_fixtures(dest: str) -> list[str]:
             ),
         )
     )
-    _write_samples(
+    _write_harbor_trials(
         fs,
         results_of(r),
-        "aime",
         [
             _agentic_sample(fs, results_of(r), "aime", "1", reward=1.0),
             _agentic_sample(fs, results_of(r), "aime", "2", reward=0.0),
@@ -982,9 +1056,168 @@ def build_fixtures(dest: str) -> list[str]:
     return written
 
 
+def build_native_fixtures(dest: str) -> list[str]:
+    """Write native raw runs for browser checks of historical comparisons and retry-safe samples."""
+    written = []
+    for name, shots, metric in (
+        ("mmlu", 5, "acc,none"),
+        ("humaneval", 0, "accuracy"),
+        ("gsm8k-0shot", 0, "exact_match,flexible-extract"),
+        ("gsm8k-5shot", 5, "exact_match,flexible-extract"),
+    ):
+        run_id = f"native-fixture-{name}"
+        root = prefix_join(dest, f"{run_id}/results")
+        dataset = f"fixture-{name}"
+        likelihood = name == "mmlu"
+        protocol = EvaluationProtocol(
+            benchmark="gsm8k" if name.startswith("gsm8k-") else name,
+            version="fixture-v1",
+            operation="choice_likelihood" if likelihood else "text_generation",
+            sampling=(
+                None
+                if likelihood
+                else Sampling(temperature=0, top_p=None, top_k=None, max_tokens=64, stop=(), chat_template_kwargs={})
+            ),
+            trials=TrialPolicy(count=1, seed=0),
+            metrics=(Metric(name=metric, kind="binary", higher_is_better=True),),
+            primary_metric=metric,
+            num_fewshot=shots,
+            summary="mean",
+            likelihood_metrics=(LikelihoodMetric(name=metric, normalization="raw"),) if likelihood else (),
+        )
+        with DataStore.open(root) as store:
+            EvaluationStore(store)
+            store.table(
+                ATTEMPTS_TABLE,
+                schema=arrow_schema(Attempt),
+                primary_key=("dataset", "source_row", "trial", "retry", "phase"),
+                schema_version=1,
+            )
+            store.table(
+                SELECTIONS_TABLE, schema=arrow_schema(Selection), primary_key=("dataset", "source_row"), schema_version=1
+            )
+            with store.transaction() as transaction:
+                transaction.write_object(
+                    RUN_OBJECT,
+                    json.dumps(
+                        {
+                            "datasets": [
+                                {
+                                    "dataset": dataset,
+                                    "protocol": protocol.model_dump(mode="json"),
+                                    "manifest": {"rows": 3, "source_dataset": "local-fixture", "source_revision": "v1"},
+                                }
+                            ],
+                            "driver_revision": "fixture",
+                        }
+                    ).encode(),
+                )
+                for index, score in enumerate((1.0, 0.0, 1.0)):
+                    source_row = f"rows:{index}"
+                    transaction.table(SELECTIONS_TABLE).add(
+                        Selection(
+                            dataset=dataset,
+                            source_row=source_row,
+                            source_ordinal=index,
+                            status="selected",
+                            reason=None,
+                            rank=index,
+                            context_window=1024,
+                            max_tokens=64,
+                            prompt_tokens=16,
+                            reference_tokens=None,
+                        ).model_dump(mode="json")
+                    )
+                    result_blob = None
+                    if not likelihood:
+                        result_blob = f"evaluation/attempts/{dataset}-{index}.json"
+                        # The last attempt recorded no conversation, as a continuation-likelihood attempt does.
+                        evidence = _attempt_evidence(index, score) if index < 2 else {"scores": []}
+                        transaction.write_object(result_blob, json.dumps(evidence).encode())
+                    attempt = Attempt(
+                        dataset=dataset,
+                        task_id=str(index),
+                        source_row=source_row,
+                        trial=0,
+                        retry=1 if index == 0 else 0,
+                        phase="finished",
+                        seed=0,
+                        outcome="graded",
+                        error=None,
+                        result_blob=result_blob,
+                        prompt_tokens=16,
+                        completion_tokens=8,
+                    )
+                    if index == 0:
+                        transaction.table(ATTEMPTS_TABLE).add(
+                            attempt.model_copy(
+                                update={
+                                    "retry": 0,
+                                    "outcome": Outcome.INFRA_ERROR,
+                                    "error": "fixture transport interruption",
+                                }
+                            ).model_dump(mode="json")
+                        )
+                        transaction.table(ATTEMPTS_TABLE).add(
+                            attempt.model_copy(
+                                update={
+                                    "retry": 2,
+                                    "phase": AttemptPhase.STARTED,
+                                    "outcome": None,
+                                }
+                            ).model_dump(mode="json")
+                        )
+                    transaction.table(ATTEMPTS_TABLE).add(attempt.model_dump(mode="json"))
+                    sample = (
+                        _mcq_sample(name, str(index), model_choice=0, target_choice=0 if score else 1)
+                        if likelihood
+                        else _generation_sample(name, str(index), extracted="42" if score else "0", target="42")
+                    )
+                    sample = sample.model_copy(
+                        update={
+                            "metrics": {metric: score},
+                            "grading": Grading(method="fixture", metric=metric, score=score, passed=bool(score)),
+                        }
+                    )
+                    transaction.table("samples").add(
+                        sample_to_archive_row(sample, trial_id=f"{dataset}/0/{attempt.retry}")
+                    )
+        record = _record(
+            run_id=run_id,
+            group_id="native-fixture",
+            model="native-qwen3-8b",
+            version="native-fixture",
+            created_at="2026-11-05T23:00:00+00:00",
+            evaluation=EvalRef(
+                name=name,
+                mechanism="curated",
+                curated=CuratedRef(
+                    datasets=(dataset,),
+                    settings=CuratedSettings(),
+                    selection=(
+                        ResolvedEvaluationSelection(
+                            benchmark="gsm8k", protocol="harness", num_fewshot=shots, prompt_format="completion"
+                        )
+                        if name.startswith("gsm8k-")
+                        else None
+                    ),
+                ),
+            ),
+            status=RunStatus.SUCCEEDED,
+            results_path=root,
+            metrics={},
+            description="Native raw observations with failed and unfinished retries",
+        )
+        record = record.model_copy(
+            update={"provenance": record.provenance.model_copy(update={"eval_runtime": "fixture-native"})}
+        )
+        written.append(write_record(record, dest))
+    return written
+
+
 def main() -> None:
     dest = sys.argv[1] if len(sys.argv) > 1 else "/tmp/evaldash-fixtures"
-    written = build_fixtures(dest)
+    written = [*build_fixtures(dest), *build_native_fixtures(dest)]
     print(f"wrote {len(written)} records under {dest}")
 
 

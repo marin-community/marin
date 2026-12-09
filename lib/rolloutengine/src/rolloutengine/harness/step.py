@@ -9,8 +9,8 @@ from typing import Protocol
 
 from taskcompendium.models import TaskSpec
 
-from rolloutengine.harness.core import HarnessContext, ModelSession
-from rolloutengine.models import ModelTurn, Prompt, RolloutLimits, Transition
+from rolloutengine.harness.core import Harness, HarnessContext, ModelSession
+from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits, Transition
 
 
 class Episode(Protocol):
@@ -24,13 +24,15 @@ class Episode(Protocol):
 
 
 @dataclass(frozen=True)
-class StepHarness:
+class StepHarness(Harness):
     """A harness for an ``Episode``: ``prepare`` gives the first prompt, and ``advance`` answers each model turn.
 
     The episode closes in the attempt's cleanup.
     A harness that must reject a task before any machine starts implements ``Harness`` itself,
     and its ``run`` can call this harness's ``run``.
     """
+
+    context_recovery = ContextRecovery.NEVER
 
     open_episode: Callable[[HarnessContext], Episode]
     """Starts one episode per attempt, for example an episode class."""

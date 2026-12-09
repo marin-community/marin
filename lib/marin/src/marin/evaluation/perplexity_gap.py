@@ -9,7 +9,8 @@ from typing import Any
 
 import wandb
 from fray.current_client import current_client
-from fray.types import Entrypoint, JobRequest, ResourceConfig, TpuConfig, create_environment
+from fray.types import Entrypoint, JobRequest, JobTags, ResourceConfig, TpuConfig, create_environment
+from iris.cluster.types import JobCategory
 from levanter.analysis.model_perplexity import compare_scored_outputs
 from levanter.analysis.perplexity_gap import GapScoringDataset, write_report_files
 from levanter.data.text.datasets import HfDatasetSourceConfig, UrlDatasetSourceConfig
@@ -201,6 +202,7 @@ def find_model_perplexity_scores(config: ModelPerplexityScoreConfig) -> None:
         resources=config.resource_config,
         entrypoint=Entrypoint.from_callable(score_main, args=[levanter_config]),
         environment=create_environment(extras=["tpu"]),
+        tags=JobTags(category=JobCategory.EVALUATION),
     )
     job = client.submit(job_request)
     job.wait(raise_on_failure=True)

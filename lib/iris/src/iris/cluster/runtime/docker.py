@@ -27,7 +27,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rigging.timing import Timestamp
+from rigging.port_lease import DYNAMIC_TCP_PORTS
+from rigging.timing import Duration, Timestamp
 
 from iris.cluster.bundle import BundleStore
 from iris.cluster.log_keys import STDERR_SOURCE, STDOUT_SOURCE
@@ -58,6 +59,7 @@ from iris.cluster.runtime.types import (
 )
 from iris.cluster.types import CapacityType
 from iris.cluster.worker.worker_types import LogLine, TaskLogs
+from iris.preemption import DEFAULT_TERMINATION_GRACE
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import resolve_container_profile
 
@@ -167,32 +169,13 @@ def _resolve_profiler_bin(container_id: str, venv_bin: str, fallback: str) -> st
     return venv_bin if probe.returncode == 0 else fallback
 
 
-# Widened ephemeral port range for high-connection workloads: the controller and
-# workers fan out to thousands of peers and would otherwise exhaust the default
-# ~28k-port pool. The floor is deliberately above every port the cluster
-# statically allocates — the TPU/JAX runtime (8081, 8431, 8470-8482), iris'
-# controller/worker RPC (10000/10001), and the task named-port range (default
-# 12000-13999, `WorkerConfig.port_range`). An earlier floor of 1024 pulled the
-# fixed service ports into the kernel's random ephemeral pool, so a co-tenant's
-# outbound connection could be handed e.g. 8431 and block the TPU trainer from
-# binding it, crash-looping with "[::]:8431 ... Address already in use". Task
-# named ports had the same failure while they lived at 30000-40000, inside both
-# this range and the kernel *default* range (32768-60999): a task binds its
-# allocated port only after container setup, and an outbound socket handed that
-# exact port in the window killed the bind with EADDRINUSE (#7392). Keeping the
-# task range below both floors makes allocated ports safe even on hosts where
-# these sysctls never ran. 14000-65535 still leaves ~51k ephemeral ports.
-EPHEMERAL_PORT_RANGE = "14000 65535"
-
-# Belt-and-suspenders for the statically allocated ports that sit below the
-# floor: reserve them so they stay out of automatic ephemeral assignment even
-# if the floor is ever lowered again. An explicit bind() is unaffected.
-# libtpu's Runtime Metric Service is 8431; 8470-8482 is the Cloud TPU
-# runtime/SliceBuilder block (incl. the JAX coordinator 8482 and marin's
-# default 8476); 8081 is levanter megascale. The worker bootstrap appends the
-# worker's configured task named-port range, which also covers clusters that
-# override `port_range` back into the ephemeral span.
-RESERVED_HOST_PORTS = "8081,8431,8470-8482"
+# Reserve TPU runtime, Megascale, and the shared TCP lease pool.
+_RESERVED_HOST_PORTS = (
+    "8081",
+    "8431",
+    "8470-8482",
+    f"{DYNAMIC_TCP_PORTS.start}-{DYNAMIC_TCP_PORTS.stop - 1}",
+)
 
 # Network sysctl tuning for containers with their own network namespace (#3066).
 # Host-network containers inherit host settings (configured at VM bootstrap).
@@ -208,11 +191,15 @@ EGRESS_RUN_DIR = "/run/iris"
 EGRESS_RESOLV_CONF = f"{EGRESS_RUN_DIR}/egress/resolv.conf"
 EGRESS_DNS_SERVERS: tuple[str, ...] = ("8.8.8.8", "1.1.1.1")
 
-_NETWORK_SYSCTLS: dict[str, str] = {
-    "net.ipv4.ip_local_port_range": EPHEMERAL_PORT_RANGE,
-    "net.ipv4.ip_local_reserved_ports": RESERVED_HOST_PORTS,
-    "net.ipv4.tcp_tw_reuse": "1",
-}
+
+def network_sysctls(*extra_reserved_ports: str) -> dict[str, str]:
+    """Widen the ephemeral range and reserve listener ports from automatic assignment."""
+    reserved_ports = dict.fromkeys((*_RESERVED_HOST_PORTS, *extra_reserved_ports))
+    return {
+        "net.ipv4.ip_local_port_range": "14000 65535",
+        "net.ipv4.ip_local_reserved_ports": ",".join(reserved_ports),
+        "net.ipv4.tcp_tw_reuse": "1",
+    }
 
 
 @dataclass(frozen=True)
@@ -718,18 +705,15 @@ exec {quoted_cmd}
             cmd.extend(["--network", config.network_mode])
         else:
             cmd.append("--add-host=host.docker.internal:host-gateway")
-        # Docker's embedded resolver forwards to the VM's resolver, the metadata
-        # server the filter blocks, and relies on NAT rules gVisor's network stack
-        # does not apply. The bootstrap-written resolv.conf names public resolvers.
-        if config.network_mode == EGRESS_NETWORK:
-            cmd.extend(["-v", f"{EGRESS_RESOLV_CONF}:/etc/resolv.conf:ro"])
+        if config.resolv_conf is not None:
+            cmd.extend(["-v", f"{config.resolv_conf}:/etc/resolv.conf:ro"])
 
         # Network sysctl tuning for containers with own network namespace (#3066).
         # Host-network containers inherit host settings from VM bootstrap, a
         # container without a network has nothing to tune, and gVisor sandboxes
         # on the egress network do not accept every host sysctl.
         if config.network_mode not in (NETWORK_MODE_HOST, NETWORK_MODE_NONE, EGRESS_NETWORK):
-            for key, value in _NETWORK_SYSCTLS.items():
+            for key, value in network_sysctls().items():
                 cmd.extend(["--sysctl", f"{key}={value}"])
 
         # Device flags (TPU passthrough etc) - only for run container
@@ -746,6 +730,8 @@ exec {quoted_cmd}
             cmd.extend(["--label", f"iris.attempt_id={config.attempt_id}"])
         if config.attempt_uid:
             cmd.extend(["--label", f"iris.attempt_uid={config.attempt_uid}"])
+        if config.termination_grace is not None:
+            cmd.extend(["--label", f"iris.termination_grace_ms={config.termination_grace.to_ms()}"])
         if config.worker_id:
             cmd.extend(["--label", f"iris.worker_id={config.worker_id}"])
         # Phase label: used during adoption to distinguish adoptable run
@@ -1096,6 +1082,7 @@ class DockerRuntime:
 
             task_id = labels.get("iris.task_id", "")
             attempt_id_str = labels.get("iris.attempt_id")
+            termination_grace_ms = labels.get("iris.termination_grace_ms")
             if not task_id or attempt_id_str is None:
                 # Missing required labels — cannot adopt
                 continue
@@ -1120,6 +1107,11 @@ class DockerRuntime:
                     exit_code=state.get("ExitCode") if not state.get("Running", False) else None,
                     started_at=state.get("StartedAt", ""),
                     workdir_host_path=workdir_host_path,
+                    termination_grace=(
+                        Duration.from_ms(int(termination_grace_ms))
+                        if termination_grace_ms is not None
+                        else DEFAULT_TERMINATION_GRACE
+                    ),
                     ports=json.loads(labels.get("iris.ports", "{}")),
                 )
             )

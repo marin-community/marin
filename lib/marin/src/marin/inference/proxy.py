@@ -5,25 +5,26 @@ import asyncio
 import html
 import json
 import logging
-import socket
 import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
 
 import anyio
-import uvicorn
-from rigging.timing import Duration, ExponentialBackoff
+import httpx
+from rigging.timing import ExponentialBackoff
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from marin.inference.auxiliary import auxiliary_response, is_auxiliary_request
+from marin.inference.dashboard_server import bind_serving_socket, serve_app_background
 from marin.inference.http_proxy import forwardable_request_headers
 from marin.inference.types import (
     STREAM_BUFFER_BYTES,
@@ -139,6 +140,7 @@ class InferenceProxy:
         self._poll_stop_event: threading.Event | None = None
         self._poll_thread: threading.Thread | None = None
         self.stats = ProxyStats()
+        self._auxiliary_client = httpx.AsyncClient(timeout=request_timeout_seconds)
         self.app = Starlette(
             routes=[
                 Route("/", self._status),
@@ -146,10 +148,17 @@ class InferenceProxy:
                 Route("/health", self._health),
                 Route("/ready", self._ready),
                 Route("/tokenize", self._forward, methods=["POST"]),
+                Route("/detokenize", self._forward, methods=["POST"]),
                 Route("/metrics", self._forward, methods=["GET"]),
                 Route("/v1/{path:path}", self._forward, methods=["GET", "POST", "OPTIONS"]),
             ],
+            lifespan=self._lifespan,
         )
+
+    @asynccontextmanager
+    async def _lifespan(self, _app: Starlette) -> AsyncIterator[None]:
+        async with self._auxiliary_client:
+            yield
 
     def __enter__(self) -> "InferenceProxy":
         self.start_response_poller()
@@ -275,7 +284,7 @@ class InferenceProxy:
             if not isinstance(request_json, dict):
                 return JSONResponse({"error": "request body must be a JSON object"}, status_code=400)
             streaming = request_json.get("stream") is True
-            if self._ignored_request_fields:
+            if self._ignored_request_fields and not is_auxiliary_request(request.method, request.url.path):
                 request_json = {
                     key: value for key, value in request_json.items() if key not in self._ignored_request_fields
                 }
@@ -313,6 +322,18 @@ class InferenceProxy:
         timeout_seconds: float | None = None,
         streaming: bool = False,
     ) -> Response:
+        if is_auxiliary_request(method, path):
+            request = InferenceRequest(
+                request_id=str(uuid.uuid4()),
+                method=method,
+                path=path,
+                payload=body,
+                query_string=query_string,
+                headers=tuple((headers or {}).items()),
+            )
+            return await self._forward_auxiliary(
+                request, self._request_timeout_seconds if timeout_seconds is None else timeout_seconds
+            )
         if streaming:
             return await self._forward_stream(
                 path,
@@ -403,6 +424,16 @@ class InferenceProxy:
                         self._token_samples.popleft()
                     self._token_samples.append((now, prompt, completion))
         return Response(content=response.payload, status_code=response.status_code, headers=dict(response.headers))
+
+    async def _forward_auxiliary(self, request: InferenceRequest, timeout_seconds: float) -> Response:
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                workers = await anyio.to_thread.run_sync(self._broker.ready_workers)
+                return await auxiliary_response(
+                    self._auxiliary_client, tuple(worker.auxiliary_url for worker in workers), request, timeout_seconds
+                )
+        except TimeoutError:
+            return JSONResponse({"error": "auxiliary request timed out"}, status_code=504)
 
     async def _forward_stream(
         self,
@@ -563,7 +594,6 @@ def serve_inference_proxy(
     ignored_request_fields: Sequence[str] = (),
     backoff: ExponentialBackoff | None = None,
 ) -> Iterator[RunningModel]:
-    actual_port = _reserve_port(host, port)
     proxy = InferenceProxy(
         broker=broker,
         model=model,
@@ -574,32 +604,16 @@ def serve_inference_proxy(
         ignored_request_fields=ignored_request_fields,
         backoff=backoff,
     )
-    config = uvicorn.Config(proxy.app, host=host, port=actual_port, log_level="error", log_config=None)
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, name="inference-proxy")
-    logger.info("Starting InferenceProxy server url=http://%s:%d/v1 model=%s", host, actual_port, model)
-    with proxy:
-        thread.start()
-        started = ExponentialBackoff(initial=0.01, maximum=1, jitter=0).wait_until(
-            lambda: server.started or not thread.is_alive(),
-            timeout=Duration.from_seconds(server_start_timeout_seconds),
-        )
-        if not started or not server.started:
-            server.should_exit = True
-            thread.join()
-            raise RuntimeError("Inference proxy failed to start")
-        try:
+    with bind_serving_socket(host, port) as sock:
+        actual_port = sock.getsockname()[1]
+        with (
+            proxy,
+            serve_app_background(
+                proxy.app,
+                sock,
+                name="inference-proxy",
+                start_timeout_seconds=server_start_timeout_seconds,
+                log_level="error",
+            ),
+        ):
             yield RunningModel(endpoint=OpenAIEndpoint(base_url=f"http://{host}:{actual_port}/v1", model=model))
-        finally:
-            logger.info("Stopping InferenceProxy server url=http://%s:%d/v1", host, actual_port)
-            server.should_exit = True
-            thread.join()
-
-
-def _reserve_port(host: str, port: int) -> int:
-    if port != 0:
-        return port
-    # Mirrors the existing Iris embedded-server pattern: reserve a port before uvicorn starts.
-    with socket.socket() as sock:
-        sock.bind((host, 0))
-        return int(sock.getsockname()[1])

@@ -15,7 +15,7 @@ Read these before reviewing:
 
 - root `AGENTS.md`
 - root `TESTING.md`
-- `docs/dev-guide/writing-style/ai-writing-donts.md`
+- `docs/dev-guide/writing-style/review-prose.md`
 - the nearest module `AGENTS.md` and testing guide for each changed test
 
 Read [references/examples.md](references/examples.md) when the diff changes tests
@@ -74,7 +74,8 @@ Review every added or edited sentence in comments, docstrings, docs, reports,
 commit text, and PR text.
 
 Delete sentences that add no fact, result, decision, constraint, or caveat.
-Apply the full checklist in `ai-writing-donts.md`. Search explicitly for:
+Apply the relevant checks in `review-prose.md` to each kind of prose in the
+diff. Search explicitly for:
 
 - `X, not Y`, `not X, but Y`, `not just X`, `more than X`
 - `rather than` used as rhetorical contrast
@@ -88,6 +89,14 @@ Rewrite retained prose as the concrete claim. Split a real comparison into two
 measured statements. Keep necessary negation such as `the test has not run`.
 
 Check prose against code and artifacts. A concise false claim is still slop.
+
+A PR body follows `docs/dev-guide/writing-style/pull-requests.md`. It says
+what the PR changed and why, and separates prior from post-PR behavior. Headings
+are optional; keep `Before`/`After` labels when they help and delete scaffold
+headings such as `Summary` or `Testing`. Rewrite passive constructions in active
+voice. Do not cut the body below what a cold reader needs: if it does not name
+the prior behavior or symptom, or drops a measured result or caveat, restore it
+from the issue, logs, or diff.
 
 ## Review The Diff As A Design
 
@@ -106,13 +115,22 @@ dependency, compatibility path, and public API:
 When edits are authorized, make the cleanup. Do not stop at a findings table
 while safe fixes remain.
 
-Run the narrow affected tests, then:
+For automated deslop follow-ups, use the validation in
+[Deslop follow-through](../review-pr/references/holistic.md#deslop-follow-through).
+
+For PR preparation, follow `manage-pr`'s validation schedule: finish formatting
+and the initial commit, then overlap advisory review with affected tests and
+docs checks. Carry forward passing checks whose inputs remain unchanged.
+
+For cleanup without PR preparation, run the narrow affected tests and:
 
 ```bash
 ./infra/pre-commit.py --changed-files --fix
 ```
 
-Run `./infra/pre-commit.py --review` only at the point required by the `manage-pr`
+Run `./infra/pre-commit.py --review` with `--calling-agent` set to `claude` or
+`codex` to match the caller, only at the point required by the `manage-pr`
+workflow. Do not add a separate advisory pass before handing off to that
 workflow. Do not claim a clean pass while known findings remain.
 
 ## Report

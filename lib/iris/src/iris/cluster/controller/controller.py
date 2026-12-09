@@ -22,7 +22,7 @@ import uvicorn
 from finelog.client import RemoteLogHandler
 from rigging import telemetry
 from rigging.filesystem.storage_path import prefix_join
-from rigging.server_auth import IAP_ISSUER, IAP_PUBLIC_KEYS_URL, TokenVerifier
+from rigging.server_auth import IAP_ISSUER, IAP_PUBLIC_KEYS_URL, CfAccessServiceToken, TokenVerifier
 from rigging.timing import Duration, ExponentialBackoff, RateLimiter, Timestamp, TokenBucket
 from sqlalchemy import Row
 
@@ -44,6 +44,7 @@ from iris.cluster.controller.auth import (
     FederationTokenProvider,
     NativeProxyAuthConfig,
     NativeProxyAuthMode,
+    finelog_token_provider,
     native_proxy_auth_policy,
     request_auth_policy,
 )
@@ -151,6 +152,7 @@ _SYNCHRONOUS_PHASE_INTERVAL = 0.0
 _WORKER_FAILING_EVENT = "worker_failing"
 _WORKER_RECONCILE_TEARDOWN_REASON = "worker reconcile failure threshold exceeded"
 _SLICE_SIBLING_TEARDOWN_REASON = "unhealthy worker failed, slice terminated"
+_CHECKPOINT_UPLOAD_SUCCESS = telemetry.gauge("iris_controller_checkpoint_upload_success")
 
 
 def _install_rpc_executor(server: uvicorn.Server, *, max_workers: int) -> None:
@@ -342,12 +344,16 @@ class ControllerConfig:
     cluster_config.endpoints by the daemon entrypoint. Registered as system
     endpoints on the EndpointService during start()."""
 
-    cluster_id: str = ""
-    """This cluster's real federation identity (from the cluster config ``name``).
+    cluster_id: str = field(kw_only=True)
+    """This cluster's real identity (from the cluster config ``name``). Required.
 
-    Sent as the ``requester_id`` on each ``FederationSync``. Required once this cluster
-    hands jobs off; unused otherwise. Also the tag a minted capability URL carries so a
-    federation parent can relay it back here."""
+    Written as ``cluster`` on the controller's ``iris.controller_db__*`` Finelog rows.
+    Sent as the ``requester_id`` on each ``FederationSync``, and the tag
+    a minted capability URL carries so a federation parent can relay it back here."""
+
+    observability_rows: bool = True
+    """Copy the controller DB rows to Finelog (cluster config ``finelog.controller_rows``).
+    False attaches no row tables, so write transactions mark, read and write none."""
 
     dashboard_url: str = ""
     """This cluster's public origin (cluster config ``dashboard_url``); the local origin
@@ -387,7 +393,7 @@ class Controller:
 
     Example:
         ```python
-        config = ControllerConfig(port=8080)
+        config = ControllerConfig(port=8080, cluster_id="marin")
         controller = Controller(config=config, log_stack=log_stack)
         controller.register_backend(RpcTaskBackend(descriptor=descriptor, stub_factory=stub_factory))
         controller.start()
@@ -487,6 +493,10 @@ class Controller:
         # (their finelog handles are constructor args), so the controller only holds
         # the stack for its own logging and shuts it down at stop().
         self._log_stack = log_stack
+        if config.observability_rows:
+            self._db.attach_observability_rows(log_stack.observability_row_tables(config.cluster_id))
+        else:
+            logger.warning("observability rows are off (finelog.controller_rows: false)")
         self._log_client = log_stack.client
         self._log_service_address = log_stack.address
         self._log_handler = RemoteLogHandler(self._log_client, key=CONTROLLER_LOG_KEY)
@@ -540,6 +550,11 @@ class Controller:
         proxy_decision_secret = secrets.token_urlsafe(32)
         self._auth_policy = native_proxy_auth_policy(external_auth_policy)
         self._external_auth_allows_anonymous = external_auth_policy.allows_anonymous
+        log_server_token_provider = (
+            finelog_token_provider(config.auth.jwt_manager, cluster_name=config.cluster_id)
+            if config.auth is not None and config.auth.jwt_manager is not None and config.cluster_id
+            else None
+        )
         self._dashboard = ControllerDashboard(
             self._service,
             endpoint_service=self._endpoint_service,
@@ -549,6 +564,7 @@ class Controller:
             jwt_manager=config.auth.jwt_manager if config.auth else None,
             federated_handoff=federated_handoff,
             federation_owner_check=_federation_owner_check,
+            log_server_token_provider=log_server_token_provider,
             proxy_decision_secret=proxy_decision_secret,
         )
 
@@ -860,11 +876,42 @@ class Controller:
             iap_public_keys_url=IAP_PUBLIC_KEYS_URL,
             iap_issuer=IAP_ISSUER,
             iap_audience=auth.iap_audience if auth is not None else None,
+            cf_access_team_domain=(
+                auth.cf_access_config.team_domain if auth is not None and auth.cf_access_config is not None else None
+            ),
+            cf_access_audience=(
+                auth.cf_access_config.audience if auth is not None and auth.cf_access_config is not None else None
+            ),
+            cf_access_allowed_domains=(
+                tuple(auth.cf_access_config.allowed_domains)
+                if auth is not None and auth.cf_access_config is not None
+                else ()
+            ),
+            cf_access_domain_role=(
+                auth.cf_access_config.domain_role
+                if auth is not None and auth.cf_access_config is not None
+                else DEFAULT_USER_ROLE
+            ),
+            cf_access_service_tokens=(
+                {
+                    common_name: CfAccessServiceToken(user_id=entry.user_id, role=entry.role)
+                    for common_name, entry in auth.cf_access_config.service_tokens.items()
+                }
+                if auth is not None and auth.cf_access_config is not None
+                else {}
+            ),
+            cf_access_unprovisioned_role=(
+                auth.cf_access_config.unprovisioned_role
+                if auth is not None and auth.cf_access_config is not None
+                else None
+            ),
             federation_keys=auth.federation_keys if auth is not None else {},
             admin_users=tuple(sorted(auth.role_policy.admins)) if auth is not None and auth.role_policy else (),
             user_roles=dict(auth.role_policy.user_roles) if auth is not None and auth.role_policy else {},
             default_user_role=(
-                auth.role_policy.default_role if auth is not None and auth.role_policy else DEFAULT_USER_ROLE
+                auth.role_policy.default_role
+                if auth is not None and auth.role_policy and auth.role_policy.default_role is not None
+                else DEFAULT_USER_ROLE
             ),
         )
 
@@ -978,6 +1025,9 @@ class Controller:
                 write_checkpoint(self._db, self._config.remote_state_dir)
             except Exception:
                 logger.exception("Periodic checkpoint failed")
+                _CHECKPOINT_UPLOAD_SUCCESS.set(0)
+            else:
+                _CHECKPOINT_UPLOAD_SUCCESS.set(1)
 
     # =========================================================================
     # Unified control tick

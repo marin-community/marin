@@ -10,9 +10,9 @@
  */
 import { computed } from 'vue'
 import { RUN_STATUS, type MissingCell, type PanelCell } from '@/types/api'
-import { formatCoverage, formatInterval, formatScore } from '@/utils/formatting'
+import { formatInterval, formatScore } from '@/utils/formatting'
 import { scoreColor } from '@/utils/score'
-import { type BestCell } from '@/utils/panel'
+import { cellCoverageLabel, scoredItemsLabel, type BestCell } from '@/utils/panel'
 import { tip, type TipContent } from '@/composables/tooltip'
 
 interface HistoryPoint {
@@ -60,7 +60,7 @@ const gauges = computed<Gauge[]>(() =>
     const gap = props.missing?.[task] ?? null
     const best = props.best[task]
     const bestLine = best
-      ? { label: 'fleet best', value: `${formatScore(best.value)}·${best.model}`, tone: 'best' as const }
+      ? { label: 'fleet best', value: `${formatScore(best)}·${best.model}`, tone: 'best' as const }
       : { label: 'fleet best', value: '—', tone: 'muted' as const }
 
     if (!cell) {
@@ -87,16 +87,16 @@ const gauges = computed<Gauge[]>(() =>
     const whiskerHeight = Math.max(0, Math.min(1, cell.high) - Math.max(0, cell.low)) * H.value
     const bestY = best ? Math.max(0, Math.min(1, best.value)) * H.value : 0
     const isBest = best?.model === props.model
-    const coverage = formatCoverage(cell.coverage)
+    const coverage = cellCoverageLabel(cell)
     return {
       task, cell, kind: 'score', fillH, whiskerBottom, whiskerHeight, bestY, isBest,
       color: scoreColor(v),
       content: {
         title: task,
         lines: [
-          { label: props.model, value: formatScore(cell.value) },
-          { label: '95% interval', value: formatInterval(cell.low, cell.high) },
-          { label: 'metric', value: `${cell.metric} · ${cell.n_scored} items`, tone: 'muted' },
+          { label: props.model, value: formatScore(cell) },
+          { label: '95% interval', value: formatInterval(cell) },
+          { label: 'metric', value: `${cell.metric} · ${scoredItemsLabel(cell)}`, tone: 'muted' },
           { label: 'coverage', value: coverage || 'not reported', tone: 'muted' },
           isBest
             ? { label: 'fleet best', value: 'this model', tone: 'best' }
@@ -184,7 +184,7 @@ function sparkLine(points: HistoryPoint[]): string {
       <template v-if="size === 'lg'">
         <div class="font-mono text-lg font-semibold" :class="{ 'text-text-muted': g.kind !== 'score' }">
           <template v-if="g.kind === 'score' && g.cell">
-            {{ formatScore(g.cell.value) }}<span class="block text-[10px] font-normal text-text-muted">{{ formatInterval(g.cell.low, g.cell.high) }}</span>
+            {{ formatScore(g.cell) }}<span class="block text-[10px] font-normal text-text-muted">{{ formatInterval(g.cell) }}</span>
           </template>
           <template v-else>—</template>
         </div>
