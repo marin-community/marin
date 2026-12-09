@@ -9,6 +9,7 @@ import sys
 import tarfile
 import tempfile
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import click
@@ -42,16 +43,39 @@ def _is_verbose(ctx: click.Context) -> bool:
     return False
 
 
-def get_git_provenance() -> Provenance:
+def get_git_provenance(repo_root: Path | None = None) -> Provenance:
     """Get the provenance of the current working tree.
 
     The tree hash includes staged and unstaged tracked changes. The dirty flag
     also includes untracked files.
     """
     try:
-        return Provenance.from_git()
+        return Provenance.from_git(repo_root)
     except RuntimeError as e:
         raise click.ClickException(f"Failed to get git provenance. Are you in a git repository? ({e})") from e
+
+
+def resolve_git_commit(repo_root: Path, ref: str = "HEAD") -> str:
+    """Resolve ``ref`` in ``repo_root`` to a pinned full commit SHA."""
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip() or f"cannot resolve {ref}"
+        raise click.ClickException(f"Failed to resolve git ref {ref} in {repo_root}: {detail}")
+    return result.stdout.strip()
+
+
+def get_clean_git_provenance(repo_root: Path | None = None, *, ref: str = "HEAD") -> Provenance:
+    """Get clean build provenance for committed ``ref`` (ignoring working-tree changes)."""
+    target_root = repo_root or find_marin_root()
+    try:
+        return Provenance.from_git_ref(target_root, ref=ref)
+    except RuntimeError as e:
+        raise click.ClickException(f"Failed to get git provenance for {ref}. Are you in a git repository? ({e})") from e
 
 
 def get_git_sha() -> str:
@@ -224,31 +248,76 @@ def _validate_clean_build(repo_root: Path, *, push: bool) -> None:
     )
 
 
+@dataclass(frozen=True)
+class CleanBuildContext:
+    """Prepared clean checkout and revision metadata shared across image builds."""
+
+    repo_root: Path
+    iris_root: Path
+    dockerfile_path: Path
+    revision_date: str
+
+
 @contextlib.contextmanager
 def clean_build_checkout(repo_root: Path, *, ref: str = "HEAD") -> Iterator[Path]:
     """Export tracked files at ``ref`` into a temporary directory.
 
-    Untracked and gitignored files in the developer's working tree are excluded
-    so stray local files cannot enter the Docker build context.
+    Streams ``git archive`` directly into ``tarfile`` so no intermediate tarball
+    is written to disk. Untracked and gitignored files in the working tree are
+    excluded so stray local files cannot enter the Docker build context.
     """
     with tempfile.TemporaryDirectory(prefix="iris-clean-build-") as tmp:
-        tmp_path = Path(tmp)
-        archive_path = tmp_path / "archive.tar"
-        checkout_dir = tmp_path / "repo"
+        checkout_dir = Path(tmp) / "repo"
         checkout_dir.mkdir()
-        result = subprocess.run(
-            ["git", "archive", "--format=tar", "--output", str(archive_path), ref],
+        proc = subprocess.Popen(
+            ["git", "archive", "--format=tar", ref],
             cwd=repo_root,
-            capture_output=True,
-            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
         )
-        if result.returncode != 0:
-            detail = result.stderr.strip() or result.stdout.strip() or "git archive failed"
+        assert proc.stdout is not None
+        assert proc.stderr is not None
+        extract_error: Exception | None = None
+        try:
+            with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
+                tar.extractall(checkout_dir, filter="tar")
+        except Exception as exc:
+            extract_error = exc
+        finally:
+            proc.stdout.close()
+            stderr_bytes = proc.stderr.read()
+            proc.stderr.close()
+            returncode = proc.wait()
+
+        if returncode != 0:
+            detail = stderr_bytes.decode(errors="replace").strip() or "git archive failed"
             raise click.ClickException(f"Failed to export clean checkout for {ref}: {detail}")
-        with tarfile.open(archive_path, "r:") as tar:
-            tar.extractall(checkout_dir, filter="tar")
-        archive_path.unlink()
+        if extract_error is not None:
+            raise extract_error
         yield checkout_dir
+
+
+@contextlib.contextmanager
+def prepare_clean_build(
+    repo_root: Path,
+    *,
+    push: bool,
+    ref: str = "HEAD",
+    ensure_protos: bool = False,
+) -> Iterator[CleanBuildContext]:
+    """Validate clean-build preconditions and export a temporary checkout of ``ref``."""
+    _validate_clean_build(repo_root, push=push)
+    revision_date = iris_tree_date(repo_root / "lib" / "iris", ref=ref)
+    with clean_build_checkout(repo_root, ref=ref) as clean_root:
+        clean_iris_root = clean_root / "lib" / "iris"
+        if ensure_protos:
+            _ensure_protos(clean_iris_root)
+        yield CleanBuildContext(
+            repo_root=clean_root,
+            iris_root=clean_iris_root,
+            dockerfile_path=clean_iris_root / "Dockerfile",
+            revision_date=revision_date,
+        )
 
 
 def _ensure_protos(iris_root: Path | None = None) -> None:
@@ -404,6 +473,8 @@ def build_image(
     verbose: bool = False,
     cargo_profile: str = DEFAULT_CARGO_PROFILE,
     ensure_protos: bool = False,
+    ref: str = "HEAD",
+    clean_context: CleanBuildContext | None = None,
 ) -> None:
     """Build a Docker image for Iris using the unified multi-stage Dockerfile.
 
@@ -426,15 +497,15 @@ def build_image(
                 "Cannot combine --context with --push; published images must be built from a clean git checkout."
             )
 
-    iris_root = find_iris_root()
-    revision_date = iris_tree_date(iris_root)
-
     if context is not None:
+        iris_root = find_iris_root()
         context_path = Path(context)
         context_iris_root = context_path / "lib" / "iris"
+        target_iris_root = context_iris_root if context_iris_root.is_dir() else iris_root
         dockerfile_path = (
             context_iris_root / "Dockerfile" if (context_iris_root / "Dockerfile").exists() else iris_root / "Dockerfile"
         )
+        revision_date = iris_tree_date(target_iris_root)
         if ensure_protos:
             proto_root = (
                 context_iris_root if (context_iris_root / "scripts" / "generate_protos.py").exists() else iris_root
@@ -455,19 +526,31 @@ def build_image(
         )
         return
 
-    marin_root = find_marin_root()
-    _validate_clean_build(marin_root, push=push)
-    with clean_build_checkout(marin_root) as clean_root:
-        clean_iris_root = clean_root / "lib" / "iris"
-        if ensure_protos:
-            _ensure_protos(clean_iris_root)
+    if clean_context is not None:
         _run_docker_build(
             image_type=image_type,
             tag=tag,
             push=push,
-            context_path=clean_root,
-            dockerfile_path=clean_iris_root / "Dockerfile",
-            revision_date=revision_date,
+            context_path=clean_context.repo_root,
+            dockerfile_path=clean_context.dockerfile_path,
+            revision_date=clean_context.revision_date,
+            platform=platform,
+            provenance=provenance,
+            ghcr_org=ghcr_org,
+            verbose=verbose,
+            cargo_profile=cargo_profile,
+        )
+        return
+
+    marin_root = find_marin_root()
+    with prepare_clean_build(marin_root, push=push, ref=ref, ensure_protos=ensure_protos) as prepared:
+        _run_docker_build(
+            image_type=image_type,
+            tag=tag,
+            push=push,
+            context_path=prepared.repo_root,
+            dockerfile_path=prepared.dockerfile_path,
+            revision_date=prepared.revision_date,
             platform=platform,
             provenance=provenance,
             ghcr_org=ghcr_org,
@@ -484,32 +567,25 @@ def _build_all(
 ) -> None:
     """Build all Iris images (worker, controller, task).
 
-    Registry tags are derived from the git SHA.
+    Registry tags are derived from the committed HEAD tree hash.
     """
-    provenance = get_git_provenance()
-    iris_root = find_iris_root()
     marin_root = find_marin_root()
-    _validate_clean_build(marin_root, push=push)
-    revision_date = iris_tree_date(iris_root)
+    commit = resolve_git_commit(marin_root)
+    provenance = get_clean_git_provenance(marin_root, ref=commit)
 
-    with clean_build_checkout(marin_root) as clean_root:
-        clean_iris_root = clean_root / "lib" / "iris"
-        dockerfile_path = clean_iris_root / "Dockerfile"
-        _ensure_protos(clean_iris_root)
-
+    with prepare_clean_build(marin_root, push=push, ref=commit, ensure_protos=True) as prepared:
         for image_type in ("worker", "controller", "task"):
             tag = _versioned_tag(f"iris-{image_type}", provenance, platform)
-            _run_docker_build(
+            build_image(
                 image_type=image_type,
                 tag=tag,
                 push=push,
-                context_path=clean_root,
-                dockerfile_path=dockerfile_path,
-                revision_date=revision_date,
+                context=None,
                 platform=platform,
                 provenance=provenance,
                 ghcr_org=ghcr_org,
                 verbose=verbose,
+                clean_context=prepared,
             )
             click.echo()
 
@@ -560,9 +636,17 @@ def build_worker_image(
 ):
     """Build Docker image for Iris worker."""
     verbose = _is_verbose(ctx)
-    provenance = get_git_provenance()
+    if context is not None:
+        provenance = get_git_provenance(Path(context))
+        ref = "HEAD"
+    else:
+        marin_root = find_marin_root()
+        ref = resolve_git_commit(marin_root)
+        provenance = get_clean_git_provenance(marin_root, ref=ref)
     tag = tag or _versioned_tag("iris-worker", provenance, platform)
-    build_image("worker", tag, push, context, platform, provenance, ghcr_org, verbose=verbose, ensure_protos=True)
+    build_image(
+        "worker", tag, push, context, platform, provenance, ghcr_org, verbose=verbose, ensure_protos=True, ref=ref
+    )
 
 
 @build.command("controller-image")
@@ -582,9 +666,17 @@ def build_controller_image(
 ):
     """Build Docker image for Iris controller."""
     verbose = _is_verbose(ctx)
-    provenance = get_git_provenance()
+    if context is not None:
+        provenance = get_git_provenance(Path(context))
+        ref = "HEAD"
+    else:
+        marin_root = find_marin_root()
+        ref = resolve_git_commit(marin_root)
+        provenance = get_clean_git_provenance(marin_root, ref=ref)
     tag = tag or _versioned_tag("iris-controller", provenance, platform)
-    build_image("controller", tag, push, context, platform, provenance, ghcr_org, verbose=verbose, ensure_protos=True)
+    build_image(
+        "controller", tag, push, context, platform, provenance, ghcr_org, verbose=verbose, ensure_protos=True, ref=ref
+    )
 
 
 @build.command("task-image")
@@ -606,7 +698,9 @@ def build_task_image(
     are available for COPY. Uses the ``task`` target in ``lib/iris/Dockerfile``.
     """
     verbose = _is_verbose(ctx)
-    provenance = get_git_provenance()
+    marin_root = find_marin_root()
+    commit = resolve_git_commit(marin_root)
+    provenance = get_clean_git_provenance(marin_root, ref=commit)
     resolved_tag = tag or _versioned_tag("iris-task", provenance, platform)
 
     build_image(
@@ -618,6 +712,7 @@ def build_task_image(
         provenance,
         ghcr_org,
         verbose=verbose,
+        ref=commit,
     )
 
 

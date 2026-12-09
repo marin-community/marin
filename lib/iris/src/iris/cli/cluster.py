@@ -32,10 +32,14 @@ from rigging.token_authority import SigningKey, generate_ed25519_keypair, signin
 from iris.cli.build import (
     CARGO_PROFILES,
     DEFAULT_CARGO_PROFILE,
+    CleanBuildContext,
     _image_repository,
     _versioned_tag,
     build_image,
-    get_git_provenance,
+    find_marin_root,
+    get_clean_git_provenance,
+    prepare_clean_build,
+    resolve_git_commit,
 )
 from iris.cli.connect import IRIS_CLUSTER_CONFIG_DIRS, require_controller_url, rpc_client_for_ctx
 from iris.cluster.composer import build_base_worker_config, provider_bundle
@@ -195,6 +199,7 @@ def _build_and_push_image(
     verbose: bool = False,
     platform: str = AMD64_IMAGE_PLATFORM,
     cargo_profile: str = DEFAULT_CARGO_PROFILE,
+    clean_context: CleanBuildContext | None = None,
 ) -> None:
     """Build and push a single image to GHCR, parsing org/name/version from the tag.
 
@@ -220,6 +225,7 @@ def _build_and_push_image(
         ghcr_org=org,
         verbose=verbose,
         cargo_profile=cargo_profile,
+        clean_context=clean_context,
     )
     click.echo()
 
@@ -230,47 +236,41 @@ def _build_cluster_images(
     verbose: bool = False,
     task_platforms: str | None = None,
     cargo_profile: str = DEFAULT_CARGO_PROFILE,
+    ref: str = "HEAD",
 ) -> dict[str, str]:
     built: dict[str, str] = {}
     kubernetes = config.defaults.worker.runtime == KUBERNETES_WORKER_RUNTIME
 
+    targets: list[tuple[str, str, str]] = []
     worker_tag = config.defaults.worker.docker_image
     if worker_tag and not kubernetes:
-        _build_and_push_image(
-            worker_tag,
-            "worker",
-            provenance,
-            verbose=verbose,
-            platform=AMD64_IMAGE_PLATFORM,
-            cargo_profile=cargo_profile,
-        )
-        built["worker"] = worker_tag
+        targets.append(("worker", worker_tag, AMD64_IMAGE_PLATFORM))
 
     controller_tag = config.controller.image
     if controller_tag:
         controller_platforms = KUBERNETES_IMAGE_PLATFORMS if kubernetes else AMD64_IMAGE_PLATFORM
-        _build_and_push_image(
-            controller_tag,
-            "controller",
-            provenance,
-            verbose=verbose,
-            platform=controller_platforms,
-            cargo_profile=cargo_profile,
-        )
-        built["controller"] = controller_tag
+        targets.append(("controller", controller_tag, controller_platforms))
 
     task_tag = config.defaults.worker.default_task_image
     if task_tag:
-        task_platforms = task_platforms or (KUBERNETES_IMAGE_PLATFORMS if kubernetes else AMD64_IMAGE_PLATFORM)
-        _build_and_push_image(
-            task_tag,
-            "task",
-            provenance,
-            verbose=verbose,
-            platform=task_platforms,
-            cargo_profile=cargo_profile,
-        )
-        built["task"] = task_tag
+        resolved_task_platforms = task_platforms or (KUBERNETES_IMAGE_PLATFORMS if kubernetes else AMD64_IMAGE_PLATFORM)
+        targets.append(("task", task_tag, resolved_task_platforms))
+
+    if not targets:
+        return built
+
+    with prepare_clean_build(find_marin_root(), push=True, ref=ref) as prepared:
+        for image_type, image_tag, image_platform in targets:
+            _build_and_push_image(
+                image_tag,
+                image_type,
+                provenance,
+                verbose=verbose,
+                platform=image_platform,
+                cargo_profile=cargo_profile,
+                clean_context=prepared,
+            )
+            built[image_type] = image_tag
 
     return built
 
@@ -321,8 +321,10 @@ def _build_and_pin_deploy_images(
     task_platforms: str | None = None,
     cargo_profile: str = DEFAULT_CARGO_PROFILE,
 ) -> None:
-    """Pin :latest tags to the working-tree hash, build + push the images, echo them."""
-    provenance = get_git_provenance()
+    """Pin :latest tags to the committed HEAD tree hash, build + push the images, echo them."""
+    marin_root = find_marin_root()
+    commit = resolve_git_commit(marin_root)
+    provenance = get_clean_git_provenance(marin_root, ref=commit)
     _pin_latest_images(config, provenance, task_platforms)
     verbose = ctx.obj.get("verbose", False)
     built = _build_cluster_images(
@@ -331,6 +333,7 @@ def _build_and_pin_deploy_images(
         verbose=verbose,
         task_platforms=task_platforms,
         cargo_profile=cargo_profile,
+        ref=commit,
     )
     if built:
         click.echo("Built image tags:")
@@ -700,7 +703,9 @@ def cluster_start(ctx, local: bool, fresh: bool, task_image_platforms: str | Non
     if is_local:
         config = resolved_config
     if not is_local:
-        provenance = get_git_provenance()
+        marin_root = find_marin_root()
+        commit = resolve_git_commit(marin_root)
+        provenance = get_clean_git_provenance(marin_root, ref=commit)
         _pin_latest_images(config, provenance, task_image_platforms)
         verbose = ctx.obj.get("verbose", False)
         built = _build_cluster_images(
@@ -709,6 +714,7 @@ def cluster_start(ctx, local: bool, fresh: bool, task_image_platforms: str | Non
             verbose=verbose,
             task_platforms=task_image_platforms,
             cargo_profile=cargo_profile,
+            ref=commit,
         )
         if built:
             click.echo("Built image tags:")
@@ -1643,13 +1649,23 @@ def worker_restart(
     # ``controller restart`` (or by autoscaler-fresh VMs racing the registry),
     # producing a fleet split across multiple git_hashes and making
     # ``--skip-current-hash`` a no-op.
-    provenance = get_git_provenance()
+    marin_root = find_marin_root()
+    commit = resolve_git_commit(marin_root)
+    provenance = get_clean_git_provenance(marin_root, ref=commit)
     _pin_latest_images(config, provenance)
     verbose = ctx.obj.get("verbose", False)
-    if config.defaults.worker.docker_image:
-        _build_and_push_image(config.defaults.worker.docker_image, "worker", provenance, verbose=verbose)
-    if config.defaults.worker.default_task_image:
-        _build_and_push_image(config.defaults.worker.default_task_image, "task", provenance, verbose=verbose)
+    worker_targets = [
+        (image_type, image_tag)
+        for image_type, image_tag in (
+            ("worker", config.defaults.worker.docker_image),
+            ("task", config.defaults.worker.default_task_image),
+        )
+        if image_tag
+    ]
+    if worker_targets:
+        with prepare_clean_build(marin_root, push=True, ref=commit) as prepared:
+            for image_type, image_tag in worker_targets:
+                _build_and_push_image(image_tag, image_type, provenance, verbose=verbose, clean_context=prepared)
 
     # Resolve the controller address workers will reconnect to (matches cluster_create_slice).
     worker_controller_address = config.controller_address()
