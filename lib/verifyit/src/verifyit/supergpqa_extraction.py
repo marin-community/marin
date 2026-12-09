@@ -90,7 +90,7 @@ def supergpqa_reference_answer(text: str, option_texts: Sequence[str]) -> str | 
             tuple(option_texts),
             timeout=WORKER_STARTUP_TIMEOUT + searches * SUPERGPQA_SEARCH_TIMEOUT,
         )
-    except (TimeoutError, RuntimeError) as error:
+    except (TimeoutError, RuntimeError, OSError) as error:
         raise GradingInfraError("SuperGPQA reference extraction failed in its bounded worker") from error
 
 
