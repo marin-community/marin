@@ -12,7 +12,7 @@ CHECK_INTERVAL = 64
 
 
 class RepetitionStoppingScheduler(AsyncScheduler):
-    """Run the normal async scheduler with a bounded check every 64 sampled tokens."""
+    """Check sampled suffixes when an async decoding batch crosses a check boundary."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

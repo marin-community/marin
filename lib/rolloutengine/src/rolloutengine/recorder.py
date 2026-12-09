@@ -486,7 +486,12 @@ class _Recorder:
             conversation.unanswered_request = model_request
             self.model_error = outcome
             raise RolloutEnded("The model request failed") from outcome
-        turn = outcome
+        return self._accept_turn(conversation, model_request, outcome, started)
+
+    def _accept_turn(
+        self, conversation: _Conversation, model_request: ModelRequest, turn: ModelTurn, started: float
+    ) -> ModelTurn:
+        """Record a sampled turn and apply its stop reason before the harness uses it."""
         try:
             if self.limits.max_total_tokens is not None and turn.usage is None and not turn.prompt_token_ids:
                 raise RolloutContractError("A token budget needs ModelTurn.usage or prompt token IDs from the model")
