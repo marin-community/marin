@@ -417,6 +417,19 @@ def build_report(
     return SelectionReport(facts, tables, checks, join)
 
 
+def load_facts(location: str) -> pd.DataFrame:
+    """Task facts from an earlier report directory, or read from a selection directory or ``train.parquet``.
+
+    A report directory keeps the difficulty it joined, so comparing two reports built with the same labels
+    compares difficulty too.
+    """
+    facts = StoragePath(location) / TASK_FACTS_FILENAME
+    if facts.exists():
+        with facts.open("rb") as stream:
+            return pd.read_parquet(stream)
+    return read_selection(selection_train_path(location)).facts
+
+
 def compare_facts(old: pd.DataFrame, new: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """Per-bucket count and share changes, and per-family task membership changes by digest."""
     tables = {}

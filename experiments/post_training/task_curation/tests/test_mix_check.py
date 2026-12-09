@@ -7,6 +7,7 @@ from pathlib import Path
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 from click.testing import CliRunner
 from finestore.rl.strata import TaskStrata
 from shellbox.machine import CommandSemantics
@@ -32,6 +33,8 @@ from experiments.post_training.task_curation.mix_simulation import (
 )
 from experiments.post_training.task_curation.selection import TASK_SCHEMA, TASK_SPEC_COLUMN
 
+# The replay tests first sync the SkyRL CPU runtime, which takes minutes on a cold uv cache.
+REPLAY_TIMEOUT = 600
 LONG_PREFIX = "Read the following carefully and answer with a single integer in the requested format. "
 
 
@@ -147,8 +150,11 @@ def test_difficulty_labels_match_prompts_inside_labelled_prompts_and_skip_ambigu
     assert "1 matched several distinct prompts" in (tmp_path / "out" / "report.md").read_text()
 
 
-def test_compare_reports_bucket_and_membership_changes(tmp_path):
-    old = arithmetic_selection(tmp_path / "old")
+def test_compare_reads_an_earlier_report_and_reports_bucket_and_membership_changes(tmp_path):
+    old_selection = arithmetic_selection(tmp_path / "old")
+    old = tmp_path / "old-report"
+    assert CliRunner().invoke(cli, ["report", str(old_selection), "--out", str(old)]).exit_code == 0
+    (old_selection / "train.parquet").unlink()
     kept = [("alpha", task(f"alpha-{index}", f"{LONG_PREFIX}What is {index} plus {index + 1}?")) for index in range(5)]
     new = write_selection(tmp_path / "new", [*kept, ("gamma", task("gamma-0", f"{LONG_PREFIX}Spell cat."))])
 
@@ -179,6 +185,7 @@ def policy(kind: PolicyKind, horizons: tuple[int, ...], **fields) -> SamplingPol
     )
 
 
+@pytest.mark.timeout(REPLAY_TIMEOUT)
 def test_family_quota_replay_draws_each_family_pool_once_before_repeating(tmp_path):
     facts = read_selection(arithmetic_selection(tmp_path / "selection") / "train.parquet").facts
     quota = policy(PolicyKind.FAMILY_QUOTA, (5, 6), shares={"alpha": "1/4", "beta": "3/4"})
@@ -195,6 +202,7 @@ def test_family_quota_replay_draws_each_family_pool_once_before_repeating(tmp_pa
     assert schedule.loc["alpha", "weight_vs_uniform"] == 0.25 / (6 / 16)
 
 
+@pytest.mark.timeout(REPLAY_TIMEOUT)
 def test_uniform_replay_draws_every_task_once_per_pass(tmp_path):
     facts = read_selection(arithmetic_selection(tmp_path / "selection") / "train.parquet").facts
 

@@ -21,8 +21,7 @@ from experiments.post_training.task_curation.mix_report import (
     build_report,
     compare_facts,
     markdown_table,
-    read_selection,
-    selection_train_path,
+    load_facts,
     write_comparison,
     write_report,
 )
@@ -81,10 +80,8 @@ def report(
 @click.argument("new")
 @click.option("--out", "output", type=click.Path(path_type=Path), required=True)
 def compare(old: str, new: str, output: Path) -> None:
-    """Show what changed per bucket from selection OLD to selection NEW."""
-    tables = compare_facts(
-        read_selection(selection_train_path(old)).facts, read_selection(selection_train_path(new)).facts
-    )
+    """Show what changed per bucket from OLD to NEW, each a selection or an earlier report directory."""
+    tables = compare_facts(load_facts(old), load_facts(new))
     write_comparison(old, new, tables, output)
     logger.info("Wrote %s", output / REPORT_FILENAME)
 
