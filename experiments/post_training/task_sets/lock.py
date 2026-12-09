@@ -13,6 +13,7 @@ import click
 from finestore.rl.strata import SelectionParent
 from marin.execution.artifact import CALVER_RE
 from marin.execution.lazy import ArtifactStep, run
+from pydantic import TypeAdapter
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
@@ -92,9 +93,9 @@ def _same_recipe(expected: SelectionRecipe | EvalLiteRecipe, stored: SelectionRe
     if expected != stored:
         before, after = stored.model_dump(mode="json"), expected.model_dump(mode="json")
         differences = [
-            f"{field}: stored {before[field]!r}, definition {after[field]!r}"
-            for field in sorted(before)
-            if before[field] != after[field]
+            f"{field}: stored {before.get(field)!r}, definition {after.get(field)!r}"
+            for field in sorted(before.keys() | after.keys())
+            if before.get(field) != after.get(field)
         ]
         raise ValueError("Stored recipe differs from definition:\n" + "\n".join(differences))
 
@@ -148,7 +149,10 @@ def _selection(request: LockRequest) -> Resolved:
     name, root, previous, adopt = request.name, request.root, request.previous, request.adopt
     recipe = _recipe(name, "dev", request.document, SelectionRecipe)
     held_out = {}
-    for evaluation in sorted(set(request.document.get("held_out_sets", ()))):
+    evaluations = TypeAdapter(tuple[str, ...]).validate_python(request.document.get("held_out_sets", ()))
+    if name in evaluations or len(set(evaluations)) != len(evaluations):
+        raise ValueError(f"{name} held_out_sets must contain distinct evaluation sets")
+    for evaluation in sorted(evaluations):
         if (lock := read_lock(evaluation, request.directory)).kind != "eval_lite":
             raise ValueError(f"held-out set {evaluation} has kind {lock.kind}. Expected an evaluation set")
         held_out[evaluation] = lock.version
@@ -176,12 +180,13 @@ def _selection(request: LockRequest) -> Resolved:
             panel, _, filename = item.uri.rpartition(f"/{item.version}/")
             if item in recipe.exclusions:
                 continue
-            if panel in panels and filename == FULL_VALIDATION_FILENAME:
+            if item.format == PanelFormat.TASK_SPEC and panel in panels and filename == FULL_VALIDATION_FILENAME:
                 held_out[panels.pop(panel)] = item.version
-            elif panel == skip_root and filename == SKIP_FILENAME:
+            elif item.format == PanelFormat.TASK_DIGEST and panel == skip_root and filename == SKIP_FILENAME:
                 skips = (*skips, item)
         if panels:
             raise ValueError(f"Stored recipe lacks exclusions for {sorted(panels.values())}")
+        skips = tuple(sorted(skips, key=lambda item: item.version))
 
     def build(version: str) -> dict[str, int]:
         evaluation = tuple(
@@ -191,7 +196,7 @@ def _selection(request: LockRequest) -> Resolved:
                 version=pinned,
                 format=PanelFormat.TASK_SPEC,
             )
-            for held, pinned in held_out.items()
+            for held, pinned in sorted(held_out.items())
             for panel in (root / SELECTION_PREFIX / held / pinned,)
         )
         update = {"version": version, "exclusions": (*recipe.exclusions, *evaluation, *skips)}

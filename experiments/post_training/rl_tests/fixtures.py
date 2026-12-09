@@ -343,7 +343,7 @@ def selection(tmp_path, monkeypatch):
         task_sets.TASK_SETS_DIRECTORY, locks, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.py", "__pycache__")
     )
     name, version = SELECTION_IDENTITY.split("@")
-    write_json(locks / f"{name}.lock.json", {"version": version})
+    write_json(locks / f"{name}.lock.json", {"kind": "selection", "version": version})
     monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", locks)
     candidate = recipe.selection_artifact(SELECTION_IDENTITY)
     candidate_summary = deepcopy(summary)

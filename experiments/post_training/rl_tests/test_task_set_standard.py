@@ -16,7 +16,7 @@ from experiments import post_training
 from experiments.post_training import task_sets
 from experiments.post_training.rl_presets import ModelPresets
 from experiments.post_training.task_curation.selection import EvalLiteRecipe, SelectionRecipe
-from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, HarborCohort, read_lock, task_set_ref
+from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, read_lock
 
 POST_TRAINING = TASK_SETS_DIRECTORY.parent
 REPO = POST_TRAINING.parents[1]
@@ -73,14 +73,11 @@ def _declares_recipe(path: Path) -> bool:
     payload = {"name": path.stem, "version": "2026.12.08.1", **document}
     kind = payload.pop("kind", None)
     if kind == "harbor_cohort":
-        models = (HarborCohort,)
-        payload = document
-    elif kind in (None, "selection", "eval_lite"):
-        payload.pop("held_out_sets", None)
-        models = (SelectionRecipe, EvalLiteRecipe)
-    else:
+        return isinstance(document.get("packages"), list)
+    if kind not in (None, "selection", "eval_lite"):
         return False
-    for recipe in models:
+    payload.pop("held_out_sets", None)
+    for recipe in (SelectionRecipe, EvalLiteRecipe):
         try:
             recipe.model_validate(payload)
         except ValidationError:
@@ -109,7 +106,7 @@ def test_rl_task_set_definitions_match_locks_and_default_development_panel():
     version_only = {
         path.name.removesuffix(".lock.json")
         for path in TASK_SETS_DIRECTORY.glob("*.lock.json")
-        if read_lock(path.name.removesuffix(".lock.json")).model_dump(exclude={"version"}) == {}
+        if read_lock(path.name.removesuffix(".lock.json")).definition_sha256 is None
     }
     assert version_only == VERSION_ONLY_LOCKS.keys()
     default_definition = TASK_SETS_DIRECTORY / "snowball-100k.json"
@@ -149,16 +146,16 @@ def test_preset_launch_values_follow_the_lock_checkout(tmp_path, monkeypatch):
                 for reference in (preset.tasks, preset.held_out_tasks):
                     if reference is not None:
                         name = reference.partition("@")[0]
-                        assert reference == task_set_ref(name), (preset.name, reference)
+                        assert reference == f"{name}@{read_lock(name).version}", (preset.name, reference)
                         checked.add(name)
                 if preset.tasks and preset.held_out_tasks:
                     name = preset.tasks.partition("@")[0]
                     training = read_lock(name, directory=original_directory)
-                    if training.build is not None:
+                    if training.definition_sha256 is not None:
                         held_out_name = preset.held_out_tasks.partition("@")[0]
                         evaluation = read_lock(held_out_name, directory=original_directory)
-                        if training.build.held_out:
-                            assert training.build.held_out.get(held_out_name) == evaluation.version, (
+                        if training.held_out:
+                            assert training.held_out.get(held_out_name) == evaluation.version, (
                                 preset.name,
                                 name,
                                 held_out_name,

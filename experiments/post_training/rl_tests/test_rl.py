@@ -148,7 +148,7 @@ def test_launch_refuses_stale_task_set_definitions(selection):
     name = SELECTION_IDENTITY.partition("@")[0]
     locks = task_sets.TASK_SETS_DIRECTORY
     _json(locks / f"{name}.json", {"kind": "selection"})
-    args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", name, "--plan"]
+    args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", SELECTION_IDENTITY, "--plan"]
     refusal = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
     assert refusal.exit_code == 4, (refusal.output, refusal.exception)
     assert f"Run `lock {name}`" in refusal.output
@@ -553,7 +553,7 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
     ] == [step.name for step in repeated.runs[:2]]
     assert len({step.name for step in repeated.runs}) == 3
     initializer = ArtifactStep.adopt("tests/initializer", "2026.10.26", selection.path(), kind=LevanterCheckpoint)
-    task_set_name, task_set_version = task_sets.task_set_ref("eval-lite").split("@")
+    task_set_name, task_set_version = task_sets.task_set_ref("eval-lite", "eval_lite").split("@")
     original_task_set = Path(recipe.selection_artifact(f"{task_set_name}@{task_set_version}").path())
     new_task_set = Path(recipe.selection_artifact(f"{task_set_name}@2026.11.05").path())
     new_task_set.mkdir(parents=True)

@@ -129,20 +129,17 @@ checkpoint evaluation artifact at the version in the lock. The lists are
 stratified by BFCL tag, SWE repository, and TBLite category. The selection salt
 is `rl-harbor-subcategories-20261117-v1`.
 
-For a training set, use FULL admitted sources and match the Snowball
-development panel in `heldout`. The
+Use FULL admitted sources and match the Snowball development panel in `heldout`.
 [Snowball 100K definition](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k.json)
-pins the development panel. The
+pins the development panel.
 [Snowball 100K agentic definition](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k-agentic.json)
 has a checked-in lock and pins EvalLite. Optional `source_limits` must cover the
 selection's sources and sum to the family quotas. The launcher checks the
 candidate's development panel and the preset's full EvalLite exclusion.
 
 `lock NAME --adopt VERSION` checks a definition against an existing selection's
-stored recipe and records the stored version and current source manifest pins.
-EvalLite adoption accepts parent-only definitions. Rebuild a panel that adds
-source rows with a converted corpus.
-The command leaves the published selection files in place.
+stored recipe and records the version and current source pins without rebuilding.
+EvalLite adoption accepts parent-only definitions. Use a converted corpus to add source rows.
 
 Before sampling, selection removes matches against the **complete** heldout set
 by task ID, public semantics or exact conversation context. It deduplicates

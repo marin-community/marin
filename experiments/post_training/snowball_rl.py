@@ -63,7 +63,7 @@ MODEL_URI = "s3://marin-us-east-02a/models/open-athena--Grug-67B-A2B-Datakit-SFT
 EVAL_REPLY_TOKENS = 8192
 _RENO_CLUSTER = "cw-rno2a"
 _DEFAULT_TASKS = task_set_ref("snowball-100k")
-_DEFAULT_EVAL_LITE = task_set_ref("eval-lite")
+_DEFAULT_EVAL_LITE = task_set_ref("eval-lite", "eval_lite")
 
 _DSPARK = sections.SpeculatorModel(
     source_uri="hf://atutej/dspark_grug-67b-a2b-datakit-sft-dr-doom_datakit-sft-mix_targetgen-warm80k-20261020",
