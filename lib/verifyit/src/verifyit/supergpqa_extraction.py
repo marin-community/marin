@@ -12,7 +12,8 @@ option-text patterns map matched option text back to its letter. A lowercase mat
 is returned as is and scored wrong, as in the reference. Each search stops after
 ``SUPERGPQA_SEARCH_TIMEOUT`` seconds and counts as no match, as the reference's
 ``safe_regex_search`` does; some patterns backtrack exponentially on runs of characters such as
-``*``, ``(`` or ``\\``. The timeout uses ``SIGALRM``, so this extraction runs only on the main thread.
+``*``, ``(`` or ``\\``. The timeout uses ``SIGALRM``, which only a main thread can arm, so a worker
+thread runs the extraction in a bounded subprocess.
 """
 
 import re
@@ -21,6 +22,7 @@ import threading
 import time
 from collections.abc import Sequence
 
+from verifyit.execution.worker import call_bounded
 from verifyit.grade import GradingInfraError
 
 SUPERGPQA_LETTERS = "ABCDEFGHIJ"
@@ -35,6 +37,8 @@ SUPERGPQA_CONTENT_PATTERNS = (
     r"^[^\w\r\n]*(?:[\*\$\{\(\[\\(]*?(?:(?:\\boxed|\\mathbf|\\mathrm|\\text){)?)*\s*(<CONTENT>)(?:\\?\}?\$?\)?\]?\}?)*(?:[\s:\.\*)]|$)",
 )
 SUPERGPQA_SEARCH_TIMEOUT = 5.0
+# Wall time for a subprocess worker to start and import verifyit, on top of its searches.
+WORKER_STARTUP_TIMEOUT = 30.0
 # A caller timer that expired during a search fires as soon as it is restored.
 MIN_TIMER = 1e-6
 
@@ -78,6 +82,21 @@ def _first_match(patterns: Sequence[str], text: str, flags: int = 0) -> str | No
 
 def supergpqa_reference_answer(text: str, option_texts: Sequence[str]) -> str | None:
     """Return the SuperGPQA runner's extracted letter, or None when it counts the response as a miss."""
+    if threading.current_thread() is threading.main_thread():
+        return _reference_answer(text, option_texts)
+    searches = 2 * (len(SUPERGPQA_LABEL_PATTERNS) + len(SUPERGPQA_CONTENT_PATTERNS))
+    try:
+        return call_bounded(
+            _reference_answer,
+            text,
+            tuple(option_texts),
+            timeout=WORKER_STARTUP_TIMEOUT + searches * SUPERGPQA_SEARCH_TIMEOUT,
+        )
+    except (TimeoutError, RuntimeError) as error:
+        raise GradingInfraError("SuperGPQA reference extraction failed in its bounded worker") from error
+
+
+def _reference_answer(text: str, option_texts: Sequence[str]) -> str | None:
     label = _first_match(
         [pattern.replace("<OPT>", SUPERGPQA_LETTERS) for pattern in SUPERGPQA_LABEL_PATTERNS], text, re.IGNORECASE
     )
