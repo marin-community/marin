@@ -7,7 +7,7 @@ import dataclasses
 import json
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -33,6 +33,7 @@ from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.experiment.cli import build_options
 from marin.experiment.namespacing import user_namespaced_name
+from marin.processing.tokenize.final_turn_pack import FinalTurnCache
 from marin.training.training import checkpoint_resume_paths, temporary_checkpoint_base_path
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
@@ -98,6 +99,7 @@ SFT_TOKENIZER = SFT_MIX_TOKENIZER
 SFT_TARGET_BLOCK_SIZE = 64_000
 SFT_COMPONENT_PREFIX = "sft/source/"
 SFT_POOLED_COMPONENT = "sft/pooled"
+FINAL_TURN_COMPONENT_PREFIX = "sft/final_turn/"
 REPLAY_COMPONENT_PREFIX = "replay/"
 # 10.05: constant learning rate, then linear decay to 0.1x over the final tenth, with no warmup.
 SFT_DECAY_FRACTION = 0.1
@@ -142,6 +144,15 @@ def load_sft_stores(manifest: Path = SFT_STORES_MANIFEST) -> dict[str, SftStore]
         if store.packed_sequences <= 0:
             raise ValueError(f"{name} has no packed sequences")
     return stores
+
+
+@dataclass(frozen=True)
+class FinalTurnPasses:
+    """A pre-packed final-turn cache that the SFT epoch reads ``passes`` times."""
+
+    name: str
+    cache: ArtifactStep[FinalTurnCache]
+    passes: int
 
 
 @dataclass(frozen=True)
@@ -261,6 +272,27 @@ def sft_components(
     return components, counts
 
 
+def final_turn_components(
+    ctx: StepContext, caches: Sequence[FinalTurnPasses], plan: SftMixturePlan
+) -> dict[str, tuple[DatasetComponentBase, int]]:
+    """Each cache's component and its draws: ``passes`` reads of every packed sequence."""
+    components: dict[str, tuple[DatasetComponentBase, int]] = {}
+    for item in caches:
+        name = FINAL_TURN_COMPONENT_PREFIX + item.name
+        if ctx.is_fingerprint:
+            # No record yet. The cache's name@version fixes its sequence count, so a stand-in that scales with
+            # ``passes`` keeps the identity.
+            components[name] = (DatasetComponent(cache_dir=ctx.artifact_path(item.cache)), item.passes * plan.num_blocks)
+            continue
+        cache = ctx.resolved(item.cache)
+        if cache.tokenizer != SFT_TOKENIZER:
+            raise ValueError(f"{name} uses tokenizer {cache.tokenizer}, expected {SFT_TOKENIZER}")
+        if cache.max_length != HERO_MODEL_CONFIG.max_seq_len:
+            raise ValueError(f"{name} is packed at {cache.max_length}, expected {HERO_MODEL_CONFIG.max_seq_len}")
+        components[name] = (cache.as_component(), item.passes * cache.packed_sequences)
+    return components
+
+
 def one_epoch_weight_stages(
     sft_counts: Mapping[str, int], replay_weights: Mapping[str, float], plan: SftMixturePlan
 ) -> list[tuple[int, dict[str, float]]]:
@@ -304,9 +336,21 @@ def sft_data_config(
     start_step: int,
     replay: LmDataConfig,
     validation: Mapping[str, DatasetComponentBase],
+    final_turn: Mapping[str, tuple[DatasetComponentBase, int]],
 ) -> LmDataConfig:
-    """The SFT epoch from ``start_step``, replay from the first stage of ``replay``, and zero-weight ``validation``."""
+    """The SFT epoch from ``start_step``, replay from the first stage of ``replay``, and zero-weight ``validation``.
+
+    ``final_turn`` maps extra SFT components to their draws over the run (see :func:`final_turn_components`).
+    The block count comes from ``stores`` alone, so these draws take the place of replay.
+    """
     components, sft_counts = sft_components(stores, plan)
+    for name, (component, draws) in final_turn.items():
+        if name in components:
+            raise ValueError(f"{name} collides with an SFT store component")
+        if draws < plan.num_blocks:
+            raise ValueError(f"{name} has {draws} draws, fewer than the {plan.num_blocks} mixture blocks")
+        components[name] = component
+        sft_counts[name] = draws
     replay_stage = replay.train_weights[0][1] if isinstance(replay.train_weights, list) else replay.train_weights
     assert replay_stage is not None
     replay_weights = {}
@@ -399,6 +443,7 @@ def build_sft_run(
     checkpoints: Literal["periodic", "final", "none"] = "periodic",
     prepared_data: PreparedData | None = None,
     updates: int | None = None,
+    final_turn_caches: Sequence[FinalTurnPasses] = (),
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
@@ -406,6 +451,8 @@ def build_sft_run(
     ``prepared_data`` replaces the Harrier store plan with a published LM data manifest. A manifest
     defines no epoch, so ``updates`` is then required and sets the optimizer horizon and decay; the
     mixture clock starts at ``start_step``.
+    ``final_turn_caches`` adds pre-packed final-turn caches to the store plan, each read its number of passes;
+    their sequences replace replay, and the block count stays the stores'.
     ``checkpoint_root`` puts every checkpoint, permanent ones included, below one lifecycle-managed prefix.
     ``checkpoints`` selects periodic saves, a single final save, or training without checkpoint writes.
     ``eval_every`` counts absolute steps, so the first eval lands on the first multiple after ``start_step``;
@@ -419,6 +466,12 @@ def build_sft_run(
         raise ValueError("prepared_data and updates must be set together")
     if prepared_data is not None and replay_fraction != 0:
         raise ValueError("prepared_data carries its own mixture, so replay_fraction must be 0")
+    if prepared_data is not None and final_turn_caches:
+        raise ValueError("final_turn_caches extend the store plan, not prepared_data")
+    if any(item.passes <= 0 for item in final_turn_caches):
+        raise ValueError("final_turn_caches need a positive number of passes")
+    if len({item.name for item in final_turn_caches}) != len(final_turn_caches):
+        raise ValueError("final_turn_caches names must be unique")
     if prepared_data is not None and prepared_data.tokenizer != SFT_TOKENIZER:
         raise ValueError("prepared_data.tokenizer must match the Mochi SFT tokenizer")
     if muon_lr <= 0 or adam_lr <= 0:
@@ -495,7 +548,8 @@ def build_sft_run(
     if prepared_data is None:
         validation = validation_datasets() if eval_every > 0 else []
         length_statistics = harrier_length_statistics()
-        data_deps = (HARRIER_MIX_2026_08_18_STORE, length_statistics, *validation)
+        final_turn_deps = tuple(item.cache for item in final_turn_caches)
+        data_deps = (HARRIER_MIX_2026_08_18_STORE, length_statistics, *validation, *final_turn_deps)
     else:
         data_deps = (prepared_data.step,)
     logger.info(
@@ -583,7 +637,12 @@ def build_sft_run(
                 stats_path=ctx.artifact_path(length_statistics),
             )
             data = sft_data_config(
-                stores, plan, start_step=start_step, replay=replay, validation=validation_components(ctx, validation)
+                stores,
+                plan,
+                start_step=start_step,
+                replay=replay,
+                validation=validation_components(ctx, validation),
+                final_turn=final_turn_components(ctx, final_turn_caches, plan),
             )
         else:
             data = _prepared_data_config(ctx, prepared_data, start_step)

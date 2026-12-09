@@ -16,25 +16,34 @@ import pytest
 from jax.sharding import AxisType, Mesh, reshard
 from levanter.data.text.datasets import DatasetComponent, LmDataConfig, UrlDatasetSourceConfig
 from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.formats import PrebuiltLmDatasetFormat
 from levanter.testing.devices import use_test_devices
-from marin.execution.artifact import Artifact
+from marin.execution.artifact import Artifact, write_artifact
 from marin.execution.lazy import ArtifactStep, StepContext
+from marin.processing.tokenize.final_turn_pack import FinalTurnCache
 
-from experiments.grug.moe_hero_ep import model
+from experiments.grug.moe_hero_ep import launch_hero_sft, model
 from experiments.grug.moe_hero_ep.expert_placement import (
     ExpertPlacement,
     balanced_expert_order,
     projected_drop_fraction,
     source_order_loads,
 )
+from experiments.grug.moe_hero_ep.hero_recipe import HERO_MODEL_CONFIG
 from experiments.grug.moe_hero_ep.launch_hero_sft import (
+    FINAL_TURN_COMPONENT_PREFIX,
     SFT_COMPONENT_PREFIX,
     SFT_POOLED_COMPONENT,
+    SFT_TOKENIZER,
+    FinalTurnPasses,
     SftStore,
     _prepared_data_config,
+    build_sft_run,
+    final_turn_components,
     one_epoch_weight_stages,
     plan_sft_mixture,
     sft_components,
+    sft_data_config,
 )
 from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
 from experiments.grug.moe_hero_ep.train import (
@@ -460,3 +469,82 @@ def test_mochi_prepared_data_collapses_identical_weight_stages(tmp_path):
 def test_mochi_prepared_data_rejects_differing_weight_stages(tmp_path):
     with pytest.raises(ValueError, match="stages differ"):
         _mochi_prepared_data(tmp_path, [(0, {"sft/a": 0.9, "pretrain/b": 0.1}), (250, {"sft/a": 1.0})])
+
+
+def _final_turn_cache(tmp_path, name: str, packed_sequences: int) -> ArtifactStep[FinalTurnCache]:
+    path = tmp_path / name
+    cache = FinalTurnCache(
+        path=str(path),
+        tokenizer=SFT_TOKENIZER,
+        max_length=HERO_MODEL_CONFIG.max_seq_len,
+        packed_sequences=packed_sequences,
+        documents=2 * packed_sequences,
+        tokens=packed_sequences * 1000,
+        supervised_tokens=packed_sequences * 100,
+        max_docs_per_sequence=256,
+        eos_id=128001,
+    )
+    write_artifact(cache.result_payload(), str(path))
+    return ArtifactStep.adopt(f"sft/mrcr/{name}", "2026.12.08", str(path), kind=FinalTurnCache, read_only=True)
+
+
+def _block_draws(config: LmDataConfig, block_size: int) -> dict[str, list[int]]:
+    assert isinstance(config.train_weights, list)
+    draws: dict[str, list[int]] = {}
+    for _, weights in config.train_weights:
+        for name, weight in weights.items():
+            draws.setdefault(name, []).append(round(weight * block_size))
+    return draws
+
+
+def test_final_turn_caches_are_read_their_passes_in_place_of_replay(tmp_path):
+    caches = [
+        FinalTurnPasses("pillar2", _final_turn_cache(tmp_path, "pillar2", 260), passes=2),
+        FinalTurnPasses("pillar3", _final_turn_cache(tmp_path, "pillar3", 259), passes=2),
+    ]
+    stores = {"a": _store(600_000), "b": _store(200_000)}
+    plan = plan_sft_mixture(stores, batch_size=16, replay_fraction=0.2)
+    replay = LmDataConfig(
+        tokenizer=SFT_TOKENIZER,
+        components={"x": DatasetComponent(source=UrlDatasetSourceConfig(train_urls=[]))},
+        train_weights={"x": 1.0},
+    )
+    ctx = StepContext.for_run(str(tmp_path / "out"), str(tmp_path), deps=[item.cache for item in caches])
+    final_turn = final_turn_components(ctx, caches, plan)
+    config = sft_data_config(stores, plan, start_step=0, replay=replay, validation={}, final_turn=final_turn)
+
+    component = config.components[FINAL_TURN_COMPONENT_PREFIX + "pillar2"]
+    assert isinstance(component, DatasetComponent)
+    assert component.format == PrebuiltLmDatasetFormat(input_ids_key="input_ids", loss_weights_key="loss_weights")
+    assert component.cache_dir == str(tmp_path / "pillar2" / "train")
+    assert component.pack is None and component.flat_cache
+    draws = _block_draws(config, plan.block_size)
+    assert sum(draws[FINAL_TURN_COMPONENT_PREFIX + "pillar2"]) == 520
+    assert sum(draws[FINAL_TURN_COMPONENT_PREFIX + "pillar3"]) == 518
+    assert min(draws[FINAL_TURN_COMPONENT_PREFIX + "pillar3"]) >= 1
+    assert sum(draws["replay/x"]) == plan.run_sequences - 800_000 - 1_038
+
+
+def test_mochi_run_depends_on_its_final_turn_caches(tmp_path, monkeypatch):
+    # The SFT tokenizer lives in object storage; its anchor checks are not under test here.
+    monkeypatch.setattr(launch_hero_sft, "special_token_init", lambda start_step: None)
+    cache = _final_turn_cache(tmp_path, "pillar2", 260)
+    step = build_sft_run(
+        run_id="mrcr-test",
+        initialize_from="s3://bucket/run/checkpoints/step-100",
+        start_step=100,
+        muon_lr=1e-4,
+        adam_lr=1e-5,
+        max_grad_norm=1.0,
+        replay_fraction=0.2,
+        dp_racks=1,
+        router_bias_mode=RouterBiasMode.FROZEN,
+        capacity_factor=1.5,
+        shadow_experts=None,
+        version="2026.12.09",
+        final_turn_caches=[FinalTurnPasses("pillar2", cache, passes=2)],
+    )
+
+    assert cache in step.deps
+    config = step.build_config(StepContext.for_fingerprint(step.runtime_args.keys(), step.deps))
+    assert config.data.components[FINAL_TURN_COMPONENT_PREFIX + "pillar2"].cache_dir == f"{cache.name}@{cache.version}"
