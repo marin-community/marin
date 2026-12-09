@@ -317,24 +317,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__exp_rpt_crosscodeeval-java-v3",
-                upstream_name="laion/exp_rpt_crosscodeeval-java-v3",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="code-completion",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Exact string match on a single line completion. Not agentic, no execution.",
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__exp_rpt_crosscodeeval-typescript-v2",
                 upstream_name="laion/exp_rpt_crosscodeeval-typescript-v2",
                 subset=None,
