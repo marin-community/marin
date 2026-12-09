@@ -252,13 +252,15 @@ class _Recorder:
     async def start(self, prompt: Prompt, *, observations: tuple[dict[str, Any], ...] = ()) -> ModelTurn:
         await self._enter()
         current = self.conversation
-        previous_observations = observations or self.step_observations
+        previous_observations = self.step_observations
+        if self.tool_stall is not None and observations:
+            previous_observations = observations
         if current is not None and (
             self.budget_reached or (self.limits.max_turns is not None and self.turns >= self.limits.max_turns)
         ):
             # The turn and token limits end the attempt before a new conversation. A length stop does not.
             self._stop_at_limit(previous_observations, None)
-        tool_batch = self._check_stall(previous_observations, None)
+        tool_batch = self._next_tool_batch(previous_observations, None)
         if current is None:
             self.begin_turn_budget()
         conversation = _Conversation(prompt, self.mode)
@@ -299,7 +301,7 @@ class _Recorder:
             self._end_step(done=False, observations=observations, token_ids=token_ids, waited=self._waited())
             self.model_error = RolloutContractError("Pinned prompt tokens must start with the tokens served so far")
             raise RolloutEnded("The pinned prompt broke the token contract") from self.model_error
-        tool_batch = self._check_stall(observations, token_ids)
+        tool_batch = self._next_tool_batch(observations, token_ids)
         request = _Request(observations, token_ids, None, self._waited(), tool_batch)
         model_request = conversation.request(observations, token_ids)
         if options is not None:
@@ -383,7 +385,7 @@ class _Recorder:
         deadlines = self.deadlines
         return deadlines is None or deadlines.tool.expired() or deadlines.total.expired() or deadlines.attempt_expired()
 
-    def _check_stall(
+    def _next_tool_batch(
         self, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None
     ) -> ToolBatch | None:
         conversation = self.conversation

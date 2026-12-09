@@ -16,14 +16,14 @@ from taskcompendium.models import AssistantToolCalls
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_PERIOD = 8
-_WAIT_COMMANDS = frozenset({"jobs", "ps", "sleep", "wait"})
+SHELL_WAIT_COMMANDS = frozenset({"jobs", "ps", "sleep", "wait"})
 _SHELL_SYNTAX = re.compile(r"[;&|<>`$()\\\n\r]")
 
 
 def is_wait_command(command: str) -> bool:
     """Recognize a simple shell wait or process poll."""
     command = command.strip()
-    return not command or (command.split(maxsplit=1)[0] in _WAIT_COMMANDS and _SHELL_SYNTAX.search(command) is None)
+    return not command or (command.split(maxsplit=1)[0] in SHELL_WAIT_COMMANDS and _SHELL_SYNTAX.search(command) is None)
 
 
 @dataclass(frozen=True)
@@ -46,9 +46,9 @@ def chat_tool_batch(
         return None
     try:
         action = assistant_message(message)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as error:
         # A malformed message breaks the chain of confirmed tool batches.
-        logger.debug("Tool stall check skipped a malformed assistant message")
+        logger.debug("Tool stall check skipped a malformed assistant message (%s)", type(error).__name__)
         return None
     if not isinstance(action, AssistantToolCalls):
         return None

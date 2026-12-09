@@ -82,16 +82,14 @@ async def complete_agent_prompt(
     last: tuple[Prompt, ModelTurn] | None,
     length_stop: LengthStopPolicy = LengthStopPolicy.END,
     reply_match: ReplyMatch = ReplyMatch.NORMALIZED,
-    *,
-    record_restart_observations: bool = False,
 ) -> ModelTurn:
     """Serve an external agent's prompt as a repeat, reply, or new conversation.
 
     A prompt that extends the last turn exactly is a reply. Under ``ReplyMatch.NORMALIZED``, so is one whose
     messages match it after normalization, unless that turn was cut by its output limit. ``length_stop``
     decides whether a prompt that extends a cut turn exactly is a reply, which ends the attempt, or a new
-    conversation. When recording restart observations, the normalized prefix identifies which messages
-    belong to the previous turn.
+    conversation. If the agent restarts with the same history, the tool stall guard can
+    still see the previous turn's observations.
     """
     if last is not None:
         previous, turn = last
@@ -116,7 +114,7 @@ async def complete_agent_prompt(
             return await session.reply(
                 prompt.messages[len(history) :], token_ids=prompt.token_ids, options=prompt.options
             )
-        if record_restart_observations and len(prompt.messages) > len(history) and _messages_equal(prefix, history):
+        if len(prompt.messages) > len(history) and _messages_equal(prefix, history):
             return await session.start(prompt, observations=prompt.messages[len(history) :])
     return await session.start(prompt)
 
@@ -147,12 +145,7 @@ class AgentHarness(Harness):
             raise NotImplementedError(f"The agent harness does not give these task tools to the agent: {tools}")
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        completions = _Completions(
-            session,
-            self.length_stop,
-            self.reply_match,
-            record_restart_observations=context.limits.repeat_stall_batches is not None,
-        )
+        completions = _Completions(session, self.length_stop, self.reply_match)
         agent = asyncio.create_task(self.agent(context, completions.complete))
         context.cleanup.push("agent_stop", lambda: completions.stop(agent))
         try:
@@ -177,13 +170,10 @@ class _Completions:
         session: ModelSession,
         length_stop: LengthStopPolicy,
         reply_match: ReplyMatch,
-        *,
-        record_restart_observations: bool,
     ):
         self.session = session
         self.length_stop = length_stop
         self.reply_match = reply_match
-        self.record_restart_observations = record_restart_observations
         self.last: tuple[Prompt, ModelTurn] | None = None
         self.ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self.released = asyncio.Event()
@@ -204,7 +194,6 @@ class _Completions:
                     self.last,
                     self.length_stop,
                     self.reply_match,
-                    record_restart_observations=self.record_restart_observations,
                 )
             except RolloutEnded:
                 self.end()
