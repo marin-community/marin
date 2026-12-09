@@ -467,6 +467,7 @@ generator:
     schema_version: 3
     enabled: false
     loop:
+      penalty_source: family
       max_period_tokens: 64
       tail_tokens: 256
       minimum_occurrences: 4

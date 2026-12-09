@@ -4,10 +4,12 @@ import re
 from typing import Any
 
 import numpy as np
+from rolloutengine.models import REPEAT_STALL_STOP_REASON, REPETITION_STOP_REASON
 
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyConfig, ReasoningSpanPenaltyTarget
 from skyrl_train.config.reward_shaping import (
     LoopCreditConfig,
+    LoopPenaltySource,
     OverlongPenaltyConfig,
     parse_trajectory_reward_shaping_config,
 )
@@ -31,6 +33,7 @@ from skyrl_train.trajectory_runners.types import (
 
 
 SHAPING_METRIC_PREFIX = "generate/reward_shaping"
+LOOP_CUTOFF_REASONS = frozenset({REPETITION_STOP_REASON, REPEAT_STALL_STOP_REASON})
 REWARD_SHAPING_ROW_KEYS = (
     "reward_shaping_components",
     "reward_shaping_loop_spans",
@@ -512,7 +515,8 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
     evidence_messages = output.get("evidence_messages")
     if evidence_messages is not None and len(evidence_messages) != batch_size:
         raise ValueError("evidence_messages must have one entry per generated row")
-    if config.loop.penalty > 0 and (
+    use_family = config.loop.penalty_source is LoopPenaltySource.FAMILY
+    if use_family and config.loop.penalty > 0 and (
         evidence_messages is None or any(messages is None for messages in evidence_messages)
     ):
         raise ValueError(
@@ -521,7 +525,7 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
         )
     identities = (
         [None] * batch_size
-        if evidence_messages is None
+        if evidence_messages is None or not use_family
         else [None if messages is None else action_identities(messages) for messages in evidence_messages]
     )
 
@@ -531,17 +535,15 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
     response_lengths = [sum(bool(value) for value in loss_mask) for loss_mask in loss_masks]
     accepted_stops = set(config.non_termination.accepted_stop_reasons)
     groups = shaping_groups(output.get("is_last_step"), batch_size)
-    all_loop_spans, loop_advantages = _build_loop_credit(
-        response_ids,
-        loss_masks,
-        groups,
-        excluded,
-        config.loop,
-    )
-
-    # Record hits for eligible final rows regardless of outcome or penalty magnitude.
-    loop_family_hits = _loop_family_hits(
-        response_ids, loss_masks, groups, excluded, identities, config.loop
+    if use_family or config.loop.advantage_penalty_per_token:
+        all_loop_spans, loop_advantages = _build_loop_credit(response_ids, loss_masks, groups, excluded, config.loop)
+    else:
+        all_loop_spans = [[] for _ in response_ids]
+        loop_advantages = [[0.0] * len(response) for response in response_ids]
+    loop_family_hits = (
+        _loop_family_hits(response_ids, loss_masks, groups, excluded, identities, config.loop)
+        if use_family
+        else [False] * batch_size
     )
 
     for group in groups:
@@ -563,7 +565,8 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
             # timeout- or stall-stopped episode can still pass final-state grading.
             if normalized_stop not in accepted_stops and outcomes[final_index] <= 0:
                 final_components["non_termination"] = -config.non_termination.penalty
-            if config.loop.penalty > 0 and outcomes[final_index] <= 0 and loop_family_hits[final_index]:
+            confirmed_loop = loop_family_hits[final_index] if use_family else normalized_stop in LOOP_CUTOFF_REASONS
+            if config.loop.penalty > 0 and outcomes[final_index] <= 0 and confirmed_loop:
                 final_components["loop"] = -config.loop.penalty
             # The overrun signals cap jointly: a timeout that also fired the loop
             # family charges once, at the larger configured magnitude.

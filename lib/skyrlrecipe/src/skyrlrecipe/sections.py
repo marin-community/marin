@@ -704,9 +704,9 @@ class Loop(Section):
     advantage_penalty_per_token: int | float = field(0.0)
     max_advantage_penalty: int | float = field(0.2)
     penalty: int | float = field(0.0)
-    """Outcome-gated trajectory charge when the loop-detector family fires on a failed final row. The family detects
-    near-duplicate action chains, action cycles, a non-anchored periodic token run in the family window, and
-    n-gram degeneration. The acting turns are derived from evidence_messages."""
+    """Trajectory charge for a failed loop."""
+    penalty_source: Literal["family", "cutoff"] = field("family")
+    """Use transcript heuristics or a decode or tool loop cutoff."""
     family: Family = Field(default_factory=Family)
 
 

@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
+from enum import StrEnum
 import math
 from typing import Any
 
@@ -30,6 +31,11 @@ class LoopFamilyConfig:
     near_dup_chain: int = 3
 
 
+class LoopPenaltySource(StrEnum):
+    FAMILY = "family"
+    CUTOFF = "cutoff"
+
+
 @dataclass(frozen=True)
 class LoopCreditConfig:
     """Loop-detection settings; defaults mirror the ``loop`` section of ``ppo_base_config.yaml``."""
@@ -40,7 +46,8 @@ class LoopCreditConfig:
     advantage_penalty_per_token: float = 0.0
     max_advantage_penalty: float = 0.2
     penalty: float = 0.0
-    """Trajectory-level charge when the loop-detector family fires on a failed final row."""
+    """Trajectory-level charge for a failed loop."""
+    penalty_source: LoopPenaltySource = LoopPenaltySource.FAMILY
     family: LoopFamilyConfig = LoopFamilyConfig()
 
 
@@ -135,6 +142,7 @@ def parse_trajectory_reward_shaping_config(config: Mapping[str, Any] | None) -> 
             ),
             max_advantage_penalty=float(loop.get("max_advantage_penalty", defaults.loop.max_advantage_penalty)),
             penalty=float(loop.get("penalty", defaults.loop.penalty)),
+            penalty_source=LoopPenaltySource(loop.get("penalty_source", defaults.loop.penalty_source)),
             family=LoopFamilyConfig(
                 periodic_max_period_tokens=int(
                     family.get("periodic_max_period_tokens", defaults.loop.family.periodic_max_period_tokens)

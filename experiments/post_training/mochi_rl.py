@@ -145,7 +145,11 @@ _ONE_TURN = RL_TRAINING_BASE.merge(
             sampling_params=sections.SamplingParams(
                 temperature=0.7, top_p=1.0, logprobs=0, stop_token_ids=STOP_TOKEN_IDS, skip_special_tokens=False
             ),
+            trajectory_reward_shaping=sections.TrajectoryRewardShaping(
+                enabled=True, loop=sections.Loop(penalty=0.2, penalty_source="cutoff")
+            ),
             engine_init_kwargs={
+                "scheduler_cls": "skyrl_train.inference_engines.vllm.repetition_scheduler.RepetitionStoppingScheduler",
                 "model_loader_extra_config": {"distributed": False, "concurrency": 4, "memory_limit": 8 * 1024**3},
                 "compilation_config": {
                     "mode": 3,
@@ -154,6 +158,7 @@ _ONE_TURN = RL_TRAINING_BASE.merge(
                 },
             },
         ),
+        environment=sections.Environment(task_sessions={"task_spec": {"session": {"repeat_stall_batches": 8}}}),
         trajectory_runner=sections.TrajectoryRunner(
             rollout_workers=sections.RolloutWorkers(num_workers=32, cpus_per_worker=2, start_interval_seconds=0)
         ),
