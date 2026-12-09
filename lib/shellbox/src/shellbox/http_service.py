@@ -234,10 +234,7 @@ async def forward_http_posts(
                 return HttpResponse(404, b"{}")
             content = request.body
             if extra_body:
-                payload = json.loads(content)
-                if not isinstance(payload, dict):
-                    return HttpResponse(400, b'{"error":"request body must be a JSON object"}')
-                content = json.dumps({**payload, **extra_body}).encode()
+                content = json.dumps({**json.loads(content), **extra_body}).encode()
             async with client.stream("POST", upstream.rstrip("/") + target, content=content) as response:
                 if not response.is_success:
                     return HttpResponse(response.status_code, b'{"error":"upstream request failed"}')
