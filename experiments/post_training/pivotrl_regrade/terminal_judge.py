@@ -301,7 +301,6 @@ def main(
             constraints=[
                 Constraint.create(key=CLUSTER_CONSTRAINT_KEY, op=ConstraintOp.EQ, value=accelerator.target_cluster)
             ],
-            container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
             max_retries_failure=0,
             priority_band=run.priority_band,
             tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
