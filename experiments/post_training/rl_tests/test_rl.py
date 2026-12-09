@@ -156,16 +156,14 @@ def _import_snowball_presets(monkeypatch):
         return import_module(name).SNOWBALL
 
 
-def test_launch_refuses_stale_named_task_set(selection, tmp_path, monkeypatch):
+def test_launch_refuses_stale_named_task_set(selection, monkeypatch):
     name, version = SELECTION_IDENTITY.split("@")
-    locks = tmp_path / "locks"
-    shipped = Path(task_sets.__file__).parent
-    definition = json.loads((shipped / "snowball-2k.json").read_text())
-    lock = json.loads((shipped / "snowball-2k.lock.json").read_text())
+    locks = task_sets.TASK_SETS_DIRECTORY
+    definition = json.loads((locks / "snowball-2k.json").read_text())
+    lock = json.loads((locks / "snowball-2k.lock.json").read_text())
     path = locks / f"{name}.json"
     _json(path, definition)
     _json(locks / f"{name}.lock.json", {**lock, "version": version})
-    monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", locks)
     args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", name, "--plan"]
     planned = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
     assert planned.exit_code == 0, (planned.output, planned.exception)
