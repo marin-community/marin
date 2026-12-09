@@ -14,6 +14,10 @@ from levanter.infra import tpus as levanter_tpus
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TPU_DOCKER_DIR = REPO_ROOT / "lib/levanter/docker/tpu"
+requires_repo_build_files = pytest.mark.skipif(
+    not (TPU_DOCKER_DIR / "Dockerfile.incremental").exists() or not (REPO_ROOT / ".dockerignore").exists(),
+    reason="Docker build files are only present in a repository checkout, not inside the runtime container image",
+)
 
 
 def _pattern_to_regex(pattern: str) -> re.Pattern[str]:
@@ -125,6 +129,7 @@ SENSITIVE_PATHS = [
 ]
 
 
+@requires_repo_build_files
 @pytest.mark.parametrize(
     "ignore_path",
     [
@@ -142,6 +147,7 @@ def test_dockerignore_excludes_sensitive_files(ignore_path: Path, sensitive_path
     assert _is_ignored(sensitive_path, rules), f"{ignore_path} failed to exclude {sensitive_path}"
 
 
+@requires_repo_build_files
 @pytest.mark.parametrize(
     "required_path",
     [
@@ -177,6 +183,7 @@ def test_incremental_dockerignore_admits_required_workspace_files(required_path:
     assert not _is_ignored(required_path, rules), f"Dockerfile.incremental.dockerignore excluded {required_path}"
 
 
+@requires_repo_build_files
 @pytest.mark.parametrize(
     "unrelated_path",
     [
@@ -191,6 +198,7 @@ def test_incremental_dockerignore_denies_unrelated_paths_by_default(unrelated_pa
     assert _is_ignored(unrelated_path, rules)
 
 
+@requires_repo_build_files
 @pytest.mark.parametrize("dockerfile_name", ["Dockerfile.incremental", "Dockerfile.base"])
 def test_dockerfile_sources_exist_and_are_admitted_by_dockerignore(dockerfile_name: str):
     dockerfile = TPU_DOCKER_DIR / dockerfile_name
