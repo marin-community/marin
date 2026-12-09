@@ -407,7 +407,7 @@ memory settings. Backends reject resource overrides that they cannot apply.
 
 Inside container backends, `nproc`, `os.cpu_count()` and `/proc/meminfo` report the host, not
 the machine's `cpus` and `memory_mb` limits. `ShellboxContext` starts a machine that has a CPU
-limit with each variable in `shellbox.context.CPU_LIMIT_ENV_VARS`, such as `OMP_NUM_THREADS`,
+limit with each variable in `shellbox.context.CPU_LIMIT_ENV_VARS`, such as `OMP_THREAD_LIMIT`,
 `PYTEST_XDIST_AUTO_NUM_WORKERS` and `PYTHON_CPU_COUNT`, set to the limit. `nproc`,
 `pytest -n auto` and common thread pools then follow the limit, and `os.cpu_count()` follows it
 from Python 3.13. The machine's `env` and each command's `env` override these values.

@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 # Tools that size their worker and thread pools from the host CPU count read these variables first.
 # Inside container backends that count is the host's, not the machine's CPU limit.
 CPU_LIMIT_ENV_VARS = (
-    "OMP_NUM_THREADS",  # OpenMP and GNU `nproc`
+    "OMP_THREAD_LIMIT",  # OpenMP team size and GNU `nproc`, which still honor a lower CPU affinity
     "OPENBLAS_NUM_THREADS",
     "MKL_NUM_THREADS",
     "NUMEXPR_NUM_THREADS",
@@ -36,7 +36,6 @@ CPU_LIMIT_ENV_VARS = (
     "PYTEST_XDIST_AUTO_NUM_WORKERS",
     "DJANGO_TEST_PROCESSES",
     "GOMAXPROCS",  # Go before 1.25
-    "CMAKE_BUILD_PARALLEL_LEVEL",
 )
 
 
