@@ -72,7 +72,7 @@ def _task(task_id: str, *, image: str | None = IMAGE, capabilities: tuple[str, .
 
 
 def _canonical_row(task_id: str, *, extra_fields: dict | None = None) -> dict:
-    """A canonical ``task_spec`` row at schema 0.30, optionally with sibling-publisher nulls."""
+    """A canonical ``task_spec`` row at schema 0.30, optionally with fields from a sibling schema."""
     spec = _task(task_id)["lowered_task_spec"]
     document = json.loads(spec)["task"]
     document["schema_version"] = "0.30"

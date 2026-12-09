@@ -3,8 +3,8 @@
 
 """Sealed SWE-rebench-V2.1 repaired cohort declaration.
 
-The release publishes canonical task specs from the sibling schema, which adds
-``execution_requirements`` and ``integrity_contract`` to every task. Each task's packaged
+The release publishes its task specs in the TaskSpec schema of the unmerged atlas-env-audit
+branch. That schema adds ``execution_requirements`` and ``integrity_contract`` to every task. Each task's packaged
 ``task.toml`` repeats both: the integrity contract, the machine size and the agent and verifier
 timeouts. The native Harbor trial that grades these tasks reads that file. The import therefore
 drops the two fields and keeps the machine size in the task's environment requirements.
