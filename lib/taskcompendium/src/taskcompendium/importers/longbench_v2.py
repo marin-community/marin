@@ -18,16 +18,17 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
+from verifyit.spec import EmptyOutputPolicy, McqExtraction, McqSpec
 
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.spec import ChatGeneration, ChatPromptVariant, EvaluationItem
-from taskcompendium.importers.evalchemy.grader import source_package
+from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.evalchemy.long_context import official_tokenizer
-from taskcompendium.importers.evalchemy.scorers.longbench_v2 import LONGBENCH_V2_CHOICES
 from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
-from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
+from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
+LONGBENCH_V2_CHOICES = ("A", "B", "C", "D")
 LONGBENCH_V2_LENGTHS = ("short", "medium", "long")
 LONGBENCH_V2_LENGTH_LABEL = "longbench.length"
 LONGBENCH_V2_DIFFICULTY_LABEL = "longbench.difficulty"
@@ -66,15 +67,20 @@ def _slug(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
 
 
-def convert_longbench_v2(row: RawRow, context: ConversionContext) -> TaskSpec:
+def convert_longbench_v2(row: RawRow, _context: ConversionContext) -> TaskSpec:
     data = row.data
     if data["answer"] not in LONGBENCH_V2_CHOICES or data["length"] not in LONGBENCH_V2_LENGTHS:
         raise ValueError(f"LongBench v2 row {data['_id']} has answer {data['answer']!r}, length {data['length']!r}")
     task = conversation_task(
         row,
         events=(TextMessage(role="user", content=longbench_v2_prompt(data)),),
-        package=source_package(
-            "longbench_v2", {"expected": data["answer"]}, environment=required_grader_environment(context)
+        package=verifyit_package(
+            McqSpec(
+                data["answer"],
+                options=4,
+                extraction=McqExtraction.LONGBENCH_V2,
+                empty_output=EmptyOutputPolicy.GRADE,
+            )
         ),
         # The context is already in the prompt; evidence keeps the row's metadata for review.
         evidence={key: value for key, value in data.items() if key != "context"},

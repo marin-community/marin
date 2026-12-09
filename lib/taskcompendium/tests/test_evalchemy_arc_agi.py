@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
+from verifyit.candidate import grade_candidate
 from verifyit.grade import Status
+from verifyit.spec import ArcGridSpec
 
-from taskcompendium.importers.evalchemy.scorers.arc_agi import grade_arc_agi
-
-EXPECTED = [[1, 2], [3, 4]]
+EXPECTED = ((1, 2), (3, 4))
 
 
 @pytest.mark.parametrize(
@@ -30,8 +30,8 @@ EXPECTED = [[1, 2], [3, 4]]
         ("no grid here", 0),
     ],
 )
-def test_grade_arc_agi_extracts_like_reference_and_requires_exact_grid(response, reward):
-    result = grade_arc_agi(EXPECTED, 0.5, response)
+def test_arc_grid_extracts_like_reference_and_requires_exact_grid(response, reward):
+    result = grade_candidate(ArcGridSpec(expected=EXPECTED, weight=0.5), response, {})
     assert result.status == Status.SCORED
     assert result.reward == reward
     assert result.detail["metric_weights"] == {"accuracy": 0.5}

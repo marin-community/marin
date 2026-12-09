@@ -18,7 +18,6 @@ from taskcompendium.evaluation.spec import (
     TaskGroup,
     TrialPolicy,
 )
-from taskcompendium.importers.evalchemy.grader import scorer_revision
 from taskcompendium.importers.longbench_v2 import (
     LONGBENCH_V2_LENGTH_LABEL,
     LONGBENCH_V2_LENGTHS,
@@ -31,7 +30,6 @@ from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
-from experiments.evaluation.benchmarks.environments import BASIC_GRADER
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
@@ -89,10 +87,10 @@ def longbench_source(protocol_name: str, sampling: Sampling, seed: int | None) -
                     read=read_longbench_v2,
                 ),
                 convert=convert_longbench_v2,
-                version=scorer_revision("longbench_v2"),
+                version="2026.11.13",
                 intended_use=IntendedUse.EVAL,
                 resource_budget_bytes=LONGBENCH_V2_RESOURCE_BYTES,
-                grader=BASIC_GRADER,
+                grader=None,
             ),
             EvaluationProtocol(
                 benchmark="LongBenchV2",

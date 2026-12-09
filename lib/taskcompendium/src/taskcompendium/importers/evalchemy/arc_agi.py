@@ -16,13 +16,14 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
+from verifyit.spec import ArcGridSpec
 
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
-from taskcompendium.importers.evalchemy.grader import source_package
+from taskcompendium.grader import verifyit_package
 from taskcompendium.models import TaskSpec, TextMessage
-from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
+from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
 ARC_AGI_PROMPT = (
@@ -79,7 +80,8 @@ def read_arc_agi_2(file: StoragePath, _context: ConversionContext) -> Iterator[d
             }
 
 
-def convert_arc_agi_2(row: RawRow, context: ConversionContext) -> TaskSpec:
+def convert_arc_agi_2(row: RawRow, _context: ConversionContext) -> TaskSpec:
+    expected = tuple(tuple(grid_row) for grid_row in json.loads(row.data["test_output"]))
     task = conversation_task(
         row,
         events=(
@@ -87,11 +89,7 @@ def convert_arc_agi_2(row: RawRow, context: ConversionContext) -> TaskSpec:
                 role="user", content=arc_agi_prompt(json.loads(row.data["train"]), json.loads(row.data["test_input"]))
             ),
         ),
-        package=source_package(
-            "arc_agi",
-            {"expected": json.loads(row.data["test_output"]), "weight": 1 / row.data["test_count"]},
-            environment=required_grader_environment(context),
-        ),
+        package=verifyit_package(ArcGridSpec(expected=expected, weight=1 / row.data["test_count"])),
         evidence=row.data,
     )
     return task.model_copy(update={"tags": ("eval", "source:arcprize", "benchmark:ARC-AGI-2")})

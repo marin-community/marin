@@ -5,9 +5,9 @@
 
 The prompt is the authors' ``config/prompt/zero-shot.yaml`` filled as in ``infer/data_loader.py``
 (SuperGPQA/SuperGPQA, ODC-By, at e31e8bf3e7089aef808be5ddecafd4538dee6e41). It always lists A to J as
-allowed letters, including for questions with fewer than ten options. Grading uses verifyit's MCQ mode
-with the runner's extraction, in a grader machine because its regex timeout needs the main thread. The
-grader reads only the final answer, as the runner does for API reasoning models.
+allowed letters, including for questions with fewer than ten options. Grading runs in process with
+verifyit's MCQ mode and the runner's extraction. The grader reads only the final answer, as the runner
+does for API reasoning models.
 """
 
 from collections.abc import Sequence
@@ -19,8 +19,8 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
-from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
+from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
 SUPERGPQA_PROMPT = (
@@ -35,7 +35,7 @@ def supergpqa_prompt(question: str, options: Sequence[str]) -> str:
     return SUPERGPQA_PROMPT.format(question + "\n" + choices)
 
 
-def convert_supergpqa(row: RawRow, context: ConversionContext) -> TaskSpec:
+def convert_supergpqa(row: RawRow, _context: ConversionContext) -> TaskSpec:
     options = list(row.data["options"])
     task = conversation_task(
         row,
@@ -46,8 +46,7 @@ def convert_supergpqa(row: RawRow, context: ConversionContext) -> TaskSpec:
                 options=len(options),
                 extraction=McqExtraction.SUPERGPQA_REFERENCE,
                 option_texts=tuple(options),
-            ),
-            placement=GraderMachine(environment=required_grader_environment(context)),
+            )
         ),
         evidence={**row.data, "options": options},
     )

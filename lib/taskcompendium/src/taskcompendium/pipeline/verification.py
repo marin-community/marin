@@ -111,8 +111,9 @@ def verify_task(task: TaskSpec) -> list[CheckResult]:
         negative = extract_boxed(perturbed) or perturbed
         positive = verifier.expected
     elif isinstance(verifier, McqSpec):
-        positive = verifier.expected
-        negative = "B" if positive != "B" else "A"
+        positive = positive_candidate(verifier)
+        negative = negative_candidate(verifier)
+        assert positive is not None and negative is not None
     elif isinstance(verifier, ExactSpec):
         positive = positive_candidate(verifier)
         assert positive is not None

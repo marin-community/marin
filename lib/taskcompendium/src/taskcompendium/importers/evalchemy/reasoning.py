@@ -12,6 +12,7 @@ from functools import lru_cache, partial
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
+from verifyit.spec import EmptyOutputPolicy, McqExtraction, McqSpec
 from zephyr.readers import load_parquet
 
 from taskcompendium.convert.answers import source_evidence
@@ -21,6 +22,7 @@ from taskcompendium.evaluation.spec import (
     ChatPromptVariant,
     EvaluationItem,
 )
+from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.fewshot import (
     ChoiceDocument,
@@ -167,12 +169,19 @@ def gpqa_choices(data: Mapping[str, Any]) -> tuple[str, str]:
     return options, expected
 
 
-def convert_gpqa(row: RawRow, context: ConversionContext) -> TaskSpec:
+def convert_gpqa(row: RawRow, _context: ConversionContext) -> TaskSpec:
     options, expected = gpqa_choices(row.data)
     task = conversation_task(
         row,
         events=(TextMessage(role="user", content=GPQA_PROMPT.format(problem=row.data["Question"], options=options)),),
-        package=source_package("gpqa", {"expected": expected}, environment=required_grader_environment(context)),
+        package=verifyit_package(
+            McqSpec(
+                expected,
+                options=4,
+                extraction=McqExtraction.GPQA_EVALCHEMY,
+                empty_output=EmptyOutputPolicy.GRADE,
+            )
+        ),
         evidence=dict(row.data),
     )
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:GPQADiamond")})

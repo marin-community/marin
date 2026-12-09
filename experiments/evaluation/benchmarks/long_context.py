@@ -41,6 +41,7 @@ from taskcompendium.importers.evalchemy.scorers.long_context import (
 )
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.pipeline.models import IntendedUse
+from verifyit.modes.grade_nonce_similarity import PREFIX_HIT_RATE_METRIC
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.environments import BASIC_GRADER
@@ -106,10 +107,10 @@ def mrcr_source(*, name: str, max_context: int) -> RlDataSource[EvaluationCorpus
                 name="evalchemy-" + name.lower(),
                 source=HfSource("openai/mrcr", MRCR_REVISION, MRCR_FILES, SourceFormat.PARQUET, read=read_mrcr),
                 convert=convert_mrcr,
-                version=scorer_revision("mrcr"),
+                version="2026.11.24",
                 intended_use=IntendedUse.EVAL,
                 resource_budget_bytes=LONG_CONTEXT_RESOURCE_BYTES,
-                grader=BASIC_GRADER,
+                grader=None,
             ),
             EvaluationProtocol(
                 benchmark=name,
@@ -126,7 +127,7 @@ def mrcr_source(*, name: str, max_context: int) -> RlDataSource[EvaluationCorpus
                 trials=TrialPolicy(count=1, seed=None),
                 metrics=(
                     Metric(name="accuracy", kind=MetricKind.CONTINUOUS, higher_is_better=True),
-                    Metric(name="prefix_hit_rate", kind=MetricKind.BINARY, higher_is_better=True),
+                    Metric(name=PREFIX_HIT_RATE_METRIC, kind=MetricKind.BINARY, higher_is_better=True),
                 ),
                 primary_metric="accuracy",
                 summary=SummaryKind.MEAN,

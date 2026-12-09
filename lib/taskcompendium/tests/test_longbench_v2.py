@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
+from verifyit.candidate import grade_candidate
 from verifyit.grade import Status
-
-from taskcompendium.importers.evalchemy.scorers.longbench_v2 import grade_longbench_v2
+from verifyit.spec import EmptyOutputPolicy, McqExtraction, McqSpec
 
 _UPSTREAM_DEFECT = pytest.mark.xfail(strict=True, reason="upstream regex reads the first letter of the next word")
 
@@ -32,7 +32,8 @@ _UPSTREAM_DEFECT = pytest.mark.xfail(strict=True, reason="upstream regex reads t
     ],
 )
 def test_longbench_v2_grades_the_requested_answer_sentence(response, reward):
-    result = grade_longbench_v2("B", response)
+    spec = McqSpec("B", options=4, extraction=McqExtraction.LONGBENCH_V2, empty_output=EmptyOutputPolicy.GRADE)
+    result = grade_candidate(spec, response, {})
     assert result.status == Status.SCORED
     assert result.reward == reward
     assert result.detail["answer_extraction_errors"] == ([] if result.detail["model_answer"] else ["failed_to_parse"])

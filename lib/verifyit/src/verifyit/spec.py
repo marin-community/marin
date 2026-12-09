@@ -36,6 +36,8 @@ class Mode(StrEnum):
     MATH = "math"
     NUMERIC = "numeric"
     EXACT = "exact"
+    NONCE_SIMILARITY = "nonce_similarity"
+    ARC_GRID = "arc_grid"
     STRUCTURE_CLOSURE = "structure_closure"
     REASONING_MARKUP = "reasoning_markup"
     JSON_SCHEMA = "json-schema"
@@ -99,12 +101,18 @@ class McqExtraction(StrEnum):
     ``ANSWER_LINE`` reads the last ``Answer: X`` line or a bare letter. ``SUPERGPQA_REFERENCE``
     reproduces the SuperGPQA runner's zero-shot extraction, including its option-text fallback.
     ``MEDMCQA_COT_REFERENCE`` reproduces lm-eval-harness's ``medmcqa_cot`` filter: the first
-    ``Final Answer: X``, where X must be a standalone letter.
+    ``Final Answer: X``, where X must be a standalone letter. ``GPQA_EVALCHEMY`` takes the last
+    standalone A-D letter anywhere in the response. ``LONGBENCH_V2`` reads the first
+    ``The correct answer is (X)`` or bare ``The correct answer is X`` after any ``</think>`` tag.
+    ``GENOMEQA`` reads the final ``Answer:`` declaration or bare choice after the last ``### Answer`` heading.
     """
 
     ANSWER_LINE = "answer_line"
     SUPERGPQA_REFERENCE = "supergpqa_reference"
     MEDMCQA_COT_REFERENCE = "medmcqa_cot_reference"
+    GPQA_EVALCHEMY = "gpqa_evalchemy"
+    LONGBENCH_V2 = "longbench_v2"
+    GENOMEQA = "genomeqa"
 
 
 @dataclass(frozen=True)
@@ -156,6 +164,9 @@ class McqSpec:
     extraction: McqExtraction = field(default=McqExtraction.ANSWER_LINE, kw_only=True)
     # The text of each option, in letter order; the SuperGPQA extraction maps matched option text to its letter.
     option_texts: tuple[str, ...] = field(default=(), kw_only=True)
+    # Optional weighted extra metric emitted in Reward.detail["metrics"] and Reward.detail["metric_weights"].
+    weighted_metric: str | None = field(default=None, kw_only=True)
+    weight: float | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -188,6 +199,26 @@ class ExactSpec:
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     strip_outer_whitespace: bool = True
     substring: bool = False
+
+
+@dataclass(frozen=True)
+class NonceSimilaritySpec:
+    """Require a literal nonce prefix, then score SequenceMatcher similarity against the reference."""
+
+    expected: str
+    nonce: str
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.GRADE, kw_only=True)
+
+
+@dataclass(frozen=True)
+class ArcGridSpec:
+    """Extract an ARC-AGI-2 integer grid (0-9, 1-30 cells per side) and score exact equality."""
+
+    expected: tuple[tuple[int, ...], ...]
+    weight: float = field(default=1.0, kw_only=True)
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.GRADE, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -488,6 +519,8 @@ Spec = (
     | MathSpec
     | NumericSpec
     | ExactSpec
+    | NonceSimilaritySpec
+    | ArcGridSpec
     | StructureClosureSpec
     | ReasoningMarkupSpec
     | JsonSchemaSpec
@@ -544,6 +577,16 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     ),
     Mode.EXACT: ModeDescriptor(
         ExactSpec, "grade_exact", CandidateEntrypoints("validate_exact", "grade_exact_candidate")
+    ),
+    Mode.NONCE_SIMILARITY: ModeDescriptor(
+        NonceSimilaritySpec,
+        "grade_nonce_similarity",
+        CandidateEntrypoints("validate_nonce_similarity", "grade_nonce_similarity_candidate"),
+    ),
+    Mode.ARC_GRID: ModeDescriptor(
+        ArcGridSpec,
+        "grade_arc_grid",
+        CandidateEntrypoints("validate_arc_grid", "grade_arc_grid_candidate"),
     ),
     Mode.STRUCTURE_CLOSURE: ModeDescriptor(
         StructureClosureSpec,
@@ -602,6 +645,12 @@ def _coerce(name: str, annotation: Any, value: Any) -> Any:
         if not isinstance(value, (list, tuple)) or any(not isinstance(v, str) for v in value):
             raise ValueError(f"field {name!r} expects strings")
         return tuple(value)
+    if annotation == tuple[tuple[int, ...], ...]:
+        if not isinstance(value, (list, tuple)) or any(
+            not isinstance(row, (list, tuple)) or any(type(cell) is not int for cell in row) for row in value
+        ):
+            raise ValueError(f"field {name!r} expects a grid of integers")
+        return tuple(tuple(row) for row in value)
     if annotation == tuple[Constraint, ...]:
         return tuple(Constraint(name=c["name"], params=dict(c.get("params", {}))) for c in value)
     if annotation == tuple[CandidateStep, ...]:
@@ -737,7 +786,10 @@ def spec_to_table(spec: Spec) -> dict[str, Any]:
         if value is None and f.default is None:
             continue
         if isinstance(value, tuple):
-            value = [dataclasses.asdict(v) if dataclasses.is_dataclass(v) else v for v in value]
+            value = [
+                dataclasses.asdict(v) if dataclasses.is_dataclass(v) else (list(v) if isinstance(v, tuple) else v)
+                for v in value
+            ]
         elif isinstance(value, JudgeSamplingParams):
             value = {key: member for key, member in dataclasses.asdict(value).items() if member is not None}
         elif isinstance(value, StrEnum):

@@ -22,11 +22,9 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.importers.evalchemy.arc_agi import arc_agi_2_item, convert_arc_agi_2, read_arc_agi_2
-from taskcompendium.importers.evalchemy.grader import scorer_revision
 from taskcompendium.pipeline.inputs import SourceFormat
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
-from experiments.evaluation.benchmarks.environments import ARC_GRADER
 from experiments.evaluation.prompt_compilation import evaluation_source
 from experiments.post_training.task_curation.pipeline import UrlSource
 
@@ -72,9 +70,9 @@ def benchmarks() -> list[EvaluationBenchmark]:
             read=read_arc_agi_2,
         ),
         convert=convert_arc_agi_2,
-        version=VERSION + "-" + scorer_revision("arc_agi"),
+        version=VERSION,
         protocol=protocol,
         item_builder=arc_agi_2_item,
-        grader=ARC_GRADER,
+        grader=None,
     )
     return fixed_benchmarks([source], "chat")

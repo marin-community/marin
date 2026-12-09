@@ -23,10 +23,6 @@ def score(scorer: str, config: dict[str, Any], response: str, judge: JudgeSpec |
         from .pdbthink import grade_pdbthink
 
         return grade_pdbthink(config, response)
-    if scorer == "genomeqa":
-        from .genomeqa import grade_genomeqa
-
-        return grade_genomeqa(config["expected"], config["options"], config["cell_weight"], response)
     if scorer == "gsm8k_cot":
         from .math import grade_gsm8k_cot
 
@@ -74,11 +70,10 @@ def score(scorer: str, config: dict[str, Any], response: str, judge: JudgeSpec |
             response,
             lambda messages: judge_reply(judge, messages),
         )
-    if scorer in {"gpqa", "mmlu_pro"}:
-        from .choices import grade_gpqa_answer, grade_mmlu_answer
+    if scorer == "mmlu_pro":
+        from .choices import grade_mmlu_answer
 
-        grade = grade_gpqa_answer if scorer == "gpqa" else grade_mmlu_answer
-        return grade(config["expected"], response)
+        return grade_mmlu_answer(config["expected"], response)
     if scorer == "zeroeval_mcqa":
         from .zeroeval import grade_zeroeval_mcqa
 
@@ -91,16 +86,10 @@ def score(scorer: str, config: dict[str, Any], response: str, judge: JudgeSpec |
         from .lexam import grade_lexam_mcq
 
         return grade_lexam_mcq(config["expected"], response)
-    if scorer in {"mrcr", "graphwalks"}:
-        from .long_context import grade_graphwalks, grade_nonce_similarity
+    if scorer == "graphwalks":
+        from .long_context import grade_graphwalks
 
-        if scorer == "mrcr":
-            return grade_nonce_similarity(config["expected"], config["nonce"], response)
         return grade_graphwalks(tuple(config["expected"]), response)
-    if scorer == "longbench_v2":
-        from .longbench_v2 import grade_longbench_v2
-
-        return grade_longbench_v2(config["expected"], response)
     if scorer == "nupa":
         from .nupa import grade_nupa_candidate
 
@@ -113,10 +102,6 @@ def score(scorer: str, config: dict[str, Any], response: str, judge: JudgeSpec |
         from .harness_generation import grade_harness_generation_candidate
 
         return grade_harness_generation_candidate(config["profile"], config["references"], response, config["question"])
-    if scorer == "arc_agi":
-        from .arc_agi import grade_arc_agi
-
-        return grade_arc_agi(config["expected"], config["weight"], response)
     if scorer in {"ifeval", "ifbench"}:
         from .instruction_spec import InstructionProfile, InstructionSpec
         from .instructions import grade_source_instructions

@@ -154,9 +154,9 @@ def choice_dataset(
                 name="evalchemy-" + name,
                 source=source,
                 convert=converter,
-                version=MMLU_PRO_CONVERSION_REVISION if benchmark == "MMLUPro" else scorer_revision("gpqa"),
+                version=MMLU_PRO_CONVERSION_REVISION if benchmark == "MMLUPro" else "2026.11.24",
                 intended_use=IntendedUse.EVAL,
-                grader=BASIC_GRADER,
+                grader=BASIC_GRADER if benchmark == "MMLUPro" else None,
                 inputs=inputs,
             ),
             EvaluationProtocol(

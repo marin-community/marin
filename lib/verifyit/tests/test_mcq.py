@@ -7,10 +7,11 @@ from decimal import Decimal, localcontext
 from pathlib import Path
 
 import pytest
+from verifyit.candidate import grade_candidate
 from verifyit.grade import InvalidTask, Status, main
 from verifyit.grade import grade as dispatch
 from verifyit.modes import grade_mcq
-from verifyit.spec import McqSpec
+from verifyit.spec import EmptyOutputPolicy, McqExtraction, McqSpec
 
 
 def _answer(workspace: Path, text: str) -> None:
@@ -236,3 +237,39 @@ def test_invalid_or_overflowing_corpus_observations_cannot_publish_favorable_sta
 def test_invalid_corpus_weights_are_validated_before_missing_observations():
     with pytest.raises(InvalidTask, match="normalization"):
         grade_mcq.summarize_log_likelihoods(None, normalization_lengths=[0])
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_reward", "extracted"),
+    [
+        (r"First A, then \boxed{C}", 1.0, "C"),
+        ("option b.", 0.0, "B"),
+        ("c/", 1.0, "C"),
+        ("", 0.0, ""),
+    ],
+)
+def test_gpqa_evalchemy_takes_last_standalone_choice(tmp_path, response, expected_reward, extracted):
+    spec = McqSpec("C", options=4, extraction=McqExtraction.GPQA_EVALCHEMY, empty_output=EmptyOutputPolicy.GRADE)
+    _answer(tmp_path, response)
+    for result in (grade_candidate(spec, response, {}), dispatch(spec, tmp_path, tmp_path)):
+        assert (result.status, result.reward) == (Status.SCORED, expected_reward)
+        assert result.detail == {"extracted": extracted, "expected": "C"}
+
+
+def test_genomeqa_carries_macro_metric_weight_in_process_and_from_file(tmp_path):
+    spec = McqSpec(
+        "B",
+        options=2,
+        extraction=McqExtraction.GENOMEQA,
+        weighted_metric="genomeqa_macro",
+        weight=5.0,
+        empty_output=EmptyOutputPolicy.GRADE,
+    )
+    _answer(tmp_path, "### Analysis\nAnswer: A\n### Answer\nB")
+    for result in (
+        grade_candidate(spec, "### Analysis\nAnswer: A\n### Answer\nB", {}),
+        dispatch(spec, tmp_path, tmp_path),
+    ):
+        assert result.reward == 1.0
+        assert result.detail["metrics"] == {"accuracy": 1.0, "genomeqa_macro": 1.0, "unanswered": 0.0}
+        assert result.detail["metric_weights"] == {"genomeqa_macro": 5.0}

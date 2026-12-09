@@ -6,13 +6,13 @@
 import json
 
 from fray.local_backend import LocalClient
-from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.importers.evalchemy.long_context import official_tokenizer
 from taskcompendium.importers.longbench_v2 import LONGBENCH_V2_TOKEN_BUDGETS
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import verifyit_spec
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
+from verifyit.spec import EmptyOutputPolicy, McqExtraction, McqSpec
 from zephyr.context import ZephyrContext
 
 from experiments.evaluation.benchmarks.longbench import benchmarks
@@ -44,10 +44,7 @@ def test_publication_compiles_middle_truncated_variants_smallest_first(tmp_path)
     source_root = tmp_path / "source"
     source_root.mkdir()
     (source_root / dataset.recipe.files[0]).write_text(json.dumps(rows))
-    environment = EnvironmentRequirements(
-        command_semantics=CommandSemantics.LINUX_PROCESS, docker_image="fixture@sha256:" + "0" * 64
-    )
-    recipe = source_recipe(dataset.recipe, {}, environment)
+    recipe = source_recipe(dataset.recipe, {}, None)
     protocol = dataset.protocol
     output = tmp_path / "output"
     client = LocalClient()
@@ -78,3 +75,7 @@ def test_publication_compiles_middle_truncated_variants_smallest_first(tmp_path)
     [only] = short_case.item.operation.variants
     assert only.fewshot == 0 and only.context == short_case.task.context
     assert "<text>\nA short context.\n</text>" in short_case.task.context.events[0].content
+    assert short_case.task.grader.placement is None
+    assert verifyit_spec(short_case.task.grader) == McqSpec(
+        "B", options=4, extraction=McqExtraction.LONGBENCH_V2, empty_output=EmptyOutputPolicy.GRADE
+    )

@@ -8,11 +8,13 @@ from functools import cache
 
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
+from verifyit.spec import NonceSimilaritySpec
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import ChatGeneration, EvaluationItem
+from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.scorers.long_context import FINAL_ANSWER_PREFIX, mrcr_bin
 from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
@@ -49,17 +51,13 @@ def read_mrcr(path: StoragePath, _context: ConversionContext):
                 yield decode_mrcr(row)
 
 
-def convert_mrcr(row: RawRow, context: ConversionContext) -> TaskSpec:
+def convert_mrcr(row: RawRow, _context: ConversionContext) -> TaskSpec:
     data = row.data
     messages = json.loads(data["prompt"])
     task = conversation_task(
         row,
         events=(TextMessage(role="user", content=messages[-1]["content"]),),
-        package=source_package(
-            "mrcr",
-            {"expected": data["answer"], "nonce": data["random_string_to_prepend"]},
-            environment=required_grader_environment(context),
-        ),
+        package=verifyit_package(NonceSimilaritySpec(expected=data["answer"], nonce=data["random_string_to_prepend"])),
         evidence=dict(data),
     )
     return task.model_copy(

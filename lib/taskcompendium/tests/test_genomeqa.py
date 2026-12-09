@@ -9,9 +9,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from rigging.filesystem.storage_path import StoragePath
+from verifyit.candidate import grade_candidate
+from verifyit.spec import EmptyOutputPolicy, McqExtraction, McqSpec
 
 from taskcompendium.importers import genomeqa as source
-from taskcompendium.importers.evalchemy.scorers.genomeqa import grade_genomeqa
 from taskcompendium.models import Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
@@ -28,7 +29,15 @@ from taskcompendium.pipeline.models import RawRow
     ],
 )
 def test_final_answer_grading(response, answer):
-    grade = grade_genomeqa("B", "AB", 1, response)
+    spec = McqSpec(
+        "B",
+        options=2,
+        extraction=McqExtraction.GENOMEQA,
+        weighted_metric="genomeqa_macro",
+        weight=1.0,
+        empty_output=EmptyOutputPolicy.GRADE,
+    )
+    grade = grade_candidate(spec, response, {})
     assert grade.detail["metrics"]["accuracy"] == (answer == "B")
     assert grade.detail["metrics"]["unanswered"] == (answer == "")
     assert grade.detail["genomeqa_parsing"]["answer"] == answer
