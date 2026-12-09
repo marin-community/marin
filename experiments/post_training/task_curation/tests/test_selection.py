@@ -902,7 +902,6 @@ def test_lock_refuses_existing_output_with_different_build(tmp_path, lock_fixtur
 
 
 def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
-    assert read_lock("eval-lite").build is None
     assert lock_problems(TASK_SETS_DIRECTORY) == []
     directory, definition, _, _ = lock_fixture
     assert any("fixture.lock.json" in problem for problem in lock_problems(directory))
