@@ -22,7 +22,6 @@ from experiments.tool_conversion.kernel import kernel_command
 HEADER = re.compile(r"<\|start_header_id\|>(system|user|assistant|tool|ipython)<\|end_header_id\|>")
 CALL = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
 THOUGHT = re.compile(r"<\|start_think\|>(.*?)<\|end_think\|>", re.DOTALL)
-# A declaration block sits on its own lines; the template sentence "within <tools> </tools> tags" is prose.
 TOOLS_BLOCK = re.compile(r"^<tools>\n(.*?)\n</tools>$", re.DOTALL | re.MULTILINE)
 RESULT = re.compile(r'(\s*<tool_response(?: name="([^"]+)")?>)(.*)(</tool_response>\s*)', re.DOTALL)
 KERNEL_ARGUMENTS = {
