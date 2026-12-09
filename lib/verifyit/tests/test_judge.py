@@ -875,6 +875,23 @@ def test_environment_extra_body_reaches_the_judge_request(tmp_path, fake_judge, 
 
 
 @pytest.mark.parametrize(
+    "bad_extra_body",
+    [
+        {"model": "override"},
+        {"provider": {"only": ["together"], "order": ["together"]}},
+        {"provider": {"only": []}},
+        {"provider": {"allow_fallbacks": "false"}},
+    ],
+)
+def test_unrecognized_or_malformed_extra_body_is_rejected(bad_extra_body, monkeypatch):
+    with pytest.raises(ValueError):
+        grade_judge.JudgeConnection("http://127.0.0.1:1/v1", "test-key", extra_body=bad_extra_body)
+    monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(bad_extra_body))
+    with pytest.raises(InvalidTask):
+        grade_judge.env_extra_body()
+
+
+@pytest.mark.parametrize(
     "statuses,retry_after,budget,expected_status,expected_requests",
     [
         ([400], None, 10, Status.INFRA_ERROR, 1),

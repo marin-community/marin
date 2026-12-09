@@ -66,6 +66,7 @@ from verifyit.spec import (
     JudgeRuntimeSource,
     JudgeSpec,
     Spec,
+    validate_judge_extra_body,
 )
 
 BASE_URL_ENV = "VERIFYIT_JUDGE_BASE_URL"
@@ -147,13 +148,17 @@ class JudgeConnection:
     transport: Any = field(default=None, kw_only=True, repr=False, compare=False)
     """Optional in-process HTTP transport; runtime-only, like the endpoint credentials."""
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "extra_body", validate_judge_extra_body(self.extra_body))
+
 
 def env_extra_body() -> dict[str, Any]:
     """The judge request-body fields that ``VERIFYIT_JUDGE_EXTRA_BODY`` names, or none."""
-    extra_body = json.loads(os.environ.get(EXTRA_BODY_ENV) or "{}")
-    if not isinstance(extra_body, dict):
-        raise InvalidTask(f"{EXTRA_BODY_ENV} must be a JSON object")
-    return extra_body
+    try:
+        extra_body = json.loads(os.environ.get(EXTRA_BODY_ENV) or "{}")
+        return validate_judge_extra_body(extra_body)
+    except ValueError as error:
+        raise InvalidTask(f"{EXTRA_BODY_ENV}: {error}") from error
 
 
 @dataclass(frozen=True)
