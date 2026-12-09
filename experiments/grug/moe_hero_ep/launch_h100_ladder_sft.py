@@ -164,6 +164,8 @@ def build_h100_ladder_sft_run(
     contamination: SftContamination | None = None,
     steps: int | None = None,
     data_seed: int | None = None,
+    lr_multiplier: float = 1.0,
+    wandb_project: str = SFT_WANDB_PROJECT,
 ) -> ArtifactStep[HeroThroughputResult]:
     """SFT ``size`` from ``initialize_from``, its 65K phase's final checkpoint.
 
@@ -200,7 +202,10 @@ def build_h100_ladder_sft_run(
         hidden_dim=model.hidden_dim,
         seq_len=SEQ_LEN,
     )
-    sft_lr = SFT_LR_RATIO * pretrain_optimizer.learning_rate
+    if lr_multiplier <= 0:
+        raise ValueError(f"lr_multiplier must be positive, got {lr_multiplier}")
+    # LR sweeps scale Mochi's recipe rate (1% of the rung's peak Muon rate) for Muon and Adam together.
+    sft_lr = lr_multiplier * SFT_LR_RATIO * pretrain_optimizer.learning_rate
     optimizer = dataclasses.replace(
         pretrain_optimizer,
         use_syrk=True,
@@ -262,7 +267,7 @@ def build_h100_ladder_sft_run(
             tracker=WandbConfig(
                 save_code=False,
                 entity="marin-community",
-                project=SFT_WANDB_PROJECT,
+                project=wandb_project,
                 tags=["grug", "moe", "sft", "scaling-ladder", "h100", f"shape-{size}", "full-ab-2026.09.29"],
                 group="h100-ladder-sft",
                 name=run_id,
@@ -390,6 +395,14 @@ def build_h100_ladder_sft_run(
 @click.option("--leak-tokens", type=click.IntRange(min=1), default=None, help="Tokens in --leak-url, with EOS.")
 @click.option("--steps", type=click.IntRange(min=1), default=None, help="Override the SFT's update count.")
 @click.option("--data-seed", type=int, default=None, help="Seed for data order and draws.")
+@click.option(
+    "--lr-multiplier",
+    type=click.FloatRange(min=0, min_open=True),
+    default=1.0,
+    show_default=True,
+    help="Scale the recipe learning rate (Muon and Adam) for LR sweeps.",
+)
+@click.option("--wandb-project", default=SFT_WANDB_PROJECT, show_default=True, help="W&B project for the run.")
 @build_options
 def main(
     run_id: str,
@@ -402,6 +415,8 @@ def main(
     leak_tokens: int | None,
     steps: int | None,
     data_seed: int | None,
+    lr_multiplier: float,
+    wandb_project: str,
 ) -> ArtifactStep[HeroThroughputResult]:
     contamination = None
     if number_corruption is not None or leak_url is not None:
@@ -415,6 +430,8 @@ def main(
         contamination=contamination,
         steps=steps,
         data_seed=data_seed,
+        lr_multiplier=lr_multiplier,
+        wandb_project=wandb_project,
     )
 
 
