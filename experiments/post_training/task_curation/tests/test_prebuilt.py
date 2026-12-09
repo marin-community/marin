@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 import pyarrow as pa
@@ -221,7 +222,7 @@ allow_internet = true
 workdir = "/testbed"
 
 [environment.setup]
-command = "set -euo pipefail; test -f /setup_files/input.zlib"
+command = 'set -euo pipefail; [[ -o posix ]] && exit 1; touch setup-ran'
 timeout_sec = 3600.0
 """
     ),
@@ -279,3 +280,6 @@ def test_a_sealed_swe_rebench_package_is_admitted_with_its_own_grader_and_size(t
         assert [resource.path for resource in task.resources.worker] == ["setup_files/input.zlib"]
         assert [resource.path for resource in task.resources.oracle] == ["solution/solve.sh"]
         assert task.tags == ("harbor", "swe-rebench")
+    # Harbor runs the setup through Bash; the runtime runs each setup script with `sh -c`.
+    subprocess.run(["sh", "-c", tasks[0].environment_requirements.setup_commands[-1]], cwd=tmp_path, check=True)
+    assert (tmp_path / "setup-ran").exists()

@@ -16,6 +16,7 @@ package's setup files go to the agent's machine and ``tests/test.sh`` grades on 
 # ingest_stages/configs/swe-rebench-sealed-receipt-binding.json.
 
 import json
+import shlex
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -23,7 +24,7 @@ from typing import Any
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
 from taskcompendium.importers.harbor.config import parse_task_config
-from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
+from taskcompendium.importers.harbor.package import JobSettings, PackageTests, harbor_shell, lower_package
 from taskcompendium.models import NoGrader, TaskSpec
 from taskcompendium.runtime.resources import resource_bytes
 
@@ -56,28 +57,38 @@ def sealed_task(row: dict[str, Any]) -> tuple[TaskSpec, None]:
     payload.pop("integrity_contract")
     wrapper = TaskSpec.model_validate(payload)
     if not isinstance(wrapper.grader, NoGrader):
-        raise ValueError(f"A sealed row wraps an ungraded Harbor package: {wrapper.id}")
+        raise ValueError(f"A sealed row already has a grader: {wrapper.id}")
+    resources = wrapper.resources
+    if resources.worker or resources.all or any(not file.path.startswith("solution/") for file in resources.oracle):
+        raise ValueError(f"A sealed row has files outside its Harbor package: {wrapper.id}")
     with TemporaryDirectory(prefix="swe-rebench-package-") as directory:
         package = Path(directory)
-        for resource in (*wrapper.resources.verifier, *wrapper.resources.oracle):
+        for resource in (*resources.verifier, *resources.oracle):
             path = package / resource.path
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(resource_bytes(resource))
             if resource.mode is not None:
                 path.chmod(int(resource.mode, 8))
         setup = parse_task_config(package).environment.setup
+        if setup is None:
+            raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
         task = lower_package(
             package,
             task_id=wrapper.id,
             source=wrapper.source,
             rule=PackageTests(),
             image_digests={},
-            job=JobSettings(setup_timeout=setup.timeout_sec if setup is not None else None),
+            job=JobSettings(setup_timeout=setup.timeout_sec),
         ).task
     environment = task.environment_requirements
     if any(getattr(environment, size) != requirements[size] for size in MACHINE_SIZES):
         raise ValueError(f"The package's machine size differs from the sealed row's: {wrapper.id}")
-    return task.model_copy(update={"tags": wrapper.tags, "labels": wrapper.labels}), None
+    # Harbor runs the setup command through Bash, and every sealed setup starts with `set -euo pipefail`; the
+    # runtime runs each setup script with `sh -c`.
+    *created, command = environment.setup_commands
+    environment = environment.model_copy(update={"setup_commands": (*created, shlex.join(harbor_shell(command)))})
+    update = {"environment_requirements": environment, "tags": wrapper.tags, "labels": wrapper.labels}
+    return task.model_copy(update=update), None
 
 
 def import_sealed_release(
