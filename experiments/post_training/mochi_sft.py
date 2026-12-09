@@ -25,8 +25,7 @@ from experiments.sft.launcher import SFTPreset
 # The v2 run's transport: the most capacity that fit in HBM, without shadowing.
 V2_CAPACITY_FACTOR = 1.625
 
-# The canonical Mochi SFT recipe. It keeps the eleven-rack `hero-sft-fullab-step393k-v2` setup and replays
-# 10% pretraining data instead of 20.35%. Whole mixture blocks put the plan at 11.06% replay over 6188 updates.
+# Whole mixture blocks put the 10% replay at 11.06% over 6188 updates.
 MOCHI_SFT = MochiSFT(
     run_id="mochi-sft",
     initialize_from=(
@@ -46,6 +45,7 @@ MOCHI_SFT = MochiSFT(
         Path(launch_hero_sft.__file__).with_name("hero_sft_expert_placement_step393491.json").read_text()
     ),
     version="2026.12.08",
+    # Not trained yet, so the export records the submitting commit. Pin it to that commit once the run trains.
     source_revision=None,
     export_resources=ResourceConfig.with_cpu(cpu=64, ram="256g", disk="512g", regions=(ANY_REGION,)),
     # The pinned Hub tokenizer, config, and chat template match the training copy at S3 version 2026.09.18 by SHA-256.
