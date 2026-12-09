@@ -6,7 +6,7 @@
 import asyncio
 
 from shellbox.context import ShellboxContext
-from shellbox.machine import MachineSpec
+from shellbox.machine import Machine, MachineSpec
 from verifyit.modes.grade_judge import JudgeConnection
 
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
@@ -55,6 +55,7 @@ async def sandbox_grade(
     machines: ShellboxContext,
     request: MachineSpec,
     *,
+    task_machine: Machine | None = None,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
 ) -> GradeResult:
@@ -62,10 +63,16 @@ async def sandbox_grade(
     try:
         if attempt is None:
             return await grade_empty_in_sandbox(
-                task, machines, request, timeout=timeout, judge_connection=judge_connection
+                task, machines, request, task_machine=task_machine, timeout=timeout, judge_connection=judge_connection
             )
         return await grade_in_sandbox(
-            task, attempt, machines, request, timeout=timeout, judge_connection=judge_connection
+            task,
+            attempt,
+            machines,
+            request,
+            task_machine=task_machine,
+            timeout=timeout,
+            judge_connection=judge_connection,
         )
     except (RuntimeError, OSError) as error:
         return GradeResult(Outcome.INFRA_ERROR, None, str(error))

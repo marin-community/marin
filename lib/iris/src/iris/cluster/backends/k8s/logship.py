@@ -329,11 +329,16 @@ def _resolve_log_service(endpoint_client: EndpointServiceClientSync, server_url:
     return resp.endpoints[0].address
 
 
-def _connect_log_client(controller_address: str) -> LogClient:
-    """Build a finelog write client that resolves the log server via the controller.
+def _connect_log_client(controller_address: str | None, *, log_server_url: str | None = None) -> LogClient:
+    """Build a finelog write client.
 
-    Unauthenticated — the finelog log service performs no auth.
+    Connects directly when ``log_server_url`` is configured (in-cluster spoke
+    finelog); otherwise resolves ``/system/log-server`` through the controller.
     """
+    if log_server_url:
+        return LogClient.connect(log_server_url)
+    if not controller_address:
+        raise ValueError("logship requires IRIS_LOG_SERVER_URL or IRIS_CONTROLLER_ADDRESS")
     endpoint_client = EndpointServiceClientSync(
         address=controller_address,
         timeout_ms=10_000,
@@ -347,12 +352,13 @@ def _connect_log_client(controller_address: str) -> LogClient:
 def _ship(stop: threading.Event) -> None:
     """Connect to the log server and ship the task container's logs until stopped."""
     task_id = os.environ["IRIS_TASK_ID"]
-    controller_address = os.environ["IRIS_CONTROLLER_ADDRESS"]
+    log_server_url = os.environ.get("IRIS_LOG_SERVER_URL")
+    controller_address = os.environ.get("IRIS_CONTROLLER_ADDRESS")
     namespace = os.environ["IRIS_POD_NAMESPACE"]
     pod_name = os.environ["IRIS_POD_NAME"]
 
     key, attempt_id = log_key_and_attempt(task_id)
-    client = _connect_log_client(controller_address)
+    client = _connect_log_client(controller_address, log_server_url=log_server_url)
     shipper = LogShipper(client, _log_dir_glob(namespace, pod_name), key, attempt_id, stop)
 
     logger.info("logship: shipping logs for %s (attempt %d) from %s", key, attempt_id, pod_name)

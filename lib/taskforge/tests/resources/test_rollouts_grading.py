@@ -3,21 +3,25 @@
 
 import json
 from functools import partial
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 import pytest
+from lib.taskforge.tests.resources.iris_fakes import LocalController, local_iris_machine
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine, twelve
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
     GradedRollout,
+    ModelRequest,
+    ModelTurn,
     Rollout,
     RolloutInterrupted,
     RolloutOperation,
     TraceMode,
 )
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits, rollout_spec
+from shellbox.backends.iris.machine import IrisMachine, IrisMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
@@ -25,6 +29,7 @@ from shellbox.machine import (
     ExitReason,
     MachineCancelled,
     MachineOutputLimitExceeded,
+    MachineSpec,
     MachineTerminated,
     MachineUnavailable,
     Result,
@@ -52,7 +57,7 @@ from taskforge.effects.issues import EnvironmentSetupFailed, OutputBudgetExhaust
 from taskforge.effects.log import EventLog
 from taskforge.harness.protocol import ToolResult as ToolReply
 from taskforge.harness.tools.grade import GradeTool
-from taskforge.lowering import LoweringSettings, requirements, rollout_engine
+from taskforge.lowering import TOOL_HARNESS, LoweringSettings, requirements, rollout_engine
 from taskforge.model.controls import Candidate
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
 from taskforge.resources.grading import GradeCandidate, GradingResource, candidate_turns, grade
@@ -267,3 +272,85 @@ print(int(staged.exists() and staged.read_text() == 'print(12)' and not Path('/w
         assert "pass a path relative to /workspace" in result.content
     else:
         assert json.loads(result.content)["reward"] == 1
+
+
+async def test_solver_rollout_continues_after_iris_command_timeout(tmp_path: Path) -> None:
+    image = f"fixture@sha256:{'0' * 64}"
+
+    class LocalIrisFactory(IrisMachineFactory):
+        async def create(self, spec: MachineSpec) -> IrisMachine:
+            del spec
+            return local_iris_machine(tmp_path, LocalController())
+
+    requests: list[ModelRequest] = []
+    replies = [
+        ModelTurn(
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call-timeout",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": json.dumps({"command": "printf partial; sleep 30"})},
+                    }
+                ],
+            },
+            (),
+            (),
+            None,
+            "tool_calls",
+        ),
+        ModelTurn(
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call-after",
+                        "type": "function",
+                        "function": {"name": "shell", "arguments": json.dumps({"command": "printf 12"})},
+                    }
+                ],
+            },
+            (),
+            (),
+            None,
+            "tool_calls",
+        ),
+        ModelTurn({"role": "assistant", "content": "12"}, (), (), None, "stop"),
+    ]
+
+    async def model(request: ModelRequest) -> ModelTurn:
+        requests.append(request)
+        return replies[len(requests) - 1]
+
+    task = arithmetic_task(
+        environment_requirements=requirements(image=image, workdir=str(tmp_path)),
+    )
+    spec = rollout_spec(
+        task,
+        harness=TOOL_HARNESS,
+        machine=machine_runtime(),
+        tool_turn_timeout=5,
+        trace=TraceMode.MESSAGES,
+    )
+    engine = rollout_engine(
+        ShellboxContext((LocalIrisFactory(controller_url="http://controller"),)), command_timeout=0.15
+    )
+    record = await engine.run_task(spec, model)
+
+    assert record.rollout.failure is None
+    assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
+    first_observation = json.loads(requests[1].messages[-1]["content"])
+    second_observation = json.loads(requests[2].messages[-1]["content"])
+    assert (first_observation["exit_code"], first_observation["reason"], first_observation["stdout"]) == (
+        None,
+        "timed_out",
+        "partial",
+    )
+    assert (second_observation["exit_code"], second_observation["reason"], second_observation["stdout"]) == (
+        0,
+        "exited",
+        "12",
+    )

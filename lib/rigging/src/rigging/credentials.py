@@ -27,13 +27,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from rigging.auth import (
+    CF_ACCESS_TOKEN_HEADER,
     MARIN_DESKTOP_OAUTH_CLIENT,
     BearerTokenInjector,
+    CfAccessServiceTokenInjector,
+    CfAccessTokenInjector,
+    CfAccessTokenProvider,
     IapRefreshTokenProvider,
     IapServiceAccountTokenProvider,
     OAuthClient,
     StaticTokenProvider,
     TokenProvider,
+    cf_access_service_token_credentials,
 )
 from rigging.cluster_manifest import AuthProvider, ClusterAuth
 from rigging.credential_store import load_credentials
@@ -43,17 +48,19 @@ MARIN_CLUSTER_TOKEN_ENV = "MARIN_CLUSTER_TOKEN"
 
 @dataclass(frozen=True)
 class ClientCredentials:
-    """Bearer material for outgoing RPCs to a Marin service.
+    """Auth material for outgoing RPCs to a Marin service.
 
-    Bundles the app-auth provider (attached on ``Authorization``) and, for an
-    IAP-fronted cluster, the IAP edge provider (``Proxy-Authorization``). Passing
-    both as one value keeps a call site from attaching one and forgetting the
-    other — the failure where a command works on a tunneled cluster but is
-    rejected by IAP because it never sent the edge token.
+    Bundles the app-auth provider (attached on ``Authorization``) and the edge
+    auth material: IAP (``Proxy-Authorization``) or Cloudflare Access (service
+    token headers ``cf-access-client-id`` / ``cf-access-client-secret`` or user
+    edge token ``cf-access-token``). Passing all as one value keeps a
+    call site from attaching one and forgetting the edge credential.
     """
 
     token_provider: TokenProvider | None = None
     iap_provider: TokenProvider | None = None
+    cf_access_provider: TokenProvider | None = None
+    cf_access_service_token: tuple[str, str] | None = None
 
     def _bearers(self) -> tuple[tuple[str, TokenProvider], ...]:
         """The (header, provider) pairs to attach, skipping absent providers.
@@ -67,14 +74,28 @@ class ClientCredentials:
 
     def interceptors(self) -> tuple:
         """The client-side interceptor chain for these credentials."""
-        return tuple(BearerTokenInjector(provider, header) for header, provider in self._bearers())
+        chain: list[object] = [BearerTokenInjector(provider, header) for header, provider in self._bearers()]
+        if self.cf_access_service_token is not None:
+            client_id, client_secret = self.cf_access_service_token
+            chain.append(CfAccessServiceTokenInjector(client_id, client_secret))
+        if self.cf_access_provider is not None:
+            chain.append(CfAccessTokenInjector(self.cf_access_provider))
+        return tuple(chain)
 
     def headers(self) -> dict[str, str]:
-        """The same bearer headers :meth:`interceptors` attaches, for plain-HTTP callers.
+        """The same auth headers :meth:`interceptors` attaches, for plain-HTTP callers.
 
-        Mints on every call, so do not cache the result across requests.
+        Resolves active providers on every call, so do not cache the result across requests.
         """
-        return {header: f"Bearer {token}" for header, provider in self._bearers() if (token := provider.get_token())}
+        result = {header: f"Bearer {token}" for header, provider in self._bearers() if (token := provider.get_token())}
+        if self.cf_access_service_token is not None:
+            client_id, client_secret = self.cf_access_service_token
+            result.update(CfAccessServiceTokenInjector(client_id, client_secret).headers())
+        if self.cf_access_provider is not None:
+            cf_token = self.cf_access_provider.get_token()
+            if cf_token:
+                result[CF_ACCESS_TOKEN_HEADER] = cf_token
+        return result
 
 
 def _login_hint(cluster: str) -> str:
@@ -155,12 +176,26 @@ def credentials_for(
 ) -> ClientCredentials:
     """Assemble the :class:`ClientCredentials` for ``cluster`` from the standard sources.
 
-    ``auth`` is the cluster's resolved auth shape (provider + IAP params). The IAP
-    edge provider is the sole per-request auth (``Proxy-Authorization``); the
-    ``Authorization`` bearer is empty unless ``$MARIN_CLUSTER_TOKEN`` injects one.
+    ``auth`` is the cluster's resolved auth shape (provider + IAP / CF Access
+    params). Edge auth rides on ``Proxy-Authorization`` (IAP) or Cloudflare
+    Access headers; the ``Authorization`` bearer is empty unless
+    ``$MARIN_CLUSTER_TOKEN`` injects one.
     """
     override = os.environ.get(token_env)
+    cf_access_provider: TokenProvider | None = None
+    cf_access_service_token: tuple[str, str] | None = None
+    if auth.provider is AuthProvider.CF_ACCESS and auth.cf_access is not None:
+        service_token = cf_access_service_token_credentials()
+        if service_token is not None:
+            cf_access_service_token = service_token
+        elif auth.cf_access.url:
+            cf_access_provider = CfAccessTokenProvider(
+                auth.cf_access.url,
+                login_hint=f"run `cloudflared access login {auth.cf_access.url}`",
+            )
     return ClientCredentials(
         token_provider=StaticTokenProvider(override) if override else None,
         iap_provider=_edge_provider(cluster, auth),
+        cf_access_provider=cf_access_provider,
+        cf_access_service_token=cf_access_service_token,
     )

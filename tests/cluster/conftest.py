@@ -38,7 +38,7 @@ from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import JobName
 from iris.resources.state import TaskState
 from iris.test_util import wait_for_condition
-from rigging.auth import IapCredentialsUnavailable
+from rigging.auth import CfAccessLoginRequired, IapCredentialsUnavailable
 from rigging.filesystem.cluster_config import load_cluster_config, use_data_config
 from rigging.timing import Duration
 
@@ -55,9 +55,9 @@ except ImportError:
 # With kubernetes installed a missing kubeconfig raises ConfigException; without it, reaching a
 # kube-fronted cluster raises ModuleNotFoundError instead, which is equally "unreachable" -> skip.
 _MISSING_CREDENTIAL_ERRORS: tuple[type[BaseException], ...] = (
-    (IapCredentialsUnavailable, _KubeConfigException)
+    (IapCredentialsUnavailable, CfAccessLoginRequired, _KubeConfigException)
     if _KubeConfigException is not None
-    else (IapCredentialsUnavailable, ModuleNotFoundError)
+    else (IapCredentialsUnavailable, CfAccessLoginRequired, ModuleNotFoundError)
 )
 
 # tests/cluster/conftest.py -> repo root is two parents up.
@@ -94,10 +94,15 @@ def open_cluster_client(cluster_name: str) -> Iterator[IrisClient]:
     with contextlib.ExitStack() as stack:
         try:
             endpoint = stack.enter_context(connect_controller(cluster_name=cluster_name))
-            # Mint the IAP edge token now so a credential-less environment skips here rather than
-            # erroring at submit time. No-op for kube-fronted clusters, which carry no IAP provider.
+            # Mint the edge token now so a credential-less environment skips here rather than
+            # erroring at submit time. No-op for kube-fronted clusters or CF Access service tokens.
             if endpoint.credentials.iap_provider is not None:
                 endpoint.credentials.iap_provider.get_token()
+            elif (
+                endpoint.credentials.cf_access_service_token is None
+                and endpoint.credentials.cf_access_provider is not None
+            ):
+                endpoint.credentials.cf_access_provider.get_token()
         except _MISSING_CREDENTIAL_ERRORS as exc:
             pytest.skip(f"Marin cluster {cluster_name!r} unavailable (no credentials): {exc}")
         client = stack.enter_context(

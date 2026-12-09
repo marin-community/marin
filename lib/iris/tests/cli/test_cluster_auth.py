@@ -17,6 +17,8 @@ import httpx
 import pytest
 from click.testing import CliRunner
 from iris.cli import cluster as cluster_cli
+from iris.cli.connect import connect_controller
+from iris.cli.main import iris as iris_cli
 from iris.cluster.config import (
     AuthConfig,
     IapAuthConfig,
@@ -24,7 +26,12 @@ from iris.cluster.config import (
     UserBudgetTier,
 )
 from iris.rpc import job_pb2
-from rigging.auth import StaticTokenProvider
+from rigging.auth import (
+    CF_ACCESS_CLIENT_ID_ENV,
+    CF_ACCESS_CLIENT_SECRET_ENV,
+    CfAccessTokenProvider,
+    StaticTokenProvider,
+)
 from rigging.credentials import ClientCredentials
 from rigging.timing import Duration, ExponentialBackoff
 
@@ -256,3 +263,31 @@ def test_dashboard_proxy_sends_context_credentials_to_upstream(
 
     assert result.exit_code == 0
     assert proxy_authorizations == ["Bearer iap-token"]
+
+
+def test_cf_access_cli_connect_and_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(CF_ACCESS_CLIENT_ID_ENV, raising=False)
+    monkeypatch.delenv(CF_ACCESS_CLIENT_SECRET_ENV, raising=False)
+    cfg_path = tmp_path / "hub.yaml"
+    cfg_path.write_text(
+        "name: hub\n"
+        "auth:\n"
+        "  cf_access:\n"
+        "    url: https://iris-hub.oa.dev\n"
+        "    team_domain: openathena.cloudflareaccess.com\n"
+        "    audience: aud-123\n"
+    )
+    with connect_controller(config_file=cfg_path) as endpoint:
+        assert endpoint.url == "https://iris-hub.oa.dev"
+        assert isinstance(endpoint.credentials.cf_access_provider, CfAccessTokenProvider)
+
+    invoked: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        invoked.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr("rigging.auth.subprocess.run", fake_run)
+    result = CliRunner().invoke(iris_cli, ["--config", str(cfg_path), "login"])
+    assert result.exit_code == 0, result.output
+    assert invoked == [["cloudflared", "access", "login", "https://iris-hub.oa.dev"]]

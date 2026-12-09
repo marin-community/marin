@@ -3,7 +3,6 @@
 
 import errno
 import os
-import shutil
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path, PurePosixPath
@@ -317,13 +316,17 @@ async def test_read_ranges_flow_through_executor(create_env: Callable[[], Awaita
     assert await read_file(ReadFile(OUTPUT, limit=0), env, notify=Notes()) == b""
 
 
-async def test_iris_command_timeout_stops_the_command_and_keeps_its_output(tmp_path: Path) -> None:
-    if shutil.which("timeout") is None:
-        pytest.skip("this host has no timeout command")
+async def test_iris_env_timeout_reports_124_with_partial_output_and_stays_usable(tmp_path: Path) -> None:
     env = _iris_env(tmp_path, LocalController())
-    result = await env.run("printf started; sleep 2; touch finished", timeout=0.25)
-    assert (result.exit_code, result.stdout) == (124, "started")
-    assert not (tmp_path / "finished").exists()
+    try:
+        timed_out = await env.run("printf partial; sleep 30", timeout=0.15)
+        assert (timed_out.exit_code, timed_out.stdout) == (124, "partial")
+        killed = await env.run("kill -9 $$", timeout=5)
+        assert killed.exit_code == 137
+        follow_up = await env.run("printf ready", timeout=5)
+        assert (follow_up.exit_code, follow_up.stdout) == (0, "ready")
+    finally:
+        await env.close()
 
 
 @pytest.mark.parametrize("code", [errno.ENOTDIR, errno.EACCES, errno.ENOENT, errno.ELOOP])
