@@ -66,6 +66,7 @@ from verifyit.json_objects import unique_object
 from zephyr.writers import write_parquet_file
 
 from experiments.post_training.task_curation.curation_catalog import MANIFEST_FILENAME
+from experiments.post_training.task_curation.lowered_envelope import LoweredSpec
 
 SELECTION_PREFIX = "rl-data/task-selection"
 SELECTION_INPUT_PREFIX = "rl-data/selection-inputs"
@@ -401,8 +402,9 @@ def select_heldout(full: tuple[TaskSpec, ...], recipe: SelectionRecipe) -> Heldo
 
 
 def _parse_task_spec(raw: str, column: str) -> TaskSpec:
-    document = json.loads(raw, object_pairs_hook=unique_object)
-    return TaskSpec.model_validate(document["task"] if column == LOWERED_TASK_SPEC_COLUMN else document)
+    if column != LOWERED_TASK_SPEC_COLUMN:
+        return TaskSpec.model_validate_json(raw)
+    return LoweredSpec.from_document(json.loads(raw, object_pairs_hook=unique_object)).task
 
 
 def _panel_source_tasks(

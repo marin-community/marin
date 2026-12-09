@@ -181,10 +181,10 @@ The caller selects a Shellbox factory; shared runtime preparation checks that it
 can satisfy the requirements and binds the image or lock-backed dependencies.
 Agent and grader requirements remain separate. Conversation-only tasks need no
 command semantics, and missing packaging never implies simulation.
-`required_backend` pins both machines' factories: a declared backend refuses any
-factory that cannot serve it, and SkyRL replaces the default machine templates
-with `task_machine_by_backend[backend]` for the machine whose declaration names
-the backend.
+`required_backend` pins the machine whose environment declares it: SkyRL replaces
+that machine's default template with `task_machine_by_backend[backend]`, and the
+machine refuses any factory of another backend. A declaration on one machine
+leaves the other machine's template and factory choice unchanged.
 
 | Field | Meaning |
 | --- | --- |

@@ -60,7 +60,7 @@ from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, AssistantPrefixHarness
 from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
-from marinskyrl.runtime_options import shellbox_configs
+from marinskyrl.runtime_options import RemoteJudgeSettings, shellbox_configs
 from skyrl_train.config.utils import generation_context_limit
 from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_harnesses
 from skyrl_gym.task_records import fold_grades, skipped_grade
@@ -374,16 +374,6 @@ def _reject_unconfirmed_cleanup(result: TrainingRollout) -> TrainingRollout:
         retry_disposition=RetryDisposition.PERMANENT,
     )
     return replace(result, grade=grade, failure=failure)
-
-
-@dataclass(frozen=True)
-class RemoteJudgeSettings:
-    base_url: str
-    api_key_env: str
-
-    def connection(self) -> JudgeConnection:
-        """Resolve the judge credential on the rollout worker, outside task data."""
-        return JudgeConnection(self.base_url, os.environ[self.api_key_env])
 
 
 def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:
@@ -809,7 +799,10 @@ class TaskRolloutWorkerSpec:
     def build(self, tokenizer, shard: WorkerShard) -> TaskRolloutWorker:
         task_sessions = self.config.environment.task_sessions
         judge_config = task_sessions.get("remote_judge")
-        judge = None if judge_config is None else RemoteJudgeSettings(**dict(judge_config)).connection()
+        judge = None
+        if judge_config is not None:
+            settings = RemoteJudgeSettings(**dict(judge_config))
+            judge = JudgeConnection(settings.base_url, os.environ[settings.api_key_env])
         runner_config = self.config.generator
         if bool(runner_config.get("loop_judge", {}).get("enabled", False)) and judge is None:
             raise ValueError(
