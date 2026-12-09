@@ -95,10 +95,8 @@ uv run python -m experiments.post_training.mochi_rl \
 
 Use `--init NAME@VERSION`
 to start from another published model or select an SFT preset with `--sft`.
-`train-long-agentic-3rack` exports to a durable output root and saves native
-checkpoints in scratch every ten updates. `train-long` writes artifacts under
-the cluster's `tmp/ttl=3d/` prefix by default. Set `MARIN_PREFIX` to use a durable
-prefix with that preset.
+See the [Mochi preset reference](../recipes/rl-experiments.md#long-loop) for
+output and checkpoint defaults.
 
 ```bash
 uv run python -m experiments.post_training.mochi_rl \

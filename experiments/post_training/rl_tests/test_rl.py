@@ -485,7 +485,7 @@ def test_mochi_three_rack_launch_configures_evaluation_without_model_exports(sel
 
 def test_mochi_three_rack_control_plans_balanced_rack_slices(selection, tmp_path):
     preset = MOCHI.by_name["train-long-agentic-3rack"]
-    tasks = recipe.selection_artifact("mochi-combined-105-115@2026.12.07.3")
+    tasks = recipe.selection_artifact(preset.tasks)
     root = Path(tasks.path())
     families = dict.fromkeys(("calibforge", "goedel", "math_tir", "polaris", "reasoning_gym", "swe_rebench"), 80)
     summary = selection_summary(0)
