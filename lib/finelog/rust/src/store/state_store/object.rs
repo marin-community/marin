@@ -1861,17 +1861,10 @@ mod tests {
             .unwrap();
         let states = ObjectTableStateStore::new(Arc::new(remote.clone()));
         let fence = WriterFence::new(1);
-        // A version-0 import lists flat archive keys outside the table root.
         let archive_key = "seg_L1_0000000000000000001.parquet";
         let archive_file = remote_dir.join(TABLE).join(archive_key);
         std::fs::create_dir_all(archive_file.parent().unwrap()).unwrap();
         std::fs::write(&archive_file, b"archived").unwrap();
-        let mut archived = segment(1);
-        archived.source = buffa::MessageField::some(ObjectRef {
-            object_id: Some(archive_key.to_string()),
-            byte_size: Some(100),
-            ..Default::default()
-        });
         let released = segment(2);
         let table_key = released
             .source
@@ -1886,19 +1879,25 @@ mod tests {
             .await
             .unwrap();
         let first = states
-            .commit(
-                TABLE,
-                fence,
-                None,
-                state_with_segments(1, vec![archived, released]),
-            )
+            .commit(TABLE, fence, None, state_with_segments(1, vec![released]))
             .await
             .unwrap();
         states
             .commit(TABLE, fence, Some(&first), state_with_segments(2, vec![]))
             .await
             .unwrap();
-        let published = states.load(TABLE).await.unwrap().unwrap();
+        // A state published before retirement stopped releasing archive keys
+        // still holds them.
+        let mut published = states.load(TABLE).await.unwrap().unwrap();
+        published.pending_releases.push(ReleasedObject {
+            object: buffa::MessageField::some(ObjectRef {
+                object_id: Some(archive_key.to_string()),
+                byte_size: Some(100),
+                ..Default::default()
+            }),
+            delete_after_ms: Some(0),
+            ..Default::default()
+        });
 
         let collected = states
             .gc_selected(

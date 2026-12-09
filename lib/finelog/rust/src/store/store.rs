@@ -4108,8 +4108,7 @@ mod tests {
     /// the archive-only ones included, and deletes no file: the archived objects
     /// stay in the bucket where `finelog gcs-query` finds them by listing, just
     /// as the uploaded copies of the retired local segments do. Retirement
-    /// releases the archive keys that the published catalog listed, and
-    /// collection prunes them without deleting the files.
+    /// releases no archive key, so collection never deletes an archive file.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retiring_a_version_zero_import_keeps_the_archive() {
         let table = archived_legacy_table("import_retires_archive", &["archived", "live"]).await;
@@ -4158,12 +4157,12 @@ mod tests {
         ));
         let published = state_store.load("iris.worker").await.unwrap().unwrap();
         assert!(
-            published
+            !published
                 .pending_releases
                 .iter()
                 .filter_map(|released| released.object.as_option()?.object_id.clone())
                 .any(|object_id| !crate::store::object_store::ObjectId::is_table_key(&object_id)),
-            "retirement released no archive key"
+            "retirement releases no archive key"
         );
         store
             .tables
