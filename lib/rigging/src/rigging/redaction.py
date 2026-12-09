@@ -127,7 +127,7 @@ SAFE_KEY_RE = re.compile(
 
 
 def contains_classic_github_pat(name: str, value: str) -> bool:
-    """Recognize legacy unprefixed PATs only in GitHub credential fields."""
+    """Recognize prefixed classic PATs in any value and legacy hex PATs in GitHub credential fields."""
     if name.upper() in _GITHUB_CREDENTIAL_NAMES and re.fullmatch(r"[a-fA-F0-9]{40}", value.strip()):
         return True
     return _CLASSIC_GITHUB_PAT_RE.search(value) is not None
