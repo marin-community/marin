@@ -376,5 +376,5 @@ any task on the cluster. This is why `SANDBOX` rejects `CLUSTER` and
 ## See also
 
 - [`priority-bands.md`](priority-bands.md) — the parallel admin-gated job knob
-- [`auth-loopback-transition.md`](auth-loopback-transition.md) — how loopback
+- [`iap-gclb.md`](iap-gclb.md) — how loopback
   callers resolve to the admin role
