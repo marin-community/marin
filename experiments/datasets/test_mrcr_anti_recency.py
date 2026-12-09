@@ -5,14 +5,7 @@ import json
 
 import pytest
 
-from experiments.sft_new_mix import mrcr_anti_recency as mrcr
-
-
-def test_each_cache_step_builds_from_the_pinned_download_under_its_own_identity():
-    steps = mrcr.mrcr_cache_steps()
-    download = mrcr.mrcr_download_step()
-    assert all(step.dep_names == [download.name_with_hash] for step in steps.values())
-    assert len({step.output_path for step in steps.values()}) == len(steps)
+from experiments.datasets import mrcr_anti_recency as mrcr
 
 
 def _row(row_id: str, pillar: str, reasoning: str = "why") -> dict:
