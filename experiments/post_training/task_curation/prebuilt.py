@@ -3,18 +3,19 @@
 
 """Import an already-published TaskCompendium cohort as a runnable source.
 
-The importer downloads the cohort from Hugging Face or a direct URL, validates
-each task spec against the admission predicates, and records what it admitted.
-The source's oversight level and evidence describe the published cohort's qualification.
+A converted dataset is published once and then read back, never regenerated: the
+published revision is the artifact a reader and a run both consume. This stage
+downloads the pinned revision through the cached Hugging Face login, validates every
+row as a task spec under the admission predicates, and records what it admitted.
+
+It converts nothing, so it cannot improve on the published cohort's review; the
+source's oversight level and evidence describe the qualification the publish recorded.
 """
 
 import hashlib
 import json
-import os
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
 import pyarrow as pa
@@ -35,13 +36,7 @@ from experiments.post_training.task_curation.campaign import CampaignArtifact, P
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.environment_fidelity import missing_environment
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
-from experiments.post_training.task_curation.pipeline import download_verified
-from experiments.post_training.task_curation.source import (
-    EXCLUDED_TAG,
-    CurationPipeline,
-    RlDataSource,
-    SourceReference,
-)
+from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceReference
 
 
 @dataclass(frozen=True)
@@ -53,15 +48,10 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
-    url: str | None = None
 
     @property
     def dataset(self) -> SourceReference:
-        return SourceReference(
-            self.repo,
-            self.revision,
-            self.url if self.url is not None else huggingface_dataset_url(self.repo, self.revision),
-        )
+        return SourceReference(self.repo, self.revision, huggingface_dataset_url(self.repo, self.revision))
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -70,55 +60,24 @@ class PrebuiltCohort:
 
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
-_SHA256_PREFIX = "sha256:"
-_COHORT_TEMP_PREFIX = "prebuilt-cohort-"
-
-ReadTask = Callable[[dict], TaskSpec]
-"""Decode one published Parquet row into its task spec."""
 
 
-def read_canonical_task(row: dict) -> TaskSpec:
-    """Decode a canonical ``task_spec`` row, verifying its recorded hash."""
-    task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
-    if TASK_SPEC_SHA256_COLUMN in row and (
-        hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]
-    ):
-        raise ValueError(f"Published task differs from its recorded hash: {task.id}")
-    return task
-
-
-def _pinned_sha256(revision: str, url: str) -> str:
-    """The content digest a direct cohort URL must match; a direct URL is always digest-pinned."""
-    if not revision.startswith(_SHA256_PREFIX):
-        raise ValueError(f"A direct cohort URL requires a sha256: revision: {url}")
-    return revision.removeprefix(_SHA256_PREFIX)
-
-
-def _download_cohort(config: PrebuiltCohort) -> Path:
-    if config.url is None:
-        return Path(
-            hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
-        )
-    expected = _pinned_sha256(config.revision, config.url)
-    descriptor, name = tempfile.mkstemp(prefix=_COHORT_TEMP_PREFIX, suffix=".parquet")
-    os.close(descriptor)
-    local = Path(name)
-    download_verified(config.url, expected, StoragePath(str(local)))
-    return local
-
-
-def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = read_canonical_task) -> str:
+def canonical_cohort(config: PrebuiltCohort) -> str:
     """Download a cohort published as canonical task specs, validating every row.
 
     Rows carrying data this schema never defined fail validation; only their sibling-publisher
     explicit nulls are dropped by the schema upgrade. A cohort whose size differs from the recorded
     count fails here: admitting it would put tasks into training the published cohort never held.
     """
-    local = _download_cohort(config)
+    local = Path(
+        hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
+    )
     seen = set()
     for batch in pq.ParquetFile(local).iter_batches(batch_size=32):
         for row in batch.to_pylist():
-            task = read_task(row)
+            task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
+            if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
+                raise ValueError(f"Published task differs from its recorded hash: {task.id}")
             if task.id in seen:
                 raise ValueError(f"Duplicate published task: {task.id}")
             seen.add(task.id)
@@ -137,7 +96,9 @@ def import_cohort(config: PrebuiltCohort) -> str:
     recorded count, fails here: admitting it would put tasks into training that the
     published cohort never qualified.
     """
-    local = _download_cohort(config)
+    local = Path(
+        hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
+    )
     rows = pq.read_table(local).to_pylist()
     if len(rows) != config.expected_rows:
         raise ValueError(f"{config.repo}@{config.revision} has {len(rows)} rows, expected {config.expected_rows}")
@@ -169,9 +130,9 @@ def _lowered_rows(local: Path) -> list[tuple[TaskSpec, str]]:
     ]
 
 
-def _canonical_rows(local: Path, read_task: ReadTask = read_canonical_task) -> list[tuple[TaskSpec, str]]:
+def _canonical_rows(local: Path) -> list[tuple[TaskSpec, str]]:
     """The canonical task specs, re-validated under the admission predicates by ``canonical_cohort``."""
-    return [(read_task(row), str(row.get("path") or row.get("task_id") or "")) for row in _table_rows(local)]
+    return [(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]), row["path"]) for row in _table_rows(local)]
 
 
 def _table_rows(local: Path) -> list[dict]:
@@ -183,23 +144,11 @@ def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptio
     return _prebuilt_artifact(source, options, import_cohort, _lowered_rows)
 
 
-def canonical_prebuilt_pipeline(read_task: ReadTask = read_canonical_task) -> CurationPipeline[PrebuiltCohort]:
-    """A pipeline that reads a cohort published as canonical task specs through ``read_task``."""
-
-    def import_canonical_prebuilt(
-        source: RlDataSource[PrebuiltCohort], options: PipelineOptions
-    ) -> ArtifactStep[CampaignArtifact]:
-        return _prebuilt_artifact(
-            source,
-            options,
-            partial(canonical_cohort, read_task=read_task),
-            partial(_canonical_rows, read_task=read_task),
-        )
-
-    return import_canonical_prebuilt
-
-
-import_canonical_prebuilt = canonical_prebuilt_pipeline()
+def import_canonical_prebuilt(
+    source: RlDataSource[PrebuiltCohort], options: PipelineOptions
+) -> ArtifactStep[CampaignArtifact]:
+    """Read a cohort published as canonical task specs back and admit its tasks."""
+    return _prebuilt_artifact(source, options, canonical_cohort, _canonical_rows)
 
 
 def _prebuilt_artifact(

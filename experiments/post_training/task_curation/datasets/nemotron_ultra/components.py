@@ -36,7 +36,6 @@ from zephyr.input_file import InputFileSpec
 from zephyr.readers import load_parquet
 from zephyr.writers import write_parquet_file
 
-from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.datasets.arc.arc import ULTRA_ARC_CONTROLS, convert_ultra_arc
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES, LEAN_GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.nemotron_ultra.graders import (
@@ -1267,16 +1266,14 @@ def pipeline_name(blend: str, path: str) -> str:
 
 
 # Build provenance: the unmerged atlas-env-audit branch re-images the 1,501-row math_tir dedup
-# release onto the multiarch (<5 GB) math_tir slim image and seals it at this prefix; because
-# that branch is unmerged, no in-repo producer revision can be pinned here.
-_MATHTIR_SLIM_REPO = "marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-slim-20261207-v1"
+# release onto the multiarch (<5 GB) math_tir slim image and seals it; because that branch is
+# unmerged, no in-repo producer revision can be pinned here.
 MATHTIR_SLIM_COHORT = PrebuiltCohort(
     name=pipeline_name("rlvr1", "ultra_sft_step3200_math_tir"),
     version="2026.12.07.1",
-    repo=_MATHTIR_SLIM_REPO,
-    revision="sha256:d91c901c9459f83dbff39d1b54d11f14cfbd3b0e5da7140b84358a43460ca3d8",
+    repo="open-athena/nemotron-ultra-rlvr1-math-tir-slim-20261207-v1",
+    revision="ab38e66bf15cdeb1fc4382b3d902cfbe72481fa1",
     expected_rows=1501,
-    url=f"s3://{_MATHTIR_SLIM_REPO}/{TASKS_FILENAME}",
 )
 
 PREBUILT_COHORTS: dict[tuple[str, str], PrebuiltCohort] = {

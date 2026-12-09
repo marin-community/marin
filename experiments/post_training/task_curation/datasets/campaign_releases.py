@@ -20,7 +20,6 @@ to execute tasks from the screened public release alone.
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -34,19 +33,12 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
-from taskcompendium.models import TaskSpec
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import MATHTIR_SLIM_COHORT
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
-from experiments.post_training.task_curation.prebuilt import (
-    TASK_SPEC_COLUMN,
-    PrebuiltCohort,
-    canonical_prebuilt_pipeline,
-    import_prebuilt,
-    read_canonical_task,
-)
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -55,19 +47,6 @@ from experiments.post_training.task_curation.source import (
     SourceReference,
     TaskFormat,
 )
-
-_ATLAS_GRADER_CONFIG_COLUMN = "grader_config_json"
-_ATLAS_TASK_SPEC_KEY = "taskcompendium_spec"
-
-
-def read_atlas_row(row: dict) -> TaskSpec:
-    """Decode a published row: a canonical task spec, or the spec inside an Atlas grader envelope."""
-    if TASK_SPEC_COLUMN in row:
-        return read_canonical_task(row)
-    return TaskSpec.model_validate(json.loads(row[_ATLAS_GRADER_CONFIG_COLUMN])[_ATLAS_TASK_SPEC_KEY])
-
-
-atlas_canonical_pipeline = canonical_prebuilt_pipeline(read_atlas_row)
 
 TASK_TROVE_PUBLIC = "open-athena/task-trove"
 TASKTROVE_UPSTREAM_URL = f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}"
@@ -160,7 +139,7 @@ def _canonical_cohort(
     lock_grader: _LockGraderEvidence | None = None,
 ) -> RlDataSource[PrebuiltCohort]:
     """A cohort published as canonical task specs rather than lowered envelopes."""
-    return _cohort(atlas_canonical_pipeline, config, info, lock_grader=lock_grader)
+    return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
 
 
 def _cohort(

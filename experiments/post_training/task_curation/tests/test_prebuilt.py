@@ -5,8 +5,6 @@
 
 import hashlib
 import json
-import tempfile
-from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -194,40 +192,3 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     _write_corpus({"fixture": str(destination)}, [], str(tmp_path / "report.json"), "converted")
     corpus = json.loads((tmp_path / "corpus.json").read_text())
     assert corpus["sources"][0]["converted_rows"] == 2
-
-
-def test_canonical_cohort_reads_direct_url_with_sha256_verification(tmp_path: Path, monkeypatch):
-    published = _write_canonical(tmp_path, [_canonical_row("a"), _canonical_row("b")])
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    cohort = prebuilt.PrebuiltCohort(
-        name="direct",
-        version="2026.12.07.1",
-        repo="marin-us-east-02a/atlas/qc_drop/example",
-        revision=f"sha256:{hashlib.sha256(published.read_bytes()).hexdigest()}",
-        expected_rows=2,
-        url=published.as_uri(),
-    )
-    assert cohort.dataset.url == published.as_uri()
-    downloaded = Path(prebuilt.canonical_cohort(cohort))
-    try:
-        assert [task.id for task, _ in prebuilt._canonical_rows(downloaded)] == ["a", "b"]
-    finally:
-        downloaded.unlink(missing_ok=True)
-    corrupt = replace(cohort, revision="sha256:" + "0" * 64)
-    with pytest.raises(ValueError):
-        prebuilt.canonical_cohort(corrupt)
-    assert not list(tmp_path.glob(f"{prebuilt._COHORT_TEMP_PREFIX}*"))
-
-
-def test_a_direct_url_cohort_requires_a_digest_revision(tmp_path: Path):
-    published = _write_canonical(tmp_path, [_canonical_row("a")])
-    cohort = prebuilt.PrebuiltCohort(
-        name="direct",
-        version="2026.12.07.1",
-        repo="marin-us-east-02a/atlas/qc_drop/example",
-        revision="main",
-        expected_rows=1,
-        url=published.as_uri(),
-    )
-    with pytest.raises(ValueError, match="sha256: revision"):
-        prebuilt.canonical_cohort(cohort)
