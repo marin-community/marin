@@ -5,6 +5,8 @@
 
 import hashlib
 import json
+import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -150,15 +152,28 @@ def test_a_canonical_cohort_with_a_duplicate_task_is_refused(tmp_path, monkeypat
         prebuilt.canonical_cohort(_cohort(2))
 
 
+@pytest.mark.parametrize(
+    "layout, rows, pipeline",
+    [
+        ("lowered", [_task("a"), _task("b")], prebuilt.import_prebuilt),
+        ("canonical", [_canonical_row("a"), _canonical_row("b")], prebuilt.import_canonical_prebuilt),
+    ],
+    ids=["lowered", "canonical"],
+)
 @pytest.mark.parametrize("mode", [SourceProcessingMode.SAMPLE, SourceProcessingMode.FULL])
-def test_prebuilt_import_publishes_readable_admitted_and_converted_views(tmp_path, monkeypatch, mode):
-    published = _write(tmp_path, [_task("a"), _task("b")])
+def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
+    tmp_path, monkeypatch, mode, layout, rows, pipeline
+):
+    if layout == "lowered":
+        published = _write(tmp_path, rows)
+    else:
+        published = _write_canonical(tmp_path, rows)
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
     monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
     source = RlDataSource(
         config=_cohort(2),
-        pipeline=prebuilt.import_prebuilt,
+        pipeline=pipeline,
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="static",
@@ -167,7 +182,7 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(tmp_pat
             origin=SourceOrigin.MARIN,
         ),
     )
-    artifact = run(prebuilt.import_prebuilt(source, PipelineOptions(mode, CampaignRuntime())))[0]
+    artifact = run(pipeline(source, PipelineOptions(mode, CampaignRuntime())))[0]
     destination = Path(artifact.path)
     manifest = json.loads((destination / "manifest.json").read_text())
     assert (manifest["mode"], manifest["intended_use"]) == (mode.value, "train")
@@ -179,3 +194,40 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(tmp_pat
     _write_corpus({"fixture": str(destination)}, [], str(tmp_path / "report.json"), "converted")
     corpus = json.loads((tmp_path / "corpus.json").read_text())
     assert corpus["sources"][0]["converted_rows"] == 2
+
+
+def test_canonical_cohort_reads_direct_url_with_sha256_verification(tmp_path: Path, monkeypatch):
+    published = _write_canonical(tmp_path, [_canonical_row("a"), _canonical_row("b")])
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    cohort = prebuilt.PrebuiltCohort(
+        name="direct",
+        version="2026.12.07.1",
+        repo="marin-us-east-02a/atlas/qc_drop/example",
+        revision=f"sha256:{hashlib.sha256(published.read_bytes()).hexdigest()}",
+        expected_rows=2,
+        url=published.as_uri(),
+    )
+    assert cohort.dataset.url == published.as_uri()
+    downloaded = Path(prebuilt.canonical_cohort(cohort))
+    try:
+        assert [task.id for task, _ in prebuilt._canonical_rows(downloaded)] == ["a", "b"]
+    finally:
+        downloaded.unlink(missing_ok=True)
+    corrupt = replace(cohort, revision="sha256:" + "0" * 64)
+    with pytest.raises(ValueError):
+        prebuilt.canonical_cohort(corrupt)
+    assert not list(tmp_path.glob(f"{prebuilt._COHORT_TEMP_PREFIX}*"))
+
+
+def test_a_direct_url_cohort_requires_a_digest_revision(tmp_path: Path):
+    published = _write_canonical(tmp_path, [_canonical_row("a")])
+    cohort = prebuilt.PrebuiltCohort(
+        name="direct",
+        version="2026.12.07.1",
+        repo="marin-us-east-02a/atlas/qc_drop/example",
+        revision="main",
+        expected_rows=1,
+        url=published.as_uri(),
+    )
+    with pytest.raises(ValueError, match="sha256: revision"):
+        prebuilt.canonical_cohort(cohort)

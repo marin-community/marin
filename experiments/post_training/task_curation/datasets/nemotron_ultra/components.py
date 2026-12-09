@@ -36,6 +36,7 @@ from zephyr.input_file import InputFileSpec
 from zephyr.readers import load_parquet
 from zephyr.writers import write_parquet_file
 
+from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.datasets.arc.arc import ULTRA_ARC_CONTROLS, convert_ultra_arc
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES, LEAN_GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.nemotron_ultra.graders import (
@@ -80,6 +81,7 @@ from experiments.post_training.task_curation.pipeline import (
     RowDecoder,
     process_rows,
 )
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 ULTRA_REPO = "nvidia/Nemotron-RL-Ultra-Training-Blends"
@@ -937,6 +939,12 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="reasoning-gym",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            notes=(
+                "The 2026-12-04 canonical release is minted by "
+                "experiments/post_training/task_curation/scripts/release_mint.py @ "
+                "71f91c2cd0a184350d1686f5ef4efd130ad60a5f on the atlas-env-audit branch from this "
+                "module's converter."
+            ),
         ),
         "ultra_sft_step3200_stem_mcqa": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1258,7 +1266,44 @@ def pipeline_name(blend: str, path: str) -> str:
     return NAME_PREFIX + blend + "_" + re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_")
 
 
-def _source(blend: str, path: str) -> RlDataSource[CurationRecipe]:
+# Build provenance: the unmerged atlas-env-audit branch re-images the 1,501-row math_tir dedup
+# release onto the multiarch (<5 GB) math_tir slim image and seals it at this prefix; because
+# that branch is unmerged, no in-repo producer revision can be pinned here.
+_MATHTIR_SLIM_REPO = "marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-slim-20261207-v1"
+MATHTIR_SLIM_COHORT = PrebuiltCohort(
+    name=pipeline_name("rlvr1", "ultra_sft_step3200_math_tir"),
+    version="2026.12.07.1",
+    repo=_MATHTIR_SLIM_REPO,
+    revision="sha256:d91c901c9459f83dbff39d1b54d11f14cfbd3b0e5da7140b84358a43460ca3d8",
+    expected_rows=1501,
+    url=f"s3://{_MATHTIR_SLIM_REPO}/{TASKS_FILENAME}",
+)
+
+PREBUILT_COHORTS: dict[tuple[str, str], PrebuiltCohort] = {
+    ("rlvr1", "ultra_sft_step3200_math_tir"): MATHTIR_SLIM_COHORT,
+    ("rlvr1", "ultra_sft_step3200_reasoning_gym"): PrebuiltCohort(
+        name=pipeline_name("rlvr1", "ultra_sft_step3200_reasoning_gym"),
+        version="2026.12.04.1",
+        repo="open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261204-v1",
+        revision="6642249ad2ed0a92cb9c328ee9091361624148d7",
+        expected_rows=2064,
+    ),
+}
+
+
+def _source(blend: str, path: str) -> RlDataSource:
+    cohort = PREBUILT_COHORTS.get((blend, path))
+    if cohort is not None:
+        return RlDataSource(
+            pipeline=import_canonical_prebuilt,
+            info=replace(
+                BLENDS[blend][path],
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                upstream_url=f"https://huggingface.co/datasets/{ULTRA_REPO}/tree/{ULTRA_REVISION}",
+                dataset=cohort.dataset,
+            ),
+            config=cohort,
+        )
     component = COMPONENTS[path]
     name, _, split = path.partition("/")
     select = SweRows(name, SweSplit(split)) if split else ComponentRows(name)
@@ -1289,5 +1334,5 @@ def _source(blend: str, path: str) -> RlDataSource[CurationRecipe]:
     )
 
 
-def sources() -> list[RlDataSource[CurationRecipe]]:
+def sources() -> list[RlDataSource]:
     return [_source(blend, path) for blend, paths in BLENDS.items() for path in paths]
