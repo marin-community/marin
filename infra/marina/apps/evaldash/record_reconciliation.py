@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from evalrecords.records import RECORD_FILE, EvalRunRecord
-from evalrecords.rollout_results import SUMMARY_REVISION, score_curated_record
+from evalrecords.rollout_results import SCORE_REVISION, SUMMARY_REVISION, score_curated_record
 from rigging.filesystem.conditional_object import conditional_object
 from rigging.filesystem.step_status import STATUS_FAILED, STATUS_RUNNING, read_step_status
 from rigging.filesystem.storage_path import StoragePath
@@ -69,6 +69,7 @@ def _raw_version(root: str) -> dict:
         "root": root,
         "version": conditional_object(str(StoragePath(root) / "HEAD")).version(),
         "summary": SUMMARY_REVISION,
+        "score": SCORE_REVISION,
     }
 
 

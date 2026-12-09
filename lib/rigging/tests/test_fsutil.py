@@ -4,6 +4,7 @@
 """Tests for fsutil's copy semantics and file rendering, over local paths — which
 ``filesystem_for`` routes exactly as it routes an object store."""
 
+import base64
 import bz2
 import gzip
 import hashlib
@@ -215,6 +216,104 @@ def test_verified_copy_rejects_alias_for_source_as_destination(tmp_path):
         verified_copy_prefix(f"file://{source}", str(source), workers=1)
 
     assert source_file.read_bytes() == b"weights"
+
+
+class _GcsRewriteDestination:
+    """Simulate GCS rewrites assigning copied objects fresh ETags.
+
+    ``md5Hash`` is derived from the object's bytes, as GCS reports it, so a
+    corrupted promotion reports a different digest.
+    """
+
+    protocol = "gcs"
+
+    def __init__(self, filesystem):
+        self.filesystem = filesystem
+        self.etags: dict[str, str] = {}
+        self.generations = 0
+        self.reads = 0
+
+    def __getattr__(self, name):
+        return getattr(self.filesystem, name)
+
+    def _new_etag(self, path):
+        self.generations += 1
+        self.etags[path] = f"GENERATION-{self.generations}="
+
+    def _etag_for(self, path):
+        if path not in self.etags:
+            self._new_etag(path)
+        return self.etags[path]
+
+    def cp_file(self, source_path, destination_path, **kwargs):
+        self.filesystem.cp_file(source_path, destination_path, **kwargs)
+        self._new_etag(destination_path)
+
+    def open(self, path, mode, **kwargs):
+        if mode == "rb" and path.endswith("weights.bin"):
+            self.reads += 1
+        return self.filesystem.open(path, mode, **kwargs)
+
+    def _metadata(self, info):
+        if info.get("type") != "directory":
+            info["md5Hash"] = base64.b64encode(
+                hashlib.md5(Path(info["name"]).read_bytes(), usedforsecurity=False).digest()
+            ).decode()
+            info["etag"] = self._etag_for(info["name"])
+        return info
+
+    def info(self, path):
+        return self._metadata(self.filesystem.info(path))
+
+    def find(self, path, *, detail):
+        found = self.filesystem.find(path, detail=detail)
+        if detail:
+            for info in found.values():
+                self._metadata(info)
+        return found
+
+
+@pytest.mark.parametrize("corrupt_promotion", [False, True])
+def test_verified_copy_promotes_gcs_objects_whose_copy_changes_the_etag(tmp_path, monkeypatch, corrupt_promotion):
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    source.mkdir()
+    (source / "weights.bin").write_bytes(b"abcdefghij")
+
+    destination_filesystem, destination_path = verified_copy_module.filesystem_for(str(destination))
+    original_filesystem_for = verified_copy_module.filesystem_for
+
+    rewrite_destination = _GcsRewriteDestination(destination_filesystem)
+
+    if corrupt_promotion:
+        original_cp_file = rewrite_destination.cp_file
+
+        def corrupt_cp_file(source_path, destination_path, **kwargs):
+            original_cp_file(source_path, destination_path, **kwargs)
+            Path(destination_path).write_bytes(b"x" * 10)
+
+        rewrite_destination.cp_file = corrupt_cp_file
+
+    def routed_filesystem(url, *, s3_upload_policy=S3UploadPolicy.STANDARD):
+        if url == str(destination):
+            return rewrite_destination, destination_path
+        return original_filesystem_for(url, s3_upload_policy=s3_upload_policy)
+
+    monkeypatch.setattr(verified_copy_module, "filesystem_for", routed_filesystem)
+
+    if corrupt_promotion:
+        with pytest.raises(VerifiedCopyError, match="promoted object does not match"):
+            verified_copy_prefix(str(source), str(destination), workers=1)
+        assert not (destination / COMPLETION_MANIFEST).exists()
+        return
+
+    result = verified_copy_prefix(str(source), str(destination), workers=1)
+
+    assert result.copied_files == 1
+    assert (destination / "weights.bin").read_bytes() == b"abcdefghij"
+    # The staged object is read back once for its copy-time sha256; the rewrite
+    # preserves md5Hash, so promotion must not download the object again.
+    assert rewrite_destination.reads == 1
 
 
 @pytest.mark.parametrize("reverse", [False, True])

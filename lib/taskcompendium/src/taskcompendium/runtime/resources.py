@@ -1,11 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Inline resources used by the optional episode runtime."""
+"""Build inline task resources."""
 
 import base64
 
-from taskcompendium.models import InlineFile, TaskResource
+from shellbox.image import InlineFile, TaskResource
 
 
 def inline_resource(path: str, data: bytes) -> TaskResource:

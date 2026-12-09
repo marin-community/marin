@@ -51,8 +51,6 @@ RUN_NAME = "checkpoints/task-session-validation"
 GROUP_SIZE = 4
 MICRO_BATCH_SIZE = 4
 VALIDATION_ROWS = 8
-RETENTION_BYTES_PER_STEP = 16 * 1024 * 1024
-RETENTION_BYTES_PER_RUN = 128 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -126,14 +124,6 @@ def build_run(*, mode: str, version: str, steps: int) -> ArtifactStep[SkyRLRun]:
                         type="inference_stats", log_every_steps=1, log_to_console=True, log_to_tracker=True
                     ),
                 ),
-            ),
-            generator=sections.Generator(
-                trajectory_retention=sections.TrajectoryRetention(
-                    sample_count_per_step=BATCH_SIZE,
-                    max_bytes_per_step=RETENTION_BYTES_PER_STEP,
-                    max_bytes_per_run=RETENTION_BYTES_PER_RUN,
-                    required=True,
-                )
             ),
         )
     )

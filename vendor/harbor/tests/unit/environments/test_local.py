@@ -20,31 +20,17 @@ from harbor.host_capabilities import HostCapabilities
 from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.config import ResourceMode
 from harbor.models.trial.paths import TrialPaths
-from shellbox.backends.local.machine import SandboxUnavailable
 from shellbox.image import ImageCache
 from shellbox.machine import (
     Command,
     ExitReason,
+    MachineStartupRefused,
     MachineTerminated,
     Result,
     UnsupportedMachineSpec,
 )
 from shellbox.task import ReadinessProbe, Task
-from tests.unit.environments.transport import ProcessMachine, available_port
-
-
-class ProcessTaskFactory:
-    """Substitute the sandbox process boundary while retaining task lifecycle."""
-
-    def __init__(self, root: Path):
-        self.root = root
-
-    def check_environment(self, requirements, spec) -> None:
-        pass
-
-    async def create_task(self, spec):
-        machine = ProcessMachine(self.root, spec.primary_container.machine)
-        return Task({spec.primary: machine}, spec, machine.close)
+from tests.unit.environments.transport import ProcessMachine, ProcessTaskFactory, available_port
 
 
 @pytest.mark.parametrize("workdir_source", ["task", "compose", "image"])
@@ -82,7 +68,7 @@ async def test_imported_plan_freezes_sources_and_executes_workdir_and_environmen
     )
     guest_environment = {"CONFIG_VALUE": "compose"}
     factory = ProcessTaskFactory(tmp_path / "guest")
-    monkeypatch.setattr(local, "LocalMachineFactory", lambda **kwargs: factory)
+    monkeypatch.setattr("shellbox.deployment.LocalMachineFactory", lambda **kwargs: factory)
     adapter = local_environment(
         tmp_path, task_env_config=task_config, guest_environment=guest_environment
     )
@@ -139,19 +125,14 @@ def local_environment(tmp_path: Path, **kwargs) -> LocalEnvironment:
             workdir="/app",
         ),
     )
-    try:
-        return LocalEnvironment(
-            environment_dir=tmp_path / "environment",
-            environment_name="prepared-task",
-            session_id="trial",
-            trial_paths=TrialPaths(tmp_path / "trial"),
-            task_env_config=config,
-            **kwargs,
-        )
-    except SandboxUnavailable as error:
-        if os.environ.get("CI"):
-            pytest.fail(str(error))
-        pytest.skip(str(error))
+    return LocalEnvironment(
+        environment_dir=tmp_path / "environment",
+        environment_name="prepared-task",
+        session_id="trial",
+        trial_paths=TrialPaths(tmp_path / "trial"),
+        task_env_config=config,
+        **kwargs,
+    )
 
 
 @pytest.mark.parametrize(
@@ -224,7 +205,7 @@ async def test_local_numeric_limits_do_not_bypass_required_containment(
         ),
     )
     async with asyncio.TaskGroup() as service_tasks:
-        with pytest.raises(UnsupportedMachineSpec):
+        with pytest.raises(MachineStartupRefused):
             await adapter.start(False, service_tasks=service_tasks)
 
 
@@ -283,7 +264,7 @@ def test_local_prepared_services_keep_state_private_and_collect_verifier_logs(
         cgroup_parent=cgroup_parent,
         umoci=umoci,
     )
-    if adapter.factory.cgroup_parent is None:
+    if cgroup_parent is None:
         pytest.skip("Real Harbor execution requires delegated cgroup v2")
 
     async def run():
@@ -366,7 +347,7 @@ async def test_local_candidate_and_judge_relays_route_independently_without_gues
             ),
         )
         factory = ProcessTaskFactory(tmp_path / "guest")
-        monkeypatch.setattr(local, "LocalMachineFactory", lambda **kwargs: factory)
+        monkeypatch.setattr("shellbox.deployment.LocalMachineFactory", lambda **kwargs: factory)
         adapter = local_environment(
             tmp_path,
             candidate_model_endpoint="https://candidate.test/proxy/t/private-capability/v1",
@@ -476,7 +457,7 @@ async def test_local_interrupted_command_preserves_task_until_trial_cleanup(
                 return Task({spec.primary: self.machine}, spec, self.machine.close)
 
         factory = ClosingTaskFactory(tmp_path / "guest")
-        monkeypatch.setattr(local, "LocalMachineFactory", lambda **kwargs: factory)
+        monkeypatch.setattr("shellbox.deployment.LocalMachineFactory", lambda **kwargs: factory)
         adapter = local_environment(
             tmp_path,
             candidate_model_endpoint="https://candidate.test/v1",

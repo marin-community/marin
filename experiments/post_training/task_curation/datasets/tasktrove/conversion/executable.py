@@ -14,11 +14,11 @@ import json
 import re
 from dataclasses import replace
 
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
     NoGrader,

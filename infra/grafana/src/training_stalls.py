@@ -167,8 +167,8 @@ def _classify(run: HeroRun, observed: ExecutionMetrics | None, now: datetime) ->
     value = 0
     is_training = phase == TRAINING_PHASE or step > 0
     if observed is not None and now - observed.observed_at > TELEMETRY_GONE_AGE:
-        # A run that stopped publishing is TrainingTelemetryGone's, which names the
-        # failure precisely. Reporting a stall as well would page twice for it.
+        # TrainingTelemetryGone covers silence during training. Silence during
+        # initialization can suppress both alerts (issue #12479).
         reason = "telemetry_gone"
     elif phase == FINISHED_PHASE:
         reason = "finished"

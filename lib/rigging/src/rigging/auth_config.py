@@ -33,6 +33,7 @@ class AuthLayerType(StrEnum):
 
     JWT = "jwt"
     IAP_ASSERTION = "iap_assertion"
+    CF_ACCESS_ASSERTION = "cf_access_assertion"
     CIDR = "cidr"
     LOOPBACK = "loopback"
     ANONYMOUS = "anonymous"
@@ -75,6 +76,25 @@ class IapAssertionLayer:
 
     @classmethod
     def from_dict(cls, data: dict) -> "IapAssertionLayer":
+        del data
+        return cls()
+
+
+@dataclass(frozen=True)
+class CfAccessAssertionLayer:
+    """Verifies Cloudflare Access's signed ``Cf-Access-Jwt-Assertion`` header or cookie.
+
+    Forged or unauthorized ⇒ REJECTED; absent ⇒ ABSENT. Binds the injected
+    ``cf_access_assertion_verifier``.
+    """
+
+    TYPE: ClassVar[AuthLayerType] = AuthLayerType.CF_ACCESS_ASSERTION
+
+    def to_dict(self) -> dict:
+        return {"type": self.TYPE.value}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "CfAccessAssertionLayer":
         del data
         return cls()
 
@@ -130,12 +150,13 @@ class AnonymousLayer:
         return cls()
 
 
-AuthLayerSpec = JwtLayer | IapAssertionLayer | CidrLayer | LoopbackLayer | AnonymousLayer
+AuthLayerSpec = JwtLayer | IapAssertionLayer | CfAccessAssertionLayer | CidrLayer | LoopbackLayer | AnonymousLayer
 
 # Parse dispatch by the internally-tagged ``type`` field.
 _LAYER_PARSERS: dict[AuthLayerType, Callable[[dict], AuthLayerSpec]] = {
     AuthLayerType.JWT: JwtLayer.from_dict,
     AuthLayerType.IAP_ASSERTION: IapAssertionLayer.from_dict,
+    AuthLayerType.CF_ACCESS_ASSERTION: CfAccessAssertionLayer.from_dict,
     AuthLayerType.CIDR: CidrLayer.from_dict,
     AuthLayerType.LOOPBACK: LoopbackLayer.from_dict,
     AuthLayerType.ANONYMOUS: AnonymousLayer.from_dict,

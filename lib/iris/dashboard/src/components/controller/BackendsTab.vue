@@ -173,8 +173,8 @@ function peerHealthLabel(p: PeerSummary): string {
   return peerNeverContacted(p) ? 'never contacted' : 'unreachable'
 }
 
-function peerLastContact(p: PeerSummary): string {
-  const ms = Number(p.lastContactMs ?? '0')
+function formatPeerTimestamp(msStr?: string): string {
+  const ms = Number(msStr ?? '0')
   return ms > 0 ? formatRelativeTime(ms) : 'never'
 }
 
@@ -210,7 +210,7 @@ function fleetSources(token: string): string {
 
 /** Tooltip for a stale (unreachable) peer's meters. */
 function staleCapacityTitle(p: PeerSummary): string {
-  return `Peer unreachable — capacity as of last heartbeat (${peerLastContact(p)})`
+  return `Peer unreachable — capacity as of last heartbeat (${formatPeerTimestamp(p.lastContactMs)})`
 }
 </script>
 
@@ -426,7 +426,7 @@ function staleCapacityTitle(p: PeerSummary): string {
             </td>
             <td class="px-3 py-2 text-xs text-text-secondary">
               {{ peerHealthLabel(p) }}
-              <span v-if="!peerNeverContacted(p)" class="text-text-muted">· hb {{ peerLastContact(p) }}</span>
+              <span v-if="!peerNeverContacted(p)" class="text-text-muted">· hb {{ formatPeerTimestamp(p.lastContactMs) }}</span>
             </td>
           </tr>
         </tbody>
@@ -573,7 +573,7 @@ function staleCapacityTitle(p: PeerSummary): string {
         <div class="px-4 pb-4 space-y-2">
           <InfoRow label="kind">peer</InfoRow>
           <InfoRow label="status">{{ peerHealthLabel(p) }}</InfoRow>
-          <InfoRow label="last contact">{{ peerLastContact(p) }}</InfoRow>
+          <InfoRow label="last sync">{{ formatPeerTimestamp(p.lastSyncMs) }}</InfoRow>
 
           <!-- Advertised device chips, unioned across the peer's backends -->
           <div v-if="peerDeviceChips(p).length > 0" class="flex items-start gap-2 text-sm">

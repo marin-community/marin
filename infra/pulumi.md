@@ -83,12 +83,17 @@ declaration but another system owns the resource contents.
 
 All projects share these conventions:
 
-- **State backend.** GCS, `gs://marin-iac-state/`, committed as `backend.url` in
-  every project's `Pulumi.yaml`. The CLI and CI read the project setting
-  directly; do not add `pulumi login` steps or CI `cloud-url` overrides.
-- **Secrets provider.** GCP KMS
-  (`gcpkms://…/keyRings/marin-iac-keyring/cryptoKeys/marin-iac-key`), configured
-  per-stack in `Pulumi.<stack>.yaml`.
+- **State backend.** Active projects use the dedicated CoreWeave S3 backend,
+  `s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2`
+  (virtual-hosted style; do not set `s3ForcePathStyle=true`), committed as
+  `backend.url` in `Pulumi.yaml`. Set `AWS_ENDPOINT_URL_S3=https://cwobject.com`,
+  `AWS_REGION=us-east-02a`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` in
+  the operator/CI environment. The CLI and CI read the project setting directly;
+  do not add `pulumi login` steps or CI `cloud-url` overrides.
+- **Secrets provider.** Active stacks use Pulumi's `passphrase` secrets provider
+  backed by OpenBao (`secret/marin/pulumi`, key `passphrase`), exported via
+  `export PULUMI_CONFIG_PASSPHRASE="$(bao kv get -field=passphrase secret/marin/pulumi)"`
+  and configured per-stack in `Pulumi.<stack>.yaml`.
 - **Shared virtualenv.** Leaf projects pin `runtime.options.virtualenv` to the
   repository `.venv` so Pulumi reuses the repository dependency closure.
   `infra/pulumi` uses the plain `python` runtime and runs under the repository

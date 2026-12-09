@@ -659,6 +659,8 @@ def get_job_detail(tx: Tx, job_id: JobName):
             job_config_table.c.egress_allow_json,
             job_config_table.c.submit_argv_json,
             job_config_table.c.fail_if_exists,
+            job_config_table.c.tags_json,
+            job_config_table.c.description,
         )
         .select_from(jobs_table.join(job_config_table, jobs_table.c.job_id == job_config_table.c.job_id))
         .where(jobs_table.c.job_id == bindparam("job_id")),
@@ -962,6 +964,8 @@ def running_task_band_rows(tx: Tx) -> Sequence[Row]:
     return tx.execute(_RUNNING_TASK_BAND_STMT, {"state": job_pb2.TASK_STATE_RUNNING}).all()
 
 
+_UNBUDGETED_PRIORITY_BANDS = (job_pb2.PRIORITY_BAND_BATCH, job_pb2.PRIORITY_BAND_SCAVENGER)
+
 _USER_SPEND_STMT = (
     select(
         local_tasks.c.job_id,
@@ -972,18 +976,17 @@ _USER_SPEND_STMT = (
     )
     .select_from(local_tasks.join(job_config_table, job_config_table.c.job_id == local_tasks.c.job_id))
     .where(hint_rare_state(local_tasks.c.state.in_(bindparam("states", expanding=True))))
-    .where(job_config_table.c.priority_band != job_pb2.PRIORITY_BAND_BATCH)
+    .where(job_config_table.c.priority_band.not_in(_UNBUDGETED_PRIORITY_BANDS))
     .group_by(local_tasks.c.job_id)
 )
 
 
 def user_spend_rows(tx: Tx) -> Sequence[Row]:
-    """Return per-job resource rows for active, non-BATCH tasks (budget spend basis).
+    """Return per-job resource rows for active tasks outside BATCH and SCAVENGER (budget spend basis).
 
     Each row carries ``(job_id, res_cpu_millicores,
-    res_memory_bytes, res_device_json, task_count)``. ``job_config.priority_band``
-    (the user's requested band) drives the BATCH exclusion, not the stamped
-    ``tasks.priority_band``, so scheduler-downgraded jobs still count.
+    res_memory_bytes, res_device_json, task_count)``. The exclusion uses
+    ``job_config.priority_band`` so scheduler-downgraded jobs still count.
     """
     return tx.execute(_USER_SPEND_STMT, {"states": list(ACTIVE_TASK_STATES)}).all()
 
@@ -1400,7 +1403,10 @@ def list_active_tasks(
     if backend_id is not None:
         stmt = stmt.where(local_tasks.c.backend_id == backend_id)
 
-    stmt = stmt.where(local_tasks.c.state.in_(bindparam("active_states", expanding=True)))
+    state_pred = local_tasks.c.state.in_(bindparam("active_states", expanding=True))
+    if scope.null_worker:
+        state_pred = hint_rare_state(state_pred)
+    stmt = stmt.where(state_pred)
     params["active_states"] = list(states_tuple)
     if order_by_task_id:
         stmt = stmt.order_by(local_tasks.c.task_id.asc())
@@ -1455,7 +1461,7 @@ def count_active_tasks_for_budget_user(tx: Tx, user_id: str) -> int:
             select(func.count())
             .select_from(local_tasks.join(jobs_table, jobs_table.c.job_id == local_tasks.c.job_id))
             .where(jobs_table.c.user_id == bindparam("user_id"))
-            .where(local_tasks.c.state.in_(bindparam("states", expanding=True))),
+            .where(hint_rare_state(local_tasks.c.state.in_(bindparam("states", expanding=True)))),
             {"user_id": user_id, "states": list(NON_TERMINAL_TASK_STATES)},
         ).scalar()
         or 0

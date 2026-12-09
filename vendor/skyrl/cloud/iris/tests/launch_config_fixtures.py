@@ -36,7 +36,6 @@ def raw_launch_config() -> dict[str, Any]:
             "spill_backend": "local",
             "spill_dir": "/tmp/skyrl-ray-spill",
             "rendezvous_dir": "s3://runs/smoke/rendezvous",
-            "log_dir": "s3://runs/smoke/ray-logs",
         },
         "artifacts": {
             "checkpoint_root": "s3://runs/smoke/checkpoints",
@@ -44,6 +43,7 @@ def raw_launch_config() -> dict[str, Any]:
             "attempts_root": "s3://runs/smoke/attempts",
             "resolved_config_uri": "s3://runs/smoke/resolved.yaml",
             "terminal_manifest_uri": "s3://runs/smoke/terminal.json",
+            "trace_jobs_root": "s3://runs/smoke/trace_jobs",
         },
         "inputs": {
             "model": {

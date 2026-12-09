@@ -53,6 +53,12 @@ prebuilt oleans under `/opt/lean/mathlib`, and Prime Intellect's `lean-export` a
 [`../datasets/lean/lean_grade.py`](../datasets/lean/lean_grade.py) runs `lean` directly with the `LEAN_PATH` the
 build records, so grading needs neither the network nor Lake.
 
+`CURRICULUM_EASY_GRADER_PACKAGES` extends the `requirements` with the packages
+the curriculum-easy (TaskTrove) hidden tests import: torch, tensorflow, pyarrow,
+boto3, vcrpy, shapely and pytest-asyncio. Only
+`tasktrove-curriculum_easy` uses it, and it runs in the Zephyr worker like
+`GRADER_PACKAGES`.
+
 A `dockerfile` fragment is self-contained: it downloads what it installs inside
 its own `RUN` steps, so the build context carries only the lock, the placed
 files and the generated Dockerfile. Its lines follow the apt and files steps and

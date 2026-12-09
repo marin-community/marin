@@ -227,6 +227,12 @@ export function bandDisplayName(band: string | undefined): string {
   return name.charAt(0) + name.slice(1).toLowerCase()
 }
 
+/** Short label for a `PRIORITY_BAND_*` enum value; SCAVENGER gets two letters so it does not read as SYSTEM. */
+export function bandAbbreviation(band: string): string {
+  if (band === 'PRIORITY_BAND_SCAVENGER') return 'Sc'
+  return bandDisplayName(band).charAt(0)
+}
+
 /** Tailwind text color class for a `PRIORITY_BAND_*` enum value. */
 export function bandColor(band: string | undefined): string {
   if (!band) return 'text-text-muted'

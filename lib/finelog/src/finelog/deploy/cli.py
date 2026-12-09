@@ -17,7 +17,7 @@ import click
 import duckdb
 import fsspec
 import pyarrow as pa
-from rigging.auth import IapLoginRequired
+from rigging.auth import CfAccessLoginRequired, IapLoginRequired
 from rigging.log_setup import configure_logging
 
 from finelog.client.log_client import LogClient, NamespaceInfo
@@ -42,7 +42,7 @@ def _open_cli_client(name: str, tunnel_timeout: float, request_timeout: float) -
     try:
         with open_client(cfg, name, tunnel_timeout=tunnel_timeout, request_timeout=request_timeout) as client:
             yield client
-    except (IapLoginRequired, StatsError, ConnectionError, OSError, TimeoutError) as exc:
+    except (CfAccessLoginRequired, IapLoginRequired, StatsError, ConnectionError, OSError, TimeoutError) as exc:
         raise click.ClickException(str(exc)) from exc
 
 
@@ -265,6 +265,7 @@ def _column_record(column: Column) -> dict[str, object]:
         "trigram_index": column.trigram_index,
         "exact_values": list(column.exact_values),
         "value_counts": column.value_counts,
+        "catalog_bounds": column.catalog_bounds,
     }
 
 
@@ -320,6 +321,7 @@ def _namespace_record(info: NamespaceInfo) -> dict[str, object]:
         "min_seq": info.min_seq,
         "max_seq": info.max_seq,
         "segment_count": info.segment_count,
+        "segment_count_by_level": list(info.segment_count_by_level),
         "storage_policy": _storage_policy_record(info.storage_policy),
         "schema": _schema_record(info.schema),
     }
@@ -373,7 +375,7 @@ def query_cmd(
 ) -> None:
     """Run SQL against the deployed finelog `<name>`.
 
-    Connects via the controller IAP proxy when ``client_url`` is configured in
+    Connects via the controller proxy when ``client_url`` is configured in
     the finelog config, otherwise opens an SSH (GCP) or ``kubectl port-forward``
     (k8s) tunnel to the configured finelog server. Runs ``<sql>`` through
     ``StatsService.Query`` and prints results in ``--format``. Omit ``<sql>``

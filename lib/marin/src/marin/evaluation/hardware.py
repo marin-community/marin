@@ -11,7 +11,7 @@ from enum import StrEnum
 from fray.types import tpu_family, tpu_hbm_capacity_bytes
 from iris.cluster.tpu_topology import get_tpu_topology
 
-from marin.evaluation.model_config import ModelConfig, ServeBackend, ServeConfig
+from marin.evaluation.model_config import ModelConfig, ResourceHint, ServeBackend, ServeConfig
 from marin.inference.config import ServingGeometry
 
 _BYTES_PER_GIB = 1024**3
@@ -41,6 +41,10 @@ class AcceleratorChoice:
             assert self.tpu_type is not None
             return self.tpu_type
         return f"{self.gpu_type}x{self.gpu_count}"
+
+    def task_count(self, instances: int) -> int:
+        """Iris tasks that ``instances`` servers on this accelerator occupy."""
+        return (self.geometry.task_count if self.geometry is not None else 1) * instances
 
 
 @dataclass(frozen=True)
@@ -87,12 +91,12 @@ class HardwarePolicy:
             choice = _parse_override(override, self)
             if hint.gpu and choice.platform is not Platform.GPU:
                 raise ValueError(f"model {model.name!r} requires GPU; accelerator override {override!r} selects TPU")
-            return replace(choice, geometry=serving_geometry(model.serve, choice))
+            return replace(choice, geometry=serving_geometry(model.serve, choice, model.resource_hint))
         if hint.gpu:
             if platform is not Platform.GPU:
                 raise ValueError(f"model {model.name!r} requires GPU; launch with --platform gpu")
             choice = _select_required_gpu(model, self)
-            return replace(choice, geometry=serving_geometry(model.serve, choice))
+            return replace(choice, geometry=serving_geometry(model.serve, choice, model.resource_hint))
         if hint.hbm_gb is None:
             raise ValueError(
                 f"model {model.name!r} sets neither resource_hint.hbm_gb nor resource_hint.gpu; " "cannot size a slice"
@@ -101,7 +105,7 @@ class HardwarePolicy:
             choice = _select_gpu(hint.hbm_gb, self)
         else:
             choice = _select_tpu(hint.hbm_gb, self)
-        return replace(choice, geometry=serving_geometry(model.serve, choice))
+        return replace(choice, geometry=serving_geometry(model.serve, choice, model.resource_hint))
 
 
 def default_platform(model: ModelConfig) -> Platform:
@@ -175,19 +179,26 @@ def _select_required_gpu(model: ModelConfig, policy: HardwarePolicy) -> Accelera
     raise ValueError(f"model {model.name!r} has no GPU resource hint compatible with this fleet")
 
 
-def serving_geometry(serve: ServeConfig, choice: AcceleratorChoice) -> ServingGeometry | None:
-    """Validate per-task GPU ranks while preserving worker-resolved single-node TP."""
+def serving_geometry(serve: ServeConfig, choice: AcceleratorChoice, hint: ResourceHint) -> ServingGeometry | None:
+    """Lay a server's GPU ranks over Iris tasks of the selected size, leaving unset TP to the worker.
+
+    The TP x DP ranks must fill a whole number of tasks of the same accelerator. Ranks span several tasks
+    only when the model's ``resource_hint.gpu`` names the selected shape, so a smaller override or HBM-sized
+    choice is an error rather than a gang.
+    """
     if serve.pipeline_parallel_size > 1 and choice.platform is not Platform.GPU:
         raise ValueError("pipeline parallelism requires a GPU accelerator")
     if choice.platform is not Platform.GPU or serve.tensor_parallel_size is None:
         return None
     ranks = serve.tensor_parallel_size * (serve.data_parallel_size or 1)
-    if ranks != choice.gpu_count:
-        raise ValueError(
-            f"configures tensor_parallel_size={serve.tensor_parallel_size} and "
-            f"data_parallel_size={serve.data_parallel_size or 1}, requiring {ranks} GPUs, but selected "
-            f"{choice.label}"
-        )
+    shape = (
+        f"configures tensor_parallel_size={serve.tensor_parallel_size} and "
+        f"data_parallel_size={serve.data_parallel_size or 1}, requiring {ranks} GPUs"
+    )
+    if ranks % choice.gpu_count:
+        raise ValueError(f"{shape}, which is not a whole number of {choice.label} tasks")
+    if ranks > choice.gpu_count and hint.gpu.get(choice.gpu_type or "") != choice.gpu_count:
+        raise ValueError(f"{shape}; a server spans tasks only when resource_hint.gpu names {choice.label}")
     return ServingGeometry(
         tensor_parallel_size=serve.tensor_parallel_size,
         data_parallel_size=serve.data_parallel_size or 1,

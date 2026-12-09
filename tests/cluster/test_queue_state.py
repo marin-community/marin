@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from iris.cluster.types import JobName
 from iris.resources.state import TaskState
+from rigging.credentials import ClientCredentials
 
 from tests.cluster import conftest
 from tests.cluster.conftest import _task_left_queue
@@ -32,7 +33,7 @@ def test_cluster_client_uses_task_identity_only_inside_iris(monkeypatch, in_job)
     monkeypatch.setattr(
         conftest,
         "connect_controller",
-        lambda **kw: nullcontext(SimpleNamespace(url="http://desktop", credentials=SimpleNamespace(iap_provider=None))),
+        lambda **kw: nullcontext(SimpleNamespace(url="http://desktop", credentials=ClientCredentials())),
     )
     with conftest.open_cluster_client(conftest.MARIN_TPU_CLUSTER) as client:
         assert client is (task_client if in_job else desktop_client)

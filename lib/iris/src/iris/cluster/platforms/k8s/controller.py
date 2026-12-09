@@ -17,7 +17,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 
@@ -28,6 +28,7 @@ from rigging.secrets import (
     SECRETS_DIR_ENV,
     as_secret_spec,
     get_secret,
+    is_secret_reference,
     resolve_secret_spec,
     secret_file_contents,
 )
@@ -224,6 +225,7 @@ def _build_controller_deployment(
     image: str,
     port: int,
     node_selector: dict[str, str],
+    extra_tolerations: Sequence[Mapping[str, str]] = (),
     secret_names: Sequence[str] = (),
     environment: dict[str, str] | None = None,
     fresh: bool = False,
@@ -276,7 +278,11 @@ def _build_controller_deployment(
                 # qos.coreweave.cloud/interruptable:NoExecute, which would
                 # otherwise leave the controller Pending forever. Task pods
                 # already tolerate both (see tasks.py). Harmless on untainted nodes.
-                "tolerations": [NVIDIA_GPU_TOLERATION, COREWEAVE_INTERRUPTABLE_TOLERATION],
+                "tolerations": [
+                    NVIDIA_GPU_TOLERATION,
+                    COREWEAVE_INTERRUPTABLE_TOLERATION,
+                    *(dict(t) for t in extra_tolerations),
+                ],
                 "containers": [
                     {
                         "name": "iris-controller",
@@ -531,15 +537,40 @@ def build_egress_network_policy(namespace: str, network: TaskNetwork, service_ci
     }
 
 
-def _resolve_s3_credentials() -> dict[str, str]:
-    """Resolve operator storage keys for controller checkpoints and node probes."""
+def resolve_controller_storage_credentials(reference: str | Sequence[str] | None) -> tuple[str, str]:
+    """Read the controller S3 pair from its configured or operator source."""
+    if not reference:
+        return _operator_storage_credentials()
+    refs = as_secret_spec(reference)
+    if not refs or not all(is_secret_reference(ref) for ref in refs):
+        raise InfraError("controller.coreweave.storage_credentials_ref must be a secret reference")
+    payload = resolve_secret_spec(refs).value
+    try:
+        credentials = json.loads(payload)
+    except ValueError:
+        raise InfraError("CoreWeave controller storage secret must contain a JSON key pair") from None
+    store = store_config(StoreType.COREWEAVE)
+    if isinstance(credentials, dict):
+        key_id = credentials.get(store.key_id_env)
+        key_secret = credentials.get(store.key_secret_env)
+        if isinstance(key_id, str) and isinstance(key_secret, str) and key_id.strip() and key_secret.strip():
+            return key_id.strip(), key_secret.strip()
+    raise InfraError(f"CoreWeave controller storage secret requires {store.key_id_env} and {store.key_secret_env}")
+
+
+def _operator_storage_credentials() -> tuple[str, str]:
     store = store_config(StoreType.COREWEAVE)
     key_id = get_secret(store.key_id_env)
     key_secret = get_secret(store.key_secret_env)
     if not key_id or not key_secret:
         raise InfraError(
-            f"{store.key_id_env} and {store.key_secret_env} secrets are required " "for S3-compatible object storage"
+            f"{store.key_id_env} and {store.key_secret_env} secrets are required for S3-compatible object storage"
         )
+    return key_id, key_secret
+
+
+def _storage_secret_files(key_id: str, key_secret: str) -> dict[str, str]:
+    store = store_config(StoreType.COREWEAVE)
     return secret_file_contents(
         {
             "AWS_ACCESS_KEY_ID": key_id,
@@ -547,6 +578,19 @@ def _resolve_s3_credentials() -> dict[str, str]:
             store.key_id_env: key_id,
             store.key_secret_env: key_secret,
         }
+    )
+
+
+def controller_state_uses_s3(config: IrisClusterConfig) -> bool:
+    """Whether controller state is stored in S3."""
+    return config.storage.remote_state_dir.startswith("s3://")
+
+
+def needs_controller_storage_credentials(config: IrisClusterConfig) -> bool:
+    """Whether the controller or node-health probes use CoreWeave object storage."""
+    provider = config.kubernetes_provider
+    return controller_state_uses_s3(config) or bool(
+        provider and provider.node_health and provider.node_health.storage is not None
     )
 
 
@@ -606,6 +650,8 @@ class K8sControllerProvider:
         self._s3_enabled = False
         self._controller_secret_specs: tuple[tuple[str, ...], ...] = ()
         self._prepared_controller_env: dict[str, str] | None = None
+        self._storage_credentials_ref: tuple[str, ...] = ()
+        self._prepared_storage_credentials: tuple[str, str] | None = None
 
     @property
     def kubectl(self) -> K8sService:
@@ -627,8 +673,12 @@ class K8sControllerProvider:
         port = cw.port or 10000
         return f"{service_name}.{self._namespace}.svc.cluster.local:{port}"
 
-    def preflight_controller(self, config: IrisClusterConfig) -> None:
-        """Resolve controller-only secrets without changing Kubernetes resources."""
+    def preflight_controller(self, config: IrisClusterConfig) -> tuple[str, str] | None:
+        """Resolve deploy-side secrets without changing Kubernetes resources.
+
+        Returns the configured S3 key ID and secret when needed, so the caller
+        can use the same pair for rollout record I/O.
+        """
         env = resolve_controller_secrets(config)
         auth = (
             config.auth.model_copy(update={"principal_directory": env.get(PRINCIPAL_DIRECTORY_ENV_VAR, "")})
@@ -636,8 +686,31 @@ class K8sControllerProvider:
             else None
         )
         resolve_principal_references(config.model_copy(update={"auth": auth}))
+        cw = config.controller.coreweave
+        assert cw is not None
+        reference = as_secret_spec(cw.storage_credentials_ref) if cw.storage_credentials_ref else ()
+        credentials = (
+            resolve_controller_storage_credentials(reference)
+            if reference and needs_controller_storage_credentials(config)
+            else None
+        )
+        self._prepared_storage_credentials = credentials
+        self._storage_credentials_ref = reference
         self._controller_secret_specs = _controller_secret_specs(config)
         self._prepared_controller_env = env
+        return credentials if controller_state_uses_s3(config) else None
+
+    def _prepare_controller_if_needed(
+        self, config: IrisClusterConfig, reference: str | Sequence[str] | None, needs_storage: bool
+    ) -> None:
+        normalized = as_secret_spec(reference) if reference else ()
+        if (
+            self._prepared_controller_env is None
+            or self._controller_secret_specs != _controller_secret_specs(config)
+            or self._storage_credentials_ref != normalized
+            or (normalized and (self._prepared_storage_credentials is not None) != needs_storage)
+        ):
+            self.preflight_controller(config)
 
     def start_controller(self, config: IrisClusterConfig, *, fresh: bool = False) -> str:
         """Start the controller, reconciling all resources. Returns address (host:port).
@@ -649,16 +722,16 @@ class K8sControllerProvider:
         cw = config.controller.coreweave
         port = cw.port or 10000
         service_name = cw.service_name or "iris-controller-svc"
-        if not cw.scale_group:
-            raise InfraError("CoreWeave controller config must set scale_group")
-        if cw.scale_group not in config.scale_groups:
+        if not cw.scale_group and not cw.node_selector:
+            raise InfraError("CoreWeave controller config must set scale_group or node_selector")
+        if cw.scale_group and cw.scale_group not in config.scale_groups:
             raise InfraError(
                 f"Controller scale_group {cw.scale_group!r} not found in scale_groups: "
                 f"{list(config.scale_groups.keys())}"
             )
 
-        if self._prepared_controller_env is None or self._controller_secret_specs != _controller_secret_specs(config):
-            self.preflight_controller(config)
+        needs_storage = needs_controller_storage_credentials(config)
+        self._prepare_controller_if_needed(config, cw.storage_credentials_ref, needs_storage)
         assert self._prepared_controller_env is not None
 
         # storage.local_state_dir set => mount it from node-local hostPath rather
@@ -670,11 +743,12 @@ class K8sControllerProvider:
 
         # Resolve values only in the deploy process; rendered config carries paths.
         assert_no_inlined_secrets(config)
-        self._s3_enabled = self.uses_s3_storage(config)
+        self._s3_enabled = controller_state_uses_s3(config)
         default_env = _build_s3_task_env(self._config.object_storage_endpoint) if self._s3_enabled else {}
         storage_health = config.kubernetes_provider.node_health and config.kubernetes_provider.node_health.storage
-        if self._s3_enabled or storage_health is not None:
-            self.ensure_secret(STORAGE_SECRET_NAME, _resolve_s3_credentials())
+        if needs_storage:
+            credentials = self._prepared_storage_credentials or resolve_controller_storage_credentials(None)
+            self.ensure_secret(STORAGE_SECRET_NAME, _storage_secret_files(*credentials))
         storage_environment = {
             **default_env,
             **config.defaults.task_env,
@@ -739,7 +813,7 @@ class K8sControllerProvider:
         secret_names = [
             secret
             for secret, projected in (
-                (STORAGE_SECRET_NAME, self.uses_s3_storage(config)),
+                (STORAGE_SECRET_NAME, controller_state_uses_s3(config)),
                 (CONTROLLER_SECRET_NAME, _projects_controller_env_secret(config)),
             )
             if projected
@@ -750,9 +824,11 @@ class K8sControllerProvider:
             port=port,
             node_selector={
                 _KUBERNETES_ARCH_LABEL: _CONTROLLER_ARCH,
-                self._iris_labels.iris_scale_group: cw.scale_group,
+                **({self._iris_labels.iris_scale_group: cw.scale_group} if cw.scale_group else {}),
                 **({"kubernetes.io/hostname": cw.hostname} if cw.hostname else {}),
+                **cw.node_selector,
             },
+            extra_tolerations=cw.tolerations,
             secret_names=secret_names,
             environment={**config.defaults.task_env, **storage_environment},
             state_mount_path=state_mount_path,
@@ -852,7 +928,7 @@ class K8sControllerProvider:
         self._kubectl.delete(K8sResource.PDBS, "iris-controller-pdb")
         self._kubectl.delete(K8sResource.CONFIGMAPS, "iris-cluster-config")
         self._kubectl.delete(K8sResource.PERSISTENT_VOLUME_CLAIMS, _CONTROLLER_STATE_PVC_NAME)
-        if self.uses_s3_storage(config):
+        if controller_state_uses_s3(config):
             self._kubectl.delete(K8sResource.SECRETS, STORAGE_SECRET_NAME)
         if _projects_controller_env_secret(config):
             self._kubectl.delete(K8sResource.SECRETS, CONTROLLER_SECRET_NAME)
@@ -936,10 +1012,9 @@ class K8sControllerProvider:
         Checks the Namespace, iris-controller ServiceAccount, namespace-qualified
         ClusterRole/ClusterRoleBinding, one NodePool per non-skipped scale group,
         the configured sandbox RuntimeClass, the Kueue ClusterQueue and its
-        referenced ResourceFlavors, and (best-effort) the IngressClass. The 02a
-        RuntimeClass and other Iris-owned resources are provisioned by
-        `infra/pulumi`; the default gvisor class comes from CoreWeave. This
-        method creates nothing. Raises
+        referenced ResourceFlavors, and (best-effort) the IngressClass.
+        Iris-owned resources are provisioned by `infra/pulumi`; the sandbox
+        RuntimeClass is CoreWeave's. This method creates nothing. Raises
         PrerequisitesNotProvisionedError enumerating every missing object if any are absent.
         """
         missing: list[str] = []
@@ -966,7 +1041,7 @@ class K8sControllerProvider:
 
         runtime_class = config.kubernetes_provider.sandbox_runtime_class
         if self._kubectl.get_json(K8sResource.RUNTIME_CLASSES, runtime_class) is None:
-            missing.append(f"RuntimeClass/{runtime_class}")
+            missing.append(f"RuntimeClass/{runtime_class} (provided by CoreWeave, not by pulumi up)")
 
         label_prefix = config.platform.label_prefix
         for name, sg in config.scale_groups.items():
@@ -1041,7 +1116,8 @@ class K8sControllerProvider:
           iris-system     10000  — control plane, Iris, Finelog, and hero work
           iris-production  1000  — admin production work; below system
           iris-interactive   10  — normal user work
-          iris-batch          0  — opportunistic; can preempt CoreWeave NHC
+          iris-batch          5  — opportunistic
+          iris-scavenger      0  — idle capacity only; can preempt CoreWeave NHC
         """
         for name, value, preemption_policy in IRIS_PRIORITY_CLASSES:
             manifest = build_priority_class_manifest(name, value, preemption_policy)
@@ -1062,10 +1138,6 @@ class K8sControllerProvider:
         )
 
     # -- Storage Detection ----------------------------------------------------
-
-    def uses_s3_storage(self, config: IrisClusterConfig) -> bool:
-        """Check if any storage URI uses S3."""
-        return config.storage.remote_state_dir.startswith("s3://")
 
     # -- Storage credential delivery ----------------------------------------
 
@@ -1270,6 +1342,8 @@ class K8sControllerProvider:
         # Controller auth references point to the controller-only Secret mount.
         assert_no_inlined_secrets(config)
         config_dict = config_to_dict(config)
+        # Keep deploy-only settings out of the runtime config, including on rollback.
+        config_dict["controller"].get("coreweave", {}).pop("storage_credentials_ref", None)
         if config.auth:
             for field, name in _CONTROLLER_SECRET_FIELDS:
                 if getattr(config.auth, field):

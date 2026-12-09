@@ -7,8 +7,6 @@ ducky records one row per submitted query — the SQL text plus its terminal
 outcome and cost (rows, bytes, wall-clock, cache hit) — to finelog under its own
 namespace. The result is a durable, queryable log of what ran through ducky, so
 the query mix can be reviewed later for hot paths and optimization opportunities.
-The namespace is itself queryable from the dashboard via the pre-baked
-``finelog."ducky.query"`` view (see ``catalog.py``).
 
 Writes are fire-and-forget: finelog's ``Table`` buffers rows on a background
 flush thread and swallows transport failures, so a finelog outage never blocks

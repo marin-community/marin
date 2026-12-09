@@ -1,0 +1,240 @@
+{
+  "uid": "marin-utilization",
+  "title": "Fleet utilization",
+  "description": "Who the fleet's accelerators are allocated to: chips allocated by priority band and by user, per cluster and chip type over at most 14 days, from the start and finish times of Iris task attempts. Allocated means chips of running Iris task attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. An attempt with no finish time counts only while it still writes usage samples, so a cluster that stops forwarding them drops out of the chip panels for the whole range. One hub query per load: a /v1/fleet/allocated scan shared by every panel.",
+  "tags": [
+    "marin"
+  ],
+  "timezone": "utc",
+  "editable": false,
+  "schemaVersion": 39,
+  "refresh": "",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": []
+  },
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Home",
+      "type": "link",
+      "url": "/d/marin-home"
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 200,
+      "type": "row",
+      "title": "Accelerators allocated: up to 14 days",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": 201,
+      "type": "marin-infra-panel",
+      "title": "Chips allocated by band",
+      "description": "Mean chips allocated in each bucket, stacked by the job's priority band, one row per cluster and chip type: chips of different types are never added together. Each row has its own scale; its label gives the row's peak. Hover for the exact chips. Allocated means chips of running Iris task attempts, from each attempt's start to its finish, not chips present on nodes (held) or doing work (busy). A job's chips, band and user come from its config row within 14 days of the range, and an attempt unchanged for longer than that is missed; an attempt with no finish time counts only while it still writes usage samples; tasks whose chips are not known are left out. TPU chips are counted per host. Buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range end, are left out; a cluster further behind in forwarding attempt rows still reads wrong at the right edge. If a cluster stops forwarding usage samples to the hub for more than 10 minutes, every unfinished attempt on it is dropped for the whole range, not only at its end. The range is capped at 14 days; a wider range shows an error.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "maxDataPoints": 180,
+      "gridPos": {
+        "h": 22,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "view": "allocation"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finelog-marin"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/v1/fleet/allocated",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "clusters",
+                "value": "marin,marin-dev,cw-rno2a,cw-us-east-02a,cw-us-east-08a"
+              },
+              {
+                "key": "generations",
+                "value": "GB200,H100,v4,v5e,v5p,v6e,other"
+              },
+              {
+                "key": "from",
+                "value": "${__from}"
+              },
+              {
+                "key": "to",
+                "value": "${__to}"
+              },
+              {
+                "key": "bucket_ms",
+                "value": "${__interval_ms}"
+              },
+              {
+                "key": "view",
+                "value": "by_cluster_band"
+              }
+            ]
+          },
+          "columns": [
+            {
+              "selector": "bucket",
+              "text": "bucket",
+              "type": "timestamp_epoch"
+            },
+            {
+              "selector": "cluster",
+              "text": "cluster",
+              "type": "string"
+            },
+            {
+              "selector": "generation",
+              "text": "generation",
+              "type": "string"
+            },
+            {
+              "selector": "band",
+              "text": "band",
+              "type": "string"
+            },
+            {
+              "selector": "chips_allocated",
+              "text": "chips_allocated",
+              "type": "number"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 202,
+      "type": "marin-infra-panel",
+      "title": "Chips allocated by user",
+      "description": "Mean chips allocated in each bucket, stacked by the job's owner, one row per cluster and chip type. The nineteen users with the most chip-hours across all rows are named and keep their colour on every row; everyone else is \"other users\". Each row has its own scale; its label gives the row's peak. Hover for the exact chips. Allocated means chips of running Iris task attempts, from each attempt's start to its finish, not chips present on nodes (held) or doing work (busy). A job's chips, band and user come from its config row within 14 days of the range, and an attempt unchanged for longer than that is missed; an attempt with no finish time counts only while it still writes usage samples; tasks whose chips are not known are left out. TPU chips are counted per host. Buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range end, are left out; a cluster further behind in forwarding attempt rows still reads wrong at the right edge. If a cluster stops forwarding usage samples to the hub for more than 10 minutes, every unfinished attempt on it is dropped for the whole range, not only at its end. The range is capped at 14 days; a wider range shows an error.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "maxDataPoints": 180,
+      "gridPos": {
+        "h": 22,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "view": "allocation"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finelog-marin"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/v1/fleet/allocated",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "clusters",
+                "value": "marin,marin-dev,cw-rno2a,cw-us-east-02a,cw-us-east-08a"
+              },
+              {
+                "key": "generations",
+                "value": "GB200,H100,v4,v5e,v5p,v6e,other"
+              },
+              {
+                "key": "from",
+                "value": "${__from}"
+              },
+              {
+                "key": "to",
+                "value": "${__to}"
+              },
+              {
+                "key": "bucket_ms",
+                "value": "${__interval_ms}"
+              },
+              {
+                "key": "view",
+                "value": "by_cluster_user"
+              }
+            ]
+          },
+          "columns": [
+            {
+              "selector": "bucket",
+              "text": "bucket",
+              "type": "timestamp_epoch"
+            },
+            {
+              "selector": "cluster",
+              "text": "cluster",
+              "type": "string"
+            },
+            {
+              "selector": "generation",
+              "text": "generation",
+              "type": "string"
+            },
+            {
+              "selector": "user_id",
+              "text": "user",
+              "type": "string"
+            },
+            {
+              "selector": "chips_allocated",
+              "text": "chips_allocated",
+              "type": "number"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

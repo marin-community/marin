@@ -228,9 +228,9 @@ def test_check_query_access_s3_never_cross_region_gated():
 
 def test_check_query_access_catalog_root_exempt_from_opt_in():
     # a literal read of a configured catalog root skips the opt-in (deliberate always-on egress)
-    root = "gs://marin-us-central2/finelog"
+    root = "gs://marin-eu-west4/normalized"
     check_query_access(
-        f"SELECT * FROM read_parquet('{root}/marin/x.parquet')",
+        f"SELECT * FROM read_parquet('{root}/finepdfs_abcd1234/x.parquet')",
         _ALLOW_ALL_MARIN,
         (root,),
         lambda _url: True,
@@ -358,33 +358,22 @@ def _write_parquet(con, path: Path, sql: str) -> None:
     con.execute(f"COPY ({sql}) TO '{path}'")
 
 
-def test_catalog_views_are_queryable(make_runner, tmp_path):
-    # a finelog-like local layout: <root>/<namespace>/seg_L*.parquet
-    finelog_root = tmp_path / "finelog"
+def _write_datakit_dataset(root: Path, name: str, sql: str) -> None:
+    """Write one shard in the datakit layout: <root>/<name>_<hash8>/outputs/main/part-*.parquet."""
     con = duckdb.connect()
-    _write_parquet(con, finelog_root / "log" / "seg_L0_0.parquet", "SELECT 1 AS level, 'hi' AS data")
-    _write_parquet(con, finelog_root / "iris.task" / "seg_L0_0.parquet", "SELECT 'task-1' AS task_id")
+    _write_parquet(con, root / f"{name}_abcd1234" / "outputs" / "main" / "part-00000-of-00001.parquet", sql)
     con.close()
-
-    runner = make_runner(finelog_root=str(finelog_root))
-    assert runner.run_query('SELECT data FROM finelog."log"', uuid.uuid4().hex).preview_rows == [["hi"]]
-    # the dotted namespace resolves as a quoted view name
-    assert runner.run_query('SELECT task_id FROM finelog."iris.task"', uuid.uuid4().hex).preview_rows == [["task-1"]]
-    # created views are tracked (so the server advertises only what exists)
-    assert {'finelog."log"', 'finelog."iris.task"'} <= runner.created_view_names
 
 
 def test_configured_root_readable_despite_restrictive_allowlist(make_runner, tmp_path):
-    # configuring finelog_root declares it readable, so its views are created and queryable
+    # configuring datakit_root declares it readable, so its views are created and queryable
     # even when allowed_buckets doesn't cover it (the root joins effective_allowed_buckets).
-    finelog_root = tmp_path / "finelog"
-    con = duckdb.connect()
-    _write_parquet(con, finelog_root / "log" / "seg_L0_0.parquet", "SELECT 1 AS level")
-    con.close()
+    datakit_root = tmp_path / "normalized"
+    _write_datakit_dataset(datakit_root, "finepdfs", "SELECT 'doc-1' AS id")
 
-    runner = make_runner(finelog_root=str(finelog_root), allowed_buckets=("gs://marin-us-east5",))
-    assert 'finelog."log"' in runner.created_view_names
-    assert runner.run_query('SELECT * FROM finelog."log"', uuid.uuid4().hex).total_rows == 1
+    runner = make_runner(datakit_root=str(datakit_root), allowed_buckets=("gs://marin-us-east5",))
+    assert 'datakit."finepdfs"' in runner.created_view_names
+    assert runner.run_query('SELECT * FROM datakit."finepdfs"', uuid.uuid4().hex).total_rows == 1
 
 
 def test_configured_root_extends_literal_read_allowlist():
@@ -393,34 +382,31 @@ def test_configured_root_extends_literal_read_allowlist():
     config = DuckyConfig(
         scratch_bucket="/tmp/ducky",
         allowed_buckets=("gs://marin-us-east5",),
-        finelog_root="gs://marin-us-central2/finelog/marin",
+        datakit_root="gs://marin-eu-west4/normalized",
     )
     eff = config.effective_allowed_buckets
-    assert disallowed_uris("read('gs://marin-us-central2/finelog/marin/log/s.parquet')", eff) == []
-    assert disallowed_uris("read('gs://marin-us-central2/other/x.parquet')", eff) == [
-        "gs://marin-us-central2/other/x.parquet"
-    ]
+    assert disallowed_uris("read('gs://marin-eu-west4/normalized/finepdfs_abcd1234/s.parquet')", eff) == []
+    assert disallowed_uris("read('gs://marin-eu-west4/other/x.parquet')", eff) == ["gs://marin-eu-west4/other/x.parquet"]
 
 
 def test_datakit_view_globs_hashed_dir(make_runner, tmp_path):
     datakit_root = tmp_path / "normalized"
-    con = duckdb.connect()
-    # <root>/<name>_<hash8>/outputs/main/part-*.parquet — the view must glob past the hash
-    part = datakit_root / "finetranslations_abcd1234" / "outputs" / "main" / "part-00000-of-00001.parquet"
-    _write_parquet(con, part, "SELECT 'doc-1' AS id, 'hello' AS text")
-    con.close()
+    # the view must glob past the unguessable recipe hash in the dataset directory name
+    _write_datakit_dataset(datakit_root, "finetranslations", "SELECT 'doc-1' AS id, 'hello' AS text")
 
     runner = make_runner(datakit_root=str(datakit_root))
     assert runner.run_query('SELECT id FROM datakit."finetranslations"', uuid.uuid4().hex).preview_rows == [["doc-1"]]
+    # created views are tracked (so the server advertises only what exists)
+    assert 'datakit."finetranslations"' in runner.created_view_names
 
 
 def test_missing_catalog_dataset_is_skipped_not_fatal(make_runner, tmp_path):
     # a root with no matching parquet: view creation fails per-view, but the runner still
     # comes up and serves ordinary queries.
-    runner = make_runner(finelog_root=str(tmp_path / "empty-finelog"))
+    runner = make_runner(datakit_root=str(tmp_path / "empty-normalized"))
     assert runner.run_query("SELECT 1 AS a", uuid.uuid4().hex).preview_rows == [[1]]
     with pytest.raises(QueryError):  # the un-created view is simply absent
-        runner.run_query('SELECT * FROM finelog."log"', uuid.uuid4().hex)
+        runner.run_query('SELECT * FROM datakit."finepdfs"', uuid.uuid4().hex)
 
 
 def test_run_query_is_concurrency_safe(make_runner):

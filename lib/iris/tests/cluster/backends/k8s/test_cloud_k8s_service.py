@@ -3,6 +3,7 @@
 
 """Tests for CloudK8sService helpers and K8sResource enum path construction."""
 
+import json
 import traceback
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -145,27 +146,18 @@ class _FakeApiServer:
 
     def get(self, **kwargs):
         self.requests.append(kwargs)
+        assert kwargs.get("serialize") is False
         index = int(kwargs["_continue"]) if kwargs.get("_continue") else 0
         names = self._pages[index]
         more = index + 1 < len(self._pages)
-        return _FakeListResponse(names, str(index + 1) if more else "")
+        payload = {
+            "items": [{"metadata": {"name": n}} for n in names],
+            "metadata": {"continue": str(index + 1) if more else ""},
+        }
+        return SimpleNamespace(data=json.dumps(payload).encode("utf-8"))
 
     def delete(self, **kwargs) -> None:
         self.deletes.append(kwargs)
-
-
-class _FakeListResponse:
-    def __init__(self, names: list[str], continue_token: str):
-        self.items = [_FakeItem({"metadata": {"name": n}}) for n in names]
-        self.metadata = {"continue": continue_token}
-
-
-class _FakeItem:
-    def __init__(self, body: dict):
-        self._body = body
-
-    def to_dict(self) -> dict:
-        return self._body
 
 
 def _service_with_api(pages: list[list[str]]) -> tuple[CloudK8sService, _FakeApiServer]:

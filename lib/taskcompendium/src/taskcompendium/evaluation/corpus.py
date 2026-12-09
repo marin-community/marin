@@ -17,6 +17,7 @@ from rigging.filesystem.path_validation import validate_relative_file_path
 from rigging.filesystem.storage_path import StoragePath
 
 from taskcompendium.evaluation.spec import (
+    AgentEpisode,
     ChatGeneration,
     EvaluationItem,
     EvaluationModel,
@@ -137,7 +138,7 @@ def source_order(locator: str) -> tuple[str, int]:
     return file, ordinal
 
 
-def chat_item(task: TaskSpec, *, response_selection: ResponseSelection = "combine") -> EvaluationItem:
+def chat_item(task: TaskSpec, *, response_selection: ResponseSelection) -> EvaluationItem:
     return EvaluationItem(
         task_id=task.id,
         source_row=task.source.row,
@@ -145,9 +146,11 @@ def chat_item(task: TaskSpec, *, response_selection: ResponseSelection = "combin
     )
 
 
-def chat_variant_item(task: TaskSpec, *, item_builder: ItemBuilder) -> EvaluationItem:
+def chat_variant_item(
+    task: TaskSpec, *, item_builder: ItemBuilder, response_selection: ResponseSelection
+) -> EvaluationItem:
     """Retain source grouping and provenance in an explicit chat transport variant."""
-    return item_builder(task).model_copy(update={"operation": ChatGeneration()})
+    return item_builder(task).model_copy(update={"operation": ChatGeneration(response_selection=response_selection)})
 
 
 def file_sha256(path: StoragePath) -> str:
@@ -185,6 +188,12 @@ def validate_item(item: EvaluationItem, protocol: EvaluationProtocol) -> None:
     if item.operation.kind != protocol.operation:
         raise ValueError(f"Evaluation operation differs from its protocol: {item.task_id}")
     source_order(item.source_row)
+    if isinstance(item.operation, AgentEpisode) != (item.episode is not None):
+        raise ValueError(f"Episode inputs belong to agent episodes, which require them: {item.task_id}")
+    if isinstance(item.operation, AgentEpisode):
+        assert item.episode is not None
+        # Rejects a task timeout that leaves no attempt backstop.
+        item.operation.limits_for(item.episode)
     policy = protocol.context_policy
     if policy is not None and policy.output_budget is not None and item.reference_text is None:
         raise ValueError(f"Evaluation output budget requires reference text: {item.task_id}")
@@ -211,7 +220,7 @@ def evaluation_protocol(root: str) -> tuple[EvaluationProtocol, EvaluationManife
     path = StoragePath(root)
     protocol = EvaluationProtocol.model_validate_json((path / PROTOCOL_FILENAME).read_text())
     manifest = EvaluationManifest.model_validate_json((path / MANIFEST_FILENAME).read_text())
-    if protocol.fingerprint != manifest.protocol_hash or manifest.rows != protocol.expected_population:
+    if protocol.fingerprint != manifest.protocol_hash:
         raise ValueError("Evaluation manifest does not match its protocol")
     conversion_bytes = (path / "manifest.json").read_bytes()
     if hashlib.sha256(conversion_bytes).hexdigest() != manifest.conversion_manifest_sha256:
@@ -315,12 +324,16 @@ class EvaluationCorpus:
         self._rows = tuple(rows)
         return self._rows
 
+    def select(self, source_rows: Collection[str]) -> tuple[TaskRow, ...]:
+        """Return this corpus's rows among ``source_rows``, in source order; rows it does not hold are skipped."""
+        listed = frozenset(source_rows)
+        return tuple(row for row in self.rows() if row.source_row in listed)
+
     def cases(self, *, source_rows: Collection[str] | None = None) -> Iterator[EvaluationCase]:
         """Decode bounded selected payloads after verifying their complete projected identity join."""
-        selected = frozenset(source_rows) if source_rows is not None else None
-        rows = self.rows()
+        rows = self.rows() if source_rows is None else self.select(source_rows)
         for index, shard in enumerate(self.shards):
-            requested = [row for row in rows if row.shard == index and (selected is None or row.source_row in selected)]
+            requested = [row for row in rows if row.shard == index]
             if not requested:
                 continue
             positions = [row.position for row in requested]

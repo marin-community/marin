@@ -727,7 +727,7 @@ wheels = [
 
 [[package]]
 name = "marin-finelog"
-version = "0.2.53.dev35019671596"
+version = "0.2.92.dev46679254584"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -741,9 +741,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/23/dc/97115ad828686d61337ae2ceae39271b895f0a9bf8ffaad300e759e9d34a/marin_finelog-0.2.53.dev35019671596.tar.gz", hash = "sha256:0f57c8d82b950f413fb574bad14faf48cc7ca237e917198bab37714641179762", size = 140539, upload-time = "2026-09-15T21:02:05.689Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/60/90/c3059b49c01939a522e0b69fde21b7daa0c231667e1c010da1d6cc2866a2/marin_finelog-0.2.92.dev46679254584.tar.gz", hash = "sha256:cbe50f6297eea18949b6c85ca522a6656dead75afe8f50146ab1c3bb5ea0f8e0", size = 146318, upload-time = "2026-12-01T17:12:41.738Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a9/a9/660d8e8e7c1df7f32a77d9bed1f33464d7998f997e8fed4218340f5dc11c/marin_finelog-0.2.53.dev35019671596-py3-none-any.whl", hash = "sha256:06fc8420d1230877e15febe8d7aa309bc661866271e7c8443d421afffee485b2", size = 133819, upload-time = "2026-09-15T21:01:51.346Z" },
+    { url = "https://files.pythonhosted.org/packages/95/ee/460851390aef50d776349da813cabbf930bd557c68eb30562bbe5fb50917/marin_finelog-0.2.92.dev46679254584-py3-none-any.whl", hash = "sha256:a1be8198bc8480f26d4ec088dd6e93048a3d7be80b7ed0001969281681fcdd58", size = 137279, upload-time = "2026-12-01T17:12:27.459Z" },
 ]
 
 [[package]]
@@ -772,7 +772,7 @@ requires-dist = [
     { name = "duckdb", specifier = ">=1.4.3,<2" },
     { name = "google-cloud-compute", specifier = ">=1.19" },
     { name = "httpx", specifier = ">=0.28.1,<1" },
-    { name = "marin-finelog", specifier = ">=0.2.53.dev0" },
+    { name = "marin-finelog", specifier = ">=0.2.92.dev0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8" },
     { name = "starlette", specifier = ">=0.40" },

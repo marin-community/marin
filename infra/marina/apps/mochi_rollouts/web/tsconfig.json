@@ -1,0 +1,4 @@
+{
+  "extends": "../../evaldash/web/tsconfig.json",
+  "include": ["./*.ts", "./*.vue", "../../evaldash/web/env.d.ts"]
+}

@@ -1,7 +1,6 @@
 # Hero checkpoint completions
 
 [Latest report](https://storage.googleapis.com/marin-public/rav/hero-completions/latest/index.html)
-· [Actions workflow](../../../../../.github/workflows/marin-hero-completions.yaml)
 
 The report compares three completions per prompt across retained permanent hero
 checkpoints. The three samples use different seeds, fixed across checkpoints.

@@ -324,13 +324,10 @@ class ReconcileState:
         return self.overlay.effects
 
     def cancel_job(self, job_id: JobName, reason: str, now: Timestamp) -> ControllerEffects:
-        """Cancel ``job_id`` and its full transitive descendant subtree.
+        """Cancel ``job_id`` and its actionable descendants from the snapshot.
 
-        The subtree is derived from the snapshot's ``job_descendants`` — the
-        loader closes it, so the batch reads only the snapshot. Killing every
-        job's tasks covers all coscheduled siblings too (siblings always live in
-        the same job), so no separate peer cascade is needed: by the time a job's
-        tasks are killed, ``find_coscheduled_siblings`` would find none active.
+        Actionable descendants have job states outside ``CANCEL_GUARD_STATES``.
+        Killing each job's non-terminal tasks also covers its coscheduled siblings.
         """
         descendants = self._snapshot.job_descendants.get(job_id)
         if descendants is None:

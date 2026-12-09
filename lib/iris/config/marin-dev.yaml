@@ -48,8 +48,11 @@ storage:
 # matches a CIDR.
 auth:
   principal_directory: gcp-secret://projects/hai-gcp-models/secrets/iris-principal-directory/versions/latest
+  # A `user` runs jobs under their login email and cannot submit PRODUCTION, so
+  # their user_budgets cap holds. Admins pick their own job user and skip it.
   user_roles:
     "principal:human-080": user
+    "principal:human-079": user
   iap:
     url: https://iris-dev.oa.dev
     # Same Marin desktop OAuth client as prod (rigging.auth.MARIN_DESKTOP_OAUTH_CLIENT)
@@ -196,6 +199,6 @@ user_budgets:
   - user_ids: [power]
     budget_limit: 75000
     max_band: PRIORITY_BAND_PRODUCTION
-  - user_ids: [principal:human-080]
+  - user_ids: [principal:human-079, principal:human-080]
     budget_limit: 0
-    max_band: PRIORITY_BAND_BATCH
+    max_band: PRIORITY_BAND_SCAVENGER

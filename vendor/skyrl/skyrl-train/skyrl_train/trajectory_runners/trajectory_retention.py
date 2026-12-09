@@ -198,7 +198,7 @@ class _ProvenanceTrace:
     model_path: str | None
     model_source_identity: str | None
     resume_path: str | None
-    model_version_step: int
+    model_version_step: int | None
     sampling: dict[str, Any]
     reward_shaping_schema_version: int | None
 
@@ -208,7 +208,7 @@ class TrajectoryRecord:
     schema_version: int
     record_id: str
     run_id: str
-    global_step: int
+    global_step: int | None
     phase: str
     trajectory: _TrajectoryIdentity
     prompt: _PromptTrace
@@ -347,25 +347,6 @@ def _step_boundaries(
     return boundaries
 
 
-def _redact(record: dict[str, Any], fields: Sequence[str]) -> None:
-    for field in fields:
-        parts = field.split(".")
-        current: Any = record
-        for part in parts[:-1]:
-            if not isinstance(current, dict) or part not in current:
-                current = None
-                break
-            current = current[part]
-        if isinstance(current, dict) and parts[-1] in current:
-            current[parts[-1]] = "[REDACTED]"
-
-
-def _serialized_record(record: TrajectoryRecord, redact_fields: Sequence[str]) -> dict[str, Any]:
-    serialized = record.to_json()
-    _redact(serialized, redact_fields)
-    return serialized
-
-
 def build_trajectory_records(
     input_batch: TrajectoryRequestBatch,
     output: TrajectoryBatch,
@@ -395,8 +376,11 @@ def build_trajectory_records(
     verifier_tests = output.get("verifier_tests")
     if verifier_tests is not None and len(verifier_tests) != len(output["response_ids"]):
         raise ValueError("verifier tests must have one entry per trajectory row")
-    # A request's step names the policy version being trained, which has completed one fewer update.
-    model_version_step = max(0, metadata.global_step - 1)
+    if metadata.global_step is None and metadata.training_phase != "eval":
+        raise ValueError("Training retention requires an optimizer step")
+    model_version_step = (
+        config.model_checkpoint_step if metadata.global_step is None else max(0, metadata.global_step - 1)
+    )
     prompts = input_batch.public_prompts
     rows = input_batch.metadata
 
@@ -482,7 +466,7 @@ def build_trajectory_records(
                 reward_shaping_schema_version=None if shaping_versions is None else shaping_versions[final_index],
             ),
         )
-        digest_source = canonical_json_bytes(_serialized_record(record, config.redact_fields))
+        digest_source = canonical_json_bytes(record.to_json())
         records.append(replace(record, record_id=hashlib.sha256(digest_source).hexdigest()))
     return records
 
@@ -590,7 +574,7 @@ def _add_archive_to_ledger(ledger: _RetentionLedger, path: str, payload: bytes) 
 def _sample_score(
     run_id: str,
     phase: str,
-    global_step: int,
+    global_step: int | None,
     instance_id: str,
     repetition_id: int,
 ) -> int:
@@ -611,7 +595,7 @@ def _serialized_sample_score(value: Mapping[str, Any]) -> int:
     return _sample_score(
         str(value["run_id"]),
         str(value["phase"]),
-        int(value["global_step"]),
+        None if value["global_step"] is None else int(value["global_step"]),
         str(trajectory["instance_id"]),
         int(trajectory["repetition_id"]),
     )
@@ -636,6 +620,11 @@ def _is_mandatory(
     )
 
 
+def _fraction_selected(score: int, phase: str, config: TrajectoryRetentionConfig) -> bool:
+    fraction = config.eval_sample_fraction if phase == "eval" else None
+    return score / (1 << 256) < (config.sample_fraction if fraction is None else fraction)
+
+
 def _orphan_reasons(value: Mapping[str, Any], config: TrajectoryRetentionConfig) -> tuple[str, ...]:
     reward = value["reward"]
     response = value["response"]
@@ -650,7 +639,7 @@ def _orphan_reasons(value: Mapping[str, Any], config: TrajectoryRetentionConfig)
     if mandatory:
         return (_SELECTION_MANDATORY,)
     score = _serialized_sample_score(value)
-    if score / (1 << 256) < config.sample_fraction:
+    if _fraction_selected(score, value["phase"], config):
         return (_SELECTION_FRACTION,)
     return ()
 
@@ -985,10 +974,7 @@ class TrajectorySink:
         )
 
     def _encode_record(self, record: TrajectoryRecord) -> bytes:
-        return gzip.compress(
-            canonical_json_bytes(_serialized_record(record, self.config.redact_fields)),
-            mtime=0,
-        )
+        return gzip.compress(canonical_json_bytes(record.to_json()), mtime=0)
 
     def _initialization_request(self) -> PublicationRequest:
         return PublicationRequest(
@@ -1051,7 +1037,7 @@ class TrajectorySink:
             return _Selection((_SELECTION_MANDATORY,))
 
         score = self._sample_score(record)
-        if score / (1 << 256) < self.config.sample_fraction:
+        if _fraction_selected(score, record.phase, self.config):
             reasons.append(_SELECTION_FRACTION)
 
         displaced_id = None
@@ -1105,7 +1091,7 @@ class TrajectorySink:
             f"schema_v{record.schema_version}",
             _ARCHIVE_DIRECTORY,
             f"phase={record.phase}",
-            f"step={record.global_step:08d}",
+            "step=eval_only" if record.global_step is None else f"step={record.global_step:08d}",
             f"{digest}.zip",
         )
 

@@ -10,22 +10,42 @@ The harness does not grade: the engine grades the rollout with the task's grader
 
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, ClassVar, Protocol
 
-from shellbox.machine import Machine
+from shellbox.machine import Machine, MachineCapability
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.models import ContextRecovery, EventSink, ModelTurn, Prompt, RolloutLimits
 
+OUTPUT_LIMIT_OPTION_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+
+
+def reply_options_match(previous: dict[str, Any], current: dict[str, Any]) -> bool:
+    """Check whether the model options can belong to the same conversation."""
+    return {key: value for key, value in previous.items() if key not in OUTPUT_LIMIT_OPTION_KEYS} == {
+        key: value for key, value in current.items() if key not in OUTPUT_LIMIT_OPTION_KEYS
+    }
+
+
+class UnsupportedTask(ValueError):
+    """The harness cannot run this task, such as a task whose context or tools it does not accept."""
+
 
 class HarnessCleanup(Protocol):
-    """The attempt's cleanup scope: it closes resources after the record is committed and graded."""
+    """The attempt's cleanup scope: it stops the agent before grading and releases what grading may use after it.
+
+    Each close runs within ``RolloutLimits.cleanup_timeout``. A failure does not change the recorded turns or the
+    grade. ``Rollout.metrics`` counts it, and ``run_task`` also adds it to the grade diagnostics.
+    """
 
     def push(self, name: str, close: Callable[[], Coroutine[Any, Any, None]]) -> None:
-        """Run ``close`` when the attempt ends, within ``RolloutLimits.cleanup_timeout``.
+        """Run ``close`` when the harness ends, before grading; for example, to stop the agent."""
+        ...
 
-        A failure does not change the recorded turns or the grade. ``Rollout.metrics`` counts it, and
-        ``run_task`` also adds it to the grade diagnostics.
+    def push_after_grading(self, name: str, close: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        """Run ``close`` after grading, before the machines close.
+
+        This is for state that a grader may check, such as the terminal in which the agent left a service running.
         """
         ...
 
@@ -36,7 +56,7 @@ class HarnessContext:
 
     ``limits`` are the attempt's limits, for example to tell the model that one turn is left. ``machine`` is
     the prepared task machine, or ``None`` when the attempt has none. A harness may report its own events,
-    such as tool calls, to ``events``, and registers the close of its resources with ``cleanup``. ``run_id``
+    such as tool calls, to ``events``, and registers the close of its resources with ``cleanup``. ``rollout_id``
     identifies the attempt.
     """
 
@@ -45,7 +65,9 @@ class HarnessContext:
     machine: Machine | None
     events: EventSink
     cleanup: HarnessCleanup
-    run_id: str
+    rollout_id: str
+    begin_turn_budget: Callable[[], None]
+    """Start the total turn deadline after explicit agent setup. By default the first model request starts it."""
 
 
 class ModelSession(Protocol):
@@ -71,12 +93,17 @@ class ModelSession(Protocol):
         ...
 
     async def reply(
-        self, observations: tuple[dict[str, Any], ...], *, token_ids: tuple[int, ...] | None = None
+        self,
+        observations: tuple[dict[str, Any], ...],
+        *,
+        token_ids: tuple[int, ...] | None = None,
+        options: dict[str, Any] | None = None,
     ) -> ModelTurn:
         """Send ``observations`` after the model's last message, and return the next turn.
 
         ``token_ids`` pins the exact tokens of the next prompt. They must start with the tokens served so far:
         under ``TraceMode.EXACT_TOKENS``, other tokens break the token contract before the request is sent.
+        ``options`` supplies the full options for the request. Only the output limits may change.
         """
         ...
 
@@ -100,13 +127,18 @@ class ModelSession(Protocol):
 class Harness(Protocol):
     """The agent loop for a task: what the model sees, which tools run, and when the attempt ends."""
 
+    required_machine_capabilities: ClassVar[MachineCapability] = MachineCapability.NONE
+
     @property
     def context_recovery(self) -> ContextRecovery:
         """When the session lets this harness recover from a context rejection during an attempt."""
         ...
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
-        """Raise an error if this harness cannot run ``task`` under ``limits``, before any machine starts."""
+        """Raise an error if this harness cannot run ``task`` under ``limits``, before any machine starts.
+
+        ``UnsupportedTask`` reports a task that the harness cannot run under any limits.
+        """
         ...
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:

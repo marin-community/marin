@@ -340,19 +340,20 @@ def test_task_client_presents_the_task_token_from_its_env(monkeypatch):
         set_job_info(None)
 
 
-@pytest.mark.parametrize("explicit", [None, {"CW_KEY_ID": "explicit-key", "CW_KEY_SECRET": "explicit-secret"}])
-def test_submit_forwards_personal_storage_credentials(capturing_client, monkeypatch, explicit):
+def test_submit_does_not_forward_shell_cw_credentials(capturing_client, monkeypatch):
+    """Ambient shell CW_KEY_ID / CW_KEY_SECRET are not forwarded on job submission."""
     client, stub = capturing_client
     monkeypatch.setenv("CW_KEY_ID", "shell-key")
     monkeypatch.setenv("CW_KEY_SECRET", "shell-secret")
+    monkeypatch.setenv("HF_TOKEN", "shell-hf")
     client.submit(
         Entrypoint.from_command("true"),
         "storage",
         ResourceSpec(cpu=1, memory="1g"),
-        environment=EnvironmentSpec(env_vars=explicit, setup_scripts=[]),
+        environment=EnvironmentSpec(setup_scripts=[]),
     )
-    expected = explicit or {"CW_KEY_ID": "shell-key", "CW_KEY_SECRET": "shell-secret"}
-    delivered = stub.captured_env if explicit else stub.captured_secrets
-    assert {name: delivered[name] for name in expected} == expected
-    other = stub.captured_secrets if explicit else stub.captured_env
-    assert not expected.keys() & other.keys()
+    assert "CW_KEY_ID" not in stub.captured_secrets
+    assert "CW_KEY_SECRET" not in stub.captured_secrets
+    assert "CW_KEY_ID" not in stub.captured_env
+    assert "CW_KEY_SECRET" not in stub.captured_env
+    assert stub.captured_secrets.get("HF_TOKEN") == "shell-hf"

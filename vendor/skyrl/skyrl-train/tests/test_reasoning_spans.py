@@ -91,7 +91,7 @@ def _step(violation):
         stop_reason="stop",
         reasoning_violation=violation,
     )
-    return RolloutStep(turn, Transition(done=True), 0, ())
+    return RolloutStep(turn, Transition(done=True), 0, 0)
 
 
 def _rollout(*violations, step_reward=None):
@@ -106,7 +106,7 @@ def _rollout(*violations, step_reward=None):
         logprobs=None,
         grade=GradeResult(Outcome.GRADED, 1.0, passed=True),
         stop_reason="stop",
-        steps=(TrainingStep(last.turn, TrainingTransition(done=True, reward=step_reward), 0, ()),),
+        steps=(TrainingStep(last.turn, TrainingTransition(done=True, reward=step_reward), 0, 0),),
         conversations=conversations,
     )
 
@@ -220,7 +220,7 @@ def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rew
         )
 
     def conversation(*turns):
-        steps = tuple(RolloutStep(t, Transition(done=False), 0, ()) for t in turns)
+        steps = tuple(RolloutStep(t, Transition(done=False), 0, 0) for t in turns)
         return ConversationRecord((), (3,), (4,) * 2 * len(turns), (1,) * 2 * len(turns), None, steps)
 
     optimized = (turn(None), turn(ReasoningViolation.SECOND_SPAN, token=1))
@@ -234,7 +234,7 @@ def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rew
         grade=GradeResult(Outcome.GRADED, 1.0, passed=True),
         stop_reason="stop",
         steps=tuple(
-            TrainingStep(t, TrainingTransition(done=index == 1), 2 * index + 1, ()) for index, t in enumerate(optimized)
+            TrainingStep(t, TrainingTransition(done=index == 1), 2 * index + 1, 0) for index, t in enumerate(optimized)
         ),
         conversations=(conversation(turn(earlier_violation)), conversation(*optimized)),
     )
@@ -267,7 +267,7 @@ def _batch(**fields):
 
 def test_loop_credit_survives_concatenation_with_a_batch_that_did_not_shape_rewards():
     merged = concatenate_trajectory_batches(
-        [_batch(), _batch(loop_advantages=[[-0.2, 0.0]])], tis_lcs_alert_threshold=1.0
+        [_batch(), _batch(loop_advantages=[[-0.2, 0.0]])]
     )
 
     assert merged["loop_advantages"] == [[0.0, 0.0], [-0.2, 0.0]]
@@ -276,7 +276,7 @@ def test_loop_credit_survives_concatenation_with_a_batch_that_did_not_shape_rewa
 def test_reasoning_span_evidence_survives_concatenation_with_a_batch_that_has_none():
     malformed = _batch(reasoning_span_violations=[1], reasoning_span_violation_tokens=[[1]])
 
-    merged = concatenate_trajectory_batches([malformed, _batch()], tis_lcs_alert_threshold=1.0)
+    merged = concatenate_trajectory_batches([malformed, _batch()])
 
     assert merged["reasoning_span_violations"] == [1, 0]
     assert merged["reasoning_span_violation_tokens"] == [[1], []]

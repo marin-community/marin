@@ -5,6 +5,7 @@
 
 from functools import partial
 
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
     Metrics,
@@ -27,25 +28,25 @@ from taskcompendium.pipeline.models import IntendedUse
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 SIMPLEQA_REVISION = "e319282ab125c3dbd0c7fd00be2e4dd54e7e8f94"
 # Includes the publisher's 2026-03-09 correction of the Lilongwe question ("latitude" to "longitude").
 SIMPLEQA_VERIFIED_REVISION = "0dc97e0d28d8233463e005cdc4475cc2a13ba2dc"
-SIMPLEQA_VERIFIED_ROWS = 1000
 
 
 def simpleqa_source(benchmark: str, *, mini: bool) -> RlDataSource[EvaluationCorpusRecipe]:
     name = "simpleqa-mini" if mini else "simpleqa"
-    rows = 500 if mini else 4326
     return RlDataSource(
         info=SourceInfo(
-            id="Evalchemy:" + name,
-            title=benchmark,
-            origin="Evalchemy",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=name,
+            upstream_name=name,
+            subset=None,
+            build_path="Evalchemy",
+            origin=SourceOrigin.EVALCHEMY,
             family="judged-answer",
             tags=("eval", "source:evalchemy", "single-turn", "benchmark", "llm-judge"),
-            count=rows,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -64,7 +65,7 @@ def simpleqa_source(benchmark: str, *, mini: bool) -> RlDataSource[EvaluationCor
             EvaluationProtocol(
                 benchmark=benchmark,
                 requires_judge=True,
-                version="2026.11.02",
+                version="2026.11.24",
                 operation=OperationKind.CHAT_GENERATION,
                 sampling=Sampling(
                     temperature=None,
@@ -78,7 +79,6 @@ def simpleqa_source(benchmark: str, *, mini: bool) -> RlDataSource[EvaluationCor
                 metrics=Metrics.CLASSIFICATION,
                 primary_metric="accuracy",
                 summary=SummaryKind.CLASSIFICATION,
-                expected_population=rows,
             ),
             simpleqa_item,
         ),
@@ -93,14 +93,17 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
     gpt-4.1-2025-04-14; runs name their own judge, so scores are comparable only under the same judge.
     """
     benchmark = "SimpleQAVerifiedThinking" if thinking else "SimpleQAVerified"
+    name = "simpleqa-verified-thinking" if thinking else "simpleqa-verified"
     return RlDataSource(
         info=SourceInfo(
-            id="Evalchemy:" + ("simpleqa-verified-thinking" if thinking else "simpleqa-verified"),
-            title=benchmark,
-            origin="Evalchemy",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=name,
+            upstream_name=name,
+            subset=None,
+            build_path="Evalchemy",
+            origin=SourceOrigin.EVALCHEMY,
             family="judged-answer",
             tags=("eval", "source:evalchemy", "single-turn", "benchmark", "llm-judge"),
-            count=SIMPLEQA_VERIFIED_ROWS,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -120,7 +123,7 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
             EvaluationProtocol(
                 benchmark=benchmark,
                 requires_judge=True,
-                version="2026.11.13",
+                version="2026.11.28",
                 operation=OperationKind.CHAT_GENERATION,
                 # Like the reference notebook, keep each model's own sampling defaults; greedy decoding
                 # sends reasoning models such as gpt-oss into repetition loops that exhaust the cap.
@@ -128,7 +131,8 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
                     temperature=None,
                     top_p=None,
                     top_k=None,
-                    max_tokens=16384 if thinking else 2048,
+                    # Thinking-off still leaves room for models that reason at their lowest effort.
+                    max_tokens=16384,
                     stop=(),
                     chat_template_kwargs={"enable_thinking": thinking},
                 ),
@@ -137,7 +141,6 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
                 metrics=Metrics.CLASSIFICATION,
                 primary_metric="accuracy",
                 summary=SummaryKind.CLASSIFICATION,
-                expected_population=SIMPLEQA_VERIFIED_ROWS,
             ),
             simpleqa_verified_item,
         ),

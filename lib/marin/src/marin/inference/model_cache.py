@@ -8,13 +8,28 @@ import uuid
 from dataclasses import dataclass, replace
 
 from fray.client import Client, JobHandle, wait_all
-from fray.types import ANY_REGION, Entrypoint, EnvironmentConfig, GpuConfig, JobRequest, ResourceConfig, TpuConfig
+from fray.types import (
+    ANY_REGION,
+    Entrypoint,
+    EnvironmentConfig,
+    GpuConfig,
+    JobRequest,
+    JobTags,
+    ResourceConfig,
+    TpuConfig,
+)
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.constraints import WellKnownAttribute, region_constraint
 from levanter.model_cache import CacheMode, resolve_hf_model_ref
 from rigging.timing import Duration
 
-from marin.inference.config import InferenceEngineConfig, IrisConfig, ServedModelConfig, VllmEngineConfig
+from marin.inference.config import (
+    INFERENCE_JOB_TAGS,
+    InferenceEngineConfig,
+    IrisConfig,
+    ServedModelConfig,
+    VllmEngineConfig,
+)
 from marin.inference.model_preparation import resolve_model_path
 
 logger = logging.getLogger(__name__)
@@ -47,13 +62,15 @@ def prepare_hf_models(
     *,
     client: Client,
     environment: EnvironmentConfig,
+    tags: JobTags = INFERENCE_JOB_TAGS,
 ) -> tuple[ServedModelConfig, InferenceEngineConfig]:
     """Pin Hugging Face models to commits and fill their serving cache from CPU jobs.
 
     Covers the served model and a vLLM speculative draft model. A colocated coordinator checks
     the completion marker first; misses get CPU jobs at the serving placement. Call it before submitting
     accelerator jobs and serve the returned configs. Other models, and any model when caching is
-    disabled, pass through unchanged.
+    disabled, pass through unchanged. The CPU jobs carry ``tags``; a launcher that submits them as root
+    jobs passes its own, since they have no parent to take an issue from.
 
     Raises:
         ModelPreparationError: resolving a revision, submitting, or a prepare job failed. Submitted
@@ -97,10 +114,10 @@ def prepare_hf_models(
         for entry in pinned.entries:
             if check_local and resolve_model_path(entry, iris.cache_ttl_days, cache_mode=CacheMode.READ_ONLY) != entry:
                 continue
-            job = client.submit(_prepare_job_request(entry, iris, environment))
+            job = client.submit(_prepare_job_request(entry, iris, environment, tags))
             logger.info("preparing %s in job %s", entry, job.job_id)
             jobs.append(job)
-        wait_all(jobs, timeout=_PREPARE_TIMEOUT.to_seconds())
+        wait_all(jobs, timeout=(iris.task_timeout or _PREPARE_TIMEOUT).to_seconds())
     except BaseException as exc:
         # Includes KeyboardInterrupt, so an interactive caller does not leave mirror jobs running.
         for job in jobs:
@@ -135,7 +152,7 @@ def _pinned_models(
     return _PinnedModels(model, engine, tuple(dict.fromkeys(entries)))
 
 
-def _prepare_job_request(entry: str, iris: IrisConfig, environment: EnvironmentConfig) -> JobRequest:
+def _prepare_job_request(entry: str, iris: IrisConfig, environment: EnvironmentConfig, tags: JobTags) -> JobRequest:
     worker_resources = iris.worker_resources
     return JobRequest(
         name=f"prepare-model-{uuid.uuid4().hex}",
@@ -150,8 +167,9 @@ def _prepare_job_request(entry: str, iris: IrisConfig, environment: EnvironmentC
         ),
         environment=environment,
         priority=iris.priority,
-        timeout=_PREPARE_TIMEOUT,
+        timeout=iris.task_timeout or _PREPARE_TIMEOUT,
         max_retries_failure=1,
+        tags=tags,
     )
 
 

@@ -557,6 +557,21 @@ class ResourceConfig:
         return ResourceConfig(device=CpuConfig(), **kwargs)
 
 
+@dataclass(frozen=True)
+class JobTags:
+    """What a job is for, as Iris records it for compute accounting.
+
+    ``category`` is one of the values ``iris job run --tracking-category`` takes, such as
+    ``"inference"``. ``gh_issue`` is the GitHub issue the job is for, as its URL or
+    ``<owner>/<repo>#<n>``. A field left None is taken from the parent job. Only the Iris backend
+    reads them, and it refuses a bad value at submit; the local backend ignores them, so a
+    misspelled category fails only on a cluster.
+    """
+
+    category: str | None = None
+    gh_issue: str | None = None
+
+
 @dataclass
 class ActorConfig:
     """Actor lifecycle and scheduling policy (not physical resources).
@@ -575,12 +590,16 @@ class ActorConfig:
 
     `priority` is forwarded to the underlying backend if supported. 0 leaves
     the backend to use its default priority.
+
+    `tags` are the actor group job's Iris job tags; None leaves both to the
+    parent job's. See `JobTags`.
     """
 
     max_concurrency: int = 1
     max_restarts: int | None = None
     max_task_retries: int | None = None
     priority: int = 0
+    tags: JobTags | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -723,6 +742,11 @@ class JobRequest:
         timeout: Backend-enforced execution deadline, if supported.
         termination_grace: Time for graceful SIGTERM shutdown, if supported.
         ports: Named listeners allocated per task by backends that support them.
+        tags: The job's Iris job tags; None leaves both to the parent job's.
+            See `JobTags`.
+        description: Free-form text on what this job does. It is the job's own:
+            a child job does not take its parent's. Only the Iris backend reads
+            it, and refuses one longer than ``iris job run --description`` takes.
     """
 
     name: str
@@ -738,6 +762,8 @@ class JobRequest:
     timeout: Duration | None = None
     termination_grace: Duration | None = None
     ports: tuple[str, ...] = ()
+    tags: JobTags | None = None
+    description: str | None = None
 
     def __post_init__(self):
         if " " in self.name:

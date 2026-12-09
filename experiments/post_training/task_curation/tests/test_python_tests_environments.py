@@ -9,9 +9,10 @@ import pytest
 
 from experiments.post_training.task_curation.datasets.tasktrove import python_tests
 from experiments.post_training.task_curation.environment_fidelity import PINNED_BASES
+from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task, tasktrove_row
 
-SOURCES = python_tests.sources()
+SOURCES = [source for source in python_tests.sources() if isinstance(source.config, CurationRecipe)]
 
 
 def python_archive(dockerfile: bytes) -> dict:

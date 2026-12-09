@@ -24,18 +24,10 @@ from levanter.kernels.pallas.splash_attention import (
     splash_attention_block_sizes,
     splash_partition_spec_shard_factor,
 )
-from levanter.inference.utils import is_valid
-
-try:
-    from jax.experimental.pallas.ops.tpu.ragged_paged_attention import (
-        ragged_paged_attention as tpu_ragged_paged_attention,
-    )
-except Exception:  # pragma: no cover - optional dep
-    tpu_ragged_paged_attention = None
+from levanter.kernels.pallas.paged_attention import tpu_paged_attention_available
 
 import haliax
 import haliax as hax
-import haliax.haxtyping as ht
 import haliax.nn as hnn
 from haliax import Axis, AxisSelection, AxisSelector, NamedArray, axis_name
 from haliax.jax_utils import maybe_rng_split, named_call
@@ -56,6 +48,7 @@ from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from .attention_mask import AttentionMask, materialize_mask
 from .kv_cache import KvPageCache
 from .normalization import LayerNormConfigBase
+from .paged_attention import ragged_paged_attention_append
 from .rotary import RotaryEmbeddings, RotaryEmbeddingsConfig
 
 logger = logging.getLogger(__name__)
@@ -1393,21 +1386,18 @@ class Attention(eqx.Module):
 
         q, k, v = self._compute_qkv(x, key=key_proj, pos_ids=pos_ids)
 
-        kv_cache = kv_cache.update(batch_info, k, v)
-
         sm_scale = (
             self.config.scaling_factor
             if self.config.scaling_factor is not None
             else 1.0 / math.sqrt(self.config.HeadSize.size)
         )
 
-        attn_tokens = ragged_paged_attention(
+        attn_tokens, kv_cache = _paged_decode_attention(
             q,
-            kv_cache.kv_pages,
-            batch_info.seq_lens,
-            batch_info.page_indices,
-            batch_info.cu_q_lens,
-            batch_info.num_seqs,
+            k,
+            v,
+            kv_cache,
+            batch_info,
             sm_scale=sm_scale,
             soft_cap=self.config.logits_soft_cap,
         )
@@ -1570,21 +1560,18 @@ class GatedAttention(Attention):
         key_proj, key_o = maybe_rng_split(key, 2)
         q, k, v = self._compute_qkv(x, key=key_proj, pos_ids=pos_ids)
 
-        kv_cache = kv_cache.update(batch_info, k, v)
-
         sm_scale = (
             self.config.scaling_factor
             if self.config.scaling_factor is not None
             else 1.0 / math.sqrt(self.config.HeadSize.size)
         )
 
-        attn_tokens = ragged_paged_attention(
+        attn_tokens, kv_cache = _paged_decode_attention(
             q,
-            kv_cache.kv_pages,
-            batch_info.seq_lens,
-            batch_info.page_indices,
-            batch_info.cu_q_lens,
-            batch_info.num_seqs,
+            k,
+            v,
+            kv_cache,
+            batch_info,
             sm_scale=sm_scale,
             soft_cap=self.config.logits_soft_cap,
         )
@@ -1599,321 +1586,30 @@ class GatedAttention(Attention):
         return self.o_proj(attn_output, key=key_o), kv_cache
 
 
-@named_call
-def ragged_paged_attention(
-    q: NamedArray,  # [Tok, KVHeads, QHeadsPerGroup, HeadSize]
-    kv_pages: NamedArray,  # [Page, PageSize, 2 * KVHeads, HeadDim]
-    kv_lens: NamedArray,  # i32[Seq]
-    page_indices: NamedArray,  # i32[Seq, PagePerSeq]
-    cu_q_lens: NamedArray,  # i32[Seq + 1] <-- cumulative lengths for the sequences, including new tokens
-    num_seqs: jnp.ndarray,
-    sm_scale: float = 1.0,
-    soft_cap: float | None = None,
-) -> NamedArray:
-    """Ragged attention for paged KV caches.
-
-    This function dispatches to the TPU implementation when available and
-    supported, otherwise it falls back to :func:`default_ragged_paged_attention`.
-    """
-
-    def _tpu_rpa_available() -> bool:
-        if tpu_ragged_paged_attention is None:
-            return False
-        if jax.default_backend() != "tpu":
-            return False
-        kind = str(getattr(jax.devices()[0], "device_kind", "")).lower()
-        if "tpu v2" in kind or "tpu v3" in kind:
-            return False
-        return True
-
-    if _tpu_rpa_available():
-        try:
-            out = _do_tpu_ragged_paged_attention(
-                q,
-                kv_pages,
-                kv_lens,
-                page_indices,
-                cu_q_lens,
-                num_seqs,
-                sm_scale=sm_scale,
-                soft_cap=soft_cap,
-            )
-            return out
-        except Exception:  # pragma: no cover - fall back if kernel fails
-            warnings.warn("TPU ragged paged attention failed. Falling back to reference implementation.")
-            logger.warning(
-                "Failed to use TPU ragged paged attention. Falling back to reference",
-                exc_info=True,
-            )
-
-    return default_ragged_paged_attention(
-        q,
-        kv_pages,
-        kv_lens,
-        page_indices,
-        cu_q_lens.array,
-        num_seqs,
+def _paged_decode_attention(
+    q: NamedArray,
+    k: NamedArray,
+    v: NamedArray,
+    cache: KvPageCache,
+    batch_info: PageBatchInfo,
+    *,
+    sm_scale: float,
+    soft_cap: float | None,
+) -> tuple[NamedArray, KvPageCache]:
+    q = hax.auto_sharded(q.rearrange(("position", "kv_head", "q_heads_per_group", "head_size")))
+    k = k.rearrange(("position", "kv_head", "head_size"))
+    v = v.rearrange(k.axes)
+    output, pages = ragged_paged_attention_append(
+        q.array,
+        cache.kv_pages.array,
+        batch_info,
+        k=k.array,
+        v=v.array,
         sm_scale=sm_scale,
         soft_cap=soft_cap,
+        implementation="tpu" if tpu_paged_attention_available() else "reference",
     )
-
-
-def _do_tpu_ragged_paged_attention(
-    q: ht.Float[NamedArray, "position kv_head q_heads_per_group head_size"],
-    kv_pages: ht.Float[NamedArray, "page page_size kv_head head_size"],
-    kv_lens: ht.i32[NamedArray, " seq"],  # type: ignore[name-defined]
-    page_indices: ht.i32[NamedArray, "seq page"],
-    cu_q_lens: ht.i32[NamedArray, " seq"],  # type: ignore[name-defined]
-    num_seqs: jnp.ndarray,  # scalar int32
-    sm_scale: float = 1.0,
-    soft_cap: float | None = None,
-) -> NamedArray:
-    if tpu_ragged_paged_attention is None:
-        msg = "TPU ragged paged attention kernel is unavailable."
-        raise RuntimeError(msg)
-    kernel = tpu_ragged_paged_attention
-
-    # Usual shardmap dance
-    # Ensure last dimension (head_size) is a multiple of 128 for Pallas kernels
-    orig_head_size = q.axis_size("head_size")
-    padded_head_size = ((orig_head_size + 127) // 128) * 128
-
-    if padded_head_size != orig_head_size:
-        pad_amount = padded_head_size - orig_head_size
-        # Pad query on the head_size axis with zeros
-        q_padded = hax.concatenate(
-            "head_size",
-            [q, hax.zeros_like(q["head_size", hax.ds(0, pad_amount)])],
-        )
-        # Pad kv_pages on the head_size axis with zeros to match
-        kv_pages_padded = hax.concatenate(
-            "head_size",
-            [kv_pages, hax.zeros_like(kv_pages["head_size", hax.ds(0, pad_amount)])],
-        )
-    else:
-        q_padded = q
-        kv_pages_padded = kv_pages
-
-    # The TPU kernel expects the second dimension of the query tensor to be the total number of query heads.
-    q_flat = q_padded.flatten_axes(("kv_head", "q_heads_per_group"), "kv_head")
-    if num_seqs.ndim == 0:
-        this_num_seqs = num_seqs.reshape((1,))
-    else:
-        this_num_seqs = num_seqs
-
-    # the INVALIDs make the TPU sad. mask them with 0:
-    this_num_seqs = jnp.where(this_num_seqs < 0, 0, this_num_seqs)
-    page_indices = hax.where(~is_valid(page_indices), 0, page_indices)
-    kv_lens = hax.where(~is_valid(kv_lens), 0, kv_lens)
-
-    sm_scale_array = jnp.asarray(sm_scale, dtype=q_flat.array.dtype)
-    q_scaled = q_flat.array * sm_scale_array
-
-    def _rpa_with_runtime_scale(
-        q_arg: jax.Array,
-        kv_pages_arg: jax.Array,
-        kv_lens_arg: jax.Array,
-        page_indices_arg: jax.Array,
-        cu_q_lens_arg: jax.Array,
-        num_seqs_arg: jax.Array,
-    ) -> jax.Array:
-        return kernel(
-            q_arg,
-            kv_pages_arg,
-            kv_lens_arg,
-            page_indices_arg,
-            cu_q_lens_arg,
-            num_seqs_arg,
-            sm_scale=1.0,
-            soft_cap=soft_cap,
-        )
-
-    o = shard_map(
-        _rpa_with_runtime_scale,
-        mesh=hax.partitioning._get_mesh(),
-        in_specs=(
-            haliax.partitioning.pspec_for_axis(q_flat.axes),
-            haliax.partitioning.pspec_for_axis(kv_pages_padded.axes),
-            haliax.partitioning.pspec_for_axis(kv_lens.axes),
-            haliax.partitioning.pspec_for_axis(page_indices.axes),
-            haliax.partitioning.pspec_for_axis(cu_q_lens.axes),
-            PartitionSpec(),  # num_seqs
-        ),
-        out_specs=pspec_for_axis(
-            (
-                "position",
-                "kv_head",
-                "head_size",
-            )
-        ),
-        check_rep=False,
-    )(
-        q_scaled,
-        kv_pages_padded.array,
-        kv_lens.array,
-        page_indices.array,
-        cu_q_lens.array,
-        this_num_seqs,
-    )
-
-    out = hax.named(
-        o,
-        ("position", "kv_head", "head_size"),
-    )
-    out = out.unflatten_axis(
-        "kv_head",
-        (
-            q.resolve_axis("kv_head"),
-            q.resolve_axis("q_heads_per_group"),
-        ),
-    )
-
-    # If we padded head_size for the kernel, slice back to the original size
-    if padded_head_size != orig_head_size:
-        out = out["head_size", hax.ds(0, orig_head_size)]
-
-    return out
-
-
-def default_ragged_paged_attention(
-    q: NamedArray,  # [tok, KVHeads, QHeadsPerGroup, HeadSize]
-    kv_pages: NamedArray,  # [Page, PageSize, 2 * KVHeads, HeadDim]
-    kv_lens: NamedArray,  # i32[Seq]
-    page_indices: NamedArray,  # i32[Seq, PagePerSeq]
-    cu_q_lens: jnp.ndarray,  # i32[Seq + 1] <-- cumulative lengths for the sequences, including new tokens
-    num_seqs: jnp.ndarray,  # scalar int32
-    sm_scale: float,
-    soft_cap: float | None = None,
-) -> NamedArray:
-    """Default implementation of ragged paged attention.
-    This implementation is not optimized for performance and is intended for testing purposes.
-
-    It does each sequence independently
-    """
-
-    Q_BS = min(1, q.axis_size("position"))  # block size for query
-    KV_BS = min(2, page_indices.axis_size("page"))  # block size for key-value
-    Q_B = hax.Axis("position", Q_BS)
-
-    H = q.resolve_axis("kv_head")
-    Q_H = q.resolve_axis("q_heads_per_group")
-
-    D = q.resolve_axis("head_size")
-
-    page_size = kv_pages.array.shape[1]
-
-    q = q * sm_scale
-
-    # pad by at least ``Q_BS`` positions so that any block starting within the
-    # original array has enough headroom for a full block slice. This avoids the
-    # clamping behavior of ``jax.lax.dynamic_slice`` when ``start + size``
-    # exceeds the array length.
-    padding_amount = (Q_BS - q.axis_size("position") % Q_BS) % Q_BS
-    if padding_amount != 0:
-        padded_q = hax.concatenate(
-            "position",
-            [q, hax.zeros_like(q["position", hax.ds(0, padding_amount)])],
-        )
-    else:
-        padded_q = q
-
-    q_orig = q
-    q = padded_q
-
-    output = hax.zeros_like(q)
-
-    def _compute_attention_for_seq(seq_id, carry):
-        o = carry
-        # have to be careful since we're in jit
-        q_len = cu_q_lens[seq_id + 1] - cu_q_lens[seq_id]
-        num_q_blocks = (q_len + Q_BS - 1) // Q_BS
-
-        def _compute_attention_for_q_block(q_block_id, carry):
-            o = carry
-            q_start = cu_q_lens[seq_id] + q_block_id * Q_BS
-            q_block = q.at["position", hax.ds(q_start, Q_B)].get(mode="fill", fill_value=float("nan"))
-            kv_len = kv_lens["seq", seq_id].scalar()
-
-            # q_start indexes into the global query tensor, so we need to
-            # convert it to the token position within this sequence.
-            # kv_len is the total length of the sequence in the KV cache,
-            # including any prefix tokens. q_len is just the number of query
-            # tokens for this sequence. The position of the first query token
-            # within the sequence is therefore ``kv_len - q_len``. Adding the
-            # block offset ``q_start - cu_q_lens[seq_id]`` yields the absolute
-            # position of the current block within the sequence.
-            q_pos_id_start = kv_len - q_len + q_start - cu_q_lens[seq_id]
-            q_pos_id_end = q_pos_id_start + q_len
-            q_tok = hax.arange(q_block.resolve_axis("position"), start=q_pos_id_start)
-
-            kv_pos_per_block = page_size * KV_BS  # how many tokens per kv block
-
-            num_kv_blocks = (kv_len + kv_pos_per_block - 1) // kv_pos_per_block
-
-            def _compute_attention_for_kv_block(kv_block_id, carry):
-                o_b, sum_exp_b, max_b = carry
-
-                kv_page_start = kv_block_id * KV_BS
-                block_page_idx = page_indices["seq", seq_id, "page", hax.ds(kv_page_start, KV_BS)]
-
-                kv_pos_start = kv_page_start * page_size
-
-                slots = kv_pages["page", block_page_idx, "slot", :]
-                kv_block = slots.flatten_axes(("page", "slot"), "kv_position")
-
-                kv_tok = hax.arange(kv_block.resolve_axis("kv_position"), start=kv_pos_start)
-                k_block = kv_block["kv_head", 0::2]
-                v_block = kv_block["kv_head", 1::2]
-
-                attn_b = hax.dot(q_block, k_block, axis=(D,))
-
-                if soft_cap is not None:
-                    attn_b = hax.tanh(attn_b / soft_cap) * soft_cap
-
-                attn_mask = kv_tok.broadcast_axis(q_tok.axes) <= q_tok  # causal
-                attn_mask = attn_mask & (kv_tok < kv_len) & (q_tok < q_pos_id_end)  # stay within bounds
-
-                attn_b = hax.where(attn_mask, attn_b, -1e10)
-
-                new_max_b = hax.maximum(max_b, hax.max(attn_b, "kv_position"))
-                P_ij = hax.exp(attn_b - new_max_b)
-                P_ij = hax.where(attn_mask, P_ij, 0.0)
-
-                exp_diff = hax.exp(max_b - new_max_b)
-                sum_exp_b = exp_diff * sum_exp_b + hax.sum(P_ij, axis="kv_position")
-
-                o_b = exp_diff * o_b + hax.dot(P_ij, v_block, axis="kv_position")
-
-                return o_b, sum_exp_b, new_max_b
-
-            # standard flashattention loop with fancy paging
-            o_b = o.at["position", hax.ds(q_start, Q_BS)].get(mode="fill", fill_value=float("nan"))
-            sum_exp_b = hax.zeros((Q_B, H, Q_H))
-            max_b = hax.full((Q_B, H, Q_H), -jnp.inf)
-
-            o_b, sum_exp_b, max_b = jax.lax.fori_loop(
-                0,
-                num_kv_blocks,
-                _compute_attention_for_kv_block,
-                (o_b, sum_exp_b, max_b),
-            )
-
-            # Normalize
-            sum_exp_b = hax.maximum(sum_exp_b, 1e-10)
-            o_b = o_b / sum_exp_b
-            # mask out anything not in the original query range
-            o_b = hax.where(q_tok < q_pos_id_end, o_b, 0.0)
-            o = o.at["position", hax.ds(q_start, Q_BS)].set(o_b, mode="drop")
-            return o
-
-        o = jax.lax.fori_loop(0, num_q_blocks, _compute_attention_for_q_block, o)
-
-        return o
-
-    output = jax.lax.fori_loop(0, num_seqs, _compute_attention_for_seq, output)
-    output = output["position", 0 : q_orig.axis_size("position")]
-
-    return output
+    return hax.named(output, q.axes), KvPageCache(hax.named(pages, cache.kv_pages.axes))
 
 
 class AttentionWithSink(Attention):

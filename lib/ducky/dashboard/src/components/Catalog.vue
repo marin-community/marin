@@ -22,7 +22,7 @@ const open = ref(true)
 // Examples are collapsed by default (they're a long list); expand to browse them.
 const examplesOpen = ref(false)
 
-// Group views by their schema (finelog, datakit, …) so the panel reads as one block per
+// Group views by their schema (datakit, …) so the panel reads as one block per
 // data source rather than a flat list.
 const groups = computed(() => {
   const bySchema = new Map<string, CatalogView[]>()

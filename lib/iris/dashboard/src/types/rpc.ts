@@ -717,6 +717,8 @@ export interface PeerSummary {
   reachable?: boolean
   /** Last successful contact, ms since epoch (0/absent if never contacted). int64 → string. */
   lastContactMs?: string
+  /** Last applied FederationSync round, ms since epoch (0/absent if never synced). int64 → string. */
+  lastSyncMs?: string
   activeFederatedJobs?: number
   /** Aggregate spend across this peer's federated jobs, micros. int64 → string. */
   aggregateSpendMicros?: string

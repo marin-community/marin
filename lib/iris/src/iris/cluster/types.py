@@ -14,6 +14,7 @@ Wire-format types (ResourceSpecProto, JobStatus, etc.) are defined in cluster.pr
 
 import functools
 import hashlib
+import re
 import sys
 import urllib.parse
 from collections.abc import Callable, Sequence
@@ -130,6 +131,73 @@ A CIDR/loopback (null-auth) submitter authenticates as the anonymous admin rathe
 than a person, so its jobs are attributed to this well-known principal. Per-cluster
 federation allowlists key on ``submitting_user``, so ``local_admin`` is admitted to
 a peer only if that peer's policy names it explicitly."""
+
+# Longest job description the controller accepts.
+MAX_JOB_DESCRIPTION_CHARS = 1000
+# GitHub caps an owner (user or organization) name at 39 letters, digits and
+# hyphens, and a repository name at 100 characters other than "." and ".."; ten
+# digits bound the issue number. Owner and repository names are
+# case-insensitive on GitHub, so the stored form is lowercase: one value per issue.
+_GH_REPO = r"[a-z0-9-]{1,39}/(?!\.\.?[/#])[a-z0-9_.-]{1,100}"
+_GH_ISSUE_NUMBER = r"[1-9][0-9]{0,9}"
+# The only JobTags.gh_issue form the controller accepts.
+GH_ISSUE_URL = re.compile(rf"https://github\.com/{_GH_REPO}/issues/{_GH_ISSUE_NUMBER}")
+_GH_ISSUE_SHORT = re.compile(rf"({_GH_REPO})#({_GH_ISSUE_NUMBER})")
+_GH_URL_PREFIX = "https://github.com/"
+
+
+def gh_issue_url(text: str) -> str:
+    """The lowercase issue URL for ``https://github.com/<owner>/<repo>/issues/<n>`` or ``<owner>/<repo>#<n>``."""
+    if text.startswith(_GH_URL_PREFIX):
+        url = _GH_URL_PREFIX + text.removeprefix(_GH_URL_PREFIX).lower()
+        if GH_ISSUE_URL.fullmatch(url):
+            return url
+    short = _GH_ISSUE_SHORT.fullmatch(text.lower())
+    if short is None:
+        raise ValueError(
+            f"{text!r} is not a GitHub issue: use https://github.com/<owner>/<repo>/issues/<n> or <owner>/<repo>#<n>"
+        )
+    return f"{_GH_URL_PREFIX}{short.group(1)}/issues/{short.group(2)}"
+
+
+class JobCategory(StrEnum):
+    """The kind of work a job does, as ``--tracking-category`` takes it and Finelog stores it.
+
+    On a root job it is what the whole job tree is for; on a child job, what that child does. The values are
+    stored in the controller DB and kept in Finelog permanently, so members may be added but never renamed or
+    removed.
+    """
+
+    # Base and MoE language-model training.
+    PRE_TRAINING = "pre-training"
+    # Supervised and preference fine-tuning (SFT, DPO).
+    SFT = "sft"
+    # Reinforcement learning runs.
+    RL = "rl"
+    # Benchmark and eval runs, and the harness or scoring job itself.
+    EVALUATION = "evaluation"
+    # Download, normalization, dedup, decontamination, tokenization and synthetic data pipelines.
+    DATA_PROCESSING = "data-processing"
+    # Inference servers and their workers; on a root job, a standing service.
+    INFERENCE = "inference"
+    # A training job, usually a child job of a pre-training, SFT, or RL job.
+    TRAINING = "training"
+    # Canaries, ferries, CI and smoke runs.
+    CI_TESTING = "ci-testing"
+    # Dev sessions, interactive and one-off engineering runs, ad hoc benchmarks.
+    DEVELOPMENT = "development"
+    # Platform services, dashboards and maintenance jobs.
+    INFRASTRUCTURE = "infrastructure"
+
+
+def job_tags_dict(tags: job_pb2.JobTags) -> dict[str, str]:
+    """The tags that are set, as ``job_config.tags_json`` and Finelog hold them."""
+    return {field.name: value for field, value in tags.ListFields()}
+
+
+def job_tags_from_dict(stored: dict[str, str]) -> job_pb2.JobTags:
+    """Inverse of ``job_tags_dict``; a tag that is not stored stays unset (``None`` leaves a field unset)."""
+    return job_pb2.JobTags(category=stored.get("category"), gh_issue=stored.get("gh_issue"))
 
 
 def is_federated(cluster: str) -> bool:

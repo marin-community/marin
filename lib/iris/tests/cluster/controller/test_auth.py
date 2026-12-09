@@ -4,6 +4,7 @@
 """Tests for auth: session cookies, CSRF, default-deny middleware, stateless JWT,
 controller auth setup, and null-auth mode."""
 
+import time
 from unittest.mock import Mock
 
 import jwt
@@ -11,8 +12,9 @@ import pytest
 import uvicorn
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from cryptography.hazmat.primitives.asymmetric import rsa
 from iris.cluster.bundle import BundleStore
-from iris.cluster.config import AuthConfig, IapAuthConfig, PeerConfig
+from iris.cluster.config import AuthConfig, CfAccessAuthConfig, CfAccessServiceTokenConfig, IapAuthConfig, PeerConfig
 from iris.cluster.controller.auth import (
     _LEGACY_ISSUER,
     CONTROL_PLANE_AUDIENCES,
@@ -48,6 +50,7 @@ from iris.testing.controller import worker_backend_descriptor
 from iris.testing.controller_state import ControllerTestState
 from rigging.auth import BearerTokenInjector
 from rigging.server_auth import (
+    CF_ACCESS_ASSERTION_HEADER,
     PolicyAuthInterceptor,
     RequestAuthPolicy,
     RouteAuthMiddleware,
@@ -920,3 +923,114 @@ def test_worker_renews_credential_before_endpoint_discovery(db, log_client, tmp_
         assert worker_token_provider(address, bootstrap, tmp_path).get_token() == renewed
     finally:
         threads.stop()
+
+
+def test_auth_config_parses_cf_access_and_rejects_both_iap_and_cf_access():
+    cfg = AuthConfig.model_validate(
+        {
+            "cf_access": {
+                "url": "https://iris-hub.oa.dev",
+                "team_domain": "openathena.cloudflareaccess.com",
+                "audience": "aud-123",
+                "allowed_domains": ["openathena.ai"],
+                "domain_role": "user",
+                "service_tokens": {
+                    "b0e517057fc3832af4f804ee2c1e0c2f.access": {"user_id": "iris-ci", "role": "admin"},
+                },
+            },
+            "admin_users": ["admin@openathena.ai"],
+        }
+    )
+    assert cfg.provider_kind() == "cf_access"
+    assert cfg.cf_access == CfAccessAuthConfig(
+        url="https://iris-hub.oa.dev",
+        team_domain="openathena.cloudflareaccess.com",
+        audience="aud-123",
+        allowed_domains=["openathena.ai"],
+        domain_role="user",
+        service_tokens={
+            "b0e517057fc3832af4f804ee2c1e0c2f.access": CfAccessServiceTokenConfig(user_id="iris-ci", role="admin")
+        },
+        unprovisioned_role=None,
+    )
+
+    with pytest.raises(ValueError, match="at most one"):
+        AuthConfig.model_validate(
+            {
+                "iap": {"url": "https://iap.example"},
+                "cf_access": {"url": "https://cf.example"},
+            }
+        )
+
+
+def test_create_controller_auth_cf_access_enforces_fail_closed_policy(monkeypatch):
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_jwk = jwt.PyJWK.from_dict(
+        {**jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key(), as_dict=True), "kid": "k1", "alg": "RS256"}
+    )
+    monkeypatch.setattr(jwt.PyJWKClient, "get_signing_key_from_jwt", lambda self, token: public_jwk)
+
+    def sign(claims: dict) -> str:
+        now = int(time.time())
+        return jwt.encode(
+            {
+                "iss": "https://openathena.cloudflareaccess.com",
+                "aud": ["aud-123"],
+                "iat": now - 10,
+                "exp": now + 600,
+                **claims,
+            },
+            private_key,
+            algorithm="RS256",
+            headers={"kid": "k1"},
+        )
+
+    auth = create_controller_auth(
+        AuthConfig(
+            cf_access=CfAccessAuthConfig(
+                url="https://iris-hub.oa.dev",
+                team_domain="openathena.cloudflareaccess.com",
+                audience="aud-123",
+                allowed_domains=["openathena.ai"],
+                domain_role="user",
+                service_tokens={
+                    "b0e517057fc3832af4f804ee2c1e0c2f.access": CfAccessServiceTokenConfig(
+                        user_id="iris-ci", role="admin"
+                    )
+                },
+            ),
+            admin_users=["boss@openathena.ai"],
+            user_roles={"guest@partner.org": "dashboard"},
+        ),
+        cluster_name=_CLUSTER,
+        signing_key_pem=_SIGNING_KEY,
+    )
+    assert auth.provider == "cf_access"
+    assert auth.cf_access_assertion_verifier is not None
+    assert auth.role_policy is not None and auth.role_policy.default_role is None
+    policy = request_auth_policy(auth)
+
+    assert policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"email": "boss@openathena.ai"})}) == (
+        VerifiedIdentity(user_id="boss@openathena.ai", role="admin")
+    )
+    assert policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"email": "guest@partner.org"})}) == (
+        VerifiedIdentity(user_id="guest@partner.org", role="dashboard")
+    )
+    assert policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"email": "dev@openathena.ai"})}) == (
+        VerifiedIdentity(user_id="dev@openathena.ai", role="user")
+    )
+    assert policy.resolve(
+        None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"common_name": "b0e517057fc3832af4f804ee2c1e0c2f.access"})}
+    ) == VerifiedIdentity(user_id="iris-ci", role="admin")
+    with pytest.raises(ValueError, match="caller not authorized"):
+        policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"email": "intruder@evil.com"})})
+    with pytest.raises(ValueError, match="service token not authorized"):
+        policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: sign({"common_name": "unknown-bot"})})
+
+
+def test_worker_token_ttl_is_24_hours():
+    auth = create_controller_auth(
+        AuthConfig(trusted_cidrs=["10.0.0.0/8"]), cluster_name=_CLUSTER, signing_key_pem=_SIGNING_KEY
+    )
+    claims = jwt.decode(auth.worker_token, options={"verify_signature": False})
+    assert claims["exp"] - claims["iat"] == 86400 == WORKER_TOKEN_TTL_SECONDS

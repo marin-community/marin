@@ -3,6 +3,8 @@
 
 """Define CoreWeave NodePool manifests for node- and rack-based instances."""
 
+from collections.abc import Mapping, Sequence
+
 from iris.cluster.platforms.k8s.coreweave_topology import (
     CW_MULTINODE_TOPOLOGY_LABELS,
     RACK_SIZE,
@@ -73,6 +75,7 @@ def nodepool_manifest(
     instance_type: str,
     *,
     node_labels: dict[str, str],
+    node_taints: Sequence[Mapping[str, str]] = (),
     min_nodes: int = 0,
     max_nodes: int = 0,
     target_nodes: int = 0,
@@ -89,6 +92,8 @@ def nodepool_manifest(
     """
     metadata_labels = {k: v for k, v in node_labels.items() if k != SYSTEM_CRITICAL_LABEL}
     spec: dict = {"computeClass": "default", "instanceType": instance_type, "nodeLabels": node_labels}
+    if node_taints:
+        spec["nodeTaints"] = [dict(taint) for taint in node_taints]
     if target_racks is not None:
         spec["targetRacks"] = target_racks
     else:

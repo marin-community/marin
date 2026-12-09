@@ -10,6 +10,8 @@ hash lock, so changing a pin here changes the environment's identity and rebuild
 from dataclasses import replace
 from pathlib import Path
 
+from taskcompendium.importers.evalchemy.scorers.nltk_data import PUNKT_TAB_ENGLISH, PUNKT_TAB_SHA256, PUNKT_TAB_URL
+
 from experiments.post_training.task_curation.environment import Archive, Environment
 
 HERE = Path(__file__).resolve().parent
@@ -24,6 +26,10 @@ SCIENTIFIC_STACK = (
 MATH_SCORERS = (
     # TaskTrove math uses verifyit's symbolic comparator in the grader sandbox.
     "math-verify==0.9.0",
+    # The fixed latex2sympy2_extended build the workspace pins (pyproject.toml says why and when to
+    # drop it), as a commit archive because the build compiles requirements to a hash lock.
+    "latex2sympy2-extended @ https://github.com/XiaoyuanWang111/latex2sympy2_extended/archive/"
+    "8178050ae0122dbe8ef711c8e7ee1b724b8e98c4.tar.gz",
     "sympy==1.13.3",
     "antlr4-python3-runtime==4.11.0",
 )
@@ -90,11 +96,7 @@ STACK_PYTEST_TASKS = (
     "xarray==2026.9.0",
 )
 
-PUNKT_TAB = Archive(
-    "https://raw.githubusercontent.com/nltk/nltk_data/4f15a3d89eefe9748ec1c05be495d91289197155/packages/tokenizers/punkt_tab.zip",
-    "e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106",
-    "punkt_tab/english",
-)
+PUNKT_TAB = Archive(PUNKT_TAB_URL, PUNKT_TAB_SHA256, PUNKT_TAB_ENGLISH)
 """The English Punkt sentence tokenizer the instruction-following scorers load through NLTK."""
 
 GRADER_PACKAGES = Environment(
@@ -127,5 +129,32 @@ LEAN_KERNEL_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "lean/l
 """The grader packages with Lean, Mathlib and Prime Intellect's proof checker, for the Lean proof grader in
 ``lean/lean_grade.py``, which replays each accepted proof in the kernel."""
 
-BUILDABLE_ENVIRONMENTS = (GRADER_PACKAGES, COMPILER_GRADER_PACKAGES, LEAN_GRADER_PACKAGES, LEAN_KERNEL_GRADER_PACKAGES)
+CURRICULUM_EASY_TEST_IMPORTS = (
+    # TaskTrove curriculum-easy tests need these imports. The pins predate EXCLUDE_NEWER
+    # and resolve to the same versions on Linux aarch64 and x86_64, so both use one lock.
+    "boto3==1.43.108",
+    "pyarrow==26.0.0",
+    "pytest-asyncio==1.4.0",
+    "shapely==2.2.0",
+    "tensorflow==2.21.0",
+    "torch==2.14.1",
+    "vcrpy==8.3.0",
+)
+
+CURRICULUM_EASY_GRADER_PACKAGES = replace(
+    GRADER_PACKAGES,
+    requirements=(
+        *GRADER_PACKAGES.requirements,
+        *CURRICULUM_EASY_TEST_IMPORTS,
+    ),
+)
+"""A separate grader lock preserves the environment identity of the other sources."""
+
+BUILDABLE_ENVIRONMENTS = (
+    GRADER_PACKAGES,
+    COMPILER_GRADER_PACKAGES,
+    LEAN_GRADER_PACKAGES,
+    LEAN_KERNEL_GRADER_PACKAGES,
+    CURRICULUM_EASY_GRADER_PACKAGES,
+)
 """Explicit environment registrations for the images build CLI."""

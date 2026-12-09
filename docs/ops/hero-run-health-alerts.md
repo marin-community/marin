@@ -43,7 +43,7 @@ a training run with no signal that it happened. That is what `iris_state_stale` 
 | Reason | Condition | Metric |
 |---|---|---|
 | `telemetry_gone` | Last phase was training, over 10 minutes old, while Iris still reports the tasks running | `phase` |
-| `run_down` | The same, and Iris no longer reports them running | `phase` |
+| `run_down` | Last phase was training and over 10 minutes old, with no Iris row at most 90 seconds old reporting running tasks | `phase` |
 | `loss_jump` | Recent five-minute loss floor over 1.0 above the trailing floor of the same attempt, where the six-sigma band did not already catch it | `train_loss` |
 | `grad_norm_high` | Newest value above 2.0 | `grad_norm_total` |
 | `steps_skipped` | 3 or more skipped steps in 15 minutes | `optim_skipped_step` |
@@ -71,10 +71,11 @@ partitioning on the run alone would sum one attempt's skipped steps into the nex
 the stable choice because Levanter publishes tracker metrics only from it. A check reads a newest
 sample only while it is under 15 minutes old.
 
-`eval_regressed` reads W&B, not finelog. Levanter's finelog tracker publishes metrics other than the
-training loss only on steps divisible by ten, and hero evaluations land on steps such as 149999, so
-finelog never holds them. For watched runs with fresh training telemetry, the bridge reads the three
-newest evaluations from W&B, in step order. A hero relaunch is a W&B fork, and a fork's history carries
+`eval_regressed` reads W&B. Levanter's Finelog tracker preserves standard evaluation prefixes
+at every step. The hero metric uses the custom `eval_dropless/` prefix, which follows the ten-step
+detail interval, so Finelog misses evaluations at steps such as 149999. For watched runs with fresh
+training telemetry, the bridge reads the three newest evaluations from W&B, in step order.
+A hero relaunch is a W&B fork, and a fork's history carries
 its parent's evaluations up to the branch, so the first evaluation after a relaunch is compared with
 the parent's last two. W&B drops a step logged below the run's high point, so a restore that redoes steps keeps the first
 evaluation at each step. The newest evaluation stays fresh for 30 minutes. If W&B is unavailable,
@@ -86,16 +87,16 @@ The throughput checks count how much of the window sat below the floor rather th
 the median comparison the Pushover monitor makes, which keeps one restart step at zero from reading
 as a slow run. Fewer than 10 samples fires nothing.
 
-Silence pages either way; the Iris state only picks the reason. `telemetry_gone` means Iris still
-counts the tasks, so the telemetry path or the process is the suspect. `run_down` means it no longer
-does, so the job probably exited — the most severe case, and one `TrainingProgressStalled` cannot
-report, since its enrollment needs running tasks.
+Silence during training pages in either case. For `telemetry_gone`, a fresh Iris row
+reports running tasks, so investigate the telemetry path or a wedged process.
+`run_down` can indicate an exited job or a missing or stale Iris row.
+`TrainingProgressStalled` needs fresh running-task counts to enroll the job.
 
-Both need the run's last phase to have been training. A finished tracker ended on purpose, and a run
-still initializing is `TrainingProgressStalled`'s, which allows the full startup budget. That
-exclusion carries most of the traffic: `hero-` names a smoke test as often as a production run, and
-40 hours of production telemetry held one production run against about 25 short dev runs, every one
-of which died during initialization.
+Both need the run's last phase to have been training. See the
+[`TrainingProgressStalled` startup rules](training-stall-alert-contract.md) for initialization
+coverage. The phase check filters out most smoke tests. In 40 hours of production telemetry,
+one production run shared the `hero-` prefix with about 25 short dev runs that stopped during
+initialization.
 
 The phase heartbeat is read over a day rather than the hour the other metrics use, because an outage
 is measured from the last heartbeat however long ago it was. Levanter enrollment runs an hour, so a
@@ -117,12 +118,11 @@ reports the shared query-path failure. Grafana's `noDataState: Alerting` and
 1. Open the [Training run dashboard](https://grafana.oa.dev/d/marin-training) and select the run.
    Execution health carries the attempt age, Iris task counts, and retry events; Token drops and
    Router health draw the same limits these rules use.
-2. `telemetry_gone` or `run_down`: start from `iris job describe` and the task logs. Healthy Iris
-   task counts with no Levanter samples point at the telemetry path or a wedged process; no running
-   tasks means the job exited and the question is why.
-3. `grad_norm_high` or `steps_skipped`: read the Optimizer and Loss spike panels together. A gradient
-   norm climbing while the schedule holds the learning rate flat precedes a spike. Skipped steps mean
-   the optimizer rejected the update, so the weights did not take it.
+2. For `telemetry_gone` or `run_down`, run `iris job describe <job>` with the alert's root job ID and
+   check the task logs. For `run_down`, confirm whether the job exited or the Iris rollup went stale.
+3. For `grad_norm_high` or `steps_skipped`, read **Optimizer** and **Loss spikes and skipped steps**
+   together. A gradient norm climbing while the schedule holds the learning rate flat precedes a
+   spike. Skipped steps mean the optimizer rejected the update, so the weights did not take it.
 4. `loss_jump`: date the change against Run progress. A mixture stage boundary, a resumed run reading
    a different config, and a checkpoint restore all shift the level legitimately.
 5. `router_entropy` or `router_bias`: both move slowly, so the shape over hours is the evidence, not

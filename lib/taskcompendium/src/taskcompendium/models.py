@@ -4,31 +4,30 @@
 """One deterministic task: its conversation, environment, grader, and answer format.
 
 A grader is one of three kinds. ``VerifyitGrader`` names a verifyit mode, graded in process
-against the extracted answer or, with an environment, by the verifyit command in a fresh
-machine. ``ScriptGrader`` runs a command in a fresh machine and reads its reward. ``NoGrader``
-records why a task cannot be graded. The answer format says how the final answer is requested from the model
+against the extracted answer or, with a placement, by the verifyit command in a machine.
+``ScriptGrader`` runs a command in a machine and reads its reward. A placement says which
+machine grades: the agent's own machine after the harness ends, or a fresh grading machine.
+``NoGrader`` records why a task cannot be graded. The answer format says how the final answer is requested from the model
 and extracted from its conversation.
 """
 
-import base64
-import binascii
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import PurePosixPath
-from typing import Annotated, ClassVar, Literal, NoReturn
+from typing import Annotated, Any, ClassVar, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
-from shellbox.machine import CommandSemantics as CommandSemantics
-from shellbox.machine import PackageSpec, UnsupportedMachineSpec
+from shellbox.image import TaskResource
+from shellbox.requirements import MachineRequirements, validate_workspace_path
 from verifyit.candidate import candidate_spec
 from verifyit.grade import InvalidTask
 from verifyit.json_objects import unique_object
-from verifyit.modes.extract import extract_boxed
-from verifyit.modes.grade_judge import validate_judge_spec
+from verifyit.judge_contract import validate_judge_spec
+from verifyit.modes.extract import extract_boxed, unwrap_enclosing_fence
 from verifyit.spec import (
     DEFAULT_OUTPUT,
     DEFAULT_WORKSPACE,
@@ -41,10 +40,14 @@ from verifyit.spec import (
     Spec,
     StdioSpec,
     spec_from_table,
+    upgrade_judge_table,
 )
 
-SCHEMA_VERSION = "0.30"
-DOCKER_IMAGE_PATTERN = r"^[^\s@]+@sha256:[0-9a-f]{64}$"
+SUBSET_LABEL = "subset_id"
+
+SCHEMA_VERSION = "0.31"
+UPGRADABLE_SCHEMA_VERSION = "0.30"
+"""The one earlier TaskSpec schema that readers upgrade; every other version is rejected."""
 TOOL_ARGUMENTS_OBJECT_ERROR = "Tool arguments must be a JSON object"
 
 
@@ -204,28 +207,33 @@ class ConversationInput(BaseModel):
     def validate_input(self) -> "ConversationInput":
         if not self.events:
             raise ValueError("Conversation input requires events")
-        pending: set[str] = set()
-        seen: set[str] = set()
-        for event in self.events:
-            if isinstance(event, AssistantToolCalls):
-                if pending or not event.calls:
-                    raise ValueError("Historical calls require preceding results and a nonempty batch")
-                for call in event.calls:
-                    if not call.call_id or not call.name or call.call_id in seen:
-                        raise ValueError("Historical call identifiers and names must be unique and nonempty")
-                    pending.add(call.call_id)
-                    seen.add(call.call_id)
-            elif isinstance(event, ToolResult):
-                if event.call_id not in pending:
-                    raise ValueError("Historical tool result has no pending call")
-                pending.remove(event.call_id)
-            elif pending:
-                raise ValueError("Historical calls require results before the next message")
-            elif isinstance(event, TextMessage) and not event.content.strip():
-                raise ValueError("Source conversation messages require nonempty content")
-        if pending:
-            raise ValueError("Historical calls require results before the final decision")
+        validate_history(self.events)
+        if any(isinstance(event, TextMessage) and not event.content.strip() for event in self.events):
+            raise ValueError("Source conversation messages require nonempty content")
         return self
+
+
+def validate_history(events: tuple[ConversationEvent, ...]) -> None:
+    """Check that every tool call batch is nonempty, uniquely named and answered before the next message."""
+    pending: set[str] = set()
+    seen: set[str] = set()
+    for event in events:
+        if isinstance(event, AssistantToolCalls):
+            if pending or not event.calls:
+                raise ValueError("Historical calls require preceding results and a nonempty batch")
+            for call in event.calls:
+                if not call.call_id or not call.name or call.call_id in seen:
+                    raise ValueError("Historical call identifiers and names must be unique and nonempty")
+                pending.add(call.call_id)
+                seen.add(call.call_id)
+        elif isinstance(event, ToolResult):
+            if event.call_id not in pending:
+                raise ValueError("Historical tool result has no pending call")
+            pending.remove(event.call_id)
+        elif pending:
+            raise ValueError("Historical calls require results before the next message")
+    if pending:
+        raise ValueError("Historical calls require results before the final decision")
 
 
 class ConversationTrace(BaseModel):
@@ -239,7 +247,8 @@ class ConversationTrace(BaseModel):
     def validate_trace(self) -> "ConversationTrace":
         if len(self.events) < 2:
             raise ValueError("Grading evidence requires a prefix and final assistant message")
-        ConversationInput(events=self.events[:-1])
+        # The model may reply with nothing, so unlike a source conversation, a trace may hold empty messages.
+        validate_history(self.events[:-1])
         final = self.events[-1]
         if isinstance(final, ToolResult) or (isinstance(final, TextMessage) and final.role != "assistant"):
             raise ValueError("Grading evidence requires a final assistant message")
@@ -253,62 +262,6 @@ class ConversationTrace(BaseModel):
             }
             if len(set(identifiers)) != len(identifiers) or historical.intersection(identifiers):
                 raise ValueError("Conversation call identifiers must be unique")
-        return self
-
-
-class InlineFile(BaseModel):
-    """File bytes encoded as canonical base64, including UTF-8 text files."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal["inline_file"] = "inline_file"
-    content_base64: str
-
-    @field_validator("content_base64")
-    @classmethod
-    def validate_base64(cls, value: str) -> str:
-        try:
-            payload = base64.b64decode(value, validate=True)
-        except (ValueError, binascii.Error) as error:
-            raise ValueError("Invalid base64 resource content") from error
-        if base64.b64encode(payload).decode("ascii") != value:
-            raise ValueError("Base64 resource content must be canonical")
-        return value
-
-
-class TaskResource(BaseModel):
-    """One inline regular file in a workspace or build context."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    path: str
-    source: InlineFile
-    mode: str | None = Field(default=None, pattern=r"^[0-7]{3,4}$")
-    mtime_ns: int | None = Field(default=None, strict=True)
-
-    @field_validator("path")
-    @classmethod
-    def validate_path(cls, value: str) -> str:
-        validate_relative_file_path(value)
-        return value
-
-
-class DockerBuildContext(BaseModel):
-    """Unresolved Docker build inputs, preserved as data without executing the recipe.
-
-    Paths are relative to the context root, including ``Dockerfile``. Retaining the
-    recipe does not pin mutable base images or downloads made during a build.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    files: tuple[TaskResource, ...]
-
-    @model_validator(mode="after")
-    def validate_files(self) -> "DockerBuildContext":
-        validate_relative_file_paths(resource.path for resource in self.files)
-        if not any(resource.path == "Dockerfile" for resource in self.files):
-            raise ValueError("A Docker build context requires Dockerfile")
         return self
 
 
@@ -344,62 +297,19 @@ class ProviderRequirement(BaseModel):
         return value
 
 
-def validate_workspace_path(path: str) -> PurePosixPath:
-    """Require an absolute POSIX workspace path interpreted by the runtime."""
-    workspace = PurePosixPath(path)
-    if not workspace.is_absolute():
-        raise ValueError(f"Workspace path must be absolute: {path!r}")
-    return workspace
+class EnvironmentRequirements(MachineRequirements):
+    """Shellbox machine requirements with TaskCompendium's setup and tool bindings."""
 
-
-class EnvironmentRequirements(BaseModel):
-    """Operations, initial workspace or unresolved recipe, and tool-provider contracts."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    capabilities: tuple[str, ...] = ()
-    command_semantics: CommandSemantics | None = None
-    docker_image: str | None = Field(default=None, pattern=DOCKER_IMAGE_PATTERN)
-    docker_build: DockerBuildContext | None = None
-    working_directory: str | None = None
     setup_commands: tuple[str, ...] = ()
-    environment_variables: dict[str, str] = Field(default_factory=dict)
     tool_providers: dict[str, ProviderRequirement] = Field(default_factory=dict)
-    packages_lock: str | None = Field(default=None, min_length=1)
-    package_spec: PackageSpec | None = None
 
     @model_validator(mode="after")
-    def validate_environment(self) -> "EnvironmentRequirements":
-        if (
-            sum(
-                value is not None
-                for value in (self.docker_image, self.docker_build, self.packages_lock, self.package_spec)
-            )
-            > 1
-        ):
-            raise ValueError("Docker image, build context, packages lock and package spec are mutually exclusive")
-        if any(value is not None for value in (self.docker_image, self.docker_build, self.packages_lock)):
-            if self.command_semantics != CommandSemantics.LINUX_PROCESS:
-                raise ValueError("Native environment dependencies require Linux process semantics")
-        if self.package_spec is not None and self.command_semantics is None:
-            raise ValueError("Package requirements need explicit command semantics")
-        if any(not capability for capability in self.capabilities):
-            raise ValueError("Capabilities must be nonempty names")
-        if len(set(self.capabilities)) != len(self.capabilities):
-            raise ValueError("Capabilities must be unique")
+    def validate_task_operations(self) -> "EnvironmentRequirements":
         if any(not name for name in self.tool_providers):
             raise ValueError("Provider requirement names must be nonempty")
         if any(not command.strip() for command in self.setup_commands):
             raise ValueError("Setup commands must be nonempty")
-        if self.working_directory is not None:
-            validate_workspace_path(self.working_directory)
         return self
-
-
-def require_resolved_environment(requirements: EnvironmentRequirements) -> None:
-    """Reject an unbuilt recipe before choosing or creating an execution environment."""
-    if requirements.docker_build is not None:
-        raise UnsupportedMachineSpec("Unresolved Docker build context must be built and pinned before execution")
 
 
 GRADER_ROOTS = ("/tests", "/logs/verifier")
@@ -435,13 +345,18 @@ def _absolute_file_path(value: str) -> str:
 
 
 class VerifierCommand(BaseModel):
-    """A trusted command run as root on the agent's machine to collect grader inputs."""
+    """A trusted command run as root on the agent's machine to collect inputs for a grading machine.
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    ``timeout`` bounds the command in seconds, never beyond the grader's execution limit; ``None``
+    bounds it by that limit alone.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     argv: tuple[str, ...] = Field(min_length=1)
     cwd: str | None = None
     env: dict[str, str] = Field(default_factory=dict)
+    timeout: float | None = Field(default=None, gt=0)
 
 
 class ArtifactKind(StrEnum):
@@ -493,8 +408,11 @@ class ExitCodeReward(BaseModel):
 
 
 class RewardFileFormat(StrEnum):
+    """``JSON`` takes its detail from a ``detail`` object; ``JSON_METRICS`` from every other member, all numbers."""
+
     NUMBER = "number"
     JSON = "json"
+    JSON_METRICS = "json_metrics"
     VERDICT_JSON = "verdict_json"
 
 
@@ -539,6 +457,40 @@ def _require_grader_environment(environment: EnvironmentRequirements) -> None:
         raise ValueError("A grading environment cannot declare tool providers")
 
 
+class AgentMachine(BaseModel):
+    """Grade in the task machine after the harness ends and its commands stop.
+
+    The grader sees the machine as the agent left it, including files and state outside
+    ``output_paths``, and runs under the task machine's network policy.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["agent_machine"] = "agent_machine"
+
+
+class GraderMachine(BaseModel):
+    """Grade in a fresh machine; agent state reaches it only through ``collect`` and ``artifacts``.
+
+    ``collect`` commands run as root on the agent's machine before ``artifacts`` are copied from it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["grader_machine"] = "grader_machine"
+    environment: EnvironmentRequirements
+    collect: tuple[VerifierCommand, ...] = ()
+    artifacts: tuple[VerifierArtifact, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_placement(self) -> "GraderMachine":
+        _require_grader_environment(self.environment)
+        return self
+
+
+GraderPlacement = Annotated[AgentMachine | GraderMachine, Field(discriminator="kind")]
+
+
 def _require_finite_json(value: JsonValue) -> None:
     try:
         json.dumps(value, allow_nan=False)
@@ -558,9 +510,8 @@ def verifyit_answer_file(spec: Spec) -> str | None:
 class VerifyitGrader(BaseModel):
     """A verifyit mode and its configuration table, without the ``mode`` key.
 
-    Without an environment the mode must be one verifyit grades in process, against the answer
-    extracted from the conversation. With an environment, the verifyit command grades in a fresh
-    machine built from it, with verifier resources under ``/tests``.
+    Without a placement, verifyit grades the captured answer in process. With a placement,
+    the verifyit command grades in that machine with verifier resources under ``/tests``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -568,13 +519,12 @@ class VerifyitGrader(BaseModel):
     kind: Literal["verifyit"] = "verifyit"
     mode: str
     parameters: dict[str, JsonValue] = Field(repr=False)
-    environment: EnvironmentRequirements | None = None
+    placement: GraderPlacement | None = None
 
     @model_validator(mode="after")
     def validate_grader(self) -> "VerifyitGrader":
         spec = verifyit_spec(self)
-        if self.environment is not None:
-            _require_grader_environment(self.environment)
+        if self.placement is not None:
             answer = verifyit_answer_file(spec)
             if answer is not None and under_grader_root(answer):
                 raise ValueError("The answer file must lie outside /tests and /logs/verifier")
@@ -592,7 +542,7 @@ def verifyit_spec(grader: VerifyitGrader) -> Spec:
             assert isinstance(spec, JudgeSpec)
             validate_judge_spec(spec)
             return spec
-        if grader.environment is None:
+        if grader.placement is None:
             return candidate_spec(grader.mode, grader.parameters)
         if "mode" in grader.parameters:
             raise ValueError("Verifier parameters must not override the mode")
@@ -602,15 +552,16 @@ def verifyit_spec(grader: VerifyitGrader) -> Spec:
 
 
 class ScriptGrader(BaseModel):
-    """A command run in a fresh machine built from ``environment``; ``reward`` says how it scores.
+    """A command run in the machine ``placement`` selects; ``reward`` says how it scores.
 
-    Before ``argv`` runs in ``cwd``, ``collect`` commands run on the agent's machine, ``artifacts``
-    are copied from it, verifier resources are installed under ``/tests``, the extracted answer is
-    written to ``answer_path`` (``None`` when the agent's files are the result), and the
-    conversation is written to ``conversation_path`` as JSON chat messages.
+    Before ``argv`` runs in ``cwd``, or in the machine's own working directory when ``cwd`` is ``None``
+    (an image's ``WORKDIR``, for example), a grading machine collects its inputs from the agent's machine,
+    verifier resources are installed under ``/tests``, the extracted answer is written to
+    ``answer_path`` (``None`` when the agent's files are the result), and the conversation is
+    written to ``conversation_path`` as JSON chat messages.
 
     ``judge`` declares a required service contract, staged as ``/tests/judge.toml``. The runtime
-    supplies endpoint credentials only to the grading machine. ``empty_output`` permits scripts
+    supplies endpoint credentials only to the grading command's machine. ``empty_output`` permits scripts
     to grade blank plain-text submissions when the source requires per-item metrics for them.
     """
 
@@ -618,11 +569,9 @@ class ScriptGrader(BaseModel):
 
     kind: Literal["script"] = "script"
     argv: tuple[str, ...] = Field(min_length=1)
-    cwd: str = "/app"
+    cwd: str | None = "/app"
     env: dict[str, str] = Field(default_factory=dict)
-    environment: EnvironmentRequirements
-    collect: tuple[VerifierCommand, ...] = ()
-    artifacts: tuple[VerifierArtifact, ...] = ()
+    placement: GraderPlacement
     answer_path: str | None = "/app/answer.txt"
     conversation_path: str = "/tests/conversation.json"
     reward: Annotated[StdoutReward | ExitCodeReward | FileReward, Field(discriminator="kind")] = StdoutReward()
@@ -632,10 +581,13 @@ class ScriptGrader(BaseModel):
 
     @model_validator(mode="after")
     def validate_grader(self) -> "ScriptGrader":
-        _require_grader_environment(self.environment)
         if self.judge is not None:
-            validate_judge_spec(self.judge)
-        normalized_absolute_path(self.cwd)
+            try:
+                validate_judge_spec(self.judge)
+            except InvalidTask as error:
+                raise ValueError(str(error)) from error
+        if self.cwd is not None:
+            normalized_absolute_path(self.cwd)
         normalized_absolute_path(self.conversation_path)
         if self.answer_path is not None:
             normalized_absolute_path(self.answer_path)
@@ -666,7 +618,14 @@ Grader = Annotated[VerifyitGrader | ScriptGrader | NoGrader, Field(discriminator
 
 def grades_in_process(grader: Grader) -> bool:
     """Whether the grader scores the extracted answer without a grading machine."""
-    return isinstance(grader, VerifyitGrader) and grader.environment is None and not grades_with_judge(grader)
+    return isinstance(grader, VerifyitGrader) and grader.placement is None and not grades_with_judge(grader)
+
+
+def grader_environment(grader: Grader) -> EnvironmentRequirements | None:
+    """The environment of the fresh machine that grades, or ``None`` when no fresh machine grades."""
+    if isinstance(grader, VerifyitGrader | ScriptGrader) and isinstance(grader.placement, GraderMachine):
+        return grader.placement.environment
+    return None
 
 
 def grades_with_judge(grader: Grader) -> bool:
@@ -685,8 +644,8 @@ def judge_spec(grader: Grader) -> JudgeSpec | None:
     return None
 
 
-def grader_workspace(grader: Grader) -> str:
-    """The directory the grader treats as the agent's workspace."""
+def grader_workspace(grader: Grader) -> str | None:
+    """The directory the grader treats as the agent's workspace; ``None`` is the machine's working directory."""
     if isinstance(grader, ScriptGrader):
         return grader.cwd
     if isinstance(grader, VerifyitGrader):
@@ -764,17 +723,18 @@ class BaseAnswerFormat(BaseModel, ABC):
         return answer_type in (AnswerType.TEXT, AnswerType.NUMBER)
 
     @abstractmethod
-    def extract(self, attempt: GradingAttempt) -> Submission:
-        """Read the agent's submission without access to expected values."""
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> Submission:
+        """Read the agent's submission for its answer type without access to expected values."""
 
 
 class PlainText(BaseAnswerFormat):
     """The whole final assistant message."""
 
     kind: Literal["plain_text"] = "plain_text"
+    instruction: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     submission_types = (TextSubmission,)
 
-    def extract(self, attempt: GradingAttempt) -> TextSubmission:
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
         return TextSubmission(_text_answer(attempt.conversation.events[-1]))
 
 
@@ -784,7 +744,7 @@ class Boxed(BaseAnswerFormat):
     kind: Literal["boxed"] = "boxed"
     submission_types = (TextSubmission,)
 
-    def extract(self, attempt: GradingAttempt) -> TextSubmission:
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
         text = _text_answer(attempt.conversation.events[-1])
         boxed = extract_boxed(text)
         return TextSubmission(text if boxed is None else boxed)
@@ -795,17 +755,25 @@ ANSWER_FIELD = "answer"
 
 
 class JsonAnswer(BaseAnswerFormat):
-    """The string ``answer`` field of a JSON object in the final assistant message."""
+    """The string ``answer`` field of a JSON object, or a number for number tasks."""
 
     kind: Literal["json_answer"] = "json_answer"
     submission_types = (TextSubmission,)
 
-    def extract(self, attempt: GradingAttempt) -> TextSubmission:
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
         try:
-            value = decode_json_value(_text_answer(attempt.conversation.events[-1]))
+            content = unwrap_enclosing_fence(_text_answer(attempt.conversation.events[-1]))
+            value = decode_json_value(content)
         except ValueError as error:
             raise SubmissionFailure("JSON submission is malformed") from error
         answer = value.get(ANSWER_FIELD) if isinstance(value, dict) else None
+        if answer_type == AnswerType.NUMBER and isinstance(answer, int | float) and not isinstance(answer, bool):
+            # Preserve the JSON lexeme so binary float rounding cannot change exact numeric grading.
+            literal_value = json.loads(content, parse_int=str, parse_float=str)
+            assert isinstance(literal_value, dict)
+            literal = literal_value[ANSWER_FIELD]
+            assert isinstance(literal, str)
+            return TextSubmission(literal)
         if not isinstance(answer, str) or not answer.strip():
             raise SubmissionFailure("JSON submission requires a nonempty string answer")
         return TextSubmission(answer)
@@ -820,9 +788,11 @@ class JsonValueAnswer(BaseAnswerFormat):
     def supports(self, answer_type: AnswerType) -> bool:
         return answer_type == AnswerType.JSON
 
-    def extract(self, attempt: GradingAttempt) -> JsonSubmission:
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> JsonSubmission:
         try:
-            return JsonSubmission(decode_json_value(_text_answer(attempt.conversation.events[-1])))
+            return JsonSubmission(
+                decode_json_value(unwrap_enclosing_fence(_text_answer(attempt.conversation.events[-1])))
+            )
         except ValueError as error:
             raise SubmissionFailure("JSON value submission is malformed") from error
 
@@ -833,7 +803,7 @@ class AnswerCall(BaseAnswerFormat):
     kind: Literal["answer_call"] = "answer_call"
     submission_types = (TextSubmission,)
 
-    def extract(self, attempt: GradingAttempt) -> TextSubmission:
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
         response = attempt.conversation.events[-1]
         if (
             not isinstance(response, AssistantToolCalls)
@@ -896,13 +866,58 @@ class FinalAction(BaseAnswerFormat):
                 call.object_arguments()
         return response
 
-    def extract(self, attempt: GradingAttempt) -> ActionSubmission:
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> ActionSubmission:
         return ActionSubmission(self.validate_final_message(attempt.conversation.events[-1]))
 
 
 AnswerFormat = Annotated[
     PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction, Field(discriminator="kind")
 ]
+
+
+def _upgraded_grader(grader: dict[str, Any]) -> dict[str, Any]:
+    grader = dict(grader)
+    if grader.get("kind") == "script":
+        if isinstance(grader.get("judge"), dict):
+            grader["judge"] = upgrade_judge_table(grader["judge"])
+        if "environment" in grader:
+            grader["placement"] = {
+                "kind": "grader_machine",
+                "environment": grader.pop("environment"),
+                "collect": grader.pop("collect", []),
+                "artifacts": grader.pop("artifacts", []),
+            }
+    elif grader.get("kind") == "verifyit":
+        if grader.get("mode") == "judge" and isinstance(grader.get("parameters"), dict):
+            grader["parameters"] = upgrade_judge_table(grader["parameters"])
+        environment = grader.pop("environment", None)
+        grader["placement"] = None if environment is None else {"kind": "grader_machine", "environment": environment}
+    return grader
+
+
+def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Upgrade a decoded schema 0.30 TaskSpec payload to the current schema; return others unchanged.
+
+    Schema 0.30 is the only upgradable version. Its graders named a fresh grading machine with
+    ``environment``, ``collect`` and ``artifacts``; the upgrade moves them into a ``GraderMachine``
+    placement, and a verifyit grader without an environment keeps grading in process. Its judge
+    specs, a verifyit judge's parameters and a script grader's ``judge``, carried
+    ``strip_candidate_reasoning_blocks`` and top-level ``temperature``. The upgrade moves them
+    into ``candidate_steps`` and ``sampling``.
+
+    Populations published from a sibling schema also serialize fields this schema never defined
+    as explicit nulls. A null carries no data, so the upgrade drops it; a non-null unknown value
+    is kept and fails validation rather than silently losing its meaning.
+    """
+    if payload.get("schema_version") != UPGRADABLE_SCHEMA_VERSION:
+        return payload
+    payload = {key: value for key, value in payload.items() if key in TaskSpec.model_fields or value is not None}
+    grader = payload.get("grader")
+    return {
+        **payload,
+        "grader": _upgraded_grader(grader) if isinstance(grader, dict) else grader,
+        "schema_version": SCHEMA_VERSION,
+    }
 
 
 class TaskSpec(BaseModel):
@@ -927,10 +942,18 @@ class TaskSpec(BaseModel):
     tags: tuple[str, ...] = ()
     labels: dict[str, str] = Field(default_factory=dict)
 
+    @model_validator(mode="before")
+    @classmethod
+    def upgrade_schema(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = upgrade_task_payload(data)
+        if data.get("schema_version", SCHEMA_VERSION) != SCHEMA_VERSION:
+            raise ValueError(f"Unsupported TaskSpec schema: {data['schema_version']}")
+        return data
+
     @model_validator(mode="after")
     def validate_specification(self) -> "TaskSpec":
-        if self.schema_version != SCHEMA_VERSION:
-            raise ValueError(f"Unsupported TaskSpec schema: {self.schema_version}")
         if not self.id:
             raise ValueError("A task id is required")
         if len({function.name for function in self.final_tools}) != len(self.final_tools):
@@ -940,13 +963,12 @@ class TaskSpec(BaseModel):
         if self.answer_type in CONVERSATION_ANSWERS and not self.answer_format.supports(self.answer_type):
             raise ValueError(f"Answer format {self.answer_format.kind} cannot carry a {self.answer_type} answer")
         validate_output_paths(self.output_paths)
-        if (
-            isinstance(self.grader, VerifyitGrader)
-            and self.grader.environment is None
-            and self.answer_type in (AnswerType.FILE, AnswerType.WORKSPACE_STATE)
-        ):
-            raise ValueError(f"A {self.answer_type} answer requires a grading environment")
-        if isinstance(self.grader, VerifyitGrader) and self.grader.environment is not None:
+        if isinstance(self.grader, VerifyitGrader) and self.grader.placement is None:
+            if self.answer_type == AnswerType.WORKSPACE_STATE:
+                raise ValueError(f"A {self.answer_type} answer requires a grader placement")
+            if self.answer_type == AnswerType.FILE and len(self.output_paths) != 1:
+                raise ValueError("A file answer graded on the host requires exactly one output path")
+        if isinstance(self.grader, VerifyitGrader) and self.grader.placement is not None:
             if self.answer_type in CONVERSATION_ANSWERS and verifyit_answer_file(verifyit_spec(self.grader)) is None:
                 raise ValueError(f"Workspace verifier {self.grader.mode} cannot grade a {self.answer_type} answer")
         if isinstance(self.grader, ScriptGrader):
@@ -956,3 +978,8 @@ class TaskSpec(BaseModel):
             if self.grader.conversation_path in installed:
                 raise ValueError("The conversation path collides with a verifier resource")
         return self
+
+
+def task_subset(task: TaskSpec) -> str:
+    """Return the reporting subset, using source provenance for unlabelled tasks."""
+    return task.labels.get(SUBSET_LABEL) or task.source.dataset

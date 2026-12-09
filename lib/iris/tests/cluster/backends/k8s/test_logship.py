@@ -5,10 +5,13 @@
 
 import threading
 
+import pytest
 from finelog.rpc import logging_pb2
 from finelog.types import str_to_log_level
+from iris.cluster.backends.k8s import logship as logship_mod
 from iris.cluster.backends.k8s.logship import (
     LogShipper,
+    _connect_log_client,
     _LineBuffer,
     _log_dir_glob,
     _make_log_entry,
@@ -209,3 +212,29 @@ def test_tail_continues_across_rotation_without_duplicates(tmp_path):
     messages = [e.data for e in writer.entries()]
     assert messages.count("line-before-rotation") == 1
     assert messages.count("line-after-rotation") == 1
+
+
+def test_connect_log_client_uses_direct_log_server_url_without_controller_rpc(monkeypatch):
+    """When IRIS_LOG_SERVER_URL is set, logship connects directly without calling EndpointService."""
+    captured: dict[str, object] = {}
+
+    def _fail_endpoint_client(*_args, **_kwargs):
+        raise AssertionError("EndpointServiceClientSync must not be called when log_server_url is set")
+
+    def _fake_connect(address, *, resolver=None):
+        captured["address"] = address
+        captured["resolver"] = resolver
+        return "fake-client"
+
+    monkeypatch.setattr(logship_mod, "EndpointServiceClientSync", _fail_endpoint_client)
+    monkeypatch.setattr(logship_mod.LogClient, "connect", staticmethod(_fake_connect))
+
+    client = _connect_log_client(
+        "http://iris-controller-svc.iris.svc.cluster.local:10000",
+        log_server_url="http://finelog-cw-use08a.iris.svc.cluster.local:10001",
+    )
+    assert client == "fake-client"
+    assert captured == {"address": "http://finelog-cw-use08a.iris.svc.cluster.local:10001", "resolver": None}
+
+    with pytest.raises(ValueError, match="IRIS_LOG_SERVER_URL"):
+        _connect_log_client(None, log_server_url=None)

@@ -8,7 +8,7 @@ from typing import Any
 
 from loguru import logger
 from transformers import PreTrainedTokenizerBase
-from marinskyrl.runtime_options import PREFERENCE_PAIR_ENV_CLASS
+from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 
 from skyrl_train.dataset.dataset import dataset_num_proc, PromptDataset, read_prompt_files
 from skyrl_train.task_inputs import PreferenceInput, TrajectoryMetadata
@@ -105,6 +105,9 @@ class PreferencePairDataset(PromptDataset):
                         metadata=TrajectoryMetadata(
                             uid=uid,
                             metric_class=PREFERENCE_PAIR_ENV_CLASS,
+                            subset_id=(
+                                extra_info.get("data_source") or preference.get("data_source") or PREFERENCE_PAIR_ENV_CLASS
+                            ),
                             data_source=extra_info.get("data_source") or preference.get("data_source"),
                             teacher_route=preference.get("teacher_route"),
                         ),

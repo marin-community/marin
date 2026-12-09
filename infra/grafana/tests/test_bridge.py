@@ -52,6 +52,7 @@ from loom_alerts import (
 from loss_spikes import loss_spike_alert_rows, loss_window_query
 from relay_health import RelayNamespaceStatus, RelaySenderStatus
 from rl_producers import RL_PRODUCER_NAMESPACES
+from segment_backlog import L0_SEGMENT_BACKLOG_THRESHOLD, LEVEL_COLUMNS, TableStorageStats
 from server import _dataset_source, create_app, workload_overview
 from starlette.testclient import TestClient
 from training_stalls import telemetry_query, training_stall_alert_rows
@@ -83,6 +84,8 @@ class FakeSource:
         raises: Exception | None = None,
         health: FinelogHealth | None = None,
         relay_status: tuple[RelaySenderStatus, ...] = (),
+        table_segments: tuple[TableStorageStats, ...] = (),
+        table_segments_raises: Exception | None = None,
     ) -> None:
         self._table = table if table is not None else pa.table({})
         self._raises = raises
@@ -98,6 +101,8 @@ class FakeSource:
             error="",
         )
         self._relay_status = relay_status
+        self._table_segments = table_segments
+        self._table_segments_raises = table_segments_raises
         self.queries: list[str] = []
 
     @property
@@ -118,6 +123,11 @@ class FakeSource:
 
     def relay_status(self) -> tuple[RelaySenderStatus, ...]:
         return self._relay_status
+
+    def table_segments(self) -> tuple[TableStorageStats, ...]:
+        if self._table_segments_raises is not None:
+            raise self._table_segments_raises
+        return self._table_segments
 
 
 def _client(
@@ -1540,6 +1550,63 @@ def test_finelog_fleet_alert_marks_slow_and_unresponsive_servers():
             "error_class": "readiness",
             "value": 1,
         },
+    ]
+
+
+def test_table_segment_routes_expose_level_counts_and_flag_only_the_l0_backlog():
+    backlog = L0_SEGMENT_BACKLOG_THRESHOLD
+    tables = (
+        TableStorageStats("log", backlog + 40, (backlog, 30, 10), row_count=9, byte_size=4096),
+        # Far more segments in total than the threshold, but merged ones: not a backlog.
+        TableStorageStats("iris.task", backlog * 6, (12, 30, 8, backlog * 6 - 50), row_count=7, byte_size=2048),
+        # The server's list stops at the highest level that holds a segment.
+        TableStorageStats("flushed", backlog, (backlog,), row_count=5, byte_size=1024),
+        TableStorageStats("merged", 3, (0, 0, 3), row_count=5, byte_size=1024),
+        TableStorageStats("empty", 0, (), row_count=0, byte_size=0),
+    )
+    client = _client(FakeSource(table_segments=tables))
+
+    rows = {row["namespace"]: row for row in client.get("/finelog/marin/table_segments").json()}
+    assert [rows["flushed"][column] for column in LEVEL_COLUMNS] == [backlog, 0, 0, 0]
+    assert [rows["merged"][column] for column in LEVEL_COLUMNS] == [0, 0, 3, 0]
+    assert rows["log"] == {
+        "namespace": "log",
+        "segment_count": backlog + 40,
+        "l0_segment_count": backlog,
+        "l1_segment_count": 30,
+        "l2_segment_count": 10,
+        "l3_segment_count": 0,
+        "row_count": 9,
+        "byte_size": 4096,
+    }
+    assert rows["empty"]["l0_segment_count"] == 0
+    assert client.get("/finelog/marin/alerts/table_segments").json() == [
+        {"cluster": "marin", "namespace": "empty", "state": "healthy", "value": 0},
+        {"cluster": "marin", "namespace": "flushed", "state": "backlogged", "value": 1},
+        {"cluster": "marin", "namespace": "iris.task", "state": "healthy", "value": 0},
+        {"cluster": "marin", "namespace": "log", "state": "backlogged", "value": 1},
+        {"cluster": "marin", "namespace": "merged", "state": "healthy", "value": 0},
+    ]
+
+
+def test_table_segment_alert_fires_once_for_a_hub_without_level_counts():
+    tables = (
+        TableStorageStats("log", 2_780, (), row_count=9, byte_size=4096),
+        TableStorageStats("iris.task", 328, (), row_count=7, byte_size=2048),
+    )
+    client = _client(FakeSource(table_segments=tables))
+
+    assert client.get("/finelog/marin/alerts/table_segments").json() == [
+        {"cluster": "marin", "namespace": "", "state": "no_level_counts", "value": 1},
+    ]
+    assert client.get("/finelog/marin/table_segments").json()[0]["l0_segment_count"] is None
+
+
+def test_table_segment_alert_does_not_fire_while_the_hub_is_unavailable():
+    client = _client(FakeSource(table_segments_raises=FinelogUnavailableError("unavailable")))
+
+    assert client.get("/finelog/marin/alerts/table_segments").json() == [
+        {"cluster": "marin", "namespace": "", "state": "unavailable", "value": 0},
     ]
 
 
