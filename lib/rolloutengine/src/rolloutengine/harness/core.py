@@ -91,8 +91,8 @@ class ModelSession(Protocol):
         """Start a new conversation with ``prompt`` and return the model's turn.
 
         A later ``start`` replaces the chat, for example after the harness makes its history shorter or
-        changes its tools. The rollout keeps the earlier conversations. The tool stall guard
-        can use the last turn's observations when the new prompt includes them.
+        changes its tools. The rollout keeps the earlier conversations. Supply the
+        previous turn's observations when the new prompt already includes them.
         """
         ...
 

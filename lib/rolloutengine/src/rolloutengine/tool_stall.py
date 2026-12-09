@@ -91,7 +91,7 @@ class ToolStallWindow:
             self.batches.append(batch)
 
     def stalls_with(self, batch: ToolBatch | None) -> bool:
-        """Check the pending batch before sending its observations to the model."""
+        """Check whether the pending batch closes a repeated cycle with an action beyond waiting."""
         if batch is None or len(self.batches) + 1 < self.copies:
             return False
 

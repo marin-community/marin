@@ -398,7 +398,11 @@ class _Recorder:
             self._stop_at_limit(observations, token_ids, reason=REPEAT_STALL_STOP_REASON)
         return batch
 
-    def record_tool_batch(self, batch: ToolBatch) -> None:
+    @property
+    def record_tool_batch(self) -> Callable[[ToolBatch], None] | None:
+        return None if self.tool_stall is None else self._record_tool_batch
+
+    def _record_tool_batch(self, batch: ToolBatch) -> None:
         self.step_tool_batch = batch
 
     def _stop_at_limit(
@@ -672,7 +676,7 @@ async def harness_rollout(
             _CleanupScope(stopped, released, cleanup),
             rollout_id,
             recorder.begin_turn_budget,
-            recorder.record_tool_batch if recorder.tool_stall is not None else None,
+            recorder.record_tool_batch,
         )
         failure = await _run_harness(harness, context, recorder, attempt_deadline=None)
     rollout = recorder.rollout(rollout_id, {})

@@ -234,7 +234,7 @@ class RolloutEngine:
             cleanup,
             attempt.rollout_id,
             recorder.begin_turn_budget,
-            recorder.record_tool_batch if recorder.tool_stall is not None else None,
+            recorder.record_tool_batch,
         )
         failure = await _run_harness(attempt.harness, context, recorder, attempt_deadline=deadline)
         # Stop the agent before it can race output capture or grading. Services it left on the task machine
