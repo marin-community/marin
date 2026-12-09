@@ -1,13 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The updated 10/05 SFT recipe: the 216 stores of the 10/05 mix with tested data fixes layered on.
+"""The Mochi SFT stores for #12738: the 216 stores of the 10/05 mix with tested data fixes layered on.
 
-The 10/05 mix that Snowball and Mochi trained on is one Levanter store per source, built from the SFT source
-registry by tokenizing each source's normalized text. This module keeps that recipe and changes only these leaves:
+Introduced in #13057. The 10/05 mix that Snowball and Mochi trained on is one Levanter store per source, built
+from the SFT source registry by tokenizing each source's normalized text. This module keeps that recipe and
+changes only these leaves:
 
 - the 17 ``nemotron_sft_v3/multilingual_v1`` leaves are dropped (#12674);
-- the leaves in :data:`CHANGED_LEAVES` are rebuilt from their repaired sources.
+- the leaves in :data:`CHANGED_LEAVES` are rebuilt from their repaired sources: failed Lean proof attempts
+  dropped (#13018), failing competitive-programming rows dropped (#13017), Nemotron v3 prompt and system-turn
+  repairs (#11193), the multilingual math reply filter (#12810), and Open-SWE v1_2 trace fixes (#10881).
 
 Every other leaf is the 10/05 store itself, at the path its manifest records. A leaf is reused only while the
 registry still gives its store step the identity under which the 10/05 store was built, so a source change that
@@ -15,12 +18,12 @@ alters a step hash stops the plan. A code change that leaves the hash as it was 
 
 Print the plan, with no storage access::
 
-    uv run python experiments/sft_new_mix/mochi_1005_update.py --dry-run
+    uv run python experiments/sft_new_mix/exp12738_mochi_sft_stores.py --dry-run
 
 Build the changed leaves and write the store manifest (CPU only), from a CoreWeave coordinator whose
 ``MARIN_PREFIX`` is ``s3://marin-us-east-02a/marin``::
 
-    uv run python experiments/sft_new_mix/mochi_1005_update.py \\
+    uv run python experiments/sft_new_mix/exp12738_mochi_sft_stores.py \\
         --manifest-output s3://marin-us-east-02a/marin/grug_sft/stores/1005-update-2026.12.08.json
 """
 

@@ -43,7 +43,7 @@ comparison using the Snowball SFT launcher.
 
 ## Updated 10/05 recipe
 
-`mochi_1005_update.py` defines the updated recipe for the 10/05 mix, the 216 stores that
+`exp12738_mochi_sft_stores.py` defines the updated recipe for the 10/05 mix, the 216 stores that
 both Snowball and Mochi trained on
 ([manifest](../grug/moe_hero_ep/hero_sft_stores_2026_09_29.json)). It drops
 `nemotron_sft_v3/multilingual_v1`, rebuilds the leaves whose sources carry a data fix, and
@@ -52,7 +52,7 @@ keeps every other 10/05 store. The module docstring describes how it chooses eac
 Print the plan without storage access:
 
 ```bash
-uv run python experiments/sft_new_mix/mochi_1005_update.py --dry-run
+uv run python experiments/sft_new_mix/exp12738_mochi_sft_stores.py --dry-run
 ```
 
 Build the changed leaves and write the store manifest with a CPU coordinator on the cluster
@@ -65,6 +65,6 @@ uv run iris --cluster=marin job run --no-wait --job-name sft-1005-update-stores 
   --cpu 4 --memory 16G --disk 10G --enable-extra-resources --extra cpu --priority interactive \
   -e MARIN_PREFIX s3://marin-us-east-02a/marin \
   -e HF_TOKEN "$HF_TOKEN" \
-  -- python experiments/sft_new_mix/mochi_1005_update.py \
+  -- python experiments/sft_new_mix/exp12738_mochi_sft_stores.py \
     --manifest-output s3://marin-us-east-02a/marin/grug_sft/stores/1005-update-2026.12.08.json
 ```
