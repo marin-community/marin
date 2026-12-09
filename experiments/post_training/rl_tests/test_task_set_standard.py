@@ -20,9 +20,6 @@ from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, HarborCohor
 
 POST_TRAINING = TASK_SETS_DIRECTORY.parent
 REPO = POST_TRAINING.parents[1]
-# These historical recipes remain until their stored summaries can be compared and adopted.
-LEGACY_RECIPES = POST_TRAINING / "task_curation/recipes"
-LEGACY_FILENAMES = {"snowball-100k.json", "snowball-100k-agentic.json", "eval-lite.json"}
 VERSION_ONLY_LOCKS = {
     "v2-mix-026": "Absent from rl-data/task-selection on 2026-12-09. The loop-judge defaults fail on main too.",
 }
@@ -105,8 +102,6 @@ def test_rl_task_sets_have_one_definition_and_build_route():
         if path.suffix == ".py" and path not in BUILDER_MODULES:
             assert not _uses_selection_builder(path.read_text()), entry
         if path.suffix == ".json" and path.is_relative_to(REPO / "experiments"):
-            if path.parent == LEGACY_RECIPES and path.name in LEGACY_FILENAMES:
-                continue
             assert not _declares_recipe(path), entry
 
 

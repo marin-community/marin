@@ -1074,13 +1074,36 @@ def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
 
 
 def test_grader_admission_preserves_published_selection_fingerprints():
-    recipes = Path(__file__).parents[1] / "recipes"
-    training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
-    agentic = SelectionRecipe.model_validate_json((recipes / "snowball-100k-agentic.json").read_text())
-    evaluation = EvalLiteRecipe.model_validate_json((recipes / "eval-lite.json").read_text())
-    for recipe in recipes.glob("*.json"):
-        for source in json.loads(recipe.read_text()).get("released", ()):
-            assert ReleasedSource.model_validate(source).admission is not None, recipe.name
+    def historical_fields(name, version):
+        definition = json.loads((TASK_SETS_DIRECTORY / f"{name}.json").read_text())
+        del definition["kind"]
+        definition.pop("held_out_sets", None)
+        return dict(definition, name=name, version=version)
+
+    evaluation_root = "s3://marin-us-east-02a/marin/rl-data/task-selection/eval-lite"
+    training = SelectionRecipe.model_validate(historical_fields("snowball-100k", "2026.11.19.1"))
+    agentic = SelectionRecipe.model_validate(
+        dict(
+            historical_fields("snowball-100k-agentic", "2026.11.19.2"),
+            exclusions=(
+                HeldoutSource(
+                    uri=f"{evaluation_root}/2026.11.17.1/full_validation.parquet",
+                    version="2026.11.17.1",
+                    rows=1500,
+                    format=PanelFormat.TASK_SPEC,
+                ),
+            ),
+        )
+    )
+    evaluation = EvalLiteRecipe.model_validate(
+        dict(
+            historical_fields("eval-lite", "2026.11.17.1"),
+            parent=SelectionParent(name="eval-lite", version="2026.11.11.1", root=f"{evaluation_root}/2026.11.11.1"),
+        )
+    )
+    for recipe in (training, agentic):
+        for source in recipe.released:
+            assert source.admission is not None, recipe.name
 
     def curated(sources):
         return {
