@@ -567,7 +567,9 @@ def _release_tasks(source: ReleasedSource, attempts: list[dict[str, Any]]) -> It
             task = _parse_task_spec(raw, column)
             if "agentic" in task.tags and not source.agentic:
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
-            task_json = with_agentic_tag(raw) if source.agentic else raw
+            task_json = task.model_dump_json() if column == LOWERED_TASK_SPEC_COLUMN else raw
+            if source.agentic:
+                task_json = with_agentic_tag(task_json)
             released.add((task.id, stored_task_digest(task_json)))
             yield task, task_json
     _check_release_admission(source, released, attempts)

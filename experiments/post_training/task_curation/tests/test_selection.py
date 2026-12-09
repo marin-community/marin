@@ -993,7 +993,7 @@ def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:
 def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
     monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
     monkeypatch.setattr(selection_module, "MIN_PROBED_TASKS", 3)
-    tasks = tuple(selection_module.with_agentic_tag(source_task(f"lowered-{index}")) for index in range(3))
+    tasks = tuple(source_task(f"lowered-{index}").model_copy(update={"tags": ("agentic",)}) for index in range(3))
     release = lowered_release(tmp_path / "lowered.parquet", *tasks)
     release = release.model_copy(update={"admission": released_probe(tmp_path, release, tasks, graded=len(tasks))})
     step = task_selection_step({}, released_recipe(release, family_limits={"agentic": 1}))
