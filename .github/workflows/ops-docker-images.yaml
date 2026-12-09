@@ -10,15 +10,15 @@ on:
     - cron: '0 2 * * 0'  # Weekly: Sundays at 2 AM UTC for Iris and finelog images
 
 permissions:
-  contents: write
-  pull-requests: write
-  packages: write
+  contents: read
+
+cache-mode: none
 
 jobs:
   # The commit tag is resolved once so the per-arch builds and manifest merge agree.
   iris-tags:
     if: |
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'schedule' && github.event.schedule == '0 2 * * 0')
     runs-on: ubuntu-latest
     outputs:
@@ -26,6 +26,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Set tags
         id: set-tags
@@ -44,8 +46,11 @@ jobs:
   # CoreWeave GB200 Grace nodes. Each build uses a native runner and pushes an
   # arch-suffixed tag; iris-manifests publishes the final tags without QEMU.
   iris-images:
+    permissions:
+      contents: read
+      packages: write
     if: |
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'schedule' && github.event.schedule == '0 2 * * 0')
     needs: iris-tags
     runs-on: ${{ matrix.runner }}
@@ -76,6 +81,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -117,8 +124,11 @@ jobs:
 
   # Publish final tags from each image's available architecture-specific tags.
   iris-manifests:
+    permissions:
+      contents: read
+      packages: write
     if: |
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'schedule' && github.event.schedule == '0 2 * * 0')
     needs: [iris-tags, iris-images]
     runs-on: ubuntu-latest
@@ -149,13 +159,18 @@ jobs:
 
   # Finelog Image - Standalone log server (lib/finelog)
   finelog-image:
+    permissions:
+      contents: read
+      packages: write
     if: |
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'schedule' && github.event.schedule == '0 2 * * 0')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4

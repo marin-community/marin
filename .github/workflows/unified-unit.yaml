@@ -203,6 +203,8 @@ jobs:
           exit "$status"
 
   notify_slow_tests:
+    permissions: {}
+    cache-mode: none
     needs: slow
     if: ${{ always() && github.event_name == 'schedule' && needs.slow.result == 'failure' }}
     runs-on: ubuntu-latest

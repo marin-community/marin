@@ -13,6 +13,8 @@ concurrency:
 permissions:
   contents: read
 
+cache-mode: none
+
 jobs:
   update:
     if: >-
