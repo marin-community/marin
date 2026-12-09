@@ -26,9 +26,9 @@ See [Serving Numerical Parity](../references/serving-parity.md) for SkyRL,
 Megatron, and vLLM numerical-parity knobs (router replay, batch invariance, and
 FP32 LM heads).
 
-The Marin CLI uses SkyRL's `cpu` extra. Set `environment.task_sessions.local: {}`
-to enable the local task backend, which probes Linux bubblewrap before task
-admission. Omitting this key or setting it to `null` disables the backend.
+The Marin CLI uses SkyRL's `cpu` extra. Include `local` in
+`environment.task_sessions.factory_order` to enable the local task backend.
+The backend probes Linux bubblewrap during sandbox startup.
 The launcher forwards `iris.container_profile` to the coordinator and trainer;
 local execution requires a successful sandbox capability check.
 
@@ -281,11 +281,7 @@ Check the lock locally with:
 uv lock --project vendor/skyrl --check
 ```
 
-`Marin - SkyRL Nightly` runs on-policy distillation, Grug/Megatron training and
-serving checks, and asynchronous GPU CatCount at 09:00 UTC from the checked-out
-Marin revision. Its Grug CUTLASS kernel check runs weekly or by manual selection;
-see [the workflow](https://github.com/marin-community/marin/blob/main/.github/workflows/marin-skyrl-nightly.yaml)
-for the selected tests. `Marin - SkyRL CPU Nightly` runs CatCount
+`Marin - SkyRL CPU Nightly` runs CatCount
 learning and checkpoint/resume gates at 06:00 UTC using the nested lock.
 
 ## Grug training communication
@@ -552,7 +548,7 @@ recipe = SkyRLRecipe(
 Serialize `recipe.to_skyrl()` to YAML for `SkyRLSpec.config_yaml`. Supply the seed and checkpoint
 retention through the launch envelope. Closed sections reject unknown and launcher-owned fields;
 open mappings also check owned paths. `merge` and `with_settings` apply explicit overrides.
-An explicit empty mapping is retained, including `environment.task_sessions.local: {}`.
+Set the enabled task backends with `environment.task_sessions.factory_order`.
 
 After changing SkyRL YAML or group options, regenerate the author classes from the nested environment:
 

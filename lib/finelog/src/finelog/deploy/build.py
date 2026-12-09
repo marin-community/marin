@@ -18,11 +18,15 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import click
+from rigging.image_scan import scan_build_context
 from rigging.provenance import Provenance
 
 DEFAULT_IMAGE = "ghcr.io/marin-community/finelog:latest"
 DEFAULT_PLATFORM = "linux/amd64"
 REGISTRY_COMPRESSION = "compression=zstd,compression-level=3"
+# Committed files in the build context whose secret-scan findings are fixed
+# test keys. They feed only the Rust builder stage, not the published image.
+CONTEXT_SCAN_ALLOWED_PATHS = (r"lib/finelog/rust/src/server/test_support\.rs",)
 
 
 def finelog_source_build_args(provenance: Provenance) -> dict[str, str]:
@@ -108,6 +112,8 @@ def build_image(
     for tag in additional_tags:
         cmd.extend(["--tag", tag])
     if push:
+        # Pushed images are public.
+        scan_build_context(dockerfile, marin_root, allowed_paths=CONTEXT_SCAN_ALLOWED_PATHS)
         if cache_image is not None:
             cmd.extend(
                 [

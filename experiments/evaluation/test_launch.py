@@ -20,7 +20,6 @@ from evalrecords.records import (
     EvaluationSelection,
     RunStatus,
     TaskEvidence,
-    TaskMachineBackend,
     TaskMachineSettings,
 )
 from fray.types import JobTags
@@ -36,9 +35,11 @@ from marin.evaluation.runner import (
     SubmittedEvaluationBatch,
     _record,
 )
-from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS, EPISODE_HARNESS_REVISIONS
+from marin.evaluation.task_worker import EPISODE_HARNESS_REVISIONS
 from marin.execution.step_runner import StepRunner
 from marin.inference.iris import RemoteInferenceStartupError
+from shellbox.deployment import DAYTONA_EGRESS
+from shellbox.machine import Backend
 from taskcompendium.evaluation.spec import PiAgent
 
 import experiments.evaluation.launch as launch_module
@@ -47,7 +48,7 @@ from experiments.evaluation.benchmark import fixed_benchmarks
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.evaluation.cli import cli
 from experiments.evaluation.curated import load_evaluations
-from experiments.evaluation.evals import DAYTONA_SECRET_ENV, HarborDefinition, resolve_evaluations
+from experiments.evaluation.evals import DAYTONA_EVAL_SECRET, HarborDefinition, resolve_evaluations
 from experiments.evaluation.launch import LaunchSpec, build_evaluation_steps, prepare_evaluation_batch
 from experiments.evaluation.models import models
 from experiments.post_training.task_curation.harbor_hub import REGISTRY_HOST
@@ -201,18 +202,16 @@ def test_judge_deadline_change_preserves_launch_identity_and_saved_results(tmp_p
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_coreweave_launch_without_storage_credentials_fails_before_submission(
-    tmp_path, submitted_batches, monkeypatch, dry_run
-):
+def test_coreweave_launch_without_static_storage_credentials_succeeds(tmp_path, submitted_batches, monkeypatch, dry_run):
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "no-secrets"))
-    monkeypatch.delenv("CW_KEY_ID")
+    monkeypatch.delenv("CW_KEY_ID", raising=False)
+    monkeypatch.delenv("CW_KEY_SECRET", raising=False)
     command = [*_command(tmp_path), "--federated_cluster", "cw-rno2a", *(["--dry-run"] if dry_run else [])]
 
     result = CliRunner().invoke(cli, command)
 
-    assert result.exit_code != 0
-    assert "CW_KEY_ID" in result.output
-    assert submitted_batches == []
+    assert result.exit_code == 0, result.output
+    assert len(submitted_batches) == (0 if dry_run else 1)
 
 
 @pytest.mark.parametrize(
@@ -604,7 +603,7 @@ def test_curated_group_submission_declares_resources_and_source_egress(
             spec,
             evals=(agent_selection,),
             model=_agent_model(),
-            task_machine_backend=TaskMachineBackend.DOCKER,
+            task_machine_backend=Backend.DOCKER,
         )
     batch = prepare_evaluation_batch(spec)
     with IrisClient.remote("http://controller.invalid") as client:
@@ -902,7 +901,7 @@ def test_a_backend_override_drops_the_daytona_image_build(agent_command, agent_s
     (batch,) = submitted_batches
     (evaluation,) = batch.evaluations
     settings = evaluation.identity.eval_ref.curated.settings.task_machine
-    assert settings == TaskMachineSettings(backend=TaskMachineBackend(backend), cpus=2)
+    assert settings == TaskMachineSettings(backend=Backend(backend), cpus=2)
 
 
 @pytest.mark.parametrize("backend", [None, "docker", "local"])
@@ -915,7 +914,7 @@ def test_agent_launch_binds_daytona_credentials_only_to_daytona_task_machines(ag
     (batch,) = submitted_batches
     (evaluation,) = batch.evaluations
     curated = evaluation.identity.eval_ref.curated
-    assert curated.settings.task_machine == TaskMachineSettings(backend=TaskMachineBackend(backend or "daytona"))
+    assert curated.settings.task_machine == TaskMachineSettings(backend=Backend(backend or "daytona"))
     # The protocol caps the agent context below the served window and each reply below the model budget.
     assert curated.agent == CuratedAgentRef(
         harness="terminus-2",
@@ -924,8 +923,8 @@ def test_agent_launch_binds_daytona_credentials_only_to_daytona_task_machines(ag
         max_output_tokens=4096,
     )
     daytona = backend is None
-    assert (batch.secret_env.get(DAYTONA_API_KEY) == DAYTONA_SECRET_ENV[DAYTONA_API_KEY]) is daytona
-    assert (DAYTONA_API_KEY in evaluation.secret_env_keys) is daytona
+    assert (batch.secret_env.get("DAYTONA_EVAL_API_KEY") == DAYTONA_EVAL_SECRET) is daytona
+    assert ("DAYTONA_EVAL_API_KEY" in evaluation.secret_env_keys) is daytona
     assert set(DAYTONA_EGRESS).issubset(batch.egress_allow) is daytona
 
 
@@ -1002,7 +1001,7 @@ def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, a
     spec = _agent_launch(tmp_path, agent_selection)
     original = _first_run_id(spec)
     assert _first_run_id(replace(spec, model=replace(spec.model, evaluation_num_concurrent=8))) == original
-    assert _first_run_id(replace(spec, task_machine_backend=TaskMachineBackend.DOCKER)) != original
+    assert _first_run_id(replace(spec, task_machine_backend=Backend.DOCKER)) != original
     monkeypatch.setattr("experiments.evaluation.curated.EPISODE_HARNESS_REVISIONS", {"terminus-2": "changed"})
     assert _first_run_id(spec) != original
 

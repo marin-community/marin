@@ -15,7 +15,7 @@ import re
 import shlex
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -160,7 +160,7 @@ from iris.time_proto import timestamp_to_proto
 
 logger = logging.getLogger(__name__)
 
-COREWEAVE_ACCESS_KEYS_URL = "https://console.coreweave.com/object-storage/access-keys"
+# Submitter credentials are provisioned automatically via OpenBao OIDC -> CoreWeave WIF.
 
 _ARM64_ARCHITECTURES = frozenset({b"aarch64", b"arm64"})
 
@@ -202,18 +202,6 @@ _PRIVILEGED_GPU_SETUP = r"""iris_set_cuda_devices() {
     export CUDA_DEVICE_ORDER=PCI_BUS_ID
     export CUDA_VISIBLE_DEVICES="${visible[*]}"
 }"""
-
-
-def validate_coreweave_credentials(env: Mapping[str, str]) -> str | None:
-    """Check the submitted storage keys and explain how to supply missing credentials."""
-    missing = [name for name in COREWEAVE_SECRET_NAMES if not env.get(name)]
-    if not missing:
-        return None
-    return (
-        f"CoreWeave jobs require your own object-storage credentials. Missing: {', '.join(missing)}. "
-        f"Create an access key at {COREWEAVE_ACCESS_KEYS_URL}, "
-        "then export CW_KEY_ID and CW_KEY_SECRET before submitting, or supply both in EnvironmentSpec.secrets."
-    )
 
 
 class PodManifestError(ValueError):
@@ -651,9 +639,9 @@ class PodConfig:
     sandbox_runtime_class: str = DEFAULT_SANDBOX_RUNTIME_CLASS
     host_network: bool = False
     controller_address: str | None = None
+    log_server_address: str | None = None
     managed_label: str = ""
     task_env: dict[str, str] = field(default_factory=dict)
-    require_coreweave_credentials: bool = False
     task_outputs: TaskOutputPolicy | None = None
     # Kueue LocalQueue for coscheduled gang admission. Coscheduled jobs REQUIRE
     # this: dispatching one with no LocalQueue configured raises (Kueue or
@@ -781,6 +769,8 @@ def _build_logship_sidecar(
     task_id_wire: str,
     controller_address: str | None,
     logship_image: str,
+    *,
+    log_server_address: str | None = None,
 ) -> dict:
     """Build the native log-shipping sidecar container spec.
 
@@ -789,9 +779,9 @@ def _build_logship_sidecar(
     the pod still reaches Succeeded/Failed when only the task container exits,
     and the kubelet terminates the sidecar after it. The sidecar tails the task
     container's CRI log file from the node (mounted read-only via the
-    ``varlogpods`` hostPath) and pushes lines to finelog. It resolves the log
-    server via the controller and pushes unauthenticated — the finelog log
-    service performs no auth, matching the controller's own writes.
+    ``varlogpods`` hostPath) and pushes lines to finelog. When
+    ``log_server_address`` is set, the sidecar connects directly to finelog
+    without querying the controller's authenticated EndpointService.
 
     Runs ``logship_image`` (the iris controller image) rather than the task
     image, which lacks the iris package until the task's own dependency sync.
@@ -803,6 +793,8 @@ def _build_logship_sidecar(
     ]
     if controller_address:
         env.append({"name": "IRIS_CONTROLLER_ADDRESS", "value": controller_address})
+    if log_server_address:
+        env.append({"name": "IRIS_LOG_SERVER_URL", "value": log_server_address})
     return {
         "name": _LOGSHIP_CONTAINER_NAME,
         "image": logship_image,
@@ -1056,10 +1048,6 @@ def _build_pod_manifest(
     )
     cluster_env = config.task_env if isolation.include_cluster_env else {}
     job_secrets = task_secret_values(run_req.environment)
-    if config.require_coreweave_credentials and isolation.include_cluster_env:
-        storage_error = validate_coreweave_credentials(job_secrets)
-        if storage_error:
-            raise PodManifestError(storage_error)
     job_env = dict(run_req.environment.env_vars)
     combined = {**cluster_env, **job_env, **iris_env}
     # Location comes from the dispatch backend, never from inherited or user env.
@@ -1280,7 +1268,12 @@ def _build_pod_manifest(
     init_containers: list[dict] = []
     if sidecars:
         init_containers.append(
-            _build_logship_sidecar(iris_env["IRIS_TASK_ID"], config.controller_address, config.logship_image)
+            _build_logship_sidecar(
+                iris_env["IRIS_TASK_ID"],
+                config.controller_address,
+                config.logship_image,
+                log_server_address=config.log_server_address,
+            )
         )
         volumes.append(
             {
@@ -2772,9 +2765,7 @@ class K8sTaskProvider:
                 )
             except ValueError as error:
                 return str(error)
-        if not self.pods.require_coreweave_credentials or request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
-            return None
-        return validate_coreweave_credentials(task_secret_values(request.environment))
+        return None
 
     def egress_allowlist_mode(self, request: controller_pb2.Controller.LaunchJobRequest) -> EgressAllowlistMode:
         allowlist = self.pods.egress_allowlist

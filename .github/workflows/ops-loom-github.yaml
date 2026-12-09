@@ -144,6 +144,7 @@ jobs:
        github.event.issue.pull_request != null &&
        github.event.comment.user.login == 'loom-oa-dev[bot]' &&
        contains(github.event.comment.body, '<!-- marin-holistic-review:') &&
+       !contains(github.event.comment.body, '<!-- marin-holistic-verdict:needs-rework -->') &&
        contains(github.event.issue.labels.*.name, 'agent-generated')) ||
       (github.event_name == 'pull_request_review' &&
        contains(github.event.review.body, 'deslop') &&
