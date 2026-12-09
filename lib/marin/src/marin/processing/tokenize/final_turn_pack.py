@@ -1,0 +1,187 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Pre-packed SFT caches that supervise only the final assistant message of each conversation.
+
+The chat formats (``ChatLmDatasetFormat``, serialized chat) score every assistant turn. Conversations
+whose earlier assistant turns are context, not targets, need per-token loss weights instead. This module
+renders such rows, packs them into fixed-length sequences, and writes a Levanter cache that
+``PrebuiltLmDatasetFormat(input_ids_key="input_ids", loss_weights_key="loss_weights")`` reads one row per
+training sequence.
+
+Row layout (the Llama-3 chat layout of the 09.18 SFT tokenizer):
+
+- a row ends ``<|eot_id|>``, ``Ġ``, ``<|end_of_text|>``, as the 10/05 SFT stores do;
+- ``loss_weights[i]`` weights the prediction of token ``i + 1``. Weight 1 runs from the last generation-prompt
+  token through the ``Ġ`` that predicts ``<|end_of_text|>``; everything else is 0;
+- sequences are padded with ``<|end_of_text|>`` at weight 0. The model starts a new segment after every
+  ``<|end_of_text|>``, so packed documents never attend to each other or supervise across a boundary.
+"""
+
+import dataclasses
+import json
+import logging
+from collections.abc import Iterable, Iterator, Sequence
+from typing import Any, Protocol
+
+import numpy as np
+from levanter.store.cache import write_levanter_cache
+from pydantic import BaseModel
+
+from marin.datakit.source_key import DatakitArtifactPath
+
+logger = logging.getLogger(__name__)
+
+EOT_TOKEN = "<|eot_id|>"
+EOS_TOKEN = "<|end_of_text|>"
+# The byte-level space token the 10/05 stores put between the final <|eot_id|> and <|end_of_text|>.
+SPACE_TOKEN = "Ġ"
+
+
+class ChatTokenizer(Protocol):
+    def apply_chat_template(self, conversation: list[dict], **kwargs: Any) -> Any: ...
+
+    def convert_tokens_to_ids(self, tokens: str) -> int: ...
+
+
+@dataclasses.dataclass(frozen=True)
+class RenderedDocument:
+    id: str
+    input_ids: np.ndarray
+    loss_weights: np.ndarray
+
+
+def render_final_turn(row: dict, tokenizer: ChatTokenizer) -> RenderedDocument:
+    """Render ``row`` with loss weight only on its final assistant message.
+
+    ``row`` holds ``id``, ``messages``, ``supervised_message_index`` (the last message) and optional
+    ``chat_template_kwargs``. The final message must carry native ``reasoning_content``.
+    """
+    messages = row["messages"]
+    if row["supervised_message_index"] != len(messages) - 1 or messages[-1]["role"] != "assistant":
+        raise ValueError(f"{row['id']}: only the final assistant message may be supervised")
+    if not messages[-1].get("reasoning_content") or "<think>" in messages[-1]["content"]:
+        raise ValueError(f"{row['id']}: the final reply needs reasoning_content and no think tags")
+    options = dict(tokenize=True, return_dict=False, **(row.get("chat_template_kwargs") or {}))
+    prefix = list(tokenizer.apply_chat_template(messages[:-1], add_generation_prompt=True, **options))
+    full = list(tokenizer.apply_chat_template(messages, add_generation_prompt=False, **options))
+    if not prefix or full[: len(prefix)] != prefix:
+        raise ValueError(f"{row['id']}: the generation prompt is not a prefix of the rendered row")
+    eot = tokenizer.convert_tokens_to_ids(EOT_TOKEN)
+    eos = tokenizer.convert_tokens_to_ids(EOS_TOKEN)
+    if full[-1] != eot or eos in full:
+        raise ValueError(f"{row['id']}: unexpected document-boundary tokens")
+    full += [tokenizer.convert_tokens_to_ids(SPACE_TOKEN), eos]
+    weights = np.zeros(len(full), dtype=np.float32)
+    weights[len(prefix) - 1 : -1] = 1.0
+    return RenderedDocument(row["id"], np.asarray(full, dtype=np.int32), weights)
+
+
+def pack_first_fit_decreasing(lengths: Sequence[int], *, seq_len: int, max_docs: int) -> list[list[int]]:
+    """Group document indices into bins of at most ``seq_len`` tokens and ``max_docs`` documents.
+
+    Documents are placed longest first (ties in input order) into the first bin with room. Each bin lists
+    its documents in input order.
+    """
+    bins: list[tuple[list[int], list[int]]] = []  # ([used tokens], [document indices])
+    for index in sorted(range(len(lengths)), key=lambda k: -lengths[k]):
+        length = lengths[index]
+        if length > seq_len:
+            raise ValueError(f"document {index} has {length} tokens, more than seq_len {seq_len}")
+        for used, members in bins:
+            if used[0] + length <= seq_len and len(members) < max_docs:
+                used[0] += length
+                members.append(index)
+                break
+        else:
+            bins.append(([length], [index]))
+    return [sorted(members) for _, members in bins]
+
+
+def packed_sequence(documents: Sequence[RenderedDocument], *, seq_len: int, eos_id: int) -> dict[str, np.ndarray]:
+    """Concatenate ``documents`` and pad to ``seq_len`` with ``eos_id`` at weight 0."""
+    input_ids = np.full(seq_len, eos_id, dtype=np.int32)
+    loss_weights = np.zeros(seq_len, dtype=np.float32)
+    position = 0
+    for document in documents:
+        end = position + len(document.input_ids)
+        input_ids[position:end] = document.input_ids
+        loss_weights[position:end] = document.loss_weights
+        position = end
+    check_packed_sequence(input_ids, loss_weights, eos_id=eos_id, documents=len(documents))
+    return {"input_ids": input_ids, "loss_weights": loss_weights}
+
+
+def check_packed_sequence(input_ids: np.ndarray, loss_weights: np.ndarray, *, eos_id: int, documents: int) -> None:
+    """Check that no supervised prediction crosses an ``eos_id`` segment boundary.
+
+    A position before a boundary may predict only the ``<|end_of_text|>`` that ends its own document, so
+    exactly ``documents`` supervised targets are ``eos_id``.
+    """
+    supervised = np.flatnonzero(loss_weights > 0)
+    if supervised.size == 0 or supervised[-1] >= len(input_ids) - 1:
+        raise ValueError("a packed sequence needs supervised positions that predict a following token")
+    segments = np.concatenate([[0], np.cumsum(input_ids[:-1] == eos_id)])
+    if not np.array_equal(segments[supervised], segments[supervised + 1]):
+        raise ValueError("a supervised position predicts a token in another document")
+    if int(np.sum(input_ids[supervised + 1] == eos_id)) != documents:
+        raise ValueError("supervised end-of-text targets do not match the document count")
+
+
+class FinalTurnCacheData(BaseModel):
+    """A pre-packed final-turn SFT cache: one Levanter row per training sequence.
+
+    The first four fields match the hero SFT store record (``cache_path``, ``tokenizer``, ``max_length``,
+    ``packed_sequences``).
+    """
+
+    cache_path: DatakitArtifactPath
+    tokenizer: str
+    max_length: int
+    packed_sequences: int
+    documents: int
+    tokens: int
+    supervised_tokens: int
+    max_docs_per_sequence: int
+    eos_id: int
+
+
+def build_final_turn_cache(
+    rows: Iterable[dict],
+    *,
+    tokenizer: ChatTokenizer,
+    tokenizer_name: str,
+    cache_path: str,
+    seq_len: int,
+    max_docs: int,
+) -> FinalTurnCacheData:
+    """Render ``rows``, pack them first-fit decreasing, and write the Levanter cache at ``cache_path``."""
+    documents = [render_final_turn(row, tokenizer) for row in rows]
+    if not documents:
+        raise ValueError("no rows to pack")
+    if len({document.id for document in documents}) != len(documents):
+        raise ValueError("row ids must be unique")
+    eos_id = tokenizer.convert_tokens_to_ids(EOS_TOKEN)
+    bins = pack_first_fit_decreasing([len(d.input_ids) for d in documents], seq_len=seq_len, max_docs=max_docs)
+
+    def sequences() -> Iterator[dict[str, np.ndarray]]:
+        for members in bins:
+            yield packed_sequence([documents[k] for k in members], seq_len=seq_len, eos_id=eos_id)
+
+    metadata = {"loss": "final_assistant_only", "seq_len": seq_len, "max_docs": max_docs, "eos_id": eos_id}
+    written = write_levanter_cache(sequences(), cache_path, metadata=metadata, batch_size=8, max_pending_batches=2)
+    if written["count"] != len(bins):
+        raise RuntimeError(f"wrote {written['count']} sequences, expected {len(bins)}")
+    data = FinalTurnCacheData(
+        cache_path=cache_path,
+        tokenizer=tokenizer_name,
+        max_length=seq_len,
+        packed_sequences=len(bins),
+        documents=len(documents),
+        tokens=sum(len(d.input_ids) for d in documents),
+        supervised_tokens=int(sum(d.loss_weights.sum() for d in documents)),
+        max_docs_per_sequence=max_docs,
+        eos_id=eos_id,
+    )
+    logger.info("final-turn cache %s", json.dumps(data.model_dump(mode="json")))
+    return data
