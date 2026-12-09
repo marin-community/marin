@@ -123,11 +123,22 @@ def _triton_programs(fn, *args) -> list[bytes]:
     return programs
 
 
+@pytest.fixture
+def isolated_triton_rounding_cache():
+    # Capability monkeypatches must retrace the staged kernel boundary in each
+    # case; production capability is fixed, but this suite simulates both paths.
+    api._triton_local_call.clear_cache()
+    yield
+    api._triton_local_call.clear_cache()
+
+
+@pytest.mark.usefixtures("isolated_triton_rounding_cache")
+@pytest.mark.parametrize("packed_bf16", [True, False], ids=["packed-bf16", "fp32-then-bf16"])
 @pytest.mark.parametrize("segments", ["unpacked", "packed", "short_runs", "padded"])
 @pytest.mark.parametrize(
     "shape", [(2, 512, 256), (1, 256, 1536), (2, 200, 256)], ids=lambda s: "x".join(str(v) for v in s)
 )
-def test_triton_short_conv_matches_reference_on_gpu(shape, segments):
+def test_triton_short_conv_matches_reference_on_gpu(shape, segments, packed_bf16, monkeypatch):
     """Streaming Triton kernels: forward and ``dx`` bitwise, ``dw`` within fp32-accumulation error.
 
     512 rows span several of the kernel's sequence chunks, and 1536 channels span several
@@ -137,9 +148,11 @@ def test_triton_short_conv_matches_reference_on_gpu(shape, segments):
     the path GPUs older than SM90 take, the kernels round through fp32 and must give the same
     bits.
     """
-    if jax.default_backend() != "gpu":
-        pytest.skip("requires the JAX GPU backend")
-    packed_bf16 = triton_gpu._packed_bf16_arithmetic()
+    _requires_gpu()
+    if packed_bf16 and not triton_gpu._packed_bf16_arithmetic():
+        pytest.skip("packed bf16 arithmetic needs SM90 or newer")
+    if not packed_bf16:
+        monkeypatch.setattr(triton_gpu, "_packed_bf16_arithmetic", lambda: False)
     batch, seq_len, channels = shape
     weight, x, _, cotangent = _inputs(batch, seq_len, channels, 4, seed=31, dtype=jnp.bfloat16, packed=False)
     segment_ids = _triton_segment_ids(segments, batch, seq_len, np.random.default_rng(32))
@@ -190,19 +203,26 @@ def test_triton_implementation_fails_fast_when_unsupported():
     np.testing.assert_array_equal(_bits(got), _bits(short_conv_reference(weight, x, segment_ids)))
 
 
+@pytest.mark.usefixtures("isolated_triton_rounding_cache")
 @pytest.mark.parametrize("dynamic_weight", [True, False], ids=["jit-weight-input", "weight-closure"])
 @pytest.mark.parametrize(
-    ("shape", "dtype", "segments"),
+    ("shape", "dtype", "segments", "packed_bf16"),
     [
-        ((2, 200, 256), jnp.bfloat16, "packed"),
-        ((1, 512, 64), jnp.bfloat16, "short_runs"),
-        ((2, 256, 1536), jnp.float32, "unpacked"),
-        ((2, 256, 64), jnp.bfloat16, "padded"),
+        ((2, 200, 256), jnp.bfloat16, "packed", True),
+        ((1, 512, 64), jnp.bfloat16, "short_runs", False),
+        ((2, 256, 1536), jnp.float32, "unpacked", False),
+        ((2, 256, 64), jnp.bfloat16, "padded", True),
     ],
 )
-def test_frozen_weight_vjp_has_only_activation_output_on_gpu(shape, dtype, segments, dynamic_weight):
+def test_frozen_weight_vjp_has_only_activation_output_on_gpu(
+    shape, dtype, segments, packed_bf16, dynamic_weight, monkeypatch
+):
     """The public AD path must eliminate inseparable frozen dW, preserving dX bits."""
     _requires_gpu()
+    if packed_bf16 and not triton_gpu._packed_bf16_arithmetic():
+        pytest.skip("packed bf16 arithmetic needs SM90 or newer")
+    if not packed_bf16:
+        monkeypatch.setattr(triton_gpu, "_packed_bf16_arithmetic", lambda: False)
     batch, seq_len, channels = shape
     weight, x, _, cotangent = _inputs(batch, seq_len, channels, 4, seed=47, dtype=dtype, packed=False)
     segment_ids = _triton_segment_ids(segments, batch, seq_len, np.random.default_rng(48))
@@ -230,8 +250,8 @@ def test_frozen_weight_vjp_has_only_activation_output_on_gpu(shape, dtype, segme
 
 
 def _requires_gpu():
-    if jax.default_backend() != "gpu":
-        pytest.skip("requires the JAX GPU backend")
+    if "NVIDIA" not in jax.devices()[0].device_kind or not api.triton_short_conv_available():
+        pytest.skip("requires CUDA and the JAX Triton runtime")
 
 
 def _trace_kernel_off_gpu(monkeypatch):
@@ -526,6 +546,7 @@ def test_channel_axis_gate_reads_concrete_shardings_on_an_auto_mesh(monkeypatch)
 
 
 @pytest.mark.multidevice
+@pytest.mark.usefixtures("isolated_triton_rounding_cache")
 def test_triton_vjp_staging_preserves_sharded_forward_and_gradients(monkeypatch):
     """Exercise the actual manual-axis trace with accelerator-boundary reference kernels."""
     with use_test_devices(4) as devices:
@@ -616,3 +637,34 @@ def test_triton_vjp_staging_preserves_sharded_forward_and_gradients(monkeypatch)
                 want_loss, want_dw = jax.jit(jax.value_and_grad(reference_loss))(stacked_weights, x)
                 np.testing.assert_allclose(got_loss, want_loss, rtol=1e-5, atol=1e-5)
                 np.testing.assert_allclose(got_dw, want_dw, rtol=1e-5, atol=1e-5)
+
+
+def test_context_parallel_kernel_matches_reference_on_gpu():
+    _requires_gpu()
+    if jax.device_count() < 4:
+        pytest.skip("requires four GPUs for the context-parallel kernel")
+    mesh = Mesh(np.asarray(jax.devices()[:4]), ("context",), axis_types=(AxisType.Explicit,))
+    weight, x, segment_ids, cotangent = _inputs(1, 512, 128, 4, seed=17, dtype=jnp.float32, packed=True)
+
+    def reference_loss(w, xx):
+        return jnp.sum(short_conv_reference(w, xx, segment_ids) * cotangent)
+
+    want = short_conv_reference(weight, x, segment_ids)
+    want_dw, want_dx = jax.grad(reference_loss, argnums=(0, 1))(weight, x)
+    with jax.set_mesh(mesh):
+        sharded_x = jax.device_put(x, NamedSharding(mesh, P(None, "context", None)))
+        sharded_seg = jax.device_put(segment_ids, NamedSharding(mesh, P(None, "context")))
+
+        def forward(w, xx):
+            # Each shard's 128 rows plus the 3-row halo are padded to 256.
+            return short_conv(w, xx, sharded_seg, implementation="triton_gpu")
+
+        def loss(w, xx):
+            return jnp.sum(forward(w, xx) * cotangent)
+
+        got = forward(weight, sharded_x)
+        got_dw, got_dx = jax.grad(loss, argnums=(0, 1))(weight, sharded_x)
+        frozen_weight_dx = jax.grad(loss, argnums=1)(weight, sharded_x)
+    np.testing.assert_allclose(np.asarray(frozen_weight_dx), np.asarray(want_dx), rtol=1e-5, atol=1e-5)
+    for actual, expected in ((got, want), (got_dw, want_dw), (got_dx, want_dx)):
+        np.testing.assert_allclose(np.asarray(actual), np.asarray(expected), rtol=1e-5, atol=1e-5)

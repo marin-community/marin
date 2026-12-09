@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import itertools
+import math
 from types import SimpleNamespace
 
 import jax
@@ -15,11 +16,19 @@ import levanter.grug.attention._fa4_cute as fa4_cute
 import levanter.grug.attention._fa4_cute_backend as fa4_cute_backend
 from levanter.grug.attention import (
     AttentionMask,
+    ContextAttentionLayout,
+    GrugAttentionImplementation,
     attention,
     gpu_fa4_cute_attention,
+    reference_attention,
 )
 from levanter.grug.attention._fa4_cute import _simple_causal_lower_bounds, fa4_cute_segment_bounds
+from levanter.grug.attention._fa4_cute_config import SM100_GQA_RATIOS, SM100_HEAD_DIM
+from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.devices import use_test_devices
+
+
+requires_cuda = pytest.mark.skipif("NVIDIA" not in jax.devices()[0].device_kind, reason="FA4/CuTe requires CUDA")
 
 
 class _reset_abstract_mesh:
@@ -481,3 +490,370 @@ def test_fa4_sm100_attention_rejects_unsupported_layouts(monkeypatch, arch, q_he
 
     with pytest.raises(ValueError, match="gpu_fa4_cute_sm100"):
         attention(q, kv, kv, AttentionMask.causal(), implementation="gpu_fa4_cute_sm100")
+
+
+def _assert_real_gpu_fa4_cute_matches_reference(
+    q,
+    k,
+    v,
+    mask,
+    cotangent,
+    *,
+    valid_tokens=None,
+    implementation: GrugAttentionImplementation = "gpu_fa4_cute",
+    context_layout: ContextAttentionLayout = "zigzag",
+):
+    def fa4(q_arg, k_arg, v_arg):
+        return attention(q_arg, k_arg, v_arg, mask, implementation=implementation, context_layout=context_layout)
+
+    actual = jax.jit(fa4)(q, k, v)
+    expected = reference_attention(q, k, v, mask, logits_dtype=jnp.float32)
+    if valid_tokens is not None:
+        actual = jnp.where(valid_tokens[..., None, None], actual, expected)
+
+    np.testing.assert_allclose(actual, expected, atol=7e-2, rtol=7e-2)
+
+    def ref_loss(q_arg, k_arg, v_arg):
+        out = reference_attention(q_arg, k_arg, v_arg, mask, logits_dtype=jnp.float32)
+        return jnp.sum(out.astype(jnp.float32) * cotangent.astype(jnp.float32))
+
+    def fa4_loss(q_arg, k_arg, v_arg):
+        out = attention(q_arg, k_arg, v_arg, mask, implementation=implementation, context_layout=context_layout)
+        return jnp.sum(out.astype(jnp.float32) * cotangent.astype(jnp.float32))
+
+    actual_grads = jax.jit(jax.grad(fa4_loss, argnums=(0, 1, 2)))(q, k, v)
+    expected_grads = jax.jit(jax.grad(ref_loss, argnums=(0, 1, 2)))(q, k, v)
+
+    for actual_grad, expected_grad in zip(actual_grads, expected_grads, strict=True):
+        np.testing.assert_allclose(actual_grad, expected_grad, atol=7e-2, rtol=7e-2)
+
+
+@requires_cuda
+def test_real_gpu_fa4_cute_sm100_attention_matches_reference():
+    if fa4_cute.gpu_compute_capability() != 100:
+        pytest.skip("This FA4 backend requires SM100.")
+    pytest.importorskip("cutlass")
+    pytest.importorskip("cutlass.cute")
+    pytest.importorskip("flash_attn.cute.flash_bwd_preprocess")
+    key = jax.random.PRNGKey(7)
+    q_key, k_key, v_key, cotangent_key = jax.random.split(key, 4)
+    q = jax.random.normal(q_key, (1, 128, 4, 128), dtype=jnp.bfloat16)
+    k = jax.random.normal(k_key, (1, 128, 1, 128), dtype=jnp.bfloat16)
+    v = jax.random.normal(v_key, (1, 128, 1, 128), dtype=jnp.bfloat16)
+    cotangent = jax.random.normal(cotangent_key, q.shape, dtype=jnp.bfloat16)
+
+    _assert_real_gpu_fa4_cute_matches_reference(
+        q,
+        k,
+        v,
+        AttentionMask.causal(),
+        cotangent,
+        implementation="gpu_fa4_cute_sm100",
+    )
+
+
+@pytest.mark.parametrize(("q_heads", "kv_heads", "head_dim"), [(4, 1, 64), (2, 2, 64), (4, 1, 128)])
+@requires_cuda
+def test_real_gpu_fa4_cute_attention_matches_reference_for_valid_dynamic_packed_segments(q_heads, kv_heads, head_dim):
+    pytest.importorskip("cutlass")
+    pytest.importorskip("cutlass.cute")
+    pytest.importorskip("flash_attn.cute.flash_bwd_preprocess")
+    key = jax.random.PRNGKey(4)
+    q_key, k_key, v_key, cotangent_key = jax.random.split(key, 4)
+    q = jax.random.normal(q_key, (1, 64, q_heads, head_dim), dtype=jnp.bfloat16)
+    k = jax.random.normal(k_key, (1, 64, kv_heads, head_dim), dtype=jnp.bfloat16)
+    v = jax.random.normal(v_key, (1, 64, kv_heads, head_dim), dtype=jnp.bfloat16)
+    segment_ids = jnp.array(
+        [[37] * 17 + [42] * 23 + [43] * 21 + [-1] * 3],
+        dtype=jnp.int32,
+    )
+    mask = AttentionMask.causal(sliding_window=5).with_segment_ids(segment_ids)
+    valid = segment_ids >= 0
+    cotangent = jax.random.normal(cotangent_key, q.shape, dtype=jnp.bfloat16)
+    cotangent = cotangent * valid[..., None, None].astype(jnp.bfloat16)
+
+    _assert_real_gpu_fa4_cute_matches_reference(q, k, v, mask, cotangent, valid_tokens=valid)
+
+
+@pytest.mark.parametrize("sliding_window", [None, 31])
+@requires_cuda
+def test_real_gpu_fa4_cute_attention_matches_reference_with_leading_padding(sliding_window):
+    pytest.importorskip("cutlass")
+    pytest.importorskip("cutlass.cute")
+    pytest.importorskip("flash_attn.cute.flash_bwd_preprocess")
+    key = jax.random.PRNGKey(6)
+    q_key, k_key, v_key, cotangent_key = jax.random.split(key, 4)
+    q = jax.random.normal(q_key, (1, 128, 20, 128), dtype=jnp.bfloat16)
+    k = jax.random.normal(k_key, (1, 128, 5, 128), dtype=jnp.bfloat16)
+    v = jax.random.normal(v_key, (1, 128, 5, 128), dtype=jnp.bfloat16)
+    segment_ids = jnp.array([[-1] * 19 + [37] * 109], dtype=jnp.int32)
+    mask = AttentionMask.causal(sliding_window=sliding_window).with_segment_ids(segment_ids)
+    valid = segment_ids >= 0
+    cotangent = jax.random.normal(cotangent_key, q.shape, dtype=jnp.bfloat16)
+    cotangent = cotangent * valid[..., None, None].astype(jnp.bfloat16)
+
+    _assert_real_gpu_fa4_cute_matches_reference(q, k, v, mask, cotangent, valid_tokens=valid)
+
+
+_SEQUENCE_SHARDED_LAYOUTS = [(4, 1, 64), (8, 2, 128), (4, 4, 128), (6, 1, 128), (8, 1, 128)]
+_SEQUENCE_SHARDED_CASES = [("gpu_fa4_cute", *layout) for layout in _SEQUENCE_SHARDED_LAYOUTS] + [
+    ("gpu_fa4_cute_sm100", q_heads, kv_heads, head_dim)
+    for q_heads, kv_heads, head_dim in _SEQUENCE_SHARDED_LAYOUTS
+    if head_dim == SM100_HEAD_DIM and q_heads // kv_heads in SM100_GQA_RATIOS
+]
+
+
+@pytest.mark.parametrize(("implementation", "q_heads", "kv_heads", "head_dim"), _SEQUENCE_SHARDED_CASES)
+@pytest.mark.parametrize(
+    ("context_size", "sequence_axes"),
+    [
+        (1, ("context",)),
+        (2, ("context",)),
+        (4, ("context",)),
+        (2, ("data",)),
+        (4, ("context", "data")),
+        (4, ("data", "context")),
+    ],
+)
+@pytest.mark.parametrize("mask_kind", ["causal", "window", "packed"])
+@pytest.mark.parametrize("context_layout", ["zigzag", "contiguous"])
+@requires_cuda
+def test_real_gpu_fa4_cute_attention_matches_reference_with_sequence_sharded_queries(
+    q_heads, kv_heads, head_dim, context_size, sequence_axes, implementation, mask_kind, context_layout
+):
+    if context_size == 1 and context_layout == "contiguous":
+        pytest.skip("Without a context split both layouts run the same single kernel call.")
+    if implementation == "gpu_fa4_cute_sm100" and fa4_cute.gpu_compute_capability() != 100:
+        pytest.skip("Native SM100 requires SM100.")
+    if jax.device_count() < context_size:
+        pytest.skip(f"Context-parallel FA4/CuTe needs at least {context_size} devices.")
+    pytest.importorskip("cutlass")
+    pytest.importorskip("cutlass.cute")
+    pytest.importorskip("flash_attn.cute.flash_bwd_preprocess")
+    # Each balanced query block must span multiple query tiles at CP4 to exercise offset bounds in both
+    # forward and backward kernels.
+    seq_len = 2048
+    if sequence_axes == ("context",):
+        mesh = compact_grug_mesh(replica_axis_size=1, context_axis_size=context_size)
+        batch_axes = ("replica_dcn", "data", "expert")
+        head_axis = "model"
+    else:
+        sequence_shape = (context_size,) if len(sequence_axes) == 1 else (2, 2)
+        # Fix mesh order so reversing sequence_axes tests PartitionSpec ordering.
+        axis_names = ("batch", *sorted(sequence_axes))
+        mesh = Mesh(
+            np.asarray(jax.devices()).reshape(-1, *sequence_shape),
+            axis_names,
+            axis_types=(AxisType.Explicit,) * len(axis_names),
+        )
+        batch_axes = ("batch",)
+        head_axis = None
+    # Use one sequence per batch coordinate.
+    batch = math.prod(mesh.shape[axis] for axis in batch_axes)
+    key = jax.random.PRNGKey(7)
+    q_key, k_key, v_key, cotangent_key = jax.random.split(key, 4)
+    q = jax.random.normal(q_key, (batch, seq_len, q_heads, head_dim), dtype=jnp.bfloat16)
+    k = jax.random.normal(k_key, (batch, seq_len, kv_heads, head_dim), dtype=jnp.bfloat16)
+    v = jax.random.normal(v_key, (batch, seq_len, kv_heads, head_dim), dtype=jnp.bfloat16)
+    segment_ids = jnp.broadcast_to(
+        jnp.array([[11] * 213 + [12] * (seq_len - 221) + [-1] * 8], dtype=jnp.int32), (batch, seq_len)
+    )
+    mask = AttentionMask.causal(sliding_window=129 if mask_kind != "causal" else None)
+    if mask_kind == "packed":
+        mask = mask.with_segment_ids(segment_ids)
+    valid = segment_ids >= 0 if mask_kind == "packed" else jnp.ones_like(segment_ids, dtype=jnp.bool_)
+    cotangent = jax.random.normal(cotangent_key, q.shape, dtype=jnp.bfloat16)
+    cotangent = cotangent * valid[..., None, None].astype(jnp.bfloat16)
+
+    q_sharding = NamedSharding(mesh, P(batch_axes, sequence_axes, head_axis, None))
+    kv_sharding = NamedSharding(mesh, P(batch_axes, None, head_axis, None))
+    with jax.set_mesh(mesh):
+        _assert_real_gpu_fa4_cute_matches_reference(
+            jax.device_put(q, q_sharding),
+            jax.device_put(k, kv_sharding),
+            jax.device_put(v, kv_sharding),
+            mask,
+            jax.device_put(cotangent, q_sharding),
+            valid_tokens=valid,
+            implementation=implementation,
+            context_layout=context_layout,
+        )
+
+
+@requires_cuda
+def test_real_gpu_fa4_cute_attention_matches_reference_for_simple_sliding_mask():
+    pytest.importorskip("cutlass")
+    pytest.importorskip("cutlass.cute")
+    pytest.importorskip("flash_attn.cute.flash_bwd_preprocess")
+    key = jax.random.PRNGKey(5)
+    q_key, k_key, v_key, cotangent_key = jax.random.split(key, 4)
+    q = jax.random.normal(q_key, (2, 64, 4, 64), dtype=jnp.bfloat16)
+    k = jax.random.normal(k_key, (2, 64, 2, 64), dtype=jnp.bfloat16)
+    v = jax.random.normal(v_key, (2, 64, 2, 64), dtype=jnp.bfloat16)
+    mask = AttentionMask.causal(sliding_window=7)
+    cotangent = jax.random.normal(cotangent_key, q.shape, dtype=jnp.bfloat16)
+
+    _assert_real_gpu_fa4_cute_matches_reference(q, k, v, mask, cotangent)
+
+
+@pytest.mark.parametrize("sliding_window", [None, 31])
+@pytest.mark.slow
+@pytest.mark.timeout(180)
+@requires_cuda
+def test_real_gpu_fa4_cute_zeroes_padding_tiles_before_reusing_query_storage(sliding_window):
+    pytest.importorskip("cutlass")
+    pytest.importorskip("cutlass.cute")
+    pytest.importorskip("flash_attn.cute.flash_bwd_preprocess")
+    keys = jax.random.split(jax.random.PRNGKey(73), 4)
+    sequence_length = 8520
+    q = jax.random.normal(keys[0], (2, sequence_length, 20, 128), dtype=jnp.bfloat16)
+    k = jax.random.normal(keys[1], (2, sequence_length, 5, 128), dtype=jnp.bfloat16)
+    v = jax.random.normal(keys[2], (2, sequence_length, 5, 128), dtype=jnp.bfloat16)
+    # The full query grid reproduces the asynchronous copy race; small grids may
+    # finish their copies before O overwrites shared storage even without a wait.
+    valid_prefix = [37] * 17 + [42] * 23
+    ids = jnp.array(
+        [valid_prefix + [-1] * (sequence_length - len(valid_prefix)), [-1] * sequence_length], dtype=jnp.int32
+    )
+    mask = AttentionMask.causal(sliding_window=sliding_window).with_segment_ids(ids)
+    valid = ids >= 0
+
+    def forward(q, k, v):
+        return attention(q, k, v, mask, implementation="gpu_fa4_cute")
+
+    compiled = jax.jit(forward)
+    first = compiled(q, k, v)
+    np.testing.assert_array_equal(np.asarray(first)[~np.asarray(valid)], 0)
+    for _ in range(10):
+        repeated = compiled(q, k, v)
+        np.testing.assert_array_equal(repeated, first)
+    cotangent = jax.random.normal(keys[3], q.shape, dtype=jnp.bfloat16)
+    gradients = jax.jit(
+        jax.grad(lambda q, k, v: jnp.sum(forward(q, k, v).astype(jnp.float32) * cotangent), argnums=(0, 1, 2))
+    )(q, k, v)
+    for gradient in gradients:
+        np.testing.assert_array_equal(np.asarray(gradient)[~np.asarray(valid)], 0)
+    # Only the first 40 tokens are valid. A bounded dense reference covers every
+    # active output and gradient without constructing an 8520-squared score map.
+    reference_mask = AttentionMask.causal(sliding_window=sliding_window).with_segment_ids(ids[:1, :40])
+    short_qkv = (q[:1, :40], k[:1, :40], v[:1, :40])
+    expected = reference_attention(*short_qkv, reference_mask, logits_dtype=jnp.float32)
+    np.testing.assert_allclose(first[:1, :40], expected, atol=7e-2, rtol=7e-2)
+
+    def reference_loss(q, k, v):
+        output = reference_attention(q, k, v, reference_mask, logits_dtype=jnp.float32)
+        return jnp.sum(output.astype(jnp.float32) * cotangent[:1, :40])
+
+    expected_gradients = jax.jit(jax.grad(reference_loss, argnums=(0, 1, 2)))(*short_qkv)
+    for actual, expected in zip(gradients, expected_gradients, strict=True):
+        np.testing.assert_allclose(actual[:1, :40], expected, atol=7e-2, rtol=7e-2)
+
+
+@pytest.mark.parametrize("mask_kind", ["causal", "window", "packed"])
+@pytest.mark.slow
+@pytest.mark.timeout(600)
+@requires_cuda
+def test_real_gpu_fa4_cute_cp2_matches_cp1_sm90(mask_kind):
+    if fa4_cute.gpu_compute_capability() != 90:
+        pytest.skip("Native SM90 context parity requires H100 GPUs.")
+    if jax.device_count() < 2:
+        pytest.skip("CP2 parity requires two GPUs.")
+    pytest.importorskip("cutlass.cute")
+    sequence_length = 4096
+    keys = jax.random.split(jax.random.PRNGKey(91), 4)
+    shapes = [(1, sequence_length, 8, 128), (1, sequence_length, 2, 128), (1, sequence_length, 2, 128)]
+    inputs = [np.asarray(jax.random.normal(key, shape, dtype=jnp.bfloat16)) for key, shape in zip(keys, shapes)]
+    cotangent = np.asarray(jax.random.normal(keys[3], shapes[0], dtype=jnp.bfloat16))
+    ids = np.array([[-1] * 7 + [11] * 1530 + [12] * 1536 + [13] * 1008 + [-1] * 15], dtype=np.int32)
+    if mask_kind == "packed":
+        cotangent = cotangent * (ids >= 0)[..., None, None]
+    results = []
+    for context_size in (1, 2):
+        mesh = Mesh(
+            np.asarray(jax.devices()[:context_size]).reshape(1, 1, 1, context_size, 1),
+            ("replica_dcn", "data", "expert", "context", "model"),
+            axis_types=(AxisType.Explicit,) * 5,
+        )
+        with jax.set_mesh(mesh):
+            query_sharding = NamedSharding(mesh, P(None, "context", None, None))
+            replicated = NamedSharding(mesh, P())
+            q = jax.device_put(inputs[0], query_sharding)
+            k, v = [jax.device_put(value, replicated) for value in inputs[1:]]
+            ct = jax.device_put(cotangent, query_sharding)
+            mask = AttentionMask.causal(sliding_window=None if mask_kind == "causal" else 2048)
+            if mask_kind == "packed":
+                mask = mask.with_segment_ids(jax.device_put(ids, NamedSharding(mesh, P(None, "context"))))
+
+            def loss_with_output(q, k, v):
+                out = attention(q, k, v, mask, implementation="gpu_fa4_cute")
+                return jnp.sum(out.astype(jnp.float32) * ct.astype(jnp.float32)), out
+
+            (_, output), gradients = jax.jit(jax.value_and_grad(loss_with_output, argnums=(0, 1, 2), has_aux=True))(
+                q, k, v
+            )
+            results.append([np.asarray(value).astype(np.float32) for value in (output, *gradients)])
+    for name, actual, expected in zip(("output", "dQ", "dK", "dV"), results[1], results[0], strict=True):
+        error = np.abs(actual - expected)
+        print(f"CP_SM90_PARITY mask={mask_kind} tensor={name} max_abs={error.max()} mean_abs={error.mean()}")
+        np.testing.assert_allclose(actual, expected, atol=7e-2, rtol=7e-2)
+        if mask_kind == "packed":
+            np.testing.assert_array_equal(actual[ids < 0], 0)
+
+
+@pytest.mark.parametrize(("query_heads", "kv_heads"), [(48, 6), (48, 12), (6, 1)])
+@pytest.mark.parametrize(("sequence_length", "sliding_window"), [(257, None), (257, 31), (2305, 2048)])
+@pytest.mark.timeout(300)
+@pytest.mark.parametrize("implementation", ["gpu_fa4_cute", "gpu_fa4_cute_sm100"])
+@requires_cuda
+def test_real_gpu_fa4_cute_sm100_gradients_with_changing_packed_segments(
+    query_heads, kv_heads, sequence_length, sliding_window, implementation
+):
+    if fa4_cute.gpu_compute_capability() != 100:
+        pytest.skip("Native SM100 backward correctness requires an SM100 GPU.")
+    pytest.importorskip("cutlass.cute")
+    pytest.importorskip("flash_attn.cute.flash_bwd_sm100")
+
+    def output_and_gradients(q, k, v, cotangent, ids, *, implementation):
+        mask = AttentionMask.causal(sliding_window=sliding_window).with_segment_ids(ids)
+
+        def loss(q, k, v):
+            output = attention(q, k, v, mask, implementation=implementation)
+            # Reference attention uses a finite softmax sentinel for fully masked
+            # rows. Zero those outputs to match the packed attention contract.
+            if implementation == "reference":
+                output = jnp.where((ids >= 0)[..., None, None], output, 0)
+            return jnp.sum(output.astype(jnp.float32) * cotangent.astype(jnp.float32)), output
+
+        (_, output), gradients = jax.value_and_grad(loss, argnums=(0, 1, 2), has_aux=True)(q, k, v)
+        return (output, *gradients)
+
+    actual_call = jax.jit(lambda *args: output_and_gradients(*args, implementation=implementation))
+    reference_call = jax.jit(lambda *args: output_and_gradients(*args, implementation="reference"))
+    batch = 2 if sequence_length == 257 else 1
+    for iteration in range(3):
+        positions = np.arange(sequence_length)
+        boundaries = np.array([101] if sequence_length > 2048 else [31, 129, 193])
+        ids = np.stack([np.searchsorted(boundaries + iteration + row * 7, positions) for row in range(batch)])
+        ids[:, : 19 + iteration] = -1
+        ids[:, -17:] = -1
+        if batch == 2 and iteration == 2:
+            ids[1, :] = -1
+        query_shape = (batch, sequence_length, query_heads, 128)
+        kv_shape = (batch, sequence_length, kv_heads, 128)
+        keys = jax.random.split(jax.random.key(20260916 + iteration), 4)
+        q, k, v, cotangent = (
+            jax.random.normal(key, shape, dtype=jnp.bfloat16)
+            for key, shape in zip(keys, (query_shape, kv_shape, kv_shape, query_shape), strict=True)
+        )
+        # Reuse each executable with changed masks and nonzero padded cotangents
+        # to expose stale accumulator contents between invocations.
+        args = (q, k, v, cotangent, jnp.asarray(ids, dtype=jnp.int32))
+        actual = actual_call(*args)
+        expected = reference_call(*args)
+        for name, got, want in zip(("out", "dq", "dk", "dv"), actual, expected, strict=True):
+            got = np.asarray(got, dtype=np.float32)
+            want = np.asarray(want, dtype=np.float32)
+            difference = np.abs(got - want)
+            error = f"{name}: max absolute error {difference.max()}, mean {difference.mean()}"
+            np.testing.assert_allclose(got, want, atol=7e-2, rtol=7e-2, err_msg=error)
+            np.testing.assert_array_equal(got[ids < 0], 0, err_msg=name)

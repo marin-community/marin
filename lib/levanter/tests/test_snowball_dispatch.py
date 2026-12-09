@@ -132,10 +132,12 @@ def test_dropless_bos_routes_ignore_companions_and_padding():
 @pytest.mark.multidevice
 @pytest.mark.parametrize(
     "implementation",
-    ["ring", "ring_gather_combine", "fixed_all_to_all"],
+    ["ring", "ring_gather_combine", "fixed_all_to_all", pytest.param("ragged_all_to_all", marks=pytest.mark.tpu)],
 )
 def test_snowball_initialized_without_mesh_dispatches_dropless_on_ep(implementation):
     with use_test_devices(2) as devices:
+        if implementation == "ragged_all_to_all" and devices[0].platform == "cpu":
+            pytest.skip("ragged_all_to_all requires an accelerator")
         mesh = Mesh(
             np.asarray(devices).reshape(1, 1, 2, 1, 1),
             ("replica_dcn", "data", "expert", "context", "model"),

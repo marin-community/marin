@@ -72,10 +72,12 @@ Root `pyproject.toml` and `uv.lock` changes run the broad CPU matrix. Use
 Tests selected by GitHub Actions must run on a GitHub-hosted runner with public inputs. Prefer
 checked-in or generated fixtures. Any downloaded test data must be available
 anonymously from Hugging Face or GitHub. Exercise services through a local
-server or a fake at the network boundary. Retire CI cases whose assertions
-require private data or unavailable hardware. Operators may run dedicated
-hardware qualification outside Actions with their own access. Keep those cases
-out of CI, including scheduled runs and workflow dispatches.
+server or a fake at the network boundary. Keep GPU and TPU tests that use
+local or public inputs. Have pytest skip them when the required backend,
+device model, or device count is unavailable. Run CPU reference cases wherever
+they are supported. Tests must work without developer credentials or a populated
+cache. Operators run standing-cluster and private-checkpoint qualification
+explicitly outside Actions.
 
 ## Core Rule
 

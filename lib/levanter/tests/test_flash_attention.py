@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import functools
+import math
 
 import equinox
+import jax
 import jax.numpy as jnp
 import jax.random as jrandom
 import pytest
@@ -12,8 +14,10 @@ from chex import assert_trees_all_close
 import haliax as hax
 import haliax.nn as hnn
 
+import levanter.layers.attention
 from levanter.layers.attention import AttentionMask, simple_attention_with_dropout
 from levanter.layers.flash_attention import flash_attention
+from levanter.testing.helpers import use_test_mesh
 
 
 pytestmark = pytest.mark.tpu
@@ -152,6 +156,55 @@ def test_fa_dropout_does_something():
     assert with_o.axes == without_o.axes
     mean = jnp.mean(jnp.isclose(with_o.array, without_o.array, atol=1e-3, rtol=1e-3))
     assert mean < 1e-2
+
+
+@pytest.mark.parametrize("soft_cap", [True, False])
+def test_tpu_flash_attention(soft_cap):
+    if jax.default_backend() != "tpu":
+        pytest.skip("TPU-only test")
+
+    if soft_cap:
+        cap = 4
+    else:
+        cap = None
+
+    Key = hax.Axis("Key", 128)
+    QPos = hax.Axis("QPos", BLOCK_SIZE * 4)
+    KPos = hax.Axis("KPos", BLOCK_SIZE * 4)
+    with use_test_mesh():
+        mask = AttentionMask.causal()
+
+        q = hax.random.normal(jrandom.PRNGKey(0), (QPos, Key))
+        k = hax.random.normal(jrandom.PRNGKey(1), (KPos, Key))
+        v = hax.random.normal(jrandom.PRNGKey(2), (KPos, Key))
+
+        flash_out = levanter.layers.attention._tpu_splash_attention(
+            QPos,
+            KPos,
+            Key,
+            q,
+            k,
+            v,
+            inference=True,
+            mask=mask,
+            block_size=BLOCK_SIZE,
+            scaling_factor=1 / math.sqrt(Key.size),  # Use the default scaling factor
+            logits_soft_cap=cap,
+        )
+        hax_out = simple_attention_with_dropout(
+            KPos,
+            Key,
+            q,
+            k,
+            v,
+            mask=mask.materialize(QPos, KPos),
+            dropout=0.0,
+            scaling_factor=1 / math.sqrt(Key.size),
+            logits_soft_cap=cap,
+        )
+
+        assert hax_out.axes == flash_out.axes
+        assert_trees_all_close(hax_out.array, flash_out.array, atol=1e-3, rtol=1e-3)
 
 
 def test_flash_attention_noconstraint_mask_forward():

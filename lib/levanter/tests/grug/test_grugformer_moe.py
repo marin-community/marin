@@ -64,6 +64,7 @@ from levanter.testing.devices import use_cpu_devices, use_test_devices
 from levanter.utils.activation import ActivationFunctionEnum
 
 
+_BF16_MOE_RELATIVE_TOLERANCE = 0.02
 _FP32_MOE_RELATIVE_TOLERANCE = 1e-4
 
 
@@ -133,9 +134,12 @@ def _make_dense_mesh() -> Mesh:
 
 @pytest.fixture
 def ep_mesh():
-    with use_test_devices(4) as devices:
+    device_count = 4 if jax.default_backend() == "cpu" else jax.local_device_count()
+    if device_count < 2 or device_count % 2:
+        pytest.skip("expert parallelism requires an even number of at least two local devices")
+    with use_test_devices(device_count) as devices:
         yield Mesh(
-            np.array(devices).reshape(2, 2, 1),
+            np.array(devices).reshape(-1, 2, 1),
             axis_names=("data", "expert", "model"),
             axis_types=(AxisType.Explicit,) * 3,
         )
@@ -1871,11 +1875,38 @@ def _force_routing_weight_gradient(
 
 
 @pytest.mark.multidevice
+@pytest.mark.tpu
+@pytest.mark.parametrize(
+    ("implementation", "routing_weight_gradient"),
+    [
+        ("ring", _RoutingWeightGradient.EXACT),
+        ("ragged_all_to_all", _RoutingWeightGradient.EXACT),
+        ("ragged_all_to_all", _RoutingWeightGradient.EXPERT_SIDE),
+    ],
+    ids=["ring", "ragged", "ragged_expert_side"],
+)
 @pytest.mark.parametrize("padded", [False, True], ids=["all_valid", "padded"])
-def test_ring_moe_matches_dense_value_and_gradients(padded, ep_mesh):
+def test_moe_mlp_ep_backends_match_dense_value_and_gradients_when_available(
+    ep_mesh,
+    implementation: MoeImplementation,
+    routing_weight_gradient: _RoutingWeightGradient,
+    padded: bool,
+    monkeypatch: pytest.MonkeyPatch,
+):
     mesh = ep_mesh
+
+    platform = jax.devices()[0].platform
+    if platform == "cpu" and implementation == "ragged_all_to_all":
+        pytest.skip("ragged_all_to_all is not implemented on XLA:CPU")
+    if platform == "tpu":
+        monkeypatch.setenv("RAGGED_DOT_IMPL", "megablox")
+    # The ring backend differentiates the combine weights exactly and ignores this.
+    _force_routing_weight_gradient(monkeypatch, routing_weight_gradient)
+
     tokens = mesh.size * 8
-    hidden_dim, intermediate_dim = 16, 24
+    hidden_dim = 128 if platform == "tpu" else 16
+    # Keep the TPU GMM rectangular so its VJP must swap the K and N dimensions.
+    intermediate_dim = 16 if platform == "tpu" else 24
     num_experts = 4
     topk = 2
     x, selected_experts, combine_weights, w_up_gate, w_down = _make_inputs(
@@ -1886,8 +1917,8 @@ def test_ring_moe_matches_dense_value_and_gradients(padded, ep_mesh):
         num_experts=num_experts,
         topk=topk,
     )
-    dtype = jnp.float32
-    relative_tolerance = _FP32_MOE_RELATIVE_TOLERANCE
+    dtype = jnp.bfloat16 if platform in {"gpu", "tpu"} else jnp.float32
+    relative_tolerance = _BF16_MOE_RELATIVE_TOLERANCE if dtype == jnp.bfloat16 else _FP32_MOE_RELATIVE_TOLERANCE
     x = x.astype(dtype)
     # Two accepted assignments whose weighted output cotangent w * dout rounds to zero: token 0's
     # first has weight zero, and token 2's first has a normal weight while the product underflows,
@@ -1953,7 +1984,7 @@ def test_ring_moe_matches_dense_value_and_gradients(padded, ep_mesh):
             w_up_gate,
             w_down,
             token_valid=token_valid,
-            implementation="ring",
+            implementation=implementation,
             mesh=mesh,
             report_capacity_overflow=True,
             capacity_factor=2.0,
@@ -1982,9 +2013,17 @@ def test_ring_moe_matches_dense_value_and_gradients(padded, ep_mesh):
         assert relative_max_error(actual_gradient, expected_gradient) < relative_tolerance
     actual_weight_gradient = np.asarray(actual_gradients[3], dtype=np.float32)
     expected_weight_gradient = np.asarray(expected_gradients[3])
-    assert relative_max_error(actual_weight_gradient, expected_weight_gradient) < relative_tolerance
-    edge_errors = np.abs(actual_weight_gradient[edge_assignments] - expected_weight_gradient[edge_assignments])
-    np.testing.assert_array_less(edge_errors, relative_tolerance * np.asarray(edge_scales))
+    if routing_weight_gradient == _RoutingWeightGradient.EXPERT_SIDE:
+        # The edge assignments are outside EXPERT_SIDE's contract; compare every other weight.
+        inside = np.ones(expected_weight_gradient.shape, dtype=bool)
+        inside[edge_assignments] = False
+        assert (
+            relative_max_error(actual_weight_gradient[inside], expected_weight_gradient[inside]) < relative_tolerance
+        )
+    else:
+        assert relative_max_error(actual_weight_gradient, expected_weight_gradient) < relative_tolerance
+        edge_errors = np.abs(actual_weight_gradient[edge_assignments] - expected_weight_gradient[edge_assignments])
+        np.testing.assert_array_less(edge_errors, relative_tolerance * np.asarray(edge_scales))
     assert int(overflow.dropped) == 0
     assert int(overflow.padding_skipped) == int(jnp.sum(~token_valid)) * topk
 
@@ -2033,6 +2072,213 @@ def test_ragged_backward_takes_the_routing_weight_gradient_of_its_expert_mlp(
     assert _count_jaxpr_primitives(jaxpr, "ragged_all_to_all", is_row_dot) == row_dot_transports
 
 
+def _filled_transport_buffer(fill: float):
+    """A `_transport_buffer` whose unspecified contents are ``fill`` everywhere."""
+
+    def transport_buffer(rows, hidden_dim, dtype, tie, site):
+        del tie, site
+        return jnp.full((rows, hidden_dim), fill, dtype)
+
+    return transport_buffer
+
+
+# The unwritten-rows test's layout: with two GPUs on the expert axis, each holds 6 experts and runs
+# them in two chunks of 3, as the hero's GPUs do.
+_UNWRITTEN_ROWS_EXPERTS = 12
+_UNWRITTEN_ROWS_RANDOM_ROUTINGS = 16
+
+
+def _unwritten_rows_routings(
+    *, tokens: int, num_experts: int, topk: int, shards: int
+) -> list[tuple[str, jax.Array, jax.Array]]:
+    """Routings that leave transport rows unwritten in different ways: (name, selected, valid).
+
+    Experts ``[0, 6)`` live on the first expert-axis rank and ``[6, 12)`` on the second; each rank's
+    chunks hold three experts. Token shards are contiguous blocks of ``tokens // shards``.
+    """
+    local = num_experts // 2
+    chunk = local // 2
+    every_fourth_padded = jnp.arange(tokens) % 4 != 1
+
+    def random_routing(seed: int) -> jax.Array:
+        return jax.random.randint(jax.random.key(seed), (tokens, topk), 0, num_experts, dtype=jnp.int32)
+
+    routings = [
+        (f"random-{seed}", random_routing(seed), every_fourth_padded)
+        for seed in range(_UNWRITTEN_ROWS_RANDOM_ROUTINGS)
+    ]
+    base = random_routing(100)
+    per_shard = tokens // shards
+    first_shard = jnp.arange(tokens) < per_shard
+    # Shard i's tokens pick experts 3i and 3i + 1 (mod 12), so consecutive shards use different chunks.
+    pair_start = (jnp.arange(tokens) // per_shard * chunk) % num_experts
+    spread_pairs = jnp.stack([pair_start, pair_start + 1], axis=1).astype(jnp.int32)
+    routings += [
+        # An expert that no token selects has an empty group on every receiver.
+        ("expert-unused", jnp.where(base == 0, 1, base), every_fourth_padded),
+        # The second rank's first chunk receives no rows at all.
+        (
+            "chunk-unused",
+            jnp.where((base >= local) & (base < local + chunk), base - local, base),
+            every_fourth_padded,
+        ),
+        # The second rank receives no rows in either chunk, and the first rank drops many.
+        ("rank-unused", base % local, every_fourth_padded),
+        # The first shard sends nothing.
+        ("sender-padded", base, every_fourth_padded & ~first_shard),
+        # Every token picks the same two experts: nearly every assignment drops.
+        ("two-experts", jnp.broadcast_to(jnp.array([3, 4], jnp.int32), (tokens, topk)), every_fourth_padded),
+        # One valid token per shard, its two experts in one chunk that no other valid token uses:
+        # nothing drops, and most of each receiver's capacity stays unwritten.
+        ("mostly-padded", spread_pairs, jnp.arange(tokens) % per_shard == 0),
+    ]
+    return routings
+
+
+@pytest.mark.parametrize("routing_weight_gradient", list(_RoutingWeightGradient), ids=lambda g: str(g))
+@pytest.mark.skipif(jax.default_backend() != "gpu", reason="requires GPU ragged_all_to_all")
+def test_ragged_moe_reads_no_unwritten_transport_rows_on_gpu(
+    ep_mesh, routing_weight_gradient: _RoutingWeightGradient, monkeypatch: pytest.MonkeyPatch
+):
+    # The transport buffers start with unspecified contents, and every consumer must read only the
+    # rows a collective wrote. Filling them with NaN instead of zero must change no output or
+    # gradient, in the forward, the backward, or a recompute, so a reader of an unwritten row
+    # anywhere in the layer fails here. The routings cover drops, padding, empty expert groups and
+    # chunks, a receiver and a sender with no rows, and multi-expert chunks, all in one executable.
+    mesh = ep_mesh
+    _force_routing_weight_gradient(monkeypatch, routing_weight_gradient)
+
+    tokens = mesh.size * 8
+    hidden_dim, intermediate_dim, topk = 16, 24, 2
+    num_experts = _UNWRITTEN_ROWS_EXPERTS
+    x, _selected, combine_weights, w_up_gate, w_down = _make_inputs(
+        key=jax.random.key(41),
+        tokens=tokens,
+        hidden_dim=hidden_dim,
+        intermediate_dim=intermediate_dim,
+        num_experts=num_experts,
+        topk=topk,
+    )
+    cotangent = jax.random.normal(jax.random.key(43), (tokens, hidden_dim), dtype=jnp.bfloat16)
+
+    batch = NamedSharding(mesh, P(("data", "expert"), None))
+    token_axis = NamedSharding(mesh, P(("data", "expert")))
+    experts = NamedSharding(mesh, P("expert", None, None))
+    x, combine_weights, cotangent = (
+        jax.sharding.reshard(a, batch)
+        for a in (x.astype(jnp.bfloat16), combine_weights.astype(jnp.bfloat16), cotangent)
+    )
+    w_up_gate = jax.sharding.reshard(w_up_gate.astype(jnp.bfloat16), experts)
+    w_down = jax.sharding.reshard(w_down.astype(jnp.bfloat16), experts)
+
+    def layer(x, w_up_gate, w_down, combine_weights, selected_experts, token_valid):
+        return moe_mlp(
+            x,
+            selected_experts,
+            combine_weights,
+            w_up_gate,
+            w_down,
+            token_valid=token_valid,
+            implementation="ragged_all_to_all",
+            mesh=mesh,
+            report_capacity_overflow=True,
+            capacity_factor=0.5,
+        )
+
+    def loss(x, w_up_gate, w_down, combine_weights, routing):
+        # A fresh function for each fill: jax.checkpoint caches its trace by function, and a cached
+        # trace would keep the previous fill in the recompute and the backward.
+        out, _ = jax.checkpoint(lambda *operands: layer(*operands))(x, w_up_gate, w_down, combine_weights, *routing)
+        return jnp.sum(out * cotangent)
+
+    def run(x, w_up_gate, w_down, combine_weights, routing):
+        out, counts = layer(x, w_up_gate, w_down, combine_weights, *routing)
+        return out, counts.dropped, jax.grad(loss, argnums=range(4))(x, w_up_gate, w_down, combine_weights, routing)
+
+    def zero_and_nan(*args):
+        # One executable for every routing: each further program with ragged transports asks NCCL
+        # for another symmetric-memory window, which a preallocated test process may not have room for.
+        results = []
+        for fill in (0.0, jnp.nan):
+            monkeypatch.setattr(ep_ragged_all_to_all, "_transport_buffer", _filled_transport_buffer(fill))
+            results.append(run(*args))
+        return results
+
+    routings = _unwritten_rows_routings(tokens=tokens, num_experts=num_experts, topk=topk, shards=mesh.size)
+    dropped = {}
+    with jax.set_mesh(mesh):
+        step = jax.jit(zero_and_nan)
+        for name, selected_experts, token_valid in routings:
+            routing = (jax.sharding.reshard(selected_experts, batch), jax.sharding.reshard(token_valid, token_axis))
+            zero_filled, nan_filled = step(x, w_up_gate, w_down, combine_weights, routing)
+            dropped[name] = int(zero_filled[1])
+            for zero, nan in zip(jax.tree.leaves(zero_filled), jax.tree.leaves(nan_filled), strict=True):
+                nan = np.asarray(nan, dtype=np.float32)
+                assert np.isfinite(nan).all(), f"{name}: a NaN-filled unwritten row reached an output"
+                np.testing.assert_array_equal(nan, np.asarray(zero, dtype=np.float32), err_msg=name)
+
+    # The routings must do what they claim, or the cases they name go untested.
+    assert dropped["two-experts"] > 0 and dropped["rank-unused"] > 0, dropped
+    assert dropped["mostly-padded"] == 0, dropped
+
+
+@pytest.mark.tpu
+@pytest.mark.skipif(jax.default_backend() == "cpu", reason="ragged_all_to_all requires an accelerator")
+def test_moe_mlp_runs_with_ep_axis_when_available(ep_mesh):
+    mesh = ep_mesh
+
+    tokens = mesh.size * 8
+    hidden_dim = 32
+    intermediate_dim = 64
+    num_experts = 4
+    topk = 2
+
+    with jax.set_mesh(mesh):
+        x, selected_experts, combine_weights, w_up_gate, w_down = _make_inputs(
+            key=jax.random.key(1),
+            tokens=tokens,
+            hidden_dim=hidden_dim,
+            intermediate_dim=intermediate_dim,
+            num_experts=num_experts,
+            topk=topk,
+        )
+
+        batch_sharding = NamedSharding(mesh, P(("data", "expert"), None))
+        expert_sharding = NamedSharding(mesh, P("expert", None, None))
+        x = jax.sharding.reshard(x, batch_sharding)
+        selected_experts = jax.sharding.reshard(selected_experts, batch_sharding)
+        combine_weights = jax.sharding.reshard(combine_weights, batch_sharding)
+        w_up_gate = jax.sharding.reshard(w_up_gate, expert_sharding)
+        w_down = jax.sharding.reshard(w_down, expert_sharding)
+
+        out = jax.jit(functools.partial(moe_mlp, activation=ActivationFunctionEnum.silu, mesh=None))(
+            x,
+            selected_experts,
+            combine_weights,
+            w_up_gate,
+            w_down,
+        )
+        assert out.shape == (tokens, hidden_dim)
+        assert jnp.isfinite(out).all()
+
+        out_ragged = jax.jit(
+            functools.partial(
+                moe_mlp,
+                activation=ActivationFunctionEnum.silu,
+                implementation="ragged_all_to_all",
+                mesh=None,
+            )
+        )(
+            x,
+            selected_experts,
+            combine_weights,
+            w_up_gate,
+            w_down,
+        )
+        assert out_ragged.shape == (tokens, hidden_dim)
+        assert jnp.isfinite(out_ragged).all()
+
+
 def test_functional_moe_mlp_accepts_enum_and_callable_activation():
     tokens = 16
     hidden_dim = 16
@@ -2071,8 +2317,10 @@ def test_functional_moe_mlp_accepts_enum_and_callable_activation():
 
 
 @pytest.mark.multidevice
+@pytest.mark.tpu
 def test_moe_mlp_reports_positive_drop_count_in_ring_ep_when_over_capacity(ep_mesh):
     mesh = ep_mesh
+
     tokens = mesh.size * 8
     hidden_dim = 16
     intermediate_dim = 24
@@ -2099,6 +2347,50 @@ def test_moe_mlp_reports_positive_drop_count_in_ring_ep_when_over_capacity(ep_me
 
         out, dispatch_counts = jax.jit(
             functools.partial(moe_mlp, implementation="ring", mesh=None, report_capacity_overflow=True)
+        )(
+            x,
+            selected_experts,
+            combine_weights,
+            w_up_gate,
+            w_down,
+        )
+
+    assert out.shape == (tokens, hidden_dim)
+    assert dispatch_counts.dropped.shape == ()
+    assert int(dispatch_counts.dropped) > 0
+
+
+@pytest.mark.tpu
+@pytest.mark.skipif(jax.default_backend() == "cpu", reason="ragged_all_to_all requires an accelerator")
+def test_moe_mlp_reports_positive_drop_count_in_ragged_a2a_when_over_capacity(ep_mesh):
+    mesh = ep_mesh
+
+    tokens = mesh.size * 8
+    hidden_dim = 16
+    intermediate_dim = 24
+    num_experts = 4
+    topk = 2
+
+    key = jax.random.key(15)
+    x = jax.random.normal(key, (tokens, hidden_dim), dtype=jnp.float32)
+    selected_experts = jnp.zeros((tokens, topk), dtype=jnp.int32)
+    combine_weights = jnp.full((tokens, topk), 0.5, dtype=jnp.float32)
+    w_up_gate = jax.random.normal(
+        jax.random.key(16), (num_experts, hidden_dim, 2 * intermediate_dim), dtype=jnp.float32
+    )
+    w_down = jax.random.normal(jax.random.key(17), (num_experts, intermediate_dim, hidden_dim), dtype=jnp.float32)
+
+    with jax.set_mesh(mesh):
+        batch_sharding = NamedSharding(mesh, P(("data", "expert"), None))
+        expert_sharding = NamedSharding(mesh, P("expert", None, None))
+        x = jax.sharding.reshard(x, batch_sharding)
+        selected_experts = jax.sharding.reshard(selected_experts, batch_sharding)
+        combine_weights = jax.sharding.reshard(combine_weights, batch_sharding)
+        w_up_gate = jax.sharding.reshard(w_up_gate, expert_sharding)
+        w_down = jax.sharding.reshard(w_down, expert_sharding)
+
+        out, dispatch_counts = jax.jit(
+            functools.partial(moe_mlp, implementation="ragged_all_to_all", mesh=None, report_capacity_overflow=True)
         )(
             x,
             selected_experts,

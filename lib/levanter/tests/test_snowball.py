@@ -1089,11 +1089,17 @@ def test_snowball_packed_conversations_are_isolated(separate_key_axis):
         ("reference", 48, 12),
         # 48 forces three blocks of 16, so xla_flash cannot fall back to reference attention.
         ("xla_flash", 48, 12),
+        pytest.param("tpu_splash", 512, 64, marks=pytest.mark.tpu),
+        ("gpu_fa4_cute", 1024, 64),
     ],
 )
 def test_snowball_packed_context_parallel_hidden_states_and_loss_are_isolated(
     implementation, sequence_length, head_dim
 ):
+    if implementation == "tpu_splash" and jax.default_backend() != "tpu":
+        pytest.skip("Splash requires TPU hardware")
+    if implementation == "gpu_fa4_cute" and jax.default_backend() != "gpu":
+        pytest.skip("FA4/CuTe requires GPU hardware")
     with use_test_devices(4) as devices:
         cfg = _tiny_config(
             num_layers=2,  # One sliding-window layer and one full-causal layer.

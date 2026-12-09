@@ -109,14 +109,17 @@ def _hot_key_qkv(length: int, head_size: int):
     return query, key, value
 
 
-@pytest.mark.parametrize("impl", ["vanilla", "jax_flash", "default"])
+@pytest.mark.parametrize("impl", ["vanilla", "jax_flash", "default", pytest.param("splash", marks=pytest.mark.tpu)])
 def test_packed_segments_block_cross_segment_attention(tokenizer, tmp_path, impl):
+    if impl == "splash" and jax.default_backend() != "tpu":
+        pytest.skip("splash kernel requires TPU")
+
     example, _ = _chat_example(tokenizer, tmp_path / "packed", _FIXTURE_CONVS, max_segments=len(_FIXTURE_CONVS))
     query_segments, _ = example.attn_mask.segment_ids
     segments = np.asarray(query_segments)
     length = segments.shape[0]
-    # The default backend needs a 128-wide head.
-    head_size = 128 if impl == "default" else 2
+    # splash/default require 128-wide heads; vanilla/jax_flash use a 2-wide head.
+    head_size = 128 if impl in ("default", "splash") else 2
 
     Pos = Axis("Pos", length)
     KPos = Pos.alias("KPos")

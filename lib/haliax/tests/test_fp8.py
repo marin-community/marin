@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
 
 import chex
 import equinox as eqx
@@ -10,6 +11,7 @@ import jax.numpy as jnp
 import jax.random as jrandom
 import jax.tree_util
 import numpy as np
+import pytest
 from chex import assert_trees_all_close
 
 import haliax as hax
@@ -103,6 +105,59 @@ def test_fp8_quant_dtype_overrides_reach_dot_operands():
     assert any(
         any(v.aval.dtype == jnp.float8_e4m3fn for v in eqn.invars) for eqn in dot_eqns
     ), "a backward dot_general should contract the output gradient quantized to the configured rev_dtype (here E4M3)"
+
+
+def _gpu_is_fp8_capable() -> bool:
+    # FP8 tensor-core GEMMs need CUDA compute capability >= 8.9 (Ada/Hopper/Blackwell).
+    if "NVIDIA" not in jax.devices()[0].device_kind:
+        return False
+    # compute_capability is a string like "9.0" on a CUDA device.
+    major, _, minor = jax.devices()[0].compute_capability.partition(".")
+    return (int(major), int(minor or 0)) >= (8, 9)
+
+
+@pytest.mark.skipif(
+    not _gpu_is_fp8_capable(),
+    reason="needs an FP8-capable GPU (CUDA sm89+: Ada/Hopper/Blackwell)",
+)
+def test_fp8_emits_fp8_kernels_on_gpu():
+    # The three GEMMs (forward + dgrad + wgrad) must each run as an fp8 GEMM, not a
+    # bf16 fallback. Pin the GEMM backend (Triton off, cuBLASLt on) so all three lower
+    # to cuBLASLt, whose $f8 kernel name self-identifies fp8; pinning both flags keeps
+    # this immune to ambient XLA_FLAGS (per-compile options override the environment).
+    Batch = hax.Axis("Batch", 512)
+    In = hax.Axis("In", 512)
+    Out = hax.Axis("Out", 512)
+    fp8_linear = Linear.init(In, Out, key=jrandom.PRNGKey(0), use_bias=False, dot_general=Fp8DotGeneralOp.init())
+    # Run in bf16 (the training compute dtype); FP8 state stays float32.
+    fp8_linear = dataclasses.replace(fp8_linear, weight=fp8_linear.weight.astype(jnp.bfloat16))
+    x = hax.random.normal(jrandom.PRNGKey(1), (Batch, In)).astype(jnp.bfloat16)
+
+    # Partition so jax.jit sees only arrays (the static module part is closed
+    # over); this also yields a real Compiled whose as_text() is the optimized HLO.
+    params, static = eqx.partition(fp8_linear, eqx.is_array)
+
+    def loss(params, x):
+        return hax.sum(eqx.combine(params, static)(x) ** 2).scalar()
+
+    # Differentiate w.r.t. both the weight and the input so both grad GEMMs
+    # (wgrad needs d/d weight, dgrad needs d/d input) stay live; the forward dot
+    # is present too, since its residuals feed the backward.
+    hlo = (
+        jax.jit(jax.grad(loss, argnums=(0, 1)))
+        .lower(params, x)
+        .compile(compiler_options={"xla_gpu_enable_triton_gemm": False, "xla_gpu_enable_cublaslt": True})
+        .as_text()
+    )
+
+    # Forward operands reach the matmul as e4m3, the output gradient as e5m2.
+    assert "f8e4m3" in hlo and "f8e5m2" in hlo, "operands should quantize to e4m3 and the grad to e5m2"
+    # All three GEMMs (fwd + dgrad + wgrad) are fp8 cuBLASLt kernels, and none fell
+    # back to a bf16 __cublas$lt$matmul (which would mean the operands were dequantized).
+    n_cublas = hlo.count("__cublas$lt$matmul")
+    n_cublas_f8 = hlo.count("__cublas$lt$matmul$f8")
+    assert n_cublas_f8 == 3, f"expected 3 fp8 cuBLASLt GEMMs (fwd + dgrad + wgrad); got {n_cublas_f8}"
+    assert n_cublas == n_cublas_f8, "a GEMM fell back to a bf16 __cublas$lt$matmul"
 
 
 def test_fp8_grads_match_reference():

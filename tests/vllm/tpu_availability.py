@@ -3,7 +3,6 @@
 
 """Skip marker for vLLM tests that need a real TPU."""
 
-import os
 from pathlib import Path
 
 import pytest
@@ -23,7 +22,4 @@ def _tpu_is_available() -> bool:
 
 # Skip a test that needs a real TPU when none is present, so pointing pytest at the file on a
 # TPU host runs it while a CPU run reports a clean skip.
-skip_if_no_tpu = pytest.mark.skipif(
-    os.environ.get("GITHUB_ACTIONS") == "true" or not _tpu_is_available(),
-    reason="requires a TPU outside GitHub Actions",
-)
+skip_if_no_tpu = pytest.mark.skipif(not _tpu_is_available(), reason="no TPU available")

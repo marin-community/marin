@@ -26,6 +26,8 @@ import pytest
 from tests.vllm import grugmoe_real_checkpoint_backend as backend
 from tests.vllm.tpu_availability import skip_if_no_tpu
 
+pytestmark = pytest.mark.skipif(os.environ.get("GITHUB_ACTIONS") == "true", reason="requires a private checkpoint")
+
 TPU_LOCK_PATH = "/tmp/marin-tpu-e2e.lock"
 BACKEND_MODULE = "tests.vllm.grugmoe_real_checkpoint_backend"
 
