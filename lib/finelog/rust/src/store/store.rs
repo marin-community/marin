@@ -2835,7 +2835,7 @@ mod tests {
         std::fs::remove_dir_all(remote_dir).ok();
     }
 
-    fn object_ack_store(data_dir: &std::path::Path, remote_dir: &std::path::Path) -> Store {
+    fn object_ack_store(data_dir: &Path, remote_dir: &Path) -> Store {
         let store = Store::new(
             Some(data_dir.to_path_buf()),
             remote_dir.to_string_lossy().into_owned(),
@@ -2871,9 +2871,8 @@ mod tests {
         drop(store);
 
         // The replacement starts on an empty local disk.
-        let replacement_dir = crate::test_support::unique_dir("object_ack_new_table_replacement");
-        let replacement = object_ack_store(&replacement_dir, &remote_dir);
-        assert_eq!(replacement.recover_tables().await.unwrap(), 1);
+        let (replacement, replacement_dir) =
+            recover_on_empty_disk(&remote_dir, "object_ack_new_table_replacement").await;
         assert_eq!(
             replacement.namespace_persisted_seq("iris.worker").unwrap(),
             last_seq,
@@ -2947,9 +2946,8 @@ mod tests {
         store.shutdown(Duration::from_secs(1)).await;
         drop(store);
 
-        let replacement_dir = crate::test_support::unique_dir("object_ack_adopt_replacement");
-        let replacement = object_ack_store(&replacement_dir, &remote_dir);
-        assert_eq!(replacement.recover_tables().await.unwrap(), 1);
+        let (replacement, replacement_dir) =
+            recover_on_empty_disk(&remote_dir, "object_ack_adopt_replacement").await;
         assert_eq!(
             replacement
                 .spec_lifecycle(LOG_NAMESPACE_NAME)
@@ -6176,17 +6174,7 @@ mod tests {
 
     async fn recover_on_empty_disk(remote_dir: &Path, tag: &str) -> (Store, PathBuf) {
         let empty_data_dir = crate::test_support::unique_dir(tag);
-        let store = Store::new(
-            Some(empty_data_dir.clone()),
-            remote_dir.to_string_lossy().into_owned(),
-            crate::indices::cache::DEFAULT_INDEX_CACHE_MB,
-            ServeMode::Shadow,
-        )
-        .unwrap();
-        store
-            .configure_ack_durability(AckDurability::ObjectStore)
-            .unwrap();
-        store.bootstrap_maintenance();
+        let store = object_ack_store(&empty_data_dir, remote_dir);
         assert!(store.recover_tables().await.unwrap() >= 1);
         (store, empty_data_dir)
     }
