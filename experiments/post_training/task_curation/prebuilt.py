@@ -114,10 +114,9 @@ def import_cohort(config: PrebuiltCohort) -> str:
     local = Path(
         hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
     )
-    rows = pq.read_table(local).to_pylist()
-    if len(rows) != config.expected_rows:
-        raise ValueError(f"{config.repo}@{config.revision} has {len(rows)} rows, expected {config.expected_rows}")
-    for row in rows:
+    row_count = 0
+    for row in _table_rows(local):
+        row_count += 1
         # A lowered row is the rollout envelope: the task spec plus its machine shapes.
         envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
         lowered = LoweredSpec.from_document(envelope)
@@ -126,6 +125,8 @@ def import_cohort(config: PrebuiltCohort) -> str:
         reason = missing_environment(lowered.task)
         if reason is not None:
             raise ValueError(f"{row['path']}: {reason}")
+    if row_count != config.expected_rows:
+        raise ValueError(f"{config.repo}@{config.revision} has {row_count} rows, expected {config.expected_rows}")
     return str(local)
 
 

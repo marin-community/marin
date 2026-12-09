@@ -218,5 +218,6 @@ def test_a_sealed_swe_rebench_task_keeps_its_machine_size_without_the_sibling_fi
     admitted = pq.read_table(next((Path(artifact.path) / "final").glob("*.parquet"))).to_pylist()
     tasks = [TaskSpec.model_validate_json(row["task_json"]) for row in admitted]
     assert [task.id for task in tasks] == ["a", "b"]
-    sizes = {(task.environment_requirements.cpus, task.environment_requirements.memory_mb) for task in tasks}
-    assert sizes == {(4, 8192)}
+    for task in tasks:
+        requirements = task.environment_requirements
+        assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (4, 8192, 10240)
