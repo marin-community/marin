@@ -54,8 +54,8 @@ _COMPETITIVE_PROGRAMMING_FAMILY = "competitive_programming_v2"
 #   failed_rows.parquet (text_to_sql): the final SQL fails on the database engine of its dialect.
 #   schema_not_loaded.parquet (text_to_sql): the schema script in the prompt does not load on the database engine
 #     of its dialect, so the final SQL cannot be run.
-COMPETITIVE_PROGRAMMING_EXCLUSION_DATASET_ID = "Min-Li/marin-sft-data-audit"
-COMPETITIVE_PROGRAMMING_EXCLUSION_REVISION = "e6ee081dc5c72a8993566e72fe6f65c9a23f319d"
+COMPETITIVE_PROGRAMMING_EXCLUSION_DATASET_ID = "open-athena/marin-sft-data-audit"
+COMPETITIVE_PROGRAMMING_EXCLUSION_REVISION = "d6d0211e8e22cdb0529a77f1668d3ae979e41f42"
 _, _COMPETITIVE_PROGRAMMING_REVISION, _ = NEMOTRON_SFT_V3_REPOSITORIES[_COMPETITIVE_PROGRAMMING_FAMILY]
 _COMPETITIVE_PROGRAMMING_AUDIT_FOLDER = f"pinned_{_COMPETITIVE_PROGRAMMING_REVISION[:8]}"
 COMPETITIVE_PROGRAMMING_EXCLUSION_FILES: Mapping[str, tuple[str, ...]] = MappingProxyType(
