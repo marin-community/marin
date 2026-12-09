@@ -218,7 +218,7 @@ def test_task_output_policy_adds_uploader_and_dedicated_volume() -> None:
     request.environment.secrets.update({"CW_KEY_ID": "user-key", "CW_KEY_SECRET": "user-secret"})
     manifest = _build_pod_manifest(
         request,
-        pod_config(logship_image="iris-controller", task_outputs=TaskOutputPolicy(), require_coreweave_credentials=True),
+        pod_config(logship_image="iris-controller", task_outputs=TaskOutputPolicy()),
     )
 
     uploader = next(container for container in manifest["spec"]["containers"] if container["name"] == "output-uploader")
@@ -436,14 +436,15 @@ def test_build_pod_manifest_env_vars():
     assert "IRIS_ADVERTISE_HOST" in env_names
 
 
-def test_pod_termination_grace_uses_typed_budget_and_overrides_user_env():
+@pytest.mark.parametrize(("grace_ms", "pod_grace"), [(60001, 66), (600000, 605)])
+def test_pod_termination_grace_uses_typed_budget_and_overrides_user_env(grace_ms, pod_grace):
     req = make_run_req("/test-job/0")
-    req.termination_grace.milliseconds = 60001
+    req.termination_grace.milliseconds = grace_ms
     req.environment.env_vars["IRIS_TERMINATION_GRACE_MS"] = "999999"
     manifest = _build_pod_manifest(req, pod_config())
-    assert manifest["spec"]["terminationGracePeriodSeconds"] == 66
+    assert manifest["spec"]["terminationGracePeriodSeconds"] == pod_grace
     env = {entry["name"]: entry.get("value") for entry in manifest["spec"]["containers"][0]["env"]}
-    assert env["IRIS_TERMINATION_GRACE_MS"] == "60001"
+    assert env["IRIS_TERMINATION_GRACE_MS"] == str(grace_ms)
     assert "IRIS_TERMINATION_GRACE_MS" not in json.loads(env["IRIS_JOB_ENV"])
 
 
@@ -1227,7 +1228,6 @@ def test_sandbox_pod_carries_nothing_from_the_cluster(egress, label):
         controller_address="http://ctrl:8080",
         task_env={"MARIN_PREFIX": "s3://bucket/prefix"},
         task_outputs=TaskOutputPolicy(),
-        require_coreweave_credentials=True,
         service_account="iris-task",
         host_network=True,
     )
@@ -2172,12 +2172,6 @@ def test_pod_manifest_floors_an_unset_band_at_interactive():
     req = make_run_req("/test-job/0", priority=job_pb2.PRIORITY_BAND_INHERIT)
     manifest = _build_pod_manifest(req, pod_config())
     assert manifest["spec"]["priorityClassName"] == "iris-interactive"
-
-
-def test_coreweave_retry_without_stored_keys_is_rejected() -> None:
-    request = make_run_req("/user/queued-before-upgrade/0", attempt_id=1)
-    update = _rejected_dispatch(request, pod_config(require_coreweave_credentials=True))
-    assert "https://console.coreweave.com/object-storage/access-keys" in update.error
 
 
 @pytest.mark.parametrize("disk_bytes", [512 * 1024**2, 2305 * 1024**2])

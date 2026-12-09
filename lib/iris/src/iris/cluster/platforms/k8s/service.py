@@ -3,6 +3,7 @@
 
 """K8sService protocol and CloudK8sService (kubernetes DynamicClient) implementation."""
 
+import json
 import logging
 import os
 import subprocess
@@ -363,12 +364,13 @@ class CloudK8sService:
         logger.info("k8s: GET %s/%s", resource.plural, name)
         with _k8s_call(f"get {resource.plural}/{name}"):
             try:
-                result = self._resource_api(resource).get(
+                resp = self._resource_api(resource).get(
                     name=name,
+                    serialize=False,
                     **self._request_timeout_kwargs(),
                     **self._ns_kwargs(resource),
                 )
-                return result.to_dict()
+                return json.loads(resp.data)
             except NotFoundError:
                 return None
             except ApiException as e:
@@ -406,17 +408,17 @@ class CloudK8sService:
         continue_token = ""
         with _k8s_call(f"list {resource.plural}"):
             while True:
-                page_kwargs = dict(kwargs, limit=_LIST_PAGE_LIMIT)
+                page_kwargs = dict(kwargs, limit=_LIST_PAGE_LIMIT, serialize=False)
                 if continue_token:
                     page_kwargs["_continue"] = continue_token
                 try:
-                    result = api.get(**page_kwargs)
+                    resp = api.get(**page_kwargs)
                 except ApiException as e:
                     raise KubectlError(f"list {resource.plural} failed ({e.status}): {e.reason}") from e
-                for item in result.items:
-                    yield item.to_dict()
-                meta = result.metadata
-                continue_token = (meta["continue"] if meta is not None else None) or ""
+                body = json.loads(resp.data)
+                yield from body.get("items") or ()
+                meta = body.get("metadata")
+                continue_token = (meta.get("continue") if isinstance(meta, dict) else None) or ""
                 if not continue_token:
                     return
 

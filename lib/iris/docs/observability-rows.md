@@ -134,12 +134,16 @@ or `v5p-64`) and `accelerators_per_task`, counted as the scheduler counts it. A
 CPU-only job has NULL, NULL and 0; test `accelerator_kind IS NULL` for
 CPU-only, because a TPU request without a count also has 0. The count is per
 task; multiply by `iris.controller_db__jobs.num_tasks` for the whole job. GPU-hours per root
-job and job category over the last 7 days, from each attempt's final row. The config side has a
-longer window, because a config row is written at submit and a long job may
-have started weeks before its attempts finished:
+job over the last 7 days, from each attempt's final row, by two categories: the
+root job's (what the job tree is for) and the job's own (what that job does). They
+differ where a library tags the jobs it starts, such as an `evaluation` root
+whose model servers are `inference`, so to total compute by purpose, group by
+the root's. The config side has a longer window, because a config row is written
+at submit and a long job may have started weeks before its attempts finished:
 
 ```sql
-SELECT a.root_job_id, json_get(c.tags, 'category') AS category, c.accelerator_type,
+SELECT a.root_job_id, json_get(r.tags, 'category') AS root_category,
+       json_get(c.tags, 'category') AS job_category, c.accelerator_type,
        sum(c.accelerators_per_task * (to_unixtime(a.finished_at) - to_unixtime(a.started_at))) / 3600.0 AS accelerator_hours
 FROM (
   SELECT *, row_number() OVER (PARTITION BY attempt_uid ORDER BY ts DESC, seq DESC) AS rn
@@ -150,10 +154,15 @@ JOIN "iris.controller_db__job_config" c
   ON c.cluster = a.cluster AND c.root_job_id = a.root_job_id
  AND c.root_submitted_at_ms = a.root_submitted_at_ms
  AND c.job_id = a.job_id AND c.submitted_at_ms = a.submitted_at_ms
+LEFT JOIN "iris.controller_db__job_config" r
+  ON r.cluster = a.cluster AND r.root_job_id = a.root_job_id
+ AND r.root_submitted_at_ms = a.root_submitted_at_ms
+ AND r.job_id = a.root_job_id AND r.submitted_at_ms = a.root_submitted_at_ms
+ AND r.ts >= now() - INTERVAL '37 days'
 WHERE a.rn = 1 AND a.started_at IS NOT NULL AND a.finished_at IS NOT NULL
   AND c.accelerator_kind = 'gpu'
   AND c.ts >= now() - INTERVAL '37 days'
-GROUP BY a.root_job_id, json_get(c.tags, 'category'), c.accelerator_type
+GROUP BY a.root_job_id, json_get(r.tags, 'category'), json_get(c.tags, 'category'), c.accelerator_type
 ORDER BY accelerator_hours DESC;
 ```
 
