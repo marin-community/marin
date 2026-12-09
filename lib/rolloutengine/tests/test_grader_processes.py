@@ -5,6 +5,8 @@
 
 import asyncio
 import multiprocessing
+import os
+import signal
 import time
 
 import pytest
@@ -27,6 +29,9 @@ from rolloutengine.test_support import SHELL, ReplayModel, arithmetic_task, roll
 # 2 ** (2 ** 50): one C-level integer power that holds the GIL and that only a signal or a kill ends.
 HUGE_REFERENCE = "2^{2^{50}}"
 WRONG_REPLY = r"So the answer is \boxed{1024}."
+
+# More than the socket to a grader holds while the grader is not reading.
+LARGE_CAPTURE_BYTES = 4 * 1024 * 1024
 
 
 def huge_task() -> TaskSpec:
@@ -115,6 +120,25 @@ async def test_grader_process_that_exits_while_idle_fails_the_next_grade_and_is_
         with pytest.raises(GraderProcessExited):
             await graders.grade(arithmetic, attempt(arithmetic, r"\boxed{12}"))
         graded = await graders.grade(arithmetic, attempt(arithmetic, r"\boxed{12}"))
+    assert graded.reward == 1.0
+
+
+async def test_large_request_to_a_grader_that_is_not_reading_leaves_the_loop_running():
+    task = arithmetic_task()
+    conversation = attempt(task, r"\boxed{12}").conversation
+    large = GradingAttempt(conversation, {"capture": bytes(LARGE_CAPTURE_BYTES)}, stop_reason="stop")
+    with GraderPool(1) as graders:
+        (grader,) = (child for child in multiprocessing.active_children() if child.name == "grader")
+        # A stopped grader reads nothing, as a grader that has just started does until it reaches its first read.
+        os.kill(grader.pid, signal.SIGSTOP)
+        grading = asyncio.create_task(graders.grade(task, large))
+        # One turn of the loop sends as much of the request as the socket holds.
+        await asyncio.sleep(0)
+        assert not grading.done()
+        grading.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await grading
+        graded = await graders.grade(task, large)
     assert graded.reward == 1.0
 
 

@@ -11,11 +11,17 @@ is cancelled, ends with the process, which the pool kills and replaces.
 
 Grader processes start from a fork server: a fresh interpreter that imports the graders once and forks each grader
 from its own single thread, so no grader inherits the threads, locks, or sockets of the rollout process.
+
+The rollout process never blocks on a grader's socket. It sends a request and reads the reply as the event loop
+allows, so a request larger than the socket buffer waits for a grader that is not reading yet without stopping the
+loop, and the verifier deadline can still end that grade.
 """
 
 import asyncio
 import multiprocessing
-from multiprocessing.connection import Connection
+import pickle
+import socket
+import struct
 from multiprocessing.context import ForkServerContext, ForkServerProcess
 from types import TracebackType
 
@@ -28,30 +34,38 @@ PRELOAD_MODULES = ("rolloutengine.grader_processes", "math_verify")
 """Modules the fork server imports once, so that a new grader is ready without importing them. The fork server
 skips a module that is not installed."""
 
+FRAME_LENGTH = struct.Struct("!Q")
+"""A request or a reply on a grader's socket is the length of its pickle, then the pickle."""
+
 
 class GraderProcessExited(RuntimeError):
     """A grader process ended before it returned a grade."""
 
 
-def _serve(connection: Connection) -> None:
+def _frame(message: object) -> bytes:
+    data = pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL)
+    return FRAME_LENGTH.pack(len(data)) + data
+
+
+def _serve(connection: socket.socket) -> None:
     """Grade each task and attempt received on ``connection`` on this process's main thread, until it closes."""
-    while True:
-        try:
-            task, attempt = connection.recv()
-        except EOFError:
-            return
-        try:
-            reply: GradeResult | Exception = grade_answer(task, attempt)
-        except Exception as error:
-            reply = error
-        connection.send(reply)
+    with connection, connection.makefile("rb") as requests:
+        while header := requests.read(FRAME_LENGTH.size):
+            (length,) = FRAME_LENGTH.unpack(header)
+            task, attempt = pickle.loads(requests.read(length))
+            try:
+                reply: GradeResult | Exception = grade_answer(task, attempt)
+            except Exception as error:
+                reply = error
+            connection.sendall(_frame(reply))
 
 
 class _Grader:
-    """One grader process and the parent's end of its pipe."""
+    """One grader process and the parent's end of its socket, which the parent reads and writes without blocking."""
 
     def __init__(self, context: ForkServerContext):
-        self.connection, child = context.Pipe()
+        self.connection, child = socket.socketpair()
+        self.connection.setblocking(False)
         self.process: ForkServerProcess = context.Process(target=_serve, args=(child,), name="grader", daemon=True)
         self.process.start()
         child.close()
@@ -60,20 +74,24 @@ class _Grader:
         """The grade, or the exception that ``grade_answer`` raised in the grader process."""
         loop = asyncio.get_running_loop()
         try:
-            self.connection.send((task, attempt))
-            readable = loop.create_future()
-            descriptor = self.connection.fileno()
-            loop.add_reader(descriptor, lambda: readable.done() or readable.set_result(None))
-            try:
-                await readable
-            finally:
-                loop.remove_reader(descriptor)
-            return self.connection.recv()
+            await loop.sock_sendall(self.connection, _frame((task, attempt)))
+            (length,) = FRAME_LENGTH.unpack(await self._received(loop, FRAME_LENGTH.size))
+            return pickle.loads(await self._received(loop, length))
         except (EOFError, ConnectionError) as error:
-            # A grader that exits closes its end of the pipe. The parent then reads end-of-file if the grader had
+            # A grader that exits closes its end of the socket. The parent then reads end-of-file if the grader had
             # taken the request, and gets a reset or a broken pipe if it had not.
             self.process.join()
             raise GraderProcessExited(f"Grader process exited with code {self.process.exitcode}") from error
+
+    async def _received(self, loop: asyncio.AbstractEventLoop, size: int) -> bytearray:
+        data = bytearray(size)
+        unread = memoryview(data)
+        while unread:
+            count = await loop.sock_recv_into(self.connection, unread)
+            if not count:
+                raise EOFError("The grader closed its socket")
+            unread = unread[count:]
+        return data
 
     def kill(self) -> None:
         self.process.kill()
