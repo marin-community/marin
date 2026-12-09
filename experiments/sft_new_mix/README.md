@@ -43,17 +43,13 @@ comparison using the Snowball SFT launcher.
 
 ## Decontaminating 10/05-format stores
 
-`decontaminate_1005.py` removes evaluation-contaminated conversations from the
-stores of a 10/05-format manifest. It reads the drop list of the store scan
-([#12820](https://github.com/marin-community/marin/issues/12820)), copies each
-store that has drop rows into a new store without them, and writes a manifest
-with the same layout. Stores with no drop rows keep their records.
+`decontaminate_1005.py` copies each store of a 10/05-format manifest that has rows
+in the drop list of the store scan
+([#12820](https://github.com/marin-community/marin/issues/12820)) into a new store
+without those conversations, and writes a manifest with the same layout. A store
+rebuilt since the scan has a new `cache_path`; scan it again first.
 
-A drop row is a position in the scanned store. The script stops when a store
-with drop rows has a different `cache_path` than the scanned manifest; scan a
-rebuilt store again before decontaminating it.
-
-Print the plan. This reads the two manifests and the drop list only:
+Print the plan; this reads only the two manifests and the drop list:
 
 ```bash
 uv run python experiments/sft_new_mix/decontaminate_1005.py --dry-run

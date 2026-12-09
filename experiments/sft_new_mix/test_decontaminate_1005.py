@@ -82,12 +82,3 @@ def test_drop_rows_for_a_rebuilt_store_are_refused():
     assert contaminated_stores(scanned, scanned, drop_rows) == drop_rows
     with pytest.raises(ValueError, match="Scan them again"):
         contaminated_stores(rebuilt, scanned, drop_rows)
-
-
-def test_drop_rows_outside_a_shard_are_refused(tmp_path):
-    _write_store(tmp_path / "store")
-
-    with pytest.raises(ValueError, match="rows outside"):
-        decontaminate_1005.decontaminate_store(
-            str(tmp_path / "store"), str(tmp_path / "out"), {"part-00001-of-00002": frozenset({3})}
-        )

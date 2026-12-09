@@ -8,17 +8,9 @@ evaluation record) pair, where ``row`` is the position of a conversation in that
 This script copies every store that has drop rows into a new store without those conversations and
 writes a manifest in the layout of the 10/05 manifest. A store with no drop rows keeps its record.
 
-A drop row is a position in the store that was scanned. A store whose ``cache_path`` differs from
-the scanned manifest holds other rows at those positions, so the script stops when such a store has
-drop rows. Drop rows for a store that the input manifest leaves out are ignored.
-
-Print the plan without reading or writing a store::
-
-    uv run python experiments/sft_new_mix/decontaminate_1005.py --dry-run
-
-Copy the stores and write the manifest::
-
-    uv run python experiments/sft_new_mix/decontaminate_1005.py --manifest-output <path>.json
+A drop row is a position in the scanned store, so a store whose ``cache_path`` differs from the
+scanned manifest must be scanned again first. Drop rows for stores outside the input manifest are
+ignored. ``--dry-run`` prints the plan without reading or writing a store.
 """
 
 import argparse
@@ -26,7 +18,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Iterator, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -82,16 +74,13 @@ def read_stores(manifest: str) -> tuple[dict, dict[str, SftStore]]:
 def contaminated_stores(
     stores: Mapping[str, SftStore], scanned: Mapping[str, SftStore], drop_rows: DropRows
 ) -> dict[str, Mapping[str, frozenset[int]]]:
-    """The drop rows of every manifest store that has them, after checking that each store was scanned."""
+    """The drop rows of every manifest store that has them; each such store must match the scanned manifest."""
     contaminated = {name: drop_rows[name] for name in stores if name in drop_rows}
     unscanned = sorted(
         name for name in contaminated if name not in scanned or stores[name].cache_path != scanned[name].cache_path
     )
     if unscanned:
-        raise ValueError(
-            f"The drop list does not describe these stores, because their cache paths differ from the scanned "
-            f"manifest: {unscanned}. Scan them again before decontamination."
-        )
+        raise ValueError(f"Cache paths differ from the scanned manifest: {unscanned}. Scan them again.")
     return contaminated
 
 
@@ -190,8 +179,8 @@ def _packed_sequences(cache_path: str, max_length: int) -> int:
 def decontaminated_record(store: SftStore, step: StepSpec) -> SftStore:
     """The manifest record of a decontaminated store, with its sequences packed again."""
     built = read_artifact(step.output_path, LevanterStoreData)
-    return SftStore(
-        built.cache_path, store.tokenizer, store.max_length, _packed_sequences(built.cache_path, store.max_length)
+    return replace(
+        store, cache_path=built.cache_path, packed_sequences=_packed_sequences(built.cache_path, store.max_length)
     )
 
 
