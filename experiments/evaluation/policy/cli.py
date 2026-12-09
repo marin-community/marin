@@ -1,24 +1,28 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Command-line interface for showing, launching, inspecting, and verifying eval policies."""
+"""Eval policy command-line interface."""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import click
+from evalrecords.policy_release import PolicyRelease, release_tag, release_violations
 from evalrecords.policy_runs import PolicyRunId, Verdict
 from evalrecords.records import EvalRunRecord, EvaluationSelection
+from evalrecords.rollout_results import score_curated_record
 from iris.cli.connect import open_iris_client
 from iris.rpc.proto_display import PRIORITY_BAND_NAMES, priority_band_name, priority_band_value
 from marin.evaluation.model_config import ModelConfig, load_model_config, prompt_format
 from marin.evaluation.runner import EvaluationBatch
-from marin.execution.step_runner import check_cache
+from marin.execution.step_status import StatusFile
 from marin.rollouts.evaluation import CHAT_OPERATIONS, served_chat_template_kwargs
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.step_status import STATUS_SUCCESS
 from rigging.filesystem.storage_path import prefix_join
+from rigging.provenance import git_output
 
 from experiments.evaluation.curated import selection_dataset
 from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER, launch_group
@@ -33,9 +37,11 @@ from experiments.evaluation.policy.identity import (
 from experiments.evaluation.policy.plan import (
     BlockedInvalid,
     ModelLaunchPlan,
+    SkipCarried,
     SkipCompliant,
     SkipRunning,
     SubmitRun,
+    carried_runs,
     discover_runs,
     evaluation_context_window,
     plan_evaluations,
@@ -43,6 +49,14 @@ from experiments.evaluation.policy.plan import (
     prepare_model,
     record_model,
     select_evaluations,
+)
+from experiments.evaluation.policy.release import (
+    is_ancestor,
+    pending_release_from_tag,
+    publish,
+    read_release,
+    release_candidate,
+    tagged_commit,
 )
 from experiments.evaluation.policy.schema import Policy, validate_policy
 from experiments.evaluation.policy.verify import (
@@ -234,6 +248,8 @@ def _print_launch_plan(policy: Policy, plan: ModelLaunchPlan, checkout: Checkout
         click.echo(f"  excluded {name}: {reason}")
     for name, decision in sorted(plan.decisions.items()):
         match decision:
+            case SkipCarried(run=run):
+                click.echo(f"  carried {name}: {run.run_id} from {run.carried_from}")
             case SkipCompliant(run=run):
                 click.echo(f"  skip {name}: compliant run {run.run_id}")
             case SkipRunning(run=run):
@@ -317,12 +333,27 @@ def _verify_record(policy: Policy, record: EvalRunRecord, records_prefix: str, c
         limit=record.evaluation.curated.settings.source_limit,
         records_prefix=records_prefix,
     )
-    return check_record(record, planned, policy, step_succeeded=check_cache(prefix_join(records_prefix, record.run_id)))
+    return check_record(
+        record,
+        planned,
+        policy,
+        step_succeeded=(
+            StatusFile(prefix_join(records_prefix, record.run_id), "policy-verify").status == STATUS_SUCCESS
+        ),
+    )
+
+
+def _verify_released_record(release_manifest: PolicyRelease, record: EvalRunRecord, records_prefix: str) -> RunCheck:
+    step_status = StatusFile(prefix_join(records_prefix, record.run_id), "policy-verify").status
+    scored = score_curated_record(record).model_copy(update={"step_status": step_status})
+    problems = release_violations(scored, release_manifest, require_archive_window=True)
+    verdict = Verdict.INVALID if problems else Verdict.VALID
+    return RunCheck(record=scored, verdict=verdict, problems=problems, warnings=())
 
 
 @click.group()
 def cli() -> None:
-    """Show, launch, inspect, and verify eval policies."""
+    """Show, launch, inspect, verify, and release eval policies."""
 
 
 @cli.command()
@@ -389,7 +420,16 @@ def launch(
     policy = _load_policy(version)
     configure_coreweave_s3()
     targets = _prepare_targets(_require_targets(policy, model_names, all_baselines, model_config))
-    checkout = current_checkout(find_project_root())
+    root = find_project_root()
+    checkout = current_checkout(root)
+    if (released := tagged_commit(policy.version, root)) is not None and checkout.commit != released:
+        raise click.ClickException(
+            f"{version} is released at {released}; launch it from its tag: git checkout {release_tag(version)}"
+        )
+    try:
+        base_release = read_release(policy.base, root) if policy.base is not None else None
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
     plans: list[ModelLaunchPlan] = []
     for target in targets:
         try:
@@ -401,6 +441,8 @@ def launch(
                     checkout=checkout,
                     evaluations=evaluations,
                     rerun=frozenset(rerun),
+                    base_release=base_release,
+                    released_commit=released,
                     limit=limit,
                     priority_band=priority_band_value(priority),
                     federated_cluster=federated_cluster,
@@ -437,11 +479,17 @@ def status(
     smoke_limit = limit if limit is not None else policy.smoke_limit
     configure_coreweave_s3()
     targets = _prepare_targets(_select_targets(policy, model_names, all_baselines, model_config))
-    checkout = current_checkout(find_project_root())
+    root = find_project_root()
+    checkout = current_checkout(root)
+    try:
+        base_release = read_release(policy.base, root) if policy.base is not None else None
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
     for target in targets:
         try:
             selected = select_evaluations(policy, target.model, baseline=target.baseline)
             full = plan_evaluations(policy, selected, limit=None)
+            carried = carried_runs(policy, target.model.name, full, baseline=target.baseline, base_release=base_release)
             smoke = {item.name: item for item in plan_evaluations(policy, selected, limit=smoke_limit)}
         except ValueError as error:
             raise click.ClickException(f"{target.model.name}: {error}") from error
@@ -452,7 +500,11 @@ def status(
         rows = tuple(
             (
                 item.name,
-                _status_cell(runs_by_base[item.base], item, policy, checkout),
+                (
+                    f"carried {carried[item.name].run_id} from {carried[item.name].carried_from}"
+                    if item.name in carried
+                    else _status_cell(runs_by_base[item.base], item, policy, checkout)
+                ),
                 _status_cell(runs_by_base[smoke[item.name].base], smoke[item.name], policy, checkout),
             )
             for item in full
@@ -467,10 +519,16 @@ def status(
 @click.option("--policy", "version", required=True, type=click.Choice(sorted(POLICIES)), help="Policy version.")
 @click.argument("run_ids", nargs=-1, required=True)
 def verify(version: str, run_ids: tuple[str, ...]) -> None:
-    """Verify runs against the policy from a clean checkout of their commit."""
+    """Verify runs against the policy, using the frozen release manifest when released."""
     policy = _load_policy(version)
     configure_coreweave_s3()
-    checkout = current_checkout(find_project_root())
+    root = find_project_root()
+    is_released = tagged_commit(policy.version, root) is not None
+    try:
+        release_manifest = read_release(policy.version, root) if is_released else None
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
+    checkout = None if is_released else current_checkout(root)
     invalid = False
     for run_id in run_ids:
         try:
@@ -480,7 +538,11 @@ def verify(version: str, run_ids: tuple[str, ...]) -> None:
         if record.evaluation.curated is None:
             raise click.ClickException(f"{run_id}: {record.evaluation.name} is not a curated evaluation")
         try:
-            check = _verify_record(policy, record, records_prefix, checkout)
+            if release_manifest is not None:
+                check = _verify_released_record(release_manifest, record, records_prefix)
+            else:
+                assert checkout is not None
+                check = _verify_record(policy, record, records_prefix, checkout)
         except ValueError as error:
             raise click.ClickException(f"{run_id}: {error}") from error
         click.echo(f"{run_id}  {_run_summary(check)}")
@@ -491,6 +553,89 @@ def verify(version: str, run_ids: tuple[str, ...]) -> None:
         invalid |= check.verdict is not Verdict.VALID
     if invalid:
         raise SystemExit(1)
+
+
+@cli.command()
+@click.option("--policy", "version", required=True, type=click.Choice(sorted(POLICIES)), help="Policy version.")
+@click.option("--dry-run", is_flag=True, help="Print what the release would pin without tagging or writing.")
+@click.option(
+    "--runs-from",
+    "outside_history",
+    multiple=True,
+    help="Commit on origin outside origin/main history whose runs may be pinned. Repeatable.",
+)
+def release(version: str, dry_run: bool, outside_history: tuple[str, ...]) -> None:
+    """Pin one compliant full run per baseline and evaluation, push the tag, and write the manifest."""
+    policy = _load_policy(version)
+    configure_coreweave_s3()
+    root = find_project_root()
+    try:
+        pending = pending_release_from_tag(version, root)
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
+    if pending is not None:
+        pending_release, pending_digest = pending
+        click.echo(
+            f"finishing interrupted release {version} from origin tag {release_tag(version)} "
+            f"at {pending_release.commit[:12]} (sha256 {pending_digest[:12]})"
+        )
+        _print_table(
+            ("baseline", "evaluation", "run", "commit", "carried from"),
+            tuple(
+                (run.model, run.evaluation, run.run_id, run.commit[:12], run.carried_from or "-")
+                for run in pending_release.runs
+            ),
+        )
+        if dry_run:
+            return
+        click.confirm(f"Write the tagged manifest for {version} at {pending_release.commit[:12]}?", abort=True)
+        try:
+            digest = publish(pending_release, root)
+        except ValueError as error:
+            raise click.ClickException(str(error)) from error
+        click.echo(f"released {version} at {pending_release.commit}: manifest sha256 {digest}")
+        return
+    checkout = current_checkout(root)
+    if checkout.dirty:
+        raise click.ClickException("release from a clean checkout without uncommitted changes")
+    git_output(["fetch", "-q", "origin", "main"], root)
+    if not is_ancestor("HEAD", "origin/main", root):
+        raise click.ClickException("release from a commit on origin/main")
+    commits: list[str] = []
+    for ref in outside_history:
+        try:
+            commit = git_output(["rev-parse", "--verify", f"{ref}^{{commit}}"], root)
+        except RuntimeError as error:
+            raise click.ClickException(f"--runs-from {ref}: not a valid commit") from error
+        if not git_output(["branch", "-r", "--list", "origin/*", "--contains", commit], root):
+            raise click.ClickException(f"--runs-from {commit[:12]} is on no branch of origin; push it first")
+        commits.append(commit)
+    try:
+        candidate = release_candidate(policy, root, outside_history=tuple(commits))
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
+    head = candidate.release.commit
+    _print_table(
+        ("baseline", "evaluation", "run", "commit", "carried from"),
+        tuple(
+            (run.model, run.evaluation, run.run_id, run.commit[:12], run.carried_from or "-")
+            for run in candidate.release.runs
+        ),
+    )
+    for commit, log in candidate.changes.items():
+        click.echo(f"\nevaluation code changed between {commit[:12]} and {head[:12]}:\n{log or '  none'}")
+    for warning in candidate.warnings:
+        click.echo(f"warning: {warning}")
+    if candidate.missing:
+        raise click.ClickException("no release; missing runs:\n" + "\n".join(candidate.missing))
+    if dry_run:
+        return
+    click.confirm(f"Push tag {release_tag(version)} at {head[:12]} and write the release manifest?", abort=True)
+    try:
+        digest = publish(candidate.release, root)
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"released {version} at {head}: manifest sha256 {digest}")
 
 
 if __name__ == "__main__":
