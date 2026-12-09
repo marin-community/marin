@@ -21,11 +21,13 @@ from iac.buckets.coreweave import (
     OOD_EVALS_OIDC_ROLE,
     OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL,
     OPENBAO_OIDC_HUMAN_ROLE_CLAIM,
+    OPENBAO_OIDC_ORG_POLICY_PRINCIPAL,
     OPENBAO_OIDC_ROLE_CLAIM,
     CoreweaveIacStateBucket,
     CoreweaveOodEvalsBucket,
     coreweave_iac_state_bucket_policy,
     coreweave_ood_evals_bucket_policy,
+    ood_evals_org_policy_statements,
 )
 from pulumi.runtime import MockCallArgs, MockResourceArgs, Mocks
 
@@ -247,11 +249,44 @@ def test_protected_bucket_component_creates_versioned_bucket_and_policy(
                 assert opts.protect is True
                 assert opts.retain_on_delete is True
 
+            if component_cls is CoreweaveOodEvalsBucket:
+                org_policy_res = by_type[
+                    "coreweave:index/objectStorageOrganizationAccessPolicy:ObjectStorageOrganizationAccessPolicy"
+                ]
+                assert org_policy_res.inputs["name"] == f"{expected_bucket}-protect"
+                org_opts = options_by_name[org_policy_res.name]
+                assert org_opts.protect is True
+                assert org_opts.retain_on_delete is True
+
         return pulumi.Output.all(component.bucket.name, component.versioning.id, component.policy.policy).apply(
             _assert_all
         )
 
     _run()
+
+
+def test_ood_evals_org_policy_denies_oidc_policy_tampering_without_blocking_token_exchange() -> None:
+    statements = ood_evals_org_policy_statements(OOD_EVALS_BUCKET)
+    denied_bucket_actions: set[str] = set()
+    denied_wildcard_actions: set[str] = set()
+    for statement in statements:
+        assert statement.effect == "Deny"
+        assert statement.principals == [OPENBAO_OIDC_ORG_POLICY_PRINCIPAL]
+        assert isinstance(statement.resources, list)
+        assert isinstance(statement.actions, list)
+        actions = {str(action) for action in statement.actions}
+        if OOD_EVALS_BUCKET in statement.resources:
+            denied_bucket_actions.update(actions)
+        if "*" in statement.resources:
+            denied_wildcard_actions.update(actions)
+    for action in ("s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:DeleteBucket", "s3:PutBucketVersioning"):
+        assert action in denied_bucket_actions
+    for action in ("cwobject:EnsureAccessPolicy", "cwobject:DeleteAccessPolicy"):
+        assert action in denied_wildcard_actions
+    all_denied = denied_bucket_actions | denied_wildcard_actions
+    assert "cwobject:CreateAccessKeyOIDC" not in all_denied
+    assert "s3:GetObject" not in all_denied
+    assert "s3:PutObject" not in all_denied
 
 
 def test_ood_evals_bucket_policy_denies_other_oidc_roles_and_belay() -> None:

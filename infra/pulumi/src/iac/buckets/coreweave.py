@@ -30,9 +30,22 @@ OOD_EVALS_BUCKET = "marin-ood-evals"
 OOD_EVALS_BUCKET_ZONE = COREWEAVE_PRIMARY_ZONE
 OOD_EVALS_OIDC_ROLE = "cw-ood-evals"
 OPENBAO_OIDC_ISSUER = "https://openbao.oa.dev/v1/identity/oidc"
-OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL = f"arn:aws:iam::{COREWEAVE_ORGANIZATION_ID}:role/{OPENBAO_OIDC_ISSUER}:*"
+OPENBAO_OIDC_ORG_POLICY_PRINCIPAL = f"role/{OPENBAO_OIDC_ISSUER}:*"
+OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL = f"arn:aws:iam::{COREWEAVE_ORGANIZATION_ID}:{OPENBAO_OIDC_ORG_POLICY_PRINCIPAL}"
 OPENBAO_OIDC_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:cw_role"
 OPENBAO_OIDC_HUMAN_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:role"
+# CoreWeave evaluates bucket-policy changes and cwobject access-policy changes against organization policies only.
+# Deny these for all OpenBao OIDC principals so no workload or human OIDC token can weaken marin-ood-evals's denies.
+OOD_EVALS_DENIED_BUCKET_MANAGEMENT_ACTIONS = (
+    "s3:DeleteBucket",
+    "s3:DeleteBucketPolicy",
+    "s3:PutBucketPolicy",
+    "s3:PutBucketVersioning",
+)
+OOD_EVALS_DENIED_ORG_POLICY_ACTIONS = (
+    "cwobject:DeleteAccessPolicy",
+    "cwobject:EnsureAccessPolicy",
+)
 IAC_STATE_DENIED_OIDC_ROLES = (
     "cw-task-user",
     "cw-task-belay",
@@ -517,6 +530,28 @@ class CoreweaveIacStateBucket(pulumi.ComponentResource):
         self.register_outputs({"bucket": self.bucket.name})
 
 
+def ood_evals_org_policy_statements(
+    bucket_name: str = OOD_EVALS_BUCKET,
+) -> list[coreweave.ObjectStorageOrganizationAccessPolicyStatementArgs]:
+    """Deny OpenBao OIDC principals from rewriting or deleting ``marin-ood-evals`` policies."""
+    return [
+        coreweave.ObjectStorageOrganizationAccessPolicyStatementArgs(
+            name="ood-evals-deny-bucket-policy-management",
+            effect="Deny",
+            actions=list(OOD_EVALS_DENIED_BUCKET_MANAGEMENT_ACTIONS),
+            resources=[bucket_name],
+            principals=[OPENBAO_OIDC_ORG_POLICY_PRINCIPAL],
+        ),
+        coreweave.ObjectStorageOrganizationAccessPolicyStatementArgs(
+            name="ood-evals-deny-org-policy-management",
+            effect="Deny",
+            actions=list(OOD_EVALS_DENIED_ORG_POLICY_ACTIONS),
+            resources=["*"],
+            principals=[OPENBAO_OIDC_ORG_POLICY_PRINCIPAL],
+        ),
+    ]
+
+
 class CoreweaveOodEvalsBucket(pulumi.ComponentResource):
     """Manage the protected, versioned CoreWeave S3 bucket that stores OOD evaluation data and results."""
 
@@ -540,4 +575,15 @@ class CoreweaveOodEvalsBucket(pulumi.ComponentResource):
         self.bucket = resources.bucket
         self.versioning = resources.versioning
         self.policy = resources.policy
+        self.org_policy = coreweave.ObjectStorageOrganizationAccessPolicy(
+            f"org-policy-{bucket_name}",
+            name=f"{bucket_name}-protect",
+            statements=ood_evals_org_policy_statements(bucket_name),
+            opts=pulumi.ResourceOptions(
+                parent=self,
+                provider=coreweave_provider,
+                protect=True,
+                retain_on_delete=True,
+            ),
+        )
         self.register_outputs({"bucket": self.bucket.name})
