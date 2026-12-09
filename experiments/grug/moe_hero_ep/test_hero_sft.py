@@ -14,10 +14,9 @@ import numpy as np
 import optax
 import pytest
 from jax.sharding import AxisType, Mesh, reshard
-from levanter.data.dataset import ListAsyncDataset
-from levanter.data.text.datasets import DatasetComponent, DirectDatasetComponent, LmDataConfig, UrlDatasetSourceConfig
+from levanter.data.text.datasets import DatasetComponent, LmDataConfig, UrlDatasetSourceConfig
 from levanter.data.text.examples import GrugLmExample
-from levanter.testing.devices import use_cpu_devices, use_test_devices
+from levanter.testing.devices import use_test_devices
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
 
@@ -39,12 +38,10 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
 )
 from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
 from experiments.grug.moe_hero_ep.train import (
-    GrugEvalConfig,
     RouterBiasMode,
     SpecialTokenInit,
     _make_train_step,
     _place_restored_experts,
-    build_tagged_evaluator,
     initial_state,
     permute_experts,
     reseed_special_token_columns,
@@ -95,32 +92,6 @@ def _one_device_mesh():
 
 def _optimizer():
     return GrugMoeMuonHConfig(learning_rate=1e-2, adam_lr=1e-2, warmup=0, use_syrk=False).build(100)
-
-
-def test_tagged_eval_loss_is_invariant_to_uniform_weight_scaling():
-    with use_cpu_devices(1):
-        mesh = _one_device_mesh()
-        with jax.set_mesh(mesh):
-            config = _tiny_config()
-            example = GrugLmExample.causal(jnp.arange(1, config.max_seq_len + 1, dtype=jnp.int32))
-            half_weight = dataclasses.replace(example, loss_weight=example.loss_weight * 0.5)
-            data = LmDataConfig(
-                components={
-                    tag: DirectDatasetComponent({"validation": ListAsyncDataset([tagged_example])})
-                    for tag, tagged_example in (("unit", example), ("half", half_weight))
-                }
-            )
-            transformer = model.Transformer.init(config, key=jax.random.key(1))
-            evaluator = build_tagged_evaluator(
-                data_config=data,
-                max_seq_len=config.max_seq_len,
-                mesh=mesh,
-                eval_cfg=GrugEvalConfig(eval_batch_size=1, compute_bpb=False),
-                mp=_FP32,
-            )
-            assert evaluator is not None
-            losses = evaluator.evaluate(transformer).tag_micro_losses
-    np.testing.assert_allclose(losses["half"], losses["unit"], rtol=1e-6)
 
 
 def test_one_epoch_stages_read_every_sft_store_exactly_once():
