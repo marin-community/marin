@@ -259,6 +259,7 @@ def test_dataset_cli_runs_own_ingestion_without_review_controller_or_build_setti
         with set_current_client(client):
             executed = runner.invoke(main, [*options, "--run"])
         assert executed.exit_code == 0, executed.output
+        assert not (report.parent / "corpus.json").exists()
         outcome = json.loads(report.read_text())["sources"][0]
         result = outcome["result"]
         assert json.loads(StoragePath(result["outputs"]["numbers"]).read_text()) == expected

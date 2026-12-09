@@ -64,6 +64,7 @@ from experiments.post_training.task_curation.embedding import (
     curation_embedding_pipeline,
 )
 from experiments.post_training.task_curation.local import artifact_prefix, run_local_steps
+from experiments.post_training.task_curation.pipeline import RlDataArtifact
 from experiments.post_training.task_curation.selection import (
     SELECTION_INPUT_PREFIX,
     EvalLiteRecipe,
@@ -834,8 +835,13 @@ def main(
         else:
             _publish_campaign(report_path, selected, publication_root)
         if processing_mode == SourceProcessingMode.FULL or embedding is not None:
-            roots = {source.info.id: step.path() for source, step in zip(selected.values(), curation_steps, strict=True)}
-            _write_corpus(roots, inventory, report_path, "admitted")
+            roots = {
+                source.info.id: step.path()
+                for source, step in zip(selected.values(), curation_steps, strict=True)
+                if embedding is not None or issubclass(step.artifact_type, RlDataArtifact)
+            }
+            if roots:
+                _write_corpus(roots, inventory, report_path, "admitted")
         if selection_step is not None:
             result = run(selection_step, max_concurrent=1)[0]
             click.echo(json.dumps({TASK_SELECTION_KEY: result.path}, indent=2))
