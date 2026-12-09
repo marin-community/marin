@@ -176,6 +176,7 @@ plugins:
       handlers:
         python:
           paths: [".", "lib/marin/src"]
+          load_external_modules: true
           inventories:
             - https://docs.python.org/3/objects.inv
             - https://jax.readthedocs.io/en/latest/objects.inv
@@ -185,14 +186,14 @@ plugins:
             - https://einops.rocks/objects.inv
           options:
             annotations_path: brief
-            ignore_init_summary: true
+            docstring_options:
+              ignore_init_summary: true
             docstring_style: google
             show_source: false
             docstring_section_style: list
             heading_level: 4
             inherited_members: true
             merge_init_into_class: false
-            load_external_modules: true
             show_signature_annotations: true
             show_root_heading: true
             show_root_full_path: false
