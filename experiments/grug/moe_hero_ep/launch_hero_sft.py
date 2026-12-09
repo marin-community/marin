@@ -399,6 +399,7 @@ def build_sft_run(
     checkpoints: Literal["periodic", "final", "none"] = "periodic",
     prepared_data: PreparedData | None = None,
     updates: int | None = None,
+    expert_bank_lr_multiplier: float = 1.0,
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
@@ -413,6 +414,7 @@ def build_sft_run(
     expert capacity; with a frozen bias, SFT data overflows the hero's 1.5. ``shadow_experts`` takes each EP
     group's most-loaded experts out of that capacity. ``expert_placement`` renumbers the
     routed experts of ``initialize_from`` so each capacity block carries a similar load.
+    ``expert_bank_lr_multiplier`` scales ``muon_lr`` for the scanned routed expert banks only.
     """
     allocation = sft_resources(dp_racks)
     if (prepared_data is None) != (updates is None):
@@ -464,6 +466,7 @@ def build_sft_run(
         weight_decay=0.0,
         gate_router_weight_decay=0.0,
         schedule_extension=None,
+        expert_bank_lr_multiplier=expert_bank_lr_multiplier,
     )
     batch_axes = validated_batch_axis_size(
         device_count=HERO_RACK_GPUS * dp_racks,
