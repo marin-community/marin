@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 import s3fs
 from gcsfs.core import GCSFileSystem
 from rigging.filesystem.cross_region import CrossRegionGuardedFS
-from rigging.filesystem.paged_listing import paged_listing, with_listing
+from rigging.filesystem.paged_listing import with_listing
 
 MODIFIED = datetime(2025, 1, 1, tzinfo=UTC)
 
@@ -140,25 +140,3 @@ def test_gcs_flat_pages_resume_by_page_token_and_normalize_like_ls(monkeypatch):
     assert first["type"] == "file"
     assert [c[:2] for c in calls] == [("bucket", "root/"), ("bucket", "root/")]
     assert [c[2] for c in calls] == [None, "page-2"]
-
-
-def test_level_pages_name_prefix_scopes_s3_and_gcs_requests(monkeypatch):
-    s3_responses = {None: {"CommonPrefixes": [{"Prefix": "evals/policy-v1-a/"}]}}
-    s3_fs, s3_calls = _s3_filesystem(monkeypatch, s3_responses, expected_delimiter="/")
-
-    s3_pages = list(s3_fs.listing.level_pages("bucket/evals", name_prefix="policy-v1-"))
-    assert s3_pages == [([], ["bucket/evals/policy-v1-a/"])]
-    assert s3_calls == [("evals/policy-v1-", None)]
-
-    gcs_fs = GCSFileSystem(token="anon", skip_instance_cache=True)
-    gcs_calls = []
-
-    def gcs_call(method, template, bucket, *, prefix, delimiter, maxResults, pageToken, json_out):
-        gcs_calls.append((bucket, prefix, delimiter))
-        return {"prefixes": ["evals/policy-v1-a/"], "items": []}
-
-    monkeypatch.setattr(gcs_fs, "call", gcs_call)
-    listing = paged_listing(gcs_fs)
-    assert listing is not None
-    assert list(listing.level_pages("bucket/evals", name_prefix="policy-v1-")) == [([], ["bucket/evals/policy-v1-a/"])]
-    assert gcs_calls == [("bucket", "evals/policy-v1-", "/")]

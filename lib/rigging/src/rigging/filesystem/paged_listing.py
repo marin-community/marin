@@ -18,9 +18,9 @@ Paths are the protocol-stripped ``bucket/key`` form the filesystems themselves
 use, and every listing excludes the listed prefix's own marker object.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import partial
-from typing import Any, Protocol
+from typing import Any
 
 from rigging.filesystem.protocols import normalize_protocols
 from rigging.filesystem.s3_errors import is_transient_s3_error
@@ -49,17 +49,15 @@ def is_child(listed: str, name: str) -> bool:
 
 
 def s3_listing_page(
-    fs, path: str, continuation_token: str | None, delimiter: str, *, name_prefix: str = ""
+    fs, path: str, continuation_token: str | None, delimiter: str
 ) -> tuple[list[dict[str, Any]], str | None]:
     """One ListObjectsV2 page under *path*: ``(detail dicts, next token)``.
 
     ``delimiter`` of ``"/"`` lists one level (subdirectories arrive as
-    directory-type entries); ``""`` lists the subtree flat. ``name_prefix``
-    restricts returned keys to entries under *path* whose name starts with it.
+    directory-type entries); ``""`` lists the subtree flat.
     """
     bucket, key, _ = fs.split_path(path)
-    base = key if not key or key.endswith("/") else f"{key}/"
-    prefix = f"{base}{name_prefix}"
+    prefix = key if not key or key.endswith("/") else f"{key}/"
     kwargs = {"Bucket": bucket, "Prefix": prefix, "Delimiter": delimiter}
     if continuation_token is not None:
         kwargs["ContinuationToken"] = continuation_token
@@ -87,11 +85,10 @@ def s3_listing_page(
 
 
 def _gcs_listing_page(
-    fs: Any, path: str, continuation_token: str | None, delimiter: str, *, name_prefix: str = ""
+    fs: Any, path: str, continuation_token: str | None, delimiter: str
 ) -> tuple[list[dict[str, Any]], str | None]:
     bucket, key, _ = fs.split_path(path)
-    base = key if not key or key.endswith("/") else f"{key}/"
-    prefix = f"{base}{name_prefix}"
+    prefix = key if not key or key.endswith("/") else f"{key}/"
     page = fs.call(
         "GET",
         "b/{}/o",
@@ -121,55 +118,38 @@ def _split_level(listed: str, entries: list[dict[str, Any]]) -> tuple[list[dict[
     return files, subdirs
 
 
-class _ListingPageFn(Protocol):
-    def __call__(
-        self, path: str, continuation_token: str | None, delimiter: str, *, name_prefix: str = ""
-    ) -> tuple[list[dict[str, Any]], str | None]: ...
-
-
 class _PagedListing:
     """Paged object listings backed by a filesystem-specific page function."""
 
-    def __init__(self, listing_page: _ListingPageFn) -> None:
+    def __init__(self, listing_page: Callable[[str, str | None, str], tuple[list[dict[str, Any]], str | None]]) -> None:
         self._listing_page = listing_page
 
-    def page(
-        self, path: str, continuation_token: str | None, delimiter: str, *, name_prefix: str = ""
-    ) -> tuple[list[dict[str, Any]], str | None]:
+    def page(self, path: str, continuation_token: str | None, delimiter: str) -> tuple[list[dict[str, Any]], str | None]:
         """Return one backend listing page and its next continuation token."""
-        return self._listing_page(path, continuation_token, delimiter, name_prefix=name_prefix)
+        return self._listing_page(path, continuation_token, delimiter)
 
-    def level_pages(self, path: str, *, name_prefix: str = "") -> Iterator[tuple[list[dict[str, Any]], list[str]]]:
-        for entries in self._pages(path, "/", name_prefix=name_prefix):
+    def level_pages(self, path: str) -> Iterator[tuple[list[dict[str, Any]], list[str]]]:
+        for entries in self._pages(path, "/"):
             yield _split_level(path, entries)
 
     def flat_pages(self, path: str) -> Iterator[list[dict[str, Any]]]:
         for entries in self._pages(path, ""):
             yield [entry for entry in entries if is_child(path, entry["name"])]
 
-    def _pages(self, path: str, delimiter: str, *, name_prefix: str = "") -> Iterator[list[dict[str, Any]]]:
+    def _pages(self, path: str, delimiter: str) -> Iterator[list[dict[str, Any]]]:
         token: str | None = None
         while True:
-            entries, token = self.page(path, token, delimiter, name_prefix=name_prefix)
+            entries, token = self.page(path, token, delimiter)
             yield entries
             if token is None:
                 return
 
 
-def paged_listing(fs: Any) -> _PagedListing | None:
-    """Return backend-aware paged listing operations for an S3 or GCS filesystem, else None."""
-    if (existing := getattr(fs, "listing", None)) is not None:
-        return existing
-    protocols = normalize_protocols(getattr(fs, "protocol", ()))
-    if "s3" in protocols:
-        return _PagedListing(partial(s3_listing_page, fs))
-    if any(item in ("gs", "gcs") for item in protocols):
-        return _PagedListing(partial(_gcs_listing_page, fs))
-    return None
-
-
 def with_listing(fs: Any) -> Any:
     """Attach backend-aware paged listing operations to a cloud filesystem."""
-    if (listing := paged_listing(fs)) is not None:
-        fs.listing = listing
+    protocols = normalize_protocols(getattr(fs, "protocol", ()))
+    if "s3" in protocols:
+        fs.listing = _PagedListing(partial(s3_listing_page, fs))
+    elif any(item in ("gs", "gcs") for item in protocols):
+        fs.listing = _PagedListing(partial(_gcs_listing_page, fs))
     return fs

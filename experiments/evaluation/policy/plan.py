@@ -242,7 +242,7 @@ def discover_runs(records_prefix: str, bases: Collection[str]) -> dict[str, tupl
         return {}
     matching = [
         parsed
-        for run_id in list_run_dirs(records_prefix, name_prefix=os.path.commonprefix(list(base_set)))
+        for run_id in list_run_dirs(records_prefix)
         if (parsed := PolicyRunId.try_parse(run_id)) is not None and parsed.base in base_set
     ]
 

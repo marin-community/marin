@@ -22,7 +22,6 @@ from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from rigging.filesystem.factory import open_url, url_to_fs
-from rigging.filesystem.paged_listing import paged_listing
 from rigging.filesystem.storage_path import prefix_join
 
 logger = logging.getLogger(__name__)
@@ -890,19 +889,10 @@ def evaluation_identity(evaluation: EvalRef) -> dict[str, Any]:
     return identity
 
 
-def list_run_dirs(prefix: str, *, name_prefix: str = "") -> list[str]:
-    """Return immediate run directory names under ``prefix``, optionally filtered by ``name_prefix``."""
+def list_run_dirs(prefix: str) -> list[str]:
+    """Return the immediate run directory names under ``prefix`` without recursing into results."""
     fs, root = url_to_fs(prefix)
-    if name_prefix and (listing := paged_listing(fs)) is not None:
-        return sorted(
-            directory.rstrip("/").rsplit("/", 1)[-1]
-            for _, subdirs in listing.level_pages(root, name_prefix=name_prefix)
-            for directory in subdirs
-        )
-    dirs = [directory.rstrip("/").rsplit("/", 1)[-1] for directory in _directory_children(fs, root)]
-    if name_prefix:
-        return [name for name in dirs if name.startswith(name_prefix)]
-    return dirs
+    return [directory.rstrip("/").rsplit("/", 1)[-1] for directory in _directory_children(fs, root)]
 
 
 def list_record_paths(prefix: str) -> list[str]:
