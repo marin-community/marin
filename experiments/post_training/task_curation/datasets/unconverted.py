@@ -534,24 +534,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__exp_rpt_stack-php-large-v9",
-                upstream_name="laion/exp_rpt_stack-php-large-v9",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="unit-test-gen",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Fail-open exit paths, regex class discovery, 462 rows.",
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__exp_rpt_stack-pytest-large-v3",
                 upstream_name="laion/exp_rpt_stack-pytest-large-v3",
                 subset=None,
