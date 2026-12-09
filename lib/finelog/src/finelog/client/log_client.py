@@ -969,14 +969,23 @@ class LogClient:
     def _get_stats_client(self) -> StatsServiceClientSync:
         def create(address: str) -> StatsServiceClientSync:
             http_client = self._http_client_factory(address) if self._http_client_factory is not None else None
-            self._stats_client = StatsServiceClientSync(
-                address=address,
-                timeout_ms=self._timeout_ms,
-                interceptors=self._interceptors,
-                send_compression=_SEND_COMPRESSION,
-                accept_compression=_ACCEPT_COMPRESSIONS,
-                http_client=http_client,
-            )
+            if http_client is not None:
+                self._stats_client = StatsServiceClientSync(
+                    address=address,
+                    timeout_ms=self._timeout_ms,
+                    interceptors=self._interceptors,
+                    send_compression=_SEND_COMPRESSION,
+                    accept_compression=_ACCEPT_COMPRESSIONS,
+                    http_client=http_client,
+                )
+            else:
+                self._stats_client = StatsServiceClientSync(
+                    address=address,
+                    timeout_ms=self._timeout_ms,
+                    interceptors=self._interceptors,
+                    send_compression=_SEND_COMPRESSION,
+                    accept_compression=_ACCEPT_COMPRESSIONS,
+                )
             return self._stats_client
 
         return self._get_or_resolve_client(lambda: self._stats_client, create, "stats")
@@ -984,14 +993,23 @@ class LogClient:
     def _get_log_service_client(self) -> LogServiceClientSync:
         def create(address: str) -> LogServiceClientSync:
             http_client = self._http_client_factory(address) if self._http_client_factory is not None else None
-            self._log_service_client = LogServiceClientSync(
-                address=address,
-                timeout_ms=self._timeout_ms,
-                interceptors=self._interceptors,
-                send_compression=_SEND_COMPRESSION,
-                accept_compression=_ACCEPT_COMPRESSIONS,
-                http_client=http_client,
-            )
+            if http_client is not None:
+                self._log_service_client = LogServiceClientSync(
+                    address=address,
+                    timeout_ms=self._timeout_ms,
+                    interceptors=self._interceptors,
+                    send_compression=_SEND_COMPRESSION,
+                    accept_compression=_ACCEPT_COMPRESSIONS,
+                    http_client=http_client,
+                )
+            else:
+                self._log_service_client = LogServiceClientSync(
+                    address=address,
+                    timeout_ms=self._timeout_ms,
+                    interceptors=self._interceptors,
+                    send_compression=_SEND_COMPRESSION,
+                    accept_compression=_ACCEPT_COMPRESSIONS,
+                )
             return self._log_service_client
 
         return self._get_or_resolve_client(lambda: self._log_service_client, create, "log")
