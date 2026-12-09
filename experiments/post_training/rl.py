@@ -77,6 +77,7 @@ from pydantic import BaseModel, TypeAdapter
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance, git_output, username_segment
+from rigging.secrets import get_secret
 from skyrlrecipe.documents import MISSING, get_path
 
 from experiments.post_training import rl_compose as recipe
@@ -1172,7 +1173,7 @@ def command(
         context.meta["rl_preset"] = preset
         if resume_name is not None:
             _check_resume(preset, has_init=init is not None or init_name is not None)
-        missing = [name for name in forward_env if name not in os.environ]
+        missing = [name for name in forward_env if get_secret(name) is None]
         if missing:
             raise click.UsageError(f"missing required environment variables: {', '.join(missing)}")
         provenance = _provenance(control=bool(control))

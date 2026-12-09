@@ -71,7 +71,7 @@ domain centroids (``None`` trains them inline).
 Region-agnostic: worker sizing is one :class:`PoolConfig`. ``MARIN_PREFIX`` is
 resolved by :func:`rigging.filesystem.cluster_config.marin_prefix` -- unset (the normal iris-
 worker case) it falls back to the in-region bucket, so source artifacts, the
-eval corpus (``eval_corpus_root()``), and every output land in-region. Override via
+eval corpus (the required-eval binding's ``root``), and every output land in-region. Override via
 ``iris job run -e MARIN_PREFIX <bucket>``.
 
 Submit the sample-mode end-to-end run on iris::
@@ -102,7 +102,7 @@ data gets a different output path per region). Two consequences:
   store exactly, replicate those bytes (pass the trained centroids as
   ``domain_centroids``) rather than recomputing inline.
 
-Known gap: ``eval_corpus_root()`` (the decontam bloom's eval corpus) is still hashed as a
+Known gap: the eval corpus root (the decontam bloom's eval corpus) is still hashed as a
 ``marin_prefix()``-derived path via ``build_eval_bloom_step``, so the bloom (and
 its decontam consumers) re-key per region -- tracked as a follow-up to give the
 eval corpus a version tag.
@@ -119,11 +119,8 @@ from dataclasses import dataclass, field, replace
 from fray.types import ResourceConfig
 from levanter.tokenizers import TokenizerBackend
 from marin.datakit.decon import (
-    BestEffortEvalSuite,
     DeconAttributes,
     DropSetSource,
-    RequiredEvalManifest,
-    RequiredEvalSuite,
     all_source_drop_sets_step,
     build_eval_bloom_step,
     decon_step,
@@ -158,7 +155,7 @@ from marin.processing.tokenize.attributes import (
     tokenize_attributes_step,
 )
 from rigging.filesystem.cluster_config import marin_prefix
-from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.filesystem.storage_path import StoragePath
 from rigging.log_setup import configure_logging
 from zephyr.context import ZephyrContext
 from zephyr.runners import SubprocessRunner
@@ -180,24 +177,10 @@ from experiments.datakit.decontam.config import (
     SOURCE_DF_COMMON_MIN_ABS,
     SOURCE_DF_SAMPLE_DOCS,
 )
-from experiments.datakit.decontam.pinned_references import (
-    COVERAGE_MANIFEST,
-    COVERAGE_RELATIVE,
-    COVERAGE_VERSION,
-    reference_catalog,
-    reference_sources_sha256,
-)
 from experiments.datakit.decontam.prepare_eval_corpus import (
-    AA_BENCHMARK_NAMES,
-    AA_MANIFEST_RELATIVE,
     DECON_EXCLUDED_EVAL_TASKS,
-    EVAL_CORPUS_VERSION,
-    EVALS_RELATIVE,
-    LMH_MANIFEST_RELATIVE,
-    UNCHEATABLE_BENCHMARK_NAMES,
-    UNCHEATABLE_MANIFEST_RELATIVE,
-    required_lmh_tasks,
 )
+from experiments.datakit.decontam.required_binding import required_eval_binding
 from experiments.datakit.embeddings.luxical.pipeline import (
     EMBED_DOC_SAMPLE_CHARS,
     EMBEDDING_ATTR_DATA_VERSION,
@@ -245,11 +228,8 @@ TOKENIZER_BACKEND = TokenizerBackend.HF
 SPLIT = "train"
 
 # Decontam. Mandatory AA and best-effort lm-eval artifacts use one versioned root.
-# Bloom capacity -- unique ngram hashes the filter must hold: ~21.78M unique
-# hashes across the AA + LMH corpus, with 2.3x headroom. At FPR=1e-9 this is a
-# ~270 MB filter.
-ESTIMATED_DOC_COUNT = 50_000_000
-FALSE_POSITIVE_RATE = 1e-9
+# Bloom capacity comes from the shared required-eval binding so the PT and SFT
+# blooms over the same corpus share one sizing.
 NGRAM_LENGTH = 13
 OVERLAP_THRESHOLD = 0.5
 MIN_MATCHED_FEATURES = 2
@@ -777,11 +757,6 @@ def zephyr_datakit_steps(
     )
 
 
-def eval_corpus_root() -> str:
-    """Return the evaluation corpus path for the current storage prefix."""
-    return prefix_join(marin_prefix(), EVALS_RELATIVE)
-
-
 def decontamination_steps(
     sources: dict[str, StepSpec],
     *,
@@ -802,36 +777,16 @@ def decontamination_steps(
         raise ValueError(f"unknown mark sources: {sorted(unknown_names)}")
 
     worker_resources = scale.pool.task if zephyr_context is not None else scale.pool.worker
-    eval_root = eval_corpus_root()
-    storage_prefix = marin_prefix()
-    atlas_root = prefix_join("mirror://" if storage_prefix.startswith("gs://") else storage_prefix, COVERAGE_RELATIVE)
-    atlas_sources = reference_catalog()
+    binding = required_eval_binding()
     bloom = build_eval_bloom_step(
         name="datakit/bloom/_combined_fixed",
         output_path_prefix=output_prefix,
-        eval_data_sources=[eval_root],
+        eval_data_sources=[binding.root],
         ngram_length=NGRAM_LENGTH,
         overlap_threshold=OVERLAP_THRESHOLD,
         min_matched_features=MIN_MATCHED_FEATURES,
-        estimated_doc_count=ESTIMATED_DOC_COUNT,
-        false_positive_rate=FALSE_POSITIVE_RATE,
         exclude_eval_dirs=DECON_EXCLUDED_EVAL_TASKS,
-        required_eval_suites=(
-            RequiredEvalSuite(f"{eval_root}/{AA_MANIFEST_RELATIVE}", AA_BENCHMARK_NAMES),
-            RequiredEvalSuite(f"{eval_root}/{UNCHEATABLE_MANIFEST_RELATIVE}", UNCHEATABLE_BENCHMARK_NAMES),
-        ),
-        required_eval_corpus_version=EVAL_CORPUS_VERSION,
-        additional_required_eval_manifests=(
-            RequiredEvalManifest(
-                path=prefix_join(atlas_root, COVERAGE_MANIFEST),
-                version=COVERAGE_VERSION,
-                names=tuple(source.name for source in atlas_sources),
-                source_catalog_sha256=reference_sources_sha256(atlas_sources),
-            ),
-        ),
-        best_effort_eval_suite=BestEffortEvalSuite(
-            f"{eval_root}/{LMH_MANIFEST_RELATIVE}", EVAL_CORPUS_VERSION, required_lmh_tasks()
-        ),
+        **binding.bloom_options(),
         worker_resources=worker_resources,
         max_workers=scale.pool.n_workers,
         zephyr_context=zephyr_context,
@@ -870,8 +825,6 @@ def decontamination_steps(
             ngram_length=NGRAM_LENGTH,
             overlap_threshold=OVERLAP_THRESHOLD,
             min_matched_features=MIN_MATCHED_FEATURES,
-            estimated_doc_count=ESTIMATED_DOC_COUNT,
-            false_positive_rate=FALSE_POSITIVE_RATE,
             flagged_sample_size=FLAGGED_SAMPLE_SIZE,
             worker_resources=worker_resources,
             zephyr_context=zephyr_context,

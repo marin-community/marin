@@ -12,7 +12,7 @@ image, and the pipeline places each one:
   `task` stage of `lib/iris/Dockerfile`), runs in a sandbox of an image built
   for the environment;
 - every other environment runs in the Zephyr worker, in a uv environment built
-  from its lock ([`../environment_runtime.py`](../environment_runtime.py)).
+  from its lock ([local grader runtime](../../../../lib/taskcompendium/src/taskcompendium/runtime/local.py)).
 
 Agent environments name their image. Iris workers and training pull images
 anonymously, so new agent images use the public
@@ -98,8 +98,8 @@ declaration in the dataset's config. Prebuilt images need no registration.
 `--all` builds every registered environment; `--identity` selects
 registered environments by a prefix of their identity, as printed by
 `MissingEnvironmentArtifact`. Run the build with the `MARIN_PREFIX` the
-campaign uses; it writes the artifacts there. A CoreWeave prefix needs the
-`CW_KEY_ID` and `CW_KEY_SECRET` pair in the environment.
+campaign uses; it writes the artifacts there. For a local build with a CoreWeave prefix, use
+[temporary S3 access](../../../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
 
 An environment's identity is the SHA-256 of its `requirements`, `apt`, `files`
 (each path with its archive's URL, SHA-256 and member), `env`, the `dockerfile`

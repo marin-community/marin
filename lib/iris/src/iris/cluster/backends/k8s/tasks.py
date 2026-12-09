@@ -25,11 +25,11 @@ from typing import NamedTuple
 from finelog.client.log_client import Table
 from google.protobuf import json_format
 from rigging.secrets import (
+    AWS_CREDENTIAL_PROCESS_FILENAME,
     AWS_CREDENTIALS_FILENAME,
     COREWEAVE_SECRET_NAMES,
     SECRETS_DIR,
     SECRETS_DIR_ENV,
-    secret_file_contents,
     secret_file_environment,
     validate_secret_name,
 )
@@ -141,7 +141,7 @@ from iris.cluster.runtime.profile import (
 )
 from iris.cluster.runtime.sandbox import TaskNetwork, task_isolation
 from iris.cluster.runtime.types import ACCELERATOR_SHM_FALLBACK_BYTES, MountKind, MountSpec
-from iris.cluster.secrets import task_secret_values
+from iris.cluster.secrets import AWS_STORAGE_CREDENTIALS_FILENAME, task_secret_files, task_secret_values
 from iris.cluster.stats.emitter import PeriodicEmitter
 from iris.cluster.stats.tables import (
     IrisProfile,
@@ -1308,7 +1308,10 @@ def _build_pod_manifest(
                     "secret": {
                         "secretName": _task_secret_name(pod_name),
                         "defaultMode": SECRET_FILE_MODE,
-                        "items": [{"key": AWS_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME}],
+                        "items": [
+                            {"key": AWS_STORAGE_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME},
+                            {"key": AWS_CREDENTIAL_PROCESS_FILENAME, "path": AWS_CREDENTIAL_PROCESS_FILENAME},
+                        ],
                     },
                 }
             )
@@ -3151,7 +3154,9 @@ class K8sTaskProvider:
                 "type": "Opaque",
                 "data": {
                     name: base64.b64encode(value.encode()).decode()
-                    for name, value in secret_file_contents(job_secrets).items()
+                    for name, value in task_secret_files(
+                        job_secrets, storage_directory=Path(STORAGE_SECRETS_DIR)
+                    ).items()
                 },
             }
         )

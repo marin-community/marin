@@ -28,6 +28,19 @@ task_spec:
   # Per-dataset overrides of the harness and session.max_turns.
   harness_by_dataset: {}
   max_turns_by_dataset: {}
+  # Machine settings for tasks that declare environment_requirements.required_backend.
+  # Each machine's own declaration selects its template: the actor's replaces
+  # task_machine and linux_task_resources, a grader's replaces verifier_machine and
+  # image_verifier_resources.
+  task_machine_by_backend:
+    local:
+      cpus: 1
+      memory_mb: 8192
+      storage_mb: null
+      gpus: 0
+      network: deny
+      startup_timeout: 600
+      cleanup_timeout: 60
   session:
     max_turns: 1
     max_total_tokens: null

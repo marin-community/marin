@@ -577,7 +577,8 @@ def _storage_secret_files(key_id: str, key_secret: str) -> dict[str, str]:
             "AWS_SECRET_ACCESS_KEY": key_secret,
             store.key_id_env: key_id,
             store.key_secret_env: key_secret,
-        }
+        },
+        directory=Path(STORAGE_SECRETS_DIR),
     )
 
 

@@ -793,6 +793,18 @@ class TestConfigValidation:
     def test_valid_config_accepted(self):
         validate_config(_config_with())
 
+    @pytest.mark.parametrize(
+        "defaults",
+        [
+            DefaultsConfig(task_env={"SERVICE_API_KEY": "private-value"}),
+            DefaultsConfig(worker=WorkerConfig(task_env={"SERVICE_API_KEY": "private-value"})),
+        ],
+    )
+    def test_rejects_credentials_in_cluster_task_env(self, defaults):
+        with pytest.raises(ValueError, match="--secret") as error:
+            validate_config(IrisClusterConfig(name="test", defaults=defaults))
+        assert "private-value" not in str(error.value)
+
     def test_rejects_missing_cluster_name(self):
         with pytest.raises(ValueError, match="cluster name is required"):
             validate_config(IrisClusterConfig())
