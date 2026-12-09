@@ -231,7 +231,7 @@ Recovery is metadata-only: load each table's durable state, claim the fence, reb
 
 ## Migration: legacy table → object-native
 
-The only trigger is a `RegisterTable` RPC carrying a `TableSpec` (`server/stats_service.rs`). There is no migration service, no activation RPC, and no startup automation. A table opts in via `operating_policy.l0_mode = L0_MODE_OBJECT_STORE`; the default remains `LEGACY_LOCAL`.
+A table opts in via a `RegisterTable` RPC carrying a `TableSpec` with `operating_policy.l0_mode = L0_MODE_OBJECT_STORE` (`server/stats_service.rs`). There is no migration service and no activation RPC. Under object-store acknowledgement, a new table registered without a `TableSpec` gets a version-1 object-backed one, and startup gives one to each version-0 table that was never written and has no forwarding cursor (`Store::convert_unwritten_legacy_tables`). Otherwise the default remains `LEGACY_LOCAL`, and a version-0 table with rows needs the migration below.
 
 Registration classifies the change (`store/table_spec.rs::definition_requires_rewrite`):
 
