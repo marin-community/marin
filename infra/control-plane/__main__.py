@@ -164,6 +164,7 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
     pulumi.export("namespaces", list(CONTROL_PLANE_NAMESPACES))
     pulumi.export("openbaoAddress", OPENBAO_ACTIVE_SERVICE_URL)
     pulumi.export("openbaoPublicUrl", f"https://{openbao_args.public_host}")
+    pulumi.export("openbaoApiPublicUrl", f"https://{openbao_args.api_public_host}")
     pulumi.export("openbaoHelmVersion", OPENBAO_CHART_VERSION)
     pulumi.export("vsoHelmVersion", VSO_CHART_VERSION)
     pulumi.export("raftBackupBucketPath", openbao_args.snapshot_s3_uri)

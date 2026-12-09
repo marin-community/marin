@@ -18,6 +18,7 @@ import pulumi_cloudflare as cloudflare
 IRIS_PUBLIC_HOST = "iris.oa.dev"
 GRAFANA_PUBLIC_HOST = "grafana.oa.dev"
 OPENBAO_PUBLIC_HOST = "openbao.oa.dev"
+OPENBAO_API_PUBLIC_HOST = "bao-api.oa.dev"
 OPENBAO_OIDC_WELL_KNOWN_PATHS: tuple[tuple[str, str], ...] = (
     ("openid-config", f"{OPENBAO_PUBLIC_HOST}/v1/identity/oidc/.well-known/openid-configuration"),
     ("jwks", f"{OPENBAO_PUBLIC_HOST}/v1/identity/oidc/.well-known/keys"),
@@ -49,6 +50,7 @@ class DnsCutoverRecordSpec:
 
 CONTROL_PLANE_DNS_RECORDS: tuple[DnsCutoverRecordSpec, ...] = (
     DnsCutoverRecordSpec("openbao", OPENBAO_PUBLIC_HOST, proxied=True),
+    DnsCutoverRecordSpec("openbao-api", OPENBAO_API_PUBLIC_HOST, proxied=False),
     DnsCutoverRecordSpec("iris", IRIS_PUBLIC_HOST, proxied=True),
     DnsCutoverRecordSpec("finelog", FINELOG_PUBLIC_HOST, proxied=False),
     DnsCutoverRecordSpec("loom", LOOM_PUBLIC_HOST, proxied=False),

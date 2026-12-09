@@ -15,7 +15,7 @@ from typing import Any
 
 import pulumi
 import pulumi_kubernetes as k8s
-from cloudflare_access import OPENBAO_PUBLIC_HOST  # pyrefly: ignore[missing-import]
+from cloudflare_access import OPENBAO_API_PUBLIC_HOST, OPENBAO_PUBLIC_HOST  # pyrefly: ignore[missing-import]
 from substrate import (  # pyrefly: ignore[missing-import]
     CERT_MANAGER_NAMESPACE,
     CONTROL_PLANE_NODE_SELECTOR,
@@ -43,11 +43,35 @@ AWS_CLI_IMAGE = "amazon/aws-cli:2.27.3"
 
 OPENBAO_ACTIVE_SERVICE_URL = f"http://openbao-active.{OPENBAO_NAMESPACE}.svc.cluster.local:{OPENBAO_API_PORT}"
 OPENBAO_TLS_SECRET_NAME = "openbao-tls"
+OPENBAO_API_TLS_SECRET_NAME = "openbao-api-tls"
+OPENBAO_API_CERTIFICATE_NAME = "openbao-api-tls"
+OPENBAO_API_INGRESS_ROUTE_NAME = "openbao-api"
 OPENBAO_BACKUP_SERVICE_ACCOUNT = "openbao-backup"
 OPENBAO_BACKUP_R2_SECRET_NAME = "openbao-r2-backup-creds"
 OPENBAO_BACKUP_ROLE = "snapshot-backup"
 OPENBAO_BACKUP_SCHEDULE = "0 */6 * * *"
 OPENBAO_REPLICAS = 3
+
+# Strict edge path allowlist for `bao-api.oa.dev`. Blocks /ui/*, /v1/sys/*,
+# /v1/pki*, /v1/secret/data/{ops,marin,postgres,ci}/*, and arbitrary token
+# creation/revocation endpoints at Traefik before traffic reaches OpenBao.
+OPENBAO_API_ALLOWED_PATH_PREFIXES: tuple[str, ...] = (
+    "/v1/auth/oidc/",
+    "/v1/auth/kubernetes/",
+    "/v1/auth/github/",
+    "/v1/cubbyhole/",
+    "/v1/secret/data/users/",
+    "/v1/secret/metadata/users/",
+    "/v1/secret/data/teams/",
+    "/v1/identity/oidc/",
+)
+OPENBAO_API_ALLOWED_EXACT_PATHS: tuple[str, ...] = (
+    "/v1/auth/token/create/iris-task",
+    "/v1/auth/token/lookup-self",
+    "/v1/auth/token/renew-self",
+    "/v1/auth/token/revoke-self",
+)
+OPENBAO_API_ALLOWED_PATH_REGEXPS: tuple[str, ...] = (r"^/v1/auth/k8s-[a-z0-9-]+/",)
 
 VSO_ALLOWED_NAMESPACES: tuple[str, ...] = (
     "openbao",
@@ -70,6 +94,7 @@ class OpenBaoStackArgs:
     r2_snapshot_bucket: str
     r2_snapshot_prefix: str = "openbao-snapshots"
     public_host: str = OPENBAO_PUBLIC_HOST
+    api_public_host: str = OPENBAO_API_PUBLIC_HOST
     replicas: int = OPENBAO_REPLICAS
     storage_size: str = "20Gi"
     backup_schedule: str = OPENBAO_BACKUP_SCHEDULE
@@ -250,6 +275,76 @@ def build_openbao_ingress_manifest(
                     },
                 }
             ],
+        },
+    }
+
+
+def build_openbao_api_match_rule(*, host: str = OPENBAO_API_PUBLIC_HOST) -> str:
+    """Build the Traefik route match rule restricting `bao-api.oa.dev` to non-admin paths."""
+    matchers = [
+        *(f"PathPrefix(`{prefix}`)" for prefix in OPENBAO_API_ALLOWED_PATH_PREFIXES),
+        *(f"Path(`{path}`)" for path in OPENBAO_API_ALLOWED_EXACT_PATHS),
+        *(f"PathRegexp(`{pattern}`)" for pattern in OPENBAO_API_ALLOWED_PATH_REGEXPS),
+    ]
+    joined = " || ".join(matchers)
+    return f"Host(`{host}`) && ({joined})"
+
+
+def build_openbao_api_certificate_manifest(
+    *,
+    host: str = OPENBAO_API_PUBLIC_HOST,
+    cluster_issuer: str = "letsencrypt-http01-prod",
+    tls_secret: str = OPENBAO_API_TLS_SECRET_NAME,
+) -> dict[str, Any]:
+    """Build the cert-manager Certificate for direct TLS on `bao-api.oa.dev`."""
+    return {
+        "apiVersion": "cert-manager.io/v1",
+        "kind": "Certificate",
+        "metadata": {
+            "name": OPENBAO_API_CERTIFICATE_NAME,
+            "namespace": OPENBAO_NAMESPACE,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        "spec": {
+            "secretName": tls_secret,
+            "dnsNames": [host],
+            "issuerRef": {
+                "name": cluster_issuer,
+                "kind": "ClusterIssuer",
+            },
+        },
+    }
+
+
+def build_openbao_api_ingress_route_manifest(
+    *,
+    host: str = OPENBAO_API_PUBLIC_HOST,
+    tls_secret: str = OPENBAO_API_TLS_SECRET_NAME,
+) -> dict[str, Any]:
+    """Build the path-restricted Traefik IngressRoute for `bao-api.oa.dev`."""
+    return {
+        "apiVersion": "traefik.io/v1alpha1",
+        "kind": "IngressRoute",
+        "metadata": {
+            "name": OPENBAO_API_INGRESS_ROUTE_NAME,
+            "namespace": OPENBAO_NAMESPACE,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        "spec": {
+            "entryPoints": ["websecure"],
+            "routes": [
+                {
+                    "match": build_openbao_api_match_rule(host=host),
+                    "kind": "Rule",
+                    "services": [
+                        {
+                            "name": f"{OPENBAO_RELEASE_NAME}-active",
+                            "port": OPENBAO_API_PORT,
+                        }
+                    ],
+                }
+            ],
+            "tls": {"secretName": tls_secret},
         },
     }
 
@@ -460,6 +555,31 @@ class OpenBaoStack(pulumi.ComponentResource):
             opts=child_opts(depends_on=[self.openbao_release]),
         )
 
+        api_cert_manifest = build_openbao_api_certificate_manifest(
+            host=args.api_public_host,
+            cluster_issuer=args.cluster_issuer,
+        )
+        self.api_certificate = k8s.apiextensions.CustomResource(
+            "openbao-api-certificate",
+            api_version=api_cert_manifest["apiVersion"],
+            kind=api_cert_manifest["kind"],
+            metadata=api_cert_manifest["metadata"],
+            spec=api_cert_manifest["spec"],
+            opts=child_opts(depends_on=base_deps or None),
+        )
+
+        api_route_manifest = build_openbao_api_ingress_route_manifest(
+            host=args.api_public_host,
+        )
+        self.api_ingress_route = k8s.apiextensions.CustomResource(
+            "openbao-api-ingress-route",
+            api_version=api_route_manifest["apiVersion"],
+            kind=api_route_manifest["kind"],
+            metadata=api_route_manifest["metadata"],
+            spec=api_route_manifest["spec"],
+            opts=child_opts(depends_on=[self.openbao_release, self.api_certificate]),
+        )
+
         self.vso_release = k8s.helm.v3.Release(
             "vault-secrets-operator",
             name=VSO_RELEASE_NAME,
@@ -509,6 +629,7 @@ class OpenBaoStack(pulumi.ComponentResource):
             {
                 "openbaoAddress": OPENBAO_ACTIVE_SERVICE_URL,
                 "openbaoPublicUrl": f"https://{args.public_host}",
+                "openbaoApiPublicUrl": f"https://{args.api_public_host}",
                 "openbaoHelmVersion": OPENBAO_CHART_VERSION,
                 "vsoHelmVersion": VSO_CHART_VERSION,
                 "raftBackupBucketPath": args.snapshot_s3_uri,

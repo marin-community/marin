@@ -39,6 +39,16 @@ PKI_PG_CLIENT_BACKEND = "pki_pg_client"
 
 OPERATOR_ADMIN_POLICY = "operator-admin"
 CW_HUMAN_S3_POLICY = "cw-human-s3"
+USER_SELF_POLICY = "user-self"
+TASK_TEAM_RESEARCH_POLICY = "task-team-research"
+IRIS_TASK_TOKEN_ROLE = "iris-task"
+# Token roles do not intersect with caller policies in OpenBao, so enumerate
+# allowed policies explicitly rather than globbing `task-team-*`; future
+# restricted teams should use dedicated per-team token roles (`iris-task-<team>`).
+IRIS_TASK_ALLOWED_POLICIES: tuple[str, ...] = ("default", TASK_TEAM_RESEARCH_POLICY)
+IRIS_TASK_DISALLOWED_POLICIES: tuple[str, ...] = (OPERATOR_ADMIN_POLICY, USER_SELF_POLICY)
+IRIS_TASK_TOKEN_TTL = 86400
+IRIS_TASK_TOKEN_EXPLICIT_MAX_TTL = 604800
 BOUND_CLAIMS_TYPE_STRING = "string"
 BOUND_CLAIMS_TYPE_GLOB = "glob"
 DEFAULT_HUMAN_EMAIL_DOMAIN = "openathena.ai"
@@ -145,6 +155,7 @@ STATIC_POLICY_NAMES: tuple[str, ...] = (
     "ci-main",
     "snapshot-backup",
     CW_HUMAN_S3_POLICY,
+    TASK_TEAM_RESEARCH_POLICY,
 )
 
 STATIC_PRIMARY_K8S_ROLES: tuple[K8sAuthRoleSpec, ...] = (
@@ -197,6 +208,7 @@ class OpenBaoConfigStackArgs:
     spokes: tuple[SpokeClusterSpec, ...]
     primary_cluster: str = PRIMARY_CLUSTER
     human_allowed_email_domain: str = DEFAULT_HUMAN_EMAIL_DOMAIN
+    oidc_accessor: str | None = None
 
     def __post_init__(self) -> None:
         if not self.openbao_public_url.startswith("https://"):
@@ -217,6 +229,15 @@ def render_spoke_policy(template_name: str, cluster: str, *, policies_dir: Path 
     """Render a per-cluster spoke HCL policy template (`{{cluster}}` -> `cluster`)."""
     template = (policies_dir / f"{template_name}.hcl").read_text(encoding="utf-8")
     return template.replace("{{cluster}}", cluster)
+
+
+def render_user_self_policy(oidc_accessor: str, *, policies_dir: Path = POLICIES_DIR) -> str:
+    """Render the entity-templated `user-self` policy with the `oidc` auth mount accessor."""
+    cleaned = oidc_accessor.strip()
+    if not cleaned or any(ch in cleaned for ch in (" ", "\t", "\n", "{", "}", "/")):
+        raise ValueError(f"invalid OpenBao OIDC auth mount accessor: {oidc_accessor!r}")
+    template = (policies_dir / f"{USER_SELF_POLICY}.hcl").read_text(encoding="utf-8")
+    return template.replace("{{oidc_accessor}}", cleaned)
 
 
 def build_primary_k8s_roles(primary_cluster: str) -> tuple[K8sAuthRoleSpec, ...]:
@@ -276,6 +297,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
         self._provider = vault_provider
 
         self.policies = self._create_policies(args)
+        self.token_roles = self._create_token_roles()
         self.primary_k8s_roles = self._create_primary_k8s_roles(args.primary_cluster)
         self.spoke_auth_backends, self.spoke_jwt_roles = self._create_spoke_jwt_auth(args)
         self.github_auth_backend, self.github_roles = self._create_github_auth(args)
@@ -289,6 +311,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
         self.register_outputs(
             {
                 "policies": sorted(self.policies.keys()),
+                "tokenRoles": sorted(self.token_roles.keys()),
                 "primaryK8sRoles": sorted(self.primary_k8s_roles.keys()),
                 "spokeAuthPaths": sorted(self.spoke_auth_backends.keys()),
                 "cwOidcRoles": sorted(self.cw_oidc_roles.keys()),
@@ -332,7 +355,36 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
                     policy=render_spoke_policy(template_name, spoke.name),
                     opts=self._child_opts(),
                 )
+        oidc_accessor: pulumi.Input[str] = (
+            args.oidc_accessor
+            if args.oidc_accessor is not None
+            else vault.get_auth_backend_output(
+                path=OIDC_AUTH_BACKEND,
+                opts=pulumi.InvokeOutputOptions(provider=self._provider),
+            ).accessor
+        )
+        created[USER_SELF_POLICY] = vault.Policy(
+            f"policy-{USER_SELF_POLICY}",
+            name=USER_SELF_POLICY,
+            policy=pulumi.Output.from_input(oidc_accessor).apply(render_user_self_policy),
+            opts=self._child_opts(),
+        )
         return created
+
+    def _create_token_roles(self) -> dict[str, vault.tokenauth.AuthBackendRole]:
+        """Create token auth roles enforcing strict policy and TTL ceilings for Iris tasks."""
+        iris_task_role = vault.tokenauth.AuthBackendRole(
+            f"token-role-{IRIS_TASK_TOKEN_ROLE}",
+            role_name=IRIS_TASK_TOKEN_ROLE,
+            orphan=True,
+            renewable=True,
+            allowed_policies=list(IRIS_TASK_ALLOWED_POLICIES),
+            disallowed_policies=list(IRIS_TASK_DISALLOWED_POLICIES),
+            token_ttl=IRIS_TASK_TOKEN_TTL,
+            token_explicit_max_ttl=IRIS_TASK_TOKEN_EXPLICIT_MAX_TTL,
+            opts=self._child_opts(depends_on=[self.policies[TASK_TEAM_RESEARCH_POLICY]]),
+        )
+        return {IRIS_TASK_TOKEN_ROLE: iris_task_role}
 
     def _create_primary_k8s_roles(self, primary_cluster: str) -> dict[str, vault.kubernetes.AuthBackendRole]:
         created: dict[str, vault.kubernetes.AuthBackendRole] = {}
@@ -435,10 +487,22 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             bound_claims_type=BOUND_CLAIMS_TYPE_STRING,
             # pulumi-vault encodes multi-value string claims as comma-separated entries.
             bound_claims={"email": ",".join(args.operator_emails)},
-            token_policies=[OPERATOR_ADMIN_POLICY, CW_HUMAN_S3_POLICY],
+            token_policies=[
+                OPERATOR_ADMIN_POLICY,
+                CW_HUMAN_S3_POLICY,
+                USER_SELF_POLICY,
+                TASK_TEAM_RESEARCH_POLICY,
+            ],
             token_ttl=HUMAN_TOKEN_TTL,
             token_max_ttl=HUMAN_TOKEN_MAX_TTL,
-            opts=self._child_opts(depends_on=[self.policies[OPERATOR_ADMIN_POLICY], self.policies[CW_HUMAN_S3_POLICY]]),
+            opts=self._child_opts(
+                depends_on=[
+                    self.policies[OPERATOR_ADMIN_POLICY],
+                    self.policies[CW_HUMAN_S3_POLICY],
+                    self.policies[USER_SELF_POLICY],
+                    self.policies[TASK_TEAM_RESEARCH_POLICY],
+                ]
+            ),
         )
         human_s3_role = vault.jwt.AuthBackendRole(
             "oidc-role-human-s3",
@@ -450,10 +514,16 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             oidc_scopes=list(OIDC_SCOPES),
             bound_claims_type=BOUND_CLAIMS_TYPE_GLOB,
             bound_claims={"email": f"*@{args.human_allowed_email_domain}"},
-            token_policies=[CW_HUMAN_S3_POLICY],
+            token_policies=[CW_HUMAN_S3_POLICY, USER_SELF_POLICY, TASK_TEAM_RESEARCH_POLICY],
             token_ttl=HUMAN_TOKEN_TTL,
             token_max_ttl=HUMAN_TOKEN_MAX_TTL,
-            opts=self._child_opts(depends_on=[self.policies[CW_HUMAN_S3_POLICY]]),
+            opts=self._child_opts(
+                depends_on=[
+                    self.policies[CW_HUMAN_S3_POLICY],
+                    self.policies[USER_SELF_POLICY],
+                    self.policies[TASK_TEAM_RESEARCH_POLICY],
+                ]
+            ),
         )
         return {"operator": operator_role, "human-s3": human_s3_role}
 
