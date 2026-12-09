@@ -21,6 +21,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from evalrecords.eval_policy import record_policy_violations
 from evalrecords.policy_runs import (
+    PolicyRunId,
     agent_token_budgets,
     curated_archive_problems,
     effective_served_window,
@@ -239,6 +240,8 @@ class ReleaseAdmission:
         """Return reasons ``record`` is not admitted to its cohort, or empty when admitted."""
         release = self.releases.get(record.version) if record.version is not None else None
         if release is None:
+            if PolicyRunId.try_parse(record.run_id) is not None:
+                return (f"policy {record.version!r} has no published release",)
             return record_policy_violations(record)
         if record.run_id in self.pinned_runs(record.version):
             return ()

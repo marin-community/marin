@@ -378,10 +378,14 @@ def test_release_admission_overlays_pinned_scores_and_release_violations_handles
     write_archive(record.results_path, EVALUATIONS["aime24"], context_window=qwen.serve.max_model_len)
     scored = score_curated_record(record).model_copy(update={"step_status": STATUS_SUCCESS})
 
-    # Unreleased versions fall through with no violation so pre-release runs stay visible across views.
+    # Policy-format runs of an unreleased version are rejected from cohort admission until published.
     empty_admission = ReleaseAdmission()
-    assert empty_admission.violations(scored) == ()
-    assert empty_admission.cohort_record(scored, TWO.version) == scored
+    assert any("no published release" in reason for reason in empty_admission.violations(scored))
+    assert empty_admission.cohort_record(scored, TWO.version) is None
+    # Non-policy runs without a release fall back to legacy policy rules.
+    legacy = scored.model_copy(update={"run_id": "20261201-000000-qwen-aime24-abcd", "version": "adhoc"})
+    assert empty_admission.violations(legacy) == ()
+    assert empty_admission.cohort_record(legacy, "adhoc") == legacy
 
     candidate = release.release_candidate(TWO, repo, records_prefix=records)
     pinned = candidate.release.runs[0].model_copy(update={"scores": {"aime24": {"accuracy": 0.75}}})
