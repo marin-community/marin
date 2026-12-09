@@ -7,7 +7,7 @@ import pytest
 from marin.datakit.sft_sources import all_sft_sources
 
 from experiments.grug.moe_hero_ep.launch_hero_sft import SftStore, load_sft_stores
-from experiments.sft_new_mix.mochi_1005_update import (
+from experiments.sft_new_mix.exp12738_mochi_sft_stores import (
     CHANGED_LEAVES,
     DROPPED_PREFIX,
     LeafAction,
