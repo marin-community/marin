@@ -189,7 +189,7 @@ def _loop_family_hits(
     evidence_messages: Sequence[Sequence[dict[str, Any]] | None] | None,
     config: LoopCreditConfig,
 ) -> list[bool]:
-    """Detect the family on each eligible final row, regardless of outcome or penalty magnitude."""
+    """Record family detections on eligible final rows when the family supplies the penalty evidence."""
     batch_size = len(response_ids)
     if evidence_messages is not None and len(evidence_messages) != batch_size:
         raise ValueError("evidence_messages must have one entry per generated row")
