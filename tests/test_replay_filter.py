@@ -20,6 +20,10 @@ START = "<|begin_of_text|>"
 END = "<|end_of_text|>"
 CODE = "def area(width, height):\n    return width * height\n"
 JUNK = "a1BdG5/+0c=" * 200
+# An embedded asset as tools write it: base64 wrapped at 76 columns.
+WRAPPED_BASE64 = "\n".join(
+    "".join(random.Random(i).choices(string.ascii_letters + string.digits + "+/", k=76)) for i in range(80)
+)
 
 
 @pytest.fixture
@@ -33,7 +37,7 @@ def tokenizers():
             vocab_size=256, initial_alphabet=pre_tokenizers.ByteLevel.alphabet(), special_tokens=[START, END]
         ),
     )
-    return tokenizer, ReplayTokenizer(tokenizer)
+    return tokenizer, ReplayTokenizer(tokenizer, document_markers=(START, END))
 
 
 def filtered(text, tokenizers):
@@ -71,12 +75,39 @@ def test_keeps_mixed_file_atomically(tokenizers):
     assert filtered(text, tokenizers) == text
 
 
-def test_removes_only_standalone_junk_and_keeps_utf8_intact(tokenizers):
+def test_standalone_document_is_kept_or_removed_whole(tokenizers):
+    rng = random.Random(0)
+    prose = " ".join("".join(rng.choices(string.ascii_lowercase, k=6)) for _ in range(900))
+    # A junk minority must not be cut out: the text on both sides of it was never adjacent.
+    mixed = START + prose + "\x00" * 1500 + prose + END
+    assert filtered(mixed, tokenizers) == mixed
+    assert filtered(START + prose[:800] + "\x00" * 6000 + END, tokenizers) == ""
+
+
+def test_keeps_multibyte_text_whole_at_excerpt_edges(tokenizers):
     rng = random.Random(0)
     first = " ".join("".join(rng.choices(string.ascii_lowercase, k=6)) for _ in range(150))[:1023]
-    # The multibyte character straddles the 1,024-token boundary in the test vocabulary.
-    dirty = START + first + "界" + "\x00" * 1022 + "A final note.\n" + END
-    assert filtered(dirty, tokenizers) == START + first + "界" + "A final note.\n" + END
+    # The multibyte character straddles the 1,024-token excerpt boundary in the test vocabulary.
+    text = START + first + "界" + first + "A final note.\n" + END
+    assert filtered(text, tokenizers) == text
+
+
+def test_document_markers_come_from_the_caller():
+    tokenizer = Tokenizer(models.BPE())
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer.decoder = decoders.ByteLevel()
+    tokenizer.train_from_iterator(
+        ["Repository: team/repo\n\nFile: a.py\n" + CODE + JUNK],
+        trainers.BpeTrainer(
+            vocab_size=256, initial_alphabet=pre_tokenizers.ByteLevel.alphabet(), special_tokens=["<s>", "</s>"]
+        ),
+    )
+    with pytest.raises(ValueError, match="begin_of_text"):
+        ReplayTokenizer(tokenizer, document_markers=(START, END))
+    replay = ReplayTokenizer(tokenizer, document_markers=("<s>", "</s>"))
+    keep = "<s>Repository: team/repo\n\nFile: a.py\n" + CODE
+    # Behind an unrecognized BOS the dump would be judged as one standalone document and kept whole.
+    assert filtered(keep + "\n\nFile: dump.bin\n" + JUNK + "</s>", (tokenizer, replay)) == keep + "</s>"
 
 
 @pytest.mark.parametrize(
@@ -86,6 +117,7 @@ def test_removes_only_standalone_junk_and_keeps_utf8_intact(tokenizers):
         ("ccopy_reg\n_reconstructor\n", ReplayLabel.BINARY),
         ("t0AaBbCczZ97+X/" * 11, ReplayLabel.BASE64_HEX),
         ("0A " * 100, ReplayLabel.BASE64_HEX),
+        (WRAPPED_BASE64, ReplayLabel.BASE64_HEX),
         ("if(a){return 1;}" * 150, ReplayLabel.MINIFIED_CODE),
         ("The node is now operating in the normal range.\n" * 80, ReplayLabel.REPETITIVE),
         ("red,blue,black,orange,yellow\ngray,green,magenta,white,cyan\n", ReplayLabel.STRUCTURED_DUMP),
@@ -116,7 +148,7 @@ def test_keeps_coherent_chinese_prose_without_spaces():
 
 def test_keeps_detecting_long_ascii_machine_text():
     rng = random.Random(13)
-    text = "-".join("".join(rng.choices(string.ascii_lowercase, k=12)) for _ in range(60))
+    text = ".".join("".join(rng.choices(string.ascii_lowercase, k=12)) for _ in range(60))
     assert classify_replay_text(text) is ReplayLabel.MACHINE_OTHER
 
 
@@ -148,7 +180,7 @@ def test_cross_boundary_token_is_kept_when_it_contains_kept_text():
     before = "Repository: team/repo\n\nFile: a.py\n" + CODE
     after = "\n\nFile: b.py\n" + CODE
     text = before + "\n\nFile: dump.dat\n" + JUNK + after
-    retained = filtered(text, (tokenizer, ReplayTokenizer(tokenizer)))
+    retained = filtered(text, (tokenizer, ReplayTokenizer(tokenizer, document_markers=())))
     assert "File: dump.dat" not in retained
     assert retained.startswith(before)
     assert retained.endswith(after)

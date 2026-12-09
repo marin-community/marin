@@ -5,7 +5,6 @@
 
 import codecs
 import re
-import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
@@ -16,26 +15,17 @@ import numpy as np
 import regex
 from tokenizers import Tokenizer, decoders, models
 
+from marin.datakit.low_value.features import TRAJECTORY, chunk_features
+
 SEGMENT_TOKENS = 1024
 _FILE_SAMPLE_LIMIT = 32
 _MIN_HEURISTIC_TOKENS = 256
 _DECODE_BLOCK = 1024 * 1024
 _REPOSITORY = re.compile(rb"Repository: [^\r\n]+\r?\n(?=\r?\nFile: )")
 _FILE = re.compile(rb"\r?\n\r?\nFile: [^\x00-\x1f\x7f]+\r?\n")
-_BASE64 = re.compile(r"[A-Za-z0-9+/]{120,}={0,2}")
-_HEX = re.compile(r"(?:[0-9a-fA-F]{2}[ ,]?){60,}")
-_BAD_CHAR = regex.compile(r"[[\p{Cc}\p{Co}\p{Cs}\ufffd]--[\t\n\r]]++", regex.V1)
 _PICKLE = re.compile(r"numpy\.core\.multiarray|_reconstruct\np\d|\(dp\d+\n|ccopy_reg")
-_AGENT = re.compile(
-    r"This trajectory (?:failed|succeeded)|You are OpenHands agent|"
-    r"<tool_call:str_replace_editor>|^# Repository Context$",
-    re.M,
-)
-_SQL = re.compile(r"^\s*(?:INSERT INTO|VALUES\s*\(|CREATE TABLE)", re.I | re.M)
-_LOG = re.compile(r"^\s*(?:\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}|\d{2}:\d{2}:\d{2}[.,]\d+)", re.M)
-_DIGITS = re.compile(r"\d+")
 _NON_LATIN_LETTER = regex.compile(r"[\p{L}&&\P{scx=Latin}]", regex.V1)
-_DELIMITERS = ",\t|;"
+_JSON_PUNCTUATION = '{}[]":'
 _UTF8_CONTINUATION = bytes(range(0x80, 0xC0))
 
 
@@ -55,61 +45,43 @@ class ReplayLabel(StrEnum):
 
 
 def classify_replay_text(text: str) -> ReplayLabel:
-    """Classify a text excerpt using the thresholds from the Snowball replay audit."""
+    """Classify a text excerpt with rules over the shared low-value chunk measurements.
+
+    The signals are the ones ``marin.datakit.low_value`` measures, so the two filters cannot drift apart.
+    The cut-offs are set so that under 1% of 1,024-token excerpts of hand-written source and prose are
+    flagged. Precision on replay junk has not been measured for these cut-offs.
+    """
     if not text.strip():
         return ReplayLabel.KEEP
-    if _AGENT.search(text):
+    if TRAJECTORY.search(text):
         return ReplayLabel.AGENT_TRACE
-    size = len(text)
-    if _PICKLE.search(text) or sum(len(match.group()) for match in _BAD_CHAR.finditer(text)) > 0.02 * size:
+    features = chunk_features(text)
+    if features.binary_share > 0.02 or _PICKLE.search(text):
         return ReplayLabel.BINARY
-    if any(sum(len(match.group()) for match in pattern.finditer(text)) > 0.2 * size for pattern in (_BASE64, _HEX)):
+    if features.encoded_share > 0.5:
         return ReplayLabel.BASE64_HEX
-
-    lines = [line for line in text.split("\n") if line.strip()]
-    line_count = len(lines)
-    if (
-        sum(len(line) > 1000 for line in lines) > 0.3 * line_count
-        and sum(text.count(char) for char in ";{}()=") > 0.08 * size
-    ):
+    if features.mean_line_chars > 1000 and features.syntax_share > 0.08:
         return ReplayLabel.MINIFIED_CODE
-    raw = text.encode("utf-8", errors="surrogatepass")
-    compression = len(zlib.compress(raw, 6)) / len(raw)
-    if compression < 0.12:
+    if features.compression_ratio < 0.12 or (features.compression_ratio < 0.25 and features.templated_line_share > 0.7):
         return ReplayLabel.REPETITIVE
-    if compression < 0.25:
-        counts: dict[str, int] = {}
-        for line in lines:
-            key = _DIGITS.sub("0", line.strip())[:80]
-            if len(key) >= 8:
-                counts[key] = counts.get(key, 0) + 1
-        if sum(count for count in counts.values() if count >= 5) > 0.5 * line_count:
-            return ReplayLabel.REPETITIVE
     if (
-        sum(text.count(char) for char in '{}[]":') > 0.15 * size
-        or len(_SQL.findall(text)) > 0.3 * line_count
-        or len(_LOG.findall(text)) > 0.3 * line_count
-        or sum(_short_delimited_fields(line) for line in lines) > 0.5 * line_count
+        sum(text.count(char) for char in _JSON_PUNCTUATION) > 0.15 * len(text)
+        or features.sql_line_share > 0.3
+        or features.log_line_share > 0.3
+        or features.delimited_line_share > 0.8
     ):
         return ReplayLabel.STRUCTURED_DUMP
     # Whitespace scarcity is a weak machine-text signal in scripts that do not separate words with spaces.
-    if sum(map(len, lines)) > 400 * line_count and text.count(" ") < 0.08 * size and not _NON_LATIN_LETTER.search(text):
+    if features.mean_line_chars > 400 and features.space_share < 0.08 and not _NON_LATIN_LETTER.search(text):
         return ReplayLabel.MACHINE_OTHER
     return ReplayLabel.KEEP
-
-
-def _short_delimited_fields(line: str) -> bool:
-    delimiter = max(_DELIMITERS, key=line.count)
-    if line.count(delimiter) < 4:
-        return False
-    fields = line.split(delimiter)
-    return sum(len(field.strip()) for field in fields) <= 25 * len(fields)
 
 
 class ReplayTokenizer:
     """Read a byte-level BPE vocabulary without losing partial UTF-8 code points."""
 
-    def __init__(self, tokenizer: Tokenizer):
+    def __init__(self, tokenizer: Tokenizer, *, document_markers: Iterable[str]):
+        """``document_markers`` are the tokenizer's BOS and EOS tokens, which wrap each replay document."""
         if not isinstance(tokenizer.model, models.BPE) or not isinstance(tokenizer.decoder, decoders.ByteLevel):
             raise ValueError("Replay cleanup requires a byte-level BPE tokenizer")
         # This is the ByteLevel tokenizer alphabet, ordered by the original byte values.
@@ -123,11 +95,11 @@ class ReplayTokenizer:
         added_tokens = tokenizer.get_added_tokens_decoder()
         for token_id, token in added_tokens.items():
             self._pieces[token_id] = token.content.encode("utf-8")
-        self.document_markers = frozenset(
-            token_id
-            for token_id, token in added_tokens.items()
-            if token.special and token.content in ("<|begin_of_text|>", "<|end_of_text|>")
-        )
+        special = {token.content: token_id for token_id, token in added_tokens.items() if token.special}
+        markers = tuple(document_markers)
+        if missing := [marker for marker in markers if marker not in special]:
+            raise ValueError(f"Document markers are not special tokens of this tokenizer: {missing}")
+        self.document_markers = frozenset(special[marker] for marker in markers)
 
     @cached_property
     def _lengths(self) -> np.ndarray:
@@ -140,11 +112,6 @@ class ReplayTokenizer:
     def byte_offsets(self, ids: np.ndarray) -> np.ndarray:
         """Return the byte boundaries between consecutive tokens."""
         return np.r_[0, np.cumsum(self._lengths[ids], dtype=np.int64)]
-
-    def _starts_character(self, token_id: int) -> bool:
-        """Return whether a token starts on a possible UTF-8 character boundary."""
-        piece = self._pieces[token_id]
-        return bool(piece and piece[0] not in _UTF8_CONTINUATION)
 
 
 @dataclass(frozen=True)
@@ -246,22 +213,6 @@ def _repository_removals(tokenizer: ReplayTokenizer, ids: np.ndarray) -> Iterato
         yield ReplayRemoval(0, len(ids))
 
 
-def _standalone_removals(tokenizer: ReplayTokenizer, ids: np.ndarray) -> Iterator[ReplayRemoval]:
-    start = 0
-    for end in range(SEGMENT_TOKENS, len(ids) + SEGMENT_TOKENS, SEGMENT_TOKENS):
-        end = min(end, len(ids))
-        while end < len(ids) and not tokenizer._starts_character(int(ids[end])):
-            end += 1
-        if end <= start:
-            continue
-        label = _text_label(tokenizer, ids[start:end])
-        if label in (ReplayLabel.BINARY, ReplayLabel.BASE64_HEX) or (
-            end - start >= _MIN_HEURISTIC_TOKENS and label.remove
-        ):
-            yield ReplayRemoval(start, end)
-        start = end
-
-
 def is_repository_replay(ids: np.ndarray, tokenizer: ReplayTokenizer) -> bool:
     """Identify replay documents in the line-delimited repository format."""
     start = int(bool(len(ids) and ids[0] in tokenizer.document_markers))
@@ -273,19 +224,19 @@ def replay_removals(ids: np.ndarray, tokenizer: ReplayTokenizer) -> Iterator[Rep
 
     Repository files are atomic. The line-delimited serialization has no escaping,
     so a literal double newline followed by a File header is also a boundary.
-    Standalone segments end near each 1,024-token boundary, extended as needed
-    to avoid splitting UTF-8 characters or shortened at the document end. Only whole tokens
-    are removed, so tokens that overlap a kept region survive. Empty documents
-    and documents with no changed content retain their existing markers.
+    A standalone document is kept or removed whole, by the rule for one file, so no
+    kept text is joined across a cut. Only whole tokens are removed, so tokens that
+    overlap a kept region survive. A document with every file removed is removed
+    with its markers.
     """
     start = int(bool(len(ids) and ids[0] in tokenizer.document_markers))
     stop = len(ids) - int(bool(len(ids) > start and ids[-1] in tokenizer.document_markers))
     body = ids[start:stop]
-    if is_repository_replay(ids, tokenizer):
-        spans = _repository_removals(tokenizer, body)
-    else:
-        spans = _standalone_removals(tokenizer, body)
-    removed = list(spans)
+    if not is_repository_replay(ids, tokenizer):
+        if _drop_file(tokenizer, body):
+            yield ReplayRemoval(0, len(ids))
+        return
+    removed = list(_repository_removals(tokenizer, body))
     if removed and sum(span.stop - span.start for span in removed) == len(body):
         yield ReplayRemoval(0, len(ids))
         return
