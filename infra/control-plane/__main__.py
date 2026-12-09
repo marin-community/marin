@@ -13,7 +13,6 @@ from cert_issuers import (  # pyrefly: ignore[missing-import]
     CertIssuersStackArgs,
 )
 from cloudflare_access import (  # pyrefly: ignore[missing-import]
-    OPENBAO_API_PUBLIC_HOST,
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
 )
@@ -173,7 +172,6 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
     pulumi.export("namespaces", list(CONTROL_PLANE_NAMESPACES))
     pulumi.export("openbaoAddress", OPENBAO_ACTIVE_SERVICE_URL)
     pulumi.export("openbaoPublicUrl", f"https://{openbao_args.public_host}")
-    pulumi.export("openbaoApiPublicUrl", f"https://{OPENBAO_API_PUBLIC_HOST}")
     pulumi.export("openbaoHelmVersion", OPENBAO_CHART_VERSION)
     pulumi.export("vsoHelmVersion", VSO_CHART_VERSION)
     pulumi.export("raftBackupBucketPath", openbao_args.snapshot_s3_uri)

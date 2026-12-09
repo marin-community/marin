@@ -23,7 +23,6 @@ from cloudflare_access import (  # pyrefly: ignore[missing-import]
     GRAFANA_PUBLIC_HOST,
     IRIS_PUBLIC_HOST,
     IRIS_SERVICE_TOKENS,
-    OPENBAO_API_PUBLIC_HOST,
     OPENBAO_OIDC_WELL_KNOWN_PATHS,
     OPENBAO_PUBLIC_HOST,
     CloudflareAccessArgs,
@@ -47,14 +46,12 @@ from iris_hub import (  # pyrefly: ignore[missing-import]
 )
 from openbao import (  # pyrefly: ignore[missing-import]
     OPENBAO_ACTIVE_SERVICE_URL,
-    OPENBAO_API_TLS_SECRET_NAME,
     OPENBAO_BACKUP_R2_SECRET_NAME,
     OPENBAO_BACKUP_SERVICE_ACCOUNT,
     OPENBAO_DNS01_CLUSTER_ISSUER,
     OPENBAO_TLS_SECRET_NAME,
     OpenBaoPublicRoutes,
     build_default_vault_connection_manifest,
-    build_openbao_api_ingress_route_manifest,
     build_openbao_helm_values,
     build_openbao_oidc_discovery_ingress_route_manifest,
     build_raft_backup_cronjob_manifest,
@@ -308,6 +305,19 @@ def test_openbao_helm_values_configure_ha_raft_on_control_plane_nodes() -> None:
         assert f"http://openbao-{idx}.openbao-internal:8200" in hcl
 
 
+def _eval_traefik_rule(rule: str, *, host: str, path: str) -> bool:
+    host_match = re.fullmatch(r"Host\(`([^`]+)`\) && \((.+)\)", rule)
+    assert host_match is not None, f"unexpected Traefik rule shape: {rule!r}"
+    if host_match.group(1) != host:
+        return False
+    for clause in (c.strip() for c in host_match.group(2).split("||")):
+        m = re.fullmatch(r"Path\(`([^`]+)`\)", clause)
+        assert m is not None, f"unsupported Traefik matcher clause: {clause!r}"
+        if path == m.group(1):
+            return True
+    return False
+
+
 def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     oidc_route = build_openbao_oidc_discovery_ingress_route_manifest()
     assert oidc_route["spec"]["entryPoints"] == ["websecure"]
@@ -317,7 +327,7 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
         "/v1/identity/oidc/.well-known/openid-configuration",
         "/v1/identity/oidc/.well-known/keys",
     ):
-        assert _eval_traefik_api_rule(match_rule, host=OPENBAO_PUBLIC_HOST, path=allowed)
+        assert _eval_traefik_rule(match_rule, host="openbao.oa.dev", path=allowed)
     for blocked in (
         "/",
         "/ui/",
@@ -326,7 +336,7 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
         "/v1/cubbyhole/job",
         "/v1/identity/oidc/token/cw-human",
     ):
-        assert not _eval_traefik_api_rule(match_rule, host=OPENBAO_PUBLIC_HOST, path=blocked)
+        assert not _eval_traefik_rule(match_rule, host="openbao.oa.dev", path=blocked)
 
     vso_values = build_vso_helm_values()
     assert vso_values["controller"]["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
@@ -398,15 +408,12 @@ def test_cloudflare_access_gating_and_policy_isolation(
         by_host = {r.inputs["name"]: r.inputs for r in dns_resources}
         expected_hosts: set[str] = set()
         if enable_dns_cutover:
-            expected_hosts.update(
-                {"openbao.oa.dev", OPENBAO_API_PUBLIC_HOST, "iris.oa.dev", "finelog.oa.dev", "loom.oa.dev"}
-            )
+            expected_hosts.update({"openbao.oa.dev", "iris.oa.dev", "finelog.oa.dev", "loom.oa.dev"})
         if enable_grafana_cutover:
             expected_hosts.add(GRAFANA_PUBLIC_HOST)
         assert set(by_host.keys()) == expected_hosts
         if enable_dns_cutover:
             assert by_host["openbao.oa.dev"]["proxied"] is False
-            assert by_host[OPENBAO_API_PUBLIC_HOST]["proxied"] is False
             assert by_host["iris.oa.dev"]["proxied"] is True
             assert by_host["finelog.oa.dev"]["proxied"] is False
             assert by_host["loom.oa.dev"]["proxied"] is False
@@ -432,7 +439,6 @@ def test_cloudflare_access_gating_and_policy_isolation(
             *(d for _, d in OPENBAO_OIDC_WELL_KNOWN_PATHS),
         }
         assert set(apps.keys()) == expected_domains
-        assert OPENBAO_API_PUBLIC_HOST not in apps
         for _, oidc_domain in OPENBAO_OIDC_WELL_KNOWN_PATHS:
             oidc_policies = apps[oidc_domain]["policies"]
             assert len(oidc_policies) == 1
@@ -667,116 +673,20 @@ def test_cert_issuers_stack_enforces_namespace_scoped_pki_and_token_isolation() 
     ).apply(_assert_security_boundaries)
 
 
-def _eval_traefik_api_rule(match_rule: str, *, host: str, path: str) -> bool:
-    """Evaluate a Traefik `Host(...) && (PathPrefix|Path|PathRegexp ...)` rule."""
-    host_match = re.match(r"^Host\(`([^`]+)`\)\s*&&\s*\((.+)\)$", match_rule)
-    assert host_match is not None, f"unexpected Traefik match rule syntax: {match_rule!r}"
-    if host != host_match.group(1):
-        return False
-    clauses = [clause.strip() for clause in host_match.group(2).split("||")]
-    for clause in clauses:
-        if m := re.fullmatch(r"PathPrefix\(`([^`]+)`\)", clause):
-            if path.startswith(m.group(1)):
-                return True
-        elif m := re.fullmatch(r"Path\(`([^`]+)`\)", clause):
-            if path == m.group(1):
-                return True
-        elif m := re.fullmatch(r"PathRegexp\(`([^`]+)`\)", clause):
-            if re.search(m.group(1), path):
-                return True
-        else:
-            raise AssertionError(f"unsupported Traefik matcher clause: {clause!r}")
-    return False
-
-
-def test_openbao_api_ingress_route_enforces_strict_path_allowlist() -> None:
-    route = build_openbao_api_ingress_route_manifest()
-    assert route["spec"]["entryPoints"] == ["websecure"]
-    assert route["spec"]["tls"] == {"secretName": OPENBAO_API_TLS_SECRET_NAME}
-    assert len(route["spec"]["routes"]) == 1
-    match_rule = route["spec"]["routes"][0]["match"]
-
-    allowed_paths = (
-        "/v1/auth/oidc/oidc/auth_url",
-        "/v1/auth/oidc/oidc/callback",
-        "/v1/auth/oidc/login",
-        "/v1/auth/k8s-cw-rno2a/login",
-        "/v1/auth/github/login",
-        "/v1/auth/token/create/iris-task",
-        "/v1/auth/token/lookup-self",
-        "/v1/auth/token/renew-self",
-        "/v1/auth/token/revoke-self",
-        "/v1/cubbyhole/job",
-        "/v1/secret/data/users/alice@openathena.ai/hf",
-        "/v1/secret/metadata/users/alice@openathena.ai/",
-        "/v1/secret/data/teams/research/wandb",
-        "/v1/identity/oidc/token/cw-human",
-        "/v1/identity/oidc/.well-known/openid-configuration",
-    )
-    for path in allowed_paths:
-        assert _eval_traefik_api_rule(
-            match_rule, host=OPENBAO_API_PUBLIC_HOST, path=path
-        ), f"expected {path} to be allowed"
-
-    blocked_paths = (
-        "/",
-        "/ui",
-        "/ui/",
-        "/ui/vault/auth",
-        "/v1/sys/health",
-        "/v1/sys/raw/logical",
-        "/v1/sys/policies/acl/operator-admin",
-        "/v1/auth/oidc/config",
-        "/v1/auth/oidc/role/operator",
-        "/v1/auth/github/config",
-        "/v1/auth/github/role/ci-main",
-        "/v1/auth/kubernetes/login",
-        "/v1/auth/kubernetes/config",
-        "/v1/auth/k8s-cw-rno2a/config",
-        "/v1/auth/k8s-cw-rno2a/role/iris-spoke-cw-rno2a",
-        "/v1/identity/oidc/config",
-        "/v1/identity/oidc/key/coreweave",
-        "/v1/identity/oidc/role/cw-human",
-        "/v1/secret/data/ops/db",
-        "/v1/secret/data/marin/key",
-        "/v1/secret/data/postgres/main",
-        "/v1/secret/data/ci/deploy",
-        "/v1/pki/cert/ca",
-        "/v1/pki_pg_client/sign/grafana",
-        "/v1/auth/token/create",
-        "/v1/auth/token/create-orphan",
-        "/v1/auth/token/revoke-accessor",
-        "/v1/auth/k8s-../sys/health",
-    )
-    for path in blocked_paths:
-        assert not _eval_traefik_api_rule(
-            match_rule, host=OPENBAO_API_PUBLIC_HOST, path=path
-        ), f"expected {path} to be blocked at the edge"
-
-    assert not _eval_traefik_api_rule(match_rule, host=OPENBAO_PUBLIC_HOST, path="/v1/cubbyhole/job")
-
-
 @pulumi.runtime.test
-def test_openbao_public_routes_issue_dns01_certificates_for_both_hosts() -> pulumi.Output[None]:
+def test_openbao_public_routes_issues_dns01_certificate_for_oidc_discovery() -> pulumi.Output[None]:
     mocks = _RecordingMocks()
     pulumi.runtime.set_mocks(mocks, preview=False)
     k8s_provider = k8s.Provider("k8s-test", kubeconfig="", context="test")
     routes = OpenBaoPublicRoutes("openbao-public-routes", k8s_provider=k8s_provider)
 
-    def _assert_certs(_ids: list[str]) -> None:
+    def _assert_cert(_ids: list[str]) -> None:
         by_kind_and_name = _recorded_resources_by_kind_and_name(mocks)
-        for cert_name, expected_host in (
-            ("openbao-tls", OPENBAO_PUBLIC_HOST),
-            ("openbao-api-tls", OPENBAO_API_PUBLIC_HOST),
-        ):
-            cert = by_kind_and_name[("Certificate", cert_name)]
-            assert cert["spec"]["dnsNames"] == [expected_host]
-            assert cert["spec"]["issuerRef"] == {
-                "name": OPENBAO_DNS01_CLUSTER_ISSUER,
-                "kind": "ClusterIssuer",
-            }
+        cert = by_kind_and_name[("Certificate", "openbao-tls")]
+        assert cert["spec"]["dnsNames"] == ["openbao.oa.dev"]
+        assert cert["spec"]["issuerRef"] == {
+            "name": OPENBAO_DNS01_CLUSTER_ISSUER,
+            "kind": "ClusterIssuer",
+        }
 
-    return pulumi.Output.all(
-        routes.oidc_discovery_ingress_route.id,
-        routes.api_ingress_route.id,
-    ).apply(_assert_certs)
+    return pulumi.Output.all(routes.oidc_discovery_ingress_route.id).apply(_assert_cert)

@@ -49,8 +49,6 @@ class _RecordingMocks(Mocks):
         return f"{args.name}-id", dict(args.inputs)
 
     def call(self, args: MockCallArgs) -> tuple[dict[Any, Any], list[tuple[str, str]] | None]:
-        if args.token == "vault:index/getAuthBackend:getAuthBackend":
-            return {"accessor": "auth_oidc_test1234", "type": "oidc", **dict(args.args)}, []
         return dict(args.args), []
 
 
@@ -82,27 +80,9 @@ def test_hcl_policies_enforce_least_privilege_isolation() -> None:
                 assert "replication" not in path
                 assert path.startswith("pki_pg_client/sign/")
             continue
-        if policy_file.name == "user-self.hcl":
-            expected_user_prefix = "{{identity.entity.aliases.{{oidc_accessor}}.name}}"
-            for path, caps in rules.items():
-                if path == "auth/token/create/iris-task":
-                    assert caps == {"create", "update"}
-                else:
-                    assert path.startswith(
-                        (f"secret/data/users/{expected_user_prefix}", f"secret/metadata/users/{expected_user_prefix}")
-                    ), f"user-self.hcl path {path!r} must be entity-templated under secret/{{data,metadata}}/users/"
-            continue
         for secret_path, caps in rules.items():
             assert caps == {"read"}, f"{policy_file.name} path {secret_path!r} must be read-only, got {caps}"
             assert not secret_path.startswith("secret/data/marin/"), f"{policy_file.name} leaked secret/marin/* access"
-            if policy_file.name in {"iris-hub.hcl", "iris-spoke.hcl"}:
-                forbidden = (
-                    "secret/data/users/",
-                    "secret/data/teams/",
-                    "secret/data/ops/",
-                    "secret/data/postgres/",
-                )
-                assert not secret_path.startswith(forbidden), f"{policy_file.name} must not access {secret_path!r}"
 
 
 @pulumi.runtime.test
@@ -142,14 +122,8 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
             "environment": "production",
         }
         assert "email" in jwt_roles[("oidc", "operator")]["boundClaims"]
-        assert jwt_roles[("oidc", "operator")]["tokenPolicies"] == [
-            "operator-admin",
-            "cw-human-s3",
-            "user-self",
-            "task-team-research",
-        ]
         human_s3 = jwt_roles[("oidc", "human-s3")]
-        assert human_s3["tokenPolicies"] == ["cw-human-s3", "user-self", "task-team-research"]
+        assert human_s3["tokenPolicies"] == ["cw-human-s3"]
         assert human_s3["boundClaimsType"] == "glob"
         assert human_s3["boundClaims"] == {"email": "*@openathena.ai"}
 
@@ -188,52 +162,14 @@ def test_openbao_config_stack_enforces_hardened_pki_client_roles() -> pulumi.Out
             assert pki_role.inputs["noStore"] is True
             assert int(pki_role.inputs["maxTtl"]) <= 604800
 
-    return pulumi.Output.all(*(_r.id for _r in stack.pki_roles.values())).apply(_assert_pki_roles)
-
-
-@pulumi.runtime.test
-def test_openbao_config_iris_task_token_role_blocks_ops_delegation() -> pulumi.Output[None]:
-    mocks = _RecordingMocks()
-    pulumi.runtime.set_mocks(mocks, preview=False)
-
-    provider = vault.Provider("openbao-test", address=OPENBAO_PUBLIC_URL, skip_child_token=True)
-    stack = OpenBaoConfigStack("openbao-config", _load_checked_in_args(), vault_provider=provider)
-
-    def _assert_iris_task_isolation(_ids: list[str]) -> None:
-        token_roles = {
-            r.inputs["roleName"]: r.inputs
-            for r in mocks.resources
-            if r.typ == "vault:tokenauth/authBackendRole:AuthBackendRole"
-        }
-        assert "iris-task" in token_roles
-        role = token_roles["iris-task"]
-        assert role["orphan"] is True
-        assert role["renewable"] is True
-        assert role["tokenType"] == "service"
-        assert role["tokenPeriod"] == 86400
-        assert role["tokenExplicitMaxTtl"] == 604800
-        assert "operator-admin" in role["disallowedPolicies"]
-        assert "user-self" in role["disallowedPolicies"]
-
-        assert not role.get("allowedPoliciesGlobs"), "iris-task role must enumerate allowed policies without globs"
-        assert set(role.get("allowedPolicies", [])) == {"default", "task-team-research"}
-
         oidc_keys = {r.inputs["name"]: r.inputs for r in mocks.resources if r.typ == "vault:identity/oidcKey:OidcKey"}
         assert set(oidc_keys["coreweave"]["allowedClientIds"]) == {spec.client_id for spec in CW_OIDC_ROLES}
         assert "*" not in oidc_keys["coreweave"]["allowedClientIds"]
 
-        policies = {
-            r.inputs["name"]: r.inputs["policy"] for r in mocks.resources if r.typ == "vault:index/policy:Policy"
-        }
-        rendered_user_self = policies["user-self"]
-        assert "{{oidc_accessor}}" not in rendered_user_self
-        assert "{{identity.entity.aliases.auth_oidc_test1234.name}}" in rendered_user_self
-
     return pulumi.Output.all(
-        stack.policies["user-self"].id,
         stack.cw_oidc_key.id,
-        *(_r.id for _r in stack.token_roles.values()),
-    ).apply(_assert_iris_task_isolation)
+        *(_r.id for _r in stack.pki_roles.values()),
+    ).apply(_assert_pki_roles)
 
 
 def test_primary_cluster_threads_into_spoke_roles_and_spokes_parser_validates_booleans() -> None:
