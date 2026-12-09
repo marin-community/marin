@@ -410,6 +410,7 @@ def _validate_launch_family_pools(
         raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires parquet training rows with a {FAMILY_COLUMN} column")
     counts: Counter[str | None] = Counter()
     for source in sources:
+        excluded = set(source.excluded_families)
         uri = join_resource_path(source.uri, source.relative_path)
         filesystem, path = filesystem_and_path(uri)
         with filesystem.open(path, "rb") as stream:
@@ -417,7 +418,7 @@ def _validate_launch_family_pools(
             if FAMILY_COLUMN not in rows.schema_arrow.names:
                 raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires a {FAMILY_COLUMN} column in {uri}")
             for batch in rows.iter_batches(columns=[FAMILY_COLUMN]):
-                counts.update(batch.column(0).to_pylist())
+                counts.update(family for family in batch.column(0).to_pylist() if family not in excluded)
     validate_family_pools(groups_per_family, counts, max_staleness_steps)
 
 
