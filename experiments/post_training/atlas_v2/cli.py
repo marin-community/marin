@@ -84,7 +84,10 @@ from experiments.post_training.atlas_v2.runner import (
 )
 from experiments.post_training.atlas_v2.server import LocalAtlasServerFactory
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
-from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCorpusPin
+from experiments.post_training.atlas_v2.stages.decontaminate import (
+    SYNTHETIC_LOCAL_SMOKE_CORPUS,
+    load_canonical_eval_corpus,
+)
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlRunResult
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
@@ -187,7 +190,11 @@ def _build_local_source_deps(
         ),
         triage_judge=NoopTriageJudge(),
         qc_judge=NoopQcJudge(),
-        benchmark_corpus=BenchmarkCorpusPin(name="empty", benchmarks={}),
+        benchmark_corpus=(
+            load_canonical_eval_corpus()
+            if storage_root.startswith(("s3://", "gs://", "r2://"))
+            else SYNTHETIC_LOCAL_SMOKE_CORPUS
+        ),
         git_ancestor_fn=lambda a, b: True,
         row_converter=MainRecipeRowConverter({source_id: raw_source}) if use_real_grader else None,
         storage_root=storage_root,
@@ -779,7 +786,7 @@ def run_source_cmd(source_id: str, dsn: str, fixture_dir: Path | None, playwrigh
             ),
             triage_judge=NoopTriageJudge(),
             qc_judge=NoopQcJudge(),
-            benchmark_corpus=BenchmarkCorpusPin(name="empty", benchmarks={}),
+            benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS,
             git_ancestor_fn=lambda a, b: True,
             row_converter=MainRecipeRowConverter({source_id: raw_source}) if use_real_grader else None,
         )

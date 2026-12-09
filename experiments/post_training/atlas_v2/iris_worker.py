@@ -59,7 +59,10 @@ from experiments.post_training.atlas_v2.stages.build_env import (
     EnvBuildResult,
     UniqueEnvSpec,
 )
-from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCorpusPin
+from experiments.post_training.atlas_v2.stages.decontaminate import (
+    SYNTHETIC_LOCAL_SMOKE_CORPUS,
+    load_canonical_eval_corpus,
+)
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.qc_review import QcJudgeClient, QcPanelJudgment
 from experiments.post_training.atlas_v2.stages.runtime_check import (
@@ -341,7 +344,7 @@ def main(
         runtime_runner=TaskCompendiumControlExecutor(controls_by_source=controls_by_source),
         triage_judge=triage_judge,
         qc_judge=qc_judge,
-        benchmark_corpus=BenchmarkCorpusPin(name="empty", benchmarks={}),
+        benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS if dry_run else load_canonical_eval_corpus(),
         git_ancestor_fn=lambda a, b: on_main,
         row_converter=MainRecipeRowConverter(selected_raw),
         storage_root=storage_root,

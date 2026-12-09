@@ -46,7 +46,7 @@ from experiments.post_training.atlas_v2.runner import (
     run_source_pipeline,
 )
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
-from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCorpusPin
+from experiments.post_training.atlas_v2.stages.decontaminate import SYNTHETIC_LOCAL_SMOKE_CORPUS
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.qc_review import QcPanelJudgment
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
@@ -503,7 +503,7 @@ def test_qc_drop_real_source_marin_thoughtcrime(tmp_path: Path) -> None:
         runtime_runner=TaskCompendiumControlExecutor(controls_by_source={THOUGHTCRIME_SOURCE_ID: raw.config.controls}),
         triage_judge=FakeTriageJudge(),
         qc_judge=qc_judge,
-        benchmark_corpus=BenchmarkCorpusPin(name="empty", benchmarks={}),
+        benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS,
         git_ancestor_fn=lambda a, b: True,
         row_converter=MainRecipeRowConverter({THOUGHTCRIME_SOURCE_ID: raw}),
     )
@@ -613,7 +613,7 @@ def test_qc_drop_cli_apply_improve_real_source(tmp_path: Path) -> None:
         runtime_runner=TaskCompendiumControlExecutor(controls_by_source={THOUGHTCRIME_SOURCE_ID: raw.config.controls}),
         triage_judge=FakeTriageJudge(),
         qc_judge=_VerdictQcJudge(verdicts_by_task_id=verdicts),
-        benchmark_corpus=BenchmarkCorpusPin(name="empty", benchmarks={}),
+        benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS,
         git_ancestor_fn=lambda a, b: True,
         row_converter=MainRecipeRowConverter({THOUGHTCRIME_SOURCE_ID: raw}),
         storage_root=str(store_root),

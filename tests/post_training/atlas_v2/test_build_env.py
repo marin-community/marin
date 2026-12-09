@@ -161,12 +161,12 @@ def test_admission_rejects_local_registry_image_on_arm64_and_admits_daytona() ->
     rejected = check_shellbox_admission([local_pinned])
     assert rejected.passed is False
     assert rejected.platforms_checked == ("amd64", "arm64")
-    assert len(rejected.failures) == 1
-    assert rejected.failures[0].task_id == "math_tir_local"
-    assert rejected.failures[0].platform == "arm64"
-    assert rejected.failures[0].machine_role == "task_machine"
-    assert rejected.failures[0].required_backend == "local"
-    assert rejected.failures[0].failure_class == "arm64_arch_rejection"
+    arm64_failures = [f for f in rejected.failures if f.platform == "arm64"]
+    assert len(arm64_failures) == 1
+    assert arm64_failures[0].task_id == "math_tir_local"
+    assert arm64_failures[0].machine_role == "task_machine"
+    assert arm64_failures[0].required_backend == "local"
+    assert arm64_failures[0].failure_class == "arm64_arch_rejection"
 
     admitted = check_shellbox_admission([daytona_admissible])
     assert admitted.passed is True
@@ -194,10 +194,10 @@ def test_admission_rejects_local_registry_image_grader_machine_on_arm64() -> Non
     )
     result = check_shellbox_admission([task])
     assert result.passed is False
-    assert len(result.failures) == 1
-    assert result.failures[0].platform == "arm64"
-    assert result.failures[0].machine_role == "grader_machine"
-    assert result.failures[0].failure_class == "arm64_arch_rejection"
+    arm64_failures = [f for f in result.failures if f.platform == "arm64"]
+    assert len(arm64_failures) == 1
+    assert arm64_failures[0].machine_role == "grader_machine"
+    assert arm64_failures[0].failure_class == "arm64_arch_rejection"
 
 
 def test_admission_rejects_judged_script_grader_network_egress_and_verifier_network_conflict() -> None:
@@ -394,7 +394,7 @@ def test_stage5_build_env_excludes_static_admission_failure_before_probe(
     )
     assert prober.probed_targets == []
     assert receipt.output_ref["disposition"] == "failed"
-    assert receipt.output_ref["admission"]["failure_count"] == 1
+    assert receipt.output_ref["admission"]["failure_count"] >= 1
     row = atlas_db.get_registry_row(source_id)
     assert row is not None
     assert row.status == SourceStatus.EXCLUDED

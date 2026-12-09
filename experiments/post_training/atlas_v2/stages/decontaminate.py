@@ -3,9 +3,13 @@
 
 """Stage 8: decontaminate (bloom-filter paragraph-overlap decontamination via marin.datakit.decon)."""
 
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from typing import Any
 from uuid import UUID
 
+import pyarrow.parquet as pq
 from marin.datakit import decon as datakit_decon
 from marin.datakit.decon import (
     DEFAULT_PARAGRAPH_DELIMITER,
@@ -13,6 +17,12 @@ from marin.datakit.decon import (
 )
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
+from experiments.datakit.decontam.prepare_eval_corpus import DECON_EXCLUDED_EVAL_TASKS
+from experiments.datakit.decontam.required_binding import (
+    BLOOM_ESTIMATED_DOC_COUNT,
+    RequiredDatakitEvals,
+    required_eval_binding,
+)
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
     DEFAULT_STORAGE_ROOT,
@@ -28,24 +38,65 @@ from experiments.post_training.atlas_v2.storage import ObjectStore
 
 DECONTAM_LEASE_TTL = 1200
 DEFAULT_BLOOM_FPR = 1e-9
+CANONICAL_NGRAM_LENGTH = 13
+CANONICAL_OVERLAP_THRESHOLD = 0.5
+CANONICAL_STRIDE = 0
+CANONICAL_MIN_MATCHED_FEATURES = 2
+_ARTIFACT_LOAD_WORKERS = 16
 
 
 def _normalize_for_decon(text: str) -> str:
     return text.strip().lower()
 
 
-def _iter_bloom_features(text: str, ngram: NGramConfig) -> list[int]:
+def _paragraph_feature_hashes(paragraph: str, ngram: NGramConfig) -> list[int]:
+    """Extract canonical marin.datakit.decon bloom feature hashes for one normalized paragraph."""
+    tokens = paragraph.split()
+    short_exact = datakit_decon._short_exact_feature_from_tokens(tokens, ngram.ngram_length)
+    if short_exact is not None:
+        return [datakit_decon._bloom_hash(short_exact)]
+    return [
+        datakit_decon._bloom_hash(feature)
+        for feature in datakit_decon._extract_token_ngrams(tokens, ngram.ngram_length, ngram.stride)
+    ]
+
+
+def _extract_bloom_features(text: str, ngram: NGramConfig) -> list[int]:
     """Extract canonical marin.datakit.decon bloom feature hashes over paragraphs."""
     hashes: list[int] = []
-    for paragraph in datakit_decon._iter_paragraphs(_normalize_for_decon(text), DEFAULT_PARAGRAPH_DELIMITER):
-        tokens = paragraph.split()
-        short_exact = datakit_decon._short_exact_feature_from_tokens(tokens, ngram.ngram_length)
-        if short_exact is not None:
-            hashes.append(datakit_decon._bloom_hash(short_exact))
-            continue
-        for feature in datakit_decon._extract_token_ngrams(tokens, ngram.ngram_length, ngram.stride):
-            hashes.append(datakit_decon._bloom_hash(feature))
+    for paragraph in datakit_decon._iter_paragraphs(_normalize_for_decon(text), ngram.paragraph_delimiter):
+        hashes.extend(_paragraph_feature_hashes(paragraph, ngram))
     return hashes
+
+
+def _read_artifact_feature_hashes(
+    bench_name: str,
+    artifact_path: str,
+    text_field: str,
+    ngram: NGramConfig,
+) -> tuple[str, list[int]]:
+    with StoragePath(artifact_path).open("rb") as stream:
+        texts = pq.ParquetFile(stream).read(columns=[text_field]).column(text_field).to_pylist()
+    hashes: list[int] = []
+    for text in texts:
+        if isinstance(text, str) and text.strip():
+            hashes.extend(_extract_bloom_features(text, ngram))
+    return bench_name, hashes
+
+
+def _add_benchmark_bloom(
+    blooms: dict[str, datakit_decon.dupekit.Bloom],
+    combined: datakit_decon.dupekit.Bloom,
+    bench_name: str,
+    feature_hashes: list[int],
+) -> None:
+    if not feature_hashes:
+        return
+    bf = datakit_decon.dupekit.Bloom(max(len(feature_hashes), 16), DEFAULT_BLOOM_FPR)
+    for h in feature_hashes:
+        bf.add(h)
+        combined.add(h)
+    blooms[bench_name] = bf
 
 
 @dataclass(frozen=True)
@@ -53,18 +104,53 @@ class BenchmarkCorpusPin:
     """Pinned eval benchmark corpus backed by marin.datakit.decon bloom filters."""
 
     name: str
-    benchmarks: dict[str, tuple[str, ...]]
+    benchmarks: dict[str, tuple[str, ...]] = field(default_factory=dict)
     ngram_size: int = 8
     overlap_threshold: float = 0.0
+    stride: int = 1
+    min_matched_features: int = 1
+    artifact_paths: dict[str, str] = field(default_factory=dict)
+    manifest_refs: tuple[str, ...] = ()
+    manifest_sha256: str | None = None
+    text_field: str = "text"
+
+    @property
+    def benchmark_names(self) -> tuple[str, ...]:
+        return tuple(sorted(set(self.benchmarks) | set(self.artifact_paths)))
+
+    @property
+    def benchmark_count(self) -> int:
+        return len(self.benchmark_names)
+
+    @property
+    def is_empty(self) -> bool:
+        return self.benchmark_count == 0
+
+    def validate_non_empty(self) -> None:
+        if self.is_empty:
+            raise ValueError(
+                f"BenchmarkCorpusPin {self.name!r} is empty; Stage 8 decontamination requires at least one benchmark"
+            )
+        if not self.artifact_paths and not any(texts for texts in self.benchmarks.values()):
+            raise ValueError(
+                f"BenchmarkCorpusPin {self.name!r} has no benchmark texts; "
+                "Stage 8 decontamination requires matchable eval texts"
+            )
 
     @property
     def sha256(self) -> str:
+        if self.manifest_sha256 is not None:
+            return self.manifest_sha256
         return sha256_json(
             {
                 "name": self.name,
                 "ngram_size": self.ngram_size,
                 "overlap_threshold": self.overlap_threshold,
+                "stride": self.stride,
+                "min_matched_features": self.min_matched_features,
                 "benchmarks": {k: list(v) for k, v in sorted(self.benchmarks.items())},
+                "artifact_paths": dict(sorted(self.artifact_paths.items())),
+                "manifest_refs": list(self.manifest_refs),
             }
         )
 
@@ -72,25 +158,202 @@ class BenchmarkCorpusPin:
         return NGramConfig(
             ngram_length=self.ngram_size,
             overlap_threshold=self.overlap_threshold,
-            stride=1,
-            min_matched_features=1,
+            stride=self.stride,
+            min_matched_features=self.min_matched_features,
         )
 
-    def build_blooms(self) -> dict[str, datakit_decon.dupekit.Bloom]:
-        """Build one marin.datakit.decon dupekit.Bloom per pinned benchmark."""
+    def build_bloom_index(self) -> tuple[datakit_decon.dupekit.Bloom, dict[str, datakit_decon.dupekit.Bloom]]:
+        """Build a combined pre-filter bloom and one per-benchmark dupekit.Bloom."""
+        self.validate_non_empty()
         ngram = self.ngram_config()
         blooms: dict[str, datakit_decon.dupekit.Bloom] = {}
-        for bench_name, texts in self.benchmarks.items():
-            feature_hashes: list[int] = []
-            for sample_text in texts:
-                feature_hashes.extend(_iter_bloom_features(sample_text, ngram))
-            if not feature_hashes:
+
+        if self.artifact_paths:
+            combined = datakit_decon.dupekit.Bloom(BLOOM_ESTIMATED_DOC_COUNT, DEFAULT_BLOOM_FPR)
+            for bench_name, texts in sorted(self.benchmarks.items()):
+                feature_hashes = [h for sample_text in texts for h in _extract_bloom_features(sample_text, ngram)]
+                _add_benchmark_bloom(blooms, combined, bench_name, feature_hashes)
+
+            items = sorted(self.artifact_paths.items())
+            max_workers = min(_ARTIFACT_LOAD_WORKERS, max(len(items), 1))
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                for bench_name, feature_hashes in pool.map(
+                    lambda item: _read_artifact_feature_hashes(item[0], item[1], self.text_field, ngram),
+                    items,
+                ):
+                    _add_benchmark_bloom(blooms, combined, bench_name, feature_hashes)
+        else:
+            hashes_by_bench: dict[str, list[int]] = {}
+            total_hashes = 0
+            for bench_name, texts in sorted(self.benchmarks.items()):
+                feature_hashes = [h for sample_text in texts for h in _extract_bloom_features(sample_text, ngram)]
+                if not feature_hashes:
+                    continue
+                hashes_by_bench[bench_name] = feature_hashes
+                total_hashes += len(feature_hashes)
+            combined = datakit_decon.dupekit.Bloom(max(total_hashes, 16), DEFAULT_BLOOM_FPR)
+            for bench_name, feature_hashes in hashes_by_bench.items():
+                _add_benchmark_bloom(blooms, combined, bench_name, feature_hashes)
+
+        if not blooms:
+            raise ValueError(
+                f"BenchmarkCorpusPin {self.name!r} produced zero matchable bloom features across "
+                f"{self.benchmark_count} configured benchmark(s)"
+            )
+        return combined, blooms
+
+
+SYNTHETIC_LOCAL_SMOKE_CORPUS = BenchmarkCorpusPin(
+    name="synthetic-local-smoke-v1",
+    benchmarks={
+        "synthetic_eval_sentinel": (
+            "Synthetic heldout evaluation benchmark sentinel prompt used exclusively for local dry-run smoke tests.",
+        )
+    },
+    ngram_size=CANONICAL_NGRAM_LENGTH,
+    overlap_threshold=CANONICAL_OVERLAP_THRESHOLD,
+    stride=CANONICAL_STRIDE,
+    min_matched_features=CANONICAL_MIN_MATCHED_FEATURES,
+)
+
+
+def _canonical_ngram_config() -> NGramConfig:
+    return NGramConfig(
+        ngram_length=CANONICAL_NGRAM_LENGTH,
+        overlap_threshold=CANONICAL_OVERLAP_THRESHOLD,
+        stride=CANONICAL_STRIDE,
+        min_matched_features=CANONICAL_MIN_MATCHED_FEATURES,
+    )
+
+
+def _load_required_manifest_entries(
+    *,
+    manifest_path: str,
+    expected_corpus_version: str,
+    expected_names: tuple[str, ...],
+    text_field: str,
+    ngram: NGramConfig,
+    expected_source_catalog_sha256: str | None = None,
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    manifest = datakit_decon._read_eval_manifest(manifest_path)
+    artifact_paths = datakit_decon._validate_required_eval_manifest(
+        manifest_path,
+        manifest,
+        expected_corpus_version,
+        expected_names,
+        text_field=text_field,
+        ngram=ngram,
+        expected_source_catalog_sha256=expected_source_catalog_sha256,
+    )
+    assert isinstance(manifest, Mapping)
+    benchmarks = manifest["benchmarks"]
+    mapping: dict[str, str] = {}
+    digest_entries: list[dict[str, Any]] = []
+    for entry, artifact_path in zip(benchmarks, artifact_paths, strict=True):
+        bench_name = str(entry["name"])
+        mapping[bench_name] = artifact_path
+        digest_entries.append(
+            {
+                "name": bench_name,
+                "artifact": str(entry["artifact"]),
+                "expected_records": int(entry["expected_records"]),
+                "sha256": entry.get("sha256"),
+                "corpus_version": expected_corpus_version,
+            }
+        )
+    return mapping, digest_entries
+
+
+def load_canonical_eval_corpus(
+    binding: RequiredDatakitEvals | None = None,
+    *,
+    include_lmh: bool = True,
+    text_field: str = "text",
+) -> BenchmarkCorpusPin:
+    """Load and validate the canonical Datakit eval decontamination corpus from sealed manifests."""
+    effective_binding = binding if binding is not None else required_eval_binding()
+    ngram = _canonical_ngram_config()
+
+    artifact_paths: dict[str, str] = {}
+    manifest_refs: list[str] = []
+    digest_entries: list[dict[str, Any]] = []
+
+    atlas_paths, atlas_digest = _load_required_manifest_entries(
+        manifest_path=effective_binding.atlas.path,
+        expected_corpus_version=effective_binding.atlas.version,
+        expected_names=effective_binding.atlas.names,
+        text_field=text_field,
+        ngram=ngram,
+        expected_source_catalog_sha256=effective_binding.atlas.source_catalog_sha256,
+    )
+    artifact_paths.update(atlas_paths)
+    manifest_refs.append(effective_binding.atlas.path)
+    digest_entries.extend(atlas_digest)
+
+    for suite in (effective_binding.aa, effective_binding.uncheatable):
+        suite_paths, suite_digest = _load_required_manifest_entries(
+            manifest_path=suite.manifest_path,
+            expected_corpus_version=effective_binding.version,
+            expected_names=suite.names,
+            text_field=text_field,
+            ngram=ngram,
+        )
+        artifact_paths.update(suite_paths)
+        manifest_refs.append(suite.manifest_path)
+        digest_entries.extend(suite_digest)
+
+    if include_lmh:
+        lmh_manifest = datakit_decon._read_eval_manifest(effective_binding.lmh.manifest_path)
+        lmh_paths = datakit_decon._validate_best_effort_eval_manifest(
+            effective_binding.lmh.manifest_path,
+            lmh_manifest,
+            effective_binding.lmh.corpus_version,
+            effective_binding.lmh.required_tasks,
+        )
+        assert isinstance(lmh_manifest, Mapping)
+        manifest_refs.append(effective_binding.lmh.manifest_path)
+        for entry, artifact_path in zip(lmh_manifest["artifacts"], lmh_paths, strict=True):
+            task_name = str(entry["task"])
+            artifact_rel = str(entry["artifact"])
+            top_dir = artifact_rel.split("/", 1)[0]
+            if task_name in DECON_EXCLUDED_EVAL_TASKS or top_dir in DECON_EXCLUDED_EVAL_TASKS:
                 continue
-            bf = datakit_decon.dupekit.Bloom(max(len(feature_hashes), 16), DEFAULT_BLOOM_FPR)
-            for h in feature_hashes:
-                bf.add(h)
-            blooms[bench_name] = bf
-        return blooms
+            bench_name = f"lmh:{task_name}"
+            artifact_paths[bench_name] = artifact_path
+            digest_entries.append(
+                {
+                    "name": bench_name,
+                    "artifact": artifact_rel,
+                    "expected_records": int(entry["records"]),
+                    "sha256": entry.get("sha256"),
+                    "corpus_version": effective_binding.lmh.corpus_version,
+                }
+            )
+
+    corpus_name = f"datakit-required-evals:{effective_binding.version}+{effective_binding.atlas.version}"
+    manifest_sha256 = sha256_json(
+        {
+            "name": corpus_name,
+            "ngram_size": CANONICAL_NGRAM_LENGTH,
+            "overlap_threshold": CANONICAL_OVERLAP_THRESHOLD,
+            "stride": CANONICAL_STRIDE,
+            "min_matched_features": CANONICAL_MIN_MATCHED_FEATURES,
+            "entries": sorted(digest_entries, key=lambda item: item["name"]),
+        }
+    )
+    corpus = BenchmarkCorpusPin(
+        name=corpus_name,
+        ngram_size=CANONICAL_NGRAM_LENGTH,
+        overlap_threshold=CANONICAL_OVERLAP_THRESHOLD,
+        stride=CANONICAL_STRIDE,
+        min_matched_features=CANONICAL_MIN_MATCHED_FEATURES,
+        artifact_paths=artifact_paths,
+        manifest_refs=tuple(manifest_refs),
+        manifest_sha256=manifest_sha256,
+        text_field=text_field,
+    )
+    corpus.validate_non_empty()
+    return corpus
 
 
 @dataclass(frozen=True)
@@ -100,12 +363,25 @@ class DecontaminationHits:
     matches_sample: list[dict[str, str]] = field(default_factory=list)
 
 
+def _is_paragraph_hit(
+    *,
+    matched_count: int,
+    feature_count: int,
+    overlap_threshold: float,
+    min_matched_features: int,
+) -> tuple[bool, float]:
+    if feature_count == 0 or matched_count == 0:
+        return False, 0.0
+    score = matched_count / feature_count
+    if overlap_threshold <= 0.0:
+        return score > 0.0, score
+    meets_evidence = matched_count >= min_matched_features or (feature_count == 1 and matched_count == 1)
+    return score >= overlap_threshold and meets_evidence, score
+
+
 def scan_lexical_contamination(tasks: list[TaskSpec], corpus: BenchmarkCorpusPin) -> DecontaminationHits:
     """Scan retained tasks against pinned benchmark bloom filters via marin.datakit.decon."""
-    blooms = corpus.build_blooms()
-    if not blooms:
-        return DecontaminationHits()
-
+    combined_bloom, blooms = corpus.build_bloom_index()
     ngram = corpus.ngram_config()
     contaminated_ids: set[str] = set()
     per_benchmark: dict[str, int] = {}
@@ -113,15 +389,27 @@ def scan_lexical_contamination(tasks: list[TaskSpec], corpus: BenchmarkCorpusPin
 
     for task in tasks:
         paragraphs = list(datakit_decon._iter_paragraphs(_normalize_for_decon(task.prompt), DEFAULT_PARAGRAPH_DELIMITER))
+        paragraph_hashes = [
+            hashes for paragraph in paragraphs if (hashes := _paragraph_feature_hashes(paragraph, ngram))
+        ]
+        candidate_paragraphs = [hashes for hashes in paragraph_hashes if any(h in combined_bloom for h in hashes)]
+        if not candidate_paragraphs:
+            continue
+
         matched_benchmarks: set[str] = set()
         max_overlap = 0.0
         for bench_name, bf in blooms.items():
-            for paragraph in paragraphs:
-                ov = datakit_decon._paragraph_overlap_matches_and_presence(paragraph, bf, ngram)
-                is_hit = ov.score > 0.0 if corpus.overlap_threshold <= 0.0 else ov.score >= corpus.overlap_threshold
+            for hashes in candidate_paragraphs:
+                matched_count = sum(1 for h in hashes if h in bf)
+                is_hit, score = _is_paragraph_hit(
+                    matched_count=matched_count,
+                    feature_count=len(hashes),
+                    overlap_threshold=corpus.overlap_threshold,
+                    min_matched_features=ngram.min_matched_features,
+                )
                 if is_hit:
                     matched_benchmarks.add(bench_name)
-                    max_overlap = max(max_overlap, ov.score)
+                    max_overlap = max(max_overlap, score)
                     break
         if matched_benchmarks:
             contaminated_ids.add(task.task_id)
@@ -156,6 +444,8 @@ def run_decontaminate(
     storage_root: str = DEFAULT_STORAGE_ROOT,
 ) -> StageReceipt:
     """Execute Stage 8 (decontaminate) atomically for a single source."""
+    benchmark_corpus.validate_non_empty()
+
     with db.stage_lease(
         source_id=source_id,
         stage=StageName.DECONTAMINATE,
@@ -186,9 +476,14 @@ def run_decontaminate(
 
         hits = scan_lexical_contamination(retained, benchmark_corpus)
         clean_tasks = [t for t in retained if t.task_id not in hits.contaminated_task_ids]
+        corpus_sha256 = benchmark_corpus.sha256
+        benchmark_names = list(benchmark_corpus.benchmark_names)
+        manifest_refs = list(benchmark_corpus.manifest_refs)
         input_pin = {
             "qc_receipt_id": str(qc.receipt_id),
-            "benchmark_corpus_sha256": benchmark_corpus.sha256,
+            "benchmark_corpus_name": benchmark_corpus.name,
+            "benchmark_corpus_sha256": corpus_sha256,
+            "benchmark_count": len(benchmark_names),
             "decontam_mode": decontam_mode.value,
         }
 
@@ -203,6 +498,11 @@ def run_decontaminate(
                 output_ref={
                     "decontam_mode": decontam_mode.value,
                     "contamination_status": "CONTAMINATED",
+                    "corpus_name": benchmark_corpus.name,
+                    "corpus_sha256": corpus_sha256,
+                    "benchmark_count": len(benchmark_names),
+                    "benchmark_names": benchmark_names,
+                    "manifest_refs": manifest_refs,
                     "input_tasks": len(retained),
                     "contaminated_tasks": len(hits.contaminated_task_ids),
                     "retained_tasks": 0,
@@ -218,11 +518,7 @@ def run_decontaminate(
         remediated_sha256: str | None = None
         if hits.contaminated_task_ids or prior_dropped:
             out_prefix = str(
-                StoragePath.parse(storage_root)
-                / "remediated"
-                / slug(source_id)
-                / benchmark_corpus.sha256[:12]
-                / str(run_id)
+                StoragePath.parse(storage_root) / "remediated" / slug(source_id) / corpus_sha256[:12] / str(run_id)
             )
             remediated_uri, remediated_sha256 = store.write_parquet_immutable(
                 prefix_join(out_prefix, "tasks.parquet"),
@@ -239,10 +535,16 @@ def run_decontaminate(
                     "disposition": "pass",
                     "decontam_mode": decontam_mode.value,
                     "contamination_status": "REMEDIATED" if hits.contaminated_task_ids else "NO ISSUES",
+                    "corpus_name": benchmark_corpus.name,
+                    "corpus_sha256": corpus_sha256,
+                    "benchmark_count": len(benchmark_names),
+                    "benchmark_names": benchmark_names,
+                    "manifest_refs": manifest_refs,
                     "input_tasks": len(retained),
                     "contaminated_tasks": len(hits.contaminated_task_ids),
                     "retained_tasks": len(clean_tasks),
                     "per_benchmark_counts": hits.per_benchmark_counts,
+                    "matches_sample": hits.matches_sample,
                     "remediated_uri": remediated_uri,
                     "remediated_sha256": remediated_sha256,
                 },
