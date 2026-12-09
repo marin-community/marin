@@ -53,6 +53,7 @@ RUN_CLEANUP_TIMEOUT = 60
 VERIFIER_TIMEOUT = 600
 CURATED_IMAGE_BACKENDS = (Backend.DAYTONA, Backend.DOCKER, Backend.IRIS, Backend.LOCAL)
 DEFAULT_GRADER_BACKENDS = (Backend.IRIS,)
+_LOCAL_HOST_ONLY = {"image_mode": "host_only"}
 
 
 PI_THINKING_FORMAT = "thinking_format"
@@ -107,7 +108,7 @@ def evaluation_deployment(
     """Bind curated evaluation settings to Shellbox's deployment schema."""
     if settings is None:
         order = tuple(dict.fromkeys(grader_backends))
-        options = {Backend.LOCAL: {"image_mode": "host_only"}} if Backend.LOCAL in order and len(order) > 1 else {}
+        options = {Backend.LOCAL: _LOCAL_HOST_ONLY} if Backend.LOCAL in order and len(order) > 1 else {}
         return ShellboxConfig(order=order, options=options)
     backend = Backend(settings.backend)
     if backend not in CURATED_IMAGE_BACKENDS:
@@ -120,7 +121,7 @@ def evaluation_deployment(
     order = tuple(dict.fromkeys((backend, *grader_backends)))
     options: dict[Backend, dict] = {backend: backend_options}
     if Backend.LOCAL in order:
-        options[Backend.LOCAL] = {"image_mode": "host_only"}
+        options[Backend.LOCAL] = _LOCAL_HOST_ONLY
     return ShellboxConfig(order=order, options=options)
 
 
@@ -129,7 +130,7 @@ def runtime_config(
     settings: CuratedSettings,
     session: RemoteInferenceSession,
     *,
-    grader_backends: tuple[Backend, ...] = DEFAULT_GRADER_BACKENDS,
+    deployment: ShellboxConfig | None = None,
 ) -> EvaluationRunConfig:
     """Read the running server's context limit before admitting any evaluation rows."""
     endpoint = session.model.endpoint
@@ -174,7 +175,7 @@ def runtime_config(
             verifier_timeout=VERIFIER_TIMEOUT,
             cleanup_timeout=RUN_CLEANUP_TIMEOUT,
         ),
-        deployment=evaluation_deployment(settings.task_machine, grader_backends=grader_backends),
+        deployment=deployment if deployment is not None else evaluation_deployment(settings.task_machine),
         task_machine=(
             MachineRuntimeSpec(
                 # Agent episodes replace the network policy and GPUs with each task's own.
@@ -204,8 +205,8 @@ class DatasetEvaluator:
     """The recorded agent plan, whose budgets assume the server runs ``serve.max_model_len``."""
     task_secrets: tuple[str, ...] = ()
     """Launch variables that task machines read through ``${NAME}``; the worker receives them as secrets."""
-    grader_backends: tuple[Backend, ...] = DEFAULT_GRADER_BACKENDS
-    """Shellbox backends for grader machines; ``Backend.LOCAL`` requires a privileged worker."""
+    deployment: ShellboxConfig | None = None
+    """Resolved Shellbox backend deployment; defaults to ``evaluation_deployment(settings.task_machine)``."""
 
     def __call__(
         self,
@@ -231,7 +232,7 @@ class DatasetEvaluator:
                 )
         secrets.update({name: env_vars[name] for name in self.task_secrets})
         config = execution_config(
-            runtime_config(self.model, self.settings, session, grader_backends=self.grader_backends).model_copy(
+            runtime_config(self.model, self.settings, session, deployment=self.deployment).model_copy(
                 update={"task_secrets": self.task_secrets}
             )
         )

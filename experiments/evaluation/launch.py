@@ -85,6 +85,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.provenance import Provenance, git_output
 from rigging.secrets import SecretSpec, get_secret, resolve_secret_spec
+from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend
 from zephyr.context import ZephyrContext
 
@@ -269,8 +270,7 @@ class _ResolvedDefinition:
     endpoint_route: EndpointRoute
     secret_env: dict[str, SecretSpec]
     egress_allow: tuple[str, ...]
-    grader_backends: tuple[Backend, ...] = DEFAULT_GRADER_BACKENDS
-    container_profile: int = job_pb2.CONTAINER_PROFILE_UNSPECIFIED
+    deployment: ShellboxConfig | None = None
 
 
 def _grader_backends(protocol: ResolvedEvaluationSelection) -> tuple[Backend, ...]:
@@ -346,8 +346,7 @@ def _resolve_definitions(
                         endpoint_route=EndpointRoute.DIRECT,
                         secret_env=secret_env,
                         egress_allow=egress_allow,
-                        grader_backends=grader_backends,
-                        container_profile=worker_container_profile(deployment),
+                        deployment=deployment,
                     ),
                 )
             )
@@ -546,7 +545,7 @@ def build_evaluation_batch(
                 reference,
                 selection.run.judge_endpoint,
                 tuple(selection.run.task_secrets),
-                definition.grader_backends,
+                definition.deployment,
                 spec.policy_finalization,
                 policy_judge.accelerator if policy_judge is not None else None,
                 spec.priority_band,
@@ -615,7 +614,11 @@ def build_evaluation_batch(
         source_model_config=source_model_config,
         container_profile=(
             job_pb2.CONTAINER_PROFILE_PRIVILEGED
-            if any(definition.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED for _, definition in definitions)
+            if any(
+                definition.deployment is not None
+                and worker_container_profile(definition.deployment) == job_pb2.CONTAINER_PROFILE_PRIVILEGED
+                for _, definition in definitions
+            )
             else job_pb2.CONTAINER_PROFILE_UNSPECIFIED
         ),
     )
@@ -702,7 +705,7 @@ def _execute_curated(
     reference: EvalRef,
     judge_endpoint: str | None,
     task_secrets: tuple[str, ...],
-    grader_backends: tuple[Backend, ...],
+    deployment: ShellboxConfig | None,
     policy: PolicyFinalization | None,
     judge_accelerator: AcceleratorChoice | None,
     priority: int,
@@ -723,7 +726,7 @@ def _execute_curated(
         judge_endpoint,
         agent=reference.curated.agent,
         task_secrets=task_secrets,
-        grader_backends=grader_backends,
+        deployment=deployment,
     )
     executor = source if policy is None else policy_executor(source, reference, policy, judge_accelerator, priority)
     return executor(session, output_dir, env_vars, backend_state=backend_state, judge=judge)
