@@ -19,8 +19,6 @@ from experiments.sft_new_mix.exp12738_mochi_sft_stores import (
 )
 from experiments.sft_new_mix.sources import LEAN_SOURCE
 
-# PR 12810 is not merged yet; every other fix in the recipe is on main.
-_MERGED_FIX_LEAVES = {name for name, fix in CHANGED_LEAVES.items() if fix != "#12810"}
 _UNCHANGED_LEAF = "agenttrove"
 
 
@@ -33,14 +31,14 @@ def test_plan_rebuilds_the_audited_leaves_and_keeps_the_other_stores():
     dropped = {name for name, action in actions.items() if action is LeafAction.DROP}
     assert dropped == {name for name in base if name.startswith(DROPPED_PREFIX)}
     assert len(dropped) == 17
-    assert all(actions[name] is LeafAction.BUILD for name in _MERGED_FIX_LEAVES)
+    assert all(actions[name] is LeafAction.BUILD for name in CHANGED_LEAVES)
     assert actions[_UNCHANGED_LEAF] is LeafAction.REUSE
 
     steps = build_steps(leaves, sources)
     built = {name: SftStore(f"new/{name}", "tokenizer", 262_144, 7) for name in steps}
     stores = manifest_stores(base, leaves, built)
     assert stores.keys() == base.keys() - dropped
-    assert all(stores[name]["cache_path"] == f"new/{name}" for name in _MERGED_FIX_LEAVES)
+    assert all(stores[name]["cache_path"] == f"new/{name}" for name in CHANGED_LEAVES)
     kept = stores.keys() - steps.keys()
     assert all(stores[name] == dataclasses.asdict(base[name]) for name in kept)
 
