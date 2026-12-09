@@ -100,11 +100,13 @@ class RolloutEngine:
         harnesses: Mapping[str, Harness],
         *,
         observer: RolloutObserver | None = None,
+        host_environment: Mapping[str, str] | None = None,
         graders: GraderPool | None = None,
     ):
         self.machines = machines
         self.harnesses = harnesses
         self.observer = observer
+        self.host_environment = host_environment
         self.graders = graders
 
     def check(self, spec: TaskRolloutSpec) -> None:
@@ -218,6 +220,7 @@ class RolloutEngine:
                 attempt.cleanup,
                 resources,
                 required_capabilities=attempt.harness.required_machine_capabilities | agent_verifier_capabilities(task),
+                host_environment=self.host_environment,
             )
         except Exception as error:
             raise _Interrupted(RolloutOperation.START) from error

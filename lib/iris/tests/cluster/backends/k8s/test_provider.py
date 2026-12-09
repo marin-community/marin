@@ -136,12 +136,28 @@ def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile
             uploader = next(c for c in pod["spec"]["containers"] if c["name"] == "output-uploader")
             mount = next(m for m in uploader["volumeMounts"] if m["name"] == "job-storage-secrets")
             projection = next(v["secret"] for v in pod["spec"]["volumes"] if v["name"] == mount["name"])
-            assert projection["items"] == [{"key": ".aws-credentials", "path": ".aws-credentials"}]
+            assert projection["items"] == [
+                {"key": ".aws-storage-credentials", "path": ".aws-credentials"},
+                {"key": ".aws-credential-process.json", "path": ".aws-credential-process.json"},
+            ]
             assert projection["secretName"] == secret_name
             credentials = ConfigParser(interpolation=None)
             credentials.read_string(base64.b64decode(secret["data"][".aws-credentials"]).decode())
-            assert credentials["default"]["aws_access_key_id"] == "personal-key"
-            assert credentials["default"]["aws_secret_access_key"] == "personal-secret"
+            assert (
+                credentials["default"]["credential_process"] == "cat /run/rigging/secrets/.aws-credential-process.json"
+            )
+            storage_credentials = ConfigParser(interpolation=None)
+            storage_credentials.read_string(base64.b64decode(secret["data"][".aws-storage-credentials"]).decode())
+            assert (
+                storage_credentials["default"]["credential_process"]
+                == "cat /run/rigging/storage-secrets/.aws-credential-process.json"
+            )
+            payload = json.loads(base64.b64decode(secret["data"][".aws-credential-process.json"]).decode())
+            assert payload == {
+                "Version": 1,
+                "AccessKeyId": "personal-key",
+                "SecretAccessKey": "personal-secret",
+            }
             assert "personal-secret" not in json.dumps(pod)
         assert not any(
             mount["name"] == "job-secrets"

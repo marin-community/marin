@@ -237,22 +237,19 @@ uv run iris --cluster=marin job run --no-wait \
 ```
 
 To copy from the legacy CoreWeave S3 sample instead, replace `--source-prefix`
-with `s3://marin-us-east-02a/marin/datakit/sample_100b_8ae7a94f` and add
-`-e CW_KEY_ID "$CW_KEY_ID" -e CW_KEY_SECRET "$CW_KEY_SECRET"` before `--`.
+with `s3://marin-us-east-02a/marin/datakit/sample_100b_8ae7a94f` and submit through the Marin hub for temporary S3 credentials.
 
 Regeneration reads the source names from `--source-prefix`, then runs the source
 registry's Hugging Face download and normalization steps before sampling 100B
 tokens into the destination. It reads no source Parquet payloads. `--data-prefix`
 is the region-local root for raw and normalized intermediate artifacts. The
-source prefix must be readable for its artifact metadata; pass CoreWeave
-credentials when it is the legacy S3 sample. Regeneration can produce different
+source prefix must be readable for its artifact metadata; the hub supplies temporary S3 credentials for the legacy sample. Regeneration can produce different
 bytes as source revisions or normalization code change.
 
 ```bash
 uv run iris --cluster=marin job run --no-wait \
   --region europe-west4 --memory=24G --disk=5G --cpu=4 --extra=cpu --enable-extra-resources \
   --priority batch \
-  -e CW_KEY_ID "$CW_KEY_ID" -e CW_KEY_SECRET "$CW_KEY_SECRET" \
   -- python -m experiments.datakit.materialize_zephyr_benchmark_sample \
     --mode regenerate \
     --source-prefix s3://marin-us-east-02a/marin/datakit/sample_100b_8ae7a94f \
