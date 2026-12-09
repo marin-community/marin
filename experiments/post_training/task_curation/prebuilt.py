@@ -89,17 +89,16 @@ def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = canonical_tas
         hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
     )
     seen = set()
-    for batch in pq.ParquetFile(local).iter_batches(batch_size=32):
-        for row in batch.to_pylist():
-            task, _path = read_task(row)
-            if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
-                raise ValueError(f"Published task differs from its recorded hash: {task.id}")
-            if task.id in seen:
-                raise ValueError(f"Duplicate published task: {task.id}")
-            seen.add(task.id)
-            reason = missing_environment(task)
-            if reason is not None:
-                raise ValueError(f"{task.id}: {reason}")
+    for row in _table_rows(local):
+        task, _path = read_task(row)
+        if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
+            raise ValueError(f"Published task differs from its recorded hash: {task.id}")
+        if task.id in seen:
+            raise ValueError(f"Duplicate published task: {task.id}")
+        seen.add(task.id)
+        reason = missing_environment(task)
+        if reason is not None:
+            raise ValueError(f"{task.id}: {reason}")
     if len(seen) != config.expected_rows:
         raise ValueError(f"{config.repo}@{config.revision} has {len(seen)} rows, expected {config.expected_rows}")
     return str(local)
