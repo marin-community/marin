@@ -27,6 +27,7 @@ from taskcompendium.runtime.staging import resource_files
 from experiments.post_training.task_curation.calibforge_fixtures import SETUP_ROOT
 from experiments.post_training.task_curation.calibforge_rebuild import (
     DEFAULT_VERIFIER_TIMEOUT,
+    DEFERRED,
     EXCLUDED_PRE_SOLVED,
     EXCLUDED_SETUP_FAILURE,
     EXCLUDED_VERIFIER_FAILURE,
@@ -325,7 +326,12 @@ def test_rebuild_cohort_excludes_defects_and_records_dep_repairs(tmp_path):
     no_ctrf = "contrastive_solver/system-administration_20260604_194036_001"
     dep_repaired = "contrastive_solver/optimization_20260617_051646_001"
     healthy = "contrastive_solver/data-processing_20260420_020307_004"
+    nonnumeric_timeout = "contrastive_solver/data-processing_20260420_020307_005"
     payload = native_task("FROM ubuntu:24.04\nWORKDIR /app\n")
+    bad_timeout_payload = native_task(
+        "FROM ubuntu:24.04\nWORKDIR /app\n",
+        task_toml=b'[task]\nid = "fixture"\n\n[verifier]\ntimeout_sec = "600"\n\n[environment]\nworkdir = "/app"\n',
+    )
     rows = [
         {"path": verifier_failed, "source": verifier_failed, "task_binary": payload},
         {"path": pre_solved, "source": pre_solved, "task_binary": payload},
@@ -334,6 +340,7 @@ def test_rebuild_cohort_excludes_defects_and_records_dep_repairs(tmp_path):
         {"path": no_ctrf, "source": no_ctrf, "task_binary": payload},
         {"path": dep_repaired, "source": dep_repaired, "task_binary": payload},
         {"path": healthy, "source": healthy, "task_binary": payload},
+        {"path": nonnumeric_timeout, "source": nonnumeric_timeout, "task_binary": bad_timeout_payload},
     ]
     schema = pa.schema([("path", pa.string()), ("source", pa.string()), ("task_binary", pa.binary())])
     pq.write_table(pa.Table.from_pylist(rows, schema=schema), cohort)
@@ -351,12 +358,15 @@ def test_rebuild_cohort_excludes_defects_and_records_dep_repairs(tmp_path):
     assert statuses[dep_repaired].verifier_dep_repaired is True
     assert statuses[healthy].status == REBUILT
     assert statuses[healthy].verifier_dep_repaired is False
+    assert statuses[nonnumeric_timeout].status == DEFERRED
+    assert statuses[nonnumeric_timeout].reason == "requires_numeric_verifier_timeout"
     assert [row["path"] for row in outcome.lowered] == [dep_repaired, healthy]
 
     manifest = _evidence_manifest(cohort, excluded_file, outcome.records, outcome.evidence, outcome.base_refs)
     assert manifest["verifier_dep_repaired_count"] == 1
     assert manifest["verifier_failure_count"] == 3
     assert manifest["pre_solved_count"] == 1
+    assert manifest["deferred_count"] == 1
 
     repaired_spec = lowered_task_spec(dep_repaired, rebuild_task(payload).task_binary)
     assert VERIFIER_DEP_SETUP_COMMANDS[dep_repaired][0] in repaired_spec.task.environment_requirements.setup_commands

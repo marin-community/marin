@@ -733,6 +733,7 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
         source_sha256 = hashlib.sha256(raw).hexdigest()
         try:
             rebuilt = rebuild_task(raw)
+            spec = lowered_task_spec(path, rebuilt.task_binary)
         except DeferredRebuild as error:
             evidence.append(TaskEvidence(task_id=path, status=DEFERRED, reason=str(error)))
             continue
@@ -751,12 +752,7 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             )
         )
         records.append({"path": path, "source": path, "task_binary": rebuilt.task_binary})
-        lowered.append(
-            {
-                "path": path,
-                LOWERED_TASK_SPEC_COLUMN: json.dumps(lowered_task_spec(path, rebuilt.task_binary).envelope()),
-            }
-        )
+        lowered.append({"path": path, LOWERED_TASK_SPEC_COLUMN: json.dumps(spec.envelope())})
     return _RebuildOutcome(records, lowered, evidence, base_refs)
 
 
