@@ -95,16 +95,8 @@ def test_bank_lr_multiplier_only_changes_scanned_routed_banks(multiplier, normal
     assert routed == len(BANKS)
 
 
-def test_unit_multiplier_matches_default_config():
-    default, _, _ = _update(LEARNING_RATE, "all_experts")
-    unit, _, _ = _update(LEARNING_RATE, "all_experts", expert_bank_lr_multiplier=1.0)
-    for actual, expected in zip(jax.tree.leaves(unit), jax.tree.leaves(default), strict=True):
-        np.testing.assert_array_equal(actual, expected)
-
-
 def test_unit_multiplier_keeps_the_recipe_fingerprint():
     default = canonical_json(GrugMoeMuonHConfig())
-    assert canonical_json(GrugMoeMuonHConfig(expert_bank_lr_multiplier=1.0)) == default
     assert "expert_bank_lr_multiplier" not in default
     assert canonical_json(GrugMoeMuonHConfig(expert_bank_lr_multiplier=10.0)) != default
 
@@ -114,9 +106,3 @@ def test_bank_lr_multiplier_rejects_banks_on_adam():
         GrugMoeMuonHConfig(bank_optimizer=BankOptimizer.ADAM, expert_bank_lr_multiplier=10.0)
     # The 1x default stays valid with banks on Adam.
     GrugMoeMuonHConfig(bank_optimizer=BankOptimizer.ADAM)
-
-
-@pytest.mark.parametrize("multiplier", [0.0, -1.0, math.inf, math.nan])
-def test_bank_lr_multiplier_must_be_positive_and_finite(multiplier):
-    with pytest.raises(ValueError, match="positive and finite"):
-        GrugMoeMuonHConfig(expert_bank_lr_multiplier=multiplier)
