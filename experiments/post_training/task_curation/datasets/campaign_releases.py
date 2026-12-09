@@ -3,11 +3,10 @@
 
 """Published campaign cohorts and runnable rebuilt releases.
 
-Each entry pins an immutable release: a Hugging Face revision, or an object-store
-URL with the SHA-256 of its bytes. Rebuilt TaskCompendium cohorts use
-``prebuilt.import_prebuilt`` to validate and admit their published tasks without
-repeating conversion. Their qualification evidence and oversight levels describe
-the checks behind admission.
+Each entry pins an immutable Hugging Face revision in the RL Data Atlas.
+Rebuilt TaskCompendium cohorts use ``prebuilt.import_prebuilt`` to validate and
+admit their published tasks without repeating conversion. Their qualification
+evidence and oversight levels describe the checks behind admission.
 
 Legacy Snowball Smartie releases remain inventory pointers: their host-local
 image locators, absent image bytes and omitted verifier material cannot be used
@@ -21,7 +20,6 @@ to execute tasks from the screened public release alone.
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -35,21 +33,11 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
-from rigging.filesystem.storage_path import StoragePath, prefix_join
-from taskcompendium.models import TaskSpec
 
-from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
-from experiments.post_training.task_curation.prebuilt import (
-    CohortSource,
-    PrebuiltCohort,
-    StorageCohort,
-    canonical_prebuilt_pipeline,
-    import_canonical_prebuilt,
-    import_prebuilt,
-)
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -67,10 +55,6 @@ MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-
 MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 MATHTIR_DEDUP_ROWS = 1501
 CAMPAIGN_RELEASE_BUILD_PATH = "Campaign Release"
-ATLAS_QC_DROP_ROOT = "marin-us-east-02a/marin/rl-data/atlas/qc_drop"
-ATLAS_QC_EVIDENCE_ROOT = "marin-us-east-02a/marin/rl-data/atlas/qc"
-_ATLAS_GRADER_CONFIG_COLUMN = "grader_config_json"
-_ATLAS_TASK_SPEC_KEY = "taskcompendium_spec"
 
 STAGE3_IMAGE_CAVEAT = (
     "Container image material is host-local and excluded from the screened release, so this "
@@ -80,17 +64,6 @@ QUALIFICATION_IS_NOT_ADMISSION = (
     "Campaign qualification is not curation admission: use the release's own admission "
     "manifest rather than treating archived rows as approved training examples."
 )
-
-
-# The Atlas v2 qc-drop pipeline that mints these releases is not part of this repository,
-# so there is no in-repo producer revision to pin; this decodes the envelope it writes.
-def read_atlas_row(row: dict) -> tuple[TaskSpec, str]:
-    """Decode an Atlas QC-drop row, whose task spec sits inside its grader envelope."""
-    envelope = json.loads(row[_ATLAS_GRADER_CONFIG_COLUMN])
-    return TaskSpec.model_validate(envelope[_ATLAS_TASK_SPEC_KEY]), row["task_id"]
-
-
-atlas_canonical_pipeline = canonical_prebuilt_pipeline(read_atlas_row)
 
 
 def _public_release(release: str, revision: str) -> SourceReference:
@@ -149,35 +122,32 @@ class _LockGraderEvidence:
 
 
 def _rebuilt_cohort(
-    config: CohortSource,
+    config: PrebuiltCohort,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[CohortSource]:
+) -> RlDataSource[PrebuiltCohort]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
     return _cohort(import_prebuilt, config, info, lock_grader=lock_grader)
 
 
 def _canonical_cohort(
-    config: CohortSource,
+    config: PrebuiltCohort,
     info: SourceInfo,
     *,
-    pipeline: Callable[[RlDataSource[CohortSource], PipelineOptions], ArtifactStep[CampaignArtifact]] = (
-        import_canonical_prebuilt
-    ),
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[CohortSource]:
+) -> RlDataSource[PrebuiltCohort]:
     """A cohort published as canonical task specs rather than lowered envelopes."""
-    return _cohort(pipeline, config, info, lock_grader=lock_grader)
+    return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
 
 
 def _cohort(
-    pipeline: Callable[[RlDataSource[CohortSource], PipelineOptions], ArtifactStep[CampaignArtifact]],
-    config: CohortSource,
+    pipeline: Callable[[RlDataSource[PrebuiltCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
+    config: PrebuiltCohort,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[CohortSource]:
+) -> RlDataSource[PrebuiltCohort]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
     rows = config.expected_rows
     if lock_grader is not None:
@@ -214,10 +184,6 @@ def sources() -> list[RlDataSource]:
         MATHTIR_DEDUP_REVISION,
         huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
     )
-    atlas_cohort = "tasktrove-xiaomimimo__mimo-v2.6-rl-oss__music"
-    atlas_repo = str(StoragePath(ATLAS_QC_DROP_ROOT) / atlas_cohort)
-    atlas_release = "e46cdba6-e4f2-4baf-ab94-b87182fb33d7"
-    atlas_qc_sample = "ae971e6b-646d-4277-93f5-43d7cfd39e40"
     return [
         RlDataSource(
             info=SourceInfo(
@@ -1285,15 +1251,13 @@ def sources() -> list[RlDataSource]:
             ),
         ),
         _canonical_cohort(
-            config=StorageCohort(
-                name=atlas_cohort,
+            config=PrebuiltCohort(
+                name="tasktrove-xiaomimimo__mimo-v2.6-rl-oss__music",
                 version="2026.12.07.1",
-                repo=atlas_repo,
-                sha256="b568217c6a739d35c0ab86230e06356b24fc9425f56180fbbaccbcd6102fa1d8",
+                repo="open-athena/tasktrove-mimo-v2-6-rl-oss-music-qc-drop-20261207-v1",
+                revision="7994dbf91202035a8b85fbd3ab7c3905d84bab08",
                 expected_rows=992,
-                url=prefix_join(str(StoragePath(f"s3://{atlas_repo}") / atlas_release), TASKS_FILENAME),
             ),
-            pipeline=atlas_canonical_pipeline,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="XiaomiMiMo__MiMo-V2.6-RL-oss__music",
@@ -1320,11 +1284,10 @@ def sources() -> list[RlDataSource]:
                         "4 unknown, 0 bad (issue_rate=0.050)."
                     ),
                     reviewed=100,
-                    evidence_url=str(
-                        StoragePath(f"s3://{ATLAS_QC_EVIDENCE_ROOT}")
-                        / atlas_cohort
-                        / "sample"
-                        / f"{atlas_qc_sample}.parquet"
+                    evidence_url=(
+                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
+                        "tasktrove-xiaomimimo__mimo-v2.6-rl-oss__music/sample/"
+                        "ae971e6b-646d-4277-93f5-43d7cfd39e40.parquet"
                     ),
                 ),
                 daytona_snapshot_count=1000,
@@ -1334,7 +1297,8 @@ def sources() -> list[RlDataSource]:
                 notes=(
                     "Canonical prompts with the complete native ABC-to-MIDI continuous scorer; no shipped "
                     "solutions. Repaired via Atlas v2 qc-drop: 8 defective tasks dropped from the "
-                    "1,000-task deduped pool, leaving 992 tasks. Post-drop 100-task Sample QC improved "
+                    "1,000-task deduped pool, leaving 992 tasks published in canonical TaskSpec layout to "
+                    "a private open-athena repository. Post-drop 100-task Sample QC improved "
                     "from 0.130 (Some issues) to 0.050 (Good, 0 bad)."
                 ),
             ),
