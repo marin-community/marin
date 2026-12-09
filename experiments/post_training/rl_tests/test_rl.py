@@ -4,10 +4,8 @@ import json
 import re
 import shutil
 import subprocess
-import sys
 from copy import deepcopy
 from dataclasses import replace
-from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -35,7 +33,6 @@ from marin.training.training import LevanterCheckpoint
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance
 
-from experiments import post_training
 from experiments.post_training import rl as snowball
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
@@ -106,48 +103,20 @@ def test_preset_config_composes_from_s3_with_only_coreweave_credentials(
 def test_launch_resolves_bare_task_set_from_checked_in_lock(selection, tmp_path, monkeypatch):
     name, version = SELECTION_IDENTITY.split("@")
     locks = tmp_path / "locks"
-    _json(locks / f"{name}.lock.json", {"version": version})
+    _json(locks / f"{name}.lock.json", {"kind": "selection", "version": version})
     monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", locks)
 
-    args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", name, "--plan"]
-    result = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
+    def plan(tasks: str):
+        args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", tasks, "--plan"]
+        return CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
+
+    result = plan(name)
     assert result.exit_code == 0, (result.output, result.exception)
     status = printed_status(result.stdout)
     assert status["inputs"]["train_data"][0].partition(":")[0].endswith(f"/{SELECTION_IDENTITY}")
-
-    missing = [*args[:-2], "unlocked", "--plan"]
-    refusal = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(missing)), missing)
-    assert "unlocked has no lock in experiments/post_training/task_sets" in refusal.output
-
-
-def _import_snowball_presets(monkeypatch):
-    with monkeypatch.context() as imports:
-        name = snowball_model.__name__
-        imports.setitem(sys.modules, name, None)
-        imports.setattr(post_training, "snowball_rl", None)
-        del sys.modules[name]
-        return import_module(name).SNOWBALL
-
-
-def test_launch_refuses_stale_named_task_set(selection, tmp_path, monkeypatch):
-    name, version = SELECTION_IDENTITY.split("@")
-    locks = tmp_path / "locks"
-    shipped = Path(task_sets.__file__).parent
-    definition = json.loads((shipped / "snowball-2k.json").read_text())
-    lock = json.loads((shipped / "snowball-2k.lock.json").read_text())
-    path = locks / f"{name}.json"
-    _json(path, definition)
-    _json(locks / f"{name}.lock.json", {**lock, "version": version})
-    monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", locks)
-    args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", name, "--plan"]
-    planned = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
-    assert planned.exit_code == 0, (planned.output, planned.exception)
-
-    _json(path, {**definition, "skip": {"broken-task": "Fails setup"}})
-    table = _import_snowball_presets(monkeypatch)
-    refusal = CliRunner().invoke(snowball.command(table, argv=tuple(args)), args)
-    assert refusal.exit_code == 4, (refusal.output, refusal.exception)
-    assert f"Run `lock {name}`" in refusal.output
+    assert "unlocked has no lock in experiments/post_training/task_sets" in plan("unlocked").output
+    _json(locks / f"{name}.json", {"kind": "selection"})
+    assert f"Run `lock {name}`" in plan(name).output
 
 
 def test_snowball_plans_generation_and_training_launches(selection, tmp_path, monkeypatch):

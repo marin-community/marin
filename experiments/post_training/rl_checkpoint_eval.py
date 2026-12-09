@@ -3,6 +3,7 @@
 
 """Build fixed checkpoint cohorts from the same pinned packages as curated evaluation."""
 
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -18,7 +19,6 @@ from shellbox.machine import NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
 from skyrlrecipe.declared import EvaluationProfile
 from skyrlrecipe.sampling import EvalSamplingParams
-from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.harbor.config import EnvironmentConfig, read_task_config
 from taskcompendium.importers.harbor.package import JobSettings, lower_package
 from taskcompendium.models import Source, grader_environment
@@ -35,6 +35,7 @@ from experiments.post_training.task_curation.pipeline import HarborArchiveSource
 CHECKPOINT_TASKS_FILENAME = "tasks.parquet"
 CHECKPOINT_EVALUATION_TIMEOUT = 10_800
 MINIMUM_COHORT_COVERAGE = 0.9
+COHORT_SIZE = 30
 CHECKPOINT_REPLY_TOKENS = 8192
 CHECKPOINT_DAYTONA_TTL = 90
 CHECKPOINT_RETRY_BUDGET = 1
@@ -62,6 +63,10 @@ class CheckpointCohort:
     verifier_timeout: int | None = None
     verifier_timeout_cap: int | None = None
 
+    def __post_init__(self) -> None:
+        if len(self.packages) != COHORT_SIZE or len(set(self.packages)) != COHORT_SIZE:
+            raise ValueError(f"{self.name} must declare {COHORT_SIZE} distinct checkpoint tasks")
+
     @property
     def dataset(self) -> HarborDataset:
         return _COHORT_DATASETS[self.name]
@@ -76,18 +81,19 @@ class CheckpointCohort:
 
 def checkpoint_cohorts() -> tuple[CheckpointCohort, ...]:
     """Load the pinned members and the run policy for each cohort."""
-    packages = {name: task_sets.read_cohort(name)[0].packages for name in _COHORT_DATASETS}
+    directory = task_sets.TASK_SETS_DIRECTORY
+    packages = {name: json.loads((directory / f"{name}.json").read_text())["packages"] for name in _COHORT_DATASETS}
     return (
-        CheckpointCohort(_BFCL, packages[_BFCL], 1800, verifier_timeout=300),
+        CheckpointCohort(_BFCL, tuple(packages[_BFCL]), 1800, verifier_timeout=300),
         CheckpointCohort(
             _SWEBENCH,
-            packages[_SWEBENCH],
+            tuple(packages[_SWEBENCH]),
             4500,
             verifier_timeout=3000,
         ),
         CheckpointCohort(
             _TBLITE,
-            packages[_TBLITE],
+            tuple(packages[_TBLITE]),
             5200,
             verifier_timeout_cap=3600,
         ),
@@ -180,15 +186,10 @@ def write_checkpoint_tasks(
 
 def checkpoint_tasks(cohort: CheckpointCohort) -> ArtifactStep[Artifact]:
     """Bind a cohort's package acquisition and native rollout publication."""
-    definition, lock = task_sets.read_cohort(cohort.name)
-    if canonical_sha256(definition.model_dump(mode="json")) != lock.definition_sha256:
-        raise ValueError(f"{cohort.name} cohort definition differs from its lock")
-    if cohort.packages != definition.packages:
-        raise ValueError(f"{cohort.name} cohort packages changed since the preset loaded")
     return apply(
         f"data/rl/checkpoint-eval/{cohort.name}",
         write_checkpoint_tasks,
-        version=lock.version,
+        version=task_sets.read_lock(cohort.name).version,
         cohort=cohort,
         image_digests=image_lock(cohort.dataset.image_lock_name),
         downloaded=download_step(cohort.source, CampaignRuntime()),

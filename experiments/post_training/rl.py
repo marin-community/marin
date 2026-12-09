@@ -100,7 +100,7 @@ from experiments.post_training.rl_measurements import (
     run_inputs,
 )
 from experiments.post_training.task_curation.selection import FULL_VALIDATION_FILENAME
-from experiments.post_training.task_sets import check_task_set_definition, task_set_ref
+from experiments.post_training.task_sets import task_set_ref
 
 _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60
@@ -1178,16 +1178,11 @@ def command(
             raise click.UsageError(f"missing required environment variables: {', '.join(missing)}")
         provenance = _provenance(control=bool(control))
         from_launcher = get_job_info() is None
-        if tasks_name is not None:
-            task_set, separator, _ = tasks_name.partition("@")
+        if tasks_name is not None and "@" not in tasks_name:
             try:
-                locked = tasks_name if separator else task_set_ref(task_set)
-                if not separator:
-                    check_task_set_definition(task_set)
-            except (FileNotFoundError, ValueError) as error:
-                raise click.BadParameter(f"{tasks_name}: {error}", param_hint="--tasks") from error
-            if not separator:
-                tasks_name = locked
+                tasks_name = task_set_ref(tasks_name)
+            except ValueError as error:
+                raise click.BadParameter(str(error), param_hint="--tasks") from error
         run = build_experiment(
             preset,
             table=table,
