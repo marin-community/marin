@@ -20,11 +20,9 @@ The affected-test runner checks Harbor's standalone lock and runs its offline
 runtime suite when vendored Harbor or its local Rigging or FineStore dependencies
 change. Run those checks directly with `uv run --no-project infra/ci/run_harbor_tests.py`.
 
-The unit, slow and Torch jobs run with `HF_HUB_OFFLINE=1` and
-`WANDB_MODE=offline`. Tests must work with an empty Hugging Face cache and
-without provider credentials. Use the checked-in tokenizer or generate a small
-checkpoint or dataset locally. For tracker tests, capture calls with a fake
-run or use the W&B SDK in disabled or offline mode.
+The unit, slow and Torch jobs run W&B offline. Prefer the checked-in tokenizer
+or generate a small checkpoint or dataset locally. For tracker tests, capture
+calls with a fake run or use the W&B SDK in disabled or offline mode.
 
 The repository defaults exclude `slow`, `integration`, `data_integration`,
 `cluster`, `requires_cluster`, `docker`, and `manual` tests. Do not pass a
@@ -71,9 +69,10 @@ Root `pyproject.toml` and `uv.lock` changes run the broad CPU matrix. Use
 
 Tests selected by GitHub Actions must run on a GitHub-hosted runner with public inputs. Prefer
 checked-in or generated fixtures. Any downloaded test data must be available
-anonymously from Hugging Face or GitHub. In the Marin integration job, pin
-public Hub inputs to a full commit SHA. The job disables implicit Hub
-authentication and runs without an HF token. Exercise services through a local
+anonymously from Hugging Face or GitHub. Pin public Hub inputs to a full
+commit SHA. The unit, SkyRL CPU nightly and Marin integration workflows disable
+implicit Hub authentication. The Iris fixture pipeline runs with the Hub offline
+from worker startup through pytest. Exercise services through a local
 server or a fake at the network boundary. Keep GPU and TPU tests that use
 local or public inputs. Have pytest skip them when the required backend,
 device model, or device count is unavailable. Run CPU reference cases wherever

@@ -16,7 +16,8 @@ permissions:
   contents: read
 
 env:
-  HF_HUB_OFFLINE: "1"
+  HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+  HF_TOKEN_PATH: /dev/null
   WANDB_MODE: offline
   WANDB_ERROR_REPORTING: "false"
 

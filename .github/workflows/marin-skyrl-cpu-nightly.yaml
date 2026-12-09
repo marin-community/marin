@@ -30,7 +30,8 @@ jobs:
         run: uv sync --frozen --group dev --extra cpu --extra telemetry
       - name: Check learning, reversed rewards and async checkpoint resume
         env:
-          HF_HUB_OFFLINE: "1"
+          HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+          HF_TOKEN_PATH: /dev/null
           WANDB_MODE: disabled
           WANDB_ERROR_REPORTING: "false"
           PYTHONPATH: ${{ github.workspace }}/vendor/skyrl/skyrl-train:${{ github.workspace }}/vendor/skyrl/skyrl-gym
