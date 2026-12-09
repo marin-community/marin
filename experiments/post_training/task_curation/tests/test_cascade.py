@@ -7,6 +7,7 @@ import pytest
 from taskcompendium.models import StatedFormat, format_conversation
 from taskcompendium.pipeline.models import ImportRejection
 from taskcompendium.runtime.resources import resource_bytes
+from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.post_training.task_curation.datasets.cascade.tasks import sources
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
@@ -28,10 +29,13 @@ def test_cascade_mcqa_keeps_the_released_conversation_and_private_regex_contract
     payload = json.loads(resource_bytes(contract))
     assert payload["expected_answer"] == "A"
     assert payload["template_metadata"]["output_regex"] == r"Final: ([AB])"
+    # The script reads the reply at the path the package records, and ships its agent names.
+    assert payload["answer_path"] == DEFAULT_OUTPUT
+    assert {"grade.py", "agents.py"} <= {resource.path for resource in task.resources.verifier}
 
 
 def test_cascade_mopd_declares_the_stated_format_each_row_owns():
-    """MOPD rows state boxed, JSON-schema, or option-letter demands; nothing is appended (marin#12714)."""
+    """Each MOPD row states its boxed, JSON-schema, or option-letter demand; nothing is appended."""
     row = {
         "agent_ref": {"name": "mcqa_simple_agent"},
         "responses_create_params": {"input": [{"role": "user", "content": "Choose A or B."}], "tools": []},

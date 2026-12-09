@@ -219,8 +219,9 @@ def blend_task(
     """A conversation task that ``package`` grades in its own machine.
 
     The request's tools stay advertised as final actions; the agent never executes them.
-    ``changes`` are edits made to the row before decoding. ``answer_format`` overrides the
-    default plain-text format for rows whose own contract demands another format.
+    ``changes`` are edits made to the row before decoding. ``answer_format`` replaces the
+    default plain-text format for text answers; a native-action task always declares
+    ``FinalAction`` so its reply stays the action itself.
     """
     if answer_type == AnswerType.NATIVE_ACTION:
         answer_format = FinalAction()

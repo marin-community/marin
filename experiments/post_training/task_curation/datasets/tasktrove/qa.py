@@ -142,7 +142,7 @@ def convert_openqa(row: RawRow, context: ConversionContext) -> TaskSpec | Normal
     subject = "knowledge" if isinstance(data.get("expected_answers"), list) else "science"
     # The source rows state their own answer contract in many one-off phrasings (boxed,
     # letter markers, XML tags); the semantic judge reads the whole reply, so the row's
-    # own text owns the format and no instruction is appended beside it (marin#12707).
+    # own text owns the format and no instruction is appended beside it.
     task = task.model_copy(
         update={
             "answer_format": StatedFormat(),
@@ -296,8 +296,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     convert=TaskTroveConverter(config, convert_openqa),
                     # The rows state their own answer contract (boxed, letter markers, XML
                     # tags in one-off phrasings); StatedFormat appends no instruction beside
-                    # it. The delivery table still moves file delivery into the reply
-                    # (marin#12713).
+                    # it. The delivery table still moves file delivery into the reply.
                     version="7",
                     intended_use=IntendedUse.TRAIN,
                     rubric=OPENQA_RUBRIC,

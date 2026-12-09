@@ -448,7 +448,7 @@ def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTas
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
     # The source system prompt demands \boxed{...}; Boxed appends an instruction that agrees and
-    # unwraps boxed replies, so the judge always receives clean text.
+    # unwraps a boxed reply, leaving an unboxed reply as the whole message the judge reads.
     normalized = blend_task(row, request, package, answer_format=Boxed())
     task = normalized.task.model_copy(update={"tags": ("judge", "abstention")})
     return NormalizedTask(task, normalized.changes)
@@ -984,7 +984,7 @@ def convert_math(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
     if request.tools:
         return _agent_task(row, request, _agent_provider(request), package, changes, answer_format=Boxed())
     # The verifyit math comparator reads the last boxed expression, else the final line; a boxed
-    # declaration makes the appended instruction agree with that contract (marin#12717).
+    # declaration makes the appended instruction agree with that contract.
     return blend_task(row, request, package, changes=changes, answer_format=Boxed())
 
 

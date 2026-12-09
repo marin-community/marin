@@ -879,6 +879,11 @@ def _text_answer(response: ConversationEvent) -> str:
     return response.content
 
 
+def _whole_message_submission(attempt: GradingAttempt) -> TextSubmission:
+    """The final assistant message as the submission ``PlainText`` and ``StatedFormat`` share."""
+    return TextSubmission(_text_answer(attempt.conversation.events[-1]))
+
+
 class BaseAnswerFormat(BaseModel, ABC):
     """How the final answer is requested from the model and extracted from its conversation."""
 
@@ -903,7 +908,7 @@ class PlainText(BaseAnswerFormat):
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
-        return TextSubmission(_text_answer(attempt.conversation.events[-1]))
+        return _whole_message_submission(attempt)
 
 
 class Boxed(BaseAnswerFormat):
@@ -930,7 +935,7 @@ class StatedFormat(BaseAnswerFormat):
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
-        return TextSubmission(_text_answer(attempt.conversation.events[-1]))
+        return _whole_message_submission(attempt)
 
 
 ANSWER_CALL_NAME = "submit_answer"

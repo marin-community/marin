@@ -322,7 +322,7 @@ async def test_exact_chat_preserves_source_conversation_without_appending_submis
 
 
 async def test_a_stated_format_task_sends_only_the_source_turn():
-    """Tasks whose rows state their own answer format keep that text as the whole prompt (marin#12707)."""
+    """Tasks whose rows state their own answer format keep that text as the whole prompt."""
     server = ChatServer([completion({"content": "Answer is [C]"})])
     task = arithmetic_task(
         context=ConversationInput(

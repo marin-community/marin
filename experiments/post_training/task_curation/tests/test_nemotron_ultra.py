@@ -478,7 +478,7 @@ def test_math_grader_compares_the_answer_symbolically_with_the_expected_answer(s
     ],
 )
 def test_math_declares_the_boxed_format_the_comparator_grades(staged, path, reply):
-    """The appended instruction must ask for \boxed{}, which the math comparator reads (marin#12717)."""
+    """The appended instruction must ask for \boxed{}, which the math comparator reads."""
     task = task_for(path, staged)
     assert task.answer_format == Boxed()
     assert task.answer_type == AnswerType.TEXT
@@ -486,22 +486,26 @@ def test_math_declares_the_boxed_format_the_comparator_grades(staged, path, repl
     assert text_grade(task, reply) == (Outcome.GRADED, 1.0)
 
 
-def test_math_cot_appends_the_instruction_the_comparator_grades(staged):
-    """The only appended turn on the no-tool path asks for the boxed answer (marin#12717)."""
+def test_math_cot_appends_the_boxed_instruction_the_comparator_grades(staged):
+    """The only appended turn on the no-tool path asks for the boxed answer the comparator reads."""
     task = task_for("ultra_sft_step3200_math_cot", staged)
     request = chat_request(task)
     instructions = [m["content"] for m in request["messages"] if m["role"] == "user"]
-    assert instructions[-1] == "Put your final answer within \\boxed{}."
+    source_turns = [
+        event.content for event in task.context.events if isinstance(event, TextMessage) and event.role == "user"
+    ]
+    assert instructions[:-1] == source_turns
+    assert "boxed" in instructions[-1]
 
 
 def test_abstention_declares_the_boxed_format_the_source_prompt_demands(staged):
-    """The source system prompt demands \boxed{...}; Boxed agrees and unwraps boxed replies (marin#12712)."""
+    """The source system prompt demands \boxed{...}; Boxed agrees and unwraps boxed replies."""
     task = task_for("ultra_sft_step3200_abstention", staged)
     assert task.answer_format == Boxed()
 
 
 def test_stem_mcqa_declares_the_stated_format_each_row_names(staged):
-    """Every row states its own answer format, so no instruction is appended beside it (marin#12721)."""
+    """Every row states its own answer format, so no instruction is appended beside it."""
     task = task_for("ultra_sft_step3200_stem_mcqa", staged)
     assert task.answer_format == StatedFormat()
 
@@ -523,7 +527,7 @@ def test_abstention_idk_gets_source_partial_credit_after_reasoning_is_removed(st
 
 
 def test_abstention_boxed_extraction_unwraps_the_idk_the_gate_matches(staged):
-    """Boxed unwraps the reply the source prompt demands, so both gate forms match (marin#12712)."""
+    """Boxed unwraps the reply the source prompt demands, so both gate forms match."""
     task = task_for("ultra_sft_step3200_abstention", staged)
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)

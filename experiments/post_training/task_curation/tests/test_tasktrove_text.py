@@ -475,7 +475,7 @@ def test_openqa_rejects_unusable_references(answers, reason):
 
 
 def test_openqa_drops_the_boxed_demand_so_the_judge_sees_plain_prose():
-    """The source's boxed-answer lines are removed; plain text is the only format rule (marin#12713)."""
+    """The source's boxed-answer lines are removed; plain text is the only format rule."""
     question = "Which planet is known as the red planet?"
     instruction = (
         "You are answering an open-ended question. Return your concise final answer in the assistant response."
@@ -501,7 +501,7 @@ def test_openqa_drops_the_boxed_demand_so_the_judge_sees_plain_prose():
 
 
 def test_openqa_declares_the_stated_format_when_the_row_keeps_its_own_contract():
-    """A row that states boxed, letter-marker, or tag demands keeps its text and declares it (marin#12707).
+    """A row that states boxed, letter-marker, or tag demands keeps its text and declares it.
 
     The science rows restate their answer contract in one-off phrasings no phrase table can
     cover, so conversion must not append a plain-text instruction beside the row's own rule.

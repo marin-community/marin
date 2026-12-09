@@ -7,7 +7,7 @@ import json
 
 from verifyit.grade import negative_candidate, positive_candidate
 from verifyit.modes.extract import extract_boxed
-from verifyit.spec import ExactSpec, JsonSchemaSpec, McqSpec, NumericSpec, PredictedActionSpec
+from verifyit.spec import ExactSpec, JsonSchemaSpec, McqSpec, NumericSpec, PredictedActionSpec, Spec
 
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
@@ -19,6 +19,7 @@ from taskcompendium.models import (
     ConversationToolCall,
     ConversationTrace,
     EnvironmentRequirements,
+    Grader,
     GradingAttempt,
     JsonAnswer,
     NoGrader,
@@ -88,52 +89,76 @@ def grader_readiness(checks: list[CheckResult]) -> GraderReadiness:
 def verify_task(task: TaskSpec) -> list[CheckResult]:
     """Check the answer grader and record unsupported runtime requirements."""
     grader = task.grader
-    contract = [answer_contract_check(task)] if task.answer_type in CONVERSATION_ANSWERS else []
     if isinstance(grader, NoGrader):
         return [CheckResult(check="source_evaluator", status=CheckStatus.UNSUPPORTED, detail=grader.reason)]
-    if not isinstance(grader, VerifyitGrader) or grader.placement is not None:
-        return [
-            *contract,
-            CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="A grading machine is required"),
-        ]
+    contract = [answer_contract_check(task)] if task.answer_type in CONVERSATION_ANSWERS else []
+    unavailable = _grading_machine_requirement(grader)
+    if unavailable is not None:
+        return [*contract, unavailable]
     try:
         verifier = verifyit_spec(grader)
     except ValueError as error:
         return [*contract, CheckResult(check="verifier_contract", status=CheckStatus.FAIL, detail=str(error))]
+    unavailable = _isolated_runtime_requirement(task)
+    if unavailable is not None:
+        return [*contract, unavailable]
+    return [*contract, *_verifier_checks(task, verifier)]
 
+
+def _grading_machine_requirement(grader: Grader) -> CheckResult | None:
+    """The runtime check for a grader that needs its own machine."""
+    if not isinstance(grader, VerifyitGrader) or grader.placement is not None:
+        return CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="A grading machine is required")
+    return None
+
+
+def _isolated_runtime_requirement(task: TaskSpec) -> CheckResult | None:
+    """The runtime check for a task that declares its own environment."""
     if task.environment_requirements != EnvironmentRequirements():
-        return [
-            *contract,
-            CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="An isolated runtime is required"),
-        ]
+        return CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="An isolated runtime is required")
+    return None
 
+
+def _verifier_checks(task: TaskSpec, verifier: Spec) -> list[CheckResult]:
+    """Run the controls the verifier's own mode supports."""
     if isinstance(verifier, PredictedActionSpec):
-        return [*contract, *_action_checks(task, verifier)]
+        return _action_checks(task, verifier)
     if isinstance(verifier, JsonSchemaSpec):
         return [
-            *contract,
             *answer_checks(task, (("empty", "", 0.0), ("malformed", MALFORMED_JSON, 0.0))),
             CheckResult(check="reference", status=CheckStatus.SKIPPED, detail="No schema-valid reference supplied"),
         ]
+    controls = _verifier_controls(verifier)
+    grader = task.grader
+    assert isinstance(grader, VerifyitGrader)
+    if controls is None:
+        return [CheckResult(check="grader_controls", status=CheckStatus.UNSUPPORTED, detail=grader.mode)]
+    return answer_checks(task, controls)
+
+
+def _verifier_controls(verifier: Spec) -> tuple[tuple[str, str, float], ...] | None:
+    """The empty, reference, and perturbed answers for a reference-comparison mode."""
     if isinstance(verifier, NumericSpec):
         perturbed = negative_candidate(verifier)
         assert perturbed is not None
-        negative = extract_boxed(perturbed) or perturbed
-        positive = verifier.expected
-    elif isinstance(verifier, McqSpec):
+        return (
+            ("empty", "", 0.0),
+            ("reference", verifier.expected, 1.0),
+            ("perturbed", extract_boxed(perturbed) or perturbed, 0.0),
+        )
+    if isinstance(verifier, McqSpec):
         positive = verifier.expected
         negative = "B" if positive != "B" else "A"
-    elif isinstance(verifier, ExactSpec):
+        return (("empty", "", 0.0), ("reference", positive, 1.0), ("perturbed", negative, 0.0))
+    if isinstance(verifier, ExactSpec):
         positive = positive_candidate(verifier)
         assert positive is not None
-        negative = f"{positive}\n__incorrect_answer__"
-    else:
-        return [*contract, CheckResult(check="grader_controls", status=CheckStatus.UNSUPPORTED, detail=grader.mode)]
-
-    return [
-        *contract,
-        *answer_checks(task, (("empty", "", 0.0), ("reference", positive, 1.0), ("perturbed", negative, 0.0))),
-    ]
+        return (
+            ("empty", "", 0.0),
+            ("reference", positive, 1.0),
+            ("perturbed", f"{positive}\n__incorrect_answer__", 0.0),
+        )
+    return None
 
 
 def answer_event(task: TaskSpec, answer: str) -> TextMessage | AssistantToolCalls:

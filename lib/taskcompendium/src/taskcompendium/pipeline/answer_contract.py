@@ -7,8 +7,8 @@ A task whose conversation demands ``\\boxed{}``, a JSON object, a decorated opti
 marker, a fenced code block, or a list states its own answer contract. Declaring ``PlainText``
 for such a task makes the runtime append "Give your answer as plain text." beside the source's
 own requirement, so the model receives two contradictory instructions while the grader reads
-only one format (marin#12707). ``StatedFormat`` declares that the source's own text owns the
-contract; a concrete ``Boxed`` or JSON declaration must agree with the same demand.
+only one format. ``StatedFormat`` declares that the source's own text owns the contract; a
+concrete ``Boxed`` or JSON declaration must agree with the same demand.
 """
 
 import re
@@ -23,6 +23,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.models import CheckResult, CheckStatus
+from taskcompendium.submission import visible_format
 
 CHECK_NAME = "answer_contract"
 
@@ -37,15 +38,15 @@ _JSON_DEMAND = re.compile(
     re.IGNORECASE,
 )
 _LETTER_MARKER_DEMAND = re.compile(
-    r"(?i:answer)\s*:\s*(?:\\boxed\{)?\s*[A-Z](?:\s*/\s*[A-Z])*\s*\}?"
-    r"|(?i:answer)\s*:\s*[`*_\\<{(\[]?\s*[A-Z]\s*[`*_\\>})\]]?"
-    r"|(?i:answer) is \[?\s*[A-Z]\s*\]?"
-    r"|(?i:answer) choice\s*:?\s*\{?\s*[A-Z]\s*\}?"
-    r"|(?i:correct|chosen|selected)\s+(?i:option|answer)\s*(?::|=|->)\s*[<\[{(]?\s*[A-Z]\s*[>\]})]?"
-    r"|(?i:option) selected\s*:\s*[A-Z]"
-    r"|<(?i:Answer):\s*[A-Z]\s*>"
-    r"|<<\s*[A-Z]\s*>>"
-    r"|\[\[\s*[A-Z](?:\s*,\s*[A-Z])*\s*\]\]"
+    r"(?i:answer)\s*:\s*(?:\\boxed\{)?\s*[A-Z](?![A-Za-z])(?:\s*/\s*[A-Z](?![A-Za-z]))*\s*\}?"
+    r"|(?i:answer)\s*:\s*[`*_\\<{(\[]?\s*[A-Z](?![A-Za-z])\s*[`*_\\>})\]]?"
+    r"|(?i:answer) is \[?\s*[A-Z](?![A-Za-z])\s*\]?"
+    r"|(?i:answer) choice\s*:?\s*\{?\s*[A-Z](?![A-Za-z])\s*\}?"
+    r"|(?i:correct|chosen|selected)\s+(?i:option|answer)\s*(?::|=|->)\s*[<\[{(]?\s*[A-Z](?![A-Za-z])\s*[>\]})]?"
+    r"|(?i:option) selected\s*:\s*[A-Z](?![A-Za-z])"
+    r"|<(?i:Answer):\s*[A-Z](?![A-Za-z])\s*>"
+    r"|<<\s*[A-Z](?![A-Za-z])\s*>>"
+    r"|\[\[\s*[A-Z](?![A-Za-z])(?:\s*,\s*[A-Z](?![A-Za-z]))*\s*\]\]"
     r"|(?i:option|answer) identifier"
     r"|single angle brackets:?\s*<X>"
     r"|put your final answer.*inside .*angle brackets"
@@ -53,7 +54,8 @@ _LETTER_MARKER_DEMAND = re.compile(
 )
 """A demand for an option letter, not a word after "answer". The letter tokens stay
 case-sensitive: an ``IGNORECASE`` whole-pattern flag would let ``[A-Z]`` match any letter,
-so "The answer is a positive integer." reads as a letter demand and rejects a good row."""
+so "The answer is a positive integer." reads as a letter demand and rejects a good row. Each
+letter token also stops before another letter, so "the answer is True" names no option."""
 _FENCED_CODE_DEMAND = re.compile(
     r"wrap (?:the|your|it in a|code|solution|program)[^.\n]{0,32}(?:```|fenced|code block)"
     r"|(?:return|submit|provide|place|put).{0,24}(?:final answer|answer|solution|code|program).{0,40}"
@@ -108,23 +110,26 @@ _AGREEING_FORMATS: dict[type, tuple[str, ...]] = {
 def answer_contract_check(task: TaskSpec) -> CheckResult:
     """Require the declared answer format to agree with the format the task text demands.
 
-    ``StatedFormat`` passes by construction: it appends no instruction and the source's own
-    text owns the contract. A ``PlainText`` carrying an ``instruction`` passes the same way:
-    the converter wrote that instruction to agree with the source text. A concrete format
-    passes when the text demands that family or demands nothing. ``PlainText`` without an
-    instruction fails when the text names another family, because the runtime would append
-    "Give your answer as plain text." beside the source's requirement.
+    The check reads the format the runtime presents, so an ejection-wrapped submission counts
+    as the format it shows. ``StatedFormat`` passes by construction: it appends no instruction
+    and the source's own text owns the contract. A ``PlainText`` carrying an ``instruction``
+    passes the same way: the converter wrote that instruction to agree with the source text. A
+    concrete format passes when the text demands that family, even beside other families, or
+    demands nothing. ``PlainText`` without an instruction fails when the text names another
+    family, because the runtime would append "Give your answer as plain text." beside the
+    source's requirement.
     """
-    if isinstance(task.answer_format, StatedFormat):
+    answer_format = visible_format(task.answer_format)
+    if isinstance(answer_format, StatedFormat):
         return CheckResult(check=CHECK_NAME, status=CheckStatus.PASS, detail="The source text owns the answer contract")
-    if isinstance(task.answer_format, PlainText) and task.answer_format.instruction is not None:
+    if isinstance(answer_format, PlainText) and answer_format.instruction is not None:
         return CheckResult(
             check=CHECK_NAME, status=CheckStatus.PASS, detail="The converter's instruction owns the answer contract"
         )
     demands = demanded_formats(task)
     if not demands:
         return CheckResult(check=CHECK_NAME, status=CheckStatus.PASS, detail="No format demand in the task text")
-    accepted = _AGREEING_FORMATS.get(type(task.answer_format), ())
+    accepted = _AGREEING_FORMATS.get(type(answer_format), ())
     if any(demand in accepted for demand in demands):
         return CheckResult(
             check=CHECK_NAME,
@@ -136,7 +141,7 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
         status=CheckStatus.FAIL,
         detail=(
             f"The task text demands {', '.join(demands)} while the declared "
-            f"{task.answer_format.kind} answer format appends a conflicting instruction; "
+            f"{answer_format.kind} answer format appends a conflicting instruction; "
             "declare StatedFormat when the source text owns the answer contract"
         ),
     )
