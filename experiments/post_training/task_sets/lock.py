@@ -107,12 +107,12 @@ def lock_problems(directory: Path) -> list[str]:
             if definition.digest != lock.definition_sha256:
                 problems.append(f"{name} definition hash differs from the lock")
             recipe = definition.recipe
-            if isinstance(recipe, HarborCohort) and lock.build is not None:
-                problems.append(f"{name} cohort lock contains a selection build")
-            elif not isinstance(recipe, HarborCohort) and not isinstance(
-                lock.build.rows if lock.build else None,
-                EvalLiteRows if isinstance(recipe, EvalLiteRecipe) else BuildRows,
-            ):
+            if isinstance(recipe, HarborCohort):
+                if lock.build is not None:
+                    problems.append(f"{name} cohort lock contains a selection build")
+            elif lock.build is None:
+                problems.append(f"{name} lock has no build")
+            elif not isinstance(lock.build.rows, EvalLiteRows if isinstance(recipe, EvalLiteRecipe) else BuildRows):
                 problems.append(f"{name} lock has incorrect row counts for its kind")
             for evaluation, version in (lock.build.held_out if lock.build else {}).items():
                 if read_lock(evaluation, directory=directory).version != version:
@@ -159,7 +159,7 @@ def _held_out_versions(directory: Path, names: tuple[str, ...]) -> dict[str, str
             raise ValueError(f"held-out set {name} has no lock") from error
         if lock.is_cohort:
             raise ValueError(f"held-out set {name} has kind harbor_cohort. Expected an evaluation set")
-        if lock.build is not None:
+        if lock.build is not None and isinstance(lock.build.rows, BuildRows):
             raise ValueError(f"held-out set {name} is a training selection. Expected an evaluation set")
         versions[name] = lock.version
     return versions

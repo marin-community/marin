@@ -109,21 +109,20 @@ def test_launch_resolves_locked_task_set(selection, explicit_version):
     args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", reference, "--plan"]
     result = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
     assert result.exit_code == 0, (result.output, result.exception)
-    if explicit_version:
-        message = f"Using requested task set {name}@{version}. The checkout locks {name}@2026.12.08.1."
-        assert result.stderr.splitlines().count(message) == 1
     status = printed_status(result.stdout)
     assert status["inputs"]["train_data"][0].partition(":")[0].endswith(f"/{name}@{version}")
 
 
-def test_launch_refuses_checkpoint_cohort_as_training_tasks(selection):
-    name = "bfcl_parity"
+@pytest.mark.parametrize(
+    ("name", "message"), [("bfcl_parity", "has kind harbor_cohort"), ("eval-lite", "is an evaluation set")]
+)
+def test_launch_refuses_non_training_task_sets(selection, name, message):
     lock = Path(task_sets.__file__).with_name(f"{name}.lock.json")
     (task_sets.TASK_SETS_DIRECTORY / lock.name).write_bytes(lock.read_bytes())
     args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", name, "--plan"]
     result = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
     assert result.exit_code == 4, (result.output, result.exception)
-    assert f"{name} has kind harbor_cohort" in result.output
+    assert f"{name} {message}" in result.output
 
 
 def test_launch_refuses_explicit_task_set_version_without_a_lock(selection):

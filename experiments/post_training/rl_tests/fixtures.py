@@ -339,7 +339,9 @@ def selection(tmp_path, monkeypatch):
     for binding in training:
         write_json(Path(recipe.selection_artifact(binding).path()) / "summary.json", summary)
     locks = tmp_path / "task-sets"
-    shutil.copytree(task_sets.TASK_SETS_DIRECTORY, locks, dirs_exist_ok=True)
+    shutil.copytree(
+        task_sets.TASK_SETS_DIRECTORY, locks, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.py", "__pycache__")
+    )
     name, version = SELECTION_IDENTITY.split("@")
     write_json(locks / f"{name}.lock.json", {"version": version})
     monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", locks)

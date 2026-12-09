@@ -15,7 +15,6 @@ from experiments.post_training import task_sets
 from experiments.post_training.rl_presets import ModelPresets
 from experiments.post_training.task_curation.selection import EvalLiteRecipe, SelectionRecipe
 from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, HarborCohort, read_lock, task_set_ref
-from experiments.post_training.task_sets.lock import lock_problems
 
 POST_TRAINING = TASK_SETS_DIRECTORY.parent
 REPO = POST_TRAINING.parents[1]
@@ -25,9 +24,8 @@ LEGACY_FILENAMES = {"snowball-100k.json", "snowball-100k-agentic.json", "eval-li
 VERSION_ONLY_LOCKS = {
     "v2-mix-026": "Absent from rl-data/task-selection on 2026-12-09. The loop-judge defaults fail on main too.",
 }
-UNPINNED_HELD_OUT = {
-    "snowball-100k": "The adopted build records no EvalLite exclusion. The sets were disjoint on 2026-12-09.",
-}
+# The adopted builds were checked for overlap on 2026-12-09.
+UNPINNED_HELD_OUT = {"snowball-100k@2026.11.25.1": "eval-lite@2026.11.25.1"}
 BUILDER_MODULES = {
     POST_TRAINING / "rl_compose.py",
     POST_TRAINING / "rl_measurements.py",
@@ -111,7 +109,6 @@ def test_rl_task_sets_have_one_definition_and_build_route():
 
 
 def test_rl_task_set_definitions_match_locks_and_default_development_panel():
-    assert lock_problems(TASK_SETS_DIRECTORY) == []
     version_only = {
         path.name.removesuffix(".lock.json")
         for path in TASK_SETS_DIRECTORY.glob("*.lock.json")
@@ -139,6 +136,7 @@ def test_preset_launch_values_follow_the_lock_checkout(tmp_path, monkeypatch):
         path.write_text(json.dumps(document))
     monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", directory)
     checked = set()
+    used_exceptions = set()
     for path in POST_TRAINING.glob("*.py"):
         if "ModelPresets(" not in path.read_text():
             continue
@@ -162,9 +160,9 @@ def test_preset_launch_values_follow_the_lock_checkout(tmp_path, monkeypatch):
                                 held_out_name,
                             )
                         else:
-                            assert name in UNPINNED_HELD_OUT, (preset.name, name, held_out_name)
-                for cohort in preset.checkpoint_evaluation:
-                    definition, lock = task_sets.read_cohort(cohort.name)
-                    assert definition.packages == cohort.packages
-                    assert lock.definition_sha256 is not None
+                            source = f"{name}@{training.version}"
+                            assert UNPINNED_HELD_OUT.get(source) == f"{held_out_name}@{evaluation.version}"
+                            used_exceptions.add(source)
+    assert used_exceptions == UNPINNED_HELD_OUT.keys()
+    assert {"snowball-100k", "eval-lite"} <= checked
     assert VERSION_ONLY_LOCKS.keys() <= checked

@@ -75,7 +75,7 @@ def read_lock(name: str, *, directory: Path | None = None) -> TaskSetLock:
     return TaskSetLock.model_validate_json(path.read_text())
 
 
-def task_set_ref(name: str) -> str:
+def task_set_ref(name: str, *, training: bool = False) -> str:
     """Return the selection reference supplied by a checked-in lock."""
     try:
         lock = read_lock(name)
@@ -83,6 +83,8 @@ def task_set_ref(name: str) -> str:
         raise FileNotFoundError(f"{name} has no lock in experiments/post_training/task_sets") from error
     if lock.is_cohort:
         raise ValueError(f"{name} has kind harbor_cohort. Expected a selection")
+    if training and lock.build is not None and isinstance(lock.build.rows, EvalLiteRows):
+        raise ValueError(f"{name} is an evaluation set. Expected a training selection")
     return f"{name}@{lock.version}"
 
 

@@ -1181,7 +1181,7 @@ def command(
         if tasks_name is not None:
             task_set, separator, _ = tasks_name.partition("@")
             try:
-                locked = task_set_ref(task_set)
+                locked = task_set_ref(task_set, training=True)
             except (FileNotFoundError, ValueError) as error:
                 raise click.BadParameter(f"{tasks_name}: {error}", param_hint="--tasks") from error
             if not separator:

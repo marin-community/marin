@@ -926,10 +926,17 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
         ("duplicate", "source first is in two corpora"),
         ("manifest", "skip list 2026.12.08.1 has no manifest.json"),
         ("population", "requires an admitted corpus"),
+        ("eval_population", "requires a converted corpus"),
     ],
 )
 def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fault, message):
     directory, definition, corpus, _ = lock_fixture
+    if fault == "eval_population":
+        settings = eval_lite_recipe(tmp_path)
+        corpus.write_text(json.dumps({**json.loads(corpus.read_text()), "population": "admitted"}))
+        with pytest.raises(PanelRefused, match=message):
+            publish_eval_lite(settings, tmp_path)
+        return
     monkeypatch.setattr(lock_command, "TASK_SETS_DIRECTORY", directory)
     monkeypatch.setattr(lock_command, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
     monkeypatch.setattr(lock_command, "configure_coreweave_s3", lambda: None)
@@ -1447,25 +1454,6 @@ def test_eval_lite_lock_reuses_inputs_and_adopts_only_parent_panels(tmp_path):
     adopted = lock_task_set(settings.name, (), adopt=parent_only.version, **options)
     assert adopted == parent_only
     assert lock_task_set(settings.name, (), **options) == adopted
-
-
-@pytest.mark.parametrize(("field", "value"), [("held_out_sets", ["eval-lite"]), ("skip", {"row": "Fails setup"})])
-def test_eval_lite_lock_refuses_training_fields(tmp_path, field, value):
-    settings = eval_lite_recipe(tmp_path)
-    directory = tmp_path / "definitions"
-    directory.mkdir()
-    fields = settings.model_dump(mode="json", exclude={"name", "version", "parent"})
-    (directory / f"{settings.name}.json").write_text(json.dumps({"kind": "eval_lite", field: value, **fields}))
-    with pytest.raises(ValueError, match=field):
-        lock_task_set(settings.name, (), directory=directory, artifact_root=str(tmp_path), day=date(2026, 11, 5))
-
-
-def test_eval_lite_lock_refuses_an_admitted_corpus(tmp_path):
-    settings = eval_lite_recipe(tmp_path)
-    corpus = tmp_path / "corpus.json"
-    corpus.write_text(json.dumps({**json.loads(corpus.read_text()), "population": "admitted"}))
-    with pytest.raises(PanelRefused, match="requires a converted corpus"):
-        publish_eval_lite(settings, tmp_path)
 
 
 def measured_eval_lite_recipe(

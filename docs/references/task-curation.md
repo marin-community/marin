@@ -553,12 +553,10 @@ image for its grader.
 [embedding]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/embedding.py
 [environment-guide]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/images/README.md#building
 [environment]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/environment.py
-[experiment-readme]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections
 [harbor]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/harbor_hub.py
 [local-loop]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#local-conversion-loop
 [pipeline-contract]: https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/README.md
 [pipeline]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/pipeline.py
-[recipes]: https://github.com/marin-community/marin/tree/main/experiments/post_training/task_curation/recipes
 [source-identity]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/source_identity.py
 [source]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/source.py
 [sources]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/sources.py
