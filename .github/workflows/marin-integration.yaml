@@ -18,7 +18,8 @@ jobs:
     timeout-minutes: 45
     env:
       # The local Iris workers inherit these settings when the cluster starts.
-      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_TOKEN_PATH: /dev/null
       WANDB_MODE: disabled
       WANDB_ERROR_REPORTING: "false"
     concurrency:

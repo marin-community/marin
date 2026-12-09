@@ -71,7 +71,9 @@ Root `pyproject.toml` and `uv.lock` changes run the broad CPU matrix. Use
 
 Tests selected by GitHub Actions must run on a GitHub-hosted runner with public inputs. Prefer
 checked-in or generated fixtures. Any downloaded test data must be available
-anonymously from Hugging Face or GitHub. Exercise services through a local
+anonymously from Hugging Face or GitHub. In the Marin integration job, pin
+public Hub inputs to a full commit SHA. The job disables implicit Hub
+authentication and runs without an HF token. Exercise services through a local
 server or a fake at the network boundary. Keep GPU and TPU tests that use
 local or public inputs. Have pytest skip them when the required backend,
 device model, or device count is unavailable. Run CPU reference cases wherever
