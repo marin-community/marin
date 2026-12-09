@@ -643,7 +643,7 @@ def test_selection_all_eligible_retains_pool_after_alias_exclusions_and_cross_fa
     assert summary["source_counts"]["fixture:second"]["duplicate"] == 1
 
 
-def test_grader_admission_preserves_published_selection_fingerprints():
+def test_every_recipe_builds_and_the_training_fingerprint_stays_pinned():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
     eval_lite_path = recipes / "eval-lite.json"
