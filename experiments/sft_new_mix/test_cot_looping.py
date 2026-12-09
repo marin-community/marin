@@ -41,6 +41,16 @@ LOOPING = _render(
     ),
     "$\\boxed{42}$",
 )
+# Dense rechecking that reaches the answer only at the end: looping prose, but legitimate for math.
+VERIFYING = _render(
+    STEP * 3
+    + "".join(
+        f"Wait, let me recheck case {index} because the parity split might double count the boundary. "
+        for index in range(8)
+    )
+    + "So the total = 42.",
+    "$\\boxed{42}$",
+)
 CLEAN = _render(STEP * 4 + "Adding the cases, the total = 42.", "$\\boxed{42}$")
 UNSCREENABLE = USER + "<|start_header_id|>assistant<|end_header_id|>\n\nNo reasoning here.<|eot_id|>"
 
@@ -86,7 +96,7 @@ def test_filter_step_identity_depends_on_its_rule(tmp_path, monkeypatch):
 def _write_normalized(directory, rows: list[dict], schema: pa.Schema) -> str:
     main = directory / "outputs" / "main"
     main.mkdir(parents=True)
-    for index, shard in enumerate((rows[:2], rows[2:])):
+    for index, shard in enumerate((rows[:2], rows[2:])):  # two input shards
         pq.write_table(pa.Table.from_pylist(shard, schema=schema), main / f"part-{index:05d}-of-00002.parquet")
     write_artifact(
         NormalizedData(main_output_dir=str(main), dup_output_dir=str(directory / "outputs" / "dups"), counters={}),
@@ -99,7 +109,7 @@ def _write_normalized(directory, rows: list[dict], schema: pa.Schema) -> str:
     ("rule", "kept"),
     [
         (CotLoopingRule.PROSE, ["clean", "unscreenable"]),
-        (CotLoopingRule.PROSE_AND_ANSWER_RESTATED, ["clean", "unscreenable"]),
+        (CotLoopingRule.PROSE_AND_ANSWER_RESTATED, ["clean", "unscreenable", "verifying"]),
     ],
 )
 def test_drop_step_removes_looping_rows_and_preserves_schema(tmp_path, rule, kept):
@@ -107,6 +117,7 @@ def test_drop_step_removes_looping_rows_and_preserves_schema(tmp_path, rule, kep
     rows = [
         {"id": "looping", "text": LOOPING},
         {"id": "clean", "text": CLEAN},
+        {"id": "verifying", "text": VERIFYING},
         {"id": "unscreenable", "text": UNSCREENABLE},
     ]
     normalized_path = _write_normalized(tmp_path / "normalized", rows, schema)
@@ -121,6 +132,6 @@ def test_drop_step_removes_looping_rows_and_preserves_schema(tmp_path, rule, kep
     assert len(list((tmp_path / "filtered" / "outputs" / "main").glob("*.parquet"))) == 2
     assert result.main_output_dir == f"{output_path}/outputs/main"
     assert result.dup_output_dir == read_artifact(normalized_path, NormalizedData).dup_output_dir
-    assert result.counters["cot_looping/dropped"] == 1
-    assert result.counters["cot_looping/kept"] == 2
+    assert result.counters["cot_looping/dropped"] == len(rows) - len(kept)
+    assert result.counters["cot_looping/kept"] == len(kept)
     assert result.counters["cot_looping/skipped/missing_open_thought"] == 1
