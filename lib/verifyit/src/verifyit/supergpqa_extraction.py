@@ -53,8 +53,6 @@ def _expire(_signum, _frame):
 
 def _timed_search(pattern: str, text: str, flags: int) -> re.Match[str] | None:
     """Search under a ``SUPERGPQA_SEARCH_TIMEOUT`` alarm, then restore the caller's handler and remaining timer."""
-    if threading.current_thread() is not threading.main_thread():
-        raise GradingInfraError("SuperGPQA reference extraction needs the main thread for its regex timeout")
     previous_handler = signal.signal(signal.SIGALRM, _expire)
     previous_delay, previous_interval = signal.setitimer(signal.ITIMER_REAL, SUPERGPQA_SEARCH_TIMEOUT)
     start = time.monotonic()
