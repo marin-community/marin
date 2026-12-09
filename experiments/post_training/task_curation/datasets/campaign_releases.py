@@ -37,14 +37,7 @@ from marin.execution.lazy import ArtifactStep
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
-from experiments.post_training.task_curation.prebuilt import (
-    PinnedCohort,
-    PrebuiltCohort,
-    PrebuiltObjectCohort,
-    import_atlas_prebuilt,
-    import_canonical_prebuilt,
-    import_prebuilt,
-)
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -148,23 +141,13 @@ def _canonical_cohort(
     return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
 
 
-def _atlas_cohort(
-    config: PrebuiltObjectCohort,
-    info: SourceInfo,
-    *,
-    lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltObjectCohort]:
-    """A cohort published as Atlas v2 qc-drop rows rather than canonical task specs."""
-    return _cohort(import_atlas_prebuilt, config, info, lock_grader=lock_grader)
-
-
 def _cohort(
-    pipeline: Callable[[RlDataSource[PinnedCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
-    config: PinnedCohort,
+    pipeline: Callable[[RlDataSource[PrebuiltCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
+    config: PrebuiltCohort,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PinnedCohort]:
+) -> RlDataSource[PrebuiltCohort]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
     rows = config.expected_rows
     if lock_grader is not None:
@@ -1267,16 +1250,12 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
-        _atlas_cohort(
-            config=PrebuiltObjectCohort(
+        _canonical_cohort(
+            config=PrebuiltCohort(
                 name="tasktrove-laion__nemotron-gym-math-advanced-calculations-v4",
                 version="2026.12.07.1",
-                url=(
-                    "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
-                    "tasktrove-laion__nemotron-gym-math-advanced-calculations-v4/"
-                    "ba0f4815-b86e-4b89-8a50-846b5d3a2232/tasks.parquet"
-                ),
-                sha256="a4b84a0d61c1c449eb192399877769ac7ae4c2dc1103f77f8a3e520656355be0",
+                repo="open-athena/tasktrove-nemotron-math-adv-calc-v4-qc-drop-20261207-v1",
+                revision="50f60372d9a391c07866adbfb28005ec7bee3753",
                 expected_rows=5213,
             ),
             info=SourceInfo(
@@ -1309,7 +1288,8 @@ def sources() -> list[RlDataSource]:
                 ),
                 notes=(
                     "Repaired via Atlas v2 qc-drop across 3 passes: 50 defective tasks dropped from the "
-                    "5,263-task deduped pool, leaving 5,213 tasks. Post-drop 100-task Sample QC improved "
+                    "5,263-task deduped pool, leaving 5,213 tasks published in canonical TaskSpec layout "
+                    "to a private open-athena repository. Post-drop 100-task Sample QC improved "
                     "from 0.160 (Some issues) -> 0.210 -> 0.130 -> 0.080 (Good, 92/100 good, 0 bad)."
                 ),
             ),
