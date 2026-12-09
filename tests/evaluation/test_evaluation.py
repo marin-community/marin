@@ -1174,12 +1174,7 @@ def test_build_evaluation_batch_merges_the_shared_daytona_spec(monkeypatch, tmp_
         "tester",
     )
 
-    assert batch.secret_env == {
-        "DAYTONA_API_KEY": (
-            "env:DAYTONA_EVAL_API_KEY",
-            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest",
-        )
-    }
+    assert batch.secret_env == {"DAYTONA_API_KEY": ("env:DAYTONA_EVAL_API_KEY",)}
     assert all(evaluation.endpoint_route is EndpointRoute.CAPABILITY for evaluation in batch.evaluations)
     assert all(evaluation.identity.eval_ref.harbor.config_digest for evaluation in batch.evaluations)
     assert all(evaluation.identity.eval_ref.harbor.task_limit == 1 for evaluation in batch.evaluations)
@@ -1204,14 +1199,8 @@ def test_build_evaluation_batch_routes_declared_verifier_host_secrets(monkeypatc
     batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
 
     assert batch.secret_env == {
-        "DAYTONA_API_KEY": (
-            "env:DAYTONA_EVAL_API_KEY",
-            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest",
-        ),
-        "TOGETHER_API_KEY": (
-            "env:TOGETHER_API_KEY",
-            "gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest",
-        ),
+        "DAYTONA_API_KEY": ("env:DAYTONA_EVAL_API_KEY",),
+        "TOGETHER_API_KEY": ("env:TOGETHER_API_KEY",),
     }
     assert batch.evaluations[0].secret_env_keys == ("DAYTONA_API_KEY", "TOGETHER_API_KEY")
 

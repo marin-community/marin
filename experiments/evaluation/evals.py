@@ -30,14 +30,8 @@ logger = logging.getLogger(__name__)
 
 _DAYTONA_ENVIRONMENT_TYPE = "daytona"
 # Evals run only in the Daytona eval org; RL and data keys never reach this launcher.
-DAYTONA_EVAL_SECRET: SecretSpec = (
-    f"env:{DAYTONA_EVAL_API_KEY_ENV}",
-    f"gcp-secret://projects/hai-gcp-models/secrets/{DAYTONA_EVAL_API_KEY_ENV}/versions/latest",
-)
-_TOGETHER_API_KEY_SECRET: SecretSpec = (
-    "env:TOGETHER_API_KEY",
-    "gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest",
-)
+DAYTONA_EVAL_SECRET: SecretSpec = (f"env:{DAYTONA_EVAL_API_KEY_ENV}",)
+_TOGETHER_API_KEY_SECRET: SecretSpec = ("env:TOGETHER_API_KEY",)
 _VERIFIER_SECRET_ENV: Mapping[str, SecretSpec] = MappingProxyType({"TOGETHER_API_KEY": _TOGETHER_API_KEY_SECRET})
 # Destinations beyond Iris's base egress allowlist (iris.cluster.egress). The
 # orchestrator job declares them; they take effect on clusters that enforce the

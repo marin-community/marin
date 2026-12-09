@@ -68,7 +68,7 @@ from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_
 from skyrl_gym.task_records import fold_grades, skipped_grade
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import NoGrader, ReasoningMarkupPolicy
-from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.modes.grade_judge import JudgeConnection, JudgeRouting
 
 from skyrl_train.config.utils import generation_context_limit
 from skyrl_train.error_treatment import ErrorTreatment
@@ -392,10 +392,16 @@ def _reject_unconfirmed_cleanup(result: TrainingRollout) -> TrainingRollout:
 class RemoteJudgeSettings:
     base_url: str
     api_key_env: str
+    routing: dict[str, Any] | None = None
 
     def connection(self) -> JudgeConnection:
         """Resolve the judge credential on the rollout worker, outside task data."""
-        return JudgeConnection(self.base_url, os.environ[self.api_key_env])
+        routing = None if self.routing is None else JudgeRouting(
+            model_aliases=dict(self.routing["model_aliases"]),
+            provider_order=tuple(self.routing["provider_order"]),
+            allow_fallbacks=self.routing["allow_fallbacks"],
+        )
+        return JudgeConnection(self.base_url, os.environ[self.api_key_env], routing=routing)
 
 
 def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:

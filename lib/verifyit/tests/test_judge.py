@@ -1526,3 +1526,90 @@ def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fa
         assert detail["judge_response"]["choices"][0]["message"]["refusal"] == "Cannot judge"
     else:
         assert detail["response_message"]["content"]
+
+
+@pytest.mark.parametrize("entrypoint", ["reply", "grading"])
+def test_explicit_gateway_routing_preserves_judge_contract(entrypoint):
+    requests = []
+
+    def respond(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        return httpx.Response(
+            200,
+            json={
+                "id": "gateway-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": payload["model"],
+                "provider": "Together",
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": "SCORE: 1"}, "finish_reason": "stop"}
+                ],
+            },
+        )
+
+    spec = JudgeSpec(
+        rubric="checklist",
+        criteria=("Correct",),
+        model="logical/model",
+        sampling=JudgeSamplingParams(temperature=0.25),
+        max_completion_tokens=8192,
+        reasoning_effort="low",
+    )
+    connection = grade_judge.JudgeConnection(
+        "https://gateway.invalid/v1",
+        "fixture-key",
+        transport=httpx.MockTransport(respond),
+        routing=grade_judge.JudgeRouting({"logical/model": "gateway/model"}, ("together",), False),
+    )
+    if entrypoint == "reply":
+        reply = grade_judge.judge_reply(spec, [{"role": "user", "content": "Judge this trace."}], connection)
+        assert reply.text == "SCORE: 1"
+        assert reply.detail["provider"] == "Together"
+        assert requests[0]["messages"] == [{"role": "user", "content": "Judge this trace."}]
+    else:
+        reward = grade_judge.grade_judge_candidate(spec, "Correct answer", connection=connection)
+        assert reward.reward == 1.0
+    assert len(requests) == 1
+    payload = requests[0]
+    assert payload["model"] == "gateway/model"
+    assert payload["provider"] == {"order": ["together"], "allow_fallbacks": False}
+    assert payload["temperature"] == 0.25
+    assert payload["max_completion_tokens"] == 8192
+    assert payload["reasoning_effort"] == "low"
+    assert spec.model == "logical/model"
+
+
+@pytest.mark.parametrize(
+    "model,provider", [("wrong/model", "Together"), ("gateway/model", "Other"), ("gateway/model", None)]
+)
+def test_pinned_gateway_identity_mismatch_fails_without_fallback(model, provider):
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "gateway-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": model,
+                "provider": provider,
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": "SCORE: 1"}, "finish_reason": "stop"}
+                ],
+            },
+        )
+
+    connection = grade_judge.JudgeConnection(
+        "https://gateway.invalid/v1",
+        "fixture-key",
+        transport=httpx.MockTransport(respond),
+        routing=grade_judge.JudgeRouting({"logical/model": "gateway/model"}, ("together",), False),
+    )
+    spec = JudgeSpec(model="logical/model", rubric="checklist", criteria=("Correct",))
+    with pytest.raises(GradingInfraError, match=r"different|missing"):
+        grade_judge.judge_reply(spec, [{"role": "user", "content": "Judge this trace."}], connection)
+    assert len(requests) == 1

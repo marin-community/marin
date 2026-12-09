@@ -29,6 +29,18 @@ from experiments.post_training.rl_presets import BatchMix, ModelPresets, Preset
 
 SELECTION_NAME = "mochi-combined-105-115@2026.12.09.1"
 
+# Protocol difference from direct Together: the same model is served through
+# OpenRouter with Together as the only permitted provider in both arms.
+OPENROUTER_TOGETHER_JUDGE = {
+    "base_url": "https://openrouter.ai/api/v1",
+    "api_key_env": "OPENROUTER_API_KEY",
+    "routing": {
+        "model_aliases": {"zai-org/GLM-5.3-Flash": "z-ai/glm-5.3-flash"},
+        "provider_order": ["together"],
+        "allow_fallbacks": False,
+    },
+}
+
 # The 12/06 mix decision. A 64-group update cannot express 12.5/15/20 exactly, so
 # the integer allocation is 16/13/10/9/8/8: swe_rebench and polaris/reasoning_gym
 # keep their exact shares, calibforge gains 0.31 pt, Goedel gains 0.63 pt and
@@ -67,6 +79,7 @@ _COMBINED_TREATMENT_RECIPE = replace(
 _COMBINED_MACHINES = RecipePatch(
     environment=sections.Environment(
         task_sessions={
+            "remote_judge": OPENROUTER_TOGETHER_JUDGE,
             "factory_order": ["shellsim", "daytona", "local"],
             "task_spec": {
                 # Unpinned image tasks use the same Daytona profile as rows

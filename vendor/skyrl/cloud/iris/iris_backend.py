@@ -805,6 +805,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
         "GOOGLE_API_KEY",
         "GEMINI_API_KEY",
         "TOGETHER_API_KEY",
+        "OPENROUTER_API_KEY",
     ):
         v = os.environ.get(k)
         if v:
