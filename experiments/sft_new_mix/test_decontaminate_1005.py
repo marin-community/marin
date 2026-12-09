@@ -12,7 +12,7 @@ from levanter.store.cache import TreeCache, consolidate_shard_cache_ledgers, wri
 
 from experiments.grug.moe_hero_ep.launch_hero_sft import SftStore
 from experiments.sft_new_mix import decontaminate_1005
-from experiments.sft_new_mix.decontaminate_1005 import TOKEN_EXEMPLAR, contaminated_stores
+from experiments.sft_new_mix.decontaminate_1005 import TOKEN_EXEMPLAR, store_drop_rows
 
 MAX_LENGTH = 8
 SHARDS = {
@@ -79,6 +79,6 @@ def test_drop_rows_for_a_rebuilt_store_are_refused():
     rebuilt = {"leaf": SftStore("s3://bucket/leaf_bbbb", "tokenizer", MAX_LENGTH, 3)}
     drop_rows = {"leaf": {"part-00000-of-00001": frozenset({0})}}
 
-    assert contaminated_stores(scanned, scanned, drop_rows) == drop_rows
+    assert store_drop_rows(scanned, scanned, drop_rows) == drop_rows
     with pytest.raises(ValueError, match="Scan them again"):
-        contaminated_stores(rebuilt, scanned, drop_rows)
+        store_drop_rows(rebuilt, scanned, drop_rows)

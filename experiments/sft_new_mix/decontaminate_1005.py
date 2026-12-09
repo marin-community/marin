@@ -19,7 +19,6 @@ import json
 import logging
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
-from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -71,7 +70,7 @@ def read_stores(manifest: str) -> tuple[dict, dict[str, SftStore]]:
     return raw, {name: SftStore(**record) for name, record in raw["stores"].items()}
 
 
-def contaminated_stores(
+def store_drop_rows(
     stores: Mapping[str, SftStore], scanned: Mapping[str, SftStore], drop_rows: DropRows
 ) -> dict[str, Mapping[str, frozenset[int]]]:
     """The drop rows of every manifest store that has them; each such store must match the scanned manifest."""
@@ -193,7 +192,7 @@ def decontaminated_manifest(
         **raw,
         "stores": stores,
         "decontamination": {
-            "source_manifest": Path(source_manifest).name,
+            "source_manifest": StoragePath(source_manifest).name,
             "drop_list": drop_list,
             "stores": sorted(replaced),
         },
@@ -235,7 +234,7 @@ def main() -> None:
     raw, stores = read_stores(args.manifest)
     _, scanned = read_stores(args.scanned_manifest)
     drop_rows = read_drop_rows(args.drop_list)
-    contaminated = contaminated_stores(stores, scanned, drop_rows)
+    contaminated = store_drop_rows(stores, scanned, drop_rows)
     print(describe_plan(stores, drop_rows, contaminated), flush=True)
     if args.dry_run:
         return
