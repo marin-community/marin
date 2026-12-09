@@ -51,9 +51,9 @@ from experiments.post_training.pivotrl_regrade.regrade import AWAITS_JUDGE, NEMO
 logger = logging.getLogger(__name__)
 
 JUDGE_MODEL = "qwen3.5-122b-a10b-fp8"
-JUDGE_ACCELERATOR = "GB200x4"
-JUDGE_REPLICAS = 2
-"""The FP8 weights fit two GB200s, so one four-GPU node serves two replicas."""
+JUDGE_ACCELERATOR = "H100x8"
+JUDGE_REPLICAS = 1
+"""The catalog geometry: one replica across the node's eight H100s."""
 JUDGE_SEQUENCES = 256
 JUDGE_MAX_TOKENS = 1024
 JUDGE_REQUEST_TIMEOUT = 1800.0
@@ -234,14 +234,9 @@ async def judge_parts(run: JudgingRun, endpoint: OpenAIEndpoint) -> None:
 
 
 def judge_model_config() -> ModelConfig:
-    """The judge's catalog entry, resized from eight H100s to two replicas on one GB200 node."""
+    """The judge's catalog entry on its eight H100s, batching more sequences than interactive evaluation does."""
     judge = pinned_model(resolve_model_config(JUDGE_MODEL, None))
-    return replace(
-        judge,
-        serve=replace(
-            judge.serve, tensor_parallel_size=2, data_parallel_size=JUDGE_REPLICAS, max_num_seqs=JUDGE_SEQUENCES
-        ),
-    )
+    return replace(judge, serve=replace(judge.serve, max_num_seqs=JUDGE_SEQUENCES))
 
 
 def run_judging(run: JudgingRun) -> None:
