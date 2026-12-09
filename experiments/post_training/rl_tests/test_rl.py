@@ -177,6 +177,25 @@ def test_launch_refuses_stale_named_task_set(selection, tmp_path, monkeypatch):
     assert f"Run `lock {name}`" in refusal.output
 
 
+def test_launch_refuses_stale_preset_task_sets(selection, monkeypatch):
+    args = ["--preset", "speed-short", "--version", recipe.RUN_ARTIFACT_VERSION, "--plan"]
+    planned = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
+    assert planned.exit_code == 0, (planned.output, planned.exception)
+
+    preset = snowball_model.SNOWBALL.by_name["speed-short"]
+    assert preset.held_out_tasks is not None
+    for reference in (preset.tasks, preset.held_out_tasks):
+        name = reference.partition("@")[0]
+        path = task_sets.TASK_SETS_DIRECTORY / f"{name}.json"
+        definition = json.loads(path.read_text())
+        _json(path, {**definition, "seed": definition["seed"] + 1})
+        table = _import_snowball_presets(monkeypatch)
+        refusal = CliRunner().invoke(snowball.command(table, argv=tuple(args)), args)
+        assert refusal.exit_code == 4, (refusal.output, refusal.exception)
+        assert f"Run `lock {name}`" in refusal.output
+        _json(path, definition)
+
+
 def test_snowball_plans_generation_and_training_launches(selection, tmp_path, monkeypatch):
     launch_paths = {}
 

@@ -268,6 +268,12 @@ def build_experiment(
         raise click.BadParameter("--require needs a gated candidate preset")
     for requirement in requirements:
         rl_gate.parse_requirement(requirement)
+    try:
+        for reference in (preset.tasks, preset.held_out_tasks):
+            if reference is not None:
+                check_task_set_definition(reference.partition("@")[0])
+    except (FileNotFoundError, ValueError) as error:
+        raise click.UsageError(str(error)) from error
     default, selection = recipe.task_selections(preset, tasks)
     if is_mutable_version(selection.version):
         raise click.BadParameter("curated task selections must have an immutable version")
