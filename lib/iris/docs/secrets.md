@@ -91,24 +91,13 @@ its own explicit secrets, even with `INHERIT`, and no cluster credentials. See
 
 In a configuration file, `secret:NAME` looks for the named file in the Rigging
 secrets directory, then the local environment. `file:/path` reads a specific
-file. `env:NAME` reads only the local environment. The example below uses
-Google Secret Manager when the named credential is absent.
+file. `env:NAME` reads only the local environment.
 
-```python
-from rigging.secrets import resolve_secret_spec
-
-credential = resolve_secret_spec((
-    "secret:SERVICE_KEY",
-    "gcp-secret://projects/example/secrets/service-key/versions/1",
-)).value
-```
-
-Lists select the first present source. Missing env variables, missing files and
-cloud NOT_FOUND responses advance to the next reference. Denied, unreachable,
-unreadable or malformed sources fail immediately. An empty source is present.
+Lists select the first present source. Missing environment variables and files
+advance to the next reference. Unreadable or malformed sources fail immediately.
+An empty source is present.
 The result's `.source` identifies the selected reference; `.value` contains the
-credential and is excluded from its representation. Cloud sources require
-`marin-rigging[secrets]` and access to the referenced version.
+credential and is excluded from its representation.
 If every reference is absent, resolution raises `SecretResolutionError`.
 
 Kubernetes Secrets and CSI providers can supply files using the same named

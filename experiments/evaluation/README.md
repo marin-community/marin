@@ -268,7 +268,8 @@ source files. Read each command's `--help` before writing to production storage.
 Micro210 uses a [Together serverless judge](judge_config.py) and a
 [content-pinned policy](micro210_policy.py). Scores are not directly comparable
 to the 2026.11.18 MiniMax policy; see [#11818](https://github.com/marin-community/marin/pull/11818)
-for the proposed paired re-score.
+for the proposed paired re-score. To launch a run, save `TOGETHER_API_KEY` in
+the submitter's [job secrets directory](../../docs/tutorials/installation.md#credentials-for-iris-jobs).
 
 To read a past run's policy, pass the `policy_reference` from its
 `canonical-evaluation.json` to `read_micro210_policy` in the policy module.

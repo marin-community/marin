@@ -240,8 +240,6 @@ Harbor's hosted verifier. See [Harbor integration](../harbor-integration.md).
 Curated agent benchmarks and Harbor use the Daytona eval organization's key.
 Save it as `DAYTONA_EVAL_API_KEY` in the submitter's
 [job secrets directory](installation.md#credentials-for-iris-jobs).
-If that named credential is absent locally, the launcher tries its
-[configured Google Secret Manager fallback](https://github.com/marin-community/marin/blob/main/experiments/evaluation/evals.py).
 The evaluation worker receives `DAYTONA_EVAL_API_KEY` as a secret and may reach `app.daytona.io`. When the task machines are on
 Daytona, package tests that grade in a separate verifier machine run on Daytona too, so
 the agent's changes execute only on Daytona. Graders run on the task machines' backend

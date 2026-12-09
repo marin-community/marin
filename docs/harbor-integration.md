@@ -261,10 +261,9 @@ require registry verification.
 
 ## Credentials
 
-Daytona catalog entries use the Daytona eval org: the named `DAYTONA_EVAL_API_KEY` credential on the submitter,
-with the approved Google Secret Manager version as a fallback. The launcher ignores an
-exported `DAYTONA_API_KEY`. The launcher resolves declared secret
-references before submission. The Harbor subprocess receives backend credentials, HF access
+Daytona catalog entries use the eval organization's `DAYTONA_EVAL_API_KEY` from the submitter's
+[job secrets directory](tutorials/installation.md#credentials-for-iris-jobs). The launcher resolves
+declared secret references before submission. The Harbor subprocess receives backend credentials, HF access
 and storage credentials for result uploads.
 
 Harbor is a trusted host process. `uv --isolated` isolates dependencies.

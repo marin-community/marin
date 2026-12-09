@@ -93,6 +93,6 @@ The launcher writes generated effective configs beneath
 `record.json` files contain the effective model and evaluator configuration and repository revision.
 
 Place `HF_TOKEN` and `TOGETHER_API_KEY` in the submitter's [Rigging secrets directory](../../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
-The judges can also use their configured Google Secret Manager source. The Marin hub issues job storage credentials.
+The Marin hub issues job storage credentials.
 For reading campaign outputs locally, use [temporary CoreWeave S3 access](../../../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
 The agentic suites run their task machines on Daytona.

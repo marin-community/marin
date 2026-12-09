@@ -9,7 +9,6 @@ judges:
     judge_endpoint: https://api.together.xyz/v1
     judge_api_key:
     - secret:TOGETHER_API_KEY
-    - gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
 evaluations:
   aime24-smoke:
     benchmark: aime24
@@ -99,7 +98,6 @@ evaluations:
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key:
       - secret:TOGETHER_API_KEY
-      - gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
   physics-verified:
     benchmark: physics-verified
     run:
@@ -111,7 +109,6 @@ evaluations:
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key:
       - secret:TOGETHER_API_KEY
-      - gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
   arc-challenge-10shot:
     benchmark: arc-challenge
     num_fewshot: 10

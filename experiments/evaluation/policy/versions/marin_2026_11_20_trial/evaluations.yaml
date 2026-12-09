@@ -51,8 +51,7 @@ evaluations:
       judge: *together_judge
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key: &together_key
-      - env:TOGETHER_API_KEY
-      - gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
+      - secret:TOGETHER_API_KEY
   financebench:
     benchmark: financebench
     run:

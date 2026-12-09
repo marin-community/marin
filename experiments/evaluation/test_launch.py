@@ -304,7 +304,11 @@ def test_launch_selects_across_documents_and_adds_harbor_configs(
 
 def test_daytona_launch_uses_the_eval_org_key_not_an_exported_daytona_key(tmp_path, monkeypatch, harbor_task_workspace):
     monkeypatch.setenv("DAYTONA_API_KEY", "rl-org-key")
-    monkeypatch.setenv("DAYTONA_EVAL_API_KEY", "eval-org-key")
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
+    monkeypatch.delenv("DAYTONA_EVAL_API_KEY", raising=False)
+    (secrets_dir / "DAYTONA_EVAL_API_KEY").write_text("eval-org-key")
     monkeypatch.setattr(launch_module, "_capability_origin", lambda _cluster: "https://iris.example")
     submitted_secrets = []
 

@@ -13,7 +13,6 @@ EVALUATION_CONFIG="$CANONICAL_CONFIG_ROOT/evaluations.yaml"
 CONFIG_SNAPSHOT_DIR="$MARIN_DIR/experiments/evaluation/campaigns/.launch-snapshots/eval-campaign-09-25-unlabeled"
 STAGING_ROOT="$MARIN_DIR/experiments/evaluation/campaigns/.launch-staging/eval-campaign-09-25-unlabeled"
 EVAL_CAMPAIGN_SECRETS_ENV="${EVAL_CAMPAIGN_SECRETS_ENV:-}"
-TOGETHER_SECRET_PROJECT="${TOGETHER_SECRET_PROJECT:-hai-gcp-models}"
 
 FEDERATED_CLUSTER="${FEDERATED_CLUSTER:-cw-rno2a}"
 PRIORITY="${PRIORITY:-interactive}"
@@ -62,12 +61,7 @@ resolve_together_api_key() {
       printf '%s' "${TOGETHER_API_KEY:-}"
     )
   fi
-  if [ -z "$resolved" ] && command -v gcloud >/dev/null 2>&1; then
-    resolved=$(gcloud secrets versions access latest \
-      --secret=TOGETHER_API_KEY \
-      --project="$TOGETHER_SECRET_PROJECT" 2>/dev/null || true)
-  fi
-  [ -n "$resolved" ] || die "TOGETHER_API_KEY is unavailable"
+  [ -n "$resolved" ] || die "TOGETHER_API_KEY is unavailable; configure its Rigging file or export it before submission"
   export TOGETHER_API_KEY="$resolved"
 }
 

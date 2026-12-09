@@ -19,7 +19,6 @@ evaluations:
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key:
       - secret:TOGETHER_API_KEY
-      - gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
   boolq:
     benchmark: boolq
   piqa:
@@ -53,7 +52,6 @@ evaluations:
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key:
       - secret:TOGETHER_API_KEY
-      - gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
   mrcr-32k:
     benchmark: mrcr
     protocol: 32k

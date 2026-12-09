@@ -18,15 +18,9 @@ build mode for Daytona.
 A `DaytonaValidationError` about declarative builds identifies an account or
 build permission failure.
 
-The keys live in Google Secret Manager in project `hai-gcp-models`:
-`DAYTONA_RL_API_KEY` for training and `DAYTONA_EVAL_API_KEY` for validation.
-Create the [job secrets directory](../../docs/tutorials/installation.md#credentials-for-iris-jobs).
-Save the key under its account name. For the RL account, run
-
-```bash
-(umask 077; gcloud secrets versions access latest --project=hai-gcp-models \
-  --secret=DAYTONA_RL_API_KEY --out-file="$RIGGING_SECRETS_DIR/DAYTONA_RL_API_KEY")
-```
+Save the keys in the submitter's
+[job secrets directory](../../docs/tutorials/installation.md#credentials-for-iris-jobs).
+Name the training key file `DAYTONA_RL_API_KEY` and the validation key file `DAYTONA_EVAL_API_KEY`.
 
 Under `environment.task_sessions.daytona`, set `api_key_env: DAYTONA_RL_API_KEY`.
 Under `environment.task_sessions.evaluation_backend_options.daytona`, set
