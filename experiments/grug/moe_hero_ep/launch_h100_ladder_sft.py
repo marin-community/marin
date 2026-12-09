@@ -165,6 +165,7 @@ def build_h100_ladder_sft_run(
     steps: int | None = None,
     data_seed: int | None = None,
     lr_multiplier: float = 1.0,
+    adam_muon_ratio: float = 1.0,
     wandb_project: str = SFT_WANDB_PROJECT,
 ) -> ArtifactStep[HeroThroughputResult]:
     """SFT ``size`` from ``initialize_from``, its 65K phase's final checkpoint.
@@ -204,13 +205,16 @@ def build_h100_ladder_sft_run(
     )
     if lr_multiplier <= 0:
         raise ValueError(f"lr_multiplier must be positive, got {lr_multiplier}")
-    # LR sweeps scale Mochi's recipe rate (1% of the rung's peak Muon rate) for Muon and Adam together.
+    if adam_muon_ratio <= 0:
+        raise ValueError(f"adam_muon_ratio must be positive, got {adam_muon_ratio}")
+    # LR sweeps scale Mochi's recipe rate (1% of the rung's peak Muon rate). Mochi set Adam equal to Muon
+    # (adam_muon_ratio=1); pretraining ran Adam at Muon / (13/3).
     sft_lr = lr_multiplier * SFT_LR_RATIO * pretrain_optimizer.learning_rate
     optimizer = dataclasses.replace(
         pretrain_optimizer,
         use_syrk=True,
         learning_rate=sft_lr,
-        adam_lr=sft_lr,
+        adam_lr=adam_muon_ratio * sft_lr,
         warmup=0,
         decay=plan.decay_steps,
         min_lr_ratio=SFT_MIN_LR_RATIO,
@@ -400,7 +404,14 @@ def build_h100_ladder_sft_run(
     type=click.FloatRange(min=0, min_open=True),
     default=1.0,
     show_default=True,
-    help="Scale the recipe learning rate (Muon and Adam) for LR sweeps.",
+    help="Scale the recipe Muon learning rate (1% of the rung's peak) for LR sweeps.",
+)
+@click.option(
+    "--adam-muon-ratio",
+    type=click.FloatRange(min=0, min_open=True),
+    default=1.0,
+    show_default=True,
+    help="Adam learning rate as a multiple of the Muon learning rate.",
 )
 @click.option("--wandb-project", default=SFT_WANDB_PROJECT, show_default=True, help="W&B project for the run.")
 @build_options
@@ -416,6 +427,7 @@ def main(
     steps: int | None,
     data_seed: int | None,
     lr_multiplier: float,
+    adam_muon_ratio: float,
     wandb_project: str,
 ) -> ArtifactStep[HeroThroughputResult]:
     contamination = None
@@ -431,6 +443,7 @@ def main(
         steps=steps,
         data_seed=data_seed,
         lr_multiplier=lr_multiplier,
+        adam_muon_ratio=adam_muon_ratio,
         wandb_project=wandb_project,
     )
 
