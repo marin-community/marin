@@ -40,3 +40,34 @@ see the dataset card for attribution and provenance details.
 
 This directory defines sources for a future matched-token control and candidate
 comparison using the Snowball SFT launcher.
+
+## Decontaminating 10/05-format stores
+
+`decontaminate_1005.py` removes evaluation-contaminated conversations from the
+stores of a 10/05-format manifest. It reads the drop list of the store scan
+([#12820](https://github.com/marin-community/marin/issues/12820)), copies each
+store that has drop rows into a new store without them, and writes a manifest
+with the same layout. Stores with no drop rows keep their records.
+
+A drop row is a position in the scanned store. The script stops when a store
+with drop rows has a different `cache_path` than the scanned manifest; scan a
+rebuilt store again before decontaminating it.
+
+Print the plan. This reads the two manifests and the drop list only:
+
+```bash
+uv run python experiments/sft_new_mix/decontaminate_1005.py --dry-run
+```
+
+Copy the stores on Iris and write the manifest:
+
+```bash
+uv run iris --cluster=marin job run --no-wait --job-name sft-1005-decontaminate \
+  --target-cluster cw-us-east-02a --region US-EAST-02A \
+  --cpu 4 --memory 16G --disk 10G --extra cpu --priority interactive \
+  -- python experiments/sft_new_mix/decontaminate_1005.py \
+  --manifest-output s3://marin-us-east-02a/marin/grug_sft/stores/1005-decontaminated-2026.12.08.json
+```
+
+Pass `--manifest` to decontaminate another manifest in this layout, and
+`--scanned-manifest` and `--drop-list` when the drop list comes from another scan.
