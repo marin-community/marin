@@ -38,6 +38,7 @@ SEQ_LEN = HERO_MODEL_CONFIG.max_seq_len
 # The same document cap as the V10.1 SFT mix (``pack=256`` in ``experiments/post_training/sft_mixes.py``).
 MAX_DOCS = 256
 VERSION = "2026.12.08"
+ROWS_FILE = "rows.jsonl"
 BUILD_RESOURCES = ResourceConfig(cpu=4, ram="64g", disk="64g")
 
 
@@ -63,7 +64,7 @@ def build_mrcr_cache(
     download: str, slice_name: str, pillar: str, tokenizer: str, seq_len: int, max_docs: int, output_path: str
 ) -> FinalTurnCache:
     return build_final_turn_cache(
-        slice_rows(prefix_join(download, f"{slice_name}/rows.jsonl"), pillar),
+        slice_rows(prefix_join(download, f"{slice_name}/{ROWS_FILE}"), pillar),
         tokenizer=load_tokenizer(tokenizer),
         tokenizer_name=tokenizer,
         output_path=output_path,
@@ -79,7 +80,7 @@ def mrcr_anti_recency_datasets() -> dict[str, ArtifactStep[FinalTurnCache]]:
         hf_id=MRCR_REPO,
         revision=MRCR_REVISION,
         version=VERSION,
-        urls_glob=[f"{name}/rows.jsonl" for name in SLICES],
+        urls_glob=[f"{name}/{ROWS_FILE}" for name in SLICES],
     )
     build = remote(build_mrcr_cache, resources=BUILD_RESOURCES)
     return {
