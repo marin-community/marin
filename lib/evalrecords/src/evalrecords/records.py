@@ -20,9 +20,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Literal, TypedDict
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.storage_path import prefix_join
+from verifyit.spec import validate_judge_extra_body
 
 logger = logging.getLogger(__name__)
 
@@ -370,6 +371,13 @@ class JudgeIdentity(BaseModel):
     deployment: str = Field(min_length=1)
     models: dict[str, str]
     default_model: str | None = None
+    extra_body: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Allowlisted fields added to every judge request body, currently OpenRouter's ``provider`` routing."""
+
+    @field_validator("extra_body")
+    @classmethod
+    def _validate_extra_body(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return validate_judge_extra_body(value)
 
 
 class TaskMachineSettings(BaseModel):
