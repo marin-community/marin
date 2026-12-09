@@ -52,7 +52,9 @@ pub(crate) struct StateGcPolicy {
 #[derive(Debug, Default)]
 pub(crate) struct StateGcResult {
     pub removed: usize,
-    pub deleted_releases: Vec<String>,
+    /// Released keys that no longer need tracking: objects deleted by this
+    /// collection, and version-0 archive keys, which the table never deletes.
+    pub settled_releases: Vec<String>,
 }
 
 struct LoadedCatalogTree {
@@ -739,7 +741,12 @@ impl ObjectTableStateStore {
         let catalog_list_ms = list_started.elapsed().as_millis() as u64;
         let catalog_objects = state_objects.len();
         let mut referenced = referenced_object_keys(&selected.catalog);
-        let expired_releases = selected
+        // Retiring a version-0 import releases the flat archive keys its
+        // published catalog listed. The table never deletes the archive, so an
+        // expired archive key settles without a deletion.
+        let mut expired_releases = Vec::new();
+        let mut archive_releases = Vec::new();
+        for object_id in selected
             .pending_releases
             .iter()
             .filter(|released| released.delete_after_ms.unwrap_or(i64::MAX) <= now_ms)
@@ -750,20 +757,26 @@ impl ObjectTableStateStore {
                     .and_then(|object| object.object_id.clone())
             })
             .filter(|object_id| !referenced.contains(object_id))
-            .map(|object_id| ObjectId::parse(&object_id))
-            .collect::<Result<Vec<_>, _>>()?;
+        {
+            if ObjectId::is_table_key(&object_id) {
+                expired_releases.push(ObjectId::parse(&object_id)?);
+            } else {
+                archive_releases.push(object_id);
+            }
+        }
         let release_delete_started = std::time::Instant::now();
         let released = self.storage.delete_many(expired_releases).await;
         let release_delete_ms = release_delete_started.elapsed().as_millis() as u64;
         if let Some(error) = released.error {
             tracing::warn!(table, %error, "released-object batch deletion was partial");
         }
-        let deleted_releases = released
+        let mut settled_releases = released
             .deleted
             .iter()
             .map(|id| id.as_str().to_string())
             .collect::<Vec<_>>();
-        let deleted_release_set = deleted_releases.iter().cloned().collect::<HashSet<_>>();
+        settled_releases.extend(archive_releases);
+        let settled_release_set = settled_releases.iter().cloned().collect::<HashSet<_>>();
         for release in &selected.pending_releases {
             let Some(object_id) = release
                 .object
@@ -772,7 +785,7 @@ impl ObjectTableStateStore {
             else {
                 continue;
             };
-            if !deleted_release_set.contains(object_id) {
+            if !settled_release_set.contains(object_id) {
                 referenced.insert(object_id.to_string());
             }
         }
@@ -844,7 +857,7 @@ impl ObjectTableStateStore {
         }
         Ok(StateGcResult {
             removed,
-            deleted_releases,
+            settled_releases,
         })
     }
 

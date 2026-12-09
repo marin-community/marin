@@ -4152,6 +4152,84 @@ mod tests {
         table.cleanup();
     }
 
+    /// Retiring a version-0 import releases the legacy segment keys that the
+    /// published catalog listed. Those keys name flat archive files outside the
+    /// object-table layout, which the table never deletes, so collection must
+    /// settle them instead of failing every maintenance cycle.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collection_settles_released_legacy_segments_without_deleting_them() {
+        let table = archived_legacy_table("legacy_release_gc", &["archived", "live"]).await;
+        let store = &table.store;
+        store
+            .register_versioned_table("iris.worker", imported_spec())
+            .unwrap();
+        store.publish_object_catalog("iris.worker").await.unwrap();
+        store
+            .maintain_namespace("iris.worker", false)
+            .await
+            .unwrap();
+        store
+            .catalog
+            .expire_migration_observation("iris.worker")
+            .unwrap();
+        store
+            .maintain_namespace("iris.worker", false)
+            .await
+            .unwrap();
+        store.publish_object_catalog("iris.worker").await.unwrap();
+        assert_eq!(
+            store.spec_lifecycle("iris.worker").unwrap().phase,
+            crate::proto::finelog::stats::MigrationPhase::MIGRATION_PHASE_RETIRED
+        );
+
+        let state_store = ObjectTableStateStore::new(Arc::new(
+            build_remote_object_store(table.remote_dir.to_str().unwrap())
+                .unwrap()
+                .unwrap(),
+        ));
+        let policy = crate::store::state_store::object::StateGcPolicy {
+            pin_retention_ms: 0,
+            state_retention_ms: 0,
+            orphan_grace_ms: 0,
+            sweep_orphans: true,
+        };
+        let published = state_store.load("iris.worker").await.unwrap().unwrap();
+        let legacy_releases = published
+            .pending_releases
+            .iter()
+            .filter_map(|released| released.object.as_option()?.object_id.clone())
+            .filter(|object_id| !crate::store::object_store::ObjectId::is_table_key(object_id))
+            .collect::<HashSet<_>>();
+        assert!(
+            !legacy_releases.is_empty(),
+            "retirement released no legacy key; the test exercises nothing"
+        );
+        let archived_before = archived_objects(&table.remote_dir);
+
+        // The scheduled path: collect, then prune what collection settled.
+        store
+            .tables
+            .controller("iris.worker")
+            .gc_published(i64::MAX, policy)
+            .await
+            .unwrap();
+        let collected = state_store
+            .gc_selected("iris.worker", i64::MAX, policy, &published)
+            .await
+            .unwrap();
+        assert!(
+            legacy_releases.is_subset(&collected.settled_releases.into_iter().collect()),
+            "collection settles every expired legacy release"
+        );
+        assert_eq!(
+            archived_objects(&table.remote_dir),
+            archived_before,
+            "collection deletes no archive object"
+        );
+        store.shutdown(Duration::from_secs(1)).await;
+        table.cleanup();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn migration_can_be_aborted_before_background_activation() {
         let data_dir = crate::test_support::unique_dir("abort_pending_migration_data");
