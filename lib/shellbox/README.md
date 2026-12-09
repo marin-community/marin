@@ -405,6 +405,13 @@ runtime. Daytona applies CPU, memory, storage, and GPU settings through its SDK.
 It rounds memory and storage up to whole GiB. Iris applies CPU, memory, and storage settings. QEMU applies CPU and
 memory settings. Backends reject resource overrides that they cannot apply.
 
+Inside container backends, `nproc`, `os.cpu_count()` and `/proc/meminfo` report the host, not
+the machine's `cpus` and `memory_mb` limits. `ShellboxContext` starts a machine that has a CPU
+limit with each variable in `shellbox.context.CPU_LIMIT_ENV_VARS`, such as `OMP_THREAD_LIMIT`,
+`PYTEST_XDIST_AUTO_NUM_WORKERS` and `PYTHON_CPU_COUNT`, set to the limit. `nproc`,
+`pytest -n auto` and common thread pools then follow the limit, and `os.cpu_count()` follows it
+from Python 3.13. The machine's `env` and each command's `env` override these values.
+
 `Command.user` selects the execution user for one command. Docker accepts a
 username or UID string. An omitted user retains the image's user. ShellSim and
 QEMU accept only root overrides. Iris rejects user overrides. Daytona starts its

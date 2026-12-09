@@ -76,7 +76,8 @@ campaign layout splits a 102,400-token request into 20,480 packed token position
 Pass `--tasks NAME@VERSION` for a mixed preset. Both task families must be present,
 and training rows must be disjoint from the held-out evaluation. The
 [selection README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections)
-records the composition of the published mixed selection.
+links to the mixed selection recipe and release record; the published manifest
+records its exact composition.
 
 Use `--resume NAME@VERSION` with checkpointing enabled to restore the newest retained recovery
 checkpoint and its original model identity from a run that has stopped. A running source's
@@ -160,8 +161,6 @@ qualifying tasks share an image and setup, the list includes the other tasks in 
 `--release FILE` clears entries for tasks whose content has changed.
 Pin the resulting `skip.parquet` under the selection recipe's `exclusions` with format `task_digest`.
 Selection matches the exact task revision and counts these exclusions separately from held-out overlap.
-Released inputs also pin an attempts record. The probe selection must use the same input digest,
-and at least 90% of 50 or more distinct probed tasks must have a graded attempt.
 
 ## The loop
 
