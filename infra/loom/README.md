@@ -14,8 +14,8 @@ image, and the GCE host runs it as a Docker Compose application.
 the production stack explicitly.
 
 The `loom-oa-dev` GitHub App must be installed on the repositories Loom serves.
-Its private key, webhook secret, and client secret belong only in the
-`LOOM_DOTENV` Secret Manager secret. The App callback and webhook URL use
+Its private key and client secret belong only in the
+`LOOM_DOTENV` Secret Manager secret. The App sign-in callback uses
 `https://loom.oa.dev`. Its organization permissions must grant **Members:
 Read-only** so Loom can verify private `Open-Athena` membership during sign-in
 and hourly revalidation.
@@ -122,7 +122,7 @@ authenticate with Loom, and profile permissions still apply.
 Repository-owned task procedures live in `procedures/`:
 
 - [Lint reporting](procedures/lint-review.md), used by the `agentic-lint` profile.
-- [Canary triage](procedures/triage-canary.md), named by the canary failure action.
+- [Canary triage](procedures/triage-canary.md) for an operator investigating a failure.
 - [Docs/code parity](procedures/scrub-docs-code-parity.md),
   [experiment summaries](procedures/scrub-experiment-issue-tldrs.md), and
   [self-improvement](procedures/scrub-reflection-self-improvement.md), for
@@ -144,19 +144,13 @@ token; it does not retain the user's OAuth token.
 
 Only an active result renews access. Removal from the organization, a GitHub
 outage, a timeout, or a permission failure invalidates the user's browser and
-session credentials and closes sessions they own. Signed `@loom` requests use
-the same policy and can revalidate a stale lease. Loom retains the identity row
+session credentials and closes sessions they own. Loom retains the identity row
 for history and later re-admission, but that row is not an approval. An
 administrator can explicitly convert an organization-derived user to manual
 authorization in **People & security**. Enabling organization authorization
 permanently latches this database into shared-deployment mode. Clearing the
 setting, removing users, or completing workloads never restores implicit
 loopback or machine-token administration.
-
-`github.trigger_allowed_user_ids` grants signed GitHub issue and PR triggers
-to the listed numeric GitHub identities. It does not bind those identities to
-Loom users or grant browser sign-in, so existing account roles are unchanged.
-Remove an ID from the setting to revoke this trigger grant.
 
 The `grafana-alerts` federation mapping authorizes the Google
 identity of the existing `marin-grafana` Cloud Run service account to select
@@ -176,10 +170,10 @@ does not store a GitHub token or grant Actions access. The GitHub Pulumi stack
 reads the mapping's profile from this stack's `githubFederationProfiles` output
 and publishes it as the workflow's `LOOM_FORK_FERRY_PROFILE` repository variable.
 
-The other GitHub agent workflows each have a federation mapping to the
-`github-automation` profile. Each mapping binds an exact workflow path on
-`main`. Apply the Loom stack before the GitHub Pulumi stack when federation
-mappings or their profile variables change.
+Nightshift cleanup and documentation drift use the `github-automation` profile.
+Codehealth refinement uses its own profile. Each grant binds an existing
+operational workflow and the `main` ref. The GitHub stack reads the shared
+Nightshift profile from the `nightshift-cleanup` grant.
 
 Organization prompt policy lives beside the runtime profiles in
 `profiles/<name>/AGENTS.md`. A profile's `instructionsFile` is resolved below
@@ -304,36 +298,18 @@ to bind the new service account, then enable Loom alerts and redeploy Grafana.
 
 ## Pull request webhook rules
 
-`githubPullRequestRules` in [Pulumi.marin-loom.yaml](Pulumi.marin-loom.yaml)
-declares which GitHub pull request events start Loom runs. A rollout reconciles
-these rules with the launch profiles and federations. Each rule lists its
-repository ID, actions, optional label filters, bot allowlist, and launch
-templates. A new rule can target a Loom profile directly. Both review rules
-set `include_drafts: true`. Same-repository PRs require a human author with
-write access or a bot listed on the rule. The holistic rule also accepts a
-fork if its owner has write access or a GitHub user ID listed in
-`forks.allowed_owner_ids`. If the author differs from the fork owner, the
-author also needs write access. A fork review starts from the base commit and
-reads the verified fork head through Git. The rules retain the retired workflows'
-IDs to preserve earlier runs and the holistic review conversation.
+Pull-request tests run in GitHub Actions. Both Loom stacks publish an empty
+`githubPullRequestRules` list and prune retired Actions federations. Caddy
+on GCP and Traefik on CoreWeave block public access to `/api/github/webhook`,
+including signed `@loom` mentions from authorized users. GitHub sign-in and
+the separately authorized maintenance jobs use different endpoints.
 
-The GitHub App must subscribe to **Pull request** events. After a
-[rollout](#deploy), check the App's recent deliveries for an eligible event
-with HTTP 202 and verify that Loom links the run to the PR at its current
-head. Each holistic review follows the PR's stable channel. Removing the
-lint label can request lint at a head that has no existing lint run.
-
-Review profiles expose the Loom channel MCP group for reporting results.
-`github.pull_request_token_profiles` limits their GitHub App tokens to
-repository contents read and pull request write permissions in Marin.
-`pr-holistic-review` uses that write permission only to maintain its overview
-comment, optional follow-up comment, and its own `REQUEST_CHANGES` review (and
-subsequent dismissal once resolved, never `APPROVE`) when a PR's verdict
-crosses the rework bar.
-
-When retiring an automation profile, stop its launchers and let active
-sessions finish before rolling out the removal. Update any consuming stack
-before its referenced federation disappears from Loom's outputs.
+To roll out the change, merge the workflow removals and reconcile the Loom
+stacks serving traffic. Refresh the GitHub stack using the surviving
+`nightshift-cleanup` mapping. Verify that GitHub webhook deliveries are
+denied at ingress and that the deployed federation list contains only the
+maintenance workflows on `main`. Revoking launch grants affects new sessions.
+Inspect existing sessions separately during incident response.
 
 ## VM permissions
 
@@ -475,7 +451,7 @@ access only while the one-hour organization lease described in
 
 Claude.ai calls `/mcp`, `/oauth/*`, and `/.well-known/oauth-*` from its own
 servers, so these paths must stay publicly reachable. Do not put them behind IAP
-or an IP allowlist. Caddy blocks only `/metrics`. With the setting off, Loom
+or an IP allowlist. Caddy blocks `/metrics` and `/api/github/webhook`. With the setting off, Loom
 returns 404 for all of these paths.
 
 The stack declares the connector's OAuth clients under `oauthClients` in

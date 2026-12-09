@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-WORKFLOWS = Path(__file__).resolve().parents[3] / ".github" / "workflows"
-PULL_REQUEST_EVENTS = {"pull_request", "pull_request_target", "merge_group"}
+ROOT = Path(__file__).resolve().parents[3]
+WORKFLOWS = ROOT / ".github" / "workflows"
 # These operational workflows have separate identities. They must not gain a PR build trigger.
 OPERATIONAL_WORKFLOWS = {
     "ops-cache-retention.yaml",
@@ -18,9 +18,7 @@ OPERATIONAL_WORKFLOWS = {
     "ops-docker-images.yaml",
     "ops-external-dependencies.yaml",
     "ops-fork-ferry.yaml",
-    "ops-loom-github.yaml",
     "ops-native-package-dependencies.yaml",
-    "ops-nightshift-ci-tests.yaml",
     "ops-nightshift-cleanup.yaml",
     "ops-nightshift-doc-drift.yaml",
     "ops-stale.yaml",
@@ -36,7 +34,11 @@ def test_workflow_credentials(path):
     triggers = workflow.get("on", workflow.get(True))
     events = {triggers} if isinstance(triggers, str) else set(triggers)
     if path.name in OPERATIONAL_WORKFLOWS:
-        assert events.isdisjoint(PULL_REQUEST_EVENTS)
+        allowed = {"schedule", "workflow_dispatch"}
+        if path.name == "ops-native-package-dependencies.yaml":
+            assert triggers["workflow_run"]["workflows"] == ["Marin - Release Packages"]
+            allowed.add("workflow_run")
+        assert events <= allowed
         return
 
     assert not events.intersection({"pull_request_target", "workflow_run"})
@@ -91,6 +93,25 @@ def test_workflow_credentials(path):
     expressions = re.findall(r"\$\{\{(.*?)}}", yaml.safe_dump(workflow), flags=re.DOTALL)
     for expr in expressions:
         assert not re.search(r"\bsecrets\b|github\s*(?:\.\s*token\b|\[\s*['\"]token)|toJSON\(\s*github\s*\)", expr, re.I)
+
+
+@pytest.mark.parametrize("stack", ["loom/Pulumi.marin-loom.yaml", "loom-cw/Pulumi.cw-us-east-02a.yaml"])
+def test_loom_grants_only_cover_operational_workflows_on_main(stack):
+    config = yaml.safe_load((ROOT / "infra" / stack).read_text())["config"]
+    prefix = "marin-" + stack.split("/")[0] + ":"
+    assert config[prefix + "pruneDeployment"] == "true"
+    assert config[prefix + "githubPullRequestRules"] == []
+    assert config[prefix + "settings"]["github.trigger_allowed_user_ids"] == ""
+    for grant in config[prefix + "githubFederations"]:
+        assert grant["ref"] == "refs/heads/main"
+        assert grant["repositoryId"] == 775839592
+        path, ref = grant["workflowRef"].split("@")
+        assert ref == "refs/heads/main"
+        filename = Path(path).name
+        assert path == f"marin-community/marin/.github/workflows/{filename}"
+        assert filename in OPERATIONAL_WORKFLOWS
+        workflow = yaml.safe_load((WORKFLOWS / filename).read_text())
+        assert set(workflow.get("on", workflow.get(True))) <= {"schedule", "workflow_dispatch"}
 
 
 @pytest.mark.parametrize(

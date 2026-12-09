@@ -22,10 +22,6 @@ inputs:
     description: Optional repository revision for the session worktree
     required: false
     default: ""
-  github-issue:
-    description: Optional GitHub issue or pull-request number
-    required: false
-    default: ""
   channel:
     description: Optional stable Loom conversation channel
     required: false
@@ -39,7 +35,6 @@ runs:
         BASE: ${{ inputs.base }}
         CHANNEL: ${{ inputs.channel }}
         GOAL: ${{ inputs.goal }}
-        GITHUB_ISSUE: ${{ inputs.github-issue }}
         IDEMPOTENCY_KEY: ${{ inputs.idempotency-key }}
         LOOM_PROFILE: ${{ inputs.profile }}
         LOOM_URL: ${{ inputs.loom-url }}
@@ -74,12 +69,10 @@ runs:
           --arg title "$TITLE" \
           --arg goal "$GOAL" \
           --arg base "$BASE" \
-          --arg issue "$GITHUB_ISSUE" \
           '{profile: $profile, idempotency_key: $key, source: "actions",
             session: {repo: $repo, title: $title, goal: $goal}}
           | if $channel == "" then . else .channel = $channel end
-          | if $base == "" then . else .session.base = $base end
-          | if $issue == "" then . else .session.github_issue = ($issue | tonumber) end' > "$request_file"
+          | if $base == "" then . else .session.base = $base end' > "$request_file"
         # Workload federation and runs.create are API-only operations in Loom's
         # command registry, so automation uses their canonical REST endpoints.
         curl --fail-with-body --silent --show-error \

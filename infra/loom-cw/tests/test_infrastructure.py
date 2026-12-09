@@ -116,8 +116,7 @@ def test_cw_stack_config_has_zero_gcp_secret_refs_and_preserves_safe_settings() 
     assert manifest["settings"]["auth.github_organizations"] == "Open-Athena:188075292"
     assert manifest["settings"]["connector.enabled"] == "true"
     assert manifest["settings"]["browser.allowed_origins"] == "https://marina.oa.dev,https://applets.marina.oa.dev"
-    pr_rules = json.loads(manifest["settings"]["github.pull_request_rules"])
-    assert {rule["name"] for rule in pr_rules} == {"pr-holistic-review", "agentic-lint"}
+    assert json.loads(manifest["settings"]["github.pull_request_rules"]) == []
 
     oauth_ids = {client["client_id"] for client in manifest["oauth_clients"]}
     assert oauth_ids == {"claude-ai", "claude-code"}
@@ -373,7 +372,7 @@ def test_vso_vault_auth_and_scoped_static_secrets():
 
 
 @pulumi.runtime.test
-def test_ingress_keeps_connector_public_and_blocks_metrics():
+def test_ingress_keeps_connector_public_and_blocks_metrics_and_github_webhooks():
     infra, mocks = run_stack()
 
     def check(_: object) -> None:
@@ -396,7 +395,11 @@ def test_ingress_keeps_connector_public_and_blocks_metrics():
             metrics_ingress.inputs["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.middlewares"]
             == f"loom-{BLOCK_METRICS_MIDDLEWARE_NAME}@kubernetescrd"
         )
-        assert metrics_ingress.inputs["spec"]["rules"][0]["http"]["paths"][0]["path"] == "/metrics"
+        paths = metrics_ingress.inputs["spec"]["rules"][0]["http"]["paths"]
+        assert {(path["path"], path["pathType"]) for path in paths} == {
+            ("/metrics", "Prefix"),
+            ("/api/github/webhook", "Prefix"),
+        }
 
         block_mw = by_name(mocks, "loom-block-metrics-middleware")
         assert block_mw.inputs["spec"]["ipAllowList"]["sourceRange"] == ["127.0.0.1/32"]
