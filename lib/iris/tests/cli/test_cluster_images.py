@@ -223,10 +223,20 @@ def test_cluster_start_single_platform_task_uses_architecture_suffix(monkeypatch
             observed_task_images.append(started_config.defaults.worker.default_task_image)
             return "https://controller.example"
 
-    monkeypatch.setattr(cluster_cli, "resolve_git_commit", lambda _root: "abc1234")
-    monkeypatch.setattr(cluster_cli, "get_clean_git_provenance", lambda _root, *, ref: _provenance(False))
+    @contextlib.contextmanager
+    def _fake_prepare_clean_build(repo_root: Path, *, push: bool, ref: str = "HEAD", ensure_protos: bool = False):
+        del push, ref, ensure_protos
+        iris_root = repo_root / "lib" / "iris"
+        yield image_build.CleanBuildContext(
+            repo_root=repo_root,
+            iris_root=iris_root,
+            dockerfile_path=iris_root / "Dockerfile",
+            revision_date="2026-01-01",
+            provenance=_provenance(False),
+        )
+
+    monkeypatch.setattr(cluster_cli, "prepare_clean_build", _fake_prepare_clean_build)
     monkeypatch.setattr(cluster_cli, "provider_bundle", lambda _config: SimpleNamespace(controller=ControllerProvider()))
-    monkeypatch.setattr(image_build, "clean_build_checkout", _passthrough_checkout)
     monkeypatch.setattr(
         image_build.subprocess,
         "run",

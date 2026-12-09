@@ -69,11 +69,10 @@ def resolve_git_commit(repo_root: Path, ref: str = "HEAD") -> str:
     return result.stdout.strip()
 
 
-def get_clean_git_provenance(repo_root: Path | None = None, *, ref: str = "HEAD") -> Provenance:
+def get_clean_git_provenance(repo_root: Path, *, ref: str = "HEAD") -> Provenance:
     """Get clean build provenance for committed ``ref`` (ignoring working-tree changes)."""
-    target_root = repo_root or find_marin_root()
     try:
-        return Provenance.from_git_ref(target_root, ref=ref)
+        return Provenance.from_git_ref(repo_root, ref=ref)
     except RuntimeError as e:
         raise click.ClickException(f"Failed to get git provenance for {ref}. Are you in a git repository? ({e})") from e
 
@@ -250,21 +249,21 @@ def _validate_clean_build(repo_root: Path, *, push: bool) -> None:
 
 @dataclass(frozen=True)
 class CleanBuildContext:
-    """Prepared clean checkout and revision metadata shared across image builds."""
+    """Prepared clean checkout, pinned provenance, and revision metadata shared across image builds."""
 
     repo_root: Path
     iris_root: Path
     dockerfile_path: Path
     revision_date: str
+    provenance: Provenance
 
 
 @contextlib.contextmanager
 def clean_build_checkout(repo_root: Path, *, ref: str = "HEAD") -> Iterator[Path]:
     """Export tracked files at ``ref`` into a temporary directory.
 
-    Streams ``git archive`` directly into ``tarfile`` so no intermediate tarball
-    is written to disk. Untracked and gitignored files in the working tree are
-    excluded so stray local files cannot enter the Docker build context.
+    Untracked and gitignored files in the working tree are excluded so stray
+    local files cannot enter the Docker build context.
     """
     with tempfile.TemporaryDirectory(prefix="iris-clean-build-") as tmp:
         checkout_dir = Path(tmp) / "repo"
@@ -305,10 +304,12 @@ def prepare_clean_build(
     ref: str = "HEAD",
     ensure_protos: bool = False,
 ) -> Iterator[CleanBuildContext]:
-    """Validate clean-build preconditions and export a temporary checkout of ``ref``."""
+    """Pin ``ref``, validate clean-build preconditions, and export a temporary checkout."""
     _validate_clean_build(repo_root, push=push)
-    revision_date = iris_tree_date(repo_root / "lib" / "iris", ref=ref)
-    with clean_build_checkout(repo_root, ref=ref) as clean_root:
+    commit = resolve_git_commit(repo_root, ref=ref)
+    provenance = get_clean_git_provenance(repo_root, ref=commit)
+    revision_date = iris_tree_date(repo_root / "lib" / "iris", ref=commit)
+    with clean_build_checkout(repo_root, ref=commit) as clean_root:
         clean_iris_root = clean_root / "lib" / "iris"
         if ensure_protos:
             _ensure_protos(clean_iris_root)
@@ -317,24 +318,24 @@ def prepare_clean_build(
             iris_root=clean_iris_root,
             dockerfile_path=clean_iris_root / "Dockerfile",
             revision_date=revision_date,
+            provenance=provenance,
         )
 
 
-def _ensure_protos(iris_root: Path | None = None) -> None:
+def _ensure_protos(iris_root: Path) -> None:
     """Regenerate protobuf Python bindings from .proto sources.
 
     Called before ``docker build`` so that COPY always picks up fresh bindings.
     The hatch build hook handles staleness for normal ``uv sync`` / ``uv run``,
     but Docker has no ``npx`` so it cannot regenerate inside the image.
     """
-    target_iris_root = iris_root or find_iris_root()
-    generate_script = target_iris_root / "scripts" / "generate_protos.py"
+    generate_script = iris_root / "scripts" / "generate_protos.py"
     if not generate_script.exists():
         raise click.ClickException(f"Proto generation script not found: {generate_script}")
     click.echo("Regenerating protobuf bindings...")
     result = subprocess.run(
         [sys.executable, str(generate_script)],
-        cwd=target_iris_root,
+        cwd=iris_root,
         capture_output=True,
         text=True,
     )
@@ -462,6 +463,64 @@ def _run_docker_build(
         click.echo(f"Image available locally as: {', '.join(all_tags)}")
 
 
+def build_from_clean_context(
+    image_type: str,
+    tag: str,
+    push: bool,
+    platform: str,
+    clean_context: CleanBuildContext,
+    ghcr_org: str = GHCR_DEFAULT_ORG,
+    verbose: bool = False,
+    cargo_profile: str = DEFAULT_CARGO_PROFILE,
+) -> None:
+    """Build a Docker image from an already-prepared :class:`CleanBuildContext`."""
+    _image_base, image_version = _split_image_tag(tag)
+    if push and image_version in {None, "latest"}:
+        raise click.ClickException("Refusing to publish without an explicit immutable image tag")
+    _run_docker_build(
+        image_type=image_type,
+        tag=tag,
+        push=push,
+        context_path=clean_context.repo_root,
+        dockerfile_path=clean_context.dockerfile_path,
+        revision_date=clean_context.revision_date,
+        platform=platform,
+        provenance=clean_context.provenance,
+        ghcr_org=ghcr_org,
+        verbose=verbose,
+        cargo_profile=cargo_profile,
+    )
+
+
+@contextlib.contextmanager
+def _resolve_build_source(
+    context: str | None,
+    *,
+    push: bool,
+    ensure_protos: bool,
+) -> Iterator[tuple[Path, Path, str]]:
+    """Yield ``(context_path, dockerfile_path, revision_date)`` for a build."""
+    if context is not None:
+        iris_root = find_iris_root()
+        context_path = Path(context)
+        context_iris_root = context_path / "lib" / "iris"
+        target_iris_root = context_iris_root if context_iris_root.is_dir() else iris_root
+        dockerfile_path = (
+            context_iris_root / "Dockerfile" if (context_iris_root / "Dockerfile").exists() else iris_root / "Dockerfile"
+        )
+        revision_date = iris_tree_date(target_iris_root)
+        if ensure_protos:
+            proto_root = (
+                context_iris_root if (context_iris_root / "scripts" / "generate_protos.py").exists() else iris_root
+            )
+            _ensure_protos(proto_root)
+        yield context_path, dockerfile_path, revision_date
+        return
+
+    with prepare_clean_build(find_marin_root(), push=push, ensure_protos=ensure_protos) as prepared:
+        yield prepared.repo_root, prepared.dockerfile_path, prepared.revision_date
+
+
 def build_image(
     image_type: str,
     tag: str,
@@ -473,8 +532,6 @@ def build_image(
     verbose: bool = False,
     cargo_profile: str = DEFAULT_CARGO_PROFILE,
     ensure_protos: bool = False,
-    ref: str = "HEAD",
-    clean_context: CleanBuildContext | None = None,
 ) -> None:
     """Build a Docker image for Iris using the unified multi-stage Dockerfile.
 
@@ -497,20 +554,11 @@ def build_image(
                 "Cannot combine --context with --push; published images must be built from a clean git checkout."
             )
 
-    if context is not None:
-        iris_root = find_iris_root()
-        context_path = Path(context)
-        context_iris_root = context_path / "lib" / "iris"
-        target_iris_root = context_iris_root if context_iris_root.is_dir() else iris_root
-        dockerfile_path = (
-            context_iris_root / "Dockerfile" if (context_iris_root / "Dockerfile").exists() else iris_root / "Dockerfile"
-        )
-        revision_date = iris_tree_date(target_iris_root)
-        if ensure_protos:
-            proto_root = (
-                context_iris_root if (context_iris_root / "scripts" / "generate_protos.py").exists() else iris_root
-            )
-            _ensure_protos(proto_root)
+    with _resolve_build_source(context, push=push, ensure_protos=ensure_protos) as (
+        context_path,
+        dockerfile_path,
+        revision_date,
+    ):
         _run_docker_build(
             image_type=image_type,
             tag=tag,
@@ -518,39 +566,6 @@ def build_image(
             context_path=context_path,
             dockerfile_path=dockerfile_path,
             revision_date=revision_date,
-            platform=platform,
-            provenance=provenance,
-            ghcr_org=ghcr_org,
-            verbose=verbose,
-            cargo_profile=cargo_profile,
-        )
-        return
-
-    if clean_context is not None:
-        _run_docker_build(
-            image_type=image_type,
-            tag=tag,
-            push=push,
-            context_path=clean_context.repo_root,
-            dockerfile_path=clean_context.dockerfile_path,
-            revision_date=clean_context.revision_date,
-            platform=platform,
-            provenance=provenance,
-            ghcr_org=ghcr_org,
-            verbose=verbose,
-            cargo_profile=cargo_profile,
-        )
-        return
-
-    marin_root = find_marin_root()
-    with prepare_clean_build(marin_root, push=push, ref=ref, ensure_protos=ensure_protos) as prepared:
-        _run_docker_build(
-            image_type=image_type,
-            tag=tag,
-            push=push,
-            context_path=prepared.repo_root,
-            dockerfile_path=prepared.dockerfile_path,
-            revision_date=prepared.revision_date,
             platform=platform,
             provenance=provenance,
             ghcr_org=ghcr_org,
@@ -569,23 +584,17 @@ def _build_all(
 
     Registry tags are derived from the committed HEAD tree hash.
     """
-    marin_root = find_marin_root()
-    commit = resolve_git_commit(marin_root)
-    provenance = get_clean_git_provenance(marin_root, ref=commit)
-
-    with prepare_clean_build(marin_root, push=push, ref=commit, ensure_protos=True) as prepared:
+    with prepare_clean_build(find_marin_root(), push=push, ensure_protos=True) as prepared:
         for image_type in ("worker", "controller", "task"):
-            tag = _versioned_tag(f"iris-{image_type}", provenance, platform)
-            build_image(
+            tag = _versioned_tag(f"iris-{image_type}", prepared.provenance, platform)
+            build_from_clean_context(
                 image_type=image_type,
                 tag=tag,
                 push=push,
-                context=None,
                 platform=platform,
-                provenance=provenance,
+                clean_context=prepared,
                 ghcr_org=ghcr_org,
                 verbose=verbose,
-                clean_context=prepared,
             )
             click.echo()
 
@@ -638,15 +647,14 @@ def build_worker_image(
     verbose = _is_verbose(ctx)
     if context is not None:
         provenance = get_git_provenance(Path(context))
-        ref = "HEAD"
-    else:
-        marin_root = find_marin_root()
-        ref = resolve_git_commit(marin_root)
-        provenance = get_clean_git_provenance(marin_root, ref=ref)
-    tag = tag or _versioned_tag("iris-worker", provenance, platform)
-    build_image(
-        "worker", tag, push, context, platform, provenance, ghcr_org, verbose=verbose, ensure_protos=True, ref=ref
-    )
+        resolved_tag = tag or _versioned_tag("iris-worker", provenance, platform)
+        build_image(
+            "worker", resolved_tag, push, context, platform, provenance, ghcr_org, verbose=verbose, ensure_protos=True
+        )
+        return
+    with prepare_clean_build(find_marin_root(), push=push, ensure_protos=True) as prepared:
+        resolved_tag = tag or _versioned_tag("iris-worker", prepared.provenance, platform)
+        build_from_clean_context("worker", resolved_tag, push, platform, prepared, ghcr_org, verbose=verbose)
 
 
 @build.command("controller-image")
@@ -668,15 +676,22 @@ def build_controller_image(
     verbose = _is_verbose(ctx)
     if context is not None:
         provenance = get_git_provenance(Path(context))
-        ref = "HEAD"
-    else:
-        marin_root = find_marin_root()
-        ref = resolve_git_commit(marin_root)
-        provenance = get_clean_git_provenance(marin_root, ref=ref)
-    tag = tag or _versioned_tag("iris-controller", provenance, platform)
-    build_image(
-        "controller", tag, push, context, platform, provenance, ghcr_org, verbose=verbose, ensure_protos=True, ref=ref
-    )
+        resolved_tag = tag or _versioned_tag("iris-controller", provenance, platform)
+        build_image(
+            "controller",
+            resolved_tag,
+            push,
+            context,
+            platform,
+            provenance,
+            ghcr_org,
+            verbose=verbose,
+            ensure_protos=True,
+        )
+        return
+    with prepare_clean_build(find_marin_root(), push=push, ensure_protos=True) as prepared:
+        resolved_tag = tag or _versioned_tag("iris-controller", prepared.provenance, platform)
+        build_from_clean_context("controller", resolved_tag, push, platform, prepared, ghcr_org, verbose=verbose)
 
 
 @build.command("task-image")
@@ -698,22 +713,9 @@ def build_task_image(
     are available for COPY. Uses the ``task`` target in ``lib/iris/Dockerfile``.
     """
     verbose = _is_verbose(ctx)
-    marin_root = find_marin_root()
-    commit = resolve_git_commit(marin_root)
-    provenance = get_clean_git_provenance(marin_root, ref=commit)
-    resolved_tag = tag or _versioned_tag("iris-task", provenance, platform)
-
-    build_image(
-        "task",
-        resolved_tag,
-        push,
-        None,
-        platform,
-        provenance,
-        ghcr_org,
-        verbose=verbose,
-        ref=commit,
-    )
+    with prepare_clean_build(find_marin_root(), push=push) as prepared:
+        resolved_tag = tag or _versioned_tag("iris-task", prepared.provenance, platform)
+        build_from_clean_context("task", resolved_tag, push, platform, prepared, ghcr_org, verbose=verbose)
 
 
 @build.command("dashboard")
