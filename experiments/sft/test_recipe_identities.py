@@ -117,9 +117,10 @@ def test_mochi_four_rack_preset_trains_one_epoch_of_the_1208_stores(monkeypatch)
     full = preset.recipe.train_artifact(preset.resources)
     config = full.build_config(StepContext.for_fingerprint(full.runtime_args.keys(), full.deps))
     assert (config.trainer.trainer.train_batch_size, config.optimizer.decay) == (64, 1500)
+    assert config.optimizer.expert_bank_lr_multiplier == 10.0
     assert config.stop_step == config.trainer.trainer.num_train_steps == 393491 + 15000
     assert "full-ab-2026.12.08" in config.trainer.trainer.tracker.tags
-    assert (full.name, full.version, full.fingerprint()) == ("grug/mochi-sft-1208-4-rack", "2026.12.09", "57e1fe99")
+    assert (full.name, full.version, full.fingerprint()) == ("grug/mochi-sft-1208-4-rack", "2026.12.09", "30fc0431")
 
     bounded = preset.recipe.train_artifact(preset.resources, steps=1500)
     config = bounded.build_config(StepContext.for_fingerprint(bounded.runtime_args.keys(), bounded.deps))
