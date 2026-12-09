@@ -139,7 +139,7 @@ class RolloutEngine:
             spec,
             harness,
             rollout_id,
-            _Recorder(model, spec.limits, spec.trace, events, context_recovery=harness.context_recovery),
+            _Recorder(model, spec.limits, spec.trace, events, harness=harness, task=spec.task),
             _Cleanup(spec.limits.cleanup_timeout),
             events,
             GradeResult(Outcome.UNAVAILABLE, None, "Execution has no final grade"),

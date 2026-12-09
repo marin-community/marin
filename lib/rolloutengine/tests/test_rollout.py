@@ -83,7 +83,7 @@ import rolloutengine.event_delivery as event_delivery_runtime
 from rolloutengine.cleanup import finish_cleanup
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness
-from rolloutengine.harness.external import AgentHarness, LengthStopPolicy
+from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.harness.shell import (
     SHELL_COMPLETION_INSTRUCTION,
     WORKSPACE_INSTRUCTION,
@@ -1387,6 +1387,64 @@ async def test_shell_calls_keep_private_files_hidden_and_mask_tool_observations(
         assert model.requests[0].messages[0]["content"] == "Use Bash to write 12 to /workspace/answer."
     response = next(message for message in result.rollout.conversations[-1].messages if message["role"] == "assistant")
     assert response["tool_calls"][0]["function"]["name"] == name
+
+
+@pytest.mark.parametrize(
+    "commands,copies,reason,turns",
+    [
+        (["cat /workspace/answer"] * 8, 4, "repeat_stall", 5),
+        (["echo a", "echo b"] * 5, 4, "repeat_stall", 9),
+        (["echo a", "echo b"] * 5, None, "stop", 12),
+        (["ps"] * 8, 4, "stop", 10),
+        (["echo a >> /workspace/progress; cat /workspace/progress"] * 8, 4, "stop", 10),
+    ],
+)
+async def test_shell_stalls_stop_only_repeated_completed_tool_cycles(commands, copies, reason, turns):
+    actions = [shell_call(command) for command in ["echo 12 > /workspace/answer", *commands]]
+    for index, action in enumerate(actions):
+        action["tool_calls"][0]["id"] = str(index)
+    model = ReplayModel([*actions, {"role": "assistant", "content": "Done."}])
+
+    result = await engine(model, {"local": FixtureImageFactory()}, harnesses=shell_harnesses()).run_task(
+        rollout_spec(
+            file_task(),
+            machine=machine_runtime(),
+            verifier_machine=machine_runtime(),
+            max_turns=16,
+            repeat_stall_batches=copies,
+        )
+    )
+
+    assert (result.rollout.stop_reason, result.grade.reward) == (reason, 1.0)
+    conversation = result.rollout.conversations[-1]
+    assert len(conversation.steps) == sum(conversation.loss_mask) == turns
+    if reason == "repeat_stall":
+        assert conversation.steps[-1].transition.observations[0]["tool_call_id"] == str(turns - 1)
+        assert conversation.logprobs[-1] == -0.5
+
+
+async def test_agent_tool_stall_keeps_observations_across_reserialized_prompts():
+    messages = [{**shell_call("echo ready", call_id=f"call-{index}"), "annotations": []} for index in range(5)]
+    model = ReplayModel(messages)
+
+    async def agent(_context, complete):
+        history = ({"role": "user", "content": "Check the shell"},)
+        for index in range(5):
+            turn = await complete(Prompt(history, {}))
+            assistant = {key: value for key, value in turn.message.items() if key != "annotations"}
+            result = {"role": "tool", "tool_call_id": f"call-{index}", "content": "ready"}
+            history = (*history, assistant, result)
+
+    runner = engine(model, harnesses={"agent": AgentHarness(agent, reply_match=ReplyMatch.EXACT)})
+    result = await runner.run_task(
+        rollout_spec(arithmetic_task(), harness="agent", max_turns=12, repeat_stall_batches=4)
+    )
+
+    assert result.rollout.stop_reason == "repeat_stall"
+    assert [record.loss_mask for record in result.rollout.conversations] == [(1,)] * 4
+    assert result.rollout.conversations[-1].steps[-1].transition.observations == (
+        {"role": "tool", "tool_call_id": "call-3", "content": "ready"},
+    )
 
 
 async def test_shell_binding_collision_rejects_before_machine_or_model_start():

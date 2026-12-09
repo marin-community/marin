@@ -731,6 +731,15 @@ With a budget set, a turn that reports neither `usage` nor prompt token IDs, whi
 raises `RolloutContractError` rather than charging nothing.
 Final grading receives the conversation through the last response, without its observations.
 
+`repeat_stall_batches` sets how many identical copies of a completed tool
+cycle end an attempt. Each cycle spans one to eight turns. The engine compares
+the ordered calls and exact results of each turn and ignores per-call IDs.
+Batches that only wait, such as a simple `sleep` or an empty Terminus keystroke,
+can continue polling. Set `repeat_stall_batches=None` to disable the limit.
+When the window matches, the next request raises `LimitReached` with
+`stop_reason="repeat_stall"`. The recorder keeps the last tool results and
+the engine grades the final state.
+
 `RolloutInterrupted` retains the failed operation, served token evidence, and original exception cause.
 Its `rollout` field contains the retained record. Its `operation` field identifies the failed operation:
 `prepare` when the harness failed or returned before its first model turn, and `advance` after one. A limit, or a

@@ -16,6 +16,7 @@ from rolloutengine.cleanup import _retain_task
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, reply_options_match
 from rolloutengine.harness.shell import task_prompt
 from rolloutengine.models import LENGTH_STOP_REASON, ContextRecovery, ModelTurn, Prompt, RolloutEnded, RolloutLimits
+from rolloutengine.tool_stall import ToolBatch
 
 
 class AgentCompletion(Protocol):
@@ -56,7 +57,9 @@ def _normalized_message(message: dict[str, Any]) -> dict[str, Any]:
     result = {
         key: value
         for key, value in message.items()
-        if value is not None and (key not in {"reasoning", "reasoning_content", "content"} or value != "")
+        if value is not None
+        and (key not in {"reasoning", "reasoning_content", "content"} or value != "")
+        and (key != "annotations" or value != [])
     }
     if result.get("tool_calls"):
         result["tool_calls"] = [_normalized_tool_call(call) for call in result["tool_calls"]]
@@ -80,6 +83,8 @@ async def complete_agent_prompt(
     last: tuple[Prompt, ModelTurn] | None,
     length_stop: LengthStopPolicy = LengthStopPolicy.END,
     reply_match: ReplyMatch = ReplyMatch.NORMALIZED,
+    *,
+    record_restart_observations: bool = False,
 ) -> ModelTurn:
     """Serve an external agent's prompt as a repeat, reply, or new conversation.
 
@@ -111,6 +116,8 @@ async def complete_agent_prompt(
             return await session.reply(
                 prompt.messages[len(history) :], token_ids=prompt.token_ids, options=prompt.options
             )
+        if record_restart_observations and len(prompt.messages) > len(history) and _messages_equal(prefix, history):
+            session.record(observations=prompt.messages[len(history) :])
     return await session.start(prompt)
 
 
@@ -129,6 +136,12 @@ class AgentHarness(Harness):
     agent: AgentRun
     length_stop: LengthStopPolicy = LengthStopPolicy.END
     reply_match: ReplyMatch = ReplyMatch.NORMALIZED
+    identify_tool_batch: Callable[[ModelTurn, tuple[dict[str, Any], ...]], ToolBatch | None] | None = None
+
+    def tool_batch(self, task: TaskSpec, turn: ModelTurn, observations: tuple[dict[str, Any], ...]) -> ToolBatch | None:
+        if self.identify_tool_batch is not None:
+            return self.identify_tool_batch(turn, observations)
+        return super().tool_batch(task, turn, observations)
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
         # The agent does not get the tools that the task's own prompt advertises. A shell binding is exempt,
@@ -140,7 +153,12 @@ class AgentHarness(Harness):
             raise NotImplementedError(f"The agent harness does not give these task tools to the agent: {tools}")
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        completions = _Completions(session, self.length_stop, self.reply_match)
+        completions = _Completions(
+            session,
+            self.length_stop,
+            self.reply_match,
+            record_restart_observations=context.limits.repeat_stall_batches is not None,
+        )
         agent = asyncio.create_task(self.agent(context, completions.complete))
         context.cleanup.push("agent_stop", lambda: completions.stop(agent))
         try:
@@ -160,10 +178,18 @@ class AgentHarness(Harness):
 class _Completions:
     """Answer the agent's completion calls with the model session, each call in its caller's task."""
 
-    def __init__(self, session: ModelSession, length_stop: LengthStopPolicy, reply_match: ReplyMatch):
+    def __init__(
+        self,
+        session: ModelSession,
+        length_stop: LengthStopPolicy,
+        reply_match: ReplyMatch,
+        *,
+        record_restart_observations: bool,
+    ):
         self.session = session
         self.length_stop = length_stop
         self.reply_match = reply_match
+        self.record_restart_observations = record_restart_observations
         self.last: tuple[Prompt, ModelTurn] | None = None
         self.ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self.released = asyncio.Event()
@@ -178,7 +204,14 @@ class _Completions:
         await asyncio.sleep(0)
         if not self.ended.done():
             try:
-                turn = await complete_agent_prompt(self.session, prompt, self.last, self.length_stop, self.reply_match)
+                turn = await complete_agent_prompt(
+                    self.session,
+                    prompt,
+                    self.last,
+                    self.length_stop,
+                    self.reply_match,
+                    record_restart_observations=self.record_restart_observations,
+                )
             except RolloutEnded:
                 self.end()
             else:

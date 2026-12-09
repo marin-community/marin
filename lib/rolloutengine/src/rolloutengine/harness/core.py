@@ -16,6 +16,7 @@ from shellbox.machine import Machine, MachineCapability
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.models import ContextRecovery, EventSink, ModelTurn, Prompt, RolloutLimits
+from rolloutengine.tool_stall import ToolBatch, chat_tool_batch
 
 OUTPUT_LIMIT_OPTION_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 
@@ -144,3 +145,11 @@ class Harness(Protocol):
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
         """Run one attempt. Return when the task is done, and let ``RolloutEnded`` and ``LimitReached`` propagate."""
         ...
+
+    def tool_batch(self, task: TaskSpec, turn: ModelTurn, observations: tuple[dict[str, Any], ...]) -> ToolBatch | None:
+        """Recognize the actions and results of a completed tool turn."""
+        return chat_tool_batch(
+            turn.message,
+            observations,
+            shell_arguments={name: binding.command_parameter for name, binding in task.tool_bindings.items()},
+        )

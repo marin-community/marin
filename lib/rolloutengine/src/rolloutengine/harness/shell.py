@@ -49,6 +49,7 @@ from rolloutengine.models import (
     ToolCallCompleted,
     Transition,
 )
+from rolloutengine.tool_stall import ToolBatch, chat_tool_batch
 
 UNKNOWN_TOOL_ERROR = "Unknown tool"
 DEFAULT_SHELL_TOOL = ShellToolConfig()
@@ -212,6 +213,13 @@ class ShellHarness(Harness):
                 raise NotImplementedError(f"No shell binding or registered tool provider serves {tool.name!r}")
             if tool != provider_tools[tool.name].definition:
                 raise UnsupportedTask(f"Interaction tool {tool.name!r} differs from its provider's definition")
+
+    def tool_batch(self, task: TaskSpec, turn: ModelTurn, observations: tuple[dict[str, Any], ...]) -> ToolBatch | None:
+        if not turn.message.get("tool_calls") or not observations:
+            return None
+        shell = resolve_shell_tool(task, self.shell_tool)
+        arguments = {} if shell is None else {shell.definition.name: shell.command_parameter}
+        return chat_tool_batch(turn.message, observations, shell_arguments=arguments)
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
         task, machine = context.task, context.machine

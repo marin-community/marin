@@ -33,6 +33,7 @@ from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
+from rolloutengine.tool_stall import ToolBatch, chat_tool_batch
 
 logger = logging.getLogger(__name__)
 
@@ -397,6 +398,9 @@ class PiHarness(Harness):
     @property
     def context_recovery(self) -> ContextRecovery:
         return self.harness.context_recovery
+
+    def tool_batch(self, task: TaskSpec, turn: ModelTurn, observations: tuple[dict[str, Any], ...]) -> ToolBatch | None:
+        return chat_tool_batch(turn.message, observations, shell_arguments={"bash": "command"})
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
         task_instruction(task)

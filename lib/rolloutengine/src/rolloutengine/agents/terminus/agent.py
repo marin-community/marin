@@ -19,6 +19,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -48,7 +49,8 @@ from rolloutengine.agents.terminus.tmux_session import (
 )
 from rolloutengine.harness.core import HarnessContext, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-from rolloutengine.models import RolloutEnded
+from rolloutengine.models import ModelTurn, RolloutEnded
+from rolloutengine.tool_stall import ToolBatch, wait_command
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +134,12 @@ def terminus_harness(options: TerminusOptions) -> AgentHarness:
     async def run(context: HarnessContext, complete: AgentCompletion) -> None:
         await run_terminus(options, context, complete)
 
-    return AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.EXACT)
+    return AgentHarness(
+        run,
+        length_stop=LengthStopPolicy.NEW_CONVERSATION,
+        reply_match=ReplyMatch.EXACT,
+        identify_tool_batch=partial(_tool_batch, _response_parser(options.parser)),
+    )
 
 
 async def run_terminus(options: TerminusOptions, context: HarnessContext, complete: AgentCompletion) -> None:
@@ -234,6 +241,32 @@ class TerminusResponseParser(Protocol):
         ...
 
 
+def _response_parser(name: TerminusParser) -> TerminusResponseParser:
+    match name:
+        case TerminusParser.JSON:
+            return TerminusJSONPlainParser()
+        case TerminusParser.XML:
+            return TerminusXMLPlainParser()
+
+
+def _tool_batch(
+    parser: TerminusResponseParser,
+    turn: ModelTurn,
+    observations: tuple[dict[str, Any], ...],
+) -> ToolBatch | None:
+    if len(observations) != 1 or observations[0].get("role") != "user":
+        return None
+    content = turn.message.get("content")
+    observation = observations[0].get("content")
+    if not isinstance(content, str) or not isinstance(observation, str):
+        return None
+    result = parser.parse_response(content)
+    if result.error or result.is_task_complete or not result.commands:
+        return None
+    keys = tuple(command.keystrokes for command in result.commands)
+    return ToolBatch(tuple(("keystrokes", value) for value in keys), (observation,), all(map(wait_command, keys)))
+
+
 class Terminus2:
     """One attempt of Terminus-2: its chat, its terminal and its context recovery."""
 
@@ -246,7 +279,7 @@ class Terminus2:
             temperature=options.temperature,
             reasoning_effort=options.reasoning_effort,
         )
-        self._parser = self._get_parser()
+        self._parser = _response_parser(options.parser)
         self._prompt_template = self._get_prompt_template_path().read_text()
         self._timeout_template = (TEMPLATES / "timeout.txt").read_text()
         self._context_window_manager = ContextWindowManager(self._llm)
@@ -262,14 +295,6 @@ class Terminus2:
         self._proactive_summarization_threshold = options.proactive_summarization_threshold
         self._interleaved_thinking = options.interleaved_thinking
         self._chat = Chat(self._llm, interleaved_thinking=self._interleaved_thinking)
-
-    def _get_parser(self) -> TerminusResponseParser:
-        """Return the appropriate parser instance for this format."""
-        match self._parser_name:
-            case TerminusParser.JSON:
-                return TerminusJSONPlainParser()
-            case TerminusParser.XML:
-                return TerminusXMLPlainParser()
 
     def _get_prompt_template_path(self) -> Path:
         """Return the path to the prompt template for this format."""
