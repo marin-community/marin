@@ -100,7 +100,7 @@ python3 skyrl-train/ci/marin_nightly/gate.py \
     --wall-clock-seconds 900
 ```
 
-Operators run `run_grug_megatron.sh` on a provisioned GPU host outside GitHub Actions.
-It runs `tests/gpu/test_grug_megatron.py`, the Levanter parity oracle, and the two-GPU CP2
-FlashAttention forward/backward smoke with the frozen Megatron runtime closure;
-see [SkyRL CI checks](../../../../../docs/dev-guide/skyrl.md#ci-checks) for the Grug tests.
+Submit `run_grug_megatron.sh` from your local checkout with
+[Iris](../../../../../docs/dev-guide/skyrl.md#expert-block-weight-sync-placement).
+By default it runs `tests/gpu/test_grug_megatron.py`, the Levanter parity oracle, and the
+two-GPU CP2 FlashAttention forward/backward smoke with the frozen Megatron runtime.
