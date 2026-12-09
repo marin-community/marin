@@ -15,14 +15,23 @@ from experiments.post_training.task_curation.datasets.lean import proofs
 from experiments.post_training.task_curation.datasets.lean.check_statements import failed_unexpectedly
 from experiments.post_training.task_curation.datasets.lean.eval_overlap import REVIEWED_OVERLAPS, statement_key
 from experiments.post_training.task_curation.datasets.lean.lean_grade import (
+    DEADLINE_SECONDS,
+    STEP_MARGIN_SECONDS,
+    STEP_SECONDS,
     Contract,
     GraderFailure,
+    Rejected,
+    StepResult,
+    Stop,
     accepted,
     candidate_source,
     copy_untrusted,
     declares_target,
     proof_block,
+    remove_candidate,
+    step_limit,
     verdict_line,
+    verify_candidate,
     without_comments,
 )
 from experiments.post_training.task_curation.datasets.lean.numina import (
@@ -431,3 +440,74 @@ def test_a_numina_row_without_a_usable_statement_or_proof_is_rejected(fields, re
 )
 def test_the_statement_check_fails_on_a_reference_that_does_not_validate(source, result, unexpected):
     assert failed_unexpectedly(source, result) is unexpected
+
+
+class StubSteps:
+    """Runs no command: every step ends as ``result``, and the names of the steps asked for are kept in ``calls``."""
+
+    def __init__(self, result: StepResult) -> None:
+        self.result, self.calls = result, []
+
+    def run(self, step, argv, cwd, *, candidate=False, capture=False):
+        self.calls.append(step)
+        return self.result
+
+
+def stub_result(tmp_path, exit_code, stopped, output="replaying\n") -> StepResult:
+    (tmp_path / "step.log").write_text(output)
+    (tmp_path / "step.out").write_text(output)
+    return StepResult(exit_code, stopped, tmp_path / "step.log", tmp_path / "step.out")
+
+
+def test_a_verify_step_that_runs_out_of_its_allowance_scores_zero_and_keeps_its_output(tmp_path):
+    steps = StubSteps(stub_result(tmp_path, None, Stop.TIMEOUT, "importing Mathlib\nreplaying t\n"))
+    reward, details = verify_candidate(ADD_ZERO, tmp_path / "ref.olean", tmp_path / "proof.json", steps)
+    assert (reward, details["status"]) == (0.0, "verify_timeout")
+    assert "replaying t" in details["output"]
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "stopped", "output"),
+    [(None, Stop.DEADLINE, "replaying\n"), (1, None, "uncaught exception\n"), (0, None, "{not json\n")],
+    ids=["deadline", "exit_without_verdict", "malformed_verdict"],
+)
+def test_a_verify_step_without_a_verdict_is_a_grader_failure(exit_code, stopped, output, tmp_path):
+    steps = StubSteps(stub_result(tmp_path, exit_code, stopped, output))
+    with pytest.raises(GraderFailure):
+        verify_candidate(ADD_ZERO, tmp_path / "ref.olean", tmp_path / "proof.json", steps)
+
+
+def test_a_verify_step_with_a_verdict_scores_it(tmp_path):
+    steps = StubSteps(stub_result(tmp_path, 0, None, f"replaying\n{json.dumps(ACCEPTED)}\n"))
+    assert verify_candidate(ADD_ZERO, tmp_path / "ref.olean", tmp_path / "proof.json", steps)[0] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("result", "outcome"),
+    [
+        ((0, None), None),
+        ((None, Stop.TIMEOUT), Rejected),
+        ((None, Stop.DEADLINE), GraderFailure),
+        ((1, None), GraderFailure),
+    ],
+    ids=["removed", "too_slow", "deadline", "failed"],
+)
+def test_the_candidates_files_are_removed_within_their_own_allowance(result, outcome, tmp_path):
+    steps = StubSteps(stub_result(tmp_path, *result))
+    if outcome is None:
+        remove_candidate(tmp_path / "candidate", steps)
+    else:
+        with pytest.raises(outcome):
+            remove_candidate(tmp_path / "candidate", steps)
+    assert steps.calls == ["cleanup"]
+
+
+@pytest.mark.parametrize("step", sorted(STEP_SECONDS))
+def test_a_step_is_stopped_at_its_allowance_only_while_the_deadline_leaves_a_margin(step):
+    allowance = STEP_SECONDS[step]
+    assert step_limit(step, allowance + STEP_MARGIN_SECONDS + 1) == (allowance, Stop.TIMEOUT)
+    assert step_limit(step, allowance + STEP_MARGIN_SECONDS - 1) == (allowance + STEP_MARGIN_SECONDS - 1, Stop.DEADLINE)
+
+
+def test_the_deadline_leaves_every_step_its_whole_allowance():
+    assert DEADLINE_SECONDS >= sum(STEP_SECONDS.values()) + STEP_MARGIN_SECONDS + 20
