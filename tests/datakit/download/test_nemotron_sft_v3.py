@@ -14,6 +14,7 @@ from marin.datakit.download.nemotron_sft_v3 import (
     load_excluded_uuids,
     load_jsonl_with_skips,
     row_to_chat_doc,
+    train_messages_from_source,
     transform_chat,
 )
 
@@ -114,7 +115,23 @@ def test_v3_chat_retains_source_training_turn_annotation():
         "assistant",
     ]
     assert document["source_train_turns"] == [False, False, False, True]
+    assert document["train_messages"] == [False, False, False, True, True]
     assert document["source_id"] == "chat-example"
+
+
+def test_train_messages_follow_split_assistant_turns():
+    flags = train_messages_from_source(
+        ["user", "assistant", "user", "assistant"],
+        [False, True, False, False],
+        ["user", "assistant", "assistant", "user", "assistant"],
+    )
+
+    assert flags == [False, True, True, False, False]
+
+
+def test_train_messages_reject_mismatched_assistant_turns():
+    with pytest.raises(ValueError):
+        train_messages_from_source(["user", "assistant"], [False, True], ["user", "assistant", "user", "assistant"])
 
 
 def test_v2_anonymized_name_is_retained():

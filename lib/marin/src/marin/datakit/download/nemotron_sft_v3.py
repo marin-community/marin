@@ -33,6 +33,8 @@ from marin.datakit.download.rollout_transforms import load_parquet_batched, open
 from marin.execution.step_spec import StepSpec
 
 TRANSFORM_VERSION = "2026.09.17.chat-v4"
+TRAIN_MESSAGES_VERSION = "2026.12.05"
+TRAIN_MESSAGES_COLUMN = "train_messages"
 MAX_CONSECUTIVE_IDENTICAL_LINES = 256
 _SKIPPED_JSONL_LINES = MappingProxyType({("agentic_v2", "tool_calling"): frozenset({1095})})
 _RESTORED_CHAT_FAMILY = "instruction_following_chat_v3"
@@ -223,7 +225,50 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
 )
 
 
-SOURCE_CHAT_SCHEMA = pa.schema([*CHAT_SCHEMA, pa.field("source_train_turns", pa.list_(pa.bool_()))])
+SOURCE_CHAT_SCHEMA = pa.schema(
+    [
+        *CHAT_SCHEMA,
+        pa.field("source_train_turns", pa.list_(pa.bool_())),
+        pa.field(TRAIN_MESSAGES_COLUMN, pa.list_(pa.bool_())),
+    ]
+)
+
+
+def _assistant_runs(roles: list[str]) -> list[list[int]]:
+    """Indices of each maximal run of consecutive assistant messages."""
+    runs: list[list[int]] = []
+    for index, role in enumerate(roles):
+        if role != "assistant":
+            continue
+        if runs and runs[-1][-1] == index - 1:
+            runs[-1].append(index)
+        else:
+            runs.append([index])
+    return runs
+
+
+def train_messages_from_source(
+    source_roles: list[str], source_train_turns: list[bool], output_roles: list[str]
+) -> list[bool]:
+    """Map per-source-message training flags onto the normalized output messages.
+
+    Normalization can split one source assistant message (reasoning plus answer) into several output
+    messages, so flags are carried per run of consecutive assistant messages: the n-th source run maps to
+    the n-th output run. A run must be uniformly trained or untrained. Non-assistant messages are never
+    trained, so their flag is False.
+    """
+    source_runs = _assistant_runs(source_roles)
+    output_runs = _assistant_runs(output_roles)
+    if len(source_runs) != len(output_runs):
+        raise ValueError("Source and normalized conversations have different assistant turns")
+    flags = [False] * len(output_roles)
+    for source_run, output_run in zip(source_runs, output_runs, strict=True):
+        trained = source_train_turns[source_run[0]]
+        if any(source_train_turns[index] != trained for index in source_run):
+            raise ValueError("Source train_turns differ within one assistant turn")
+        for index in output_run:
+            flags[index] = trained
+    return flags
 
 
 def _canonical_json(value: object) -> str:
@@ -415,6 +460,15 @@ def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict
         validate_chat_messages(normalized_messages)
         validate_tool_definitions(kwargs.get("tools", []), normalized_messages)
         document["source_train_turns"] = source_train_turns
+        document[TRAIN_MESSAGES_COLUMN] = (
+            None
+            if source_train_turns is None
+            else train_messages_from_source(
+                [message.get("role") for message in messages],
+                source_train_turns,
+                [message["role"] for message in document["messages"]],
+            )
+        )
     except (UnicodeError, ValueError) as error:
         counters.pipeline.update_counter(f"{counter}/quarantined/{type(error).__name__}", 1)
         return []
@@ -507,6 +561,9 @@ def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str
     hash_attrs = {"family": family, "partition": partition_name, "version": TRANSFORM_VERSION}
     if repair_version := _PARTITION_REPAIR_VERSIONS.get((family, partition_name)):
         hash_attrs["repair_version"] = repair_version
+    # Re-key only the family whose rows carry train_turns, so its outputs gain train_messages.
+    if family == _RESTORED_CHAT_FAMILY:
+        hash_attrs[TRAIN_MESSAGES_COLUMN] = TRAIN_MESSAGES_VERSION
     return StepSpec(
         name=f"processed-chat/nemotron_sft_v3/{family}/{partition_name}",
         deps=[download],

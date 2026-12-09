@@ -142,6 +142,53 @@ def test_chat_processor_injects_system_prompt(tokenizer: MarinTokenizer):
     assert result[0]["assistant_masks"].sum() > 0
 
 
+TWO_TURN_CHAT = [
+    {"role": "user", "content": "alpha prompt"},
+    {"role": "assistant", "content": "beta answer"},
+    {"role": "user", "content": "gamma prompt"},
+    {"role": "assistant", "content": "delta answer"},
+]
+
+
+def trained_text(tokenizer: MarinTokenizer, row: dict) -> str:
+    return decode_sequence(tokenizer, row["input_ids"][row["assistant_masks"] == 1])
+
+
+@pytest.mark.parametrize("system", [None, "Be brief."])
+def test_chat_processor_trains_only_flagged_assistant_messages(tokenizer: MarinTokenizer, system: str | None):
+    processor = ChatProcessor(tokenizer, chat_template=ALT_TEMPLATE, train_messages_field="train_messages")
+
+    [row] = processor([{"messages": TWO_TURN_CHAT, "system": system, "train_messages": [False, False, False, True]}])
+
+    assert "beta answer" in decode_sequence(tokenizer, row["input_ids"])
+    assert "delta answer" in trained_text(tokenizer, row)
+    assert "beta answer" not in trained_text(tokenizer, row)
+
+
+def test_chat_processor_ignores_flags_unless_field_is_set(tokenizer: MarinTokenizer):
+    default = ChatProcessor(tokenizer, chat_template=ALT_TEMPLATE)
+
+    [row] = default([{"messages": TWO_TURN_CHAT, "train_messages": [False, False, False, True]}])
+
+    assert "beta answer" in trained_text(tokenizer, row)
+    assert "delta answer" in trained_text(tokenizer, row)
+    assert "train_messages_field" not in default.metadata
+
+
+def test_chat_processor_requires_flags_when_field_is_set(tokenizer: MarinTokenizer):
+    processor = ChatProcessor(tokenizer, chat_template=ALT_TEMPLATE, train_messages_field="train_messages")
+
+    with pytest.raises(ValueError, match="required"):
+        processor([{"messages": TWO_TURN_CHAT, "train_messages": None}])
+
+
+def test_chat_processor_rejects_misaligned_training_flags(tokenizer: MarinTokenizer):
+    processor = ChatProcessor(tokenizer, chat_template=ALT_TEMPLATE, train_messages_field="train_messages")
+
+    with pytest.raises(ValueError, match="one flag per message"):
+        processor([{"messages": TWO_TURN_CHAT, "train_messages": [False, True]}])
+
+
 def test_chat_processor_respects_thinking_kwarg(tokenizer: MarinTokenizer):
     processor = ChatProcessor(tokenizer, chat_template=ALT_TEMPLATE, mask_user_turns=False)
 

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, NotRequired, TypedDict
 
 import numpy as np
@@ -63,6 +63,12 @@ class ChatLmDatasetFormat(LmDatasetFormatBase):
     pack: bool | int | None = None  # None => default pack behavior (currently pack)
     mask_user_turns: bool = True
     slice_strategy: Literal["left", "right", "raise", "drop"] = "left"
+    # Omitted from step fingerprints while unset, so existing chat caches and recipes keep their identities.
+    train_messages_field: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
+    """Column holding one boolean per message. Assistant messages flagged False stay in context but get no loss.
+
+    Every row must carry the column when this is set; a missing value is an error, not "train every turn".
+    """
 
     def build_preprocessor(
         self, tokenizer: MarinTokenizer, *, enforce_eos: bool = True, enforce_bos: bool = True
@@ -74,6 +80,7 @@ class ChatLmDatasetFormat(LmDatasetFormatBase):
             system_prompt_field=self.system_prompt,
             chat_template_kwargs_field=self.chat_template_kwargs,
             mask_user_turns=self.mask_user_turns,
+            train_messages_field=self.train_messages_field,
         )
 
 
@@ -184,6 +191,7 @@ class ChatProcessor(BatchProcessor[dict, dict]):
         system_prompt_field: str | None = "system",
         chat_template_kwargs_field: str | None = "chat_template_kwargs",
         mask_user_turns: bool = True,
+        train_messages_field: str | None = None,
     ):
         if chat_template is None and tokenizer.chat_template is None:
             raise ValueError("No chat template provided and tokenizer has no default chat template")
@@ -193,6 +201,7 @@ class ChatProcessor(BatchProcessor[dict, dict]):
         self.system_prompt_field = system_prompt_field
         self.chat_template_kwargs_field = chat_template_kwargs_field
         self.mask_user_turns = mask_user_turns
+        self.train_messages_field = train_messages_field
 
         if self.chat_template is None:
             raise ValueError("No chat template provided and tokenizer has no default chat template")
@@ -203,12 +212,25 @@ class ChatProcessor(BatchProcessor[dict, dict]):
                 "if mask_user_turns is True."
             )
 
+    def _example_train_flags(self, example: dict, num_messages: int) -> list[bool] | None:
+        """Per-message training flags for one example, or None when the format does not use them."""
+        if self.train_messages_field is None:
+            return None
+        if example.get(self.train_messages_field) is None:
+            raise ValueError(f"Row has no {self.train_messages_field}; it is required when the field is set")
+        flags = [bool(flag) for flag in example[self.train_messages_field]]
+        if len(flags) != num_messages:
+            raise ValueError(f"{self.train_messages_field} must have one flag per message")
+        return flags
+
     def __call__(self, batch: Sequence[dict]) -> Sequence[dict]:
         messages: list[list[dict[str, Any]]] = []
         chat_kwargs_list: list[Mapping[str, Any] | None] = []
+        train_flags: list[list[bool] | None] = []
         for example in batch:
             example_messages = example[self.messages_field]
             normalized_messages = list(example_messages)
+            flags = self._example_train_flags(example, len(normalized_messages))
 
             if self.system_prompt_field is not None and self.system_prompt_field in example:
                 system_content = example[self.system_prompt_field]
@@ -221,8 +243,11 @@ class ChatProcessor(BatchProcessor[dict, dict]):
                     else:
                         system_message = {"role": "system", "content": system_content}
                     normalized_messages = [system_message, *normalized_messages]
+                    if flags is not None:
+                        flags = [False, *flags]
 
             messages.append(normalized_messages)
+            train_flags.append(flags)
 
             example_kwargs: Mapping[str, Any] | None = None
             if self.chat_template_kwargs_field is not None and self.chat_template_kwargs_field in example:
@@ -234,15 +259,18 @@ class ChatProcessor(BatchProcessor[dict, dict]):
             chat_kwargs_list.append(example_kwargs)
 
         use_per_example_kwargs = any(kwargs for kwargs in chat_kwargs_list)
+        span_kwargs = {"return_message_spans": True} if any(flags is not None for flags in train_flags) else {}
 
         if not use_per_example_kwargs:
             tokenized = self.tokenizer.apply_chat_template_with_masks(
                 messages,
                 chat_template=self.chat_template,
+                **span_kwargs,
             )
         else:
             input_ids_batches: list[list[int]] = []
             assistant_mask_batches: list[list[int]] = []
+            span_batches: list[list[tuple[int, int]]] = []
 
             for conversation, example_kwargs in zip(messages, chat_kwargs_list):
                 kwargs_dict = dict(example_kwargs) if example_kwargs is not None else {}
@@ -260,14 +288,26 @@ class ChatProcessor(BatchProcessor[dict, dict]):
                 tokenized_single = self.tokenizer.apply_chat_template_with_masks(
                     [conversation],
                     chat_template=chat_template_override,
+                    **span_kwargs,
                     **kwargs_dict,
                 )
                 input_ids_batches.extend(tokenized_single["input_ids"])
                 assistant_mask_batches.extend(tokenized_single["assistant_masks"])
+                span_batches.extend(tokenized_single.get("message_spans", []))
 
-            tokenized = {"input_ids": input_ids_batches, "assistant_masks": assistant_mask_batches}
+            tokenized: dict[str, Any] = {"input_ids": input_ids_batches, "assistant_masks": assistant_mask_batches}
+            if span_kwargs:
+                tokenized["message_spans"] = span_batches
 
-        masks = tokenized["assistant_masks"]
+        masks = [
+            mask if flags is None else _mask_untrained_messages(mask, spans, flags)
+            for mask, flags, spans in zip(
+                tokenized["assistant_masks"],
+                train_flags,
+                tokenized.get("message_spans", [None] * len(train_flags)),
+                strict=True,
+            )
+        ]
         for seq, mask_for_seq in zip(batch, masks):
             if not np.any(mask_for_seq):
                 raise ValueError(f"Chat did not contain an assistant message for sequence {seq}")
@@ -302,7 +342,22 @@ class ChatProcessor(BatchProcessor[dict, dict]):
             "messages_field": self.messages_field,
             "system_prompt_field": self.system_prompt_field,
             "chat_template_kwargs_field": self.chat_template_kwargs_field,
+            # Only present when set, so caches built without per-message flags keep their metadata.
+            **({"train_messages_field": self.train_messages_field} if self.train_messages_field else {}),
         }
+
+
+def _mask_untrained_messages(
+    mask: Sequence[int], spans: Sequence[tuple[int, int]], flags: Sequence[bool]
+) -> list[int]:
+    """Zero the assistant mask inside every message whose training flag is False."""
+    if len(spans) != len(flags):
+        raise ValueError("Chat template message spans do not match the per-message training flags")
+    out = list(mask)
+    for (start, end), trained in zip(spans, flags, strict=True):
+        if not trained:
+            out[start:end] = [0] * (end - start)
+    return out
 
 
 def preprocessor_for_format(
