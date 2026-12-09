@@ -107,15 +107,51 @@ least 300 files. Builds commit ten files at a time behind a durable watermark, s
 build is searchable and a later turn resumes it. The job uses `MARINMIRROR_TOKEN`
 (synced from OpenBao `secret/data/marina/marinmirror`) for authenticated REST calls.
 
-For a cold target that needs longer than the scheduled attempt, instantiate a manual
-Kubernetes Job from the `marina-hourly` CronJob with `ECHO_REPOSITORY_TARGET` set:
+For a cold target that needs longer than the scheduled attempt (up to 6 hours), note that
+two execution limits apply by default: `CronJob/marina-hourly` in `infra/marina/k8s/cw-us-east-02a.yaml`
+sets `activeDeadlineSeconds: 7500`, and `marina run hourly` enforces Echo's released
+`applet.toml` subprocess timeout (`timeout = 7200`, bounded by `[runners.hourly] timeout = 7500`
+in `infra/marina/runtime.toml`). `kubectl wait --timeout=6h` only bounds how long `kubectl`
+waits and does not raise either execution limit.
+
+Patch the cloned one-off Job spec to extend `activeDeadlineSeconds` to `21600` (6h) and
+override the container command so it materializes Echo's released package and runs
+`marina.applet_job ... sync.main` with a matching 21600s subprocess timeout (while retaining
+Echo's Postgres advisory locks and `MARINMIRROR_TOKEN`):
 
 ```bash
+RECOVERY_PATCH=$(cat <<'EOF'
+{
+  "spec": {
+    "activeDeadlineSeconds": 21600,
+    "template": {
+      "spec": {
+        "containers": [{
+          "name": "marina-hourly",
+          "command": [
+            "python", "-c",
+            "import os, subprocess, sys, tempfile; from pathlib import Path; from uuid import UUID; from marina.applets import AppletStore, applet_schema, materialize_package; from marina.db import database_from_env; aid = UUID('7082d9d8-6c10-4a6f-b544-c8cb825034f2'); db = database_from_env(); assert db is not None; store = AppletStore(db); pkg = store.package(aid, store.current_version(aid)); store.close(); d = tempfile.TemporaryDirectory(prefix='marina-echo-recovery-'); root = Path(d.name) / 'echo'; materialize_package(root, pkg); env = {**os.environ, 'MARINA_JOB_APPLET_ID': str(aid), 'MARINA_JOB_SCHEMA': applet_schema(aid, pkg.manifest.name)}; rc = subprocess.run([sys.executable, '-I', '-m', 'marina.applet_job', str(root), 'sync.main'], env=env, timeout=21600, check=False).returncode; d.cleanup(); raise SystemExit(rc)"
+          ]
+        }]
+      }
+    }
+  }
+}
+EOF
+)
 kubectl -n marina create job --from=cronjob/marina-hourly marina-hourly-vllm --dry-run=client -o yaml \
   | kubectl -n marina set env --local -f - ECHO_REPOSITORY_TARGET=marin-community/vllm -o yaml \
+  | kubectl -n marina patch --local -f - -o yaml -p "$RECOVERY_PATCH" \
   | kubectl -n marina apply -f -
 kubectl -n marina wait --for=condition=complete job/marina-hourly-vllm --timeout=6h
 ```
+
+Alternatively, because repository builds commit ten files at a time behind a durable watermark,
+you can run consecutive default-timeout one-off `marina-hourly` Jobs with
+`ECHO_REPOSITORY_TARGET` until the target finishes; to raise the limit for `marina run hourly`
+itself, update `activeDeadlineSeconds` in `infra/marina/k8s/cw-us-east-02a.yaml`,
+`[runners.hourly] timeout` in `infra/marina/runtime.toml`, and `[[jobs]] timeout` in
+`infra/marina/apps/echo/applet.toml` (and re-release Echo).
 
 The file index accepts source, configuration, and prose files up to 256 KiB and rejects
 binary content, lock files, generated or minified files, build and cache directories,
