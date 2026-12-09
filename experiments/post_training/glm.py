@@ -18,7 +18,7 @@ TOGETHER_BASE_URL = "https://api.together.xyz/v1"
 """The Together serverless endpoint the campaign's review and judge route shares."""
 TOGETHER_API_BASE_URL = "https://api.together.ai/v1"
 """The Together API host as campaigns pass it through ``--base-url``."""
-TOGETHER_MODEL_ROUTES: Mapping[str, str] = MappingProxyType({"glm-5.3": "zai-org/GLM-5.3"})
+TOGETHER_MODEL_ROUTES: Mapping[str, str] = MappingProxyType({GLM_MODEL: "zai-org/GLM-5.3"})
 """Spec-pinned judge names translated to their Together-served provider identities.
 
 A spec that pins the relay-local heavy-tier name ``glm-5.3`` reaches Together under

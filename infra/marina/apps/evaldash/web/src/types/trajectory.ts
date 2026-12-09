@@ -40,6 +40,8 @@ export interface TrajectoryStep {
   metrics?: Record<string, unknown> | null
   /** String outcome facts a step carries where a metric would be numeric: stop reason, verification. */
   annotations?: Record<string, string>
+  /** Converter-specific fields. `raw_message` is the reply as written when `message` is a reading of it. */
+  extra?: Record<string, unknown> | null
 }
 
 export interface TrajectoryAgent {

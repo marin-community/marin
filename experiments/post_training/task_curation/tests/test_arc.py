@@ -139,7 +139,7 @@ def test_ultra_inductive_row_without_a_test_input_is_rejected():
     ],
 )
 def test_ultra_arc_declares_the_stated_format_the_source_prompt_owns(agent, fields):
-    """The source system prompt demands fenced ```python code; no instruction is appended (marin#12711)."""
+    """The source system prompt demands fenced ```python code; no instruction is appended."""
     result = arc.convert_ultra_arc(ultra_row(agent, **fields), ULTRA_CONTEXT)
     assert isinstance(result, NormalizedTask)
     assert result.task.answer_format == StatedFormat()

@@ -252,7 +252,7 @@ def test_in_process_grader_scores_the_known_answer(name):
 
 
 def test_hendrycks_math_declares_the_boxed_format_the_comparator_grades():
-    """The math comparator reads the last boxed expression, else the final line (marin#12716)."""
+    """The math comparator reads the last boxed expression, else the final line."""
     task = converted_task(RECIPES["hendrycks_math"], ROWS["hendrycks_math"])
     assert task.answer_format == Boxed()
     assert grade_reply(task, "The answer is \\boxed{5}").reward == 1.0

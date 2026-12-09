@@ -3,7 +3,7 @@
 
 """POLARIS-53K training intake with per-answer-type contracts.
 
-Each row's reference answer selects its contract at conversion (marin#12792): a choice
+Each row's reference answer selects its contract at conversion: a choice
 reference grades its option letter, a word reference grades normalized exact text, several
 independent values grade as one unordered set through the verifyit math comparator, and every
 other mathematical reference grades as a boxed value. References a stock grader cannot carry —
@@ -127,7 +127,6 @@ def _options(problem: str) -> dict[str, str]:
 
 
 def _consecutive(options: dict[str, str]) -> bool:
-    """Whether option labels are consecutive starting at A."""
     letters = sorted(options)
     return letters == [chr(65 + index) for index in range(len(letters))]
 
@@ -184,7 +183,14 @@ def _contract(row: RawRow) -> TaskSpec | ImportRejection:
         return _choice_task(row, prompt=prompt, choice=choice, evidence=evidence)
     members = _several_members(reference)
     if len(members) >= 2:
-        return _several_task(row, prompt=prompt, reference=reference, evidence=evidence)
+        return math_answer_task(
+            row,
+            prompt=prompt,
+            answer=reference,
+            answer_format=Boxed(),
+            evidence=evidence,
+            math_override=MathType.SET,
+        )
     return math_answer_task(row, prompt=prompt, answer=reference, answer_format=Boxed(), evidence=evidence)
 
 
@@ -209,7 +215,7 @@ def _choice_task(
         return unsupported(
             "unsupported_choice_reference", f"The reference names option {label!r} without a complete option list"
         )
-    if not options[label].startswith(_plain_option(value)):
+    if options[label] != _plain_option(value):
         return source_defect(
             "choice_reference_mismatch",
             f"The reference label {label!r} and its option text disagree: {value!r}",
@@ -227,19 +233,12 @@ def _choice_task(
     )
 
 
-def _several_task(row: RawRow, *, prompt: str, reference: str, evidence: dict[str, Any]) -> TaskSpec | ImportRejection:
-    """Grade several independent values as one unordered set, boxed by contract."""
-    return math_answer_task(
-        row,
-        prompt=prompt,
-        answer=reference,
-        answer_format=Boxed(),
-        evidence=evidence,
-        math_override=MathType.SET,
-    )
-
-
 def sources() -> list[RlDataSource[CurationRecipe]]:
+    """The converter's own recipe, which reproduces the published canonical release.
+
+    The catalog serves POLARIS-53K through the prebuilt canonical cohort declared in
+    ``campaign_releases``; this registration exists to run and test the converter.
+    """
     return [
         RlDataSource(
             pipeline=process_rows,
@@ -253,7 +252,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 tags=("rlvr", "single-turn", "license:apache-2.0"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
-                    "Per-answer-type contracts with standard verifyit graders (marin#12792), replacing the "
+                    "Per-answer-type contracts with standard verifyit graders, replacing the "
                     f"upstream DeepScaleR extraction reward {SCORER_REVISION} that mis-scored prose answers."
                 ),
             ),
@@ -261,7 +260,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="polaris-53k",
                 source=HfSource("POLARIS-Project/Polaris-Dataset-53K", REVISION, (SOURCE_FILENAME,), SourceFormat.JSONL),
                 convert=convert,
-                version="2026.12.07.1",
+                version="2026.12.09.1",
                 inputs={
                     AUDIT_INPUT: UrlSource(AUDITED_DROPS_URI, AUDITED_DROPS_SHA256, AUDIT_FILENAME, SourceFormat.PARQUET)
                 },

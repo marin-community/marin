@@ -3,29 +3,24 @@
 
 """Cascade-2 TRAIN subsets, preserving supported original NeMo grading contracts."""
 
-from pathlib import Path
-
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
-from taskcompendium.convert.nemotron_ultra import blend_task, text_request
-from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
+from taskcompendium.convert.nemotron_ultra import contract_task, text_request
 from taskcompendium.models import StatedFormat
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
-from verifyit.spec import DEFAULT_OUTPUT
+from verifyit.modes.grade_cascade import MATH_AGENT, MCQA_AGENT, STRUCTURED_OUTPUTS_AGENT
+from verifyit.spec import CascadeSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-HERE = Path(__file__).parent
 REVISION = "05bbaf03bac608e804efc86c5f8bf99844f2d197"
 SCORER_REVISION = "39d2bde61e426f93e4bc00c0255fc1d839f859e6"
-SUPPORTED_AGENTS = ("mcqa_simple_agent", "structured_outputs_simple_agent", "math_with_judge_simple_agent")
-SCORER = grade_script(
-    HERE / "grade.py",
-    *shipped_files(HERE / "scorers", "mcqa.py", "structured_outputs.py", "math_with_judge.py", "LICENSE"),
-)
+# Atlas v49 tracks only these Cascade-2 subsets.
+ATLAS_V49_SUBSETS = ("IF-RL", "SWE-RL")
+SUPPORTED_AGENTS = (MCQA_AGENT, STRUCTURED_OUTPUTS_AGENT, MATH_AGENT)
 RUBRIC = """
 Assess the full public conversation against the original hidden scoring contract. Check missing inputs,
 conflicting choices, indefensible answer keys, and contradictory structural requirements. A source
@@ -50,19 +45,15 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
         return unsupported(
             "workplace_live_provider_required", "The original task requires its 27 live workplace tools and state"
         )
-    request = text_request(row.data, SUPPORTED_AGENTS)
-    if isinstance(request, ImportRejection):
-        return request
-    package = script_package(
-        SCORER,
-        request.contract,
-        environment=required_grader_environment(context),
-        timeout=60.0,
-        answer_path=DEFAULT_OUTPUT,
+    # Each row's own text states its answer contract (boxed, JSON schema, or an option-letter
+    # marker), so StatedFormat appends no competing plain-text instruction.
+    return contract_task(
+        row,
+        text_request(row.data, SUPPORTED_AGENTS),
+        CascadeSpec(),
+        required_grader_environment(context),
+        answer_format=StatedFormat(),
     )
-    # The MOPD rows state their own answer format in the task text (boxed, JSON schema, or an
-    # option-letter marker); StatedFormat appends no competing instruction (marin#12714).
-    return blend_task(row, request, package, answer_format=StatedFormat())
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -90,14 +81,12 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "nvidia/Nemotron-Cascade-2-RL-data", REVISION, (f"{subset}/train.jsonl",), SourceFormat.JSONL
                 ),
                 convert=convert,
-                # The check's letter-marker pattern previously matched prose
-                # ("a positive integer") as a demand.
-                version="2026.12.03.1",
+                version="2026.12.08.1",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=Controls(),
                 grader=GRADER_PACKAGES,
             ),
         )
-        for subset in ("IF-RL", "multi-domain-RL", "MOPD", "SWE-RL")
+        for subset in ATLAS_V49_SUBSETS
     ]

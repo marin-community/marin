@@ -157,6 +157,15 @@ def test_choice_reference_with_mismatched_option_text_drops(audit_inputs):
     assert rejection_of(row, inputs=audit_inputs) == ("source_defect", "choice_reference_mismatch")
 
 
+def test_choice_reference_that_prefixes_another_option_drops(audit_inputs):
+    """The reference must state its own option whole, not a prefix of a different option."""
+    problem = "Pick one.\n" r"$\textbf{(A) }18\qquad\textbf{(B) }182$"
+    assert rejection_of({"problem": problem, "answer": r"\textbf{(B)}~18"}, inputs=audit_inputs) == (
+        "source_defect",
+        "choice_reference_mismatch",
+    )
+
+
 def test_reference_and_option_text_agree_after_latex_normalization(audit_inputs):
     task = task_of({"problem": AMC_PROBLEM, "answer": r"\textbf{(D)}\ 182"}, inputs=audit_inputs)
     assert reply_reward(task, "Answer: D") == 1.0

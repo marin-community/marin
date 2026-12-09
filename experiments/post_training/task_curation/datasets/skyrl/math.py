@@ -476,8 +476,7 @@ SOURCES = (
         convert_hendrycks_math,
         IntendedUse.TRAIN,
         HENDRYCKS_MATH_RUBRIC,
-        # The tasks declare the boxed answer format the math comparator grades. The check's
-        # letter-marker pattern previously matched prose ("a positive integer") as a demand.
+        # The tasks declare the boxed answer format the math comparator grades.
         version="3",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,

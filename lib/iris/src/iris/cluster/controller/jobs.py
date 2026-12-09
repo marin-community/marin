@@ -12,7 +12,7 @@ from typing import Protocol
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from connectrpc.request import RequestContext
-from rigging.secrets import validate_secret_name
+from rigging.secrets import COREWEAVE_SECRET_NAMES, validate_secret_name
 from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from sqlalchemy import Row, bindparam, func, select
@@ -44,6 +44,11 @@ from iris.cluster.controller.projections.attempt_counts import AttemptCountsProj
 from iris.cluster.controller.reads import TaskJobSummary
 from iris.cluster.controller.reconcile.policy import MAX_ACTIVE_TASKS_PER_USER
 from iris.cluster.controller.schema import jobs_table, tasks_table
+from iris.cluster.controller.storage_creds import (
+    StorageCredsDependencies,
+    broker_configured,
+    mint_storage_credentials_for_user,
+)
 from iris.cluster.egress import MAX_EGRESS_RULES, format_egress_rule, parse_egress_rules, validate_egress_rules
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.router import RoutingRequest, SubmitDisposition, SubmitPlan
@@ -117,6 +122,7 @@ class JobDependencies:
     bundles: BundleStore
     auth: ControllerAuth
     budgets: FederationBudgets
+    storage_creds: StorageCredsDependencies | None = None
 
 
 class JobStatusRow(Protocol):
@@ -1008,6 +1014,41 @@ def _insert_local_job(
     return controller_pb2.Controller.LaunchJobResponse(job_id=launch.job_id.to_wire())
 
 
+def _provision_storage_credentials(
+    dependencies: JobDependencies,
+    request: controller_pb2.Controller.LaunchJobRequest,
+    launch: LaunchIdentity,
+) -> controller_pb2.Controller.LaunchJobRequest:
+    """Strip user-supplied static CoreWeave keys and auto-mint short-lived WIF keys.
+
+    Static ``CW_KEY_ID`` / ``CW_KEY_SECRET`` values submitted by callers are
+    always stripped when the storage credential broker is configured; non-sandbox
+    jobs receive freshly minted temporary CoreWeave S3 credentials for the
+    submitting user via OpenBao OIDC -> CoreWeave WIF.
+    """
+    if not broker_configured(dependencies.storage_creds):
+        return request
+    assert dependencies.storage_creds is not None
+
+    updated = controller_pb2.Controller.LaunchJobRequest()
+    updated.CopyFrom(request)
+    for name in COREWEAVE_SECRET_NAMES:
+        updated.environment.secrets.pop(name, None)
+        updated.environment.env_vars.pop(name, None)
+
+    if updated.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
+        return updated
+
+    creds = mint_storage_credentials_for_user(
+        dependencies.storage_creds,
+        user_id=launch.submitting_user,
+    )
+    key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
+    updated.environment.secrets[key_id_name] = creds.access_key_id
+    updated.environment.secrets[key_secret_name] = creds.secret_access_key
+    return updated
+
+
 def launch_job(
     dependencies: JobDependencies,
     request: controller_pb2.Controller.LaunchJobRequest,
@@ -1025,6 +1066,7 @@ def launch_job(
     _validate_launch_capacity(dependencies, request, launch)
 
     request = _inject_resource_constraints(request)
+    request = _provision_storage_credentials(dependencies, request, launch)
     plan = _plan_launch(dependencies, request, launch)
     if plan.disposition == SubmitDisposition.LOCAL:
         _resolve_egress(dependencies, request, launch)
@@ -1147,8 +1189,6 @@ def terminate_job(
         dependencies.runtime.federation.cancel_federated(job_id)
         return job_pb2.Empty()
 
-    # cancel_job uses a recursive CTE to walk the full subtree in a single
-    # transaction, so there is no need to recurse manually.
     with dependencies.db.transaction() as cur:
         ops.job.cancel(
             cur,

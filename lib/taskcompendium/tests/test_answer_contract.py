@@ -4,7 +4,7 @@
 """The answer-contract check fails a task whose declared format contradicts its own text."""
 
 import pytest
-from verifyit.spec import ExactSpec, JudgeSpec
+from verifyit.spec import ExactSpec
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
@@ -12,6 +12,7 @@ from taskcompendium.models import (
     Boxed,
     ConversationInput,
     EnvironmentRequirements,
+    FinalAction,
     JsonAnswer,
     PlainText,
     Source,
@@ -22,6 +23,7 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.answer_contract import answer_contract_check, demanded_formats
 from taskcompendium.pipeline.models import CheckStatus
 from taskcompendium.pipeline.verification import verify_task
+from taskcompendium.submission import submission_instruction
 
 ROW = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
 
@@ -50,6 +52,9 @@ def task_with(prompt: str, answer_format=PlainText()) -> TaskSpec:
         ("Answer the following question about European history.", ()),
         ("The answer is a positive integer.", ()),
         ("Answer: yes", ()),
+        ("So the answer is False.", ()),
+        ("The answer is True.", ()),
+        ("Choose one. Answer: C", ("letter_marker",)),
         ("of the form Answer: $Answer ... where $Answer is the answer", ()),
         ("The answer is an integer between 6 and 9.", ()),
     ],
@@ -59,7 +64,7 @@ def test_demanded_formats_name_the_families_the_prompt_states(prompt, demands):
 
 
 def test_plain_text_fails_when_the_text_demands_a_boxed_answer():
-    """The audit's core case: the appended plain-text instruction contradicts the source demand."""
+    """The appended plain-text instruction contradicts the source demand."""
     result = answer_contract_check(task_with("Put your answer inside \\boxed{}."))
     assert result.status is CheckStatus.FAIL
     assert result.check == "answer_contract"
@@ -97,20 +102,17 @@ def test_a_converter_written_plain_text_instruction_owns_the_contract():
     assert answer_contract_check(task_with(prompt, PlainText())).status is CheckStatus.FAIL
 
 
-def test_verify_task_places_the_check_before_the_controls():
-    task = task_with("Put your answer inside \\boxed{}.", StatedFormat())
-    checks = verify_task(task)
-    assert next((check.check, check.status) for check in checks) == ("answer_contract", CheckStatus.PASS)
+def test_verify_task_reports_a_failed_contract_alongside_the_grader_controls():
+    task = task_with("Put your answer inside \\boxed{}.", PlainText())
+    checks = {check.check: check.status for check in verify_task(task)}
+    assert checks["answer_contract"] is CheckStatus.FAIL
+    assert checks["empty"] is CheckStatus.PASS
+    assert checks["reference"] is CheckStatus.PASS
+    assert checks["perturbed"] is CheckStatus.PASS
 
 
-def test_a_judged_task_with_no_format_demand_passes():
-    task = TaskSpec(
-        id="judge-probe",
-        context=ConversationInput(events=(TextMessage(role="user", content="Explain the ruling."),)),
-        environment_requirements=EnvironmentRequirements(),
-        answer_type=AnswerType.TEXT,
-        answer_format=PlainText(),
-        grader=verifyit_package(JudgeSpec(references=("a ruling reference",))).grader,
-        source=ROW,
-    )
+def test_an_ejection_wrapped_stated_format_passes_without_an_appended_instruction():
+    """The runtime presents the wrapped format, so the check reads that format too."""
+    task = task_with("Put your answer inside \\boxed{}.", FinalAction(normal_submission=StatedFormat()))
     assert answer_contract_check(task).status is CheckStatus.PASS
+    assert submission_instruction(task.answer_format) == ""

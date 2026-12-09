@@ -26,7 +26,7 @@ import contextlib
 import ipaddress
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
@@ -35,6 +35,7 @@ from typing import Protocol
 
 import google.auth.transport.requests
 import google.oauth2.id_token
+import jwt
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from google.auth.exceptions import GoogleAuthError
@@ -43,10 +44,12 @@ from starlette.responses import JSONResponse
 from starlette.routing import Match, Mount, Route
 from starlette.types import Receive, Scope, Send
 
+from rigging.auth import CF_ACCESS_JWT_ASSERTION_HEADER as CF_ACCESS_ASSERTION_HEADER
 from rigging.auth_config import (
     AnonymousLayer,
     AuthLayerSpec,
     AuthStackConfig,
+    CfAccessAssertionLayer,
     CidrLayer,
     IapAssertionLayer,
     JwtLayer,
@@ -197,7 +200,7 @@ class IapAssertionVerifier:
     back to a read-only role for an unprovisioned caller).
     """
 
-    def __init__(self, audience: str, role_resolver: Callable[[str], str]):
+    def __init__(self, audience: str, role_resolver: Callable[[str], str | None]):
         if not audience:
             raise ValueError("IapAssertionVerifier requires a signed-header audience")
         self._audience = audience
@@ -225,7 +228,123 @@ class IapAssertionVerifier:
         email = payload.get("email")
         if not email:
             raise ValueError("IAP assertion has no email claim")
-        return VerifiedIdentity(user_id=email, role=self._role_resolver(email))
+        role = self._role_resolver(email)
+        if role is None:
+            raise ValueError("caller not authorized")
+        return VerifiedIdentity(user_id=email, role=role)
+
+
+CF_ACCESS_COOKIE_NAME = "CF_Authorization"
+_CF_ACCESS_CERTS_CACHE_LIFESPAN_SECONDS = 3600
+
+
+@dataclass(frozen=True, slots=True)
+class CfAccessServiceToken:
+    """Principal identity and role granted to an authorized Cloudflare Access service token."""
+
+    user_id: str
+    role: str
+
+    def __post_init__(self) -> None:
+        if not self.user_id.strip():
+            raise ValueError("CfAccessServiceToken requires a non-empty user_id")
+        if not self.role.strip():
+            raise ValueError("CfAccessServiceToken requires a non-empty role")
+
+
+class CfAccessAssertionVerifier:
+    """Verifies Cloudflare Access's signed RS256 JWT assertion.
+
+    Extracts the JWT from ``cf-access-jwt-assertion`` (falling back to the
+    ``CF_Authorization`` cookie for browser requests), verifies its RS256
+    signature, ``aud``, and ``iss`` against the team's JWKS endpoint, and maps
+    the authenticated ``email`` or service-token ``common_name`` to an identity
+    and role. Fails closed when an authenticated caller has no resolved role.
+    """
+
+    def __init__(
+        self,
+        team_domain: str,
+        audience: str,
+        role_resolver: Callable[[str], str | None],
+        *,
+        certs_url: str | None = None,
+        jwks_client: jwt.PyJWKClient | None = None,
+        allowed_domains: Collection[str] = (),
+        service_tokens: Mapping[str, CfAccessServiceToken] | None = None,
+        domain_role: str = "user",
+    ):
+        normalized_domain = team_domain.strip().removeprefix("https://").rstrip("/")
+        if not normalized_domain:
+            raise ValueError("CfAccessAssertionVerifier requires a team_domain")
+        if not audience:
+            raise ValueError("CfAccessAssertionVerifier requires an audience")
+        self._issuer = f"https://{normalized_domain}"
+        self._audience = audience
+        self._role_resolver = role_resolver
+        self._allowed_domains = frozenset(d.strip().lower().lstrip("@") for d in allowed_domains if d.strip())
+        self._service_tokens = dict(service_tokens) if service_tokens else {}
+        self._domain_role = domain_role
+        resolved_certs_url = certs_url or f"{self._issuer}/cdn-cgi/access/certs"
+        self._jwks_client = (
+            jwks_client
+            if jwks_client is not None
+            else jwt.PyJWKClient(
+                resolved_certs_url,
+                cache_jwk_set=True,
+                lifespan=_CF_ACCESS_CERTS_CACHE_LIFESPAN_SECONDS,
+            )
+        )
+
+    def identity_from_headers(self, headers: Mapping[str, str]) -> VerifiedIdentity | None:
+        """Return the asserted identity, or None when no CF Access assertion is present.
+
+        Raises:
+            ValueError: If the assertion is present but fails signature/claim
+                verification or maps to no authorized role.
+        """
+        token = headers.get(CF_ACCESS_ASSERTION_HEADER)
+        if not token:
+            token = _extract_cookie(headers.get("cookie", ""), CF_ACCESS_COOKIE_NAME)
+        if not token:
+            return None
+
+        try:
+            signing_key = self._jwks_client.get_signing_key_from_jwt(token)
+            payload = jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=["RS256"],
+                audience=self._audience,
+                issuer=self._issuer,
+            )
+        except (jwt.PyJWTError, ValueError) as exc:
+            raise ValueError(f"CF Access assertion verification failed: {exc}") from exc
+
+        raw_email = payload.get("email")
+        if isinstance(raw_email, str) and raw_email.strip():
+            email = raw_email.strip().lower()
+            role = self._role_resolver(email)
+            if role is None:
+                _, sep, domain = email.rpartition("@")
+                if sep and domain in self._allowed_domains:
+                    role = self._domain_role
+            if role is None:
+                raise ValueError("caller not authorized")
+            return VerifiedIdentity(user_id=email, role=role)
+
+        raw_common_name = payload.get("common_name")
+        if isinstance(raw_common_name, str) and raw_common_name.strip():
+            common_name = raw_common_name.strip()
+            entry = self._service_tokens.get(common_name)
+            if entry is not None:
+                return VerifiedIdentity(user_id=entry.user_id, role=entry.role)
+            role = self._role_resolver(common_name)
+            if role is None:
+                raise ValueError("service token not authorized")
+            return VerifiedIdentity(user_id=common_name, role=role)
+
+        raise ValueError("CF Access assertion missing email and common_name")
 
 
 def _direct_peer_ip(client_address: str | None, headers: dict) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -396,6 +515,24 @@ class IapAssertionAuthenticator:
         return _authenticated(identity) if identity is not None else _ABSENT
 
 
+@dataclass(frozen=True)
+class CfAccessAssertionAuthenticator:
+    """Authenticates a tokenless request via Cloudflare Access's signed JWT assertion.
+
+    Absent assertion → ``ABSENT``; a present-but-invalid or unauthorized assertion
+    → ``REJECTED``.
+    """
+
+    verifier: "CfAccessAssertionVerifier"
+
+    def authenticate(self, request: AuthRequest) -> AuthOutcome:
+        try:
+            identity = self.verifier.identity_from_headers(request.headers)
+        except ValueError as exc:
+            return _rejected(str(exc))
+        return _authenticated(identity) if identity is not None else _ABSENT
+
+
 class LoopbackAuthenticator:
     """Trusts a genuine loopback connection (SSH tunnel / on-host) as admin.
 
@@ -469,12 +606,14 @@ def _authenticator_for_layer(
     layer: AuthLayerSpec,
     jwt_verifier: "TokenVerifier | None",
     iap_assertion_verifier: "IapAssertionVerifier | None",
+    cf_access_assertion_verifier: "CfAccessAssertionVerifier | None",
 ) -> RequestAuthenticator:
     """Compile one declarative :class:`~rigging.auth_config.AuthLayerSpec` into an authenticator.
 
     Binds the injected verifiers: a ``jwt`` layer binds ``jwt_verifier`` (as
     :class:`JwtAuthenticator`, or :class:`BestEffortJwtAuthenticator` when
-    ``optional``); an ``iap_assertion`` layer binds ``iap_assertion_verifier``.
+    ``optional``); an ``iap_assertion`` layer binds ``iap_assertion_verifier``;
+    a ``cf_access_assertion`` layer binds ``cf_access_assertion_verifier``.
     Raises ``ValueError`` if a layer names a verifier that was not supplied.
     """
     match layer:
@@ -486,6 +625,10 @@ def _authenticator_for_layer(
             if iap_assertion_verifier is None:
                 raise ValueError("an 'iap_assertion' auth layer requires an iap_assertion_verifier")
             return IapAssertionAuthenticator(iap_assertion_verifier)
+        case CfAccessAssertionLayer():
+            if cf_access_assertion_verifier is None:
+                raise ValueError("a 'cf_access_assertion' auth layer requires a cf_access_assertion_verifier")
+            return CfAccessAssertionAuthenticator(cf_access_assertion_verifier)
         case CidrLayer(cidrs=cidrs):
             return CidrAuthenticator(cidrs)
         case LoopbackLayer():
@@ -522,12 +665,14 @@ class RequestAuthPolicy:
         *,
         jwt_verifier: "TokenVerifier | None" = None,
         iap_assertion_verifier: "IapAssertionVerifier | None" = None,
+        cf_access_assertion_verifier: "CfAccessAssertionVerifier | None" = None,
     ) -> "RequestAuthPolicy":
         """Compile a declarative stack into the authenticator chain.
 
         A ``jwt`` layer binds ``jwt_verifier`` (as :class:`JwtAuthenticator`, or
         :class:`BestEffortJwtAuthenticator` when ``optional=True``); an
-        ``iap_assertion`` layer binds ``iap_assertion_verifier``. Raises
+        ``iap_assertion`` layer binds ``iap_assertion_verifier``; a
+        ``cf_access_assertion`` layer binds ``cf_access_assertion_verifier``. Raises
         ``ValueError`` if a layer names a verifier that was not supplied, or if
         ``stack`` is empty. :meth:`enforcing` / :meth:`permissive` are thin
         wrappers that build a stack and call this.
@@ -535,7 +680,8 @@ class RequestAuthPolicy:
         if not stack.layers:
             raise ValueError("cannot compile an empty auth stack (a total lockout)")
         authenticators = tuple(
-            _authenticator_for_layer(layer, jwt_verifier, iap_assertion_verifier) for layer in stack.layers
+            _authenticator_for_layer(layer, jwt_verifier, iap_assertion_verifier, cf_access_assertion_verifier)
+            for layer in stack.layers
         )
         return cls(authenticators=authenticators, verifier=jwt_verifier)
 
@@ -545,15 +691,17 @@ class RequestAuthPolicy:
         *,
         verifier: "TokenVerifier | None" = None,
         iap_assertion_verifier: "IapAssertionVerifier | None" = None,
+        cf_access_assertion_verifier: "CfAccessAssertionVerifier | None" = None,
         trusted_cidrs: Sequence[str] = (),
         optional: bool = False,
     ) -> "RequestAuthPolicy":
-        """Auth-enforced chain, highest-trust first: ``[Jwt?, IapAssertion?, Cidr?, Loopback]``.
+        """Auth-enforced chain, highest-trust first: ``[Jwt?, IapAssertion?, CfAccessAssertion?, Cidr?, Loopback]``.
 
-        A presented service JWT wins; otherwise an IAP signed-header assertion;
-        otherwise network-location trust (trusted CIDR, then loopback).
-        ``optional`` appends the anonymous-admin terminal: a credentialless
-        request is admitted, but a presented-and-invalid credential still rejects.
+        A presented service JWT wins; otherwise an edge assertion (IAP or
+        Cloudflare Access); otherwise network-location trust (trusted CIDR, then
+        loopback). ``optional`` appends the anonymous-admin terminal: a
+        credentialless request is admitted, but a presented-and-invalid credential
+        still rejects.
 
         A thin wrapper over :meth:`from_config`: it builds the matching
         :class:`~rigging.auth_config.AuthStackConfig` (a layer included exactly
@@ -564,6 +712,8 @@ class RequestAuthPolicy:
             layers.append(JwtLayer())
         if iap_assertion_verifier is not None:
             layers.append(IapAssertionLayer())
+        if cf_access_assertion_verifier is not None:
+            layers.append(CfAccessAssertionLayer())
         if trusted_cidrs:
             layers.append(CidrLayer(tuple(trusted_cidrs)))
         layers.append(LoopbackLayer())
@@ -573,6 +723,7 @@ class RequestAuthPolicy:
             AuthStackConfig(layers=tuple(layers)),
             jwt_verifier=verifier,
             iap_assertion_verifier=iap_assertion_verifier,
+            cf_access_assertion_verifier=cf_access_assertion_verifier,
         )
 
     @classmethod

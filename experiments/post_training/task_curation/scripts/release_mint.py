@@ -87,7 +87,7 @@ def locator_of(task: dict) -> UpstreamLocator:
 
 def parent_index(parent_repo: str, parent_revision: str) -> dict[UpstreamLocator, dict]:
     """Read the pinned parent release once and index its rows by upstream locator."""
-    path = hf_hub_download(parent_repo, "tasks.parquet", repo_type="dataset", revision=parent_revision)
+    path = hf_hub_download(parent_repo, TASKS_NAME, repo_type="dataset", revision=parent_revision)
     index: dict[UpstreamLocator, dict] = {}
     for row in pq.read_table(path, columns=["task_spec", "path", "runtime", "task_sha256"]).to_pylist():
         task = json.loads(row["task_spec"])

@@ -955,6 +955,24 @@ the node lifecycle state to `production`, and both the cordon and any
 and original replica counts first, wait for them to become Ready, then remove
 temporary capacity or placement changes.
 
+### Default task egress
+
+On the CoreWeave spokes, eligible new root jobs default to
+`EGRESS_POLICY_ALLOWLIST`. Each spoke adds its CoreWeave Object Storage
+endpoints, including the node-local LOTA cache. See
+[container profiles](container-profiles.md#egress-policy) for the base
+allowlist, job overrides, and exceptions.
+
+The CoreWeave `infra/pulumi` stacks manage the controller's permission to
+create and patch Cilium policies. Iris installs the namespace policy at
+controller deploy and creates job-specific policies as needed. Before
+deploying, verify that Cilium enforces policy on task nodes and that the LOTA
+selector matches the running cache pods. For an in-place ConfigMap update,
+preserve the other live settings and install the namespace policy before
+rolling the controller. Verify package installs, LOTA reads and writes, and
+Finelog delivery from a new job. Use a controlled external endpoint to verify
+that unlisted DNS names and destination IPs are blocked.
+
 ### Rolling back the egress allowlist
 
 The allowlist is described in [container profiles](container-profiles.md). Rolling it back
