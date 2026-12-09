@@ -14,11 +14,13 @@ from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import run
 from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
+    AgentMachine,
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
     GraderMachine,
+    NoGrader,
     PlainText,
     ResourceGroups,
     RewardFile,
@@ -29,6 +31,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
+from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation import prebuilt
 from experiments.post_training.task_curation.campaign import CampaignRuntime
@@ -198,14 +201,64 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     assert corpus["sources"][0]["converted_rows"] == 2
 
 
-def test_a_sealed_swe_rebench_task_keeps_its_machine_size_without_the_sibling_fields(tmp_path, monkeypatch):
-    requirements = {"cpus": 4, "memory_mb": 8192, "storage_mb": 10240, "agent_timeout_sec": 3000.0}
-    sibling = {"execution_requirements": requirements, "integrity_contract": {"id": "shared-source", "version": 2}}
-    rows = [_canonical_row(task_id, extra_fields=sibling) for task_id in ("a", "b")]
-    for row in rows:
-        del row["path"]
+SEALED_PACKAGE = {
+    "task.toml": (
+        """\
+version = "1.0"
+
+[agent]
+timeout_sec = 3000.0
+user = "10001"
+
+[verifier]
+timeout_sec = 2400.0
+
+[environment]
+cpus = 4
+memory_mb = 8192
+storage_mb = 10240
+allow_internet = true
+workdir = "/testbed"
+
+[environment.setup]
+command = "set -euo pipefail; test -f /setup_files/input.zlib"
+timeout_sec = 3600.0
+"""
+    ),
+    "instruction.md": "Fix the repository.\n",
+    "environment/Dockerfile": f"FROM {IMAGE}\nWORKDIR /testbed\n",
+    "setup_files/input.zlib": "payload",
+    "tests/test.sh": "#!/bin/bash\necho 1 > /logs/verifier/reward.txt\n",
+}
+
+
+def _sealed_row(task_id: str) -> dict:
+    """A sealed release row: a Harbor package that only Harbor grades, plus the sibling schema's two fields."""
+    wrapper = TaskSpec(
+        id=task_id,
+        context=ConversationInput(events=(TextMessage(role="user", content=SEALED_PACKAGE["instruction.md"]),)),
+        environment_requirements=EnvironmentRequirements(setup_commands=("true",)),
+        answer_type=AnswerType.WORKSPACE_STATE,
+        answer_format=PlainText(),
+        grader=NoGrader(reason="Harbor grades the completed trial"),
+        source=Source(dataset="d", revision="r", row=task_id, importer_revision="1"),
+        resources=ResourceGroups(
+            verifier=tuple(inline_resource(path, content.encode()) for path, content in SEALED_PACKAGE.items()),
+            oracle=(inline_resource("solution/solve.sh", b"#!/bin/bash\ntrue\n"),),
+        ),
+        tags=("harbor", "swe-rebench"),
+    )
+    document = wrapper.model_dump(mode="json") | {
+        "execution_requirements": {"cpus": 4, "memory_mb": 8192, "storage_mb": 10240, "agent_timeout_sec": 3000.0},
+        "integrity_contract": {"id": "shared-source", "version": 2},
+    }
+    serialized = json.dumps(document)
+    return {"task_spec": serialized, "task_sha256": hashlib.sha256(serialized.encode()).hexdigest()}
+
+
+def test_a_sealed_swe_rebench_package_is_admitted_with_its_own_grader_and_size(tmp_path, monkeypatch):
     published = tmp_path / "tasks.parquet"
-    pq.write_table(pa.Table.from_pylist(rows), published)
+    pq.write_table(pa.Table.from_pylist([_sealed_row(task_id) for task_id in ("a", "b")]), published)
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
     monkeypatch.setattr(prebuilt, "ROW_BATCH", 1)
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
@@ -221,3 +274,8 @@ def test_a_sealed_swe_rebench_task_keeps_its_machine_size_without_the_sibling_fi
     for task in tasks:
         requirements = task.environment_requirements
         assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (4, 8192, 10240)
+        assert isinstance(task.grader, ScriptGrader)
+        assert (task.grader.placement, task.grader.argv) == (AgentMachine(), ("bash", "/tests/test.sh"))
+        assert [resource.path for resource in task.resources.worker] == ["setup_files/input.zlib"]
+        assert [resource.path for resource in task.resources.oracle] == ["solution/solve.sh"]
+        assert task.tags == ("harbor", "swe-rebench")
