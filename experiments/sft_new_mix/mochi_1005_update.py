@@ -210,8 +210,23 @@ def _packed_sequences(cache_path: str) -> int:
     return len(packed.as_sync_dataset())
 
 
-def _built_record(name: str, step: StepSpec) -> SftStore:
+def require_fixes(leaves: list[Leaf]) -> None:
+    """Refuse a build that would keep the 10/05 store of a leaf whose fix is missing from this checkout."""
+    absent = [f"{leaf.name} ({leaf.fix})" for leaf in leaves if leaf.action is LeafAction.FIX_ABSENT]
+    if absent:
+        raise ValueError(f"These leaves' fixes are not in this checkout, so the build would keep their stores: {absent}")
+
+
+def _store_root(base: Mapping[str, SftStore]) -> str:
+    """The storage root under which every 10/05 store sits."""
+    (root,) = {store.cache_path.split("/datakit/", 1)[0] for store in base.values()}
+    return f"{root}/datakit/"
+
+
+def _built_record(name: str, step: StepSpec, root: str) -> SftStore:
     store = read_artifact(step.output_path, LevanterStoreData)
+    if not store.cache_path.startswith(root):
+        raise ValueError(f"{name} was built at {store.cache_path}, outside the 10/05 stores' root {root}")
     if store.tokenizer != SFT_TOKENIZER:
         raise ValueError(f"{name} was tokenized with {store.tokenizer}, expected {SFT_TOKENIZER}")
     if store.splits["train"].total_tokens <= 0:
@@ -262,13 +277,12 @@ def main() -> None:
     print(describe_plan(base, leaves, steps), flush=True)
     if args.dry_run:
         return
-    absent = [f"{leaf.name} ({leaf.fix})" for leaf in leaves if leaf.action is LeafAction.FIX_ABSENT]
-    if absent:
-        raise SystemExit(f"These leaves' fixes are not in this checkout, so the build would keep their stores: {absent}")
+    require_fixes(leaves)
 
     if steps:
         StepRunner().run(list(steps.values()), max_concurrent=args.max_concurrent)
-    built = {name: _built_record(name, step) for name, step in steps.items()}
+    root = _store_root(base)
+    built = {name: _built_record(name, step, root) for name, step in steps.items()}
     manifest = {"source_manifest": SFT_STORES_MANIFEST.name, "stores": manifest_stores(base, leaves, built)}
     StoragePath(args.manifest_output).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     logger.info("Built %d leaves and wrote the store manifest to %s", len(built), args.manifest_output)
