@@ -27,8 +27,8 @@ LEAN_SOURCE = f"nemotron_sft_v3/{_LEAN_FAMILY}/{_LEAN_PARTITION}"
 # audit. The source keeps every round of its prove, compile and fix loop as a row, so the failed rounds are rows too.
 # A row is listed when its proof is the failed proof that a "fix this proof" prompt of the same source quotes with
 # its compiler errors. The list applies to that source revision only.
-LEAN_EXCLUSION_DATASET_ID = "Min-Li/marin-sft-data-audit"
-LEAN_EXCLUSION_REVISION = "437e11154172dba4e09e6efda005eb7bf9203c6e"
+LEAN_EXCLUSION_DATASET_ID = "open-athena/marin-sft-data-audit"
+LEAN_EXCLUSION_REVISION = "d6d0211e8e22cdb0529a77f1668d3ae979e41f42"
 LEAN_EXCLUSION_FILE = "math_proofs_v1_lean/pinned_97229c59/failed_attempts.parquet"
 # On the pinned source revision the list drops about 6.31B of 9.9B tokens.
 _AUDITED_LEAN_TOKEN_COUNT_B = 3.62
