@@ -62,7 +62,7 @@ that holds the 10/05 stores. The job reads private Hugging Face datasets, so it 
 ```bash
 uv run iris --cluster=marin job run --no-wait --job-name sft-1005-update-stores \
   --target-cluster cw-us-east-02a --region US-EAST-02A \
-  --cpu 4 --memory 16G --disk 10G --extra cpu --priority interactive \
+  --cpu 4 --memory 16G --disk 10G --enable-extra-resources --extra cpu --priority interactive \
   -e HF_TOKEN "$HF_TOKEN" \
   -- python experiments/sft_new_mix/mochi_1005_update.py \
     --manifest-output s3://marin-us-east-02a/marin/grug_sft/stores/1005-update-2026.12.08.json
