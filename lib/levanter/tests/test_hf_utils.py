@@ -9,9 +9,6 @@ from pathlib import Path
 import huggingface_hub
 import pytest
 from rigging.filesystem.storage_path import StoragePath
-from tokenizers import Tokenizer, decoders, normalizers
-from tokenizers.models import Unigram
-from transformers import PreTrainedTokenizerFast
 
 from levanter.compat.hf_checkpoints import _patch_hf_hub_download, load_tokenizer
 from levanter.utils.hf_utils import byte_length_of_token
@@ -92,22 +89,19 @@ def test_model_info_patch_for_fsspec_urls():
         assert result.tags is None
 
 
-@pytest.fixture
-def byte_fallback_tokenizer(tmp_path):
-    pieces = ["<unk>", "<s>", "</s>"] + [f"<0x{byte:02X}>" for byte in range(256)]
-    pieces += ["▁", "▁.", "▁this", "▁is", "▁hello", "▁" * 12, "ными"]
-    backend = Tokenizer(Unigram([(piece, -1.0) for piece in pieces], unk_id=0, byte_fallback=True))
-    backend.normalizer = normalizers.Sequence([normalizers.Prepend("▁"), normalizers.Replace(" ", "▁")])
-    backend.decoder = decoders.Sequence(
-        [decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse(), decoders.Strip(" ", 1, 0)]
+@pytest.fixture(scope="module")
+def llama_tokenizer():
+    path = huggingface_hub.snapshot_download(
+        "NousResearch/Llama-2-7b-hf",
+        revision="8efe6c9b93655b934e27bd9981e3ec13e55aee9d",
+        allow_patterns=["config.json", "tokenizer*.json", "tokenizer.model", "special_tokens_map.json"],
+        token=False,
     )
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="<unk>", bos_token="<s>", eos_token="</s>")
-    tokenizer.save_pretrained(tmp_path)
-    return load_tokenizer(str(tmp_path))
+    return load_tokenizer(path, trust_remote_code=False)
 
 
-def test_byte_length_of_token(byte_fallback_tokenizer):
-    tok = byte_fallback_tokenizer
+def test_byte_length_of_token(llama_tokenizer):
+    tok = llama_tokenizer
     for token, token_id in tok.get_vocab().items():
         if token_id in tok.all_special_ids:
             expected_length = 0
@@ -118,12 +112,12 @@ def test_byte_length_of_token(byte_fallback_tokenizer):
         assert byte_length_of_token(tok, token_id) == expected_length, token
 
 
-def test_byte_length_of_token_multi(byte_fallback_tokenizer):
+def test_byte_length_of_token_multi(llama_tokenizer):
     text = "👍你好"
-    tokens = byte_fallback_tokenizer.encode(text, add_special_tokens=False)
+    tokens = llama_tokenizer.encode(text, add_special_tokens=False)
     # SentencePiece inserts a leading space before the byte fallback tokens.
-    assert byte_fallback_tokenizer.convert_ids_to_tokens(tokens[0]) == "▁"
-    assert sum(byte_length_of_token(byte_fallback_tokenizer, i) for i in tokens[1:]) == len(text.encode("utf-8"))
+    assert llama_tokenizer.convert_ids_to_tokens(tokens[0]) == "▁"
+    assert sum(byte_length_of_token(llama_tokenizer, i) for i in tokens[1:]) == len(text.encode("utf-8"))
 
 
 def test_byte_length_of_token_gpt2(local_gpt2_tokenizer):

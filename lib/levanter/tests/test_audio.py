@@ -6,11 +6,13 @@ from itertools import islice
 import numpy as np
 import pytest
 from datasets import Dataset
-from transformers import WhisperFeatureExtractor, WhisperProcessor
+from huggingface_hub import snapshot_download
+from transformers import WhisperProcessor
 
 from levanter.data.audio import AudioDatasetSourceConfig, AudioIODatasetConfig, BatchAudioProcessor
 from levanter.store.cache import SerialCacheWriter
 from levanter.testing.helpers import skip_if_no_soundlibs
+from levanter.tokenizers import load_tokenizer
 
 
 pytestmark = pytest.mark.torch
@@ -31,9 +33,14 @@ def audio_dataset_path(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def batch_processor(local_gpt2_tokenizer):
-    processor = WhisperProcessor(WhisperFeatureExtractor(), local_gpt2_tokenizer.as_hf_tokenizer())
-    return BatchAudioProcessor(processor, local_gpt2_tokenizer, max_length=1024)
+def batch_processor():
+    path = snapshot_download(
+        "openai/whisper-tiny",
+        revision="169d4a4341b33bc18d8881c4b69c2e104e1cc0af",
+        allow_patterns=["preprocessor_config.json", "tokenizer*.json", "special_tokens_map.json", "normalizer.json"],
+        token=False,
+    )
+    return BatchAudioProcessor(WhisperProcessor.from_pretrained(path), load_tokenizer(path), max_length=1024)
 
 
 @skip_if_no_soundlibs

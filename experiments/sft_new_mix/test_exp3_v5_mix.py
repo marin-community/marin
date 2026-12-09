@@ -10,6 +10,7 @@ write them — and compare the result with the release fixture component by comp
 
 import hashlib
 import json
+import os
 
 import pytest
 from levanter.data.text.datasets import DatasetComponent, UrlDatasetSourceConfig
@@ -17,6 +18,7 @@ from levanter.data.text.formats import PrebuiltLmDatasetFormat, TextLmDatasetFor
 from marin.execution.artifact import ArtifactRecord, write_record
 from marin.execution.lazy import ArtifactStep, StepContext, materialized_config
 from marin.processing.tokenize.tokenize import TokenizedCache
+from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.sft_new_mix import exp3_v5_mix as mix
 
@@ -191,6 +193,15 @@ def test_seal_check_rejects_a_drifted_catalog(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match="loss mode"):
         check.run(wrong_loss)
+
+
+@pytest.mark.manual
+@pytest.mark.skipif(os.environ.get("GITHUB_ACTIONS") == "true", reason="requires the private CoreWeave release")
+def test_sealed_release_passes_the_seal_check_online(tmp_path):
+    """Validate catalog digests, counts, and shard paths against the live sealed release."""
+    configure_coreweave_s3()
+    check = mix.exp3_v5_seal_check()
+    check.run(materialized_config(check, str(tmp_path)))
 
 
 def test_data_config_is_fingerprint_safe():
