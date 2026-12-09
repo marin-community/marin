@@ -97,7 +97,9 @@ acknowledge the same flush after its local commit while publication continues as
 SIGTERM performs no special forwarding drain; a replacement resumes from object state and
 the durable downstream cursor. Version-0 node-local stores retain their historical eviction
 semantics until migration, so their first object-native rollout needs a cursor preflight and
-archive sync as described in `infra/finelog/README.md`.
+archive sync as described in `infra/finelog/README.md`. Under object-store acknowledgement,
+a table registered without a specification starts object-backed, and startup moves each
+never-written version-0 table to version 1; a version-0 table with rows logs a warning.
 
 Every five minutes the sender writes delta counters to `telemetry_v1.finelog`. A later
 successful forwarding sweep can copy them to the hub. `forwarding_batches` labels accepted,

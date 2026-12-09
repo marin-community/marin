@@ -1037,14 +1037,18 @@ impl Store {
         self.namespace_dir(name)?;
         validate_index_policies(&schema)?;
         resolve_key_column(&schema)?;
+        let request_schema = schema.clone();
         let stored = stored_form(schema);
         let registration_lock = self.tables.registration_lock(name);
         let _registration_guard = registration_lock.lock().unwrap();
-        let evolved_spec = match table_spec {
+        let derived_spec = match table_spec {
             Some(_) => None,
-            None => self.spec_for_legacy_schema_evolution(name, &stored, registration)?,
+            None => match self.spec_for_legacy_schema_evolution(name, &stored, registration)? {
+                Some(evolved) => Some(evolved),
+                None => self.initial_spec_for_new_table(name, &request_schema, &policy)?,
+            },
         };
-        let table_spec = table_spec.or(evolved_spec.as_ref());
+        let table_spec = table_spec.or(derived_spec.as_ref());
         self.validate_registration_spec(name, &stored, &policy, registration, table_spec)?;
         let stored_for_merge = stored.clone();
         let had_engine = self.tables.contains(name);
@@ -1066,6 +1070,73 @@ impl Store {
         self.sync_registered_runtime(name, &effective_schema, effective_policy, had_engine)?;
         let spec_lifecycle = self.commit_registered_spec(name, table_spec)?;
         Ok((effective_schema, spec_lifecycle))
+    }
+
+    /// Under object-store acknowledgement the local disk is not a recovery
+    /// authority, so a table created without a specification starts
+    /// object-backed. A legacy table would acknowledge rows that exist only on
+    /// local disk, and lose them and its catalog when the disk is replaced.
+    fn initial_spec_for_new_table(
+        &self,
+        name: &str,
+        schema: &Schema,
+        policy: &StoragePolicy,
+    ) -> Result<Option<ValidatedTableSpec>, StatsError> {
+        if self.tables.ack_durability() != AckDurability::ObjectStore || self.catalog.contains(name)
+        {
+            return Ok(None);
+        }
+        ValidatedTableSpec::initial_object_backed(schema, policy).map(Some)
+    }
+
+    /// Under object-store acknowledgement, give every legacy table that was
+    /// never written its first object-backed specification, and warn about each
+    /// legacy table that holds rows. Returns the adopted namespaces.
+    ///
+    /// Run after [`Store::recover_tables`]: a recovered table already carries
+    /// its specification. On a fresh local disk this adopts the `log` table that
+    /// opening the store creates. A legacy table with rows or a forwarding
+    /// cursor keeps its format, because converting it needs the migration tool
+    /// and, on a relay, a cursor preflight.
+    pub fn adopt_object_state_for_unwritten_tables(&self) -> Result<Vec<String>, StatsError> {
+        if self.tables.ack_durability() != AckDurability::ObjectStore {
+            return Ok(Vec::new());
+        }
+        let mut adopted = Vec::new();
+        for namespace in self.catalog.snapshot_live() {
+            let lifecycle = self.catalog.spec_lifecycle(&namespace.name)?;
+            if lifecycle.active.is_some() || lifecycle.desired.is_some() {
+                continue;
+            }
+            let stats = self.catalog.aggregate_namespace_stats(&namespace.name)?;
+            let unwritten = stats.segment_count == 0
+                && self.catalog.forward_cursors(&namespace.name)?.is_empty();
+            if !unwritten {
+                tracing::warn!(
+                    namespace = %namespace.name,
+                    rows = stats.row_count,
+                    "legacy table acknowledges rows that exist only on local disk; \
+                     migrate it with lib/finelog/scripts/migrate_table.py"
+                );
+                continue;
+            }
+            // The specification declares the pre-implicit schema; `stored_form`
+            // prepends the implicit `seq` again on registration.
+            let mut schema = namespace.schema;
+            schema
+                .columns
+                .retain(|column| column.name != IMPLICIT_SEQ_COLUMN);
+            let spec = ValidatedTableSpec::initial_object_backed(&schema, &namespace.policy)?;
+            self.register_table_with(
+                &namespace.name,
+                schema,
+                namespace.policy,
+                SchemaRegistration::Additive,
+                Some(&spec),
+            )?;
+            adopted.push(namespace.name);
+        }
+        Ok(adopted)
     }
 
     fn validate_registration_spec(
@@ -2761,6 +2832,135 @@ mod tests {
         recovered_store.shutdown(Duration::from_secs(1)).await;
         std::fs::remove_dir_all(data_dir).ok();
         std::fs::remove_dir_all(empty_data_dir).ok();
+        std::fs::remove_dir_all(remote_dir).ok();
+    }
+
+    fn object_ack_store(data_dir: &std::path::Path, remote_dir: &std::path::Path) -> Store {
+        let store = Store::new(
+            Some(data_dir.to_path_buf()),
+            remote_dir.to_string_lossy().into_owned(),
+            crate::indices::cache::DEFAULT_INDEX_CACHE_MB,
+            ServeMode::Shadow,
+        )
+        .unwrap();
+        store
+            .configure_ack_durability(AckDurability::ObjectStore)
+            .unwrap();
+        store.bootstrap_maintenance();
+        store
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn object_ack_creates_new_tables_that_survive_an_empty_disk() {
+        let data_dir = crate::test_support::unique_dir("object_ack_new_table_data");
+        let remote_dir = crate::test_support::unique_dir("object_ack_new_table_remote");
+        let store = object_ack_store(&data_dir, &remote_dir);
+        // A registration without a specification, as every client sends by default.
+        store
+            .register_table("iris.worker", worker_schema(), StoragePolicy::default())
+            .unwrap();
+        assert_eq!(
+            store
+                .spec_lifecycle("iris.worker")
+                .unwrap()
+                .active_version(),
+            1
+        );
+        let (_, last_seq) = write_worker_rows(&store, &[("w-1", 128, 1), ("w-2", 256, 2)]).await;
+        store.shutdown(Duration::from_secs(1)).await;
+        drop(store);
+
+        // The replacement starts on an empty local disk.
+        let replacement_dir = crate::test_support::unique_dir("object_ack_new_table_replacement");
+        let replacement = object_ack_store(&replacement_dir, &remote_dir);
+        assert_eq!(replacement.recover_tables().await.unwrap(), 1);
+        assert_eq!(
+            replacement.namespace_persisted_seq("iris.worker").unwrap(),
+            last_seq,
+            "acknowledged rows are recovered from object state"
+        );
+        assert_eq!(
+            replacement
+                .query_snapshot("iris.worker")
+                .unwrap()
+                .paths
+                .len(),
+            1
+        );
+        replacement.shutdown(Duration::from_secs(1)).await;
+        std::fs::remove_dir_all(data_dir).ok();
+        std::fs::remove_dir_all(replacement_dir).ok();
+        std::fs::remove_dir_all(remote_dir).ok();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn object_ack_adopts_object_state_only_for_unwritten_legacy_tables() {
+        let data_dir = crate::test_support::unique_dir("object_ack_adopt_data");
+        let remote_dir = crate::test_support::unique_dir("object_ack_adopt_remote");
+        let store = Store::new(
+            Some(data_dir.clone()),
+            remote_dir.to_string_lossy().into_owned(),
+            crate::indices::cache::DEFAULT_INDEX_CACHE_MB,
+            ServeMode::Shadow,
+        )
+        .unwrap();
+        store.bootstrap_maintenance();
+        // Under local-disk acknowledgement a new table is legacy; this one has rows.
+        store
+            .register_table("iris.worker", worker_schema(), StoragePolicy::default())
+            .unwrap();
+        write_worker_rows(&store, &[("w-1", 128, 1)]).await;
+        assert_eq!(
+            store
+                .spec_lifecycle("iris.worker")
+                .unwrap()
+                .active_version(),
+            0
+        );
+
+        store
+            .configure_ack_durability(AckDurability::ObjectStore)
+            .unwrap();
+        assert_eq!(
+            store.adopt_object_state_for_unwritten_tables().unwrap(),
+            vec![LOG_NAMESPACE_NAME.to_string()]
+        );
+        assert_eq!(
+            store
+                .spec_lifecycle(LOG_NAMESPACE_NAME)
+                .unwrap()
+                .active_version(),
+            1
+        );
+        assert_eq!(
+            store
+                .spec_lifecycle("iris.worker")
+                .unwrap()
+                .active_version(),
+            0,
+            "a legacy table with rows needs the migration tool"
+        );
+        store
+            .publish_object_catalog(LOG_NAMESPACE_NAME)
+            .await
+            .unwrap();
+        store.shutdown(Duration::from_secs(1)).await;
+        drop(store);
+
+        let replacement_dir = crate::test_support::unique_dir("object_ack_adopt_replacement");
+        let replacement = object_ack_store(&replacement_dir, &remote_dir);
+        assert_eq!(replacement.recover_tables().await.unwrap(), 1);
+        assert_eq!(
+            replacement
+                .spec_lifecycle(LOG_NAMESPACE_NAME)
+                .unwrap()
+                .active_version(),
+            1,
+            "the adopted log table recovers from object state"
+        );
+        replacement.shutdown(Duration::from_secs(1)).await;
+        std::fs::remove_dir_all(data_dir).ok();
+        std::fs::remove_dir_all(replacement_dir).ok();
         std::fs::remove_dir_all(remote_dir).ok();
     }
 
