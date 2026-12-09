@@ -744,7 +744,7 @@ impl ObjectTableStateStore {
         // Retiring a version-0 import releases the flat archive keys its
         // published catalog listed. The table never deletes the archive, so an
         // expired archive key settles without a deletion.
-        let mut expired_releases = Vec::new();
+        let mut expired_objects = Vec::new();
         let mut archive_releases = Vec::new();
         for object_id in selected
             .pending_releases
@@ -759,13 +759,13 @@ impl ObjectTableStateStore {
             .filter(|object_id| !referenced.contains(object_id))
         {
             if ObjectId::is_table_key(&object_id) {
-                expired_releases.push(ObjectId::parse(&object_id)?);
+                expired_objects.push(ObjectId::parse(&object_id)?);
             } else {
                 archive_releases.push(object_id);
             }
         }
         let release_delete_started = std::time::Instant::now();
-        let released = self.storage.delete_many(expired_releases).await;
+        let released = self.storage.delete_many(expired_objects).await;
         let release_delete_ms = release_delete_started.elapsed().as_millis() as u64;
         if let Some(error) = released.error {
             tracing::warn!(table, %error, "released-object batch deletion was partial");

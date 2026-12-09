@@ -4187,39 +4187,35 @@ mod tests {
                 .unwrap()
                 .unwrap(),
         ));
-        let policy = crate::store::state_store::object::StateGcPolicy {
-            pin_retention_ms: 0,
-            state_retention_ms: 0,
-            orphan_grace_ms: 0,
-            sweep_orphans: true,
-        };
+        let is_legacy =
+            |object_id: &String| !crate::store::object_store::ObjectId::is_table_key(object_id);
         let published = state_store.load("iris.worker").await.unwrap().unwrap();
-        let legacy_releases = published
-            .pending_releases
-            .iter()
-            .filter_map(|released| released.object.as_option()?.object_id.clone())
-            .filter(|object_id| !crate::store::object_store::ObjectId::is_table_key(object_id))
-            .collect::<HashSet<_>>();
         assert!(
-            !legacy_releases.is_empty(),
+            published
+                .pending_releases
+                .iter()
+                .filter_map(|released| released.object.as_option()?.object_id.clone())
+                .any(|object_id| is_legacy(&object_id)),
             "retirement released no legacy key; the test exercises nothing"
         );
         let archived_before = archived_objects(&table.remote_dir);
 
-        // The scheduled path: collect, then prune what collection settled.
-        store
-            .tables
-            .controller("iris.worker")
-            .gc_published(i64::MAX, policy)
-            .await
-            .unwrap();
-        let collected = state_store
-            .gc_selected("iris.worker", i64::MAX, policy, &published)
+        let controller = store.tables.controller("iris.worker");
+        controller
+            .gc_published(
+                i64::MAX,
+                crate::store::state_store::object::StateGcPolicy {
+                    pin_retention_ms: 0,
+                    state_retention_ms: 0,
+                    orphan_grace_ms: 0,
+                    sweep_orphans: true,
+                },
+            )
             .await
             .unwrap();
         assert!(
-            legacy_releases.is_subset(&collected.settled_releases.into_iter().collect()),
-            "collection settles every expired legacy release"
+            !controller.pending_release_ids().iter().any(is_legacy),
+            "collection settles and prunes every expired legacy release"
         );
         assert_eq!(
             archived_objects(&table.remote_dir),
