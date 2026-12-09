@@ -1369,7 +1369,7 @@ def loom_ingress_args(config: DeploymentConfig) -> k8s.networking.v1.IngressInit
 
 
 def loom_block_metrics_ingress_args(config: DeploymentConfig) -> k8s.networking.v1.IngressInitArgs:
-    """Apply the loopback-only middleware before the public catch-all route."""
+    """Longer-prefix Ingress that blocks external access to `/metrics` via Traefik middleware."""
     return k8s.networking.v1.IngressInitArgs(
         metadata=k8s.meta.v1.ObjectMetaArgs(
             name="loom-block-metrics",
@@ -1394,7 +1394,7 @@ def loom_block_metrics_ingress_args(config: DeploymentConfig) -> k8s.networking.
                     http=k8s.networking.v1.HTTPIngressRuleValueArgs(
                         paths=[
                             k8s.networking.v1.HTTPIngressPathArgs(
-                                path=path,
+                                path="/metrics",
                                 path_type="Prefix",
                                 backend=k8s.networking.v1.IngressBackendArgs(
                                     service=k8s.networking.v1.IngressServiceBackendArgs(
@@ -1403,7 +1403,6 @@ def loom_block_metrics_ingress_args(config: DeploymentConfig) -> k8s.networking.
                                     )
                                 ),
                             )
-                            for path in ("/metrics", "/api/github/webhook")
                         ]
                     ),
                 )

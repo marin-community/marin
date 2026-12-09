@@ -2,25 +2,106 @@
 
 This directory contains thin trigger YAML around behavior implemented in `scripts/ci/`. See the design at `.agents/projects/workflow_scripts/design.md` and contracts at `.agents/projects/workflow_scripts/spec.md`.
 
-## Pulumi service tests
+## Pulumi service rollouts
 
-On pull requests, `ops-pulumi-rollout.yaml` uses `scripts/ci/pulumi_rollouts.py`
-to select affected services and runs their registered pytest suites on
-GitHub-hosted runners. Deployments run separately from PR checks.
+`ops-pulumi-rollout.yaml` runs
+`uv run --all-packages --extra deploy --frozen marin-deploy <service> rollout` for
+registered service projects after their source paths change on `main`.
+`scripts/ci/pulumi_rollouts.py` maps each service to its Pulumi directory, deploy
+identity, tests, and additional source roots.
+The registry currently covers Ducky, Echo, EvalDash, Grafana, and XProf. Add one `Rollout` entry when
+another service should deploy through this workflow.
 
-## Pull request checks
+For an `IrisService`, every registered shared source root must also be present in that
+service's `code_paths`. The rollout selector starts the shared deploy command;
+`code_paths` changes the `command.local.Command` input that resubmits the Iris job.
 
-GitHub-hosted runners execute PR tests with read-only repository access.
-Request a holistic review or a cleanup directly from a reviewer. Posting an
-issue comment, requesting changes, or removing a label does not launch Loom.
-The [Loom deployment guide](../../infra/loom/README.md#pull-request-webhook-rules)
-describes how both deployments enforce this boundary.
+Pull requests run each affected service's registered pytest path. Manual dispatch selects one
+registered service and accepts a deploy-generation override for Ducky and XProf. Ducky and
+XProf still read their runtime credentials from GitHub Actions secrets; the rollout job exposes
+those values only to the matching matrix entry.
+
+Run one stack manually from `main` with:
+
+```bash
+gh workflow run ops-pulumi-rollout.yaml --ref main -f service=echo
+```
+
+## Pull request reviews
+
+The GitHub App webhook starts Loom sessions for holistic review and agentic
+lint. The rules and rollout steps live in the
+[Loom deployment guide](../../infra/loom/README.md#pull-request-webhook-rules).
+
+Agentic lint runs when a PR from this repository opens, reopens, or becomes
+ready for review without the `agentic-lint` label. Draft PRs are eligible.
+The author needs write access or must be `marin-ops-agent[bot]`. Removing the
+label requests review at the current head. Loom reuses any existing run for
+that PR number and head SHA. The Loom session reviews the published PR and
+adds the label after reporting its findings.
+
+Other GitHub agent entry points use the `github-automation` Loom profile.
+
+Loom launchers that respond to a user-authored issue, comment, review, or pull
+request decide who may trigger them with the `check-write-access` action
+rather than the event payload's `author_association`. The payload hides
+private organization membership, so a regular member with private visibility
+appears as `CONTRIBUTOR` and would be skipped. The action asks GitHub for the
+author's effective repository permission with the workflow token and allows
+`write`, `maintain`, or `admin`. A lookup failure logs the API error and
+denies the launch. The `deslop` job in `ops-loom-github` also allows the
+`loom-oa-dev[bot]` account to launch sessions.
+
+Canary failure workflows launch an independent triage session and continue to
+send the immediate Slack fallback notification. The Iris smoke test still
+uploads screenshots for inspection through the `Marin - Unit` run.
+
+## Holistic review and deslop
+
+The holistic webhook launches reviews for same-repository PRs from authors with
+write access or from `marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Fork PRs
+qualify if the owner has write access or a GitHub user ID listed in the rule.
+If the author differs from the fork owner, the author also needs write access.
+Draft PRs are eligible. Each distinct head gets a run in the PR's Loom channel.
+The session reads the `review-pr` skill from the trusted default branch,
+runs independent caller-side design and premise/simplification passes, and
+maintains one overview with a colored
+[risk rating](../../.agents/skills/review-pr/references/holistic.md#risk-rating)
+and a one-sentence rationale near the top. When a PR's scope, premise,
+abstraction, or compounded low-signal code requires rethinking before human
+review, the overview adds a
+[needs-rework verdict](../../.agents/skills/review-pr/references/holistic.md#needs-rework-verdict)
+and submits a GitHub `REQUEST_CHANGES` review (skipping self-authored bot PRs
+and dismissing its own `CHANGES_REQUESTED` review on re-review once resolved,
+never approving). The overview ends in
+`<!-- marin-holistic-review:<sha> -->`. Re-reviews replace the original
+overview by comment ID, preserving finding numbers and updating their status.
+A separate new top-level comment may announce only new or materially changed
+actionable findings; it links to the overview and uses
+`<!-- marin-holistic-followup:<sha> -->` so it cannot become the overview.
+On push, the session checks the delta and open findings against the current
+head before updating the overview. A rebase gets a full review. Sessions for
+superseded or already-reviewed heads exit early. The review is advisory and
+runs individual tests only to resolve a suspected finding.
+
+The `deslop` job in `ops-loom-github.yaml` launches a `github-automation`
+session when a holistic packet not flagged for rework is posted on a pull
+request carrying `agent-generated`, or when a maintainer review contains
+`deslop`. The session applies only the packet's mechanical items and runs
+`simplify-code`.
+It validates the cleanup under
+[Deslop follow-through](../../.agents/skills/review-pr/references/holistic.md#deslop-follow-through).
+The session pushes one `Deslop` commit after its checks pass and replies with
+`<!-- marin-deslop:<sha> -->`. The launcher's per-PR idempotency key permits
+one automatic deslop session; follow-up findings are advisory.
+Pull requests without `agent-generated` receive
+committable suggestions and no push.
 
 ## Nightshift area reviews
 
 `ops-nightshift-cleanup.yaml` runs on weekdays at 10:00 UTC and by manual
 dispatch. It launches one `github-automation` session. Follow this procedure
-for that assignment. The documentation-drift job has a separate scope.
+for that assignment; CI-test and documentation-drift jobs have separate scopes.
 
 1. **Find demand, then choose one area.** Read applicable `AGENTS.md` files
    and use `use-echo` for prior work. Inspect the last 20 PRs labeled
@@ -126,11 +207,13 @@ with network access.
 
 `Marin - Unit` selects `skyrl-wheel` for SkyRL, its editable Marin
 dependencies, or CI tooling changes. It checks the nested lock and runs the
-packaging, launcher, and verifier tests in SkyRL's CPU environment. Hardware tests are available to operators with the
-required devices. See `docs/dev-guide/skyrl.md`.
+packaging, launcher, and verifier tests in SkyRL's CPU environment. GPU smoke
+tests run separately; see `docs/dev-guide/skyrl.md`.
 
-`Marin - SkyRL CPU Nightly` runs the CatCount learning and checkpoint/resume
-checks in the checked-out nested runtime with its independent lock.
+`Marin - SkyRL Nightly` runs OPD, Grug/Megatron and asynchronous GPU CatCount
+at 09:00 UTC. The Grug CUTLASS case runs weekly or by manual selection.
+`Marin - SkyRL CPU Nightly` runs CatCount learning and checkpoint/resume gates
+at 06:00 UTC. Both use the checked-out nested runtime and its independent lock.
 
 ## External dependency updates
 

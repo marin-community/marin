@@ -39,7 +39,9 @@ Keep each pass scoped to one bucket:
 
 ### 3) Record the experiment
 
-Record the path, origin, commit SHA (when known), purpose, and status in `docs/reports/grug-archive.md`. Link the PR and name the comparison variant so the diff can be regenerated after the CI artifact expires. For a new `experiments/grug/<variant>/`, the **Ops - Grug Variant Diff** run summary links the report bundle for 14 days.
+Update `docs/reports/grug-archive.md` with: path, origin (`base`, `moe`, or another source variant), commit SHA (when known), purpose, status (`active`, `superseded`, `deleted`), and diff link (prefer the CI-posted PR comment link; fallback to local report path).
+
+For PRs that add a new `experiments/grug/<variant>/`, CI posts a visual diff comment automatically — copy that link into the archive entry.
 
 For a local fallback, generate the diff report manually and link the report in the archive entry:
 

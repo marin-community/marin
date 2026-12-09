@@ -98,6 +98,7 @@ required_config=(
   LOOM_GITHUB_APP_ID
   LOOM_GITHUB_APP_SLUG
   LOOM_GITHUB_APP_PRIVATE_KEY
+  LOOM_GITHUB_WEBHOOK_SECRET
   LOOM_GITHUB_CLIENT_ID
   LOOM_GITHUB_CLIENT_SECRET
 )
@@ -126,7 +127,6 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 curl -fsS "$HEALTH_URL" >/dev/null
-docker compose -f "$COMPOSE_FILE" exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 
 DEPLOYMENT_FILE=/run/loom-deployment.json
 meta instance/attributes/loom-deployment >"$DEPLOYMENT_FILE"

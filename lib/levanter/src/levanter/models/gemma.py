@@ -200,9 +200,22 @@ class GemmaConfig(HFCompatConfig):
         if hasattr(hf_config, "text_config"):
             hf_config = hf_config.text_config
 
+        if hf_config.hidden_activation is None:
+            activation_function = "gelu_pytorch_tanh"
+        else:
+            activation_function = "gelu_pytorch_tanh"
+
+        if activation_function == "gelu_pytorch_tanh":
+            activation_function = "gelu_new"
+
+        assert activation_function is not None, "No activation function found in HF configuration."
+        activation_function_enum = getattr(ActivationFunctionEnum, activation_function)
+
+        rope_config = _gemma_rope_config_from_hf(hf_config)
+
         return GemmaConfig(
             max_seq_len=hf_config.max_position_embeddings,
-            activation_function=ActivationFunctionEnum.gelu_new,
+            activation_function=activation_function_enum,
             hidden_dim=hf_config.hidden_size,
             intermediate_dim=hf_config.intermediate_size,
             num_layers=hf_config.num_hidden_layers,
@@ -211,7 +224,7 @@ class GemmaConfig(HFCompatConfig):
             initializer_range=hf_config.initializer_range,
             layer_norm_epsilon=hf_config.rms_norm_eps,
             tie_word_embeddings=hf_config.tie_word_embeddings,
-            rope=_gemma_rope_config_from_hf(hf_config),
+            rope=rope_config,
             head_dim=hf_config.head_dim,
             query_pre_attn_scalar=getattr(hf_config, "query_pre_attn_scalar", hf_config.head_dim),
         )

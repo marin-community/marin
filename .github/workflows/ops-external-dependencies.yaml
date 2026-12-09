@@ -7,8 +7,6 @@ concurrency:
   group: ops-external-dependencies
   cancel-in-progress: false
 
-cache-mode: none
-
 jobs:
   update:
     runs-on: ubuntu-latest

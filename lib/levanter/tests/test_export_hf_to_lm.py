@@ -26,14 +26,13 @@ from levanter.testing.helpers import use_test_mesh
 _VOCAB_PAD = 8
 
 
-def test_import_hf_to_lm_saves_model_under_subpath_and_emits_padded_tokenizer(local_gpt2_tokenizer_path):
+def test_import_hf_to_lm_saves_model_under_subpath_and_emits_padded_tokenizer(local_gpt2_reference):
     """levanter -> HF -> levanter round-trip through export_hf_to_lm.
 
     The model is saved under a ``model`` subtree (so it loads with ``subpath="model"``, matching a
     TrainerState's model field) and a tokenizer padded to the model vocab is emitted at the output root.
     """
     model_config = Gpt2Config(
-        reference_checkpoint=local_gpt2_tokenizer_path,
         num_layers=2,
         num_heads=2,
         max_seq_len=32,
@@ -42,7 +41,7 @@ def test_import_hf_to_lm_saves_model_under_subpath_and_emits_padded_tokenizer(lo
     )
 
     with tempfile.TemporaryDirectory() as tmpdir, use_test_mesh():
-        tokenizer = tiny_corpus.tiny_corpus_config(tmpdir, tokenizer=local_gpt2_tokenizer_path).the_tokenizer
+        tokenizer = tiny_corpus.tiny_corpus_config(tmpdir, tokenizer=local_gpt2_reference).the_tokenizer
         vocab_size = len(tokenizer) + _VOCAB_PAD
         Vocab = haliax.Axis("vocab", vocab_size)
         model = Gpt2LMHeadModel.init(Vocab, model_config, key=jax.random.PRNGKey(0))

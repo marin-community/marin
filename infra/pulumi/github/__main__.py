@@ -23,7 +23,7 @@ from iac.github.resources import credential_resource_plans, register_credentials
 LOOM_STACK = "organization/marin-loom/marin-loom"
 CODEHEALTH_REFINEMENT_FEDERATION = "codehealth-refinement"
 FORK_FERRY_FEDERATION = "fork-ferry"
-GITHUB_AUTOMATION_FEDERATION = "nightshift-cleanup"
+GITHUB_AUTOMATION_FEDERATION = "ops-loom-github"
 
 
 def main() -> None:

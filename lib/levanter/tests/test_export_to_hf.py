@@ -43,9 +43,8 @@ class TokenizerlessGpt2Config(Gpt2Config):
         )
 
 
-def test_export_lm_to_hf(local_gpt2_tokenizer_path):
+def test_export_lm_to_hf(local_gpt2_reference):
     model_config = Gpt2Config(
-        reference_checkpoint=local_gpt2_tokenizer_path,
         num_layers=2,
         num_heads=2,
         max_seq_len=32,
@@ -54,7 +53,7 @@ def test_export_lm_to_hf(local_gpt2_tokenizer_path):
     )
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config = tiny_corpus.tiny_corpus_config(tmpdir, tokenizer=local_gpt2_tokenizer_path)
+        data_config = tiny_corpus.tiny_corpus_config(tmpdir, tokenizer=local_gpt2_reference)
         tok = data_config.the_tokenizer
         Vocab = haliax.Axis("vocab", len(tok))
         model = Gpt2LMHeadModel.init(Vocab, model_config, key=jax.random.PRNGKey(0))

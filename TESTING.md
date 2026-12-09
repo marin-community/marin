@@ -79,11 +79,9 @@ they are supported. Tests must work without developer credentials or a populated
 cache. Operators run standing-cluster and private-checkpoint qualification
 explicitly outside Actions.
 
-Tests and PR checks that execute repository code use read-only permissions and check out code with
-`persist-credentials: false`. Validate release artifacts before the publishing
-job receives its OIDC permission. Keep shared Actions caches out of credentialed
-publishers. The scheduled Slack failure notification runs on a separate runner
-with no checkout and no repository permissions.
+Test jobs use read-only permissions and check out code with
+`persist-credentials: false`. The scheduled Slack failure notification runs
+on a separate runner with no checkout and no repository permissions.
 
 ## Core Rule
 

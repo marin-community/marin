@@ -58,8 +58,7 @@ jobs:
             Use the refresh-fork skill to refresh ${{ matrix.forks }} toward
             upstream, following the descriptor and fork-specific promotion order.
             For vllm-gpu, prepare the source-review handoff and wait for admin
-            promotion to main before building wheels. Request the exact-wheel hardware
-            qualification results from an operator before opening the adoption PR.
-            Do not submit hardware qualification from this automation. For other fork units, follow
+            promotion to main before building wheels. After publication, run
+            Marin's e2e and open the adoption PR. For other fork units, follow
             the configured validation and promotion procedure. File the descriptor's
             blocker issue on a real external blocker.

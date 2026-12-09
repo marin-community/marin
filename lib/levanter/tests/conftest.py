@@ -38,6 +38,16 @@ def local_gpt2_tokenizer_path(tmp_path_factory) -> str:
     return str(stage_gpt2_tokenizer(source_dir, output_dir))
 
 
+@pytest.fixture
+def local_gpt2_reference(tmp_path, monkeypatch):
+    """Resolve the exporter's default `gpt2` reference to a local HF directory."""
+    checkpoint = tmp_path / "gpt2"
+    checkpoint.mkdir()
+    stage_gpt2_tokenizer(Path(__file__).parent, checkpoint)
+    monkeypatch.chdir(tmp_path)
+    return str(checkpoint)
+
+
 @pytest.fixture(scope="session")
 def local_chat_tokenizer_path(tmp_path_factory, local_gpt2_tokenizer_path) -> str:
     """Byte-level chat tokenizer with distinct BOS, EOS and end-of-turn tokens."""

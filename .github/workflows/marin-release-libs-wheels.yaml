@@ -85,8 +85,6 @@ concurrency:
 permissions:
   contents: read
 
-cache-mode: none
-
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -99,7 +97,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          persist-credentials: false
           fetch-depth: 0
           # Planning compares paths and reads package metadata from the current tree.
           filter: blob:none
@@ -141,12 +138,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.build_matrix) }}
-    # The release plan runs PR code. Only GitHub-hosted images may execute its wheels.
-    runs-on: ${{ matrix.os == 'macos-15' && 'macos-15' || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
       - if: matrix.operation != 'python'
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8  # stable
       - uses: astral-sh/setup-uv@v7
@@ -188,35 +182,8 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  verify:
-    needs: [plan, build]
-    if: needs.plan.outputs.publish == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        package: ${{ fromJSON(needs.plan.outputs.packages) }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: package-${{ matrix.package }}-*
-          path: dist
-          merge-multiple: true
-
-      - name: Validate release artifacts
-        env:
-          VERSION: ${{ fromJSON(needs.plan.outputs.versions)[matrix.package].version }}
-        run: |
-          python scripts/ci/package_release.py verify-release \
-            --package "${{ matrix.package }}" \
-            --version "$VERSION" \
-            --dist-dir dist
-
   publish:
-    needs: [plan, verify]
+    needs: [plan, build]
     if: >-
       github.repository == 'marin-community/marin' &&
       needs.plan.outputs.publish == 'true' &&
@@ -233,11 +200,21 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v8
         with:
           pattern: package-${{ matrix.package }}-*
           path: dist
           merge-multiple: true
+
+      - name: Validate release artifacts
+        env:
+          VERSION: ${{ fromJSON(needs.plan.outputs.versions)[matrix.package].version }}
+        run: |
+          python scripts/ci/package_release.py verify-release \
+            --package "${{ matrix.package }}" \
+            --version "$VERSION" \
+            --dist-dir dist
 
       # v1.14.2 bundles twine 7, which accepts core metadata 2.5. Hatchling now
       # stamps Metadata-Version: 2.5, and v1.14.0's older twine rejected it

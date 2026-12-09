@@ -43,6 +43,7 @@ from levanter.utils.jax_utils import parameter_count
 def test_gemma_config():
     # load HF config and convert to levanter config
     hf_config = transformers.GemmaConfig(
+        hidden_activation="gelu_pytorch_tanh",
         rope_parameters={"rope_type": "default", "rope_theta": 20000.0},
         hidden_size=2048,
         intermediate_size=16384,

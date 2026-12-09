@@ -111,13 +111,13 @@ refresh or a patch authored in the fork.
 | vLLM source PR opened or updated | Automatic PR CI | CPU import, release-metadata, and lint checks. |
 | Relevant push after a reviewed patch or refresh reaches vLLM `main` | Automatic fork build workflow | Build both wheels, run the existing H100 and GB200 wheel tests and serving smoke, then publish once. |
 | Manual GPU build on vLLM `main` | Developer or refresh agent | Run the same build, qualification, and publication workflow. Use this for release-automation changes excluded from the automatic trigger. |
-| Published wheel selected for Marin | Adoption agent in an isolated Marin worktree | Update exact pins and attach the operator’s manual Snowball parity results to the adoption PR. |
+| Published wheel selected for Marin | Adoption agent in an isolated Marin worktree | Update exact pins, run the full Snowball cluster parity test, and open a Marin adoption PR with the results. |
 | Marin adoption PR opened or updated | Automatic PR CI, then review | Run ordinary affected CI. Merge the reviewed pin PR to use those wheels in Marin. |
 
 The fork workflow's `paths-ignore` lists documentation, release-automation, and
 cache-maintenance files excluded from automatic builds. The full Snowball
-cluster test runs from an operator’s authenticated shell outside GitHub Actions.
-Automated refreshes wait for the operator’s results. It compares Snowball token probabilities with stored reference
+cluster test needs an explicit agent or developer launch and is excluded from
+ordinary PR CI. It compares Snowball token probabilities with stored reference
 values through Marin's Levanter and vLLM backends. This exercises the model and
 application paths beyond the fork's small Qwen serving smoke.
 
@@ -159,7 +159,7 @@ A failed qualification publishes no GPU release; fix the source or rerun the
 failed jobs in that workflow.
 
 3. In an isolated Marin worktree, download the published manifest, update the
-   exact wheel pins, and have an operator run Snowball parity outside Actions:
+   exact wheel pins, and run Snowball parity:
 
 ```sh
 gh release download <release-tag> \

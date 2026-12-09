@@ -25,10 +25,10 @@ VM metadata, or ambient GCP service-account dependencies.
   (`200Gi` limit), with `icc: false` and `no-new-privileges: true`. Loom mounts a fresh `50Gi` PVC
   (`loom-state`) for SQLite metadata only and enables `LOOM_SESSION_ISOLATED_HOME=true` (no shared
   session home volume).
-- **Public connector.** Traefik exposes `https://loom.oa.dev` with
+- **Public connector with `/metrics` blocked.** Traefik exposes `https://loom.oa.dev` with
   `letsencrypt-http01-prod` TLS and stamps `X-Loom-Forwarded: 1`, keeping `/mcp`, `/oauth/*`, and
-  `/.well-known/oauth-*` reachable for the `claude.ai` connector. A loopback-only `ipAllowList` blocks external access
-  to `/metrics` and the GitHub trigger endpoint at `/api/github/webhook`.
+  `/.well-known/oauth-*` reachable for the `claude.ai` connector while a `/metrics` ingress with a
+  loopback-only `ipAllowList` middleware blocks external metrics scrapes.
 
 ## Shared profile prose
 
@@ -43,7 +43,7 @@ Profile instructions and watch prompts stay in [`infra/loom/profiles/`](../loom/
    namespace, OpenBao HA unsealed and bootstrapped, VSO running).
 2. OpenBao KV-v2 secrets populated at:
    - `secret/loom/control-plane/env` (`LOOM_OWNER_GITHUB`, `LOOM_GITHUB_APP_ID`, `LOOM_GITHUB_APP_SLUG`,
-     `LOOM_GITHUB_APP_PRIVATE_KEY`, `LOOM_GITHUB_CLIENT_ID`,
+     `LOOM_GITHUB_APP_PRIVATE_KEY`, `LOOM_GITHUB_WEBHOOK_SECRET`, `LOOM_GITHUB_CLIENT_ID`,
      `LOOM_GITHUB_CLIENT_SECRET`)
    - `secret/loom/profiles/claude/env` (`CLAUDE_CODE_OAUTH_TOKEN`)
    - `secret/loom/profiles/belay/env` (`CLAUDE_CODE_OAUTH_TOKEN`, `WANDB_API_KEY`, `CW_KEY_ID`, `CW_KEY_SECRET`)

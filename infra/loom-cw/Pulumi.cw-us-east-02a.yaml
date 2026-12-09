@@ -27,7 +27,7 @@ config:
     connector.enabled: "true"
     github.profile: github
     github.pull_request_token_profiles: pr-holistic-review,agentic-lint
-    github.trigger_allowed_user_ids: ""
+    github.trigger_allowed_user_ids: "306337490"
     slack.effort: agent-default
     slack.profile: slack
   # Public OAuth clients of the connector. People enter these ids in claude.ai
@@ -388,16 +388,34 @@ config:
       githubRepositories: *interactiveGithubRepositories
       mcpAccess: *builtinMcpAccess
   marin-loom-cw:githubFederations:
-    - name: fork-ferry
+    - name: agentic-lint
       repositoryId: &marinRepositoryId 775839592
+      workflowRef: marin-community/marin/.github/workflows/agentic-lint.yaml@refs/heads/main
+      profile: agentic-lint
+      serviceTag: agentic-lint
+      event: pull_request_target
+      ref: refs/heads/main
+    - name: fork-ferry
+      repositoryId: *marinRepositoryId
       workflowRef: marin-community/marin/.github/workflows/ops-fork-ferry.yaml@refs/heads/main
       profile: fork-ferry
       serviceTag: fork-ferry
       ref: refs/heads/main
+    - name: ops-loom-github
+      repositoryId: *marinRepositoryId
+      workflowRef: marin-community/marin/.github/workflows/ops-loom-github.yaml@refs/heads/main
+      profile: &githubAutomationProfile github-automation
+      serviceTag: *githubAutomationProfile
     - name: nightshift-cleanup
       repositoryId: *marinRepositoryId
       workflowRef: marin-community/marin/.github/workflows/ops-nightshift-cleanup.yaml@refs/heads/main
-      profile: &githubAutomationProfile github-automation
+      profile: *githubAutomationProfile
+      serviceTag: *githubAutomationProfile
+      ref: refs/heads/main
+    - name: nightshift-ci-tests
+      repositoryId: *marinRepositoryId
+      workflowRef: marin-community/marin/.github/workflows/ops-nightshift-ci-tests.yaml@refs/heads/main
+      profile: *githubAutomationProfile
       serviceTag: *githubAutomationProfile
       ref: refs/heads/main
     - name: nightshift-doc-drift
@@ -406,13 +424,100 @@ config:
       profile: *githubAutomationProfile
       serviceTag: *githubAutomationProfile
       ref: refs/heads/main
+    - name: canary-ferry
+      repositoryId: *marinRepositoryId
+      workflowRef: marin-community/marin/.github/workflows/marin-canary-ferry.yaml@refs/heads/main
+      profile: *githubAutomationProfile
+      serviceTag: *githubAutomationProfile
+      ref: refs/heads/main
+    - name: canary-ferry-coreweave
+      repositoryId: *marinRepositoryId
+      workflowRef: marin-community/marin/.github/workflows/marin-canary-ferry-coreweave.yaml@refs/heads/main
+      profile: *githubAutomationProfile
+      serviceTag: *githubAutomationProfile
+      ref: refs/heads/main
+    - name: canary-datakit-tier1
+      repositoryId: *marinRepositoryId
+      workflowRef: marin-community/marin/.github/workflows/marin-canary-datakit-tier1.yaml@refs/heads/main
+      profile: *githubAutomationProfile
+      serviceTag: *githubAutomationProfile
+      ref: refs/heads/main
+    - name: canary-datakit-tier2
+      repositoryId: *marinRepositoryId
+      workflowRef: marin-community/marin/.github/workflows/marin-canary-datakit-tier2.yaml@refs/heads/main
+      profile: *githubAutomationProfile
+      serviceTag: *githubAutomationProfile
+      ref: refs/heads/main
+    - name: canary-datakit-tier3
+      repositoryId: *marinRepositoryId
+      workflowRef: marin-community/marin/.github/workflows/marin-canary-datakit-tier3.yaml@refs/heads/main
+      profile: *githubAutomationProfile
+      serviceTag: *githubAutomationProfile
+      ref: refs/heads/main
+    - name: canary-grug-multislice
+      repositoryId: *marinRepositoryId
+      workflowRef: marin-community/marin/.github/workflows/marin-canary-grug-multislice.yaml@refs/heads/main
+      profile: *githubAutomationProfile
+      serviceTag: *githubAutomationProfile
+      ref: refs/heads/main
+    - name: canary-hero-gb200
+      repositoryId: *marinRepositoryId
+      workflowRef: marin-community/marin/.github/workflows/marin-canary-hero-gb200.yaml@refs/heads/main
+      profile: *githubAutomationProfile
+      serviceTag: *githubAutomationProfile
+      ref: refs/heads/main
+    - name: pr-holistic-review
+      repositoryId: *marinRepositoryId
+      workflowRef: marin-community/marin/.github/workflows/ops-loom-holistic-review.yaml@refs/heads/main
+      profile: pr-holistic-review
+      serviceTag: pr-holistic-review
+      event: pull_request_target
+      ref: refs/heads/main
     - name: codehealth-refinement
       repositoryId: *marinRepositoryId
       workflowRef: marin-community/marin/.github/workflows/ops-codehealth-refinement.yaml@refs/heads/main
       profile: codehealth-refinement
       serviceTag: codehealth-refinement
       ref: refs/heads/main
-  marin-loom-cw:githubPullRequestRules: []
+  marin-loom-cw:githubPullRequestRules:
+    - name: pr-holistic-review
+      repository_id: *marinRepositoryId
+      target: {federation: pr-holistic-review}
+      include_drafts: true
+      events:
+        - actions: &reviewActions [opened, ready_for_review, reopened]
+        - actions: [synchronize]
+      allowed_bots:
+        - &reviewBot "marin-ops-agent[bot]"
+        - "loom-oa-dev[bot]"
+      forks:
+        allowed_owner_ids:
+          - 174581044 # XiaoyuanWang111
+      run:
+        idempotency_key: "pr-holistic:{number}:{head}"
+        channel: "pr-holistic:{number}"
+        title: "Holistic review for #{number}"
+        goal: >-
+          Review pull request #{number} at head {head} as a whole change.
+          Follow the holistic review profile instructions and publish a typed
+          result.
+    - name: agentic-lint
+      repository_id: *marinRepositoryId
+      target: {federation: agentic-lint}
+      include_drafts: true
+      events:
+        - actions: *reviewActions
+        - actions: [unlabeled]
+          label: &agenticLintLabel agentic-lint
+      excluded_labels: [*agenticLintLabel]
+      allowed_bots: [*reviewBot]
+      run:
+        idempotency_key: "agentic-lint:{number}:{head}"
+        title: "Agentic lint for #{number}"
+        goal: >-
+          Review pull request #{number} at head {head}, including its published
+          title and description. Follow the agentic-lint profile instructions
+          and append a typed result to the Loom channel.
   marin-loom-cw:watches:
     goals:
       enabled: true

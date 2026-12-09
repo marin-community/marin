@@ -5,14 +5,14 @@ on:
   pull_request:
   schedule:
     - cron: '45 17 * * 2'
-cache-mode: none
-
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ (matrix.language == 'swift' && 'macos-latest') || 'ubuntu-latest' }}
     permissions:
       security-events: write
+      packages: read
+      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -35,8 +35,6 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v5
-      with:
-        persist-credentials: false
     - name: Initialize CodeQL
       uses: github/codeql-action/init@v4
       with:
