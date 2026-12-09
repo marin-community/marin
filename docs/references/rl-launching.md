@@ -80,23 +80,15 @@ uv run python -m experiments.post_training.mochi_rl \
   --preset train-long --version YYYY.MM.DD --plan
 ```
 
-The one-rack presets and `train-long-agentic-3rack` use the pinned two-layer DSpark
-draft with four proposals when the resolved initializer matches step 400407.
-Selecting a different task mix with `--tasks` keeps that default. The one-turn
-`train-long-3rack` uses plain decoding with 262k context and FlashInfer.
-
-Use the original six-family selection to plan the mixed three-rack control.
-
-```bash
-uv run python -m experiments.post_training.mochi_rl \
-  --preset train-long-agentic-3rack --tasks mochi-combined-105-115@2026.12.07.3 \
-  --version YYYY.MM.DD --plan
-```
+The one-rack presets use the pinned two-layer DSpark draft with four proposals when
+the resolved initializer matches step 400407. Selecting a different task mix with
+`--tasks` keeps that default. Three-rack presets use plain decoding pending
+measurements with their 262k context and FlashInfer serving configuration.
 
 Use `--init NAME@VERSION`
 to start from another published model or select an SFT preset with `--sft`.
-See the [Mochi preset reference](../recipes/rl-experiments.md#long-loop) for
-output and checkpoint defaults.
+Mochi writes artifacts under the cluster's
+`tmp/ttl=3d/` prefix. Set `MARIN_PREFIX` to use a durable prefix.
 
 ```bash
 uv run python -m experiments.post_training.mochi_rl \

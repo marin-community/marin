@@ -35,9 +35,8 @@ cw-us-east-02a and `train-long-rno2a` runs the same recipe on cw-rno2a.
 
 Mochi RL starts from the production SFT step-400407 export and its pinned Hugging Face tokenizer.
 Use `--sft PRESET` to build a starting model or `--init NAME@VERSION` to use a published model.
-Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, and the one-turn long presets run 120.
-`train-long-agentic` runs 30 updates and `train-long-agentic-3rack` runs 50. Each uses a 48-hour job.
-Mochi presets with `agentic` in the name train on agent tasks. Snowball's `train-long-checkpoint-eval` adds agent episodes to checkpoint evaluation.
+Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, the one-turn long presets run 120 and the agentic long presets run 30, each inside a 48-hour job.
+A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-checkpoint-eval` adds agent episodes to checkpoint evaluation.
 
 | Mochi preset | When to use it | Layout | Ran on GPU |
 | --- | --- | --- | --- |
@@ -46,16 +45,14 @@ Mochi presets with `agentic` in the name train on agent tasks. Snowball's `train
 | `train-long` | One-turn training with held-out evaluation. | 15 nodes × 4 GB200s, one rack | CPU plan only |
 | `train-long-3rack` | One-turn training with dedicated racks for training and inference. | 48 nodes × 4 GB200s, three racks | CPU plan only |
 | `train-long-agentic` | Mixed training and held-out evaluation with a single-rack allocation. | 15 nodes × 4 GB200s, one rack | CPU plan only |
-| `train-long-agentic-3rack` | Reproduce the [combined control](https://github.com/marin-community/marin/blob/56172dcfe73e0f5abf80965687e85e46928be66a/experiments/post_training/mochi_combined_105_115.py) with six task families and export the latest policy. | 24 trainer nodes and 24 inference nodes, 4 GB200s per node, three racks | CPU plan only |
+| `train-long-agentic-3rack` | Mixed training and held-out evaluation across three racks. | 48 nodes × 4 GB200s, three racks | CPU plan only |
 
-`train-long-agentic-3rack` saves native checkpoints every ten updates in 14-day scratch storage
-and exports the latest policy to the durable run root for external evaluation.
-`train-long`, `train-long-3rack`, and `train-long-agentic` score the live policy during scheduled
-evaluation and default to the cluster's `tmp/ttl=3d/` prefix. Enable checkpointing if you need to
-resume. Set `MARIN_PREFIX` to a durable S3 root for runs that may use the full 96-hour time limit.
+Mochi saves no checkpoint or HF export by default. Scheduled evaluation scores the live policy.
+Enable checkpointing if you need to resume. The default Mochi run path is under the cluster's
+`tmp/ttl=3d/` prefix. Set `MARIN_PREFIX` to a durable S3 root for runs that may use the full 96-hour time limit.
 
-Mochi layouts restrict NCCL to the `ibp` InfiniBand rails. The one-turn long presets and
-`train-long-agentic` evaluate the EvalLite active set as `eval_lite_100`.
+Both Mochi layouts restrict NCCL to the `ibp` InfiniBand rails. The long presets evaluate the
+EvalLite active set as `eval_lite_100`.
 
 | Snowball preset | When to use it | Layout | Checkpoints and export | Ran on GPU |
 | --- | --- | --- | --- | --- |
@@ -312,8 +309,7 @@ supply a compatible draft through `generator.speculative_decoding`. The
 one-rack vLLM memory fraction of 0.775 gave
 about 119,400 KV tokens per inference GPU in the five-update trial. Use `--set generator.speculative_decoding=null`
 to run plain decoding. Also set `--set generator.gpu_memory_utilization=0.75` to
-reproduce the previous one-rack serving budget. `train-long-3rack` uses plain decoding.
-`train-long-agentic-3rack` uses the same DSpark draft with FlashAttention.
+reproduce the previous one-rack serving budget. Three-rack presets use plain decoding.
 
 Set `TASK_SELECTION` to a published `NAME@VERSION`. Custom selections must use the default development panel (`recipe.heldout`)
 and record the complete frozen EvalLite in their recipe's `exclusions`. The builder checks those recorded inputs.
