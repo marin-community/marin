@@ -19,6 +19,7 @@ from experiments.post_training.mochi_assets import (
     MOCHI_TOKENIZER_REVISION,
     MOCHI_TOKENIZER_URI,
 )
+from experiments.post_training.mochi_loop_judge import MOCHI_LOOP_JUDGE_CONTROL
 from experiments.post_training.rl_agentic_recipe import agentic_limits, agentic_preset
 from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
@@ -276,6 +277,31 @@ _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", lim
     _AGENTIC_UPDATES
 )
 
+
+def _three_rack_agentic_preset() -> Preset:
+    control = MOCHI_LOOP_JUDGE_CONTROL
+    recipe = control.recipe
+    templates = recipe.config.to_skyrl()["environment"]["task_sessions"]["task_spec"]["task_machine_by_backend"]
+    image_backend = "daytona"
+    task_machines = RecipePatch(
+        environment=sections.Environment(
+            task_sessions={
+                "factory_order": ["shellsim", image_backend, "local"],
+                # Use the Daytona profile when tasks leave backend selection to the runtime.
+                "task_spec": {"task_machine": templates[image_backend]},
+            },
+        ),
+    )
+    return replace(
+        control,
+        name="train-long-agentic-3rack",
+        recipe=replace(recipe, config=recipe.config.merge(task_machines)),
+        checkpoints="latest",
+        checkpoint_every=10,
+        export="latest",
+    )
+
+
 MOCHI = ModelPresets(
     model="mochi",
     presets=(
@@ -286,9 +312,7 @@ MOCHI = ModelPresets(
         _TRAIN_LONG_3RACK,
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
-        agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(
-            _AGENTIC_UPDATES
-        ),
+        _three_rack_agentic_preset(),
         # 72 * 32 * 8 prompt groups match the RL reference in issue #11337 (comment 7056588184).
         curriculum_preset(
             _TRAIN_LONG_AGENTIC.with_updates(72),
