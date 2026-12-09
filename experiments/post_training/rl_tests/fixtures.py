@@ -498,7 +498,7 @@ def recorded_runs(selection, tmp_path, monkeypatch, request):
                 settings=inputs.settings,
                 model_name=model,
             )
-            step = recipe.run_step(preset, spec)
+            step = recipe.run_step(preset, spec, tasks=recipe.selection_artifact(inputs.tasks) if inputs.tasks else None)
             source_root = Path(step.path(str(source_prefix)))
             source_root.mkdir(parents=True)
             document = source_root / "launch.yaml"

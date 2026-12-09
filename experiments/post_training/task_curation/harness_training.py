@@ -45,6 +45,7 @@ from experiments.post_training.task_curation.selection import (
     TASK_SPEC_COLUMN,
     TRAIN_FILENAME,
     GraderKind,
+    task_backend_counts,
 )
 
 
@@ -188,6 +189,10 @@ def _derive_selection(spec: HarnessTrainingSpec, selection: str, output: str, se
     counts[GraderKind.HARNESS] = 0
     counts[GraderKind.IMAGE] += converted
     del summary["harness_graded_datasets"]
+    summary["required_backend_counts"] = {
+        filename.removesuffix(".parquet"): task_backend_counts(destination / filename)
+        for filename in set((*definition.task_files, *definition.active_files))
+    }
     summary["selection_strata"] = definition.model_copy(
         update={
             "name": selection_name,

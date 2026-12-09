@@ -665,6 +665,18 @@ def _grader_counts(path: Path) -> dict[str, int]:
     return {kind.value: counts[kind] for kind in GraderKind}
 
 
+def task_backend_counts(path: StoragePath) -> dict[str, dict[str, int]]:
+    """Count declared machine backends without resolving or starting machines."""
+    task_machines: Counter[str] = Counter()
+    verifiers: Counter[str] = Counter()
+    for row in _parquet_rows(path, TASK_SPEC_COLUMN):
+        task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
+        task_machines[task.environment_requirements.required_backend or "unspecified"] += 1
+        environment = grader_environment(task.grader)
+        verifiers[environment.required_backend if environment and environment.required_backend else "unspecified"] += 1
+    return {"task_machine": dict(task_machines), "verifier": dict(verifiers)}
+
+
 def write_training(
     config: SelectionConfig,
     heldout: tuple[TaskSpec, ...],
@@ -854,7 +866,13 @@ def prepare(config: SelectionConfig) -> None:
 def _publish_selection(directory: Path, output_path: str, task_files: tuple[str, ...], summary: dict[str, Any]) -> None:
     """Upload the task files and manifest, then the summary with each task file's grader-kind counts."""
     grader_kinds = {name.removesuffix(".parquet"): _grader_counts(directory / name) for name in task_files}
-    summary = {**summary, "grader_kind_counts": grader_kinds}
+    summary = {
+        **summary,
+        "grader_kind_counts": grader_kinds,
+        "required_backend_counts": {
+            name.removesuffix(".parquet"): task_backend_counts(StoragePath(str(directory / name))) for name in task_files
+        },
+    }
     (directory / SUMMARY_FILENAME).write_text(json.dumps(summary))
     read_selection_manifest(str(directory))
     destination = StoragePath(output_path)

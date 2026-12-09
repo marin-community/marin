@@ -27,7 +27,7 @@ from experiments.post_training.mochi_closure_compiler import CLOSURE_COMPILER_PA
 from experiments.post_training.mochi_loop_judge import MOCHI_LOOP_JUDGE_CONTROL, MOCHI_LOOP_JUDGE_TREATMENT
 from experiments.post_training.rl_presets import BatchMix, ModelPresets, Preset
 
-SELECTION_NAME = "mochi-combined-105-115@2026.12.07.3"
+SELECTION_NAME = "mochi-combined-105-115@2026.12.09.1"
 
 # The 12/06 mix decision. A 64-group update cannot express 12.5/15/20 exactly, so
 # the integer allocation is 16/13/10/9/8/8: swe_rebench and polaris/reasoning_gym

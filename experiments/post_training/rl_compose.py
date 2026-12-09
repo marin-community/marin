@@ -78,6 +78,7 @@ from experiments.post_training.task_curation.selection import (
     TASK_SPEC_COLUMN,
     GraderKind,
     curriculum_holdout_step,
+    task_backend_counts,
 )
 from experiments.post_training.task_curation.swe_rebench_training import (
     SWE_REBENCH_DATASET,
@@ -88,7 +89,7 @@ from experiments.post_training.task_curation.swesmith_training import SWESMITH_D
 REPO_ROOT = find_project_root(Path(__file__))
 SELECTION_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX)
 # Version of the stored run artifact. Preset versions are composed configuration hashes.
-RUN_ARTIFACT_VERSION = "2026.12.08.1"
+RUN_ARTIFACT_VERSION = "2026.12.09.1"
 
 
 def override_document(settings: tuple[str, ...]) -> dict:
@@ -200,7 +201,14 @@ def _write_sample(selection: str, filename: str, count: int, seed: int, output: 
                 "sampling": f"seeded sample of {filename}",
             }
         )
-        (destination / SUMMARY_FILENAME).write_text(json.dumps({"selection_strata": definition.model_dump(mode="json")}))
+        (destination / SUMMARY_FILENAME).write_text(
+            json.dumps(
+                {
+                    "selection_strata": definition.model_dump(mode="json"),
+                    "required_backend_counts": {filename: task_backend_counts(destination / f"{filename}.parquet")},
+                }
+            )
+        )
 
 
 def sampled_tasks_step(selection: ArtifactStep, filename: str, count: int, seed: int, *, namespace: str) -> ArtifactStep:
@@ -726,7 +734,12 @@ def _recipe_env(value: object) -> Iterator[str]:
 
 
 def run_step(
-    preset: presets.Preset, spec: SkyRLSpec, *, wandb_entity: str | None = None, forward_env: tuple[str, ...] = ()
+    preset: presets.Preset,
+    spec: SkyRLSpec,
+    *,
+    tasks: ArtifactStep | None = None,
+    wandb_entity: str | None = None,
+    forward_env: tuple[str, ...] = (),
 ) -> ArtifactStep[SkyRLRun]:
     """Bind an RL specification to its declared execution resources."""
     layout = preset.recipe.layout
@@ -740,6 +753,12 @@ def run_step(
     for name in (*Backend, "evaluation_backend_options"):
         task_sessions.pop(name, None)
     required_env += tuple(_recipe_env(config))
+    _, selection = task_selections(preset, tasks)
+    needs_local = any(
+        counts.get(Backend.LOCAL, 0)
+        for task_file in selection_summary(selection)["required_backend_counts"].values()
+        for counts in task_file.values()
+    )
     return skyrl_step(
         spec,
         IrisSkyRLExecution(
@@ -756,7 +775,7 @@ def run_step(
             job_timeout_seconds=layout.job_timeout_seconds,
             wandb_entity=wandb_entity or preset.wandb_entity,
             required_env_vars=tuple(dict.fromkeys((*required_env, *forward_env))),
-            container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
+            container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED if needs_local else None,
             role_topology=layout.role_topology,
         ),
         export_hf=preset.export != "none",

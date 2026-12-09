@@ -4,6 +4,7 @@
 """The three #105 arms compose over a selection whose SWE-rebench rows are harness-graded."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -11,17 +12,24 @@ import pyarrow.parquet as pq
 import pytest
 import yaml
 from finestore.rl.strata import MembershipState, SelectionDefinition, TaskStrata
+from iris.rpc import job_pb2
 from marin.execution.lazy import ArtifactStep, materialized_config
+from marin.rl.skyrl import skyrl_execution
+from rigging.filesystem.storage_path import StoragePath
 from shellbox.deployment import ShellboxConfig
+from shellbox.machine import CommandSemantics
 from shellbox.requirements import MachineRuntimeSpec, machine_spec
 from skyrlrecipe.declared import shellbox_options
 from taskcompendium.models import (
+    AgentMachine,
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
+    GraderMachine,
     NoGrader,
     PlainText,
     ResourceGroups,
+    ScriptGrader,
     Source,
     TaskSpec,
     TextMessage,
@@ -42,6 +50,7 @@ from experiments.post_training.task_curation.selection import (
     TRAIN_FILENAME,
     GraderKind,
     _selection_row,
+    task_backend_counts,
     task_records,
 )
 from experiments.post_training.task_curation.swe_rebench_training import SWE_REBENCH_DATASET
@@ -112,9 +121,9 @@ def _swe_task():
     )
 
 
-def _mochi_selection(tmp_path):
+def _mochi_selection(tmp_path, task=None):
     """A fixture selection shaped like the published mix-v2 build: SWE-rebench rows as harness wrappers."""
-    task = _swe_task()
+    task = _swe_task() if task is None else task
     strata = TaskStrata(family="swe_rebench", source=SWE_REBENCH_DATASET, agentic=True)
     root = tmp_path / SELECTION_PREFIX.split("/")[-1] / "mochi-loop-judge-105"
     root.mkdir(parents=True)
@@ -127,13 +136,14 @@ def _mochi_selection(tmp_path):
         pa.Table.from_pylist([row.model_dump(mode="json")], TASK_MANIFEST_SCHEMA), root / TASK_MANIFEST_FILENAME
     )
     summary = selection_summary(910)
-    summary["harness_graded_datasets"] = [SWE_REBENCH_DATASET]
+    if isinstance(task.grader, NoGrader):
+        summary["harness_graded_datasets"] = [SWE_REBENCH_DATASET]
     summary["training_family_counts"] = dict(SIX_FAMILIES)
     summary["grader_kind_counts"]["train"] = {
-        GraderKind.HARNESS: 32,
-        GraderKind.IN_PROCESS: 160,
+        GraderKind.HARNESS: int(isinstance(task.grader, NoGrader)),
+        GraderKind.IMAGE: 0,
     }
-    (root / SUMMARY_FILENAME).write_text(json.dumps(summary))
+    summary["required_backend_counts"]["train"] = task_backend_counts(StoragePath(str(root / TRAIN_FILENAME)))
     definition = SelectionDefinition(
         name="mochi-loop-judge-105",
         version=VERSION,
@@ -141,6 +151,8 @@ def _mochi_selection(tmp_path):
         task_files=(TRAIN_FILENAME,),
         active_files=(TRAIN_FILENAME,),
     )
+    summary["selection_strata"] = definition.model_dump(mode="json")
+    (root / SUMMARY_FILENAME).write_text(json.dumps(summary))
     return ArtifactStep.adopt(f"{SELECTION_PREFIX}/{definition.name}", VERSION, str(root))
 
 
@@ -149,7 +161,9 @@ def test_three_arms_compose_over_a_harness_graded_swe_selection(tmp_path, monkey
     selection = _mochi_selection(tmp_path)
     for preset in ARMS:
         spec = rl_compose.run_spec(preset, name=f"{preset.name}-fixture-plan", tasks=selection)
-        config = yaml.safe_load(materialized_config(rl_compose.run_step(preset, spec), str(tmp_path)).launch_config_yaml)
+        config = yaml.safe_load(
+            materialized_config(rl_compose.run_step(preset, spec, tasks=selection), str(tmp_path)).launch_config_yaml
+        )
         (training,) = config["inputs"]["train_data"]
         assert training["identity"].startswith("rl-data/task-selection/mochi-loop-judge-105-native@"), training[
             "identity"
@@ -163,3 +177,34 @@ def test_three_arms_compose_over_a_harness_graded_swe_selection(tmp_path, monkey
             "reasoning_gym": 13,
             "swe_rebench": 12,
         }
+
+
+@pytest.mark.parametrize("local_machine", [None, "task", "verifier"])
+def test_selection_machine_requirements_choose_the_iris_container_profile(tmp_path, local_machine):
+    image = "python@sha256:" + "a" * 64
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image=image,
+        required_backend="local" if local_machine == "task" else "daytona",
+    )
+    placement = (
+        GraderMachine(
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=image, required_backend="local"
+            )
+        )
+        if local_machine == "verifier"
+        else AgentMachine()
+    )
+    task = _swe_task().model_copy(
+        update={
+            "environment_requirements": environment,
+            "grader": ScriptGrader(argv=("true",), placement=placement, answer_path=None),
+        }
+    )
+    selection = _mochi_selection(tmp_path, task)
+    preset = replace(MOCHI_COMBINED_CONTROL, batch_mix=None)
+    spec = rl_compose.run_spec(preset, name="backend-profile", tasks=selection)
+    execution = skyrl_execution(rl_compose.run_step(preset, spec, tasks=selection))
+    assert execution is not None
+    assert execution.container_profile == (job_pb2.CONTAINER_PROFILE_PRIVILEGED if local_machine else None)

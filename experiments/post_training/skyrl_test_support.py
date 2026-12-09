@@ -21,6 +21,9 @@ def selection_summary(full_rows: int) -> dict:
         "validation_rows": 100,
         "full_validation_rows": full_rows,
         "grader_kind_counts": {"train": {}, "validation": {}, "full_validation": {}},
+        "required_backend_counts": {
+            name: {"task_machine": {}, "verifier": {}} for name in ("train", "validation", "full_validation")
+        },
     }
 
 

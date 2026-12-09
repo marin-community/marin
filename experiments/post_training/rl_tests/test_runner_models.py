@@ -210,7 +210,9 @@ def test_plan_binds_the_converted_swesmith_selection(selection, tmp_path):
     summary_path.write_text(json.dumps(summary))
     preset = SNOWBALL.by_name["train-medium-agentic"]
     spec = rl_compose.run_spec(preset, name="converted-wrapper-selection", tasks=selection)
-    config = yaml.safe_load(materialized_config(rl_compose.run_step(preset, spec), str(tmp_path)).launch_config_yaml)
+    config = yaml.safe_load(
+        materialized_config(rl_compose.run_step(preset, spec, tasks=selection), str(tmp_path)).launch_config_yaml
+    )
     (training,) = config["inputs"]["train_data"]
     assert training["identity"].startswith(f"{selection.name}-pi-native@")
     assert training["relative_path"] == "train.parquet"

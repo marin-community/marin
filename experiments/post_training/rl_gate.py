@@ -733,7 +733,7 @@ def preset_launch_yaml(
     spec = recipe.run_spec(preset, name=name, tasks=tasks, init=init, resume=resume, settings=settings)
     if isinstance(spec.model, ArtifactHfModel) and spec.model.relative_path is None:
         spec = replace(spec, model=replace(spec.model, relative_path="<terminal-hf-export>"))
-    step = recipe.run_step(preset, spec)
+    step = recipe.run_step(preset, spec, tasks=tasks)
     return materialized_config(step, recipe.run_prefix(preset)).launch_config_yaml
 
 

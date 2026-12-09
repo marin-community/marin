@@ -334,7 +334,9 @@ def build_experiment(
             control=control,
             resume_step=resume.step if resume is not None else None,
         )
-        run = recipe.run_step(preset, replace(spec, name=name), wandb_entity=wandb_entity, forward_env=forward_env)
+        run = recipe.run_step(
+            preset, replace(spec, name=name), tasks=tasks, wandb_entity=wandb_entity, forward_env=forward_env
+        )
         runs.append(replace(run, run=partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env)))
     nominal_config = (
         rl_gate.validated_preset_config(preset, replace(spec, name=runs[0].name), runs[0], inputs)

@@ -416,6 +416,12 @@ total runtime in Iris. Set `coordinator_timeout_hours` to bound the artifact
 coordinator separately. Zero disables either job limit; a graph containing an
 unbounded execution also has an unbounded coordinator.
 
+Selection publication records `required_backend_counts` for each task file's task
+machines and verifiers. RL composition requests the privileged Iris container
+profile only when these counts include `local`; otherwise it uses the default
+profile. Publish the selected cohort before planning the run so composition can
+read this backend inventory without downloading tasks.
+
 Before Ray starts on a multi-node launch, the NCCL preflight prints its JSON
 report to each participating Iris task's log.
 

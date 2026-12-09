@@ -52,9 +52,9 @@
       "format": "task_spec",
       "license": "Apache-2.0",
       "rows": 1501,
-      "sha256": "d91c901c9459f83dbff39d1b54d11f14cfbd3b0e5da7140b84358a43460ca3d8",
-      "uri": "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-slim-20261207-v1/tasks.parquet",
-      "version": "2026.12.07.1"
+      "sha256": "e842840488bc0d0fc5b8d0ebda935f36317faa03e11e58480f1fe59e85a5a76d",
+      "uri": "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-daytona-20261209-v1/tasks.parquet",
+      "version": "2026.12.09.1"
     },
     {
       "agentic": false,
@@ -93,5 +93,5 @@
   "seed": 20261207,
   "sources": {},
   "validation_per_family": 1,
-  "version": "2026.12.07.3"
+  "version": "2026.12.09.1"
 }
