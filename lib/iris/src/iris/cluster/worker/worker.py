@@ -287,6 +287,7 @@ class Worker:
                     LOG_SERVER_ENDPOINT_NAME,
                     interceptors=interceptors,
                     resolver=self._resolve_log_service,
+                    http_client_factory=controller_http_client,
                 )
             http_client = controller_http_client(self._config.controller_address)
             self._controller_client = ControllerServiceClientSync(

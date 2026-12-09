@@ -3154,7 +3154,7 @@ class K8sTaskProvider:
             self._apply_pod_owned_resources(pod_name, task_policy, job_secrets)
         logger.info(
             "Applied pod %s for task %s attempt %d",
-            manifest["metadata"]["name"],
+            pod_name,
             task_id,
             run_req.attempt_id,
         )

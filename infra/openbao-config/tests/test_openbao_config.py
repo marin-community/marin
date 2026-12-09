@@ -143,6 +143,14 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
         assert ("k8s-cw-us-west-04a", "cert-manager-iris-controller") not in jwt_roles
         assert ("k8s-cw-rno2a", "cert-manager-iris-controller") in jwt_roles
 
+        # Preserve existing Pulumi resource names for iris-spoke-* and finelog-spoke-* roles.
+        jwt_resource_names = {r.name for r in mocks.resources if r.typ == "vault:jwt/authBackendRole:AuthBackendRole"}
+        assert "jwt-role-iris-spoke-cw-rno2a" in jwt_resource_names
+        assert "jwt-role-finelog-spoke-cw-rno2a" in jwt_resource_names
+        assert "jwt-role-iris-spoke-cw-us-west-04a" in jwt_resource_names
+        assert "jwt-role-cw-rno2a-cert-manager-iris-controller" in jwt_resource_names
+        assert "jwt-role-cw-us-west-04a-cert-manager-iris-ci-controller" in jwt_resource_names
+
     return pulumi.Output.all(
         stack.github_auth_backend.id,
         *(_r.id for _r in stack.primary_k8s_roles.values()),

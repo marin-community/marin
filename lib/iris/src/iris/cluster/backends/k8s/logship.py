@@ -348,6 +348,7 @@ def _connect_log_client(controller_address: str | None, *, log_server_url: str |
     return LogClient.connect(
         LOG_SERVER_ENDPOINT_NAME,
         resolver=lambda server_url: _resolve_log_service(endpoint_client, server_url),
+        http_client_factory=controller_http_client,
     )
 
 

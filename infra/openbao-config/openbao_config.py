@@ -429,19 +429,41 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
                 if spoke.iris_namespace == IRIS_CI_NAMESPACE
                 else CERT_MANAGER_IRIS_CONTROLLER_POLICY
             )
-            spoke_role_specs: list[tuple[str, str, str, str]] = [
-                (f"iris-spoke-{spoke.name}", spoke.iris_namespace, "iris-controller", f"iris-spoke-{spoke.name}"),
-                (pki_policy, spoke.iris_namespace, "cert-manager-iris-tls", pki_policy),
+            # Keep the existing logical resource names for iris-spoke-* and finelog-spoke-*
+            # so Pulumi updates existing state in place without delete/recreate churn.
+            spoke_role_specs: list[tuple[str, str, str, str, str, str]] = [
+                (
+                    f"jwt-role-iris-spoke-{spoke.name}",
+                    f"iris-spoke-{spoke.name}",
+                    f"iris-spoke-{spoke.name}",
+                    spoke.iris_namespace,
+                    "iris-controller",
+                    f"iris-spoke-{spoke.name}",
+                ),
+                (
+                    f"jwt-role-{spoke.name}-{pki_policy}",
+                    f"{spoke.name}/{pki_policy}",
+                    pki_policy,
+                    spoke.iris_namespace,
+                    "cert-manager-iris-tls",
+                    pki_policy,
+                ),
             ]
             if spoke.enable_finelog:
                 spoke_role_specs.append(
-                    (f"finelog-spoke-{spoke.name}", "iris", "finelog", f"finelog-spoke-{spoke.name}")
+                    (
+                        f"jwt-role-finelog-spoke-{spoke.name}",
+                        f"finelog-spoke-{spoke.name}",
+                        f"finelog-spoke-{spoke.name}",
+                        "iris",
+                        "finelog",
+                        f"finelog-spoke-{spoke.name}",
+                    )
                 )
 
-            for role_name, namespace, service_account, policy_name in spoke_role_specs:
-                key = f"{spoke.name}/{role_name}"
+            for resource_name, key, role_name, namespace, service_account, policy_name in spoke_role_specs:
                 roles[key] = vault.jwt.AuthBackendRole(
-                    f"jwt-role-{spoke.name}-{role_name}",
+                    resource_name,
                     backend=backend.path,
                     role_name=role_name,
                     role_type="jwt",

@@ -16,6 +16,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from finelog.client.log_client import LogClient
 from iris.cluster.backends.k8s.bundle_fetch import _download_verified
 from iris.cluster.config import (
     ControllerVmConfig,
@@ -131,6 +132,18 @@ def test_controller_http_client_and_bundle_fetch_verify_against_custom_ca(
         assert resp.content == b"tls-ok"
 
         assert _download_verified(url, expected_sha=None, label="trusted-ca") == b"tls-ok"
+
+        # Proxied Finelog LogClient propagates controller_http_client to both LogService and StatsService stubs.
+        log_client = LogClient.connect(
+            "/system/log-server",
+            resolver=lambda _name: f"https://127.0.0.1:{port}",
+            http_client_factory=controller_http_client,
+        )
+        try:
+            assert log_client._get_log_service_client()._http_client is client
+            assert log_client._get_stats_client()._http_client is client
+        finally:
+            log_client.close()
     finally:
         server.shutdown()
         server.server_close()

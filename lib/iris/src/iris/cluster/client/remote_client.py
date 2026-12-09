@@ -146,6 +146,7 @@ class RemoteClusterClient:
             resolver=self.resolve_endpoint,
             timeout_ms=timeout_ms,
             interceptors=interceptors,
+            http_client_factory=controller_http_client,
         )
         # Deferred so CLI calls that never push status (submit_job, list_jobs,
         # get_status) don't spawn a finelog flush thread.

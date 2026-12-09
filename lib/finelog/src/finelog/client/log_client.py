@@ -23,6 +23,7 @@ from connectrpc.compression.gzip import GzipCompression
 from connectrpc.compression.zstd import ZstdCompression
 from connectrpc.errors import ConnectError
 from connectrpc.interceptor import Interceptor
+from pyqwest import SyncClient
 from rigging.log_setup import LOG_DATEFMT, LOG_FORMAT, LevelPrefixFormatter
 from rigging.timing import ExponentialBackoff, RateLimiter
 
@@ -629,11 +630,13 @@ class LogClient:
         resolver: Callable[[str], str] | None = None,
         timeout_ms: int = 10_000,
         interceptors: Iterable[Interceptor] = (),
+        http_client_factory: Callable[[str], SyncClient | None] | None = None,
     ) -> None:
         self._server_url = server_url
         self._resolver: Callable[[str], str] = resolver if resolver is not None else (lambda url: url)
         self._timeout_ms = timeout_ms
         self._interceptors = tuple(interceptors)
+        self._http_client_factory = http_client_factory
 
         self._lock = threading.Lock()
         self._closed = False
@@ -652,6 +655,7 @@ class LogClient:
         resolver: Callable[[str], str] | None = None,
         timeout_ms: int = 10_000,
         interceptors: Iterable[Interceptor] = (),
+        http_client_factory: Callable[[str], SyncClient | None] | None = None,
     ) -> "LogClient":
         """Construct a LogClient against ``endpoint``.
 
@@ -670,6 +674,7 @@ class LogClient:
             resolver=resolver,
             timeout_ms=timeout_ms,
             interceptors=interceptors,
+            http_client_factory=http_client_factory,
         )
 
     def close(self) -> None:
@@ -963,12 +968,14 @@ class LogClient:
 
     def _get_stats_client(self) -> StatsServiceClientSync:
         def create(address: str) -> StatsServiceClientSync:
+            http_client = self._http_client_factory(address) if self._http_client_factory is not None else None
             self._stats_client = StatsServiceClientSync(
                 address=address,
                 timeout_ms=self._timeout_ms,
                 interceptors=self._interceptors,
                 send_compression=_SEND_COMPRESSION,
                 accept_compression=_ACCEPT_COMPRESSIONS,
+                http_client=http_client,
             )
             return self._stats_client
 
@@ -976,12 +983,14 @@ class LogClient:
 
     def _get_log_service_client(self) -> LogServiceClientSync:
         def create(address: str) -> LogServiceClientSync:
+            http_client = self._http_client_factory(address) if self._http_client_factory is not None else None
             self._log_service_client = LogServiceClientSync(
                 address=address,
                 timeout_ms=self._timeout_ms,
                 interceptors=self._interceptors,
                 send_compression=_SEND_COMPRESSION,
                 accept_compression=_ACCEPT_COMPRESSIONS,
+                http_client=http_client,
             )
             return self._log_service_client
 
