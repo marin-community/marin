@@ -948,6 +948,45 @@ def test_agent_launch_budgets_the_window_the_server_runs(agent_command, submitte
     assert evaluation.identity.eval_ref.curated.agent.max_input_tokens == 16384
 
 
+def test_full_context_agent_launch_budgets_served_window_above_capped_protocol(tmp_path, submitted_batches, monkeypatch):
+    model = replace(
+        _agent_model(),
+        serve=replace(_agent_model().serve, max_model_len=131072),
+        generation=replace(_agent_model().generation, max_gen_toks=65536),
+    )
+    monkeypatch.setattr("experiments.evaluation.cli.models", lambda: {"agent-model": model})
+    selection = tmp_path / "full_context.yaml"
+    selection.write_text(
+        "evaluations:\n" "  tb2:\n" "    benchmark: terminal-bench-2.1\n" "    protocol: full-context\n"
+    )
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "agent-model",
+            "--evaluation-config",
+            str(selection),
+            "--evals",
+            "tb2",
+            "--platform",
+            "gpu",
+            "--accelerator",
+            "H100x1",
+            "--records-prefix",
+            str(tmp_path / "records"),
+            "--no-wait",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    (batch,) = submitted_batches
+    (evaluation,) = batch.evaluations
+    agent = evaluation.identity.eval_ref.curated.agent
+    assert agent.max_input_tokens == 131072
+    assert agent.max_output_tokens == 32768
+
+
 def test_agent_launch_requires_the_served_context_window(agent_command, submitted_batches, monkeypatch):
     monkeypatch.setattr("experiments.evaluation.cli.models", lambda: {"agent-model": models()["qwen3-8b"]})
 
