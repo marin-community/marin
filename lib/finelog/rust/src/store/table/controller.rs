@@ -637,23 +637,6 @@ impl TableController {
         Ok(result.removed)
     }
 
-    /// Object IDs of the selected state's pending releases.
-    #[cfg(test)]
-    pub(crate) fn pending_release_ids(&self) -> Vec<String> {
-        self.selected
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|selected| {
-                selected
-                    .pending_releases
-                    .iter()
-                    .filter_map(|released| released.object.as_option()?.object_id.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     /// Take a lease for one compaction.
     ///
     /// The merge and encode run outside the controller; only the lease and the

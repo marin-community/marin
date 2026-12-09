@@ -32,7 +32,7 @@ pub const TABLE_STATE_FORMAT_VERSION: u64 = 2;
 pub(crate) const LEGACY_TABLE_STATE_FORMAT_VERSION: u64 = 1;
 const HEAD_KEY: &str = "HEAD.json";
 const STATES_PREFIX: &str = "catalogs";
-const MAX_DELTA_DEPTH: u32 = 64;
+pub(crate) const MAX_DELTA_DEPTH: u32 = 64;
 const MAX_DELTA_BYTES: u64 = 1024 * 1024;
 const MAX_RECOVERY_NODES: usize = MAX_DELTA_DEPTH as usize + 1;
 
