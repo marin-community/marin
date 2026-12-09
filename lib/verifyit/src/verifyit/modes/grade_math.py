@@ -19,18 +19,17 @@ Expected text outside a choice that math-verify cannot parse raises ``InvalidTas
 """
 
 import math
-import multiprocessing
 import re
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from fractions import Fraction
-from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
 
 from verifyit.compat import StrEnum
+from verifyit.execution.fork_server import DeadlineExceeded, ForkFailure, call_forked
 from verifyit.grade import (
     GradingInfraError,
     InvalidTask,
@@ -69,8 +68,6 @@ GRADE_PROCESS_TIMEOUT = 30.0
 """Wall time for one math grade requested from a worker thread. The grade runs in a child
 process whose math-verify timeouts bound each parse and comparison; this deadline also
 covers SymPy work those timeouts cannot interrupt, such as one huge integer power."""
-# A fork server forks children from a process without the caller's threads, with SymPy preloaded.
-_GRADE_PROCESSES = multiprocessing.get_context("forkserver")
 
 
 def _timeout() -> int:
@@ -624,44 +621,24 @@ def _grade_with_deadlines(spec: MathSpec, candidate: str, parse_candidate: Calla
 
 
 def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
-    """Grade in a child process, whose main thread arms math-verify's timeouts.
+    """Grade in a forked child, whose main thread arms math-verify's timeouts.
 
     A thread running SymPy cannot be stopped, so a child that misses
     ``GRADE_PROCESS_TIMEOUT`` is killed and the reply scores 0.
     """
-    _GRADE_PROCESSES.set_forkserver_preload([__name__, "math_verify"])
-    receiver, sender = _GRADE_PROCESSES.Pipe(duplex=False)
-    child = _GRADE_PROCESSES.Process(target=_send_grade, args=(sender, spec, candidate, parse_candidate))
     try:
-        try:
-            child.start()
-        finally:
-            sender.close()
-        if not receiver.poll(GRADE_PROCESS_TIMEOUT):
-            return scored(0.0, reason=MATH_VERIFIER_DEADLINE, extracted=candidate, expected=spec.expected)
-        succeeded, value = receiver.recv()
-    except (OSError, EOFError) as error:
-        raise GradingInfraError("math grading process ended without a result", exitcode=child.exitcode) from error
-    finally:
-        receiver.close()
-        if child.is_alive():
-            child.kill()
-        if child.pid is not None:
-            child.join()
-    if succeeded:
-        return value
-    raise value
-
-
-def _send_grade(
-    connection: Connection, spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]
-) -> None:
-    try:
-        result = (True, _grade_with_deadlines(spec, candidate, parse_candidate))
-    except Exception as error:
-        result = (False, error)
-    connection.send(result)
-    connection.close()
+        return call_forked(
+            _grade_with_deadlines,
+            spec,
+            candidate,
+            parse_candidate,
+            timeout=GRADE_PROCESS_TIMEOUT,
+            preload=(__name__, "math_verify"),
+        )
+    except DeadlineExceeded:
+        return scored(0.0, reason=MATH_VERIFIER_DEADLINE, extracted=candidate, expected=spec.expected)
+    except ForkFailure as error:
+        raise GradingInfraError("math grading process ended without a result") from error
 
 
 class _ComparisonDeadline(Exception):
