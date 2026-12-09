@@ -690,7 +690,7 @@ def _watch_publication(
 ) -> tuple[JobState, rl_publication.PublicationOutcome, str | None]:
     preset = table.by_name[watch.preset]
     published = set()
-    deadline = time.monotonic() + watch.timeout_seconds
+    deadline = time.monotonic() + watch.timeout_seconds if watch.timeout_seconds else None
     with open_iris_client(config_file=Path(IRIS_HUB_CLUSTER_CONFIG), workspace=recipe.REPO_ROOT) as client:
         parent = client.job(JobName.from_wire(watch.job))
         while True:
@@ -699,7 +699,7 @@ def _watch_publication(
                 rl_publication.publish_running(output, preset, table, watch.job, watch.service_url, published)
             if is_job_finished(state):
                 break
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 click.echo(
                     f"Timed out waiting for {watch.job}. Check its Iris state before resubmitting with --wait.",
                     err=True,
@@ -1170,8 +1170,12 @@ def command(
                 click.get_current_context().meta["sft_source_revision"] = revision
             sft_recipe = sft.recipe
             sft_model = sft_recipe.model if isinstance(sft_recipe, SFTSpec) else None
-            if isinstance(sft_model, HFModel) and sft_model.task_timeout_seconds is not None:
-                layout = preset.recipe.layout
+            layout = preset.recipe.layout
+            if (
+                layout.coordinator_timeout_hours
+                and isinstance(sft_model, HFModel)
+                and sft_model.task_timeout_seconds is not None
+            ):
                 hours = layout.coordinator_timeout_hours + math.ceil(sft_model.task_timeout_seconds / 3600)
                 layout = replace(layout, coordinator_timeout_hours=hours)
                 preset = replace(preset, recipe=replace(preset.recipe, layout=layout))

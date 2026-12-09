@@ -412,7 +412,9 @@ grader command retain their own limits.
 Each Ray node writes to its own Iris task's stdout and stderr. Use the job
 logs to see output across the gang. Ray's C++ and Python services default to
 warning-level logs. Set `IrisSkyRLExecution.job_timeout_seconds` to bound the
-total runtime in Iris.
+total runtime in Iris. Set `coordinator_timeout_hours` to bound the artifact
+coordinator separately. Zero disables either job limit; a graph containing an
+unbounded execution also has an unbounded coordinator.
 
 Before Ray starts on a multi-node launch, the NCCL preflight prints its JSON
 report to each participating Iris task's log.

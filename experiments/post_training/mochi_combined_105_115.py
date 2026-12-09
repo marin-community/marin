@@ -84,7 +84,11 @@ def _combined(preset: Preset, name: str, recipe) -> Preset:
     return replace(
         preset,
         name=name,
-        recipe=replace(recipe, config=recipe.config.merge(_COMBINED_MACHINES)),
+        recipe=replace(
+            recipe,
+            layout=replace(recipe.layout, coordinator_timeout_hours=0, job_timeout_seconds=0),
+            config=recipe.config.merge(_COMBINED_MACHINES),
+        ),
         tasks=SELECTION_NAME,
         batch_mix=COMBINED_BATCH_MIX,
         excluded_training_families=(),

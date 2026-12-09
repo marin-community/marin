@@ -139,11 +139,12 @@ def submission_route(executions: tuple[IrisSkyRLExecution, ...]) -> _IrisSubmiss
     if len(priorities) != 1:
         raise ValueError(f"one RL main cannot use multiple coordinator priorities: {sorted(priorities)!r}")
     cluster_config, target_cluster, container_profile = routes.pop()
+    timeouts = [execution.coordinator_timeout_hours for execution in executions]
     return _IrisSubmissionRoute(
         cluster_config=cluster_config,
         target_cluster=target_cluster,
         priority=priorities.pop(),
-        timeout_hours=max(execution.coordinator_timeout_hours for execution in executions),
+        timeout_hours=max(timeouts) if all(timeouts) else 0,
         container_profile=container_profile,
     )
 
@@ -183,7 +184,7 @@ def _coordinator_request(
         ),
         environment=create_environment(workspace=str(workspace), env_vars=selected_env, extras=["cpu"]),
         priority=priority_band_value(route.priority),
-        timeout=Duration.from_hours(route.timeout_hours),
+        timeout=Duration.from_hours(route.timeout_hours) if route.timeout_hours else None,
         tags=tags,
         description=description,
     )

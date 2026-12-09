@@ -158,8 +158,9 @@ class _RecordingIris:
     ],
     ids=["default", "launcher-category", "flags-win"],
 )
+@pytest.mark.parametrize("coordinator_hours", [0, 18])
 def test_the_coordinator_is_tagged_and_replays_the_launch_in_place(
-    tmp_path, monkeypatch, decorator, flags, expected_tags, expected_description
+    tmp_path, monkeypatch, decorator, flags, expected_tags, expected_description, coordinator_hours
 ) -> None:
     def native(output):
         Path(output).mkdir(parents=True, exist_ok=True)
@@ -168,7 +169,7 @@ def test_the_coordinator_is_tagged_and_replays_the_launch_in_place(
 
     step = dataclasses.replace(
         apply("tests/tagged-coordinator", native, version="2026.09.21", output=OUT),
-        runtime_args={"skyrl_execution": _execution()},
+        runtime_args={"skyrl_execution": dataclasses.replace(_execution(), coordinator_timeout_hours=coordinator_hours)},
     )
     iris = _RecordingIris()
     monkeypatch.setattr("marin.rl.cli.open_iris_client", lambda **_kwargs: nullcontext(iris))
@@ -190,6 +191,7 @@ def test_the_coordinator_is_tagged_and_replays_the_launch_in_place(
     (coordinator,) = iris.submissions
     assert coordinator["tags"] == expected_tags
     assert coordinator["description"] == expected_description
+    assert coordinator["timeout"] == (Duration.from_hours(coordinator_hours) if coordinator_hours else None)
     command = coordinator["entrypoint"].command
     assert command[:2] == ["python", "-m"] and command[3:] == argv
     assert not Path(step.path(str(tmp_path)), "result.txt").exists()
