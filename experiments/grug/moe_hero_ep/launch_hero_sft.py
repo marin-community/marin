@@ -275,15 +275,13 @@ def sft_components(
 def final_turn_components(
     ctx: StepContext, caches: Sequence[FinalTurnPasses], plan: SftMixturePlan
 ) -> dict[str, tuple[DatasetComponentBase, int]]:
-    """Each cache's component and its draws: ``passes`` reads of every packed sequence.
-
-    The packed sequence count is in the cache's record, which does not exist at fingerprint time. There the
-    cache's ``name@version`` fixes that count, so the identity summary draws ``passes`` sequences per block.
-    """
+    """Each cache's component and its draws: ``passes`` reads of every packed sequence."""
     components: dict[str, tuple[DatasetComponentBase, int]] = {}
     for item in caches:
         name = FINAL_TURN_COMPONENT_PREFIX + item.name
         if ctx.is_fingerprint:
+            # No record yet. The cache's name@version fixes its sequence count, so a stand-in that scales with
+            # ``passes`` keeps the identity.
             components[name] = (DatasetComponent(cache_dir=ctx.artifact_path(item.cache)), item.passes * plan.num_blocks)
             continue
         cache = ctx.resolved(item.cache)

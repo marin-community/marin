@@ -541,6 +541,7 @@ def test_mochi_run_depends_on_its_final_turn_caches(tmp_path, monkeypatch):
         router_bias_mode=RouterBiasMode.FROZEN,
         capacity_factor=1.5,
         shadow_experts=None,
+        version="2026.12.09",
         final_turn_caches=[FinalTurnPasses("pillar2", cache, passes=2)],
     )
 
