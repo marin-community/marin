@@ -6,9 +6,11 @@
 Each release row serializes one TaskSpec that Taskforge wrote. The converter keeps every
 contract and binds the row's derived identity, recording the Taskforge task id and source it
 replaces. It rejects a task that needs a machine but declares no environment (Taskforge ran these
-in its ShellSim sandbox), since curation cannot provision one, and a task whose solution files
-cannot produce a submission its grader reads. A task's authored reference solution, in its
-``oracle`` resources, is its golden control; without one, its in-process grader's reference answer is.
+in its ShellSim sandbox), since curation cannot provision one. A task's authored reference
+solution, in its ``oracle`` resources, is its golden control; without one, its in-process grader's
+reference answer is. The converter rejects a task whose solution files cannot produce a submission
+its grader reads, and a task with no golden control: the releases do not carry the controls that
+Taskforge authored, and an empty submission alone never shows that the grader gives credit.
 """
 
 import json
@@ -38,7 +40,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-CONVERTER_VERSION = "2"
+CONVERTER_VERSION = "3"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 TAGS = ("rlvr", "synthetic", "taskforge")
@@ -46,6 +48,7 @@ IDENTITY_REASON = "release row identity replaces the Taskforge task identity"
 NO_ENVIRONMENT = "no_declared_environment"
 UNBUILDABLE_GOLDEN = "unbuildable_golden_control"
 MACHINE_SHAPE = "machine_shape_not_carried"
+MISSING_GOLDEN = "missing_golden_control"
 
 ORACLE_SOLVE_SCRIPT = "solution/solve.sh"
 ORACLE_ANSWER_FILE = "solution/answer.txt"
@@ -72,6 +75,12 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
     if defect is not None:
         return ImportRejection(
             kind=ImportFailureKind.SOURCE_DEFECT, reason=UNBUILDABLE_GOLDEN, detail=f"{task.id}: {defect}"
+        )
+    if reference_solution(task) is None:
+        return ImportRejection(
+            kind=ImportFailureKind.UNSUPPORTED,
+            reason=MISSING_GOLDEN,
+            detail=f"{task.id}: no solution files and no in-process reference answer",
         )
     bound = task.model_copy(update={"id": row.id, "source": row.source})
     changes = (

@@ -18,6 +18,7 @@ from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.datasets.taskforge import (
     MACHINE_SHAPE,
+    MISSING_GOLDEN,
     NO_ENVIRONMENT,
     UNBUILDABLE_GOLDEN,
     sources,
@@ -129,15 +130,23 @@ def test_a_task_that_needs_a_machine_is_kept_only_with_a_declared_environment(re
 
 
 @pytest.mark.parametrize(
-    "task",
-    [reply_task(solve=b"true\n"), file_task(answer=b"7")],
-    ids=["reply-graded solve script without an answer", "file-graded answer without a solve script"],
+    ("task", "kind", "reason"),
+    [
+        (reply_task(solve=b"true\n"), ImportFailureKind.SOURCE_DEFECT, UNBUILDABLE_GOLDEN),
+        (file_task(answer=b"7"), ImportFailureKind.SOURCE_DEFECT, UNBUILDABLE_GOLDEN),
+        (reply_task(), ImportFailureKind.UNSUPPORTED, MISSING_GOLDEN),
+    ],
+    ids=[
+        "reply-graded solve script without an answer",
+        "file-graded answer without a solve script",
+        "script grader without solution files",
+    ],
 )
-def test_a_solution_that_cannot_produce_a_graded_submission_is_rejected(task):
+def test_a_task_without_a_buildable_golden_control_is_rejected(task, kind, reason):
     result = converted(CANONICAL_RELEASE, task)
 
     assert isinstance(result, ImportRejection)
-    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, UNBUILDABLE_GOLDEN)
+    assert (result.kind, result.reason) == (kind, reason)
 
 
 def test_a_lowered_envelope_with_machine_sizes_the_task_cannot_carry_is_rejected():
@@ -169,9 +178,9 @@ def test_a_verifyit_task_is_graded_in_process_on_its_recorded_or_reference_answe
         (file_task(solve=b"mkdir -p /app; printf 8 > /app/solution.txt\n"), {"golden": FAIL}),
         (reply_task(solve=b"true\n", answer=b"7"), {"golden": PASS}),
         (reply_task(solve=b"true\n", answer=b"8"), {"golden": FAIL}),
-        (reply_task(), {"empty": PASS}),
+        (reply_task(solve=b"exit 1\n", answer=b"7"), {"golden": FAIL}),
     ],
-    ids=["file written", "wrong file written", "reply after script", "wrong reply after script", "no solution"],
+    ids=["file written", "wrong file written", "reply after script", "wrong reply after script", "failing script"],
 )
 def test_a_machine_graded_task_runs_its_solve_script_before_grading(task, expected):
     assert control_checks(task, ShellboxContext((ShellSimImages(),))) == expected
