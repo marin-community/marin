@@ -99,15 +99,12 @@ Postgres refresh is independent of model execution and Marina rollout.
 
 ## Define and lock a task set
 
-Save definitions in `experiments/post_training/task_sets/NAME.json`. The filename
-and lock supply the name and version. For training selections, set `kind` to
-`"selection"` and declare `sources`, `family_limits`, `heldout`,
-`validation_per_family`, and `seed`. Use `held_out_sets` for named evaluation
-locks and `skip` for up to 50 failing task IDs with reasons.
+Save definitions in `experiments/post_training/task_sets/NAME.json`. The filename and lock supply the name and version.
+For `kind: "selection"`, declare `sources`, `family_limits`, `heldout`, `validation_per_family`, and `seed`.
+Use `held_out_sets` for named evaluation locks and `skip` for up to 50 failing task IDs with reasons.
 
 See the checked-in [Snowball 2K definition](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-2k.json).
-A definition using the Snowball development panel lists all five
-`nemotron_ultra_rlvr1` sources. They supply the panel's grader environments.
+The Snowball development panel uses grader environments from all five `nemotron_ultra_rlvr1` sources.
 Use the schema 0.30 admitted corpus that supplies Snowball 100K,
 `s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/corpus.json`.
 
@@ -130,15 +127,12 @@ stratified by BFCL tag, SWE repository, and TBLite category. The selection salt
 is `rl-harbor-subcategories-20261117-v1`.
 
 Use FULL admitted sources and match the Snowball development panel in `heldout`.
-[Snowball 100K definition](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k.json)
-pins the development panel.
-[Snowball 100K agentic definition](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k-agentic.json)
-has a checked-in lock and pins EvalLite. Optional `source_limits` must cover the
-selection's sources and sum to the family quotas. The launcher checks the
-candidate's development panel and the preset's full EvalLite exclusion.
+[Snowball 100K](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k.json) pins the development panel.
+[Snowball 100K agentic](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k-agentic.json) pins EvalLite.
+Optional `source_limits` must cover the sources and sum to the family quotas.
+The launcher checks the candidate's development panel and the preset's full EvalLite exclusion.
 
-`lock NAME --adopt VERSION` checks a definition against an existing selection's
-stored recipe and records the version and current source pins without rebuilding.
+`lock NAME --adopt VERSION` checks the stored recipe and records its version and current source pins without rebuilding.
 EvalLite adoption accepts parent-only definitions. Use a converted corpus to add source rows.
 
 Before sampling, selection removes matches against the **complete** heldout set

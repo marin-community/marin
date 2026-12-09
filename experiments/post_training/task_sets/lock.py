@@ -67,10 +67,10 @@ class LockRequest:
 def _recipe[Recipe: SelectionRecipe | EvalLiteRecipe](
     name: str, version: str, document: dict, model: type[Recipe]
 ) -> Recipe:
-    """Read a definition as a recipe. The file name and the lock supply name, version and parent."""
     if document.keys() & {"name", "version", "parent"}:
         raise ValueError(f"{name} definition sets name, version or parent")
-    fields = {key: value for key, value in document.items() if key not in ("kind", "held_out_sets")}
+    ignored = ("kind", "held_out_sets") if model is SelectionRecipe else ("kind",)
+    fields = {key: value for key, value in document.items() if key not in ignored}
     return canonical_recipe(model.model_validate({**fields, "name": name, "version": version}))
 
 
@@ -148,7 +148,7 @@ def _build(step: ArtifactStep, recipe: SelectionRecipe | EvalLiteRecipe, root: S
 def _selection(request: LockRequest) -> Resolved:
     name, root, previous, adopt = request.name, request.root, request.previous, request.adopt
     recipe = _recipe(name, "dev", request.document, SelectionRecipe)
-    held_out = {}
+    held_out, adopted_panels = {}, {}
     evaluations = TypeAdapter(tuple[str, ...]).validate_python(request.document.get("held_out_sets", ()))
     if name in evaluations or len(set(evaluations)) != len(evaluations):
         raise ValueError(f"{name} held_out_sets must contain distinct evaluation sets")
@@ -182,6 +182,7 @@ def _selection(request: LockRequest) -> Resolved:
                 continue
             if item.format == PanelFormat.TASK_SPEC and panel in panels and filename == FULL_VALIDATION_FILENAME:
                 held_out[panels.pop(panel)] = item.version
+                adopted_panels[panel] = item
             elif item.format == PanelFormat.TASK_DIGEST and panel == skip_root and filename == SKIP_FILENAME:
                 skips = (*skips, item)
         if panels:
@@ -190,7 +191,8 @@ def _selection(request: LockRequest) -> Resolved:
 
     def build(version: str) -> dict[str, int]:
         evaluation = tuple(
-            HeldoutSource(
+            adopted_panels.get(str(panel.parent))
+            or HeldoutSource(
                 uri=str(panel / FULL_VALIDATION_FILENAME),
                 rows=json.loads((panel / "summary.json").read_text())["full_validation_rows"],
                 version=pinned,
@@ -242,7 +244,6 @@ def _eval_lite(request: LockRequest) -> Resolved:
 
 
 def _harbor_cohort(request: LockRequest) -> Resolved:
-    """A cohort is its package list. The launcher builds the artifact at the locked version."""
     if request.corpora or request.adopt:
         raise ValueError("Harbor cohorts are locked by their package lists")
     return {}, lambda version: {}, {}

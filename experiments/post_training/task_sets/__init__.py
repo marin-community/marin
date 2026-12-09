@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from marin.execution.artifact import CALVER_RE
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt
 from taskcompendium.identity import canonical_sha256
 
 TASK_SETS_DIRECTORY = Path(__file__).parent
@@ -34,7 +34,7 @@ class TaskSetLock(BaseModel):
     sources: dict[str, SourcePin] = {}
     held_out: dict[str, str] = {}
     skip_lists: tuple[str, ...] = ()
-    rows: dict[str, int] = {}
+    rows: dict[str, NonNegativeInt] = {}
 
 
 def validate_task_set_name(name: str) -> None:
@@ -52,7 +52,8 @@ def read_lock(name: str, directory: Path | None = None) -> TaskSetLock:
     except FileNotFoundError as error:
         raise ValueError(f"{name} has no lock in experiments/post_training/task_sets") from error
     definition = directory / f"{name}.json"
-    if definition.exists() and canonical_sha256(json.loads(definition.read_text())) != lock.definition_sha256:
+    digest = canonical_sha256(json.loads(definition.read_text())) if definition.exists() else None
+    if digest != lock.definition_sha256:
         raise ValueError(f"{name} definition differs from its lock. Run `lock {name}`.")
     return lock
 
