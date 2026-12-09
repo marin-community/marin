@@ -94,7 +94,6 @@ GRANDFATHERED_MARINSKYRL_SOURCES: frozenset[str] = frozenset(
         "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym",
         "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2",
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_lean",
-        "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir",
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_tau_pivot",

@@ -5,6 +5,8 @@
 
 import hashlib
 import json
+import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -194,43 +196,38 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     assert corpus["sources"][0]["converted_rows"] == 2
 
 
-def test_canonical_cohort_reads_direct_url_with_sha256_verification(tmp_path: Path):
-    spec_rows = [json.loads(_task(tid)["lowered_task_spec"])["task"] for tid in ("a", "b")]
-    atlas_parquet = tmp_path / "atlas_tasks.parquet"
-    pq.write_table(
-        pa.Table.from_pylist(
-            [
-                {
-                    "task_id": spec["id"],
-                    "grader_config_json": json.dumps({"taskcompendium_spec": spec}),
-                }
-                for spec in spec_rows
-            ]
-        ),
-        atlas_parquet,
-    )
-    digest = hashlib.sha256(atlas_parquet.read_bytes()).hexdigest()
+def test_canonical_cohort_reads_direct_url_with_sha256_verification(tmp_path: Path, monkeypatch):
+    published = _write_canonical(tmp_path, [_canonical_row("a"), _canonical_row("b")])
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     cohort = prebuilt.PrebuiltCohort(
-        name="atlas-direct",
+        name="direct",
         version="2026.12.07.1",
         repo="marin-us-east-02a/atlas/qc_drop/example",
-        revision=f"sha256:{digest}",
+        revision=f"sha256:{hashlib.sha256(published.read_bytes()).hexdigest()}",
         expected_rows=2,
-        url=atlas_parquet.as_uri(),
+        url=published.as_uri(),
     )
-    assert cohort.dataset.url == atlas_parquet.as_uri()
+    assert cohort.dataset.url == published.as_uri()
     downloaded = Path(prebuilt.canonical_cohort(cohort))
     try:
         assert [task.id for task, _ in prebuilt._canonical_rows(downloaded)] == ["a", "b"]
     finally:
         downloaded.unlink(missing_ok=True)
-    bad = prebuilt.PrebuiltCohort(
-        name="atlas-direct",
+    corrupt = replace(cohort, revision="sha256:" + "0" * 64)
+    with pytest.raises(ValueError):
+        prebuilt.canonical_cohort(corrupt)
+    assert not list(tmp_path.glob(f"{prebuilt._COHORT_TEMP_PREFIX}*"))
+
+
+def test_a_direct_url_cohort_requires_a_digest_revision(tmp_path: Path):
+    published = _write_canonical(tmp_path, [_canonical_row("a")])
+    cohort = prebuilt.PrebuiltCohort(
+        name="direct",
         version="2026.12.07.1",
         repo="marin-us-east-02a/atlas/qc_drop/example",
-        revision="sha256:" + "0" * 64,
-        expected_rows=2,
-        url=atlas_parquet.as_uri(),
+        revision="main",
+        expected_rows=1,
+        url=published.as_uri(),
     )
-    with pytest.raises(ValueError, match="sha256 mismatch"):
-        prebuilt.canonical_cohort(bad)
+    with pytest.raises(ValueError, match="sha256: revision"):
+        prebuilt.canonical_cohort(cohort)
