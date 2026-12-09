@@ -77,6 +77,8 @@ class MochiSFT:
     """The schedule length on ``prepared_data``, which defines no epoch."""
     stores_manifest: Path = SFT_STORES_MANIFEST
     """The SFT stores of the Harrier store plan."""
+    expert_bank_lr_multiplier: float = 1.0
+    """Scales ``muon_lr`` for the scanned routed expert banks only."""
 
     def trained(
         self,
@@ -144,6 +146,7 @@ class MochiSFT:
             prepared_data=self.prepared_data,
             updates=self.updates,
             stores_manifest=self.stores_manifest,
+            expert_bank_lr_multiplier=self.expert_bank_lr_multiplier,
         )
         if prefix is None:
             return step
