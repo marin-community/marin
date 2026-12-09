@@ -80,6 +80,7 @@ from marin.inference.vllm_release import (
     vllm_gpu_wheel_provenance,
 )
 from marin.inference.vllm_server import (
+    _VLLM_LOADER_EXTRA_CONFIG_OPTION,
     IsolatedCudaVllm,
     IsolatedTpuVllm,
     PreinstalledVllm,
@@ -299,14 +300,17 @@ def test_vllm_backend_direct_start_uses_tokenizer_chat_template(monkeypatch):
     assert observed_templates == ["{{ messages }}"]
 
 
+_NON_DISTRIBUTED_LOADER_CONFIG = '{"distributed":false}'
+
+
 @pytest.mark.parametrize(
     ("loader_args", "expected_loader_configs"),
     [
-        ((), ['{"distributed":true}']),
+        ((), [{"distributed": True}]),
         (("--load-format", "runai_streamer"), []),
         (("--load_format", "runai_streamer"), []),
-        (("--model-loader-extra-config", '{"distributed":false}'), ['{"distributed":false}']),
-        (("--model_loader_extra_config", '{"distributed":false}'), ['{"distributed":false}']),
+        (("--model-loader-extra-config", _NON_DISTRIBUTED_LOADER_CONFIG), [{"distributed": False}]),
+        (("--model_loader_extra_config", _NON_DISTRIBUTED_LOADER_CONFIG), [{"distributed": False}]),
     ],
     ids=(
         "default",
@@ -316,7 +320,7 @@ def test_vllm_backend_direct_start_uses_tokenizer_chat_template(monkeypatch):
         "underscore-loader-config",
     ),
 )
-def test_native_loader_args_replace_the_default_distributed_config(loader_args, expected_loader_configs):
+def test_injected_distributed_loader_config_yields_to_caller_loader_args(loader_args, expected_loader_configs):
     spec = ModelSpec(
         weights="s3://bucket/export",
         api_model="export",
@@ -330,9 +334,9 @@ def test_native_loader_args_replace_the_default_distributed_config(loader_args, 
     args = VllmBackend(VllmEngineConfig())._serve_args(spec, (), loader_args)
 
     loader_configs = [
-        args[index + 1]
+        json.loads(args[index + 1])
         for index in range(len(args) - 1)
-        if normalize_vllm_option(args[index].partition("=")[0]) == "--model-loader-extra-config"
+        if normalize_vllm_option(args[index].partition("=")[0]) == _VLLM_LOADER_EXTRA_CONFIG_OPTION
     ]
     assert loader_configs == expected_loader_configs
 

@@ -160,9 +160,18 @@ runpy.run_path(entrypoint, run_name="__main__")
 """
 _AWS_CONFIG_FILE_ENV_VAR = "AWS_CONFIG_FILE"
 _RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR = "RUNAI_STREAMER_MEMORY_LIMIT"
-# RunAI 0.16.1 (the Marin fork's streamer) reads this per loading rank and streams unbounded when
-# it is unset. A 1.07 TB export filled its 880 GiB container at 28% of loading that way.
+# RunAI 0.16.1 (the Marin fork's streamer) raises its distributed streamer to an unlimited CPU read
+# buffer per loading rank when the variable is unset; a 1.07 TB export filled its 880 GiB container
+# at 28% of loading that way. Its non-distributed loader already defaults to a 40 GB buffer and
+# rejects tensors larger than the limit, so only distributed loading gets the tighter bound.
 _MARIN_FORK_STREAMER_MEMORY_LIMIT = str(16 << 30)
+# RunAI loader options. These spellings must match what vLLM's ``serve`` parser accepts, because
+# the backend writes the default loader config and the launcher reads the resulting args.
+_VLLM_LOAD_FORMAT_OPTION = "--load-format"
+_VLLM_LOADER_EXTRA_CONFIG_OPTION = "--model-loader-extra-config"
+_RUNAI_STREAMER_LOAD_FORMAT = "runai_streamer"
+_DISTRIBUTED_LOADER_KEY = "distributed"
+_DISTRIBUTED_LOADER_CONFIG = json.dumps({_DISTRIBUTED_LOADER_KEY: True}, separators=(",", ":"))
 # The AWS error is terminal in RunAI Streamer 0.16.1: a failed ranged GET fails the whole read.
 # Detect it directly instead of waiting for the Python worker to emit the later libstreamer wrapper error.
 _RUNAI_STREAMER_READ_MARKERS = (
@@ -200,8 +209,11 @@ class VllmLauncher(Protocol):
         """Extra environment variables to overlay on the vLLM subprocess env."""
         ...
 
-    def default_env(self) -> dict[str, str]:
-        """Environment variables to add only when the child environment does not set them."""
+    def default_env(self, extra_cli_args: Sequence[str]) -> dict[str, str]:
+        """Environment variables to add only when the child environment does not set them.
+
+        ``extra_cli_args`` is the vLLM serve options this launch will use.
+        """
         ...
 
     def cache_identity(self) -> str:
@@ -224,8 +236,8 @@ class VllmLauncherWithEnvironment:
         environment.update(self.environment)
         return environment
 
-    def default_env(self) -> dict[str, str]:
-        return self.launcher.default_env()
+    def default_env(self, extra_cli_args: Sequence[str]) -> dict[str, str]:
+        return self.launcher.default_env(extra_cli_args)
 
     def cache_identity(self) -> str:
         return self.launcher.cache_identity()
@@ -245,7 +257,7 @@ class PreinstalledVllm:
     def env(self) -> dict[str, str]:
         return {}
 
-    def default_env(self) -> dict[str, str]:
+    def default_env(self, extra_cli_args: Sequence[str]) -> dict[str, str]:
         return {}
 
     def cache_identity(self) -> str:
@@ -264,11 +276,12 @@ class _CudaVllmInstall:
     requirement: str
     streamer_requirement: str
     streamer_memory_limit: str | None
-    """``RUNAI_STREAMER_MEMORY_LIMIT`` for this streamer build, or ``None`` to keep its default.
+    """``RUNAI_STREAMER_MEMORY_LIMIT`` for distributed loading with this streamer build.
 
-    RunAI 0.16.1 applies the value to each loading rank and leaves it unbounded when unset, so the
-    Marin fork pins a bound. RunAI 0.17.1 reads it as a node total divided across the host's ranks
-    and already defaults to 40 GB, so upstream keeps that default.
+    ``None`` keeps the streamer's own default. RunAI 0.16.1 applies the value to each loading rank
+    and raises its distributed buffer to unlimited when unset, so the Marin fork pins a bound.
+    RunAI 0.17.1 reads it as a node total divided across the host's ranks and already defaults to
+    40 GB, so upstream keeps that default.
     """
     torch_backend: str
     toolchain_version: str
@@ -388,11 +401,11 @@ class IsolatedCudaVllm:
         }
         return environment
 
-    def default_env(self) -> dict[str, str]:
-        memory_limit = self._install().streamer_memory_limit
-        if memory_limit is None:
+    def default_env(self, extra_cli_args: Sequence[str]) -> dict[str, str]:
+        streamer_memory_limit = self._install().streamer_memory_limit
+        if streamer_memory_limit is None or not _runai_streamer_loads_distributed(extra_cli_args):
             return {}
-        return {_RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR: memory_limit}
+        return {_RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR: streamer_memory_limit}
 
     def cache_identity(self) -> str:
         install = self._install()
@@ -451,7 +464,7 @@ class IsolatedTpuVllm:
         # inherits this from the launch environment.
         return {"VLLM_TARGET_DEVICE": "tpu"}
 
-    def default_env(self) -> dict[str, str]:
+    def default_env(self, extra_cli_args: Sequence[str]) -> dict[str, str]:
         return {}
 
     def cache_identity(self) -> str:
@@ -788,8 +801,41 @@ def _maybe_enable_streaming(model: InferenceModelConfig) -> InferenceModelConfig
     # Default to the non-sharded streamer for maximum compatibility.
     # `runai_streamer_sharded` only works for checkpoints that are already sharded
     # into `model-rank-*-part-*.safetensors`.
-    engine_kwargs["load_format"] = "runai_streamer"
+    engine_kwargs["load_format"] = _RUNAI_STREAMER_LOAD_FORMAT
     return dataclasses.replace(model, engine_kwargs=engine_kwargs)
+
+
+def _last_serve_option_value(extra_cli_args: Sequence[str], option: str) -> str | None:
+    """Return the last value vLLM receives for ``option``.
+
+    Accepts both ``--flag value`` and ``--flag=value``, so it matches how vLLM's parser resolves a
+    repeated option.
+    """
+    value = None
+    for index, arg in enumerate(extra_cli_args):
+        name, equals, inline = arg.partition("=")
+        if normalize_vllm_option(name) != option:
+            continue
+        if equals:
+            value = inline
+        elif index + 1 < len(extra_cli_args):
+            value = extra_cli_args[index + 1]
+    return value
+
+
+def _runai_streamer_loads_distributed(extra_cli_args: Sequence[str]) -> bool:
+    """Return whether the vLLM serve args select RunAI's distributed streamer."""
+    if _last_serve_option_value(extra_cli_args, _VLLM_LOAD_FORMAT_OPTION) != _RUNAI_STREAMER_LOAD_FORMAT:
+        return False
+    loader_config = _last_serve_option_value(extra_cli_args, _VLLM_LOADER_EXTRA_CONFIG_OPTION)
+    if loader_config is None:
+        return False
+    try:
+        parsed_config = json.loads(loader_config)
+    except json.JSONDecodeError:
+        # vLLM rejects an unreadable loader config before it streams, so leave this loader unbound.
+        return False
+    return isinstance(parsed_config, dict) and parsed_config.get(_DISTRIBUTED_LOADER_KEY) is True
 
 
 def _engine_kwargs_to_cli_args(engine_kwargs: dict) -> list[str]:
@@ -799,7 +845,7 @@ def _engine_kwargs_to_cli_args(engine_kwargs: dict) -> list[str]:
         args.extend(["--dtype", str(dtype)])
     load_format = engine_kwargs.get("load_format")
     if load_format is not None:
-        args.extend(["--load-format", load_format])
+        args.extend([_VLLM_LOAD_FORMAT_OPTION, load_format])
     max_model_len = engine_kwargs.get("max_model_len")
     if max_model_len is not None:
         args.extend(["--max-model-len", str(max_model_len)])
@@ -1193,7 +1239,7 @@ def _prepare_vllm_compilation_cache(
     mode: VllmCompilationCacheMode,
 ) -> tuple[VllmCompilationCache, dict[str, str]]:
     native_env = _vllm_env()
-    for key, value in launcher.default_env().items():
+    for key, value in launcher.default_env(extra_cli_args or ()).items():
         native_env.setdefault(key, value)
     native_env.update(launcher.env())
     cache = VllmCompilationCache.prepare(

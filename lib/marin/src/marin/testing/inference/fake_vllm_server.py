@@ -19,6 +19,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -35,7 +36,7 @@ class FakeVllmLauncher:
     def env(self) -> dict[str, str]:
         return {}
 
-    def default_env(self) -> dict[str, str]:
+    def default_env(self, extra_cli_args: Sequence[str]) -> dict[str, str]:
         return {}
 
     def cache_identity(self) -> str:
