@@ -603,7 +603,9 @@ records verdicts and preserves the existing rewards.
 enabling the judge. Setting it to `true` adds failed, masked `total_turn_timeout`
 rows with trainable transcripts and any required behavior logprobs. This requires
 `AgentTimeoutError` in `error_handling.mask_exceptions` and whole-trajectory
-projection. A flagged training verdict restores the loss mask, returns the row
+projection. A run with `apply_overlong_filtering` keeps a timeout whose response
+does not end in EOS unjudged, because the overlong filter would strip its tokens.
+A flagged training verdict restores the loss mask, returns the row
 to the group baseline, and applies the loop penalty to its zero task reward.
 Clean verdicts, failed calls, and evaluation preserve the mask.
 

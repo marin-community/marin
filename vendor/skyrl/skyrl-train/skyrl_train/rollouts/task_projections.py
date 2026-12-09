@@ -39,6 +39,7 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
     apply_overlong_filtering,
     get_batch_failure_metrics,
     get_rollout_metrics,
+    is_truncated_response,
     scalar_reward_token_credit,
 )
 from skyrl_train.trajectory_runners.selected_topk import AlignedStudentTopK, align_student_topk
@@ -123,13 +124,16 @@ def judge_unmaskable_timeout_mask(
     error_handling: ErrorHandlingConfig,
     *,
     logprobs_required: bool,
+    overlong_filtering: bool,
+    eos_token_id: int,
 ) -> list[int] | None:
     """Return the trainable mask a loop verdict may restore on a masked wall-clock timeout.
 
     Only a failed wall-clock timeout that the run masks and whose record still
     carries a trainable transcript with the behavior logprobs the run requests
     qualifies; every other record returns ``None`` and stays exactly as masked
-    as before.
+    as before. A response the run's overlong filter would zero out is not
+    trainable either, so it stays out of the judge's reach.
     """
     failure = rollout.failure
     if failure is None or failure.exception_type != AGENT_TIMEOUT_ERROR:
@@ -141,18 +145,28 @@ def judge_unmaskable_timeout_mask(
     treatment, carries_evidence = _trainable_evidence(rollout, error_handling, logprobs_required)
     if treatment is not ErrorTreatment.MASK or not carries_evidence:
         return None
+    if overlong_filtering and is_truncated_response(rollout.response_token_ids, eos_token_id):
+        return None
     return list(rollout.loss_mask)
 
 
 def _judge_timeout_loss_masks(
     rollouts: Sequence[TrainingRollout],
     error_handling: ErrorHandlingConfig,
+    runner_config: DictConfig,
+    eos_token_id: int,
     *,
     logprobs_required: bool,
 ) -> list[list[int] | None]:
     """Return one restore mask per row for the masked timeouts a loop verdict may un-mask."""
     return [
-        judge_unmaskable_timeout_mask(rollout, error_handling, logprobs_required=logprobs_required)
+        judge_unmaskable_timeout_mask(
+            rollout,
+            error_handling,
+            logprobs_required=logprobs_required,
+            overlong_filtering=runner_config.apply_overlong_filtering,
+            eos_token_id=eos_token_id,
+        )
         for rollout in rollouts
     ]
 
@@ -354,7 +368,13 @@ class WholeTaskProjection:
             _training_decision(rollout, self.error_handling, logprobs_required=required) for rollout in rollouts
         ]
         judge_masks = (
-            _judge_timeout_loss_masks(rollouts, self.error_handling, logprobs_required=required)
+            _judge_timeout_loss_masks(
+                rollouts,
+                self.error_handling,
+                self.runner_config,
+                self.tokenizer.eos_token_id,
+                logprobs_required=required,
+            )
             if masked_timeout_judging_enabled(self.runner_config)
             else None
         )

@@ -358,6 +358,11 @@ def test_judge_opt_in_retains_the_transcript_of_a_masked_timeout_only():
     # A preserved behavior logprob per response token is part of the opt-in.
     preserved = replace(_timeout_rollout("total_turn_timeout", 0.0), logprobs=(-0.1, -0.2))
     assert masks(preserved, runner_config=logprobs_required) == [[1, 1]]
+    # A run that overlong-filters still withholds a truncated timeout transcript.
+    overlong = OmegaConf.merge(config, {"apply_overlong_filtering": True})
+    assert masks(preserved, runner_config=overlong) == [None]
+    ended = replace(preserved, response_token_ids=(2, EvidenceTokenizer.eos_token_id))
+    assert masks(ended, runner_config=overlong) == [[1, 1]]
     # Every condition that leaves the row without a usable masked transcript keeps
     # it out of the judge's reach.
     assert masks(_timeout_rollout("total_turn_timeout", 0.0), runner_config=logprobs_required) == [None]
