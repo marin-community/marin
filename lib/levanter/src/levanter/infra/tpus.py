@@ -25,7 +25,7 @@ def _artifact_registry_host(image_id: str) -> str | None:
 
 
 def setup_vm_docker(tpu_name, zone, node_count, docker_registry_host: str | None = None):
-    """Change docker permissions on `tpu_name`, remove any old runs, and setup the cache volume."""
+    """Configure docker access, cache volume, cleanup, and optional Artifact Registry auth on `tpu_name`."""
     cmd = [
         "sudo",
         "usermod",
