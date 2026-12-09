@@ -11,6 +11,7 @@ from skyrl_train.config.reward_shaping import (
     LoopCreditConfig,
     LoopPenaltySource,
     OverlongPenaltyConfig,
+    TrajectoryRewardShapingConfig,
     parse_trajectory_reward_shaping_config,
 )
 from skyrl_train.error_treatment import ErrorTreatment
@@ -225,6 +226,18 @@ def _soft_overlong_penalty(response_length: int, config: OverlongPenaltyConfig) 
         return 0.0
     penalty_fraction = min((response_length - penalty_start) / config.l_cache, 1.0)
     return -penalty_fraction * config.penalty_scale
+
+
+def _failed_overrun_penalties(
+    stop_reason: str | None, *, confirmed_loop: bool, config: TrajectoryRewardShapingConfig
+) -> tuple[float, float]:
+    """Return the non-termination and loop charges under their shared cap."""
+    non_termination = (
+        0.0 if stop_reason in config.non_termination.accepted_stop_reasons else config.non_termination.penalty
+    )
+    loop = config.loop.penalty if confirmed_loop and config.loop.penalty > 0 else 0.0
+    cap = max(config.non_termination.penalty, config.loop.penalty)
+    return -non_termination, -min(loop, cap - non_termination)
 
 
 def shaping_groups(is_last_step: Sequence[bool] | None, batch_size: int) -> list[list[int]]:
@@ -530,7 +543,6 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
     components = [_empty_components() for _ in range(batch_size)]
     shaped_rewards = [reward.to_output() for reward in normalized_rewards]
     response_lengths = [sum(bool(value) for value in loss_mask) for loss_mask in loss_masks]
-    accepted_stops = set(config.non_termination.accepted_stop_reasons)
     groups = shaping_groups(output.get("is_last_step"), batch_size)
     all_loop_spans, loop_advantages = _build_loop_credit(response_ids, loss_masks, groups, excluded, config.loop)
     loop_family_hits = _loop_family_hits(
@@ -552,24 +564,16 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
             normalized_stop = (
                 None if stop_reasons[final_index] is None else str(stop_reasons[final_index]).strip().lower()
             )
-            # Non-termination and loop charges never touch passing trajectories: a
-            # timeout- or stall-stopped episode can still pass final-state grading.
-            if normalized_stop not in accepted_stops and outcomes[final_index] <= 0:
-                final_components["non_termination"] = -config.non_termination.penalty
-            confirmed_loop = (
-                normalized_stop in LOOP_CUTOFF_REASONS
-                if config.loop.penalty_source is LoopPenaltySource.CUTOFF
-                else loop_family_hits[final_index]
-            )
-            if config.loop.penalty > 0 and outcomes[final_index] <= 0 and confirmed_loop:
-                final_components["loop"] = -config.loop.penalty
-            # The overrun signals cap jointly: a timeout that also fired the loop
-            # family charges once, at the larger configured magnitude.
-            cap = max(config.non_termination.penalty, config.loop.penalty)
-            charged = -(final_components["non_termination"] + final_components["loop"])
-            if charged > cap:
-                final_components["loop"] = -(cap + final_components["non_termination"])
-            if outcomes[final_index] > 0:
+            if outcomes[final_index] <= 0:
+                confirmed_loop = (
+                    normalized_stop in LOOP_CUTOFF_REASONS
+                    if config.loop.penalty_source is LoopPenaltySource.CUTOFF
+                    else loop_family_hits[final_index]
+                )
+                final_components["non_termination"], final_components["loop"] = _failed_overrun_penalties(
+                    normalized_stop, confirmed_loop=confirmed_loop, config=config
+                )
+            elif outcomes[final_index] > 0:
                 charged_tokens = max(0, trajectory_length - config.successful_length.free_tokens)
                 final_components["successful_length"] = -min(
                     config.successful_length.max_penalty,

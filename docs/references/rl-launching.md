@@ -80,11 +80,11 @@ the resolved initializer matches step 400407. Selecting a different task mix wit
 `--tasks` keeps that default. Three-rack presets use plain decoding pending
 measurements with their 262k context and FlashInfer serving configuration.
 
-Mochi looks for six exact copies of a token pattern that together span at
-least 1,024 sampled tokens. Multi-turn Mochi sessions also stop after
+Mochi looks for an exactly repeating suffix of 1,024 or more sampled tokens
+with at least six complete copies of its pattern. Multi-turn sessions also stop after
 eight identical copies of a completed tool cycle. Both cutoffs go through final grading.
-A failed cutoff subtracts 0.2 from the optimization reward, subject to the
-shared cap with the non-termination penalty.
+An attempt with a loop cutoff and a failing final grade receives a 0.2
+optimization penalty, subject to the shared cap with the non-termination penalty.
 
 Disable decode repetition stops with
 `--set generator.engine_init_kwargs.scheduler_cls=null`. Disable tool cycle
