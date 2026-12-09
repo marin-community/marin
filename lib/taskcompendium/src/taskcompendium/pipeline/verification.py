@@ -19,7 +19,6 @@ from taskcompendium.models import (
     ConversationToolCall,
     ConversationTrace,
     EnvironmentRequirements,
-    Grader,
     GradingAttempt,
     JsonAnswer,
     NoGrader,
@@ -92,9 +91,11 @@ def verify_task(task: TaskSpec) -> list[CheckResult]:
     if isinstance(grader, NoGrader):
         return [CheckResult(check="source_evaluator", status=CheckStatus.UNSUPPORTED, detail=grader.reason)]
     contract = [answer_contract_check(task)] if task.answer_type in CONVERSATION_ANSWERS else []
-    unavailable = _grading_machine_requirement(grader)
-    if unavailable is not None:
-        return [*contract, unavailable]
+    if not isinstance(grader, VerifyitGrader) or grader.placement is not None:
+        return [
+            *contract,
+            CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="A grading machine is required"),
+        ]
     try:
         verifier = verifyit_spec(grader)
     except ValueError as error:
@@ -103,13 +104,6 @@ def verify_task(task: TaskSpec) -> list[CheckResult]:
     if unavailable is not None:
         return [*contract, unavailable]
     return [*contract, *_verifier_checks(task, verifier)]
-
-
-def _grading_machine_requirement(grader: Grader) -> CheckResult | None:
-    """The runtime check for a grader that needs its own machine."""
-    if not isinstance(grader, VerifyitGrader) or grader.placement is not None:
-        return CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="A grading machine is required")
-    return None
 
 
 def _isolated_runtime_requirement(task: TaskSpec) -> CheckResult | None:

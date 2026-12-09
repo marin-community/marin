@@ -141,7 +141,7 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
         status=CheckStatus.FAIL,
         detail=(
             f"The task text demands {', '.join(demands)} while the declared "
-            f"{answer_format.kind} answer format appends a conflicting instruction; "
+            f"{type(answer_format).__name__} answer format appends a conflicting instruction; "
             "declare StatedFormat when the source text owns the answer contract"
         ),
     )
