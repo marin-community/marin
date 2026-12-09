@@ -105,24 +105,21 @@ and lock supply the name and version. For training selections, set `kind` to
 `validation_per_family`, and `seed`. Use `held_out_sets` for named evaluation
 locks and `skip` for up to 50 failing task IDs with reasons.
 
-
-See the checked-in [Snowball 2K](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-2k.json) and
-[Snowball 1K agentic](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-1k-agentic.json) definitions.
+See the checked-in [Snowball 2K definition](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-2k.json).
 A definition using the Snowball development panel lists all five
 `nemotron_ultra_rlvr1` sources. They supply the panel's grader environments.
 Use the schema 0.30 admitted corpus that supplies Snowball 100K,
 `s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/corpus.json`.
 
-Use the `corpus.json` beside `campaign.json` from a completed FULL campaign.
-Pass `--corpus` for each campaign whose pins you want to use.
+Pass `--corpus` for each FULL campaign's `corpus.json` beside its `campaign.json`.
 
 ```bash
 uv run python -m experiments.post_training.task_sets.lock NAME --corpus URI
 ```
 
-Commit the definition and lock together. Existing pins cover sources absent from
-the supplied corpora. Matching inputs keep the current version. Published skip
-lists apply after sampling. Launch with `--tasks NAME` to use the locked version.
+Commit both files together. The flat lock records kind, version, definition hash,
+and any source pins, evaluation pins, skip lists, and row counts. Existing pins cover absent sources.
+Matching inputs keep the version. Skip lists apply after sampling. Launch with `--tasks NAME`.
 
 ### Checkpoint evaluation cohorts
 

@@ -85,7 +85,7 @@ from experiments.post_training.task_curation.selection import (
 from experiments.post_training.task_curation.swe_verified_release import convert_release
 from experiments.post_training.task_curation.task_health import ATTEMPT_SCHEMA, SKIP_PREFIX, publish_skip_list
 from experiments.post_training.task_curation.tests.conversion import converted_task
-from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, BuildRows, TaskSetBuild, TaskSetLock, read_lock
+from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, TaskSetLock, read_lock
 from experiments.post_training.task_sets import lock as lock_command
 from experiments.post_training.task_sets.lock import lock_problems, lock_task_set
 
@@ -706,7 +706,7 @@ def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
     updated = json.loads(definition.read_text())
     updated["family_limits"]["coding"] = 2
     definition.write_text(json.dumps(updated))
-    assert any("definition hash" in problem for problem in lock_problems(directory))
+    assert any("Run `lock fixture`" in problem for problem in lock_problems(directory))
     changed = lock_task_set("fixture", (), **options)
     assert changed.version != original.version
     assert len(read_tasks(root / changed.version / TRAIN_FILENAME)) == 3
@@ -717,10 +717,9 @@ def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
     admitted_source(target, [source_task("updated"), source_task("other-updated")])
     _write_corpus({"first": str(target)}, [], str(tmp_path / "report.json"), "admitted")
     updated = lock_task_set("fixture", (str(corpus),), **options)
-    assert changed.build is not None and updated.build is not None
     assert updated.version != changed.version
-    assert updated.build.sources["second"] == changed.build.sources["second"]
-    assert updated.build.sources["first"].root == str(target)
+    assert updated.sources["second"] == changed.sources["second"]
+    assert updated.sources["first"].root == str(target)
     training = root / updated.version / TRAIN_FILENAME
     assert {task.id for task in read_tasks(training)} == {"updated", "other-updated", "second-a"}
 
@@ -758,7 +757,7 @@ def write_lock_evaluation(directory: Path, definition: Path, artifacts: Path, ta
     version = "2026.12.08.1"
     panel = artifacts / selection_module.SELECTION_PREFIX / "eval-lite" / version
     panel.mkdir(parents=True)
-    (directory / "eval-lite.lock.json").write_text(TaskSetLock(version=version).model_dump_json())
+    (directory / "eval-lite.lock.json").write_text(TaskSetLock(kind="eval_lite", version=version).model_dump_json())
     task_file(panel / FULL_VALIDATION_FILENAME, [task])
     (panel / "summary.json").write_text('{"full_validation_rows": 1}')
     details = json.loads(definition.read_text())
@@ -781,7 +780,7 @@ def test_lock_pins_evaluation_and_applies_published_skip_list(tmp_path, lock_fix
     assert lock.version != baseline.version
     assert {task.id for task in read_tasks(baseline_train)} == {first_tasks[1].id, "second-a"}
     assert baseline_train.read_bytes() == baseline_bytes
-    assert lock.build is not None and lock.build.skip_lists == (skip.name,)
+    assert lock.skip_lists == (skip.name,)
     summary_path = evaluation / "summary.json"
     moved_summary = summary_path.rename(evaluation / "displaced-summary.json")
     assert lock_task_set("fixture", (), **options) == lock
@@ -793,7 +792,7 @@ def test_lock_pins_evaluation_and_applies_published_skip_list(tmp_path, lock_fix
     pinned = summary["recipe"]["exclusions"][0]
     assert pinned["uri"] == str(evaluation / FULL_VALIDATION_FILENAME)
     assert pinned["version"] == "2026.12.08.1"
-    (directory / "eval-lite.lock.json").write_text('{"version": "2026.12.08.2"}')
+    (directory / "eval-lite.lock.json").write_text('{"kind": "eval_lite", "version": "2026.12.08.2"}')
     assert any("different version of eval-lite" in problem for problem in lock_problems(directory))
     updated_eval = evaluation.with_name("2026.12.08.2")
     updated_eval.mkdir()
@@ -829,17 +828,13 @@ def test_lock_adopts_existing_selection_and_reports_recipe_differences(tmp_path,
     assert adopted.exit_code == 0, (adopted.output, adopted.exception)
     adopted_lock = read_lock("fixture", directory=directory)
     assert adopted_lock.version == lock.version
-    assert adopted_lock.build is not None
-    assert adopted_lock.build.held_out == {"eval-lite": evaluation.name}
-    assert adopted_lock.build.skip_lists == (skip.name,)
-    assert adopted_lock.build.rows.model_dump() == {"train": 1, "skipped": 1}
-    adopted_document = json.loads(lock_file.read_text())
-    assert "definition_sha256" not in adopted_document["build"]
-    assert adopted_document["definition_sha256"] == adopted_lock.definition_sha256
+    assert adopted_lock.held_out == {"eval-lite": evaluation.name}
+    assert adopted_lock.skip_lists == (skip.name,)
+    assert adopted_lock.rows == {"train": 1, "skipped": 1}
     assert lock_task_set("fixture", (), **{**options, "day": date(2026, 12, 9)}) == adopted_lock
     assert sorted(path.name for path in root.iterdir()) == sorted((baseline.version, lock.version))
-    assert adopted_lock.build.sources.keys() == {"first", "second"}
-    for name, pin in adopted_lock.build.sources.items():
+    assert adopted_lock.sources.keys() == {"first", "second"}
+    for name, pin in adopted_lock.sources.items():
         source = tmp_path / name
         assert pin.root == str(source)
         assert pin.source_key == canonical_sha256(json.loads((source / "manifest.json").read_text()))
@@ -904,13 +899,16 @@ def test_lock_refuses_existing_output_with_different_build(tmp_path, lock_fixtur
 def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
     assert lock_problems(TASK_SETS_DIRECTORY) == []
     directory, definition, _, _ = lock_fixture
-    assert any("fixture.lock.json" in problem for problem in lock_problems(directory))
+    assert lock_problems(directory) == ["fixture: fixture has no lock in experiments/post_training/task_sets"]
     lock = directory / "fixture.lock.json"
-    lock.write_text('{"version": "2026.12.08.1"}')
-    assert lock_problems(directory) == ["fixture lock has no build"]
-    build = TaskSetBuild(sources={}, held_out={}, skip_lists=(), rows=BuildRows(train=0, skipped=0))
-    lock.write_text(TaskSetLock(version="2026.12.08.1", definition_sha256="0" * 64, build=build).model_dump_json())
+    lock.write_text('{"kind": "selection", "version": "2026.12.08.1"}')
+    assert lock_problems(directory) == ["fixture: fixture definition differs from its lock. Run `lock fixture`."]
     definition.write_text('{"kind": "selection"}')
+    digest = canonical_sha256({"kind": "selection"})
+    locked = TaskSetLock(kind="harbor_cohort", version="2026.12.08.1", definition_sha256=digest)
+    lock.write_text(locked.model_dump_json())
+    assert lock_problems(directory) == ["fixture lock has kind harbor_cohort"]
+    lock.write_text(locked.model_copy(update={"kind": "selection"}).model_dump_json())
     assert any("family_limits" in problem for problem in lock_problems(directory))
 
 
@@ -919,9 +917,8 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
     [
         ("missing_pin", "source first has no pin"),
         ("changed_pin", "source first changed since it was pinned"),
-        ("held_out", "held-out set eval-lite has no lock"),
-        ("cohort", "held-out set bfcl_parity has kind harbor_cohort"),
-        ("training", "held-out set snowball-2k is a training selection"),
+        ("held_out", "eval-lite has no lock"),
+        ("training", "held-out set snowball-2k has kind selection"),
         ("unknown_skip", "skip names ids that no source holds: ['absent-task']"),
         ("duplicate", "source first is in two corpora"),
         ("manifest", "skip list 2026.12.08.1 has no manifest.json"),
@@ -947,11 +944,10 @@ def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fa
         (tmp_path / "first" / "manifest.json").write_text("{}")
     elif fault == "held_out":
         definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": ["eval-lite"]}))
-    elif fault in ("cohort", "training"):
-        held_out = "bfcl_parity" if fault == "cohort" else "snowball-2k"
-        lock_name = f"{held_out}.lock.json"
+    elif fault == "training":
+        lock_name = "snowball-2k.lock.json"
         (directory / lock_name).write_text((TASK_SETS_DIRECTORY / lock_name).read_text())
-        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": [held_out]}))
+        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": ["snowball-2k"]}))
     elif fault == "unknown_skip":
         definition.write_text(json.dumps({**json.loads(definition.read_text()), "skip": {"absent-task": "broken"}}))
     elif fault == "duplicate":
@@ -1445,7 +1441,6 @@ def publish_eval_lite(settings: EvalLiteRecipe, tmp_path: Path) -> Path:
     except (ValueError, RuntimeError) as error:
         assert {path.parent for path in output.glob(f"*/{FULL_VALIDATION_FILENAME}")} == before
         raise PanelRefused(error_chain(error)) from error
-    assert lock.build is not None
     return output / lock.version
 
 
@@ -1461,8 +1456,7 @@ def test_eval_lite_lock_reuses_inputs_and_adopts_only_parent_panels(tmp_path):
 
     panel = publish_eval_lite(settings.model_copy(update={"sources": ()}), tmp_path)
     parent_only = read_lock(settings.name, directory=directory)
-    assert parent_only.build is not None
-    assert parent_only.build.rows.model_dump() == {
+    assert parent_only.rows == {
         "full_validation": pq.ParquetFile(panel / FULL_VALIDATION_FILENAME).metadata.num_rows,
         "validation": pq.ParquetFile(panel / VALIDATION_FILENAME).metadata.num_rows,
     }

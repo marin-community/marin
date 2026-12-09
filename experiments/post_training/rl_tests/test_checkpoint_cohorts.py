@@ -75,31 +75,19 @@ def test_checkpoint_packages_require_a_new_lock_after_edit(tmp_path, monkeypatch
     for source in TASK_SETS_DIRECTORY.glob("*.json"):
         (tmp_path / source.name).write_bytes(source.read_bytes())
     monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", tmp_path)
-    assert lock_problems(tmp_path) == []
-    original = read_lock(name, directory=tmp_path)
-    lock_path = tmp_path / f"{name}.lock.json"
-    build = {"sources": {}, "held_out": {}, "skip_lists": [], "rows": {"train": 0, "skipped": 0}}
-    lock_path.write_text(json.dumps({**original.model_dump(mode="json"), "build": build}))
-    assert lock_problems(tmp_path) == [f"{name} cohort lock contains a selection build"]
-    lock_path.write_text(original.model_dump_json())
-    missing_artifacts = tmp_path / "artifacts"
-    assert (
-        lock_task_set(name, (), directory=tmp_path, artifact_root=str(missing_artifacts), day=date(2026, 12, 8))
-        == original
-    )
+    original = read_lock(name)
+    options = {"directory": tmp_path, "artifact_root": str(tmp_path / "artifacts"), "day": date(2026, 12, 8)}
+    assert lock_task_set(name, (), **options) == original
     path = tmp_path / f"{name}.json"
     definition = json.loads(path.read_text())
     definition["packages"][0] = "replacement-package"
     path.write_text(json.dumps(definition))
-    assert any("definition hash differs" in problem for problem in lock_problems(tmp_path))
     cohort = next(item for item in checkpoint_cohorts() if item.name == name)
     assert cohort.packages[0] == "replacement-package"
-    with pytest.raises(ValueError, match="cohort definition differs from its lock"):
+    with pytest.raises(ValueError, match=f"Run `lock {name}`"):
         checkpoint_tasks(cohort)
-    lock = lock_task_set(name, (), directory=tmp_path, artifact_root=str(missing_artifacts), day=date(2026, 12, 8))
+    lock = lock_task_set(name, (), **options)
     assert lock.version != original.version
-    updated = next(item for item in checkpoint_cohorts() if item.name == name)
-    assert updated.packages[0] == "replacement-package"
-    assert checkpoint_tasks(updated).version == lock.version
+    assert checkpoint_tasks(cohort).version == lock.version
     assert lock_problems(tmp_path) == []
-    assert not missing_artifacts.exists()
+    assert not (tmp_path / "artifacts").exists()

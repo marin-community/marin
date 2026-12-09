@@ -474,7 +474,7 @@ def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatc
     locks = tmp_path / "locks"
     locks.mkdir()
     locked_version = "2026.12.09.1" if copy_suffix == "-pi-native" else parent_version
-    (locks / "fixture.lock.json").write_text(json.dumps({"version": locked_version}))
+    (locks / "fixture.lock.json").write_text(json.dumps({"kind": "selection", "version": locked_version}))
     monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", locks)
     monkeypatch.setattr(task_health, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
     monkeypatch.setattr(task_health, "configure_coreweave_s3", lambda: None)
@@ -513,7 +513,7 @@ def test_skip_cli_publishes_parent_rows_for_native_attempts(tmp_path, monkeypatc
         assert pq.read_table(comparison / SKIP_FILENAME).to_pylist() == skipped
 
         newer_version = "2026.12.09.1"
-        (locks / "fixture.lock.json").write_text(json.dumps({"version": newer_version}))
+        (locks / "fixture.lock.json").write_text(json.dumps({"kind": "selection", "version": newer_version}))
         write_tasks(native.with_name(newer_version) / TRAIN_FILENAME, copied_tasks)
         monkeypatch.setattr(sys, "argv", [*command, *map(str, attempts)])
         with pytest.raises(FileNotFoundError, match="Pass fixture@VERSION"):

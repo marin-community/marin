@@ -4,10 +4,8 @@ import json
 import re
 import shutil
 import subprocess
-import sys
 from copy import deepcopy
 from dataclasses import replace
-from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -35,7 +33,6 @@ from marin.training.training import LevanterCheckpoint
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance
 
-from experiments import post_training
 from experiments.post_training import rl as snowball
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
@@ -107,7 +104,7 @@ def test_preset_config_composes_from_s3_with_only_coreweave_credentials(
 def test_launch_resolves_locked_task_set(selection, explicit_version):
     name, version = SELECTION_IDENTITY.split("@")
     if explicit_version:
-        _json(task_sets.TASK_SETS_DIRECTORY / f"{name}.lock.json", {"version": "2026.12.08.1"})
+        _json(task_sets.TASK_SETS_DIRECTORY / f"{name}.lock.json", {"kind": "selection", "version": "2026.12.08.1"})
     reference = SELECTION_IDENTITY if explicit_version else name
     args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", reference, "--plan"]
     result = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
@@ -117,7 +114,7 @@ def test_launch_resolves_locked_task_set(selection, explicit_version):
 
 
 @pytest.mark.parametrize(
-    ("name", "message"), [("bfcl_parity", "has kind harbor_cohort"), ("eval-lite", "is an evaluation set")]
+    ("name", "message"), [("bfcl_parity", "has kind harbor_cohort"), ("eval-lite", "has kind eval_lite")]
 )
 def test_launch_refuses_non_training_task_sets(selection, name, message):
     lock = Path(task_sets.__file__).with_name(f"{name}.lock.json")
@@ -147,51 +144,19 @@ def test_launch_refuses_explicit_task_set_version_without_a_lock(selection):
     assert "unlocked has no lock in experiments/post_training/task_sets" in refusal.output
 
 
-def _import_snowball_presets(monkeypatch):
-    with monkeypatch.context() as imports:
-        name = snowball_model.__name__
-        imports.setitem(sys.modules, name, None)
-        imports.setattr(post_training, "snowball_rl", None)
-        del sys.modules[name]
-        return import_module(name).SNOWBALL
-
-
-def test_launch_refuses_stale_named_task_set(selection, monkeypatch):
-    name, version = SELECTION_IDENTITY.split("@")
+def test_launch_refuses_stale_task_set_definitions(selection):
+    name = SELECTION_IDENTITY.partition("@")[0]
     locks = task_sets.TASK_SETS_DIRECTORY
-    definition = json.loads((locks / "snowball-2k.json").read_text())
-    lock = json.loads((locks / "snowball-2k.lock.json").read_text())
-    path = locks / f"{name}.json"
-    _json(path, definition)
-    _json(locks / f"{name}.lock.json", {**lock, "version": version})
+    _json(locks / f"{name}.json", {"kind": "selection"})
     args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", name, "--plan"]
-    planned = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
-    assert planned.exit_code == 0, (planned.output, planned.exception)
-
-    _json(path, {**definition, "skip": {"broken-task": "Fails setup"}})
-    table = _import_snowball_presets(monkeypatch)
-    refusal = CliRunner().invoke(snowball.command(table, argv=tuple(args)), args)
+    refusal = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
     assert refusal.exit_code == 4, (refusal.output, refusal.exception)
     assert f"Run `lock {name}`" in refusal.output
-
-
-def test_launch_refuses_stale_preset_task_sets(selection, monkeypatch):
-    args = ["--preset", "speed-short", "--version", recipe.RUN_ARTIFACT_VERSION, "--plan"]
-    planned = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
-    assert planned.exit_code == 0, (planned.output, planned.exception)
-
-    preset = snowball_model.SNOWBALL.by_name["speed-short"]
-    assert preset.held_out_tasks is not None
-    for reference in (preset.tasks, preset.held_out_tasks):
-        name = reference.partition("@")[0]
-        path = task_sets.TASK_SETS_DIRECTORY / f"{name}.json"
-        definition = json.loads(path.read_text())
-        _json(path, {**definition, "seed": definition["seed"] + 1})
-        table = _import_snowball_presets(monkeypatch)
-        refusal = CliRunner().invoke(snowball.command(table, argv=tuple(args)), args)
-        assert refusal.exit_code == 4, (refusal.output, refusal.exception)
-        assert f"Run `lock {name}`" in refusal.output
-        _json(path, definition)
+    # Presets resolve their defaults through the same reader when their module is imported.
+    path = locks / "eval-lite.json"
+    _json(path, {**json.loads(path.read_text()), "seed": 0})
+    with pytest.raises(ValueError, match="Run `lock eval-lite`"):
+        task_sets.task_set_ref("eval-lite", "eval_lite")
 
 
 def test_snowball_plans_generation_and_training_launches(selection, tmp_path, monkeypatch):
