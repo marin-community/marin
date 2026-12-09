@@ -27,6 +27,7 @@ from rigging.filesystem.storage_path import StoragePath
 from experiments.grug.moe_hero_ep.expert_placement import ExpertPlacement
 from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
 from experiments.grug.moe_hero_ep.launch_hero_sft import (
+    SFT_STORES_MANIFEST,
     build_sft_run,
     checkpoint_step,
     permanent_checkpoint_dir,
@@ -74,6 +75,8 @@ class MochiSFT:
     """A published LM data manifest that replaces the Harrier store plan; requires ``updates``."""
     updates: int | None = None
     """The schedule length on ``prepared_data``, which defines no epoch."""
+    stores_manifest: Path = SFT_STORES_MANIFEST
+    """The SFT stores of the Harrier store plan."""
 
     def trained(
         self,
@@ -140,6 +143,7 @@ class MochiSFT:
             checkpoints=self.checkpoints,
             prepared_data=self.prepared_data,
             updates=self.updates,
+            stores_manifest=self.stores_manifest,
         )
         if prefix is None:
             return step
