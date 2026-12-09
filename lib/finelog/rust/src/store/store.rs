@@ -1091,18 +1091,18 @@ impl Store {
 
     /// Under object-store acknowledgement, give every legacy table that was
     /// never written its first object-backed specification, and warn about each
-    /// legacy table that holds rows. Returns the adopted namespaces.
+    /// legacy table that holds rows. Returns the converted namespaces.
     ///
     /// Run after [`Store::recover_tables`]: a recovered table already carries
-    /// its specification. On a fresh local disk this adopts the `log` table that
-    /// opening the store creates. A legacy table with rows or a forwarding
+    /// its specification. On a fresh local disk this converts the `log` table
+    /// that opening the store creates. A legacy table with rows or a forwarding
     /// cursor keeps its format, because converting it needs the migration tool
     /// and, on a relay, a cursor preflight.
-    pub fn adopt_object_state_for_unwritten_tables(&self) -> Result<Vec<String>, StatsError> {
+    pub fn convert_unwritten_legacy_tables(&self) -> Result<Vec<String>, StatsError> {
         if self.tables.ack_durability() != AckDurability::ObjectStore {
             return Ok(Vec::new());
         }
-        let mut adopted = Vec::new();
+        let mut converted = Vec::new();
         for namespace in self.catalog.snapshot_live() {
             let lifecycle = self.catalog.spec_lifecycle(&namespace.name)?;
             if lifecycle.active.is_some() || lifecycle.desired.is_some() {
@@ -1134,9 +1134,9 @@ impl Store {
                 SchemaRegistration::Additive,
                 Some(&spec),
             )?;
-            adopted.push(namespace.name);
+            converted.push(namespace.name);
         }
-        Ok(adopted)
+        Ok(converted)
     }
 
     fn validate_registration_spec(
@@ -2893,9 +2893,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn object_ack_adopts_object_state_only_for_unwritten_legacy_tables() {
-        let data_dir = crate::test_support::unique_dir("object_ack_adopt_data");
-        let remote_dir = crate::test_support::unique_dir("object_ack_adopt_remote");
+    async fn object_ack_converts_only_unwritten_legacy_tables() {
+        let data_dir = crate::test_support::unique_dir("object_ack_convert_data");
+        let remote_dir = crate::test_support::unique_dir("object_ack_convert_remote");
         let store = Store::new(
             Some(data_dir.clone()),
             remote_dir.to_string_lossy().into_owned(),
@@ -2921,7 +2921,7 @@ mod tests {
             .configure_ack_durability(AckDurability::ObjectStore)
             .unwrap();
         assert_eq!(
-            store.adopt_object_state_for_unwritten_tables().unwrap(),
+            store.convert_unwritten_legacy_tables().unwrap(),
             vec![LOG_NAMESPACE_NAME.to_string()]
         );
         assert_eq!(
@@ -2947,7 +2947,7 @@ mod tests {
         drop(store);
 
         let (replacement, replacement_dir) =
-            recover_on_empty_disk(&remote_dir, "object_ack_adopt_replacement").await;
+            recover_on_empty_disk(&remote_dir, "object_ack_convert_replacement").await;
         assert_eq!(
             replacement
                 .spec_lifecycle(LOG_NAMESPACE_NAME)
