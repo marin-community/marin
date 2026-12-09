@@ -37,14 +37,7 @@ from marin.execution.lazy import ArtifactStep
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
-from experiments.post_training.task_curation.prebuilt import (
-    PinnedCohort,
-    PrebuiltCohort,
-    PrebuiltObjectCohort,
-    import_atlas_prebuilt,
-    import_canonical_prebuilt,
-    import_prebuilt,
-)
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -148,23 +141,13 @@ def _canonical_cohort(
     return _cohort(import_canonical_prebuilt, config, info, lock_grader=lock_grader)
 
 
-def _atlas_cohort(
-    config: PrebuiltObjectCohort,
-    info: SourceInfo,
-    *,
-    lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PrebuiltObjectCohort]:
-    """A cohort published as Atlas v2 qc-drop rows rather than canonical task specs."""
-    return _cohort(import_atlas_prebuilt, config, info, lock_grader=lock_grader)
-
-
 def _cohort(
-    pipeline: Callable[[RlDataSource[PinnedCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
-    config: PinnedCohort,
+    pipeline: Callable[[RlDataSource[PrebuiltCohort], PipelineOptions], ArtifactStep[CampaignArtifact]],
+    config: PrebuiltCohort,
     info: SourceInfo,
     *,
     lock_grader: _LockGraderEvidence | None = None,
-) -> RlDataSource[PinnedCohort]:
+) -> RlDataSource[PrebuiltCohort]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
     rows = config.expected_rows
     if lock_grader is not None:
@@ -1000,16 +983,12 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
-        _atlas_cohort(
-            config=PrebuiltObjectCohort(
+        _canonical_cohort(
+            config=PrebuiltCohort(
                 name="taco-built-image",
                 version="2026.12.07.1",
-                url=(
-                    "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/"
-                    "tasktrove-tasktrove-taco-built-image/"
-                    "a6f06675-9bf4-4307-81fd-9ba1818eb40f/tasks.parquet"
-                ),
-                sha256="c64e9580bfc7a3bf9dea7e7263769035c8bb40e0586751704114cb14794e8d66",
+                repo="open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1",
+                revision="eaaf91e9180bc6fbead91e8ee3cd63b117d205f4",
                 expected_rows=5092,
             ),
             info=SourceInfo(
@@ -1048,6 +1027,7 @@ def sources() -> list[RlDataSource]:
                 oracle_validation=OracleValidation.SKIPPED,
                 notes=(
                     "The Sample QC issue rate fell from 0.130 (Some issues) to 0.110 after the first qc-drop pass. "
+                    "Published in canonical TaskSpec layout to a private open-athena repository. "
                     "Stage 6 runtime verification is pending for the repaired release."
                 ),
             ),

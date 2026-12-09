@@ -5,13 +5,8 @@
 
 A converted dataset is published once and then read back, never regenerated: the
 published revision is the artifact a reader and a run both consume. This stage
-downloads the pinned release from Hugging Face or from a direct object URL,
-validates every row as a task spec under the admission predicates, and records
-what it admitted.
-
-A cohort is published either as a Hugging Face dataset at a git revision
-(``PrebuiltCohort``) or as one object in object storage (``PrebuiltObjectCohort``),
-which pins the file's sha256 and verifies it on every read.
+downloads the pinned revision through the cached Hugging Face login, validates every
+row as a task spec under the admission predicates, and records what it admitted.
 
 It converts nothing, so it cannot improve on the published cohort's review; the
 source's oversight level and evidence describe the qualification the publish recorded.
@@ -19,17 +14,13 @@ source's oversight level and evidence describe the qualification the publish rec
 
 import hashlib
 import json
-import re
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from finestore.rl.curation import huggingface_dataset_url
-from finestore.schema import SHA256_PATTERN
 from huggingface_hub import hf_hub_download
 from marin.execution.lazy import ArtifactStep
 from rigging.filesystem.storage_path import StoragePath
@@ -37,48 +28,26 @@ from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
 from taskcompendium.pipeline.conversion import normalization_columns
-from taskcompendium.pipeline.models import IntendedUse, SourceStatus
+from taskcompendium.pipeline.models import SourceStatus
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.campaign import CampaignArtifact, PipelineResult
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.environment_fidelity import missing_environment
-from experiments.post_training.task_curation.harbor_hub import DIGEST_PREFIX
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
-from experiments.post_training.task_curation.pipeline import download_verified
 from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceReference
-
-
-class PinnedCohort(Protocol):
-    """A published cohort: its catalog identity, expected size, and local download."""
-
-    name: str
-    version: str
-    expected_rows: int
-
-    @property
-    def dataset(self) -> SourceReference: ...
-
-    @property
-    def files(self) -> tuple[str, ...]: ...
-
-    @property
-    def intended_use(self) -> IntendedUse: ...
-
-    def download(self, directory: Path) -> Path: ...
 
 
 @dataclass(frozen=True)
 class PrebuiltCohort:
-    """A cohort published as a Hugging Face dataset at a git revision."""
+    """Where a published cohort lives and how much of it this source expects."""
 
     name: str
     version: str
     repo: str
     revision: str
     expected_rows: int
-    intended_use: IntendedUse = IntendedUse.TRAIN
 
     @property
     def dataset(self) -> SourceReference:
@@ -88,103 +57,27 @@ class PrebuiltCohort:
     def files(self) -> tuple[str, ...]:
         return (TASKS_FILENAME,)
 
-    def download(self, _directory: Path) -> Path:
-        """Fetch the cohort from the pinned Hugging Face revision into the Hugging Face cache."""
-        return Path(
-            hf_hub_download(repo_id=self.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=self.revision)
-        )
 
-
-@dataclass(frozen=True)
-class PrebuiltObjectCohort:
-    """A cohort published as one object in storage, pinned by the file's sha256."""
-
-    name: str
-    version: str
-    url: str
-    sha256: str
-    expected_rows: int
-    intended_use: IntendedUse = IntendedUse.TRAIN
-
-    def __post_init__(self) -> None:
-        if re.fullmatch(SHA256_PATTERN, self.sha256) is None:
-            raise ValueError(f"An object cohort requires a lowercase sha256 digest: {self.name} has {self.sha256!r}")
-
-    @property
-    def dataset(self) -> SourceReference:
-        return SourceReference(self.url, f"{DIGEST_PREFIX}{self.sha256}", self.url)
-
-    @property
-    def files(self) -> tuple[str, ...]:
-        return (TASKS_FILENAME,)
-
-    def download(self, directory: Path) -> Path:
-        """Fetch the object into ``directory`` and verify it against the recorded digest."""
-        local = directory / TASKS_FILENAME
-        download_verified(self.url, self.sha256, StoragePath(str(local)))
-        return local
-
-
-ROW_PATH_COLUMN = "path"
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
 
-# Atlas v2 owns the qc-drop row schema read here: at 031a5471db on the benfeuer/atlas-v2-core branch,
-# experiments/post_training/atlas_v2/enrichment/qc_drop.py prunes defective tasks and republishes the
-# cohort's tasks.parquet, and stages/qc_review.py produces the Sample QC panels the declarations cite.
-# This importer repeats three of that schema's column names.
-_ATLAS_TASK_ID_COLUMN = "task_id"
-_ATLAS_GRADER_CONFIG_COLUMN = "grader_config_json"
-_ATLAS_TASK_SPEC_KEY = "taskcompendium_spec"
 
+def canonical_cohort(config: PrebuiltCohort) -> str:
+    """Download a cohort published as canonical task specs, validating every row.
 
-def _canonical_task_from_row(row: dict) -> TaskSpec:
-    """The row's task spec, checked against the per-row hash the publish recorded."""
-    recorded = row.get(TASK_SPEC_SHA256_COLUMN)
-    if not recorded:
-        raise ValueError(f"Published row records no task hash: {row.get(ROW_PATH_COLUMN)}")
-    task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
-    if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != recorded:
-        raise ValueError(f"Published task differs from its recorded hash: {task.id}")
-    return task
-
-
-def _atlas_task_id(row: dict) -> str:
-    """The upstream ``task_id`` an Atlas qc-drop row records."""
-    task_id = row.get(_ATLAS_TASK_ID_COLUMN)
-    if not task_id:
-        raise ValueError("Atlas qc-drop row records no task_id")
-    return str(task_id)
-
-
-def _atlas_task_from_row(row: dict) -> TaskSpec:
-    """The task spec an Atlas qc-drop row records under ``grader_config_json``."""
-    _atlas_task_id(row)
-    return TaskSpec.model_validate(json.loads(row[_ATLAS_GRADER_CONFIG_COLUMN])[_ATLAS_TASK_SPEC_KEY])
-
-
-def _row_path(row: dict) -> str:
-    """The original path a published row records. An empty path fails here: downstream it is
-    indistinguishable from a real one."""
-    path = row.get(ROW_PATH_COLUMN)
-    if not path:
-        raise ValueError(f"Published row records no path: {row.get(_ATLAS_TASK_ID_COLUMN)}")
-    return str(path)
-
-
-def _cohort_reference(config: PinnedCohort) -> str:
-    """The pinned reference a row-count failure names."""
-    dataset = config.dataset
-    return f"{dataset.name}@{dataset.revision}"
-
-
-def _validated_cohort(config: PinnedCohort, directory: Path, task_from_row: Callable[[dict], TaskSpec]) -> str:
-    """Download a cohort, validate every row, and return the local path."""
-    local = config.download(directory)
+    Rows carrying data this schema never defined fail validation; only their sibling-publisher
+    explicit nulls are dropped by the schema upgrade. A cohort whose size differs from the recorded
+    count fails here: admitting it would put tasks into training the published cohort never held.
+    """
+    local = Path(
+        hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
+    )
     seen = set()
     for batch in pq.ParquetFile(local).iter_batches(batch_size=32):
         for row in batch.to_pylist():
-            task = task_from_row(row)
+            task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
+            if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
+                raise ValueError(f"Published task differs from its recorded hash: {task.id}")
             if task.id in seen:
                 raise ValueError(f"Duplicate published task: {task.id}")
             seen.add(task.id)
@@ -192,52 +85,39 @@ def _validated_cohort(config: PinnedCohort, directory: Path, task_from_row: Call
             if reason is not None:
                 raise ValueError(f"{task.id}: {reason}")
     if len(seen) != config.expected_rows:
-        raise ValueError(f"{_cohort_reference(config)} has {len(seen)} rows, expected {config.expected_rows}")
+        raise ValueError(f"{config.repo}@{config.revision} has {len(seen)} rows, expected {config.expected_rows}")
     return str(local)
 
 
-def canonical_cohort(config: PinnedCohort, directory: Path) -> str:
-    """Download a cohort published as canonical task specs, validating every row.
-
-    Rows carrying data this schema never defined fail validation; only their sibling-publisher
-    explicit nulls are dropped by the schema upgrade. A cohort whose size differs from the recorded
-    count fails here: admitting it would put tasks into training the published cohort never held.
-    """
-    return _validated_cohort(config, directory, _canonical_task_from_row)
-
-
-def atlas_cohort(config: PinnedCohort, directory: Path) -> str:
-    """Download a cohort published as Atlas qc-drop rows, validating every row."""
-    return _validated_cohort(config, directory, _atlas_task_from_row)
-
-
-def import_cohort(config: PinnedCohort, directory: Path) -> str:
+def import_cohort(config: PrebuiltCohort) -> str:
     """Download the pinned cohort, validate every row, and return the local path.
 
     A row without a usable environment, or a cohort whose size differs from the
     recorded count, fails here: admitting it would put tasks into training that the
     published cohort never qualified.
     """
-    local = config.download(directory)
+    local = Path(
+        hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
+    )
     rows = pq.read_table(local).to_pylist()
     if len(rows) != config.expected_rows:
-        raise ValueError(f"{_cohort_reference(config)} has {len(rows)} rows, expected {config.expected_rows}")
+        raise ValueError(f"{config.repo}@{config.revision} has {len(rows)} rows, expected {config.expected_rows}")
     for row in rows:
         # A lowered row is the rollout envelope: the task spec plus its machine shapes.
         envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
         lowered = LoweredSpec.from_document(envelope)
         if not envelope.get("runtime"):
-            raise ValueError(f"{row[ROW_PATH_COLUMN]}: envelope carries no runtime machines")
+            raise ValueError(f"{row['path']}: envelope carries no runtime machines")
         reason = missing_environment(lowered.task)
         if reason is not None:
-            raise ValueError(f"{row[ROW_PATH_COLUMN]}: {reason}")
+            raise ValueError(f"{row['path']}: {reason}")
     return str(local)
 
 
 @dataclass(frozen=True)
 class PrebuiltImport:
     output_path: str
-    cohort: PinnedCohort
+    cohort: PrebuiltCohort
     mode: SourceProcessingMode
     read_rows: Callable[[Path], list[tuple[TaskSpec, str]]]
 
@@ -245,50 +125,36 @@ class PrebuiltImport:
 def _lowered_rows(local: Path) -> list[tuple[TaskSpec, str]]:
     """The lowered envelopes' tasks: each row is the task spec plus its machine shapes."""
     return [
-        (LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, _row_path(row))
+        (LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, row["path"])
         for row in _table_rows(local)
     ]
 
 
 def _canonical_rows(local: Path) -> list[tuple[TaskSpec, str]]:
     """The canonical task specs, re-validated under the admission predicates by ``canonical_cohort``."""
-    return [(_canonical_task_from_row(row), _row_path(row)) for row in _table_rows(local)]
-
-
-def _atlas_rows(local: Path) -> list[tuple[TaskSpec, str]]:
-    """The Atlas qc-drop tasks, each paired with the upstream ``task_id`` its row records."""
-    return [(_atlas_task_from_row(row), _atlas_task_id(row)) for row in _table_rows(local)]
+    return [(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]), row["path"]) for row in _table_rows(local)]
 
 
 def _table_rows(local: Path) -> list[dict]:
     return pq.read_table(local).to_pylist()
 
 
-def import_prebuilt[ConfigT: PinnedCohort](
-    source: RlDataSource[ConfigT], options: PipelineOptions
-) -> ArtifactStep[CampaignArtifact]:
+def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
     """Read a published lowered cohort back and admit its tasks."""
     return _prebuilt_artifact(source, options, import_cohort, _lowered_rows)
 
 
-def import_canonical_prebuilt[ConfigT: PinnedCohort](
-    source: RlDataSource[ConfigT], options: PipelineOptions
+def import_canonical_prebuilt(
+    source: RlDataSource[PrebuiltCohort], options: PipelineOptions
 ) -> ArtifactStep[CampaignArtifact]:
     """Read a cohort published as canonical task specs back and admit its tasks."""
     return _prebuilt_artifact(source, options, canonical_cohort, _canonical_rows)
 
 
-def import_atlas_prebuilt[ConfigT: PinnedCohort](
-    source: RlDataSource[ConfigT], options: PipelineOptions
-) -> ArtifactStep[CampaignArtifact]:
-    """Read a cohort published as Atlas qc-drop rows back and admit its tasks."""
-    return _prebuilt_artifact(source, options, atlas_cohort, _atlas_rows)
-
-
-def _prebuilt_artifact[ConfigT: PinnedCohort](
-    source: RlDataSource[ConfigT],
+def _prebuilt_artifact(
+    source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
-    import_cohort_rows: Callable[[PinnedCohort, Path], str],
+    import_cohort_rows: Callable[[PrebuiltCohort], str],
     read_rows: Callable[[Path], list[tuple[TaskSpec, str]]],
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the published cohort back and admit its tasks."""
@@ -303,43 +169,42 @@ def _prebuilt_artifact[ConfigT: PinnedCohort](
         return PrebuiltImport(context.output_path, config, options.mode, read_rows)
 
     def run(invocation: PrebuiltImport) -> CampaignArtifact:
-        with tempfile.TemporaryDirectory(prefix="prebuilt-cohort-") as scratch:
-            local = Path(import_cohort_rows(invocation.cohort, Path(scratch)))
-            destination = StoragePath(invocation.output_path)
-            destination.mkdirs(exist_ok=True)
-            tasks_path = destination / TASKS_FILENAME
-            tasks_path.upload_from(str(local))
-            tasks = []
-            for task, original_path in invocation.read_rows(local):
-                tasks.append(normalization_columns(task.id, task.source, task, None, (), original_path))
-            for view in ("normalize", "final"):
-                folder = destination / view
-                folder.mkdirs(exist_ok=True)
-                with (folder / "part-00000.parquet").open("wb") as handle:
-                    pq.write_table(pa.Table.from_pylist(tasks, schema=NORMALIZED_SCHEMA), handle)
-            manifest = {
-                "mode": invocation.mode.value,
-                "intended_use": config.intended_use.value,
-                "input_rows": len(tasks),
-                "converted_rows": len(tasks),
-                "admitted_rows": len(tasks),
-                "rejections": {},
-                "status": "completed",
-                "repo": config.dataset.name,
-                "revision": config.dataset.revision,
-                "row_count": config.expected_rows,
-                "tasks_sha256": file_sha256(tasks_path),
-            }
-            (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-            return CampaignArtifact(
-                status="completed",
-                result=PipelineResult(
-                    status=SourceStatus.COMPLETED,
-                    outputs={"tasks": str(destination / TASKS_FILENAME)},
-                    evidence={"manifest": str(destination / "manifest.json")},
-                    stages=("download", "validate"),
-                ),
-            )
+        local = Path(import_cohort_rows(invocation.cohort))
+        destination = StoragePath(invocation.output_path)
+        destination.mkdirs(exist_ok=True)
+        tasks_path = destination / TASKS_FILENAME
+        tasks_path.upload_from(str(local))
+        tasks = []
+        for task, original_path in invocation.read_rows(local):
+            tasks.append(normalization_columns(task.id, task.source, task, None, (), original_path))
+        for view in ("normalize", "final"):
+            folder = destination / view
+            folder.mkdirs(exist_ok=True)
+            with (folder / "part-00000.parquet").open("wb") as handle:
+                pq.write_table(pa.Table.from_pylist(tasks, schema=NORMALIZED_SCHEMA), handle)
+        manifest = {
+            "mode": invocation.mode.value,
+            "intended_use": "train",
+            "input_rows": len(tasks),
+            "converted_rows": len(tasks),
+            "admitted_rows": len(tasks),
+            "rejections": {},
+            "status": "completed",
+            "repo": config.repo,
+            "revision": config.revision,
+            "row_count": config.expected_rows,
+            "tasks_sha256": file_sha256(tasks_path),
+        }
+        (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        return CampaignArtifact(
+            status="completed",
+            result=PipelineResult(
+                status=SourceStatus.COMPLETED,
+                outputs={"tasks": str(destination / TASKS_FILENAME)},
+                evidence={"manifest": str(destination / "manifest.json")},
+                stages=("download", "validate"),
+            ),
+        )
 
     return ArtifactStep(
         name=config.name,
