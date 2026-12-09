@@ -52,7 +52,8 @@ logger = logging.getLogger(__name__)
 DROP_LIST = "s3://marin-us-east-02a/marin/analysis/contam_report/sft_full_ab_step400407/verified_pairs.parquet"
 SPLIT = "train"
 STEP_PREFIX = "datakit/decontaminated-store/sft"
-TOKEN_EXEMPLAR = {"input_ids": np.zeros(0, dtype=np.int32)}
+TOKEN_FIELD = "input_ids"
+TOKEN_EXEMPLAR = {TOKEN_FIELD: np.zeros(0, dtype=np.int32)}
 READ_ROWS = 64
 WRITE_BATCH_ROWS = 256
 MAX_SHARD_WORKERS = 64
@@ -69,7 +70,7 @@ def read_drop_rows(path: str) -> dict[str, dict[str, frozenset[int]]]:
     rows: dict[str, dict[str, set[int]]] = {}
     for store, shard, row in zip(*(table[column].to_pylist() for column in table.column_names), strict=True):
         rows.setdefault(store, {}).setdefault(shard, set()).add(row)
-    return {store: {shard: frozenset(kept) for shard, kept in shards.items()} for store, shards in rows.items()}
+    return {store: {shard: frozenset(dropped) for shard, dropped in shards.items()} for store, shards in rows.items()}
 
 
 def read_stores(manifest: str) -> tuple[dict, dict[str, SftStore]]:
@@ -162,7 +163,7 @@ def decontaminate_step(name: str, store: SftStore, shards: Mapping[str, frozense
         stats = LevanterSplitStats(
             path=prefix_join(output_path, SPLIT),
             total_elements=ledger.total_num_rows,
-            total_tokens=ledger.field_counts["input_ids"],
+            total_tokens=ledger.field_counts[TOKEN_FIELD],
         )
         return LevanterStoreData(
             cache_path=output_path,
