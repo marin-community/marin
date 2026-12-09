@@ -1,8 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build a task set from a checked-in definition and write its lock."""
-
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
