@@ -9,7 +9,8 @@ from typing import TypeVar
 
 from fray.cluster import ResourceConfig
 from fray.current_client import current_client
-from fray.types import Entrypoint, JobRequest, create_environment
+from fray.types import Entrypoint, JobRequest, JobTags, create_environment
+from iris.cluster.types import JobCategory
 from iris.rpc.proto_display import priority_band_value
 from marin.training.levanter import resolve_training_env
 from marin.training.run_environment import extras_for_resources
@@ -58,7 +59,7 @@ def dispatch_grug_training_run(
     extras: list[str] | None = None,
     termination_grace: Duration | None = None,
 ) -> None:
-    """Submit a grug train entrypoint through Fray and wait for completion.
+    """Submit a grug train entrypoint through Fray, tagged ``training``, and wait for completion.
 
     ``INHERIT_PRIORITY`` takes the submitting job's band, or ``interactive`` when the submitter is
     not itself an Iris job -- which is the case for a launcher run from a dev box.
@@ -84,6 +85,7 @@ def dispatch_grug_training_run(
         processes_per_task=processes_per_task,
         priority=priority,
         termination_grace=termination_grace if termination_grace is not None else Duration.from_seconds(60),
+        tags=JobTags(category=JobCategory.TRAINING),
     )
     logger.info("Dispatching grug training via Fray: %s", request.name)
     job = current_client().submit(request)

@@ -24,8 +24,8 @@ uv run fsutil cp \
   /tmp/task-curriculum-cross-domain-v3.json
 ```
 
-`fsutil` reads `CW_KEY_ID` and `CW_KEY_SECRET` for this bucket. CoreWeave Iris tasks receive the same credentials from
-their task environment.
+For local `fsutil` commands, use [temporary CoreWeave S3 credentials](../../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
+The Marin hub issues storage credentials to ordinary Iris jobs.
 
 ## Update the curriculum
 
