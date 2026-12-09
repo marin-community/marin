@@ -20,7 +20,6 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -67,16 +66,11 @@ TASK_SPEC_SHA256_COLUMN = "task_sha256"
 ROW_BATCH = 256
 """Rows read and written at once, so an import's memory does not grow with the cohort."""
 
-ReadTask = Callable[[dict[str, Any]], tuple[TaskSpec, str | None]]
-"""Reads a published row's task spec and the package path it was published from, if the cohort records one."""
+ReadTask = Callable[[str], TaskSpec]
+"""Reads the task spec from a published row's task-spec document."""
 
 
-def canonical_task(row: dict[str, Any]) -> tuple[TaskSpec, str | None]:
-    """A canonical row's task spec and its package path."""
-    return TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]), row["path"]
-
-
-def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = canonical_task) -> str:
+def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = TaskSpec.model_validate_json) -> str:
     """Download a cohort published as canonical task specs, validating every row.
 
     Rows carrying data this schema never defined fail validation; only their sibling-publisher
@@ -90,7 +84,7 @@ def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = canonical_tas
     )
     seen = set()
     for row in _table_rows(local):
-        task, _path = read_task(row)
+        task = read_task(row[TASK_SPEC_COLUMN])
         if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
             raise ValueError(f"Published task differs from its recorded hash: {task.id}")
         if task.id in seen:
@@ -145,11 +139,15 @@ def _lowered_rows(local: Path) -> Iterator[tuple[TaskSpec, str | None]]:
 
 
 def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[TaskSpec, str | None]]:
-    """The canonical task specs, re-validated under the admission predicates by ``canonical_cohort``."""
-    return map(read_task, _table_rows(local))
+    """Each canonical task spec, with the package path it was published from if the cohort records one.
+
+    ``canonical_cohort`` already validated the rows under the admission predicates.
+    """
+    for row in _table_rows(local):
+        yield read_task(row[TASK_SPEC_COLUMN]), row.get("path")
 
 
-def _table_rows(local: Path) -> Iterator[dict[str, Any]]:
+def _table_rows(local: Path) -> Iterator[dict]:
     for batch in pq.ParquetFile(local).iter_batches(batch_size=ROW_BATCH):
         yield from batch.to_pylist()
 
@@ -160,7 +158,9 @@ def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptio
 
 
 def import_canonical_prebuilt(
-    source: RlDataSource[PrebuiltCohort], options: PipelineOptions, read_task: ReadTask = canonical_task
+    source: RlDataSource[PrebuiltCohort],
+    options: PipelineOptions,
+    read_task: ReadTask = TaskSpec.model_validate_json,
 ) -> ArtifactStep[CampaignArtifact]:
     """Read a cohort published as canonical task specs back and admit its tasks."""
     return _prebuilt_artifact(

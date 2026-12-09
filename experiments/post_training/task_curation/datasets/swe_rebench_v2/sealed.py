@@ -3,38 +3,32 @@
 
 """Sealed SWE-rebench-V2.1 repaired cohort declaration.
 
-The release publishes its task specs in the TaskSpec schema of the unmerged atlas-env-audit
-branch. That schema adds ``execution_requirements`` and ``integrity_contract`` to every task. Each
-row wraps a Harbor package that only a native Harbor trial grades: the package rides as verifier
-resources, its ``task.toml`` repeats both fields, and the task has no grader. The import drops the
-two fields and lowers the package, as Harbor runs it, into a task Marin runs and grades: the
-package's setup files go to the agent's machine and ``tests/test.sh`` grades on that machine.
+Each published row wraps a Harbor package that only a Harbor trial grades: the package rides as
+verifier resources and the task has no grader. The row also carries ``execution_requirements`` and
+``integrity_contract``, which the TaskSpec schema does not define and the package's ``task.toml``
+repeats. The import drops the two fields and lowers the package, as Harbor runs it, into a task
+Marin runs and grades: the package's setup files go to the agent's machine and ``tests/test.sh``
+grades on that machine.
 """
 
-# Build provenance: the unmerged atlas-env-audit branch at 71f91c2cd0 builds and seals this cohort
-# through datasets/repair_releases.py and
-# ingest_stages/configs/swe-rebench-sealed-receipt-binding.json.
+# Build provenance: the atlas-env-audit branch at 71f91c2cd0 builds and seals this cohort through
+# datasets/repair_releases.py and ingest_stages/configs/swe-rebench-sealed-receipt-binding.json.
 
 import json
 import shlex
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
 from taskcompendium.importers.harbor.config import parse_task_config
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, harbor_shell, lower_package
 from taskcompendium.models import NoGrader, TaskSpec
-from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.runtime.resources import write_resources
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
-from experiments.post_training.task_curation.prebuilt import (
-    TASK_SPEC_COLUMN,
-    PrebuiltCohort,
-    import_canonical_prebuilt,
-)
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1"
@@ -47,39 +41,13 @@ COUNT = 7207
 MACHINE_SIZES = ("cpus", "memory_mb", "storage_mb")
 
 
-def sealed_task(row: dict[str, Any]) -> tuple[TaskSpec, None]:
-    """A sealed row's Harbor package, lowered to a task with the package's own grader and machine size.
-
-    The rows record no package path.
-    """
-    payload = json.loads(row[TASK_SPEC_COLUMN])
+def sealed_task(document: str) -> TaskSpec:
+    """A sealed row's Harbor package, lowered to a task with the package's own grader and machine size."""
+    payload = json.loads(document)
     requirements = payload.pop("execution_requirements")
     payload.pop("integrity_contract")
     wrapper = TaskSpec.model_validate(payload)
-    if not isinstance(wrapper.grader, NoGrader):
-        raise ValueError(f"A sealed row already has a grader: {wrapper.id}")
-    resources = wrapper.resources
-    if resources.worker or resources.all or any(not file.path.startswith("solution/") for file in resources.oracle):
-        raise ValueError(f"A sealed row has files outside its Harbor package: {wrapper.id}")
-    with TemporaryDirectory(prefix="swe-rebench-package-") as directory:
-        package = Path(directory)
-        for resource in (*resources.verifier, *resources.oracle):
-            path = package / resource.path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(resource_bytes(resource))
-            if resource.mode is not None:
-                path.chmod(int(resource.mode, 8))
-        setup = parse_task_config(package).environment.setup
-        if setup is None:
-            raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
-        task = lower_package(
-            package,
-            task_id=wrapper.id,
-            source=wrapper.source,
-            rule=PackageTests(),
-            image_digests={},
-            job=JobSettings(setup_timeout=setup.timeout_sec),
-        ).task
+    task = _lowered_package(wrapper)
     environment = task.environment_requirements
     if any(getattr(environment, size) != requirements[size] for size in MACHINE_SIZES):
         raise ValueError(f"The package's machine size differs from the sealed row's: {wrapper.id}")
@@ -87,8 +55,32 @@ def sealed_task(row: dict[str, Any]) -> tuple[TaskSpec, None]:
     # runtime runs each setup script with `sh -c`.
     *created, command = environment.setup_commands
     environment = environment.model_copy(update={"setup_commands": (*created, shlex.join(harbor_shell(command)))})
-    update = {"environment_requirements": environment, "tags": wrapper.tags, "labels": wrapper.labels}
-    return task.model_copy(update=update), None
+    return task.model_copy(
+        update={"environment_requirements": environment, "tags": wrapper.tags, "labels": wrapper.labels}
+    )
+
+
+def _lowered_package(wrapper: TaskSpec) -> TaskSpec:
+    """The Harbor package a sealed row wraps, lowered as Harbor runs it."""
+    if not isinstance(wrapper.grader, NoGrader):
+        raise ValueError(f"A sealed row already has a grader: {wrapper.id}")
+    resources = wrapper.resources
+    if resources.worker or resources.all or any(not file.path.startswith("solution/") for file in resources.oracle):
+        raise ValueError(f"A sealed row has files outside its Harbor package: {wrapper.id}")
+    with TemporaryDirectory(prefix="swe-rebench-package-") as directory:
+        package = Path(directory)
+        write_resources((*resources.verifier, *resources.oracle), package)
+        setup = parse_task_config(package).environment.setup
+        if setup is None:
+            raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
+        return lower_package(
+            package,
+            task_id=wrapper.id,
+            source=wrapper.source,
+            rule=PackageTests(),
+            image_digests={},
+            job=JobSettings(setup_timeout=setup.timeout_sec),
+        ).task
 
 
 def import_sealed_release(
