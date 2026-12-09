@@ -249,7 +249,7 @@ def test_dataset_cli_runs_own_ingestion_without_review_controller_or_build_setti
     runner = CliRunner()
     planned = runner.invoke(main, options)
     assert planned.exit_code == 0, planned.output
-    assert len(json.loads(planned.output)["sources"]) == 1
+    assert len(json.loads(planned.stdout)["sources"]) == 1
     assert not report.exists()
     assert not (tmp_path / "downloads").exists()
     assert not (tmp_path / "artifacts").exists()
