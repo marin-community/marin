@@ -24,6 +24,7 @@ from rolloutengine.models import (
     LENGTH_STOP_REASON,
     MAX_TURNS_STOP_REASON,
     REPEAT_STALL_STOP_REASON,
+    REPETITION_STOP_REASON,
     TOTAL_TURN_TIMEOUT_STOP_REASON,
     TRACE_METRIC,
     ContextRecovery,
@@ -516,6 +517,11 @@ class _Recorder:
         )
         self.turns += 1
         self.turn_ended = time.monotonic()
+        if turn.stop_reason == REPETITION_STOP_REASON:
+            # A cutoff completes the sampled turn before the harness can execute a partial action.
+            self._end_step(done=True, observations=(), token_ids=None, waited=0.0)
+            self.stopped = True
+            raise LimitReached(self.stop_reason)
         self._set_tool_deadline(self.limits.tool_turn_timeout)
         return turn
 

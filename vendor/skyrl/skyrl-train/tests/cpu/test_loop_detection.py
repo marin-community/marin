@@ -5,7 +5,10 @@
 
 import json
 
+import pytest
+
 from skyrl_train.config.reward_shaping import LoopFamilyConfig
+from skyrl_train.inference_engines.repetition import has_repeating_suffix
 from skyrl_train.trajectory_runners.loop_detection import (
     TailLoop,
     action_identity,
@@ -18,6 +21,24 @@ from skyrl_train.trajectory_runners.loop_detection import (
     ngram_degeneration_ratio,
     wait_only,
 )
+
+
+@pytest.mark.parametrize("period", [1, 143, 1002, 1536])
+def test_sustained_repetition_detects_saved_periods(period):
+    block = list(range(period))
+    cutoff = max(1024, 6 * period)
+    suffix = (block * (cutoff // period + 1))[:cutoff]
+    prefix = list(range(5000, 7000))
+
+    assert has_repeating_suffix(prefix + suffix)
+    assert not has_repeating_suffix(prefix + suffix[:-1])
+    assert not has_repeating_suffix(prefix + suffix + [9000])
+
+
+def test_sustained_repetition_preserves_short_exact_repeats_in_long_output():
+    report = list(range(5000))
+    section = list(range(16))
+    assert not has_repeating_suffix(report + section * 8)
 
 
 class TestNearDuplicateChain:
