@@ -215,6 +215,20 @@ def _active_aws_profile() -> str:
     return os.environ.get(_AWS_PROFILE_ENV, _DEFAULT_AWS_PROFILE)
 
 
+def _explicit_override_s3_credentials(store: StoreType) -> tuple[str, str] | None:
+    """Return explicit env-var or named generic AWS_* credentials that override profiles."""
+    config = store_config(store)
+    env_key = os.environ.get(config.key_id_env) or os.environ.get("AWS_ACCESS_KEY_ID")
+    env_secret = os.environ.get(config.key_secret_env) or os.environ.get("AWS_SECRET_ACCESS_KEY")
+    if env_key and env_secret:
+        return env_key, env_secret
+    aws_key = get_secret("AWS_ACCESS_KEY_ID")
+    aws_secret = get_secret("AWS_SECRET_ACCESS_KEY")
+    if aws_key and aws_secret:
+        return aws_key, aws_secret
+    return None
+
+
 def _static_s3_credentials(store: StoreType) -> tuple[str, str] | None:
     """Return explicit static key/secret from env or mounted secret files, or ``None``."""
     config = store_config(store)
@@ -255,22 +269,28 @@ def _resolve_profile_credentials() -> tuple[tuple[str, str], bool] | None:
 def s3_auth_kwargs(store: StoreType) -> dict[str, str] | None:
     """Return ``s3fs.S3FileSystem`` auth kwargs for *store*, or ``None`` when unconfigured.
 
-    Static key/secret sources (env vars, mounted secret files, or static AWS INI
-    profiles) return ``{"key": ..., "secret": ...}``. A CoreWeave store backed
-    solely by a ``credential_process`` profile returns ``{}`` after verifying the
-    profile resolves, letting aiobotocore's ``AioProcessProvider`` refresh live
-    handles before expiry.
+    Explicit environment variables and generic ``AWS_*`` secret files take
+    precedence and return ``{"key": ..., "secret": ...}``. For CoreWeave, a
+    configured ``credential_process`` profile returns ``{}`` after verifying the
+    profile resolves, letting aiobotocore's ``AioProcessProvider`` execute the
+    helper and reload rotated credentials before expiry. Other static sources
+    (mounted ``R2_KEY_*`` / ``CW_KEY_*`` files without a ``credential_process``
+    profile, or static AWS INI files) return ``{"key": ..., "secret": ...}``.
     """
+    override = _explicit_override_s3_credentials(store)
+    if override is not None:
+        key, secret = override
+        return {"key": key, "secret": secret}
+    resolved = _resolve_profile_credentials()
+    if store == StoreType.COREWEAVE and resolved is not None and resolved[1]:
+        return {}
     static = _static_s3_credentials(store)
     if static is not None:
         key, secret = static
         return {"key": key, "secret": secret}
-    resolved = _resolve_profile_credentials()
     if resolved is None:
         return None
-    (key, secret), uses_credential_process = resolved
-    if store == StoreType.COREWEAVE and uses_credential_process:
-        return {}
+    key, secret = resolved[0]
     return {"key": key, "secret": secret}
 
 

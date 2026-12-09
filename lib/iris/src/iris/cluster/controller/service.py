@@ -59,7 +59,7 @@ class ControllerServiceImpl:
         user_budget_defaults: UserBudgetDefaults | None = None,
         capability_url_config: attempts.CapabilityUrlConfig | None = None,
         budgets: FederationBudgets | None = None,
-        storage_creds_broker: storage_creds.BrokerStorageCredentials | None = None,
+        storage_credential_minter: storage_creds.StorageCredentialMinter | None = None,
     ):
         self._db = db
         self._controller = controller
@@ -79,9 +79,12 @@ class ControllerServiceImpl:
             user_budget_defaults=resolved_budget_defaults,
         )
         self._storage_creds = (
-            storage_creds_broker
-            if storage_creds_broker is not None
-            else storage_creds.create_storage_credentials_broker(resolved_auth)
+            storage_creds.StorageCredsDependencies(
+                broker=resolved_auth.storage_credentials_broker,
+                minter=storage_credential_minter,
+            )
+            if storage_credential_minter is not None
+            else storage_creds.StorageCredsDependencies(broker=resolved_auth.storage_credentials_broker)
         )
         self._jobs = jobs.JobDependencies(
             db=db,
@@ -272,7 +275,7 @@ class ControllerServiceImpl:
         ctx: RequestContext,
     ) -> controller_pb2.Controller.MintStorageCredentialsResponse:
         del ctx
-        return storage_creds.mint_storage_credentials(self._storage_creds, request, db=self._db)
+        return storage_creds.mint_storage_credentials(self._storage_creds, request)
 
     def get_current_user(
         self,

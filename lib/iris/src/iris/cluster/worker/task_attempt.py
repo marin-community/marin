@@ -22,10 +22,7 @@ from pathlib import Path
 from finelog.client import LogClient, Table
 from finelog.rpc import logging_pb2
 from rigging.port_lease import PortAllocator
-from rigging.secrets import (
-    SECRETS_DIR,
-    validate_secret_name,
-)
+from rigging.secrets import SECRETS_DIR, SECRETS_DIR_ENV, secret_file_environment, validate_secret_name
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 
 from iris.chaos import chaos, chaos_raise
@@ -61,9 +58,9 @@ from iris.cluster.runtime.types import (
     RuntimeLogReader,
 )
 from iris.cluster.secrets import (
-    build_task_secret_bundle,
+    task_secret_values,
     worker_secret_root,
-    write_task_secret_files,
+    write_task_secrets,
 )
 from iris.cluster.stats.tables import TASK_STATS_NAMESPACE, IrisTaskStat, build_task_stat
 from iris.cluster.types import AttemptUid, JobName, WellKnownAttribute, is_task_finished
@@ -809,30 +806,6 @@ class TaskAttempt:
 
         logger.info("Using task image %s for task %s", self.image_tag, self.task_id)
 
-    def _prepare_task_secrets(self, env: dict[str, str], mounts: list[MountSpec]) -> None:
-        """Materialize per-attempt secret files and credential_process helpers on host tmpfs."""
-        bundle = build_task_secret_bundle(
-            self.request,
-            controller_address=self._controller_address,
-            attempt_uid=str(self.attempt_uid),
-        )
-        if not bundle.files:
-            return
-        validate_secret_name(str(self.attempt_uid))
-        root = worker_secret_root(self._cache_dir)
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self._secret_dir = root / str(self.attempt_uid)
-        assert self.workdir is not None
-        owner = self.workdir.stat()
-        write_task_secret_files(
-            bundle.files,
-            self._secret_dir,
-            uid=owner.st_uid,
-            gid=owner.st_gid,
-        )
-        mounts.append(MountSpec("task-secrets", str(SECRETS_DIR), MountKind.SECRET, read_only=True))
-        bundle.apply_env(env)
-
     def _create_container(self) -> None:
         """Create container handle from config.
 
@@ -848,10 +821,22 @@ class TaskAttempt:
         )
         env = dict(iris_env)
         mounts = list(isolation.mounts)
+        secret_values = task_secret_values(self.request.environment)
         if isolation.include_cluster_env:
             env.update(self._task_env)
         env.update(self.request.environment.env_vars)
-        self._prepare_task_secrets(env, mounts)
+        if secret_values:
+            validate_secret_name(str(self.attempt_uid))
+            root = worker_secret_root(self._cache_dir)
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._secret_dir = root / str(self.attempt_uid)
+            assert self.workdir is not None
+            owner = self.workdir.stat()
+            write_task_secrets(secret_values, self._secret_dir, uid=owner.st_uid, gid=owner.st_gid)
+            mounts.append(MountSpec("task-secrets", str(SECRETS_DIR), MountKind.SECRET, read_only=True))
+            env[SECRETS_DIR_ENV] = str(SECRETS_DIR)
+            for name, value in secret_file_environment(secret_values).items():
+                env.setdefault(name, value)
         # CPU tasks on TPU hosts also need to share the cache's package files.
         if self._worker_metadata.device.HasField("tpu"):
             env[UV_LINK_MODE_ENV] = "symlink"

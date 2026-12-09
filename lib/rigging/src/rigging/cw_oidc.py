@@ -23,13 +23,14 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from rigging.secrets import AWS_CREDENTIAL_PROCESS_FILENAME, render_aws_credential_process_ini
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_CW_OBJECT_ENDPOINT = "https://api.coreweave.com"
 DEFAULT_CW_ORG_ID = "208261"
 DEFAULT_CW_TTL_SECONDS = 3600
 DEFAULT_K8S_AUTH_MOUNT = "kubernetes"
-AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
 _REFRESH_RETRY_DELAY = 60
 CW_OIDC_EXCHANGE_PATH = "/v1/cwobject/temporary-credentials/oidc"
 DEFAULT_OPENBAO_ADDR = "https://openbao.oa.dev"
@@ -134,21 +135,29 @@ def _first_nonempty_str(mapping: Mapping[str, object], keys: tuple[str, ...]) ->
     return None
 
 
-def k8s_login_openbao_lease(
+def k8s_login_openbao(
     role: str,
     *,
     bao_addr: str = DEFAULT_OPENBAO_ADDR,
     mount: str = DEFAULT_K8S_AUTH_MOUNT,
     jwt_token: str | None = None,
-    sa_token_path: Path | None = None,
+    sa_token_path: Path = DEFAULT_K8S_SA_TOKEN_PATH,
     timeout: float = 10.0,
-) -> tuple[str, int]:
+) -> str:
     """Authenticate to OpenBao using a Kubernetes service account JWT.
 
-    Returns ``(client_token, lease_duration_seconds)`` from ``auth``.
+    Args:
+        role: OpenBao Kubernetes auth role name.
+        bao_addr: Base URL of the OpenBao server.
+        mount: Kubernetes auth mount path in OpenBao.
+        jwt_token: Explicit JWT to submit instead of reading ``sa_token_path``.
+        sa_token_path: Path to the mounted Kubernetes service account token.
+        timeout: HTTP request timeout in seconds.
+
+    Returns:
+        OpenBao client token from ``auth.client_token``.
     """
-    token_path = sa_token_path if sa_token_path is not None else DEFAULT_K8S_SA_TOKEN_PATH
-    token = jwt_token.strip() if jwt_token is not None else _read_token_file(token_path, label="Kubernetes SA token")
+    token = jwt_token.strip() if jwt_token is not None else _read_token_file(sa_token_path, label="Kubernetes SA token")
     if not token:
         raise RuntimeError("Kubernetes service account JWT is empty")
 
@@ -164,42 +173,6 @@ def k8s_login_openbao_lease(
     client_token = auth.get("client_token") if isinstance(auth, dict) else None
     if not isinstance(client_token, str) or not client_token:
         raise RuntimeError(f"OpenBao Kubernetes login at {url} did not return auth.client_token")
-    raw_ttl = auth.get("lease_duration", 0) if isinstance(auth, dict) else 0
-    lease_duration = int(raw_ttl) if isinstance(raw_ttl, (int, float)) and raw_ttl > 0 else 0
-    return client_token, lease_duration
-
-
-def k8s_login_openbao(
-    role: str,
-    *,
-    bao_addr: str = DEFAULT_OPENBAO_ADDR,
-    mount: str = DEFAULT_K8S_AUTH_MOUNT,
-    jwt_token: str | None = None,
-    sa_token_path: Path | None = None,
-    timeout: float = 10.0,
-) -> str:
-    """Authenticate to OpenBao using a Kubernetes service account JWT.
-
-    Args:
-        role: OpenBao Kubernetes auth role name.
-        bao_addr: Base URL of the OpenBao server.
-        mount: Kubernetes auth mount path in OpenBao.
-        jwt_token: Explicit JWT to submit instead of reading ``sa_token_path``.
-        sa_token_path: Path to the mounted Kubernetes service account token
-            (defaults to ``DEFAULT_K8S_SA_TOKEN_PATH``).
-        timeout: HTTP request timeout in seconds.
-
-    Returns:
-        OpenBao client token from ``auth.client_token``.
-    """
-    client_token, _ = k8s_login_openbao_lease(
-        role,
-        bao_addr=bao_addr,
-        mount=mount,
-        jwt_token=jwt_token,
-        sa_token_path=sa_token_path,
-        timeout=timeout,
-    )
     return client_token
 
 
@@ -304,7 +277,6 @@ def _resolve_openbao_token(
     bao_token: str | None,
     k8s_role: str | None,
     k8s_mount: str,
-    sa_token_path: Path | None = None,
 ) -> str:
     if bao_token is not None and bao_token.strip():
         return bao_token.strip()
@@ -314,7 +286,7 @@ def _resolve_openbao_token(
             k8s_role,
             bao_addr=bao_addr,
             mount=k8s_mount,
-            sa_token_path=sa_token_path,
+            sa_token_path=DEFAULT_K8S_SA_TOKEN_PATH,
         )
 
     env_token = os.environ.get("BAO_TOKEN", "").strip()
@@ -346,7 +318,6 @@ def mint_cw_s3_via_openbao(
     bao_token: str | None = None,
     k8s_role: str | None = None,
     k8s_mount: str = DEFAULT_K8S_AUTH_MOUNT,
-    sa_token_path: Path | None = None,
     cw_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT,
     cw_org_id: str = DEFAULT_CW_ORG_ID,
     duration_seconds: int = DEFAULT_CW_TTL_SECONDS,
@@ -363,7 +334,6 @@ def mint_cw_s3_via_openbao(
         bao_token: Explicit OpenBao client token, if already available.
         k8s_role: OpenBao Kubernetes auth role for in-cluster login fallback.
         k8s_mount: Kubernetes auth mount path in OpenBao.
-        sa_token_path: Path to the Kubernetes service account JWT file.
         cw_endpoint: CoreWeave API base URL.
         cw_org_id: CoreWeave organization ID.
         duration_seconds: Requested credential lifetime in seconds.
@@ -376,7 +346,6 @@ def mint_cw_s3_via_openbao(
         bao_token=bao_token,
         k8s_role=k8s_role,
         k8s_mount=k8s_mount,
-        sa_token_path=sa_token_path,
     )
     oidc_token = fetch_openbao_oidc_token(oidc_role, bao_addr=bao_addr, bao_token=resolved_token)
     return exchange_oidc_for_cw_s3(
@@ -422,8 +391,7 @@ def write_aws_credentials_file(creds: TemporaryS3Credentials, path: Path, *, pro
     """
     cred_json_path = path.parent / AWS_CREDENTIAL_PROCESS_FILENAME
     _atomic_write_text(cred_json_path, json.dumps(creds.to_credential_process_dict()) + "\n")
-    credentials_ini = f"[{profile}]\ncredential_process = cat {shlex.quote(str(cred_json_path))}\n"
-    _atomic_write_text(path, credentials_ini)
+    _atomic_write_text(path, render_aws_credential_process_ini(cred_json_path, profile=profile))
     return cred_json_path
 
 

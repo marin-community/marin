@@ -1,11 +1,6 @@
-# Repeatable CoreWeave test cluster (`marin_US-WEST-04A`, namespace `iris-ci`).
-#
-# Runs a control-plane CPU node (`cw-usw04a-control-plane`) and an H100 node
-# (`iris-ci-h100-8x`), with live OpenBao OIDC JWT auth (`k8s-cw-us-west-04a`)
-# against https://openbao.oa.dev.
-#
-# End-to-end Hub+Spoke S3 credential refresh smoke:
-#   uv run python lib/iris/tests/e2e/cw_storage_creds_smoke.py --image <controller-image>
+# Persistent CoreWeave CI cluster. The CPU pool and the first H100 node stay
+# warm between runs; the H100 pool may autoscale to a second node for manual
+# multi-host canary runs.
 
 # This cluster's identity. Used for token minting and for authenticating to peers.
 name: cw-us-west-04a
@@ -63,19 +58,6 @@ auth:
     - file:/run/rigging/secrets/IRIS_SIGNING_KEY
     - gcp-secret://projects/748532799086/secrets/iris-cw-us-west-04a-signing-key/versions/1
   trusted_cidrs: [127.0.0.1/32, "::1/128"]
-  storage_credentials_broker:
-    openbao_addr: https://openbao.oa.dev
-    k8s_auth_mount: k8s-cw-us-west-04a
-    k8s_auth_role: iris-spoke-cw-us-west-04a
-    k8s_auth_audience: vault
-    cw_object_endpoint: https://api.coreweave.com
-    cw_org_id: "208261"
-    default_oidc_role: cw-task-user
-    user_oidc_roles:
-      belay: cw-task-belay
-      loom: cw-task-belay
-      iris-loom: cw-task-belay
-    ttl_seconds: 3600
   federation_peers:
     marin: |
       -----BEGIN PUBLIC KEY-----
@@ -105,7 +87,6 @@ storage:
 
 kubernetes_provider:
   namespace: iris-ci
-  sandbox_runtime_class: iris-ci-gvisor-cpu
   host_network: true
   cache_dir: /mnt/local/iris-cache
   cache_max_age:
@@ -127,15 +108,7 @@ controller:
   coreweave:
     port: 10000
     service_name: iris-ci-controller-svc
-    storage_credentials_ref:
-      - file:/run/rigging/secrets/IRIS_STORAGE_CREDENTIALS
-    node_selector:
-      marin.oa.dev/control-plane: "true"
-    tolerations:
-      - key: marin.oa.dev/control-plane
-        operator: Equal
-        value: "true"
-        effect: NoSchedule
+    scale_group: cpu-erapids
 
 defaults:
   autoscaler:

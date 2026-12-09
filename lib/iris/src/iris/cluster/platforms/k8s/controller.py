@@ -35,7 +35,6 @@ from rigging.secrets import (
 from rigging.timing import Deadline, Duration
 
 from iris.cluster.config import (
-    OPENBAO_SA_TOKEN_DIR,
     ControllerVmConfig,
     CoreweavePlatformConfig,
     IrisClusterConfig,
@@ -233,7 +232,6 @@ def _build_controller_deployment(
     state_mount_path: str = _DEFAULT_STATE_MOUNT_PATH,
     local_state_hostpath: bool = False,
     checkpoint_interval_seconds: float = 0,
-    openbao_sa_audience: str = "",
 ) -> dict:
     """Build the controller Deployment manifest as a dict.
 
@@ -313,11 +311,6 @@ def _build_controller_deployment(
                             *mounts,
                             {"name": "config", "mountPath": "/etc/iris", "readOnly": True},
                             {"name": "local-state", "mountPath": state_mount_path},
-                            *(
-                                [{"name": "openbao-sa-token", "mountPath": OPENBAO_SA_TOKEN_DIR, "readOnly": True}]
-                                if openbao_sa_audience
-                                else []
-                            ),
                         ],
                         "readinessProbe": {
                             "httpGet": {"path": "/health", "port": port},
@@ -348,26 +341,6 @@ def _build_controller_deployment(
                             "name": "local-state",
                             "persistentVolumeClaim": {"claimName": _CONTROLLER_STATE_PVC_NAME},
                         }
-                    ),
-                    *(
-                        [
-                            {
-                                "name": "openbao-sa-token",
-                                "projected": {
-                                    "sources": [
-                                        {
-                                            "serviceAccountToken": {
-                                                "audience": openbao_sa_audience,
-                                                "expirationSeconds": 600,
-                                                "path": "token",
-                                            }
-                                        }
-                                    ]
-                                },
-                            }
-                        ]
-                        if openbao_sa_audience
-                        else []
                     ),
                 ],
             },
@@ -604,7 +577,8 @@ def _storage_secret_files(key_id: str, key_secret: str) -> dict[str, str]:
             "AWS_SECRET_ACCESS_KEY": key_secret,
             store.key_id_env: key_id,
             store.key_secret_env: key_secret,
-        }
+        },
+        directory=Path(STORAGE_SECRETS_DIR),
     )
 
 
@@ -861,11 +835,6 @@ class K8sControllerProvider:
             state_mount_path=state_mount_path,
             local_state_hostpath=local_state_hostpath,
             checkpoint_interval_seconds=config.controller.checkpoint_interval_seconds,
-            openbao_sa_audience=(
-                config.auth.storage_credentials_broker.k8s_auth_audience
-                if config.auth is not None and config.auth.storage_credentials_broker is not None
-                else ""
-            ),
         )
         deploy_manifest = _build_controller_deployment(**deploy_kwargs, fresh=fresh)
         # Always stop the old controller before starting the new one. The

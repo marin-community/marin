@@ -108,9 +108,6 @@ from iris.cluster.controller.scheduling.scheduler import (
     worker_snapshot_from_row,
 )
 from iris.cluster.controller.service import ControllerServiceImpl
-from iris.cluster.controller.storage_creds import (
-    create_storage_credentials_broker,
-)
 from iris.cluster.controller.task_state_stats import TaskStateCollector
 from iris.cluster.controller.tasks import PendingKick
 from iris.cluster.controller.transition_reader import DbTransitionReader
@@ -219,13 +216,11 @@ def with_task_token(
     request: job_pb2.RunTaskRequest,
     job_id: JobName,
     auth: ControllerAuth | None,
-    *,
-    managed_storage_credentials: bool = False,
 ) -> job_pb2.RunTaskRequest:
-    """Return a copy of ``request`` carrying an attempt-bound task token.
+    """Return a copy of ``request`` carrying a task token for ``job_id``'s owner.
 
-    Only an enforcing controller mints a task token: under null auth every caller
-    is already admitted, and a token would only lower the task's role. A profile
+    Only an enforcing controller mints one: under null auth every caller is
+    already admitted, and a token would only lower the task's role. A profile
     that withholds the token (SANDBOX) gets ``request`` back unchanged.
     """
     if auth is None or not auth.provider or auth.jwt_manager is None:
@@ -234,9 +229,7 @@ def with_task_token(
         return request
     stamped = job_pb2.RunTaskRequest()
     stamped.CopyFrom(request)
-    stamped.task_token = auth.jwt_manager.create_task_token(job_id, attempt_uid=request.attempt_uid)
-    if managed_storage_credentials:
-        stamped.managed_storage_credentials = True
+    stamped.task_token = auth.jwt_manager.create_task_token(job_id)
     return stamped
 
 
@@ -483,7 +476,6 @@ class Controller:
             parent_id=config.budget_parent,
             peers=config.budget_peers,
         )
-        self._storage_creds = create_storage_credentials_broker(config.auth)
         self._federation = FederationManager(
             peers,
             threads=self._threads,
@@ -535,7 +527,6 @@ class Controller:
             auth=config.auth,
             user_budget_defaults=config.user_budget_defaults,
             budgets=self._budgets,
-            storage_creds_broker=self._storage_creds,
             capability_url_config=CapabilityUrlConfig(
                 cluster_name=config.cluster_id,
                 local_origin=config.dashboard_url,
@@ -1207,20 +1198,11 @@ class Controller:
 
     def _direct_reconcile_request(self) -> DirectReconcileRequest:
         drain = self._drain_dispatch_snapshot()
-        managed_storage = self._storage_creds is not None
         tasks_to_run = [
-            with_task_token(
-                request,
-                JobName.from_wire(request.task_id).require_task()[0],
-                self._config.auth,
-                managed_storage_credentials=managed_storage,
-            )
+            with_task_token(request, JobName.from_wire(request.task_id).require_task()[0], self._config.auth)
             for request in drain.tasks_to_run
         ]
-        return DirectReconcileRequest(
-            tasks_to_run=tasks_to_run,
-            running_tasks=drain.running_tasks,
-        )
+        return DirectReconcileRequest(tasks_to_run=tasks_to_run, running_tasks=drain.running_tasks)
 
     def _scheduling_inputs(self, snap: Tx, now: Timestamp) -> _SchedulingInputs:
         budget_context = self._budgets.context(snap)
@@ -1249,32 +1231,20 @@ class Controller:
             if row.task_state != job_pb2.TASK_STATE_ASSIGNED:
                 continue
             if row.job_id not in templates:
-                templates[row.job_id] = snap.caches[RunTemplatesProjection].get(snap, row.job_id)
+                template = snap.caches[RunTemplatesProjection].get(snap, row.job_id)
+                templates[row.job_id] = (
+                    with_task_token(template, row.job_id, self._config.auth) if template is not None else None
+                )
         worker_snapshot = reads.ControlSnapshot(
             worker_addresses=control.worker_addresses,
             reconcile_rows=control.reconcile_rows,
             timeout_rows=[],
             job_specs={job_id: spec for job_id, spec in templates.items() if spec is not None},
         )
-        plans = plans_from_snapshot(worker_snapshot)
-        managed_storage = self._storage_creds is not None
-        for plan in plans:
-            for desired in plan.request.desired:
-                if desired.WhichOneof("intent") != "run" or not desired.run.HasField("request"):
-                    continue
-                req = desired.run.request
-                job_id = JobName.from_wire(req.task_id).require_task()[0]
-                stamped = with_task_token(
-                    req,
-                    job_id,
-                    self._config.auth,
-                    managed_storage_credentials=managed_storage,
-                )
-                desired.run.request.CopyFrom(stamped)
         return WorkerFleetReconcileRequest(
             targets=[
                 WorkerReconcileTarget(plan=plan, address=worker_snapshot.worker_addresses[plan.worker_id])
-                for plan in plans
+                for plan in plans_from_snapshot(worker_snapshot)
             ]
         )
 

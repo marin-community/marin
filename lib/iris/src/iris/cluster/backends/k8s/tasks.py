@@ -25,8 +25,13 @@ from typing import NamedTuple
 from finelog.client.log_client import Table
 from google.protobuf import json_format
 from rigging.secrets import (
+    AWS_CREDENTIAL_PROCESS_FILENAME,
     AWS_CREDENTIALS_FILENAME,
+    COREWEAVE_SECRET_NAMES,
     SECRETS_DIR,
+    SECRETS_DIR_ENV,
+    secret_file_environment,
+    validate_secret_name,
 )
 from rigging.timing import Duration, Timestamp
 
@@ -136,7 +141,7 @@ from iris.cluster.runtime.profile import (
 )
 from iris.cluster.runtime.sandbox import TaskNetwork, task_isolation
 from iris.cluster.runtime.types import ACCELERATOR_SHM_FALLBACK_BYTES, MountKind, MountSpec
-from iris.cluster.secrets import build_task_secret_bundle
+from iris.cluster.secrets import AWS_STORAGE_CREDENTIALS_FILENAME, task_secret_files, task_secret_values
 from iris.cluster.stats.emitter import PeriodicEmitter
 from iris.cluster.stats.tables import (
     IrisProfile,
@@ -853,24 +858,6 @@ def _pdb_name(pod_name: str) -> str:
     return f"{pod_name}-pdb"
 
 
-def _output_uploader_storage_projection(
-    pod_name: str,
-    items: Sequence[tuple[str, str]],
-) -> tuple[dict | None, str | None]:
-    """Build the output-uploader Secret volume projection and AWS credentials path, if any."""
-    if not items:
-        return None, None
-    volume = {
-        "name": _JOB_STORAGE_VOLUME_NAME,
-        "secret": {
-            "secretName": _task_secret_name(pod_name),
-            "defaultMode": SECRET_FILE_MODE,
-            "items": [{"key": key, "path": path} for key, path in items],
-        },
-    }
-    return volume, str(Path(STORAGE_SECRETS_DIR) / AWS_CREDENTIALS_FILENAME)
-
-
 def _task_secret_name(pod_name: str) -> str:
     return f"{pod_name}-secrets"
 
@@ -1060,18 +1047,17 @@ def _build_pod_manifest(
         termination_grace=termination_grace,
     )
     cluster_env = config.task_env if isolation.include_cluster_env else {}
+    job_secrets = task_secret_values(run_req.environment)
     job_env = dict(run_req.environment.env_vars)
     combined = {**cluster_env, **job_env, **iris_env}
     # Location comes from the dispatch backend, never from inherited or user env.
     combined.pop(IRIS_WORKER_REGION_ENV, None)
     if worker_region is not None:
         combined[IRIS_WORKER_REGION_ENV] = worker_region
-    secret_bundle = build_task_secret_bundle(
-        run_req,
-        controller_address=config.controller_address,
-        storage_directory=Path(STORAGE_SECRETS_DIR),
-    )
-    secret_bundle.apply_env(combined)
+    if job_secrets:
+        combined[SECRETS_DIR_ENV] = str(SECRETS_DIR)
+        for name, value in secret_file_environment(job_secrets).items():
+            combined.setdefault(name, value)
     # Parse resources first so device info is known before building volumes.
     resources: dict = {}
     gpu_count = 0
@@ -1159,9 +1145,11 @@ def _build_pod_manifest(
         # message with the container's own tail log output instead.
         "terminationMessagePolicy": "FallbackToLogsOnError",
     }
-    if secret_bundle.files or _needs_task_policy(run_req, network):
+    if job_secrets or _needs_task_policy(run_req, network):
         # The required volume also holds task startup until the pod's egress
         # policy exists: the provider writes the Secret after the policy.
+        for name in job_secrets:
+            validate_secret_name(name)
         volumes.append(
             {
                 "name": _JOB_SECRET_VOLUME_NAME,
@@ -1297,12 +1285,23 @@ def _build_pod_manifest(
     containers = [container]
     if config.task_outputs is not None and sidecars:
         volumes.append({"name": OUTPUT_CONTROL_VOLUME_NAME, "emptyDir": {}})
-        storage_volume, storage_file = _output_uploader_storage_projection(
-            pod_name,
-            secret_bundle.storage_projection_items,
-        )
-        if storage_volume is not None:
-            volumes.append(storage_volume)
+        storage_file = None
+        if all(job_secrets.get(name) for name in COREWEAVE_SECRET_NAMES):
+            # The uploader receives only the submitter's storage credentials.
+            volumes.append(
+                {
+                    "name": _JOB_STORAGE_VOLUME_NAME,
+                    "secret": {
+                        "secretName": _task_secret_name(pod_name),
+                        "defaultMode": SECRET_FILE_MODE,
+                        "items": [
+                            {"key": AWS_STORAGE_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME},
+                            {"key": AWS_CREDENTIAL_PROCESS_FILENAME, "path": AWS_CREDENTIAL_PROCESS_FILENAME},
+                        ],
+                    },
+                }
+            )
+            storage_file = str(Path(STORAGE_SECRETS_DIR) / AWS_CREDENTIALS_FILENAME)
         containers.append(
             _build_output_uploader(
                 iris_env["IRIS_TASK_ID"],
@@ -1320,7 +1319,7 @@ def _build_pod_manifest(
         "containers": containers,
         "initContainers": init_containers,
         "volumes": volumes,
-        **({"securityContext": {"fsGroup": SECRET_GROUP}} if secret_bundle.files else {}),
+        **({"securityContext": {"fsGroup": SECRET_GROUP}} if job_secrets else {}),
     }
 
     # The RuntimeClass isolates the pod; the container keeps the DEFAULT
@@ -3104,13 +3103,9 @@ class K8sTaskProvider:
             logger.info("Applied PDB %s for coordinator task %s", pdb["metadata"]["name"], task_id)
 
         self.kubectl.apply_json(manifest)
-        secret_data = build_task_secret_bundle(
-            run_req,
-            controller_address=self.pods.controller_address,
-            storage_directory=Path(STORAGE_SECRETS_DIR),
-        ).files
-        if secret_data or task_policy is not None:
-            self._apply_pod_owned_resources(pod_name, task_policy, secret_data)
+        job_secrets = task_secret_values(run_req.environment)
+        if job_secrets or task_policy is not None:
+            self._apply_pod_owned_resources(pod_name, task_policy, job_secrets)
         logger.info(
             "Applied pod %s for task %s attempt %d",
             manifest["metadata"]["name"],
@@ -3118,7 +3113,7 @@ class K8sTaskProvider:
             run_req.attempt_id,
         )
 
-    def _apply_pod_owned_resources(self, pod_name: str, task_policy: dict | None, secret_data: dict[str, str]) -> None:
+    def _apply_pod_owned_resources(self, pod_name: str, task_policy: dict | None, job_secrets: dict[str, str]) -> None:
         """Apply the Pod's egress policy, if any, and then its Secret, both owned by the Pod.
 
         Kubernetes deletes them with the Pod however it is removed. The Pod's
@@ -3143,7 +3138,12 @@ class K8sTaskProvider:
                     "ownerReferences": owner,
                 },
                 "type": "Opaque",
-                "data": {name: base64.b64encode(value.encode()).decode() for name, value in secret_data.items()},
+                "data": {
+                    name: base64.b64encode(value.encode()).decode()
+                    for name, value in task_secret_files(
+                        job_secrets, storage_directory=Path(STORAGE_SECRETS_DIR)
+                    ).items()
+                },
             }
         )
 

@@ -44,7 +44,11 @@ from iris.cluster.controller.projections.attempt_counts import AttemptCountsProj
 from iris.cluster.controller.reads import TaskJobSummary
 from iris.cluster.controller.reconcile.policy import MAX_ACTIVE_TASKS_PER_USER
 from iris.cluster.controller.schema import jobs_table, tasks_table
-from iris.cluster.controller.storage_creds import BrokerStorageCredentials, strip_storage_credentials
+from iris.cluster.controller.storage_creds import (
+    StorageCredsDependencies,
+    broker_configured,
+    mint_storage_credentials_for_user,
+)
 from iris.cluster.egress import MAX_EGRESS_RULES, format_egress_rule, parse_egress_rules, validate_egress_rules
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.router import RoutingRequest, SubmitDisposition, SubmitPlan
@@ -118,7 +122,7 @@ class JobDependencies:
     bundles: BundleStore
     auth: ControllerAuth
     budgets: FederationBudgets
-    storage_creds: BrokerStorageCredentials | None = None
+    storage_creds: StorageCredsDependencies | None = None
 
 
 class JobStatusRow(Protocol):
@@ -1002,11 +1006,6 @@ def _insert_local_job(
             priority_band=priority_band,
             submitting_user=launch.submitting_user,
         )
-    if dependencies.storage_creds is not None and request.container_profile != job_pb2.CONTAINER_PROFILE_SANDBOX:
-        dependencies.storage_creds.credentials_for_job(
-            launch.job_id.root_job.to_wire(),
-            user_id=launch.submitting_user or launch.job_id.user,
-        )
     dependencies.runtime.wake()
 
     with dependencies.db.read_snapshot() as snapshot:
@@ -1019,32 +1018,34 @@ def _provision_storage_credentials(
     dependencies: JobDependencies,
     request: controller_pb2.Controller.LaunchJobRequest,
     launch: LaunchIdentity,
-    *,
-    disposition: SubmitDisposition,
 ) -> controller_pb2.Controller.LaunchJobRequest:
-    """Strip caller CoreWeave keys when a broker is configured.
+    """Strip user-supplied static CoreWeave keys and auto-mint short-lived WIF keys.
 
-    Local jobs pull per-job rotating leases via ``credential_process``.
-    Federated jobs queued for handoff retain submission-time static injection
-    until hub-to-spoke credential refresh is wired in a follow-up.
+    Static ``CW_KEY_ID`` / ``CW_KEY_SECRET`` values submitted by callers are
+    always stripped when the storage credential broker is configured; non-sandbox
+    jobs receive freshly minted temporary CoreWeave S3 credentials for the
+    submitting user via OpenBao OIDC -> CoreWeave WIF.
     """
-    broker = dependencies.storage_creds
-    if broker is None:
+    if not broker_configured(dependencies.storage_creds):
         return request
+    assert dependencies.storage_creds is not None
 
     updated = controller_pb2.Controller.LaunchJobRequest()
     updated.CopyFrom(request)
-    strip_storage_credentials(updated.environment)
+    for name in COREWEAVE_SECRET_NAMES:
+        updated.environment.secrets.pop(name, None)
+        updated.environment.env_vars.pop(name, None)
 
     if updated.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
         return updated
 
-    if disposition == SubmitDisposition.QUEUE:
-        creds = broker.credentials_for_user(launch.submitting_user or launch.job_id.user)
-        key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
-        updated.environment.secrets[key_id_name] = creds.access_key_id
-        updated.environment.secrets[key_secret_name] = creds.secret_access_key
-
+    creds = mint_storage_credentials_for_user(
+        dependencies.storage_creds,
+        user_id=launch.submitting_user,
+    )
+    key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
+    updated.environment.secrets[key_id_name] = creds.access_key_id
+    updated.environment.secrets[key_secret_name] = creds.secret_access_key
     return updated
 
 
@@ -1065,6 +1066,7 @@ def launch_job(
     _validate_launch_capacity(dependencies, request, launch)
 
     request = _inject_resource_constraints(request)
+    request = _provision_storage_credentials(dependencies, request, launch)
     plan = _plan_launch(dependencies, request, launch)
     if plan.disposition == SubmitDisposition.LOCAL:
         _resolve_egress(dependencies, request, launch)
@@ -1078,8 +1080,6 @@ def launch_job(
     if existing is not None:
         return existing
 
-    request = _provision_storage_credentials(dependencies, request, launch, disposition=plan.disposition)
-
     try:
         request = _store_launch_payload(dependencies, request)
     except BundleUploadError as exc:
@@ -1092,12 +1092,7 @@ def launch_job(
             plan.pinned_peer_id,
             launch.submitting_user,
         )
-    return _insert_local_job(
-        dependencies,
-        request,
-        launch,
-        band,
-    )
+    return _insert_local_job(dependencies, request, launch, band)
 
 
 def get_job_status(

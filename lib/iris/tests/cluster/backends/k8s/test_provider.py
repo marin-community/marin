@@ -5,7 +5,6 @@
 
 import base64
 import json
-import shlex
 from configparser import ConfigParser
 from datetime import UTC, datetime, timedelta
 
@@ -34,15 +33,12 @@ from iris.cluster.backends.k8s.tasks import (
     _ProfileTarget,
     _sanitize_label_value,
     _task_hash,
-    _task_secret_name,
 )
 from iris.cluster.config import TaskOutputPolicy
 from iris.cluster.controller.backend import ProviderError, TaskTarget
 from iris.cluster.controller.task_state import RunningTaskEntry
-from iris.cluster.credential_process import CREDENTIAL_PROCESS_SCRIPT_FILENAME, TASK_TOKEN_FILENAME
 from iris.cluster.platforms.k8s.coreweave_topology import RACK_SIZE
 from iris.cluster.platforms.k8s.types import ExecResult, K8sResource, KubectlError
-from iris.cluster.secrets import AWS_STORAGE_CREDENTIALS_FILENAME
 from iris.cluster.stats.tables import ProfileTrigger
 from iris.cluster.types import JobName
 from iris.rpc import job_pb2, worker_pb2
@@ -57,7 +53,6 @@ from iris.testing.k8s import (
     populate_node,
     populate_pod,
 )
-from rigging.secrets import AWS_CREDENTIALS_FILENAME
 from rigging.timing import Duration
 
 # ---------------------------------------------------------------------------
@@ -141,12 +136,28 @@ def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile
             uploader = next(c for c in pod["spec"]["containers"] if c["name"] == "output-uploader")
             mount = next(m for m in uploader["volumeMounts"] if m["name"] == "job-storage-secrets")
             projection = next(v["secret"] for v in pod["spec"]["volumes"] if v["name"] == mount["name"])
-            assert projection["items"] == [{"key": ".aws-credentials", "path": ".aws-credentials"}]
+            assert projection["items"] == [
+                {"key": ".aws-storage-credentials", "path": ".aws-credentials"},
+                {"key": ".aws-credential-process.json", "path": ".aws-credential-process.json"},
+            ]
             assert projection["secretName"] == secret_name
             credentials = ConfigParser(interpolation=None)
             credentials.read_string(base64.b64decode(secret["data"][".aws-credentials"]).decode())
-            assert credentials["default"]["aws_access_key_id"] == "personal-key"
-            assert credentials["default"]["aws_secret_access_key"] == "personal-secret"
+            assert (
+                credentials["default"]["credential_process"] == "cat /run/rigging/secrets/.aws-credential-process.json"
+            )
+            storage_credentials = ConfigParser(interpolation=None)
+            storage_credentials.read_string(base64.b64decode(secret["data"][".aws-storage-credentials"]).decode())
+            assert (
+                storage_credentials["default"]["credential_process"]
+                == "cat /run/rigging/storage-secrets/.aws-credential-process.json"
+            )
+            payload = json.loads(base64.b64decode(secret["data"][".aws-credential-process.json"]).decode())
+            assert payload == {
+                "Version": 1,
+                "AccessKeyId": "personal-key",
+                "SecretAccessKey": "personal-secret",
+            }
             assert "personal-secret" not in json.dumps(pod)
         assert not any(
             mount["name"] == "job-secrets"
@@ -1963,78 +1974,3 @@ def test_gc_skips_gang_with_active_sibling(provider, k8s):
 
     assert k8s.get_json(K8sResource.PODS, "early-failed-gang-pod") is None
     assert k8s.get_json(K8sResource.WORKLOADS, group) is None
-
-
-def test_k8s_provider_mounts_managed_credential_process_for_non_sandbox_pods(k8s):
-    """Managed storage credentials mount the stdlib credential_process helper and
-    attempt-bound token into task and output-uploader containers, with no static
-    CoreWeave keys in the Secret and nothing mounted for sandbox pods."""
-    provider = K8sTaskProvider(
-        descriptor=k8s_backend_descriptor(),
-        kubectl=k8s,
-        pods=pod_config(
-            controller_address="http://iris-controller-svc.iris.svc.cluster.local:10000",
-            logship_image="iris-controller",
-            task_outputs=TaskOutputPolicy(),
-        ),
-        cluster_scan_interval=0.0,
-    )
-
-    normal_req = make_run_req("/alice/train/0", attempt_uid="aaaa1111")
-    normal_req.task_token = "task-jwt-aaaa1111"
-    normal_req.managed_storage_credentials = True
-    normal_req.environment.secrets["HF_TOKEN"] = "hf-keep-me"
-
-    sandbox_req = make_run_req("/alice/sandbox/0", attempt_uid="bbbb2222")
-    sandbox_req.container_profile = job_pb2.CONTAINER_PROFILE_SANDBOX
-    sandbox_req.task_token = "should-be-ignored"
-    sandbox_req.managed_storage_credentials = True
-    sandbox_req.environment.secrets["SANDBOX_KEY"] = "sb-only"
-
-    provider.sync(make_batch(tasks_to_run=[normal_req, sandbox_req]))
-
-    normal_pod_name = _pod_name(JobName.from_wire("/alice/train/0"), 0, "aaaa1111")
-    sandbox_pod_name = _pod_name(JobName.from_wire("/alice/sandbox/0"), 0, "bbbb2222")
-    normal_pod = k8s.get_json(K8sResource.PODS, normal_pod_name)
-    sandbox_pod = k8s.get_json(K8sResource.PODS, sandbox_pod_name)
-    assert normal_pod is not None and sandbox_pod is not None
-
-    task_container = normal_pod["spec"]["containers"][0]
-    task_env = {entry["name"]: entry["value"] for entry in task_container["env"] if "value" in entry}
-    assert task_env["AWS_SHARED_CREDENTIALS_FILE"] == f"/run/rigging/secrets/{AWS_CREDENTIALS_FILENAME}"
-
-    storage_vol = next(v for v in normal_pod["spec"]["volumes"] if v["name"] == "job-storage-secrets")
-    assert storage_vol["secret"]["items"] == [
-        {"key": AWS_STORAGE_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME},
-        {"key": CREDENTIAL_PROCESS_SCRIPT_FILENAME, "path": CREDENTIAL_PROCESS_SCRIPT_FILENAME},
-        {"key": TASK_TOKEN_FILENAME, "path": TASK_TOKEN_FILENAME},
-    ]
-
-    normal_secret = k8s.get_json(K8sResource.SECRETS, _task_secret_name(normal_pod_name))
-    assert normal_secret is not None
-    decoded = {k: base64.b64decode(v).decode() for k, v in normal_secret["data"].items()}
-    assert decoded["HF_TOKEN"] == "hf-keep-me"
-    assert decoded[TASK_TOKEN_FILENAME] == "task-jwt-aaaa1111"
-    assert "CW_KEY_ID" not in decoded
-    assert "CW_KEY_SECRET" not in decoded
-    compile(decoded[CREDENTIAL_PROCESS_SCRIPT_FILENAME], CREDENTIAL_PROCESS_SCRIPT_FILENAME, "exec")
-
-    task_ini = ConfigParser(interpolation=None)
-    task_ini.read_string(decoded[AWS_CREDENTIALS_FILENAME])
-    task_cmd = shlex.split(task_ini["default"]["credential_process"])
-    assert task_cmd[:2] == ["python3", f"/run/rigging/secrets/{CREDENTIAL_PROCESS_SCRIPT_FILENAME}"]
-    assert task_cmd[task_cmd.index("--controller") + 1] == "http://iris-controller-svc.iris.svc.cluster.local:10000"
-    assert task_cmd[task_cmd.index("--token-file") + 1] == f"/run/rigging/secrets/{TASK_TOKEN_FILENAME}"
-    assert task_cmd[task_cmd.index("--attempt-uid") + 1] == "aaaa1111"
-
-    uploader_ini = ConfigParser(interpolation=None)
-    uploader_ini.read_string(decoded[AWS_STORAGE_CREDENTIALS_FILENAME])
-    uploader_cmd = shlex.split(uploader_ini["default"]["credential_process"])
-    assert uploader_cmd[:2] == [".venv/bin/python", f"/run/rigging/storage-secrets/{CREDENTIAL_PROCESS_SCRIPT_FILENAME}"]
-    assert uploader_cmd[uploader_cmd.index("--token-file") + 1] == f"/run/rigging/storage-secrets/{TASK_TOKEN_FILENAME}"
-    assert uploader_cmd[uploader_cmd.index("--attempt-uid") + 1] == "aaaa1111"
-
-    sandbox_secret = k8s.get_json(K8sResource.SECRETS, _task_secret_name(sandbox_pod_name))
-    assert sandbox_secret is not None
-    sandbox_decoded = {k: base64.b64decode(v).decode() for k, v in sandbox_secret["data"].items()}
-    assert sandbox_decoded == {"SANDBOX_KEY": "sb-only"}

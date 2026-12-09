@@ -112,17 +112,15 @@ credential explicitly. Supplying a value in `env_vars` keeps it in the process
 environment even if its name looks sensitive.
 The named AWS credentials are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 the optional `AWS_SESSION_TOKEN`.
-On CoreWeave controllers configured with a storage credentials broker, Iris
-strips caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET` and provisions per-job
-temporary WIF credentials via OpenBao OIDC for non-sandbox jobs (distinct root
-jobs never share S3 keys; child jobs stay within their root job's trust
-boundary). Local tasks pull rotated credentials automatically through
-`AWS_SHARED_CREDENTIALS_FILE` (`credential_process`) so long-lived boto3,
-s3fs/aiobotocore, TensorStore, vLLM, and the output uploader refresh before
-expiry, and refreshes stop once an attempt finishes, is cancelled, or is
-superseded. The output uploader mounts only the storage credential helper and
-attempt token (or static AWS credentials file), never unrelated application
-secrets or the operator's storage Secret.
+On CoreWeave, `iris-hub` strips any caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET`
+and automatically mints short-lived temporary WIF credentials via OpenBao OIDC
+for non-sandbox jobs. Rigging prepares a native AWS `credential_process` profile
+(`.aws-credentials` reading `.aws-credential-process.json`) alongside the named
+files; Iris sets `AWS_SHARED_CREDENTIALS_FILE` so boto3, `s3fs`, TensorStore,
+and other native clients all authenticate through `credential_process`. The
+output uploader receives only that storage profile and payload, through a
+separate projection of the attempt Secret. Tasks never mount the operator's
+storage Secret.
 
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;

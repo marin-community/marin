@@ -66,17 +66,19 @@ def config(tmp_path, monkeypatch):
 
 def test_native_storage_file_authenticates_bucket_routing_and_boto(config, tmp_path, monkeypatch):
     values = {"CW_KEY_ID": "storage-id", "CW_KEY_SECRET": "storage-secret"}
-    for name, value in secret_file_contents(values).items():
+    for name, value in secret_file_contents(values, directory=tmp_path).items():
         (tmp_path / name).write_text(value)
     for name, value in secret_file_environment(values, directory=tmp_path).items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("AWS_PROFILE", "default")
-    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "application-secrets"))
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
     for name in ("CW_KEY_ID", "CW_KEY_SECRET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
         monkeypatch.delenv(name, raising=False)
+    s3fs.S3FileSystem.clear_instance_cache()
     filesystem, _ = filesystem_for("s3://marin-cw/data")
     native = botocore.session.get_session().get_credentials().get_frozen_credentials()
-    assert (filesystem.key, filesystem.secret) == ("storage-id", "storage-secret")
+    assert (filesystem.key, filesystem.secret) == (None, None)
+    assert s3_credentials(StoreType.COREWEAVE) == ("storage-id", "storage-secret")
     assert (native.access_key, native.secret_key) == ("storage-id", "storage-secret")
 
 

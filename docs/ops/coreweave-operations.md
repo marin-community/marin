@@ -12,7 +12,7 @@ Operators need:
    - `marin-gpu_US-EAST-02A` (`cw-us-east-02a` — hosts control plane + spoke)
    - `marin-rn02a_RNO2A` (`cw-rno2a` spoke)
    - `marin-us-east-08a_US-EAST-08A` (`cw-us-east-08a` spoke)
-   - `marin_US-WEST-04A` (`cw-us-west-04a` repeatable test cluster, namespace `iris-ci`; `iris-ci` retired as a standing CI spoke)
+   - `marin_US-WEST-04A` (`cw-us-west-04a` CI spoke, namespace `iris-ci`)
 2. **Cloudflare Access CLI** (`brew install cloudflared`) and an `@openathena.ai` account listed in `openbaoOperatorEmails` in `infra/control-plane/Pulumi.cw-us-east-02a.yaml` (plus the live Cloudflare Access policy for `openbao.oa.dev`).
 3. **OpenBao CLI** (`brew install openbao`) and **Pulumi CLI** (`brew install pulumi`).
 
@@ -172,19 +172,6 @@ unset CW_KEY_ID CW_KEY_SECRET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOI
 uv run iris --cluster=marin job run --cpu 1 --memory 2GB -- \
   python3 -c 'import os; print("ROLLOUT_OK", os.environ.get("IRIS_TASK_ID"))'
 ```
-
-### Repeatable CoreWeave test cluster (`cw-us-west-04a`)
-
-`marin_US-WEST-04A` (namespace `iris-ci`, config `lib/iris/config/cw-us-west-04a.yaml`) is reserved for repeatable CoreWeave end-to-end tests instead of a standing CI spoke. It hosts a control-plane node (`marin.oa.dev/control-plane=true`), a GPU worker node (`iris-ci-h100-8x`), Kueue `ClusterQueue/iris-cq`, `RuntimeClass/iris-ci-gvisor-cpu`, and live OpenBao Kubernetes auth (`k8s-cw-us-west-04a` / `iris-spoke-cw-us-west-04a`, projected token audience `vault`).
-
-To verify per-job CoreWeave S3 credential brokering, rotation, isolation, sandbox stripping, and post-completion revocation end to end from any checkout without pushing a Docker image:
-
-```bash
-uv run python lib/iris/tests/e2e/cw_storage_creds_smoke.py \
-  --ttl-seconds 120 --duration-seconds 140 --poll-interval 15
-```
-
-Pass `--image ghcr.io/marin-community/iris-controller:<tag>` to test a pre-built image instead of the checkout ConfigMap overlay, or `--no-teardown` to keep the ephemeral `iris-controller` Deployment running for inspection. By default the runner tears down its Deployment, ConfigMaps, Secrets, and test pods on exit.
 
 ## 4. Finelog and Grafana Operations
 

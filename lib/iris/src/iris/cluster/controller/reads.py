@@ -2170,64 +2170,6 @@ def active_federated_job_count(tx: Tx, peer_id: str) -> int:
     return int(count or 0)
 
 
-@dataclass(frozen=True, slots=True)
-class TaskStorageCredentialContext:
-    """Live DB authorization view for a task requesting storage credentials."""
-
-    job_id: JobName
-    root_job_id: str
-    user_id: str
-    submitting_user: str
-    state: int
-    container_profile: int
-    attempt_active: bool
-
-
-def task_storage_credential_context(
-    tx: Tx,
-    job_id: JobName,
-    *,
-    attempt_uid: str | None = None,
-) -> TaskStorageCredentialContext | None:
-    """Resolve live job and optional attempt authorization state for ``MintStorageCredentials``."""
-    row = tx.execute(
-        select(
-            jobs_table.c.job_id,
-            jobs_table.c.root_job_id,
-            jobs_table.c.user_id,
-            jobs_table.c.submitting_user,
-            jobs_table.c.state,
-            job_config_table.c.container_profile,
-        )
-        .select_from(jobs_table.join(job_config_table, job_config_table.c.job_id == jobs_table.c.job_id))
-        .where(jobs_table.c.job_id == bindparam("job_id")),
-        {"job_id": job_id},
-    ).first()
-    if row is None:
-        return None
-    attempt_active = True
-    if attempt_uid:
-        attempt_row = tx.execute(
-            select(task_attempts_table.c.state)
-            .select_from(task_attempts_table.join(tasks_table, tasks_table.c.task_id == task_attempts_table.c.task_id))
-            .where(
-                tasks_table.c.job_id == bindparam("job_id"),
-                task_attempts_table.c.attempt_uid == bindparam("attempt_uid"),
-            ),
-            {"job_id": job_id, "attempt_uid": attempt_uid},
-        ).first()
-        attempt_active = attempt_row is not None and int(attempt_row.state) in NON_TERMINAL_TASK_STATES
-    return TaskStorageCredentialContext(
-        job_id=row.job_id,
-        root_job_id=str(row.root_job_id),
-        user_id=str(row.user_id),
-        submitting_user=str(row.submitting_user),
-        state=int(row.state),
-        container_profile=int(row.container_profile),
-        attempt_active=attempt_active,
-    )
-
-
 def read_sync_cursor(tx: Tx, peer_id: str) -> str:
     """The persisted delta-sync cursor for ``peer_id`` ("" on first contact)."""
     row = tx.execute(

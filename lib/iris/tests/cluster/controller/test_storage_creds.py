@@ -1,21 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for per-job CoreWeave S3 credential brokering, rotation, attempt-gated pull, and credential_process."""
+"""Tests for MintStorageCredentials RPC, broker config, and `iris auth cw-s3-creds`."""
 
 import asyncio
-import http.server
 import json
-import threading
-from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
 
 import httpx
 import jwt as pyjwt
 import pytest
-import uvicorn
 import yaml
 from click.testing import CliRunner
 from connectrpc.code import Code
@@ -24,57 +19,31 @@ from google.protobuf import json_format
 from iris.cli import auth as auth_cli
 from iris.cli.main import iris as iris_cli
 from iris.cluster.bundle import BundleStore
-from iris.cluster.config import (
-    OPENBAO_SA_TOKEN_DIR,
-    OPENBAO_SA_TOKEN_PATH,
-    AuthConfig,
-    StorageCredentialsBrokerConfig,
-    load_config,
-)
-from iris.cluster.controller import jobs as controller_jobs
-from iris.cluster.controller import reads, writes
-from iris.cluster.controller import storage_creds as storage_creds_mod
+from iris.cluster.config import AuthConfig, StorageCredentialsBrokerConfig, load_config
+from iris.cluster.controller import reads
 from iris.cluster.controller.auth import (
     ADMIN_ROLE,
     DEFAULT_USER_ROLE,
     ENDPOINT_TOKEN_ROLE,
     FINELOG_AUDIENCE,
     TASK_ROLE,
-    VERIFIED_IDENTITY_HEADER,
     WORKER_ROLE,
-    NativeProxyAuthConfig,
-    NativeProxyAuthMode,
-    NativeProxyIdentityAuthenticator,
     create_controller_auth,
     finelog_token_provider,
     mint_worker_token,
-    native_proxy_auth_policy,
     request_auth_policy,
 )
 from iris.cluster.controller.codec import reconstruct_launch_job_request
-from iris.cluster.controller.controller import with_task_token
 from iris.cluster.controller.dashboard import ControllerDashboard
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
-from iris.cluster.controller.native_proxy import NativeProxy
-from iris.cluster.controller.schema import jobs_table, task_attempts_table
 from iris.cluster.controller.service import ControllerServiceImpl
-from iris.cluster.controller.storage_creds import (
-    BrokerStorageCredentials,
-    create_storage_credentials_broker,
-)
-from iris.cluster.credential_process import fetch_storage_credentials
-from iris.cluster.federation.router import SubmitDisposition
-from iris.cluster.platforms.k8s.controller import _build_controller_deployment
 from iris.cluster.types import JobName
-from iris.managed_thread import get_thread_container
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.auth import DASHBOARD_ROLE, FEDERATION_PEER_ROLE
 from rigging.credentials import ClientCredentials
-from rigging.cw_oidc import DEFAULT_K8S_SA_TOKEN_PATH, TemporaryS3Credentials
-from rigging.server_auth import AuthDecision, AuthRequest, VerifiedIdentity, identity_scope
-from rigging.timing import Duration, ExponentialBackoff, Timestamp
+from rigging.cw_oidc import TemporaryS3Credentials
+from rigging.server_auth import VerifiedIdentity, identity_scope
 from rigging.token_authority import generate_ed25519_keypair
-from sqlalchemy import update
 
 
 @dataclass
@@ -86,16 +55,14 @@ class _MintCall:
     cw_endpoint: str
     cw_org_id: str
     duration_seconds: int
-    sa_token_path: Path = DEFAULT_K8S_SA_TOKEN_PATH
 
 
 class _RecordingMinter:
-    """Fake storage-credential minter returning distinct keys per call."""
+    """Fake storage-credential minter at the external OpenBao/CoreWeave boundary."""
 
     def __init__(self, *, session_token: str | None = "cw-sess-tok") -> None:
         self.calls: list[_MintCall] = []
         self._session_token = session_token
-        self._seq = 0
 
     def __call__(
         self,
@@ -105,13 +72,11 @@ class _RecordingMinter:
         bao_token: str | None = None,
         k8s_role: str | None = None,
         k8s_mount: str = "kubernetes",
-        sa_token_path: Path | None = None,
         cw_endpoint: str = "https://api.coreweave.com",
         cw_org_id: str = "208261",
         duration_seconds: int = 3600,
     ) -> TemporaryS3Credentials:
         del bao_token
-        self._seq += 1
         self.calls.append(
             _MintCall(
                 oidc_role=oidc_role,
@@ -121,13 +86,12 @@ class _RecordingMinter:
                 cw_endpoint=cw_endpoint,
                 cw_org_id=cw_org_id,
                 duration_seconds=duration_seconds,
-                sa_token_path=sa_token_path if sa_token_path is not None else DEFAULT_K8S_SA_TOKEN_PATH,
             )
         )
         return TemporaryS3Credentials(
-            access_key_id=f"AKIA-{oidc_role}-{self._seq}",
-            secret_access_key=f"secret-{oidc_role}-{duration_seconds}-{self._seq}",
-            expiration="2099-12-07T22:00:00Z",
+            access_key_id=f"AKIA-{oidc_role}",
+            secret_access_key=f"secret-{oidc_role}-{duration_seconds}",
+            expiration="2026-12-07T22:00:00Z",
             session_token=self._session_token,
         )
 
@@ -164,11 +128,6 @@ def _make_service(
         cluster_name="cw-hub",
         signing_key_pem=generate_ed25519_keypair().private_pem,
     )
-    storage_broker = (
-        create_storage_credentials_broker(auth, minter=minter)
-        if minter is not None
-        else create_storage_credentials_broker(auth)
-    )
     service = ControllerServiceImpl(
         controller=mock_controller,
         bundle_store=BundleStore(storage_dir=str(tmp_path / "bundles")),
@@ -176,49 +135,9 @@ def _make_service(
         db=state._db,
         auth=auth,
         endpoint_service=EndpointServiceImpl(db=state._db),
-        storage_creds_broker=storage_broker,
+        storage_credential_minter=minter,
     )
     return service, auth
-
-
-def _launch_simple_job(
-    service: ControllerServiceImpl,
-    name: str,
-    *,
-    user_id: str,
-    role: str = DEFAULT_USER_ROLE,
-    job_id_claim: str | None = None,
-    container_profile: int = job_pb2.CONTAINER_PROFILE_UNSPECIFIED,
-    secrets: dict[str, str] | None = None,
-    env_vars: dict[str, str] | None = None,
-) -> JobName:
-    req = controller_pb2.Controller.LaunchJobRequest(
-        name=name,
-        container_profile=container_profile,
-        entrypoint=job_pb2.RuntimeEntrypoint(
-            run_command=job_pb2.CommandEntrypoint(argv=["python", "-c", "print('ok')"]),
-        ),
-        resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
-        environment=job_pb2.EnvironmentConfig(secrets=secrets or {}, env_vars=env_vars or {}),
-        replicas=1,
-    )
-    with identity_scope(VerifiedIdentity(user_id=user_id, role=role, job_id=job_id_claim)):
-        resp = service.launch_job(req, None)
-    return JobName.from_wire(resp.job_id)
-
-
-def _create_running_attempt(state, job_id: JobName, *, attempt_id: int = 0) -> str:
-    task_id = job_id.task(0)
-    with state._db.transaction() as cur:
-        uid = writes.insert_attempt(
-            cur,
-            task_id=task_id,
-            attempt_id=attempt_id,
-            worker_id=None,
-            state=int(job_pb2.TASK_STATE_RUNNING),
-            created_at_ms=Timestamp.now().epoch_ms(),
-        )
-    return str(uid)
 
 
 def _post_connect_json(
@@ -280,8 +199,8 @@ def test_storage_credentials_broker_config_loads_from_yaml(tmp_path: Path) -> No
     assert controller_auth.storage_credentials_broker == broker
 
 
-@pytest.mark.parametrize("role", [ADMIN_ROLE, DEFAULT_USER_ROLE])
-def test_mint_storage_credentials_uses_default_role_for_user_and_admin_callers(
+@pytest.mark.parametrize("role", [ADMIN_ROLE, DEFAULT_USER_ROLE, TASK_ROLE])
+def test_mint_storage_credentials_uses_default_role_for_permitted_callers(
     state,
     mock_controller,
     log_client,
@@ -294,9 +213,9 @@ def test_mint_storage_credentials_uses_default_role_for_user_and_admin_callers(
     with identity_scope(VerifiedIdentity(user_id="alice@openathena.ai", role=role)):
         resp = service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
 
-    assert resp.access_key_id == "AKIA-cw-task-user-1"
-    assert resp.secret_access_key == "secret-cw-task-user-3600-1"
-    assert resp.expiration == "2099-12-07T22:00:00Z"
+    assert resp.access_key_id == "AKIA-cw-task-user"
+    assert resp.secret_access_key == "secret-cw-task-user-3600"
+    assert resp.expiration == "2026-12-07T22:00:00Z"
     assert resp.session_token == "cw-sess-tok"
     assert minter.calls == [
         _MintCall(
@@ -312,7 +231,7 @@ def test_mint_storage_credentials_uses_default_role_for_user_and_admin_callers(
 
 
 @pytest.mark.parametrize("user_id", ["belay", "loom"])
-def test_mint_storage_credentials_selects_user_oidc_role_override_for_active_task(
+def test_mint_storage_credentials_selects_user_oidc_role_override(
     state,
     mock_controller,
     log_client,
@@ -321,15 +240,11 @@ def test_mint_storage_credentials_selects_user_oidc_role_override_for_active_tas
 ) -> None:
     minter = _RecordingMinter()
     service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
-    job_id = _launch_simple_job(service, f"/{user_id}/run", user_id=user_id)
-    attempt_uid = _create_running_attempt(state, job_id)
 
-    with identity_scope(
-        VerifiedIdentity(user_id=user_id, role=TASK_ROLE, job_id=job_id.to_wire(), attempt_uid=attempt_uid)
-    ):
+    with identity_scope(VerifiedIdentity(user_id=user_id, role=TASK_ROLE)):
         resp = service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
 
-    assert resp.access_key_id == "AKIA-cw-task-belay-1"
+    assert resp.access_key_id == "AKIA-cw-task-belay"
     assert len(minter.calls) == 1
     assert minter.calls[0].oidc_role == "cw-task-belay"
 
@@ -360,8 +275,8 @@ def test_mint_storage_credentials_clamps_duration_to_broker_ttl(
             None,
         )
 
-    assert clamped.secret_access_key == "secret-cw-task-user-1800-1"
-    assert shorter.secret_access_key == "secret-cw-task-user-900-2"
+    assert clamped.secret_access_key == "secret-cw-task-user-1800"
+    assert shorter.secret_access_key == "secret-cw-task-user-900"
     assert [call.duration_seconds for call in minter.calls] == [1800, 900]
 
 
@@ -377,8 +292,6 @@ def test_mint_storage_credentials_clamps_duration_to_broker_ttl(
         (VerifiedIdentity(user_id="viewer@example.com", role=DASHBOARD_ROLE), Code.PERMISSION_DENIED),
         (VerifiedIdentity(user_id="peer-cluster", role=FEDERATION_PEER_ROLE), Code.PERMISSION_DENIED),
         (VerifiedIdentity(user_id="alice", role=ADMIN_ROLE, audience="/serve/foo"), Code.PERMISSION_DENIED),
-        (VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=None), Code.PERMISSION_DENIED),
-        (VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id="/alice/does-not-exist"), Code.PERMISSION_DENIED),
     ],
 )
 def test_mint_storage_credentials_denies_unauthorized_callers(
@@ -403,109 +316,6 @@ def test_mint_storage_credentials_denies_unauthorized_callers(
     assert minter.calls == []
 
 
-def test_mint_storage_credentials_enforces_per_job_isolation_and_live_attempt_revocation(
-    state,
-    mock_controller,
-    log_client,
-    tmp_path: Path,
-) -> None:
-    """Distinct root jobs never share S3 keypairs, child jobs share their root's lease,
-    and terminal jobs, dead/superseded attempts, sandboxes, and wrong owners are denied."""
-    minter = _RecordingMinter()
-    service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
-
-    job1 = _launch_simple_job(service, "/alice/job-1", user_id="alice")
-    job2 = _launch_simple_job(service, "/alice/job-2", user_id="alice")
-    child1 = _launch_simple_job(
-        service,
-        "/alice/job-1/child",
-        user_id="alice",
-        role=TASK_ROLE,
-        job_id_claim=job1.to_wire(),
-    )
-    sandbox = _launch_simple_job(
-        service,
-        "/alice/sandbox",
-        user_id="alice",
-        container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
-    )
-
-    uid1 = _create_running_attempt(state, job1, attempt_id=0)
-    uid2 = _create_running_attempt(state, job2, attempt_id=0)
-    uid_child = _create_running_attempt(state, child1, attempt_id=0)
-    uid_sandbox = _create_running_attempt(state, sandbox, attempt_id=0)
-
-    with identity_scope(VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job1.to_wire(), attempt_uid=uid1)):
-        creds1 = service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-    with identity_scope(VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job2.to_wire(), attempt_uid=uid2)):
-        creds2 = service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-    with identity_scope(
-        VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=child1.to_wire(), attempt_uid=uid_child)
-    ):
-        creds_child = service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-
-    # Distinct root jobs get distinct S3 keypairs; child stays within its root's trust boundary.
-    assert creds1.access_key_id != creds2.access_key_id
-    assert creds_child.access_key_id == creds1.access_key_id
-
-    # Sandbox job is denied even if a task token were somehow presented.
-    with (
-        identity_scope(
-            VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=sandbox.to_wire(), attempt_uid=uid_sandbox)
-        ),
-        pytest.raises(ConnectError) as exc,
-    ):
-        service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-    assert exc.value.code == Code.PERMISSION_DENIED
-
-    # Wrong owner claiming job1 is denied.
-    with (
-        identity_scope(VerifiedIdentity(user_id="mallory", role=TASK_ROLE, job_id=job1.to_wire(), attempt_uid=uid1)),
-        pytest.raises(ConnectError) as exc,
-    ):
-        service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-    assert exc.value.code == Code.PERMISSION_DENIED
-
-    # Unknown / wrong attempt_uid for job1 is denied.
-    with (
-        identity_scope(VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job1.to_wire(), attempt_uid=uid2)),
-        pytest.raises(ConnectError) as exc,
-    ):
-        service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-    assert exc.value.code == Code.PERMISSION_DENIED
-
-    # Once attempt 0 finishes (e.g. failed/superseded by attempt 1), attempt 0's token is revoked.
-    with state._db.transaction() as cur:
-        cur.execute(
-            update(task_attempts_table)
-            .where(task_attempts_table.c.attempt_uid == uid1)
-            .values(state=int(job_pb2.TASK_STATE_FAILED))
-        )
-    with (
-        identity_scope(VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job1.to_wire(), attempt_uid=uid1)),
-        pytest.raises(ConnectError) as exc,
-    ):
-        service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-    assert exc.value.code == Code.PERMISSION_DENIED
-
-    # A new running attempt for job1 succeeds, until job1 itself becomes terminal.
-    uid1_retry = _create_running_attempt(state, job1, attempt_id=1)
-    with identity_scope(
-        VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job1.to_wire(), attempt_uid=uid1_retry)
-    ):
-        retry_creds = service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-    assert retry_creds.access_key_id == creds1.access_key_id
-
-    with state._db.transaction() as cur:
-        cur.execute(update(jobs_table).where(jobs_table.c.job_id == job1).values(state=int(job_pb2.JOB_STATE_KILLED)))
-    with (
-        identity_scope(VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job1.to_wire(), attempt_uid=uid1_retry)),
-        pytest.raises(ConnectError) as exc,
-    ):
-        service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-    assert exc.value.code == Code.PERMISSION_DENIED
-
-
 def test_mint_storage_credentials_unconfigured_broker_returns_failed_precondition(
     state,
     mock_controller,
@@ -520,13 +330,13 @@ def test_mint_storage_credentials_unconfigured_broker_returns_failed_preconditio
     assert exc.value.code == Code.FAILED_PRECONDITION
 
 
-def test_mint_storage_credentials_connect_endpoint_enforces_token_roles_and_attempt_binding(
+def test_mint_storage_credentials_connect_endpoint_enforces_token_roles(
     state,
     mock_controller,
     log_client,
     tmp_path: Path,
 ) -> None:
-    """Exercise the real Connect ASGI endpoint + PolicyAuthInterceptor + attempt-bound task JWT."""
+    """Exercise the real Connect ASGI endpoint + PolicyAuthInterceptor + authorize_method."""
     minter = _RecordingMinter()
     service, auth = _make_service(
         state,
@@ -537,27 +347,22 @@ def test_mint_storage_credentials_connect_endpoint_enforces_token_roles_and_atte
         minter=minter,
     )
     assert auth.jwt_manager is not None
-    job_id = _launch_simple_job(service, "/belay/train-run", user_id="belay")
-    attempt_uid = _create_running_attempt(state, job_id)
     dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
     rpc_path = "/iris.cluster.ControllerService/MintStorageCredentials"
 
-    assert _post_connect_json(dashboard, rpc_path, {}).status_code == 401
+    unauthed = _post_connect_json(dashboard, rpc_path, {})
+    assert unauthed.status_code == 401
 
     endpoint_token = auth.jwt_manager.create_endpoint_token("/serve/foo", key_id="ep1")
-    assert (
-        _post_connect_json(dashboard, rpc_path, {}, headers={"authorization": f"Bearer {endpoint_token}"}).status_code
-        == 403
-    )
+    ep_resp = _post_connect_json(dashboard, rpc_path, {}, headers={"authorization": f"Bearer {endpoint_token}"})
+    assert ep_resp.status_code == 403
 
     worker_token = mint_worker_token(auth.jwt_manager)
-    assert (
-        _post_connect_json(dashboard, rpc_path, {}, headers={"authorization": f"Bearer {worker_token}"}).status_code
-        == 403
-    )
+    worker_resp = _post_connect_json(dashboard, rpc_path, {}, headers={"authorization": f"Bearer {worker_token}"})
+    assert worker_resp.status_code == 403
 
-    # Attempt-bound task token for active /belay/train-run succeeds.
-    task_token = auth.jwt_manager.create_task_token(job_id, attempt_uid=attempt_uid)
+    # Task token for `belay` succeeds and mints the mapped `cw-task-belay` OIDC role.
+    task_token = auth.jwt_manager.create_task_token(JobName.from_wire("/belay/train-run"))
     ok_resp = _post_connect_json(
         dashboard,
         rpc_path,
@@ -566,18 +371,11 @@ def test_mint_storage_credentials_connect_endpoint_enforces_token_roles_and_atte
     )
     assert ok_resp.status_code == 200
     assert ok_resp.json() == {
-        "accessKeyId": "AKIA-cw-task-belay-1",
-        "secretAccessKey": "secret-cw-task-belay-1800-1",
-        "expiration": "2099-12-07T22:00:00Z",
+        "accessKeyId": "AKIA-cw-task-belay",
+        "secretAccessKey": "secret-cw-task-belay-1800",
+        "expiration": "2026-12-07T22:00:00Z",
         "sessionToken": "cw-sess-tok",
     }
-
-    # Stale attempt token for a non-existent attempt_uid is rejected with 403.
-    stale_token = auth.jwt_manager.create_task_token(job_id, attempt_uid="deadbeef")
-    assert (
-        _post_connect_json(dashboard, rpc_path, {}, headers={"authorization": f"Bearer {stale_token}"}).status_code
-        == 403
-    )
 
 
 def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
@@ -597,10 +395,8 @@ def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
         minter=minter,
     )
     assert auth.jwt_manager is not None
-    job_id = _launch_simple_job(service, "/belay/train-run", user_id="belay")
-    attempt_uid = _create_running_attempt(state, job_id)
     dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
-    task_token = auth.jwt_manager.create_task_token(job_id, attempt_uid=attempt_uid)
+    task_token = auth.jwt_manager.create_task_token(JobName.from_wire("/belay/train-run"))
     captured_urls: list[str] = []
 
     class _AsgiRpcClient:
@@ -635,14 +431,14 @@ def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
     assert captured_urls == ["http://iris-controller.iris.svc.cluster.local:10000"]
     assert json.loads(result.output) == {
         "Version": 1,
-        "AccessKeyId": "AKIA-cw-task-belay-1",
-        "SecretAccessKey": "secret-cw-task-belay-1800-1",
-        "Expiration": "2099-12-07T22:00:00Z",
+        "AccessKeyId": "AKIA-cw-task-belay",
+        "SecretAccessKey": "secret-cw-task-belay-1800",
+        "Expiration": "2026-12-07T22:00:00Z",
         "SessionToken": "cw-sess-tok",
     }
 
 
-def test_launch_job_strips_caller_cw_keys_without_persisting_static_keys(
+def test_launch_job_auto_mints_storage_creds_and_strips_caller_cw_keys(
     state,
     mock_controller,
     log_client,
@@ -654,28 +450,36 @@ def test_launch_job_strips_caller_cw_keys_without_persisting_static_keys(
         mock_controller,
         log_client,
         tmp_path,
-        broker=_broker_config(ttl_seconds=3600),
+        broker=_broker_config(ttl_seconds=43200),
         minter=minter,
     )
-    job_id = _launch_simple_job(
-        service,
-        "/alice/auto-mint-job",
-        user_id="alice",
-        secrets={"CW_KEY_ID": "static-caller-key", "CW_KEY_SECRET": "static-caller-secret", "HF_TOKEN": "hf-1"},
-        env_vars={"CW_KEY_ID": "env-caller-key", "CW_KEY_SECRET": "env-caller-secret", "KEEP": "yes"},
+    req = controller_pb2.Controller.LaunchJobRequest(
+        name="/alice/auto-mint-job",
+        entrypoint=job_pb2.RuntimeEntrypoint(
+            run_command=job_pb2.CommandEntrypoint(argv=["python", "-c", "print('ok')"]),
+        ),
+        resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
+        environment=job_pb2.EnvironmentConfig(
+            secrets={"CW_KEY_ID": "static-caller-key", "CW_KEY_SECRET": "static-caller-secret", "HF_TOKEN": "hf-1"},
+            env_vars={"CW_KEY_ID": "env-caller-key", "CW_KEY_SECRET": "env-caller-secret", "KEEP": "yes"},
+        ),
+        replicas=1,
     )
 
+    with identity_scope(VerifiedIdentity(user_id="alice", role=DEFAULT_USER_ROLE)):
+        resp = service.launch_job(req, None)
+
+    assert resp.job_id == "/alice/auto-mint-job"
     assert len(minter.calls) == 1
     assert minter.calls[0].oidc_role == "cw-task-user"
-    assert minter.calls[0].duration_seconds == 3600
+    assert minter.calls[0].duration_seconds == 43200
 
     with state._db.read_snapshot() as q:
-        job_row = reads.get_job_detail(q, job_id)
+        job_row = reads.get_job_detail(q, JobName.from_wire("/alice/auto-mint-job"))
     assert job_row is not None
     stored = reconstruct_launch_job_request(job_row, workdir_files={})
-    # Broker-managed jobs never persist static CoreWeave keys in SQLite job_config.
-    assert "CW_KEY_ID" not in stored.environment.secrets
-    assert "CW_KEY_SECRET" not in stored.environment.secrets
+    assert stored.environment.secrets["CW_KEY_ID"] == "AKIA-cw-task-user"
+    assert stored.environment.secrets["CW_KEY_SECRET"] == "secret-cw-task-user-43200"
     assert stored.environment.secrets["HF_TOKEN"] == "hf-1"
     assert "CW_KEY_ID" not in stored.environment.env_vars
     assert "CW_KEY_SECRET" not in stored.environment.env_vars
@@ -690,66 +494,29 @@ def test_launch_job_sandbox_strips_cw_keys_without_minting(
 ) -> None:
     minter = _RecordingMinter()
     service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
-    job_id = _launch_simple_job(
-        service,
-        "/alice/sandbox-job",
-        user_id="alice",
+    req = controller_pb2.Controller.LaunchJobRequest(
+        name="/alice/sandbox-job",
         container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
-        secrets={"CW_KEY_ID": "static-key", "CW_KEY_SECRET": "static-secret"},
+        entrypoint=job_pb2.RuntimeEntrypoint(
+            run_command=job_pb2.CommandEntrypoint(argv=["python", "-c", "print('ok')"]),
+        ),
+        resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
+        environment=job_pb2.EnvironmentConfig(
+            secrets={"CW_KEY_ID": "static-key", "CW_KEY_SECRET": "static-secret"},
+        ),
+        replicas=1,
     )
+
+    with identity_scope(VerifiedIdentity(user_id="alice", role=DEFAULT_USER_ROLE)):
+        service.launch_job(req, None)
 
     assert minter.calls == []
     with state._db.read_snapshot() as q:
-        job_row = reads.get_job_detail(q, job_id)
+        job_row = reads.get_job_detail(q, JobName.from_wire("/alice/sandbox-job"))
     assert job_row is not None
     stored = reconstruct_launch_job_request(job_row, workdir_files={})
     assert "CW_KEY_ID" not in stored.environment.secrets
     assert "CW_KEY_SECRET" not in stored.environment.secrets
-
-
-def test_provision_storage_credentials_queued_federated_job_retains_static_injection(
-    state,
-    mock_controller,
-    log_client,
-    tmp_path: Path,
-) -> None:
-    """Queued federated jobs retain submission-time static injection until hub-to-spoke
-    refresh is wired, while caller-supplied CW keys are still stripped."""
-    minter = _RecordingMinter()
-    service, _ = _make_service(
-        state,
-        mock_controller,
-        log_client,
-        tmp_path,
-        broker=_broker_config(ttl_seconds=43200),
-        minter=minter,
-    )
-    req = controller_pb2.Controller.LaunchJobRequest(
-        name="/alice/queued-fed",
-        environment=job_pb2.EnvironmentConfig(
-            secrets={"CW_KEY_ID": "caller-key", "CW_KEY_SECRET": "caller-secret", "HF_TOKEN": "hf-keep"},
-            env_vars={"CW_KEY_ID": "caller-env-key", "CW_KEY_SECRET": "caller-env-secret"},
-        ),
-    )
-    launch = controller_jobs.LaunchIdentity(
-        job_id=JobName.from_wire("/alice/queued-fed"),
-        received_handoff=False,
-        submitting_user="alice",
-        budget_user="alice",
-    )
-    provisioned = controller_jobs._provision_storage_credentials(
-        service._jobs,
-        req,
-        launch,
-        disposition=SubmitDisposition.QUEUE,
-    )
-    assert len(minter.calls) == 1
-    assert minter.calls[0].duration_seconds == 43200
-    assert provisioned.environment.secrets["CW_KEY_ID"].startswith("AKIA-cw-task-user-")
-    assert provisioned.environment.secrets["CW_KEY_SECRET"].startswith("secret-cw-task-user-43200-")
-    assert provisioned.environment.secrets["HF_TOKEN"] == "hf-keep"
-    assert "CW_KEY_ID" not in provisioned.environment.env_vars
-    assert "CW_KEY_SECRET" not in provisioned.environment.env_vars
 
 
 def test_finelog_token_provider_mints_finelog_audience_jwt() -> None:
@@ -765,544 +532,3 @@ def test_finelog_token_provider_mints_finelog_audience_jwt() -> None:
     claims = pyjwt.decode(token, keypair.public_pem, algorithms=["EdDSA"], audience=FINELOG_AUDIENCE, issuer="marin")
     assert claims["sub"] == "marin"
     assert claims["aud"] == FINELOG_AUDIENCE
-
-
-class _RotatingMinter:
-    """Deterministic fake minter keyed to an injectable clock, with failure injection."""
-
-    def __init__(self, clock) -> None:
-        self._clock = clock
-        self.calls: list[tuple[str, int]] = []
-        self.version = 0
-        self.fail_next = False
-
-    def __call__(
-        self,
-        oidc_role: str,
-        *,
-        bao_addr: str = "",
-        bao_token: str | None = None,
-        k8s_role: str | None = None,
-        k8s_mount: str = "kubernetes",
-        sa_token_path: Path | None = None,
-        cw_endpoint: str = "https://api.coreweave.com",
-        cw_org_id: str = "208261",
-        duration_seconds: int = 3600,
-    ) -> TemporaryS3Credentials:
-        del bao_addr, bao_token, k8s_role, k8s_mount, sa_token_path, cw_endpoint, cw_org_id
-        self.calls.append((oidc_role, duration_seconds))
-        if self.fail_next:
-            raise RuntimeError("openbao temporarily unavailable")
-        self.version += 1
-        expires_at = self._clock().add(Duration.from_seconds(duration_seconds))
-        return TemporaryS3Credentials(
-            access_key_id=f"AKIA-{oidc_role}-v{self.version}",
-            secret_access_key=f"SECRET-{oidc_role}-v{self.version}",
-            expiration=datetime.fromtimestamp(expires_at.epoch_seconds(), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            session_token=None,
-        )
-
-
-def test_broker_caches_per_job_rotates_at_half_ttl_and_survives_outage() -> None:
-    """BrokerStorageCredentials isolates keys per root job, rotates at half-TTL,
-    and falls back to unexpired leases with 30s backoff during OpenBao outages."""
-    now = [Timestamp.from_seconds(1_800_000_000)]
-    minter = _RotatingMinter(lambda: now[0])
-    broker = BrokerStorageCredentials(
-        broker=_broker_config(ttl_seconds=3600),
-        minter=minter,
-        clock=lambda: now[0],
-    )
-
-    job1_v1 = broker.credentials_for_job("/alice/job-1", user_id="alice")
-    job2_v1 = broker.credentials_for_job("/alice/job-2", user_id="alice")
-    assert job1_v1 is not None and job2_v1 is not None
-    assert job1_v1.access_key_id != job2_v1.access_key_id
-    assert len(minter.calls) == 2
-
-    # Within half-TTL (1800s), repeated reads reuse each job's own cached lease.
-    now[0] = now[0].add(Duration.from_seconds(1700))
-    assert broker.credentials_for_job("/alice/job-1", user_id="alice") == job1_v1
-    assert len(minter.calls) == 2
-
-    # Past half-TTL with OpenBao down: returns unexpired lease and backs off 30s.
-    now[0] = now[0].add(Duration.from_seconds(200))
-    minter.fail_next = True
-    assert broker.credentials_for_job("/alice/job-1", user_id="alice") == job1_v1
-    assert len(minter.calls) == 3
-    now[0] = now[0].add(Duration.from_seconds(10))
-    assert broker.credentials_for_job("/alice/job-1", user_id="alice") == job1_v1
-    assert len(minter.calls) == 3
-
-    # After 30s backoff and OpenBao recovery, job-1 rotates to a new keypair.
-    now[0] = now[0].add(Duration.from_seconds(30))
-    minter.fail_next = False
-    job1_v2 = broker.credentials_for_job("/alice/job-1", user_id="alice")
-    assert job1_v2 is not None
-    assert job1_v2.access_key_id != job1_v1.access_key_id
-    assert len(minter.calls) == 4
-
-
-def _start_mint_http_server(
-    responses: list[tuple[int, dict[str, object]]],
-) -> tuple[http.server.HTTPServer, str, list[str]]:
-    seen_auth: list[str] = []
-
-    class _Handler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self) -> None:
-            assert self.path == "/iris.cluster.ControllerService/MintStorageCredentials"
-            seen_auth.append(self.headers.get("Authorization", ""))
-            status, body = responses.pop(0)
-            raw = json.dumps(body).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def log_message(self, *args: object) -> None:
-            pass
-
-    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
-    port = server.server_address[1]
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server, f"http://127.0.0.1:{port}", seen_auth
-
-
-def test_credential_process_helper_caches_and_rotates_omitting_empty_session_token(tmp_path: Path) -> None:
-    """The stdlib helper caches via flock, omits empty SessionToken, and rotates near expiry."""
-    exp_v1 = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    exp_v2 = (datetime.now(UTC) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    server, url, seen_auth = _start_mint_http_server(
-        [
-            (200, {"accessKeyId": "AKIA-V1", "secretAccessKey": "SECRET-V1", "expiration": exp_v1, "sessionToken": ""}),
-            (200, {"accessKeyId": "AKIA-V2", "secretAccessKey": "SECRET-V2", "expiration": exp_v2}),
-        ]
-    )
-    try:
-        token_file = tmp_path / ".iris-task-token"
-        token_file.write_text("signed-task-jwt-1", encoding="utf-8")
-        cache_dir = tmp_path / "cache"
-
-        first = fetch_storage_credentials(
-            controller_address=url,
-            token_file=str(token_file),
-            attempt_uid="att-1",
-            cache_dir=cache_dir,
-            refresh_margin=900,
-        )
-        assert first == {
-            "Version": 1,
-            "AccessKeyId": "AKIA-V1",
-            "SecretAccessKey": "SECRET-V1",
-            "Expiration": exp_v1,
-        }
-        assert "SessionToken" not in first
-
-        # Cached within refresh margin: no second HTTP request.
-        assert (
-            fetch_storage_credentials(
-                controller_address=url,
-                token_file=str(token_file),
-                attempt_uid="att-1",
-                cache_dir=cache_dir,
-                refresh_margin=900,
-            )
-            == first
-        )
-        assert seen_auth == ["Bearer signed-task-jwt-1"]
-
-        # Within refresh margin of expiry: pulls rotated V2.
-        rotated = fetch_storage_credentials(
-            controller_address=url,
-            token_file=str(token_file),
-            attempt_uid="att-1",
-            cache_dir=cache_dir,
-            refresh_margin=7200,
-        )
-        assert rotated["AccessKeyId"] == "AKIA-V2"
-        assert len(seen_auth) == 2
-    finally:
-        server.shutdown()
-
-
-def test_credential_process_helper_retries_transient_503(tmp_path: Path) -> None:
-    """Transient HTTP 503 responses are retried before failing."""
-    exp = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    server, url, seen_auth = _start_mint_http_server(
-        [
-            (503, {"code": "unavailable", "message": "warming up"}),
-            (200, {"accessKeyId": "AKIA-RETRY", "secretAccessKey": "SECRET-RETRY", "expiration": exp}),
-        ]
-    )
-    try:
-        token_file = tmp_path / ".iris-task-token"
-        token_file.write_text("signed-task-jwt-retry", encoding="utf-8")
-        creds = fetch_storage_credentials(
-            controller_address=url,
-            token_file=str(token_file),
-            attempt_uid="att-retry",
-            cache_dir=tmp_path / "cache",
-        )
-        assert creds["AccessKeyId"] == "AKIA-RETRY"
-        assert len(seen_auth) == 2
-    finally:
-        server.shutdown()
-
-
-def test_credential_process_helper_fails_fast_on_403(tmp_path: Path) -> None:
-    """HTTP 403 for a revoked/terminal attempt fails in one request without retrying."""
-    server, url, seen_auth = _start_mint_http_server(
-        [(403, {"code": "permission_denied", "message": "Task attempt is no longer active"})]
-    )
-    try:
-        token_file = tmp_path / ".iris-task-token"
-        token_file.write_text("signed-task-jwt-revoked", encoding="utf-8")
-        with pytest.raises(RuntimeError, match="HTTP 403"):
-            fetch_storage_credentials(
-                controller_address=url,
-                token_file=str(token_file),
-                attempt_uid="att-revoked",
-                cache_dir=tmp_path / "cache",
-            )
-        assert len(seen_auth) == 1
-    finally:
-        server.shutdown()
-
-
-def test_credential_process_helper_default_margin_refreshes_within_botocore_advisory_window(tmp_path: Path) -> None:
-    """Default 900s margin refreshes leases inside botocore's 15-minute advisory window
-    instead of returning stale cache entries on every S3 request."""
-    exp_near = (datetime.now(UTC) + timedelta(minutes=14)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    exp_fresh = (datetime.now(UTC) + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    server, url, seen_auth = _start_mint_http_server(
-        [
-            (200, {"accessKeyId": "AKIA-NEAR", "secretAccessKey": "SECRET-NEAR", "expiration": exp_near}),
-            (200, {"accessKeyId": "AKIA-FRESH", "secretAccessKey": "SECRET-FRESH", "expiration": exp_fresh}),
-        ]
-    )
-    try:
-        token_file = tmp_path / ".iris-task-token"
-        token_file.write_text("signed-task-jwt-advisory", encoding="utf-8")
-        cache_dir = tmp_path / "cache"
-
-        first = fetch_storage_credentials(
-            controller_address=url,
-            token_file=str(token_file),
-            attempt_uid="att-advisory",
-            cache_dir=cache_dir,
-        )
-        assert first["AccessKeyId"] == "AKIA-NEAR"
-
-        second = fetch_storage_credentials(
-            controller_address=url,
-            token_file=str(token_file),
-            attempt_uid="att-advisory",
-            cache_dir=cache_dir,
-        )
-        assert second["AccessKeyId"] == "AKIA-FRESH"
-        assert len(seen_auth) == 2
-
-        third = fetch_storage_credentials(
-            controller_address=url,
-            token_file=str(token_file),
-            attempt_uid="att-advisory",
-            cache_dir=cache_dir,
-        )
-        assert third == second
-        assert len(seen_auth) == 2
-    finally:
-        server.shutdown()
-
-
-def test_credential_process_helper_explicit_short_refresh_margin_caches_short_ttl(tmp_path: Path) -> None:
-    """Short-TTL callers can pass an explicit --refresh-margin to cache short leases."""
-    exp_short = (datetime.now(UTC) + timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    server, url, seen_auth = _start_mint_http_server(
-        [(200, {"accessKeyId": "AKIA-SHORT", "secretAccessKey": "SECRET-SHORT", "expiration": exp_short})]
-    )
-    try:
-        token_file = tmp_path / ".iris-task-token"
-        token_file.write_text("signed-task-jwt-short", encoding="utf-8")
-        cache_dir = tmp_path / "cache"
-        first = fetch_storage_credentials(
-            controller_address=url,
-            token_file=str(token_file),
-            attempt_uid="att-short",
-            cache_dir=cache_dir,
-            refresh_margin=30,
-        )
-        second = fetch_storage_credentials(
-            controller_address=url,
-            token_file=str(token_file),
-            attempt_uid="att-short",
-            cache_dir=cache_dir,
-            refresh_margin=30,
-        )
-        assert first == second
-        assert len(seen_auth) == 1
-    finally:
-        server.shutdown()
-
-
-def test_k8s_auth_audience_selects_projected_sa_token_path_and_deployment_mount() -> None:
-    """Configuring k8s_auth_audience passes the projected OpenBao SA token path and
-    mounts the projected serviceAccountToken volume in the controller Deployment."""
-    minter = _RecordingMinter()
-    broker = BrokerStorageCredentials(
-        broker=_broker_config(k8s_auth_audience="vault"),
-        minter=minter,
-    )
-    creds = broker.credentials_for_job("/alice/job-1", user_id="alice")
-    assert creds is not None
-    assert len(minter.calls) == 1
-    assert minter.calls[0].sa_token_path == OPENBAO_SA_TOKEN_PATH
-
-    dep = _build_controller_deployment(
-        namespace="iris-ci",
-        image="ghcr.io/marin-community/iris-controller:test",
-        port=10000,
-        node_selector={"marin.oa.dev/control-plane": "true"},
-        openbao_sa_audience="vault",
-    )
-    pod_spec = dep["spec"]["template"]["spec"]
-    mounts = {m["name"]: m for m in pod_spec["containers"][0]["volumeMounts"]}
-    assert mounts["openbao-sa-token"] == {
-        "name": "openbao-sa-token",
-        "mountPath": OPENBAO_SA_TOKEN_DIR,
-        "readOnly": True,
-    }
-    volumes = {v["name"]: v for v in pod_spec["volumes"]}
-    token_source = volumes["openbao-sa-token"]["projected"]["sources"][0]["serviceAccountToken"]
-    assert token_source["audience"] == "vault"
-    assert token_source["path"] == "token"
-
-
-def test_with_task_token_stamps_attempt_uid_and_managed_storage_flag() -> None:
-    """with_task_token stamps attempt_uid into the JWT and sets managed_storage_credentials
-    only for non-sandbox tasks when the controller runs a storage credentials broker."""
-    auth = create_controller_auth(
-        AuthConfig(trusted_cidrs=["10.0.0.0/8"]),
-        cluster_name="cw-us-west-04a",
-        signing_key_pem=generate_ed25519_keypair().private_pem,
-    )
-    assert auth.jwt_manager is not None
-    job_id = JobName.from_wire("/alice/work")
-    req = job_pb2.RunTaskRequest(task_id="/alice/work/0", attempt_uid="att-42")
-    stamped = with_task_token(req, job_id, auth, managed_storage_credentials=True)
-    assert stamped.managed_storage_credentials is True
-    identity = auth.jwt_manager.verify(stamped.task_token)
-    assert identity.job_id == "/alice/work"
-    assert identity.attempt_uid == "att-42"
-
-    unmanaged = with_task_token(req, job_id, auth, managed_storage_credentials=False)
-    assert unmanaged.managed_storage_credentials is False
-
-    sandbox_req = job_pb2.RunTaskRequest(
-        task_id="/alice/work/0",
-        attempt_uid="att-43",
-        container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
-    )
-    sandbox_stamped = with_task_token(sandbox_req, job_id, auth, managed_storage_credentials=True)
-    assert sandbox_stamped.task_token == ""
-    assert sandbox_stamped.managed_storage_credentials is False
-
-
-def test_broker_deduplicates_concurrent_single_flight_mints() -> None:
-    """Concurrent credentials_for_job calls for the same root_job_id share one minter call."""
-    now = Timestamp.from_seconds(1_800_000_000)
-    entered = threading.Event()
-    release = threading.Event()
-    calls: list[str] = []
-
-    def _slow_minter(oidc_role: str, **kwargs: object) -> TemporaryS3Credentials:
-        del kwargs
-        calls.append(oidc_role)
-        entered.set()
-        assert release.wait(timeout=5.0)
-        return TemporaryS3Credentials(
-            access_key_id=f"AKIA-SF-{len(calls)}",
-            secret_access_key="SEC-SF",
-            expiration="2099-12-07T22:00:00Z",
-            session_token=None,
-        )
-
-    broker = BrokerStorageCredentials(broker=_broker_config(ttl_seconds=3600), minter=_slow_minter, clock=lambda: now)
-    results: list[TemporaryS3Credentials] = []
-    threads = [
-        threading.Thread(target=lambda: results.append(broker.credentials_for_job("/alice/job-1", user_id="alice")))
-        for _ in range(4)
-    ]
-    for t in threads:
-        t.start()
-    assert entered.wait(timeout=5.0)
-    release.set()
-    for t in threads:
-        t.join(timeout=5.0)
-
-    assert len(calls) == 1
-    assert len(results) == 4
-    assert all(c.access_key_id == "AKIA-SF-1" for c in results)
-
-
-def test_broker_caches_openbao_client_token_and_refreshes_on_403(monkeypatch: pytest.MonkeyPatch) -> None:
-    """BrokerStorageCredentials reuses its OpenBao client token across job mints and
-    re-authenticates once if OpenBao rejects a cached token with HTTP 403."""
-    now = [Timestamp.from_seconds(1_800_000_000)]
-    login_calls: list[str] = []
-    mint_tokens: list[str | None] = []
-    reject_next_token = [False]
-
-    def _fake_k8s_login(role: str, **kwargs: object) -> tuple[str, int]:
-        del kwargs
-        login_calls.append(role)
-        return f"s.bao-tok-{len(login_calls)}", 3600
-
-    def _fake_mint(oidc_role: str, *, bao_token: str | None = None, **kwargs: object) -> TemporaryS3Credentials:
-        del oidc_role, kwargs
-        mint_tokens.append(bao_token)
-        if reject_next_token[0]:
-            reject_next_token[0] = False
-            raise RuntimeError("HTTP 403 permission denied")
-        return TemporaryS3Credentials(
-            access_key_id=f"AKIA-BAO-{len(mint_tokens)}",
-            secret_access_key="SEC-BAO",
-            expiration="2099-12-07T22:00:00Z",
-            session_token=None,
-        )
-
-    monkeypatch.setattr(storage_creds_mod, "k8s_login_openbao_lease", _fake_k8s_login)
-    monkeypatch.setattr(storage_creds_mod, "mint_cw_s3_via_openbao", _fake_mint)
-
-    broker = BrokerStorageCredentials(
-        broker=_broker_config(ttl_seconds=3600),
-        minter=storage_creds_mod.mint_cw_s3_via_openbao,
-        clock=lambda: now[0],
-    )
-    c1 = broker.credentials_for_job("/alice/job-1", user_id="alice")
-    c2 = broker.credentials_for_job("/alice/job-2", user_id="alice")
-    assert c1 is not None and c2 is not None
-    assert len(login_calls) == 1
-    assert mint_tokens == ["s.bao-tok-1", "s.bao-tok-1"]
-
-    # Simulate OpenBao rejecting the cached token with 403 -> forces a single re-login.
-    reject_next_token[0] = True
-    c3 = broker.credentials_for_job("/alice/job-3", user_id="alice")
-    assert c3 is not None
-    assert len(login_calls) == 2
-    assert mint_tokens == ["s.bao-tok-1", "s.bao-tok-1", "s.bao-tok-1", "s.bao-tok-2"]
-
-
-def test_task_token_without_attempt_uid_is_denied_and_duplicate_launch_skips_mint(
-    state,
-    mock_controller,
-    log_client,
-    tmp_path: Path,
-) -> None:
-    """Task tokens missing attempt_uid fail closed, and rejected duplicate submissions
-    do not mint unused storage credentials."""
-    minter = _RecordingMinter()
-    service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
-    job_id = _launch_simple_job(service, "/alice/dedup-job", user_id="alice")
-    assert len(minter.calls) == 1
-
-    # Duplicate launch fails with ALREADY_EXISTS without minting a second key.
-    with pytest.raises(ConnectError) as dup_exc:
-        _launch_simple_job(service, "/alice/dedup-job", user_id="alice")
-    assert dup_exc.value.code == Code.ALREADY_EXISTS
-    assert len(minter.calls) == 1
-
-    # A TASK_ROLE token lacking attempt_uid is rejected even while the job is active.
-    with (
-        identity_scope(VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job_id.to_wire(), attempt_uid=None)),
-        pytest.raises(ConnectError) as exc,
-    ):
-        service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-    assert exc.value.code == Code.PERMISSION_DENIED
-
-
-def test_native_proxy_forwards_attempt_uid_for_storage_credential_revocation(
-    state,
-    mock_controller,
-    log_client,
-    tmp_path: Path,
-) -> None:
-    """Real Rust NativeProxy + NativeProxyIdentityAuthenticator preserve attempt_uid
-    on control-plane task tokens so killing one attempt revokes its token immediately
-    even while the job itself stays running."""
-    auth_checker = NativeProxyIdentityAuthenticator()
-    good_hdr = quote(json.dumps({"user_id": "alice", "role": TASK_ROLE, "job_id": "/alice/j", "attempt_uid": "att-1"}))
-    ok = auth_checker.authenticate(
-        AuthRequest(token=None, headers={VERIFIED_IDENTITY_HEADER: good_hdr}, client_address="127.0.0.1")
-    )
-    assert ok.decision is AuthDecision.AUTHENTICATED
-    assert ok.identity is not None and ok.identity.attempt_uid == "att-1"
-
-    bad_hdr = quote(json.dumps({"user_id": "alice", "role": TASK_ROLE, "attempt_uid": 123}))
-    bad = auth_checker.authenticate(
-        AuthRequest(token=None, headers={VERIFIED_IDENTITY_HEADER: bad_hdr}, client_address="127.0.0.1")
-    )
-    assert bad.decision is AuthDecision.REJECTED
-
-    minter = _RecordingMinter()
-    service, auth = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
-    assert auth.jwt_manager is not None
-    job_id = _launch_simple_job(service, "/alice/native-proxy-job", user_id="alice")
-    uid1 = _create_running_attempt(state, job_id, attempt_id=0)
-    token1 = auth.jwt_manager.create_task_token(job_id, attempt_uid=uid1)
-
-    dashboard = ControllerDashboard(
-        service,
-        auth_provider="cidr",
-        auth_policy=native_proxy_auth_policy(request_auth_policy(auth)),
-    )
-    server = uvicorn.Server(uvicorn.Config(dashboard.app, host="127.0.0.1", port=0, log_level="error", log_config=None))
-    threads = get_thread_container()
-    threads.spawn_server(server, name="native-proxy-storage-upstream")
-    ExponentialBackoff(initial=0.01, maximum=0.1).wait_until(lambda: server.started, timeout=Duration.from_seconds(5))
-    assert server.servers
-    upstream_port = server.servers[0].sockets[0].getsockname()[1]
-
-    issuers, jwks = auth.jwt_manager.native_proxy_verification_material()
-    proxy = NativeProxy(
-        "127.0.0.1",
-        0,
-        f"http://127.0.0.1:{upstream_port}",
-        "native-proxy-storage-test",
-        json.dumps(
-            asdict(
-                NativeProxyAuthConfig(
-                    mode=NativeProxyAuthMode.ENFORCING,
-                    issuers=issuers,
-                    jwks=jwks,
-                    leeway_seconds=0,
-                    cache_capacity=16,
-                    cache_ttl_seconds=60,
-                    trusted_cidrs=(),
-                )
-            )
-        ),
-    )
-    try:
-        url = f"http://127.0.0.1:{proxy.port}/iris.cluster.ControllerService/MintStorageCredentials"
-        headers = {
-            "content-type": "application/json",
-            "connect-protocol-version": "1",
-            "authorization": f"Bearer {token1}",
-        }
-        resp = httpx.post(url, json={}, headers=headers, timeout=10.0)
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["accessKeyId"].startswith("AKIA-cw-task-user-")
-
-        # Mark attempt 0 failed while job stays active (e.g. retrying attempt 1).
-        with state._db.transaction() as cur:
-            cur.execute(
-                update(task_attempts_table)
-                .where(task_attempts_table.c.attempt_uid == uid1)
-                .values(state=int(job_pb2.TASK_STATE_FAILED))
-            )
-        revoked = httpx.post(url, json={}, headers=headers, timeout=10.0)
-        assert revoked.status_code == 403, revoked.text
-    finally:
-        proxy.stop()
-        server.should_exit = True

@@ -86,9 +86,6 @@ pub struct VerifiedIdentity {
     /// The job_id which owns this token, or None.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
-    /// The attempt_uid bound to this task token, or None.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attempt_uid: Option<String>,
     #[serde(skip)]
     pub endpoint: Option<String>,
     #[serde(skip)]
@@ -135,8 +132,6 @@ struct Claims {
     endpoint: Option<String>,
     #[serde(default)]
     job_id: Option<String>,
-    #[serde(default)]
-    attempt_uid: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -466,7 +461,6 @@ impl NativeVerifier {
                         role: "federation-peer".to_string(),
                         audience: None,
                         job_id: None,
-                        attempt_uid: None,
                         endpoint: None,
                         federation_peer: Some(peer_id.clone()),
                         expires_at: token_data.claims.exp,
@@ -498,7 +492,6 @@ impl NativeVerifier {
             role: claims.role,
             audience: claims.endpoint.clone().filter(|_| proxy_scope),
             job_id: claims.job_id.filter(|_| !proxy_scope),
-            attempt_uid: claims.attempt_uid.filter(|_| !proxy_scope),
             endpoint: claims.endpoint.filter(|_| proxy_scope),
             federation_peer: None,
             expires_at: claims.exp,
@@ -619,7 +612,6 @@ impl IapVerifier {
             },
             audience: None,
             job_id: None,
-            attempt_uid: None,
             endpoint: None,
             federation_peer: None,
             expires_at: claims.exp,
@@ -763,7 +755,6 @@ impl CfAccessVerifier {
                     role,
                     audience: None,
                     job_id: None,
-                    attempt_uid: None,
                     endpoint: None,
                     federation_peer: None,
                     expires_at: claims.exp,
@@ -780,7 +771,6 @@ impl CfAccessVerifier {
                         role: entry.role.clone(),
                         audience: None,
                         job_id: None,
-                        attempt_uid: None,
                         endpoint: None,
                         federation_peer: None,
                         expires_at: claims.exp,
@@ -799,7 +789,6 @@ impl CfAccessVerifier {
                     role,
                     audience: None,
                     job_id: None,
-                    attempt_uid: None,
                     endpoint: None,
                     federation_peer: None,
                     expires_at: claims.exp,
@@ -1027,62 +1016,5 @@ OQIDAQAB
                 role: "dashboard".to_string(),
             })
         );
-    }
-
-    #[test]
-    fn identity_from_claims_preserves_attempt_uid_on_control_tokens_only() {
-        let config: NativeAuthConfig = serde_json::from_str(
-            r#"{
-            "mode": "enforcing",
-            "issuers": ["cw-rno2a"],
-            "jwks": {"keys": []},
-            "leeway_seconds": 0,
-            "cache_capacity": 16,
-            "cache_ttl_seconds": 60,
-            "control_audience": "iris",
-            "proxy_audience": "iris-proxy",
-            "proxy_scope": "proxy",
-            "federation_audience": "federation",
-            "session_cookie": "iris_session",
-            "iap_public_keys_url": "https://www.gstatic.com/iap/verify/public_key",
-            "iap_issuer": "https://cloud.google.com/iap",
-            "default_user_role": "user"
-        }"#,
-        )
-        .unwrap();
-        let verifier = NativeVerifier::new(config, Arc::default()).unwrap();
-
-        let control = verifier
-            .identity_from_claims(Claims {
-                aud: "iris".to_string(),
-                exp: unix_time() + 60,
-                sub: "alice".to_string(),
-                role: "task".to_string(),
-                scope: None,
-                endpoint: None,
-                job_id: Some("/alice/job-1".to_string()),
-                attempt_uid: Some("att-1234".to_string()),
-            })
-            .unwrap();
-        assert_eq!(control.attempt_uid.as_deref(), Some("att-1234"));
-        let serialized: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&control).unwrap()).unwrap();
-        assert_eq!(serialized["attempt_uid"], "att-1234");
-        assert_eq!(serialized["job_id"], "/alice/job-1");
-
-        let proxy = verifier
-            .identity_from_claims(Claims {
-                aud: "iris-proxy".to_string(),
-                exp: unix_time() + 60,
-                sub: "endpoint:ep".to_string(),
-                role: "endpoint-token".to_string(),
-                scope: Some("proxy".to_string()),
-                endpoint: Some("ep".to_string()),
-                job_id: Some("/alice/job-1".to_string()),
-                attempt_uid: Some("att-1234".to_string()),
-            })
-            .unwrap();
-        assert_eq!(proxy.attempt_uid, None);
-        assert_eq!(proxy.job_id, None);
     }
 }
