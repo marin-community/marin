@@ -76,6 +76,8 @@ class KueueProvisioningSpec(BaseModel):
     # Which topology the ResourceFlavor binds (spec.topologyName). NVL72 clusters bind
     # `multinode-nvlink-ib` to expose the nvlink.domain level; IB clusters bind `infiniband`.
     flavor_topology: str = "infiniband"
+    # Optional physical CPU pool with a separate hostname-only TAS flavor.
+    cpu_scale_group: str | None = None
     # controllerManager.manager.resources memory request and limit. Kueue retains
     # every watched Pod and Workload during restart resync, so the chart's 512Mi
     # default is too small for Marin clusters.
@@ -100,8 +102,6 @@ class KueueProvisioningSpec(BaseModel):
 # deleted (see README.md's "Future work").
 MARIN_FEDERATION_EGRESS_SOURCES = ["34.27.183.11", "35.254.13.19"]
 CLOUDFLARE_OA_DEV_ZONE_ID = "169959d6aafcbfd77764b8efafa3a509"
-
-CLOUDFLARE_TOKEN_SECRET = "gcp-secret://projects/hai-gcp-models/secrets/cloudflare-oa-dns-token/versions/latest"
 
 
 class IngressSpec(BaseModel):
@@ -146,6 +146,9 @@ class LoomSessionRbacSpec(BaseModel):
     usernames: tuple[str, ...] = Field(min_length=1)
 
 
+NodeConfigurationUpdateStrategy = Literal["Manual", "OnSpecUpdate", "Always"]
+
+
 class CoreweaveProvisioning(BaseModel):
     cluster: CksClusterSpec
     kueue: KueueProvisioningSpec
@@ -154,6 +157,7 @@ class CoreweaveProvisioning(BaseModel):
     rbac: RbacSpec = RbacSpec()
     grafana_observer_rbac: GrafanaObserverRbacSpec | None = None
     loom_session_rbac: LoomSessionRbacSpec | None = None
+    node_configuration_update_strategies: dict[str, NodeConfigurationUpdateStrategy] = Field(default_factory=dict)
 
 
 class GcpAddressSpec(BaseModel):

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 from iris.cluster.backends.k8s.tasks import K8sTaskProvider
-from iris.cluster.composer import make_task_backend
+from iris.cluster.composer import make_backend, make_task_backend
 from iris.cluster.config import (
     ControllerVmConfig,
     CoreweavePlatformConfig,
@@ -26,6 +26,7 @@ from iris.cluster.config import (
     KueueConfig,
     LocalSliceConfig,
     ManualSliceConfig,
+    PeerConfig,
     PlatformConfig,
     ScaleGroupConfig,
     ScaleGroupResources,
@@ -40,11 +41,17 @@ from iris.cluster.config import (
     validate_config,
 )
 from iris.cluster.constraints import WellKnownAttribute
+from iris.cluster.controller.auth import ControllerAuth
 from iris.cluster.controller.autoscaler.factory import create_autoscaler
+from iris.cluster.controller.backend import JobFeasibilityRequest, dashboard_backend_descriptor
+from iris.cluster.controller.log_stack import build_log_stack
 from iris.cluster.platforms.factory import create_provider_bundle
 from iris.cluster.platforms.gcp.service import KNOWN_GCP_ZONES
+from iris.cluster.platforms.k8s.fake import InMemoryK8sService
+from iris.cluster.platforms.k8s.types import K8sResource
 from iris.cluster.types import LOCAL_CLUSTER, AcceleratorType, CapacityType, GcpSliceMode
-from iris.testing.k8s import k8s_backend_descriptor
+from iris.rpc import job_pb2
+from iris.testing.k8s import k8s_backend_descriptor, make_batch, make_run_req
 from rigging.timing import Duration
 
 
@@ -234,9 +241,9 @@ scale_groups:
         assert loaded_config.scale_groups["tpu_group_b"].resources.device_type == AcceleratorType.TPU
 
     def test_example_eu_west4_config_round_trips(self, tmp_path: Path):
-        """Real example config from config/marin.yaml round-trips correctly."""
+        """Real GCP scale-group config from config/marin-dev.yaml round-trips correctly."""
         iris_root = Path(__file__).parent.parent.parent.parent
-        config_path = iris_root / "config" / "marin.yaml"
+        config_path = iris_root / "config" / "marin-dev.yaml"
 
         original_config = load_config(config_path)
 
@@ -258,6 +265,33 @@ scale_groups:
             loaded_config.scale_groups["tpu_v5e-preemptible_16-europe-west4-b"].resources.device_type
             == AcceleratorType.TPU
         )
+
+    def test_marin_hub_config_round_trips(self, tmp_path: Path):
+        """Production config/marin.yaml round-trips cleanly as the CoreWeave CF Access hub."""
+        iris_root = Path(__file__).parent.parent.parent.parent
+        config_path = iris_root / "config" / "marin.yaml"
+
+        original_config = load_config(config_path)
+        assert original_config.platform.platform_kind() == "coreweave"
+        assert original_config.auth is not None
+        assert original_config.auth.provider_kind() == "cf_access"
+        assert original_config.auth.cf_access is not None
+        assert original_config.auth.cf_access.url == "https://iris.oa.dev"
+        assert original_config.auth.storage_credentials_broker is not None
+        assert set(original_config.peers) >= {"cw-rno2a", "cw-us-east-02a", "cw-us-east-08a"}
+        assert original_config.scale_groups == {}
+
+        config_dict = config_to_dict(original_config)
+        yaml_str = yaml.dump(config_dict, default_flow_style=False)
+        round_trip_path = tmp_path / "round_trip.yaml"
+        round_trip_path.write_text(yaml_str)
+        loaded_config = load_config(round_trip_path)
+
+        assert loaded_config.platform.platform_kind() == "coreweave"
+        assert loaded_config.auth is not None
+        assert loaded_config.auth.provider_kind() == "cf_access"
+        assert loaded_config.auth.storage_credentials_broker is not None
+        assert set(loaded_config.peers) == set(original_config.peers)
 
     @pytest.mark.parametrize(
         "accelerator_type,expected_enum",
@@ -689,7 +723,7 @@ scale_groups:
         """All GCP zones used in example configs must be in KNOWN_GCP_ZONES."""
 
         iris_root = Path(__file__).parent.parent.parent.parent
-        for config_path in [iris_root / "config" / "marin.yaml", iris_root / "config" / "marin-dev.yaml"]:
+        for config_path in [iris_root / "config" / "marin-dev.yaml"]:
             config = load_config(config_path)
             for name, sg in config.scale_groups.items():
                 template = sg.slice_template
@@ -1865,6 +1899,24 @@ def test_coreweave_worker_provider_rejected():
         validate_config(config)
 
 
+def test_coreweave_pure_federation_hub_allows_empty_worker_provider():
+    """A CoreWeave pure federation hub (peers set, no scale_groups) may use worker_provider: {}."""
+    config = IrisClusterConfig(
+        name="marin",
+        platform=PlatformConfig(coreweave=CoreweavePlatformConfig(region="US-EAST-02A", namespace="iris-hub")),
+        worker_provider=WorkerProviderConfig(),
+        defaults=DefaultsConfig(worker=WorkerConfig(docker_image="ghcr.io/marin-community/iris-worker:latest")),
+        peers={"cw-us-east-02a": PeerConfig(controller_address="https://iris-cw-us-east-02a.oa.dev")},
+    )
+    validate_config(config)
+    backend = make_task_backend(
+        config,
+        descriptor=k8s_backend_descriptor(),
+        local_scheduling_enabled=False,
+    )
+    assert backend.job_feasibility(JobFeasibilityRequest(constraints=(), replicas=1, resources=None)) is not None
+
+
 def _accel_scale_group(device_type: AcceleratorType, device_variant: str = "") -> ScaleGroupConfig:
     return ScaleGroupConfig(
         name="accel",
@@ -1955,3 +2007,60 @@ def test_k8s_backend_uses_canonical_default_task_image():
 
     assert isinstance(backend, K8sTaskProvider)
     assert backend.pods.default_image == "registry.example/iris-task:abc1234"
+
+
+@pytest.mark.parametrize(
+    ("configured_class", "expected_class"),
+    [(None, "gvisor"), ("iris-gvisor-cpu", "iris-gvisor-cpu")],
+)
+def test_k8s_sandbox_pod_uses_cluster_runtime_class(monkeypatch, configured_class, expected_class):
+    kubectl = InMemoryK8sService(namespace="iris")
+    monkeypatch.setattr("iris.cluster.composer.CloudK8sService", lambda **_: kubectl)
+    provider_config = KubernetesProviderConfig(kueue=KueueConfig(cluster_queue="iris-cq"))
+    if configured_class is not None:
+        provider_config = KubernetesProviderConfig(
+            kueue=KueueConfig(cluster_queue="iris-cq"), sandbox_runtime_class=configured_class
+        )
+    config = IrisClusterConfig(kubernetes_provider=provider_config)
+    backend = make_task_backend(config, descriptor=k8s_backend_descriptor())
+
+    try:
+        request = make_run_req("/alice/sandbox/0")
+        request.container_profile = job_pb2.CONTAINER_PROFILE_SANDBOX
+        request.egress_policy = job_pb2.EGRESS_POLICY_INTERNET
+        assert backend.sync(make_batch(tasks_to_run=[request])) == []
+        [pod] = kubectl.list_json(K8sResource.PODS)
+        assert pod["spec"]["runtimeClassName"] == expected_class
+    finally:
+        backend.close()
+
+
+@pytest.mark.parametrize("kubernetes", [False, True])
+def test_composed_backend_advertises_image_workdir_only_for_kubernetes(kubernetes, embedded_log_server, tmp_path):
+    config = (
+        IrisClusterConfig(kubernetes_provider=KubernetesProviderConfig(kueue=KueueConfig(cluster_queue="iris-cq")))
+        if kubernetes
+        else IrisClusterConfig(worker_provider=WorkerProviderConfig())
+    )
+    log_stack = build_log_stack(
+        log_service_address=embedded_log_server.address,
+        local_log_dir=tmp_path / "logs",
+        host="127.0.0.1",
+        worker_token_provider=None,
+    )
+    try:
+        backend = make_backend(
+            config,
+            auth=ControllerAuth(),
+            remote_state_dir=str(tmp_path),
+            dry_run=True,
+            log_stack=log_stack,
+        )
+        try:
+            advertised = dashboard_backend_descriptor(backend).capabilities
+            assert ("sandbox-image-workdir" in advertised) is kubernetes
+            assert "sandbox-storage-limit" not in advertised
+        finally:
+            backend.close()
+    finally:
+        log_stack.close()

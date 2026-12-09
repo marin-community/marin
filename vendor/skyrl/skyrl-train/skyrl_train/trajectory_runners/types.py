@@ -3,18 +3,30 @@ from enum import StrEnum
 from typing import Any, Dict, List, Literal, NotRequired, Optional, TypedDict, Union
 
 import numpy as np
+from rigging.task_errors import ErrorIdentity
 
 from skyrl_gym.verification import VerificationResult
+from taskcompendium.grading_result import Outcome
 from skyrl_train.distillation import PreparedTeacherInput, TeacherEvidenceBatch
 from skyrl_train.inference_engines.base import ConversationType
 from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata, task_messages
-
+from collections.abc import Sequence
+from dataclasses import replace
 
 TrainingPhase = Literal["train", "eval"]
-REWARD_SHAPING_COMPONENT_NAMES = ("passthrough", "non_termination", "overlong", "successful_length", "reasoning_span")
+REWARD_SHAPING_COMPONENT_NAMES = (
+    "passthrough",
+    "non_termination",
+    "overlong",
+    "successful_length",
+    "reasoning_span",
+    "loop_judge",
+    "loop",
+)
 ROUTED_EXPERTS_KEY = "routed_experts"
 RESPONSE_POLICY_STEPS_KEY = "response_policy_steps"
 RESPONSE_SPAN_TAGS_KEY = "response_span_tags"
+ERROR_IDENTITIES_KEY = "error_identities"
 
 
 class TokenProvenance(StrEnum):
@@ -35,8 +47,10 @@ class TrajectoryID:
 
 @dataclass
 class BatchMetadata:
-    global_step: int
+    global_step: int | None
     training_phase: TrainingPhase
+    evaluation: str | None = None
+    rollout_group_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -73,11 +87,13 @@ TrajectoryRequestBatch = TaskRequestBatch | PreferenceRequestBatch
 
 
 class RewardShapingComponents(TypedDict):
+    loop_judge: NotRequired[float]
     passthrough: float
     non_termination: float
     overlong: float
     successful_length: float
     reasoning_span: float
+    loop: float
 
 
 class RewardShapingLoopSpan(TypedDict):
@@ -116,6 +132,8 @@ class TrajectoryBatch(TypedDict):
     unshaped_reward_available: Optional[List[bool]]
     reward_shaping_components: Optional[List[RewardShapingComponents]]
     reward_shaping_loop_spans: Optional[List[List[RewardShapingLoopSpan]]]
+    # Per row, whether the widened loop-detector family fired on that final row (diagnostic; charged only on failed rows).
+    reward_shaping_loop_family_hits: Optional[List[bool]]
     loop_advantages: Optional[List[List[float]]]
     # Malformed reasoning turns per row, and the response positions of those located on a marker token.
     reasoning_span_violations: NotRequired[List[int]]
@@ -128,9 +146,14 @@ class TrajectoryBatch(TypedDict):
     verifier_tests: Optional[List[Optional[VerifierTestCollection]]]
     loss_masks: List[List[int]]
     stop_reasons: Optional[List[str]]
+    error_identities: NotRequired[list[ErrorIdentity | None]]
     exception_types: Optional[List[Optional[str]]]
     error_treatments: Optional[List[Optional[str]]]
     server_errors: Optional[List[Optional[Dict[str, Any]]]]
+    # Per row, the [start, end) response-token span of each model turn's own sampled
+    # tokens, aligned with that row's trailing assistant messages. Observation tokens
+    # between turns sit outside every span.
+    response_turn_spans: NotRequired[List[List[tuple[int, int]]]]
     rollout_metrics: Optional[Dict[str, Any]]
     env_metrics: NotRequired[List[Dict[str, Any]]]
     env_classes: NotRequired[List[str]]
@@ -149,3 +172,57 @@ class TrajectoryBatch(TypedDict):
     exclude_from_baseline: Optional[List[bool]]
     # DPO pairing evidence: +1 chosen / -1 rejected per row, emitted as adjacent pairs.
     pair_roles: NotRequired[List[int]]
+    task_ids: NotRequired[List[str]]
+    task_outcomes: NotRequired[List[Outcome]]
+    rollout_ids: NotRequired[list[str | None]]
+
+
+@dataclass(frozen=True)
+class BatchFields:
+    """Whole-batch channel presence and geometry used by every row slice."""
+
+    present: frozenset[str]
+    first_group_list_fields: tuple[str, ...]
+    route_geometry: tuple[int, int, np.dtype] | None
+    token_rewards: bool
+
+    def without_routes(self) -> "BatchFields":
+        return replace(
+            self,
+            present=self.present - {"rollout_routed_experts"},
+            first_group_list_fields=tuple(
+                key for key in self.first_group_list_fields if key != "rollout_routed_experts"
+            ),
+            route_geometry=None,
+        )
+
+    @classmethod
+    def from_batch(cls, batch: TrajectoryBatch) -> "BatchFields":
+        """Describe field presence and the first captured route geometry of one group."""
+        geometry = next(
+            (
+                (*row.shape[1:], row.dtype)
+                for row in batch.get("rollout_routed_experts") or ()
+                if row is not None and row.ndim == 3
+            ),
+            None,
+        )
+        return cls(
+            present=frozenset(key for key, value in batch.items() if value is not None),
+            first_group_list_fields=tuple(key for key, value in batch.items() if isinstance(value, list)),
+            route_geometry=geometry,
+            token_rewards=any(isinstance(reward, list) for reward in batch["rewards"]),
+        )
+
+    @classmethod
+    def from_groups(cls, groups: Sequence["BatchFields"]) -> "BatchFields":
+        """Combine ordered group descriptors using the first group's list-field policy."""
+        present = frozenset(key for group in groups for key in group.present)
+        if "unshaped_rewards" in present and any("unshaped_rewards" not in group.present for group in groups):
+            present = present | {"unshaped_reward_available"}
+        return cls(
+            present=present,
+            first_group_list_fields=groups[0].first_group_list_fields,
+            route_geometry=next((group.route_geometry for group in groups if group.route_geometry is not None), None),
+            token_rewards=any(group.token_rewards for group in groups),
+        )

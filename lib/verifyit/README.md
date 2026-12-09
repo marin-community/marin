@@ -38,8 +38,10 @@ process exit after a verdict has been written.
 | `pytest` | pytest JSON report with required and protected tests |
 | `junit` | JUnit XML report |
 | `gotest` | `go test -json` events |
-| `judge` | reference-answer or checklist rubric through a configured model endpoint |
+| `judge` | reference, checklist, labels or pairwise rubric through a configured model endpoint |
 | `script` | legacy `test.sh` fallback with normalized reward files and fail-closed errors |
+| `cascade` | NeMo Cascade-2 terminal answers through its source scorer in `modes/cascade_scorers/` |
+| `litmus` | Nemotron litmus-bench answers through its source scorer in `modes/litmus_score.py` |
 
 `structure_closure` preserves trailing-output diagnostics separately from its first-region reward.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.
@@ -47,8 +49,11 @@ Callers with generation stop metadata remove configured terminal markers before 
 The `pytest` mode scores startup and collection errors attributed to editable candidate code as failed attempts.
 `PytestSpec.candidate_modules` names modules the task asks the candidate to implement.
 Missing imports of those modules score zero, including an empty submission.
+Only the modules the spec names in ``candidate_modules`` (and their submodules) count as
+candidate code; imports are never guessed from distribution metadata.
+Missing modules with an installed provider remain invalid tasks.
 Workspace-qualified candidate packages add the workspace parent to Python's import path.
-Unlisted missing dependencies, errors in restored task files, and genuine interruptions remain unscored.
+Missing dependencies imported by implementation code, errors in restored task files, and genuine interruptions remain unscored.
 `protected_paths_files` lists tests-directory manifests of trusted workspace paths restored by setup.
 Every batch is checked before returning a candidate startup or collection failure.
 
@@ -61,6 +66,36 @@ Surrounding prose is ignored, including negation: `Definitely not 42` extracts `
 When a box is present, its entire content must be a numeric literal, optionally wrapped in math delimiters.
 Thousands separators require groups of three digits. Multiple literals such as `12 or 13` or
 `2 + 2`, malformed numbers and nonfinite values are malformed submissions and receive reward `0.0`.
+
+Default math grading reads the last nonempty line of an unboxed reply. The last explicit claim,
+introduced by a label such as `The answer is`, `Final answer:`, or `####`, supplies the value. A claim
+can follow an introduction such as `Conclusion:`. After a claim and punctuation, `Conclusion:`,
+`Correction:`, or a phrase such as `I was wrong:` can introduce a replacement. Both `**` and `__`
+can enclose a correction label, the answer label, the value, or the answer label and value together.
+A label's colon may sit inside or outside its bold markers. The claim ends at explanations
+introduced by `because`, `since`, `, which`, or a sentence starting with `I`, `we`, `this`, `that`,
+`it`, or `the`. LaTeX groups keep their contents, including words and punctuation. The grader removes
+the surrounding bold and a trailing period, then parses the whole expression.
+An answer label inside the explanation makes the earlier claim ambiguous and yields zero unless
+it begins a separate claim at a supported boundary.
+An unparseable unboxed expression scores zero. Each member of a LIST answer parses separately.
+
+For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
+the correct letter or an equivalent value. A reply that gives both must match both.
+A single uppercase letter from A through E is read as a label.
+When symbolic parsing yields no expression, a partial expression, or an undefined value,
+the grader compares the choice value as text, ignoring whitespace and LaTeX spacing commands.
+It also removes outer math delimiters and a trailing period.
+
+Other default math references, including lists of choice labels such as `(A) and (C)`,
+must parse as one whole LaTeX expression. Each member of a LIST reference must parse separately.
+TaskCompendium rejects partial parses and undefined expressions during conversion as
+`invalid_reference`.
+
+Scalar `MathSpec` contracts may set `positive_symbols = ["a_1", "a_2"]` when the public problem
+explicitly states those symbols are positive. If ordinary comparison fails, the grader checks
+whether the parsed scalar expressions simplify to exactly the same value under those assumptions.
+The default is an empty list, so unrestricted variables keep their usual comparison.
 
 Numeric `expected` is a required literal string; `tolerance_abs` and `tolerance_rel`
 are required finite nonnegative floats. For example, `expected = "1/2"`, `tolerance_abs = 0.0`,
@@ -84,19 +119,17 @@ text to the mode's contract; missing files still score zero. Rewards must be fin
 in `[0, 1]`. Malformed verdicts, incomplete judge replies, and failed structured script producers
 become unscored infrastructure errors. Interrupted test runs cannot retain positive credit.
 
-Pytest collection errors score zero. When pytest fails before producing a report, VerifyIT
+Candidate-attributed pytest collection errors score zero. When pytest fails before producing a report, VerifyIT
 checks the interpreter and JSON-report plugin from a temporary directory isolated from task
 imports. A healthy baseline makes the failed task run a scored startup error; an unavailable
 baseline remains an infrastructure error. The task's original import paths and tests still
 run unchanged, so a candidate named after a standard-library module is graded as submitted.
 
-For `judge` reference and checklist rubrics, `max_completion_tokens` sets the initial chat request
-budget (default `8192`). A positive `incomplete_retry_tokens` must exceed it and permits one larger
-request when a reply ends with `finish_reason="length"`. `reasoning_effort`, when set, is sent with
-each request. Reference verdicts record `attempt_count` and `attempts` in `detail`; checklist
-verdicts record them under each entry in `detail.criteria`. Each attempt contains `finish_reason`
-and `completion_tokens` (`null` when the endpoint omits usage). An exhausted retry remains
-`infra_error`, with the available attempt diagnostics in `detail`.
+VerifyIT itself requires Python 3.10 or newer. A `pytest` task may use a Python 3.9 or
+newer subprocess with pytest and pytest-json-report installed in that interpreter.
+Startup errors retain their available traceback and module provenance: editable
+candidate failures score zero, while failures in protected code or with unknown
+provenance remain unscored.
 
 The mode modules expose direct candidate graders for callers holding extracted values.
 `aggregate_rewards` combines required components with ALL, MEAN, MAX, MIN, or PRODUCT;
@@ -111,8 +144,7 @@ execution, dispatch, and dependency pins; installing this package does not enabl
 Verifyit's own attribution category, which determines whether an incomplete attempt can be scored.
 
 `json_comparison.json_values_equal` compares decoded JSON values with strict types and an optional
-float tolerance. `modes.grade_nl2bash` compares shell-output records as a multiset, preserving
-repeated records and rejecting unexpected errors.
+float tolerance.
 
 `structure_closure` classifies partial JSON, delimited JSON, paired markers, and required code
 fences. `closure_scoring` compares a completed outer region with a known reference and reports
@@ -145,10 +177,87 @@ terminal action and its provenance before invoking this function. Refusal text a
 never count as ejections. In-process task validation retains invalid-task and infrastructure-error
 verdicts. File grading of `unsolvable` always scores zero because a file cannot establish an ejection.
 
+### Judge
+
+A `judge` spec prepares the answer, applies its deterministic gates, and then asks an
+OpenAI-compatible endpoint for a verdict.
+
+`candidate_steps` rewrite the answer, in order, before the IFEval `constraints`, the exact gates
+and the prompt. They apply to every rubric:
+
+- `{kind = "strip_reasoning_blocks"}` removes reasoning blocks, any text before the last closing
+  delimiter, outer whitespace and a final `<|eot_id|>`. An unclosed block leaves an empty answer.
+- `{kind = "strip_outer_whitespace"}` removes outer whitespace.
+- `{kind = "extract_group", pattern = "..."}` replaces the answer with the first group of the first
+  `re.search` match. Without a match, the answer is unchanged.
+
+The rubric decides how the prepared answer is scored:
+
+- `reference`: an answer equal to a reference after normalization (of its `\boxed{}` content, when
+  present) scores 1 without a model call, unless `exact_gate = false`. Otherwise the judge compares
+  the answer with `references` and replies `SCORE: 0`, `0.5` or `1`.
+- `checklist`: the judge answers one yes/no question per entry of `criteria`, with the `context`
+  file shown alongside the answer. The score is the fraction answered yes.
+- `labels`: an answer equal to one of `exact_gate_answers` scores as `exact_gate_label` without a
+  model call. Otherwise `system_prompt` and `prompt_template` are filled with `{question}`,
+  `{reference}` (the single entry of `references`) and `{candidate}`, and the score is the
+  `label_scores` entry for the label the judge replies with.
+- `answers` requests one JSON verdict per reference in a single reply. It scores 1 when every
+  reference is matched and reports the fraction matched as `detail.partial_credit`.
+- `pairwise`: ports Arena-Hard's comparison with the single baseline answer in `references`. The
+  judge receives two requests, with the baseline as assistant A and then as assistant B;
+  `prompt_template` places the answers with `{answer_a}` and `{answer_b}`. Each reply's verdict is
+  the last match of the first `verdict_patterns` entry that matches. `label_scores` gives assistant
+  A's score for each verdict and `label_weights` counts a verdict as several games. The reward is
+  the candidate's weighted mean score over both games. `detail.metrics.win_rate` repeats it and
+  `detail.metric_weights.win_rate` holds the game count, so a weighted mean over rows equals
+  Arena-Hard's mean over games.
+
+`label_scan` sets how the `labels` rubric reads the label from the reply:
+
+- `literal`: the last line is the label, and no other declared label appears anywhere in the reply.
+- `lines`: the last line is the label, and no other declared label fills a whole line.
+- `whole`: the whole reply is the label.
+- `json`: the reply is a JSON object, optionally in a Markdown code fence, and its `label_field`
+  member is the label. A boolean member is read as the label `true` or `false`.
+- `pattern`: the last match of the first `verdict_patterns` entry that matches is the label, so the
+  judge may name other labels while explaining its verdict.
+
+`label_case = "upper"` matches labels and pairwise verdicts case-insensitively.
+`strip_reasoning_blocks` removes reasoning blocks from the judge's reply before the label or verdict
+is read. A `labels` reply that matches no label or more than one, and a `pairwise` reply without a
+declared verdict, are scored `infra_error`.
+
+The request options are:
+
+- `system_role` sends `system_prompt` as a `system` (default) or `developer` message.
+- `response_format` is sent with each `labels` request over Chat Completions.
+- `sampling` sets the judge request's temperature. It defaults to `{ temperature = 0.0 }`.
+  An empty table uses the endpoint defaults, as the `answers` rubric always does.
+- `api = "responses"` sends the `labels` rubric through the Responses API.
+- `reasoning_effort`, when set, is sent with each request.
+
+`max_completion_tokens` sets the initial request budget of every rubric (default `8192`).
+A positive `incomplete_retry_tokens` must exceed it and permits one larger
+request when a reply ends with `finish_reason="length"`. Reference verdicts record `attempt_count`
+and `attempts` in `detail`; checklist verdicts record them under each entry in `detail.criteria`.
+Each attempt contains `finish_reason` and `completion_tokens` (`null` when the endpoint omits
+usage). An exhausted retry remains `infra_error`, with the available attempt diagnostics in
+`detail`.
+
+For each model reply, the judge allows up to three API attempts (one request plus two retries)
+for transient HTTP or connection failures and shares a 180-second budget across them, including
+retry delays. Set `transport_attempts` and `transport_budget` (seconds) to change those limits.
+`parse_attempts` limits parse attempts on the original prompt, with completion-budget retries
+counted within an attempt. If every label parse attempt fails, VerifyIT makes one corrective
+request with the budget that produced the last complete reply and records `strict_format_retry`
+in the verdict detail.
+A malformed corrective reply is an infrastructure error.
+
 ## Install and use
 
 ```bash
-uv tool install --python ">=3.11" "marin-verifyit[math]"
+uv tool install --python ">=3.10" "marin-verifyit[math]"
 ```
 
 The `math` extra installs `math-verify` and `sympy` for symbolic expression grading. Exact,

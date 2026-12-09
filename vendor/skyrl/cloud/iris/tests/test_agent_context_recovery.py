@@ -1,85 +1,57 @@
-"""Context rejection must reach the installed agent without disabling its endpoint."""
+"""Native rollout harnesses preserve exact sampled work through SkyRL."""
 
-import json
-from types import SimpleNamespace
+import asyncio
 
 import numpy as np
+from rigging.task_errors import RetrySettings
 import pytest
-from fastapi.testclient import TestClient
-from omegaconf import OmegaConf
 from rolloutengine.engine import RolloutEngine
+from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
+from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.step import StepHarness
-from rolloutengine.models import ContextWindowExceeded, ModelTurn, Prompt, Transition
-from skyrl_train.rollouts.harbor_tasks import HarborTaskSettings
-from skyrl_train.rollouts.harbor_trial_session import HarborTrialHarness
+from rolloutengine.models import ContextWindowExceeded, Prompt, Transition
+from shellbox.context import ShellboxContext
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.machine import Command
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
-from skyrl_train.rollouts.agent_backend import TRIAL_HEADER, AgentGenerationStopped, AgentInferenceBackend
-from skyrl_train.inference_engines.inference_engine_client_http_endpoint import create_app, set_global_state
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, _model_turn
-from skyrl_train.trajectory_runners.model_clients import GenerationBudgetExceededError
-from skyrl_train.trajectory_runners.types import TaskRequestBatch, TokenProvenance, TrajectoryID
-from skyrl_gym.verification import VerificationStatus
+from skyrl_train.trajectory_runners.model_clients import (
+    ContextLengthExceededError,
+    GenerationBudgetExceededError,
+)
+from skyrl_train.trajectory_runners.types import TaskRequestBatch
 from taskcompendium.grading_result import Outcome
-from taskcompendium.models import NoGrader
-from tests.cpu.task_specs import lowered_task, task_input, text_task
+from taskcompendium.grader import verifyit_package
+from taskcompendium.models import AgentMachine, AnswerType, ScriptGrader
+from verifyit.spec import NumericSpec
+from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, task_input, text_task
+
+from cloud.iris.tests.task_worker_fixtures import ScriptedClient, WorkerTokenizer, sampled_reply
 
 
-class Decoder:
-    def decode(self, token_ids):
-        return "12"
-
-
-@pytest.mark.asyncio
-async def test_agent_can_retry_after_receiving_a_typed_context_error():
-    calls = 0
-
-    async def complete(prompt):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise ContextWindowExceeded("Maximum context length exceeded; compact and retry")
-        return ModelTurn({"role": "assistant", "content": "12"}, (10, 11), (20,), None, "stop")
-
-    async def tokenize(payload):
-        raise AssertionError("Generation must route through the registered session")
-
-    backend = AgentInferenceBackend("fixture", 65536, tokenize, Decoder())
-    request = {"headers": {TRIAL_HEADER: "trial"}, "json": {"messages": [{"role": "user", "content": "Return 12"}]}}
-    with backend.session("trial", complete):
-        rejection = await backend.chat_completion(request)
-        assert rejection["error"]["type"] == "context_length_exceeded"
-        assert rejection["error"]["code"] == 400
-        response = await backend.chat_completion(request)
-    assert response["choices"][0]["message"]["content"] == "12"
-
-
-def test_streaming_agent_context_error_is_http_400_before_sse_starts():
-    calls = 0
-
-    async def complete(_prompt):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise ContextWindowExceeded("Maximum context length exceeded")
-        return ModelTurn({"role": "assistant", "content": "12"}, (10, 11), (20,), None, "stop")
-
+@pytest.fixture
+def agent_harnesses(monkeypatch):
     async def tokenize(_payload):
-        raise AssertionError("Generation must route through the registered session")
+        raise AssertionError("This scripted harness only requests completions")
 
-    backend = AgentInferenceBackend("fixture", 65536, tokenize, Decoder())
-    payload = {"model": "fixture", "messages": [{"role": "user", "content": "Return 12"}], "stream": True}
-    set_global_state(backend, None)
-    try:
-        with backend.session("trial", complete), TestClient(create_app()) as client:
-            rejection = client.post("/v1/chat/completions", json=payload, headers={TRIAL_HEADER: "trial"})
-            assert rejection.status_code == 400
-            assert rejection.json()["error"]["type"] == "context_length_exceeded"
-            response = client.post("/v1/chat/completions", json=payload, headers={TRIAL_HEADER: "trial"})
-            assert response.status_code == 200
-            chunks = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
-            assert chunks[0]["choices"][0]["delta"]["content"] == "12"
-    finally:
-        set_global_state(None, None)
+    def bind(agent):
+        monkeypatch.setattr("marinskyrl.agent_harnesses.pi_harness", lambda _options, _tokenize: AgentHarness(agent))
+        return TaskAgentHarnesses(
+            AgentHarnessSettings.model_validate(
+                {
+                    "pi": {
+                        "version": "0.87.0",
+                        "thinking": "high",
+                        "thinking_format": "chat-template",
+                        "setup_timeout": 10,
+                    }
+                }
+            ),
+            "fixture",
+            tokenize,
+        )
+
+    return bind
 
 
 @pytest.mark.asyncio
@@ -94,22 +66,9 @@ async def test_native_step_harness_keeps_length_stopped_rollout():
         async def close(self):
             pass
 
-    class Client:
-        calls = 0
-
-        async def generate(self, _request):
-            self.calls += 1
-            if self.calls == 2:
-                raise GenerationBudgetExceededError([1, 2, 3, 4])
-            return {
-                "token_provenance": TokenProvenance.ENGINE,
-                "assistant_messages": [{"role": "assistant", "content": "Working"}],
-                "prompt_ids": [[1, 2]],
-                "response_ids": [[3]],
-                "stop_reasons": ["stop"],
-            }
-
-    client = Client()
+    reply = sampled_reply()
+    del reply["response_logprobs"]
+    client = ScriptedClient([reply, GenerationBudgetExceededError([1, 2, 3, 4])])
 
     async def model(request):
         return await _model_turn(
@@ -122,7 +81,7 @@ async def test_native_step_harness_keeps_length_stopped_rollout():
             session_id="native",
         )
 
-    runner = RolloutEngine({}, {"native": StepHarness(lambda _context: Episode())})
+    runner = RolloutEngine(ShellboxContext(), {"native": StepHarness(lambda _context: Episode())})
     result = await runner.run_task(lowered_task(text_task(), session_name="native"), model)
     assert result.rollout.stop_reason == "length"
     assert len(result.rollout.conversations[0].steps) == 1
@@ -130,85 +89,33 @@ async def test_native_step_harness_keeps_length_stopped_rollout():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "reject_call,trial_error",
-    [(2, None), (1, None), (2, "ContextLengthExceededError")],
-    ids=["sampled-turn", "first-request", "agent-error-policy"],
-)
-async def test_original_harbor_trial_keeps_sampled_tokens_and_grade_after_context_rejection(reject_call, trial_error):
-    """A reduced output budget starts a new prompt; rejecting it must retain the prior turn."""
-
-    class Tokenizer:
-        eos_token_id = 99
-
-        def decode(self, token_ids, **kwargs):
-            return "Working"
-
-    class Client:
-        calls = 0
-
-        async def generate(self, _request):
-            self.calls += 1
-            if self.calls == reject_call:
-                raise GenerationBudgetExceededError([1, 2, 3, 4])
-            return {
-                "token_provenance": TokenProvenance.ENGINE,
-                "assistant_messages": [{"role": "assistant", "content": "Working"}],
-                "prompt_ids": [[1, 2]],
-                "response_ids": [[3]],
-                "response_logprobs": [[-0.1]],
-                "stop_reasons": ["stop"],
-            }
-
-    async def trial(complete):
-        try:
-            await complete(Prompt(({"role": "user", "content": "Start"},), {"max_tokens": 8}))
-            await complete(Prompt(({"role": "user", "content": "Longer history"},), {"max_tokens": 1}))
-        except (ContextWindowExceeded, AgentGenerationStopped):
-            pass
-        return SimpleNamespace(
-            trial_uri="fixture/trial",
-            exception_info=None if trial_error is None else SimpleNamespace(exception_type=trial_error),
-            verifier_result=SimpleNamespace(rewards={"reward": 0.75}),
-        )
-
-    class InstalledAgents:
-        def original_harness(self, *args):
-            return HarborTrialHarness(trial, "reward")
-
-        async def shutdown(self):
-            pass
-
-    config = OmegaConf.create(
-        {
-            "backend": "vllm",
-            "max_input_length": 3,
-            "max_model_len": 128,
-            "apply_overlong_filtering": False,
-            "sampling_params": {
-                "max_generate_length": 8,
-                "temperature": 1.0,
-                "top_p": 1.0,
-                "top_k": -1,
-                "min_p": 0,
-                "logprobs": 0,
-            },
-        }
+@pytest.mark.parametrize("sample_first", [False, True], ids=["first-budget", "later-serving"])
+async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, worker_config, sample_first):
+    rejection = (
+        ContextLengthExceededError("context_overflow", "fixture", 400)
+        if sample_first
+        else GenerationBudgetExceededError([1, 2, 3, 4])
     )
-    task = text_task().model_copy(update={"tags": ("harbor",), "grader": NoGrader(reason="Harbor grades the trial")})
+    replies = ([sampled_reply()] if sample_first else []) + [rejection, sampled_reply("12")]
+
+    async def agent(_context, complete):
+        if sample_first:
+            await complete(Prompt(({"role": "user", "content": "Start"},), {}))
+        with pytest.raises(ContextWindowExceeded):
+            await complete(Prompt(({"role": "user", "content": "Oversized"},), {}))
+        await complete(Prompt(({"role": "user", "content": "Compacted: return 12"},), {}))
+
+    task = text_task().model_copy(update={"grader": verifyit_package(NumericSpec("12", 0, 0)).grader})
     request = TaskRequestBatch(
-        rows=(task_input(lowered_task(task, "harbor_trial", max_turns=8)),),
-        trajectory_ids=(TrajectoryID("harbor", 0),),
+        rows=(task_input(lowered_task(task, "pi", max_turns=2 if sample_first else 1)),),
     )
     worker = TaskRolloutWorker(
-        config,
-        WholeTaskProjection(config, Tokenizer()),
-        Client(),
-        {},
-        harbor=HarborTaskSettings.from_config(
-            OmegaConf.create({"harbor": {"max_retries": 0, "enable_error_classification": True}})
-        ),
-        installed_agents=InstalledAgents(),
+        worker_config,
+        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        ScriptedClient(replies),
+        ShellboxContext(),
+        agents=agent_harnesses(agent),
+        retry=RetrySettings(jitter=0),
         shutdown_timeout=5,
     )
     try:
@@ -216,15 +123,114 @@ async def test_original_harbor_trial_keeps_sampled_tokens_and_grade_after_contex
         batch = await worker.training_batch(request, [result])
     finally:
         await worker.shutdown()
-    if reject_call == 1:
-        assert result.stop_reason == "length"
-        assert result.failure is None
-        assert result.response_token_ids == ()
-        return
+    assert result.failure is None
     assert result.grade.status == Outcome.GRADED
-    assert result.grade.reward == 0.75
     assert batch["response_ids"] == [[3]]
     assert batch["loss_masks"] == [[1]]
     assert batch["rollout_logprobs"][0] == pytest.approx([-0.1])
-    assert batch["verification_results"][0].status == VerificationStatus.VERIFIED
-    assert np.sum(batch["rewards"]) == (0.75 if trial_error is None else 0.0)
+    assert np.sum(batch["rewards"]) == 1.0
+
+
+@pytest.mark.asyncio
+async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(agent_harnesses, worker_config):
+    class WaitingClient:
+        async def generate(self, _request):
+            await asyncio.Future()
+
+    async def agent(context, complete):
+        try:
+            await complete(Prompt(({"role": "user", "content": "Start"},), {}))
+        finally:
+            await context.machine.run(Command(("sh", "-c", "touch /workspace/agent-stopped")))
+
+    task = text_task().model_copy(
+        update={
+            "environment_requirements": SHELL_ENVIRONMENT,
+            "answer_type": AnswerType.WORKSPACE_STATE,
+            "grader": ScriptGrader(
+                argv=("sh", "-c", "test -f /workspace/agent-stopped && echo 1"),
+                cwd="/workspace",
+                answer_path=None,
+                placement=AgentMachine(),
+            ),
+        }
+    )
+    request = TaskRequestBatch(
+        rows=(task_input(lowered_task(task, "pi", machine=True, total_turn_timeout=0.1)),),
+    )
+    worker = TaskRolloutWorker(
+        worker_config,
+        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        WaitingClient(),
+        ShellboxContext((ShellSimMachineFactory(),)),
+        agents=agent_harnesses(agent),
+        retry=RetrySettings(jitter=0),
+        shutdown_timeout=5,
+    )
+    try:
+        (result,) = await worker.generate(request)
+        batch = await worker.training_batch(request, [result])
+    finally:
+        await worker.shutdown()
+
+    assert (result.grade.status, result.grade.reward) == (Outcome.GRADED, 1.0)
+    assert result.failure is None
+    assert result.steps == result.response_token_ids == ()
+    assert batch["verification_results"][0].score == 1.0
+    assert batch["loss_masks"] == [[0]]
+    assert batch["rollout_logprobs"][0] == pytest.approx([0.0])
+
+
+@pytest.mark.asyncio
+async def test_training_machine_limit_leaves_inline_work_unblocked(agent_harnesses, worker_config):
+    release_machine = asyncio.Event()
+    first_creation = asyncio.Event()
+    inline_started = asyncio.Event()
+
+    class PausedFactory(ShellSimMachineFactory):
+        creations = 0
+
+        async def create(self, spec):
+            self.creations += 1
+            first_creation.set()
+            await release_machine.wait()
+            return await super().create(spec)
+
+    async def agent(context, complete):
+        await complete(Prompt(({"role": "user", "content": context.task.id},), {}))
+        if context.machine is None:
+            inline_started.set()
+
+    machines = PausedFactory()
+    rows = tuple(
+        task_input(
+            lowered_task(
+                text_task(task_id).model_copy(update={"environment_requirements": SHELL_ENVIRONMENT}),
+                "pi",
+                machine=True,
+            )
+        )
+        for task_id in ("machine-a", "machine-b")
+    )
+    request = TaskRequestBatch(rows=(*rows, task_input(lowered_task(text_task("inline"), "pi"))))
+    worker = TaskRolloutWorker(
+        worker_config,
+        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        ScriptedClient([sampled_reply()] * 3),
+        ShellboxContext((machines,)),
+        agents=agent_harnesses(agent),
+        concurrent_training_machine_tasks=1,
+        retry=RetrySettings(jitter=0),
+        shutdown_timeout=5,
+    )
+    try:
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            pending = group.create_task(worker.generate(request))
+            await inline_started.wait()
+            await first_creation.wait()
+            assert machines.creations == 1
+            release_machine.set()
+        assert all(result.failure is None for result in pending.result())
+        assert machines.creations == 2
+    finally:
+        await worker.shutdown()

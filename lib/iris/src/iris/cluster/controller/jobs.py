@@ -12,7 +12,7 @@ from typing import Protocol
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from connectrpc.request import RequestContext
-from rigging.secrets import validate_secret_name
+from rigging.secrets import COREWEAVE_SECRET_NAMES, validate_secret_name
 from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from sqlalchemy import Row, bindparam, func, select
@@ -44,6 +44,11 @@ from iris.cluster.controller.projections.attempt_counts import AttemptCountsProj
 from iris.cluster.controller.reads import TaskJobSummary
 from iris.cluster.controller.reconcile.policy import MAX_ACTIVE_TASKS_PER_USER
 from iris.cluster.controller.schema import jobs_table, tasks_table
+from iris.cluster.controller.storage_creds import (
+    StorageCredsDependencies,
+    broker_configured,
+    mint_storage_credentials_for_user,
+)
 from iris.cluster.egress import MAX_EGRESS_RULES, format_egress_rule, parse_egress_rules, validate_egress_rules
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.router import RoutingRequest, SubmitDisposition, SubmitPlan
@@ -51,9 +56,13 @@ from iris.cluster.federation.store import HandoffState
 from iris.cluster.redaction import redact_request_env_vars
 from iris.cluster.runtime.sandbox import resolve_egress_policy
 from iris.cluster.types import (
+    GH_ISSUE_URL,
     LOCAL_ADMIN_SUBMITTER,
+    MAX_JOB_DESCRIPTION_CHARS,
     TERMINAL_JOB_STATES,
     USER_JOB_STATES,
+    CoschedulingConfig,
+    JobCategory,
     JobName,
     is_federated,
     is_job_finished,
@@ -113,6 +122,7 @@ class JobDependencies:
     bundles: BundleStore
     auth: ControllerAuth
     budgets: FederationBudgets
+    storage_creds: StorageCredsDependencies | None = None
 
 
 class JobStatusRow(Protocol):
@@ -501,11 +511,30 @@ def _validate_launch_request(request: controller_pb2.Controller.LaunchJobRequest
             raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
     if not request.name:
         raise ConnectError(Code.INVALID_ARGUMENT, "Job name is required")
-    if request.HasField("coscheduling") and not request.coscheduling.group_by:
+    if request.tags.category and request.tags.category not in JobCategory:
         raise ConnectError(
             Code.INVALID_ARGUMENT,
-            "coscheduling requires a non-empty group_by (the topology level to gang on)",
+            f"Job tag category {request.tags.category!r} is not one of {', '.join(JobCategory)}",
         )
+    if len(request.description) > MAX_JOB_DESCRIPTION_CHARS:
+        raise ConnectError(
+            Code.INVALID_ARGUMENT,
+            f"Job description has {len(request.description)} characters; the limit is {MAX_JOB_DESCRIPTION_CHARS}",
+        )
+    if request.tags.gh_issue and not GH_ISSUE_URL.fullmatch(request.tags.gh_issue):
+        raise ConnectError(
+            Code.INVALID_ARGUMENT,
+            f"Job tag gh_issue {request.tags.gh_issue!r} is not https://github.com/<owner>/<repo>/issues/<n> "
+            "with a lowercase owner and repository",
+        )
+    if request.HasField("coscheduling"):
+        try:
+            CoschedulingConfig(
+                group_by=request.coscheduling.group_by,
+                group_sizes=tuple(request.coscheduling.group_sizes),
+            ).validate(request.replicas)
+        except ValueError as error:
+            raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
     return JobName.from_wire(request.name)
 
 
@@ -595,19 +624,18 @@ def _resolve_launch_priority(
     if request.priority_band == job_pb2.PRIORITY_BAND_INHERIT and launch.job_id.parent is not None:
         with dependencies.db.read_snapshot() as snapshot:
             inherited_band = reads.get_priority_bands(snapshot, [launch.job_id.parent])[launch.job_id.parent]
-    band = ops.job.resolve_priority_band(int(request.priority_band), inherited_band)
+    max_band = dependencies.budgets.snapshot().user(launch.budget_user).max_band
+    band = ops.job.resolve_priority_band(int(request.priority_band), inherited_band, max_band)
     request.priority_band = band
     if launch.received_handoff and (
         not dependencies.budgets.parent_id or request.federation.requester_id == dependencies.budgets.parent_id
     ):
         return band
-    budget_context = dependencies.budgets.snapshot()
     if band in ADMIN_PRIORITY_BAND_VALUES and dependencies.auth.provider and not launch.received_handoff:
         parent = _task_caller_parent(dependencies, launch.job_id)
         if parent is None or priority_band_rank(band) < priority_band_rank(int(parent.priority_band)):
             authorize(AuthzAction.MANAGE_BUDGETS)
         return band
-    max_band = budget_context.user(launch.budget_user).max_band
     if priority_band_rank(band) < priority_band_rank(max_band):
         raise ConnectError(
             Code.PERMISSION_DENIED,
@@ -659,9 +687,8 @@ def _validate_launch_profile(
     ):
         raise ConnectError(
             Code.INVALID_ARGUMENT,
-            "gVisor container profiles are CPU-only: the runsc runtime cannot pass a GPU or TPU "
-            "through to the sandboxed guest. Use the default or privileged profile for "
-            "accelerator tasks.",
+            "SANDBOX and legacy GVISOR container profiles are CPU-only: Iris does not pass a GPU "
+            "or TPU into the sandbox runtime. Use the default or privileged profile for accelerator tasks.",
         )
     if request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX and (request.bundle_blob or request.bundle_id):
         raise ConnectError(
@@ -987,6 +1014,41 @@ def _insert_local_job(
     return controller_pb2.Controller.LaunchJobResponse(job_id=launch.job_id.to_wire())
 
 
+def _provision_storage_credentials(
+    dependencies: JobDependencies,
+    request: controller_pb2.Controller.LaunchJobRequest,
+    launch: LaunchIdentity,
+) -> controller_pb2.Controller.LaunchJobRequest:
+    """Strip user-supplied static CoreWeave keys and auto-mint short-lived WIF keys.
+
+    Static ``CW_KEY_ID`` / ``CW_KEY_SECRET`` values submitted by callers are
+    always stripped when the storage credential broker is configured; non-sandbox
+    jobs receive freshly minted temporary CoreWeave S3 credentials for the
+    submitting user via OpenBao OIDC -> CoreWeave WIF.
+    """
+    if not broker_configured(dependencies.storage_creds):
+        return request
+    assert dependencies.storage_creds is not None
+
+    updated = controller_pb2.Controller.LaunchJobRequest()
+    updated.CopyFrom(request)
+    for name in COREWEAVE_SECRET_NAMES:
+        updated.environment.secrets.pop(name, None)
+        updated.environment.env_vars.pop(name, None)
+
+    if updated.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
+        return updated
+
+    creds = mint_storage_credentials_for_user(
+        dependencies.storage_creds,
+        user_id=launch.submitting_user,
+    )
+    key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
+    updated.environment.secrets[key_id_name] = creds.access_key_id
+    updated.environment.secrets[key_secret_name] = creds.secret_access_key
+    return updated
+
+
 def launch_job(
     dependencies: JobDependencies,
     request: controller_pb2.Controller.LaunchJobRequest,
@@ -1004,9 +1066,12 @@ def launch_job(
     _validate_launch_capacity(dependencies, request, launch)
 
     request = _inject_resource_constraints(request)
+    request = _provision_storage_credentials(dependencies, request, launch)
     plan = _plan_launch(dependencies, request, launch)
     if plan.disposition == SubmitDisposition.LOCAL:
         _resolve_egress(dependencies, request, launch)
+        if request.coscheduling.group_sizes and dependencies.runtime.backend.descriptor.kind != BackendKind.KUBERNETES:
+            raise ConnectError(Code.INVALID_ARGUMENT, "coscheduling group_sizes requires the Kubernetes backend")
         error = dependencies.runtime.backend.validate_job(request)
         if error:
             raise ConnectError(Code.INVALID_ARGUMENT, error)
@@ -1124,8 +1189,6 @@ def terminate_job(
         dependencies.runtime.federation.cancel_federated(job_id)
         return job_pb2.Empty()
 
-    # cancel_job uses a recursive CTE to walk the full subtree in a single
-    # transaction, so there is no need to recurse manually.
     with dependencies.db.transaction() as cur:
         ops.job.cancel(
             cur,

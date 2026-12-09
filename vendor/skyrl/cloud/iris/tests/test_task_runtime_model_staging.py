@@ -28,9 +28,11 @@ from cloud.iris.task_runtime import (
     prepare_policy_model,
     prepare_policy_tokenizer,
 )
+from cloud.iris.launch_config import load_launch_config
+from cloud.iris.tests.launch_config_fixtures import raw_launch_config
 from cloud.iris.tests.model_snapshot_fixtures import memory_model_snapshot
 from marinskyrl.speculative_decoding import SpeculatorModelConfig
-from marinskyrl.hf_model import HuggingFaceModelCache
+from skyrlrecipe.model_staging import HuggingFaceModelCache
 from marinskyrl.resource_locator import RolloutModelLoading
 
 
@@ -187,8 +189,12 @@ def test_model_only_artifact_uses_independently_validated_pinned_tokenizer(
 
 def test_staged_models_are_written_as_structured_config(tmp_path, monkeypatch) -> None:
     identity = "sha256:" + "a" * 64
-    policy = task_runtime.PreparedPolicyModel("s3://models/policy", identity, "/tmp/policy-metadata")
-    tokenizer = task_runtime.PreparedPolicyTokenizer("/tmp/tokenizer-metadata")
+    policy = task_runtime.PreparedPolicyModel(
+        source_uri="s3://models/policy", source_identity=identity, local_path="/tmp/policy-metadata"
+    )
+    tokenizer = task_runtime.PreparedPolicyTokenizer(
+        source_uri="org/tokenizer", revision="b" * 40, local_path="/tmp/tokenizer-metadata"
+    )
     draft = SpeculatorModelConfig(
         source_uri="s3://models/tmp/ttl=14d/draft",
         source_identity=identity,
@@ -206,7 +212,7 @@ def test_staged_models_are_written_as_structured_config(tmp_path, monkeypatch) -
                     "engine_init_kwargs": {"served_model_name": "policy"},
                     "speculative_decoding": {"model": {"source_uri": "old", "source_identity": "old"}},
                 },
-                "data": {"train_data": [], "val_data": [], "terminal_bench_data": []},
+                "data": {"train_data": [], "val_data": []},
             },
         }
     )
@@ -220,37 +226,49 @@ def test_staged_models_are_written_as_structured_config(tmp_path, monkeypatch) -
     assert resolved.skyrl.trainer.policy.model.source_uri == "s3://models/policy"
     assert resolved.skyrl.trainer.policy.model.tokenizer_path == "/tmp/tokenizer-metadata"
     assert resolved.skyrl.trainer.policy.model.tokenizer_revision is None
+    assert resolved.skyrl.runtime.tokenizer_source == {"uri": "org/tokenizer", "revision": "b" * 40}
     assert resolved.skyrl.trainer.ref.model.tokenizer_path == "/tmp/tokenizer-metadata"
     assert resolved.skyrl.trainer.ref.model.tokenizer_revision is None
     assert resolved.skyrl.generator.speculative_decoding.model.source_uri == draft.source_uri
 
 
 def test_staged_policy_model_supplies_its_embedded_tokenizer(tmp_path, monkeypatch) -> None:
-    policy = task_runtime.PreparedPolicyModel("s3://models/policy", "step-630", "/tmp/policy-metadata")
-    launch = OmegaConf.create(
-        {
-            "run": {"id": "run", "attempt_id": "attempt"},
-            "inputs": {"model": {"uri": "s3://models/policy"}},
-            "skyrl": {
-                "trainer": {
-                    "policy": {"model": {"path": "/tmp/stale-model", "tokenizer_path": "/tmp/stale-model"}},
-                    "ref": {"model": {"path": "/tmp/stale-model", "tokenizer_path": "/tmp/stale-model"}},
-                },
-                "generator": {"engine_init_kwargs": {"served_model_name": "policy"}},
-                "data": {"train_data": [], "val_data": [], "terminal_bench_data": []},
-            },
-        }
+    source = tmp_path / "model-with-tokenizer"
+    _write_tokenizer(source)
+    (source / "config.json").write_text('{"model_type": "llama"}')
+    (source / "model.safetensors").write_bytes(save({"weight": np.arange(4, dtype=np.float32)}))
+    document = raw_launch_config()
+    document["inputs"]["model"].update(
+        uri="s3://test/own-tokenizer-export",
+        identity="own-tokenizer-export",
+        tokenizer_uri=None,
+        tokenizer_revision=None,
     )
-    monkeypatch.setattr(task_runtime.tempfile, "gettempdir", lambda: str(tmp_path))
+    config_path = tmp_path / "launch.yaml"
+    OmegaConf.save(OmegaConf.create(document), config_path)
+    launch_config = load_launch_config(config_path)
+    monkeypatch.setattr(hf_model_cache, "fs_and_path", lambda _uri: (fsspec.filesystem("file"), str(source)))
+    args = task_runtime._runtime_namespace(launch_config)
+    monkeypatch.setattr(task_runtime.tempfile, "gettempdir", lambda: str(tmp_path / "node"))
 
-    path = _write_final_config(launch, policy_model=policy, policy_tokenizer=None, draft_model=None)
+    def reject_hub_download(*args, **kwargs):
+        raise AssertionError("embedded-tokenizer staging requested a Hub download")
+
+    monkeypatch.setattr(hf_model_cache, "snapshot_download", reject_hub_download)
+    policy = prepare_policy_model(args)
+    assert policy is not None
+    tokenizer = prepare_policy_tokenizer(args)
+    assert tokenizer is None
+    path = _write_final_config(launch_config, policy_model=policy, policy_tokenizer=tokenizer, draft_model=None)
     resolved = OmegaConf.load(path)
-
+    assert resolved.skyrl.runtime.tokenizer_source == {"uri": policy.source_uri, "revision": None}
     for role in ("policy", "ref"):
         model = resolved.skyrl.trainer[role].model
-        assert model.path == "/tmp/policy-metadata"
-        assert model.tokenizer_path == "/tmp/policy-metadata"
+        assert model.path == policy.local_path
+        assert model.tokenizer_path == policy.local_path
         assert model.tokenizer_revision is None
+        loaded = AutoTokenizer.from_pretrained(model.tokenizer_path, local_files_only=True)
+        assert loaded.encode("hello world") == [1, 2]
 
 
 @pytest.mark.parametrize("requested_revision", ["a" * 40, "main", "refs/pr/7"])
@@ -474,3 +492,29 @@ def test_shared_snapshot_keeps_tokenizers_and_templates_and_repairs_truncated_we
     assert shard.read_bytes() == weights
     assert shard.stat().st_ino != inode
     assert copies == [str(embedded / "model.safetensors")]
+
+
+def test_artifact_draft_staging_requires_matching_manifest_identity(tmp_path, monkeypatch) -> None:
+    manifest = publish_hugging_face_snapshot(
+        memory_model_snapshot(f"artifact-draft/{tmp_path.name}"),
+        str(tmp_path / "draft"),
+        model_id="org/draft",
+        revision="a" * 40,
+    )
+    monkeypatch.setattr(task_runtime, "load_model_manifest", lambda _uri: manifest)
+    artifact_uri = "s3://draft/artifact"
+    artifact = prepare_draft_model(
+        SpeculatorModelConfig(source_uri=artifact_uri, source_identity=manifest.identity),
+        cache_ttl_days=14,
+        cache_source_prefix="s3://region/run",
+    )
+    assert artifact.source_uri == artifact_uri and artifact.source_identity == manifest.identity
+    mismatched = SpeculatorModelConfig(
+        source_uri=artifact_uri, source_identity="sha256:" + ("1" if manifest.identity[-1] != "1" else "2") * 64
+    )
+    with pytest.raises(ValueError, match="identity mismatch"):
+        prepare_draft_model(
+            mismatched,
+            cache_ttl_days=14,
+            cache_source_prefix="s3://region/run",
+        )

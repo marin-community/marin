@@ -19,18 +19,23 @@ from openai import (
     PermissionDeniedError,
 )
 
-from harbor.host_capabilities import (
-    HostCapabilities,
-    DaytonaConnection,
-    DAYTONA_API_URL,
+from harbor.host_capabilities import HostCapabilities
+from daytona import (
+    AsyncDaytona,
+    CreateSandboxFromImageParams,
+    CreateSnapshotParams,
+    DaytonaNotFoundError,
+    Resources,
 )
+from daytona_api_client_async import SnapshotState
+from shellbox.backends.daytona.connection import DaytonaConnection
 from harbor.agents.terminus_2.tmux_session import (
     TmuxCommandError,
     TmuxKeystrokeBatch,
     TmuxSession,
 )
 from harbor.environments import model_relay
-from harbor.environments.daytona import DaytonaEnvironment
+from harbor.environments.daytona import DaytonaEnvironment, task_snapshot_source
 from harbor.environments.local import LocalEnvironment
 from harbor.environments.model_relay import ModelRelay
 from harbor.environments.qemu import QemuEnvironment
@@ -39,19 +44,64 @@ from harbor.models.task.config import EnvironmentConfig
 from harbor.models.task.task import Task
 from harbor.models.trial.paths import TrialPaths
 from harbor.verifier.verifier import Verifier
+from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpRequest, serve_http
-from shellbox.machine import Command, MachineSpec, PackageSpec
+from shellbox.image import DockerfileSource, RegistryImage
+from shellbox.machine import Backend, Command, MachineSpec, NetworkPolicy, PackageSpec, Result, UnsupportedMachineSpec
 from tests.unit.environments.transport import ProcessMachine, available_port
 
 
 class ProcessFactory:
-    def __init__(self, root: Path):
+    backend = Backend.DAYTONA
+
+    def matches(self, spec):
+        return True
+
+    def context(self):
+        return ShellboxContext((self,))
+
+    def __init__(self, root: Path, machine_type: type[ProcessMachine] = ProcessMachine):
         self.root = root
+        self.machine_type = machine_type
         self.machine = None
 
     async def create(self, spec):
-        self.machine = ProcessMachine(self.root, spec)
+        self.machine = self.machine_type(self.root, spec)
         return self.machine
+
+
+class UserRecordingMachine(ProcessMachine):
+    def __init__(self, root: Path, spec: MachineSpec):
+        super().__init__(root, spec)
+        self.requests: list[Command] = []
+
+    async def run(self, command: Command) -> Result:
+        self.requests.append(command)
+        return await super().run(command)
+
+
+async def test_daytona_provisions_artifact_mounts_as_root_before_actor_access(tmp_path):
+    factory = ProcessFactory(tmp_path / "guest", UserRecordingMachine)
+    environment_dir = tmp_path / "environment"
+    environment_dir.mkdir()
+    adapter = DaytonaEnvironment(
+        environment_dir=environment_dir,
+        environment_name="task",
+        session_id="trial",
+        trial_paths=TrialPaths(tmp_path / "trial"),
+        task_env_config=EnvironmentConfig(docker_image="test/nonroot-image", workdir="/workspace"),
+        mounts=[{"source": str(tmp_path / "artifacts"), "target": "/logs/verifier"}],
+        client_factory=lambda: pytest.fail("Unexpected provider access"),
+    )
+    adapter.deployment = factory
+    async with asyncio.TaskGroup() as service_tasks:
+        await adapter.start(False, service_tasks=service_tasks)
+        try:
+            assert (factory.machine.path("/logs/verifier")).is_dir()
+            assert factory.machine.requests
+            assert all(command.user == "root" for command in factory.machine.requests)
+        finally:
+            await adapter.stop(True)
 
 
 @pytest.mark.parametrize(
@@ -136,7 +186,9 @@ def test_cancelled_start_reclaims_a_late_daytona_machine(tmp_path, cleanup_failu
                 await submitted.wait()
                 return SimpleNamespace(close=close)
 
-            adapter.factory = SimpleNamespace(create=create)
+            factory = ProcessFactory(tmp_path)
+            factory.create = create
+            adapter.deployment = factory
             start = asyncio.create_task(
                 adapter.start(False, service_tasks=service_tasks)
             )
@@ -206,8 +258,6 @@ def test_shellbox_daytona_runs_verifier_through_host_only_judge_relay(
                 host_capabilities=HostCapabilities(
                     daytona=DaytonaConnection(
                         api_key="host-daytona-private",
-                        api_url=DAYTONA_API_URL,
-                        target="test-target",
                     ),
                     model_authentication={
                         "https://api.together.xyz/v1": "host-provider-private"
@@ -232,7 +282,7 @@ def test_shellbox_daytona_runs_verifier_through_host_only_judge_relay(
                 model_endpoint="https://api.together.xyz/v1",
                 model_name="together_ai/openai/gpt-oss-120b",
             )
-            adapter.factory = factory
+            adapter.deployment = factory
             await adapter.start(False, service_tasks=service_tasks)
             try:
                 unavailable = (
@@ -381,7 +431,7 @@ async def test_installed_candidate_relay_buffers_sdk_events_and_keeps_judge_sepa
             model_name="judge-model",
             judge_access="runtime",
         )
-        adapter.factory = factory
+        adapter.deployment = factory
         await adapter.start(False, service_tasks=service_tasks)
         try:
             script = f"""
@@ -615,6 +665,7 @@ def test_host_connection_prevents_sdk_ambient_auth_and_destination_fallback(
 ):
     monkeypatch.setenv("DAYTONA_JWT_TOKEN", "ambient-jwt-must-not-be-used")
     monkeypatch.setenv("DAYTONA_API_URL", "https://ambient.invalid/api")
+    monkeypatch.setenv("DAYTONA_TARGET", "ambient-target")
     protected = {
         "DAYTONA_API_KEY",
         "DAYTONA_JWT_TOKEN",
@@ -632,14 +683,17 @@ def test_host_connection_prevents_sdk_ambient_auth_and_destination_fallback(
 
     monkeypatch.setattr(DaytonaEnvReader, "get", environment_value)
 
+    async def refuse_provider_session(self):
+        raise RuntimeError("Stop before opening a provider session")
+
+    monkeypatch.setattr(AsyncDaytona, "__aenter__", refuse_provider_session)
+
     async def run():
         async with asyncio.TaskGroup() as service_tasks:
             adapter = DaytonaEnvironment(
                 host_capabilities=HostCapabilities(
                     daytona=DaytonaConnection(
                         api_key="explicit-key",
-                        api_url=DAYTONA_API_URL,
-                        target="test-target",
                     ),
                     model_authentication={},
                 ),
@@ -650,7 +704,130 @@ def test_host_connection_prevents_sdk_ambient_auth_and_destination_fallback(
                 trial_paths=TrialPaths(tmp_path / "trial"),
                 task_env_config=EnvironmentConfig(docker_image="test/image"),
             )
-            client = adapter.factory.client_factory()
-            await client.close()
+            with pytest.raises(RuntimeError, match="Stop before opening a provider session"):
+                await adapter.start(False, service_tasks=service_tasks)
 
     asyncio.run(run())
+
+
+async def _provider_exec(command, **kwargs):
+    """Stand in for the guest's command probes with an image workdir of `/`."""
+    if kwargs.get("cwd") is None:
+        return SimpleNamespace(exit_code=0, result="/\n")
+    return SimpleNamespace(exit_code=0, result="")
+
+
+class RecordingSnapshotClient:
+    """Fake provider that records the snapshot and sandbox requests it receives."""
+
+    def __init__(self):
+        self.snapshot_params = None
+        self.sandbox_params = None
+        self.sandbox = SimpleNamespace(process=SimpleNamespace(exec=_provider_exec))
+        self.closed = False
+        self.snapshot = self
+
+    async def get(self, name):
+        raise DaytonaNotFoundError("Snapshot does not exist", status_code=404)
+
+    async def create(self, params, timeout=None):
+        if isinstance(params, CreateSnapshotParams):
+            self.snapshot_params = params
+            return SimpleNamespace(name=params.name, state=SnapshotState.ACTIVE, error_reason=None)
+        self.sandbox_params = params
+        return self.sandbox
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        self.closed = True
+
+
+def test_daytona_adapter_launches_from_the_override_snapshot_request(tmp_path):
+    environment_dir = tmp_path / "environment"
+    environment_dir.mkdir()
+    (environment_dir / "Dockerfile").write_text("FROM ubuntu:24.04\n")
+    client = RecordingSnapshotClient()
+
+    adapter = DaytonaEnvironment(
+        environment_dir=environment_dir,
+        environment_name="task",
+        session_id="trial",
+        trial_paths=TrialPaths(tmp_path / "trial"),
+        task_env_config=EnvironmentConfig(
+            allow_internet=False,
+            cpus=1,
+            memory_mb=1024,
+            storage_mb=1024,
+        ),
+        override_cpus=2,
+        override_memory_mb=2049,
+        override_storage_mb=1025,
+        client_factory=lambda: client,
+    )
+
+    async def run():
+        async with asyncio.TaskGroup() as service_tasks:
+            await adapter.start(False, service_tasks=service_tasks)
+            await adapter.stop(True)
+
+    asyncio.run(run())
+
+    # The provider received the job's effective resources, rounded the way the
+    # snapshot identity requires, and the sandbox started from that snapshot.
+    assert client.snapshot_params is not None
+    assert client.snapshot_params.resources == Resources(cpu=2, memory=3, disk=2, gpu=None)
+    assert client.snapshot_params.name.startswith("shellbox-")
+    assert client.sandbox_params is not None
+    assert client.sandbox_params.snapshot == client.snapshot_params.name
+    assert client.sandbox_params.network_block_all is True
+    assert client.closed
+
+
+def test_declarative_adapter_builds_the_sandbox_image_without_a_snapshot(tmp_path):
+    environment_dir = tmp_path / "environment"
+    environment_dir.mkdir()
+    (environment_dir / "Dockerfile").write_text("FROM ubuntu:24.04\n")
+    client = RecordingSnapshotClient()
+
+    adapter = DaytonaEnvironment(
+        environment_dir=environment_dir,
+        environment_name="task",
+        session_id="trial",
+        trial_paths=TrialPaths(tmp_path / "trial"),
+        task_env_config=EnvironmentConfig(cpus=1, memory_mb=1024, storage_mb=1024),
+        override_cpus=2,
+        override_memory_mb=2049,
+        override_storage_mb=1025,
+        image_build="declarative",
+        client_factory=lambda: client,
+    )
+
+    async def run():
+        async with asyncio.TaskGroup() as service_tasks:
+            await adapter.start(False, service_tasks=service_tasks)
+            await adapter.stop(True)
+
+    asyncio.run(run())
+
+    assert client.snapshot_params is None
+    assert isinstance(client.sandbox_params, CreateSandboxFromImageParams)
+    assert client.sandbox_params.resources == Resources(cpu=2, memory=3, disk=2, gpu=None)
+    with pytest.raises(ValueError):
+        adapter.snapshot_request()
+
+
+def test_task_snapshot_source_selects_and_validates_the_task_environment(tmp_path) -> None:
+    assert task_snapshot_source("fixture:tag", tmp_path) == RegistryImage("fixture:tag")
+
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM ubuntu:24.04\n")
+    assert task_snapshot_source(None, tmp_path) == DockerfileSource(tmp_path.resolve(), dockerfile.resolve())
+
+    dockerfile.write_text("FROM ubuntu:24.04\nADD payload /opt\n")
+    with pytest.raises(UnsupportedMachineSpec, match="ADD"):
+        task_snapshot_source(None, tmp_path)
+
+    with pytest.raises(UnsupportedMachineSpec, match="registry image or Dockerfile"):
+        task_snapshot_source(None, tmp_path / "absent")

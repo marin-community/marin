@@ -20,7 +20,7 @@ import pytest
 import zephyr.coordinator as coordinator_module
 from fray.actor import ActorContext
 from fray.local_backend import LocalClient
-from fray.types import ResourceConfig
+from fray.types import ActorConfig, JobTags, ResourceConfig
 from rigging.filesystem.storage_path import StoragePath
 from zephyr import counters
 from zephyr import worker as worker_module
@@ -1624,32 +1624,6 @@ def test_shared_pool_start_retries_a_failed_coordinator(tmp_path):
         client.shutdown(wait=True)
 
 
-def test_execute_does_not_retry_worker_errors(local_client, tmp_path):
-    """ZephyrWorkerError (application errors) are never retried."""
-    chunk_prefix = str(tmp_path / "chunks")
-
-    def exploding_map(x):
-        raise ValueError(f"bad value: {x}")
-
-    ctx = ZephyrContext(
-        client=local_client,
-        max_workers=1,
-        resources=ResourceConfig(cpu=1, ram="512m"),
-        chunk_storage_prefix=chunk_prefix,
-        max_execution_retries=3,
-        name=f"test-execution-{uuid.uuid4().hex[:8]}",
-    )
-    ds = Dataset.from_list([1, 2, 3]).map(exploding_map)
-
-    start = time.monotonic()
-    with pytest.raises(ZephyrWorkerError, match="ValueError"):
-        ctx.execute(ds)
-    elapsed = time.monotonic() - start
-
-    # Should fail fast — no retries for application errors
-    assert elapsed < 15.0, f"Took {elapsed:.1f}s, expected fast failure (no retries)"
-
-
 def test_stage_index_correct_with_join(local_client, tmp_path):
     """current_stage_index is set correctly for main and join-right stages.
 
@@ -2021,3 +1995,24 @@ def test_undrained_execution_keeps_storage(coordinator, tmp_path):
 
     coordinator.release_execution(TEST_EXECUTION_ID)
     assert shared_data.exists()
+
+
+def test_zephyr_tags_its_coordinator_and_workers_data_processing(tmp_path, monkeypatch):
+    created: list[tuple[str, JobTags | None]] = []
+    create_actor_group = LocalClient.create_actor_group
+
+    def recording_create_actor_group(self, actor_class, *args, actor_config=ActorConfig(), **kwargs):
+        created.append((actor_class.__name__, actor_config.tags))
+        return create_actor_group(self, actor_class, *args, actor_config=actor_config, **kwargs)
+
+    monkeypatch.setattr(LocalClient, "create_actor_group", recording_create_actor_group)
+    client = LocalClient()
+    context = ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path))
+    try:
+        assert context.execute(Dataset.from_list([1]).map(lambda x: x + 1)).results == [2]
+    finally:
+        context.shutdown()
+        client.shutdown(wait=True)
+
+    tags = JobTags(category="data-processing")
+    assert created == [("ZephyrCoordinator", tags), ("ZephyrWorker", tags)]

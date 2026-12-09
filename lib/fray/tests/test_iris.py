@@ -10,6 +10,7 @@ Integration tests that need a running cluster are marked with @pytest.mark.iris.
 import logging
 import pickle
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import MagicMock
 
 import fray.iris_backend as iris_backend
@@ -26,13 +27,16 @@ from fray.iris_backend import (
 )
 from fray.types import (
     ANY_REGION,
+    ActorConfig,
     Entrypoint,
     GpuConfig,
     JobRequest,
     JobStatus,
+    JobTags,
     ResourceConfig,
     TpuConfig,
 )
+from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.constraints import ConstraintOp
 from iris.cluster.types import Entrypoint as IrisEntrypoint
 from iris.cluster.types import JobName, ResourceSpec, gpu_device
@@ -133,23 +137,34 @@ class TestConvertConstraintsDeviceAlternatives:
         assert {v.value for v in c.values} == {"v4-8", "v5p-8"}
 
 
-class TestIrisActorHandlePickle:
-    def test_pickle_roundtrip_preserves_name(self):
-        handle = IrisActorHandle("my-actor")
-        data = pickle.dumps(handle)
-        restored = pickle.loads(data)
-        assert restored._endpoint_name == "my-actor"
-        assert restored._client is None
+def test_unpickled_actor_handle_reresolves_endpoint_in_receiver_context(monkeypatch):
+    """A pickled handle carries only its endpoint name; the receiver resolves it through its own Iris context."""
+    resolved_names = []
 
-    def test_pickle_drops_client(self):
-        """Client is transient state — pickle should not carry it."""
-        handle = IrisActorHandle("my-actor", resolver=MagicMock())
-        # Manually set client to simulate resolved state
-        handle._client = "fake-client"
-        data = pickle.dumps(handle)
-        restored = pickle.loads(data)
-        assert restored._client is None
-        assert restored._resolver is None
+    def actor_client(actor_resolver, endpoint_name):
+        resolved_names.append(actor_resolver.resolve(endpoint_name).name)
+        return SimpleNamespace(ping=lambda: "pong")
+
+    monkeypatch.setattr(iris_backend, "ActorClient", actor_client)
+
+    sender_lookups = []
+    sender_resolver = SimpleNamespace(resolve=lambda name: sender_lookups.append(name) or SimpleNamespace(name=name))
+    handle = IrisActorHandle("my-actor", resolver=sender_resolver)
+    assert handle.ping() == "pong"
+
+    restored = pickle.loads(pickle.dumps(handle))
+    receiver_lookups = []
+    receiver_cluster = SimpleNamespace(list_endpoint_instances=lambda name: receiver_lookups.append(name) or [])
+    receiver_ctx = IrisContext(
+        job_id=JobName.from_string("/user/receiver"),
+        client=cast(IrisClient, SimpleNamespace(_cluster_client=receiver_cluster)),
+    )
+    with iris_ctx_scope(receiver_ctx):
+        assert restored.ping() == "pong"
+
+    assert resolved_names == ["my-actor", "my-actor"]
+    assert sender_lookups == ["my-actor"]
+    assert receiver_lookups == [f"{receiver_ctx.namespace}/my-actor"]
 
 
 def test_actor_group_created_by_driver_uses_creating_client(monkeypatch):
@@ -263,15 +278,41 @@ class TestResourceConfigScale:
             ResourceConfig(cpu=1, ram="4g").scale(2, cpu=3)
 
 
+def _recording_iris_client() -> tuple[FrayIrisClient, MagicMock]:
+    fake_iris = MagicMock()
+    fake_iris.submit.return_value = MagicMock(job_id="/user/job")
+    return FrayIrisClient.from_iris_client(fake_iris), fake_iris
+
+
+def _noop() -> None:
+    return None
+
+
+class _DummyActor:
+    pass
+
+
+def test_fray_job_tags_reach_iris_as_given():
+    client, fake_iris = _recording_iris_client()
+    client.submit(
+        JobRequest(
+            name="job",
+            entrypoint=Entrypoint.from_callable(_noop),
+            tags=JobTags(category="inference", gh_issue="Marin-Community/marin#7"),
+            description="Made-up serving note.",
+        )
+    )
+    client.create_actor_group(
+        _DummyActor, name="group", count=1, actor_config=ActorConfig(tags=JobTags(category="data-processing"))
+    )
+    assert [call.kwargs["tags"] for call in fake_iris.submit.call_args_list] == [
+        job_pb2.JobTags(category="inference", gh_issue="Marin-Community/marin#7"),
+        job_pb2.JobTags(category="data-processing"),
+    ]
+    assert fake_iris.submit.call_args_list[0].kwargs["description"] == "Made-up serving note."
+
+
 class TestImagePlumbing:
-    def test_resource_config_image_default_is_none(self):
-        rc = ResourceConfig()
-        assert rc.image is None
-
-    def test_resource_config_image_set(self):
-        rc = ResourceConfig(image="custom/swetrace:dev")
-        assert rc.image == "custom/swetrace:dev"
-
     def test_create_actor_group_passes_task_image_to_iris(self):
         """resources.image must reach the underlying iris.submit() call as task_image."""
         fake_iris = MagicMock()

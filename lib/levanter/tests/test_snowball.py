@@ -10,6 +10,7 @@ harness lives on the marin side (``tests/test_snowball_grug_parity.py``) to resp
 levanter -> experiments dependency direction.
 """
 
+import collections
 import json
 import math
 import subprocess
@@ -18,6 +19,7 @@ import tempfile
 import textwrap
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import equinox as eqx
 import haliax as hax
@@ -30,12 +32,14 @@ import pytest
 from haliax import Axis, named_jit
 from haliax.partitioning import set_mesh
 from haliax.state_dict import from_torch_compatible_state_dict, to_torch_compatible_state_dict
+from jax.extend import core as jax_core
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 from safetensors.numpy import load_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
 from levanter.checkpoint import CheckpointerConfig, load_checkpoint
+from levanter.compat.hf_checkpoints import _load_pretrained_model
 from levanter.field_dtype_overrides import with_field_dtype_overrides
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
@@ -43,25 +47,34 @@ from levanter.data.text.examples import GrugLmExample
 from levanter.distributed import DistributedConfig
 from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.grug.sharding import compact_grug_mesh
+from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
+from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.layers.attention import AttentionMask
 from levanter.main.export_hf_to_lm import ImportHfConfig, main as import_hf
 from levanter.main.train_lm import TrainLmConfig, main, preserve_hf_runtime_settings
-from levanter.models.lm_model import LmConfig
+from levanter.metrics import ReductionType
+from levanter.models.lm_model import LmConfig, LmExample
 from levanter.models.snowball import (
     GRUG_MOE_ARCHITECTURE,
     GRUG_MOE_MODEL_TYPE,
+    DenseMLP,
+    GatedNorm,
     GrugMoeHfConfig,
     SnowballConfig,
     SnowballLMHeadModel,
     SnowballMoEMLP,
+    SnowballTransformer,
     _activation_spec,
+    snowball_to_state_dict,
+    snowball_from_state_dict,
     validate_single_name_config,
 )
 from levanter.optim.config import AdamConfig
-from levanter.testing.devices import use_test_devices
+from levanter.testing.devices import use_cpu_devices, use_test_devices
 from levanter.tracker.json_file import JsonFileTrackerConfig
 from levanter.trainer import TrainerConfig
 from levanter.trainer_state import TrainerState
+from levanter.utils.jax_utils import local_cpu_mesh
 from levanter.utils.mesh import MeshConfig
 
 
@@ -158,7 +171,7 @@ def test_snowball_hf_config_does_not_initialize_jax_backend():
 
 
 def test_snowball_hf_converter_matches_config_class():
-    # This is exactly the match HFCheckpointConverter.from_hf performs (by HfConfigClass name).
+    # This is exactly the match HfLmCheckpointConverter.from_hf performs (by HfConfigClass name).
     converter = SnowballConfig().hf_checkpoint_converter()
     assert converter.HfConfigClass is GrugMoeHfConfig
 
@@ -295,19 +308,22 @@ def test_snowball_requires_explicit_mesh_axes():
 
 
 def test_snowball_load_pretrained_machinery_is_exact():
-    """Snowball survives load_pretrained's eval_shape-template + named_jit(from_state_dict) core.
-
-    HFCheckpointConverter.load_pretrained builds an abstract template with eqx.filter_eval_shape and
-    fills it inside haliax.named_jit; Snowball's explicit-mesh reshards must lower under both. This
-    guards the marin-serve load path (LevanterBackend.load_model) without an on-disk checkpoint.
-    """
+    """Snowball initialization and state-dict restore preserve exact logits inside JIT."""
     cfg = _tiny_config()
     Vocab = Axis("vocab", cfg.vocab_size)
     with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
         src = SnowballLMHeadModel.init(Vocab, cfg, key=jax.random.key(5))
-        sd = to_torch_compatible_state_dict(src)
-        template = eqx.filter_eval_shape(SnowballLMHeadModel.init, Vocab, cfg, key=jax.random.key(0))
-        loaded = hax.named_jit(lambda t, s: from_torch_compatible_state_dict(t, s))(template, sd)
+        state_dict = to_torch_compatible_state_dict(src, prefix="model")
+        # Restore donates its input buffers, so keep the source model's weights out of the state dict.
+        host_state_dict = jax.device_get(state_dict)
+        converter = SimpleNamespace(ignore_prefix="model", load_state_dict=lambda _ref, _dtype: host_state_dict)
+        loaded = _load_pretrained_model(
+            converter,
+            lambda: SnowballLMHeadModel.init(Vocab, cfg, key=jax.random.key(0)),
+            ref=None,
+            axis_mapping=None,
+            dtype=None,
+        )
 
         ids = _device_batched_ids(cfg.vocab_size, 8)
         run = hax.named_jit(lambda m, x: m(x))
@@ -326,6 +342,221 @@ def test_snowball_moe_capacity_is_a_runtime_setting():
     assert "moe_capacity_factor" not in hf and "capacity_factor" not in hf
     reloaded = SnowballConfig.from_hf_config(cfg.to_hf_config(cfg.vocab_size))
     assert preserve_hf_runtime_settings(reloaded, cfg).moe_capacity_factor == 4.0
+
+
+def test_snowball_training_reports_capacity_drops():
+    cfg = _tiny_config(num_layers=2, num_experts_per_token=1, moe_implementation="ring", moe_capacity_factor=1.0)
+    with use_test_devices(2) as devices:
+        mesh = Mesh(
+            np.asarray(devices).reshape(1, 1, 2, 1, 1),
+            ("replica_dcn", "data", "expert", "context", "model"),
+            axis_types=(AxisType.Explicit,) * 5,
+        )
+        with jax.set_mesh(mesh):
+            model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
+            biases = tuple(jnp.arange(cfg.num_experts, dtype=jnp.float32) * 100 for _ in range(cfg.num_layers))
+            model = eqx.tree_at(
+                lambda m: tuple(block.mlp.router_bias for block in m.transformer.blocks), model, biases
+            )
+            axes = (Axis("batch", 2), Axis("position", 8))
+            tokens = hax.named(jnp.arange(16, dtype=jnp.int32).reshape(2, 8), axes)
+            example = LmExample(tokens, hax.ones(axes))
+            loss_kwargs = dict(reduction=None, logsumexp_weight=1e-4, logit_soft_cap=2.0)
+            loss, metrics = hax.named_jit(lambda m, e: m.next_token_loss_and_metrics(e, **loss_kwargs))(model, example)
+            plain = hax.named_jit(lambda m, e: m.compute_next_token_loss(e, **loss_kwargs))(model, example)
+            np.testing.assert_allclose(loss.array, plain.array, rtol=1e-6)
+            # All assignments target the same shard. It has half of the configured capacity.
+            metric = metrics["moe/dropped_assignment_fraction"]
+            assert metric.reduction is ReductionType.MEAN
+            assert float(metric) == 0.5
+
+
+def test_snowball_drop_fraction_supports_large_batches():
+    # The 32-node SFT batch has 6,979,321,856 possible assignments across the layers.
+    config = _tiny_config(num_layers=26, num_experts_per_token=4)
+    tokens = SimpleNamespace(array=jax.ShapeDtypeStruct((256, 262_144), jnp.int32))
+    example = SimpleNamespace(tokens=tokens, attn_mask=None)
+
+    @jax.jit
+    def fraction(dropped):
+        # Stub the activation and loss helpers to isolate the large-batch metric.
+        model = SimpleNamespace(
+            config=config,
+            _activations=lambda *args, **kwargs: (None, None, SimpleNamespace(dropped=dropped)),
+            _loss_from_activations=lambda *args, **kwargs: jnp.float32(0),
+        )
+        _, metrics = SnowballLMHeadModel.next_token_loss_and_metrics(model, example)
+        return metrics["moe/dropped_assignment_fraction"]
+
+    assert float(fraction(jnp.array([1_744_830_464, 1_744_830_464], dtype=jnp.int32))) == 0.5
+
+
+def test_hf_reload_keeps_router_combine_fp32():
+    requested = _tiny_config(router_combine_fp32=True)
+    reloaded = SnowballConfig.from_hf_config(requested.to_hf_config(requested.vocab_size))
+    assert not reloaded.router_combine_fp32
+    assert preserve_hf_runtime_settings(reloaded, requested).router_combine_fp32
+
+
+def test_snowball_fp32_activations_is_a_runtime_setting():
+    """The runtime flag stays out of HF metadata and rejects the BF16-only fused backend."""
+    cfg = _tiny_config(fp32_activations=True)
+    hf = cfg.to_hf_config(cfg.vocab_size).to_dict()
+    assert "fp32_activations" not in hf
+    with pytest.raises(ValueError, match="fp32_activations"):
+        _tiny_config(fp32_activations=True, moe_implementation="sonic_cute")
+
+
+def _bf16(key, shape, scale):
+    return (scale * jax.random.normal(key, shape)).astype(jnp.bfloat16)
+
+
+def _walk_eqns(jaxpr, path: tuple = ()):
+    """Yield (enclosing primitive names, eqn) for every eqn, walking nested jaxprs (pjit, custom_jvp, scan, remat,
+    cond, shard_map)."""
+    for eqn in jaxpr.eqns:
+        yield path, eqn
+        for value in eqn.params.values():
+            for sub in value if isinstance(value, (list, tuple)) else (value,):
+                inner = sub.jaxpr if isinstance(sub, jax_core.ClosedJaxpr) else sub
+                if isinstance(inner, jax_core.Jaxpr):
+                    yield from _walk_eqns(inner, (*path, eqn.primitive.name))
+
+
+def test_snowball_fp32_activations_round_once():
+    """On, GatedNorm and the shared MLP equal their activations computed in FP32 by hand and cast to BF16 once; off,
+    they equal the BF16 activations, with no FP32 cast in the program."""
+    k = iter(jax.random.split(jax.random.key(0), 8))
+    x = _bf16(next(k), (3, 5, 32), 2.0)
+    w_down, w_up = _bf16(next(k), (32, 16), 0.5), _bf16(next(k), (16, 32), 0.5)
+    w_gate, w_up2, w_down2 = (
+        _bf16(next(k), (32, 24), 0.5),
+        _bf16(next(k), (32, 24), 0.5),
+        _bf16(next(k), (24, 32), 0.5),
+    )
+
+    def by_hand(fp32):
+        def act(fn, h):
+            return fn(h.astype(jnp.float32)).astype(h.dtype) if fp32 else fn(h)
+
+        hidden = act(jax.nn.silu, jnp.einsum("...d,dr->...r", x, w_down))
+        gated = x * act(jax.nn.sigmoid, jnp.einsum("...r,rd->...d", hidden, w_up))
+        flat = x.reshape(15, 32)
+        mlp = jnp.einsum("tm,md->td", act(jax.nn.silu, flat @ w_gate) * (flat @ w_up2), w_down2)
+        return gated, mlp.reshape(3, 5, 32)
+
+    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+        outputs = {}
+        for flag in (False, True):
+            norm = GatedNorm(w_down=w_down, w_up=w_up, fp32_activations=flag)
+            mlp = DenseMLP(w_gate=w_gate, w_up=w_up2, w_down=w_down2, fp32_activations=flag)
+            outputs[flag] = (norm(x), mlp(x))
+            for got, want in zip(outputs[flag], by_hand(flag)):
+                assert got.dtype == jnp.bfloat16
+                assert np.array_equal(np.asarray(got, np.float32), np.asarray(want, np.float32))
+            program = [eqn for _, eqn in _walk_eqns(jax.make_jaxpr(lambda v: norm(v))(x).jaxpr)]
+            assert any(e.primitive.name == "convert_element_type" for e in program) == flag
+    assert not np.array_equal(np.asarray(outputs[False][0], np.float32), np.asarray(outputs[True][0], np.float32))
+
+
+def _logistic_sites(jaxpr) -> collections.Counter:
+    """Count ``logistic`` eqns (sigmoid; SiLU is ``x * logistic(x)``) by (enclosing primitives, input dtype)."""
+    return collections.Counter(
+        (path, eqn.invars[0].aval.dtype.name) for path, eqn in _walk_eqns(jaxpr) if eqn.primitive.name == "logistic"
+    )
+
+
+def test_snowball_fp32_activations_cover_every_sigmoid():
+    """Traced BF16 forward: with the flag on, every sigmoid and SiLU takes an FP32 input -- the embed/final and block
+    GatedNorms, the attention head gate (both ``cond`` branches), the shared MLP and the routed experts
+    (``shard_map``). Off, all of them take BF16 and only the router combine (always FP32) does not."""
+    sites = {}
+    for flag in (False, True):
+        cfg = _tiny_config(fp32_activations=flag)
+        with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+            model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
+            model = jax.tree.map(lambda a: a.astype(jnp.bfloat16) if a.dtype == jnp.float32 else a, model)
+            ids = _device_batched_ids(cfg.vocab_size, 8)
+            jaxpr = jax.make_jaxpr(lambda m, i: m(i).array)(model, ids)
+        found = _logistic_sites(jaxpr.jaxpr)
+        sites[flag] = {
+            "top": sum(n for (path, _), n in found.items() if "scan" not in path),
+            "head_gate": sum(n for (path, _), n in found.items() if "cond" in path),
+            "experts": sum(n for (path, _), n in found.items() if "shard_map" in path),
+            "fp32": sum(n for (_, dtype), n in found.items() if dtype == "float32"),
+            "total": sum(found.values()),
+            "dtypes_by_path": found,
+        }
+    on, off = sites[True], sites[False]
+    # Embed + final GatedNorm (2 SiLU, 2 sigmoid); one scanned block: 2 GatedNorms (4), the head gate in both
+    # branches (2), the shared MLP (1), the routed experts (1) and the router combine (1).
+    assert (off["top"], off["head_gate"], off["experts"], off["total"]) == (4, 2, 1, 13)
+    assert {k: on[k] for k in ("top", "head_gate", "experts", "total")} == {
+        k: off[k] for k in ("top", "head_gate", "experts", "total")
+    }
+    assert on["fp32"] == on["total"]
+    assert off["fp32"] == 1, "flag off: only the router combine sigmoid is FP32"
+    router = [(path, dtype) for (path, dtype) in off["dtypes_by_path"] if dtype == "float32"]
+    assert router and all("scan" in path and "cond" not in path and "shard_map" not in path for path, _ in router)
+
+
+@pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
+@pytest.mark.parametrize("n_generations", [1, 2])
+def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_axis_size, n_generations):
+    cfg = _tiny_config(num_layers=2, sliding_window=3)
+    with use_cpu_devices(model_axis_size * expert_axis_size):
+        mesh = compact_grug_mesh(model_axis_size=model_axis_size, expert_axis_size=expert_axis_size)
+        with jax.set_mesh(mesh):
+            model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
+            engine = InferenceEngine.from_model_with_config(
+                model,
+                tokenizer=None,
+                config=InferenceEngineConfig(
+                    max_seq_len=16,
+                    max_pages=16,
+                    max_rounds=2,
+                    page_size=2,
+                    compute_dtype=jnp.float32,
+                    max_seqs=4,
+                    max_queued_tokens=8,
+                    max_seqs_in_prefill=4,
+                    max_prefill_size=12,
+                ),
+            )
+            prompts = [[2, 7, 4, 9, 6], [18, 7, 3]]
+            num_new_tokens = 4
+            requests = [
+                Request(
+                    prompt_tokens=prompt,
+                    request_id=i,
+                    decode_params=replace(
+                        SeqDecodingParams.default(),
+                        max_num_tokens=jnp.asarray(len(prompt) + num_new_tokens, dtype=jnp.int32),
+                    ),
+                    n_generations=n_generations,
+                )
+                for i, prompt in enumerate(prompts)
+            ]
+            result = engine.generate(requests)
+            assert result.logprobs is not None
+            for prompt, generated, scores in zip(
+                [prompt for prompt in prompts for _ in range(n_generations)],
+                result.tokens,
+                result.logprobs,
+                strict=True,
+            ):
+                assert len(generated) == num_new_tokens
+                full_tokens = prompt + generated
+                # The teacher-forced forward uses one copy per batch shard.
+                token_rows = jnp.broadcast_to(jnp.asarray(full_tokens), (expert_axis_size, len(full_tokens)))
+                logits = model(hax.named(token_rows, ("batch", "position"))).array
+                next_logits = logits[0, len(prompt) - 1 : -1]
+                expected = jnp.argmax(next_logits, axis=-1)
+                np.testing.assert_array_equal(generated, expected)
+                logprobs = jax.nn.log_softmax(next_logits, axis=-1)
+                np.testing.assert_allclose(
+                    scores, logprobs[jnp.arange(num_new_tokens), expected], atol=1e-5, rtol=1e-5
+                )
 
 
 def test_snowball_forward_shapes_and_finite():
@@ -384,6 +615,42 @@ def test_fp32_router_dot_preserves_a_route_lost_to_bfloat16_rounding():
         low = routes(replace(compute, cfg=replace(cfg, router_dot_fp32=False)))
     np.testing.assert_array_equal(high, [[[0]]])
     np.testing.assert_array_equal(low, [[[1]]])
+
+
+def test_snowball_router_combine_fp32_rounds_the_weighted_sum_once():
+    cfg = _tiny_config(num_experts=4, num_experts_per_token=2, moe_implementation="scatter")
+    mesh = Mesh(
+        np.asarray(jax.devices()[:1]).reshape(1, 1, 1, 1, 1),
+        ("replica_dcn", "data", "expert", "context", "model"),
+        axis_types=(AxisType.Explicit,) * 5,
+    )
+    with jax.set_mesh(mesh):
+        inputs = jnp.zeros((1, 1, cfg.hidden_dim), jnp.bfloat16).at[0, 0, 0].set(1)
+        router = jnp.zeros((cfg.hidden_dim, cfg.num_experts)).at[0].set(jnp.array([0.25, 0, -4, -4]))
+        compute = jmp.get_policy("p=f32,c=bf16")
+        outputs = []
+        for flag in (True, False):
+            model = SnowballMoEMLP.init(replace(cfg, router_combine_fp32=flag), key=jax.random.key(0))
+            experts = model.expert_mlp
+            # SiLU(16) rounds to 16 in BF16. With up=1, the down projection
+            # gives exact expert outputs +1 and -1 in the first coordinate.
+            experts = replace(
+                experts,
+                w_gate=jnp.zeros(experts.w_gate.shape).at[:2, 0, 0].set(16),
+                w_up=jnp.zeros(experts.w_up.shape).at[:2, 0, 0].set(1),
+                w_down=jnp.zeros(experts.w_down.shape).at[:2, 0, 0].set(jnp.array([1 / 16, -1 / 16])),
+            )
+            model = compute.cast_to_compute(replace(model, router=router, expert_mlp=experts))
+            outputs.append(model(inputs)[0, 0, 0])
+
+    # The two selected logits are 1/4 and 0. Their normalized sigmoid
+    # weights multiply +1 and -1, so the combine is their difference.
+    sigmoid = 1 / (1 + math.exp(-0.25))
+    reference = 2.5 * (sigmoid - 0.5) / (sigmoid + 0.5)
+    high, low = outputs
+    assert high.dtype == low.dtype == jnp.bfloat16
+    assert high.item() == jnp.asarray(reference, dtype=jnp.bfloat16).item()
+    assert abs(high.item() - reference) < abs(low.item() - reference)
 
 
 @pytest.mark.parametrize(
@@ -665,7 +932,8 @@ def test_snowball_hf_init_trains_with_context_and_expert_parallelism():
                 assert moment_specs and all(
                     "expert" in spec and ("data", "context") in spec for spec in moment_specs
                 ), moment_specs
-            examples = [GrugLmExample.causal(jnp.arange(8, dtype=jnp.int32) + 2) for _ in range(16)]
+            with local_cpu_mesh():
+                examples = [GrugLmExample.causal(jnp.arange(8, dtype=jnp.int32) + 2) for _ in range(16)]
             data = LmDataConfig(
                 components={
                     "direct": DirectDatasetComponent(
@@ -759,7 +1027,8 @@ def test_hf_config_reload_keeps_fp32_router_settings(tmp_path):
                 save_tokenizer=False,
                 save_reference_code=False,
             )
-        examples = [GrugLmExample.causal(jnp.arange(128, dtype=jnp.int32) % 62 + 2) for _ in range(16)]
+        with local_cpu_mesh():
+            examples = [GrugLmExample.causal(jnp.arange(128, dtype=jnp.int32) % 62 + 2) for _ in range(16)]
         main(
             TrainLmConfig(
                 data=LmDataConfig(
@@ -779,6 +1048,7 @@ def test_hf_config_reload_keeps_fp32_router_settings(tmp_path):
         )
         metrics = json.loads((tmp_path / "eval_results.json").read_text())
         assert math.isfinite(metrics["train/loss"])
+        assert 0.0 <= metrics["train/moe/dropped_assignment_fraction"] <= 1.0
         assert math.isfinite(metrics["eval/loss"])
 
 
@@ -811,13 +1081,94 @@ def test_snowball_packed_conversations_are_isolated(separate_key_axis):
     np.testing.assert_allclose(before[:, 4:], after[:, 4:], atol=1e-5, rtol=1e-5)
 
 
+@pytest.mark.timeout(180)
+@pytest.mark.multidevice
+@pytest.mark.parametrize(
+    "implementation,sequence_length,head_dim",
+    [
+        ("reference", 48, 12),
+        # 48 forces three blocks of 16, so xla_flash cannot fall back to reference attention.
+        ("xla_flash", 48, 12),
+        pytest.param("tpu_splash", 512, 64, marks=pytest.mark.tpu),
+        ("gpu_fa4_cute", 1024, 64),
+    ],
+)
+def test_snowball_packed_context_parallel_hidden_states_and_loss_are_isolated(
+    implementation, sequence_length, head_dim
+):
+    if implementation == "tpu_splash" and jax.default_backend() != "tpu":
+        pytest.skip("Splash requires TPU hardware")
+    if implementation == "gpu_fa4_cute" and jax.default_backend() != "gpu":
+        pytest.skip("FA4/CuTe requires GPU hardware")
+    with use_test_devices(4) as devices:
+        cfg = _tiny_config(
+            num_layers=2,  # One sliding-window layer and one full-causal layer.
+            head_dim=head_dim,
+            max_seq_len=sequence_length,
+            sliding_window=sequence_length // 2,
+            attention_implementation=implementation,
+            # The default capacity is dropless; drops would couple tokens independently of attention.
+            moe_implementation="ring",
+        )
+        Batch, Pos = Axis("batch", 4), Axis("position", sequence_length)
+        ids = hax.named(jnp.arange(Batch.size * Pos.size).reshape(Batch.size, Pos.size) % cfg.vocab_size, (Batch, Pos))
+        # Different boundaries per row, away from CP shard and kernel tile boundaries.
+        boundaries = jnp.array([sequence_length // 3 + i for i in range(Batch.size)])[:, None]
+        later = jnp.arange(Pos.size)[None, :] >= boundaries
+        segments = hax.named(later.astype(jnp.int32), ids.axes)
+        packed = AttentionMask.causal().with_segment_ids(segments, segments.rename({"position": "key_position"}))
+        single = AttentionMask.causal().with_segment_ids(hax.zeros(ids.axes, dtype=jnp.int32))
+        changed = hax.named(jnp.where(later, ids.array, (ids.array + 13) % cfg.vocab_size), ids.axes)
+        # Score only next-token predictions wholly inside the second document.
+        weights = hax.named((later & (jnp.arange(Pos.size)[None, :] < Pos.size - 1)).astype(jnp.float32), ids.axes)
+        for context in (1, 4):
+            mesh = Mesh(
+                np.asarray(devices[:context]).reshape(1, 1, 1, context, 1),
+                ("replica_dcn", "data", "expert", "context", "model"),
+                axis_types=(AxisType.Explicit,) * 5,
+            )
+            with jax.set_mesh(mesh):
+                model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(9))
+                if implementation in ("tpu_splash", "gpu_fa4_cute"):
+                    model = jmp.get_policy("params=float32,compute=bfloat16,output=bfloat16").cast_to_compute(model)
+
+                # BF16 MoE scatters can vary between identical GPU runs. Compile deterministically
+                # so their rounding noise cannot masquerade as a cross-document dependency.
+                @eqx.filter_jit(compiler_options={"xla_gpu_exclude_nondeterministic_ops": True})
+                def forward(model, tokens, mask):
+                    hidden = model.activations(tokens, mask).array
+                    loss = model.compute_next_token_loss(LmExample(tokens, weights, mask), reduction=None)
+                    return hidden, loss.array
+
+                before = tuple(np.asarray(x) for x in forward(model, ids, packed))
+                repeated = forward(model, ids, packed)
+                for expected, actual in zip(before, repeated, strict=True):
+                    np.testing.assert_array_equal(expected, actual, err_msg="Identical inputs must be deterministic")
+                after = tuple(np.asarray(x) for x in forward(model, changed, packed))
+                assert not np.allclose(before[0][~np.asarray(later)], after[0][~np.asarray(later)])
+                np.testing.assert_array_equal(before[0][np.asarray(later)], after[0][np.asarray(later)])
+                np.testing.assert_array_equal(before[1], after[1])
+                assert np.all(before[1][np.asarray(weights.array, dtype=bool)] > 0)
+
+                # A single document must preserve the pre-packing causal path bit for bit.
+                unpacked = forward(model, ids, None)
+                one_document = forward(model, ids, single)
+                for expected, actual in zip(unpacked, one_document, strict=True):
+                    np.testing.assert_array_equal(expected, actual)
+
+
 @pytest.mark.timeout(120)
 @pytest.mark.multidevice
 def test_snowball_capacity_preserves_imbalanced_outputs_and_gradients():
-    with use_test_devices(2):
+    with use_test_devices(2) as devices:
 
         def run(expert_axis, capacity):
-            with jax.set_mesh(compact_grug_mesh(expert_axis_size=expert_axis)):
+            mesh = Mesh(
+                np.asarray(devices).reshape(1, 2 // expert_axis, expert_axis, 1, 1),
+                ("replica_dcn", "data", "expert", "context", "model"),
+                axis_types=(AxisType.Explicit,) * 5,
+            )
+            with jax.set_mesh(mesh):
                 cfg = SnowballConfig(
                     hidden_dim=8,
                     intermediate_dim=16,
@@ -841,10 +1192,149 @@ def test_snowball_capacity_preserves_imbalanced_outputs_and_gradients():
                     np.asarray(grad.expert_mlp.w_down),
                 ]
 
-        reference = run(1, 2)
-        preserved = run(2, 2)
+        reference = run(1, None)
+        for preserved in (run(2, None), run(2, 2)):
+            for actual, expected in zip(preserved, reference, strict=True):
+                np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
         dropped = run(2, 1)
-        for actual, expected in zip(preserved, reference, strict=True):
-            np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
         assert not np.allclose(dropped[0], reference[0], rtol=1e-5, atol=1e-5)
         assert not np.allclose(dropped[2], reference[2], rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.multidevice
+def test_snowball_init_preserves_weights_and_shardings_with_sharded_temporaries():
+    with use_cpu_devices(8), jax.threefry_partitionable(True):
+        # Omit `replica_dcn` so Pembed_vocab/Plm_head also exercise absent-axis dropping.
+        sharded_mesh = Mesh(
+            np.asarray(jax.devices()).reshape(2, 1, 2, 2),
+            ("data", "context", "expert", "model"),
+            axis_types=(AxisType.Explicit,) * 4,
+        )
+        replicated_mesh = Mesh(
+            np.asarray(jax.devices()[:1]).reshape(1, 1, 1, 1),
+            ("data", "context", "expert", "model"),
+            axis_types=(AxisType.Explicit,) * 4,
+        )
+        cfg = SnowballConfig(
+            vocab_size=1024,
+            hidden_dim=128,
+            intermediate_dim=32,
+            shared_expert_intermediate_dim=128,
+            num_experts=4,
+            num_experts_per_token=2,
+            num_layers=1,
+            num_heads=4,
+            num_kv_heads=2,
+            head_dim=32,
+            max_seq_len=32,
+            sliding_window=8,
+            initializer_std=0.02,
+            attention_implementation="reference",
+            moe_implementation="ring",
+        )
+        fsdp = ("data", "context")
+        key = jax.random.key(7)
+
+        with jax.set_mesh(sharded_mesh):
+            initialized = jax.jit(lambda k: SnowballTransformer.init(cfg, key=k)).lower(key).compile()
+            actual = initialized(key)
+        with jax.set_mesh(replicated_mesh):
+            replicated = jax.jit(lambda k: SnowballTransformer.init(cfg, key=k)).lower(key).compile()
+            expected = replicated(key)
+
+        block = actual.blocks[0]
+        expected_block = expected.blocks[0]
+        # Representative weights (embedding, attention, expert) match replicated init bit-for-bit
+        # without coupling the test to the internal key-split order of SnowballTransformer.init.
+        for name, weight, replicated_weight in (
+            ("token_embed", actual.token_embed, expected.token_embed),
+            ("w_q", block.attn.w_q, expected_block.attn.w_q),
+            ("e_gate", block.mlp.expert_mlp.w_gate, expected_block.mlp.expert_mlp.w_gate),
+        ):
+            np.testing.assert_array_equal(np.asarray(weight), np.asarray(replicated_weight), err_msg=name)
+
+        expected_shardings = (
+            ("token_embed", actual.token_embed, P("model", "data")),
+            ("output_proj", actual.output_proj, P("data", "model")),
+            ("embed_gn.w_down", actual.embed_gated_norm.w_down, P(None, None)),
+            ("embed_gn.w_up", actual.embed_gated_norm.w_up, P(None, None)),
+            ("final_gn.w_down", actual.final_gated_norm.w_down, P(None, None)),
+            ("final_gn.w_up", actual.final_gated_norm.w_up, P(None, None)),
+            ("attn_gn.w_down", block.attn_gated_norm.w_down, P(None, None)),
+            ("attn_gn.w_up", block.attn_gated_norm.w_up, P(None, None)),
+            ("mlp_gn.w_down", block.mlp_gated_norm.w_down, P(None, None)),
+            ("mlp_gn.w_up", block.mlp_gated_norm.w_up, P(None, None)),
+            ("w_q", block.attn.w_q, P(fsdp, "model")),
+            ("w_k", block.attn.w_k, P(fsdp, "model")),
+            ("w_v", block.attn.w_v, P(fsdp, "model")),
+            ("w_o", block.attn.w_o, P("model", fsdp)),
+            ("router", block.mlp.router, P(None, None)),
+            ("e_gate", block.mlp.expert_mlp.w_gate, P("expert", fsdp, "model")),
+            ("e_up", block.mlp.expert_mlp.w_up, P("expert", fsdp, "model")),
+            ("e_down", block.mlp.expert_mlp.w_down, P("expert", "model", fsdp)),
+            ("s_gate", block.shared.w_gate, P(fsdp, "model")),
+            ("s_up", block.shared.w_up, P(fsdp, "model")),
+            ("s_down", block.shared.w_down, P("model", fsdp)),
+        )
+        for name, weight, spec in expected_shardings:
+            want = NamedSharding(sharded_mesh, spec)
+            assert weight.sharding == want, (name, weight.sharding, want)
+
+        assert initialized.memory_analysis().temp_size_in_bytes < replicated.memory_analysis().temp_size_in_bytes / 3
+
+
+@pytest.mark.multidevice
+@pytest.mark.parametrize(
+    "is_abstract,has_placement",
+    [(False, True), (True, True), (True, False)],
+    ids=["concrete", "abstract-placed", "abstract-unplaced"],
+)
+def test_expert_weight_import_uses_template_placement_or_default(is_abstract, has_placement):
+    with use_test_devices(8) as devices:
+        mesh = Mesh(
+            np.asarray(devices).reshape(1, 2, 1, 4, 1),
+            ("replica_dcn", "data", "expert", "context", "model"),
+            axis_types=(AxisType.Explicit,) * 5,
+        )
+        config = _tiny_config(hidden_dim=32, intermediate_dim=16, num_experts=8)
+        with jax.set_mesh(mesh):
+            model = SnowballLMHeadModel.init(Axis("vocab", config.vocab_size), config, key=random.key(31))
+            template = model.transformer
+            gate_up_spec = P("context", "data", "model")
+            for index in range(len(template.blocks)):
+                for field, spec in (
+                    ("w_gate", gate_up_spec),
+                    ("w_up", gate_up_spec),
+                    ("w_down", P("context", "model", "data")),
+                ):
+                    weight = getattr(template.blocks[index].mlp.expert_mlp, field)
+                    template = eqx.tree_at(
+                        lambda transformer: getattr(transformer.blocks[index].mlp.expert_mlp, field),
+                        template,
+                        jax.reshard(weight, spec),
+                    )
+            state_dict = snowball_to_state_dict(template)
+            import_template = template
+            if is_abstract:
+                import_template = jax.tree.map(
+                    lambda array: jax.ShapeDtypeStruct(
+                        array.shape,
+                        array.dtype,
+                        sharding=array.sharding if has_placement else None,
+                    ),
+                    template,
+                )
+            restored = snowball_from_state_dict(import_template, state_dict)
+            for original, loaded in zip(template.blocks, restored.blocks, strict=True):
+                for field in ("w_gate", "w_up", "w_down"):
+                    expected = getattr(original.mlp.expert_mlp, field)
+                    actual = getattr(loaded.mlp.expert_mlp, field)
+                    if has_placement:
+                        assert actual.sharding.spec == expected.sharding.spec
+                        assert actual.sharding.shard_shape(actual.shape) == expected.sharding.shard_shape(
+                            expected.shape
+                        )
+                    else:
+                        expected_shape = (8, 16, 4) if field == "w_down" else (8, 4, 16)
+                        assert actual.sharding.shard_shape(actual.shape) == expected_shape
+                    np.testing.assert_array_equal(np.asarray(actual), np.asarray(expected))

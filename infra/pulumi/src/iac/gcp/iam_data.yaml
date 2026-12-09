@@ -148,6 +148,14 @@ custom_roles:
   permissions:
   - iap.webServices.getIamPolicy
   - iap.webServices.setIamPolicy
+- role_id: marinInfra
+  title: Marin Infra
+  description: Deploy Iris GCE hub controllers through VM metadata, administrator SSH, and IAP tunnels.
+  permissions:
+  - compute.instances.osAdminLogin
+  - compute.instances.osLogin
+  - compute.instances.setMetadata
+  - iap.tunnelInstances.accessViaIAP
 - role_id: marinPulumiAdmin
   title: Marin Pulumi Admin
   description: Apply resources and IAM bindings owned by the marin-iac marin stack. Pair with the Marin Dev role.
@@ -893,8 +901,6 @@ custom_roles:
 owned_service_accounts:
 - account_id: pulumi-ci
   display_name: Pulumi CI preview (read-only)
-- account_id: contractor
-  display_name: Contractor Iris access
 project_grants:
 - role: projects/hai-gcp-models/roles/RayWorker
   members:
@@ -916,6 +922,12 @@ project_grants:
 - role: projects/hai-gcp-models/roles/marinIapIamManager
   members:
   - serviceAccount:marin-cd-cloud-run-deploy@hai-gcp-models.iam.gserviceaccount.com
+- role: projects/hai-gcp-models/roles/marinInfra
+  members:
+  - principal: human-032
+  - principal: human-064
+  - principal: human-075
+  - principal: human-082
 - role: projects/hai-gcp-models/roles/marinPulumiAdmin
   members:
   - principal: human-076
@@ -1112,6 +1124,7 @@ project_grants:
   - principal: human-026
   - principal: human-078
   - principal: human-082
+  - principal: human-075
 - role: roles/compute.networkViewer
   members:
   - serviceAccount:loom-dev@hai-gcp-models.iam.gserviceaccount.com
@@ -1125,6 +1138,7 @@ project_grants:
   - principal: human-012
   - principal: human-006
   - principal: human-082
+  - principal: human-075
 - role: roles/compute.osLogin
   members:
   - serviceAccount:claude-tunix-agent@hai-gcp-models.iam.gserviceaccount.com
@@ -1245,6 +1259,7 @@ project_grants:
   - principal: human-032
   - principal: human-064
   - principal: human-082
+  - principal: human-075
 - role: roles/logging.admin
   members:
   - serviceAccount:github-actions-logging@hai-gcp-models.iam.gserviceaccount.com
@@ -1637,6 +1652,12 @@ artifact_repositories:
     members:
     - allUsers
 service_accounts:
+- email: 748532799086-compute@developer.gserviceaccount.com
+  grants:
+  - role: roles/iam.serviceAccountUser
+    members:
+    - serviceAccount:iris-controller@hai-gcp-models.iam.gserviceaccount.com
+    - principal: human-075
 - email: checkpoint-download@hai-gcp-models.iam.gserviceaccount.com
   grants:
   - role: roles/iam.serviceAccountUser
@@ -1686,11 +1707,6 @@ service_accounts:
   - role: roles/iam.workloadIdentityUser
     members:
     - principal://iam.googleapis.com/projects/748532799086/locations/global/workloadIdentityPools/github-pool/subject/repo:marin-community/marin:ref:refs/heads/main
-- email: contractor@hai-gcp-models.iam.gserviceaccount.com
-  grants:
-  - role: roles/iam.serviceAccountTokenCreator
-    members:
-    - principal: human-076
 - email: iris-controller@hai-gcp-models.iam.gserviceaccount.com
   grants:
   - role: roles/iam.serviceAccountTokenCreator
@@ -1756,6 +1772,9 @@ service_accounts:
     - principal: human-060
     - principal: human-026
     - principal: human-003
+    - principal: human-075
+    - principal: human-007
+    - principal: human-082
   - role: roles/iam.serviceAccountUser
     members:
     - serviceAccount:iris-ci-smoke@hai-gcp-models.iam.gserviceaccount.com
@@ -1819,6 +1838,7 @@ service_accounts:
     - principal: human-060
     - principal: human-026
     - principal: human-003
+    - principal: human-082
 - email: iris-worker@hai-gcp-models.iam.gserviceaccount.com
   grants:
   - role: roles/iam.serviceAccountTokenCreator

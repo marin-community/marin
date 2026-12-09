@@ -1,16 +1,18 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Reasoning Gym puzzles from two sources, each graded by the puzzle task's own scorer.
+"""Reasoning Gym puzzles from two sources, graded by pinned scorers with targeted repairs.
 
 ``reasoning_gym_generated`` generates entries with the pinned ``reasoning_gym`` wheel, the release
 the grader packages pin, in ``GENERATOR_PARTS`` parts that workers generate in parallel; a sample
 generates only its sampled rows. Its grader
 (``reasoning_gym_grade.py``) regenerates each entry before scoring, so the scorer sees the generator's
-Python values, and rows whose entry a fresh dataset does not reproduce are rejected.
-``tasktrove-reasoning-gym`` uses ``ReasoningGymSpec`` to preserve upstream fractional reward. Both
-run with the grader packages (``GRADER_PACKAGES``).
-The Nemotron Ultra ``reasoning_gym`` component is declared with the other Ultra components.
+Python values, and rows whose entry a fresh dataset does not reproduce are rejected. A recorded
+wrong answer that earns full reward is also rejected.
+``tasktrove-reasoning-gym`` uses ``ReasoningGymSpec`` to preserve fractional reward where applicable.
+Both run with the grader packages (``GRADER_PACKAGES``), including Marin's repairs to pinned scorers.
+Both also reject a row whose reference names a class that the repaired scorer scores 0, such as an
+``Integral`` the generator left unevaluated.
 """
 
 import json
@@ -26,7 +28,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any
 
-from finestore.rl.curation import DaytonaSafety
+from finestore.rl.status_taxonomy import DataRestriction
 from pydantic import BaseModel, ValidationError
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect, unsupported
@@ -37,7 +39,7 @@ from taskcompendium.models import (
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
-    PlainText,
+    GraderMachine,
     ResourceGroups,
     TaskSpec,
     TextMessage,
@@ -54,16 +56,19 @@ from taskcompendium.pipeline.models import (
     Reply,
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from verifyit.modes.extract import extract_markdown_answer
+from verifyit.modes.reasoning_gym_scorers import PYTHON_COMMENT, TASK_SOLVING_CLASSES
 from verifyit.spec import DEFAULT_OUTPUT, ReasoningGymSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.reasoning_gym.answer_format import reasoning_gym_answer_format
 from experiments.post_training.task_curation.datasets.tasktrove.archives import (
     ANSWER_FILE_DELIVERY,
     TaskTroveConverter,
     tasktrove_source,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, UrlSource, process_rows
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 HERE = Path(__file__).parent
 GENERATE = HERE / "generate.py"
@@ -102,8 +107,7 @@ present.
 Independently check the hidden generated answer against the public problem where feasible; a passing score does not
 establish correctness.
 
-Preserve the task's own partial reward and answer parsing; a label or approximate substring match is not a substitute
-for that scorer.
+Check the reward against the task's answer; five scorer repairs use stricter acceptance than the pinned wheel.
 
 Judge default generated difficulty and unusual puzzle formats on their actual content, without assuming they are
 defects.
@@ -118,8 +122,8 @@ Procedural generation and unfamiliar puzzles are not defects by themselves.
 Independently work out the answer where feasible; check that the reference actually follows the public problem.
 Passing a reference through its scorer tests mechanics, not its truth.
 
-Compare the public answer format with the named upstream Reasoning Gym scorer. The grader preserves
-the named scorer's fractional reward and answer parsing without the source's substring fallback.
+Compare the public answer format with the named Reasoning Gym scorer. The grader preserves fractional
+reward where applicable, repairs five scorer defects, and omits the source's substring fallback.
 
 Flag multiple defensible answers when the named scorer rejects them, hidden assumptions, underspecified
 transformations, or a hidden question different from the public problem.
@@ -246,6 +250,22 @@ class RecordedControls(BaseModel):
     execution: str
 
 
+def _task_solving_reference_defect(task_name: str, reference: str | None) -> ImportRejection | None:
+    """Reject a reference that the repaired scorer would score 0 because it names ``Integral`` or ``Poly``.
+
+    Python comments are ignored, as the scorer ignores them.
+    """
+    if task_name not in TASK_SOLVING_CLASSES or reference is None:
+        return None
+    found = TASK_SOLVING_CLASSES[task_name].search(PYTHON_COMMENT.sub("", reference))
+    if found is None:
+        return None
+    return source_defect(
+        "task_solving_reference",
+        f"The {task_name} reference {reference!r} names {found.group()}, which the repaired scorer scores 0",
+    )
+
+
 def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     try:
         entry = row.data["entry"]
@@ -261,13 +281,20 @@ def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
         )
     if reproducible is not True:
         return source_defect("irreproducible_entry", f"A fresh {task_name} dataset generates a different entry")
+    if recorded.negative.reward == 1.0:
+        return source_defect(
+            "wrong_answer_scores_full",
+            f"The {task_name} scorer gave the wrong answer {recorded.negative.candidate!r} the full reward",
+        )
+    if rejection := _task_solving_reference_defect(task_name, entry["answer"]):
+        return rejection
     contract = {
         "task": task_name,
         "entry": entry,
         "generation": generation,
         "generator_version": GENERATOR_VERSION,
-        "answer_extraction": "Text after the last Answer: marker, stripped; otherwise stripped whole response",
-        "reward": "float(reasoning_gym.get_score_answer_fn(task)(answer, entry))",
+        "answer_extraction": "Whole reply, a single explicit answer, or an unambiguous A::B final line",
+        "reward": "float(verifyit scorer repair or pinned reasoning_gym scorer)",
         "recorded_pinned_generator_controls": recorded.model_dump(mode="json"),
     }
     package = script_package(
@@ -284,7 +311,7 @@ def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
         context=ConversationInput(events=(TextMessage(role="user", content=entry["question"]),)),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
-        answer_format=PlainText(),
+        answer_format=reasoning_gym_answer_format(task_name),
         grader=package.grader,
         resources=ResourceGroups(verifier=package.resources),
     )
@@ -306,7 +333,7 @@ def reply_instruction(instruction: str) -> str:
 
 
 def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
-    """A reply task graded by the upstream scorer, preserving partial credit."""
+    """A reply task graded by the pinned scorer with targeted repairs."""
     instruction, data = row.data.get("instruction"), row.data.get("verifier_data")
     if not isinstance(instruction, str) or not instruction.strip() or not isinstance(data, dict):
         return source_defect("missing_input", "Instruction and entry data are required")
@@ -314,12 +341,20 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
     dataset = metadata.get("source_dataset") if isinstance(metadata, dict) else None
     if not isinstance(dataset, str) or not dataset:
         return unsupported("missing_scorer", "metadata.source_dataset is required")
-    if not isinstance(data.get("answer"), str) or not data["answer"].strip():
+    if not (isinstance(data.get("answer"), str) and data["answer"].strip()) and not (
+        dataset == "propositional_logic" and data.get("answer") is None
+    ):
         return source_defect("invalid_entry", "Entry answer must be a string")
+    reference = data.get("answer")
+    if reference is not None:
+        # The grader scores only the Markdown answer section of a reply that has one.
+        reference = extract_markdown_answer(reference) or reference
+    if rejection := _task_solving_reference_defect(dataset, reference):
+        return rejection
     package = verifyit_package(
         ReasoningGymSpec(dataset=dataset),
         (inline_resource("entry.json", json.dumps(data).encode()),),
-        environment=required_grader_environment(context),
+        placement=GraderMachine(environment=required_grader_environment(context)),
     )
     task = TaskSpec(
         id=row.id,
@@ -327,7 +362,7 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
         context=ConversationInput(events=(TextMessage(role="user", content=reply_instruction(instruction)),)),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
-        answer_format=PlainText(),
+        answer_format=reasoning_gym_answer_format(dataset),
         grader=package.grader,
         resources=ResourceGroups(verifier=package.resources),
         tags=("reasoning", "reasoning-gym", dataset.replace("_", "-"), "nemotron"),
@@ -335,9 +370,12 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
     return rewritten_task(task, original=instruction, reason=REWRITE_REASON)
 
 
-def tasktrove_golden(task: TaskSpec) -> Reply:
+def tasktrove_golden(task: TaskSpec) -> Reply | None:
     entry = json.loads(resource_bytes(next(item for item in task.resources.verifier if item.path == "entry.json")))
-    return answer_reply(task, entry["answer"])
+    candidate = entry["answer"]
+    if candidate is None:
+        candidate = entry["metadata"].get("example_answer")
+    return answer_reply(task, candidate) if candidate is not None else None
 
 
 GENERATED_CONTROLS = Controls(golden=generated_golden)
@@ -349,9 +387,12 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
         RlDataSource(
             pipeline=process_rows,
             info=SourceInfo(
-                id="MarinSkyRL:reasoning_gym",
-                title="open-thought/reasoning-gym",
-                origin="MarinSkyRL",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="reasoning_gym",
+                upstream_name="open-thought/reasoning-gym",
+                subset=None,
+                build_path="MarinSkyRL",
+                origin=SourceOrigin.REASONING_GYM,
                 family="reasoning-gym",
                 tags=("rlvr", "single-turn", "generator", "gym/reasoning_gym"),
             ),
@@ -365,7 +406,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     parts=GeneratedRows(GENERATOR_VERSION, EXCLUDED_GENERATORS, PYTHON_HASH_SEED, GENERATOR_PARTS),
                 ),
                 convert=convert_generated,
-                version="1",
+                version="6",
                 intended_use=IntendedUse.TRAIN,
                 rubric=GENERATED_RUBRIC,
                 controls=GENERATED_CONTROLS,
@@ -375,20 +416,22 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
         RlDataSource(
             pipeline=process_rows,
             info=SourceInfo(
-                id="Task Trove:laion__nemotron-gym-reasoning-gym-v2",
-                title="laion/nemotron-gym-reasoning-gym-v2",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="laion__nemotron-gym-reasoning-gym-v2",
+                upstream_name="laion/nemotron-gym-reasoning-gym-v2",
+                subset=None,
+                build_path="Task Trove",
+                origin=SourceOrigin.TASKTROVE,
                 family="reasoning-gym",
                 tags=("agentic", "multi-turn"),
-                count=14259,
-                notes="reasoning_gym library scoring is sound; remove the substring fallback at conversion.",
-                daytona_safety=DaytonaSafety.SAFE,
+                notes="Preserve upstream fractional scoring with targeted repairs to pinned scorers.",
+                task_format=TaskFormat.TASKCOMPENDIUM,
             ),
             config=CurationRecipe(
                 name="tasktrove-reasoning-gym",
                 source=tasktrove_source(TASKTROVE_CONFIG),
                 convert=TaskTroveConverter(TASKTROVE_CONFIG, convert_tasktrove),
-                version="3",
+                version="7",
                 intended_use=IntendedUse.TRAIN,
                 rubric=TASKTROVE_RUBRIC,
                 controls=TASKTROVE_CONTROLS,

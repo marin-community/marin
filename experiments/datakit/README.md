@@ -166,6 +166,37 @@ flowchart TD
     STORE -.-> RS
 ```
 
+## Evaluation references
+
+The shared decontamination Bloom requires the nine AA benchmarks and the
+`atlas-benchmark-references-v1` supplement: all 210 selected Micro210 tasks,
+SWE-bench full/Verified/Lite test splits (2,294/500/300), and 120 long-loop
+holdouts. Micro210 protects its selected instances at revision `4564ed08`;
+it does not provide full coverage of each upstream benchmark. TaskSpec
+references use supplied system/user text; SWE references use problem statements.
+Grader code, solutions and image bytes are excluded.
+
+GCS runs read the supplement through `mirror://`. The first Bloom build in a
+region with missing files fetches them from a Marin bucket with the release and
+caches them in the region. The GCS release is available in `gs://marin-us-west4`.
+CoreWeave runs read the release from the shared `s3://marin-us-east-02a/marin`
+prefix. The Bloom checks the source pins, artifact hashes, and record counts
+before indexing the references.
+
+To publish a new supplement version, run
+`python -m experiments.datakit.decontam.pinned_references` on a CPU worker with
+the `cpu` and `datakit` extras and the publication bucket as `MARIN_PREFIX`.
+Use one Marin data bucket for GCS readers and the shared prefix for CoreWeave
+readers. Preparation reads the long-loop holdout source using CoreWeave storage
+credentials and writes the manifest after all reference files. Run the reference
+pipeline with `--target decon-bloom` to build the new Bloom. Existing marks
+require a rebuild to use the new version.
+
+The earlier broader release remains evidence for these benchmark additions:
+[`release-validation.json`](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-02a%2Fmarin%2Fdatakit%2Fbloom%2F_combined_fixed_3a94b52b%2Frelease-validation.json)
+at `s3://marin-us-east-02a/marin/datakit/bloom/_combined_fixed_3a94b52b/release-validation.json`.
+It also contains separate LMH replacements and is not the benchmark-only release.
+
 ## Testbed samples
 
 Each testbed sample is a tree of already-normalized sources named
@@ -264,6 +295,69 @@ uv run fsutil ls s3://marin-us-east-02a/marin/datakit/
 | `reports/` | Per-stage single-page HTML reports (`common.py` + one module/template per stage) |
 | `scripts/` | Manual source triggering and synchronization, tier-2 dataset reproduction, and tier-1 output validation |
 | `testbed/` | Sampled-corpus testbed used by the smoke and decon experiments |
+
+## SFT registration receipt
+
+Chat sources use the [chat registration workflow](../../docs/tutorials/add-chat-dataset.md)
+and `marin.datakit.sft_sources.all_sft_sources`. Prepare the required eval corpus
+first. The final SFT workflow builds a thirteen-word Bloom from the same required
+Artificial Analysis, lm-eval, Uncheatable and Atlas-reference binding used by
+Datakit preparation. It then builds full-source decontamination marks, removes
+contaminated conversations and exact token-and-mask duplicates, and writes the
+prepared training Parquet. SFT, the PT pipeline, and RL curation all use
+13-word n-grams.
+
+```bash
+uv run python -m experiments.datakit.register_sft --request registration-request.json
+uv run python -m experiments.datakit.register_sft --request registration-request.json --run
+```
+
+`SftRegistrationRequest` names the registered source and the exact source ID,
+variant ID, repository and revision. It pins the tokenizer-file manifest and
+chat template with URI/SHA-256 references. Without `--run`, the command prints
+the planned output path. With `--run`, StepRunner builds missing dependencies
+and runs the final check. Run beside the bucket holding the source and training
+data; a full source registration can read the whole corpus.
+
+The producer writes complete input, chat, text, mark and training file manifests.
+The check verifies their file digests and measured row counts. JSONL downloads
+are counted as JSON records; Parquet downloads use footer row counts.
+The receipt separates downloaded `input_rows` from normalized `chat_rows` and
+preserves the producer's `normalization_counters`. Converters can create several
+conversations from one source row; these units are not subtracted from each other.
+Every conversation removed after chat normalization must be eval-contaminated or
+have the same tokens and masks as a retained conversation. The check compares
+retained chats with the original messages and compares their tokens and
+assistant masks with the pinned tokenizer/template.
+
+Success writes `<printed output>/receipt.json` as
+`finestore.sft.SftPreparationReceipt`. A failed check writes no receipt; an
+identical retry preserves the original completion time. The receipt pins the
+variant's observed content, prepared output, all completed stages, file
+manifests and decontamination policy. `training_tokens` and `supervised_tokens`
+count only the retained training population.
+
+`decontaminated_against` records `eval_corpus_version`, `ngram_length`,
+`min_matched_features`, `eval_bloom_uri`, and the benchmark names in `aa`,
+`lm_eval`, `uncheatable`, and `atlas_references`. The lm-eval list includes
+every leaf task in the verified manifest. `matched_evals` counts contaminated
+conversations once per matching benchmark using the Bloom hash index. One
+conversation can match several benchmarks. A Bloom hit without a matching
+index entry can contribute to `dropped_rows` without benchmark attribution.
+Registration checks coverage against the Bloom configuration and the pinned
+manifests. `eval_manifests` and `eval_policy_sha256` retain the SHA-256 evidence
+for the manifests and matching policy.
+
+The receipt has `status` `clean` when there are zero contaminated drops and
+`remediated` when registration removed contaminated conversations. The sum
+of `training_rows`, contaminated `dropped_rows`, and `duplicate_dropped_rows`
+equals `chat_rows`. A retried registration reuses an existing `receipt.json`
+only after `finestore.sft.require_decontamination` re-binds it to the same
+dataset variant, revision, and content digest; a changed pin writes no receipt.
+
+Prepare RL-to-SFT conversion as a separate workflow that emits a new dataset
+variant and its lineage receipt. Registration consumes that variant; it does
+not generate teacher responses or change the parent dataset.
 
 ## Running
 

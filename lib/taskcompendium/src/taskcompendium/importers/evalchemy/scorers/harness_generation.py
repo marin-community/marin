@@ -7,6 +7,7 @@ import re
 import string
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import unquote
 
 from verifyit.adapters.completion import END_OF_TURN, final_text
 from verifyit.grade import InvalidTask, Reward, scored
@@ -37,6 +38,7 @@ _TEXT_BLOCK = re.compile(r"\\(?:text|textbf|mathrm|operatorname)\s*\{[^{}]*\}")
 _ANSWER_MARKER = re.compile(r"(?im)^[ \t]*(?:(?:final)[ \t]+)?(?:answer|a)[ \t]*:[ \t]*(?P<answer>\S[^\r\n]*)")
 _EXPLICIT_ANSWER = re.compile(r"(?im)\b(?:the[ \t]+)?(?:final[ \t]+)?answer[ \t]+is[ \t]+(?P<answer>\S[^\r\n]*)")
 _LEADING_ANSWER_MARKER = re.compile(r"(?i)^(?:(?:final)[ \t]+)?(?:answer|a)[ \t]*:[ \t]*")
+_TRIVIA_REPEAT = re.compile(r"""(?i)["'“”][ \t]*(?:final[ \t]+)?answer[ \t]*:[ \t]*""")
 _DROP_NUMBER = re.compile(r"[-+]?\$?\d[\d,]*(?:\.\d+)?%?")
 _MONTHS = (
     "january|february|march|april|may|june|july|august|september|october|november|december"
@@ -202,6 +204,15 @@ def _gsm8k_flexible_answer(response: str) -> str:
     return INVALID_ANSWER
 
 
+def _triviaqa_candidate(candidate: str) -> str:
+    parts = _TRIVIA_REPEAT.split(candidate)
+    if len(parts) > 1:
+        copies = [" ".join(part.strip().strip("\"'“”").split()) for part in parts]
+        if all(copy.casefold() == copies[0].casefold() for copy in copies):
+            return copies[0]
+    return " ".join(candidate.split())
+
+
 def _gsm8k_equivalence_candidates(prediction: str, question: str) -> list[str]:
     """Retain complete final expressions while accepting the source's annotated scalars."""
     candidates = [prediction]
@@ -251,25 +262,23 @@ def grade_harness_generation_candidate(
             if candidate == INVALID_ANSWER:
                 metrics[f"exact_match,{name}"] = 0.0
                 continue
-            candidates = (
-                _gsm8k_equivalence_candidates(candidate, question) if name == "flexible-extract" else [candidate]
-            )
+            # As in the source task, where both filters pass through process_results.
+            candidates = _gsm8k_equivalence_candidates(candidate, question)
             equivalent = any(is_equiv(normalize_final_answer(value), reference) for value in candidates)
-            if (
-                not equivalent
-                and name == "flexible-extract"
-                and ("percent" in question.lower() or "pass rate" in question.lower())
-            ):
+            if not equivalent and ("percent" in question.lower() or "pass rate" in question.lower()):
                 percent_reference = rf"\frac{{{reference}}}{{100}}"
                 equivalent = any(is_equiv(normalize_final_answer(value), percent_reference) for value in candidates)
             metrics[f"exact_match,{name}"] = float(equivalent)
-        primary = "exact_match,strict-match"
+        primary = "exact_match,flexible-extract"
     else:
         extracted = {
             "strict_answer": extract_short_answer(response, marked=True),
             "extract_answer": extract_short_answer(response, marked=False),
         }
         answers = [spans[0] for spans in references]
+        if profile == "triviaqa":
+            answers = [" ".join(unquote(answer).split()) for answer in answers]
+            extracted = {name: _triviaqa_candidate(candidate) for name, candidate in extracted.items()}
         regexes = (r"\b(?:The |the |An |A |The |a |an )",) if profile == "nq_open" else ()
         metrics = {
             f"exact_match,{name}": (

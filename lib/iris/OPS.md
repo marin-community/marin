@@ -17,6 +17,7 @@ host identities, and chronology in [Echo](https://marina.oa.dev/echo/); use
 | Topic | Reference |
 | --- | --- |
 | Controller deployment gates | [Controller rollout](../../.agents/skills/use-iris/references/controller-rollout.md) |
+| CoreWeave control plane, Pulumi, OpenBao, and rollouts | [CoreWeave operations](../../docs/ops/coreweave-operations.md) |
 | CoreWeave access, storage, networking, node recovery | [CoreWeave](docs/coreweave.md) |
 | GCE ingress and authentication | [IAP and GCLB](docs/iap-gclb.md) |
 | Credentials delivered to tasks | [Secret delivery](docs/secrets.md) |
@@ -58,6 +59,13 @@ A controller restart deploys the current working tree, including uncommitted
 files, and leaves workers running. A full `iris cluster restart` destroys
 workers and jobs; never run it without express approval.
 
+For GCE controller rollouts, the operator needs the `marinInfra` project role
+alongside `marindev`, Token Creator on `iris-controller`, and Service Account
+User on the default Compute service account attached to the hub VM. The
+`marinInfra` role covers VM metadata writes, administrator OS Login, and IAP
+tunnels. Image pushes use GHCR credentials with `write:packages`; GCP IAM does
+not grant GHCR access. See [image deployment](docs/image-push.md#authentication).
+
 ```bash
 uv run --package marin-iris --extra controller iris \
   --cluster=<name> cluster controller restart
@@ -88,6 +96,23 @@ Restarting alone reuses the local database. Preserve the existing database and
 obtain recovery authorization before restoring older state. For Kubernetes,
 check [controller storage and placement](docs/coreweave.md#controller-state).
 
+### Controller checkpoint storage
+
+`IrisControllerCheckpointFailed` pages when the latest periodic checkpoint
+outcome reported by a CoreWeave controller in the last three hours failed. The
+controller retries at its configured interval; the next successful upload clears
+the alert. Missing telemetry does not fire this rule; check controller liveness
+and Finelog health separately.
+
+Check the controller log for the exception under `Periodic checkpoint failed`, then verify
+the controller's storage credentials and write access to `storage.remote_state_dir`
+in its cluster config. The node storage health probe may use a different bucket,
+so a healthy node probe does not establish checkpoint write access.
+If a Secret refresh restores checkpoint uploads but bundle handoffs still fail,
+the bundle store may retain its startup S3 client. Follow the authorized
+[controller rollout](../../.agents/skills/use-iris/references/controller-rollout.md)
+to replace that client.
+
 ## Job Management
 
 ```bash
@@ -116,9 +141,38 @@ Logs default to the last 1,000 lines. Search older output server-side:
 iris job logs /user/job --max-lines 400000 --no-tail --substring 'Saving checkpoint'
 ```
 
+Tag each root job you submit with what it is for: `--tracking-category <kind>`
+and, when the job is for a GitHub issue,
+`--tracking-gh-issue <issue URL or owner/repo#n>`; say what it does with
+`--description "<what it does>"` (SDK:
+`IrisClient.submit(tags=job_pb2.JobTags(...), description=...)`). The categories, a fixed list,
+are in `.agents/skills/use-iris/references/job-tags.md`. On a child job, each
+tag it leaves unset comes from the parent; a description is the job's own and is not inherited.
+The tags go to Finelog `iris.controller_db__job_config.tags` and the description to its `description` column.
+Tags and the description are fixed at submit. To change them, submit the job
+again under a new name, or under the same name once it has finished: that
+replaces the finished job, while `iris job run` refuses to resubmit a running one.
+Put the command's own arguments after `--`: without it, an argument named like
+an iris option (`--memory`, `--tracking-category`, ...) is taken by iris.
+
 Kubernetes rejects `EXISTING_JOB_POLICY_RECREATE` for an active job. Cancel it
 and verify its Pods are gone before submitting the replacement; a terminal job
 state alone does not prove process death.
+
+The `old-iris-jobs` Loom watch lists root jobs active for more than a week in a
+Google Sheet, with owner and the resources their active tasks hold, and cancels
+the jobs that owners mark `Kill` there (see the
+[watch description](../../infra/loom/README.md#scheduled-watches)). To print the
+rows of the next run without a change to the sheet or to a job:
+
+```bash
+uv run python scripts/ops/old_iris_jobs.py --min-age-days 7 --cluster marin \
+  --sheet-id <sheet-id> --impersonate <service-account-with-sheet-access> --dry-run
+```
+
+The `marin` hub covers the jobs it federates. For jobs submitted directly to a
+CoreWeave controller, use `--cluster <cw-cluster>`; this needs CoreWeave
+kubeconfig access.
 
 ### Submitting a GPU gang from a workstation
 
@@ -134,6 +188,34 @@ Size this CPU coordinator separately from the accelerator child jobs launched
 through Fray. Use a unique `IRIS_PORT_JAX` per concurrent gang. The timeout
 includes queueing, and stopping the coordinator stops its children.
 `SchedulingGated` means Kueue has not admitted the gang. See [CoreWeave](docs/coreweave.md).
+
+### Sandbox prepared-image workdirs
+
+The Kubernetes backend advertises `sandbox-image-workdir` as a task capability.
+SANDBOX pods without a bundle, inline workdir files, or workdir file references
+preserve the prepared image's `/app`; an empty workdir volume would hide those
+files. Explicitly staged inputs and non-sandbox jobs retain their workdir mounts.
+Harbor requires this capability before submitting prepared-image tasks. Older
+controllers need a separately authorized rollout before submitting prepared-image tasks.
+
+### Sandbox disk limits
+
+Kubernetes sandbox pod manifests set CPU and memory container limits. A nonzero
+`ResourceSpec.disk` also sets the pod storage request and limit in exact bytes;
+omitting disk sets neither. Ordinary jobs retain their existing rounded storage
+requests and limits. Sandbox tasks mount no writable hostPath. Kubelet accounts
+for runtime-reported writable layers, logs and disk-backed emptyDir volumes;
+read-only image layers are excluded. Eviction is asynchronous.
+`RESOURCE_LIMIT_DISK` in the task error and attempt terminal reason identifies a
+newly launched sandbox pod evicted for exceeding its own storage limit. This
+charges the failure retry budget. Ordinary pods retain their existing eviction retry behavior.
+
+Disk accounting depends on the container runtime. gVisor writable-layer accounting
+has not been qualified with a sandbox overflow run, so Kubernetes backends do not
+advertise a `sandbox-storage-limit` capability.
+
+Inspect the pod's status reason/message as well as the container termination:
+exit 137 and the word `ephemeral-storage` alone do not establish a task limit.
 
 ### `job run` gotchas
 
@@ -159,11 +241,34 @@ iris attempt events /user/job/0:2
 iris task exec /user/job/0 --timeout 300 -- python -c 'import jax; print(jax.devices())'
 ```
 
-Events retain backend observations and controller decisions across attempts for
-up to 30 days, including deleted Pods. Inspect output archives before repeating
-a workload whose runtime verdict disagrees with its application result; see
-[evaluation audit](../../docs/tutorials/run-lm-evals.md#audit-an-evalchemy-run-before-its-record-appears).
-Exec buffers output, is non-interactive, and defaults to a 60-second timeout.
+`task events` is the first stop when a pod or Kubernetes Event has already been
+garbage-collected. It queries `iris.task_event` across every retained attempt in
+the task's current job incarnation in one call and shows both backend
+observations (`k8s/kueue`, `k8s/container`) and controller decisions
+(`iris/controller`) in chronological order. Events are retained for up to 30
+days. Kubernetes `DisruptionTarget` conditions are recorded as
+`k8s/disruption` events with the pod and node identity plus a snapshot of the
+node's taints, conditions, hardware/topology labels, and CoreWeave health
+annotations.
+
+For an evaluator that retries after a `Completed` container event and a later
+`PodDeleted` worker-failure verdict, inspect its durable result archive before
+rerunning or accepting the retry. The evaluator may already have written a
+complete, sealed result even though its parent lacks a canonical record. See
+[Auditing a curated run](../../docs/tutorials/run-lm-evals.md#audit-a-curated-run-before-its-record-appears)
+for the archive checks. The Iris verdict alone does not establish whether the
+application result is complete.
+
+The default command timeout is 60 seconds. Use `--timeout 300` for slow commands.
+Use `--timeout -1` to rely on backend limits. The CLI adds time for controller
+and federation hops when setting the RPC deadline.
+
+The exec session is non-interactive and buffers output. To run a command that survives disconnect, wrap with `nohup` + `&`:
+
+```bash
+iris task exec /user/job/0 -- bash -c "nohup bash -c 'your-command > /tmp/out.log 2>&1' &"
+iris task exec /user/job/0 -- cat /tmp/out.log   # check later
+```
 
 ### Task with no logs or W&B progress
 
@@ -307,6 +412,7 @@ schemas and bound the time window before querying; see [query-finelog](../../.ag
 | `iris.task` | Per-attempt resource samples; Kubernetes CPU needs consecutive samples, memory peaks reset with the agent, and disk usage is unavailable |
 | `iris.task_event` | Backend verdicts and controller actions, retained up to 30 days; use `task events` first |
 | `iris.task_state` | Task counts and wait ages per root job every 30 seconds; empty `root_job_id` is the cluster rollup, emitted even when idle |
+| `iris.controller_db__jobs`, `__job_config`, `__tasks`, `__task_attempts` | Durable copies of the controller DB tables of the same names; keys, `cluster` values, which columns are copied, joins, their cost to the controller and how to turn them off (`finelog.controller_rows: false`) are in [observability rows](docs/observability-rows.md) |
 | `iris.admission_probe` | Kubernetes admission canary outcomes every 60 seconds; failure or silence can identify webhook outages |
 | `iris.profile` | CPU/memory/thread captures; filter by `source`, `type`, and time; retention target is seven days |
 | `telemetry_v1.node_agent` | Physical-node gauges, including runtime-filesystem capacity |
@@ -411,6 +517,82 @@ for credential-safe Pod/Kueue/NodePool projections and override diagnosis.
 iris --cluster=<name> cluster status
 iris --cluster=<name> rpc controller list-backends
 ```
+
+### CPU topology admission
+
+IaC gives each CoreWeave cluster's physical CPU pool a hostname-only TAS
+admission path: the `iris-cpu` ResourceFlavor and `iris-cpu-hostname` Topology,
+placed first in `iris-cq` with zero GPU/RDMA quota. CoreWeave's
+`node-metadata-controller.compute.coreweave.com` owns the fabric,
+superpod and leafgroup labels; their live values on CPU Nodes are empty.
+Kueue v0.18.3 accepts empty topology label values;
+missing keys exclude a Node. Do not patch those provider-owned labels.
+
+`provisioning.coreweave.kueue.cpu_scale_group` names the CPU pool per cluster:
+`cpu-erapids` on 08a, `cpu-genoa` on 02a and `cpu-turin` on rno2a. That cluster's
+CPU NodePool stops declaring the four synthetic physical
+labels; capacity, instance type and taints are unchanged.
+
+With approval for a cluster, review a targeted Pulumi preview and apply
+only these four resources: `topology-cpu`, `resource-flavor-cpu`,
+`cluster-queue`, and that cluster's CPU NodePool: `nodepool-cw-use08a-cpu-erapids`
+on 08a, `nodepool-cw-use02a-cpu-genoa` on 02a, `nodepool-cw-rno2a-cpu-turin`
+on rno2a. Require no replacement,
+deletion, capacity, Helm-release or GPU-flavor change. The ClusterQueue update
+can admit existing queued work and changes the preferred pool for new CPU-only
+admissions. It does not rewrite admitted Workloads. This procedure requires no
+Iris or Kueue controller restart.
+
+From the repository root, with stack KMS access and the configured kubeconfig:
+
+```bash
+cw08_kueue_urn='urn:pulumi:cw-us-east-08a::marin-iac::marin:coreweave:KueueAddon$kubernetes:kueue.x-k8s.io/v1beta1:'
+cw08_cpu_pool_urn='urn:pulumi:cw-us-east-08a::marin-iac::marin:coreweave:CoreweaveCluster$kubernetes:compute.coreweave.com/v1alpha1:NodePool::nodepool-cw-use08a-cpu-erapids'
+cw08_targets=(
+  --target "${cw08_kueue_urn}Topology::topology-cpu"
+  --target "${cw08_kueue_urn}ResourceFlavor::resource-flavor-cpu"
+  --target "${cw08_kueue_urn}ClusterQueue::cluster-queue"
+  --target "$cw08_cpu_pool_urn"
+)
+PULUMI_PYTHON_CMD="$PWD/.venv/bin/python" KUBECONFIG="$HOME/.kube/coreweave-iris" \
+  pulumi -C infra/pulumi preview --stack cw-us-east-08a "${cw08_targets[@]}"
+```
+
+After approval of that exact preview, run the same command with `up` in place
+of `preview`. Do not use an untargeted stack update: other changes may be pending.
+The stack name and NodePool URN change per cluster; the four targets do not.
+
+Roll out one cluster at a time, starting with 08a, and apply the next cluster
+only after the previous cluster's admission canary passes. rno2a has a single
+CPU node, so check its capacity headroom before applying there.
+
+After applying, confirm `iris-cpu` references `iris-cpu-hostname`, that this
+Topology has only the hostname level, that `iris-cq` is Active, and that GPU
+and RDMA quotas on `cw-tas` retain their prior values. Keep
+`TASHandleOverlappingFlavors` enabled: both topologies end at hostname, allowing
+Kueue to account for transient overlap during rollout. Verify a separately
+authorized CPU SANDBOX canary receives an `iris-cpu` assignment, starts its
+process and exits successfully; admission alone does not verify the runtime.
+
+### CoreWeave sandbox RuntimeClass RBAC
+
+Before deploying this Iris revision to any CoreWeave cluster, apply the
+Pulumi-owned controller ClusterRole rule granting `get` on
+`runtimeclasses.node.k8s.io`. This includes clusters using the default `gvisor`
+class. `IrisRbac` in `infra/pulumi` owns the ClusterRole; the controller rollout
+does not update it. For each stack, review a targeted preview containing only
+this rule, then replace `preview` with `up` after approval:
+
+```bash
+stack=cw-us-east-08a # repeat for each CoreWeave stack before its controller rollout
+role_urn="urn:pulumi:${stack}::marin-iac::marin:coreweave:IrisRbac\$kubernetes:rbac.authorization.k8s.io/v1:ClusterRole::cluster-role"
+PULUMI_PYTHON_CMD="$PWD/.venv/bin/python" KUBECONFIG="$HOME/.kube/coreweave-iris" \
+  pulumi -C infra/pulumi preview --stack "$stack" --target "$role_urn"
+```
+
+The deployment preflight reads the RuntimeClass before creating the controller
+Deployment. A 403 on this GET raises a `KubectlError` with the API status and
+reason; only a 404 is reported as a missing class.
 
 ### Public LoadBalancer reachability
 

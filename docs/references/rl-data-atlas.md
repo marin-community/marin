@@ -5,6 +5,21 @@ reads a Postgres copy of the published [curation catalog](task-curation.md#run-c
 Curation owns source declarations, admission decisions, executed controls and
 sampled GLM judgments. Atlas displays those records and their task packets.
 
+```mermaid
+flowchart LR
+  S[Source tasks] --> C[TaskCompendium runs and scores controls]
+  C --> R[Verification report and curation catalog]
+  R --> P[Atlas loader and Postgres]
+  P --> A[Atlas UI]
+  C --> T[Admitted TaskSpec Parquet]
+  T --> W[RL and evaluation workers]
+  C -->|Requirements and curation context| B[Shellbox matches and allocates a machine]
+  W -->|Requirements and worker context| B
+```
+
+TaskSpecs carry agent and verifier requirements. Control results stay in the
+verification report, where Atlas can display them with the curation decision.
+
 The checked-in app also reads immutable curriculum-matching releases. The
 curriculum pane shows task coverage by subject, group, capability and source.
 Its loader and selected release are independent of the sampled grading catalog.
@@ -118,8 +133,13 @@ Marina user can release an update. By default, source must be a clean
 checkout at the current remote main. A Marina image deployment does not publish Atlas. A
 default release records its source commit and subtree hash in the immutable package;
 `release-status` reports whether that tree matches this checkout.
-Use `--allow-dirty` to explicitly release branch or uncommitted source without
-verified Git provenance; `release-status` then reports `unrecorded` from a clean checkout.
+
+Atlas cuts from an integration branch, so its releases pass
+`--release-branch <integration-branch>`: the guard verifies a clean checkout whose
+commit the remote branch already contains (its tip or any merged commit) and the
+release records the branch beside the source commit. `--allow-dirty` releases
+branch or uncommitted source without verified Git provenance and must not be used
+for Atlas releases; `release-status` then reports `unrecorded` from a clean checkout.
 
 The loader defaults to the published catalog in CoreWeave's `us-east-02a` bucket at
 `s3://marin-us-east-02a/marin/rl-data/catalog/production`.
@@ -280,3 +300,4 @@ with Ctrl-C when finished.
 Historical reviews and raw artifacts remain in their original Postgres tables.
 They do not affect current grades. Atlas retains an archive reader; the previous
 manual review, source-verification and difficulty workflows are removed.
+

@@ -13,6 +13,10 @@ from rigging.filesystem.storage_path import StoragePath
 
 from tests.evaluation.harbor_runtime import preflight
 
+# Each test spawns Harbor's isolated runtime environment, which costs tens of seconds
+# even from uv's cache; the guard must not fire under parallel workers.
+pytestmark = pytest.mark.timeout(180)
+
 
 @pytest.fixture
 def prepared_policy(tmp_path):
@@ -159,8 +163,7 @@ def test_preflight_checks_each_resolved_task_before_submission(
 
 
 @pytest.mark.parametrize("other_role", ["REFUSAL_JUDGE_MODEL", "EXPANSION_MODEL"])
-def test_preflight_rejects_distinct_judge_roles_before_allocation(tmp_path, prepared_policy, other_role, monkeypatch):
-    monkeypatch.setenv("DAYTONA_TARGET", "test-target")
+def test_preflight_rejects_distinct_judge_roles_before_allocation(tmp_path, prepared_policy, other_role):
     document = json.loads(prepared_policy.read_text())
     document["environment"] = {"type": "daytona"}
     document["verifier"] = {

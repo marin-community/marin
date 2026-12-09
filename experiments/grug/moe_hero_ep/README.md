@@ -160,7 +160,7 @@ Use the output only when `export-manifest.json` exists. It is written after
 all shards, `config.json` and `model.safetensors.index.json`. Completed
 destinations are refused on subsequent runs.
 
-### Private Hugging Face upload
+### Hugging Face upload
 
 After CPU export completes, upload it to a checkpoint-specific branch:
 
@@ -168,6 +168,7 @@ After CPU export completes, upload it to a checkpoint-specific branch:
 export: <the complete CpuExportConfig mapping used for conversion>
 expected_payload_bytes: <BF16 tensor payload from the export index>
 repo_id: open-athena/Marin-Mochi-535B-A23B
+expected_visibility: private
 branch: step-378000
 base_revision: <immutable HF main commit containing only repository metadata>
 model_card: README.md
@@ -175,6 +176,9 @@ license_file: LICENSE
 tokenizer: marin-community/marin-tokenizer
 tokenizer_revision: <pinned tokenizer commit>
 staging_dir: /cache/mochi-hf-staging
+max_files_per_commit: 8
+min_commit_interval: 75
+max_rate_limit_retries: 4
 ```
 
 ```bash
@@ -182,16 +186,39 @@ uv run --package marin-levanter python -m \
   experiments.grug.moe_hero_ep.ops.upload_hf --config_path upload.yaml
 ```
 
-The repository must already exist and remain private. New branches start from
-the pinned metadata-only commit. The uploader binds each branch to its export,
-card, license and tokenizer through `hf-upload-request.json`, then stages one
-shard at a time on disk. It validates source BF16 headers and hashes and checks
-Hub sizes and hashes before reusing uploaded files. Allow enough scratch disk
-for the largest shard.
+The repository must already exist. `expected_visibility` defaults to `private`;
+set it to `public` when uploading to an existing public repository. The uploader
+checks visibility before branch setup and every commit, and stops on a mismatch.
+It does not change repository visibility. This delivery setting may change when
+resuming the same artifact inputs; it is outside the pinned upload identity.
+New branches start from the pinned metadata-only commit. The uploader binds each
+branch to its export, card, license and tokenizer through `hf-upload-request.json`,
+then stages at most eight missing shards per commit. It validates source BF16
+headers and hashes and checks Hub sizes and hashes before reusing uploaded files.
+Eight largest Hero shards need about 58 GB of staging disk per worker; use a
+128 GB disk-backed scratch volume for each worker. Hugging Face also documents a
+separate [preupload workflow](https://huggingface.co/docs/huggingface_hub/en/guides/upload#preupload-lfs-files-before-commit)
+for pre-staging LFS files when a future uploader needs a smaller working set.
 
-Rerun the same upload configuration after an interrupted transfer. Changed
-inputs or unexpected Hub weights stop reuse. A checkpoint branch is complete
-only when `hf-upload-manifest.json` pins a verified weights commit. The uploader
+Every commit, including request and completion metadata, shares a per-worker
+limiter. The default 75-second interval also delays the first commit. Before
+starting uploads, coordinate the workers so that no more than four are active
+and no other job or client is creating commits in the repository. This keeps the
+workers below the repository commit limit of 256 per hour observed for Mochi.
+Increase the interval when running more uploaders, sharing the quota with other
+writers, or using a lower quota.
+
+HTTP 429 responses retry up to four times. A repository commit-limit response
+waits at least one hour, even when its generic API `Retry-After` header names a
+shorter delay. Other HTTP failures propagate. Completed shards remain reusable
+if the retry limit is exhausted.
+
+Rerun the same artifact inputs after an interrupted transfer; batch size and
+commit pacing may change. The uploader accepts completed v2 and v3 CPU exports
+without rewriting their requests. V2 exports require the original full export
+configuration; v3 separates execution limits from artifact identity. Changed
+artifact inputs or unexpected Hub weights stop reuse. A checkpoint branch is
+complete only when `hf-upload-manifest.json` pins a verified weights commit. The uploader
 checks the published model card and official OpenMDW 1.1 license before writing
 that marker. Artifact checks do not establish serving numerical parity; serving
 also needs a vLLM revision with the split-expert loader.
@@ -281,10 +308,25 @@ a failed post aborts submission. Iris also records `MARIN_PROVENANCE`.
 ## Context-length switches
 
 The scaling ladder holds 4,194,304 tokens per rack per update, so the 11-rack hero uses batch 11264
-at 4K, 5632 at 8K, 2816 at 16K, 704 at 65K, and 176 at 262K with the same 390251-step schedule, learning rates, and weight
-decay. Eval runs at the training context, so the `eval_dropless/*` series shift at each switch. Training evals drop each corpus's final partial window, so at 262K `ptb` and `wikitext_103` have no window and log no loss. `eval_dropless/macro_loss` and `eval_dropless/paloma/macro_loss` exclude them, which raises the Paloma macro from 1.960 to 2.043 at step-390251. Do not lengthen the schedule
-to train longer: its length sizes the learning rates and prior context phases. Set the extension described in
-[Hero cutovers](#hero-cutovers-and-wb-lineage) instead.
+at 4K, 5632 at 8K, 2816 at 16K, 704 at 65K, and 176 at 262K with the same 390,251-step schedule,
+learning rates, and weight decay. The schedule also sizes earlier context phases. To train longer,
+set the extension described in [Hero cutovers](#hero-cutovers-and-wb-lineage).
+
+The d6144 Hero and eval-enabled diagnostics score the current training length and the fixed 4K,
+65K, and 262K lengths that training has reached. Each distinct length runs once per scheduled eval
+and logs metrics such as `eval_dropless/seq_len_4096/paloma/macro_loss`. The unqualified
+`eval_dropless/paloma/macro_loss` tracks the training length. Set `GrugEvalConfig.seq_lens` to choose
+other lengths. For a single-length eval, leave `seq_lens` unset and use `max_seq_len` to override the
+training length.
+
+Continuous-text validation retains the final partial sequence with right padding and masks padding
+from attention and loss. This keeps PTB and WikiText-103 in the 262K Paloma macro and can change
+historical packing-matched comparisons at shorter lengths.
+
+`eval_batch_size` sets the batch at the training length. Other lengths use the same token budget,
+rounded down to whole batch shards. Dropless evals use the training context axis and fold the
+expert axis into data, preserving collective groups. GPU peak memory and wall time for the
+combined multi-length training hook have not been measured.
 
 A switch's deploy PR edits Python only. It sets the `HERO_MODEL` fields in `heuristic.py`
 (`max_seq_len`, and `qk_mult`, `qk_mult_long_scale`, `capacity_factor`, or
@@ -497,8 +539,8 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
 
 W&B uses the `WANDB_PROJECT` environment variable, or project `marin_moe` when it is unset, with
 group `moe-hero-ep` and the supplied run ID. The run output includes the durable W&B metrics
-artifact. Give each concurrent gang its own `IRIS_PORT_JAX`: rank 0 binds and registers that port
-for the JAX coordinator, and the default 8476 is shared by every run on the cluster.
+artifact. Use a distinct `IRIS_PORT_JAX` for each gang when pinning coordinator
+ports. Rank 0 leases a port automatically when no port is assigned.
 
 Submit a rack-local XProf trace through the Marin Iris controller:
 
@@ -518,30 +560,6 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
 
 The default batch, 16 at 262K, keeps the production local batch of one sequence per expert shard. The trace
 does not include the 11-rack `replica_dcn` collectives or their global histogram reduction.
-
-### Daily hero canary
-
-[`marin-canary-hero-gb200.yaml`](../../../.github/workflows/marin-canary-hero-gb200.yaml) runs the
-hero model and training step from `main` daily on one rack through `launch_diagnostics.py`.
-It leaves out `gate_router_weight_decay`, which the production `launch_scaling_ladder.py` applies and which is 0
-past the schedule. The canary restores the pinned permanent checkpoint `step-390251` and trains 35 updates on the
-long-context mix with a fixed seed. One dropless eval
-runs after the last update. A healthy run holds the rack for more than 20 minutes: 35 updates take about 17 minutes at 29 s/step, before restore, compile, and eval. The diagnostic does
-not exercise cross-rack collectives or checkpoint recovery.
-
-The workflow submits at 11:00 UTC at `batch` priority, the band of the hero-completions sampler,
-so neither preempts the other. If the gang has no running task after five hours, including one that
-started and was preempted back to admission, `iris_monitor.py wait --child-wait-timeout-policy shutdown`
-cancels it and the day is skipped with a warning; a failed run alerts through Slack and Loom.
-
-[`hero_canary_report.py`](../../../scripts/ci/hero_canary_report.py) drops 4 warmup steps and
-reports median step time, MFU and tokens/s, peak HBM, drop fraction, final train loss and dropless
-eval loss against a baseline: the per-metric median of the last 5 scheduled canaries from the same
-checkpoint, limiting the effect of one outlier. Manual dispatches (`hero-canary-manual-*`) never
-enter it. The run fails when the final train loss is above 1.5 or the dropless eval macro loss
-is above 2.5; one-rack runs at 262K end near 0.83 and 2.05. The 30-step median is within about ±0.5%; a step-time change beyond 1.5% posts to Slack.
-Re-pin `HERO_CANARY_CHECKPOINT` when the checkpoint layout or context length changes; the next run
-starts a new baseline.
 
 ### Profile-guided scheduling
 

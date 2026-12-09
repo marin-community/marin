@@ -7,6 +7,7 @@ Start with the shared practices below. Consult subproject manuals for directory-
 - `lib/iris/AGENTS.md` — Iris (job orchestration)
 - `lib/zephyr/AGENTS.md` — Zephyr (dataset processing)
 - `lib/fray/AGENTS.md` — Fray (distributed execution)
+- `lib/taskforge/AGENTS.md` — Taskforge (effect-driven task generation)
 
 ## Operational Guides
 
@@ -98,6 +99,9 @@ uv run --no-project infra/ci/run_tests.py
   to supply its acknowledgement. For a compilation or CUDA-graph failure, report
   the failure and performance cost before requesting an exception. See the
   [serving guidance](experiments/evaluation/serve/models/README.md#vllm-eager-execution).
+- Do not commit datasets, run outputs, or result dumps. Publish them to object
+  storage or a Hugging Face dataset and commit a reference. Small test fixtures
+  are fine. See [large data](docs/dev-guide/large-data.md).
 - Never read or write large amounts of data across GCS regions; GCS storage and bandwidth are major cost drivers for this project.
 - do not use storage transfer service to move files from one region to another unless the user says "I personally will write grants for Percy to pay for this"
 
@@ -146,8 +150,14 @@ uv run --no-project infra/ci/run_tests.py
 
 ## Types & Data Structures
 
-- Dataclass/namedtuple over raw dicts. `StrEnum` over string keys.
-- Use `Protocol` for decoupling; avoid hard-coupling to concrete types.
+- Dataclass/namedtuple over raw dicts. `StrEnum` over string keys or untyped
+  status/category strings.
+- Prefer `list[Record]` over parallel lists (`list[a]`, `list[b]`).
+- Keep archival and storage schemas normalized around raw facts: avoid baking
+  derived business aggregates into storage, and avoid manual pointer/reference
+  indirection where columnar storage compresses naturally.
+- Use `Protocol` for decoupling; avoid hard-coupling to concrete types or
+  branching on `isinstance` across variants that should share a uniform method.
 - Avoid `X | str` unions that require `isinstance` checks — pick one input type.
 - Replace compound booleans encoding state with an enum.
 
@@ -162,6 +172,14 @@ uv run --no-project infra/ci/run_tests.py
 ## API Design
 
 - Accept only what's necessary. Replace boolean flags with meaningful parameters (e.g., `num_workers: int` instead of `parallel: bool`).
+- Keep one authoritative source of truth per setting and make invalid or
+  partial states unrepresentable — for example, prefer one composite identifier
+  (`name@ref`) over paired options where setting only one half is ambiguous.
+- Pass structured configuration directly from the owning layer; do not
+  serialize options into CLI flags, JSON strings, or env strings only to parse
+  them back out downstream.
+- Keep one name per concept across a subsystem, and keep caller- or
+  dataset-specific heuristics out of shared core libraries.
 - Use separate classes over boolean flags for variant behavior (`NativeVllm` / `DockerVllm`, not `Vllm(docker=True)`).
 - Normalize inputs to a standard format once at the boundary, not throughout.
 
@@ -176,6 +194,10 @@ uv run --no-project infra/ci/run_tests.py
 
 - Keep MkDocs content in sync with code. Use Markdown and mkdocs-style links.
 - Write docs that stand alone without conversational context.
+- Keep tutorials, references, and READMEs user-facing and deduplicated: link to
+  the owning subsystem's docs instead of copying them, and omit internal
+  implementation details, point-in-time counts, dataset minutiae, and
+  source-code schema mirrors.
 - Update the nearest existing docs when behavior changes, instructions become
   stale, or a reusable procedure is established. Use `OPS.md` for subsystem
   operations and `docs/` for product guidance; include exact operational
@@ -201,18 +223,22 @@ uv run --no-project infra/ci/run_tests.py
 
 ## Comments
 
-- Write comments for module/class-level behavior or subtle logic. Do not restate the code.
+- Write comments for module/class-level behavior or subtle logic. State what
+  the code does, not what it does *not* do. Do not restate the code.
 - Delete stale comments immediately on discovery.
 - Inline comments to clarify non-obvious boolean arguments.
 
 ## LLM-Generated Code Pitfalls
 
 Watch for and eliminate these patterns in generated code:
+- Conflating unrelated changes or dead-code edits into one PR
+- Parallel subsystems where an existing Marin system already owns the job
+- Round-tripping structured configuration through CLI/env/JSON strings
 - Over-protective try/except and defensive None checks
-- Tautological and guard-mirroring tests (type exists, constant has value,
-  nonpositive scalar raises without a regression or public compatibility
-  contract)
-- Verbose/redundant docstrings and `__all__` in `__init__.py`
+- Tautological, input-echoing, and guard-mirroring tests (type exists, constant
+  has value, stub echoes test inputs, nonpositive scalar raises without a
+  regression or public compatibility contract)
+- Verbose/redundant/negative docstrings and `__all__` in `__init__.py`
 - Boolean dispatch instead of separate classes
 - Environment variables instead of explicit parameters
 

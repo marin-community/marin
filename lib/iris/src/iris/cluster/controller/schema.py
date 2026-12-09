@@ -43,10 +43,17 @@ from sqlalchemy import (
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import TypeDecorator
 
+from iris.cluster.controller.reconcile.policy import CANCEL_GUARD_STATES
 from iris.cluster.types import LOCAL_CLUSTER, JobName, WorkerId
 from iris.preemption import DEFAULT_TERMINATION_GRACE
 
 WORKER_ATTR_VALUE_TYPE_CHECK = "value_type IN ('str', 'int', 'float')"
+
+# Literal SQL filter matching jobs that cancel or cascade can still act on
+# (non-terminal jobs plus WORKER_FAILED). Shared between the partial covering
+# index idx_jobs_actionable_root and the reconcile snapshot loader so SQLite
+# matches the partial index instead of scanning finished job history.
+ACTIONABLE_JOB_STATES_SQL = f"state NOT IN ({', '.join(str(int(s)) for s in sorted(CANCEL_GUARD_STATES))})"
 
 
 class JobNameType(TypeDecorator):
@@ -278,6 +285,13 @@ jobs_table = Table(
     Index("idx_jobs_depth_state", text("depth"), text("state"), text("submitted_at_ms DESC")),
     Index("idx_jobs_user_state", "user_id", "state"),
     Index("idx_jobs_root_depth", "root_job_id", "depth"),
+    Index(
+        "idx_jobs_actionable_root",
+        "root_job_id",
+        "state",
+        "job_id",
+        sqlite_where=text(ACTIONABLE_JOB_STATES_SQL),
+    ),
     Index("idx_jobs_depth_submitted", text("depth"), text("submitted_at_ms DESC")),
     Index("idx_jobs_name", "name"),
 )
@@ -295,6 +309,7 @@ job_config_table = Table(
     Column("constraints_json", String),
     Column("has_coscheduling", BoolIntType, nullable=False, server_default="0"),
     Column("coscheduling_group_by", String, nullable=False, server_default=""),
+    Column("coscheduling_group_sizes", JSONList(), nullable=False, server_default="[]"),
     Column("scheduling_timeout_ms", Integer),
     Column("max_task_failures", Integer, nullable=False, server_default="0"),
     Column("entrypoint_json", String, nullable=False, server_default="{}"),
@@ -315,6 +330,10 @@ job_config_table = Table(
     Column("egress_policy", Integer, nullable=False, server_default="0"),
     # An ALLOWLIST job's own egress rules, as rule strings (iris.cluster.egress).
     Column("egress_allow_json", JSONList(), nullable=False, server_default="[]"),
+    # The job's JobTags as a JSON object without empty fields; NULL when untagged.
+    Column("tags_json", String),
+    # Free-form text on what this job does; NULL when it has none. Not inherited by child jobs.
+    Column("description", String),
     Index("idx_job_config_name", "name"),
 )
 
@@ -445,6 +464,7 @@ task_attempts_table = Table(
     Column("pod_name", String, nullable=False, server_default=""),
     Column("pod_uid", String, nullable=False, server_default=""),
     Column("node_name", String, nullable=False, server_default=""),
+    Column("topology_json", JSONDict(), nullable=False, server_default="{}"),
     Column("terminal_reason", String, nullable=False, server_default=""),
     PrimaryKeyConstraint("task_id", "attempt_id"),
     Index("idx_task_attempts_worker_task", "worker_id", "task_id", "attempt_id"),
