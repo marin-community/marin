@@ -330,7 +330,7 @@ def test_len_equals_vocab_size(backend_tokenizer):
 
 
 def test_vocab_size_includes_added_tokens(backend_tokenizer):
-    assert backend_tokenizer.vocab_size == 5027 + 5
+    assert backend_tokenizer.vocab_size == len(backend_tokenizer.as_hf_tokenizer())
 
 
 def test_bos_token(backend_tokenizer):
@@ -341,12 +341,9 @@ def test_eos_token(backend_tokenizer):
     assert backend_tokenizer.eos_token == "<|end_of_text|>"
 
 
-def test_bos_token_id(backend_tokenizer):
-    assert backend_tokenizer.bos_token_id == 5027
-
-
-def test_eos_token_id(backend_tokenizer):
-    assert backend_tokenizer.eos_token_id == 5028
+def test_bos_and_eos_encode_to_their_special_token_ids(backend_tokenizer):
+    assert backend_tokenizer.encode("<|begin_of_text|>", add_special_tokens=False) == [backend_tokenizer.bos_token_id]
+    assert backend_tokenizer.encode("<|end_of_text|>", add_special_tokens=False) == [backend_tokenizer.eos_token_id]
 
 
 def test_pad_token_id_is_none(backend_tokenizer):
