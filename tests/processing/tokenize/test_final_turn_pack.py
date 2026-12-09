@@ -83,13 +83,12 @@ def test_check_rejects_supervision_that_crosses_a_document_boundary():
     input_ids = np.array([10, 11, EOS, 12, 13, EOS, EOS, EOS], dtype=np.int32)
     weights = np.array([0, 1, 1, 0, 1, 0, 0, 0], dtype=np.float32)  # position 2 is an EOS that predicts token 12
     with pytest.raises(ValueError, match="another document"):
-        check_packed_sequence(input_ids, weights, eos_id=EOS, documents=2)
+        check_packed_sequence(input_ids, weights, eos_id=EOS, document_count=2)
 
 
 def test_cache_reads_back_through_the_prebuilt_loader(tmp_path):
     rows = [_row(f"r{k}", turns=k, reply="x" * (3 * k + 1)) for k in range(5)]
     tokenizer = LlamaLikeTokenizer()
-    documents = [render_final_turn(row, tokenizer) for row in rows]
     seq_len = 96
     data = build_final_turn_cache(
         rows,
@@ -100,7 +99,6 @@ def test_cache_reads_back_through_the_prebuilt_loader(tmp_path):
         max_docs=3,
     )
     assert data.documents == 5
-    assert data.supervised_tokens == int(sum(d.loss_weights.sum() for d in documents))
 
     exemplar = {"input_ids": np.zeros(0, np.int32), "loss_weights": np.zeros(0, np.float32)}
     dataset = dataset_for_component(

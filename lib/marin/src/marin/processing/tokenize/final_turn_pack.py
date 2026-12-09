@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 LOSS_MODE = "final_assistant_only"
 # The Levanter cache directory under an artifact's path.
 CACHE_DIR = "train"
+INPUT_IDS_KEY = "input_ids"
+LOSS_WEIGHTS_KEY = "loss_weights"
 EOT_TOKEN = "<|eot_id|>"
 EOS_TOKEN = "<|end_of_text|>"
 # The byte-level space token between a row's final <|eot_id|> and its <|end_of_text|>.
@@ -86,19 +88,21 @@ def pack_first_fit_decreasing(lengths: Sequence[int], *, seq_len: int, max_docs:
     Documents are placed longest first (ties in input order) into the first bin with room. Each bin lists
     its documents in input order.
     """
-    bins: list[tuple[list[int], list[int]]] = []  # ([used tokens], [document indices])
+    used: list[int] = []  # tokens in each bin
+    bins: list[list[int]] = []  # document indices in each bin
     for index in sorted(range(len(lengths)), key=lambda k: -lengths[k]):
         length = lengths[index]
         if length > seq_len:
             raise ValueError(f"document {index} has {length} tokens, more than seq_len {seq_len}")
-        for used, members in bins:
-            if used[0] + length <= seq_len and len(members) < max_docs:
-                used[0] += length
+        for k, members in enumerate(bins):
+            if used[k] + length <= seq_len and len(members) < max_docs:
+                used[k] += length
                 members.append(index)
                 break
         else:
-            bins.append(([length], [index]))
-    return [sorted(members) for _, members in bins]
+            used.append(length)
+            bins.append([index])
+    return [sorted(members) for members in bins]
 
 
 def packed_sequence(documents: Sequence[RenderedDocument], *, seq_len: int, eos_id: int) -> dict[str, np.ndarray]:
@@ -111,15 +115,15 @@ def packed_sequence(documents: Sequence[RenderedDocument], *, seq_len: int, eos_
         input_ids[position:end] = document.input_ids
         loss_weights[position:end] = document.loss_weights
         position = end
-    check_packed_sequence(input_ids, loss_weights, eos_id=eos_id, documents=len(documents))
-    return {"input_ids": input_ids, "loss_weights": loss_weights}
+    check_packed_sequence(input_ids, loss_weights, eos_id=eos_id, document_count=len(documents))
+    return {INPUT_IDS_KEY: input_ids, LOSS_WEIGHTS_KEY: loss_weights}
 
 
-def check_packed_sequence(input_ids: np.ndarray, loss_weights: np.ndarray, *, eos_id: int, documents: int) -> None:
+def check_packed_sequence(input_ids: np.ndarray, loss_weights: np.ndarray, *, eos_id: int, document_count: int) -> None:
     """Check that no supervised prediction crosses an ``eos_id`` segment boundary.
 
     A position before a boundary may predict only the ``<|end_of_text|>`` that ends its own document, so
-    exactly ``documents`` supervised targets are ``eos_id``.
+    exactly ``document_count`` supervised targets are ``eos_id``.
     """
     supervised = np.flatnonzero(loss_weights > 0)
     if supervised.size == 0 or supervised[-1] >= len(input_ids) - 1:
@@ -127,7 +131,7 @@ def check_packed_sequence(input_ids: np.ndarray, loss_weights: np.ndarray, *, eo
     segments = np.concatenate([[0], np.cumsum(input_ids[:-1] == eos_id)])
     if not np.array_equal(segments[supervised], segments[supervised + 1]):
         raise ValueError("a supervised position predicts a token in another document")
-    if int(np.sum(input_ids[supervised + 1] == eos_id)) != documents:
+    if int(np.sum(input_ids[supervised + 1] == eos_id)) != document_count:
         raise ValueError("supervised end-of-text targets do not match the document count")
 
 
@@ -151,7 +155,7 @@ class FinalTurnCache(Artifact):
         """A Levanter mixture component that reads each cache row as one training sequence."""
         return DatasetComponent(
             cache_dir=self.cache_path,
-            format=PrebuiltLmDatasetFormat(input_ids_key="input_ids", loss_weights_key="loss_weights"),
+            format=PrebuiltLmDatasetFormat(input_ids_key=INPUT_IDS_KEY, loss_weights_key=LOSS_WEIGHTS_KEY),
             pack=None,
             flat_cache=True,
         )
