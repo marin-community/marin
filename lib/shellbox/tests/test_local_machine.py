@@ -35,12 +35,9 @@ from shellbox.backends.local.machine import (
     SandboxUnavailable,
     SystemDirectories,
     _archive,
-<<<<<<< HEAD
     _effective_capabilities,
     _image_sandbox_argv,
-=======
     _reap_orphaned_init,
->>>>>>> origin/main
     _submounts,
 )
 from shellbox.backends.local.python_environment import (
