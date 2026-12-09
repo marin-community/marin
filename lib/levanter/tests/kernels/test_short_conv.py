@@ -148,7 +148,8 @@ def test_triton_short_conv_matches_reference_on_gpu(shape, segments, packed_bf16
     the path GPUs older than SM90 take, the kernels round through fp32 and must give the same
     bits.
     """
-    _requires_gpu()
+    if jax.default_backend() != "gpu":
+        pytest.skip("requires the JAX GPU backend")
     if packed_bf16 and not triton_gpu._packed_bf16_arithmetic():
         pytest.skip("packed bf16 arithmetic needs SM90 or newer")
     if not packed_bf16:
@@ -250,8 +251,8 @@ def test_frozen_weight_vjp_has_only_activation_output_on_gpu(
 
 
 def _requires_gpu():
-    if "NVIDIA" not in jax.devices()[0].device_kind or not api.triton_short_conv_available():
-        pytest.skip("requires CUDA and the JAX Triton runtime")
+    if jax.default_backend() != "gpu":
+        pytest.skip("requires the JAX GPU backend")
 
 
 def _trace_kernel_off_gpu(monkeypatch):
@@ -640,8 +641,7 @@ def test_triton_vjp_staging_preserves_sharded_forward_and_gradients(monkeypatch)
 
 
 def test_context_parallel_kernel_matches_reference_on_gpu():
-    _requires_gpu()
-    if jax.device_count() < 4:
+    if jax.default_backend() != "gpu" or jax.device_count() < 4:
         pytest.skip("requires four GPUs for the context-parallel kernel")
     mesh = Mesh(np.asarray(jax.devices()[:4]), ("context",), axis_types=(AxisType.Explicit,))
     weight, x, segment_ids, cotangent = _inputs(1, 512, 128, 4, seed=17, dtype=jnp.float32, packed=True)

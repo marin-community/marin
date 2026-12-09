@@ -12,11 +12,11 @@ from levanter.eval_harness_config import TaskConfig
 
 
 @skip_if_module_missing("lm_eval")
-def test_iterate_tokenized_requests_with_chat_template(local_chat_tokenizer_path):
+def test_iterate_tokenized_requests_with_chat_template(public_marin_tokenizer_path):
     """Test the chat template functionality in _iterate_tokenized_requests"""
     from lm_eval.api.instance import Instance  # noqa: PLC0415  # optional dep: lm_eval
 
-    hf_tokenizer = AutoTokenizer.from_pretrained(local_chat_tokenizer_path)
+    hf_tokenizer = AutoTokenizer.from_pretrained(public_marin_tokenizer_path)
     if hf_tokenizer.pad_token is None:
         hf_tokenizer.pad_token = hf_tokenizer.eos_token
 
@@ -97,10 +97,10 @@ def test_iterate_tokenized_requests_with_chat_template(local_chat_tokenizer_path
 
 
 @skip_if_module_missing("lm_eval")
-def test_iterate_tokenized_requests(local_chat_tokenizer_path):
+def test_iterate_tokenized_requests(public_marin_tokenizer_path):
     from lm_eval.api.instance import Instance  # noqa: PLC0415  # optional dep: lm_eval
 
-    hf_tokenizer = AutoTokenizer.from_pretrained(local_chat_tokenizer_path)
+    hf_tokenizer = AutoTokenizer.from_pretrained(public_marin_tokenizer_path)
     if hf_tokenizer.pad_token is None:
         hf_tokenizer.pad_token = hf_tokenizer.eos_token
 

@@ -882,11 +882,9 @@ def test_chat_template_blocks_python_internal_attribute_access():
         tokenizer.apply_chat_template([{"role": "user", "content": "hi"}], tokenize=False)
 
 
-def test_chat_template_no_template_raises(backend_tokenizer):
-    """Llama 3.1 base model has no chat template; should raise ValueError."""
-    if backend_tokenizer.chat_template is None:
-        with pytest.raises(ValueError, match="no chat template"):
-            backend_tokenizer.apply_chat_template([{"role": "user", "content": "hi"}])
+def test_chat_template_no_template_raises(local_gpt2_tokenizer):
+    with pytest.raises(ValueError, match="no chat template"):
+        local_gpt2_tokenizer.apply_chat_template([{"role": "user", "content": "hi"}])
 
 
 _SIMPLE_CHAT_TEMPLATE = """\

@@ -9,7 +9,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from haliax.jax_utils import GpuFamily, gpu_family
 
 _NUM_TOKENS = 224
 _EXPERT_SPLIT = 97
@@ -17,8 +16,10 @@ _CU_SEQLENS = (0, _EXPERT_SPLIT, _EXPERT_SPLIT, _NUM_TOKENS)
 
 
 def _require_sm100():
-    if gpu_family() != GpuFamily.NVIDIA_BLACKWELL:
+    if jax.default_backend() != "gpu":
         pytest.skip("QuACK expert GEMMs require an SM100 GPU")
+    if float(jax.devices("gpu")[0].compute_capability) < 10.0:
+        pytest.skip("QuACK expert GEMMs require SM100")
     pytest.importorskip("quack")
 
 

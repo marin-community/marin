@@ -68,14 +68,18 @@ def assert_route_margin(label: str, route_margin: float) -> None:
         raise AssertionError(f"{label}: route margin {route_margin:.8g} must exceed {minimum:.8g}")
 
 
-def run_grug_training_parity(device: torch.device) -> None:
+def run_grug_training_parity() -> None:
     """Check the PyTorch implementation against the committed Levanter oracle."""
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("the locked tolerances require an H100")
 
     oracle = load_grug_training_oracle()
     manifest = oracle.manifest
     assert manifest["schema_version"] == 1
     assert manifest["padding"] == "none"
     observations = oracle.observations
+    device = torch.device("cuda")
     torch.set_float32_matmul_precision("highest")
     model = AutoModelForCausalLM.from_pretrained(
         ORACLE_FIXTURE_DIR,
@@ -162,4 +166,4 @@ def run_grug_training_parity(device: torch.device) -> None:
 
 
 if __name__ == "__main__":
-    run_grug_training_parity(torch.device("cpu"))
+    run_grug_training_parity()

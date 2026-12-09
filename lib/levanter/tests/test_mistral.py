@@ -29,8 +29,8 @@ from levanter.utils.flop_utils import lm_flops_per_token
 @skip_if_no_torch
 def test_mistral_config():
     # load HF config and convert to levanter config
-    hf_config = transformers.MistralConfig(
-        sliding_window=4096, num_key_value_heads=8, architectures=["MistralForCausalLM"]
+    hf_config = transformers.MistralConfig.from_pretrained(
+        "mistralai/Mistral-7B-v0.1", revision="27d67f1b5f57dc0953326b2601d68371d40ea8da", token=False
     )
     mistral_config = MistralConfig.from_hf_config(hf_config)
 

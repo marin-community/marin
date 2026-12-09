@@ -28,9 +28,6 @@ from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.devices import use_test_devices
 
 
-requires_cuda = pytest.mark.skipif("NVIDIA" not in jax.devices()[0].device_kind, reason="FA4/CuTe requires CUDA")
-
-
 class _reset_abstract_mesh:
     def __enter__(self):
         self._prev = jax_config.abstract_mesh_context_manager.swap_local(jax_config.config_ext.unset)
@@ -191,9 +188,9 @@ def test_packed_segment_causal_lower_bounds_carry_next_valid_bound_through_paddi
     np.testing.assert_array_equal(valid, jnp.array([[False, False, True, True, True, True, False]]))
 
 
-def test_fa4_frontend_rejects_mismatched_q_kv_segment_ids(monkeypatch):
-    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
-    monkeypatch.setattr(fa4_cute, "gpu_compute_capability", lambda: 90)
+def test_fa4_frontend_rejects_mismatched_q_kv_segment_ids():
+    if jax.default_backend() != "gpu":
+        pytest.skip("FA4/CuTe validation requires a GPU backend.")
     q, k, v = _make_qkv(batch=1, q_len=4, k_len=4, q_heads=2, kv_heads=1)
     q = q.astype(jnp.bfloat16)
     k = k.astype(jnp.bfloat16)
@@ -528,8 +525,9 @@ def _assert_real_gpu_fa4_cute_matches_reference(
         np.testing.assert_allclose(actual_grad, expected_grad, atol=7e-2, rtol=7e-2)
 
 
-@requires_cuda
 def test_real_gpu_fa4_cute_sm100_attention_matches_reference():
+    if jax.default_backend() != "gpu":
+        pytest.skip("FA4/CuTe correctness requires a GPU backend.")
     if fa4_cute.gpu_compute_capability() != 100:
         pytest.skip("This FA4 backend requires SM100.")
     pytest.importorskip("cutlass")
@@ -553,8 +551,9 @@ def test_real_gpu_fa4_cute_sm100_attention_matches_reference():
 
 
 @pytest.mark.parametrize(("q_heads", "kv_heads", "head_dim"), [(4, 1, 64), (2, 2, 64), (4, 1, 128)])
-@requires_cuda
 def test_real_gpu_fa4_cute_attention_matches_reference_for_valid_dynamic_packed_segments(q_heads, kv_heads, head_dim):
+    if jax.default_backend() != "gpu":
+        pytest.skip("FA4/CuTe correctness requires a GPU backend.")
     pytest.importorskip("cutlass")
     pytest.importorskip("cutlass.cute")
     pytest.importorskip("flash_attn.cute.flash_bwd_preprocess")
@@ -576,8 +575,9 @@ def test_real_gpu_fa4_cute_attention_matches_reference_for_valid_dynamic_packed_
 
 
 @pytest.mark.parametrize("sliding_window", [None, 31])
-@requires_cuda
 def test_real_gpu_fa4_cute_attention_matches_reference_with_leading_padding(sliding_window):
+    if jax.default_backend() != "gpu":
+        pytest.skip("FA4/CuTe correctness requires a GPU backend.")
     pytest.importorskip("cutlass")
     pytest.importorskip("cutlass.cute")
     pytest.importorskip("flash_attn.cute.flash_bwd_preprocess")
@@ -617,10 +617,11 @@ _SEQUENCE_SHARDED_CASES = [("gpu_fa4_cute", *layout) for layout in _SEQUENCE_SHA
 )
 @pytest.mark.parametrize("mask_kind", ["causal", "window", "packed"])
 @pytest.mark.parametrize("context_layout", ["zigzag", "contiguous"])
-@requires_cuda
 def test_real_gpu_fa4_cute_attention_matches_reference_with_sequence_sharded_queries(
     q_heads, kv_heads, head_dim, context_size, sequence_axes, implementation, mask_kind, context_layout
 ):
+    if jax.default_backend() != "gpu":
+        pytest.skip("FA4/CuTe correctness requires a GPU backend.")
     if context_size == 1 and context_layout == "contiguous":
         pytest.skip("Without a context split both layouts run the same single kernel call.")
     if implementation == "gpu_fa4_cute_sm100" and fa4_cute.gpu_compute_capability() != 100:
@@ -680,8 +681,9 @@ def test_real_gpu_fa4_cute_attention_matches_reference_with_sequence_sharded_que
         )
 
 
-@requires_cuda
 def test_real_gpu_fa4_cute_attention_matches_reference_for_simple_sliding_mask():
+    if jax.default_backend() != "gpu":
+        pytest.skip("FA4/CuTe correctness requires a GPU backend.")
     pytest.importorskip("cutlass")
     pytest.importorskip("cutlass.cute")
     pytest.importorskip("flash_attn.cute.flash_bwd_preprocess")
@@ -699,8 +701,9 @@ def test_real_gpu_fa4_cute_attention_matches_reference_for_simple_sliding_mask()
 @pytest.mark.parametrize("sliding_window", [None, 31])
 @pytest.mark.slow
 @pytest.mark.timeout(180)
-@requires_cuda
 def test_real_gpu_fa4_cute_zeroes_padding_tiles_before_reusing_query_storage(sliding_window):
+    if jax.default_backend() != "gpu":
+        pytest.skip("FA4/CuTe correctness requires a GPU backend.")
     pytest.importorskip("cutlass")
     pytest.importorskip("cutlass.cute")
     pytest.importorskip("flash_attn.cute.flash_bwd_preprocess")
@@ -752,9 +755,8 @@ def test_real_gpu_fa4_cute_zeroes_padding_tiles_before_reusing_query_storage(sli
 @pytest.mark.parametrize("mask_kind", ["causal", "window", "packed"])
 @pytest.mark.slow
 @pytest.mark.timeout(600)
-@requires_cuda
 def test_real_gpu_fa4_cute_cp2_matches_cp1_sm90(mask_kind):
-    if fa4_cute.gpu_compute_capability() != 90:
+    if jax.default_backend() != "gpu" or fa4_cute.gpu_compute_capability() != 90:
         pytest.skip("Native SM90 context parity requires H100 GPUs.")
     if jax.device_count() < 2:
         pytest.skip("CP2 parity requires two GPUs.")
@@ -804,11 +806,10 @@ def test_real_gpu_fa4_cute_cp2_matches_cp1_sm90(mask_kind):
 @pytest.mark.parametrize(("sequence_length", "sliding_window"), [(257, None), (257, 31), (2305, 2048)])
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("implementation", ["gpu_fa4_cute", "gpu_fa4_cute_sm100"])
-@requires_cuda
 def test_real_gpu_fa4_cute_sm100_gradients_with_changing_packed_segments(
     query_heads, kv_heads, sequence_length, sliding_window, implementation
 ):
-    if fa4_cute.gpu_compute_capability() != 100:
+    if jax.default_backend() != "gpu" or fa4_cute.gpu_compute_capability() != 100:
         pytest.skip("Native SM100 backward correctness requires an SM100 GPU.")
     pytest.importorskip("cutlass.cute")
     pytest.importorskip("flash_attn.cute.flash_bwd_sm100")

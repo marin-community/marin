@@ -109,7 +109,7 @@ def test_fp8_quant_dtype_overrides_reach_dot_operands():
 
 def _gpu_is_fp8_capable() -> bool:
     # FP8 tensor-core GEMMs need CUDA compute capability >= 8.9 (Ada/Hopper/Blackwell).
-    if "NVIDIA" not in jax.devices()[0].device_kind:
+    if jax.default_backend() != "gpu":
         return False
     # compute_capability is a string like "9.0" on a CUDA device.
     major, _, minor = jax.devices()[0].compute_capability.partition(".")

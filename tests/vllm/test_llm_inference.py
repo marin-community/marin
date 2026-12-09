@@ -1,6 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import os
+
 import pytest
 import transformers
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
@@ -13,7 +15,6 @@ from tests.vllm.tpu_availability import skip_if_no_tpu
 @skip_if_no_tpu
 def test_local_llm_inference(tmp_path, monkeypatch):
     monkeypatch.setenv("VLLM_NO_USAGE_STATS", "1")
-    vllm = pytest.importorskip("vllm")
     torch = pytest.importorskip("torch")
 
     tokenizer = llama3_style_chat_tokenizer()
@@ -34,11 +35,29 @@ def test_local_llm_inference(tmp_path, monkeypatch):
         torch.manual_seed(0)
         transformers.LlamaForCausalLM(config).save_pretrained(tmp_path)
 
-    model_path, model = resolve_model_name_or_path(
+    _check_completion(
         InferenceModelConfig(
             name="tiny-llama", path=str(tmp_path), engine_kwargs={"max_model_len": 128, "dtype": "bfloat16"}
-        )
+        ),
     )
+
+
+@skip_if_no_tpu
+@pytest.mark.manual
+@pytest.mark.skipif(os.environ.get("GITHUB_ACTIONS") == "true", reason="requires a private GCS checkpoint")
+def test_tpu_streaming_checkpoint_inference():
+    _check_completion(
+        InferenceModelConfig(
+            name="test-llama-200m",
+            path="gs://marin-us-east5/gcsfuse_mount/perplexity-models/llama-200m",
+            engine_kwargs={"max_model_len": 1024},
+        ),
+    )
+
+
+def _check_completion(config: InferenceModelConfig):
+    vllm = pytest.importorskip("vllm")
+    model_path, model = resolve_model_name_or_path(config)
     llm = vllm.LLM(model=model_path, **model.engine_kwargs)
     (result,) = llm.generate("hello", vllm.SamplingParams(max_tokens=4, temperature=0, ignore_eos=True))
     assert result.outputs[0].text.strip()

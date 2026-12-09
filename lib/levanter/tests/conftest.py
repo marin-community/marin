@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from huggingface_hub import snapshot_download
 from tokenizers import Tokenizer as HfBaseTokenizer
 
 from tokenizers.processors import TemplateProcessing
@@ -46,6 +47,16 @@ def local_gpt2_reference(tmp_path, monkeypatch):
     stage_gpt2_tokenizer(Path(__file__).parent, checkpoint)
     monkeypatch.chdir(tmp_path)
     return str(checkpoint)
+
+
+@pytest.fixture(scope="session")
+def public_marin_tokenizer_path() -> str:
+    return snapshot_download(
+        "marin-community/marin-tokenizer",
+        revision="a5ca45f2feb6c959bd87b81689aa7279b5bdcaa2",
+        allow_patterns=["tokenizer*.json", "special_tokens_map.json", "chat_template.jinja"],
+        token=False,
+    )
 
 
 @pytest.fixture(scope="session")

@@ -2,16 +2,7 @@ import os
 
 import pytest
 import ray
-import torch
 from tests.gpu.utils import ray_init_for_tests
-
-
-@pytest.hookimpl(tryfirst=True)
-def pytest_runtest_setup(item):
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        pytest.skip("SkyRL accelerator qualification runs on operator hardware")
-    if not torch.cuda.is_available():
-        pytest.skip("SkyRL accelerator qualification requires CUDA")
 
 
 @pytest.fixture(autouse=True)

@@ -37,7 +37,7 @@ from levanter.testing.helpers import use_test_mesh
 
 # Packed sequence length. Larger than the two documents combined (so both pack into
 # one example) and equal to the flash block size, so jax_flash/splash run in one block.
-POS = 256
+POS = 128
 
 # Two documents that both carry masked assistant spans under MULTI_TOOL_TEMPLATE: a
 # tool-calling turn plus a final answer, and a plain chat turn.
@@ -59,8 +59,8 @@ _FIXTURE_CONVS = [_CONV_TOOL, _CONV_CHAT]
 
 
 @pytest.fixture(scope="module")
-def tokenizer(local_chat_tokenizer_path) -> MarinTokenizer:
-    return load_tokenizer(local_chat_tokenizer_path)
+def tokenizer(public_marin_tokenizer_path) -> MarinTokenizer:
+    return load_tokenizer(public_marin_tokenizer_path)
 
 
 def _chat_example(tokenizer: MarinTokenizer, cache_dir, conversations, *, max_segments: int, slice_strategy="raise"):
@@ -101,9 +101,7 @@ def _hot_key_qkv(length: int, head_size: int):
     """
     query = np.ones((length, head_size), np.float32)
     key = np.zeros((length, head_size), np.float32)
-    # Attention scales logits by 1/sqrt(head_size). Keep the hot key dominant
-    # for both the two-wide CPU probe and the 128-wide accelerator probe.
-    key[0, 0] = 20 * np.sqrt(head_size)
+    key[0, 0] = 100.0
     value = np.zeros((length, head_size), np.float32)
     value[0, 1] = 300.0
     return query, key, value

@@ -16,15 +16,19 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from haliax.jax_utils import GpuFamily, gpu_family
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 
 def _sm100_or_skip():
-    if gpu_family() != GpuFamily.NVIDIA_BLACKWELL:
-        pytest.skip("QuACK's grouped GEMMs require an SM100 GPU")
-    return pytest.importorskip("levanter.grug._moe.quack_moe_cute", reason="requires the CUDA 13 GPU extra")
+    quack_moe_cute = pytest.importorskip(
+        "levanter.grug._moe.quack_moe_cute", reason="QuACK ships only with the CUDA 13 GPU extra"
+    )
+    if jax.default_backend() != "gpu":
+        pytest.skip("QuACK's grouped GEMMs are SM100 kernels")
+    if float(jax.devices("gpu")[0].compute_capability) < 10.0:
+        pytest.skip("QuACK's grouped GEMMs require SM100")
+    return quack_moe_cute
 
 
 def _reference(lhs: np.ndarray, rhs: np.ndarray, sizes: np.ndarray) -> np.ndarray:

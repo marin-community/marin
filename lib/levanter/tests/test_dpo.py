@@ -76,8 +76,8 @@ from levanter.utils.tree_utils import inference_mode
 
 
 @pytest.fixture(scope="module")
-def tokenizer_path(local_chat_tokenizer_path) -> Path:
-    return Path(local_chat_tokenizer_path)
+def tokenizer_path(public_marin_tokenizer_path) -> Path:
+    return Path(public_marin_tokenizer_path)
 
 
 def _load_tokenizer(tokenizer_path: Path) -> MarinTokenizer:

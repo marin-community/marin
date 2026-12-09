@@ -160,7 +160,7 @@ def test_fa_dropout_does_something():
 
 @pytest.mark.parametrize("soft_cap", [True, False])
 def test_tpu_flash_attention(soft_cap):
-    if jax.default_backend() != "tpu":
+    if jax.devices()[0].device_kind != "tpu":
         pytest.skip("TPU-only test")
 
     if soft_cap:
