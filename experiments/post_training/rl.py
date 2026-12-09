@@ -100,8 +100,7 @@ from experiments.post_training.rl_measurements import (
     run_inputs,
 )
 from experiments.post_training.task_curation.selection import FULL_VALIDATION_FILENAME
-from experiments.post_training.task_sets import task_set_ref
-from experiments.post_training.task_sets.lock import check_task_set_definition
+from experiments.post_training.task_sets import check_task_set_definition, task_set_ref
 
 _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60

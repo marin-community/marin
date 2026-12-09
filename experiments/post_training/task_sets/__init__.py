@@ -70,6 +70,16 @@ def read_lock(name: str, *, directory: Path | None = None) -> TaskSetLock:
     return TaskSetLock.model_validate_json(path.read_text())
 
 
+def check_task_set_definition(name: str) -> None:
+    """Validate the definition paired with the launch's task set lock."""
+    if (TASK_SETS_DIRECTORY / f"{name}.json").is_file():
+        from experiments.post_training.task_sets.lock import _definition  # noqa: PLC0415 - lock imports task_sets
+
+        lock = read_lock(name)
+        if _definition(TASK_SETS_DIRECTORY, name, lock.version).digest != lock.definition_sha256:
+            raise ValueError(f"{name} definition differs from its lock. Run `lock {name}`.")
+
+
 def task_set_ref(name: str) -> str:
     """Return the selection reference supplied by a checked-in lock."""
     try:

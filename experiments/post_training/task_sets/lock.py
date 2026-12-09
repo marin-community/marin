@@ -16,7 +16,6 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
 
-from experiments.post_training import task_sets
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT, content_version
 from experiments.post_training.task_curation.campaign import error_chain
 from experiments.post_training.task_curation.driver import corpus_sources, source_key
@@ -74,15 +73,6 @@ def _definition(directory: Path, name: str, version: str) -> Definition:
     if name in held_out or len(set(held_out)) != len(held_out):
         raise ValueError(f"{name} held_out_sets must contain distinct evaluation sets")
     return Definition(SelectionRecipe.model_validate(fields), digest, tuple(sorted(held_out)))
-
-
-def check_task_set_definition(name: str) -> None:
-    """Validate the definition paired with the launch's task set lock."""
-    directory = task_sets.TASK_SETS_DIRECTORY
-    if (directory / f"{name}.json").is_file():
-        lock = read_lock(name, directory=directory)
-        if _definition(directory, name, lock.version).digest != lock.definition_sha256:
-            raise ValueError(f"{name} definition differs from its lock. Run `lock {name}`.")
 
 
 def lock_problems(directory: Path) -> list[str]:
