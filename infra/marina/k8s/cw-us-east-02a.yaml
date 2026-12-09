@@ -8,8 +8,12 @@
 # Expects cert-manager ClusterIssuer `letsencrypt-dns01-prod`, OpenBao PKI role
 # `pki_pg_client/sign/marina` bound to K8s auth role `cert-manager-pg-marina`,
 # OpenBao KV `secret/shared/internal-ca` (key `ca.crt`), OpenBao roles
-# `marina` / `marina-public-applets` / `marina-hourly`, and Identity OIDC role
-# `cw-marina` to be bootstrapped.
+# `marina` / `marina-public-applets` / `marina-hourly`, and Identity OIDC roles
+# `cw-marina` / `cw-marina-public-ro` to be bootstrapped.
+#
+# EvalDash catalog reconciliation runs on schedule via `CronJob/marina-evaldash`
+# (every 10 minutes); `Deployment/marina` intentionally omits `batch/jobs` RBAC
+# and K8s API access so the web runtime cannot spawn arbitrary Jobs in `marina`.
 apiVersion: v1
 kind: List
 items:
@@ -63,38 +67,6 @@ items:
       apiGroup: rbac.authorization.k8s.io
       kind: Role
       name: cert-manager-pki-token-request
-  - apiVersion: rbac.authorization.k8s.io/v1
-    kind: Role
-    metadata:
-      name: marina-evaldash-trigger
-      namespace: marina
-      labels:
-        app: marina
-        marin.oa.dev/plane: control-plane
-    rules:
-      - apiGroups: ["batch"]
-        resources: ["cronjobs"]
-        resourceNames: ["marina-evaldash"]
-        verbs: ["get"]
-      - apiGroups: ["batch"]
-        resources: ["jobs"]
-        verbs: ["create"]
-  - apiVersion: rbac.authorization.k8s.io/v1
-    kind: RoleBinding
-    metadata:
-      name: marina-evaldash-trigger
-      namespace: marina
-      labels:
-        app: marina
-        marin.oa.dev/plane: control-plane
-    subjects:
-      - kind: ServiceAccount
-        name: marina
-        namespace: marina
-    roleRef:
-      apiGroup: rbac.authorization.k8s.io
-      kind: Role
-      name: marina-evaldash-trigger
   - apiVersion: secrets.hashicorp.com/v1beta1
     kind: VaultAuth
     metadata:
@@ -250,7 +222,7 @@ items:
       vaultAuthRef: marina-hourly-auth
       mount: secret
       type: kv-v2
-      path: marina/hourly
+      path: marina/marinmirror
       refreshAfter: 5m
       destination:
         create: true
@@ -275,6 +247,7 @@ items:
             marin.oa.dev/plane: control-plane
         spec:
           serviceAccountName: marina
+          automountServiceAccountToken: false
           nodeSelector:
             marin.oa.dev/control-plane: "true"
           tolerations:
@@ -282,12 +255,24 @@ items:
               operator: Equal
               value: "true"
               effect: NoSchedule
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
           terminationGracePeriodSeconds: 30
           initContainers:
             - name: cw-marina-creds-init
               # Pin to a verified digest before production cutover.
               image: ghcr.io/marin-community/marina:latest
               imagePullPolicy: IfNotPresent
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
               command:
                 - marin-cw-creds
                 - --role=cw-marina
@@ -307,6 +292,11 @@ items:
               # Pin to a verified digest before production cutover.
               image: ghcr.io/marin-community/marina:latest
               imagePullPolicy: IfNotPresent
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
               command:
                 - marin-cw-creds
                 - --role=cw-marina
@@ -333,6 +323,11 @@ items:
               # Pin to a verified digest before production cutover.
               image: ghcr.io/marin-community/marina:latest
               imagePullPolicy: IfNotPresent
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
               command: ["marina", "serve"]
               ports:
                 - name: http
@@ -394,8 +389,6 @@ items:
                     secretKeyRef:
                       name: marina-iris-cf-access
                       key: IRIS_CF_ACCESS_CLIENT_ID
-                - name: EVALDASH_K8S_CRONJOB
-                  value: marina/marina-evaldash
                 - name: AWS_SHARED_CREDENTIALS_FILE
                   value: /run/cw-creds/.aws-credentials
                 - name: CW_S3_ENDPOINT
@@ -451,7 +444,7 @@ items:
             - name: postgres-client
               secret:
                 secretName: marina-postgres-client
-                defaultMode: 0400
+                defaultMode: 0440
                 items:
                   - key: tls.crt
                     path: tls.crt
@@ -459,7 +452,7 @@ items:
                     path: tls.key
             - name: rigging-secrets
               projected:
-                defaultMode: 0400
+                defaultMode: 0440
                 sources:
                   - secret:
                       name: marina-finelog
@@ -506,14 +499,26 @@ items:
               operator: Equal
               value: "true"
               effect: NoSchedule
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
           terminationGracePeriodSeconds: 30
           initContainers:
             - name: cw-marina-creds-init
               image: ghcr.io/marin-community/marina:latest
               imagePullPolicy: IfNotPresent
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
               command:
                 - marin-cw-creds
-                - --role=cw-marina
+                - --role=cw-marina-public-ro
                 - --k8s-role=marina-public-applets
                 - --output-file=/run/cw-creds/.aws-credentials
               env:
@@ -529,9 +534,14 @@ items:
             - name: cw-marina-creds-refresher
               image: ghcr.io/marin-community/marina:latest
               imagePullPolicy: IfNotPresent
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
               command:
                 - marin-cw-creds
-                - --role=cw-marina
+                - --role=cw-marina-public-ro
                 - --k8s-role=marina-public-applets
                 - --output-file=/run/cw-creds/.aws-credentials
                 - --refresh-interval=2400
@@ -554,6 +564,11 @@ items:
             - name: marina-public-applets
               image: ghcr.io/marin-community/marina:latest
               imagePullPolicy: IfNotPresent
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
               command: ["marina", "serve"]
               ports:
                 - name: http
@@ -630,7 +645,7 @@ items:
             - name: postgres-client
               secret:
                 secretName: marina-public-ro-postgres-client
-                defaultMode: 0400
+                defaultMode: 0440
                 items:
                   - key: tls.crt
                     path: tls.crt
@@ -676,10 +691,22 @@ items:
                   operator: Equal
                   value: "true"
                   effect: NoSchedule
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 10001
+                runAsGroup: 10001
+                fsGroup: 10001
+                seccompProfile:
+                  type: RuntimeDefault
               containers:
                 - name: marina-hourly
                   image: ghcr.io/marin-community/marina:latest
                   imagePullPolicy: IfNotPresent
+                  securityContext:
+                    allowPrivilegeEscalation: false
+                    capabilities:
+                      drop:
+                        - ALL
                   command: ["marina", "run", "hourly"]
                   env:
                     - name: MARINA_DATABASE_URL
@@ -724,7 +751,7 @@ items:
                 - name: postgres-client
                   secret:
                     secretName: marina-postgres-client
-                    defaultMode: 0400
+                    defaultMode: 0440
                     items:
                       - key: tls.crt
                         path: tls.crt
@@ -732,7 +759,7 @@ items:
                         path: tls.key
                 - name: rigging-secrets
                   projected:
-                    defaultMode: 0400
+                    defaultMode: 0440
                     sources:
                       - secret:
                           name: marina-hourly-secrets
@@ -777,10 +804,22 @@ items:
                   operator: Equal
                   value: "true"
                   effect: NoSchedule
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 10001
+                runAsGroup: 10001
+                fsGroup: 10001
+                seccompProfile:
+                  type: RuntimeDefault
               initContainers:
                 - name: cw-marina-creds-init
                   image: ghcr.io/marin-community/marina:latest
                   imagePullPolicy: IfNotPresent
+                  securityContext:
+                    allowPrivilegeEscalation: false
+                    capabilities:
+                      drop:
+                        - ALL
                   command:
                     - marin-cw-creds
                     - --role=cw-marina
@@ -799,6 +838,11 @@ items:
                 - name: marina-evaldash
                   image: ghcr.io/marin-community/marina:latest
                   imagePullPolicy: IfNotPresent
+                  securityContext:
+                    allowPrivilegeEscalation: false
+                    capabilities:
+                      drop:
+                        - ALL
                   command: ["marina", "run", "evaldash"]
                   env:
                     - name: MARINA_DATABASE_URL
@@ -849,7 +893,7 @@ items:
                 - name: postgres-client
                   secret:
                     secretName: marina-postgres-client
-                    defaultMode: 0400
+                    defaultMode: 0440
                     items:
                       - key: tls.crt
                         path: tls.crt
