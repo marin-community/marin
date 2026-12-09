@@ -48,7 +48,6 @@ from iris.cluster.federation.store import (
     CancelTarget,
     FederationStore,
     HandoffSpec,
-    StorageCredentialsExchange,
 )
 from iris.cluster.types import JobName
 from iris.managed_thread import ManagedThread, ThreadContainer
@@ -158,7 +157,6 @@ class FederationManager:
         bundles: BundleStore | None = None,
         cluster_id: str = "",
         budgets: BudgetExchange | None = None,
-        storage_creds: StorageCredentialsExchange | None = None,
         heartbeat_interval: Duration = DEFAULT_HEARTBEAT_INTERVAL,
         sync_interval: Duration = DEFAULT_SYNC_INTERVAL,
         max_handoffs_per_cycle: int = DEFAULT_MAX_HANDOFFS_PER_CYCLE,
@@ -169,7 +167,6 @@ class FederationManager:
         self._bundles = bundles
         self._cluster_id = cluster_id
         self._budgets = budgets
-        self._storage_creds = storage_creds
         self._heartbeat_interval = heartbeat_interval
         self._sync_interval = sync_interval
         self._max_handoffs_per_cycle = max_handoffs_per_cycle
@@ -530,11 +527,6 @@ class FederationManager:
             policy = self._budgets.budget_policy(peer.peer_id)
             if policy is not None:
                 request.budget_policy.CopyFrom(policy)
-        if self._storage_creds is not None:
-            active_jobs = self._store.active_storage_credential_jobs(peer.peer_id)
-            creds_bundle = self._storage_creds.federation_bundle_for_jobs(active_jobs)
-            if creds_bundle is not None:
-                request.storage_credentials.CopyFrom(creds_bundle)
         try:
             response = peer.federation_sync(request)
         except _PEER_RPC_ERRORS as exc:
@@ -571,12 +563,6 @@ class FederationManager:
             )
         )
         self._inline_blobs(handoff)
-        if self._storage_creds is not None:
-            self._storage_creds.prepare_handoff_request(
-                handoff,
-                root_job_id=spec.local_job_id.root_job.to_wire(),
-                user_id=spec.submitting_user or spec.owner_principal,
-            )
         return handoff
 
     def _inline_blobs(self, handoff: controller_pb2.Controller.LaunchJobRequest) -> None:

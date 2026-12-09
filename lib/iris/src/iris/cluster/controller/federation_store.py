@@ -253,10 +253,6 @@ class ControllerFederationStore:
         with self._db.read_snapshot() as tx:
             return reads.active_federated_job_count(tx, peer_id)
 
-    def active_storage_credential_jobs(self, peer_id: str) -> list[tuple[str, str]]:
-        with self._db.read_snapshot() as tx:
-            return reads.active_federated_storage_jobs(tx, peer_id)
-
     def apply_sync_batch(
         self,
         peer_id: str,

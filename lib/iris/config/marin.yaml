@@ -54,7 +54,7 @@ auth:
       belay: cw-task-belay
       loom: cw-task-belay
       iris-loom: cw-task-belay
-    ttl_seconds: 3600
+    ttl_seconds: 43200
   trusted_cidrs: [127.0.0.1/32, "::1/128"]
 
 budget_peers: [cw-rno2a, cw-us-east-02a, cw-us-east-08a]

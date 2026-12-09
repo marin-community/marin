@@ -109,7 +109,7 @@ from iris.cluster.controller.scheduling.scheduler import (
 )
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.controller.storage_creds import (
-    create_storage_credentials_provider,
+    create_storage_credentials_broker,
 )
 from iris.cluster.controller.task_state_stats import TaskStateCollector
 from iris.cluster.controller.tasks import PendingKick
@@ -219,6 +219,8 @@ def with_task_token(
     request: job_pb2.RunTaskRequest,
     job_id: JobName,
     auth: ControllerAuth | None,
+    *,
+    managed_storage_credentials: bool = False,
 ) -> job_pb2.RunTaskRequest:
     """Return a copy of ``request`` carrying an attempt-bound task token.
 
@@ -233,6 +235,8 @@ def with_task_token(
     stamped = job_pb2.RunTaskRequest()
     stamped.CopyFrom(request)
     stamped.task_token = auth.jwt_manager.create_task_token(job_id, attempt_uid=request.attempt_uid)
+    if managed_storage_credentials:
+        stamped.managed_storage_credentials = True
     return stamped
 
 
@@ -479,7 +483,7 @@ class Controller:
             parent_id=config.budget_parent,
             peers=config.budget_peers,
         )
-        self._storage_creds = create_storage_credentials_provider(config.auth)
+        self._storage_creds = create_storage_credentials_broker(config.auth)
         self._federation = FederationManager(
             peers,
             threads=self._threads,
@@ -489,7 +493,6 @@ class Controller:
             bundles=self._bundle_store,
             cluster_id=config.cluster_id,
             budgets=self._budgets,
-            storage_creds=self._storage_creds,
             heartbeat_interval=config.federation_heartbeat_interval,
             max_handoffs_per_cycle=config.max_federation_handoffs_per_cycle,
         )
@@ -532,7 +535,7 @@ class Controller:
             auth=config.auth,
             user_budget_defaults=config.user_budget_defaults,
             budgets=self._budgets,
-            storage_creds_provider=self._storage_creds,
+            storage_creds_broker=self._storage_creds,
             capability_url_config=CapabilityUrlConfig(
                 cluster_name=config.cluster_id,
                 local_origin=config.dashboard_url,
@@ -953,8 +956,6 @@ class Controller:
         if self._task_state_collector is not None:
             self._task_state_collector.close()
         self._federation.stop()
-        if self._storage_creds is not None:
-            self._storage_creds.close()
 
         if self._native_proxy_metrics is not None and self._native_proxy is not None:
             uninstall_native_proxy_metrics(self._native_proxy)
@@ -1206,11 +1207,16 @@ class Controller:
 
     def _direct_reconcile_request(self) -> DirectReconcileRequest:
         drain = self._drain_dispatch_snapshot()
-        tasks_to_run = []
-        for request in drain.tasks_to_run:
-            job_id = JobName.from_wire(request.task_id).require_task()[0]
-            stamped = with_task_token(request, job_id, self._config.auth)
-            tasks_to_run.append(stamped)
+        managed_storage = self._storage_creds is not None
+        tasks_to_run = [
+            with_task_token(
+                request,
+                JobName.from_wire(request.task_id).require_task()[0],
+                self._config.auth,
+                managed_storage_credentials=managed_storage,
+            )
+            for request in drain.tasks_to_run
+        ]
         return DirectReconcileRequest(
             tasks_to_run=tasks_to_run,
             running_tasks=drain.running_tasks,
@@ -1251,13 +1257,19 @@ class Controller:
             job_specs={job_id: spec for job_id, spec in templates.items() if spec is not None},
         )
         plans = plans_from_snapshot(worker_snapshot)
+        managed_storage = self._storage_creds is not None
         for plan in plans:
             for desired in plan.request.desired:
                 if desired.WhichOneof("intent") != "run" or not desired.run.HasField("request"):
                     continue
                 req = desired.run.request
                 job_id = JobName.from_wire(req.task_id).require_task()[0]
-                stamped = with_task_token(req, job_id, self._config.auth)
+                stamped = with_task_token(
+                    req,
+                    job_id,
+                    self._config.auth,
+                    managed_storage_credentials=managed_storage,
+                )
                 desired.run.request.CopyFrom(stamped)
         return WorkerFleetReconcileRequest(
             targets=[

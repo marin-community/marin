@@ -123,18 +123,16 @@ class Controller(_message.Message):
         federation: Controller.FederationHandoff
         def __init__(self, name: _Optional[str] = ..., entrypoint: _Optional[_Union[_job_pb2.RuntimeEntrypoint, _Mapping]] = ..., resources: _Optional[_Union[_job_pb2.ResourceSpecProto, _Mapping]] = ..., environment: _Optional[_Union[_job_pb2.EnvironmentConfig, _Mapping]] = ..., bundle_id: _Optional[str] = ..., bundle_blob: _Optional[bytes] = ..., scheduling_timeout: _Optional[_Union[_time_pb2.Duration, _Mapping]] = ..., ports: _Optional[_Iterable[str]] = ..., max_task_failures: _Optional[int] = ..., max_retries_failure: _Optional[int] = ..., max_retries_preemption: _Optional[int] = ..., constraints: _Optional[_Iterable[_Union[_job_pb2.Constraint, _Mapping]]] = ..., coscheduling: _Optional[_Union[_job_pb2.CoschedulingConfig, _Mapping]] = ..., replicas: _Optional[int] = ..., timeout: _Optional[_Union[_time_pb2.Duration, _Mapping]] = ..., termination_grace: _Optional[_Union[_time_pb2.Duration, _Mapping]] = ..., fail_if_exists: _Optional[bool] = ..., preemption_policy: _Optional[_Union[_job_pb2.JobPreemptionPolicy, str]] = ..., existing_job_policy: _Optional[_Union[_job_pb2.ExistingJobPolicy, str]] = ..., priority_band: _Optional[_Union[_job_pb2.PriorityBand, str]] = ..., task_image: _Optional[str] = ..., submit_argv: _Optional[_Iterable[str]] = ..., client_revision_date: _Optional[str] = ..., container_profile: _Optional[_Union[_job_pb2.ContainerProfile, str]] = ..., egress_policy: _Optional[_Union[_job_pb2.EgressPolicy, str]] = ..., egress_allow: _Optional[_Iterable[_Union[_job_pb2.EgressRule, _Mapping]]] = ..., tags: _Optional[_Union[_job_pb2.JobTags, _Mapping]] = ..., description: _Optional[str] = ..., federation: _Optional[_Union[Controller.FederationHandoff, _Mapping]] = ...) -> None: ...
     class FederationHandoff(_message.Message):
-        __slots__ = ("requester_id", "owner_principal", "submitting_user", "handoff_nonce", "storage_credentials")
+        __slots__ = ("requester_id", "owner_principal", "submitting_user", "handoff_nonce")
         REQUESTER_ID_FIELD_NUMBER: _ClassVar[int]
         OWNER_PRINCIPAL_FIELD_NUMBER: _ClassVar[int]
         SUBMITTING_USER_FIELD_NUMBER: _ClassVar[int]
         HANDOFF_NONCE_FIELD_NUMBER: _ClassVar[int]
-        STORAGE_CREDENTIALS_FIELD_NUMBER: _ClassVar[int]
         requester_id: str
         owner_principal: str
         submitting_user: str
         handoff_nonce: str
-        storage_credentials: Controller.StorageCredentialsLease
-        def __init__(self, requester_id: _Optional[str] = ..., owner_principal: _Optional[str] = ..., submitting_user: _Optional[str] = ..., handoff_nonce: _Optional[str] = ..., storage_credentials: _Optional[_Union[Controller.StorageCredentialsLease, _Mapping]] = ...) -> None: ...
+        def __init__(self, requester_id: _Optional[str] = ..., owner_principal: _Optional[str] = ..., submitting_user: _Optional[str] = ..., handoff_nonce: _Optional[str] = ...) -> None: ...
     class LaunchJobResponse(_message.Message):
         __slots__ = ("job_id",)
         JOB_ID_FIELD_NUMBER: _ClassVar[int]
@@ -913,16 +911,14 @@ class Controller(_message.Message):
         peers: _containers.RepeatedCompositeFieldContainer[Controller.PeerSummary]
         def __init__(self, peers: _Optional[_Iterable[_Union[Controller.PeerSummary, _Mapping]]] = ...) -> None: ...
     class FederationSyncRequest(_message.Message):
-        __slots__ = ("requester_id", "cursor", "budget_policy", "storage_credentials")
+        __slots__ = ("requester_id", "cursor", "budget_policy")
         REQUESTER_ID_FIELD_NUMBER: _ClassVar[int]
         CURSOR_FIELD_NUMBER: _ClassVar[int]
         BUDGET_POLICY_FIELD_NUMBER: _ClassVar[int]
-        STORAGE_CREDENTIALS_FIELD_NUMBER: _ClassVar[int]
         requester_id: str
         cursor: str
         budget_policy: Controller.FederationBudgetPolicy
-        storage_credentials: Controller.FederationStorageCredentials
-        def __init__(self, requester_id: _Optional[str] = ..., cursor: _Optional[str] = ..., budget_policy: _Optional[_Union[Controller.FederationBudgetPolicy, _Mapping]] = ..., storage_credentials: _Optional[_Union[Controller.FederationStorageCredentials, _Mapping]] = ...) -> None: ...
+        def __init__(self, requester_id: _Optional[str] = ..., cursor: _Optional[str] = ..., budget_policy: _Optional[_Union[Controller.FederationBudgetPolicy, _Mapping]] = ...) -> None: ...
     class FederationJobLimits(_message.Message):
         __slots__ = ("timeout", "scheduling_timeout", "max_retries_failure", "max_retries_preemption", "max_task_failures", "termination_grace")
         TIMEOUT_FIELD_NUMBER: _ClassVar[int]
@@ -998,29 +994,6 @@ class Controller(_message.Message):
         budget_parent: str
         spend: _containers.ScalarMap[str, int]
         def __init__(self, budget_parent: _Optional[str] = ..., spend: _Optional[_Mapping[str, int]] = ...) -> None: ...
-    class StorageCredentialsLease(_message.Message):
-        __slots__ = ("access_key_id", "secret_access_key", "expiration", "session_token")
-        ACCESS_KEY_ID_FIELD_NUMBER: _ClassVar[int]
-        SECRET_ACCESS_KEY_FIELD_NUMBER: _ClassVar[int]
-        EXPIRATION_FIELD_NUMBER: _ClassVar[int]
-        SESSION_TOKEN_FIELD_NUMBER: _ClassVar[int]
-        access_key_id: str
-        secret_access_key: str
-        expiration: str
-        session_token: str
-        def __init__(self, access_key_id: _Optional[str] = ..., secret_access_key: _Optional[str] = ..., expiration: _Optional[str] = ..., session_token: _Optional[str] = ...) -> None: ...
-    class FederationStorageCredentials(_message.Message):
-        __slots__ = ("job_leases",)
-        class JobLeasesEntry(_message.Message):
-            __slots__ = ("key", "value")
-            KEY_FIELD_NUMBER: _ClassVar[int]
-            VALUE_FIELD_NUMBER: _ClassVar[int]
-            key: str
-            value: Controller.StorageCredentialsLease
-            def __init__(self, key: _Optional[str] = ..., value: _Optional[_Union[Controller.StorageCredentialsLease, _Mapping]] = ...) -> None: ...
-        JOB_LEASES_FIELD_NUMBER: _ClassVar[int]
-        job_leases: _containers.MessageMap[str, Controller.StorageCredentialsLease]
-        def __init__(self, job_leases: _Optional[_Mapping[str, Controller.StorageCredentialsLease]] = ...) -> None: ...
     class FederationSyncResponse(_message.Message):
         __slots__ = ("deltas", "next_cursor", "cursor_stale", "endpoints", "budget_usage")
         DELTAS_FIELD_NUMBER: _ClassVar[int]

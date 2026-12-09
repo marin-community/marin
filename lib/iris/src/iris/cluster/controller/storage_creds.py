@@ -1,34 +1,25 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Per-job CoreWeave S3 credential brokering, rotation, and federation sync.
+"""Per-job CoreWeave S3 credential brokering and attempt-gated task pull.
 
 Architecture:
-- Hub / broker-owning controller (:class:`BrokerStorageCredentials`):
+- Broker (:class:`BrokerStorageCredentials`):
   Mints and caches one unique short-lived CoreWeave S3 keypair per active
   non-sandbox ``root_job_id`` via OpenBao + CoreWeave WIF. Different root jobs
   never share S3 credentials; child jobs stay inside their root job's trust
-  boundary. Leases rotate proactively at half-TTL (30 minutes for a 1-hour TTL)
-  and retry every 30s on transient failures while the previous lease remains
-  valid.
-- Federation handoff & sync:
-  The hub attaches the initial lease to ``FederationHandoff.storage_credentials``
-  and pushes rotated leases (and drops finished jobs) for each peer's own
-  active root jobs via ``FederationSyncRequest.storage_credentials``. Spokes
-  never request arbitrary ``(user, role)`` mints from the hub.
-- Execution spoke (:class:`FederatedStorageCredentials`):
-  Stores per-root-job leases received from its trusted federation parent in
-  memory only (never persisted to SQLite or pod Secrets).
+  boundary. Leases rotate proactively at half-TTL and retry every 30s on
+  transient failures while the previous lease remains valid.
 - Task pull (:func:`mint_storage_credentials`):
-  Task pods pull fresh credentials on demand using their spoke-signed,
-  attempt-bound ``IRIS_TASK_TOKEN``. The spoke verifies live ``ControllerDB``
-  state (job exists, non-terminal, non-sandbox, owner matches, attempt active)
-  and returns strictly that job's root lease.
+  Task pods pull fresh credentials on demand using their attempt-bound
+  ``IRIS_TASK_TOKEN``. The controller verifies live ``ControllerDB`` state
+  (job exists, non-terminal, non-sandbox, owner matches, attempt active) and
+  returns strictly that job's root lease.
 """
 
 import logging
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,7 +51,6 @@ _PERMITTED_ROLES = frozenset({ADMIN_ROLE, DEFAULT_USER_ROLE, TASK_ROLE})
 _REFRESH_FAILURE_RETRY_DELAY = Duration.from_seconds(30)
 _DEFAULT_OPENBAO_TOKEN_REFRESH = Duration.from_seconds(300)
 _MIN_OPENBAO_TOKEN_REFRESH = Duration.from_seconds(30)
-_BACKGROUND_REFRESH_WORKERS = 4
 _EPOCH_ZERO = Timestamp.from_ms(0)
 
 
@@ -88,69 +78,6 @@ class StorageCredentialMinter(Protocol):
         duration_seconds: int,
         sa_token_path: Path | None = None,
     ) -> TemporaryS3Credentials: ...
-
-
-class StorageCredentialsProvider(Protocol):
-    """Controller-side per-job storage credentials provider (hub broker or spoke cache)."""
-
-    def has_local_broker(self) -> bool:
-        """Return True when this controller can mint directly from OpenBao."""
-        ...
-
-    def credentials_for_job(self, root_job_id: str, *, user_id: str) -> TemporaryS3Credentials | None:
-        """Return active credentials for ``root_job_id``, or None if unavailable."""
-        ...
-
-    def credentials_for_user(
-        self,
-        user_id: str,
-        *,
-        duration_seconds: int = 0,
-    ) -> TemporaryS3Credentials | None:
-        """Mint fresh unshared credentials for an authenticated CLI/user caller, or None."""
-        ...
-
-    def prepare_handoff_request(
-        self,
-        request: controller_pb2.Controller.LaunchJobRequest,
-        *,
-        root_job_id: str,
-        user_id: str,
-    ) -> None:
-        """Strip caller storage keys from ``request`` and attach an initial lease for non-sandbox jobs."""
-        ...
-
-    def federation_bundle_for_jobs(
-        self,
-        jobs: Sequence[tuple[str, str]],
-    ) -> controller_pb2.Controller.FederationStorageCredentials | None:
-        """Build a per-peer bundle containing leases strictly for ``jobs`` (``(root_job_id, user_id)``)."""
-        ...
-
-    def register_handoff_lease(
-        self,
-        source_peer_id: str,
-        root_job_id: str,
-        lease: controller_pb2.Controller.StorageCredentialsLease,
-    ) -> bool:
-        """Record an initial per-job lease received on ``FederationHandoff``.
-
-        Returns True when the lease is accepted into cache, or False when rejected
-        (expired, malformed, or unsupported by this provider).
-        """
-        ...
-
-    def receive_federated(
-        self,
-        source_peer_id: str,
-        bundle: controller_pb2.Controller.FederationStorageCredentials,
-    ) -> None:
-        """Replace active per-job leases received from ``source_peer_id`` on ``FederationSync``."""
-        ...
-
-    def close(self) -> None:
-        """Release any background resources owned by this provider."""
-        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,51 +117,11 @@ def strip_storage_credentials(environment: job_pb2.EnvironmentConfig) -> None:
         environment.env_vars.pop(name, None)
 
 
-def _lease_to_proto(creds: TemporaryS3Credentials) -> controller_pb2.Controller.StorageCredentialsLease:
-    return controller_pb2.Controller.StorageCredentialsLease(
-        access_key_id=creds.access_key_id,
-        secret_access_key=creds.secret_access_key,
-        expiration=creds.expiration,
-        session_token=creds.session_token or "",
-    )
-
-
-def _lease_from_proto(
-    proto: controller_pb2.Controller.StorageCredentialsLease,
-    *,
-    now: Timestamp,
-    context: str,
-) -> _CachedLease | None:
-    if not proto.access_key_id or not proto.secret_access_key:
-        return None
-    expires_at = parse_expiration(proto.expiration)
-    if expires_at is None:
-        logger.warning("Ignoring federated storage credential lease for %s with unparseable expiration", context)
-        return None
-    if now >= expires_at:
-        return None
-    creds = TemporaryS3Credentials(
-        access_key_id=proto.access_key_id,
-        secret_access_key=proto.secret_access_key,
-        expiration=proto.expiration,
-        session_token=proto.session_token or None,
-    )
-    return _CachedLease(
-        creds=creds,
-        oidc_role="",
-        minted_at=now,
-        expires_at=expires_at,
-        rotate_at=expires_at,
-    )
-
-
 class BrokerStorageCredentials:
-    """Hub/local broker minting unique, auto-rotating leases per ``root_job_id``.
+    """Controller broker minting unique, auto-rotating leases per ``root_job_id``.
 
-    Uses per-job single-flight deduplication, caches the OpenBao Kubernetes-auth
-    client token across mints, and executes half-TTL / cold-cache federation
-    rotations on a bounded background pool so ``FederationSync`` never blocks on
-    OpenBao or CoreWeave HTTP round trips.
+    Uses per-job single-flight deduplication and caches the OpenBao
+    Kubernetes/JWT auth client token across mints.
     """
 
     def __init__(
@@ -252,31 +139,9 @@ class BrokerStorageCredentials:
         self._lock = threading.Lock()
         self._leases: dict[str, _CachedLease] = {}
         self._inflight: dict[str, _InflightMint] = {}
-        self._failed_initial_retry_after: dict[str, Timestamp] = {}
-        self._bg_threads: dict[str, threading.Thread] = {}
-        self._bg_semaphore = threading.BoundedSemaphore(_BACKGROUND_REFRESH_WORKERS)
-        self._closed = False
         self._bao_token_lock = threading.Lock()
         self._bao_token: str | None = None
         self._bao_token_refresh_at: Timestamp = _EPOCH_ZERO
-
-    def close(self) -> None:
-        """Stop scheduling new background rotations and join any in-flight workers."""
-        with self._lock:
-            self._closed = True
-            threads = list(self._bg_threads.values())
-        for thread in threads:
-            thread.join(timeout=2.0)
-
-    def flush_refreshes(self, timeout: float = 10.0) -> None:
-        """Wait for all currently queued background rotation tasks to finish."""
-        with self._lock:
-            threads = list(self._bg_threads.values())
-        for thread in threads:
-            thread.join(timeout=timeout)
-
-    def has_local_broker(self) -> bool:
-        return True
 
     def _get_openbao_token(self, *, sa_token_path: Path, force_refresh: bool = False) -> str:
         with self._bao_token_lock:
@@ -397,7 +262,6 @@ class BrokerStorageCredentials:
                         existing.creds.expiration,
                     )
                     return existing.creds
-                self._failed_initial_retry_after[root_job_id] = now.add(_REFRESH_FAILURE_RETRY_DELAY)
                 inflight.error = exc
                 self._inflight.pop(root_job_id, None)
                 inflight.done.set()
@@ -411,7 +275,6 @@ class BrokerStorageCredentials:
                 f"Storage credential broker returned invalid or expired timestamp for root_job={root_job_id}",
             )
             with self._lock:
-                self._failed_initial_retry_after[root_job_id] = minted_at.add(_REFRESH_FAILURE_RETRY_DELAY)
                 inflight.error = err
                 self._inflight.pop(root_job_id, None)
                 inflight.done.set()
@@ -427,7 +290,6 @@ class BrokerStorageCredentials:
         )
         with self._lock:
             self._leases[root_job_id] = new_lease
-            self._failed_initial_retry_after.pop(root_job_id, None)
             self._evict_expired_locked(minted_at)
             inflight.creds = creds
             self._inflight.pop(root_job_id, None)
@@ -446,36 +308,9 @@ class BrokerStorageCredentials:
         expired = [job_id for job_id, lease in self._leases.items() if now >= lease.expires_at]
         for job_id in expired:
             del self._leases[job_id]
-        expired_retries = [job_id for job_id, retry_at in self._failed_initial_retry_after.items() if now >= retry_at]
-        for job_id in expired_retries:
-            del self._failed_initial_retry_after[job_id]
 
-    def _run_background_refresh(self, root_job_id: str, oidc_role: str, user_id: str) -> None:
-        try:
-            with self._bg_semaphore:
-                self._get_or_rotate_job_lease(root_job_id, oidc_role=oidc_role, user_id=user_id)
-        except ConnectError:
-            logger.warning(
-                "Background storage credential refresh failed for root_job=%s",
-                root_job_id,
-            )
-        finally:
-            with self._lock:
-                self._bg_threads.pop(root_job_id, None)
-
-    def _schedule_background_refresh_locked(self, root_job_id: str, oidc_role: str, user_id: str) -> None:
-        if self._closed or root_job_id in self._bg_threads:
-            return
-        thread = threading.Thread(
-            target=self._run_background_refresh,
-            args=(root_job_id, oidc_role, user_id),
-            name=f"iris-s3-refresh-{root_job_id}",
-            daemon=True,
-        )
-        self._bg_threads[root_job_id] = thread
-        thread.start()
-
-    def credentials_for_job(self, root_job_id: str, *, user_id: str) -> TemporaryS3Credentials | None:
+    def credentials_for_job(self, root_job_id: str, *, user_id: str) -> TemporaryS3Credentials:
+        """Return active credentials for ``root_job_id``, minting or rotating at half-TTL."""
         oidc_role = resolve_oidc_role(self._broker, user_id)
         return self._get_or_rotate_job_lease(root_job_id, oidc_role=oidc_role, user_id=user_id)
 
@@ -484,7 +319,8 @@ class BrokerStorageCredentials:
         user_id: str,
         *,
         duration_seconds: int = 0,
-    ) -> TemporaryS3Credentials | None:
+    ) -> TemporaryS3Credentials:
+        """Mint fresh unshared credentials for an authenticated CLI/user caller."""
         oidc_role = resolve_oidc_role(self._broker, user_id)
         if duration_seconds > 0:
             duration = min(duration_seconds, self._broker.ttl_seconds)
@@ -500,174 +336,19 @@ class BrokerStorageCredentials:
         )
         return creds
 
-    def prepare_handoff_request(
-        self,
-        request: controller_pb2.Controller.LaunchJobRequest,
-        *,
-        root_job_id: str,
-        user_id: str,
-    ) -> None:
-        strip_storage_credentials(request.environment)
-        if request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
-            return
-        creds = self.credentials_for_job(root_job_id, user_id=user_id)
-        if creds is not None:
-            request.federation.storage_credentials.CopyFrom(_lease_to_proto(creds))
 
-    def federation_bundle_for_jobs(
-        self,
-        jobs: Sequence[tuple[str, str]],
-    ) -> controller_pb2.Controller.FederationStorageCredentials | None:
-        """Return currently cached leases without blocking on OpenBao/CoreWeave I/O.
-
-        Due rotations and cold-cache misses are queued onto the bounded background
-        pool. While any active job is still awaiting its first mint after a hub
-        restart, returns ``None`` so ``FederationSync`` does not push an incomplete
-        bundle that would evict valid leases already held by spokes.
-        """
-        now = self._clock()
-        job_leases: dict[str, controller_pb2.Controller.StorageCredentialsLease] = {}
-        has_pending_initial = False
-        with self._lock:
-            for root_job_id, user_id in jobs:
-                oidc_role = resolve_oidc_role(self._broker, user_id)
-                cached = self._leases.get(root_job_id)
-                if cached is not None and now < cached.expires_at:
-                    job_leases[root_job_id] = _lease_to_proto(cached.creds)
-                    if cached.oidc_role != oidc_role or (now >= cached.rotate_at and now >= cached.retry_after):
-                        self._schedule_background_refresh_locked(root_job_id, oidc_role, user_id)
-                    continue
-                retry_after = self._failed_initial_retry_after.get(root_job_id, _EPOCH_ZERO)
-                if now >= retry_after:
-                    self._schedule_background_refresh_locked(root_job_id, oidc_role, user_id)
-                    has_pending_initial = True
-                elif root_job_id in self._inflight or root_job_id in self._bg_threads:
-                    has_pending_initial = True
-        if has_pending_initial:
-            return None
-        return controller_pb2.Controller.FederationStorageCredentials(job_leases=job_leases)
-
-    def register_handoff_lease(
-        self,
-        source_peer_id: str,
-        root_job_id: str,
-        lease: controller_pb2.Controller.StorageCredentialsLease,
-    ) -> bool:
-        del source_peer_id, root_job_id, lease
-        return False
-
-    def receive_federated(
-        self,
-        source_peer_id: str,
-        bundle: controller_pb2.Controller.FederationStorageCredentials,
-    ) -> None:
-        del source_peer_id, bundle
-
-
-class FederatedStorageCredentials:
-    """Execution-spoke in-memory cache of per-root-job leases pushed from parent clusters."""
-
-    def __init__(self, *, clock: Callable[[], Timestamp] = Timestamp.now) -> None:
-        self._clock = clock
-        self._lock = threading.Lock()
-        self._leases_by_peer: dict[str, dict[str, _CachedLease]] = {}
-
-    def has_local_broker(self) -> bool:
-        return False
-
-    def close(self) -> None:
-        pass
-
-    def credentials_for_job(self, root_job_id: str, *, user_id: str) -> TemporaryS3Credentials | None:
-        del user_id
-        now = self._clock()
-        with self._lock:
-            for peer_leases in self._leases_by_peer.values():
-                cached = peer_leases.get(root_job_id)
-                if cached is not None and now < cached.expires_at:
-                    return cached.creds
-        return None
-
-    def credentials_for_user(
-        self,
-        user_id: str,
-        *,
-        duration_seconds: int = 0,
-    ) -> TemporaryS3Credentials | None:
-        del user_id, duration_seconds
-        return None
-
-    def prepare_handoff_request(
-        self,
-        request: controller_pb2.Controller.LaunchJobRequest,
-        *,
-        root_job_id: str,
-        user_id: str,
-    ) -> None:
-        del request, root_job_id, user_id
-
-    def federation_bundle_for_jobs(
-        self,
-        jobs: Sequence[tuple[str, str]],
-    ) -> controller_pb2.Controller.FederationStorageCredentials | None:
-        del jobs
-        return None
-
-    def register_handoff_lease(
-        self,
-        source_peer_id: str,
-        root_job_id: str,
-        lease: controller_pb2.Controller.StorageCredentialsLease,
-    ) -> bool:
-        now = self._clock()
-        parsed = _lease_from_proto(lease, now=now, context=f"handoff:{root_job_id}")
-        if parsed is None:
-            return False
-        with self._lock:
-            peer_leases = self._leases_by_peer.setdefault(source_peer_id, {})
-            peer_leases[root_job_id] = parsed
-        return True
-
-    def receive_federated(
-        self,
-        source_peer_id: str,
-        bundle: controller_pb2.Controller.FederationStorageCredentials,
-    ) -> None:
-        now = self._clock()
-        incoming: dict[str, _CachedLease] = {}
-        for root_job_id, proto in bundle.job_leases.items():
-            parsed = _lease_from_proto(proto, now=now, context=f"sync:{root_job_id}")
-            if parsed is not None:
-                incoming[root_job_id] = parsed
-        with self._lock:
-            previous = self._leases_by_peer.get(source_peer_id, {})
-            unchanged = {job_id: item.creds for job_id, item in previous.items()} == {
-                job_id: item.creds for job_id, item in incoming.items()
-            }
-            if unchanged:
-                return
-            self._leases_by_peer[source_peer_id] = incoming
-        logger.info(
-            "Updated federated per-job storage credentials from peer=%s active_jobs=%d",
-            source_peer_id,
-            len(incoming),
-        )
-
-
-def create_storage_credentials_provider(
+def create_storage_credentials_broker(
     auth: ControllerAuth | None,
     *,
     minter: StorageCredentialMinter = mint_cw_s3_via_openbao,
     clock: Callable[[], Timestamp] = Timestamp.now,
-) -> StorageCredentialsProvider | None:
-    """Create the appropriate storage credentials provider for ``auth``, or None."""
+) -> BrokerStorageCredentials | None:
+    """Create the storage credentials broker when configured in ``auth``, or None."""
     if auth is None:
         return None
     broker = auth.storage_credentials_broker
     if broker is not None and broker.openbao_addr and broker.k8s_auth_role:
         return BrokerStorageCredentials(broker=broker, minter=minter, clock=clock)
-    if auth.federation_keys:
-        return FederatedStorageCredentials(clock=clock)
     return None
 
 
@@ -713,7 +394,7 @@ def _authorize_task_storage_credentials(
 
 
 def mint_storage_credentials(
-    provider: StorageCredentialsProvider | None,
+    broker: BrokerStorageCredentials | None,
     request: controller_pb2.Controller.MintStorageCredentialsRequest,
     *,
     db: ControllerDB | None = None,
@@ -727,7 +408,7 @@ def mint_storage_credentials(
         )
     if request.duration_seconds < 0:
         raise ConnectError(Code.INVALID_ARGUMENT, "duration_seconds must be non-negative")
-    if provider is None:
+    if broker is None:
         raise ConnectError(
             Code.FAILED_PRECONDITION,
             "Storage credentials broker is not configured on this controller",
@@ -735,20 +416,8 @@ def mint_storage_credentials(
 
     if identity.role == TASK_ROLE:
         ctx = _authorize_task_storage_credentials(identity, db)
-        creds = provider.credentials_for_job(ctx.root_job_id, user_id=ctx.submitting_user or ctx.user_id)
-        if creds is None:
-            raise ConnectError(
-                Code.UNAVAILABLE,
-                f"Storage credentials for root job {ctx.root_job_id} are not yet available",
-            )
+        creds = broker.credentials_for_job(ctx.root_job_id, user_id=ctx.submitting_user or ctx.user_id)
         return _creds_to_response(creds)
 
-    if not provider.has_local_broker():
-        raise ConnectError(
-            Code.FAILED_PRECONDITION,
-            "Storage credentials broker is not configured on this controller",
-        )
-    creds = provider.credentials_for_user(identity.user_id, duration_seconds=request.duration_seconds)
-    if creds is None:
-        raise ConnectError(Code.UNAVAILABLE, "Storage credentials are currently unavailable")
+    creds = broker.credentials_for_user(identity.user_id, duration_seconds=request.duration_seconds)
     return _creds_to_response(creds)

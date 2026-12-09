@@ -12,7 +12,7 @@ from typing import Protocol
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from connectrpc.request import RequestContext
-from rigging.secrets import validate_secret_name
+from rigging.secrets import COREWEAVE_SECRET_NAMES, validate_secret_name
 from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from sqlalchemy import Row, bindparam, func, select
@@ -44,7 +44,7 @@ from iris.cluster.controller.projections.attempt_counts import AttemptCountsProj
 from iris.cluster.controller.reads import TaskJobSummary
 from iris.cluster.controller.reconcile.policy import MAX_ACTIVE_TASKS_PER_USER
 from iris.cluster.controller.schema import jobs_table, tasks_table
-from iris.cluster.controller.storage_creds import StorageCredentialsProvider, strip_storage_credentials
+from iris.cluster.controller.storage_creds import BrokerStorageCredentials, strip_storage_credentials
 from iris.cluster.egress import MAX_EGRESS_RULES, format_egress_rule, parse_egress_rules, validate_egress_rules
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.router import RoutingRequest, SubmitDisposition, SubmitPlan
@@ -118,7 +118,7 @@ class JobDependencies:
     bundles: BundleStore
     auth: ControllerAuth
     budgets: FederationBudgets
-    storage_creds: StorageCredentialsProvider | None = None
+    storage_creds: BrokerStorageCredentials | None = None
 
 
 class JobStatusRow(Protocol):
@@ -976,8 +976,6 @@ def _insert_local_job(
     request: controller_pb2.Controller.LaunchJobRequest,
     launch: LaunchIdentity,
     priority_band: int,
-    *,
-    managed_storage_credentials: bool = False,
 ) -> controller_pb2.Controller.LaunchJobResponse:
     """Insert the admitted local job, fencing a concurrent submission."""
     with dependencies.db.transaction() as cur:
@@ -1003,13 +1001,8 @@ def _insert_local_job(
             ts=Timestamp.now(),
             priority_band=priority_band,
             submitting_user=launch.submitting_user,
-            managed_storage_credentials=managed_storage_credentials,
         )
-    if (
-        managed_storage_credentials
-        and dependencies.storage_creds is not None
-        and dependencies.storage_creds.has_local_broker()
-    ):
+    if dependencies.storage_creds is not None and request.container_profile != job_pb2.CONTAINER_PROFILE_SANDBOX:
         dependencies.storage_creds.credentials_for_job(
             launch.job_id.root_job.to_wire(),
             user_id=launch.submitting_user or launch.job_id.user,
@@ -1026,48 +1019,33 @@ def _provision_storage_credentials(
     dependencies: JobDependencies,
     request: controller_pb2.Controller.LaunchJobRequest,
     launch: LaunchIdentity,
-) -> tuple[controller_pb2.Controller.LaunchJobRequest, bool]:
-    """Strip caller CoreWeave keys when broker-managed, consume any handoff lease,
-    and return ``(updated_request, managed_storage_credentials)`` for persistence."""
-    provider = dependencies.storage_creds
-    if provider is None:
-        return request, False
+    *,
+    disposition: SubmitDisposition,
+) -> controller_pb2.Controller.LaunchJobRequest:
+    """Strip caller CoreWeave keys when a broker is configured.
 
-    root_job_id = launch.job_id.root_job.to_wire()
-    is_sandbox = request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX
-    registered_handoff = False
-    if request.HasField("federation") and request.federation.HasField("storage_credentials") and not is_sandbox:
-        registered_handoff = provider.register_handoff_lease(
-            request.federation.requester_id,
-            root_job_id,
-            request.federation.storage_credentials,
-        )
-
-    root_managed = False
-    if not launch.job_id.is_root:
-        with dependencies.db.read_snapshot() as snap:
-            root_managed = reads.is_job_managed_storage_credentials(snap, launch.job_id.root_job)
-
-    managed = provider.has_local_broker() or registered_handoff or root_managed
-    if not managed:
-        if is_sandbox and launch.received_handoff:
-            updated = controller_pb2.Controller.LaunchJobRequest()
-            updated.CopyFrom(request)
-            updated.federation.ClearField("storage_credentials")
-            strip_storage_credentials(updated.environment)
-            return updated, False
-        return request, False
+    Local jobs pull per-job rotating leases via ``credential_process``.
+    Federated jobs queued for handoff retain submission-time static injection
+    until hub-to-spoke credential refresh is wired in a follow-up.
+    """
+    broker = dependencies.storage_creds
+    if broker is None:
+        return request
 
     updated = controller_pb2.Controller.LaunchJobRequest()
     updated.CopyFrom(request)
-    if updated.HasField("federation"):
-        updated.federation.ClearField("storage_credentials")
     strip_storage_credentials(updated.environment)
 
-    if is_sandbox:
-        return updated, False
+    if updated.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
+        return updated
 
-    return updated, True
+    if disposition == SubmitDisposition.QUEUE:
+        creds = broker.credentials_for_user(launch.submitting_user or launch.job_id.user)
+        key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
+        updated.environment.secrets[key_id_name] = creds.access_key_id
+        updated.environment.secrets[key_secret_name] = creds.secret_access_key
+
+    return updated
 
 
 def launch_job(
@@ -1087,7 +1065,6 @@ def launch_job(
     _validate_launch_capacity(dependencies, request, launch)
 
     request = _inject_resource_constraints(request)
-    request, managed_storage_credentials = _provision_storage_credentials(dependencies, request, launch)
     plan = _plan_launch(dependencies, request, launch)
     if plan.disposition == SubmitDisposition.LOCAL:
         _resolve_egress(dependencies, request, launch)
@@ -1100,6 +1077,8 @@ def launch_job(
     existing = _prepare_job_slot(dependencies, request, launch)
     if existing is not None:
         return existing
+
+    request = _provision_storage_credentials(dependencies, request, launch, disposition=plan.disposition)
 
     try:
         request = _store_launch_payload(dependencies, request)
@@ -1118,7 +1097,6 @@ def launch_job(
         request,
         launch,
         band,
-        managed_storage_credentials=managed_storage_credentials,
     )
 
 

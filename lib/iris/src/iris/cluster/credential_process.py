@@ -154,7 +154,7 @@ def fetch_storage_credentials(
     token_file: str | None = None,
     attempt_uid: str = "",
     cache_dir: Path | None = None,
-    refresh_margin: int | None = None,
+    refresh_margin: int = DEFAULT_REFRESH_MARGIN,
 ) -> dict[str, object]:
     """Return AWS ``credential_process`` JSON, using an ``flock``-guarded per-pod cache."""
     root = cache_dir if cache_dir is not None else _default_cache_dir()
@@ -171,33 +171,20 @@ def fetch_storage_credentials(
             try:
                 cached = json.loads(cache_path.read_text(encoding="utf-8"))
                 expires_epoch = float(cached["expires_epoch"])
-                minted_epoch = float(cached.get("minted_epoch", 0.0))
                 creds = cached["credentials"]
-                if refresh_margin is not None:
-                    effective_margin = float(refresh_margin)
-                elif minted_epoch > 0.0 and expires_epoch > minted_epoch:
-                    # Cap the default refresh margin to 1/3 of the lease lifetime for short test TTLs
-                    # (e.g. 120s -> 40s margin, refreshing cleanly after half-TTL rotation).
-                    effective_margin = min(float(DEFAULT_REFRESH_MARGIN), max(1.0, (expires_epoch - minted_epoch) / 3.0))
-                else:
-                    effective_margin = float(DEFAULT_REFRESH_MARGIN)
-                if expires_epoch > now + effective_margin and isinstance(creds, dict):
+                if expires_epoch > now + refresh_margin and isinstance(creds, dict):
                     return creds
             except (OSError, ValueError, KeyError, TypeError):
                 pass
 
         token = _read_token(token_file)
         creds = _mint_from_controller(controller_address, token)
-        minted_epoch = time.time()
         expires_epoch = _parse_expiration_epoch(str(creds["Expiration"]))
         tmp_path = root / f"{key}.{os.getpid()}.tmp"
         tmp_fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
-                json.dump(
-                    {"minted_epoch": minted_epoch, "expires_epoch": expires_epoch, "credentials": creds},
-                    handle,
-                )
+                json.dump({"expires_epoch": expires_epoch, "credentials": creds}, handle)
             os.replace(tmp_path, cache_path)
         finally:
             if tmp_path.exists():
@@ -213,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--attempt-uid", default=os.environ.get("IRIS_ATTEMPT_UID", ""))
     parser.add_argument("--cache-dir", default=None)
-    parser.add_argument("--refresh-margin", type=int, default=None)
+    parser.add_argument("--refresh-margin", type=int, default=DEFAULT_REFRESH_MARGIN)
     args = parser.parse_args(argv)
     if not args.controller:
         print("IRIS_CONTROLLER_ADDRESS or --controller is required", file=sys.stderr)

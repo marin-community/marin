@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for per-job CoreWeave S3 credential brokering, rotation, federation, and credential_process."""
+"""Tests for per-job CoreWeave S3 credential brokering, rotation, attempt-gated pull, and credential_process."""
 
 import asyncio
 import http.server
@@ -28,10 +28,10 @@ from iris.cluster.config import (
     OPENBAO_SA_TOKEN_DIR,
     OPENBAO_SA_TOKEN_PATH,
     AuthConfig,
-    PeerConfig,
     StorageCredentialsBrokerConfig,
     load_config,
 )
+from iris.cluster.controller import jobs as controller_jobs
 from iris.cluster.controller import reads, writes
 from iris.cluster.controller import storage_creds as storage_creds_mod
 from iris.cluster.controller.auth import (
@@ -56,19 +56,14 @@ from iris.cluster.controller.controller import with_task_token
 from iris.cluster.controller.dashboard import ControllerDashboard
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
 from iris.cluster.controller.native_proxy import NativeProxy
-from iris.cluster.controller.projections.run_templates import RunTemplatesProjection
-from iris.cluster.controller.reconcile import dispatch as reconcile_dispatch
 from iris.cluster.controller.schema import jobs_table, task_attempts_table
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.controller.storage_creds import (
     BrokerStorageCredentials,
-    FederatedStorageCredentials,
-    create_storage_credentials_provider,
+    create_storage_credentials_broker,
 )
 from iris.cluster.credential_process import fetch_storage_credentials
-from iris.cluster.federation.manager import FederationManager
-from iris.cluster.federation.peer import FederationPeer
-from iris.cluster.federation.store import HandoffSpec
+from iris.cluster.federation.router import SubmitDisposition
 from iris.cluster.platforms.k8s.controller import _build_controller_deployment
 from iris.cluster.types import JobName
 from iris.managed_thread import get_thread_container
@@ -169,10 +164,10 @@ def _make_service(
         cluster_name="cw-hub",
         signing_key_pem=generate_ed25519_keypair().private_pem,
     )
-    storage_provider = (
-        create_storage_credentials_provider(auth, minter=minter)
+    storage_broker = (
+        create_storage_credentials_broker(auth, minter=minter)
         if minter is not None
-        else create_storage_credentials_provider(auth)
+        else create_storage_credentials_broker(auth)
     )
     service = ControllerServiceImpl(
         controller=mock_controller,
@@ -181,7 +176,7 @@ def _make_service(
         db=state._db,
         auth=auth,
         endpoint_service=EndpointServiceImpl(db=state._db),
-        storage_creds_provider=storage_provider,
+        storage_creds_broker=storage_broker,
     )
     return service, auth
 
@@ -712,6 +707,51 @@ def test_launch_job_sandbox_strips_cw_keys_without_minting(
     assert "CW_KEY_SECRET" not in stored.environment.secrets
 
 
+def test_provision_storage_credentials_queued_federated_job_retains_static_injection(
+    state,
+    mock_controller,
+    log_client,
+    tmp_path: Path,
+) -> None:
+    """Queued federated jobs retain submission-time static injection until hub-to-spoke
+    refresh is wired, while caller-supplied CW keys are still stripped."""
+    minter = _RecordingMinter()
+    service, _ = _make_service(
+        state,
+        mock_controller,
+        log_client,
+        tmp_path,
+        broker=_broker_config(ttl_seconds=43200),
+        minter=minter,
+    )
+    req = controller_pb2.Controller.LaunchJobRequest(
+        name="/alice/queued-fed",
+        environment=job_pb2.EnvironmentConfig(
+            secrets={"CW_KEY_ID": "caller-key", "CW_KEY_SECRET": "caller-secret", "HF_TOKEN": "hf-keep"},
+            env_vars={"CW_KEY_ID": "caller-env-key", "CW_KEY_SECRET": "caller-env-secret"},
+        ),
+    )
+    launch = controller_jobs.LaunchIdentity(
+        job_id=JobName.from_wire("/alice/queued-fed"),
+        received_handoff=False,
+        submitting_user="alice",
+        budget_user="alice",
+    )
+    provisioned = controller_jobs._provision_storage_credentials(
+        service._jobs,
+        req,
+        launch,
+        disposition=SubmitDisposition.QUEUE,
+    )
+    assert len(minter.calls) == 1
+    assert minter.calls[0].duration_seconds == 43200
+    assert provisioned.environment.secrets["CW_KEY_ID"].startswith("AKIA-cw-task-user-")
+    assert provisioned.environment.secrets["CW_KEY_SECRET"].startswith("secret-cw-task-user-43200-")
+    assert provisioned.environment.secrets["HF_TOKEN"] == "hf-keep"
+    assert "CW_KEY_ID" not in provisioned.environment.env_vars
+    assert "CW_KEY_SECRET" not in provisioned.environment.env_vars
+
+
 def test_finelog_token_provider_mints_finelog_audience_jwt() -> None:
     keypair = generate_ed25519_keypair()
     auth = create_controller_auth(
@@ -801,234 +841,6 @@ def test_broker_caches_per_job_rotates_at_half_ttl_and_survives_outage() -> None
     assert job1_v2 is not None
     assert job1_v2.access_key_id != job1_v1.access_key_id
     assert len(minter.calls) == 4
-
-
-def test_federation_handoff_and_sync_distribute_isolated_per_job_leases_to_spoke(
-    state,
-    mock_controller,
-    log_client,
-    tmp_path: Path,
-) -> None:
-    """Hub delivers initial per-root-job leases on handoff and rotates/evicts them
-    per peer via FederationSync; spokes never share keys across root jobs or leak
-    leases for jobs assigned to other peers."""
-    now = [Timestamp.from_seconds(1_800_000_000)]
-    minter = _RotatingMinter(lambda: now[0])
-    hub_provider = BrokerStorageCredentials(
-        broker=_broker_config(ttl_seconds=3600),
-        minter=minter,
-        clock=lambda: now[0],
-    )
-
-    hub_keys = generate_ed25519_keypair()
-    spoke_auth = create_controller_auth(
-        AuthConfig(
-            trusted_cidrs=["127.0.0.1/32"],
-            federation_peers={"marin": hub_keys.public_pem},
-            allowed_submitters=["alice", "belay"],
-        ),
-        cluster_name="cw-rno2a",
-        signing_key_pem=generate_ed25519_keypair().private_pem,
-    )
-    spoke_provider = FederatedStorageCredentials(clock=lambda: now[0])
-    spoke_service = ControllerServiceImpl(
-        controller=mock_controller,
-        bundle_store=BundleStore(storage_dir=str(tmp_path / "spoke-bundles")),
-        log_client=log_client,
-        db=state._db,
-        auth=spoke_auth,
-        endpoint_service=EndpointServiceImpl(db=state._db),
-        storage_creds_provider=spoke_provider,
-    )
-
-    # Hub hands off two distinct root jobs to spoke cw-rno2a with initial leases.
-    handoff_reqs: list[controller_pb2.Controller.LaunchJobRequest] = []
-    for job_wire, owner in (("/alice/job-a", "alice"), ("/belay/job-b", "belay")):
-        handoff_req = controller_pb2.Controller.LaunchJobRequest(
-            name=job_wire,
-            entrypoint=job_pb2.RuntimeEntrypoint(
-                run_command=job_pb2.CommandEntrypoint(argv=["python", "-c", "print('ok')"]),
-            ),
-            resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
-            environment=job_pb2.EnvironmentConfig(secrets={"HF_TOKEN": "hf-keep"}),
-            replicas=1,
-            federation=controller_pb2.Controller.FederationHandoff(
-                requester_id="marin",
-                owner_principal=owner,
-                submitting_user=owner,
-                handoff_nonce=f"nonce-{owner}",
-            ),
-        )
-        hub_provider.prepare_handoff_request(handoff_req, root_job_id=job_wire, user_id=owner)
-        handoff_reqs.append(handoff_req)
-        with identity_scope(VerifiedIdentity(user_id="marin", role=FEDERATION_PEER_ROLE)):
-            spoke_service.launch_job(handoff_req, None)
-
-    lease1_v1 = handoff_reqs[0].federation.storage_credentials
-    lease2_v1 = handoff_reqs[1].federation.storage_credentials
-    assert lease1_v1.access_key_id and lease2_v1.access_key_id
-    assert lease1_v1.access_key_id != lease2_v1.access_key_id
-
-    uid_a = _create_running_attempt(state, JobName.from_wire("/alice/job-a"))
-    uid_b = _create_running_attempt(state, JobName.from_wire("/belay/job-b"))
-
-    # Immediately after handoff (before any FederationSync), each job pulls its own distinct lease.
-    with identity_scope(VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id="/alice/job-a", attempt_uid=uid_a)):
-        got_a_v1 = spoke_service.mint_storage_credentials(
-            controller_pb2.Controller.MintStorageCredentialsRequest(), None
-        )
-    with identity_scope(VerifiedIdentity(user_id="belay", role=TASK_ROLE, job_id="/belay/job-b", attempt_uid=uid_b)):
-        got_b_v1 = spoke_service.mint_storage_credentials(
-            controller_pb2.Controller.MintStorageCredentialsRequest(), None
-        )
-    assert got_a_v1.access_key_id == lease1_v1.access_key_id
-    assert got_b_v1.access_key_id == lease2_v1.access_key_id
-    assert got_a_v1.access_key_id != got_b_v1.access_key_id
-
-    # Spoke has no local broker, so CLI user callers cannot mint directly on a spoke.
-    with identity_scope(VerifiedIdentity(user_id="alice", role=DEFAULT_USER_ROLE)), pytest.raises(ConnectError) as exc:
-        spoke_service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-    assert exc.value.code == Code.FAILED_PRECONDITION
-
-    # Advance past half-TTL; first sync triggers background rotation without blocking,
-    # next sync delivers rotated job-a and drops job-b (simulating job-b finished on hub).
-    now[0] = now[0].add(Duration.from_seconds(1801))
-    first_bundle = hub_provider.federation_bundle_for_jobs([("/alice/job-a", "alice")])
-    assert first_bundle is not None
-    assert first_bundle.job_leases["/alice/job-a"].access_key_id == lease1_v1.access_key_id
-    hub_provider.flush_refreshes()
-    bundle_v2 = hub_provider.federation_bundle_for_jobs([("/alice/job-a", "alice")])
-    assert bundle_v2 is not None
-    sync_req = controller_pb2.Controller.FederationSyncRequest(requester_id="marin", storage_credentials=bundle_v2)
-    with identity_scope(VerifiedIdentity(user_id="marin", role=FEDERATION_PEER_ROLE)):
-        spoke_service.federation_sync(sync_req, None)
-
-    with identity_scope(VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id="/alice/job-a", attempt_uid=uid_a)):
-        got_a_v2 = spoke_service.mint_storage_credentials(
-            controller_pb2.Controller.MintStorageCredentialsRequest(), None
-        )
-    assert got_a_v2.access_key_id != got_a_v1.access_key_id
-
-    # Evicted job-b now gets UNAVAILABLE rather than falling back to job-a's key.
-    with (
-        identity_scope(VerifiedIdentity(user_id="belay", role=TASK_ROLE, job_id="/belay/job-b", attempt_uid=uid_b)),
-        pytest.raises(ConnectError) as exc,
-    ):
-        spoke_service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-    assert exc.value.code == Code.UNAVAILABLE
-
-
-def test_federation_manager_attaches_handoff_lease_and_syncs_peer_scoped_jobs() -> None:
-    """FederationManager strips CW_KEY_* from handoffs, attaches the initial lease
-    on FederationHandoff, and pushes only each peer's active jobs on FederationSync."""
-    now = [Timestamp.from_seconds(1_800_000_000)]
-    minter = _RotatingMinter(lambda: now[0])
-    hub_provider = BrokerStorageCredentials(
-        broker=_broker_config(ttl_seconds=3600),
-        minter=minter,
-        clock=lambda: now[0],
-    )
-
-    queued_req = controller_pb2.Controller.LaunchJobRequest(
-        name="/alice/queued-job",
-        environment=job_pb2.EnvironmentConfig(
-            secrets={"CW_KEY_ID": "caller-key", "CW_KEY_SECRET": "caller-secret", "HF_TOKEN": "hf-1"},
-            env_vars={"CW_KEY_ID": "env-key", "CW_KEY_SECRET": "env-secret"},
-        ),
-    )
-
-    captured_handoffs: list[controller_pb2.Controller.LaunchJobRequest] = []
-    captured_syncs: list[controller_pb2.Controller.FederationSyncRequest] = []
-
-    class _FakePeerConn:
-        def launch_job(self, req):
-            captured_handoffs.append(req)
-            return controller_pb2.Controller.LaunchJobResponse(job_id=req.name)
-
-        def list_backends(self):
-            return []
-
-        def terminate_job(self, job_id):
-            del job_id
-
-        def federation_sync(self, req):
-            captured_syncs.append(req)
-            return controller_pb2.Controller.FederationSyncResponse()
-
-        def shutdown(self):
-            pass
-
-    class _FakeStore:
-        def __init__(self, spec: HandoffSpec) -> None:
-            self._spec = spec
-            self.handed_off: list[JobName] = []
-
-        def pending_handoffs(self):
-            return [self._spec]
-
-        def pending_cancels(self):
-            return []
-
-        def mark_handed_off(self, job_id):
-            self.handed_off.append(job_id)
-
-        def read_cursor(self, peer_id):
-            del peer_id
-            return ""
-
-        def apply_sync_batch(self, *args, **kwargs):
-            del args, kwargs
-
-        def active_storage_credential_jobs(self, peer_id):
-            return [("/alice/queued-job", "alice")] if peer_id == "cw-rno2a" else []
-
-    peer = FederationPeer("cw-rno2a", PeerConfig(controller_address="http://peer"), _FakePeerConn())
-    spec = HandoffSpec(
-        local_job_id=JobName.from_wire("/alice/queued-job"),
-        peer_id="cw-rno2a",
-        owner_principal="alice",
-        submitting_user="alice",
-        request=queued_req,
-        handoff_nonce="nonce-1",
-    )
-    manager = FederationManager(
-        [peer],
-        threads=get_thread_container(),
-        store=_FakeStore(spec),
-        cluster_id="marin",
-        storage_creds=hub_provider,
-    )
-    manager.sync_once()
-
-    assert len(captured_handoffs) == 1
-    delivered = captured_handoffs[0]
-    assert "CW_KEY_ID" not in delivered.environment.secrets
-    assert "CW_KEY_ID" not in delivered.environment.env_vars
-    assert delivered.environment.secrets["HF_TOKEN"] == "hf-1"
-    assert delivered.federation.HasField("storage_credentials")
-    handoff_key = delivered.federation.storage_credentials.access_key_id
-    assert handoff_key.startswith("AKIA-cw-task-user-")
-
-    assert len(captured_syncs) == 1
-    assert list(captured_syncs[0].storage_credentials.job_leases.keys()) == ["/alice/queued-job"]
-    assert captured_syncs[0].storage_credentials.job_leases["/alice/queued-job"].access_key_id == handoff_key
-
-
-def test_federated_provider_ignores_unparseable_expiration() -> None:
-    """Federated leases with malformed expirations are skipped instead of cached."""
-    now = Timestamp.from_seconds(1_800_000_000)
-    spoke = FederatedStorageCredentials(clock=lambda: now)
-    bad_bundle = controller_pb2.Controller.FederationStorageCredentials(
-        job_leases={
-            "/alice/job-1": controller_pb2.Controller.StorageCredentialsLease(
-                access_key_id="AKIA-BAD",
-                secret_access_key="SEC-BAD",
-                expiration="not-an-iso-timestamp",
-            )
-        }
-    )
-    spoke.receive_federated("marin", bad_bundle)
-    assert spoke.credentials_for_job("/alice/job-1", user_id="alice") is None
 
 
 def _start_mint_http_server(
@@ -1158,12 +970,56 @@ def test_credential_process_helper_fails_fast_on_403(tmp_path: Path) -> None:
         server.shutdown()
 
 
-def test_credential_process_helper_adapts_default_margin_for_short_ttls(tmp_path: Path) -> None:
-    """With default refresh_margin=None, short leases (e.g. 120s) still cache instead of
-    thrashing on every call against the 900s production margin."""
-    exp_v1 = (datetime.now(UTC) + timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
+def test_credential_process_helper_default_margin_refreshes_within_botocore_advisory_window(tmp_path: Path) -> None:
+    """Default 900s margin refreshes leases inside botocore's 15-minute advisory window
+    instead of returning stale cache entries on every S3 request."""
+    exp_near = (datetime.now(UTC) + timedelta(minutes=14)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    exp_fresh = (datetime.now(UTC) + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
     server, url, seen_auth = _start_mint_http_server(
-        [(200, {"accessKeyId": "AKIA-SHORT", "secretAccessKey": "SECRET-SHORT", "expiration": exp_v1})]
+        [
+            (200, {"accessKeyId": "AKIA-NEAR", "secretAccessKey": "SECRET-NEAR", "expiration": exp_near}),
+            (200, {"accessKeyId": "AKIA-FRESH", "secretAccessKey": "SECRET-FRESH", "expiration": exp_fresh}),
+        ]
+    )
+    try:
+        token_file = tmp_path / ".iris-task-token"
+        token_file.write_text("signed-task-jwt-advisory", encoding="utf-8")
+        cache_dir = tmp_path / "cache"
+
+        first = fetch_storage_credentials(
+            controller_address=url,
+            token_file=str(token_file),
+            attempt_uid="att-advisory",
+            cache_dir=cache_dir,
+        )
+        assert first["AccessKeyId"] == "AKIA-NEAR"
+
+        second = fetch_storage_credentials(
+            controller_address=url,
+            token_file=str(token_file),
+            attempt_uid="att-advisory",
+            cache_dir=cache_dir,
+        )
+        assert second["AccessKeyId"] == "AKIA-FRESH"
+        assert len(seen_auth) == 2
+
+        third = fetch_storage_credentials(
+            controller_address=url,
+            token_file=str(token_file),
+            attempt_uid="att-advisory",
+            cache_dir=cache_dir,
+        )
+        assert third == second
+        assert len(seen_auth) == 2
+    finally:
+        server.shutdown()
+
+
+def test_credential_process_helper_explicit_short_refresh_margin_caches_short_ttl(tmp_path: Path) -> None:
+    """Short-TTL callers can pass an explicit --refresh-margin to cache short leases."""
+    exp_short = (datetime.now(UTC) + timedelta(seconds=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    server, url, seen_auth = _start_mint_http_server(
+        [(200, {"accessKeyId": "AKIA-SHORT", "secretAccessKey": "SECRET-SHORT", "expiration": exp_short})]
     )
     try:
         token_file = tmp_path / ".iris-task-token"
@@ -1174,12 +1030,14 @@ def test_credential_process_helper_adapts_default_margin_for_short_ttls(tmp_path
             token_file=str(token_file),
             attempt_uid="att-short",
             cache_dir=cache_dir,
+            refresh_margin=30,
         )
         second = fetch_storage_credentials(
             controller_address=url,
             token_file=str(token_file),
             attempt_uid="att-short",
             cache_dir=cache_dir,
+            refresh_margin=30,
         )
         assert first == second
         assert len(seen_auth) == 1
@@ -1220,153 +1078,38 @@ def test_k8s_auth_audience_selects_projected_sa_token_path_and_deployment_mount(
     assert token_source["path"] == "token"
 
 
-def test_spoke_persists_managed_flag_across_restart_and_preserves_direct_submissions(
-    state,
-    mock_controller,
-    log_client,
-    tmp_path: Path,
-) -> None:
-    """Managed storage credentials are persisted per job in job_config:
-    1. An empty FederationSync on a spoke must not strip static CW keys from direct
-       local submissions.
-    2. After a spoke restart (empty in-memory FederatedStorageCredentials before the
-       first hub sync), a federated job still dispatches with managed_storage_credentials=True
-       and child jobs inherit the managed flag."""
-    now = Timestamp.from_seconds(1_800_000_000)
-    hub_keys = generate_ed25519_keypair()
-    spoke_auth = create_controller_auth(
-        AuthConfig(
-            trusted_cidrs=["127.0.0.1/32"],
-            federation_peers={"marin": hub_keys.public_pem},
-            allowed_submitters=["alice", "bob"],
-        ),
-        cluster_name="cw-rno2a",
+def test_with_task_token_stamps_attempt_uid_and_managed_storage_flag() -> None:
+    """with_task_token stamps attempt_uid into the JWT and sets managed_storage_credentials
+    only for non-sandbox tasks when the controller runs a storage credentials broker."""
+    auth = create_controller_auth(
+        AuthConfig(trusted_cidrs=["10.0.0.0/8"]),
+        cluster_name="cw-us-west-04a",
         signing_key_pem=generate_ed25519_keypair().private_pem,
     )
-    spoke_provider = FederatedStorageCredentials(clock=lambda: now)
-    spoke_service = ControllerServiceImpl(
-        controller=mock_controller,
-        bundle_store=BundleStore(storage_dir=str(tmp_path / "spoke-bundles")),
-        log_client=log_client,
-        db=state._db,
-        auth=spoke_auth,
-        endpoint_service=EndpointServiceImpl(db=state._db),
-        storage_creds_provider=spoke_provider,
-    )
+    assert auth.jwt_manager is not None
+    job_id = JobName.from_wire("/alice/work")
+    req = job_pb2.RunTaskRequest(task_id="/alice/work/0", attempt_uid="att-42")
+    stamped = with_task_token(req, job_id, auth, managed_storage_credentials=True)
+    assert stamped.managed_storage_credentials is True
+    identity = auth.jwt_manager.verify(stamped.task_token)
+    assert identity.job_id == "/alice/work"
+    assert identity.attempt_uid == "att-42"
 
-    # Empty FederationSync arrives from hub before any local submission.
-    empty_sync = controller_pb2.Controller.FederationSyncRequest(
-        requester_id="marin",
-        storage_credentials=controller_pb2.Controller.FederationStorageCredentials(),
-    )
-    with identity_scope(VerifiedIdentity(user_id="marin", role=FEDERATION_PEER_ROLE)):
-        spoke_service.federation_sync(empty_sync, None)
+    unmanaged = with_task_token(req, job_id, auth, managed_storage_credentials=False)
+    assert unmanaged.managed_storage_credentials is False
 
-    # Direct local submission to the spoke keeps its static CW keys and managed=False.
-    local_job_id = _launch_simple_job(
-        spoke_service,
-        "/bob/local-job",
-        user_id="bob",
-        secrets={"CW_KEY_ID": "bob-static-key", "CW_KEY_SECRET": "bob-static-secret"},
-    )
-    with state._db.read_snapshot() as q:
-        local_detail = reads.get_job_detail(q, local_job_id)
-        assert local_detail is not None
-        assert bool(local_detail.managed_storage_credentials) is False
-        local_stored = reconstruct_launch_job_request(local_detail, workdir_files={})
-        assert local_stored.environment.secrets["CW_KEY_ID"] == "bob-static-key"
-        assert local_stored.environment.secrets["CW_KEY_SECRET"] == "bob-static-secret"
-        local_template = q.caches[RunTemplatesProjection].get(q, local_job_id)
-        assert local_template is not None
-        assert with_task_token(local_template, local_job_id, spoke_auth).managed_storage_credentials is False
-
-    # Federated handoff carrying an initial lease persists managed_storage_credentials=True.
-    handoff_req = controller_pb2.Controller.LaunchJobRequest(
-        name="/alice/federated-job",
-        entrypoint=job_pb2.RuntimeEntrypoint(
-            run_command=job_pb2.CommandEntrypoint(argv=["python", "-c", "print('ok')"]),
-        ),
-        resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
-        environment=job_pb2.EnvironmentConfig(secrets={"HF_TOKEN": "hf-1"}),
-        replicas=1,
-        federation=controller_pb2.Controller.FederationHandoff(
-            requester_id="marin",
-            owner_principal="alice",
-            submitting_user="alice",
-            handoff_nonce="nonce-fed-1",
-            storage_credentials=controller_pb2.Controller.StorageCredentialsLease(
-                access_key_id="AKIA-FED-V1",
-                secret_access_key="SEC-FED-V1",
-                expiration="2099-12-07T22:00:00Z",
-            ),
-        ),
-    )
-    with identity_scope(VerifiedIdentity(user_id="marin", role=FEDERATION_PEER_ROLE)):
-        spoke_service.launch_job(handoff_req, None)
-
-    fed_job_id = JobName.from_wire("/alice/federated-job")
-
-    # Simulate spoke controller restart: brand-new empty FederatedStorageCredentials before first sync.
-    restarted_provider = FederatedStorageCredentials(clock=lambda: now)
-    restarted_service = ControllerServiceImpl(
-        controller=mock_controller,
-        bundle_store=BundleStore(storage_dir=str(tmp_path / "spoke-bundles")),
-        log_client=log_client,
-        db=state._db,
-        auth=spoke_auth,
-        endpoint_service=EndpointServiceImpl(db=state._db),
-        storage_creds_provider=restarted_provider,
-    )
-
-    # Both worker-daemon templates and direct K8s dispatch keep managed_storage_credentials=True.
-    with state._db.read_snapshot() as q:
-        fed_template = q.caches[RunTemplatesProjection].get(q, fed_job_id)
-        assert fed_template is not None
-        assert with_task_token(fed_template, fed_job_id, spoke_auth).managed_storage_credentials is True
-
-    with state._db.transaction() as cur:
-        rows = reconcile_dispatch._dispatch_query(cur, reads.local_tasks.c.job_id == fed_job_id)
-        assert len(rows) == 1
-        direct_req = reconcile_dispatch.build_run_request(cur, rows[0], attempt_id=0)
-        assert with_task_token(direct_req, fed_job_id, spoke_auth).managed_storage_credentials is True
-
-    # Child jobs submitted under the federated root after restart inherit managed=True
-    # (and strip any caller CW keys); sandbox children keep managed=False.
-    child_id = _launch_simple_job(
-        restarted_service,
-        "/alice/federated-job/child",
-        user_id="alice",
-        role=TASK_ROLE,
-        job_id_claim="/alice/federated-job",
-        secrets={"CW_KEY_ID": "stale-key", "CW_KEY_SECRET": "stale-secret"},
-    )
-    sandbox_child_id = _launch_simple_job(
-        restarted_service,
-        "/alice/federated-job/sandbox-child",
-        user_id="alice",
-        role=TASK_ROLE,
-        job_id_claim="/alice/federated-job",
+    sandbox_req = job_pb2.RunTaskRequest(
+        task_id="/alice/work/0",
+        attempt_uid="att-43",
         container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
-        secrets={"CW_KEY_ID": "stale-key", "CW_KEY_SECRET": "stale-secret"},
     )
-    with state._db.read_snapshot() as q:
-        child_detail = reads.get_job_detail(q, child_id)
-        assert child_detail is not None
-        assert bool(child_detail.managed_storage_credentials) is True
-        child_stored = reconstruct_launch_job_request(child_detail, workdir_files={})
-        assert "CW_KEY_ID" not in child_stored.environment.secrets
-
-        sb_detail = reads.get_job_detail(q, sandbox_child_id)
-        assert sb_detail is not None
-        assert bool(sb_detail.managed_storage_credentials) is False
-        sb_stored = reconstruct_launch_job_request(sb_detail, workdir_files={})
-        assert "CW_KEY_ID" not in sb_stored.environment.secrets
+    sandbox_stamped = with_task_token(sandbox_req, job_id, auth, managed_storage_credentials=True)
+    assert sandbox_stamped.task_token == ""
+    assert sandbox_stamped.managed_storage_credentials is False
 
 
-def test_broker_cold_cache_delays_bundle_until_background_mint_and_deduplicates_single_flight() -> None:
-    """Cold-cache federation_bundle_for_jobs returns None while background mints run
-    (preventing spoke lease eviction after hub restart), and concurrent mints for the
-    same root_job_id share one single-flight minter call."""
+def test_broker_deduplicates_concurrent_single_flight_mints() -> None:
+    """Concurrent credentials_for_job calls for the same root_job_id share one minter call."""
     now = Timestamp.from_seconds(1_800_000_000)
     entered = threading.Event()
     release = threading.Event()
@@ -1385,34 +1128,21 @@ def test_broker_cold_cache_delays_bundle_until_background_mint_and_deduplicates_
         )
 
     broker = BrokerStorageCredentials(broker=_broker_config(ttl_seconds=3600), minter=_slow_minter, clock=lambda: now)
-    try:
-        # Cold cache: first federation sync returns None while background mint is in flight.
-        assert broker.federation_bundle_for_jobs([("/alice/job-1", "alice")]) is None
-        assert entered.wait(timeout=5.0)
+    results: list[TemporaryS3Credentials] = []
+    threads = [
+        threading.Thread(target=lambda: results.append(broker.credentials_for_job("/alice/job-1", user_id="alice")))
+        for _ in range(4)
+    ]
+    for t in threads:
+        t.start()
+    assert entered.wait(timeout=5.0)
+    release.set()
+    for t in threads:
+        t.join(timeout=5.0)
 
-        # Concurrent callers for the same root_job_id join the single-flight mint instead of double-minting.
-        results: list[TemporaryS3Credentials | None] = []
-        threads = [
-            threading.Thread(target=lambda: results.append(broker.credentials_for_job("/alice/job-1", user_id="alice")))
-            for _ in range(3)
-        ]
-        for t in threads:
-            t.start()
-        release.set()
-        for t in threads:
-            t.join(timeout=5.0)
-        broker.flush_refreshes()
-
-        assert len(calls) == 1
-        assert len(results) == 3
-        assert all(c is not None and c.access_key_id == "AKIA-SF-1" for c in results)
-
-        # Now warm: federation_bundle_for_jobs returns the minted lease immediately.
-        bundle = broker.federation_bundle_for_jobs([("/alice/job-1", "alice")])
-        assert bundle is not None
-        assert bundle.job_leases["/alice/job-1"].access_key_id == "AKIA-SF-1"
-    finally:
-        broker.close()
+    assert len(calls) == 1
+    assert len(results) == 4
+    assert all(c.access_key_id == "AKIA-SF-1" for c in results)
 
 
 def test_broker_caches_openbao_client_token_and_refreshes_on_403(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1449,21 +1179,18 @@ def test_broker_caches_openbao_client_token_and_refreshes_on_403(monkeypatch: py
         minter=storage_creds_mod.mint_cw_s3_via_openbao,
         clock=lambda: now[0],
     )
-    try:
-        c1 = broker.credentials_for_job("/alice/job-1", user_id="alice")
-        c2 = broker.credentials_for_job("/alice/job-2", user_id="alice")
-        assert c1 is not None and c2 is not None
-        assert len(login_calls) == 1
-        assert mint_tokens == ["s.bao-tok-1", "s.bao-tok-1"]
+    c1 = broker.credentials_for_job("/alice/job-1", user_id="alice")
+    c2 = broker.credentials_for_job("/alice/job-2", user_id="alice")
+    assert c1 is not None and c2 is not None
+    assert len(login_calls) == 1
+    assert mint_tokens == ["s.bao-tok-1", "s.bao-tok-1"]
 
-        # Simulate OpenBao rejecting the cached token with 403 -> forces a single re-login.
-        reject_next_token[0] = True
-        c3 = broker.credentials_for_job("/alice/job-3", user_id="alice")
-        assert c3 is not None
-        assert len(login_calls) == 2
-        assert mint_tokens == ["s.bao-tok-1", "s.bao-tok-1", "s.bao-tok-1", "s.bao-tok-2"]
-    finally:
-        broker.close()
+    # Simulate OpenBao rejecting the cached token with 403 -> forces a single re-login.
+    reject_next_token[0] = True
+    c3 = broker.credentials_for_job("/alice/job-3", user_id="alice")
+    assert c3 is not None
+    assert len(login_calls) == 2
+    assert mint_tokens == ["s.bao-tok-1", "s.bao-tok-1", "s.bao-tok-1", "s.bao-tok-2"]
 
 
 def test_task_token_without_attempt_uid_is_denied_and_duplicate_launch_skips_mint(

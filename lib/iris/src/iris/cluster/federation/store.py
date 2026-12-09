@@ -95,27 +95,6 @@ class BudgetExchange(Protocol):
         ...
 
 
-class StorageCredentialsExchange(Protocol):
-    """Per-root-job short-lived storage credentials carried on federation sync and handoffs."""
-
-    def federation_bundle_for_jobs(
-        self,
-        jobs: Sequence[tuple[str, str]],
-    ) -> controller_pb2.Controller.FederationStorageCredentials | None:
-        """Return per-root-job storage credential leases strictly for ``jobs`` (``(root_job_id, user_id)``)."""
-        ...
-
-    def prepare_handoff_request(
-        self,
-        request: controller_pb2.Controller.LaunchJobRequest,
-        *,
-        root_job_id: str,
-        user_id: str,
-    ) -> None:
-        """Strip caller storage keys from ``request`` and attach an initial per-job lease."""
-        ...
-
-
 class FederationStore(Protocol):
     """Durable operations the federation manager performs against the parent DB."""
 
@@ -185,8 +164,4 @@ class FederationStore(Protocol):
 
     def active_federated_job_count(self, peer_id: str) -> int:
         """Count of non-terminal federated handles delegated to ``peer_id``."""
-        ...
-
-    def active_storage_credential_jobs(self, peer_id: str) -> list[tuple[str, str]]:
-        """Return ``(root_job_id, user_id)`` for active non-sandbox jobs assigned to ``peer_id``."""
         ...

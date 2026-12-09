@@ -168,10 +168,6 @@ message Controller {
     // means a new incarnation (the existing-job policy applies, so a finished
     // previous run is replaced and re-run).
     string handoff_nonce = 4;
-    // Initial per-root-job CoreWeave S3 credential lease when the parent owns a
-    // storage credentials broker. Stored only in peer memory (never persisted to
-    // job_config or pod Secrets) and rotated over subsequent FederationSync ticks.
-    StorageCredentialsLease storage_credentials = 5;
   }
 
   message LaunchJobResponse {
@@ -853,9 +849,6 @@ message Controller {
     // full active-set snapshot (cursor_stale = true).
     string cursor = 2;
     FederationBudgetPolicy budget_policy = 3;
-    // Current short-lived CoreWeave S3 credential leases pushed from a
-    // broker-owning parent to its execution peers for task dispatch and refresh.
-    FederationStorageCredentials storage_credentials = 4;
   }
 
   // Requested limits shown by the hub for jobs created on an execution peer.
@@ -911,21 +904,6 @@ message Controller {
     // counts it only when budget_parent names that parent's cluster.
     string budget_parent = 1;
     map<string, int64> spend = 2;
-  }
-
-  // One short-lived CoreWeave S3 credential lease scoped to a single root job.
-  message StorageCredentialsLease {
-    string access_key_id = 1;
-    string secret_access_key = 2;
-    string expiration = 3;
-    string session_token = 4;
-  }
-
-  // Current per-root-job storage credential leases pushed from a broker-owning
-  // parent controller to one execution peer on FederationSync. Contains only
-  // active non-sandbox root jobs owned by that peer.
-  message FederationStorageCredentials {
-    map<string, StorageCredentialsLease> job_leases = 1;
   }
 
   message FederationSyncResponse {

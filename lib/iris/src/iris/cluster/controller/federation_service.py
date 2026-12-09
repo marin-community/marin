@@ -20,7 +20,6 @@ from iris.cluster.controller.db import ControllerDB, Tx
 from iris.cluster.controller.federation_budget import FederationBudgets
 from iris.cluster.controller.projections.attempt_counts import AttemptCountsProjection
 from iris.cluster.controller.schema import tasks_table
-from iris.cluster.controller.storage_creds import StorageCredentialsProvider
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.types import JobName
 from iris.rpc import controller_pb2, job_pb2
@@ -38,7 +37,6 @@ class FederationDependencies:
     db: ControllerDB
     runtime: FederationRuntime
     budgets: FederationBudgets
-    storage_creds: StorageCredentialsProvider | None = None
 
 
 def list_peers(
@@ -179,8 +177,6 @@ def federation_sync(
     _authorize_sync(requester_id)
     if request.HasField("budget_policy"):
         dependencies.budgets.receive_policy(requester_id, request.budget_policy)
-    if request.HasField("storage_credentials") and dependencies.storage_creds is not None:
-        dependencies.storage_creds.receive_federated(requester_id, request.storage_credentials)
     cursor = request.cursor
     cursor_seq = int(cursor) if cursor else 0
     deltas: list[controller_pb2.Controller.FederationJobDelta] = []

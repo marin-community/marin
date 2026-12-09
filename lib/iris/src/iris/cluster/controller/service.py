@@ -59,7 +59,7 @@ class ControllerServiceImpl:
         user_budget_defaults: UserBudgetDefaults | None = None,
         capability_url_config: attempts.CapabilityUrlConfig | None = None,
         budgets: FederationBudgets | None = None,
-        storage_creds_provider: storage_creds.StorageCredentialsProvider | None = None,
+        storage_creds_broker: storage_creds.BrokerStorageCredentials | None = None,
     ):
         self._db = db
         self._controller = controller
@@ -79,9 +79,9 @@ class ControllerServiceImpl:
             user_budget_defaults=resolved_budget_defaults,
         )
         self._storage_creds = (
-            storage_creds_provider
-            if storage_creds_provider is not None
-            else storage_creds.create_storage_credentials_provider(resolved_auth)
+            storage_creds_broker
+            if storage_creds_broker is not None
+            else storage_creds.create_storage_credentials_broker(resolved_auth)
         )
         self._jobs = jobs.JobDependencies(
             db=db,
@@ -91,12 +91,7 @@ class ControllerServiceImpl:
             budgets=resolved_budgets,
             storage_creds=self._storage_creds,
         )
-        self._federation = federation_service.FederationDependencies(
-            db=db,
-            runtime=controller,
-            budgets=resolved_budgets,
-            storage_creds=self._storage_creds,
-        )
+        self._federation = federation_service.FederationDependencies(db=db, runtime=controller, budgets=resolved_budgets)
         self._attempts = attempts.AttemptDependencies(
             db=db,
             runtime=controller,

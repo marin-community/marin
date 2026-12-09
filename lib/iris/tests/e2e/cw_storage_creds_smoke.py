@@ -2,12 +2,13 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Repeatable Hub+Spoke CoreWeave S3 credential refresh smoke on `cw-us-west-04a`.
+"""Repeatable CoreWeave S3 credential refresh E2E smoke on `cw-us-west-04a`.
 
-Deploys an ephemeral Hub + Spoke pair in `iris-ci` on `marin_US-WEST-04A` using
-the cluster's live OpenBao OIDC JWT auth (`k8s-cw-us-west-04a` against
-`https://openbao.oa.dev`) with a short broker TTL (default 120s -> 60s rotation),
-runs two concurrent non-sandbox CPU jobs plus a sandbox job, and verifies:
+Deploys an ephemeral broker-enabled `iris-controller` in `iris-ci` on
+`marin_US-WEST-04A` using the cluster's live OpenBao OIDC JWT auth
+(`k8s-cw-us-west-04a` against `https://openbao.oa.dev`) with a short broker
+TTL (default 120s -> 60s rotation), runs two concurrent non-sandbox CPU jobs
+plus a sandbox job, and verifies:
 
 1. Pod Secrets contain `.iris-credential-process.py`, `.iris-task-token`,
    `.aws-credentials`, and `.aws-storage-credentials`, with zero static
@@ -18,12 +19,12 @@ runs two concurrent non-sandbox CPU jobs plus a sandbox job, and verifies:
    rotate across real CoreWeave WIF keypairs while reading/writing
    `s3://marin-us-west-04a/tmp/s3-refresh-smoke/...` via LOTA (`http://cwlota.com`).
 4. Sandbox jobs receive neither `IRIS_TASK_TOKEN` nor storage credentials.
-5. Replaying a completed job's `IRIS_TASK_TOKEN` against the spoke's
+5. Replaying a completed job's `IRIS_TASK_TOKEN` against the controller's
    `MintStorageCredentials` RPC returns HTTP 403 immediately after exit.
 
 Usage:
     uv run python lib/iris/tests/e2e/cw_storage_creds_smoke.py \
-        --image ghcr.io/marin-community/iris-controller:s3-refresh-test
+        --ttl-seconds 120 --duration-seconds 140 --poll-interval 15
 """
 
 from __future__ import annotations
@@ -220,58 +221,7 @@ def _upload_checkout_overlay(
     return names
 
 
-def _hub_config(namespace: str, *, image: str, ttl_seconds: int) -> dict:
-    return {
-        "name": "test-hub",
-        "dashboard_url": "http://iris-test-hub-svc:10000",
-        "platform": {
-            "label_prefix": "iris-test-hub",
-            "coreweave": {
-                "region": "US-WEST-04A",
-                "namespace": namespace,
-                "object_storage_endpoint": "http://cwlota.com",
-                "external_object_storage_endpoint": "https://cwobject.com",
-            },
-        },
-        "storage": {
-            "remote_state_dir": "file:///var/cache/iris/controller/remote-state",
-            "local_state_dir": "/var/cache/iris/controller/state",
-        },
-        "auth": {
-            "signing_key": "file:/run/rigging/secrets/IRIS_SIGNING_KEY",
-            "trusted_cidrs": ["127.0.0.1/32", "::1/128"],
-            "storage_credentials_broker": {
-                "openbao_addr": "https://openbao.oa.dev",
-                "k8s_auth_mount": "k8s-cw-us-west-04a",
-                "k8s_auth_role": "iris-spoke-cw-us-west-04a",
-                "k8s_auth_audience": "vault",
-                "cw_object_endpoint": "https://api.coreweave.com",
-                "cw_org_id": "208261",
-                "default_oidc_role": "cw-task-user",
-                "user_oidc_roles": {"belay": "cw-task-belay", "loom": "cw-task-belay"},
-                "ttl_seconds": ttl_seconds,
-            },
-        },
-        "peers": {
-            "cw-us-west-04a": {
-                "controller_address": f"http://iris-ci-controller-svc.{namespace}.svc.cluster.local:10000",
-            }
-        },
-        "worker_provider": {},
-        "controller": {
-            "image": image,
-            "coreweave": {"port": 10000, "service_name": "iris-test-hub-svc"},
-        },
-        "defaults": {
-            "worker": {
-                "docker_image": image,
-                "default_task_image": image,
-            },
-        },
-    }
-
-
-def _spoke_config(namespace: str, *, image: str, hub_public_pem: str) -> dict:
+def _controller_config(namespace: str, *, image: str, ttl_seconds: int) -> dict:
     return {
         "name": "cw-us-west-04a",
         "dashboard_url": f"http://iris-ci-controller-svc.{namespace}.svc.cluster.local:10000",
@@ -291,8 +241,18 @@ def _spoke_config(namespace: str, *, image: str, hub_public_pem: str) -> dict:
         "auth": {
             "signing_key": "file:/run/rigging/secrets/IRIS_SIGNING_KEY",
             "trusted_cidrs": ["127.0.0.1/32", "::1/128"],
-            "federation_peers": {"test-hub": hub_public_pem},
             "allowed_submitters": [SMOKE_USER],
+            "storage_credentials_broker": {
+                "openbao_addr": "https://openbao.oa.dev",
+                "k8s_auth_mount": "k8s-cw-us-west-04a",
+                "k8s_auth_role": "iris-spoke-cw-us-west-04a",
+                "k8s_auth_audience": "vault",
+                "cw_object_endpoint": "https://api.coreweave.com",
+                "cw_org_id": "208261",
+                "default_oidc_role": "cw-task-user",
+                "user_oidc_roles": {"belay": "cw-task-belay", "loom": "cw-task-belay"},
+                "ttl_seconds": ttl_seconds,
+            },
         },
         "kubernetes_provider": {
             "namespace": namespace,
@@ -558,7 +518,6 @@ def _dump_diagnostics(kubeconfig: str, context: str, namespace: str) -> None:
     logger.warning("=== Diagnostic snapshot in %s/%s ===", context, namespace)
     for args in (
         ("get", "pods", "-o", "wide"),
-        ("logs", "deployment/iris-test-hub", "--tail=60"),
         ("logs", "deployment/iris-controller", "--tail=60"),
     ):
         cmd = ["kubectl", "--kubeconfig", kubeconfig, "--context", context, "-n", namespace, *args]
@@ -615,15 +574,11 @@ def _dump_diagnostics(kubeconfig: str, context: str, namespace: str) -> None:
 
 
 def _teardown(kubeconfig: str, context: str, namespace: str) -> None:
-    logger.info("Tearing down test hub and spoke resources in %s/%s", context, namespace)
+    logger.info("Tearing down test controller resources in %s/%s", context, namespace)
     for kind, name in (
-        ("deployment", "iris-test-hub"),
-        ("service", "iris-test-hub-svc"),
-        ("configmap", "iris-test-hub-config"),
-        ("secret", "iris-test-hub-keys"),
         ("deployment", "iris-controller"),
-        ("configmap", "iris-test-spoke-config"),
-        ("secret", "iris-test-spoke-keys"),
+        ("configmap", "iris-test-controller-config"),
+        ("secret", "iris-test-controller-keys"),
     ):
         _kubectl_ignore_missing(kubeconfig, context, namespace, "delete", kind, name)
     _kubectl_ignore_missing(kubeconfig, context, namespace, "delete", "configmap", "-l", f"{_OVERLAY_LABEL}=true")
@@ -677,14 +632,13 @@ def main(
         image = base_image
 
     run_id = uuid.uuid4().hex[:8]
-    hub_keys = generate_ed25519_keypair()
-    spoke_keys = generate_ed25519_keypair()
+    controller_keys = generate_ed25519_keypair()
     overlay_configmaps: list[str] = []
 
     try:
-        # Clean slate for iris-controller and iris-test-hub.
+        # Clean slate for iris-controller.
         _teardown(kubeconfig, kube_context, namespace)
-        _wait_for_no_pods(kubeconfig, kube_context, namespace, "app in (iris-controller,iris-test-hub)")
+        _wait_for_no_pods(kubeconfig, kube_context, namespace, "app=iris-controller")
 
         if use_checkout_overlay:
             overlay_configmaps = _upload_checkout_overlay(
@@ -695,26 +649,7 @@ def main(
                 native_wheel=native_wheel,
             )
 
-        # Apply ephemeral keys and configs.
-        for name, pem in (
-            ("iris-test-hub-keys", hub_keys.private_pem),
-            ("iris-test-spoke-keys", spoke_keys.private_pem),
-        ):
-            _kubectl(
-                kubeconfig,
-                kube_context,
-                namespace,
-                "apply",
-                "-f",
-                "-",
-                input_json={
-                    "apiVersion": "v1",
-                    "kind": "Secret",
-                    "metadata": {"name": name, "namespace": namespace},
-                    "type": "Opaque",
-                    "stringData": {"IRIS_SIGNING_KEY": pem},
-                },
-            )
+        # Apply ephemeral signing key and controller config.
         _kubectl(
             kubeconfig,
             kube_context,
@@ -724,9 +659,10 @@ def main(
             "-",
             input_json={
                 "apiVersion": "v1",
-                "kind": "ConfigMap",
-                "metadata": {"name": "iris-test-hub-config", "namespace": namespace},
-                "data": {"config.json": json.dumps(_hub_config(namespace, image=image, ttl_seconds=ttl_seconds))},
+                "kind": "Secret",
+                "metadata": {"name": "iris-test-controller-keys", "namespace": namespace},
+                "type": "Opaque",
+                "stringData": {"IRIS_SIGNING_KEY": controller_keys.private_pem},
             },
         )
         _kubectl(
@@ -739,14 +675,12 @@ def main(
             input_json={
                 "apiVersion": "v1",
                 "kind": "ConfigMap",
-                "metadata": {"name": "iris-test-spoke-config", "namespace": namespace},
-                "data": {
-                    "config.json": json.dumps(_spoke_config(namespace, image=image, hub_public_pem=hub_keys.public_pem))
-                },
+                "metadata": {"name": "iris-test-controller-config", "namespace": namespace},
+                "data": {"config.json": json.dumps(_controller_config(namespace, image=image, ttl_seconds=ttl_seconds))},
             },
         )
 
-        # Deploy spoke first, then hub.
+        # Deploy broker-enabled controller.
         _kubectl(
             kubeconfig,
             kube_context,
@@ -767,34 +701,8 @@ def main(
                 name="iris-controller",
                 namespace=namespace,
                 image=image,
-                configmap_name="iris-test-spoke-config",
-                key_secret_name="iris-test-spoke-keys",
-                mount_openbao_sa_token=False,
-                overlay_configmaps=overlay_configmaps,
-            ),
-        )
-        _kubectl(
-            kubeconfig,
-            kube_context,
-            namespace,
-            "apply",
-            "-f",
-            "-",
-            input_json=_service_manifest("iris-test-hub-svc", "iris-test-hub", namespace),
-        )
-        _kubectl(
-            kubeconfig,
-            kube_context,
-            namespace,
-            "apply",
-            "-f",
-            "-",
-            input_json=_controller_deployment(
-                name="iris-test-hub",
-                namespace=namespace,
-                image=image,
-                configmap_name="iris-test-hub-config",
-                key_secret_name="iris-test-hub-keys",
+                configmap_name="iris-test-controller-config",
+                key_secret_name="iris-test-controller-keys",
                 mount_openbao_sa_token=True,
                 overlay_configmaps=overlay_configmaps,
             ),
@@ -803,37 +711,22 @@ def main(
         _kubectl(
             kubeconfig, kube_context, namespace, "rollout", "status", "deployment/iris-controller", "--timeout=180s"
         )
-        _kubectl(kubeconfig, kube_context, namespace, "rollout", "status", "deployment/iris-test-hub", "--timeout=180s")
 
-        hub_auth = create_controller_auth(
+        controller_auth = create_controller_auth(
             AuthConfig(trusted_cidrs=["127.0.0.1/32"]),
-            cluster_name="test-hub",
-            signing_key_pem=hub_keys.private_pem,
+            cluster_name="cw-us-west-04a",
+            signing_key_pem=controller_keys.private_pem,
         )
-        assert hub_auth.jwt_manager is not None
-        user_token = hub_auth.jwt_manager.create_token(SMOKE_USER, "user", key_id="smoke-user", ttl_seconds=3600)
+        assert controller_auth.jwt_manager is not None
+        user_token = controller_auth.jwt_manager.create_token(SMOKE_USER, "user", key_id="smoke-user", ttl_seconds=3600)
         creds = ClientCredentials(token_provider=StaticTokenProvider(user_token))
 
         with ExitStack() as stack:
-            hub_url = stack.enter_context(
-                _port_forward(kubeconfig, kube_context, namespace, "svc/iris-test-hub-svc", 10000)
-            )
-            spoke_url = stack.enter_context(
+            controller_url = stack.enter_context(
                 _port_forward(kubeconfig, kube_context, namespace, "svc/iris-ci-controller-svc", 10000)
             )
-            hub_client = ControllerServiceClientSync(address=hub_url)
+            client = ControllerServiceClientSync(address=controller_url)
             headers = creds.headers()
-
-            # Wait until hub sees cw-us-west-04a reachable.
-            peer_deadline = time.monotonic() + 60.0
-            while time.monotonic() < peer_deadline:
-                peers = hub_client.list_peers(controller_pb2.Controller.ListPeersRequest(), headers=headers).peers
-                if any(p.peer_id == "cw-us-west-04a" and p.reachable for p in peers):
-                    break
-                time.sleep(2.0)
-            else:
-                raise RuntimeError("Hub never observed cw-us-west-04a peer as reachable")
-            logger.info("Hub connected to spoke cw-us-west-04a")
 
             submitted_rotation_jobs: list[str] = []
             for tag in ("a", "b"):
@@ -864,7 +757,7 @@ def main(
                     replicas=1,
                     environment=job_pb2.EnvironmentConfig(secrets={"SMOKE_DUMMY": f"val-{tag}"}),
                 )
-                resp = hub_client.launch_job(req, headers=headers)
+                resp = client.launch_job(req, headers=headers)
                 submitted_rotation_jobs.append(resp.job_id)
                 logger.info("Submitted %s", resp.job_id)
             job_a, job_b = submitted_rotation_jobs
@@ -878,7 +771,7 @@ def main(
                 resources=job_pb2.ResourceSpecProto(cpu_millicores=500, memory_bytes=1024**3),
                 replicas=1,
             )
-            job_sb = hub_client.launch_job(sb_req, headers=headers).job_id
+            job_sb = client.launch_job(sb_req, headers=headers).job_id
             logger.info("Submitted sandbox job %s", job_sb)
 
             # Inspect running pod Secrets and capture job_a's attempt-bound task token.
@@ -930,7 +823,7 @@ def main(
             while time.monotonic() < wait_deadline:
                 all_done = True
                 for job_name in (job_a, job_b, job_sb):
-                    st = hub_client.get_job_status(
+                    st = client.get_job_status(
                         controller_pb2.Controller.GetJobStatusRequest(job_id=job_name), headers=headers
                     ).job.state
                     states[job_name] = st
@@ -976,9 +869,9 @@ def main(
             assert keys_a.isdisjoint(keys_b), f"Cross-job key sharing detected: {keys_a & keys_b}"
             assert s3fs_a.isdisjoint(s3fs_b), f"Cross-job s3fs key sharing detected: {s3fs_a & s3fs_b}"
 
-            # Verify post-completion revocation: replaying job_a's task token against spoke must return 403.
+            # Verify post-completion revocation: replaying job_a's task token must return 403.
             revoke_req = urllib.request.Request(
-                f"{spoke_url}/iris.cluster.ControllerService/MintStorageCredentials",
+                f"{controller_url}/iris.cluster.ControllerService/MintStorageCredentials",
                 data=b"{}",
                 headers={
                     "Content-Type": "application/json",

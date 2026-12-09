@@ -126,7 +126,6 @@ class PendingDispatchRow:
     container_profile: int  # job_pb2.ContainerProfile
     egress_policy: int  # job_pb2.EgressPolicy
     egress_allow_json: list[str]  # rule strings; see iris.cluster.egress
-    managed_storage_credentials: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -662,21 +661,11 @@ def get_job_detail(tx: Tx, job_id: JobName):
             job_config_table.c.fail_if_exists,
             job_config_table.c.tags_json,
             job_config_table.c.description,
-            job_config_table.c.managed_storage_credentials,
         )
         .select_from(jobs_table.join(job_config_table, jobs_table.c.job_id == job_config_table.c.job_id))
         .where(jobs_table.c.job_id == bindparam("job_id")),
         {"job_id": job_id},
     ).first()
-
-
-def is_job_managed_storage_credentials(tx: Tx, job_id: JobName) -> bool:
-    """Return whether ``job_id`` was persisted with broker-managed storage credentials."""
-    row = tx.execute(
-        select(job_config_table.c.managed_storage_credentials).where(job_config_table.c.job_id == bindparam("job_id")),
-        {"job_id": job_id},
-    ).first()
-    return bool(row.managed_storage_credentials) if row is not None else False
 
 
 def bulk_get_job_configs(tx: Tx, job_ids: Iterable[JobName]) -> dict[JobName, dict]:
@@ -1719,7 +1708,6 @@ PENDING_DISPATCH_COLS = (
     job_config_table.c.container_profile,
     job_config_table.c.egress_policy,
     job_config_table.c.egress_allow_json,
-    job_config_table.c.managed_storage_credentials,
 )
 
 
@@ -1752,7 +1740,6 @@ def pending_dispatch_row(r) -> PendingDispatchRow:
         container_profile=int(r.container_profile),
         egress_policy=int(r.egress_policy),
         egress_allow_json=list(r.egress_allow_json),
-        managed_storage_credentials=bool(r.managed_storage_credentials),
     )
 
 
@@ -2181,41 +2168,6 @@ def active_federated_job_count(tx: Tx, peer_id: str) -> int:
         {"peer_id": peer_id, "terminal_states": list(TERMINAL_JOB_STATES)},
     ).scalar()
     return int(count or 0)
-
-
-def active_federated_storage_jobs(tx: Tx, peer_id: str) -> list[tuple[str, str]]:
-    """Return ``(root_job_id, user_id)`` for active non-sandbox SENT jobs assigned to ``peer_id``.
-
-    Excludes ``HANDOFF_REJECTED`` handles and sandbox jobs so the hub mints and syncs
-    storage credential leases strictly for live, authorized workloads owned by ``peer_id``.
-    """
-    rows = tx.execute(
-        select(jobs_table.c.root_job_id, jobs_table.c.submitting_user, jobs_table.c.user_id)
-        .select_from(
-            federated_jobs_table.join(jobs_table, jobs_table.c.job_id == federated_jobs_table.c.job_id).join(
-                job_config_table, job_config_table.c.job_id == jobs_table.c.job_id
-            )
-        )
-        .where(
-            federated_jobs_table.c.direction == int(FederationDirection.SENT),
-            federated_jobs_table.c.peer_id == bindparam("peer_id"),
-            federated_jobs_table.c.handoff_state != bindparam("rejected_state"),
-            jobs_table.c.state.notin_(bindparam("terminal_states", expanding=True)),
-            job_config_table.c.container_profile != bindparam("sandbox_profile"),
-        ),
-        {
-            "peer_id": peer_id,
-            "rejected_state": int(HandoffState.HANDOFF_REJECTED),
-            "terminal_states": list(TERMINAL_JOB_STATES),
-            "sandbox_profile": int(job_pb2.CONTAINER_PROFILE_SANDBOX),
-        },
-    ).all()
-    seen: dict[str, str] = {}
-    for row in rows:
-        root_job_id = str(row.root_job_id)
-        if root_job_id not in seen:
-            seen[root_job_id] = str(row.submitting_user or row.user_id)
-    return list(seen.items())
 
 
 @dataclass(frozen=True, slots=True)

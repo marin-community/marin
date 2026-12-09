@@ -112,16 +112,17 @@ credential explicitly. Supplying a value in `env_vars` keeps it in the process
 environment even if its name looks sensitive.
 The named AWS credentials are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 the optional `AWS_SESSION_TOKEN`.
-On CoreWeave, `iris-hub` strips caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET`
-and provisions per-job 1-hour temporary WIF credentials via OpenBao OIDC for
-non-sandbox jobs (distinct root jobs never share S3 keys; child jobs stay within
-their root job's trust boundary). Tasks pull rotated credentials automatically
-through `AWS_SHARED_CREDENTIALS_FILE` (`credential_process`) so long-lived
-boto3, s3fs/aiobotocore, TensorStore, vLLM, and the output uploader refresh
-before expiry, and refreshes stop once an attempt finishes, is cancelled, or is
+On CoreWeave controllers configured with a storage credentials broker, Iris
+strips caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET` and provisions per-job
+temporary WIF credentials via OpenBao OIDC for non-sandbox jobs (distinct root
+jobs never share S3 keys; child jobs stay within their root job's trust
+boundary). Local tasks pull rotated credentials automatically through
+`AWS_SHARED_CREDENTIALS_FILE` (`credential_process`) so long-lived boto3,
+s3fs/aiobotocore, TensorStore, vLLM, and the output uploader refresh before
+expiry, and refreshes stop once an attempt finishes, is cancelled, or is
 superseded. The output uploader mounts only the storage credential helper and
-attempt token, never unrelated application secrets or the operator's storage
-Secret.
+attempt token (or static AWS credentials file), never unrelated application
+secrets or the operator's storage Secret.
 
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;

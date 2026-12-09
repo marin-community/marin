@@ -184,7 +184,7 @@ uv run python lib/iris/tests/e2e/cw_storage_creds_smoke.py \
   --ttl-seconds 120 --duration-seconds 140 --poll-interval 15
 ```
 
-Pass `--image ghcr.io/marin-community/iris-controller:<tag>` to test a pre-built image instead of the checkout ConfigMap overlay, or `--no-teardown` to keep the ephemeral `iris-test-hub` and `iris-controller` Deployments running for inspection. By default the runner tears down its Deployments, ConfigMaps, Secrets, and test pods on exit.
+Pass `--image ghcr.io/marin-community/iris-controller:<tag>` to test a pre-built image instead of the checkout ConfigMap overlay, or `--no-teardown` to keep the ephemeral `iris-controller` Deployment running for inspection. By default the runner tears down its Deployment, ConfigMaps, Secrets, and test pods on exit.
 
 ## 4. Finelog and Grafana Operations
 

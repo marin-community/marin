@@ -334,8 +334,6 @@ job_config_table = Table(
     Column("tags_json", String),
     # Free-form text on what this job does; NULL when it has none. Not inherited by child jobs.
     Column("description", String),
-    # True when this job's tasks pull brokered per-job CoreWeave S3 credentials via credential_process.
-    Column("managed_storage_credentials", BoolIntType, nullable=False, server_default="0"),
     Index("idx_job_config_name", "name"),
 )
 
