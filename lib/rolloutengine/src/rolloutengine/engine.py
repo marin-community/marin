@@ -21,6 +21,7 @@ from taskcompendium.submission import conversation_messages
 
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.event_delivery import _EventDelivery
+from rolloutengine.grader_processes import GraderPool
 from rolloutengine.grading import _grade_rollout, _grading_attempt
 from rolloutengine.harness.core import Harness, HarnessContext
 from rolloutengine.machines import _prepare_machine
@@ -89,7 +90,8 @@ class RolloutEngine:
 
     Each run supplies the model under rollout. The harness runs the turns, and
     the engine grades the rollout with the task's grader. An optional observer receives progress events
-    while each attempt runs.
+    while each attempt runs. With ``graders``, in-process verifyit grades run in those grader processes, which
+    the verifier deadline can stop; without it, they run on threads of the default executor.
     """
 
     def __init__(
@@ -98,10 +100,12 @@ class RolloutEngine:
         harnesses: Mapping[str, Harness],
         *,
         observer: RolloutObserver | None = None,
+        graders: GraderPool | None = None,
     ):
         self.machines = machines
         self.harnesses = harnesses
         self.observer = observer
+        self.graders = graders
 
     def check(self, spec: TaskRolloutSpec) -> None:
         """Check the task, harness, and machine requirements before any machine starts."""
@@ -293,6 +297,7 @@ class RolloutEngine:
                                 self.machines,
                                 attempt.cleanup,
                                 resources,
+                                graders=self.graders,
                                 verify=attempt.verify,
                             )
         except TimeoutError as error:

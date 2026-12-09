@@ -57,6 +57,7 @@ from rolloutengine.models import (
     TaskRolloutSpec,
 )
 from rolloutengine.engine import RolloutEngine
+from rolloutengine.grader_processes import GraderPool
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, AssistantPrefixHarness
 from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
@@ -423,7 +424,11 @@ def _unkeyed_trajectory_ids(task_ids: Sequence[str]) -> tuple[TrajectoryID, ...]
 
 
 class TaskRolloutWorker:
-    """Run canonical task rollouts and submit complete groups to the buffer."""
+    """Run canonical task rollouts and submit complete groups to the buffer.
+
+    With ``graders``, in-process verifyit grades run in those grader processes, which ``startup`` starts and
+    ``shutdown`` stops.
+    """
 
     def __init__(
         self,
@@ -445,6 +450,7 @@ class TaskRolloutWorker:
         judge_connection: JudgeConnection | None = None,
         task_health_export: str | None = None,
         archive: RolloutArchive | None = None,
+        graders: GraderPool | None = None,
     ):
         self.trajectory_runner_cfg = trajectory_runner_cfg
         self.model_client = model_client
@@ -458,6 +464,7 @@ class TaskRolloutWorker:
         self.agents = agents
         self.task_health_export = task_health_export
         self.archive = archive
+        self.graders = graders
         self.retry_wait = retry_wait
         self.retry = retry
         self.group_graders = group_graders
@@ -532,7 +539,9 @@ class TaskRolloutWorker:
         max_context_length = generation_context_limit(self.trajectory_runner_cfg)
         agents = {} if self.agents is None else self.agents.bind(max_context_length, int(sampling["max_tokens"]))
         machines = self.training_machines if phase == "train" else self.evaluation_machines
-        engines = [RolloutEngine(machines, self._harnesses(spec, agents)) for spec in lowered_tasks]
+        engines = [
+            RolloutEngine(machines, self._harnesses(spec, agents), graders=self.graders) for spec in lowered_tasks
+        ]
         for engine, lowered in zip(engines, lowered_tasks, strict=True):
             engine.check(lowered)
         tasks = [item.task for item in lowered_tasks]
@@ -724,7 +733,8 @@ class TaskRolloutWorker:
         return batch
 
     async def startup(self) -> None:
-        pass
+        if self.graders is not None:
+            self.graders.start()
 
     async def shutdown(self) -> None:
         """Cancel rollouts and release their machines before actor termination."""
@@ -747,6 +757,8 @@ class TaskRolloutWorker:
         finally:
             if self.verifier_executor is not None:
                 self.verifier_executor.shutdown(wait=False, cancel_futures=True)
+            if self.graders is not None:
+                self.graders.close()
             if self.archive is not None:
                 try:
                     await asyncio.to_thread(self.archive.close)
@@ -846,4 +858,5 @@ class TaskRolloutWorkerSpec:
             judge_connection=judge,
             task_health_export=export_path if agents is not None else None,
             archive=RolloutArchive(export_path, str(runtime.attempt_id), runtime.get("run_id")),
+            graders=GraderPool(int(self.config.trajectory_runner.rollout_workers.grader_processes)),
         )

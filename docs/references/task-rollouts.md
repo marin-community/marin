@@ -768,7 +768,7 @@ The engine grades by grader kind:
 
 | Grader | Grading |
 | --- | --- |
-| `VerifyitGrader` without a placement | `taskcompendium.grading.grade_answer` on the host, in a worker thread |
+| `VerifyitGrader` without a placement | `taskcompendium.grading.grade_answer` on the host, in a worker thread or in a grader process |
 | `VerifyitGrader` with a `GraderMachine` placement | `taskcompendium.runtime.grading.grade_in_sandbox` runs the verifyit command on the verifier machine |
 | `VerifyitGrader` with a judge mode (`JudgeSpec`) | `taskcompendium.grading.grade_remote_judge_answer` on the host, in a worker thread, through the judge service |
 | `ScriptGrader` with a `GraderMachine` placement | `grade_in_sandbox` runs the grader command on the verifier machine |
@@ -784,6 +784,17 @@ wait: the judge call continues in its worker thread until it ends
 ([#10246](https://github.com/marin-community/marin/issues/10246)). `check` rejects a judge task with a verifier
 machine, a judge task whose answer is not in the conversation, such as a file, a judge task with no connection when
 `VERIFYIT_JUDGE_BASE_URL` is not set, and a judge task with no model.
+
+On a worker thread verifyit runs math-verify without a deadline, because the deadline arms `signal.alarm` and only a
+main thread can do that. A grade that outlives the verifier deadline keeps its thread, and a comparison that evaluates a
+huge integer holds the GIL and stops the event loop. `RolloutEngine(..., graders=GraderPool(size))` grades these answers
+in `size` grader processes. A grader grades on its main thread, where verifyit's deadline ends a slow parse or
+comparison as an infrastructure error. A grade waits for an idle grader, and the wait counts against the verifier
+deadline. When that deadline expires or the attempt is cancelled, the pool kills the grader and starts another, and the
+grade ends as a verifier deadline. The graders start from a fork server. Use the pool as a context manager, or call
+`start` and `close`, in the process that owns the engines. The RL task rollout worker starts
+`trajectory_runner.rollout_workers.grader_processes` graders at startup and closes them at shutdown; evaluation and
+taskforge build their engines without a pool.
 
 Group grading belongs to the caller.
 
