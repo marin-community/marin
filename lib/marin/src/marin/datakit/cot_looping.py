@@ -42,6 +42,7 @@ _RECHECK = re.compile(
 _WORDS = re.compile(r"[^\W\d_]+", re.UNICODE)
 _SENTENCE = re.compile(r"(?<![^\n.!?])[^\n.!?]{32,}[.!?]")
 _DELIMITER = re.compile(r"(?:[^\w\s]|_){64,}")
+_TAIL_BYTES = 6000
 LOOPING_PROSE_SIGNALS = frozenset({"recheck_density", "repeated_restart"})
 
 # Answer-restatement screen.
@@ -127,7 +128,7 @@ def final_assistant_turn(text: str) -> FinalTurn | str:
 
 
 def _periodic_suffix(data: bytes) -> bool:
-    tail = data[-6000:]
+    tail = data[-_TAIL_BYTES:]
     if len(tail) < 300 or len(zlib.compress(tail)) / len(tail) >= 0.28:
         return False
     # Tolerate a partial final period, as in generations cut off by a length limit.
@@ -148,7 +149,7 @@ def prose_signals(prose: str) -> dict[str, int]:
     data = prose.encode()
     if _periodic_suffix(data):
         signals["periodic_tail"] = 1
-    if len(data) >= 3000 and len(zlib.compress(data[-6000:])) / min(len(data), 6000) < 0.2:
+    if len(data) >= 3000 and len(zlib.compress(data[-_TAIL_BYTES:])) / min(len(data), _TAIL_BYTES) < 0.2:
         signals["compressed_tail"] = 1
     if any(len(set(m[0].strip())) <= 4 and len(m[0].strip()) >= 64 for m in _DELIMITER.finditer(prose)):
         signals["delimiter_run"] = 1
@@ -196,7 +197,7 @@ def answer_restatement(thought: str, visible: str) -> AnswerRestatement | None:
 
     Both texts lose all whitespace, ``$`` and LaTeX spacing commands before matching, and an occurrence must
     not touch a letter or digit. So "x = 42" and "$42$" count, but "is 42" does not, because it becomes
-    "is42". The audit measured precision with this matching, so it is kept as is.
+    "is42". The counts are therefore lower than a plain text search would give.
     """
     answer = last_boxed_answer(visible)
     if not answer:

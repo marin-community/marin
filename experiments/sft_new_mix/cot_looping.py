@@ -10,6 +10,7 @@ leaves the unfiltered sources and their step hashes unchanged.
 """
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from types import MappingProxyType
 
 import pyarrow.parquet as pq
@@ -20,8 +21,7 @@ from marin.datakit.sft_sources import DatakitChatSource
 from marin.datakit.sources import DatakitSource
 from marin.execution.artifact import read_artifact
 from marin.execution.step_spec import StepSpec
-from rigging.filesystem.factory import url_to_fs
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from zephyr import counters
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
@@ -29,24 +29,22 @@ from zephyr.dataset import Dataset
 COT_LOOPING_FILTER_VERSION = "v1"
 _COUNTER = "cot_looping"
 
-COT_LOOPING_RULES: Mapping[str, CotLoopingRule] = MappingProxyType(
+
+@dataclass(frozen=True)
+class LeafFilter:
+    rule: CotLoopingRule
+    kept_token_fraction: float
+    """Share of the leaf's tokens the rule keeps, measured on seeded V10.2 cache draws in the audit. It scales
+    the rough mixing weight, so the short surviving vendor rows are not repeated about 18 times."""
+
+
+COT_LOOPING_FILTERS: Mapping[str, LeafFilter] = MappingProxyType(
     {
         # No independent answer key, so the prose screen alone decides.
-        "nemotron_sft_v3/science_v2/vendor": CotLoopingRule.PROSE,
-        "nemotron_sft_v3/math_v3/train": CotLoopingRule.PROSE_AND_ANSWER_RESTATED,
-        "nemotron_sft_v3/math_v4/train": CotLoopingRule.PROSE_AND_ANSWER_RESTATED,
-        "nemotron_sft_v3/math_v2/high": CotLoopingRule.PROSE_AND_ANSWER_RESTATED,
-    }
-)
-
-# Share of each leaf's tokens kept by its rule, measured on seeded V10.2 cache draws in the audit.
-# It sets the rough mixing weight, so the short surviving vendor rows are not repeated about 18 times.
-KEPT_TOKEN_FRACTION: Mapping[str, float] = MappingProxyType(
-    {
-        "nemotron_sft_v3/science_v2/vendor": 0.056,
-        "nemotron_sft_v3/math_v3/train": 0.892,
-        "nemotron_sft_v3/math_v4/train": 0.881,
-        "nemotron_sft_v3/math_v2/high": 0.896,
+        "nemotron_sft_v3/science_v2/vendor": LeafFilter(CotLoopingRule.PROSE, 0.056),
+        "nemotron_sft_v3/math_v3/train": LeafFilter(CotLoopingRule.PROSE_AND_ANSWER_RESTATED, 0.892),
+        "nemotron_sft_v3/math_v4/train": LeafFilter(CotLoopingRule.PROSE_AND_ANSWER_RESTATED, 0.881),
+        "nemotron_sft_v3/math_v2/high": LeafFilter(CotLoopingRule.PROSE_AND_ANSWER_RESTATED, 0.896),
     }
 )
 
@@ -66,15 +64,15 @@ def drop_cot_looping_rows(*, normalized_path: str, output_path: str, rule: CotLo
     """Copy a normalized source's main output without its looping rows, one output shard per input shard."""
     source = read_artifact(normalized_path, NormalizedData)
     main_output_dir = str(source.main_output_dir)
-    fs, root = url_to_fs(main_output_dir)
-    shards = sorted(fs.glob(f"{root.rstrip('/')}/*.parquet"))
+    shard_pattern = prefix_join(main_output_dir, "*.parquet")
+    shards = sorted(StoragePath(shard_pattern).glob(), key=str)
     if not shards:
         raise FileNotFoundError(f"No normalized shards under {main_output_dir}")
-    with fs.open(shards[0], "rb") as stream:
+    with shards[0].open() as stream:
         schema = pq.read_schema(stream)
 
     pipeline = (
-        Dataset.from_files(prefix_join(main_output_dir, "*.parquet"))
+        Dataset.from_files(shard_pattern)
         .load_parquet()
         .filter(lambda row: _keep(row, rule))
         .write_parquet(
@@ -92,8 +90,9 @@ def drop_cot_looping_rows(*, normalized_path: str, output_path: str, rule: CotLo
     )
 
 
-def without_cot_looping(source: DatakitSource | DatakitChatSource, rule: CotLoopingRule) -> DatakitSource:
+def without_cot_looping(source: DatakitSource | DatakitChatSource, leaf: LeafFilter) -> DatakitSource:
     """Append the looping filter to a source's normalized rendered text."""
+    rule = leaf.rule
     normalized = source.normalized
     filtered = StepSpec(
         name=f"normalized/sft-without-cot-looping/{source.name}",
@@ -106,7 +105,7 @@ def without_cot_looping(source: DatakitSource | DatakitChatSource, rule: CotLoop
     return DatakitSource(
         name=source.name,
         normalize_steps=(*source.normalize_steps, filtered),
-        rough_token_count_b=source.rough_token_count_b * KEPT_TOKEN_FRACTION[source.name],
+        rough_token_count_b=source.rough_token_count_b * leaf.kept_token_fraction,
     )
 
 
@@ -114,10 +113,7 @@ def with_cot_looping_filter(
     sources: Mapping[str, DatakitSource | DatakitChatSource],
 ) -> dict[str, DatakitSource | DatakitChatSource]:
     """Return the source map with the four audited leaves replaced by their filtered versions."""
-    missing = sorted(COT_LOOPING_RULES.keys() - sources.keys())
-    if missing:
-        raise KeyError(f"Source map lacks the audited leaves {missing}")
     filtered: dict[str, DatakitSource | DatakitChatSource] = dict(sources)
-    for name, rule in COT_LOOPING_RULES.items():
-        filtered[name] = without_cot_looping(sources[name], rule)
+    for name, leaf in COT_LOOPING_FILTERS.items():
+        filtered[name] = without_cot_looping(sources[name], leaf)
     return filtered

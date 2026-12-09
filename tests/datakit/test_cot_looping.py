@@ -3,8 +3,8 @@
 
 import pytest
 from marin.datakit.cot_looping import (
-    AnswerRestatement,
     LOOPING_PROSE_SIGNALS,
+    AnswerRestatement,
     CotLoopingRule,
     answer_restatement,
     detect_cot_looping,
@@ -149,7 +149,10 @@ def test_answer_matching_ignores_spacing_and_fraction_style_and_respects_boundar
     ("text", "reason"),
     [
         ("<|start_header_id|>assistant<|end_header_id|><|start_think|>x<|end_think|>y<|eot_id|>", "missing_chat_turn"),
-        (_render("thinking", "reply") + "<|start_header_id|>user<|end_header_id|>more<|eot_id|>", "assistant_not_terminal"),
+        (
+            _render("thinking", "reply") + "<|start_header_id|>user<|end_header_id|>more<|eot_id|>",
+            "assistant_not_terminal",
+        ),
         (_render("thinking", "reply").replace("<|start_think|>", ""), "missing_open_thought"),
         (_render("   ", "reply"), "unclosed_or_empty_thought"),
         (_render("thinking", "   "), "incomplete_final_turn"),
@@ -167,7 +170,7 @@ def test_unscreenable_turns_are_skipped_not_flagged(text, reason):
 
 def test_final_turn_accepts_end_of_text_and_alternate_think_markers():
     rendered = _render("thinking", "reply", end="<|end_of_text|>")
-    assert final_assistant_turn(rendered) is not None
+    assert not isinstance(final_assistant_turn(rendered), str)
     alternate = rendered.replace("<|start_think|>", "<think>").replace("<|end_think|>", "</think>")
 
     turn = final_assistant_turn(alternate)

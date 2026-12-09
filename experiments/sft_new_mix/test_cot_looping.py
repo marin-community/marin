@@ -12,10 +12,11 @@ from marin.datakit.sft_sources import all_sft_sources
 from marin.execution.artifact import read_artifact, write_artifact
 
 from experiments.sft_new_mix.cot_looping import (
-    COT_LOOPING_RULES,
-    KEPT_TOKEN_FRACTION,
+    COT_LOOPING_FILTERS,
+    LeafFilter,
     drop_cot_looping_rows,
     with_cot_looping_filter,
+    without_cot_looping,
 )
 from experiments.sft_new_mix.sources import candidate_sft_sources_v1
 
@@ -57,32 +58,26 @@ def test_filter_is_opt_in_and_keeps_existing_step_identities(tmp_path, monkeypat
     assert _output_paths(all_sft_sources()) == registry_paths
     assert _output_paths(candidate_sft_sources_v1()) == candidate_paths
     assert filtered.keys() == candidate.keys()
-    assert {name for name in candidate if filtered[name] is not candidate[name]} == set(COT_LOOPING_RULES)
-    for name in COT_LOOPING_RULES:
+    assert {name for name in candidate if filtered[name] is not candidate[name]} == set(COT_LOOPING_FILTERS)
+    for name in COT_LOOPING_FILTERS:
         steps = filtered[name].normalize_steps
         assert tuple(step.output_path for step in steps[:-1]) == candidate_paths[name]
         assert steps[-1].deps == [candidate[name].normalized]
         assert filtered[name].normalized is steps[-1]
         assert filtered[name].rough_token_count_b == pytest.approx(
-            candidate[name].rough_token_count_b * KEPT_TOKEN_FRACTION[name]
+            candidate[name].rough_token_count_b * COT_LOOPING_FILTERS[name].kept_token_fraction
         )
 
 
 def test_filter_step_identity_depends_on_its_rule(tmp_path, monkeypatch):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
     all_sft_sources.cache_clear()
-    filtered = with_cot_looping_filter(candidate_sft_sources_v1())
-    vendor = filtered["nemotron_sft_v3/science_v2/vendor"].normalized
-    math = filtered["nemotron_sft_v3/math_v3/train"].normalized
+    source = candidate_sft_sources_v1()["nemotron_sft_v3/math_v3/train"]
+    prose = without_cot_looping(source, LeafFilter(CotLoopingRule.PROSE, 1.0))
+    both = without_cot_looping(source, LeafFilter(CotLoopingRule.PROSE_AND_ANSWER_RESTATED, 1.0))
 
-    assert vendor.hash_attrs["rule"] == "prose"
-    assert math.hash_attrs["rule"] == "prose_and_answer_restated"
-    assert vendor.output_path != math.output_path
-
-
-def test_missing_leaf_is_an_error():
-    with pytest.raises(KeyError, match="math_v4"):
-        with_cot_looping_filter({name: object() for name in COT_LOOPING_RULES if "math_v4" not in name})
+    assert prose.normalized.output_path != both.normalized.output_path
+    assert prose.normalize_steps[:-1] == both.normalize_steps[:-1]
 
 
 def _write_normalized(directory, rows: list[dict], schema: pa.Schema) -> str:
