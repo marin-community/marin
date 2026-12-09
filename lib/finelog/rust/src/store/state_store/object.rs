@@ -54,7 +54,7 @@ pub(crate) struct StateGcResult {
     pub removed: usize,
     /// Released keys that no longer need tracking: objects deleted by this
     /// collection, and version-0 archive keys, which the table never deletes.
-    pub settled_releases: Vec<String>,
+    pub pruned_releases: Vec<String>,
 }
 
 struct LoadedCatalogTree {
@@ -743,7 +743,7 @@ impl ObjectTableStateStore {
         let mut referenced = referenced_object_keys(&selected.catalog);
         // Retiring a version-0 import releases the flat archive keys its
         // published catalog listed. The table never deletes the archive, so an
-        // expired archive key settles without a deletion.
+        // expired archive key is pruned without a deletion.
         let mut expired_objects = Vec::new();
         let mut archive_releases = Vec::new();
         for object_id in selected
@@ -770,13 +770,13 @@ impl ObjectTableStateStore {
         if let Some(error) = released.error {
             tracing::warn!(table, %error, "released-object batch deletion was partial");
         }
-        let mut settled_releases = released
+        let mut pruned_releases = released
             .deleted
             .iter()
             .map(|id| id.as_str().to_string())
             .collect::<Vec<_>>();
-        settled_releases.extend(archive_releases);
-        let settled_release_set = settled_releases.iter().cloned().collect::<HashSet<_>>();
+        pruned_releases.extend(archive_releases);
+        let pruned_release_set = pruned_releases.iter().cloned().collect::<HashSet<_>>();
         for release in &selected.pending_releases {
             let Some(object_id) = release
                 .object
@@ -785,7 +785,7 @@ impl ObjectTableStateStore {
             else {
                 continue;
             };
-            if !settled_release_set.contains(object_id) {
+            if !pruned_release_set.contains(object_id) {
                 referenced.insert(object_id.to_string());
             }
         }
@@ -857,7 +857,7 @@ impl ObjectTableStateStore {
         }
         Ok(StateGcResult {
             removed,
-            settled_releases,
+            pruned_releases,
         })
     }
 
@@ -1854,7 +1854,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn garbage_collection_settles_a_released_archive_key_without_deleting_it() {
+    async fn garbage_collection_prunes_a_released_archive_key_without_deleting_it() {
         let remote_dir = crate::test_support::unique_dir("object_state_archive_release_gc");
         let remote = build_remote_object_store(remote_dir.to_str().unwrap())
             .unwrap()
@@ -1915,9 +1915,9 @@ mod tests {
             .await
             .unwrap();
 
-        let mut settled = collected.settled_releases;
-        settled.sort();
-        assert_eq!(settled, vec![table_key, archive_key.to_string()]);
+        let mut pruned = collected.pruned_releases;
+        pruned.sort();
+        assert_eq!(pruned, vec![table_key, archive_key.to_string()]);
         assert!(remote.read(&table_object).await.unwrap().is_none());
         assert!(archive_file.exists(), "collection deletes no archive file");
         std::fs::remove_dir_all(remote_dir).ok();

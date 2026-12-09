@@ -4107,7 +4107,9 @@ mod tests {
     /// Retirement is a catalog operation. It drops every pre-fence legacy row,
     /// the archive-only ones included, and deletes no file: the archived objects
     /// stay in the bucket where `finelog gcs-query` finds them by listing, just
-    /// as the uploaded copies of the retired local segments do.
+    /// as the uploaded copies of the retired local segments do. Retirement
+    /// releases the archive keys that the published catalog listed, and
+    /// collection prunes them without deleting the files.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retiring_a_version_zero_import_keeps_the_archive() {
         let table = archived_legacy_table("import_retires_archive", &["archived", "live"]).await;
@@ -4148,39 +4150,7 @@ mod tests {
         );
         assert_eq!(scan_table(store, "iris.worker").await, 1);
 
-        store.shutdown(Duration::from_secs(1)).await;
-        table.cleanup();
-    }
-
-    /// Retiring a version-0 import releases the legacy segment keys that the
-    /// published catalog listed. Those keys name flat archive files outside the
-    /// object-table layout, so collection must pass them without failing.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn collection_after_a_retired_import_keeps_the_archive() {
-        let table = archived_legacy_table("legacy_release_gc", &["archived", "live"]).await;
-        let store = &table.store;
-        store
-            .register_versioned_table("iris.worker", imported_spec())
-            .unwrap();
         store.publish_object_catalog("iris.worker").await.unwrap();
-        store
-            .maintain_namespace("iris.worker", false)
-            .await
-            .unwrap();
-        store
-            .catalog
-            .expire_migration_observation("iris.worker")
-            .unwrap();
-        store
-            .maintain_namespace("iris.worker", false)
-            .await
-            .unwrap();
-        store.publish_object_catalog("iris.worker").await.unwrap();
-        assert_eq!(
-            store.spec_lifecycle("iris.worker").unwrap().phase,
-            crate::proto::finelog::stats::MigrationPhase::MIGRATION_PHASE_RETIRED
-        );
-
         let state_store = ObjectTableStateStore::new(Arc::new(
             build_remote_object_store(table.remote_dir.to_str().unwrap())
                 .unwrap()
@@ -4193,10 +4163,8 @@ mod tests {
                 .iter()
                 .filter_map(|released| released.object.as_option()?.object_id.clone())
                 .any(|object_id| !crate::store::object_store::ObjectId::is_table_key(&object_id)),
-            "retirement released no legacy key; the test exercises nothing"
+            "retirement released no archive key"
         );
-        let archived_before = archived_objects(&table.remote_dir);
-
         store
             .tables
             .controller("iris.worker")
@@ -4216,6 +4184,7 @@ mod tests {
             archived_before,
             "collection deletes no archive object"
         );
+
         store.shutdown(Duration::from_secs(1)).await;
         table.cleanup();
     }
