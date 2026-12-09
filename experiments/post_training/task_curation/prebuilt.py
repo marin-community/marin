@@ -15,6 +15,7 @@ source's oversight level and evidence describe the qualification the publish rec
 
 import hashlib
 import json
+import logging
 import shutil
 import tempfile
 from collections.abc import Callable, Iterator
@@ -49,6 +50,8 @@ from experiments.post_training.task_curation.source import (
     RlDataSource,
     SourceReference,
 )
+
+logger = logging.getLogger(__name__)
 
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
@@ -154,17 +157,19 @@ class StorageCohort:
             download_verified(self.url, self.sha256, StoragePath(str(local)))
             yield local
         finally:
-            shutil.rmtree(local.parent, ignore_errors=True)
+            try:
+                shutil.rmtree(local.parent)
+            except OSError:
+                logger.warning("Could not remove the downloaded cohort at %s", local.parent, exc_info=True)
 
 
 @contextmanager
 def canonical_cohort(config: CohortSource, read_row: RowReader = read_canonical_row) -> Iterator[Path]:
     """Yield a downloaded published cohort after validating every row.
 
-    ``read_row`` decodes the publisher's row envelope. Rows carrying data this schema never
-    defined fail validation; only their sibling-publisher explicit nulls are dropped by the
-    schema upgrade. A cohort whose size differs from the recorded count fails here: admitting
-    it would put tasks into training the published cohort never held.
+    ``read_row`` decodes the publisher's envelope and validates its task spec, so rows carrying
+    data this schema never defined fail there. A cohort whose size differs from the recorded
+    count fails here: admitting it would put tasks into training the published cohort never held.
     """
     with config.local_copy() as local:
         seen = set()
@@ -226,27 +231,29 @@ def _table_rows(local: Path) -> list[dict]:
     return pq.read_table(local).to_pylist()
 
 
-def _publish_cohort(invocation: PrebuiltImport, local: Path) -> CampaignArtifact:
-    """Write the admitted tasks, their normalized views, and the manifest for one import."""
-    config = invocation.cohort
-    destination = StoragePath(invocation.output_path)
-    destination.mkdirs(exist_ok=True)
-    tasks_path = destination / TASKS_FILENAME
-    tasks_path.upload_from(str(local))
-    tasks = []
-    for task, original_path in invocation.read_rows(local):
-        tasks.append(normalization_columns(task.id, task.source, task, None, (), original_path))
+def _write_normalized_views(destination: StoragePath, tasks: list[dict]) -> None:
+    """Write the normalize and final views from the same admitted rows."""
     for view in ("normalize", "final"):
         folder = destination / view
         folder.mkdirs(exist_ok=True)
         with (folder / "part-00000.parquet").open("wb") as handle:
             pq.write_table(pa.Table.from_pylist(tasks, schema=NORMALIZED_SCHEMA), handle)
+
+
+def _write_manifest(
+    destination: StoragePath,
+    config: CohortSource,
+    row_count: int,
+    tasks_path: StoragePath,
+    mode: SourceProcessingMode,
+) -> None:
+    """Record the publish mode, source pin, row counts, and published digest."""
     manifest = {
-        "mode": invocation.mode.value,
+        "mode": mode.value,
         "intended_use": "train",
-        "input_rows": len(tasks),
-        "converted_rows": len(tasks),
-        "admitted_rows": len(tasks),
+        "input_rows": row_count,
+        "converted_rows": row_count,
+        "admitted_rows": row_count,
         "rejections": {},
         "status": "completed",
         "repo": config.repo,
@@ -255,11 +262,25 @@ def _publish_cohort(invocation: PrebuiltImport, local: Path) -> CampaignArtifact
         "tasks_sha256": file_sha256(tasks_path),
     }
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+def _publish_cohort(invocation: PrebuiltImport, local: Path) -> CampaignArtifact:
+    """Write the admitted tasks, their normalized views, and the manifest for one import."""
+    destination = StoragePath(invocation.output_path)
+    destination.mkdirs(exist_ok=True)
+    tasks_path = destination / TASKS_FILENAME
+    tasks_path.upload_from(str(local))
+    tasks = [
+        normalization_columns(task.id, task.source, task, None, (), original_path)
+        for task, original_path in invocation.read_rows(local)
+    ]
+    _write_normalized_views(destination, tasks)
+    _write_manifest(destination, invocation.cohort, len(tasks), tasks_path, invocation.mode)
     return CampaignArtifact(
         status="completed",
         result=PipelineResult(
             status=SourceStatus.COMPLETED,
-            outputs={"tasks": str(destination / TASKS_FILENAME)},
+            outputs={"tasks": str(tasks_path)},
             evidence={"manifest": str(destination / "manifest.json")},
             stages=("download", "validate"),
         ),

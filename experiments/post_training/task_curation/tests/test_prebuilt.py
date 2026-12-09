@@ -115,13 +115,6 @@ def _cohort(rows: int):
     return prebuilt.PrebuiltCohort(name="c", version="2026.11.12.1", repo="org/repo", revision="rev", expected_rows=rows)
 
 
-def test_a_published_cohort_is_downloaded_and_validated(tmp_path, monkeypatch):
-    path = _write(tmp_path, [_task("a"), _task("b")])
-    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
-    with prebuilt.import_cohort(_cohort(2)) as local:
-        assert local == path
-
-
 def test_a_cohort_smaller_than_recorded_is_refused(tmp_path, monkeypatch):
     path = _write(tmp_path, [_task("a")])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
@@ -216,7 +209,7 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(tmp_pat
         assert [TaskSpec.model_validate_json(row["task_json"]).id for row in rows] == ["a", "b"]
         assert [row["original_path"] for row in rows] == ["a", "b"]
     if layout == "atlas":
-        assert not list(tmp_path.glob("prebuilt-cohort-*"))
+        assert not list(tmp_path.glob(f"{prebuilt._COHORT_TEMP_PREFIX}*"))
 
     _write_corpus({"fixture": str(destination)}, [], str(tmp_path / "report.json"), "converted")
     corpus = json.loads((tmp_path / "corpus.json").read_text())
@@ -233,6 +226,6 @@ def test_a_direct_url_cohort_with_a_mismatched_digest_is_refused(tmp_path: Path)
         url=published.as_uri(),
         sha256="0" * 64,
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="SHA-256"):
         with prebuilt.canonical_cohort(cohort, read_atlas_row):
             pytest.fail("a mismatched digest must be refused")

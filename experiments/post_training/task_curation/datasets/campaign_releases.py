@@ -61,6 +61,8 @@ from experiments.post_training.task_curation.source import (
 
 TASK_TROVE_PUBLIC = "open-athena/task-trove"
 TASKTROVE_UPSTREAM_URL = f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}"
+TASK_TROVE_RELEASE_REVISION = "ec049a4fb541ffbe5bbccb803e826563f5718dbf"
+TASK_TROVE_RELEASE_URL = f"https://huggingface.co/datasets/{TASK_TROVE_PUBLIC}/tree/{TASK_TROVE_RELEASE_REVISION}"
 PUBLIC_STAGED_REVISION = "5d6a5c9cbbf1541ae7325cbdba290a102ab05ca0"
 CAMPAIGN_ISSUE = "https://github.com/marin-community/marin/issues/10305"
 MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1"
@@ -90,7 +92,7 @@ def read_atlas_row(row: dict) -> tuple[TaskSpec, str]:
     return TaskSpec.model_validate(envelope[_ATLAS_TASK_SPEC_KEY]), row["task_id"]
 
 
-atlas_canonical_cohort = canonical_prebuilt_pipeline(read_atlas_row)
+atlas_canonical_pipeline = canonical_prebuilt_pipeline(read_atlas_row)
 
 
 def _public_release(release: str, revision: str) -> SourceReference:
@@ -1282,7 +1284,7 @@ def sources() -> list[RlDataSource]:
             ),
         ),
         _cohort(
-            atlas_canonical_cohort,
+            atlas_canonical_pipeline,
             config=StorageCohort(
                 name=atlas_cohort,
                 version="2026.12.07.1",
@@ -1296,6 +1298,7 @@ def sources() -> list[RlDataSource]:
                 upstream_dataset="GAIR__OpenSWE__openswe_oss",
                 upstream_name="GAIR/OpenSWE__openswe_oss",
                 subset=None,
+                upstream_url=TASK_TROVE_RELEASE_URL,
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.TASKTROVE,
                 family="swe",
@@ -1316,14 +1319,13 @@ def sources() -> list[RlDataSource]:
                         / f"{atlas_qc_sample}.parquet"
                     ),
                 ),
-                daytona_snapshot_count=36884,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned release payloads; task.toml environment config"
-                ),
                 notes=(
                     "Repaired via Atlas v2 qc-drop across 3 passes: 44 defective tasks dropped from the "
                     "36,759-task deduped pool, leaving 36,715 tasks. Post-drop 100-task Sample QC improved "
-                    "monotonically from 0.280 (Some issues) -> 0.200 -> 0.140 -> 0.100 -> 0.060 (Good, 0 bad)."
+                    "monotonically from 0.280 (Some issues) -> 0.200 -> 0.140 -> 0.100 -> 0.060 (Good, 0 bad). "
+                    "Native runtime controls cover one selected OSS task; a separate OTHER-configuration "
+                    "control reproduced a native grading false positive in the shared harness, which is "
+                    "cross-configuration evidence rather than an executed OSS bypass or a prevalence estimate."
                 ),
             ),
         ),
