@@ -11,7 +11,7 @@ training sequence.
 
 Row layout (the Llama-3 chat layout of the 09.18 SFT tokenizer):
 
-- a row ends ``<|eot_id|>``, ``Ġ``, ``<|end_of_text|>``, as the 10/05 SFT stores do;
+- a row ends ``<|eot_id|>``, ``Ġ``, ``<|end_of_text|>``;
 - ``loss_weights[i]`` weights the prediction of token ``i + 1``. Weight 1 runs from the last generation-prompt
   token through the ``Ġ`` that predicts ``<|end_of_text|>``; everything else is 0;
 - sequences are padded with ``<|end_of_text|>`` at weight 0. The model starts a new segment after every
@@ -25,6 +25,8 @@ from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Protocol
 
 import numpy as np
+from levanter.data.text.datasets import DatasetComponent
+from levanter.data.text.formats import PrebuiltLmDatasetFormat
 from levanter.store.cache import write_levanter_cache
 from pydantic import BaseModel
 
@@ -32,14 +34,15 @@ from marin.datakit.source_key import DatakitArtifactPath
 
 logger = logging.getLogger(__name__)
 
+LOSS_MODE = "final_assistant_only"
 EOT_TOKEN = "<|eot_id|>"
 EOS_TOKEN = "<|end_of_text|>"
-# The byte-level space token the 10/05 stores put between the final <|eot_id|> and <|end_of_text|>.
+# The byte-level space token between a row's final <|eot_id|> and its <|end_of_text|>.
 SPACE_TOKEN = "Ġ"
 
 
 class ChatTokenizer(Protocol):
-    def apply_chat_template(self, conversation: list[dict], **kwargs: Any) -> Any: ...
+    def apply_chat_template(self, conversation: list[dict], **kwargs: Any) -> list[int]: ...
 
     def convert_tokens_to_ids(self, tokens: str) -> int: ...
 
@@ -55,13 +58,11 @@ def render_final_turn(row: dict, tokenizer: ChatTokenizer) -> RenderedDocument:
     """Render ``row`` with loss weight only on its final assistant message.
 
     ``row`` holds ``id``, ``messages``, ``supervised_message_index`` (the last message) and optional
-    ``chat_template_kwargs``. The final message must carry native ``reasoning_content``.
+    ``chat_template_kwargs``.
     """
     messages = row["messages"]
     if row["supervised_message_index"] != len(messages) - 1 or messages[-1]["role"] != "assistant":
         raise ValueError(f"{row['id']}: only the final assistant message may be supervised")
-    if not messages[-1].get("reasoning_content") or "<think>" in messages[-1]["content"]:
-        raise ValueError(f"{row['id']}: the final reply needs reasoning_content and no think tags")
     options = dict(tokenize=True, return_dict=False, **(row.get("chat_template_kwargs") or {}))
     prefix = list(tokenizer.apply_chat_template(messages[:-1], add_generation_prompt=True, **options))
     full = list(tokenizer.apply_chat_template(messages, add_generation_prompt=False, **options))
@@ -129,11 +130,7 @@ def check_packed_sequence(input_ids: np.ndarray, loss_weights: np.ndarray, *, eo
 
 
 class FinalTurnCacheData(BaseModel):
-    """A pre-packed final-turn SFT cache: one Levanter row per training sequence.
-
-    The first four fields match the hero SFT store record (``cache_path``, ``tokenizer``, ``max_length``,
-    ``packed_sequences``).
-    """
+    """A pre-packed final-turn SFT cache: one Levanter row per training sequence."""
 
     cache_path: DatakitArtifactPath
     tokenizer: str
@@ -144,6 +141,15 @@ class FinalTurnCacheData(BaseModel):
     supervised_tokens: int
     max_docs_per_sequence: int
     eos_id: int
+
+    def as_component(self) -> DatasetComponent:
+        """A Levanter mixture component that reads each cache row as one training sequence."""
+        return DatasetComponent(
+            cache_dir=self.cache_path,
+            format=PrebuiltLmDatasetFormat(input_ids_key="input_ids", loss_weights_key="loss_weights"),
+            pack=None,
+            flat_cache=True,
+        )
 
 
 def build_final_turn_cache(
@@ -168,7 +174,7 @@ def build_final_turn_cache(
         for members in bins:
             yield packed_sequence([documents[k] for k in members], seq_len=seq_len, eos_id=eos_id)
 
-    metadata = {"loss": "final_assistant_only", "seq_len": seq_len, "max_docs": max_docs, "eos_id": eos_id}
+    metadata = {"loss": LOSS_MODE, "seq_len": seq_len, "max_docs": max_docs, "eos_id": eos_id}
     written = write_levanter_cache(sequences(), cache_path, metadata=metadata, batch_size=8, max_pending_batches=2)
     if written["count"] != len(bins):
         raise RuntimeError(f"wrote {written['count']} sequences, expected {len(bins)}")
