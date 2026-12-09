@@ -1,3 +1,13 @@
 {
+  "build": {
+    "held_out": {},
+    "rows": {
+      "full_validation": 1500,
+      "validation": 100
+    },
+    "skip_lists": [],
+    "sources": {}
+  },
+  "definition_sha256": "80286b11be50a7d3c992e325cd285c3ff6b9d7b6f08ab895187d4b106287cef9",
   "version": "2026.11.25.1"
 }

@@ -133,7 +133,11 @@ stratified by BFCL tag, SWE repository, and TBLite category. The selection salt
 is `rl-harbor-subcategories-20261117-v1`.
 
 For a training set, use FULL admitted sources and match the Snowball
-development panel in `heldout`. Optional `source_limits` must cover the
+development panel in `heldout`. The
+[Snowball 100K definition](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k.json)
+pins the development panel. The
+[Snowball 100K agentic definition](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k-agentic.json)
+has a checked-in lock and pins EvalLite. Optional `source_limits` must cover the
 selection's sources and sum to the family quotas. The launcher checks the
 candidate's development panel and the preset's full EvalLite exclusion.
 

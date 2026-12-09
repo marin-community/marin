@@ -138,7 +138,7 @@ def test_launch_refuses_explicit_task_set_version_without_a_lock(selection):
     ]
     result = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
     assert result.exit_code == 4
-    assert "unlocked.lock.json" in result.output
+    assert "unlocked has no lock in experiments/post_training/task_sets" in result.output
 
     missing = [*args[:-2], "unlocked", "--plan"]
     refusal = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(missing)), missing)

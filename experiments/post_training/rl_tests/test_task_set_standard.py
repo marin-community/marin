@@ -23,9 +23,10 @@ REPO = POST_TRAINING.parents[1]
 LEGACY_RECIPES = POST_TRAINING / "task_curation/recipes"
 LEGACY_FILENAMES = {"snowball-100k.json", "snowball-100k-agentic.json", "eval-lite.json"}
 VERSION_ONLY_LOCKS = {
-    "snowball-100k": "Stored recipe needs to be compared with the checked-in recipe.",
-    "eval-lite": "Stored panel recipe needs to be compared with the checked-in recipe.",
-    "v2-mix-026": "Not verified to be a stored selection.",
+    "v2-mix-026": "Absent from rl-data/task-selection on 2026-12-09. The loop-judge defaults fail on main too.",
+}
+UNPINNED_HELD_OUT = {
+    "snowball-100k": "The adopted build records no EvalLite exclusion. The sets were disjoint on 2026-12-09.",
 }
 BUILDER_MODULES = {
     POST_TRAINING / "rl_compose.py",
@@ -118,8 +119,6 @@ def test_rl_task_set_definitions_match_locks_and_default_development_panel():
     }
     assert version_only == VERSION_ONLY_LOCKS.keys()
     default_definition = TASK_SETS_DIRECTORY / "snowball-100k.json"
-    if not default_definition.exists():
-        default_definition = LEGACY_RECIPES / "snowball-100k.json"
     heldout = json.loads(default_definition.read_text())["heldout"]
     for path in TASK_SETS_DIRECTORY.glob("*.json"):
         if path.name.endswith(".lock.json"):
@@ -156,11 +155,14 @@ def test_preset_launch_values_follow_the_lock_checkout(tmp_path, monkeypatch):
                     if training.build is not None:
                         held_out_name = preset.held_out_tasks.partition("@")[0]
                         evaluation = read_lock(held_out_name, directory=original_directory)
-                        assert training.build.held_out.get(held_out_name) == evaluation.version, (
-                            preset.name,
-                            name,
-                            held_out_name,
-                        )
+                        if training.build.held_out:
+                            assert training.build.held_out.get(held_out_name) == evaluation.version, (
+                                preset.name,
+                                name,
+                                held_out_name,
+                            )
+                        else:
+                            assert name in UNPINNED_HELD_OUT, (preset.name, name, held_out_name)
                 for cohort in preset.checkpoint_evaluation:
                     definition, lock = task_sets.read_cohort(cohort.name)
                     assert definition.packages == cohort.packages
