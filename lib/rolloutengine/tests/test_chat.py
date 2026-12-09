@@ -10,15 +10,19 @@ import httpx
 import openai
 import pytest
 from shellbox.context import ShellboxContext
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
+    AnswerType,
     ConversationInput,
     EnvironmentRequirements,
     FunctionDefinition,
     NoGrader,
     ProviderRequirement,
+    StatedFormat,
     TextMessage,
 )
+from verifyit.spec import ExactSpec
 
 from rolloutengine.chat import ChatModel
 from rolloutengine.engine import RolloutEngine
@@ -313,6 +317,39 @@ async def test_exact_chat_preserves_source_conversation_without_appending_submis
     assert server.requests[0]["messages"] == [
         {"role": "system", "content": "Preserve this system instruction."},
         {"role": "user", "content": "  What is six plus six?\nAnswer:"},
+    ]
+    assert result.grade.status is Outcome.GRADED
+    assert result.grade.reward == 1
+
+
+async def test_a_stated_format_task_sends_only_the_source_turn():
+    """Tasks whose rows state their own answer format keep that text as the whole prompt."""
+    server = ChatServer([completion({"content": "Answer is [C]"})])
+    task = arithmetic_task(
+        context=ConversationInput(
+            events=(
+                TextMessage(
+                    role="user",
+                    content="Select the best choice.\n\nA. 11\nB. 12\n\nThe last line should read: Answer is [C].",
+                ),
+            )
+        ),
+        answer_type=AnswerType.TEXT,
+        answer_format=StatedFormat(),
+        grader=verifyit_package(ExactSpec(expected=("Answer is [C]",))).grader,
+    )
+    model = server.model()
+    try:
+        result = await RolloutEngine({}, {"agent": ShellHarness(command_timeout=None)}).run_task(
+            rollout_spec(task, harness="agent", trace=TraceMode.MESSAGES, max_total_tokens=100), model
+        )
+    finally:
+        await model.client.close()
+    assert server.requests[0]["messages"] == [
+        {
+            "role": "user",
+            "content": "Select the best choice.\n\nA. 11\nB. 12\n\nThe last line should read: Answer is [C].",
+        }
     ]
     assert result.grade.status is Outcome.GRADED
     assert result.grade.reward == 1

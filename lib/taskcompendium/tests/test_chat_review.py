@@ -185,7 +185,9 @@ def test_direct_provider_failures_have_finite_neutral_retries(tmp_path, recover)
             return super().complete(body)
 
     chat = TransientChat()
-    reviewer = ChatReviewer(chat, "fixture", "deployment", query_cache_root=str(tmp_path / "cache"))
+    reviewer = ChatReviewer(
+        chat, "fixture", "deployment", retry_backoff_seconds=0.0, query_cache_root=str(tmp_path / "cache")
+    )
     result = reviewer.review([task], rubric)
     record = result.reviews[0]
     assert chat.attempts == 3

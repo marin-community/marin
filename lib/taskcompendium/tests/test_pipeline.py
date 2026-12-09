@@ -368,6 +368,7 @@ def test_pipeline_accounts_for_rejects_duplicates_and_conflicting_keys(tmp_path,
     assert "Equation" not in service.batches["batch-0"][0]["body"]["messages"][1]["content"]
     controls = audit[0]["checks"]
     assert [(check["check"], check["status"]) for check in controls] == [
+        ("answer_contract", "pass"),
         ("empty", "pass"),
         ("reference", "pass"),
         ("perturbed", "pass"),
@@ -633,6 +634,7 @@ def test_exact_controls_accept_the_complete_reference_without_changing_list_scor
         assert result.reward == expected_reward
     original = task.model_dump(mode="json")
     assert [(check.check, check.status) for check in verify_task(task)] == [
+        ("answer_contract", CheckStatus.PASS),
         ("empty", CheckStatus.PASS),
         ("reference", CheckStatus.PASS),
         ("perturbed", CheckStatus.PASS),
@@ -812,7 +814,14 @@ def test_review_retry_submits_only_failed_parts_with_bounded_attempts(
         task = svamp_row_task(RawRow(str(index), source, {**apple_row, "Body": f"Person {index} has 2 apples."}))
         assert isinstance(task, TaskSpec)
         tasks.append(task)
-    reviewer = BatchReviewer(service, "model", "deployment", max_attempts=3, query_cache_root=str(tmp_path / "cache"))
+    reviewer = BatchReviewer(
+        service,
+        "model",
+        "deployment",
+        max_attempts=3,
+        retry_backoff_seconds=0.0,
+        query_cache_root=str(tmp_path / "cache"),
+    )
     records = reviewer.review(tasks, SVAMP_RUBRIC).reviews
     assert all(record.status == ReviewStatus.REVIEWED for record in records)
     expected = {

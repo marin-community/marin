@@ -25,6 +25,7 @@ from taskcompendium.models import (
     SUBSET_LABEL,
     AnswerType,
     AssistantToolCalls,
+    BaseAnswerFormat,
     ConversationEvent,
     ConversationInput,
     ConversationToolCall,
@@ -217,12 +218,17 @@ def blend_task(
     answer_type: AnswerType = AnswerType.TEXT,
     changes: tuple[NormalizationChange, ...] = (),
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
+    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask:
     """A conversation task that ``package`` grades in its own machine.
 
     The request's tools stay advertised as final actions; the agent never executes them.
-    ``changes`` are edits made to the row before decoding.
+    ``changes`` are edits made to the row before decoding. ``answer_format`` replaces the
+    default plain-text format for text answers; a native-action task always declares
+    ``FinalAction`` so its reply stays the action itself.
     """
+    if answer_type == AnswerType.NATIVE_ACTION:
+        answer_format = FinalAction()
     return NormalizedTask(
         TaskSpec(
             id=row.id,
@@ -231,7 +237,7 @@ def blend_task(
             environment_requirements=EnvironmentRequirements(),
             final_tools=request.tools,
             answer_type=answer_type,
-            answer_format=FinalAction() if answer_type == AnswerType.NATIVE_ACTION else PlainText(),
+            answer_format=answer_format if answer_format is not None else PlainText(),
             grader=package.grader,
             reasoning_markup=reasoning_markup,
             resources=ResourceGroups(verifier=package.resources),
@@ -250,12 +256,15 @@ def contract_task(
     request: BlendRequest,
     spec: Spec,
     environment: EnvironmentRequirements | None,
+    *,
+    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask | ImportRejection:
     """A blend task whose request's grading contract is staged as its verifyit ``tests/`` input.
 
     The spec's ``contract`` default names :data:`CONTRACT_FILENAME`; converters that stage
     additional files or edit the row before decoding call ``text_request`` and
-    ``blend_task`` themselves.
+    ``blend_task`` themselves. ``answer_format`` replaces the default plain-text format for
+    rows whose own text states their answer contract.
     """
     if isinstance(request, ImportRejection):
         return request
@@ -264,4 +273,4 @@ def contract_task(
         (inline_resource(CONTRACT_FILENAME, json.dumps(request.contract, allow_nan=False, sort_keys=True).encode()),),
         placement=None if environment is None else GraderMachine(environment=environment),
     )
-    return blend_task(row, request, package)
+    return blend_task(row, request, package, answer_format=answer_format)

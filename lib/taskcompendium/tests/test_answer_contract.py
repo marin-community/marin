@@ -1,0 +1,118 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The answer-contract check fails a task whose declared format contradicts its own text."""
+
+import pytest
+from verifyit.spec import ExactSpec
+
+from taskcompendium.grader import verifyit_package
+from taskcompendium.models import (
+    AnswerType,
+    Boxed,
+    ConversationInput,
+    EnvironmentRequirements,
+    FinalAction,
+    JsonAnswer,
+    PlainText,
+    Source,
+    StatedFormat,
+    TaskSpec,
+    TextMessage,
+)
+from taskcompendium.pipeline.answer_contract import answer_contract_check, demanded_formats
+from taskcompendium.pipeline.models import CheckStatus
+from taskcompendium.pipeline.verification import verify_task
+from taskcompendium.submission import submission_instruction
+
+ROW = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
+
+
+def task_with(prompt: str, answer_format=PlainText()) -> TaskSpec:
+    return TaskSpec(
+        id="format-probe",
+        context=ConversationInput(events=(TextMessage(role="user", content=prompt),)),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=answer_format,
+        grader=verifyit_package(ExactSpec(expected=("answer",))).grader,
+        source=ROW,
+    )
+
+
+@pytest.mark.parametrize(
+    ("prompt", "demands"),
+    [
+        ("Solve the problem step by step. Put your answer inside \\boxed{}.", ("boxed",)),
+        ("Remember to put your answer inside \\boxed{}.", ("boxed",)),
+        ('Answer the question. Your output must be a valid JSON object with a "result" key.', ("json",)),
+        ("Select the best choice. The last line should read: Answer is [C].", ("letter_marker",)),
+        ("Write the program. Wrap code in: ```python ...```", ("fenced_code",)),
+        ("List every prime under twenty as a comma-separated list.", ("list",)),
+        ("Answer the following question about European history.", ()),
+        ("The answer is a positive integer.", ()),
+        ("Answer: yes", ()),
+        ("So the answer is False.", ()),
+        ("The answer is True.", ()),
+        ("Choose one. Answer: C", ("letter_marker",)),
+        ("of the form Answer: $Answer ... where $Answer is the answer", ()),
+        ("The answer is an integer between 6 and 9.", ()),
+    ],
+)
+def test_demanded_formats_name_the_families_the_prompt_states(prompt, demands):
+    assert demanded_formats(task_with(prompt)) == demands
+
+
+def test_plain_text_fails_when_the_text_demands_a_boxed_answer():
+    """The appended plain-text instruction contradicts the source demand."""
+    result = answer_contract_check(task_with("Put your answer inside \\boxed{}."))
+    assert result.status is CheckStatus.FAIL
+    assert result.check == "answer_contract"
+    assert "boxed" in result.detail
+
+
+@pytest.mark.parametrize(
+    ("prompt", "answer_format", "status"),
+    [
+        ("Put your answer inside \\boxed{}.", StatedFormat(), CheckStatus.PASS),
+        ("Put your answer inside \\boxed{}.", Boxed(), CheckStatus.PASS),
+        ("Answer as a JSON object.", JsonAnswer(), CheckStatus.PASS),
+        ("Answer as a JSON object.", PlainText(), CheckStatus.FAIL),
+        ("What is the capital of France?", PlainText(), CheckStatus.PASS),
+    ],
+)
+def test_the_declared_format_must_agree_with_the_stated_demand(prompt, answer_format, status):
+    assert answer_contract_check(task_with(prompt, answer_format)).status is status
+
+
+def test_a_converter_written_plain_text_instruction_owns_the_contract():
+    """A ``PlainText`` that carries an instruction agrees with the source text by construction.
+
+    The Reasoning Gym converters write their own instruction (``reasoning_gym_answer_format``),
+    so a puzzle demanding a comma-separated list passes: the converter's instruction asks for
+    that list, and the runtime appends nothing generic beside it. The instruction is built
+    inline because a library test cannot import from ``experiments``.
+    """
+    prompt = "Sort the following words alphabetically: Zebra, Apple, Mango.\n" "Return them as a comma-separated list."
+    converter_written = PlainText(
+        instruction="Reply with only the sorted words as a comma-separated list. "
+        "Omit explanations, answer labels, and Markdown fences."
+    )
+    assert answer_contract_check(task_with(prompt, converter_written)).status is CheckStatus.PASS
+    assert answer_contract_check(task_with(prompt, PlainText())).status is CheckStatus.FAIL
+
+
+def test_verify_task_reports_a_failed_contract_alongside_the_grader_controls():
+    task = task_with("Put your answer inside \\boxed{}.", PlainText())
+    checks = {check.check: check.status for check in verify_task(task)}
+    assert checks["answer_contract"] is CheckStatus.FAIL
+    assert checks["empty"] is CheckStatus.PASS
+    assert checks["reference"] is CheckStatus.PASS
+    assert checks["perturbed"] is CheckStatus.PASS
+
+
+def test_an_ejection_wrapped_stated_format_passes_without_an_appended_instruction():
+    """The runtime presents the wrapped format, so the check reads that format too."""
+    task = task_with("Put your answer inside \\boxed{}.", FinalAction(normal_submission=StatedFormat()))
+    assert answer_contract_check(task).status is CheckStatus.PASS
+    assert submission_instruction(task.answer_format) == ""
