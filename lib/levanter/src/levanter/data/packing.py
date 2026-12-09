@@ -303,6 +303,8 @@ def pack_documents(
             continue
         start = i
         total_segments = 0
+        # Per-leaf token count of the documents already in this pack.
+        pack_tokens = [0] * len(lengths_leaves)
         # Accumulate documents while for each leaf the token span remains within the allowed max.
         while i < n_docs:
             if drop_mask is not None and not drop_mask[i]:
@@ -313,9 +315,13 @@ def pack_documents(
             # For each leaf, check if adding document i would keep the token count within allowed capacity.
             valid = True
             end_pack_after_this = False
-            for lens, allowed, leaf_name in zip(lengths_leaves, max_length_leaves, leaf_names, strict=True):
+            next_pack_tokens = []
+            for leaf_tokens, lens, allowed, leaf_name in zip(
+                pack_tokens, lengths_leaves, max_length_leaves, leaf_names, strict=True
+            ):
                 # Compute token count from document start to document i+1.
-                token_sum = sum(lens[start : i + 1])
+                token_sum = leaf_tokens + lens[i]
+                next_pack_tokens.append(token_sum)
                 if token_sum > allowed:
                     if i == start:
                         if slice_strategy == "raise":
@@ -334,6 +340,7 @@ def pack_documents(
                     break
             if not valid:
                 break
+            pack_tokens = next_pack_tokens
             total_segments += 1
             i += 1
             if end_pack_after_this:

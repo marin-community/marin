@@ -22,17 +22,18 @@ import pyarrow.parquet as pq
 import tomlkit
 from finestore.schema import arrow_schema
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import CommandSemantics
+from shellbox.requirements import DOCKER_IMAGE_PATTERN
 from taskcompendium.convert.script_grader import GRADE_ARGV
 from taskcompendium.models import (
-    DOCKER_IMAGE_PATTERN,
     AgentMachine,
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
     FileReward,
     FinalMathAnswer,
     GraderMachine,
     MissingArtifactPolicy,
+    PlainText,
     ScriptGrader,
     StdoutReward,
     TaskSpec,
@@ -428,6 +429,8 @@ def harbor_payload(
         )
         if isinstance(task.answer_format, FinalMathAnswer):
             prompt += f" {submission_instruction(task.answer_format)}"
+    if isinstance(task.answer_format, PlainText) and task.answer_format.instruction is not None:
+        prompt += f"\n\n{submission_instruction(task.answer_format)}"
     if leak := _reference_leak(prompt, verifier.spec):
         raise UnsupportedHarborTask(f"gold_leak: {leak}")
     files["instruction.md"] = prompt.encode()

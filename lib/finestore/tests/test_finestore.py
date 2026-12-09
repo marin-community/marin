@@ -11,6 +11,7 @@ import itertools
 import json
 import random
 import threading
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
@@ -713,6 +714,38 @@ def test_large_blob_uses_bounded_parts_without_migrating_inline_blobs(tmp_path):
 
     manifest = json.loads(StoragePath(token.manifest_path).read_text())
     assert manifest["required_features"] == [CHUNKED_BLOBS_FEATURE]
+
+
+def _commit_object(store: DataStore, name: str, data: bytes) -> None:
+    with store.unbounded_transaction() as transaction:
+        transaction.write_object(name, data)
+
+
+def test_written_objects_are_released_once_committed(tmp_path):
+    root = str(tmp_path / "run")
+    size = 1024 * 1024
+    count = 8
+    with DataStore.open(root, flush_interval=3600) as store:
+        # The first writes register the blob tables, which stay for the life of the store.
+        _commit_object(store, "warm-up", b"w" * size)
+        store.write_object("warm-up-buffered", b"w" * size)
+        store.flush()
+        gc.collect()
+        tracemalloc.start()
+        try:
+            for index in range(count):
+                _commit_object(store, f"committed-{index}", bytes([index]) * size)
+                store.write_object(f"buffered-{index}", bytes([index]) * size)
+                store.flush()
+            gc.collect()
+            retained, _ = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+    assert retained < size
+    view = ReadView(root)
+    assert view.read_blob(f"committed-{count - 1}") == bytes([count - 1]) * size
+    assert view.read_blob(f"buffered-{count - 1}") == bytes([count - 1]) * size
 
 
 def test_blob_inline_boundary_and_batch_parts_survive_rewrites(monkeypatch, archive_root):

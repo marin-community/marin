@@ -27,7 +27,8 @@ from marin.execution.step_spec import StepSpec
 from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
-from experiments.datakit.decontam.prepare_eval_corpus import AA_EVALS
+from experiments.datakit.decontam.prepare_eval_corpus import AA_BENCHMARK_NAMES, AA_EVALS, EVAL_CORPUS_VERSION
+from experiments.datakit.decontam.required_binding import required_eval_binding
 from experiments.datakit.decontam.viewer.export_run import (
     _overlapping_ngrams,
     _window,
@@ -35,12 +36,9 @@ from experiments.datakit.decontam.viewer.export_run import (
 )
 from experiments.datakit.decontam.viewer.report import render_run
 from experiments.datakit.reference_pipeline import (
-    AA_BENCHMARK_NAMES,
-    EVAL_CORPUS_VERSION,
     MIN_MATCHED_FEATURES,
     NGRAM_LENGTH,
     decontamination_steps,
-    eval_corpus_root,
     select_sources,
 )
 
@@ -180,7 +178,7 @@ def main() -> None:
     if args.samples_per_source <= 0:
         parser.error("--samples-per-source must be positive")
 
-    eval_root = eval_corpus_root()
+    eval_root = required_eval_binding().root
     sources = select_sources(None)
     all_marks = decontamination_steps(sources).marks
     complete = _wait_for_marks(all_marks, args.minimum_sources, args.timeout)

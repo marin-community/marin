@@ -23,6 +23,8 @@ from verifyit.json_objects import unique_object
 DEFAULT_REWARD_KEY = "reward"
 DEFAULT_OUTPUT = "/app/answer.txt"
 DEFAULT_WORKSPACE = "/app"
+CONTRACT_FILENAME = "contract.json"
+"""The name a staged grading contract takes below ``tests/`` in the default specs."""
 
 
 class Mode(StrEnum):
@@ -46,6 +48,8 @@ class Mode(StrEnum):
     GOTEST = "gotest"
     JUDGE = "judge"
     SCRIPT = "script"
+    CASCADE = "cascade"
+    LITMUS = "litmus"
 
 
 class MathType(StrEnum):
@@ -450,6 +454,32 @@ class ScriptSpec:
     verdict_file: str | None = None
 
 
+@dataclass(frozen=True)
+class CascadeSpec:
+    """A NeMo Cascade-2 terminal-answer contract graded by its source scorer.
+
+    ``contract`` is the row's grading fields as JSON below ``tests/``; the scorer modules
+    live in ``verifyit.modes.cascade_scorers`` and run without their HTTP server.
+    """
+
+    contract: str = CONTRACT_FILENAME
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
+@dataclass(frozen=True)
+class LitmusSpec:
+    """A Nemotron litmus-bench answer contract graded by its source scorer.
+
+    ``contract`` is the row's extraction and reward fields as JSON below ``tests/``; the scorer
+    module is ``verifyit.modes.litmus_score``.
+    """
+
+    contract: str = CONTRACT_FILENAME
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
 Spec = (
     UnsolvableSpec
     | StructuredExactSpec
@@ -471,6 +501,8 @@ Spec = (
     | GotestSpec
     | JudgeSpec
     | ScriptSpec
+    | CascadeSpec
+    | LitmusSpec
 )
 
 
@@ -544,6 +576,8 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.GOTEST: ModeDescriptor(GotestSpec, "grade_gotest"),
     Mode.JUDGE: ModeDescriptor(JudgeSpec, "grade_judge"),
     Mode.SCRIPT: ModeDescriptor(ScriptSpec, "grade_script"),
+    Mode.CASCADE: ModeDescriptor(CascadeSpec, "grade_cascade"),
+    Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
 }
 MODES: dict[type[Spec], Mode] = {descriptor.spec_type: mode for mode, descriptor in MODE_DESCRIPTORS.items()}
 

@@ -211,8 +211,8 @@ def require_submission_compatibility(task: TaskSpec) -> None:
 def submission_instruction(answer_format: BaseAnswerFormat) -> str:
     """Return the instruction added after a conversation prefix."""
     match visible_format(answer_format):
-        case PlainText():
-            return "Give your answer as plain text."
+        case PlainText(instruction=instruction):
+            return instruction or "Give your answer as plain text."
         case FinalMathAnswer():
             return r"Put a single final answer in \boxed{} on the last line. Use LaTeX for fractions and radicals."
         case Boxed():

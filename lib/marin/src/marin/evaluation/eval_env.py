@@ -31,7 +31,6 @@ EVAL_ENV_KEYS: tuple[str, ...] = (
     "OPENAI_API_KEY",
     "E2B_API_KEY",
     "MODAL_API_KEY",
-    "TPU_CI",
     "MARIN_PREFIX",
     "MARIN_TEMP_PREFIX",
     # Evalchemy FinanceBench grades with an external judge endpoint (marin-community/marin#9070).

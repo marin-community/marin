@@ -35,7 +35,7 @@ from rigging.filesystem.cluster_config import get_bucket_location
 from rigging.filesystem.cross_region import MARIN_CROSS_REGION_OVERRIDE_ENV, cached_marin_region, is_cross_region_url
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
-from ducky.catalog import DATAKIT_SCHEMA, FINELOG_SCHEMA, View, build_catalog
+from ducky.catalog import build_catalog
 from ducky.config import DuckyConfig
 
 logger = logging.getLogger(__name__)
@@ -308,22 +308,22 @@ class QueryRunner:
         return frozenset(self._created_view_names)
 
     def _create_catalog_views(self) -> None:
-        """Create the pre-baked catalog views (finelog.*, datakit.*) on the shared connection.
+        """Create the pre-baked catalog views (datakit.*) on the shared connection.
 
         DuckDB binds a view's schema at CREATE time, so each view reads its dataset's footer
         now — this both validates the view and warms the parquet-metadata cache. A view over
         an absent/unreachable dataset fails to create; that's best-effort, so we log and move
-        on rather than fail startup. Views over a root whose backend has no credentials are
-        skipped up front (a creds-free smoke deploy would otherwise attempt doomed reads).
+        on rather than fail startup. A root whose backend has no credentials is skipped up front
+        (a creds-free smoke deploy would otherwise attempt doomed reads).
 
-        Configured roots are readable regardless of ``allowed_buckets`` — they're part of
+        The configured root is readable regardless of ``allowed_buckets`` — it's part of
         ``effective_allowed_buckets`` — so a pre-baked view and a literal ``read_parquet`` of
         the same prefix behave identically; there's no view/allowlist inconsistency to guard.
         """
+        root = self._config.datakit_root
+        if not root or not self._backend_ready(root):
+            return
         for view in build_catalog(self._config).views:
-            root = self._root_for(view)
-            if root is None or not self._backend_ready(root):
-                continue
             try:
                 self._con.execute(f"CREATE SCHEMA IF NOT EXISTS {view.schema}")
                 self._con.execute(f"CREATE OR REPLACE VIEW {view.qualified_name} AS {view.definition_sql}")
@@ -332,14 +332,6 @@ class QueryRunner:
             else:
                 self._created_view_names.add(view.qualified_name)
                 logger.info("registered catalog view %s", view.qualified_name)
-
-    def _root_for(self, view: View) -> str | None:
-        """The configured object-store root backing a catalog view (by its schema)."""
-        if view.schema == FINELOG_SCHEMA:
-            return self._config.finelog_root
-        if view.schema == DATAKIT_SCHEMA:
-            return self._config.datakit_root
-        return None
 
     def _backend_ready(self, root: str) -> bool:
         """Whether the object-store backend for ``root``'s scheme has credentials loaded."""
