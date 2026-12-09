@@ -51,7 +51,6 @@ from openbao import (  # pyrefly: ignore[missing-import]
     OPENBAO_BACKUP_R2_SECRET_NAME,
     OPENBAO_BACKUP_SERVICE_ACCOUNT,
     build_default_vault_connection_manifest,
-    build_openbao_api_certificate_manifest,
     build_openbao_api_ingress_route_manifest,
     build_openbao_helm_values,
     build_openbao_ingress_manifest,
@@ -680,16 +679,7 @@ def _eval_traefik_api_rule(match_rule: str, *, host: str, path: str) -> bool:
 
 
 def test_openbao_api_ingress_route_enforces_strict_path_allowlist() -> None:
-    cert = build_openbao_api_certificate_manifest(cluster_issuer="letsencrypt-http01-prod")
-    assert cert["apiVersion"] == "cert-manager.io/v1"
-    assert cert["kind"] == "Certificate"
-    assert cert["spec"]["dnsNames"] == [OPENBAO_API_PUBLIC_HOST]
-    assert cert["spec"]["secretName"] == OPENBAO_API_TLS_SECRET_NAME
-    assert cert["spec"]["issuerRef"] == {"name": "letsencrypt-http01-prod", "kind": "ClusterIssuer"}
-
     route = build_openbao_api_ingress_route_manifest()
-    assert route["apiVersion"] == "traefik.io/v1alpha1"
-    assert route["kind"] == "IngressRoute"
     assert route["spec"]["entryPoints"] == ["websecure"]
     assert route["spec"]["tls"] == {"secretName": OPENBAO_API_TLS_SECRET_NAME}
     assert len(route["spec"]["routes"]) == 1

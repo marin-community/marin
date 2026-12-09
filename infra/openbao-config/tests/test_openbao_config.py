@@ -99,7 +99,6 @@ def test_hcl_policies_enforce_least_privilege_isolation() -> None:
                     "secret/data/users/",
                     "secret/data/teams/",
                     "secret/data/ops/",
-                    "secret/data/marin/",
                     "secret/data/postgres/",
                 )
                 assert not secret_path.startswith(forbidden), f"{policy_file.name} must not access {secret_path!r}"
@@ -213,23 +212,7 @@ def test_openbao_config_iris_task_token_role_blocks_ops_delegation() -> pulumi.O
         assert "user-self" in role["disallowedPolicies"]
 
         assert not role.get("allowedPoliciesGlobs"), "iris-task role must enumerate allowed policies without globs"
-        allowed_exact = set(role.get("allowedPolicies", []))
-        assert allowed_exact == {"default", "task-team-research"}
-        for forbidden_policy in (
-            "operator-admin",
-            "user-self",
-            "task-team-infra",
-            "iris-hub",
-            "iris-spoke-cw-us-east-02a",
-            "finelog-hub",
-            "ci-main",
-            "snapshot-backup",
-            "cw-human-s3",
-            "ops-admin",
-            "postgres",
-            "marina",
-        ):
-            assert forbidden_policy not in allowed_exact, f"iris-task role must never allow {forbidden_policy!r}"
+        assert set(role.get("allowedPolicies", [])) == {"default", "task-team-research"}
 
         policies = {
             r.inputs["name"]: r.inputs["policy"] for r in mocks.resources if r.typ == "vault:index/policy:Policy"

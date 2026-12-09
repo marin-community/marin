@@ -22,6 +22,7 @@ from iris_hub import (  # pyrefly: ignore[missing-import]
     IrisHubStackArgs,
 )
 from openbao import (  # pyrefly: ignore[missing-import]
+    DEFAULT_CLUSTER_ISSUER,
     OPENBAO_ACTIVE_SERVICE_URL,
     OPENBAO_CHART_VERSION,
     VSO_CHART_VERSION,
@@ -78,7 +79,7 @@ class ControlPlaneConfig:
             min_nodes=cfg.get_int("minNodes") or 3,
             max_nodes=cfg.get_int("maxNodes") or 3,
             ingress_class=cfg.get("ingressClass") or "traefik",
-            cluster_issuer=cfg.get("clusterIssuer") or "letsencrypt-http01-prod",
+            cluster_issuer=cfg.get("clusterIssuer") or DEFAULT_CLUSTER_ISSUER,
             traefik_target=cfg.require("traefikTarget"),
             r2_endpoint=cfg.require("r2Endpoint"),
             r2_snapshot_bucket=cfg.require("r2SnapshotBucket"),

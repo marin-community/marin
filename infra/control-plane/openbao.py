@@ -42,6 +42,7 @@ OPENBAO_CLI_IMAGE = "ghcr.io/openbao/openbao:2.2.1"
 AWS_CLI_IMAGE = "amazon/aws-cli:2.27.3"
 
 OPENBAO_ACTIVE_SERVICE_URL = f"http://openbao-active.{OPENBAO_NAMESPACE}.svc.cluster.local:{OPENBAO_API_PORT}"
+DEFAULT_CLUSTER_ISSUER = "letsencrypt-http01-prod"
 OPENBAO_TLS_SECRET_NAME = "openbao-tls"
 OPENBAO_API_TLS_SECRET_NAME = "openbao-api-tls"
 OPENBAO_API_CERTIFICATE_NAME = "openbao-api-tls"
@@ -94,7 +95,6 @@ class OpenBaoStackArgs:
     r2_snapshot_bucket: str
     r2_snapshot_prefix: str = "openbao-snapshots"
     public_host: str = OPENBAO_PUBLIC_HOST
-    api_public_host: str = OPENBAO_API_PUBLIC_HOST
     replicas: int = OPENBAO_REPLICAS
     storage_size: str = "20Gi"
     backup_schedule: str = OPENBAO_BACKUP_SCHEDULE
@@ -238,7 +238,7 @@ def build_openbao_ingress_manifest(
     *,
     host: str = OPENBAO_PUBLIC_HOST,
     ingress_class: str = "traefik",
-    cluster_issuer: str = "letsencrypt-http01-prod",
+    cluster_issuer: str = DEFAULT_CLUSTER_ISSUER,
     tls_secret: str = OPENBAO_TLS_SECRET_NAME,
 ) -> dict[str, Any]:
     """Build the Traefik + cert-manager Ingress manifest for `openbao.oa.dev`."""
@@ -280,7 +280,7 @@ def build_openbao_ingress_manifest(
 
 
 def build_openbao_api_match_rule(*, host: str = OPENBAO_API_PUBLIC_HOST) -> str:
-    """Build the Traefik route match rule restricting `bao-api.oa.dev` to non-admin paths."""
+    """Build the Traefik route match rule restricting the API host to non-admin paths."""
     matchers = [
         *(f"PathPrefix(`{prefix}`)" for prefix in OPENBAO_API_ALLOWED_PATH_PREFIXES),
         *(f"Path(`{path}`)" for path in OPENBAO_API_ALLOWED_EXACT_PATHS),
@@ -293,10 +293,10 @@ def build_openbao_api_match_rule(*, host: str = OPENBAO_API_PUBLIC_HOST) -> str:
 def build_openbao_api_certificate_manifest(
     *,
     host: str = OPENBAO_API_PUBLIC_HOST,
-    cluster_issuer: str = "letsencrypt-http01-prod",
+    cluster_issuer: str = DEFAULT_CLUSTER_ISSUER,
     tls_secret: str = OPENBAO_API_TLS_SECRET_NAME,
 ) -> dict[str, Any]:
-    """Build the cert-manager Certificate for direct TLS on `bao-api.oa.dev`."""
+    """Build the cert-manager Certificate for direct TLS on the given OpenBao API host."""
     return {
         "apiVersion": "cert-manager.io/v1",
         "kind": "Certificate",
@@ -321,7 +321,7 @@ def build_openbao_api_ingress_route_manifest(
     host: str = OPENBAO_API_PUBLIC_HOST,
     tls_secret: str = OPENBAO_API_TLS_SECRET_NAME,
 ) -> dict[str, Any]:
-    """Build the path-restricted Traefik IngressRoute for `bao-api.oa.dev`."""
+    """Build the path-restricted Traefik IngressRoute for the given OpenBao API host."""
     return {
         "apiVersion": "traefik.io/v1alpha1",
         "kind": "IngressRoute",
@@ -556,7 +556,7 @@ class OpenBaoStack(pulumi.ComponentResource):
         )
 
         api_cert_manifest = build_openbao_api_certificate_manifest(
-            host=args.api_public_host,
+            host=OPENBAO_API_PUBLIC_HOST,
             cluster_issuer=args.cluster_issuer,
         )
         self.api_certificate = k8s.apiextensions.CustomResource(
@@ -569,7 +569,7 @@ class OpenBaoStack(pulumi.ComponentResource):
         )
 
         api_route_manifest = build_openbao_api_ingress_route_manifest(
-            host=args.api_public_host,
+            host=OPENBAO_API_PUBLIC_HOST,
         )
         self.api_ingress_route = k8s.apiextensions.CustomResource(
             "openbao-api-ingress-route",
@@ -629,7 +629,7 @@ class OpenBaoStack(pulumi.ComponentResource):
             {
                 "openbaoAddress": OPENBAO_ACTIVE_SERVICE_URL,
                 "openbaoPublicUrl": f"https://{args.public_host}",
-                "openbaoApiPublicUrl": f"https://{args.api_public_host}",
+                "openbaoApiPublicUrl": f"https://{OPENBAO_API_PUBLIC_HOST}",
                 "openbaoHelmVersion": OPENBAO_CHART_VERSION,
                 "vsoHelmVersion": VSO_CHART_VERSION,
                 "raftBackupBucketPath": args.snapshot_s3_uri,

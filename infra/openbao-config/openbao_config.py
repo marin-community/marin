@@ -476,6 +476,12 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             f"{args.openbao_public_url}/ui/vault/auth/oidc/oidc/callback",
             OIDC_LOCAL_CALLBACK_URI,
         ]
+        operator_policies = [
+            OPERATOR_ADMIN_POLICY,
+            CW_HUMAN_S3_POLICY,
+            USER_SELF_POLICY,
+            TASK_TEAM_RESEARCH_POLICY,
+        ]
         operator_role = vault.jwt.AuthBackendRole(
             "oidc-role-operator",
             backend=OIDC_AUTH_BACKEND,
@@ -487,23 +493,12 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             bound_claims_type=BOUND_CLAIMS_TYPE_STRING,
             # pulumi-vault encodes multi-value string claims as comma-separated entries.
             bound_claims={"email": ",".join(args.operator_emails)},
-            token_policies=[
-                OPERATOR_ADMIN_POLICY,
-                CW_HUMAN_S3_POLICY,
-                USER_SELF_POLICY,
-                TASK_TEAM_RESEARCH_POLICY,
-            ],
+            token_policies=operator_policies,
             token_ttl=HUMAN_TOKEN_TTL,
             token_max_ttl=HUMAN_TOKEN_MAX_TTL,
-            opts=self._child_opts(
-                depends_on=[
-                    self.policies[OPERATOR_ADMIN_POLICY],
-                    self.policies[CW_HUMAN_S3_POLICY],
-                    self.policies[USER_SELF_POLICY],
-                    self.policies[TASK_TEAM_RESEARCH_POLICY],
-                ]
-            ),
+            opts=self._child_opts(depends_on=[self.policies[p] for p in operator_policies]),
         )
+        human_s3_policies = [CW_HUMAN_S3_POLICY, USER_SELF_POLICY, TASK_TEAM_RESEARCH_POLICY]
         human_s3_role = vault.jwt.AuthBackendRole(
             "oidc-role-human-s3",
             backend=OIDC_AUTH_BACKEND,
@@ -514,16 +509,10 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             oidc_scopes=list(OIDC_SCOPES),
             bound_claims_type=BOUND_CLAIMS_TYPE_GLOB,
             bound_claims={"email": f"*@{args.human_allowed_email_domain}"},
-            token_policies=[CW_HUMAN_S3_POLICY, USER_SELF_POLICY, TASK_TEAM_RESEARCH_POLICY],
+            token_policies=human_s3_policies,
             token_ttl=HUMAN_TOKEN_TTL,
             token_max_ttl=HUMAN_TOKEN_MAX_TTL,
-            opts=self._child_opts(
-                depends_on=[
-                    self.policies[CW_HUMAN_S3_POLICY],
-                    self.policies[USER_SELF_POLICY],
-                    self.policies[TASK_TEAM_RESEARCH_POLICY],
-                ]
-            ),
+            opts=self._child_opts(depends_on=[self.policies[p] for p in human_s3_policies]),
         )
         return {"operator": operator_role, "human-s3": human_s3_role}
 
