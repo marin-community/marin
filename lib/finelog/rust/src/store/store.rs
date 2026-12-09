@@ -4107,7 +4107,8 @@ mod tests {
     /// Retirement is a catalog operation. It drops every pre-fence legacy row,
     /// the archive-only ones included, and deletes no file: the archived objects
     /// stay in the bucket where `finelog gcs-query` finds them by listing, just
-    /// as the uploaded copies of the retired local segments do.
+    /// as the uploaded copies of the retired local segments do. Retirement
+    /// releases no archive key, so collection never deletes an archive file.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retiring_a_version_zero_import_keeps_the_archive() {
         let table = archived_legacy_table("import_retires_archive", &["archived", "live"]).await;
@@ -4147,6 +4148,41 @@ mod tests {
             "retirement deletes no archive object"
         );
         assert_eq!(scan_table(store, "iris.worker").await, 1);
+
+        store.publish_object_catalog("iris.worker").await.unwrap();
+        let state_store = ObjectTableStateStore::new(Arc::new(
+            build_remote_object_store(table.remote_dir.to_str().unwrap())
+                .unwrap()
+                .unwrap(),
+        ));
+        let published = state_store.load("iris.worker").await.unwrap().unwrap();
+        assert!(
+            !published
+                .pending_releases
+                .iter()
+                .filter_map(|released| released.object.as_option()?.object_id.clone())
+                .any(|object_id| !crate::store::object_store::ObjectId::is_table_key(&object_id)),
+            "retirement releases no archive key"
+        );
+        store
+            .tables
+            .controller("iris.worker")
+            .gc_published(
+                i64::MAX,
+                crate::store::state_store::object::StateGcPolicy {
+                    pin_retention_ms: 0,
+                    state_retention_ms: 0,
+                    orphan_grace_ms: 0,
+                    sweep_orphans: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            archived_objects(&table.remote_dir),
+            archived_before,
+            "collection deletes no archive object"
+        );
 
         store.shutdown(Duration::from_secs(1)).await;
         table.cleanup();
