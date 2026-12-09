@@ -19,6 +19,7 @@ Expected text outside a choice that math-verify cannot parse raises ``InvalidTas
 """
 
 import math
+import multiprocessing
 import re
 import threading
 from collections.abc import Callable, Sequence
@@ -61,7 +62,13 @@ MATH_DEADLINE_COMPARISON = "comparison"
 candidate parse and the comparison follow the reply."""
 TIMEOUT = 5
 """Seconds math-verify may spend parsing or comparing one expression. Its timeout arms
-``signal.alarm``, which only the main thread may do, so a worker thread runs without it."""
+``signal.alarm``, which only the main thread may do, so a worker thread grades math answers
+in a child process."""
+GRADE_PROCESS_TIMEOUT = 30.0
+"""Wall time for one math grade requested from a worker thread. The grade runs in a child
+process whose math-verify timeouts bound each parse and comparison; this deadline also
+covers SymPy work those timeouts cannot interrupt, such as one huge integer power."""
+_GRADE_PROCESSES = multiprocessing.get_context("forkserver")
 
 
 def _timeout() -> int:
@@ -588,10 +595,25 @@ def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
 
 def _grade_extracted_math(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
     validate_math(spec)
+    if threading.current_thread() is threading.main_thread():
+        return _grade_with_deadlines(spec, candidate, parse_candidate)
+    return _grade_in_child(spec, candidate, parse_candidate)
+
+
+def _grade_with_deadlines(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
         return _grade_math_candidate(spec, candidate, parse_candidate)
+    except _ComparisonDeadline:
+        # A reply SymPy cannot compare in time is not shown equal to the reference.
+        return scored(
+            0.0,
+            reason=MATH_VERIFIER_DEADLINE,
+            phase=MATH_DEADLINE_COMPARISON,
+            extracted=candidate,
+            expected=spec.expected,
+        )
     except TimeoutException as error:
         # This backend exception inherits BaseException, unlike Python's TimeoutError.
         # Phase-tagged deadlines are raised by _deadline_phase below; this catch is the
@@ -599,18 +621,64 @@ def _grade_extracted_math(spec: MathSpec, candidate: str, parse_candidate: Calla
         raise GradingInfraError("math verifier deadline exhausted", code=MATH_VERIFIER_DEADLINE) from error
 
 
+def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
+    """Grade in a child process, whose main thread arms math-verify's timeouts.
+
+    A thread running SymPy cannot be stopped, so a child that misses
+    ``GRADE_PROCESS_TIMEOUT`` is killed and the reply scores 0. A fork server started
+    without threads forks each child with SymPy already imported.
+    """
+    _GRADE_PROCESSES.set_forkserver_preload([__name__, "math_verify"])
+    receiver, sender = _GRADE_PROCESSES.Pipe(duplex=False)
+    child = _GRADE_PROCESSES.Process(target=_send_grade, args=(sender, spec, candidate, parse_candidate))
+    try:
+        try:
+            child.start()
+        finally:
+            sender.close()
+        if not receiver.poll(GRADE_PROCESS_TIMEOUT):
+            return scored(0.0, reason=MATH_VERIFIER_DEADLINE, extracted=candidate, expected=spec.expected)
+        succeeded, value = receiver.recv()
+    except (OSError, EOFError) as error:
+        raise GradingInfraError("math grading process ended without a result", exitcode=child.exitcode) from error
+    finally:
+        receiver.close()
+        if child.is_alive():
+            child.kill()
+        if child.pid is not None:
+            child.join()
+    if succeeded:
+        return value
+    raise value
+
+
+def _send_grade(connection: Any, spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> None:
+    try:
+        result = (True, _grade_with_deadlines(spec, candidate, parse_candidate))
+    except Exception as error:
+        result = (False, error)
+    connection.send(result)
+    connection.close()
+
+
+class _ComparisonDeadline(Exception):
+    """math-verify ran out of time comparing a parsed reply with the reference."""
+
+
 @contextmanager
 def _deadline_phase(phase: str):
     """Re-raise a math-verify deadline from one grading step with its phase tagged.
 
     The reference parse is a property of the task; the candidate parse and the
-    comparison follow the reply.
+    comparison follow the reply. A comparison deadline scores the reply 0.
     """
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
         yield
     except TimeoutException as error:
+        if phase == MATH_DEADLINE_COMPARISON:
+            raise _ComparisonDeadline from error
         raise GradingInfraError("math verifier deadline exhausted", code=MATH_VERIFIER_DEADLINE, phase=phase) from error
 
 
