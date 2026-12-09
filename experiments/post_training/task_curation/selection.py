@@ -529,9 +529,10 @@ def with_agentic_tag(task_json: str) -> str:
     """Add the agentic tag without migrating the stored TaskSpec."""
     document = json.loads(task_json)
     tags = document.get("tags", [])
-    if "agentic" in tags:
+    agentic_tag = "agentic"
+    if agentic_tag in tags:
         return task_json
-    document["tags"] = [*tags, "agentic"]
+    document["tags"] = [*tags, agentic_tag]
     return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -1156,7 +1157,7 @@ def prepare_eval_lite(config: EvalLiteConfig) -> None:
             task = TaskSpec.model_validate_json(raw)
             raw_tasks[task.id] = raw
             rows[task.id] = parent.tasks[task.id].model_copy(
-                update={"task_digest": canonical_sha256(json.loads(raw)), "agentic": "agentic" in task.tags}
+                update={"task_digest": stored_task_digest(raw), "agentic": "agentic" in task.tags}
             )
     selection = (
         select_eval_lite(

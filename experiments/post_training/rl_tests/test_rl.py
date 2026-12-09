@@ -112,6 +112,10 @@ def test_launch_resolves_bare_task_set_from_checked_in_lock(selection, tmp_path,
     status = printed_status(result.stdout)
     assert status["inputs"]["train_data"][0].partition(":")[0].endswith(f"/{SELECTION_IDENTITY}")
 
+    missing = [*args[:-2], "unlocked", "--plan"]
+    refusal = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(missing)), missing)
+    assert "unlocked has no lock in experiments/post_training/task_sets" in refusal.output
+
 
 def test_snowball_plans_generation_and_training_launches(selection, tmp_path, monkeypatch):
     launch_paths = {}

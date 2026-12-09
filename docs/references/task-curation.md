@@ -108,20 +108,42 @@ locks and `skip` for up to 50 failing task IDs with reasons.
 ```json
 {
   "kind": "selection",
-  "sources": {"MarinSkyRL:eurus2_code": "competitive_coding"},
-  "family_limits": {"competitive_coding": 100},
-  "heldout": [],
-  "held_out_sets": ["eval-lite"],
-  "validation_per_family": 10,
+  "sources": {
+    "MarinSkyRL:nemotron_ultra_rlvr1/ultra_sft_step3200_calendar_v2": "calendar",
+    "MarinSkyRL:nemotron_ultra_rlvr1/ultra_sft_step3200_comp_coding": "competitive_coding",
+    "MarinSkyRL:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym": "reasoning_gym",
+    "MarinSkyRL:nemotron_ultra_rlvr1/ultra_sft_step3200_stem_mcqa": "stem",
+    "MarinSkyRL:nemotron_ultra_rlvr1/ultra_sft_step3200_structured_outputs_v2": "structural"
+  },
+  "family_limits": {
+    "calendar": 400,
+    "competitive_coding": 400,
+    "reasoning_gym": 400,
+    "stem": 400,
+    "structural": 400
+  },
+  "heldout": [
+    {
+      "format": "historical",
+      "rows": 910,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-heldout/2026.10.23.1/validation.parquet",
+      "version": "2026.10.23.1"
+    }
+  ],
+  "held_out_sets": [
+    "eval-lite"
+  ],
+  "validation_per_family": 20,
   "seed": 20261019
 }
 ```
 
-For Snowball presets, copy the development panel entry from the
-[Snowball recipe](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/recipes/snowball-100k.json).
-The [agentic recipe](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/recipes/snowball-100k-agentic.json)
-shows the released input and admission fields. The planned `snowball-2k` and
-`snowball-1k-agentic` definitions and locks need an admitted corpus and storage.
+See the checked-in [Snowball 2K](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-2k.json) and
+[Snowball 1K agentic](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-1k-agentic.json) definitions.
+A definition using the Snowball development panel lists all five
+`nemotron_ultra_rlvr1` sources. They supply the panel's grader environments.
+Use the schema 0.30 admitted corpus that supplies Snowball 100K,
+`s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/corpus.json`.
 
 Use the `corpus.json` beside `campaign.json` from a completed FULL campaign.
 Pass `--corpus` for each campaign whose pins you want to use.

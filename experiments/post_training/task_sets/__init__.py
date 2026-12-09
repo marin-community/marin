@@ -72,7 +72,10 @@ def read_lock(name: str, *, directory: Path | None = None) -> TaskSetLock:
 
 def task_set_ref(name: str) -> str:
     """Return the selection reference supplied by a checked-in lock."""
-    lock = read_lock(name)
+    try:
+        lock = read_lock(name)
+    except FileNotFoundError as error:
+        raise FileNotFoundError(f"{name} has no lock in experiments/post_training/task_sets") from error
     if lock.is_cohort:
         raise ValueError(f"{name} has kind harbor_cohort. Expected a selection")
     return f"{name}@{lock.version}"

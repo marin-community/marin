@@ -67,6 +67,7 @@ from experiments.post_training.task_curation.selection import (
     PASS_RATE_ATTEMPTS,
     STRUCTURAL_FAMILY,
     TASK_MANIFEST_FILENAME,
+    TASK_SPEC_COLUMN,
     TRAIN_FILENAME,
     VALIDATION_FILENAME,
     EvalLiteRecipe,
@@ -603,7 +604,7 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
         "duplicate": 1,
     }
     rows = pq.read_table(root / TRAIN_FILENAME).to_pylist()
-    released_row = next(row["task_spec"] for row in rows if row["agentic"])
+    released_row = next(row[TASK_SPEC_COLUMN] for row in rows if row["agentic"])
     released_document = json.loads(released_row)
     original_document = json.loads(schema_030_json(repaired))
     assert released_document.pop("tags") == ["harbor", "agentic"]
@@ -726,7 +727,7 @@ def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
 def publish_failed_fixture_task(tmp_path, artifacts, baseline):
     baseline_train = artifacts / selection_module.SELECTION_PREFIX / "fixture" / baseline.version / TRAIN_FILENAME
     raw = next(
-        raw for raw in pq.read_table(baseline_train)["task_spec"].to_pylist() if json.loads(raw)["id"] == "second-a"
+        raw for raw in pq.read_table(baseline_train)[TASK_SPEC_COLUMN].to_pylist() if json.loads(raw)["id"] == "second-a"
     )
     attempts = tmp_path / "attempts.parquet"
     pq.write_table(
@@ -1198,7 +1199,7 @@ def chat(*turns: tuple[str, str]) -> ConversationInput:
 def task_file(
     path: Path, tasks: list[TaskSpec], task_json: Callable[[TaskSpec], str] = TaskSpec.model_dump_json
 ) -> HeldoutSource:
-    pq.write_table(pa.Table.from_pylist([{"task_spec": task_json(task)} for task in tasks]), path)
+    pq.write_table(pa.Table.from_pylist([{TASK_SPEC_COLUMN: task_json(task)} for task in tasks]), path)
     return HeldoutSource(uri=str(path), version="2026.11.04", rows=len(tasks), format="task_spec")
 
 
