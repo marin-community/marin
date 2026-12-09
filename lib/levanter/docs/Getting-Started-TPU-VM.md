@@ -74,25 +74,19 @@ to set up ssh keys and [using `ssh-agent`](https://kb.iu.edu/d/aeww) to make exe
 
 ### Configuration
 
-This launcher manages TPU VMs directly. For shared Marin clusters, submit through Iris
-and use the [Iris job credential setup](https://marin.readthedocs.io/en/latest/tutorials/installation/#credentials-for-iris-jobs).
-
 You will need a [Docker installation](https://docs.docker.com/engine/install/)
 on your development machine to build and run images on TPUs.
 
-For authenticated training, provision the `WANDB_API_KEY` or `HF_TOKEN` files in
-`job-secrets/` inside each worker's `levanter` Docker volume, readable only by the
-training user. The launcher mounts that volume at `/home/levanter`. Set the paths
-in its configuration file.
+First create a personal configuration file for future launches:
 
 ```bash
 mkdir -p ~/.config/marin
 cat > ~/.config/marin/config.yaml <<EOF
 env:
-    RIGGING_SECRETS_DIR: /home/levanter/job-secrets
-    HF_TOKEN_PATH: /home/levanter/job-secrets/HF_TOKEN
+    WANDB_API_KEY:
     WANDB_ENTITY:
     WANDB_PROJECT:
+    HF_TOKEN:
     TPU_STDERR_LOG_LEVEL: 2
     TPU_MIN_LOG_LEVEL: 2
     LIBTPU_INIT_ARGS: <extra args to libtpu>  # Optional
@@ -123,10 +117,8 @@ Note that you can also Configure docker to push to GHCR by setting
 ```yaml
 docker_registry: ghcr
 github_user: <YOUR USERNAME>
+github_token: <YOUR TOKEN>
 ```
-
-Authenticate Docker on the workstation before pushing: `docker login ghcr.io -u USERNAME --password-stdin < /path/to/registry-token`.
-Keep the registry token outside the job secrets directory.
 
 By default, the TPU instance won't be able to access the Docker image, so you may need to make it public. To do
 so, navigate to the GitHub profile or organization that owns the Docker image (e.g. https://github.com/orgs/stanford-crfm/packages),

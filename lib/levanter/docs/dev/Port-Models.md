@@ -308,8 +308,9 @@ For more details on the training configuration, please refer to [Configuration G
 Once you have your training configuration ready and your training environment set up, you can launch a training job with the following command:
 
 ```bash
-# For a gated checkpoint, point the Hub client at your token file.
-HF_TOKEN_PATH="${RIGGING_SECRETS_DIR:-/run/rigging/secrets}/HF_TOKEN" \
+# HUGGING_FACE_HUB_TOKEN is only needed if you want to load private checkpoint from Hugging Face
+WANDB_API_KEY=$WANDB_API_KEY \
+HUGGING_FACE_HUB_TOKEN=$HUGGING_FACE_HUB_TOKEN \
 python levanter/src/levanter/main/train_lm.py --config_path $CONFIG_PATH
 ```
 
