@@ -27,7 +27,7 @@ def has_repeating_suffix(tokens: Sequence[int]) -> bool:
             return False
         start = match + 1
         period = last - match
-        # Check two positions before comparing the full repeated span.
+        # Cheap comparisons reject most candidates before allocating the suffix slices.
         if tokens[last - 2 * period] != anchor or tokens[match - 1] != tokens[last - 1]:
             continue
         extent = max(MIN_REPEAT_TOKENS, MIN_COPIES * period)
