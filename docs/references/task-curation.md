@@ -111,11 +111,8 @@ For the current task-to-training recipe, see the [Snowball RL experiments](../re
 
 The recipe declares an explicit source allowlist, family quotas, heldout inputs,
 an evaluation sample size per family, and a seed. Each heldout input includes its
-URI, version, format, and expected row count. A historical heldout panel takes its
-grader environments from the four Nemotron rlvr1 component sources (calendar_v2,
-comp_coding, reasoning_gym and stem_mcqa), so those components must be in the
-admitted corpus, or passed as `--source` in a FULL campaign, even when the recipe
-does not train on them. See the
+URI, version, format, and expected row count.
+A historical heldout panel takes its grader environments from the four Nemotron rlvr1 component sources (calendar_v2, comp_coding, reasoning_gym and stem_mcqa), so those components must be in the admitted corpus, or passed as `--source` in a FULL campaign, even when the recipe does not train on them. See the
 [checked-in selection recipes](https://github.com/marin-community/marin/tree/main/experiments/post_training/task_curation/recipes)
 for concrete declarations and the [curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md)
 for selection-specific guidance.
