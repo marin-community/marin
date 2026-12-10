@@ -30,6 +30,12 @@
       "rows": 275,
       "uri": "s3://marin-us-east-02a/marin/users/amysartran/friday-mix/decontam-holdout/2026.12.10.1/decontam_holdout.parquet",
       "version": "2026.12.10.1"
+    },
+    {
+      "format": "task_spec",
+      "rows": 910,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/task-selection/snowball-100k/2026.11.25.1/full_validation.parquet",
+      "version": "2026.11.25.1"
     }
   ],
   "family_limits": {
@@ -41,14 +47,7 @@
     "reasoning_gym": 1838,
     "stem_mcqa_rima": 2061
   },
-  "heldout": [
-    {
-      "format": "historical",
-      "rows": 910,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-heldout/2026.10.23.1/validation.parquet",
-      "version": "2026.10.23.1"
-    }
-  ],
+  "heldout": [],
   "name": "big-mochi",
   "released": [
     {
@@ -99,5 +98,5 @@
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
   "validation_per_family": 1,
-  "version": "2026.12.11.1"
+  "version": "2026.12.11.2"
 }
