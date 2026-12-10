@@ -37,8 +37,8 @@ def zephyr_context(tmp_path):
         chunk_storage_prefix=str(tmp_path / "chunks"),
         name="replay-filter-test",
     )
-    yield context
-    context.shutdown()
+    with context:
+        yield context
     client.shutdown(wait=True)
 
 
