@@ -51,10 +51,20 @@ def _matches(candidate: str, expected: str, task_type: str) -> bool:
     if candidate == expected:
         return True
     if task_type in BASIC_DNA_SEQUENCE_TASKS:
-        candidate, expected = (re.sub(r"\s|-|5'|3'", "", text) for text in (candidate, expected))
+        start, end = ("3'", "5'") if task_type in {"aligned_complement", "trna_anticodon_3to5"} else ("5'", "3'")
+        candidate, expected = (
+            re.sub(r"[\s-]", "", text.replace("\N{PRIME}", "'").replace("\N{RIGHT SINGLE QUOTATION MARK}", "'"))
+            .removeprefix(start)
+            .removesuffix(end)
+            for text in (candidate, expected)
+        )
         if task_type == "trna_anticodon_3to5":
             return candidate.replace("u", "t") == expected.replace("u", "t")
         return candidate == expected
+    if task_type == "first_atg_frame":
+        return candidate.removeprefix("frame ") == expected.removeprefix("frame ")
+    if task_type == "splice_phase":
+        return candidate.removeprefix("phase ") == expected.removeprefix("phase ")
     if task_type == "restriction_enzyme_identity":
         return re.split(r"\s*(?:,|\band\b)\s*", candidate) == re.split(r"\s*,\s*", expected)
     if task_type == "nr_spacing":

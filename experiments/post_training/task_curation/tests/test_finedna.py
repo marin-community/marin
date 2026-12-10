@@ -24,6 +24,10 @@ from experiments.post_training.task_curation.datasets.finedna import (
 )
 from experiments.post_training.task_curation.datasets.finedna.basic_grade import score as score_basic
 from experiments.post_training.task_curation.datasets.finedna.position_grade import score as score_position
+from experiments.post_training.task_curation.datasets.finedna.scorers.carbon_verify import (
+    chk_positions_set,
+    claims_ok,
+)
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task, fixture_context
 
@@ -120,6 +124,8 @@ def test_position_grader_uses_only_the_final_tagged_answer():
     reference = grader_config(task)
     assert score_position(seqrecqa_position.golden(task).event.content, **reference) == 1
     assert score_position("<answer>3 T</answer> revised: <answer>007: <dna>a</dna></answer>", **reference) == 1
+    assert score_position("<answer>A<answer>G</answer>", "G", "base") == 0
+    assert score_position("</answer><answer>G</answer>", "G", "base") == 0
     for reply in ("7 A", "<answer>7 A</answer> or 3 T", "<answer>7 A, 3 T</answer>", "<answer>3 T</answer>"):
         assert score_position(reply, **reference) == 0
     assert score_position("<answer>0 7 A</answer>", **reference) == 0
@@ -162,6 +168,12 @@ def test_basic_dna_reward_respects_prompt_format(instruction, reply, expected_re
 @pytest.mark.parametrize(
     ("kind", "reference", "correct", "incorrect"),
     [
+        ("first_atg_frame", "Frame +2", ["+2"], ["+1", "Phase +2"]),
+        ("splice_phase", "Phase 1", ["1"], ["2", "Frame 1"]),
+        ("aligned_complement", "TAC", ["TAC", "3\N{PRIME}-TAC-5\N{PRIME}"], ["5'-TAC-3'", "3'-TAC-3'"]),
+        ("reverse_complement", "GTA", ["GTA", "5'-GTA-3'"], ["3'-GTA-5'", "G5'TA"]),
+        ("transcription_template", "GCU", ["5'-GCU-3'"], ["3'-GCU-5'"]),
+        ("trna_anticodon_3to5", "GUA", ["3'-GUA-5'"], ["5'-GUA-3'"]),
         ("pyrimidine_count", "2", ["2"], ["2%", "2 amino acids", "2.04"]),
         ("gc_content", "44%", ["44.05%"], ["44 °C", "44.06%"]),
         ("wallace_tm", "22 °C", ["22", "22 C"], ["22%", "22.1 °C"]),
@@ -236,3 +248,27 @@ def test_dna_skills_exclusions_follow_the_underlying_question():
     )
     assert isinstance(result, ImportRejection)
     assert result.kind is ImportFailureKind.UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    ("reply", "positions", "correct"),
+    [
+        ("252,2424", [252, 2424], True),
+        ("252, 2,424", [252, 2424], True),
+        ("2,424", [2424], True),
+        ("252,2425", [252, 2424], False),
+        ("252,,2424", [252, 2424], False),
+        ("252,2424,252", [252, 2424], False),
+    ],
+)
+def test_motif_coordinates_accept_compact_lists_and_grouped_numbers(reply, positions, correct):
+    assert chk_positions_set(reply, {"answer_set": positions}) == correct
+
+
+def test_coordinate_evidence_allows_the_true_difference():
+    gold = {"task": "genomic_pos", "numbers": [848328, 848626, 299]}
+    assert claims_ok("The difference is 298. Adding one gives 299.", ["ACGT"], gold=gold)
+    assert not claims_ok("The difference is 299. Adding one gives 298.", ["ACGT"], gold=gold)
+    assert claims_ok("848,626 \N{MINUS SIGN} 848,300 = 326. 326 - 28 + 1 = 299.", ["ACGT"], gold=gold)
+    assert not claims_ok("848,626 - 848,328 = 299.", ["ACGT"], gold=gold)
+    assert not claims_ok("The difference is 297. Adding one gives 299.", ["ACGT"], gold=gold)

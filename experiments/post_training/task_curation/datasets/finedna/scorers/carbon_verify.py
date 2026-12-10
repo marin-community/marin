@@ -17,7 +17,8 @@ CODON = {
 }
 AMINO = set("ACDEFGHIKLMNPQRSTVWY")
 MAX_REPLY = 100_000
-N = r"(\d{1,3}(?:,\d{3}){1,2}|\d{1,9})"  # bounded integer (no 4,300-digit int() crash)
+UNSIGNED = r"(?:\d{1,3}(?:,\d{3}){1,2}|\d{1,9})"
+N = f"({UNSIGNED})"  # bounded integer (no 4,300-digit int() crash)
 ORD = {
     "first": 1,
     "second": 2,
@@ -167,6 +168,36 @@ MAIN_CUE = re.compile(
 )  # \b: "unedited" is not "edited"
 
 
+COORDINATE_DIFFERENCE = re.compile(r"\b(?:the )?difference (?:is|was) " + N + r"\b", re.IGNORECASE)
+ONE_BASED_RESULT = re.compile(r"\badding (?:one|1) (?:gives|yields) " + N + r"\b", re.IGNORECASE)
+
+
+OFFSET_EQUATION = re.compile(rf"({UNSIGNED}(?:\s*[+−-]\s*{UNSIGNED})+)\s*=\s*({UNSIGNED})")
+
+
+def coordinate_claims_ok(text, gold):
+    """Check the stated offset before and after converting it to a one-based position."""
+    first, second, answer = map(int, gold["numbers"])
+    difference = abs(first - second)
+    if any(to_int(n) != difference for n in COORDINATE_DIFFERENCE.findall(text)):
+        return False
+    if any(to_int(n) != answer for n in ONE_BASED_RESULT.findall(text)):
+        return False
+    # Both coordinate tasks also admit the equivalent (larger input + 1) - smaller input.
+    allowed = {first, second, answer, difference, max(first, second) + 1, 0, 1, 3, 5}
+    for clause in re.split(r"[.;:\n]", text):
+        equation = OFFSET_EQUATION.fullmatch(clause.strip())
+        if equation:
+            expression, result = equation.groups()
+            terms = re.findall(rf"([+−-]?)\s*({UNSIGNED})", expression)
+            total = sum(-to_int(n) if sign in {"-", "−"} else to_int(n) for sign, n in terms)
+            if total != to_int(result):
+                return False
+        elif any(to_int(n) not in allowed for n in re.findall(N, clause)):
+            return False
+    return True
+
+
 def claims_ok(reply, seqs, conv="1-based", gold=None):
     """Validate evidence statements that match the Carbon-X claim grammar.
 
@@ -261,9 +292,7 @@ def claims_ok(reply, seqs, conv="1-based", gold=None):
             n = {"once": 1, "twice": 2}.get(m.group(2).lower()) or int(m.group(3))
             ok &= any(len(occurrences(q, m.group(1).upper())) == n for q in clause_pool(sent, m.start()))
     if gold and gold.get("task") in ("revstrand_pos", "genomic_pos"):
-        allowed = {int(x) for x in gold.get("numbers", [])} | {0, 1, 3, 5}  # 1-based, 0-based, 5'/3' ends
-        for x in re.findall(N, text):
-            ok &= to_int(x) in allowed
+        ok &= coordinate_claims_ok(text, gold)
     return ok
 
 
@@ -342,9 +371,16 @@ def chk_positions_set(a, g):
         got = [(to_int(p), s) for p, s in items]
     else:
         toks = [t for t in re.split(r";|,\s+|\s+", a.strip()) if t]
-        if not all(re.fullmatch(N, t) for t in toks):
-            return False
-        got = [to_int(t) for t in toks]
+        got = []
+        for token in toks:
+            # A valid grouped number such as 1,234 denotes one position.
+            if re.fullmatch(N, token):
+                got.append(to_int(token))
+                continue
+            compact = token.split(",")
+            if not all(re.fullmatch(r"[0-9]{1,9}", part) for part in compact):
+                return False
+            got.extend(map(int, compact))
     want = {tuple(x) if isinstance(x, list) else x for x in g["answer_set"]}
     return set(got) == want and len(got) == len(set(got))
 
