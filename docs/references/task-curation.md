@@ -329,6 +329,11 @@ zero unless the recipe declares a different negative reward. An empty submission
 that earns reward can reject a defective task while counting as a successful
 grader check. Crashes and missing rewards are infrastructure errors. The
 [verification contract][verification] covers trial details and oracle placement.
+Graders that require the task machine (`AgentMachine` graders and
+collecting `GraderMachine` graders) instead prepare the task's agent
+environment with its worker resources and setup commands and score each
+control against that untouched machine: golden and negative controls
+upload any workspace files or run the oracle in it before grading.
 
 Judge controls require an explicit `JudgeConnection` and a remote verdict,
 even when a local check could reject the control input. Credentials stay on

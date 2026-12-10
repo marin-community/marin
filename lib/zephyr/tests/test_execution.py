@@ -20,7 +20,7 @@ import pytest
 import zephyr.coordinator as coordinator_module
 from fray.actor import ActorContext
 from fray.local_backend import LocalClient
-from fray.types import ActorConfig, JobTags, ResourceConfig
+from fray.types import ActorConfig, EnvironmentConfig, JobTags, ResourceConfig, create_environment
 from rigging.filesystem.storage_path import StoragePath
 from zephyr import counters
 from zephyr import worker as worker_module
@@ -2016,3 +2016,26 @@ def test_zephyr_tags_its_coordinator_and_workers_data_processing(tmp_path, monke
 
     tags = JobTags(category="data-processing")
     assert created == [("ZephyrCoordinator", tags), ("ZephyrWorker", tags)]
+
+
+def test_zephyr_passes_worker_environment_only_to_workers(tmp_path, monkeypatch):
+    created: list[tuple[str, EnvironmentConfig | None]] = []
+    create_actor_group = LocalClient.create_actor_group
+
+    def recording_create_actor_group(self, actor_class, *args, environment=None, **kwargs):
+        created.append((actor_class.__name__, environment))
+        return create_actor_group(self, actor_class, *args, environment=environment, **kwargs)
+
+    monkeypatch.setattr(LocalClient, "create_actor_group", recording_create_actor_group)
+    worker_env = create_environment(extras=["gpu"])
+    client = LocalClient()
+    context = ZephyrContext(
+        client=client, max_workers=1, worker_environment=worker_env, chunk_storage_prefix=str(tmp_path)
+    )
+    try:
+        assert context.execute(Dataset.from_list([1]).map(lambda x: x + 1)).results == [2]
+    finally:
+        context.shutdown()
+        client.shutdown(wait=True)
+
+    assert created == [("ZephyrCoordinator", None), ("ZephyrWorker", worker_env)]

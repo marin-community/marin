@@ -666,12 +666,6 @@ testpaths = ["tests", "experiments"]
 pythonpath = ["."]
 
 # Don't run slow, integration, data_integration, cluster-bound, Docker, or manual tests by default.
-# Integration tests require external infrastructure (Iris cluster, GCS,
-# gated HF repos, etc.); data_integration tests fetch fixtures from HF;
-# cluster and requires_cluster tests submit jobs or start cluster infrastructure;
-# Docker tests require a local daemon;
-# manual tests are run by hand (e.g. live TPU smokes in a custom container).
-# All but manual are run from dedicated CI workflows. Tests that need a TPU carry
-# @skip_if_no_tpu (tests/vllm/tpu_availability.py) and skip themselves when none is present;
-# the Iris markers also apply when lib/iris test paths are passed from the root.
+# Dedicated jobs start local services and Docker when needed. Optional data
+# integration cases may load public fixtures from Hugging Face or GitHub.
 addopts = "-p infra.ci.pytest_timeout_guard --session-timeout=600 -n auto --dist=worksteal -m 'not slow and not integration and not data_integration and not cluster and not requires_cluster and not docker and not manual' --import-mode=importlib"

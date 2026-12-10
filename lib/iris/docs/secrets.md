@@ -125,8 +125,10 @@ On CoreWeave, `iris-hub` strips any caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET`
 and automatically mints short-lived temporary WIF credentials via OpenBao OIDC
 for non-sandbox jobs. Rigging prepares a native AWS `credential_process` profile
 (`.aws-credentials` reading `.aws-credential-process.json`) alongside the named
-files; Iris sets `AWS_SHARED_CREDENTIALS_FILE` so boto3, `s3fs`, TensorStore,
-and other native clients all authenticate through `credential_process`. The
+files; Iris sets both `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` to it
+so boto3, `s3fs`, TensorStore, and the AWS C++ SDK under pyarrow all
+authenticate through `credential_process`. The profile also sets
+`s3.addressing_style = virtual`, because CoreWeave rejects path-style requests. The
 output uploader receives only that storage profile and payload, through a
 separate projection of the attempt Secret. Tasks never mount the operator's
 storage Secret.
