@@ -16,9 +16,12 @@ resource_hint:
   gpu:
     GB200: 4
   disk: 600g
+# Long reasoning at 262,144 tokens outlasts the default 30-minute request deadline on a loaded server; the reply cap,
+# not the clock, should end a reply. Not part of the launch identity.
+evaluation_request_timeout: 7200
 serve:
   tensor_parallel_size: 4
-  max_model_len: 73728
+  max_model_len: 262144
   limit_mm_per_prompt: '{"image":0}'
   object_store_load_mode: stage_local
   reasoning_parser: inkling

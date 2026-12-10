@@ -20,7 +20,6 @@ from haliax.quantization import DefaultDotGeneralOp, DotGeneralOp
 from haliax.state_dict import to_torch_compatible_state_dict
 from safetensors import safe_open
 from levanter.testing.helpers import (
-    skip_if_hf_model_not_accessible,
     skip_if_module_missing,
     skip_if_no_torch,
     use_test_mesh,
@@ -272,11 +271,12 @@ def test_lora_merged_load_in_hf(local_gpt2_tokenizer_path):
 
 
 @skip_if_no_torch
-@skip_if_hf_model_not_accessible("NousResearch/Llama-2-7b-hf")
-def test_lora_merged_load_in_hf_llama():
+def test_lora_merged_load_in_hf_llama(local_gpt2_tokenizer_path):
     import torch  # noqa: PLC0415  # optional dep: torch
 
     config = LlamaConfig(
+        reference_checkpoint=None,
+        tokenizer=local_gpt2_tokenizer_path,
         max_seq_len=32,
         hidden_dim=32,
         intermediate_dim=64,
