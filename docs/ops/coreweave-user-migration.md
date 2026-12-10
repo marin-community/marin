@@ -27,7 +27,7 @@ Remove static `CW_KEY_ID` and `CW_KEY_SECRET` from shell startup files, the job 
 On every non-sandbox job submitted to `marin`, `iris-hub` strips caller-supplied `CW_KEY_ID` and `CW_KEY_SECRET` and mints temporary 12-hour CoreWeave S3 credentials through OpenBao OIDC and CoreWeave Workload Identity Federation (WIF). Task pods receive:
 
 - `/run/rigging/secrets/CW_KEY_ID` and `/run/rigging/secrets/CW_KEY_SECRET`
-- `AWS_SHARED_CREDENTIALS_FILE` for native AWS SDK, boto3, and TensorStore clients
+- `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`, both naming a `credential_process` profile, for boto3, TensorStore, and the AWS C++ SDK under pyarrow
 - `AWS_ENDPOINT_URL=http://cwlota.com` and `FSSPEC_S3` for CoreWeave in-cluster LOTA object storage
 
 Submit jobs with zero S3 environment variables or storage secrets:

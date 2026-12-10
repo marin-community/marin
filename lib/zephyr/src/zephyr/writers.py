@@ -23,7 +23,7 @@ import zstandard as zstd
 from pyarrow import fs as pa_fs
 from rigging.filesystem.atomic import atomic_rename
 from rigging.filesystem.factory import url_to_fs
-from rigging.filesystem.s3_compat import S3_RETRY_MAX_ATTEMPTS, s3_url_credentials
+from rigging.filesystem.s3_compat import S3_RETRY_MAX_ATTEMPTS
 from rigging.filesystem.storage_path import StoragePath
 
 from zephyr import counters
@@ -280,19 +280,17 @@ def _accumulate_tables(
 # upload forever instead of failing it into a retry.
 _S3_NATIVE_CONNECT_TIMEOUT = 30
 _S3_NATIVE_REQUEST_TIMEOUT = 120
-# Native S3 filesystems kept per process: one per (endpoint, keys) configuration.
-_NATIVE_S3_FILESYSTEM_CACHE_SIZE = 8
 
 
-def _s3_filesystem_kwargs(path: str) -> dict[str, str | bool | int]:
-    """Translate the ambient fsspec S3 config and *path*'s store keys into pyarrow S3FileSystem kwargs.
+def _s3_filesystem_kwargs() -> dict[str, str | bool | int]:
+    """Translate the ambient fsspec S3 config into pyarrow S3FileSystem kwargs.
 
     Iris exports the store's connection settings for s3fs via ``FSSPEC_S3``
     (see ``configure_client_s3``): ``endpoint_url``, a signing region of
     ``auto`` for non-AWS endpoints, and ``addressing_style: virtual`` where
     the endpoint rejects path-style requests (CoreWeave object storage).
-    A bucket of a declared store gets that store's keys; other buckets keep
-    pyarrow's own credential chain.
+    Credentials come from pyarrow's own AWS credential chain, which reads
+    the ``credential_process`` profile Iris names in ``AWS_CONFIG_FILE``.
     """
     conf = fsspec.config.conf.get("s3") or {}
     client_kwargs = conf.get("client_kwargs") or {}
@@ -309,26 +307,17 @@ def _s3_filesystem_kwargs(path: str) -> dict[str, str | bool | int]:
     addressing = ((conf.get("config_kwargs") or {}).get("s3") or {}).get("addressing_style")
     if addressing == "virtual":
         kwargs["force_virtual_addressing"] = True
-    # Iris delivers CoreWeave keys as a credential_process profile in AWS_SHARED_CREDENTIALS_FILE, which the
-    # AWS C++ SDK under pyarrow does not read (it reads credential_process only from AWS_CONFIG_FILE).
-    credentials = s3_url_credentials(path)
-    if credentials is not None:
-        kwargs["access_key"] = credentials.key
-        kwargs["secret_key"] = credentials.secret
-        if credentials.token:
-            kwargs["session_token"] = credentials.token
     return kwargs
 
 
-@functools.lru_cache(maxsize=_NATIVE_S3_FILESYSTEM_CACHE_SIZE)
+@functools.cache
 def _native_s3_filesystem(kwargs: tuple[tuple[str, str | bool | int], ...]) -> pa_fs.S3FileSystem:
-    """One S3 filesystem per configuration, reused across files.
+    """One S3 filesystem per configuration, held for the life of the process.
 
     Each filesystem owns a connection pool that dies with it, so one per file
-    exhausts the pod's ephemeral ports via ``TIME_WAIT`` (#8402). The keys are
-    part of the configuration, so rotated keys build a new filesystem and the
-    cache drops the oldest. The retry strategy is explicit because pyarrow
-    otherwise uses the AWS C++ SDK default.
+    exhausts the pod's ephemeral ports via ``TIME_WAIT`` (#8402). The retry
+    strategy is explicit because pyarrow otherwise uses the AWS C++ SDK
+    default.
     """
     return pa_fs.S3FileSystem(
         retry_strategy=pa_fs.AwsStandardS3RetryStrategy(max_attempts=S3_RETRY_MAX_ATTEMPTS),
@@ -363,7 +352,7 @@ def _pyarrow_filesystem(path: str) -> tuple[pa_fs.FileSystem, str] | None:
     if path.startswith("gs://"):
         return _native_gcs_filesystem(), path[len("gs://") :]
     if path.startswith("s3://"):
-        return _native_s3_filesystem(tuple(sorted(_s3_filesystem_kwargs(path).items()))), path[len("s3://") :]
+        return _native_s3_filesystem(tuple(sorted(_s3_filesystem_kwargs().items()))), path[len("s3://") :]
     return None
 
 

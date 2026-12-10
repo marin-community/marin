@@ -19,12 +19,7 @@ import s3fs
 from fsspec.implementations.local import LocalFileSystem
 from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.cluster_config import StoreType, load_cluster_config, use_data_config
-from rigging.filesystem.s3_compat import (
-    S3Credentials,
-    configure_coreweave_s3,
-    polars_s3_storage_options,
-    s3_credentials,
-)
+from rigging.filesystem.s3_compat import configure_coreweave_s3, polars_s3_storage_options, s3_credentials
 from rigging.secrets import AWS_CREDENTIALS_FILENAME, secret_file_contents, secret_file_environment
 
 CLUSTER_YAML = """
@@ -83,7 +78,7 @@ def test_native_storage_file_authenticates_bucket_routing_and_boto(config, tmp_p
     filesystem, _ = filesystem_for("s3://marin-cw/data")
     native = botocore.session.get_session().get_credentials().get_frozen_credentials()
     assert (filesystem.key, filesystem.secret) == (None, None)
-    assert s3_credentials(StoreType.COREWEAVE) == S3Credentials("storage-id", "storage-secret")
+    assert s3_credentials(StoreType.COREWEAVE) == ("storage-id", "storage-secret")
     assert (native.access_key, native.secret_key) == ("storage-id", "storage-secret")
 
 
@@ -321,7 +316,7 @@ def test_s3_credentials_resolves_aws_config_credential_process(config, tmp_path,
     monkeypatch.setenv("AWS_CONFIG_FILE", str(aws_config))
     monkeypatch.setenv("AWS_PROFILE", "default")
 
-    assert s3_credentials(StoreType.COREWEAVE) == S3Credentials("AKIA_CLI", "SEC_CLI")
+    assert s3_credentials(StoreType.COREWEAVE) == ("AKIA_CLI", "SEC_CLI")
 
 
 def test_configure_coreweave_s3_does_not_pin_credential_process_keys(config, tmp_path, monkeypatch):

@@ -46,6 +46,7 @@ COREWEAVE_SECRET_NAMES = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SEC
 AWS_CREDENTIALS_FILENAME = ".aws-credentials"
 AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
 AWS_SHARED_CREDENTIALS_FILE_ENV = "AWS_SHARED_CREDENTIALS_FILE"
+AWS_CONFIG_FILE_ENV = "AWS_CONFIG_FILE"
 _FORWARDED_SECRET_NAMES = ("HF_TOKEN", "WANDB_API_KEY")
 _SECRET_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 
@@ -140,7 +141,10 @@ def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS
     """Return nonsecret file locations understood by native credential clients."""
     env = {"HF_TOKEN_PATH": str(directory / "HF_TOKEN")} if "HF_TOKEN" in names else {}
     if all(name in names for name in COREWEAVE_SECRET_NAMES):
-        env["AWS_SHARED_CREDENTIALS_FILE"] = str(directory / AWS_CREDENTIALS_FILENAME)
+        profile = str(directory / AWS_CREDENTIALS_FILENAME)
+        env[AWS_SHARED_CREDENTIALS_FILE_ENV] = profile
+        # The AWS C++ SDK under pyarrow reads credential_process only from the config file.
+        env[AWS_CONFIG_FILE_ENV] = profile
     return env
 
 

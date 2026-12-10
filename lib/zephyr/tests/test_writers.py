@@ -4,7 +4,9 @@
 """Tests for writers module."""
 
 import http.server
-import json
+import os
+import subprocess
+import sys
 import tempfile
 import threading
 import uuid
@@ -15,9 +17,9 @@ import fsspec.config
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-import rigging.filesystem.cluster_config as cluster_config
 import vortex
 from pyarrow import fs as pa_fs
+from rigging.secrets import secret_file_contents, secret_file_environment
 from zephyr.readers import load_jsonl
 from zephyr.writers import (
     ThreadedBatchWriter,
@@ -323,7 +325,7 @@ def test_s3_filesystem_kwargs_from_fsspec_conf(monkeypatch):
             "config_kwargs": {"s3": {"addressing_style": "virtual"}},
         },
     )
-    kwargs = _s3_filesystem_kwargs("s3://bucket/out.parquet")
+    kwargs = _s3_filesystem_kwargs()
     assert kwargs["endpoint_override"] == "https://object.example.coreweave.com"
     assert kwargs["region"] == "auto"
     assert kwargs["force_virtual_addressing"] is True
@@ -333,41 +335,33 @@ def test_s3_filesystem_kwargs_from_fsspec_conf(monkeypatch):
     monkeypatch.setitem(fsspec.config.conf, "s3", {})
     monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
     monkeypatch.delenv("AWS_REGION", raising=False)
-    assert "endpoint_override" not in _s3_filesystem_kwargs("s3://bucket/out.parquet")
-    assert "force_virtual_addressing" not in _s3_filesystem_kwargs("s3://bucket/out.parquet")
+    assert "endpoint_override" not in _s3_filesystem_kwargs()
+    assert "force_virtual_addressing" not in _s3_filesystem_kwargs()
 
 
-_CW_CLUSTER_YAML = """
-data:
-  scheme: s3
-  region_buckets:
-    us-east-02a: { bucket: marin-cw, store: coreweave, signing_region: US-EAST-02A }
-  stores:
-    coreweave:
-      endpoint: https://cwobject.example
-      endpoint_env: CW_S3_ENDPOINT
-      key_id_env: CW_KEY_ID
-      key_secret_env: CW_KEY_SECRET
+_SIGNED_HEAD_SCRIPT = """
+import sys
+
+import fsspec.config
+from zephyr.writers import _pyarrow_filesystem
+
+fsspec.config.conf["s3"] = {"endpoint_url": sys.argv[1], "client_kwargs": {"region_name": "auto"}}
+fs, path = _pyarrow_filesystem("s3://bucket/data/shard.parquet")
+fs.get_file_info(path)
 """
 
 
-@pytest.mark.parametrize("source", ["credential_process_profile", "aws_environment"])
-def test_native_s3_filesystem_signs_with_the_declared_store_credentials(source, tmp_path, monkeypatch):
-    """Iris task pods get CoreWeave keys only as a ``credential_process`` profile in
-    ``AWS_SHARED_CREDENTIALS_FILE``, which the AWS C++ SDK under pyarrow does not read:
-    parquet writes went out unsigned and CoreWeave refused them with 403. Temporary
-    credentials must keep their session token on the way to pyarrow.
+def test_native_s3_filesystem_signs_with_the_iris_credential_bundle(tmp_path):
+    """Iris delivers CoreWeave keys only as a ``credential_process`` profile. The AWS C++
+    SDK under pyarrow reads that setting only from ``AWS_CONFIG_FILE``; without it, parquet
+    writes went out unsigned and CoreWeave refused them with 403. The SDK reads its config
+    once per process, so the writer runs in a fresh process with the task environment.
     """
-    requests: list[dict[str, str]] = []
+    auth_headers: list[str] = []
 
     class _StubS3Handler(http.server.BaseHTTPRequestHandler):
         def do_HEAD(self) -> None:
-            requests.append(
-                {
-                    "authorization": self.headers.get("Authorization", ""),
-                    "token": self.headers.get("x-amz-security-token", ""),
-                }
-            )
+            auth_headers.append(self.headers.get("Authorization", ""))
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.send_header("Last-Modified", "Wed, 09 Dec 2026 00:00:00 GMT")
@@ -379,63 +373,24 @@ def test_native_s3_filesystem_signs_with_the_declared_store_credentials(source, 
     server = http.server.HTTPServer(("127.0.0.1", 0), _StubS3Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    cluster_dir = tmp_path / "clusters"
-    cluster_dir.mkdir()
-    (cluster_dir / "test.yaml").write_text(_CW_CLUSTER_YAML)
-    monkeypatch.setattr(cluster_config, "MARIN_CLUSTER_CONFIG_DIRS", (str(cluster_dir),))
-    cluster_config.reset_data_config_cache()
-
-    secrets_dir = tmp_path / "secrets"
-    secrets_dir.mkdir()
-    empty_config = tmp_path / "aws-config"
-    empty_config.write_text("")
-    for name in (
-        "CW_KEY_ID",
-        "CW_KEY_SECRET",
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
-        "AWS_SESSION_TOKEN",
-        "AWS_SHARED_CREDENTIALS_FILE",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
-    monkeypatch.setenv("AWS_CONFIG_FILE", str(empty_config))
-    monkeypatch.setenv("AWS_PROFILE", "default")
-    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
-    if source == "credential_process_profile":
-        payload = secrets_dir / ".aws-credential-process.json"
-        payload.write_text(
-            json.dumps(
-                {
-                    "Version": 1,
-                    "AccessKeyId": "AKIA_TEST",
-                    "SecretAccessKey": "test-secret",
-                    "SessionToken": "test-token",
-                }
-            )
-        )
-        credentials = secrets_dir / ".aws-credentials"
-        credentials.write_text(f"[default]\ncredential_process = cat {payload}\n")
-        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials))
-    else:
-        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIA_TEST")
-        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
-        monkeypatch.setenv("AWS_SESSION_TOKEN", "test-token")
-    monkeypatch.setitem(
-        fsspec.config.conf,
-        "s3",
-        {"endpoint_url": f"http://127.0.0.1:{server.server_address[1]}", "client_kwargs": {"region_name": "auto"}},
-    )
+    bundle = {"CW_KEY_ID": "AKIA_BUNDLE", "CW_KEY_SECRET": "bundle-secret"}
+    for name, content in secret_file_contents(bundle, directory=tmp_path).items():
+        (tmp_path / name).write_text(content)
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("AWS_", "FSSPEC_"))}
+    env |= secret_file_environment(bundle, directory=tmp_path)
+    env |= {"AWS_PROFILE": "default", "AWS_EC2_METADATA_DISABLED": "true"}
 
     try:
-        fs, path = _pyarrow_filesystem("s3://marin-cw/data/shard.parquet")
-        fs.get_file_info(path)
+        subprocess.run(
+            [sys.executable, "-c", _SIGNED_HEAD_SCRIPT, f"http://127.0.0.1:{server.server_address[1]}"],
+            env=env,
+            check=True,
+            timeout=60,
+        )
     finally:
         server.shutdown()
-        cluster_config.reset_data_config_cache()
 
-    assert "Credential=AKIA_TEST/" in requests[-1]["authorization"]
-    assert requests[-1]["token"] == "test-token"
+    assert "Credential=AKIA_BUNDLE/" in auth_headers[-1]
 
 
 def test_infer_arrow_schema_basic():
