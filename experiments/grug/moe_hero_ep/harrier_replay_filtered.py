@@ -8,11 +8,12 @@ import asyncio
 import itertools
 import math
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
 from fray.types import ResourceConfig
-from levanter.store.cache import TreeCache
+from levanter.store.cache import ShardedCacheLayout, TreeCache
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext, lower
 from marin.execution.remote import remote
@@ -21,7 +22,7 @@ from marin.processing.replay_filter import ReplayTokenizer, kept_replay_tokens, 
 from marin.processing.tokenize.store_builder import build_from_datasets
 from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from tokenizers import Tokenizer
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
@@ -45,6 +46,7 @@ _PART_TOKENS = 250_000_000
 # Flush size of the cache writer, in documents. Long-context documents reach millions of tokens.
 _WRITE_BATCH_DOCUMENTS = 256
 _MAX_WORKERS = 256
+_CONCURRENT_CELLS = 32
 _EXEMPLAR = {"input_ids": np.empty(0, dtype=np.int32)}
 
 
@@ -119,11 +121,18 @@ class ReplayFilterConfig:
 
 
 def write_filtered_replay(config: ReplayFilterConfig, *, blocks: int, part_tokens: int, context: ZephyrContext) -> None:
-    """Write one filtered cache per cell under ``output_path``, at the cell paths of the source store."""
+    """Write one filtered cache per cell under ``output_path``, at the cell paths of the source store.
+
+    ``context`` is an entered shared pool. Cells run on it side by side, up to its pipeline limit.
+    """
     configure_coreweave_s3()
     length_tokens = read_length_tokens(config.stats_path)
     total_weight = sum(weight for _, weight in config.weights)
-    for cell, weight in config.weights:
+
+    def write_cell(cell: str, weight: float) -> None:
+        output_dir = _cell_cache_dir(config.output_path, cell)
+        if StoragePath(ShardedCacheLayout.parse(output_dir).ledger).exists():
+            return
         short, long = length_tokens[cell]
         target = cell_slice_tokens(short, long, weight / total_weight, config.draw_tokens, config.skew)
         cache_dir = _cell_cache_dir(config.store, cell)
@@ -137,9 +146,13 @@ def write_filtered_replay(config: ReplayFilterConfig, *, blocks: int, part_token
         build_from_datasets(
             ctx=context,
             dataset=Dataset.from_list(tasks).flat_map(_filtered_documents),
-            output_path=_cell_cache_dir(config.output_path, cell),
+            output_path=output_dir,
             batch_size=_WRITE_BATCH_DOCUMENTS,
         )
+
+    with ThreadPoolExecutor(max_workers=context.max_concurrent_pipelines) as pool:
+        for written in [pool.submit(write_cell, cell, weight) for cell, weight in config.weights]:
+            written.result()
 
 
 def _run_filtered_replay(config: ReplayFilterConfig) -> Artifact:
@@ -148,9 +161,11 @@ def _run_filtered_replay(config: ReplayFilterConfig) -> Artifact:
         coordinator_resources=ResourceConfig(cpu=1, ram="4g", preemptible=False),
         max_workers=_MAX_WORKERS,
         chunk_storage_prefix=marin_temp_bucket(ttl_days=1, prefix="zephyr", source_prefix=config.output_path),
+        max_concurrent_pipelines=_CONCURRENT_CELLS,
         name="harrier-replay-filter",
     )
-    write_filtered_replay(config, blocks=_BLOCKS_PER_CELL, part_tokens=_PART_TOKENS, context=context)
+    with context:
+        write_filtered_replay(config, blocks=_BLOCKS_PER_CELL, part_tokens=_PART_TOKENS, context=context)
     return Artifact(path=config.output_path)
 
 
