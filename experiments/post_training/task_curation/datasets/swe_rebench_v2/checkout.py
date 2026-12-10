@@ -16,7 +16,7 @@ CHECKOUT = re.compile(
 
 
 def base_only_setup(command: str) -> str:
-    """Replace the archived full clone with a shallow fetch of the exact base commit."""
+    """Fetch the base commit with its ancestry and tags for Git-derived package versions."""
     matches = list(CHECKOUT.finditer(command))
     if len(matches) != 1:
         raise ValueError("Expected exactly one published SWE-rebench checkout block")
@@ -24,7 +24,7 @@ def base_only_setup(command: str) -> str:
     checkout = (
         f"git init -q {TESTBED}\n"
         f"cd {TESTBED}\n"
-        f"git fetch --no-tags --depth=1 --no-recurse-submodules {match['url']} {match['base']}\n"
+        f"git fetch --no-write-fetch-head --no-recurse-submodules {match['url']} {match['base']}:refs/heads/base\n"
         f"git checkout -q --detach {match['base']}"
     )
     return command[: match.start()] + checkout + command[match.end() :]

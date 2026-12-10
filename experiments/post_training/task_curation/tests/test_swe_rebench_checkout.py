@@ -23,6 +23,8 @@ def test_solver_checkout_contains_base_tree_and_no_later_objects(tmp_path):
     git("init", "-q")
     git("config", "user.name", "Fixture")
     git("config", "user.email", "fixture@example.org")
+    git("commit", "--allow-empty", "-qm", "release")
+    git("tag", "-a", "v1.0", "-m", "release v1.0")
     (upstream / "source").write_text("base\n")
     (upstream / "link").symlink_to("source")
     git("add", ".")
@@ -74,7 +76,8 @@ def test_solver_checkout_contains_base_tree_and_no_later_objects(tmp_path):
     assert (checkout / "link").is_symlink()
     assert git("status", "--porcelain", cwd=checkout) == ""
     assert git("remote", cwd=checkout) == ""
-    assert git("tag", cwd=checkout) == ""
+    assert git("tag", cwd=checkout) == "v1.0"
+    assert git("describe", "--tags", cwd=checkout) == git("describe", "--tags", base)
     for obj in (future, fixed_blob):
         assert subprocess.run(["git", "cat-file", "-e", obj], cwd=checkout).returncode != 0
     (checkout / "source").write_text("solver edit\n")
