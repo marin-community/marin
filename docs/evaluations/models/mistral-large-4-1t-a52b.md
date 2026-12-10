@@ -10,6 +10,12 @@ code_anchors:
     These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
 <!-- END GENERATED: docs:policy-banner -->
 
+## Overview
+
+- **Developer & license:** Mistral AI; modified MIT open-weight license permitting commercial use except competing Model-as-a-Service APIs ([model card](https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B)).
+- **Architecture:** ~1.05T total / ~52B active (~49B non-embedding) natively multimodal Mixture-of-Experts (128 routed experts, 4 active per token + 1 shared expert) with sparse MLA, cross-layer KV sharing, a Pixtral vision encoder, and an embedded DSpark speculative draft head.
+- **Native context & precision:** 1,048,576 tokens (1M); native FP8 weights (1,061 GB).
+
 ## Serving Configuration
 
 <!-- BEGIN GENERATED: model:mistral-large-4-1t-a52b -->
@@ -35,14 +41,15 @@ code_anchors:
 
 ## Serving Rationale
 
-Mistral Large 4 1T-A52B is a multimodal MoE in its native FP8 release (1,061 GB, 1M native context), served text-only on upstream vLLM `0.34.0` because Marin's vLLM fork does not register its architecture. It runs TP4 across two 4x GB200 pipeline stages (PP2) at `max_model_len: 262144` with `pipeline_layer_partition: [35, 37]` (per the vLLM recipe, because layers share KV caches across the default even split). Weights use Mistral's consolidated format, which vLLM loads only from local disk (`stage_local`), so each stage provisions `1400g` disk.
+Mistral Large 4 serves text-only on upstream vLLM `0.34.0` because Marin's vLLM fork does not register its architecture. It runs TP4 across two 4x GB200 pipeline stages (PP2) at `max_model_len: 262144` with `pipeline_layer_partition: [35, 37]` per the vLLM recipe, because layers share KV caches across the default even split. Weights use Mistral's consolidated format, which vLLM loads only from local disk (`stage_local`), so each stage provisions `1400g` disk. Requests pass `chat_template_kwargs`, which vLLM's `mistral` tokenizer mode rejects, so Marin serves the checkpoint's Hugging Face tokenizer and chat template instead and omits DSpark speculative decoding.
 
 ## Reasoning & Sampling
 
 - **Thinking-on / agent / Pi:** `reasoning_effort: high` (template default).
-- **Thinking-off:** `reasoning_effort: low` (lowest available setting via `thinking_off_template_kwargs`).
-- **HF tokenizer mode:** Served with `--tokenizer-mode hf` because vLLM's `mistral` tokenizer mode rejects request-level `chat_template_kwargs`.
+- **Thinking-off:** `reasoning_effort: low` via `thinking_off_template_kwargs` (lowest available setting; accepted values are `low`, `medium`, `high`).
 
 ## Known Caveats
 
-- **Cannot disable reasoning:** Thinking-off rows run at `reasoning_effort=low` ([`Mistral-Large-4-1T-A52B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/mistralai/Mistral-Large-4-1T-A52B.yaml)) and must be labeled accordingly ([Policy Governance](../governance.md)).
+- **Cannot disable reasoning:** Thinking-off rows run at `reasoning_effort=low` ([`Mistral-Large-4-1T-A52B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/mistralai/Mistral-Large-4-1T-A52B.yaml)) and must be labeled accordingly, not as non-thinking ([Policy Governance](../governance.md)).
+- **HF tokenizer mode instead of `mistral` tokenizer mode:** Uses the repository's HF tokenizer and chat template rather than `--tokenizer-mode mistral` because vLLM's Mistral tokenizer rejects `chat_template_kwargs` ([`Mistral-Large-4-1T-A52B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/mistralai/Mistral-Large-4-1T-A52B.yaml)).
+- **Served below native context:** Served at 262,144 tokens rather than its 1M native context window ([`Mistral-Large-4-1T-A52B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/mistralai/Mistral-Large-4-1T-A52B.yaml)).

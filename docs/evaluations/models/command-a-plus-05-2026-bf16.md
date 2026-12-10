@@ -5,12 +5,18 @@ code_anchors:
 - target: experiments/evaluation/serve/vllm_plugins/cohere_command4_unique_ids.py
   sha256: 934e60d670da90ffcbe59044de905145f8e34e4a180bf956ac6a071550609710
 ---
-# Command A+ (05-2026)
+# Command A+ (05-2026 bf16)
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
 !!! note "Unreleased draft (`main`)"
     These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
 <!-- END GENERATED: docs:policy-banner -->
+
+## Overview
+
+- **Developer & license:** Cohere Labs; Apache 2.0 ([model card](https://huggingface.co/CohereLabs/command-a-plus-05-2026-bf16)).
+- **Architecture:** 218B total / 25B active sparse Mixture-of-Experts multimodal model (`Cohere2VisionForConditionalGeneration`, text + vision, ~48 languages) using `<|START_THINKING|>` / `<|END_THINKING|>` reasoning tags.
+- **Native context & precision:** 131,072 tokens (128K; up to 64K output); full bf16 weights (438 GB).
 
 ## Serving Configuration
 
@@ -36,13 +42,14 @@ code_anchors:
 
 ## Serving Rationale
 
-Command A+ (05-2026) is a multimodal model (438 GB bf16, 128k input context) served text-only on 4x GB200 at TP4 and `max_model_len: 131072`, matching the model card's 4x B200 TP4 recipe. vLLM's Command 4 parsers require the pinned `cohere-melody==0.15.3` plugin package.
+Command A+ serves text-only (`limit_mm_per_prompt: {"image": 0}`) in full bf16 on 4x GB200 at TP4 (`max_model_len: 131072`), matching the model card's 4x Blackwell TP4 layout. vLLM's Command 4 parsers require the `cohere-melody` package (`vllm_plugin_requirements`). Because the model resets tool-call numbering to `0` on every turn, Marin wraps `cohere_command4` with the `cohere_command4_unique_ids` plugin parser to mint unique tool-call IDs across multi-turn agent episodes.
 
 ## Reasoning & Sampling
 
-- **Thinking-on / agent / Pi:** reasoning on (template default).
-- **Thinking-off:** `reasoning_effort: none` via `thinking_off_template_kwargs` (the only setting that disables reasoning in the template).
+- **Thinking-on / agent / Pi:** Reasoning enabled by default.
+- **Thinking-off:** `reasoning_effort: none` via `thinking_off_template_kwargs` (the template ignores `enable_thinking=false` and disables reasoning only for `reasoning_effort=none`).
 
 ## Known Caveats
 
 - **Unique tool-call ID plugin:** The model numbers tool calls from `0` in every turn; Marin serves [`cohere_command4_unique_ids.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/vllm_plugins/cohere_command4_unique_ids.py) to mint unique IDs across multi-turn agent episodes.
+- **Native 128K window:** Native context is 131,072 tokens ([`command-a-plus-05-2026-bf16.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/CohereLabs/command-a-plus-05-2026-bf16.yaml)), below the 262,144-token window used by longer-context baselines ([Runtime & Error Semantics](../runtime.md)).

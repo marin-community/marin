@@ -10,6 +10,12 @@ code_anchors:
     These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
 <!-- END GENERATED: docs:policy-banner -->
 
+## Overview
+
+- **Developer & license:** IBM; Apache 2.0 ([model card](https://huggingface.co/ibm-granite/granite-4.2-30b)).
+- **Architecture:** 30B dense decoder-only Transformer (`GraniteForCausalLM`) with global Grouped-Query Attention (32 query / 8 KV heads) in every layer, SwiGLU MLP, and RoPE ($\theta = 10^7$).
+- **Native context & precision:** 131,072 tokens (128K native); bf16 weights (59 GB).
+
 ## Serving Configuration
 
 <!-- BEGIN GENERATED: model:granite-4.2-30b -->
@@ -32,13 +38,13 @@ code_anchors:
 
 ## Serving Rationale
 
-Granite 4.2 30B is a dense 30B model (59 GB bf16, 128k native context). It uses vLLM's built-in `nemotron_v3` reasoning parser (per the model card, compatible with its `<think>` format) and `qwen3_coder` for tool calls. It serves TP4 on 4x H100 at `max_model_len: 131072` rather than TP2 because every layer attends globally, leaving too little KV cache at TP2 for concurrent 131k sequences.
+Granite 4.2 30B serves on 4x H100 at TP4 (`max_model_len: 131072`) using Marin's vLLM fork. TP4 is used instead of TP2 because global attention in every layer left TP2 with KV-cache capacity for only about two full-context sequences, causing agent episodes to queue past their package wall-clock limits. Per the model card, vLLM's built-in `nemotron_v3` reasoning parser handles its `<think>...</think>` format without an external plugin, paired with `qwen3_coder` for tool calls.
 
 ## Reasoning & Sampling
 
-- **Thinking-on / agent / Pi:** thinking on (template default).
-- **Thinking-off:** `enable_thinking=false` (honored by the chat template).
+- **Thinking-on / agent / Pi:** Thinking enabled by default. IBM's baseline evaluation examples use `temperature=1.0` and `top_p=0.95`.
+- **Thinking-off:** `enable_thinking=false` is honored directly by the chat template.
 
 ## Known Caveats
 
-- Native context is 131,072 tokens ([`granite-4.2-30b.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/ibm-granite/granite-4.2-30b.yaml)), below the 262,144-token window used by longer-context baselines ([Runtime & Error Semantics](../runtime.md)).
+- **Native 128K window:** Native context is 131,072 tokens ([`granite-4.2-30b.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/ibm-granite/granite-4.2-30b.yaml)), below the 262,144-token window used by longer-context baselines ([Runtime & Error Semantics](../runtime.md)).

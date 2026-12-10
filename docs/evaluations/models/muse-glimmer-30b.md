@@ -10,6 +10,12 @@ code_anchors:
     These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
 <!-- END GENERATED: docs:policy-banner -->
 
+## Overview
+
+- **Developer & license:** Meta (Meta Superintelligence Labs); Apache 2.0 ([model card](https://huggingface.co/meta-models/Muse-Glimmer-30B)).
+- **Architecture:** ~30B dense multimodal reasoning model (`MuseGlimmerForConditionalGeneration`, distilled from Muse Spark): 52-layer text decoder with 4:1 local/global attention (2,048 sliding window, 32Q / 2KV GQA) paired with a ~1.8B ViT-G/14 perception encoder and ATEM XML tool calling.
+- **Native context & precision:** 131,072 tokens (128K); bf16 weights (60 GB).
+
 ## Serving Configuration
 
 <!-- BEGIN GENERATED: model:muse-glimmer-30b -->
@@ -33,13 +39,15 @@ code_anchors:
 
 ## Serving Rationale
 
-Muse Glimmer 30B is a dense multimodal model with a perception encoder (60 GB bf16, 131,072 native context). It serves on 2x H100 (`max_model_len: 131072`) using Marin's vLLM fork with the `muse_glimmer` reasoning and tool-call parsers.
+Muse Glimmer 30B serves text-only on 2x H100 at TP2 and its full native `max_model_len: 131072` using Marin's vLLM fork with the `muse_glimmer` reasoning and tool-call parsers.
 
 ## Reasoning & Sampling
 
-- **Thinking-on / agent / Pi:** `reasoning_strength: high` (template default).
-- **Thinking-off:** `reasoning_strength: low` (lowest available setting via `thinking_off_template_kwargs`).
+- **Thinking-on / agent / Pi:** `reasoning_strength: high` (template default; accepted values are `low`, `medium`, `high`, `xhigh`). Meta's deployment recipe recommends stochastic sampling (`temperature=1.0`, `top_p=0.95`, `top_k=64`) and warns that greedy decoding (`temperature=0`) can cause loops or degraded reasoning.
+- **Thinking-off:** `reasoning_strength: low` via `thinking_off_template_kwargs` (lowest available setting).
 
 ## Known Caveats
 
-- The chat template cannot disable reasoning and maps thinking-off benchmarks to `reasoning_strength=low` ([`Muse-Glimmer-30B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/meta-models/Muse-Glimmer-30B.yaml)); label thinking-off rows as `reasoning_strength=low`, not non-thinking ([Policy Governance](../governance.md)).
+- **Cannot disable reasoning:** The chat template maps thinking-off benchmarks to `reasoning_strength=low` ([`Muse-Glimmer-30B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/meta-models/Muse-Glimmer-30B.yaml)); label thinking-off rows as `reasoning_strength=low`, not non-thinking ([Policy Governance](../governance.md)).
+- **Sensitivity to greedy decoding:** Upstream documentation warns against `temperature=0` ([model card](https://huggingface.co/meta-models/Muse-Glimmer-30B)); benchmarks whose protocol fixes greedy decoding (such as SuperGPQA) may understate performance relative to stochastic sampling.
+- **Native 128K window:** Native context is 131,072 tokens ([`Muse-Glimmer-30B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/meta-models/Muse-Glimmer-30B.yaml)), below the 262,144-token window used by longer-context baselines ([Runtime & Error Semantics](../runtime.md)).

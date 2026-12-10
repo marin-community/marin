@@ -10,6 +10,12 @@ code_anchors:
     These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
 <!-- END GENERATED: docs:policy-banner -->
 
+## Overview
+
+- **Developer & license:** Google; Apache 2.0 ([model card](https://huggingface.co/google/gemma-4-31B-it)).
+- **Architecture:** 31B dense multimodal (text + image) decoder with native reasoning and tool-calling support.
+- **Native context & precision:** 262,144 tokens (256K); bf16 weights (63 GB).
+
 ## Serving Configuration
 
 <!-- BEGIN GENERATED: model:gemma-4-31b-it -->
@@ -33,13 +39,13 @@ code_anchors:
 
 ## Serving Rationale
 
-Gemma 4 31B-it is a dense multimodal model (63 GB bf16, 262k native context), served text-only on 4x H100 at TP4 and `max_model_len: 262144`.
+Gemma 4 31B-it serves text-only on 4x H100 at TP4 and its full native `max_model_len: 262144` using Marin's vLLM fork with the `gemma4` reasoning and tool-call parsers. Because the upstream chat template defaults to thinking off, Marin sets `--default-chat-template-kwargs '{"enable_thinking":true}'` at the server so agent harnesses and model-default protocols run with thinking enabled while thinking-off benchmarks override it cleanly.
 
 ## Reasoning & Sampling
 
-- **Thinking-on / agent / Pi:** thinking on. Because Gemma 4's chat template defaults to thinking off, the server sets `--default-chat-template-kwargs '{"enable_thinking":true}'` so agent harnesses and default chat evaluations run with thinking enabled.
-- **Thinking-off:** `enable_thinking=false` (request-level arguments override the server default).
+- **Thinking-on / agent / Pi:** `enable_thinking: true` via server default (`--default-chat-template-kwargs`).
+- **Thinking-off:** `enable_thinking=false` is honored directly by the chat template and overrides the server default.
 
 ## Known Caveats
 
-- Relies on a server-level default `enable_thinking: true` ([`gemma-4-31B-it.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/google/gemma-4-31B-it.yaml)) so agent harnesses run with thinking enabled despite the upstream template's thinking-off default.
+- **Server-side thinking default override:** The upstream Gemma 4 template defaults to thinking off; Marin sets `enable_thinking=true` by default on the server ([`gemma-4-31B-it.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/google/gemma-4-31B-it.yaml)) so model-default and agent protocols run with reasoning enabled.

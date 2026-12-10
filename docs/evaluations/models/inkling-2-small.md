@@ -10,6 +10,12 @@ code_anchors:
     These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
 <!-- END GENERATED: docs:policy-banner -->
 
+## Overview
+
+- **Developer & license:** Thinking Machines Lab; Apache 2.0 with model Acceptable Use Policy ([model card](https://huggingface.co/thinkingmachines/Inkling-2-Small)).
+- **Architecture:** 594B total / 17B active multimodal (text + image) Mixture-of-Experts with hybrid attention and short-convolution layers, shipping with an optional bundled DSpark speculator (`mtp.safetensors`).
+- **Native context & precision:** 1,048,576 tokens (1M); native NVFP4 checkpoint (393 GB).
+
 ## Serving Configuration
 
 <!-- BEGIN GENERATED: model:inkling-2-small -->
@@ -33,13 +39,14 @@ code_anchors:
 
 ## Serving Rationale
 
-Inkling 2 Small is a 594B-A17B multimodal MoE in its native NVFP4 checkpoint (393 GB, 1M native context), served text-only on one 4x GB200 node at TP4 and `max_model_len: 262144` per the vLLM recipe. Because Inkling support is not yet in a released vLLM version, the catalog pins an upstream vLLM nightly commit (`vllm_nightly`). Weights use `object_store_load_mode: stage_local` because the repository ships an `mtp.safetensors` draft head outside its weight index that object-store streaming would otherwise load as model weights.
+Inkling 2 Small serves text-only on one 4x GB200 node at TP4 and `max_model_len: 262144` per the vLLM recipe, omitting the optional DSpark speculative decoder. Because Inkling support is not yet in a released vLLM version (`v0.34.0`), the catalog pins an upstream vLLM nightly commit (`vllm_nightly`, to be replaced once vLLM `0.35.0` ships). Weights use `object_store_load_mode: stage_local` because the repository ships `mtp.safetensors` outside its weight index, which object-store streaming would otherwise load as model weights.
 
 ## Reasoning & Sampling
 
-- **Thinking-on / agent / Pi:** `reasoning_effort: high` (template default).
-- **Thinking-off:** `reasoning_effort: none` via `thinking_off_template_kwargs` (disables reasoning).
+- **Thinking-on / agent / Pi:** `reasoning_effort: high` (template default; scale runs from `none` to `max`).
+- **Thinking-off:** `reasoning_effort: none` via `thinking_off_template_kwargs` (genuinely disables reasoning).
 
 ## Known Caveats
 
-- **Pinned vLLM nightly:** Runs a pinned upstream vLLM nightly commit (`cu132`, [`Inkling-2-Small.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/thinkingmachines/Inkling-2-Small.yaml), [PR #12282](https://github.com/marin-community/marin/pull/12282)) because Inkling support is not yet in vLLM `0.34.0`.
+- **Pinned vLLM nightly:** Runs a pinned upstream vLLM nightly commit (`cu132`, [`Inkling-2-Small.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/thinkingmachines/Inkling-2-Small.yaml)) because Inkling support is not yet in vLLM `0.34.0`.
+- **Served below native context:** Served at 262,144 tokens rather than its 1M native context window ([`Inkling-2-Small.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/thinkingmachines/Inkling-2-Small.yaml)).

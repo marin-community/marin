@@ -10,6 +10,12 @@ code_anchors:
     These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
 <!-- END GENERATED: docs:policy-banner -->
 
+## Overview
+
+- **Developer & license:** Open Athena / Marin; fully open weights, training code, and data recipes ([model card](https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1)).
+- **Architecture:** 67B total / 2B active Grug sparse Mixture-of-Experts (256 experts) pretrained on 10T tokens, with its own tokenizer and chat template (`<|start_think|>...<|end_think|>` reasoning delimiters).
+- **Native context & precision:** 262,144 tokens (256K); bf16 weights (134 GB).
+
 ## Serving Configuration
 
 <!-- BEGIN GENERATED: model:marin-snowball-67b-a2b-v0.1 -->
@@ -34,7 +40,7 @@ code_anchors:
 
 ## Serving Rationale
 
-Marin Snowball v0.1 is a 67B-A2B Grug MoE (256 experts, 134 GB bf16, 262k native context) with its own tokenizer and chat template. It serves data- and expert-parallel with `tensor_parallel_size: 1` on 4x H100s (`max_model_len: 131072`), streaming shards across ranks. GPU serving is required because the TPU stack lacks the `grug` reasoning parser that splits `<|start_think|>...<|end_think|>` from the answer.
+Marin Snowball v0.1 serves data- and expert-parallel with `tensor_parallel_size: 1` (`DP4`) on 4x H100s at `max_model_len: 131072`, streaming shards distributed across ranks. GPU serving via Marin's vLLM fork is required because the TPU stack lacks the `grug` reasoning parser that splits `<|start_think|>...<|end_think|>` from the final answer; tool calls use the `hermes` parser.
 
 ## Reasoning & Sampling
 
@@ -43,4 +49,5 @@ Marin Snowball v0.1 is a 67B-A2B Grug MoE (256 experts, 134 GB bf16, 262k native
 
 ## Known Caveats
 
-- Snowball frequently ignores `/nothink` and continues reasoning on thinking-off benchmarks ([`Marin-Snowball-67B-A2B-v0.1.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/open-athena/Marin-Snowball-67B-A2B-v0.1.yaml)); report thinking-off rows with mean output tokens ([Policy Governance](../governance.md)).
+- **Often ignores `/nothink`:** Snowball frequently ignores `/nothink` and continues reasoning on thinking-off benchmarks ([`Marin-Snowball-67B-A2B-v0.1.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/open-athena/Marin-Snowball-67B-A2B-v0.1.yaml)); report thinking-off rows with mean output tokens ([Policy Governance](../governance.md)).
+- **Served at 131K:** Served at 131,072 tokens rather than its 262K native context window ([`Marin-Snowball-67B-A2B-v0.1.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/open-athena/Marin-Snowball-67B-A2B-v0.1.yaml)).

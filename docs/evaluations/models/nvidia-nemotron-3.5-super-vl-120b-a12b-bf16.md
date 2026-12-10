@@ -3,12 +3,18 @@ code_anchors:
 - target: experiments/evaluation/serve/models/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16.yaml
   sha256: 03f2db2a677171fabb02819841b31b7b9748af3275e1d84c04f5b6b0abfe2a66
 ---
-# NVIDIA Nemotron 3.5 Super VL 120B-A12B
+# Nemotron 3.5 Super VL (120B-A12B bf16)
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
 !!! note "Unreleased draft (`main`)"
     These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
 <!-- END GENERATED: docs:policy-banner -->
+
+## Overview
+
+- **Developer & license:** NVIDIA; NVIDIA OpenMDW License ([model card](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16)).
+- **Architecture:** ~120.7B total / ~12B active hybrid Mamba-2 / Attention / MoE vision-language model (`NemotronH_Omni_Reasoning_V3`; 88 layers: 40 Mamba-2, 8 Attention, 40 MoE with top-22 routing across 512 routed + 1 shared expert), paired with a RADIO v2.5-H vision encoder and a built-in Multi-Token Prediction (MTP) head.
+- **Native context & precision:** 1,048,576 tokens (1M); full bf16 weights (249 GB).
 
 ## Serving Configuration
 
@@ -32,13 +38,13 @@ code_anchors:
 
 ## Serving Rationale
 
-Nemotron 3.5 Super VL 120B-A12B is a hybrid Mamba/attention MoE with a vision encoder (249 GB bf16). It follows the model card's 4x H100 TP4 vLLM recipe and parsers at `max_model_len: 262144`, without the card's MTP speculative decoding.
+Nemotron 3.5 Super VL 120B-A12B serves text-only in bf16 on 4x H100 at TP4 and `max_model_len: 262144` using Marin's vLLM fork, following the model card's 4x H100 TP4 recipe and parsers while omitting optional MTP speculative decoding.
 
 ## Reasoning & Sampling
 
-- **Thinking-on / agent / Pi:** thinking on (template default).
-- **Thinking-off:** `enable_thinking=false` (honored by the chat template).
+- **Thinking-on / agent / Pi:** Reasoning enabled by default.
+- **Thinking-off:** `enable_thinking=false` is honored directly by the chat template.
 
 ## Known Caveats
 
-- Served text-only without the model card's MTP speculative decoding ([`NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16.yaml)).
+- **Served below native context:** Served at 262,144 tokens rather than its 1M native context window ([`NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16.yaml)).

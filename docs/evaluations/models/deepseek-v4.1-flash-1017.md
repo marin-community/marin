@@ -10,6 +10,12 @@ code_anchors:
     These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
 <!-- END GENERATED: docs:policy-banner -->
 
+## Overview
+
+- **Developer & license:** DeepSeek; MIT ([model card](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)).
+- **Architecture:** Natively multimodal Mixture-of-Experts with a ~552B Causal Encoder-Decoder backbone (20 encoder + 20 decoder layers) plus a 196B Engram conditional-memory hash table, activating ~8B parameters per token during prefill and ~16B during decode, with Compressed Sparse Attention 2 (CSA2).
+- **Native context & precision:** 1,048,576 tokens (1M); native FP8 weights (510 GB).
+
 ## Serving Configuration
 
 <!-- BEGIN GENERATED: model:deepseek-v4.1-flash-1017 -->
@@ -34,13 +40,14 @@ code_anchors:
 
 ## Serving Rationale
 
-DeepSeek V4.1 Flash (1017) is a multimodal MoE with FP8 weights (510 GB) and engram n-gram memory, served text-only on 8x H100 at TP8 and `max_model_len: 262144` per the vLLM recipe, offloading engram tables to host memory (`--engram-config '{"cpu_offload":true}'`) and bounding `max_num_batched_tokens: 4096`. Weights are staged to local disk (`stage_local`, `700g` disk, `1600g` host memory) because its 98.3 GB engram tensor exhausts host buffers under object-store streaming and exceeds a single 80 GB GPU during distributed loading. `--tokenizer-mode deepseek_v41` renders DeepSeek's reference prompt encoding.
+DeepSeek V4.1 Flash (1017) serves text-only on 8x H100 at TP8 and `max_model_len: 262144` per the vLLM recipe, offloading Engram tables to host memory (`--engram-config '{"cpu_offload":true}'`) and bounding `max_num_batched_tokens: 4096`. Weights are staged to local disk (`stage_local`, `700g` disk, `1600g` host memory) because its 98.3 GB Engram tensor exhausts host buffers under object-store streaming and exceeds a single 80 GB GPU during distributed loading. `--tokenizer-mode deepseek_v41` renders DeepSeek's reference prompt encoding; optional DSpark speculative decoding is omitted.
 
 ## Reasoning & Sampling
 
-- **Thinking-on / agent / Pi:** `reasoning_effort: max` (effort 100), set via `--default-chat-template-kwargs '{"reasoning_effort":"max"}'` to match the setting DeepSeek reports on its benchmarks (the chat template itself defaults to `high` / effort 75). Passing it as a server default ensures agent harnesses inherit it too.
-- **Thinking-off:** `enable_thinking=false` (request-level template arguments override the server default).
+- **Thinking-on / agent / Pi:** `--default-chat-template-kwargs '{"reasoning_effort":"max"}'` raises the template default from `high` (75/100) to `max` (100/100) to match DeepSeek's reported benchmark settings across both chat and agent runs.
+- **Thinking-off:** `enable_thinking=false` is honored directly by the chat template and overrides the server default.
 
 ## Known Caveats
 
-- Overrides the template default `reasoning_effort` from `high` to `max` via `--default-chat-template-kwargs` ([`DeepSeek-V4.1-Flash-1017.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/deepseek-ai/DeepSeek-V4.1-Flash-1017.yaml), [PR #12366](https://github.com/marin-community/marin/pull/12366)) to match DeepSeek's reported evaluation settings.
+- **Server-side reasoning-effort override:** Overrides the template default `reasoning_effort` from `high` to `max` via `--default-chat-template-kwargs` ([`DeepSeek-V4.1-Flash-1017.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/deepseek-ai/DeepSeek-V4.1-Flash-1017.yaml)) to match DeepSeek's reported evaluation settings.
+- **Served below native context:** Served at 262,144 tokens rather than its 1M native context window ([`DeepSeek-V4.1-Flash-1017.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/deepseek-ai/DeepSeek-V4.1-Flash-1017.yaml)).

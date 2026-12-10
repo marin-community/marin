@@ -10,6 +10,12 @@ code_anchors:
     These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
 <!-- END GENERATED: docs:policy-banner -->
 
+## Overview
+
+- **Developer & license:** Reflection; Apache 2.0 ([model card](https://huggingface.co/reflection/Beam-1.0-501B-A23B-NVFP4)).
+- **Architecture:** ~501.3B total / ~23.4B active sparse Mixture-of-Experts (`BeamForCausalLM`) with hybrid sliding-window attention and a modified Harmony message format (`<|return|>` / `<|call|>` delimiters and an internal analysis channel).
+- **Native context & precision:** 1,048,576 tokens (1M); evaluated in Reflection's ModelOpt NVFP4 checkpoint (NVFP4 on routed experts, bf16 elsewhere; 294 GB).
+
 ## Serving Configuration
 
 <!-- BEGIN GENERATED: model:beam-1.0-501b-a23b-nvfp4 -->
@@ -33,15 +39,16 @@ code_anchors:
 
 ## Serving Rationale
 
-Beam 1.0 501B-A23B is a text MoE (1M native context) served in Reflection's ModelOpt NVFP4 checkpoint (NVFP4 on the routed experts, bf16 elsewhere; 294 GB). It serves on a single 4x GB200 node at TP4 with an FP8 KV cache and `max_model_len: 262144`, following vLLM's Beam recipe for Blackwell on upstream vLLM `0.34.0` (Marin's vLLM fork does not register `BeamForCausalLM`).
+Beam 1.0 501B-A23B NVFP4 serves on a single 4x GB200 node at TP4 with an FP8 KV cache and `max_model_len: 262144`, following vLLM's Blackwell Beam recipe on upstream vLLM `0.34.0` because Marin's vLLM fork does not register `BeamForCausalLM`. Marin omits the optional DFlash2 speculative decoding drafter (`reflection/Beam-1.0-501B-A23B-DFlash2`) recommended in the upstream serving recipe.
 
 ## Reasoning & Sampling
 
 - **Thinking-on / agent / Pi:** `reasoning_effort: max` (template default).
-- **Thinking-off:** `reasoning_effort: minimal` via `thinking_off_template_kwargs`.
-- **Interleaved thinking:** Reflection's evaluation guide requires prior assistant turns to retain their reasoning, so `interleaved_thinking: true` is enabled for Terminus.
+- **Thinking-off:** `reasoning_effort: minimal` via `thinking_off_template_kwargs`, because the chat template has no non-reasoning mode.
+- **Interleaved thinking:** Reflection's evaluation guide requires prior assistant turns to retain their reasoning channel, so `interleaved_thinking: true` is enabled for Terminus.
 
 ## Known Caveats
 
 - **Cannot disable reasoning:** Thinking-off rows run at `reasoning_effort=minimal` ([`Beam-1.0-501B-A23B-NVFP4.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/reflection/Beam-1.0-501B-A23B-NVFP4.yaml)) and must be labeled accordingly, not as non-thinking ([Policy Governance](../governance.md)).
-- **Quantized checkpoint:** Evaluated in Reflection's official NVFP4 routed-expert checkpoint (`reflection/Beam-1.0-501B-A23B-NVFP4`) with FP8 KV cache rather than bf16 ([`Beam-1.0-501B-A23B-NVFP4.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/reflection/Beam-1.0-501B-A23B-NVFP4.yaml)).
+- **Quantized checkpoint:** Evaluated in Reflection's official NVFP4 routed-expert checkpoint (`reflection/Beam-1.0-501B-A23B-NVFP4`) with an FP8 KV cache rather than bf16 ([`Beam-1.0-501B-A23B-NVFP4.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/reflection/Beam-1.0-501B-A23B-NVFP4.yaml)).
+- **Served below native context:** Served at 262,144 tokens rather than its 1M native context window ([`Beam-1.0-501B-A23B-NVFP4.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/reflection/Beam-1.0-501B-A23B-NVFP4.yaml)).

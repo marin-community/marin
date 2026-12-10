@@ -3,12 +3,18 @@ code_anchors:
 - target: experiments/evaluation/serve/models/arcee-ai/Trinity-Large-Thinking.yaml
   sha256: 17d241caa2c6766d73d00756b85653e3a16e6cb376ca9c1aeba300d1e6ffb31f
 ---
-# Arcee Trinity Large Thinking
+# Trinity Large Thinking
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
 !!! note "Unreleased draft (`main`)"
     These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
 <!-- END GENERATED: docs:policy-banner -->
+
+## Overview
+
+- **Developer & license:** Arcee AI; Apache 2.0 ([model card](https://huggingface.co/arcee-ai/Trinity-Large-Thinking)).
+- **Architecture:** ~399B total / ~13B active sparse Mixture-of-Experts text model (`AfmoeForCausalLM`; 256 routed + 1 shared expert, 4 active per token, 60 hybrid sliding-window / global attention layers) emitting `<think>...</think>` reasoning blocks.
+- **Native context & precision:** 524,288 tokens (512K); full bf16 weights (797 GB).
 
 ## Serving Configuration
 
@@ -32,13 +38,16 @@ code_anchors:
 
 ## Serving Rationale
 
-Trinity Large Thinking is a 399B text MoE (`AfmoeForCausalLM`, 797 GB bf16, 512k native context). Because the bf16 weights exceed one 4x GB200 node, it serves expert-parallel TP4 across two pipeline stages (PP2) at `max_model_len: 262144` with `memory: 768g` per stage. Parsers follow the model card.
+Because the 797 GB bf16 weights exceed one 4x GB200 node, Trinity Large Thinking serves expert-parallel TP4 across two pipeline stages (PP2) at `max_model_len: 262144` with `memory: 768g` per stage (each stage loads half the weights). Parsers (`deepseek_r1` reasoning, `qwen3_coder` tool calls) follow the model card.
 
 ## Reasoning & Sampling
 
-- **Thinking-on / agent / Pi / thinking-off:** always reasons; the chat template exposes no thinking switch.
-- **Card sampling override:** Samples at the model card's `temperature=0.6`, `top_p=0.95`, and `top_k=50`, set in the catalog entry in place of the checkpoint's `generation_config.json`.
+- **Server-side sampling override:** The model card recommends `temperature=0.45-0.6`, `top_p=0.95`, `top_k=50`, whereas the checkpoint's `generation_config.json` sets `temperature=0.8`, `top_p=0.8`. Marin passes `--override-generation-config '{"temperature":0.6,"top_p":0.95,"top_k":50}'` so protocols that leave sampling unset follow the model card.
+- **Thinking-on / thinking-off:** The chat template has no thinking switch; the model always emits `<think>...</think>` reasoning blocks, including on thinking-off benchmarks.
+- **Interleaved thinking:** Arcee AI's model card states that agent loops must pass prior `reasoning_content` back to preserve multi-step coherence, so `interleaved_thinking: true` is enabled for Terminus.
 
 ## Known Caveats
 
-- **Always reasons:** The chat template exposes no thinking switch ([`Trinity-Large-Thinking.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/arcee-ai/Trinity-Large-Thinking.yaml)), so thinking-off benchmarks run with full reasoning and must be labeled accordingly alongside mean output tokens ([Policy Governance](../governance.md)).
+- **Cannot disable reasoning:** The chat template has no thinking toggle ([`Trinity-Large-Thinking.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/arcee-ai/Trinity-Large-Thinking.yaml)); thinking-off rows still reason and must be labeled accordingly ([Policy Governance](../governance.md)).
+- **Generation config override:** Marin overrides the checkpoint's `generation_config.json` (`0.8`/`0.8`) with the model card's recommended sampling (`temperature=0.6`, `top_p=0.95`, `top_k=50`, [`Trinity-Large-Thinking.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/arcee-ai/Trinity-Large-Thinking.yaml)).
+- **Served below native context:** Served at 262,144 tokens rather than its 512K native context window ([`Trinity-Large-Thinking.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/arcee-ai/Trinity-Large-Thinking.yaml)).
