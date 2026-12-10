@@ -73,10 +73,10 @@
       "format": "task_spec",
       "license": "cc-by-4.0",
       "rows": 2064,
-      "sha256": "967e290cd981789ca2c237e2ccf2ccf65248159e79fdff7829602844afd79ab2",
+      "sha256": "b8722b4e7fd7c323d8ab19e49b5a789e5bb6b0774e5a774a232fe1402ebb7777",
       "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym",
-      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261204-v1@6642249ad2ed0a92cb9c328ee9091361624148d7/tasks.parquet",
-      "version": "2026.12.04.1"
+      "uri": "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/reasoning-gym-daytona-20261209-v1/tasks.parquet",
+      "version": "2026.12.09.2"
     },
     {
       "agentic": true,
@@ -93,5 +93,5 @@
   "seed": 20261207,
   "sources": {},
   "validation_per_family": 1,
-  "version": "2026.12.09.1"
+  "version": "2026.12.09.2"
 }
