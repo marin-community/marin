@@ -229,6 +229,14 @@ def _with_run_options(
         raise click.BadParameter(str(error)) from error
 
 
+def _excludes_full_validation(summary: dict, selection: ArtifactStep) -> bool:
+    """Whether a selection summary's recipe excludes every task in ``selection``'s full validation file."""
+    expected = str(StoragePath(selection.path()) / FULL_VALIDATION_FILENAME)
+    return any(
+        row["uri"] == expected and row["version"] == selection.version for row in summary["recipe"].get("exclusions", ())
+    )
+
+
 def build_experiment(
     preset: presets.Preset,
     *,
@@ -275,16 +283,14 @@ def build_experiment(
         tasks is not None
         and preset.tasks_input == "required"
         and summary["recipe"]["heldout"] != recipe.selection_summary(default)["recipe"]["heldout"]
+        and not _excludes_full_validation(summary, default)
     ):
         raise click.BadParameter(
             "candidate tasks use a different development panel (recipe.heldout). "
-            "Curate against the default task selection."
+            "Curate against the default task selection or record its full validation file in recipe.exclusions."
         )
     if tasks is not None and preset.held_out_tasks is not None:
-        task_set = recipe.selection_artifact(preset.held_out_tasks)
-        excluded = summary["recipe"].get("exclusions", ())
-        expected = str(StoragePath(task_set.path()) / FULL_VALIDATION_FILENAME)
-        if not any(row["uri"] == expected and row["version"] == task_set.version for row in excluded):
+        if not _excludes_full_validation(summary, recipe.selection_artifact(preset.held_out_tasks)):
             raise click.BadParameter("candidate tasks must record the full held-out selection in recipe.exclusions")
     initializer = recipe.stored_initializer(init, preset=preset) if init is not None else None
     spec = recipe.run_spec(
