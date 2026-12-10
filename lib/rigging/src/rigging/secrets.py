@@ -141,10 +141,10 @@ def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS
     """Return nonsecret file locations understood by native credential clients."""
     env = {"HF_TOKEN_PATH": str(directory / "HF_TOKEN")} if "HF_TOKEN" in names else {}
     if all(name in names for name in COREWEAVE_SECRET_NAMES):
-        profile = str(directory / AWS_CREDENTIALS_FILENAME)
-        env[AWS_SHARED_CREDENTIALS_FILE_ENV] = profile
+        profile_file = str(directory / AWS_CREDENTIALS_FILENAME)
+        env[AWS_SHARED_CREDENTIALS_FILE_ENV] = profile_file
         # The AWS C++ SDK under pyarrow reads credential_process only from the config file.
-        env[AWS_CONFIG_FILE_ENV] = profile
+        env[AWS_CONFIG_FILE_ENV] = profile_file
     return env
 
 
