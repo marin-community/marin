@@ -67,7 +67,8 @@ in a child process."""
 GRADE_PROCESS_TIMEOUT = 30.0
 """Wall time for one math grade requested from a worker thread. The grade runs in a child
 process whose math-verify timeouts bound each parse and comparison; this deadline also
-covers SymPy work those timeouts cannot interrupt, such as one huge integer power."""
+covers SymPy work those timeouts cannot interrupt, such as one huge integer power. A kill
+at this deadline does not say which step ran long, so it is an infrastructure error."""
 
 
 def _timeout() -> int:
@@ -624,7 +625,8 @@ def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[s
     """Grade in a forked child, whose main thread arms math-verify's timeouts.
 
     A thread running SymPy cannot be stopped, so a child that misses
-    ``GRADE_PROCESS_TIMEOUT`` is killed and the reply scores 0.
+    ``GRADE_PROCESS_TIMEOUT`` is killed. The kill does not say whether the reference,
+    the reply or the host ran long, so it raises ``GradingInfraError``.
     """
     try:
         return call_forked(
@@ -635,8 +637,8 @@ def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[s
             timeout=GRADE_PROCESS_TIMEOUT,
             preload=(__name__, "math_verify"),
         )
-    except DeadlineExceeded:
-        return scored(0.0, reason=MATH_VERIFIER_DEADLINE, extracted=candidate, expected=spec.expected)
+    except DeadlineExceeded as error:
+        raise GradingInfraError("math grading process missed its deadline", code=MATH_VERIFIER_DEADLINE) from error
     except ForkFailure as error:
         raise GradingInfraError("math grading process ended without a result") from error
 
@@ -663,6 +665,7 @@ def _deadline_phase(phase: str):
 
 
 def _grade_raw_math(spec: MathSpec, candidate: str) -> Reward:
+    from math_verify.errors import TimeoutException  # noqa: PLC0415
     from math_verify.parser import ExprExtractionConfig, LatexExtractionConfig  # noqa: PLC0415
     from math_verify.utils import timeout  # noqa: PLC0415
 
@@ -695,12 +698,16 @@ def _grade_raw_math(spec: MathSpec, candidate: str) -> Reward:
             match = _positive_symbol_match(expected, parsed, spec.positive_symbols)
         chosen = None
         if parsed:
-            gold_strings = strings_of(expected)
-            prediction_strings = strings_of(parsed)
-            chosen = next(
-                (value for value in prediction_strings if any(_verify(gold, value) for gold in gold_strings)),
-                prediction_strings[0],
-            )
+            try:
+                gold_strings = strings_of(expected)
+                prediction_strings = strings_of(parsed)
+                chosen = next(
+                    (value for value in prediction_strings if any(_verify(gold, value) for gold in gold_strings)),
+                    prediction_strings[0],
+                )
+            except TimeoutException:
+                # parsed_candidate is a diagnostic; running out of time on it leaves the verdict as is.
+                chosen = None
         if not match and spec.allow_additive_constant:
             latex_prediction = _math_verify_parse(
                 candidate, extraction_config=[LatexExtractionConfig()], parsing_timeout=_timeout(), raise_on_error=True

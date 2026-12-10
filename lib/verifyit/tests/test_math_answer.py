@@ -531,6 +531,7 @@ def test_math_comparison_past_its_deadline_scores_zero_on_a_worker_thread():
     assert results, "the grade did not return within its deadline"
     assert (results[0].status, results[0].reward) == (Status.SCORED, 0.0)
     assert results[0].detail["reason"] == grade_math.MATH_VERIFIER_DEADLINE
+    assert results[0].detail["phase"] == grade_math.MATH_DEADLINE_COMPARISON
 
 
 @pytest.mark.parametrize(
