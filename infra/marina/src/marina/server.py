@@ -786,7 +786,11 @@ def create_app(config: MarinaConfig) -> ASGIApp:
     validate_agent_panel(config.agent_panel, config.has_edge_auth)
     validate_applet_origin(config.applet_origin, APPLET_ORIGIN_ENV)
     validate_applet_origin(config.public_applet_origin, PUBLIC_APPLET_ORIGIN_ENV)
-    applet_store = AppletStore(config.database) if config.database is not None else None
+    applet_store = (
+        AppletStore(config.database, read_only=config.surface is MarinaSurface.PUBLIC_APPLETS)
+        if config.database is not None
+        else None
+    )
     applet_runtime = AppletRuntime(applet_store, config.data_root) if applet_store is not None else None
     if config.require_registered_apps:
         if applet_store is None:

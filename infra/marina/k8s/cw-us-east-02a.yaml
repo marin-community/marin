@@ -350,6 +350,12 @@ items:
                   value: https://public.applets.marina.oa.dev
                 - name: MARINA_HOST_APPS
                   value: echo.oa.dev=echo,evaldash.oa.dev=evaldash
+                # Public applet domains are listed here too so operators can bind them through
+                # the authenticated /api/marina/applet-hosts API (see marina.host_bindings).
+                - name: MARINA_APPLET_DOMAINS
+                  value: filer.marina.oa.dev,atlas.oa.dev
+                - name: MARINA_APPLET_OPERATORS
+                  value: ben.feuer@openathena.ai,romain.yon@openathena.ai
                 - name: MARINA_AGENT_ORIGIN
                   value: https://loom.oa.dev
                 - name: MARINA_CF_ACCESS_TEAM_DOMAIN
@@ -585,6 +591,8 @@ items:
                   value: s3://marin-us-east-02a/marin/marina-data
                 - name: MARINA_PUBLIC_APPLET_ORIGIN
                   value: https://public.applets.marina.oa.dev
+                - name: MARINA_APPLET_DOMAINS
+                  value: atlas.oa.dev
                 - name: MARINA_DATABASE_URL
                   value: postgresql://marina_public_ro@marin-postgres-ro.postgres.svc.cluster.local:5432/marina
                 - name: MARINA_DATABASE_SSLROOTCERT
@@ -717,13 +725,6 @@ items:
                       value: /etc/postgres-client/tls.crt
                     - name: MARINA_DATABASE_SSLKEY
                       value: /etc/postgres-client/tls.key
-                    - name: MARINA_FINELOG_URL
-                      value: http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001
-                    - name: FINELOG_SIGNING_ISSUER
-                      valueFrom:
-                        secretKeyRef:
-                          name: marina-finelog
-                          key: FINELOG_SIGNING_ISSUER
                   resources:
                     requests:
                       cpu: "2"
@@ -766,11 +767,6 @@ items:
                           items:
                             - key: MARINMIRROR_TOKEN
                               path: MARINMIRROR_TOKEN
-                      - secret:
-                          name: marina-finelog
-                          items:
-                            - key: FINELOG_SIGNING_KEY
-                              path: FINELOG_SIGNING_KEY
   - apiVersion: batch/v1
     kind: CronJob
     metadata:
@@ -992,6 +988,7 @@ items:
             - applets.marina.oa.dev
             - echo.oa.dev
             - evaldash.oa.dev
+            - filer.marina.oa.dev
           secretName: marina-auth-tls
       rules:
         - host: marina.oa.dev
@@ -1034,6 +1031,16 @@ items:
                     name: marina
                     port:
                       number: 8080
+        - host: filer.marina.oa.dev
+          http:
+            paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: marina
+                    port:
+                      number: 8080
   - apiVersion: networking.k8s.io/v1
     kind: Ingress
     metadata:
@@ -1044,14 +1051,26 @@ items:
         marin.oa.dev/plane: control-plane
       annotations:
         cert-manager.io/cluster-issuer: letsencrypt-dns01-prod
+        traefik.ingress.kubernetes.io/router.middlewares: marina-marina-cloudflare-only@kubernetescrd
     spec:
       ingressClassName: traefik
       tls:
         - hosts:
             - public.applets.marina.oa.dev
+            - atlas.oa.dev
           secretName: marina-public-tls
       rules:
         - host: public.applets.marina.oa.dev
+          http:
+            paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: marina-public-applets
+                    port:
+                      number: 8080
+        - host: atlas.oa.dev
           http:
             paths:
               - path: /

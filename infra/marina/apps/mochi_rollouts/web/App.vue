@@ -215,7 +215,7 @@ function revealTranscript(event: MouseEvent, url: string) {
         <form class="source-form" @submit.prevent="openInput">
           <label for="path">Rollout path</label>
           <div>
-            <input id="path" v-model="inputPath" :title="inputPath" spellcheck="false" required placeholder="s3://bucket/path or gs://bucket/path" />
+            <input id="path" v-model="inputPath" :title="inputPath" spellcheck="false" required placeholder="s3://bucket/path" />
             <button class="primary">Open</button>
           </div>
         </form>

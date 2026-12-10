@@ -2,7 +2,7 @@
 
 Marin's shared agent-context store, served by the Marina kernel under `/echo/`. The API is
 mounted at `/echo/api/`; the tables live in the `echo` schema of Marina's database; the
-hourly Marina Cloud Run runner keeps the corpus current.
+hourly Marina CronJob (`marina-hourly`) keeps the corpus current.
 
 - `chunks` holds issues, pull requests, comments, and Discord messages mirrored from
   [marinmirror](https://marinmirror.exe.xyz). Each row has a canonical URL, a weighted
@@ -21,7 +21,7 @@ hourly Marina Cloud Run runner keeps the corpus current.
 
 ## CLI
 
-The CLI calls the same IAP-gated service the browser does, so it needs no database access.
+The CLI calls the same Cloudflare Access-gated service the browser does, so it needs no database access.
 Run it from the repository:
 
 ```bash
@@ -42,10 +42,12 @@ uv run infra/marina/apps/echo/cli.py work-log add --project <slug> --title "..."
 `work-log add` treats a refused write (no credentials, 401, or 403) as a warning and exits 0.
 Other errors still fail the command.
 
-Authentication reuses Marin's shared IAP login: run `iris login` once and the CLI mints
-Marina tokens from the same cached credential (`~/.config/marin/credentials`). Agents and CI
-need no login — ambient service-account credentials mint the token instead. `ECHO_MARINA_URL`
-overrides the Marina origin; `ECHO_LOGIN_CLUSTER` selects which cached login to reuse.
+Authentication uses Cloudflare Access through `marina.client`:
+- Human callers: run `cloudflared access login https://marina.oa.dev` once (or the origin in `ECHO_MARINA_URL`) so `cloudflared` caches a session token.
+- Agents and CI: set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` to authenticate with a Cloudflare Access service token (checked automatically before `cloudflared`).
+- Local development: pointing `ECHO_MARINA_URL` at `127.0.0.1` or `localhost` sends no authentication headers.
+
+`ECHO_MARINA_URL` overrides the Marina origin (default `https://marina.oa.dev`).
 
 `search` returns one ranked result set across five domains: `wiki`, `file`, `discord`, `pr`,
 and `issue`. Wiki, files, pull requests, and issues are searched by default; Discord is
@@ -71,20 +73,20 @@ migration fills these digests once; later builds write only changed chunks.
 Both activity and repository chunk tables use a 5% autovacuum scale factor to
 keep cleanup batches smaller on their vector and text indexes.
 
-Before releasing the chunk-identity migration, pause `marina-hourly-trigger`,
+Before releasing the chunk-identity migration, suspend the `marina-hourly` CronJob,
 wait for every existing hourly execution to finish, and avoid manual sync starts.
 An older execution pins its package before downloading the corpus; its writer
 must finish before the identity migration. The migration fails after five
 seconds waiting for table locks, leaving the previous package selected.
 
 ```bash
-gcloud scheduler jobs pause marina-hourly-trigger --location us-central1 --project hai-gcp-models
-gcloud run jobs executions list --job marina-hourly --region us-central1 --project hai-gcp-models
+kubectl -n marina patch cronjob marina-hourly -p '{"spec":{"suspend":true}}'
+kubectl -n marina get jobs -l app=marina-hourly
 uv run marina release infra/marina/apps/echo --base-version CURRENT_VERSION --json
-gcloud scheduler jobs resume marina-hourly-trigger --location us-central1 --project hai-gcp-models
+kubectl -n marina patch cronjob marina-hourly -p '{"spec":{"suspend":false}}'
 ```
 
-Resume only after the release succeeds. Keep the trigger paused if rolling back
+Resume only after the release succeeds. Keep the CronJob suspended if rolling back
 to a revision whose sync still uses corpus row numbers. The migration keeps the
 lowest local ID for duplicate chunks and removes the other copies; links using
 those removed duplicate IDs no longer resolve, while saved search snapshots
@@ -96,23 +98,60 @@ globally serialized repository turns: a Postgres advisory lock, a durable fair c
 one target per turn. This checks every configured repository during each hourly execution
 while preserving the cursor's fair order. A lock loser finishes successfully without
 consuming a turn. Failures are collected so later repository turns still run, then reported
-together so the Cloud Run execution fails visibly.
+together so the Kubernetes Job fails visibly.
 
 Each turn checks that repository's head. An unchanged head only advances the check time; a
 new head uses GitHub's compare API to delete, fetch, and re-embed changed paths, and falls
 back to one repository archive on a first build, a divergent history, or a comparison of at
 least 300 files. Builds commit ten files at a time behind a durable watermark, so a partial
-build is searchable and a later turn resumes it. The job reuses the `marinmirror-token`
-GitHub PAT for authenticated REST calls.
+build is searchable and a later turn resumes it. The job uses `MARINMIRROR_TOKEN`
+(synced from OpenBao `secret/data/marina/marinmirror`) for authenticated REST calls.
 
-For a cold target that needs longer than the scheduled attempt, run one task with a longer
-timeout and a pinned target:
+For a cold target that needs longer than the scheduled attempt (up to 6 hours), note that
+two execution limits apply by default: `CronJob/marina-hourly` in `infra/marina/k8s/cw-us-east-02a.yaml`
+sets `activeDeadlineSeconds: 7500`, and `marina run hourly` enforces Echo's released
+`applet.toml` subprocess timeout (`timeout = 7200`, bounded by `[runners.hourly] timeout = 7500`
+in `infra/marina/runtime.toml`). `kubectl wait --timeout=6h` only bounds how long `kubectl`
+waits and does not raise either execution limit.
+
+Patch the cloned one-off Job spec to extend `activeDeadlineSeconds` to `21600` (6h) and
+override the container command so it materializes Echo's released package and runs
+`marina.applet_job ... sync.main` with a matching 21600s subprocess timeout (while retaining
+Echo's Postgres advisory locks and `MARINMIRROR_TOKEN`):
 
 ```bash
-gcloud run jobs execute marina-hourly \
-  --project=hai-gcp-models --region=us-central1 --tasks=1 --task-timeout=21600s \
-  --update-env-vars=ECHO_REPOSITORY_TARGET=marin-community/vllm --wait
+RECOVERY_PATCH=$(cat <<'EOF'
+{
+  "spec": {
+    "activeDeadlineSeconds": 21600,
+    "template": {
+      "spec": {
+        "containers": [{
+          "name": "marina-hourly",
+          "command": [
+            "python", "-c",
+            "import os, subprocess, sys, tempfile; from pathlib import Path; from uuid import UUID; from marina.applets import AppletStore, applet_schema, materialize_package; from marina.db import database_from_env; aid = UUID('7082d9d8-6c10-4a6f-b544-c8cb825034f2'); db = database_from_env(); assert db is not None; store = AppletStore(db); pkg = store.package(aid, store.current_version(aid)); store.close(); d = tempfile.TemporaryDirectory(prefix='marina-echo-recovery-'); root = Path(d.name) / 'echo'; materialize_package(root, pkg); env = {**os.environ, 'MARINA_JOB_APPLET_ID': str(aid), 'MARINA_JOB_SCHEMA': applet_schema(aid, pkg.manifest.name)}; rc = subprocess.run([sys.executable, '-I', '-m', 'marina.applet_job', str(root), 'sync.main'], env=env, timeout=21600, check=False).returncode; d.cleanup(); raise SystemExit(rc)"
+          ]
+        }]
+      }
+    }
+  }
+}
+EOF
+)
+kubectl -n marina create job --from=cronjob/marina-hourly marina-hourly-vllm --dry-run=client -o yaml \
+  | kubectl -n marina set env --local -f - ECHO_REPOSITORY_TARGET=marin-community/vllm -o yaml \
+  | kubectl -n marina patch --local -f - -o yaml -p "$RECOVERY_PATCH" \
+  | kubectl -n marina apply -f -
+kubectl -n marina wait --for=condition=complete job/marina-hourly-vllm --timeout=6h
 ```
+
+Alternatively, because repository builds commit ten files at a time behind a durable watermark,
+you can run consecutive default-timeout one-off `marina-hourly` Jobs with
+`ECHO_REPOSITORY_TARGET` until the target finishes; to raise the limit for `marina run hourly`
+itself, update `activeDeadlineSeconds` in `infra/marina/k8s/cw-us-east-02a.yaml`,
+`[runners.hourly] timeout` in `infra/marina/runtime.toml`, and `[[jobs]] timeout` in
+`infra/marina/apps/echo/applet.toml` (and re-release Echo).
 
 The file index accepts source, configuration, and prose files up to 256 KiB and rejects
 binary content, lock files, generated or minified files, build and cache directories,
@@ -137,7 +176,7 @@ authentication headers itself.
 
 Both ONNX models load on the first request that needs them, not at startup: one process
 serves every Marina app. The image bakes them in (`FASTEMBED_CACHE_PATH=/app/models`)
-because Cloud Run keeps no disk between instances. `INFERENCE_THREADS` is four, which
+because container pods keep no persistent disk between restarts. `INFERENCE_THREADS` is four, which
 assumes a search has most of the machine; concurrent searches share those threads.
 
 ## Development
@@ -159,7 +198,7 @@ the built packages. They need Docker; they do not use the production database.
 into a `dev` half to tune on and a held-out `test` half. `search_benchmark.py collect` captures
 live results and `evaluate` scores them; `benchmarks/README.md` carries the judgment format and
 the figures past ranking changes were measured against. Collect serially -- a burst of
-concurrent queries scales Cloud Run out, and each new instance loads the ONNX models on its
+concurrent queries can saturate a pod, and a freshly started replica loads the ONNX models on its
 first search, past the client's timeout.
 
 ```bash
