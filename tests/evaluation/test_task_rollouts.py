@@ -1630,7 +1630,9 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
 @pytest.mark.asyncio
 async def test_task_machines_read_only_host_variables_the_run_supplies(tmp_path, run_config, monkeypatch):
     corpus = publish_episodes(tmp_path, ("episode/solve",), ShellAgent(), convert=convert_keyed_episode_row)
-    monkeypatch.setenv("SEARCH_API_KEY", "search-key")
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setenv("SEARCH_API_KEY", "old-key")
+    (tmp_path / "SEARCH_API_KEY").write_text("search-key")
     factory = FlakyProviderFactory()
     factory.failures = 0
 
@@ -1642,7 +1644,7 @@ async def test_task_machines_read_only_host_variables_the_run_supplies(tmp_path,
         "factory": factory,
         "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
     }
-    # The worker's environment holds the variable, but the run has not declared it.
+    # The worker has the key, but the run has not declared it.
     with pytest.raises(ExceptionGroup) as unsupplied:
         await run_evaluation((corpus,), str(tmp_path / "unsupplied"), config, model, **arguments)
     assert any("does not supply: ['SEARCH_API_KEY']" in str(error) for error in unsupplied.value.exceptions)

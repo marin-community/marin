@@ -304,13 +304,17 @@ def test_launch_selects_across_documents_and_adds_harbor_configs(
 
 def test_daytona_launch_uses_the_eval_org_key_not_an_exported_daytona_key(tmp_path, monkeypatch, harbor_task_workspace):
     monkeypatch.setenv("DAYTONA_API_KEY", "rl-org-key")
-    monkeypatch.setenv("DAYTONA_EVAL_API_KEY", "eval-org-key")
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
+    monkeypatch.delenv("DAYTONA_EVAL_API_KEY", raising=False)
+    (secrets_dir / "DAYTONA_EVAL_API_KEY").write_text("eval-org-key")
     monkeypatch.setattr(launch_module, "_capability_origin", lambda _cluster: "https://iris.example")
-    submitted_env = []
+    submitted_secrets = []
 
     class Client:
         def submit(self, *, environment, **_kwargs):
-            submitted_env.append(environment.env_vars)
+            submitted_secrets.append(environment.secrets)
             return SimpleNamespace(job_id="/test/eval")
 
     @contextmanager
@@ -334,7 +338,7 @@ def test_daytona_launch_uses_the_eval_org_key_not_an_exported_daytona_key(tmp_pa
     result = CliRunner().invoke(cli, command)
 
     assert result.exit_code == 0, result.output
-    assert submitted_env[0]["DAYTONA_API_KEY"] == "eval-org-key"
+    assert submitted_secrets[0]["DAYTONA_API_KEY"] == "eval-org-key"
 
 
 @pytest.mark.parametrize("explicit_run_id", [True, False])
@@ -712,7 +716,7 @@ def test_changed_runtime_creates_new_steps_and_preserves_partial_archive(tmp_pat
     partial.write_text('{"response":"already generated"}')
     executed.clear()
 
-    monkeypatch.setattr(launch_module, "EVALUATION_EXECUTION_REVISION", "changed-execution")
+    monkeypatch.setattr(launch_module, "CURATED_EVAL_RUNTIME", "taskspec:changed-execution")
     after = prepare_evaluation_batch(spec)
     if cache_key is None:
         # A previous launcher can stamp the new runtime onto a record under its old run ID.

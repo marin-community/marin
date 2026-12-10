@@ -40,7 +40,7 @@ GCS caches listed in the runner's `DATASETS`, and its
 `meta-llama/Meta-Llama-3.1-8B` tokenizer. The runner adopts the existing caches;
 it does not rebuild or redistribute them. Set up the checkout and credentials
 using the [internal onboarding guide](../dev-guide/guidelines-internal.md).
-Run the commands below from the repository root with `WANDB_API_KEY` exported.
+Run the commands below from the repository root with the `WANDB_API_KEY` file in your Rigging secrets directory.
 
 The recorded recipes were recovered from W&B configurations and execution logs
 associated with Marin commit `9e946e47cfa74efe43cca1b74360c27f64dd1226`.

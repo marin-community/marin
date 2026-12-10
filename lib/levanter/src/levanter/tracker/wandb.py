@@ -445,7 +445,7 @@ class WandbConfig(TrackerConfig):
         # however, we do share information about the run id, so that we can link to it from the other workers
         is_primary_process = jax.process_index() == 0
         if is_primary_process:
-            mode = self.mode
+            mode = self.mode or os.environ.get("WANDB_MODE")
         else:
             mode = "disabled"
 
