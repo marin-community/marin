@@ -19,6 +19,7 @@ from marin.inference.types import (
     InferenceRequest,
     InferenceRequestProvider,
     InferenceResponse,
+    InferenceWorkerMetadata,
     LeasedInferenceRequest,
     LeasedInferenceResponse,
     RunningModel,
@@ -42,11 +43,13 @@ class InferenceWorker:
         upstream: RunningModel,
         request_timeout_seconds: float,
         worker_id: str,
+        metadata: InferenceWorkerMetadata,
     ) -> None:
         self._broker = broker
         self._upstream = upstream
         self._request_timeout_seconds = request_timeout_seconds
         self._worker_id = worker_id
+        self._metadata = metadata
 
     def run_forever(
         self,
@@ -77,7 +80,7 @@ class InferenceWorker:
             ):
                 while not stop_event.is_set():
                     if heartbeat.elapsed_seconds() - heartbeat_at >= WORKER_HEARTBEAT_SECONDS:
-                        self._broker.heartbeat(self._worker_id)
+                        self._broker.heartbeat(self._worker_id, self._metadata)
                         heartbeat_at = heartbeat.elapsed_seconds()
                     available_slots = max_in_flight - len(in_flight)
                     if available_slots:

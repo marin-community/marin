@@ -156,8 +156,8 @@ class InferenceRequestProvider(Protocol):
 
     def worker_metadata(self) -> dict[str, InferenceWorkerMetadata]: ...
 
-    def heartbeat(self, worker_id: str) -> None:
-        """Renew liveness using the identity supplied to register_worker."""
+    def heartbeat(self, worker_id: str, metadata: InferenceWorkerMetadata) -> None:
+        """Restore missing metadata and renew the worker's heartbeat lease."""
         ...
 
     def submit_stream_event(self, event: StreamEvent) -> bool:
