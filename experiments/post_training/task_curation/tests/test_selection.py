@@ -645,6 +645,16 @@ def test_agent_machine_grader_takes_its_kind_from_the_task_environment(tmp_path,
     assert summary["grader_kind_counts"]["train"][kind] == 1
 
 
+def test_agent_machine_grader_rejects_an_empty_task_environment(tmp_path):
+    task = source_task("agent-machine").model_copy(
+        update={"grader": ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine())}
+    )
+    release = lowered_release(tmp_path / "lowered.parquet", task)
+    with pytest.raises(RuntimeError) as error:
+        run(task_selection_step({}, released_recipe(release, family_limits={"agentic": 1})))
+    assert "Task has no runnable grader" in error_chain(error.value)
+
+
 def test_grader_admission_preserves_published_selection_fingerprints():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())

@@ -533,7 +533,7 @@ def _grader_kind(task: TaskSpec) -> GraderKind:
     environment = (
         task.environment_requirements if grades_in_agent_machine(task.grader) else grader_environment(task.grader)
     )
-    if environment is None:
+    if environment is None or environment == EnvironmentRequirements():
         raise ValueError(f"Task has no runnable grader: {task.id}")
     return (
         GraderKind.PACKAGE
