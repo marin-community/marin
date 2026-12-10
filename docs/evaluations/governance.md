@@ -1,5 +1,10 @@
 # Policy Governance
 
+<!-- BEGIN GENERATED: docs:policy-banner -->
+!!! note "Unreleased draft (`main`)"
+    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+<!-- END GENERATED: docs:policy-banner -->
+
 This page defines Marin's rules for benchmark contamination hygiene, baseline selection, public score reporting, and evidence standards across evaluation policies.
 
 ## In-Distribution vs. Out-of-Distribution Benchmarks

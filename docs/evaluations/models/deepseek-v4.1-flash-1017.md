@@ -5,6 +5,11 @@ code_anchors:
 ---
 # DeepSeek V4.1 Flash (1017)
 
+<!-- BEGIN GENERATED: docs:policy-banner -->
+!!! note "Unreleased draft (`main`)"
+    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+<!-- END GENERATED: docs:policy-banner -->
+
 ## Serving Configuration
 
 <!-- BEGIN GENERATED: model:deepseek-v4.1-flash-1017 -->

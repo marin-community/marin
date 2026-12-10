@@ -5,6 +5,11 @@ code_anchors:
 ---
 # Inkling 2 Small
 
+<!-- BEGIN GENERATED: docs:policy-banner -->
+!!! note "Unreleased draft (`main`)"
+    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+<!-- END GENERATED: docs:policy-banner -->
+
 ## Serving Configuration
 
 <!-- BEGIN GENERATED: model:inkling-2-small -->

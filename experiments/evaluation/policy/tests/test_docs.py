@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 from rigging.config_discovery import find_project_root
 
-from experiments.evaluation.policy.doc_anchors import code_link, resolve_anchor
-from experiments.evaluation.policy.doc_lint import EvidenceViolationKind
+from experiments.evaluation.policy.doc_anchors import code_link, parse_frontmatter, resolve_anchor
+from experiments.evaluation.policy.doc_lint import EvidenceViolationKind, check_evidence
 from experiments.evaluation.policy.docs import (
     DEFAULT_DOCS_RELPATH,
     check_docs,
@@ -23,18 +23,15 @@ ROOT: Path = _ROOT
 TRIAL_POLICY = POLICIES["marin-2026-11-20-trial"]
 
 
-def test_checked_in_evaluation_docs_match_code_and_anchors():
-    results = check_docs(
-        ROOT / DEFAULT_DOCS_RELPATH,
-        policy=None,
-        root=ROOT,
-    )
-    failures = [
-        f"{result.path.relative_to(ROOT)}: stale={result.stale_blocks} "
-        f"anchors={result.anchor_errors} evidence={result.evidence_errors} coverage={result.coverage_errors}"
-        for result in results
-        if not result.ok
-    ]
+def test_checked_in_evaluation_docs_pass_evidence_checks():
+    """Checked-in public docs never leak private links or uncited caveats, even between releases."""
+    docs_dir = ROOT / DEFAULT_DOCS_RELPATH
+    failures: list[str] = []
+    for path in sorted(docs_dir.rglob("*.md")):
+        frontmatter, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+        violations = check_evidence(frontmatter, body)
+        if violations:
+            failures.append(f"{path.relative_to(ROOT)}: {[violation.message for violation in violations]}")
     assert not failures, "\n".join(failures)
 
 
@@ -125,10 +122,14 @@ def test_duplicate_benchmark_declaration_is_rejected(tmp_path: Path):
         check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT)
 
 
-def test_policy_blocks_render_cleanly_for_registered_policy(tmp_path: Path):
-    doc = tmp_path / "policy.md"
-    doc.write_text(
+def test_policy_blocks_and_banner_render_cleanly_for_registered_policy(tmp_path: Path):
+    policies_dir = tmp_path / "policies"
+    policies_dir.mkdir()
+    policy_doc = policies_dir / "marin-2026-11-20-trial.md"
+    policy_doc.write_text(
         "# Trial\n\n"
+        "<!-- BEGIN GENERATED: docs:policy-banner -->\n"
+        "<!-- END GENERATED: docs:policy-banner -->\n\n"
         "<!-- BEGIN GENERATED: policy:marin-2026-11-20-trial:summary -->\n"
         "<!-- END GENERATED: policy:marin-2026-11-20-trial:summary -->\n\n"
         "<!-- BEGIN GENERATED: policy:marin-2026-11-20-trial:baselines -->\n"
@@ -137,11 +138,24 @@ def test_policy_blocks_render_cleanly_for_registered_policy(tmp_path: Path):
         "<!-- END GENERATED: policy:marin-2026-11-20-trial:evaluations -->\n",
         encoding="utf-8",
     )
-    write_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT)
-    text = doc.read_text(encoding="utf-8")
-    assert "`marin-2026-11-20-trial`" in text
-    assert "`eval-policy-marin-2026-11-20-trial`" in text
-    assert all(result.ok for result in check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT))
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    model_doc = models_dir / "qwen3.8-27b.md"
+    model_doc.write_text(
+        "# Qwen\n\n"
+        "<!-- BEGIN GENERATED: docs:policy-banner -->\n"
+        "<!-- END GENERATED: docs:policy-banner -->\n\n"
+        "<!-- BEGIN GENERATED: model:qwen3.8-27b -->\n"
+        "<!-- END GENERATED: model:qwen3.8-27b -->\n",
+        encoding="utf-8",
+    )
+    ref = "eval-policy-marin-2026-11-20-trial"
+    write_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT, ref=ref)
+    policy_text = policy_doc.read_text(encoding="utf-8")
+    assert "Policy snapshot: `marin-2026-11-20-trial`" in policy_text
+    assert f"`{ref}`" in policy_text
+    assert "../policies/marin-2026-11-20-trial.md" in model_doc.read_text(encoding="utf-8")
+    assert all(result.ok for result in check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT, ref=ref))
 
 
 def test_evidence_linter_rejects_unsubstantiated_caveats_and_private_body_links(tmp_path: Path):
@@ -195,7 +209,18 @@ def test_missing_policy_docs_reported_as_coverage_errors(tmp_path: Path):
     assert not any(result.anchor_errors for result in results)
 
 
-def test_benchmark_block_renders_pinned_sources_variants_and_code_provenance(tmp_path: Path):
+def test_runtime_and_benchmark_renderers_succeed_against_current_code(tmp_path: Path):
+    runtime_doc = tmp_path / "runtime.md"
+    runtime_doc.write_text(
+        "# Runtime\n\n"
+        "<!-- BEGIN GENERATED: docs:policy-banner -->\n"
+        "<!-- END GENERATED: docs:policy-banner -->\n\n"
+        "<!-- BEGIN GENERATED: runtime:retries-and-errors -->\n"
+        "<!-- END GENERATED: runtime:retries-and-errors -->\n\n"
+        "<!-- BEGIN GENERATED: runtime:compliance -->\n"
+        "<!-- END GENERATED: runtime:compliance -->\n",
+        encoding="utf-8",
+    )
     benchmarks_dir = tmp_path / "benchmarks"
     benchmarks_dir.mkdir()
     doc = benchmarks_dir / "arc-agi-2.md"
@@ -207,6 +232,7 @@ def test_benchmark_block_renders_pinned_sources_variants_and_code_provenance(tmp
         encoding="utf-8",
     )
     write_docs(tmp_path, policy=None, root=ROOT)
+    assert "Unreleased draft (`main`)" in runtime_doc.read_text(encoding="utf-8")
     text = doc.read_text(encoding="utf-8")
     assert "### Pinned Sources" in text
     assert "`arc-agi-2`" in text

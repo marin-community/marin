@@ -31,6 +31,7 @@ from experiments.evaluation.policy.docs import (
     DEFAULT_DOCS_RELPATH,
     DEFAULT_REF,
     check_docs,
+    format_doc_issues,
     write_docs,
 )
 from experiments.evaluation.policy.identity import (
@@ -632,8 +633,27 @@ def release(version: str, dry_run: bool, outside_history: tuple[str, ...]) -> No
         click.echo(f"\nevaluation code changed between {commit[:12]} and {head[:12]}:\n{log or '  none'}")
     for warning in candidate.warnings:
         click.echo(f"warning: {warning}")
+    doc_issues = format_doc_issues(
+        check_docs(
+            root / DEFAULT_DOCS_RELPATH,
+            policy=policy,
+            root=root,
+            ref=release_tag(version),
+            require_all_baselines=True,
+            require_all_benchmarks=True,
+        ),
+        root,
+    )
+    for issue in doc_issues:
+        click.echo(f"docs: {issue}")
     if candidate.missing:
         raise click.ClickException("no release; missing runs:\n" + "\n".join(candidate.missing))
+    if doc_issues and not dry_run:
+        raise click.ClickException(
+            f"no release; docs under {DEFAULT_DOCS_RELPATH} are out of sync for {version}. "
+            f"Refresh and merge a docs PR with: uv run python -m experiments.evaluation.policy.cli docs "
+            f"--policy {version} --write --update-anchors --ref {release_tag(version)}"
+        )
     if dry_run:
         return
     click.confirm(f"Push tag {release_tag(version)} at {head[:12]} and write the release manifest?", abort=True)
@@ -716,18 +736,10 @@ def docs(
         require_all_baselines=require_all_baselines,
         require_all_benchmarks=require_all_benchmarks,
     )
-    failures = [result for result in results if not result.ok]
-    for result in failures:
-        rel = result.path.relative_to(root) if result.path.is_relative_to(root) else result.path
-        for block in result.stale_blocks:
-            click.echo(f"{rel}: stale generated block {block!r}")
-        for error in result.anchor_errors:
-            click.echo(f"{rel}: {error}")
-        for violation in result.evidence_errors:
-            click.echo(f"{rel}: {violation.message}")
-        for error in result.coverage_errors:
-            click.echo(f"{rel}: {error}")
-    if failures:
+    issues = format_doc_issues(results, root)
+    for line in issues:
+        click.echo(line)
+    if issues:
         raise SystemExit(1)
     click.echo(f"checked {len(results)} doc files: ok")
 

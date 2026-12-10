@@ -29,7 +29,12 @@ code_anchors:
 ---
 # Runtime & Error Semantics
 
-This page documents execution, retry, error-classification, harness, and compliance behavior shared across curated Marin evaluation policies. Every numeric constant and symbol table below is generated from code; human-authored explanations are anchored to the underlying implementations via `code_anchors` and verified in CI.
+<!-- BEGIN GENERATED: docs:policy-banner -->
+!!! note "Unreleased draft (`main`)"
+    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+<!-- END GENERATED: docs:policy-banner -->
+
+This page documents execution, retry, error-classification, harness, and compliance behavior shared across curated Marin evaluation policies. Every numeric constant and symbol table below is generated from code; human-authored explanations are anchored to the underlying implementations via `code_anchors` and verified at policy release time.
 
 ## Retries, Timeouts, and Error Classification
 

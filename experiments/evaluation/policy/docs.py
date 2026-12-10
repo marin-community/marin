@@ -58,6 +58,7 @@ from experiments.evaluation.curated import selection_dataset
 from experiments.evaluation.models import model_catalog_paths, models
 from experiments.evaluation.policy.doc_anchors import (
     DEFAULT_REF,
+    DEFAULT_REPO_URL,
     CodeAnchor,
     callable_anchor,
     code_link,
@@ -87,6 +88,7 @@ from experiments.post_training.task_curation.pipeline import (
 DEFAULT_DOCS_RELPATH = Path("docs/evaluations")
 MODELS_SUBDIR = "models"
 BENCHMARKS_SUBDIR = "benchmarks"
+POLICIES_SUBDIR = "policies"
 _BLOCK_RE = re.compile(
     r"(?P<begin><!-- BEGIN GENERATED: (?P<id>[^\s>]+) -->\n)(?P<body>.*?)(?P<end><!-- END GENERATED: (?P=id) -->)",
     re.DOTALL,
@@ -488,7 +490,7 @@ def render_models_index(policy: Policy | None, docs_dir: Path) -> str:
     catalog = models()
     models_dir = docs_dir / MODELS_SUBDIR
     if policy is not None:
-        keys = list(policy.baselines)
+        keys = sorted(policy.baselines)
     elif models_dir.is_dir():
         keys = sorted(path.stem for path in models_dir.glob("*.md") if path.name != "index.md")
     else:
@@ -922,9 +924,53 @@ def render_policy_evaluations(policy: Policy, docs_dir: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
+def render_policy_banner(policy: Policy | None, path: Path, docs_dir: Path, ref: str) -> str:
+    """Render a prominent admonition identifying which policy snapshot and git ref a page describes."""
+    rel_depth = len(path.parent.resolve().relative_to(docs_dir.resolve()).parts)
+    prefix = "../" * rel_depth
+    if policy is None:
+        return (
+            f'!!! note "Unreleased draft (`{ref}`)"\n'
+            f"    These pages describe the `{ref}` branch prior to the next policy release. "
+            "At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`."
+        )
+    tag = release_tag(policy.version)
+    tag_url = f"{DEFAULT_REPO_URL}/tree/{tag}"
+    policy_doc = docs_dir / POLICIES_SUBDIR / f"{policy.version}.md"
+    if path.resolve() == policy_doc.resolve() or not policy_doc.is_file():
+        policy_ref = f"`{policy.version}`"
+    else:
+        policy_ref = f"[`{policy.version}`]({prefix}{POLICIES_SUBDIR}/{policy.version}.md)"
+    return (
+        f'!!! info "Policy snapshot: `{policy.version}`"\n'
+        f"    This documentation describes evaluation policy {policy_ref} "
+        f"(git tag [`{tag}`]({tag_url})). Code links point to `{ref}`; "
+        "development on `main` may differ until the next policy release."
+    )
+
+
+def format_doc_issues(results: tuple[DocCheckResult, ...], root: Path) -> list[str]:
+    """Format stale blocks, anchor drift, evidence violations, and coverage gaps as CLI lines."""
+    lines: list[str] = []
+    for result in results:
+        if result.ok:
+            continue
+        rel = result.path.relative_to(root) if result.path.is_relative_to(root) else result.path
+        for block in result.stale_blocks:
+            lines.append(f"{rel}: stale generated block {block!r}")
+        for error in result.anchor_errors:
+            lines.append(f"{rel}: {error}")
+        for violation in result.evidence_errors:
+            lines.append(f"{rel}: {violation.message}")
+        for error in result.coverage_errors:
+            lines.append(f"{rel}: {error}")
+    return lines
+
+
 def render_block(
     block_id: str,
     *,
+    path: Path,
     frontmatter: Mapping[str, Any],
     policy: Policy | None,
     docs_dir: Path,
@@ -932,6 +978,8 @@ def render_block(
     ref: str,
 ) -> str:
     """Render one managed ``<!-- BEGIN GENERATED: <block_id> -->`` block from live code."""
+    if block_id == "docs:policy-banner":
+        return render_policy_banner(policy, path, docs_dir, ref)
     if block_id == "runtime:retries-and-errors":
         return render_runtime_retries(root, ref)
     if block_id == "runtime:harnesses":
@@ -996,6 +1044,7 @@ def _sync_anchors(
 def _render_file_blocks(
     body: str,
     *,
+    path: Path,
     frontmatter: Mapping[str, Any],
     policy: Policy | None,
     docs_dir: Path,
@@ -1008,6 +1057,7 @@ def _render_file_blocks(
         block_id = match.group("id")
         rendered = render_block(
             block_id,
+            path=path,
             frontmatter=frontmatter,
             policy=policy,
             docs_dir=docs_dir,
@@ -1040,7 +1090,7 @@ def sync_doc(
     frontmatter, body = parse_frontmatter(original)
     frontmatter, anchor_errors = _sync_anchors(path, frontmatter, root=root, update_anchors=update_anchors)
     new_body, stale_blocks = _render_file_blocks(
-        body, frontmatter=frontmatter, policy=policy, docs_dir=docs_dir, root=root, ref=ref
+        body, path=path, frontmatter=frontmatter, policy=policy, docs_dir=docs_dir, root=root, ref=ref
     )
     new_text = render_frontmatter(frontmatter) + new_body
     evidence_errors = check_evidence(frontmatter, new_body)

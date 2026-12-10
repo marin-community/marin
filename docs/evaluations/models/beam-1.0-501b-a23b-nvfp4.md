@@ -5,6 +5,11 @@ code_anchors:
 ---
 # Beam 1.0 (501B-A23B NVFP4)
 
+<!-- BEGIN GENERATED: docs:policy-banner -->
+!!! note "Unreleased draft (`main`)"
+    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+<!-- END GENERATED: docs:policy-banner -->
+
 ## Serving Configuration
 
 <!-- BEGIN GENERATED: model:beam-1.0-501b-a23b-nvfp4 -->
