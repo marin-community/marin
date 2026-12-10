@@ -10,6 +10,7 @@ import logging
 import os
 import pathlib
 import queue
+import re
 import resource
 import sys
 import threading
@@ -52,6 +53,8 @@ logger = logging.getLogger(__name__)
 
 CHECKPOINT_METADATA_FILENAME = "metadata.json"
 _OBJECT_STORE_SCHEMES = frozenset({"s3", "s3a", "gs", "gcs"})
+_STEP_DIR_RE = re.compile(r"step-\d+")
+_INCOMPLETE_CHECKPOINT_IDLE = timedelta(minutes=10)
 
 _CHECKPOINT_CURRENT = telemetry.snapshot_attributes("gauge", telemetry.CURRENT_SNAPSHOT)
 _CHECKPOINT_PHASE_DURATION_METRIC = "checkpoint_phase_duration_seconds"
@@ -494,8 +497,11 @@ class Checkpointer:
                 checkpoints always go to base_path. If None, all checkpoints go to base_path.
             keep_params: a PyTree of FilterSpecs that specifies which parameters to keep in the checkpoint
             dt_now_injection: a function that returns the current time. useful for testing
-            delete_old_temp_checkpoints: if True, carry forward a temporary checkpoint discovered at startup so the
-                next successful save can clean it up according to keep_last_temporary_checkpoints.
+            delete_old_temp_checkpoints: if True, carry forward temporary checkpoints discovered at startup so the
+                next successful save can prune them according to keep_last_temporary_checkpoints, and asynchronously
+                remove abandoned incomplete ``step-<N>`` directories (no ``metadata.json`` and idle for ten
+                minutes) under local ``base_path`` and ``temporary_base_path``. Saves wait
+                until those removals finish.
             keep_last_temporary_checkpoints: number of complete temporary checkpoints to retain after a temporary
                 checkpoint commits successfully. Set to 0 to delete temporary checkpoints after they commit. Permanent
                 checkpoints still clean up temporary checkpoints because they supersede them for recovery.
@@ -522,6 +528,7 @@ class Checkpointer:
         self._temporary_checkpoints = []
         self._checkpoint_request_lock = threading.Lock()
         self._requested_retention: CheckpointRetention | None = None
+        self._startup_removals: set[str] = set()
 
         # ensure that the step_policies are sorted. We could sort, but instead we'll just insist that they are sorted
         # since it's probably a typo if they aren't
@@ -548,12 +555,24 @@ class Checkpointer:
             self._checkpoint_being_removed = None
 
         if jax.process_index() == 0 and delete_old_temp_checkpoints:
-            self._temporary_checkpoints = self._discover_temporary_checkpoints()
-            if self._temporary_checkpoints:
-                logger.info(
-                    "Found prior temporary checkpoints %s. They will be cleaned up after saving a new checkpoint.",
-                    [record.path for record in self._temporary_checkpoints],
-                )
+            self._reconcile_prior_checkpoints()
+
+    def _reconcile_prior_checkpoints(self) -> None:
+        self._temporary_checkpoints = self._discover_temporary_checkpoints()
+        if self._temporary_checkpoints:
+            logger.info(
+                "Found prior temporary checkpoints %s. They will be cleaned up after saving a new checkpoint.",
+                [record.path for record in self._temporary_checkpoints],
+            )
+        incomplete_checkpoints = self._discover_incomplete_checkpoints()
+        if incomplete_checkpoints:
+            logger.info(
+                "Found abandoned incomplete checkpoints %s; queueing for removal.",
+                incomplete_checkpoints,
+            )
+            self._startup_removals.update(incomplete_checkpoints)
+            for path in incomplete_checkpoints:
+                self._rm_checkpoint(path)
 
     def load_checkpoint(
         self,
@@ -628,6 +647,10 @@ class Checkpointer:
                 my_should_save = True
                 my_save_permanent_ckpt = False
 
+        # A save may reuse an abandoned step directory, so process 0 finishes removing those before the
+        # broadcast below lets any process start writing.
+        while self._startup_removals:
+            time.sleep(0.2)
         should_save, save_permanent_ckpt = broadcast_one_to_all(
             jnp.array([my_should_save, my_save_permanent_ckpt], dtype=jnp.bool_)
         )
@@ -751,6 +774,16 @@ class Checkpointer:
                     records_by_path[record.path] = record
 
         return sorted(records_by_path.values(), key=_temporary_checkpoint_sort_key)
+
+    def _discover_incomplete_checkpoints(self) -> list[str]:
+        search_paths = [self.base_path]
+        if self.temporary_base_path is not None:
+            search_paths.append(self.temporary_base_path)
+
+        incomplete: set[str] = set()
+        for search_path in search_paths:
+            incomplete.update(_discover_incomplete_checkpoint_paths_single(search_path))
+        return sorted(incomplete)
 
     def _record_temporary_checkpoint(self, checkpoint_path: str) -> None:
         record = _temporary_checkpoint_record(checkpoint_path)
@@ -887,6 +920,7 @@ class Checkpointer:
             checkpoint = self._async_checkpoint_remover_queue.get(block=True)
             self._checkpoint_being_removed = checkpoint
             self._do_rm_checkpoint(checkpoint)
+            self._startup_removals.discard(checkpoint)
             self._checkpoint_being_removed = None
 
 
@@ -1354,6 +1388,31 @@ def _discover_checkpoint_paths_single(checkpoint_path: str, fs: AbstractFileSyst
     ckpt_dirs = [maybe_unstrip_protocol(e["name"]) for e in entries if e["type"] == "directory"]
     ckpt_dirs.append(checkpoint_path)
     return sorted(d for d in ckpt_dirs if is_checkpoint_dir(d))
+
+
+def _discover_incomplete_checkpoint_paths_single(checkpoint_path: str) -> list[str]:
+    """Discover abandoned ``step-<N>`` directories under a local root.
+
+    A directory is abandoned when it lacks ``metadata.json`` and neither it nor any immediate child
+    (the OCDBT manifest, data directory, or writer lease) changed within
+    ``_INCOMPLETE_CHECKPOINT_IDLE``. A live save rewrites one of them with every manifest commit and
+    writer-lease refresh, and writes ``metadata.json`` shortly after its last commit. Object stores
+    have no such signal, so their roots are skipped.
+    """
+    root = StoragePath(checkpoint_path)
+    if not root.is_local or not root.isdir():
+        return []
+    idle_since = datetime.datetime.now(datetime.timezone.utc) - _INCOMPLETE_CHECKPOINT_IDLE
+    incomplete: list[str] = []
+    for candidate in root.ls():
+        if not _STEP_DIR_RE.fullmatch(candidate.name) or not candidate.isdir():
+            continue
+        if (candidate / CHECKPOINT_METADATA_FILENAME).exists():
+            continue
+        if any(path.mtime() > idle_since for path in [candidate, *candidate.ls()]):
+            continue
+        incomplete.append(str(candidate))
+    return sorted(incomplete)
 
 
 def _get_fs_and_plain_path(path, fs=None):
