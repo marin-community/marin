@@ -72,15 +72,24 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      from `secret/shared/internal-ca`.
 5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
    - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
-     explicit allowlist) and Service Token policy (`iris-grafana`, `iris-loom`, `iris-ci`).
+     explicit allowlist) and Service Token policy (`iris-grafana`, `iris-loom`, `iris-ci`,
+     `iris-marina`).
      Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)
      behind a Traefik Cloudflare IP allowlist (no Cloudflare Tunnel).
    - `grafana.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
      explicit allowlist).
+   - `marina.oa.dev` self-hosted Access application (8h session): protects `marina.oa.dev`,
+     `echo.oa.dev`, `evaldash.oa.dev`, `applets.marina.oa.dev`, and `filer.marina.oa.dev` under one
+     shared `aud` claim with human SSO (`openathena.ai` + explicit allowlist) and Service Token
+     policy (`marina-loom`, `marina-ci`). Public unauthenticated applet hosts
+     (`public.applets.marina.oa.dev`, `atlas.oa.dev`) remain outside Cloudflare Access.
    - `openbao.oa.dev` self-hosted Access application (4h session): explicit operator emails only.
    - Control-plane DNS CNAME records (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`,
-     `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`), and `grafana.oa.dev`
-     is independently gated by `enableGrafanaCutover: false` until explicit cutover.
+     `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`); `grafana.oa.dev` is
+     independently gated by `enableGrafanaCutover: false`, and Marina's 7 proxied hosts
+     (`marina.oa.dev`, `echo.oa.dev`, `evaldash.oa.dev`, `applets.marina.oa.dev`,
+     `filer.marina.oa.dev`, `public.applets.marina.oa.dev`, `atlas.oa.dev`) are independently
+     gated by `enableMarinaCutover: false` until explicit cutover.
 
 ## Prerequisites & CoreWeave S3 State Backend
 
@@ -229,6 +238,11 @@ validation against the `cw-us-east-02a` Traefik LoadBalancer:
    4 protected `cloudflare:DnsRecord` creates (`openbao.oa.dev` and `iris.oa.dev` proxied for
    Cloudflare Access; `finelog.oa.dev` and `loom.oa.dev` DNS-only).
 4. Apply with `pulumi -C infra/control-plane up --stack cw-us-east-02a`.
+
+Grafana (`enableGrafanaCutover`) and Marina (`enableMarinaCutover`, creating 7 protected proxied
+CNAME records for `marina.oa.dev`, `echo.oa.dev`, `evaldash.oa.dev`, `applets.marina.oa.dev`,
+`filer.marina.oa.dev`, `public.applets.marina.oa.dev`, and `atlas.oa.dev`) follow the same
+procedure independently so each service can cut over on its own schedule.
 
 ## Day-2 Migration to KMS Auto-Unseal
 
