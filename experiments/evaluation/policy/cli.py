@@ -27,6 +27,12 @@ from rigging.provenance import git_output
 from experiments.evaluation.curated import selection_dataset
 from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER, launch_group
 from experiments.evaluation.models import models
+from experiments.evaluation.policy.docs import (
+    DEFAULT_DOCS_RELPATH,
+    DEFAULT_REF,
+    check_docs,
+    write_docs,
+)
 from experiments.evaluation.policy.identity import (
     CheckoutState,
     FoundRun,
@@ -636,6 +642,92 @@ def release(version: str, dry_run: bool, outside_history: tuple[str, ...]) -> No
     except ValueError as error:
         raise click.ClickException(str(error)) from error
     click.echo(f"released {version} at {head}: manifest sha256 {digest}")
+
+
+@cli.command()
+@click.option(
+    "--policy",
+    "version",
+    default=None,
+    type=click.Choice(sorted(POLICIES)),
+    help="Policy version used for policy and coverage checks.",
+)
+@click.option(
+    "--docs-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Documentation root (default: docs/evaluations).",
+)
+@click.option(
+    "--ref",
+    default=DEFAULT_REF,
+    show_default=True,
+    help="Git ref for generated GitHub permalinks (e.g. main or eval-policy-<version>).",
+)
+@click.option("--write", "do_write", is_flag=True, help="Update generated blocks in place instead of checking.")
+@click.option(
+    "--update-anchors",
+    is_flag=True,
+    help="Refresh recorded SHA-256 digests in code_anchors frontmatter after verifying prose.",
+)
+@click.option(
+    "--require-all-baselines",
+    is_flag=True,
+    help="Fail check if any baseline of --policy lacks a model doc.",
+)
+@click.option(
+    "--require-all-benchmarks",
+    is_flag=True,
+    help="Fail check if any benchmark of --policy lacks a benchmark family doc.",
+)
+def docs(
+    version: str | None,
+    docs_dir: Path | None,
+    ref: str,
+    do_write: bool,
+    update_anchors: bool,
+    require_all_baselines: bool,
+    require_all_benchmarks: bool,
+) -> None:
+    """Render or verify code-backed evaluation policy documentation under docs/evaluations/."""
+    root = find_project_root()
+    if root is None:
+        raise click.ClickException("not inside a Marin repository checkout")
+    target_dir = docs_dir if docs_dir is not None else root / DEFAULT_DOCS_RELPATH
+    policy = _load_policy(version) if version is not None else None
+    if update_anchors and not do_write:
+        raise click.UsageError("--update-anchors requires --write")
+    if do_write:
+        try:
+            changed = write_docs(target_dir, policy=policy, root=root, ref=ref, update_anchors=update_anchors)
+        except (FileNotFoundError, KeyError, ValueError) as error:
+            raise click.ClickException(str(error)) from error
+        for path in changed:
+            click.echo(f"updated {path.relative_to(root)}")
+        if not changed:
+            click.echo("docs already up to date")
+        return
+
+    results = check_docs(
+        target_dir,
+        policy=policy,
+        root=root,
+        ref=ref,
+        require_all_baselines=require_all_baselines,
+        require_all_benchmarks=require_all_benchmarks,
+    )
+    failures = [result for result in results if not result.ok]
+    for result in failures:
+        rel = result.path.relative_to(root) if result.path.is_relative_to(root) else result.path
+        for block in result.stale_blocks:
+            click.echo(f"{rel}: stale generated block {block!r}")
+        for error in result.anchor_errors:
+            click.echo(f"{rel}: {error}")
+        for error in result.evidence_errors:
+            click.echo(f"{rel}: {error}")
+    if failures:
+        raise SystemExit(1)
+    click.echo(f"checked {len(results)} doc files: ok")
 
 
 if __name__ == "__main__":

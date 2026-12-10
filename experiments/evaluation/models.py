@@ -14,6 +14,7 @@ from marin.evaluation.model_config import (
     ModelConfig,
     ResourceHint,
     ServeConfig,
+    load_model_config,
     scan_model_configs,
 )
 from marin.inference.backend import CONCAT_CHAT_TEMPLATE
@@ -155,3 +156,19 @@ def _cached_models() -> dict[str, ModelConfig]:
 def models() -> dict[str, ModelConfig]:
     """Return the registered evaluation models keyed by launcher name."""
     return dict(_cached_models())
+
+
+@cache
+def _cached_model_catalog_paths() -> dict[str, Path]:
+    paths: dict[str, Path] = {}
+    for path in sorted(MODEL_CATALOG_DIR.rglob("*.yaml")):
+        if any(part.startswith(("_", ".")) for part in path.relative_to(MODEL_CATALOG_DIR).parts):
+            continue
+        config = load_model_config(path)
+        paths[config.name] = path
+    return paths
+
+
+def model_catalog_paths() -> dict[str, Path]:
+    """Map each YAML-backed catalog model key to its definition file."""
+    return dict(_cached_model_catalog_paths())

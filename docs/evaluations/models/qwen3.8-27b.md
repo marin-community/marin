@@ -1,0 +1,40 @@
+---
+code_anchors:
+- target: experiments/evaluation/serve/models/Qwen/Qwen3.8-27B.yaml
+  sha256: 74b19250499ccd89655d8bd9b7f1316972b1df366abbfc026e7e9b214c925c24
+---
+# Qwen 3.8 27B
+
+## Serving Configuration
+
+<!-- BEGIN GENERATED: model:qwen3.8-27b -->
+| Field | Configured value |
+| --- | --- |
+| Catalog key | `qwen3.8-27b` ([`Qwen3.8-27B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/Qwen/Qwen3.8-27B.yaml)) |
+| Weights | [`Qwen/Qwen3.8-27B`](https://huggingface.co/Qwen/Qwen3.8-27B) @ [`37561816e66b`](https://huggingface.co/Qwen/Qwen3.8-27B/tree/37561816e66b5b9153b1b64c10968c18c1e6f4a0) |
+| Tokenizer | [`Qwen/Qwen3.8-27B`](https://huggingface.co/Qwen/Qwen3.8-27B) @ [`37561816e66b`](https://huggingface.co/Qwen/Qwen3.8-27B/tree/37561816e66b5b9153b1b64c10968c18c1e6f4a0) |
+| Prompt format | `chat` |
+| Hardware & parallelism | 2x H100; TP2 |
+| vLLM runtime | Marin vLLM fork (default) |
+| Max model length | 262,144 tokens |
+| Weight loading | `stream` |
+| Request timeout | 7,200 s (2 h) |
+| Reasoning parser | `qwen3` |
+| Tool-call parser | `qwen3_coder` |
+| Multimodal limits | `{"image":0,"video":0}` |
+| Extra vLLM args | `--enable-prefix-caching` |
+| Agent kwargs | `thinking_format=qwen-chat-template`, `extra_body={"chat_template_kwargs":{"enable_thinking":true}}` |
+<!-- END GENERATED: model:qwen3.8-27b -->
+
+## Serving Rationale
+
+Qwen 3.8 27B is a dense hybrid linear-attention model with a vision tower (56 GB bf16, 262k native context). It serves text-only on 2x H100 at TP2 and `max_model_len: 262144` ([PR #13083](https://github.com/marin-community/marin/pull/13083)) with the vLLM recipe's parsers.
+
+## Reasoning & Sampling
+
+- **Thinking-on / agent / Pi:** thinking on at template default `reasoning_effort: xhigh`.
+- **Thinking-off:** `enable_thinking=false` (honored by the chat template).
+
+## Known Caveats
+
+- Served text-only with multimodal inputs disabled and `evaluation_request_timeout: 7200` ([`Qwen3.8-27B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/Qwen/Qwen3.8-27B.yaml)).
