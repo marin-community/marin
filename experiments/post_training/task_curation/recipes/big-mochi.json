@@ -1,10 +1,8 @@
 {
   "admitted_graders": [
-    "harness",
     "image",
     "in_process",
-    "package",
-    "remote_judge"
+    "package"
   ],
   "exclusions": [
     {
