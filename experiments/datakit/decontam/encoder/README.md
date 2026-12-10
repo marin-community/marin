@@ -204,26 +204,28 @@ The scan costs about 4,100 CPU worker-hours for the catalog (160 shards: 4.8 wor
 1,005,362 pairs as the measure step). A key-table pre-filter and one hash pass per record made it 6.9
 times faster than the measure step.
 
-**Planted copies (gate G2).** `planted.py` plants up to 50 items per eval (41,151 items over 827 evals)
-into real record text in 14 forms. Stage 1 finds 96.0% of the planted copies: every planted copy in the
-plain, parenthesized, extra-option, no-line-break and JSON-escaped (once and twice) forms, and 99.85% in
-Markdown. Almost all misses are ZhoBLiMP: its items are two short Chinese sentences (97% shorter than a
-key), so a separator between them (a number, a JSON field name) breaks every window. In the planted
-stage-2 check (iteration 13, cutoff 0.9) no planted passage without its question was flagged; real
-records are less clean (see the limits). With the production keys (windows outside the eval template, ties to the window that the fewest items
-share), stage 1 finds 95.98% (96.02% with the earlier keys on the same item table).
+**Planted copies (gate G2).** `planted.py` plants up to 50 items per eval into real record text in 14 forms.
+With stage 1 v1 keys (width 20 for all streams, 41,151 indexable items, 609 unkeyed), stage 1 finds 96.0% of
+planted copies (95.98% with template-free keys; 99.85% in Markdown; ZhoBLiMP 73.4% because 97% of its two-sentence
+items are shorter than 20 characters). With stage 1 v2 keys (`CJK_WINDOW = 10` plus spread key sets, 41,644
+indexable items, 116 unkeyed), stage 1 finds **98.98%** of planted copies across all 14 forms (**94.17%** on
+ZhoBLiMP). In the planted stage-2 check (iteration 13, cutoff 0.9) no planted passage without its question was
+flagged; real records are less clean (see the limits).
 
-**Edited copies (stage 1).** `planted.py` also plants each of the 41,151 items in the plain layout with small
-edits. An edit inside the key's window hides the copy from stage 2; the 64% recall on edited copies under
-Validation counts only copies that got a candidate.
+**Edited copies (stage 1).** `planted.py` also plants each indexable item in the plain layout with small edits
+(stage 1 v1: 41,151 items; stage 1 v2: 41,644 items after keying 493 previously unkeyed short CJK items). An edit
+inside a single key's window hides the copy from stage 2; spread key sets and `CJK_WINDOW = 10` raise edited-copy
+recall by +10 to +17 points over v1 key 1 (and +4 to +6 points over v1 key 1 or key 2) while reducing
+catalog-weighted candidate pairs to 0.76x. The 64% recall on edited copies under Validation counts only copies that
+got a candidate.
 
-| Edit | Key 1 | Key 1 or key 2 |
-|---|---|---|
-| Typo (two letters swapped) in 1 word | 0.869 | 0.924 |
-| Typos in 3 words | 0.701 | 0.785 |
-| 1 word changed | 0.845 | 0.899 |
-| 3 words changed | 0.685 | 0.769 |
-| 10% of words deleted | 0.740 | 0.873 |
+| Edit | v1 Key 1 | v1 Key 1 or key 2 | Stage 1 v2 |
+|---|---|---|---|
+| Typo (two letters swapped) in 1 word | 0.869 | 0.924 | **0.972** |
+| Typos in 3 words | 0.701 | 0.785 | **0.835** |
+| 1 word changed | 0.845 | 0.899 | **0.963** |
+| 3 words changed | 0.685 | 0.769 | **0.795** |
+| 10% of words deleted | 0.740 | 0.873 | **0.913** |
 
 Paraphrased and translated copies are not planted.
 
@@ -329,9 +331,9 @@ a copy.
   following propositions is an immediate (one-step) consequence"), which 48,133 of its records hold.
   Stage 2 flags 373 of its records at 0.3 (11 at 0.5); the 5 checked by hand are other instances of the
   template. With the shared tie order the shard has 89,043 pairs.
-- **1,052 items (0.07%) have no key:** every key stream is shorter than a window once reduced to letters
-  and digits (BBH 552: multi-step arithmetic and boolean expressions such as "not ( True ) and ( True )
-  is"; ZhoBLiMP 477; AGIEval 15, Gaokao math cloze items that are mostly LaTeX).
+- **565 items (0.04%) have no key** (down from 1,052 with width 20 after adding `CJK_WINDOW = 10`, which keyed
+  487 previously unkeyed CJK items): every key stream is shorter than its window once reduced to letters and digits
+  (mostly BBH multi-step arithmetic and boolean expressions such as `"not ( True ) and ( True ) is"`).
 - **Short CJK items below 10 stream characters still cross a choice boundary** in numbered or JSON layouts;
   using width 10 (`CJK_WINDOW`) raises ZhoBLiMP planted layout recall from 0.734 to 0.942 and overall CJK
   planted recall from 0.834 to 0.963 ([logbook #81](https://github.com/marin-community/marin-logbooks/issues/81)).
