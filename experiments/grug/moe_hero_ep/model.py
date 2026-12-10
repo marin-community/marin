@@ -9,8 +9,10 @@ No load-balancing loss; router z-loss only. All layers are MoE (no dense layers)
 
 import dataclasses
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from typing import Any, Literal
 
 import equinox as eqx
@@ -869,6 +871,61 @@ class GatedNorm(eqx.Module):
         return x * gate.astype(x.dtype)
 
 
+def _apply_norms(norms: tuple[RMSNorm, GatedNorm], hidden: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
+    rms_norm, gated_norm = norms
+    return gated_norm(rms_norm(hidden))
+
+
+@jax.custom_vjp
+def _embedding_norms(norms: tuple[RMSNorm, GatedNorm], rows: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
+    """The embedding norms, whose backward recomputes their activations instead of saving them."""
+    return _apply_norms(norms, rows)
+
+
+def _embedding_norms_fwd(
+    norms: tuple[RMSNorm, GatedNorm], rows: Float[Array, "B S D"]
+) -> tuple[Float[Array, "B S D"], tuple[tuple[RMSNorm, GatedNorm], Float[Array, "B S D"]]]:
+    return _apply_norms(norms, rows), (norms, rows)
+
+
+def _embedding_norms_bwd(
+    residuals: tuple[tuple[RMSNorm, GatedNorm], Float[Array, "B S D"]], cotangent: Float[Array, "B S D"]
+) -> tuple[tuple[RMSNorm, GatedNorm], Float[Array, "B S D"]]:
+    # These norms' backward runs after the backward layer loop, so saved activations would stay allocated
+    # through both layer loops. The rows pass the barrier with the cotangent, so they can only be read once
+    # the cotangent exists, which puts the recompute after the backward loop as well.
+    norms, rows = residuals
+    rows, cotangent = jax.lax.optimization_barrier((rows, cotangent))
+    _, vjp = jax.vjp(_apply_norms, norms, rows)
+    return vjp(cotangent)
+
+
+_embedding_norms.defvjp(_embedding_norms_fwd, _embedding_norms_bwd)
+
+
+def _release_cotangents_together(fn: Callable[..., jax.Array]) -> Callable[..., jax.Array]:
+    """``fn`` whose backward returns the cotangents of all its arguments through one optimization barrier."""
+
+    @jax.custom_vjp
+    def wrapped(*args: Any) -> jax.Array:
+        return fn(*args)
+
+    def fwd(*args: Any) -> tuple[jax.Array, Any]:
+        return jax.vjp(fn, *args)
+
+    def bwd(vjp: Any, cotangent: jax.Array) -> tuple[Any, ...]:
+        # Nothing reads a weight's gradient before the optimizer, so XLA schedules it after the backward layer
+        # loop and holds its operands through the loop. The loop reads the hidden state's cotangent, and the
+        # barrier releases that only together with the gradient.
+        return jax.lax.optimization_barrier(vjp(cotangent))
+
+    wrapped.defvjp(fwd, bwd)
+    return wrapped
+
+
+_final_norms = _release_cotangents_together(_apply_norms)
+
+
 class DenseMLP(eqx.Module):
     w_gate: jax.Array
     w_up: jax.Array
@@ -1415,7 +1472,7 @@ class Transformer(eqx.Module):
 
         cfg = self.config
         hidden = _embedding_gather(self.token_embed, token_ids)
-        hidden = self.embed_gated_norm(self.embed_norm(hidden))
+        hidden = _embedding_norms((self.embed_norm, self.embed_gated_norm), hidden)
 
         # Local layers use a sliding window; every global_every-th layer is full causal.
         segment_ids = None
@@ -1507,7 +1564,7 @@ class Transformer(eqx.Module):
             "margin_min_per_layer": stacked_router_stats["margin_min"],
             "margin_max_per_layer": stacked_router_stats["margin_max"],
         }
-        hidden = self.final_gated_norm(self.final_norm(hidden))
+        hidden = _final_norms((self.final_norm, self.final_gated_norm), hidden)
         return hidden, router_metrics
 
     @named_call
@@ -1555,10 +1612,9 @@ class Transformer(eqx.Module):
             self.config.ce_grad_in_forward_token_block_size if reduction != "none" else None
         )
         grad_in_forward = grad_in_forward_token_block_size is not None
-        cross_entropy_loss = fused_linear_softmax_cross_entropy_loss(
-            hidden,
-            self.output_proj,
-            labels,
+        cross_entropy = partial(
+            fused_linear_softmax_cross_entropy_loss,
+            labels=labels,
             weight=loss_weight,
             reduction=reduction,
             logsumexp_weight=logsumexp_weight,
@@ -1567,6 +1623,9 @@ class Transformer(eqx.Module):
             block_sizes=None if grad_in_forward else _CE_BLOCK_SIZES,
             grad_in_forward_token_block_size=grad_in_forward_token_block_size,
         )
+        # Released with the hidden state's cotangent, the output projection's gradient is reduce-scattered before
+        # the backward layer loop instead of being held whole through it.
+        cross_entropy_loss = _release_cotangents_together(cross_entropy)(hidden, self.output_proj)
         # Router z-loss is logged for monitoring only; it is not added to the training loss.
         loss = cross_entropy_loss
         if return_router_metrics:
