@@ -225,6 +225,9 @@ def _benchmark_summary(
         for metrics in (values, *group_values.values()):
             if metric.name in metrics:
                 metrics[metric.name] = _best_trials(metrics[metric.name], protocol.trials.count)
+                # No item has scored on every trial yet: leave the metric out, as with no scored attempt.
+                if not metrics[metric.name]:
+                    del metrics[metric.name]
     summary = {}
     for metric, observations in values.items():
         summary[metric], stderr = _reduce(observations, reductions[metric])
