@@ -133,6 +133,7 @@ Graders run in place in the agent's machine (`placement=AgentMachine()`,
 `answer_type=WORKSPACE_STATE`, `importer_revision="6"`) so system-state deliverables
 outside the working directory remain visible to the verifier. Each task's archived
 `test.sh` is staged unmodified as `/tests/test.source.sh` behind a `/tests/test.sh`
-wrapper that preserves exit status, writes the CTRF `/logs/verifier/reward.json`
-receipt when the first line of `/logs/verifier/reward.txt` is a single number, and emits
+wrapper that preserves exit status, writes `/logs/verifier/reward.json` with the
+numeric reward and its CTRF executed-test total whenever the first line of
+`/logs/verifier/reward.txt` is a single number, and emits
 the trailing 12 KiB of verifier stdout.

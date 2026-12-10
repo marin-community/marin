@@ -39,7 +39,7 @@ from enum import StrEnum
 from pathlib import Path
 
 import pyarrow.parquet as pq
-from rolloutengine.machines import MachineSetupError, prepare_machine
+from rolloutengine.machines import prepare_machine
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import DEFAULT_MACHINE_WORKDIR, MachineSpec, NetworkPolicy
@@ -157,23 +157,19 @@ def _liveness_request(
 
 async def _grade_empty_in_agent_machine(
     task: TaskSpec, shape: MachineShape, machines: ShellboxContext, network: NetworkPolicy
-) -> GradeResult | str:
+) -> GradeResult:
     """Set up the task machine with rollout's preparation and grade the empty attempt in place.
 
-    Returns the grade, or a truncated ``MachineSetupError`` message that ``run_one``
-    reports as ``infra_error``.
+    Machine setup failures propagate as ``MachineSetupError``.
     """
     # Verifier resources join the staged set so their capabilities reach the request;
     # grading stages them again under its own archive.
     resources = (*task.resources.all, *task.resources.worker, *task.resources.verifier)
     runtime = _agent_machine_runtime(shape, network)
-    try:
-        async with prepare_machine(
-            task.environment_requirements, resources, machines, runtime, cleanup_timeout=PREPARATION_TIMEOUT
-        ) as machine:
-            return await grade_empty_in_agent_machine(task, machine, timeout=None)
-    except MachineSetupError as error:
-        return str(error)[:DETAIL_LIMIT]
+    async with prepare_machine(
+        task.environment_requirements, resources, machines, runtime, cleanup_timeout=PREPARATION_TIMEOUT
+    ) as machine:
+        return await grade_empty_in_agent_machine(task, machine, timeout=None)
 
 
 async def run_one(
@@ -198,7 +194,7 @@ async def run_one(
         )
     try:
         if in_agent_machine:
-            outcome = await _grade_empty_in_agent_machine(task, shape, machines, network)
+            outcome: GradeResult = await _grade_empty_in_agent_machine(task, shape, machines, network)
         else:
             request = _liveness_request(requirements, shape, network)
             outcome = await grade_empty_in_sandbox(task, machines, request, timeout=None)
@@ -214,8 +210,6 @@ async def run_one(
             None,
             f"{type(error).__name__}: {error}"[:DETAIL_LIMIT],
         )
-    if isinstance(outcome, str):
-        return LivenessResult(task.id, base, LivenessOutcome.INFRA_ERROR, None, None, outcome)
     return classify_result(task.id, base, outcome)
 
 
