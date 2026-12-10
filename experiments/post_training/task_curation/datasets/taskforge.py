@@ -12,7 +12,7 @@ reference answer is. The converter rejects a task whose solution files cannot pr
 its grader reads, and a task with no golden control: the releases do not carry the controls that
 Taskforge authored, and an empty submission alone never shows that the grader gives credit. It
 rejects a task graded by an LLM judge, which these releases are meant to leave out.
-A control machine gets 2 GB unless the task declares its memory: grading on a ShellSim machine
+A control machine gets 1 GB unless the task declares its memory: grading on a ShellSim machine
 starts a simulated CPython that peaks above the 512 MB default.
 """
 
@@ -53,7 +53,7 @@ UNBUILDABLE_GOLDEN = "unbuildable_golden_control"
 MACHINE_SHAPE = "machine_shape_not_carried"
 MISSING_GOLDEN = "missing_golden_control"
 JUDGE_GRADED = "judge_graded"
-CONTROL_MEMORY_MB = 2048
+CONTROL_MEMORY_MB = 1024
 
 ORACLE_SOLVE_SCRIPT = "solution/solve.sh"
 ORACLE_ANSWER_FILE = "solution/answer.txt"
