@@ -108,23 +108,21 @@ pub fn flush_local(target: FlushTarget<'_>, table_dir: &Path) -> Result<(), Stat
     Ok(())
 }
 
-/// Drain the buffer to locally staged immutable objects and commit their
+/// Write a sealed batch to locally staged immutable objects and commit their
 /// descriptors. Returns the sealed high-water mark for the runtime to
 /// acknowledge under its configured durability policy.
-pub async fn flush_to_objects(
+pub async fn flush_sealed_to_objects(
     target: FlushTarget<'_>,
     policy: &TablePolicy,
-) -> Result<Option<i64>, StatsError> {
-    let Some(sealed) = target.buffer.seal() else {
-        return Ok(None);
-    };
+    sealed: crate::store::ram_buffer::SealedBuffer,
+) -> Result<i64, StatsError> {
     let max_seq = sealed.max_seq;
     if let Err(error) = write_sealed_objects(&target, sealed.batch.clone(), policy).await {
         target.buffer.restore_sealed();
         tracing::warn!(namespace = %target.table, %error, "object-backed flush failed; restored RAM buffer");
         return Err(error);
     }
-    Ok(Some(max_seq))
+    Ok(max_seq)
 }
 
 fn restore(target: &FlushTarget<'_>, error: StatsError) -> StatsError {

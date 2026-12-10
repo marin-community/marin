@@ -1320,13 +1320,25 @@ impl Store {
         self.append_routed_batches(batch.num_rows() as i64, routed, origin_cluster, alignment)
     }
 
-    pub(crate) fn write_prepared_ingestion_batches(
+    /// Append prepared HTTP telemetry and return any durability targets the
+    /// caller must wait for. Relay producers acknowledge at either durable store.
+    pub(crate) fn write_prepared_telemetry(
         &self,
         rows_written: i64,
         routed: Vec<crate::ingestion_policy::RoutedIngestionBatch>,
         origin_cluster: Option<&str>,
-    ) -> Result<ForwardedWrite, StatsError> {
-        self.append_routed_batches(rows_written, routed, origin_cluster, BatchAlignment::Strict)
+    ) -> Result<Vec<(String, i64)>, StatsError> {
+        let write = self.append_routed_batches(
+            rows_written,
+            routed,
+            origin_cluster,
+            BatchAlignment::Strict,
+        )?;
+        Ok(if self.tables.relay_ingest_enabled() {
+            write.persisted_targets
+        } else {
+            Vec::new()
+        })
     }
 
     fn append_routed_batches(
@@ -1521,8 +1533,8 @@ impl Store {
         self.tables.indices()
     }
 
-    /// `name`'s durability high-water mark: every row with `seq <= value` has been sealed
-    /// into a segment, so it is visible to a scan unless it has since been evicted.
+    /// `name`'s durability high-water mark, including relay rows that the hub
+    /// accepted directly and that have no regional segment.
     pub fn namespace_persisted_seq(&self, name: &str) -> Result<i64, StatsError> {
         Ok(self.tables.require(name)?.persisted_seq())
     }
@@ -1567,6 +1579,14 @@ impl Store {
             .set_maintenance_profile(MaintenanceProfile::Relay);
     }
 
+    /// Install the regional relay's direct ingest path before serving requests.
+    pub fn configure_relay_ingest(
+        &self,
+        relay: std::sync::Weak<dyn crate::store::table::RelayIngest>,
+    ) {
+        self.tables.set_relay_ingest(relay);
+    }
+
     /// Select the recovery authority an ingest acknowledgement must reach.
     pub fn configure_ack_durability(&self, durability: AckDurability) -> Result<(), StatsError> {
         if durability == AckDurability::ObjectStore && self.object_store.is_none() {
@@ -1602,20 +1622,19 @@ impl Store {
         Ok(())
     }
 
-    /// Settle a forwarding prefix and release every object-backed relay segment
-    /// wholly covered by it through one durable table-state publication.
-    pub async fn settle_forwarding(
+    /// Commit a settled forwarding prefix and retire its covered segments in the
+    /// local catalog. The table publisher checkpoints both in the same HEAD
+    /// revision, which can also include newer settlements or flushes.
+    pub fn settle_forwarding(
         &self,
         target: &str,
         namespace: &str,
         cursor: i64,
     ) -> Result<ForwardingSettlement, StatsError> {
         let runtime = self.tables.require(namespace)?;
-        let committed = self
-            .tables
-            .controller(namespace)
-            .commit(|| self.catalog.settle_forwarding(target, namespace, cursor))
-            .await?;
+        let committed = runtime.controller().commit_owing_publication(|| {
+            self.catalog.settle_forwarding(target, namespace, cursor)
+        })?;
         runtime.reconcile_settled_segments()?;
         Ok(committed.output)
     }

@@ -91,9 +91,10 @@ invalidates the cached hub registration; the next sweep re-registers the current
 schema and retries while other namespaces continue forwarding. Transient failures get
 three attempts before the namespace yields for the sweep, without advancing its cursor.
 
-Node-local deployments acknowledge object-backed rows only after the immutable objects,
-state document, and HEAD pointer are remotely durable. Persistent-volume deployments may
-acknowledge the same flush after its local commit while publication continues asynchronously.
+Node-local relays can acknowledge an object-backed batch when the hub durably
+accepts it. Batches sent through the spool wait for the immutable objects, state
+document, and HEAD pointer to be remotely durable. Persistent-volume deployments
+can acknowledge a flush after its local commit while publication continues asynchronously.
 SIGTERM performs no special forwarding drain; a replacement resumes from object state and
 the durable downstream cursor. Version-0 node-local stores retain their historical eviction
 semantics until migration, so their first object-native rollout needs a cursor preflight and

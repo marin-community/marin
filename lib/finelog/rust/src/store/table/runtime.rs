@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use arrow::array::ArrayRef;
 use arrow::datatypes::SchemaRef;
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{watch, Notify, RwLock};
 
 use crate::errors::StatsError;
 use crate::indices::IndexRegistry;
@@ -30,6 +30,7 @@ use crate::store::catalog::{Catalog, SpecLifecycle};
 use crate::store::compaction::config::CompactionConfig;
 use crate::store::legacy::layout::LayoutTracker;
 use crate::store::policy::StoragePolicy;
+use crate::store::ram_buffer::SealedBuffer;
 use crate::store::schema::{AlignedBatch, Schema};
 use crate::store::table::controller::TableController;
 use crate::store::table::flush;
@@ -44,7 +45,7 @@ use crate::store::table_spec::TablePolicy;
 use crate::store::table_state::TableSnapshot;
 use crate::store::types::{count_by_level, segment_to_row, NamespaceStats, SegmentRow};
 
-use super::{AckDurability, MaintenanceClass};
+use super::{AckDurability, MaintenanceClass, RelayDelivery, RelayIngest};
 
 /// A single table's live runtime, disk-backed or in-memory.
 ///
@@ -84,6 +85,9 @@ pub struct TableRuntime {
     pub(super) maintenance_profile: Mutex<MaintenanceProfile>,
     /// Which recovery authority an ingest acknowledgement must reach.
     pub(super) ack_durability: Mutex<AckDurability>,
+    relay_ingest: Mutex<Option<std::sync::Weak<dyn RelayIngest>>>,
+    /// Highest sequence made durable at the hub before object publication.
+    hub_delivered: watch::Sender<i64>,
     /// Serializes the whole local flush (seal → write → catalog → commit).
     /// Without it two concurrent flushers race: the second seal would overwrite
     /// the first's in-flight buffer, and the high-water mark could advance before
@@ -152,6 +156,7 @@ impl TableRuntime {
         let format = SegmentFormat::resolve(schema)?;
 
         let local_recovery_started = Instant::now();
+        let hub_delivered = catalog.hub_delivered_seq(name)?;
         let (next_seq, adopted, initial_persisted) =
             match (&data_dir, controller.is_object_backed()) {
                 (None, _) => (1_i64, VecDeque::new(), -1_i64),
@@ -169,7 +174,8 @@ impl TableRuntime {
                     // archive-only rows; retirement deletes legacy rows), and
                     // reissuing a sequence number breaks seq checkpointing.
                     let next_seq = crate::store::adopt::recover_next_seq(&rows)
-                        .max(controller.claimed_high_water() + 1);
+                        .max(controller.claimed_high_water() + 1)
+                        .max(hub_delivered + 1);
                     (next_seq, VecDeque::new(), max_persisted)
                 }
                 (Some(dir), false) => {
@@ -231,6 +237,8 @@ impl TableRuntime {
             compaction_config,
             maintenance_profile: Mutex::new(MaintenanceProfile::default()),
             ack_durability: Mutex::new(AckDurability::default()),
+            relay_ingest: Mutex::new(None),
+            hub_delivered: watch::channel(hub_delivered).0,
             flush_lock: Mutex::new(()),
             object_flush_lock: tokio::sync::Mutex::new(()),
             maint_lock: tokio::sync::Mutex::new(()),
@@ -345,6 +353,10 @@ impl TableRuntime {
         *self.ack_durability.lock().unwrap() = durability;
     }
 
+    pub(super) fn update_relay_ingest(&self, relay: Option<std::sync::Weak<dyn RelayIngest>>) {
+        *self.relay_ingest.lock().unwrap() = relay;
+    }
+
     fn requires_object_ack(&self) -> bool {
         *self.ack_durability.lock().unwrap() == AckDurability::ObjectStore
             && self.uses_object_state()
@@ -404,10 +416,13 @@ impl TableRuntime {
     pub async fn await_persisted(&self, target: i64, timeout: Duration) -> Result<(), StatsError> {
         if self.requires_object_ack() {
             self.buffer.request_flush(false);
-            return self
-                .controller
-                .await_published_high_water(target, timeout)
-                .await;
+            let mut delivered = self.hub_delivered.subscribe();
+            return tokio::select! {
+                result = self.controller.await_published_high_water(target, timeout) => result,
+                result = delivered.wait_for(|seq| *seq >= target) => result.map(|_| ()).map_err(
+                    |error| StatsError::Internal(format!("waiting for hub delivery: {error}")),
+                ),
+            };
         }
         self.buffer.await_persisted(target, timeout).await
     }
@@ -422,7 +437,9 @@ impl TableRuntime {
         // Relay settlement can leave a table with no live segments. Its
         // sequence high-water remains durable in the selected catalog even
         // though a fresh local buffer necessarily starts empty.
-        acknowledged.max(self.controller.claimed_high_water())
+        acknowledged
+            .max(self.controller.claimed_high_water())
+            .max(*self.hub_delivered.borrow())
     }
 
     /// Highest sequence recoverable from the object-state HEAD selected by
@@ -586,7 +603,7 @@ impl TableRuntime {
         (buffered.bytes, buffered.chunks)
     }
 
-    /// Drain the in-RAM buffer to one new segment.
+    /// Drain the in-RAM buffer to the hub or to immutable local segments.
     ///
     /// Returns `Ok(())` when there was nothing to flush. On failure the in-flight
     /// buffer is restored and the durability mark is not advanced.
@@ -606,7 +623,24 @@ impl TableRuntime {
         }
         let flushed_seq = {
             let _flush_guard = self.object_flush_lock.lock().await;
-            flush::flush_to_objects(self.flush_target(), &policy).await?
+            if let Some(sealed) = self.buffer.seal() {
+                match self.deliver_to_hub(&sealed).await {
+                    Ok(true) => {
+                        self.buffer.commit_sealed();
+                        return Ok(());
+                    }
+                    Ok(false) => Some(
+                        flush::flush_sealed_to_objects(self.flush_target(), &policy, sealed)
+                            .await?,
+                    ),
+                    Err(error) => {
+                        self.buffer.restore_sealed();
+                        return Err(error);
+                    }
+                }
+            } else {
+                None
+            }
         };
         if let Some(seq) = flushed_seq {
             if !self.requires_object_ack() {
@@ -642,6 +676,49 @@ impl TableRuntime {
             }
         });
         Ok(())
+    }
+
+    /// Returns true once the hub has acknowledged the whole batch and its
+    /// receipt is in the local catalog. False leaves the batch for the spool.
+    /// A catalog error after delivery keeps the batch eligible for retry.
+    async fn deliver_to_hub(&self, sealed: &SealedBuffer) -> Result<bool, StatsError> {
+        let relay = self
+            .relay_ingest
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
+        let Some(relay) = relay else {
+            return Ok(false);
+        };
+        // A batch may advance the durability watermark only if it immediately
+        // follows the prefix already settled at this hub.
+        if !self.requires_object_ack()
+            || !self.controller.writes_ready()
+            || self.catalog.spec_lifecycle(&self.name)?.desired_version() != 0
+            || self
+                .catalog
+                .forward_cursor(relay.target(), &self.name)?
+                .unwrap_or(0)
+                != sealed.min_seq - 1
+        {
+            return Ok(false);
+        }
+        if relay
+            .deliver(&self.name, self.schema(), sealed.batch.clone())
+            .await
+            != RelayDelivery::Acknowledged
+        {
+            return Ok(false);
+        }
+        self.controller.commit_owing_publication(|| {
+            let revision =
+                self.catalog
+                    .record_hub_delivery(relay.target(), &self.name, sealed.max_seq)?;
+            Ok((revision, ()))
+        })?;
+        self.hub_delivered.send_replace(sealed.max_seq);
+        Ok(true)
     }
 
     pub(super) fn flush_target(&self) -> flush::FlushTarget<'_> {

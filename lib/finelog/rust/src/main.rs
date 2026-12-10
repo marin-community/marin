@@ -20,7 +20,7 @@ use finelog::server::{
     build_app_with_config, spawn_forwarder, AuthPolicy, Forwarder, ForwardingConfig, ServerConfig,
 };
 use finelog::store::object_store::is_remote_object_store;
-use finelog::store::table::AckDurability;
+use finelog::store::table::{AckDurability, RelayIngest};
 use finelog::store::{ServeMode, Store, TelemetryRootWriteMode};
 use tokio::sync::Notify;
 
@@ -219,6 +219,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // is a relay: it keeps its schema contract but omits query-serving physical
     // work and retires only downstream-settled objects.
     let forwarder = build_forwarder(&args, Arc::clone(&store))?.map(Arc::new);
+    if args.ack_durability == AckDurability::ObjectStore
+        && args.telemetry_migration_mode == TelemetryMigrationMode::Normal
+    {
+        if let Some(forwarder) = &forwarder {
+            let relay: Arc<dyn RelayIngest> = forwarder.clone();
+            store.configure_relay_ingest(Arc::downgrade(&relay));
+        }
+    }
 
     // Start each namespace's maintenance task. Each task runs its boot remote
     // reconcile (adopt unknown remote parquet, redundancy-drop covered segments)
