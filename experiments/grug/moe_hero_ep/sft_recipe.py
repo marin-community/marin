@@ -74,7 +74,7 @@ class MochiSFT:
     prepared_data: PreparedData | None = None
     """A published LM data manifest that replaces the Harrier store plan; requires ``updates``."""
     updates: int | None = None
-    """The schedule length on ``prepared_data``, which defines no epoch."""
+    """The schedule length, which sets the LR horizon and decay; unset trains one epoch of the store plan."""
     stores_manifest: Path = SFT_STORES_MANIFEST
     """The SFT stores of the Harrier store plan."""
     expert_bank_lr_multiplier: float = 1.0

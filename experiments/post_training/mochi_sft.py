@@ -97,6 +97,12 @@ MIXTURE_1208_262K_64NODE = replace(
     ),
     name="mixture-1208-262k-64node",
 )
+# The first tenth of that epoch, with its own 1,500-update horizon and decay over the last 150 updates.
+MIXTURE_1208_1500_262K_64NODE = replace(
+    MIXTURE_1208_262K_64NODE,
+    recipe=replace(MIXTURE_1208_262K_64NODE.recipe, run_id="mochi-sft-1208-4-rack-1500", updates=1500),
+    name="mixture-1208-1500-262k-64node",
+)
 
 
 def _updates_for(recipe: MochiSFT, sequences: int) -> int:
@@ -126,6 +132,7 @@ MOCHI_SFT_PRESETS = (
     MIXTURE_262K_16NODE,
     MIXTURE_262K_48NODE,
     MIXTURE_1208_262K_64NODE,
+    MIXTURE_1208_1500_262K_64NODE,
     V10_1_262K_176NODE,
 )
 _BY_NAME = {preset.name: preset for preset in MOCHI_SFT_PRESETS}

@@ -167,10 +167,6 @@ class SftMixturePlan:
     def replay_fraction(self) -> float:
         return 1.0 - self.sft_sequences / self.run_sequences
 
-    @property
-    def decay_steps(self) -> int:
-        return _sft_decay_steps(self.steps)
-
 
 def _sft_decay_steps(updates: int) -> int:
     return max(2, round(updates * SFT_DECAY_FRACTION))
@@ -406,11 +402,12 @@ def build_sft_run(
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
-    ``stop_after_steps`` bounds a smoke test to that many updates of the full one-epoch schedule.
+    ``stop_after_steps`` bounds a smoke test to that many updates of the schedule, keeping its horizon.
     ``stores_manifest`` lists the SFT stores of the Harrier store plan.
+    ``updates`` sets the optimizer horizon and decay. On the Harrier store plan it trains the first
+    ``updates`` of the one-epoch mixture; unset, it trains the whole epoch.
     ``prepared_data`` replaces the Harrier store plan with a published LM data manifest. A manifest
-    defines no epoch, so ``updates`` is then required and sets the optimizer horizon and decay; the
-    mixture clock starts at ``start_step``.
+    defines no epoch, so ``updates`` is then required; the mixture clock starts at ``start_step``.
     ``checkpoint_root`` puts every checkpoint, permanent ones included, below one lifecycle-managed prefix.
     ``checkpoints`` selects periodic saves, a single final save, or training without checkpoint writes.
     ``eval_every`` counts absolute steps, so the first eval lands on the first multiple after ``start_step``;
@@ -421,8 +418,8 @@ def build_sft_run(
     ``expert_bank_lr_multiplier`` scales ``muon_lr`` for the scanned routed expert banks only.
     """
     allocation = sft_resources(dp_racks)
-    if (prepared_data is None) != (updates is None):
-        raise ValueError("prepared_data and updates must be set together")
+    if prepared_data is not None and updates is None:
+        raise ValueError("prepared_data defines no epoch, so it requires updates")
     if prepared_data is not None and replay_fraction != 0:
         raise ValueError("prepared_data carries its own mixture, so replay_fraction must be 0")
     if prepared_data is not None and prepared_data.tokenizer != SFT_TOKENIZER:
@@ -445,15 +442,16 @@ def build_sft_run(
     if prepared_data is None:
         stores = load_sft_stores(stores_manifest)
         plan = plan_sft_mixture(stores, batch_size=batch_size, replay_fraction=replay_fraction)
-        updates = plan.steps
-        decay_steps = plan.decay_steps
-    else:
-        assert updates is not None
-        decay_steps = _sft_decay_steps(updates)
+        if updates is None:
+            updates = plan.steps
+        elif not 0 < updates <= plan.steps:
+            raise ValueError(f"updates={updates} must be within the {plan.steps}-update epoch")
+    assert updates is not None
+    decay_steps = _sft_decay_steps(updates)
     num_train_steps = start_step + updates
     stop_step = num_train_steps if stop_after_steps is None else start_step + stop_after_steps
     if stop_step > num_train_steps:
-        raise ValueError(f"stop_after_steps={stop_after_steps} is past the {updates}-step epoch")
+        raise ValueError(f"stop_after_steps={stop_after_steps} is past the {updates}-update schedule")
 
     # The restored optimizer state comes from the hero's pretraining recipe, which fixes beta2 and epsilon.
     _, pretrain_optimizer = build_hero_configs(
