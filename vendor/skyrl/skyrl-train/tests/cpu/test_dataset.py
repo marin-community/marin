@@ -2,7 +2,7 @@ import errno
 import hashlib
 import json
 import os
-from dataclasses import replace
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from importlib.util import spec_from_file_location
 from pathlib import Path
@@ -10,7 +10,10 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from marinskyrl.task_sources import PreparedTaskCacheSource
+from cloud.iris.launch_config import load_launch_config
+from cloud.iris.rl_config_translation import TaskLocalSkyRLValues, apply_task_local_values
+from cloud.iris.tests.launch_config_fixtures import raw_launch_config
+from marinskyrl.task_sources import DirectoryDataSource, PreparedTaskCacheSource
 from omegaconf import OmegaConf
 from skyrl_train import task_inputs
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY
@@ -400,31 +403,70 @@ def test_prompt_and_response_fit_rejects_plans_that_cannot_hold_the_longest_prom
     validate_prompt_and_response_fit(config(24, 10, max_model_len=32), dataset, None)
 
 
-def test_family_exclusions_skip_cached_rows_and_preserve_original_task_identity(prepared_selection):
+@pytest.mark.parametrize("excluded_families", [(), ("math_tir",)], ids=["all-families", "exclude-math-tir"])
+@pytest.mark.parametrize("use_cache", [False, True], ids=["uncached", "prepared-cache"])
+def test_launch_training_dataset_preserves_family_exclusions_and_source_rows(
+    prepared_selection, excluded_families, use_cache
+):
     cache, configs = prepared_selection
-    rows = pq.read_table(cache.path)
+    path = Path(cache.path)
+    rows = pq.read_table(path)
     tasks = [TaskSpec.model_validate_json(document) for document in rows.column(TASK_SPEC_COLUMN).to_pylist()]
-    write_selection_panel(Path(cache.path).parent, tasks, "fixture", "2026.11.19.1",
-                          lambda task: {"family": "math_tir" if task.id == "fixture:1" else "keep"})
-    rows = rows.set_column(rows.schema.get_field_index(FAMILY_COLUMN), FAMILY_COLUMN, pa.array(["keep", "math_tir", "keep"]))
-    pq.write_table(rows, cache.path)
-    source = {cache.path: ("s3://fixture/selection/train.parquet", cache.identity)}
-    full = SourceTaskDataset(
-        [cache.path], _selection_tokenizer(), 1000, environment_configs=configs,
-        prepared_cache=cache, input_artifacts=source, num_workers=1,
+    write_selection_panel(
+        path.parent,
+        tasks,
+        "fixture",
+        "2026.11.19.1",
+        lambda task: {"family": "math_tir" if task.id == "fixture:1" else "keep"},
     )
-    config = get_default_config()
-    config.trainer.max_prompt_length = 1000
-    OmegaConf.update(config, "runtime.prepared_task_cache", OmegaConf.structured(cache), force_add=True)
-    OmegaConf.update(config, "runtime.input_artifacts", source, force_add=True)
-    OmegaConf.update(config, "runtime.input_excluded_families", {cache.path: ["math_tir"]}, force_add=True)
-    selected = BasePPOExp.task_dataset(SimpleNamespace(cfg=config, tokenizer=_selection_tokenizer()), [cache.path])
-    assert [selected.label(i) for i in range(len(selected))] == ["fixture:4", "fixture:3"]
+    rows = rows.set_column(rows.schema.get_field_index(FAMILY_COLUMN), FAMILY_COLUMN, pa.array(["keep", "math_tir", "keep"]))
+    pq.write_table(rows, path)
+    source = DirectoryDataSource(
+        uri="s3://fixture/selection",
+        identity=cache.identity,
+        local_path=str(path.parent),
+        relative_path=path.name,
+        excluded_families=excluded_families,
+    )
+    artifacts = {cache.path: (f"{source.uri}/{source.relative_path}", source.identity)}
+    # Prime the full-selection cache; exclusions must preserve its original row identities.
+    full = SourceTaskDataset(
+        [cache.path],
+        _selection_tokenizer(),
+        1000,
+        environment_configs=configs,
+        prepared_cache=cache if use_cache else None,
+        input_artifacts=artifacts,
+        num_workers=1,
+    )
+    raw = raw_launch_config()
+    raw["run"]["export_hf"] = False
+    raw["inputs"].update(data_kind="parquet", train_data=[{**asdict(source), "kind": source.kind.value}])
+    raw["skyrl"]["data"] = {"kind": "parquet"}
+    raw["skyrl"]["trainer"].update(train_batch_size=2, policy_mini_batch_size=2)
+    raw["skyrl"]["environment"] = {"task_sessions": {"task_spec": configs["task_spec"]}}
+    launch_path = path.parent / "launch.yaml"
+    OmegaConf.save(OmegaConf.create(raw), launch_path)
+    launch = load_launch_config(launch_path)
+    config = apply_task_local_values(
+        launch.skyrl, TaskLocalSkyRLValues(train_data=(source.resolved_path(),), validation_data=())
+    )
+    OmegaConf.update(config, "runtime.input_artifacts", artifacts, force_add=True)
+    OmegaConf.update(config, "runtime.input_excluded_families", {cache.path: source.excluded_families}, force_add=True)
+    if use_cache:
+        OmegaConf.update(config, "runtime.prepared_task_cache", OmegaConf.structured(cache), force_add=True)
+    # Exercise the real entrypoint's dataset construction, without starting its GPU/Ray setup.
+    experiment = object.__new__(BasePPOExp)
+    experiment.cfg = config
+    experiment.tokenizer = _selection_tokenizer()
+    selected = experiment.get_train_dataset()
+    indices = (0, 2) if excluded_families else (0, 1, 2)
+    assert [selected.label(i) for i in range(len(selected))] == [tasks[i].id for i in indices]
     selected_inputs = selected.collate_fn(list(selected))
     full_inputs = full.collate_fn(list(full))
     assert [(item["input"].spec, item["input"].metadata.evaluation_identity) for item in selected_inputs] == [
-        (full_inputs[index]["input"].spec, full_inputs[index]["input"].metadata.evaluation_identity) for index in (0, 2)
+        (full_inputs[index]["input"].spec, full_inputs[index]["input"].metadata.evaluation_identity) for index in indices
     ]
     assert [(item["input"].input_row.uri, item["input"].input_row.index) for item in selected_inputs] == [
-        ("s3://fixture/selection/train.parquet", 0), ("s3://fixture/selection/train.parquet", 2),
+        (artifacts[cache.path][0], index) for index in indices
     ]

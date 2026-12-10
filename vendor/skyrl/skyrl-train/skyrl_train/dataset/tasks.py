@@ -91,6 +91,7 @@ class TaskDataset(PromptDataset):
     """Render public conversation fields and retain private lowered tasks for workers."""
 
     _input_artifacts: Mapping[str, tuple[str, str | None]] = MappingProxyType({})
+    _excluded_families: Mapping[str, Sequence[str]] = MappingProxyType({})
 
     def _attach_input_rows(self, source: str, dataset: Dataset) -> Dataset:
         uri, identity = self._input_artifacts.get(source, (source, None))
@@ -109,7 +110,16 @@ class TaskDataset(PromptDataset):
         def prepare_source(source: str, dataset: Dataset) -> Dataset:
             if self._prepare_source is not None:
                 dataset = self._prepare_source(source, dataset)
-            return self._attach_input_rows(source, dataset)
+            dataset = self._attach_input_rows(source, dataset)
+            excluded = self._excluded_families.get(source, ())
+            if excluded:
+                if FAMILY_COLUMN not in dataset.column_names:
+                    raise ValueError("Training family exclusions require a family column")
+                keep = pc.indices_nonzero(
+                    pc.invert(pc.is_in(dataset.data.column(FAMILY_COLUMN), value_set=pa.array(excluded)))
+                )
+                dataset = dataset.select(keep.to_numpy())
+            return dataset
 
         return self.prepare_dataset(read_prompt_files(self.datasets, prepare_source=prepare_source))
 
@@ -361,10 +371,13 @@ class SourceTaskDataset(TaskDataset):
         chat_template_kwargs: dict | None = None,
         prepared_cache: PreparedTaskCacheSource | None = None,
         input_artifacts: Mapping[str, tuple[str, str | None]] = MappingProxyType({}),
+        excluded_families: Mapping[str, Sequence[str]] = MappingProxyType({}),
     ):
         self.environment_configs = environment_configs
-        self.prepared_cache = prepared_cache
+        # Filter the source before lowering; the shared cache contains the full selection.
+        self.prepared_cache = None if any(excluded_families.get(path) for path in datasets) else prepared_cache
         self._input_artifacts = input_artifacts
+        self._excluded_families = excluded_families
         identities: dict[str, TaskEvaluationIdentity | None] = {}
 
         def prepare_source(source: str, dataset: Dataset) -> Dataset:
