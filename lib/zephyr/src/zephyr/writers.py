@@ -281,7 +281,7 @@ def _accumulate_tables(
 _S3_NATIVE_CONNECT_TIMEOUT = 30
 _S3_NATIVE_REQUEST_TIMEOUT = 120
 # Native S3 filesystems kept per process: one per (endpoint, keys) configuration.
-_NATIVE_S3_FILESYSTEMS = 8
+_NATIVE_S3_FILESYSTEM_CACHE_SIZE = 8
 
 
 def _s3_filesystem_kwargs(path: str) -> dict[str, str | bool | int]:
@@ -291,12 +291,8 @@ def _s3_filesystem_kwargs(path: str) -> dict[str, str | bool | int]:
     (see ``configure_client_s3``): ``endpoint_url``, a signing region of
     ``auto`` for non-AWS endpoints, and ``addressing_style: virtual`` where
     the endpoint rejects path-style requests (CoreWeave object storage).
-
-    Iris delivers CoreWeave keys as a ``credential_process`` profile in
-    ``AWS_SHARED_CREDENTIALS_FILE``. The AWS C++ SDK under pyarrow reads
-    ``credential_process`` only from ``AWS_CONFIG_FILE``, so it would send
-    unsigned requests; the keys of the bucket's declared store are passed
-    explicitly instead. Other buckets keep pyarrow's own credential chain.
+    A bucket of a declared store gets that store's keys; other buckets keep
+    pyarrow's own credential chain.
     """
     conf = fsspec.config.conf.get("s3") or {}
     client_kwargs = conf.get("client_kwargs") or {}
@@ -313,13 +309,15 @@ def _s3_filesystem_kwargs(path: str) -> dict[str, str | bool | int]:
     addressing = ((conf.get("config_kwargs") or {}).get("s3") or {}).get("addressing_style")
     if addressing == "virtual":
         kwargs["force_virtual_addressing"] = True
+    # Iris delivers CoreWeave keys as a credential_process profile in AWS_SHARED_CREDENTIALS_FILE, which the
+    # AWS C++ SDK under pyarrow does not read (it reads credential_process only from AWS_CONFIG_FILE).
     credentials = s3_url_credentials(path)
     if credentials is not None:
         kwargs["access_key"], kwargs["secret_key"] = credentials
     return kwargs
 
 
-@functools.lru_cache(maxsize=_NATIVE_S3_FILESYSTEMS)
+@functools.lru_cache(maxsize=_NATIVE_S3_FILESYSTEM_CACHE_SIZE)
 def _native_s3_filesystem(kwargs: tuple[tuple[str, str | bool | int], ...]) -> pa_fs.S3FileSystem:
     """One S3 filesystem per configuration, reused across files.
 
