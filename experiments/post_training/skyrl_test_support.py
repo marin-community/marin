@@ -10,6 +10,16 @@ from finestore.rl.run_records import read_attempt_metrics
 from marin.rl.skyrl import prepare_skyrl_cpu_python, run_skyrl_cpu, skyrl_project_root
 from marin.rl.skyrl_records import read_skyrl_launch_config
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    NoGrader,
+    PlainText,
+    Source,
+    TaskSpec,
+    TextMessage,
+)
 
 from experiments.post_training.task_curation.selection import TRAIN_FILENAME
 
@@ -29,8 +39,20 @@ def selection_summary(full_rows: int) -> dict:
 
 def write_training_families(root: StoragePath, counts: Mapping[str, int]) -> None:
     families = [family for family, count in counts.items() for _ in range(count)]
+    tasks = [
+        TaskSpec(
+            id=f"{family}:{ordinal}",
+            context=ConversationInput(events=(TextMessage(role="user", content="Reply with an answer."),)),
+            environment_requirements=EnvironmentRequirements(),
+            answer_type=AnswerType.TEXT,
+            answer_format=PlainText(),
+            grader=NoGrader(reason="Launch configuration fixture"),
+            source=Source(dataset=family, revision="fixture", row=str(ordinal), importer_revision="1"),
+        ).model_dump_json()
+        for ordinal, family in enumerate(families)
+    ]
     with (root / TRAIN_FILENAME).open("wb") as stream:
-        pq.write_table(pa.table({"family": families}), stream)
+        pq.write_table(pa.table({"family": families, "task_spec": tasks}), stream)
 
 
 def run_native_test(module: str, args: Sequence[str]):

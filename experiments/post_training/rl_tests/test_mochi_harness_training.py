@@ -19,6 +19,7 @@ from rigging.filesystem.storage_path import StoragePath
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import CommandSemantics
 from shellbox.requirements import MachineRuntimeSpec, machine_spec
+from skyrlrecipe import RecipePatch, sections
 from skyrlrecipe.declared import shellbox_options
 from taskcompendium.models import (
     AgentMachine,
@@ -41,6 +42,8 @@ from experiments.post_training.mochi_closure_compiler import MOCHI_CLOSURE_COMPI
 from experiments.post_training.mochi_combined_105_115 import MOCHI_COMBINED_CONTROL, MOCHI_COMBINED_TREATMENT
 from experiments.post_training.mochi_loop_judge import MOCHI_LOOP_JUDGE
 from experiments.post_training.skyrl_test_support import selection_summary
+from experiments.post_training.task_curation import harness_training
+from experiments.post_training.task_curation.backend_routes import task_backend_routes
 from experiments.post_training.task_curation.selection import (
     SELECTION_PREFIX,
     SUMMARY_FILENAME,
@@ -53,7 +56,7 @@ from experiments.post_training.task_curation.selection import (
     task_backend_counts,
     task_records,
 )
-from experiments.post_training.task_curation.swe_rebench_training import SWE_REBENCH_DATASET
+from experiments.post_training.task_curation.swe_rebench_training import SWE_REBENCH_DATASET, SWE_REBENCH_TRAINING
 
 ARMS = (
     MOCHI_LOOP_JUDGE.by_name["mochi-loop-judge-control"],
@@ -159,8 +162,36 @@ def _mochi_selection(tmp_path, task=None):
 def test_three_arms_compose_over_a_harness_graded_swe_selection(tmp_path, monkeypatch):
     monkeypatch.setattr(rl_compose, "artifact_prefix", lambda cluster: str(tmp_path))
     selection = _mochi_selection(tmp_path)
+    native_root = tmp_path / "native"
+    harness_training._derive_selection(
+        SWE_REBENCH_TRAINING, selection.path(), str(native_root), "mochi-loop-judge-105-native"
+    )
     for preset in ARMS:
+        # Admission also needs the sealed source's network-enabled machine profile.
+        preset = replace(
+            preset,
+            recipe=replace(
+                preset.recipe,
+                config=preset.recipe.config.merge(
+                    RecipePatch(
+                        environment=sections.Environment(
+                            task_sessions={
+                                "task_spec": {"task_machine": SWE_REBENCH_TRAINING.machine.model_dump(mode="json")}
+                            }
+                        )
+                    )
+                ),
+            ),
+        )
         spec = rl_compose.run_spec(preset, name=f"{preset.name}-fixture-plan", tasks=selection)
+        # Final admission uses the published native tasks, after their CPU conversion.
+        spec = replace(
+            spec,
+            train_data=tuple(
+                replace(source, step=ArtifactStep.adopt(source.step.name, source.step.version, str(native_root)))
+                for source in spec.train_data
+            ),
+        )
         config = yaml.safe_load(
             materialized_config(rl_compose.run_step(preset, spec, tasks=selection), str(tmp_path)).launch_config_yaml
         )
@@ -179,21 +210,24 @@ def test_three_arms_compose_over_a_harness_graded_swe_selection(tmp_path, monkey
         }
 
 
-@pytest.mark.parametrize("local_machine", [None, "task", "verifier"])
+@pytest.mark.parametrize("local_machine", [None, "task", "verifier", "implicit_verifier"])
 def test_selection_machine_requirements_choose_the_iris_container_profile(tmp_path, local_machine):
     image = "python@sha256:" + "a" * 64
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
-        docker_image=image,
+        docker_image=None if local_machine == "task" else image,
+        packages_lock="s3://fixture/requirements.lock" if local_machine == "task" else None,
         required_backend="local" if local_machine == "task" else "daytona",
     )
     placement = (
         GraderMachine(
             environment=EnvironmentRequirements(
-                command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=image, required_backend="local"
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                packages_lock="s3://fixture/requirements.lock",
+                required_backend="local" if local_machine == "verifier" else None,
             )
         )
-        if local_machine == "verifier"
+        if local_machine in {"verifier", "implicit_verifier"}
         else AgentMachine()
     )
     task = _swe_task().model_copy(
@@ -208,3 +242,26 @@ def test_selection_machine_requirements_choose_the_iris_container_profile(tmp_pa
     execution = skyrl_execution(rl_compose.run_step(preset, spec, tasks=selection))
     assert execution is not None
     assert execution.container_profile == (job_pb2.CONTAINER_PROFILE_PRIVILEGED if local_machine else None)
+
+
+def test_backend_census_resolves_undeclared_host_lock_before_launch(tmp_path):
+    grader = ScriptGrader(
+        argv=("python3", "/tests/grade.py"),
+        placement=GraderMachine(
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                packages_lock="s3://fixture/requirements.lock",
+            )
+        ),
+    )
+    task = _swe_task().model_copy(
+        update={"grader": grader, "answer_type": AnswerType.TEXT, "environment_requirements": EnvironmentRequirements()}
+    )
+    path = StoragePath(str(tmp_path / "train.parquet"))
+    pq.write_table(pa.Table.from_pylist([{"task_spec": task.model_dump_json(), "family": "reasoning_gym"}]), str(path))
+    sessions = MOCHI_COMBINED_CONTROL.recipe.config.to_skyrl()["environment"]["task_sessions"]
+    # No machine is acquired: a host lock is already sufficient to expose the profile mismatch.
+    report = task_backend_routes(path, sessions)
+    assert report["declared"]["verifier"] == {"unspecified": 1}
+    assert report["effective"]["verifier"] == {"local": 1}
+    assert report["family_grading_routes"] == {"reasoning_gym": {"local": 1}}

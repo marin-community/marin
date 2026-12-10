@@ -78,11 +78,17 @@ class ShellboxContext:
 
     def check(self, spec: MachineSpec) -> None:
         """Check the request without starting a machine."""
-        if next(self._matching_factories(spec), None) is None:
+        self.backend_for(spec)
+
+    def backend_for(self, spec: MachineSpec) -> Backend:
+        """Return the first admitted backend without allocating a machine."""
+        factory = next(self._matching_factories(spec), None)
+        if factory is None:
             raise UnsupportedMachineSpec(
                 f"No Shellbox backend matches {type(spec.source).__name__} "
                 f"with {spec.capabilities} and network={spec.network}"
             )
+        return factory.backend
 
     def allocate_machine(
         self,

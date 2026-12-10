@@ -74,7 +74,8 @@ async def test_context_drains_a_machine_start_that_finishes_after_cancellation(f
 
 
 @pytest.mark.asyncio
-async def test_host_only_deployment_refuses_an_oci_image_without_trying_to_fetch_it():
+async def test_host_only_deployment_refuses_an_oci_image_without_trying_to_fetch_it(monkeypatch):
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
     spec = MachineSpec(RegistryImage(f"example.invalid/repo/image@sha256:{'1' * 64}"))
     ShellboxConfig(order=(Backend.LOCAL,)).context().check(spec)
     config = ShellboxConfig(order=(Backend.LOCAL,), options={Backend.LOCAL: {"image_mode": "host_only"}})

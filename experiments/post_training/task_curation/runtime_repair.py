@@ -19,6 +19,25 @@ MATH_TIR_IMAGE = (
     "ghcr.io/marin-community/rl-data-nemo-skills-sandbox@sha256:"
     "fdf1637dd948d0aacda5c3c3d023273f3b5476cc6dbda24a80715597b66f1b67"
 )
+REASONING_GYM_LOCK = (
+    "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/"
+    "images/env-e5891dc7192e1b35/2026.10.08/requirements.lock"
+)
+
+
+def reasoning_gym_daytona(task_json: str, image: str) -> str:
+    """Move the frozen Reasoning Gym grader environment to its qualified image."""
+    task = json.loads(task_json)
+    grader = task["grader"]
+    if not task["id"].startswith("nemotron_ultra_rlvr1_ultra_sft_step3200_reasoning_gym-"):
+        raise ValueError(f"Expected the Reasoning Gym v11 cohort: {task['id']}")
+    environment = grader["placement"]["environment"]
+    if grader["timeout"] != 60 or environment["packages_lock"] != REASONING_GYM_LOCK:
+        raise ValueError(f"Unexpected Reasoning Gym grader contract: {task['id']}")
+    environment.update(packages_lock=None, docker_image=image, required_backend="daytona")
+    environment["environment_variables"] = {**environment["environment_variables"], "NLTK_DATA": "/srv/nltk_data"}
+    TaskSpec.model_validate(task)
+    return json.dumps(task, separators=(",", ":"), ensure_ascii=False)
 
 
 def math_tir_image(task_json: str, image: str) -> str:

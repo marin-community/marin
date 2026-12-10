@@ -11,14 +11,20 @@ import shlex
 import subprocess
 import tarfile
 from dataclasses import replace
+from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.local import local_runtime
 
 from experiments.evaluation.benchmarks.environments import MATH_GRADER, PYTHON_GRADER
+from experiments.post_training.mochi_combined_105_115 import MOCHI_COMBINED_CONTROL
+from experiments.post_training.task_curation.backend_routes import task_backend_routes
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.images import __main__ as images
 from experiments.post_training.task_curation.images import build
@@ -31,6 +37,7 @@ from experiments.post_training.task_curation.images.build import (
     environment_artifact,
     identity_digest,
 )
+from experiments.post_training.task_curation.runtime_repair import reasoning_gym_daytona
 from experiments.post_training.task_curation.tests.image_builds import (
     COMPILED_LOCK,
     DATA_FILES,
@@ -279,3 +286,28 @@ def test_registered_environment_build_command_resolves_new_grader(tmp_path, monk
     result = CliRunner().invoke(images.main, ["--identity", identity, "--repository", REPOSITORY])
     assert result.exit_code == 0, result.output
     assert StoragePath(built_environment(environment).lock_url).read_text()
+
+
+def test_frozen_reasoning_gym_image_routes_grading_to_daytona_without_changing_the_task(tmp_path):
+    fixture = (
+        Path(__file__).resolve().parents[4]
+        / "vendor/skyrl/skyrl-train/tests/fixtures/combined_105_115_families/reasoning_gym.json"
+    )
+    original = TaskSpec.model_validate_json(fixture.read_text())
+    revised = TaskSpec.model_validate_json(
+        reasoning_gym_daytona(
+            fixture.read_text(), "ghcr.io/marin-community/rl-reasoning-gym-verifier@sha256:" + "a" * 64
+        )
+    )
+    assert revised.id == original.id and revised.context == original.context
+    assert revised.resources == original.resources
+    assert revised.grader.model_copy(update={"placement": original.grader.placement}) == original.grader
+    assert revised.grader.timeout == 60
+    sessions = MOCHI_COMBINED_CONTROL.recipe.config.to_skyrl()["environment"]["task_sessions"]
+    routes = []
+    for name, task in [("before", original), ("after", revised)]:
+        path = tmp_path / f"{name}.parquet"
+        pq.write_table(pa.Table.from_pylist([{"task_spec": task.model_dump_json(), "family": "reasoning_gym"}]), path)
+        routes.append(task_backend_routes(StoragePath(str(path)), sessions))
+    assert routes[0]["effective"]["verifier"] == {"local": 1}
+    assert routes[1]["effective"]["verifier"] == {"daytona": 1}

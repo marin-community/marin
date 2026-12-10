@@ -21,20 +21,17 @@ from rolloutengine.harness.shell import task_prompt as marin_task_prompt
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, assistant_prefix_prompt
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
 from shellbox.requirements import MachineRuntimeSpec
-from rolloutengine.validation import task_machine_reason
+from rolloutengine.machine_selection import task_machine_settings, verifier_machine_settings
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec, shell_harness
 from skyrl_gym.source_task import session_parameters, source_task
 from taskcompendium.identity import canonical_sha256
-from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     EnvironmentRequirements,
     NoGrader,
     Source,
     TaskSpec,
     TextMessage,
-    grader_environment,
-    grades_with_judge,
     task_subset,
 )
 from taskcompendium.runtime.shell import resolve_shell_tool
@@ -281,53 +278,11 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     lowered = rollout_spec(
         task,
         session,
-        task_machine=_task_machine_settings(config, task),
-        verifier_machine=_verifier_machine_settings(config, task),
+        task_machine=task_machine_settings(config, task),
+        verifier_machine=verifier_machine_settings(config, task),
     )
     return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
 
-
-def _task_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
-    """The actor's machine settings, overridden when it declares a backend."""
-    if task_machine_reason(task) is None:
-        return None
-    required = task.environment_requirements.required_backend
-    if required is not None:
-        return MachineRuntimeSpec.model_validate(_declared_backend_settings(config, required))
-    settings = dict(config["task_machine"])
-    if task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
-        settings = _filled_resource_defaults(settings, config.get("linux_task_resources", {}))
-    return MachineRuntimeSpec.model_validate(settings)
-
-
-def _verifier_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
-    """The verifier's machine settings, overridden when the grader declares a backend."""
-    grader_build = grader_environment(task.grader)
-    if grader_build is None or grades_with_judge(task.grader):
-        return None
-    # The verifier's backend comes from the grader's own declaration, not the actor's.
-    if grader_build.required_backend is not None:
-        return MachineRuntimeSpec.model_validate(_declared_backend_settings(config, grader_build.required_backend))
-    settings = dict(config["verifier_machine"])
-    if grader_build.docker_image is not None or grader_build.docker_build is not None:
-        settings = _filled_resource_defaults(settings, config["image_verifier_resources"])
-    return MachineRuntimeSpec.model_validate(settings)
-
-
-def _filled_resource_defaults(settings: dict[str, Any], defaults: Mapping[str, Any]) -> dict[str, Any]:
-    """Fill each unset resource size from a template's default."""
-    for field, size in defaults.items():
-        if settings[field] is None:
-            settings[field] = size
-    return settings
-
-
-def _declared_backend_settings(config: Mapping[str, Any], backend: str) -> dict[str, Any]:
-    """The machine settings a declared backend pins, refusing an unknown template."""
-    machine = config.get("task_machine_by_backend", {}).get(backend)
-    if machine is None:
-        raise ValueError(f"No task_machine_by_backend template serves the required {backend} backend")
-    return dict(machine)
 
 
 def write_tasks(path: Path, records: Iterable[TaskRolloutSpec]) -> None:

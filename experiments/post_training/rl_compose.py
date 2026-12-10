@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from collections.abc import Iterator
 from dataclasses import asdict, fields, replace
@@ -71,6 +72,7 @@ from experiments.post_training.rl_checkpoint_eval import (
 )
 from experiments.post_training.rl_presets import Evaluation, HfInitializer, PolicyInitializer, Preset, StoredInitializer
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
+from experiments.post_training.task_curation.backend_routes import task_backend_routes
 from experiments.post_training.task_curation.selection import (
     SELECTION_PREFIX,
     SUMMARY_FILENAME,
@@ -90,6 +92,7 @@ REPO_ROOT = find_project_root(Path(__file__))
 SELECTION_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX)
 # Version of the stored run artifact. Preset versions are composed configuration hashes.
 RUN_ARTIFACT_VERSION = "2026.12.09.4"
+logger = logging.getLogger(__name__)
 
 
 def override_document(settings: tuple[str, ...]) -> dict:
@@ -748,18 +751,23 @@ def run_step(
     if preset.output_ttl_days is not None:
         required_env += ("MARIN_PREFIX",)
     task_sessions = config.get("environment", {}).get("task_sessions", {})
+    routes = []
+    for source in spec.train_data:
+        if not isinstance(source, ArtifactDataSource):
+            raise ValueError("Backend preflight requires materialized canonical task sources")
+        path = StoragePath(source.step.path()) / source.relative_path
+        routes.append(task_backend_routes(path, task_sessions, excluded_families=source.excluded_families))
+    _, selection = task_selections(preset, tasks)
+    logger.info(
+        "Training backend preflight for %s@%s: %s", selection.name, selection.version, json.dumps(routes, sort_keys=True)
+    )
+    needs_local = any(counts.get(Backend.LOCAL, 0) for route in routes for counts in route["effective"].values())
     for deployment in shellbox_options(task_sessions):
         required_env += ShellboxConfig.model_validate(deployment).credentials()
     for name in (*Backend, "evaluation_backend_options"):
         task_sessions.pop(name, None)
     required_env += tuple(_recipe_env(config))
-    _, selection = task_selections(preset, tasks)
-    needs_local = any(
-        counts.get(Backend.LOCAL, 0)
-        for task_file in selection_summary(selection)["required_backend_counts"].values()
-        for counts in task_file.values()
-    )
-    return skyrl_step(
+    step = skyrl_step(
         spec,
         IrisSkyRLExecution(
             cluster=layout.cluster,
@@ -780,6 +788,7 @@ def run_step(
         ),
         export_hf=preset.export != "none",
     )
+    return replace(step, runtime_args={**step.runtime_args, "backend_routes": routes})
 
 
 def evaluation_source(
