@@ -467,10 +467,9 @@ def with_agentic_tag(task_json: str) -> str:
     """Add the agentic tag without migrating the stored TaskSpec."""
     document = json.loads(task_json)
     tags = document.get("tags", [])
-    agentic_tag = "agentic"
-    if agentic_tag in tags:
+    if "agentic" in tags:
         return task_json
-    document["tags"] = [*tags, agentic_tag]
+    document["tags"] = [*tags, "agentic"]
     return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -674,7 +673,8 @@ def write_training(
                         family=family,
                         aai_category=AAII_CATEGORIES.get(family, "untagged"),
                         source=row.source_id,
-                        difficulty="unrated" if row.source_id in releases else "untagged",
+                        topic=task.labels.get("topic", "untagged"),
+                        difficulty=task.labels.get("difficulty", "unrated" if row.source_id in releases else "untagged"),
                         agentic="agentic" in task.tags,
                     ).model_dump(),
                 }

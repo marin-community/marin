@@ -256,6 +256,7 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
         identifier: source_task(identifier).model_copy(update={"tags": ("agentic",)})
         for identifier in ("training-a", "training-b", "training-c")
     }
+    training["training-b"] = training["training-b"].model_copy(update={"labels": {"topic": "math", "difficulty": "low"}})
     original = training["training-a"]
     duplicate = original.model_copy(update={"id": "alias"})
     first = admitted_source(tmp_path / "first", [original, training["training-b"], *leaked], mode=mode)
@@ -266,7 +267,7 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
     output = Path(artifact.path)
     tasks = read_tasks(output / TRAIN_FILENAME)
     assert len(tasks) == 2
-    assert {task.id for task in tasks} <= {"training-a", "training-b", "training-c"}
+    assert {task.id for task in tasks} == {"training-b", "training-c"}
     for task in tasks:
         assert task == training[task.id]
     panel = read_selection_manifest(str(output))
@@ -275,11 +276,9 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
     assert {row["family"] for row in carried} == {"calendar"}
     assert {row["aai_category"] for row in carried} == {AAII_CATEGORIES["calendar"]}
     assert all(row["agentic"] is True for row in carried)
-    assert all(
-        row["source"] == ("fixture:second" if json.loads(row["task_spec"])["id"] == "training-c" else "fixture:first")
-        and row["topic"] == row["difficulty"] == "untagged"
-        for row in carried
-    )
+    for row, task in zip(carried, tasks, strict=True):
+        assert row["source"] == ("fixture:second" if task.id == "training-c" else "fixture:first")
+        assert (row["topic"], row["difficulty"]) == (("math", "low") if task.labels else ("untagged", "untagged"))
     assert all(
         TaskStrata.model_validate({key: row[key] for key in TaskStrata.model_fields})
         == panel.identity(json.loads(row["task_spec"])["id"]).strata

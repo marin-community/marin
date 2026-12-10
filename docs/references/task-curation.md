@@ -102,12 +102,12 @@ Postgres refresh is independent of model execution and Marina rollout.
 Save definitions in `experiments/post_training/task_sets/NAME.json`. The filename and lock supply the name and version.
 For `kind: "selection"`, declare `sources`, `family_limits`, `heldout`, `validation_per_family`, and `seed`.
 Use `held_out_sets` for named evaluation locks and `skip` for up to 50 failing task IDs with reasons.
+A task's `topic` and `difficulty` labels are copied into the set's columns.
 
 See the checked-in [Snowball 2K definition](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-2k.json).
 The Snowball development panel uses grader environments from all five `nemotron_ultra_rlvr1` sources.
 Use the schema 0.30 admitted corpus that supplies Snowball 100K,
 `s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/corpus.json`.
-
 Pass `--corpus` for each FULL campaign's `corpus.json` beside its `campaign.json`.
 
 ```bash
