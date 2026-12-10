@@ -306,6 +306,39 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
     assert sample == read_tasks(Path(repeated.path) / VALIDATION_FILENAME)
 
 
+def test_historical_heldout_takes_grader_environments_from_non_training_components(tmp_path):
+    environments = {
+        family: EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock=f"numpy==2.4.{index}\n"
+        )
+        for index, family in enumerate(HELDOUT_FAMILIES.values())
+    }
+    settings = recipe(tmp_path).model_copy(
+        update={"sources": {"fixture:train": "agents"}, "family_limits": {"agents": 1}}
+    )
+    curated = {"fixture:train": admitted_source(tmp_path / "train", [source_task("training-agents")])}
+    for dataset, family in HELDOUT_FAMILIES.items():
+        task = source_task(f"component-{family}")
+        placement = GraderMachine(environment=environments[family])
+        task = task.model_copy(update={"grader": task.grader.model_copy(update={"placement": placement})})
+        curated[BLENDS[HELDOUT_BLEND][dataset].id] = admitted_source(tmp_path / family, [task])
+    rows = heldout_rows()
+    image_environment = grader_environment(source_task("image", image=True).grader)
+    assert image_environment is not None
+    for row in rows:
+        document = json.loads(row["lowered_task_spec"])
+        if document["task"]["source"]["dataset"] != "structure-closure":
+            document["task"]["grader"]["environment"] = image_environment.model_dump(mode="json")
+        row["lowered_task_spec"] = json.dumps(document)
+    pq.write_table(pa.Table.from_pylist(rows), settings.heldout[0].uri)
+    output = Path(run(task_selection_step(curated, settings))[0].path)
+    assert [task.id for task in read_tasks(output / TRAIN_FILENAME)] == ["training-agents"]
+    for task in read_tasks(output / FULL_VALIDATION_FILENAME):
+        family = next(family for family in FAMILIES if task.id.startswith(f"heldout-{family}-"))
+        if family != STRUCTURAL_FAMILY:
+            assert grader_environment(task.grader) == environments[family]
+
+
 def test_selection_imports_image_graders_from_admitted_components(tmp_path):
     rows = heldout_rows()
     environments = {

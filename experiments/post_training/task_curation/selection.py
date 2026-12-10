@@ -8,7 +8,7 @@ import io
 import json
 from collections import Counter
 from collections.abc import Iterator, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -200,6 +200,8 @@ class SelectionConfig:
     heldout: tuple[HeldoutSource, ...]
     output_path: str
     exclusions: tuple[HeldoutSource, ...]
+    # Admitted heldout components that supply grader environments without contributing training tasks.
+    grader_sources: tuple[SelectionInput, ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
 
 
 @dataclass(frozen=True)
@@ -672,7 +674,7 @@ def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
 
 def prepare(config: SelectionConfig) -> None:
     """Publish selected training TaskSpecs and the fixed and complete heldout panels."""
-    environments = _grader_environments(config.sources)
+    environments = _grader_environments((*config.sources, *config.grader_sources))
     heldout = tuple(task for source in config.heldout for task in _panel_source_tasks(source, environments))
     if any(_grader_kind(task) not in LOCAL_GRADERS for task in heldout):
         raise ValueError("Development panel requires local graders")
@@ -891,6 +893,26 @@ def _canonical_eval_lite_sources(parts: tuple[EvalLiteSource, ...]) -> tuple[Eva
     return tuple(canonical.values())
 
 
+def _heldout_grader_inputs(
+    curated: dict[str, ArtifactStep], recipe: SelectionRecipe
+) -> dict[str, tuple[str, ArtifactStep]]:
+    """Admitted heldout components, by source ID, that supply environments without training rows.
+
+    A historical heldout panel's image graders take their environments from these components.
+    """
+    if not any(source.format == PanelFormat.HISTORICAL for source in recipe.heldout):
+        return {}
+    families = {
+        canonical_source_id(source_id): HELDOUT_FAMILIES[dataset]
+        for dataset, source_id in _heldout_catalog_ids().items()
+    }
+    return {
+        source_id: (families[source_id], curated[source_id])
+        for source_id in sorted(families)
+        if source_id in curated and source_id not in recipe.sources
+    }
+
+
 def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecipe) -> ArtifactStep[Artifact]:
     """Bind admitted sources and fixed evaluation exclusions to a versioned training selection."""
     limits = (
@@ -920,6 +942,7 @@ def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecip
     heldout = _pinned_inputs(f"{recipe.name}-heldout", recipe.heldout)
     exclusions = _pinned_inputs(f"{recipe.name}-exclude", recipe.exclusions)
     inputs = {source_id: curated[source_id] for source_id in sorted(recipe.sources)}
+    grader_inputs = _heldout_grader_inputs(curated, recipe)
 
     def build_config(ctx: StepContext) -> SelectionConfig:
         return SelectionConfig(
@@ -931,13 +954,17 @@ def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecip
             _resolved(ctx, recipe.heldout, heldout),
             ctx.output_path,
             _resolved(ctx, recipe.exclusions, exclusions),
+            tuple(
+                SelectionInput(source_id, family, ctx.artifact_path(step))
+                for source_id, (family, step) in grader_inputs.items()
+            ),
         )
 
     return ArtifactStep(
         name=f"{SELECTION_PREFIX}/{recipe.name}",
         version=recipe.version,
         artifact_type=Artifact,
-        deps=(*inputs.values(), *heldout, *exclusions),
+        deps=(*inputs.values(), *(step for _, step in grader_inputs.values()), *heldout, *exclusions),
         run=prepare,
         build_config=build_config,
     )
