@@ -582,6 +582,7 @@ def run_spec(
     if holdout is not None:
         training_selection = curriculum_holdout_step(training_selection, holdout)
     chosen = preset.evaluations
+    # A holdout's remainder cannot guarantee the selection's per-family pools (see curriculum_preset).
     shares = summary.get("training_family_shares") if holdout is None else None
     batch_mix = (
         presets.BatchMix({family: Fraction(share) for family, share in shares.items()})
