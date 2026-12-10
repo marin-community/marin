@@ -12,31 +12,38 @@ from scorers import carbon_verify as carbon
 LABEL = re.compile(r"^[ \t]*answer[ \t]*:[ \t]*(.+)$", re.IGNORECASE | re.MULTILINE)
 
 
+ANSWER_TAG = re.compile(r"</?answer>", re.IGNORECASE)
+
+
+def split_answer(reply: str, answer_format: str, task: str) -> tuple[str, str] | None:
+    """Return the candidate and the preceding evidence in the row's requested format."""
+    labels = list(LABEL.finditer(reply))
+    tags = ANSWER_TAG.findall(reply)
+    if tags:
+        if answer_format == "line" or labels or tags != ["<answer>", "</answer>"] or not reply.endswith("</answer>"):
+            return None
+        evidence, _, rest = reply.partition("<answer>")
+        return rest.removesuffix("</answer>"), evidence
+    if labels:
+        if answer_format == "tag" or len(labels) != 1 or labels[0].end() != len(reply):
+            return None
+        return labels[0][1], reply[: labels[0].start()]
+    if answer_format != "plain":
+        return None
+    if task in {"multi_snv", "diff"}:
+        # The difference grammar accepts one event per line.
+        return reply, ""
+    evidence, _, candidate = reply.rpartition("\n")
+    return candidate, evidence
+
+
 def score(reply: str, gold: dict, answer_format: str) -> float:
     if len(reply) > carbon.MAX_REPLY:
         return 0.0
-    reply = re.sub("</?dna>", "", reply, flags=re.IGNORECASE).strip()
-    labels = list(LABEL.finditer(reply))
-    if re.search("</?answer>", reply, re.IGNORECASE):
-        evidence, tag, rest = reply.partition("<answer>")
-        if (
-            answer_format == "line"
-            or labels
-            or not tag
-            or not rest.endswith("</answer>")
-            or len(re.findall("</?answer>", reply, re.IGNORECASE)) != 2
-        ):
-            return 0.0
-        candidate = rest.removesuffix("</answer>")
-    elif len(labels) == 1 and labels[0].end() == len(reply) and answer_format != "tag":
-        candidate = labels[0][1]
-        evidence = reply[: labels[0].start()]
-    elif answer_format == "plain" and not labels:
-        evidence, _, candidate = reply.rpartition("\n")
-        if not evidence or gold["task"] in {"multi_snv", "diff"}:
-            candidate, evidence = reply, ""
-    else:
+    parsed = split_answer(re.sub("</?dna>", "", reply, flags=re.IGNORECASE).strip(), answer_format, gold["task"])
+    if parsed is None:
         return 0.0
+    candidate, evidence = parsed
     candidate = carbon.unwrap(candidate)
     if gold["answer"] == "out of range":
         correct = candidate.lower() == gold["answer"]

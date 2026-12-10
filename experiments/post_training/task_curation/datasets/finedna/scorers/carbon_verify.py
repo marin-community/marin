@@ -4,6 +4,7 @@
 """Answer and evidence checks from Carbon-X, restricted to sequence interpretation tasks."""
 
 import re
+from types import MappingProxyType
 
 
 CODON = {
@@ -84,7 +85,7 @@ EVENT = re.compile(N + r"\s*([ACGT]{1,3}|-)\s*>\s*([ACGT]{1,3}|-)")
 
 
 def parse_events(a):
-    """'57 T>C; 1,234 G>A' -> [(57,'T','C'), (1234,'G','A')]; events separated by ';' or ', ' (thousands commas allowed)."""
+    """Parse differences separated by semicolons, comma-space or newlines, allowing thousands commas."""
     parts = [p.strip() for p in re.split(r";|,\s+(?=\d)|\n", a.upper()) if p.strip()]
     out = []
     for p in parts:
@@ -96,13 +97,14 @@ def parse_events(a):
 
 
 def minimal(ev, single_snv):
+    """Accept a changed base or a short indel, with substitutions only for multi-SNV comparisons."""
     pos, ref, alt = ev
     if ref == alt:
         return False
     if single_snv:
         return len(ref) == 1 and len(alt) == 1 and ref != "-" and alt != "-"
     if ref != "-" and alt != "-":
-        return len(ref) == 1 and len(alt) == 1  # substitution: one base
+        return len(ref) == 1 and len(alt) == 1
     return True  # 1-3 base insertion or deletion (EVENT caps at 3)
 
 
@@ -146,7 +148,7 @@ DESIGN_GC = re.compile(N + r"\s+(?i:G or C)\s+\((\d{1,3}(?:\.\d{1,2})?)%\)")
 OCCURS = re.compile(r"\b([ACGTacgt]{6,})\s+(?i:occurs)\s+(?:(?i:exactly)\s+)?(?i:(once|twice|(\d{1,4})\s+times))")
 
 
-def _pos(num, tag, conv):
+def _one_based_position(num, tag, conv):
     n = to_int(num)
     c = tag or conv or "1-based"
     return n + 1 if c.startswith("0") else n
@@ -195,7 +197,7 @@ def claims_ok(reply, seqs, conv="1-based", gold=None):
     for sent in re.split(r"(?<=[.!?])\s+|\n+", text):
         starts = []
         for m in INTERVAL.finditer(sent):
-            a, b, raw = _pos(m.group(1), m.group(3), conv), _pos(m.group(2), m.group(3), conv), m.group(4)
+            a, b, raw = _one_based_position(m.group(1), m.group(3), conv), _one_based_position(m.group(2), m.group(3), conv), m.group(4)
             if raw.islower() and b - a + 1 != len(raw.replace("-", "")):
                 continue  # English word after "bases A-B are", not a sequence claim
             s = raw.replace("-", "").upper()
@@ -208,10 +210,10 @@ def claims_ok(reply, seqs, conv="1-based", gold=None):
             ok &= good
             starts.append(st)
         for m in ORDINAL.finditer(sent):
-            p, n = _pos(m.group(1), m.group(2), conv), _ord(m.group(3))
+            p, n = _one_based_position(m.group(1), m.group(2), conv), _ord(m.group(3))
             ok &= bool(starts) and n is not None and any(p - s0 + 1 == n for s0 in starts)
         for m in BSIDE.finditer(sent):
-            p = _pos(m.group(1), m.group(2), conv)
+            p = _one_based_position(m.group(1), m.group(2), conv)
             a_, b_ = (gold or {}).get("a", main), (gold or {}).get("b", "")
             ok &= (
                 1 <= p <= len(a_)
@@ -219,7 +221,7 @@ def claims_ok(reply, seqs, conv="1-based", gold=None):
                 and (not b_ or (p <= len(b_) and b_[p - 1] == m.group(4)))
             )
         for m in POINT.finditer(sent):
-            p = _pos(m.group(1), m.group(2), conv)
+            p = _one_based_position(m.group(1), m.group(2), conv)
             ok &= any(1 <= p <= len(q) and q[p - 1] == m.group(3) for q in clause_pool(sent, m.start()))
         for m in CODON_IV.finditer(sent):
             k, a = to_int(m.group(1)), to_int(m.group(2))
@@ -353,7 +355,7 @@ def chk_token(a, g):
     return a == want or (want == "iupac dna" and a == "iupac")
 
 
-CHECKERS = {
+CHECKERS = MappingProxyType({
     "after_snippet": chk_dna_exact,
     "base_at": chk_base,
     "check_base": chk_check_base,
@@ -371,4 +373,4 @@ CHECKERS = {
     "span_at": chk_dna_exact,
     "start_stop": chk_token,
     "translate": chk_translate,
-}
+})
