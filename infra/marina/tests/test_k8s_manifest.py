@@ -18,8 +18,10 @@ from marina.runtime import load_runtime_config
 from marina.server import MarinaConfig, MarinaSurface, reserved_applet_hosts
 
 MARINA_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = MARINA_DIR.parents[1]
 MANIFEST_PATH = MARINA_DIR / "k8s" / "cw-us-east-02a.yaml"
 PULUMI_PROD_CONFIG_PATH = MARINA_DIR / "Pulumi.marin-marina.yaml"
+IRIS_PROD_CONFIG_PATH = REPO_ROOT / "lib" / "iris" / "config" / "marin.yaml"
 
 EXPECTED_UID = 10001
 EXPECTED_SECRET_MODE = 0o440
@@ -414,16 +416,23 @@ def test_deployments_parse_via_marina_config_and_match_prod_parity(monkeypatch: 
     expected_domains = applet_domains_env(prod_hosts)
     expected_operators = frozenset(pulumi_prod["marin-marina:applet_operators"])
 
+    iris_prod = yaml.safe_load(IRIS_PROD_CONFIG_PATH.read_text(encoding="utf-8"))
+    expected_cf_team_domain = iris_prod["auth"]["cf_access"]["team_domain"]
+    assert expected_cf_team_domain == "openathena-ai-pages.cloudflareaccess.com"
+
     # Authenticated deployment parses cleanly through MarinaConfig.from_env().
     marina_container = _container_by_name(_pod_spec(by_key[("Deployment", "marina")]), "marina")
     auth_env = _env_literals(
         marina_container,
         secret_placeholders={"MARINA_CF_ACCESS_AUDIENCE": "aud-test-marina"},
     )
+    assert auth_env["MARINA_CF_ACCESS_TEAM_DOMAIN"] == "openathena-ai-pages.cloudflareaccess.com"
     monkeypatch.setattr("os.environ", dict(auth_env))
     auth_config = MarinaConfig.from_env()
     assert auth_config.surface is MarinaSurface.AUTHENTICATED
     assert auth_config.has_edge_auth is True
+    assert auth_config.cf_access is not None
+    assert auth_config.cf_access.team_domain == expected_cf_team_domain
     assert auth_config.require_registered_apps is True
     assert auth_config.applet_domains == frozenset(expected_domains[AppletHostAccess.AUTHENTICATED].split(","))
     assert auth_config.applet_operators == expected_operators

@@ -359,7 +359,7 @@ items:
                 - name: MARINA_AGENT_ORIGIN
                   value: https://loom.oa.dev
                 - name: MARINA_CF_ACCESS_TEAM_DOMAIN
-                  value: openathena.cloudflareaccess.com
+                  value: openathena-ai-pages.cloudflareaccess.com
                 - name: MARINA_CF_ACCESS_ALLOWED_DOMAINS
                   value: openathena.ai
                 - name: MARINA_CF_ACCESS_AUDIENCE
