@@ -6,9 +6,9 @@ import os
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from rigging.secrets import require_secret
-from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorIdentity
+from rigging.task_errors import AGENT_TIMEOUT_ERROR
 from skyrl_train.error_treatment import ErrorTreatment
-from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
+from skyrl_train.task_error_handling import ErrorHandlingConfig, effective_failure_treatment
 
 from marinskyrl.distillation import (
     compile_distillation_plan_from_config,
@@ -204,12 +204,7 @@ def validate_loop_judge_config(cfg: DictConfig) -> None:
             "no verdict ever arrives for a masked timeout otherwise"
         )
     error_handling = ErrorHandlingConfig.from_mapping(OmegaConf.to_container(cfg.generator.error_handling))
-    timeout_failure = ErrorIdentity(exception_type=AGENT_TIMEOUT_ERROR)
-    timeout_treatment = (
-        classify_failure(timeout_failure, error_handling)
-        if error_handling.enable_error_classification
-        else ErrorTreatment.MASK
-    )
+    timeout_treatment = effective_failure_treatment(AGENT_TIMEOUT_ERROR, error_handling)
     if timeout_treatment is not ErrorTreatment.MASK:
         raise ValueError(
             "generator.loop_judge.judge_masked_timeouts requires AgentTimeoutError's effective "

@@ -434,6 +434,8 @@ class LoopJudgeCallback:
 
     def _timeout_mask(self, output: TrajectoryBatch, last: int) -> list[int] | None:
         """Return the restore mask of a masked timeout the projection left judge-eligible."""
+        if not self.config.judge_masked_timeouts:
+            return None
         masks = output.get(JUDGE_TIMEOUT_LOSS_MASKS_KEY)
         return None if masks is None else masks[last]
 

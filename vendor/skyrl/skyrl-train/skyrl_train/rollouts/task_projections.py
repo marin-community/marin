@@ -55,7 +55,7 @@ from skyrl_train.trajectory_runners.types import (
 from skyrl_train.task_error_handling import (
     DEFAULT_ERROR_HANDLING_CONFIG,
     ErrorHandlingConfig,
-    classify_failure,
+    effective_failure_treatment,
     passthrough_logprob_error_type,
     treatment_excludes_from_baseline,
 )
@@ -119,7 +119,7 @@ def _trainable_evidence(
     )
 
 
-def judge_unmaskable_timeout_mask(
+def judgeable_timeout_loss_mask(
     rollout: TrainingRollout,
     error_handling: ErrorHandlingConfig,
     *,
@@ -150,27 +150,6 @@ def judge_unmaskable_timeout_mask(
     return list(rollout.loss_mask)
 
 
-def _judge_timeout_loss_masks(
-    rollouts: Sequence[TrainingRollout],
-    error_handling: ErrorHandlingConfig,
-    runner_config: DictConfig,
-    eos_token_id: int,
-    *,
-    logprobs_required: bool,
-) -> list[list[int] | None]:
-    """Return one restore mask per row for the masked timeouts a loop verdict may un-mask."""
-    return [
-        judge_unmaskable_timeout_mask(
-            rollout,
-            error_handling,
-            logprobs_required=logprobs_required,
-            overlong_filtering=runner_config.apply_overlong_filtering,
-            eos_token_id=eos_token_id,
-        )
-        for rollout in rollouts
-    ]
-
-
 def masked_timeout_judging_enabled(runner_config: DictConfig) -> bool:
     """Return whether the run judges masked wall-clock timeouts."""
     judge = runner_config.get("loop_judge") or {}
@@ -183,11 +162,7 @@ def _failure_policy(
     logprobs_required: bool,
 ) -> tuple[ErrorTreatment, str | None]:
     assert rollout.failure is not None
-    treatment = (
-        classify_failure(rollout.failure, error_handling)
-        if error_handling.enable_error_classification
-        else ErrorTreatment.MASK
-    )
+    treatment = effective_failure_treatment(rollout.failure.exception_type, error_handling)
     return (
         treatment,
         passthrough_logprob_error_type(
@@ -368,13 +343,16 @@ class WholeTaskProjection:
             _training_decision(rollout, self.error_handling, logprobs_required=required) for rollout in rollouts
         ]
         judge_masks = (
-            _judge_timeout_loss_masks(
-                rollouts,
-                self.error_handling,
-                self.runner_config,
-                self.tokenizer.eos_token_id,
-                logprobs_required=required,
-            )
+            [
+                judgeable_timeout_loss_mask(
+                    rollout,
+                    self.error_handling,
+                    logprobs_required=required,
+                    overlong_filtering=self.runner_config.apply_overlong_filtering,
+                    eos_token_id=self.tokenizer.eos_token_id,
+                )
+                for rollout in rollouts
+            ]
             if masked_timeout_judging_enabled(self.runner_config)
             else None
         )
