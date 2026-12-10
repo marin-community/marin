@@ -44,6 +44,7 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.evalchemy.assets.code_protocol import mbpp_example
 from taskcompendium.models import (
     UPGRADABLE_SCHEMA_VERSION,
+    AgentMachine,
     ConversationInput,
     EnvironmentRequirements,
     GraderMachine,
@@ -529,6 +530,9 @@ def _grader_kind(task: TaskSpec) -> GraderKind:
         return GraderKind.REMOTE_JUDGE
     if grades_in_process(task.grader):
         return GraderKind.IN_PROCESS
+    # An AgentMachine grader runs its package script in the task machine the agent left behind.
+    if isinstance(task.grader, ScriptGrader) and isinstance(task.grader.placement, AgentMachine):
+        return GraderKind.PACKAGE
     environment = grader_environment(task.grader)
     if environment is None:
         raise ValueError(f"Task has no runnable grader: {task.id}")
