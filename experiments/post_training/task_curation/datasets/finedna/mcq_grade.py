@@ -8,13 +8,14 @@ import json
 import re
 from pathlib import Path
 
-FINAL_ANSWER = re.compile(r"(?im)^answer[ \t]*:[ \t]*([a-z])[ \t]*\.?\s*\Z")
+FINAL_ANSWER = re.compile(r"answer[ \t]*:[ \t]*([a-z])[ \t]*\.?", re.IGNORECASE)
 
 
 def score(reply: str, expected: str) -> float:
     """Accept the keyed letter alone or on a final Answer: line, with optional preceding text."""
-    match = FINAL_ANSWER.search(reply)
-    candidate = match[1] if match else reply.strip()
+    reply = reply.rstrip()
+    match = FINAL_ANSWER.fullmatch(reply.rpartition("\n")[2])
+    candidate = match[1] if match else reply.lstrip()
     return float(candidate.upper() == expected.strip().upper())
 
 

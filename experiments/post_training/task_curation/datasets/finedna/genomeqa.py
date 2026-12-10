@@ -3,27 +3,26 @@
 
 """Convert the GenomeQA group of the pinned FineDNA RL release."""
 
-import json
 import string
 from collections.abc import Mapping
 from pathlib import Path
 
 from finestore.rl.curation import SourceOrigin
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.convert.answers import source_defect
+from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
+from taskcompendium.grader import grader_config
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
 from taskcompendium.pipeline.sources import raw_input_sha256
-from taskcompendium.runtime.resources import resource_bytes
 from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceInfo
 
 SCORER = grade_script(Path(__file__).with_name("mcq_grade.py"))
 RELEASE = "e918c3649ffc614684d10e46e1eb5ba41170e7f9"
@@ -51,7 +50,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     prompt_digest = raw_input_sha256({"prompt": row.data["prompt"]})
     if (eval_index := BINARY_EVAL_ROWS_BY_PROMPT.get(prompt_digest)) is not None:
         evaluation = f"HuggingFaceBio/genomeqa@{EVAL_REVISION}/binary/train:{eval_index}"
-        return source_defect("held_out_sequence", f"Contains the full input sequence of {evaluation}")
+        return unsupported("held_out_sequence", f"Contains the full input sequence of {evaluation}")
     expected = row.data["answer_text"]
     if not isinstance(expected, str) or len(expected.strip()) != 1 or expected.strip() not in string.ascii_letters:
         return source_defect("invalid_reference", "FineDNA MCQ answer_text must name a single letter")
@@ -67,9 +66,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
 
 
 def golden(task: TaskSpec) -> Reply:
-    config = next(resource for resource in task.resources.verifier if resource.path == "config.json")
-    letter = json.loads(resource_bytes(config))["answer_text"].strip()
-    return answer_reply(task, letter)
+    return answer_reply(task, grader_config(task)["answer_text"].strip())
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -82,8 +79,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 subset="genomeqa",
                 build_path="FineDNA RL mix",
                 family="qa-multiple-choice",
-                tags=("rlvr", "single-turn", "genomics"),
+                tags=("rlvr", "single-turn", "genomics", EXCLUDED_TAG),
                 data_restriction=DataRestriction.PRIVATE_ALWAYS,
+                notes="Curation is excluded pending permission to stage the full FineDNA RL shard (#12601).",
             ),
             config=CurationRecipe(
                 name="finedna-genomeqa",
