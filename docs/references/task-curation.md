@@ -128,7 +128,13 @@ uv run --with-editable './lib/taskcompendium[pipeline]' python \
 
 Omit `--run` to print the artifact and its dependencies. Source IDs in the recipe
 must all be present in the campaign or saved corpus. Optional `source_limits`
-must cover every source and sum to each family quota. Changing quotas, the seed,
+must cover every source and sum to each family quota. Optional `family_mix` sets
+how RL training batches divide prompt groups among families: `proportional` (the
+default) sets no per-batch quota, `uniform` gives each family an equal share, and a
+mapping such as `{"agentic": "1/2", "nonagentic": "1/2"}` gives explicit shares that
+cover every family and sum to 1. The selection publishes the resolved shares as
+`training_family_shares` in its summary, and the RL runner turns them into whole
+prompt groups per family at the run's batch size. Changing quotas, the seed,
 source artifacts, the source allowlist or the heldout input requires a new recipe version.
 The output lives under the active artifact root at
 `rl-data/task-selection/<name>/<version>`; `--cache-dir` selects a local root.
