@@ -61,13 +61,12 @@ from iris.cluster.platforms.k8s.nodepool_manifests import (
     nodepool_node_labels,
 )
 from iris.cluster.platforms.k8s.rbac_manifests import (
-    cluster_role_binding_manifest,
-    cluster_role_manifest,
-    cluster_role_name,
+    CONTROLLER_ROLE_NAME,
+    NODE_AGENT_ROLE_NAME,
+    NODE_AGENT_SERVICE_ACCOUNT,
+    controller_role_manifest,
+    iris_rbac_manifests,
     namespace_manifest,
-    service_account_manifest,
-    task_secret_binding_manifest,
-    task_secret_role_manifest,
 )
 from iris.cluster.platforms.k8s.types import (
     K8sResource,
@@ -235,12 +234,8 @@ def _seed_prerequisites(k8s: InMemoryK8sService, cluster_config: IrisClusterConf
     service_account = "iris-controller"
 
     k8s.apply_json(namespace_manifest(namespace))
-    k8s.apply_json(service_account_manifest(namespace, service_account))
-    role_name = cluster_role_name(namespace)
-    k8s.apply_json(cluster_role_manifest(role_name))
-    k8s.apply_json(cluster_role_binding_manifest(role_name, namespace, service_account))
-    k8s.apply_json(task_secret_role_manifest(namespace))
-    k8s.apply_json(task_secret_binding_manifest(namespace, service_account))
+    for manifest in iris_rbac_manifests(namespace, service_account):
+        k8s.apply_json(manifest)
     k8s.apply_json(
         {
             "apiVersion": "node.k8s.io/v1",
@@ -420,6 +415,7 @@ def test_start_controller_mounts_task_cache_in_node_agent_when_reclaim_enabled()
 
     node_agent = k8s.get_json(K8sResource.DAEMONSETS, "iris-node-agent")
     agent_spec = node_agent["spec"]["template"]["spec"]
+    assert agent_spec["serviceAccountName"] == NODE_AGENT_SERVICE_ACCOUNT
     assert node_agent["spec"]["template"]["metadata"]["annotations"] == {
         "iris.marin.community/cache-max-age-ms": "86400000"
     }
@@ -439,6 +435,7 @@ def test_start_controller_runs_cache_recovery_agent_without_external_finelog():
 
     node_agent = k8s.get_json(K8sResource.DAEMONSETS, "iris-node-agent")
     agent_spec = node_agent["spec"]["template"]["spec"]
+    assert agent_spec["serviceAccountName"] == NODE_AGENT_SERVICE_ACCOUNT
     assert node_agent["spec"]["template"]["metadata"]["annotations"] == {
         "iris.marin.community/cache-max-age-ms": "disabled"
     }
@@ -958,8 +955,15 @@ def test_verify_prerequisites_raises_when_nothing_provisioned():
     message = str(exc_info.value)
     assert "Namespace/iris" in message
     assert "ServiceAccount/iris/iris-controller" in message
+    assert f"ServiceAccount/iris/{NODE_AGENT_SERVICE_ACCOUNT}" in message
     assert "ClusterRole/iris-controller-iris" in message
     assert "ClusterRoleBinding/iris-controller-iris" in message
+    assert f"Role/iris/{CONTROLLER_ROLE_NAME}" in message
+    assert f"RoleBinding/iris/{CONTROLLER_ROLE_NAME}" in message
+    assert "ClusterRole/iris-node-agent-iris" in message
+    assert "ClusterRoleBinding/iris-node-agent-iris" in message
+    assert f"Role/iris/{NODE_AGENT_ROLE_NAME}" in message
+    assert f"RoleBinding/iris/{NODE_AGENT_ROLE_NAME}" in message
     assert "NodePool/iris-cpu-erapids" in message
     assert "RuntimeClass/gvisor" in message
     assert "ClusterQueue/iris-cq" in message
@@ -1090,7 +1094,7 @@ def test_verify_prerequisites_requires_cilium_policy_writes_on_cilium_clusters(c
     cluster_config = _make_cluster_config()
     cluster_config.kubernetes_provider.cilium = CiliumConfig()
     _seed_prerequisites(k8s, cluster_config)
-    role = cluster_role_manifest(provider.rbac_cluster_role_name())
+    role = controller_role_manifest("iris")
     role["rules"] = [rule for rule in role["rules"] if "cilium.io" not in rule["apiGroups"]] + cilium_rules
     k8s.apply_json(role)
 
