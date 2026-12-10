@@ -498,7 +498,12 @@ def _training_batch(
     _attach_reward_channels(batch, decisions)
     _attach_failure_channels(batch, decisions, rollouts)
     _attach_student_topk(batch, rollouts)
-    _attach_routed_experts(batch, rollouts)
+    _attach_routed_experts(
+        batch,
+        rollouts,
+        required=bool((runner_config.get("engine_init_kwargs") or {}).get("enable_return_routed_experts", False)),
+        judge_timeout_loss_masks=judge_timeout_loss_masks,
+    )
     _attach_policy_steps(batch, rollouts)
     _attach_span_tags(batch, rollouts)
     batch["response_turn_spans"] = [_response_turn_spans(rollout) for rollout in rollouts]
@@ -605,9 +610,31 @@ def _model_channel(
     return values
 
 
-def _attach_routed_experts(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout]) -> None:
+def _attach_routed_experts(
+    batch: TrajectoryBatch,
+    rollouts: Sequence[TrainingRollout],
+    *,
+    required: bool,
+    judge_timeout_loss_masks: list[list[int] | None] | None,
+) -> None:
     routes = [step.turn.metadata.get(ROUTED_EXPERTS_KEY) for rollout in rollouts for step in rollout.steps]
     route_template = next((value for value in routes if value is not None and len(value)), None)
+    if required or route_template is not None:
+        for index, (rollout, response, mask) in enumerate(
+            zip(rollouts, batch["response_ids"], batch["loss_masks"], strict=True)
+        ):
+            eligible = np.asarray(mask, dtype=bool)
+            if judge_timeout_loss_masks is not None and judge_timeout_loss_masks[index]:
+                eligible |= np.asarray(judge_timeout_loss_masks[index], dtype=bool)
+            captured = np.zeros(len(response), dtype=bool)
+            for step in rollout.steps:
+                values = step.turn.metadata.get(ROUTED_EXPERTS_KEY)
+                if values is not None:
+                    captured[step.response_end + 1 - len(values) : step.response_end + 1] = True
+            if np.any(eligible & ~captured):
+                raise RolloutContractError(
+                    f"Task {rollout.task_id} has trainable tokens without captured routed experts"
+                )
     if route_template is not None:
         batch["rollout_routed_experts"] = [
             _model_channel(rollout, ROUTED_EXPERTS_KEY, len(response), route_template.shape[1:], route_template.dtype)
@@ -718,7 +745,9 @@ def _prompt_groups(
     final_steps = batch.get("is_last_step") or [True] * len(excluded)
     ids = batch.get("trajectory_ids") or request.trajectory_ids
     prompts = (
-        [identifier.instance_id for identifier in ids] if ids is not None else [rollout.task_id for rollout in rollouts]
+        [identifier.instance_id for identifier in ids]
+        if ids is not None
+        else [rollout.task_id for rollout in rollouts]
     )
     groups: dict[str, list[bool]] = {}
     for masked, last, prompt in zip(excluded, final_steps, prompts, strict=True):

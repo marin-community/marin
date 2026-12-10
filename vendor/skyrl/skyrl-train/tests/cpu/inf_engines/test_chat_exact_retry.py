@@ -1,5 +1,6 @@
 import base64
 import io
+import json
 from copy import deepcopy
 
 import numpy as np
@@ -8,7 +9,8 @@ from omegaconf import OmegaConf
 
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.policy_steps import PolicyStepStamps
-from skyrl_train.trajectory_runners.routed_experts import normalize_routed_experts
+from skyrl_train.inference_engines.vllm.streamed_routes import StreamedExpertRoutes
+from skyrl_train.trajectory_runners.routed_experts import decode_response_routed_experts, normalize_routed_experts
 
 
 def _make_min_cfg():
@@ -120,3 +122,22 @@ def test_streamed_policy_stamps_keep_sampling_steps_across_weight_updates():
     second_chunk = stamps.take("stream", 2)
     last_chunk = stamps.finish("stream", 1)
     assert first_chunk + second_chunk + last_chunk == [7, 7, 7, 8, 8]
+
+
+def test_streamed_router_capture_aligns_prefill_and_decode_with_chunked_token_delivery():
+    capture = StreamedExpertRoutes()
+    with capture.capture("chatcmpl-routes"):
+        capture.observe("chatcmpl-routes", np.asarray([90, 91, 300], dtype=np.uint16).reshape(-1, 1, 1), 1)
+        capture.observe("chatcmpl-routes", np.asarray([301, 302], dtype=np.uint16).reshape(-1, 1, 1), 2)
+        received = []
+        for tokens in ([10, 11], [], [12]):
+            chunk = "data: " + json.dumps({"id": "chatcmpl-routes", "choices": [{"index": 0, "token_ids": tokens}]})
+            choice = json.loads(capture.attach(chunk)[6:])["choices"][0]
+            if tokens:
+                received.extend(decode_response_routed_experts(choice["response_routed_experts"], len(tokens))[:, 0, 0])
+        assert received == [300, 301, 302]
+    # Reusing the ID after closing must not expose the previous request's tail.
+    with capture.capture("chatcmpl-routes"):
+        capture.observe("chatcmpl-routes", None, 1)
+        with pytest.raises(ValueError, match="missing captured routed experts"):
+            capture.take("chatcmpl-routes", 1)

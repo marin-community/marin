@@ -1803,6 +1803,12 @@ class RayPPOTrainer:
         max_staleness_steps = self.context.config.max_staleness_steps
         assert len(groups) == batch_size, f"Expected {batch_size} groups, got {len(groups)}"
         with Timer("assemble_generation_group_mini_batch", self.all_timings):
+            if moe_router_replay_requested(self.cfg):
+                for group, rows in zip(groups, facts, strict=True):
+                    if not rows.router_replay_covers_loss:
+                        raise ValueError(
+                            f"Router replay group {group.uid!r} has loss tokens without captured routed experts"
+                        )
             uids = [group.uid for group in groups for _ in group.trajectory_batch["response_ids"]]
             stalenesses = [self.global_step - group.policy_step for group in groups]
             staleness_by_uid = {group.uid: staleness for group, staleness in zip(groups, stalenesses, strict=True)}
@@ -2121,6 +2127,8 @@ class RayPPOTrainer:
         """Converts lists to a padded batch of tensors for training"""
         assert_training_groups_eligible(trajectory_batch, uids, self.group_advantage_invariant)
         facts = facts if facts is not None else (RowFacts.from_batch(trajectory_batch),)
+        if moe_router_replay_requested(self.cfg) and any(not row.router_replay_covers_loss for row in facts):
+            raise ValueError(f"Router replay batch {uids!r} has loss tokens without captured routed experts")
         fields = BatchFields.from_batch(trajectory_batch)
         routed_experts = (
             trajectory_batch.get("rollout_routed_experts") if moe_router_replay_requested(self.cfg) else None

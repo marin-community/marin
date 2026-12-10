@@ -2,10 +2,12 @@
 
 import asyncio
 import copy
+import dataclasses
 import json
 import threading
 
 import httpx
+import numpy as np
 import pytest
 from omegaconf import DictConfig, OmegaConf
 from rigging.task_errors import AGENT_TIMEOUT_ERROR
@@ -15,7 +17,11 @@ from rolloutengine.models import GradedRolloutInterrupted, Prompt, Transition
 from rolloutengine.test_support import arithmetic_task, engine, rollout_spec
 from skyrl_gym.verification import VerificationResult
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
+from skyrl_train.batch_assembly import BatchPlan, assemble_slice, forward_input
+from skyrl_train.config.utils import get_default_config
+from skyrl_train.rollouts.buffer import RowFacts
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
+from skyrl_train.inference_engines.vllm.streamed_routes import StreamedExpertRoutes
 from skyrl_train.rollouts import loop_judge
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch
 from skyrl_train.rollouts.loop_judge import METRIC_PREFIX, LoopJudgeCallback, LoopJudgeConfig, judge_context
@@ -23,16 +29,18 @@ from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorkerSpec, _failed_rollout, _model_turn
 from skyrl_train.rollouts.training_record import training_rollout
 from skyrl_train.task_error_handling import ErrorHandlingConfig
-from skyrl_train.trajectory_runners.model_clients import RetainedModelClient
-from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics
+from skyrl_train.trajectory_runners.model_clients import DirectModelClient, RetainedModelClient
+from skyrl_train.trajectory_runners.routed_experts import encode_routed_experts
+from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics, token_reward_rows
 from skyrl_train.trajectory_runners.types import (
     JUDGE_TIMEOUT_LOSS_MASKS_KEY,
     BatchMetadata,
+    BatchFields,
     PreferenceRequestBatch,
     TaskRequestBatch,
     TrajectoryID,
 )
-from taskcompendium.grading_result import Outcome
+from taskcompendium.grading_result import GradeResult, Outcome
 from verifyit.modes.grade_judge import JudgeConnection, JudgeReply
 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
@@ -499,12 +507,37 @@ class TimeoutStream:
             ]
         }
 
+    async def chat_completion(self, request):
+        prompt = request["json"]["_skyrl_exact_prompt_token_ids"]
+        return {
+            "choices": [
+                {
+                    "index": 0,
+                    "token_ids": [2],
+                    "message": {"role": "assistant", "content": "12"},
+                    "logprobs": {"content": [{"logprob": -0.25}]},
+                    "finish_reason": "stop",
+                    "routed_experts": encode_routed_experts(np.full((len(prompt), 2, 2), 12, dtype=np.uint16)),
+                }
+            ]
+        }
+
     async def chat_completion_stream(self, request):
         complete = self.completed_turns > 0
         self.completed_turns -= int(complete)
         tokens = [2] if complete else [3] * self.partial_tokens
+        capture = StreamedExpertRoutes()
+        with capture.capture("chatcmpl-timeout"):
+            async for chunk in self._stream(tokens, complete, capture):
+                yield chunk
+
+    async def _stream(self, tokens, complete, capture):
         try:
             for token in tokens:
+                # EngineCore returns prompt routes on prefill, then prediction
+                # rows. The server must expose the tail for each sampled token.
+                routes = np.full((3, 2, 2), token + 10, dtype=np.uint16)
+                capture.observe("chatcmpl-timeout", routes, 1)
                 choice = {
                     "index": 0,
                     "token_ids": [token],
@@ -514,13 +547,73 @@ class TimeoutStream:
                 }
                 if self.logprobs:
                     choice["logprobs"] = {"content": [{"logprob": -0.25}]}
-                yield "data: " + json.dumps({"choices": [choice]}) + "\n\n"
+                yield capture.attach("data: " + json.dumps({"id": "chatcmpl-timeout", "choices": [choice]}) + "\n\n")
             if complete:
                 yield 'data: {"choices": [{"index": 0, "token_ids": [], "delta": {}, "finish_reason": "stop"}]}\n\n'
                 return
             await asyncio.Future()
         finally:
             self.closed = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport,prompt_mode", [("direct", "chat"), ("retained", "chat"), ("retained", "pinned")])
+async def test_successful_sample_keeps_router_replay_through_the_training_forward_input(transport, prompt_mode):
+    serving = TimeoutStream(completed_turns=1, partial_tokens=0)
+    client = DirectModelClient(serving) if transport == "direct" else RetainedModelClient(serving)
+
+    class Model:
+        async def complete(self, request):
+            if prompt_mode == "pinned":
+                request = dataclasses.replace(request, prompt_token_ids=(1,))
+            return await _model_turn(
+                client,
+                request,
+                sampling_params={"logprobs": 0},
+                max_context_length=1024,
+                max_prompt_length=None,
+                chat_template_kwargs={},
+                session_id="successful",
+            )
+
+    spec = rollout_spec(arithmetic_task())
+    graded = await engine(Model()).run_task(spec)
+    assert graded.grade.reward == 1
+    rollout = training_rollout(graded, spec)
+    config = OmegaConf.create(
+        {
+            "sampling_params": {"logprobs": 0},
+            "apply_overlong_filtering": False,
+            "engine_init_kwargs": {"enable_return_routed_experts": True},
+        }
+    )
+    failed = dataclasses.replace(rollout, grade=GradeResult(Outcome.INFRA_ERROR, None, "grader unavailable"))
+    placeholder = dataclasses.replace(
+        failed,
+        prompt_token_ids=(),
+        response_token_ids=(),
+        loss_mask=(),
+        logprobs=None,
+        steps=(),
+        messages=(),
+    )
+    request = TaskRequestBatch(
+        rows=(task_input(lowered_task(spec.task)),) * 3,
+        trajectory_ids=tuple(TrajectoryID("arithmetic", i) for i in range(3)),
+        batch_metadata=BatchMetadata(global_step=0, training_phase="train"),
+    )
+    batch = WholeTaskProjection(config, serving.tokenizer).project([rollout, failed, placeholder], request)
+    assert batch["loss_masks"] == [[1], [0], [0]]
+    assert batch["exclude_from_baseline"] == [False, True, True]
+    batch["rewards"] = token_reward_rows(batch["rewards"], batch["response_ids"])
+    facts = RowFacts.from_batch(batch)
+    plan = BatchPlan(0, ("arithmetic",) * 3, (facts,), BatchFields.from_batch(batch), None, 16)
+    training = assemble_slice(plan, range(3), batch, pad_token_id=0, algorithm=get_default_config().trainer.algorithm)
+    micro_batches = forward_input(training).chunk(1)
+    for micro, expected in zip(micro_batches, [12, 12, 0], strict=True):
+        np.testing.assert_array_equal(
+            micro.routed_experts_tensor().numpy(), np.full((1, 1, 2, 2), expected, dtype=np.uint8)
+        )
 
 
 @pytest.mark.asyncio
@@ -626,6 +719,7 @@ async def test_streamed_timeout_is_judged_and_only_usable_flagged_tokens_train(
     config = OmegaConf.create(
         {
             "sampling_params": {"logprobs": 0},
+            "engine_init_kwargs": {"enable_return_routed_experts": True},
             "apply_overlong_filtering": False,
             "loop_judge": {"enabled": True, "judge_masked_timeouts": True},
         }
@@ -651,6 +745,8 @@ async def test_streamed_timeout_is_judged_and_only_usable_flagged_tokens_train(
         assert "recheck recheck " in trace["messages"][0]["content"]
         expected = [2, 4, 3, 3] if completed_turns else [3, 3]
         assert output["response_ids"] == [expected]
+        routes = output["rollout_routed_experts"][0]
+        np.testing.assert_array_equal(routes[:, 0, 0], [12, 0, 13, 13] if completed_turns else [13, 13])
         if has_logprobs:
             assert output["rollout_logprobs"][0].tolist() == (
                 [-0.25, 0.0, -0.25, -0.25] if completed_turns else [-0.25, -0.25]

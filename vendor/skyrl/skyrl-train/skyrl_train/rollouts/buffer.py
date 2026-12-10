@@ -50,6 +50,7 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
     rollout_successes,
 )
 from skyrl_train.trajectory_runners.types import BatchFields, RewardShapingComponents
+from skyrl_train.trajectory_runners.routed_experts import routes_cover_loss
 
 
 @dataclass(frozen=True)
@@ -154,6 +155,7 @@ class RowFacts:
     prompt_len: np.ndarray
     response_len: np.ndarray
     loss_tokens: np.ndarray
+    router_replay_covers_loss: bool
     is_last_step: np.ndarray
     exclude_from_baseline: np.ndarray
     fields: BatchFields
@@ -209,6 +211,7 @@ class RowFacts:
             prompt_len=np.asarray([len(row) for row in batch["prompt_token_ids"]], dtype=np.int64),
             response_len=np.asarray([len(row) for row in batch["response_ids"]], dtype=np.int64),
             loss_tokens=np.asarray([mask.sum() for mask in masks], dtype=np.int64),
+            router_replay_covers_loss=routes_cover_loss(batch.get("rollout_routed_experts"), batch["loss_masks"]),
             is_last_step=np.asarray(batch.get("is_last_step") or [True] * count, dtype=bool),
             exclude_from_baseline=np.asarray(
                 batch.get("exclude_from_baseline") or [False] * len(batch["response_ids"]), dtype=bool

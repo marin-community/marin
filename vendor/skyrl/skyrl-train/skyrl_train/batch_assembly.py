@@ -93,6 +93,7 @@ def plan_worker_batch(
     replay = moe_router_replay_requested(cfg)
     for group, rows in zip(groups, facts, strict=True):
         for reason, unsupported in (
+            ("loss tokens without captured routed experts", replay and not rows.router_replay_covers_loss),
             ("nonzero loop credit", rows.loop_credit),
             (
                 "teacher evidence",

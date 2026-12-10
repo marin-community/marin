@@ -41,6 +41,7 @@ from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 
 from skyrl_train.inference_engines.base import (
     CHOICE_POLICY_STEPS_KEY,
+    RESPONSE_ROUTES_KEY,
     SESSION_ID_HEADER,
     ChatContinuation,
     InferenceEngineInput,
@@ -61,7 +62,11 @@ from skyrl_train.inference_engines.inference_engine_client import InferenceEngin
 from skyrl_train.inference_engines.chat_template import assistant_prefix_token_ids
 from skyrl_train.inference_engines.response_topk import select_chat_response_topk
 from skyrl_train.trajectory_runners.types import TokenProvenance
-from skyrl_train.trajectory_runners.routed_experts import normalize_routed_experts
+from skyrl_train.trajectory_runners.routed_experts import (
+    decode_response_routed_experts,
+    encode_routed_experts,
+    normalize_routed_experts,
+)
 from skyrl_train.rollout_observability import rollout_phase
 
 
@@ -197,6 +202,8 @@ def _turn_end_tokens(tokenizer: PreTrainedTokenizerBase) -> set[int]:
 
 
 def _choice_routed_experts(choice: dict[str, Any], prompt_ids: list[int], response_ids: list[int]) -> np.ndarray | None:
+    if choice.get(RESPONSE_ROUTES_KEY) is not None:
+        return decode_response_routed_experts(choice[RESPONSE_ROUTES_KEY], len(response_ids))
     provider_fields = choice.get("provider_specific_fields") or {}
     routes = choice.get("routed_experts", provider_fields.get("routed_experts"))
     if routes is None:
@@ -362,6 +369,8 @@ async def _retained_chat_completion(client: InferenceEngineClient, payload: dict
     token_ids: list[int] = []
     logprobs: list[dict[str, Any]] = []
     policy_steps: list[int] = []
+    route_chunks: list[np.ndarray] = []
+    route_presence: bool | None = None
     message: dict[str, Any] = {"role": "assistant", "content": ""}
     tools: dict[int, dict[str, Any]] = {}
     finish_reason = None
@@ -396,6 +405,17 @@ async def _retained_chat_completion(client: InferenceEngineClient, payload: dict
                         if not isinstance(ids, list) or not all(isinstance(token, int) for token in ids):
                             raise RolloutContractError("Streamed token IDs must be integers")
                         token_ids.extend(ids)
+                        if ids:
+                            encoded = choice.get(RESPONSE_ROUTES_KEY)
+                            has_routes = encoded is not None
+                            if route_presence is not None and route_presence != has_routes:
+                                raise RolloutContractError("Streamed routed experts must cover every sampled token")
+                            route_presence = has_routes
+                            if encoded is not None:
+                                routes = decode_response_routed_experts(encoded, len(ids))
+                                if route_chunks and routes.shape[1:] != route_chunks[0].shape[1:]:
+                                    raise RolloutContractError("Streamed routed-expert geometry changed during a turn")
+                                route_chunks.append(routes)
                         logprobs.extend((choice.get("logprobs") or {}).get("content") or [])
                         policy_steps.extend(choice.get(CHOICE_POLICY_STEPS_KEY) or [])
                         for key in ("content", "reasoning_content", "reasoning", "refusal"):
@@ -416,6 +436,8 @@ async def _retained_chat_completion(client: InferenceEngineClient, payload: dict
         tokenizer = client.tokenizer
         text = tokenizer.decode(token_ids, skip_special_tokens=False)
         metadata: dict[str, Any] = {}
+        if route_chunks:
+            metadata["routed_experts"] = np.concatenate(route_chunks, axis=0)
         if policy_steps:
             if len(policy_steps) != len(token_ids):
                 raise RolloutContractError("Streamed policy steps must align with sampled tokens") from error
@@ -458,6 +480,8 @@ async def _retained_chat_completion(client: InferenceEngineClient, payload: dict
     }
     if policy_steps:
         choice[CHOICE_POLICY_STEPS_KEY] = policy_steps
+    if route_chunks:
+        choice[RESPONSE_ROUTES_KEY] = encode_routed_experts(np.concatenate(route_chunks, axis=0))
     return {"choices": [choice]}
 
 
@@ -513,6 +537,7 @@ class RetainedModelClient:
                     choice["finish_reason"],
                     {"role": "assistant", "content": text},
                     sampling.get("max_tokens"),
+                    routed_experts=_choice_routed_experts(choice, prompts[0], ids),
                     policy_steps=choice.get(CHOICE_POLICY_STEPS_KEY),
                 )
             ]

@@ -502,3 +502,30 @@ def test_worker_ratio_keys_match_driver_for_mixed_staleness():
         learner, sampler, mask, staleness, reduction=WorldReduction(lambda values, operation: values, True)
     )
     assert worker.keys() == driver.keys() - WORKER_OMITTED_METRICS
+
+
+@pytest.mark.parametrize("masked", [False, True], ids=["active-missing-capture", "masked-placeholder"])
+def test_router_replay_never_replaces_trainable_missing_capture_with_masked_padding(masked):
+    cfg = get_default_config()
+    cfg.trainer.policy.megatron_config.moe_router_replay = True
+    cfg.generator.n_samples_per_prompt = 1
+    batches = [
+        {
+            "prompt_token_ids": [[1]],
+            "response_ids": [[2]],
+            "loss_masks": [[1]],
+            "rewards": [[1.0]],
+            "rollout_routed_experts": [np.full((1, 2, 2), 12, dtype=np.uint8)],
+        },
+        {"prompt_token_ids": [[1]], "response_ids": [[0]], "loss_masks": [[0 if masked else 1]], "rewards": [[0.0]]},
+    ]
+    groups = [AdmittedRollout(i, f"g{i}", 0, 1, 1, RowFacts.from_batch(batch)) for i, batch in enumerate(batches)]
+    if not masked:
+        with pytest.raises(ValueError, match="g1.*loss tokens without captured routed experts"):
+            plan_worker_batch(cfg, groups, global_step=0, dp_size=2, max_staleness_steps=3, num_experts=16)
+        return
+    plan, _ = plan_worker_batch(cfg, groups, global_step=0, dp_size=2, max_staleness_steps=3, num_experts=16)
+    rank = assemble_rank_slice(plan, (1,), [batches[1]], range(1, 2), pad_token_id=0, algorithm=cfg.trainer.algorithm)
+    assert not rank["loss_mask"].any()
+    assert rank.routed_experts_tensor().shape == (1, 1, 2, 2)
+    assert not rank.routed_experts_tensor().any()

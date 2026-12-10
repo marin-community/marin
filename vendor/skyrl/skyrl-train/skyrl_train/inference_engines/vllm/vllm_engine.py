@@ -33,6 +33,7 @@ from skyrl_train.inference_engines.vllm.online_eagle_trainer import (
     per_worker_capture_token_credit,
 )
 from skyrl_train.inference_engines.vllm.route_capture import response_routes
+from skyrl_train.inference_engines.vllm.streamed_routes import StreamedExpertRoutes
 from skyrl_train.io import io
 
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest, ChatCompletionResponse
@@ -1067,7 +1068,9 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
 
         if "rope_scaling" in kwargs:
             kwargs.pop("rope_scaling")
+        self._capture_routed_experts = bool(kwargs.get("enable_return_routed_experts", False))
         self.llm = self._create_engine(*args, **kwargs)
+        self._stream_routes = StreamedExpertRoutes()
         self._weight_loader = VLLMWeightLoader(self.llm)
         self._policy_steps = PolicyStepStamps()
         self._stamp_engine_steps()
@@ -1083,6 +1086,10 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
                 state = output_processor.request_states.get(output.request_id)
                 if state is not None:
                     self._policy_steps.observe(state.external_req_id, len(output.new_token_ids), engine_core_timestamp)
+                    if self._capture_routed_experts:
+                        self._stream_routes.observe(
+                            state.external_req_id, output.routed_experts, len(output.new_token_ids)
+                        )
             return process_outputs(engine_core_outputs, engine_core_timestamp, iteration_stats)
 
         output_processor.process_outputs = stamped_process_outputs
@@ -1734,32 +1741,36 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         try:
             request = ChatCompletionRequest(**body)
             minimal_request = _MinimalRequest(headers)
-            if exact_prompt_token_ids is None:
-                result = await self.openai_serving_chat.create_chat_completion(request, minimal_request)
-            else:
-                result = await self.openai_serving_chat.create_chat_completion_with_exact_prompt(
-                    request, minimal_request, exact_prompt_token_ids
-                )
+            request_id = f"chatcmpl-{self.openai_serving_chat._base_request_id(minimal_request, request.request_id)}"
+            with self._stream_routes.capture(request_id):
+                if exact_prompt_token_ids is None:
+                    result = await self.openai_serving_chat.create_chat_completion(request, minimal_request)
+                else:
+                    result = await self.openai_serving_chat.create_chat_completion_with_exact_prompt(
+                        request, minimal_request, exact_prompt_token_ids
+                    )
 
-            if isinstance(result, ErrorResponse):
-                err = result.model_dump()
-                yield f"data: {json.dumps(err)}\n\n"
-                yield "data: [DONE]\n\n"
-                return
+                if isinstance(result, ErrorResponse):
+                    err = result.model_dump()
+                    yield f"data: {json.dumps(err)}\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
 
-            async for chunk in result:
-                if isinstance(chunk, bytes):
-                    chunk = chunk.decode("utf-8")
-                chunk = ensure_token_ids_in_sse_chunk(chunk)
-                if body.get("n", 1) == 1 and chunk.startswith("data: ") and chunk[6:].strip() != "[DONE]":
-                    data = json.loads(chunk[6:])
-                    for choice in data.get("choices", []):
-                        ids = choice.get("token_ids") or []
-                        choice[CHOICE_POLICY_STEPS_KEY] = self._policy_steps.take(data["id"], len(ids))
-                        if choice.get("finish_reason") is not None:
-                            self._policy_steps.finish(data["id"], 0)
-                    chunk = f"data: {json.dumps(data)}\n\n"
-                yield chunk
+                async for chunk in result:
+                    if isinstance(chunk, bytes):
+                        chunk = chunk.decode("utf-8")
+                    chunk = ensure_token_ids_in_sse_chunk(chunk)
+                    if self._capture_routed_experts:
+                        chunk = self._stream_routes.attach(chunk)
+                    if body.get("n", 1) == 1 and chunk.startswith("data: ") and chunk[6:].strip() != "[DONE]":
+                        data = json.loads(chunk[6:])
+                        for choice in data.get("choices", []):
+                            ids = choice.get("token_ids") or []
+                            choice[CHOICE_POLICY_STEPS_KEY] = self._policy_steps.take(data["id"], len(ids))
+                            if choice.get("finish_reason") is not None:
+                                self._policy_steps.finish(data["id"], 0)
+                        chunk = f"data: {json.dumps(data)}\n\n"
+                    yield chunk
 
         except Exception as e:
             is_input_overflow = False
