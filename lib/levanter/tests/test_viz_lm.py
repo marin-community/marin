@@ -17,7 +17,7 @@ from levanter.models.llama import LlamaConfig, LlamaLMHeadModel
 from levanter.tracker import NoopConfig
 
 
-def test_viz_lm():
+def test_viz_lm(local_gpt2_tokenizer_path):
     model_config = LlamaConfig(
         num_layers=2,
         num_heads=2,
@@ -27,7 +27,7 @@ def test_viz_lm():
     )
 
     with tempfile.TemporaryDirectory() as f:
-        data_config, _ = tiny_corpus.construct_small_data_cache(f)
+        data_config, _ = tiny_corpus.construct_small_data_cache(f, tokenizer=local_gpt2_tokenizer_path)
         tok = data_config.the_tokenizer
         Vocab = haliax.Axis("vocab", len(tok))
         model = LlamaLMHeadModel.init(Vocab, model_config, key=jax.random.PRNGKey(0))

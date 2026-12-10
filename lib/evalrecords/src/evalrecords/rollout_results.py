@@ -12,8 +12,8 @@ from typing import Any
 
 from finestore.eval import ARCHIVE_SAMPLES_TABLE
 from finestore.reader import ReadView
-from taskcompendium.evaluation.selection import SELECTIONS_TABLE
-from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind
+from taskcompendium.evaluation.selection import SELECTIONS_TABLE, SelectionStatus
+from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind, TrialAggregation
 from taskcompendium.identity import canonical_sha256
 
 from evalrecords.records import (
@@ -32,7 +32,7 @@ SCORED_OUTCOMES = frozenset({"graded", "submission_failure"})
 # Bump only when earlier scores stop being comparable; it enters every benchmark's identity.
 SUMMARY_REVISION = "2026.11.08.1"
 # Bump when a stored root's summary changes but stays comparable; Evaldash then rescores every known root.
-SCORE_REVISION = "2026.12.01.1"
+SCORE_REVISION = "2026.12.04.1"
 # rolloutengine's stop reason for a rollout that reached a token limit.
 LENGTH_STOP_REASON = "length"
 
@@ -85,9 +85,12 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
     attempts = terminal_attempts(reader)
     samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
     selected = defaultdict(set)
+    decided = defaultdict(set)
     for row in reader.iter_rows(SELECTIONS_TABLE):
-        if row["status"] == "selected":
+        if row["status"] == SelectionStatus.SELECTED:
             selected[row["dataset"]].add(row["source_row"])
+        if row["status"] != SelectionStatus.UNINSPECTED:
+            decided[row["dataset"]].add(row["source_row"])
     groups = defaultdict(list)
     for entry in run["datasets"]:
         protocol = EvaluationProtocol.model_validate(upgraded_protocol(entry["protocol"]))
@@ -113,11 +116,13 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
             correct += value == 1
         attempted = sum(len(selected[entry["dataset"]]) * protocol.trials.count for entry, protocol in entries)
         errors["unfinished"] += max(0, attempted - len(rows))
+        undecided = sum(max(0, entry["manifest"]["rows"] - len(decided[entry["dataset"]])) for entry, _ in entries)
         coverage[name] = TaskCoverage(
             n_benchmark=sum(entry["manifest"]["rows"] * protocol.trials.count for entry, protocol in entries),
             n_attempted=attempted,
             n_scored=scored,
             n_correct=correct if primary.kind == "binary" else None,
+            n_undecided=undecided,
             errors={name: count for name, count in errors.items() if count},
         )
     return coverage
@@ -139,6 +144,15 @@ def _reduce(values: list[tuple[str, float, float]], kind: SummaryKind) -> tuple[
         value = math.exp(-mean)
         return value, None if stderr is None else value * stderr
     return mean, stderr
+
+
+def _best_trials(observations: list[tuple[str, float, float]], trials: int) -> list[tuple[str, float, float]]:
+    """One observation per item whose trials all scored, at its best trial's value."""
+    items: dict[str, tuple[float, float, int]] = {}
+    for source, value, weight in observations:
+        best, first_weight, scored = items.get(source, (value, weight, 0))
+        items[source] = (max(best, value), first_weight, scored + 1)
+    return [(source, value, weight) for source, (value, weight, scored) in items.items() if scored == trials]
 
 
 def _length_stops(prefix: str, stop_reasons: list[str | None]) -> dict[str, float]:
@@ -205,6 +219,12 @@ def _benchmark_summary(
             values[metric.name].append(datum)
             for group, label in sample_groups.items():
                 group_values[f"{group}={label}"][metric.name].append(datum)
+    for metric in protocol.metrics:
+        if metric.trial_aggregation is not TrialAggregation.MAX:
+            continue
+        for metrics in (values, *group_values.values()):
+            if metric.name in metrics:
+                metrics[metric.name] = _best_trials(metrics[metric.name], protocol.trials.count)
     summary = {}
     for metric, observations in values.items():
         summary[metric], stderr = _reduce(observations, reductions[metric])
@@ -286,11 +306,10 @@ def _published_selection(
         benchmark=benchmark, protocol=next(iter(presets)), num_fewshot=protocol.num_fewshot, prompt_format=form
     )
     if selection is not None and (
-        selection.benchmark,
-        selection.protocol,
-        selection.num_fewshot,
-        selection.prompt_format,
-    ) != (published.benchmark, published.protocol, published.num_fewshot, published.prompt_format):
+        (selection.benchmark, selection.protocol, selection.num_fewshot, selection.prompt_format)
+        != (published.benchmark, published.protocol, published.num_fewshot, published.prompt_format)
+        or selection.trials not in (None, protocol.trials.count)
+    ):
         raise ValueError("Recorded evaluation selection differs from the published corpus protocol")
     return selection or published
 
@@ -338,6 +357,11 @@ def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
     return scores
 
 
+def _archive_context_window(run: dict[str, Any]) -> int | None:
+    raw_window = run.get("config", {}).get("model", {}).get("context_window")
+    return raw_window if isinstance(raw_window, int) and not isinstance(raw_window, bool) and raw_window > 0 else None
+
+
 def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:
     """Derive benchmark scores from one FineStore snapshot, leaving the producer record unchanged.
 
@@ -350,7 +374,8 @@ def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:
     payload = reader.read_blob(RUN_OBJECT)
     if payload is None:
         return record
-    manifests = {entry["dataset"]: entry["manifest"] for entry in json.loads(payload)["datasets"]}
+    run = json.loads(payload)
+    manifests = {entry["dataset"]: entry["manifest"] for entry in run["datasets"]}
     scores = benchmark_scores(reader)
     metrics = {name: score.metrics for name, score in scores.items()}
     tasks = [
@@ -371,7 +396,12 @@ def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:
             "evaluation": record.evaluation.model_copy(
                 update={
                     "tasks": tuple(tasks),
-                    "curated": record.evaluation.curated.model_copy(update={"selection": selection}),
+                    "curated": record.evaluation.curated.model_copy(
+                        update={
+                            "selection": selection,
+                            "archive_context_window": _archive_context_window(run),
+                        }
+                    ),
                 }
             ),
         }

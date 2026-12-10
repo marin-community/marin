@@ -679,6 +679,7 @@ def test_evaluation_steps_record_failures_without_blocking_other_steps(tmp_path,
     expected_config = json.loads(json.dumps(asdict(batch.model)))
     # Unset optional serve settings are omitted from records so that earlier records keep their config digests.
     del expected_config["serve"]["vllm_use_nccl_symm_mem"]
+    del expected_config["serve"]["vllm_nightly"]
     del expected_config["serve"]["pipeline_layer_partition"]
     assert succeeded.model.config.model_dump(mode="json") == expected_config
     assert (tmp_path / "success" / "endpoint.txt").read_text() == endpoint
@@ -963,11 +964,14 @@ def test_pipeline_retry_preserves_completed_evaluations(tmp_path, monkeypatch, v
 def test_launch_group_resolves_declared_secrets_outside_the_pickled_batch(tmp_path, monkeypatch):
     captured: dict = {}
     resolved_value = "resolved-evaluation-secret"
-    runtime_values = {"WANDB_API_KEY": "wandb-test-key", "WANDB_PROJECT": "test-project"}
+    runtime_values = {"WANDB_PROJECT": "test-project"}
     for name, value in runtime_values.items():
         monkeypatch.setenv(name, value)
 
+    received_secrets = []
+
     def executor(session, output_dir, env_vars, *, backend_state, judge=None):
+        received_secrets.append(env_vars["DAYTONA_API_KEY"])
         assert {name: env_vars[name] for name in runtime_values} == runtime_values
         return _successful_evaluation(session, output_dir, env_vars, backend_state=backend_state, judge=judge)
 
@@ -986,6 +990,7 @@ def test_launch_group_resolves_declared_secrets_outside_the_pickled_batch(tmp_pa
             eval_runtime="test-runtime",
         ),
         executor=executor,
+        secret_env_keys=("DAYTONA_API_KEY",),
         endpoint_route=EndpointRoute.CAPABILITY,
     )
     batch = EvaluationBatch(
@@ -1013,12 +1018,16 @@ def test_launch_group_resolves_declared_secrets_outside_the_pickled_batch(tmp_pa
 
     launch_group(batch, Client())
 
-    assert captured["environment"].env_vars["DAYTONA_API_KEY"] == resolved_value
+    assert captured["environment"].secrets["DAYTONA_API_KEY"] == resolved_value
+    assert "DAYTONA_API_KEY" not in captured["environment"].env_vars
+    (tmp_path / "DAYTONA_API_KEY").write_text(resolved_value)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
     assert {name: captured["environment"].env_vars[name] for name in runtime_values} == runtime_values
     assert resolved_value.encode() not in captured["entrypoint"].workdir_files["_callable.pkl"]
     for name, value in captured["environment"].env_vars.items():
         monkeypatch.setenv(name, value)
     _evaluate_with_session(batch, _remote_session(), "/orchestrator")
+    assert received_secrets == [resolved_value]
     assert (tmp_path / "secret" / "endpoint.txt").is_file()
 
 
@@ -1173,12 +1182,7 @@ def test_build_evaluation_batch_merges_the_shared_daytona_spec(monkeypatch, tmp_
         "tester",
     )
 
-    assert batch.secret_env == {
-        "DAYTONA_API_KEY": (
-            "env:DAYTONA_EVAL_API_KEY",
-            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest",
-        )
-    }
+    assert batch.secret_env == {"DAYTONA_API_KEY": ("secret:DAYTONA_EVAL_API_KEY",)}
     assert all(evaluation.endpoint_route is EndpointRoute.CAPABILITY for evaluation in batch.evaluations)
     assert all(evaluation.identity.eval_ref.harbor.config_digest for evaluation in batch.evaluations)
     assert all(evaluation.identity.eval_ref.harbor.task_limit == 1 for evaluation in batch.evaluations)
@@ -1203,14 +1207,8 @@ def test_build_evaluation_batch_routes_declared_verifier_host_secrets(monkeypatc
     batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
 
     assert batch.secret_env == {
-        "DAYTONA_API_KEY": (
-            "env:DAYTONA_EVAL_API_KEY",
-            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest",
-        ),
-        "TOGETHER_API_KEY": (
-            "env:TOGETHER_API_KEY",
-            "gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest",
-        ),
+        "DAYTONA_API_KEY": ("secret:DAYTONA_EVAL_API_KEY",),
+        "TOGETHER_API_KEY": ("secret:TOGETHER_API_KEY",),
     }
     assert batch.evaluations[0].secret_env_keys == ("DAYTONA_API_KEY", "TOGETHER_API_KEY")
 

@@ -17,6 +17,7 @@ host identities, and chronology in [Echo](https://marina.oa.dev/echo/); use
 | Topic | Reference |
 | --- | --- |
 | Controller deployment gates | [Controller rollout](../../.agents/skills/use-iris/references/controller-rollout.md) |
+| CoreWeave control plane, Pulumi, OpenBao, and rollouts | [CoreWeave operations](../../docs/ops/coreweave-operations.md) |
 | CoreWeave access, storage, networking, node recovery | [CoreWeave](docs/coreweave.md) |
 | GCE ingress and authentication | [IAP and GCLB](docs/iap-gclb.md) |
 | Credentials delivered to tasks | [Secret delivery](docs/secrets.md) |
@@ -148,6 +149,9 @@ and, when the job is for a GitHub issue,
 are in `.agents/skills/use-iris/references/job-tags.md`. On a child job, each
 tag it leaves unset comes from the parent; a description is the job's own and is not inherited.
 The tags go to Finelog `iris.controller_db__job_config.tags` and the description to its `description` column.
+Tags and the description are fixed at submit. To change them, submit the job
+again under a new name, or under the same name once it has finished: that
+replaces the finished job, while `iris job run` refuses to resubmit a running one.
 Put the command's own arguments after `--`: without it, an argument named like
 an iris option (`--memory`, `--tracking-category`, ...) is taken by iris.
 
@@ -222,8 +226,8 @@ exit 137 and the word `ephemeral-storage` alone do not establish a task limit.
   `--reserve` constrains placement to obtained capacity; it does not attach devices.
 - A `uv sync` failure in BUILDING is setup failure. Use `--sync-package` to scope
   setup or `--no-sync` for a prepared image; see [Task Setup](AGENTS.md#task-setup).
-- Supply credentials through [secret delivery](docs/secrets.md). CoreWeave tasks
-  need the submitter's storage keys; operator keys stay on infrastructure Pods.
+- Supply credentials through [secret delivery](docs/secrets.md). The Marin hub issues
+  temporary CoreWeave S3 keys to normal jobs.
 - `executor_main` coordinators must remain CPU-only so they do not hold the
   accelerator capacity their children need. Memory at or above 4 GB needs
   `--enable-extra-resources`.

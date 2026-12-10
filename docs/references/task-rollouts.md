@@ -33,36 +33,23 @@ flowchart TD
 ## Task and runtime specs
 
 `TaskSpec` contains the task definition: public context, tools, output paths, answer type, answer format, grader, environment requirements, resources, source, tags, and labels.
-Its `environment_requirements` includes capabilities, an optional digest-pinned Docker image or Docker build context, workdir, setup commands, environment variables, and named tool-provider contracts.
+Its `environment_requirements` includes command semantics, capability names, software, a working directory, an optional execution user, setup commands, variables, and tool-provider contracts.
 A `ScriptGrader`, or a `VerifyitGrader` with a placement, names the machine it grades in with `grader.placement`.
 `AgentMachine` grades in the task machine after the harness returns.
 `GraderMachine` grades in a fresh verifier machine built from its own `environment`; its `collect` commands and `artifacts` carry agent state into that machine.
 
-`TaskRolloutSpec` keeps the task definition unchanged and adds the choices that run it:
+A [`TaskRolloutSpec`][rollout-models] binds that definition to a harness,
+machine runtime settings, limits and trace mode. Trace mode defaults to
+`EXACT_TOKENS`. For judge graders, provide a `JudgeConnection` or configure
+its environment fallback (see [Grading](#grading)). The connection holds a
+credential and is excluded from serialized specs.
 
-| Spec | Fields |
-| --- | --- |
-| `MachineRuntimeSpec` | `backend`, `network`, `cpus`, `memory_mb`, `storage_mb`, `gpus`, `user`, `startup_timeout`, `cleanup_timeout` |
-| `RolloutLimits` | `max_turns`, `max_total_tokens`, `model_turn_timeout`, `tool_turn_timeout`, `total_turn_timeout`, `attempt_timeout`, `verifier_timeout`, `cleanup_timeout` |
-| `TaskRolloutSpec` | `task: TaskSpec`, `harness`, `task_machine`, `verifier_machine`, `limits: RolloutLimits`, `trace`, `judge_connection` |
+Use positive values for finite limits. Cleanup requires a finite deadline.
+With `max_turns=None`, token, deadline and model stop conditions still apply.
 
-Fields require explicit values except `trace`, which defaults to `TraceMode.EXACT_TOKENS`, and `judge_connection`,
-which defaults to `None`. `judge_connection` is a verifyit `JudgeConnection` for a judge grader (see
-[Grading](#grading)). It holds an API key, so `model_dump`, `model_dump_json`, and `pickle` leave it out, and a spec
-loaded from them has no connection. Optional fields accept `None`. `RolloutLimits.cleanup_timeout` requires a
-finite, positive value. Other deadlines accept `None` or a finite, positive value. `max_turns` and `max_total_tokens`
-accept `None` or a positive integer; with `max_turns=None` an attempt ends only on its token budget, its deadlines, or
-a `length` stop.
-
-The engine resolves two registries by key:
-
-| `RolloutEngine` argument | Keyed by | Provides |
-| --- | --- | --- |
-| `machine_factories` | `MachineRuntimeSpec.backend` | Task and verifier machines |
-| `harnesses` | `TaskRolloutSpec.harness` | The `Harness` that runs the model side of the task |
-
-No harness is registered by default. Register the shell harness under the name that your specs use, for
-example `RolloutEngine(machine_factories, {"shellbox": ShellHarness(command_timeout=30)})`.
+The engine receives a deployment's `ShellboxContext` and a mapping of harnesses keyed by
+`TaskRolloutSpec.harness`. Register the shell harness under the name that your specs use, for
+example `RolloutEngine(machines, {"shellbox": ShellHarness(command_timeout=30)})`.
 Harness options, such as the shell tool's name and command timeout, belong to the registered harness:
 register one harness for each configuration, and select it with `TaskRolloutSpec.harness`.
 A machine selection of `None` supplies no machine.
@@ -70,7 +57,8 @@ Answer-only tasks can omit the task machine.
 A `GraderMachine` grader requires a `verifier_machine` selection, except a judge, which grades on the host.
 Every other grader requires `verifier_machine=None`.
 An `AgentMachine` grader requires a task machine.
-Each attempt creates a fresh verifier machine from that selection.
+An attempt with a separate verifier normally leases its machine from Shellbox.
+Taskforge owns the verifier machine for a round and resets it between grades.
 
 SkyRL accepts Parquet rows with a `task_spec` JSON column. Its dataset loader turns
 each canonical `TaskSpec` into a `TaskRolloutSpec` when it loads the data, using
@@ -80,26 +68,42 @@ message runs under the assistant-prefix harness. The `structure-closure` tasks o
 curation [task-selection artifact](task-curation.md#final-task-selection) end this way.
 Other tasks use `harness_by_dataset[task.source.dataset]` when configured, or
 `default_harness`, which defaults to Shellbox.
-A task that needs a machine uses `task_machine_by_dataset[task.source.dataset]`, or else
-`task_machine_by_command_semantics` for its command semantics; without either, it fails validation.
-Image graders use the configured image verifier backend; package
-graders use the configured local verifier. The task-selection artifact contains the
-task and private grader, so changing rollout resources or deadlines does not
-rewrite the task Parquet.
+For each required machine, Shellbox tries the rollout worker's factories in deployment order.
+SkyRL sets the enabled backends and their order with
+`environment.task_sessions.factory_order`, which defaults to ShellSim and Docker.
+Evaluation can override settings for those backends.
+The launch supplies resource, network, and timeout settings under `task_machine` and
+`verifier_machine`. Image verifiers take unset CPU, memory, and disk sizes from
+`image_verifier_resources`. A machine whose environment declares
+`required_backend` takes its settings from `task_machine_by_backend[backend]`
+instead of its default template, and its factory must serve that backend: the
+actor's settings come from the task's declaration, the verifier's from the
+grader's own `required_backend`. The prepared cache carries the task
+requirements, runtime settings, and prompt length. Each worker supplies its
+deployment’s Shellbox context. Frozen lowered rows can still load their
+execution user from the old runtime field. The current worker context determines
+where they run.
 
 `RolloutEngine.check(spec)` rejects a spec before any machine starts, and `run_task` calls it again. It checks the
-factory identifiers, the supported requirements, and the machines that engine grading needs: task resources,
+supported requirements and the machines that engine grading needs: task resources,
 and a `file` or `workspace_state` answer that the engine grades, need a task machine. It rejects a graded
 `state` task, because the engine does not capture state. Then it calls the harness's own `check(task, limits)`.
-The selected factory applies network and hardware settings. Memory is advisory on Local;
-preparation omits that allocation because bubblewrap cannot enforce it.
+Preflight and allocation use the same backend matching rules for the request's software,
+`MachineCapability` bitmask, network policy, and resource sizes. Allocation also resolves
+host environment variables and any package lock. Setting `execution_user` requires
+`MachineCapability.CUSTOM_USER` and supplies the username separately.
+A staged resource with a declared modification time requires `MachineCapability.FILE_MTIME`.
+Host-backed model and judge relays require private guest loopback. Local machines
+provide private loopback when their network policy denies external access.
+
+Factories return a boolean match. Shellbox advances when a matching factory refuses startup. Once a machine starts,
+task setup and grading run there. A task that requires network access declares the
+`network` capability and needs a launch that permits it.
 
 An environment with `docker_image` uses that prebuilt image. The reference must contain a SHA-256 digest.
-An environment with `docker_build` is built online: RolloutEngine writes the build context to a temporary
-directory and gives the backend a `shellbox.image.DockerfileSource`, which the backend builds when it creates the
-machine. The directory exists only while the spec is checked and the machine is created. Docker, Daytona and QEMU
-build Dockerfiles; Daytona also rejects a Dockerfile with `ADD` when it checks the spec. A backend that cannot build,
-such as Local or ShellSim, rejects the spec with `UnsupportedMachineSpec` before any machine starts. Like a
+An environment with `docker_build` keeps its inline files in the request. Docker, Daytona, and QEMU stage
+the files when building the image during startup. Daytona checks the inline Dockerfile for `ADD` during
+preflight. Shellbox skips factories that cannot build the requested image. Like a
 registry image, a built image starts in its own `WORKDIR` unless the environment names a working directory.
 `FROM` images and downloads during the build are as reproducible as the Dockerfile makes them.
 An environment with `packages_lock` and no image requires a `LocalMachineFactory`.
@@ -111,7 +115,8 @@ fresh sandbox. The selected factory's mounts, executable paths, bubblewrap binar
 Building the runtime is included in the startup deadline and, for graders, the verifier deadline.
 The host needs `uv`, download access for an uncached build, and a working bubblewrap setup.
 Grader staging runs as root, so local grading requires a host process running as root.
-Local machines reject CPU, storage, and GPU allocations; leave those fields unset and `gpus=0`.
+Local uses delegated cgroups for CPU and memory limits when available and rejects disk
+quotas and GPU allocations.
 
 Native environments explicitly declare `CommandSemantics.LINUX_PROCESS`.
 `environment.package_spec` selects Python requirements and tools through one shared
@@ -123,10 +128,10 @@ The default workdir is the image's workdir, or `/workspace` for the built-in fil
 An explicit `working_directory` overrides that selection.
 
 Machine setup commands run as trusted root before task operations.
-`MachineRuntimeSpec.user` supplies the default user for harness commands and persistent processes.
+The task environment's `execution_user` supplies the default user for harness commands and persistent processes.
 When the execution user is set, the task machine runs an execution-user probe after root setup and before model inference.
 An explicit command user overrides that default. A grader in the agent's machine runs as
-trusted root. A separate verifier machine uses its own configured default user.
+trusted root. A separate verifier machine uses its grader environment's execution user.
 
 ## SkyRL reply text
 
@@ -135,9 +140,8 @@ terminator, even with `skip_special_tokens=False`. `response_ids` keep every sam
 token, including the terminator.
 
 SkyRL sets `environment.task_sessions.daytona.image_build` to `snapshot` or
-`declarative`. Tasks that select the `daytona-eval` backend can use a separate
-build mode through `eval_image_build`. They use the primary credential unless
-`eval_api_key_env` is set. Declarative builds create no persistent snapshot and
+`declarative`. The evaluation deployment can use a separate Daytona
+build mode through `evaluation_backend_options`. The override can name a different credential. Declarative builds create no persistent snapshot and
 require an account that permits them.
 
 ## Harnesses
@@ -245,12 +249,15 @@ starts no machine and does not grade. The turn limits and `total_turn_timeout` a
 at the end, the closes registered with `push` first, and `Rollout.metrics["cleanup_error_count"]` counts the closes that failed. An attempt that fails
 raises `RolloutInterrupted` with the rollout so far.
 
-`task_machine(task, factory, runtime, *, cleanup_timeout)` from `rolloutengine.machines` starts a machine for a
-task: it installs the task's resources and runs its setup commands. The machine closes when the `async with`
-block ends:
+Use `prepare_machine` to start a machine with the task's resources and setup commands. The machine closes
+when the context exits.
 
 ```python
-async with task_machine(task, factory, runtime, cleanup_timeout=30) as machine:
+from rolloutengine.machines import prepare_machine
+
+async with prepare_machine(
+    task.environment_requirements, task.resources.all + task.resources.worker, machines, runtime, cleanup_timeout=30
+) as machine:
     rollout = await harness_rollout(ShellHarness(command_timeout=30), task, model, machine=machine, limits=limits)
 ```
 
@@ -291,7 +298,7 @@ async def run_agent(context, complete):
     turn = await complete(Prompt(({"role": "user", "content": "Fix the failing test."},), {}))
     ...
 
-engine = RolloutEngine(machine_factories, {"agent": AgentHarness(run_agent)})
+engine = RolloutEngine(machines, {"agent": AgentHarness(run_agent)})
 ```
 
 `complete` obeys these rules:
@@ -339,7 +346,7 @@ from rolloutengine.agents.terminus.agent import TerminusOptions, TerminusParser,
 options = TerminusOptions(
     parser=TerminusParser.JSON, max_input_tokens=32768, max_output_tokens=8192, served_max_model_len=32768
 )
-engine = RolloutEngine(machine_factories, {"terminus-2": terminus_harness(options)})
+engine = RolloutEngine(machines, {"terminus-2": terminus_harness(options)})
 ```
 
 `TerminusOptions` holds Harbor's settings: `max_input_tokens` and `max_output_tokens` are Harbor's `model_info`
@@ -354,9 +361,10 @@ evaluator records messages. SkyRL runs the same harness through its exact-token 
 
 `pi_harness(options, tokenize)` from `rolloutengine.agents.pi.agent` runs Harbor's installed Pi agent in the task
 machine. The task image provides Pi, Node.js and `python3`; with `PiOptions.version` set, setup fails unless the
-image's `pi --version` matches. The task context must be one user instruction. The agent keeps Harbor's provider
-and compaction configuration, its context-budget extension, its command line and its endpoint staging. Pi's output
-goes to `/logs/agent/pi.txt` in the task machine.
+image's `pi --version` matches. The task context must be one user instruction, which can start with a dash.
+The agent uses Harbor's provider and compaction configuration, context-budget extension, and endpoint staging.
+The harness sets Pi's `httpIdleTimeoutMs` to zero so that the rollout's model-turn deadline governs slow requests.
+Pi's output goes to `/logs/agent/pi.txt` in the task machine.
 
 Pi calls the model through a relay at `http://127.0.0.1:8788/v1` inside the task machine. Shellbox's HTTP service
 carries each request over the machine's process pipes to the host, where the relay answers it with the harness's
@@ -378,16 +386,17 @@ options = PiOptions(
     max_output_tokens=16384,
     version="0.87.0",
 )
-engine = RolloutEngine(machine_factories, {"pi": pi_harness(options, VllmTokenizer(client, "served-model"))})
+engine = RolloutEngine(machines, {"pi": pi_harness(options, VllmTokenizer(client, "served-model"))})
 ```
 
 The relay moves request fields that are not OpenAI chat parameters, such as `chat_template_kwargs`, into
 `extra_body`. Serve it with `ChatModel` under `TraceMode.MESSAGES`, so that context-length rejections reach Pi as
-`context_length_exceeded` errors. When Pi exits with an error, including its context-length failure, the agent
-ends normally and the engine grades the attempt, as Harbor runs its verifier after a failed agent; an attempt
-without a completed turn gets no grade. A signal kill fails the attempt. When the relay answered a `/tokenize`
-request with a 502 response because `tokenize` failed, Pi's error exit fails the attempt with the tokenizer's
-error, which an evaluation retries. The harness accepts the task's `mcp:v1` tool providers, the MCP servers that Harbor's
+`context_length_exceeded` errors. Context-length exits and ordinary errors after a completed turn end the agent
+normally so the engine can grade its work. An ordinary error before the first completed turn fails the attempt with
+Pi's diagnostic. If Pi reports a transport failure, the evaluation can retry the attempt. Signal kills and
+authentication errors fail the attempt. When the relay answered a `/tokenize` request with a 502 response because
+`tokenize` failed, Pi's error exit fails the attempt with the tokenizer's error, which an evaluation retries.
+The harness accepts the task's `mcp:v1` tool providers, the MCP servers that Harbor's
 importer lowers from `task.toml`, and configures Pi's MCP extension for them.
 
 ### mini-swe-agent
@@ -408,7 +417,7 @@ from rolloutengine.agents.model_relay import VllmTokenizer
 
 options = MiniSweOptions(max_input_tokens=32768, max_output_tokens=8192, model_format=MiniSweModelFormat.OPENAI)
 engine = RolloutEngine(
-    machine_factories, {"mini-swe-agent": mini_swe_harness(options, VllmTokenizer(client, "served-model"))}
+    machines, {"mini-swe-agent": mini_swe_harness(options, VllmTokenizer(client, "served-model"))}
 )
 ```
 
@@ -503,7 +512,7 @@ A task can declare a provider's tool in `interaction_tools` to fix its definitio
 For tasks that declare only the shell capability, the harness supplies the interface.
 Pass `shell_tool=ShellToolConfig(name="terminal", command_parameter="cmd")` to `ShellHarness`
 to advertise `terminal(cmd)`. Import `ShellToolConfig` from `taskcompendium.runtime.shell`;
-curation's `ShellFactory` accepts the same option. An explicit task binding takes precedence.
+An explicit task binding takes precedence.
 Collisions with final-answer tools are rejected before machine acquisition.
 
 ```mermaid
@@ -583,7 +592,7 @@ Archive command failures, archive timeouts, and provider or host I/O failures re
 
 ## Rollout events
 
-`RolloutEngine(machine_factories, harnesses, observer=observer)` reports progress while an attempt runs.
+`RolloutEngine(machines, harnesses, observer=observer)` reports progress while an attempt runs.
 The observer implements `async def on_event(self, event: RolloutEvent) -> None`.
 A `RolloutEvent` carries the attempt's `rollout_id`, the task's `task_id`, its `index`, its `emitted_at`, and a
 `payload`. `index` is the event's position in the attempt, counted when the engine emits it, so a missing index
@@ -594,19 +603,12 @@ wall-clock time of the emit in seconds since the epoch, because delivery is late
 of repeated attempts of a task stay apart. `(rollout_id, index)` identifies an event and `index` starts at 0 in each
 attempt, so a caller that sets the rollout ID must give each `run_task` call a new one, also when it retries the same
 task. `Rollout.rollout_id` returns the ID, so a caller can match a rollout with its events.
-Each payload is a frozen dataclass from `rolloutengine.models` whose `type` field is a `RolloutEventType`, so a payload serialized with `dataclasses.asdict` keeps its type.
-Durations are wall-clock seconds.
+Each payload carries a `RolloutEventType` that survives serialization with `dataclasses.asdict`.
 
-| Payload | Emitted | Fields |
-| --- | --- | --- |
-| `AttemptStarted` | After validation, before machine acquisition | `harness`; `trace`, which tells whether the attempt's token counts are checked; and the `dataset` of the task's source |
-| `MachineReady` | After task-machine setup; not emitted without a task machine | `duration` |
-| `ConversationStarted` | When the session records the first request of a conversation: the model answered or failed, or the harness ended | the request's `messages` and `options`; `duration` from the start of the harness, or from the last model turn, to the request |
-| `ModelTurnCompleted` | After a model turn passes the token checks | `turn_index`, assistant `message`, `stop_reason`, prompt and response token counts (as reported and unchecked under `TraceMode.MESSAGES`), `usage`, `ModelTurn.metadata`, `duration` |
-| `ToolCallCompleted` | By a harness, per tool call that returns an observation | `call_id`, `name`, `observation_bytes`, `done`, `duration` |
-| `TransitionCompleted` | When the session records what followed a turn: the harness's next request, a refusal at a limit, or the end of the harness | `turn_index`, `done`, `observations`; `duration` from the turn to the next request or the end |
-| `Graded` | After grading returns | `status`, `reward`, `error`, `failure`, `duration` of output capture and grading |
-| `AttemptEnded` | After cleanup, when `run_task()` returns or raises `RolloutInterrupted` | `stop_reason`, or the interrupted `operation` and its `error`; `duration` of the whole attempt; `turns` and `total_tokens` |
+The [event models][rollout-models] define the payload fields. The engine
+emits `AttemptStarted` after validation and `MachineReady` after task-machine
+setup when a machine is present. `Graded` follows grading, and `AttemptEnded`
+follows cleanup. Durations use wall-clock seconds.
 
 The engine's events carry the conversations: `ConversationStarted` the first request of each conversation,
 then for each turn `ModelTurnCompleted` the assistant message and `TransitionCompleted` the observations, so an
@@ -633,7 +635,7 @@ No end event is emitted when a token-contract error or cancellation propagates.
 
 ```python
 log = FinelogRolloutLog(client)
-engine = RolloutEngine(machine_factories, harnesses)
+engine = RolloutEngine(machines, harnesses)
 scope = RolloutScope(
     run_id=run_id,
     run_attempt_id=run_attempt_id,
@@ -775,8 +777,9 @@ The engine grades by grader kind:
 
 A judge grades on the host even when its grader declares a placement, so it uses no verifier machine. It calls
 the service of `TaskRolloutSpec.judge_connection`, or else of `VERIFYIT_JUDGE_BASE_URL` with the key in
-`VERIFYIT_JUDGE_API_KEY`. The judge model is `JudgeSpec.model`, or else `VERIFYIT_JUDGE_MODEL`. The judge reads the
-conversation's answer, or for a `file` answer the captured file's text. Each judge request has `JudgeSpec.request_timeout`, 120 s by default, and for every rubric except
+`VERIFYIT_JUDGE_API_KEY`. The judge model is `JudgeSpec.model`, or else `VERIFYIT_JUDGE_MODEL`. Every judge request
+also carries the connection's `extra_body` fields, or else the JSON object in `VERIFYIT_JUDGE_EXTRA_BODY` (currently restricted to OpenRouter's `provider.only` and `provider.allow_fallbacks`). The judge
+reads the conversation's answer, or for a `file` answer the captured file's text. Each judge request has `JudgeSpec.request_timeout`, 120 s by default, and for every rubric except
 labels the OpenAI client retries a failed request up to two times. The verifier deadline stops only the engine's
 wait: the judge call continues in its worker thread until it ends
 ([#10246](https://github.com/marin-community/marin/issues/10246)). `check` rejects a judge task with a verifier
@@ -923,11 +926,12 @@ One engine serves every attempt; each run passes its model:
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
-from shellbox.backends.docker.machine import DockerMachineFactory
-from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend
 
+deployment = ShellboxConfig(order=(Backend.DOCKER, Backend.SHELLSIM))
 engine = RolloutEngine(
-    {"docker": DockerMachineFactory(), "shellsim": ShellSimMachineFactory()},
+    deployment.context(),
     {"shellbox": ShellHarness(command_timeout=30)},
 )
 
@@ -964,3 +968,5 @@ It uses the prepared repository environment (including Verifyit, pytest and type
 source images. It exercises conversion, tool bindings, capture and grading; it does not build
 images or test inference transport. The host must permit bubblewrap namespaces and the
 agent/grader user separation. It runs locally until that requirement is established in CI.
+
+[rollout-models]: https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/models.py

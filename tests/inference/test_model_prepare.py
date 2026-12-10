@@ -18,6 +18,7 @@ import pytest
 from click.testing import CliRunner
 from fray.types import ANY_REGION, CpuConfig, JobStatus, ResourceConfig, create_environment
 from iris.resources.state import JobState
+from iris.rpc import job_pb2
 from levanter.model_cache import DEFAULT_COMPLETE_MARKER
 from marin.evaluation.runner import _inference_session, _prepare_all, _RoleStartupError
 from marin.inference.config import (
@@ -337,9 +338,12 @@ def test_cli_prepares_only_a_pinned_cache_before_accelerator_submission(serving,
         def cancel(self):
             serving.events.append("prepare stopped")
 
+    submitted_tags = []
+
     def submit(**kwargs):
         prepare = kwargs["name"].startswith("prepare-model-")
         serving.events.append("prepare" if prepare else "gpu")
+        submitted_tags.append(kwargs["tags"])
         return Job(kwargs["entrypoint"])
 
     client = SimpleNamespace(submit=submit, resolve_endpoint=lambda _endpoint: "https://controller/proxy/serve.test")
@@ -354,7 +358,12 @@ def test_cli_prepares_only_a_pinned_cache_before_accelerator_submission(serving,
 
     monkeypatch.setattr(cli_module, "connect_controller", connect)
     monkeypatch.setattr(cli_module.IrisClient, "remote", remote)
-    result = CliRunner().invoke(cli_module.main, ["org/candidate", "--no-wait", *placement])
+    tracking = ["--tracking-category", "evaluation", "--tracking-gh-issue", "Marin-Community/marin#7"]
+    result = CliRunner().invoke(cli_module.main, ["org/candidate", "--no-wait", *placement, *tracking])
+    # Preparation jobs are root jobs like the service job, so each carries the launch's tags.
+    launch_tags = job_pb2.JobTags(category="evaluation", gh_issue="https://github.com/marin-community/marin/issues/7")
+    submissions = int(prepares) + int(not (prepares and fail))
+    assert submitted_tags == [launch_tags] * submissions
     if prepares and fail:
         assert result.exit_code != 0
         assert serving.events == ["prepare", "prepare stopped"]

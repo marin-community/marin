@@ -5,7 +5,7 @@
 
 Usage:
     iris --config cluster.yaml job run -- python train.py --epochs 10
-    iris --config cluster.yaml job run --tpu v5litepod-16 -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+    iris --config cluster.yaml job run --tpu v5litepod-16 -- python train.py
 """
 
 import difflib
@@ -30,6 +30,7 @@ from tabulate import tabulate
 from iris.cli.connect import iris_client_for_ctx, require_controller_url
 from iris.cli.logs import echo_workload_logs, workload_log_options
 from iris.cli.targets import collect_resource_ids
+from iris.cli.tracking import description_option, tracking_options
 from iris.client.client import IrisClient, JobFailedError
 from iris.client.workload import JobStatus, TaskStatus
 from iris.cluster.constraints import (
@@ -50,17 +51,15 @@ from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_coscheduling_
 from iris.cluster.redaction import redact_submit_argv
 from iris.cluster.tpu_topology import get_tpu_topology
 from iris.cluster.types import (
-    MAX_JOB_DESCRIPTION_CHARS,
     CoschedulingConfig,
     Entrypoint,
     EnvironmentSpec,
-    JobCategory,
     JobName,
     ResourceSpec,
-    gh_issue_url,
     gpu_device,
     tpu_device,
 )
+from iris.preemption import MAX_RPC_TERMINATION_GRACE, MAX_TERMINATION_GRACE
 from iris.resources.state import TERMINAL_TASK_STATES, JobState
 from iris.rpc import job_pb2
 from iris.rpc.errors import format_connect_error
@@ -79,7 +78,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_JOB_LIST_LIMIT = 50
 _SYSTEM_PRIORITY_NAME = "system"
 _SYSTEM_REASON_PATTERN = re.compile(r"\b(?:hero|finelog|iris)\b", re.IGNORECASE)
-_FINELOG_NOTICE = "This is copied to Finelog; do not include sensitive content."
 
 
 def _remote_client(ctx: click.Context) -> IrisClient:
@@ -239,15 +237,6 @@ def _validate_egress_allow(ctx: click.Context, param: click.Parameter, value: tu
     except ValueError as e:
         raise click.BadParameter(str(e)) from e
     return value
-
-
-def _normalize_gh_issue(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
-    if value is None:
-        return None
-    try:
-        return gh_issue_url(value)
-    except ValueError as e:
-        raise click.BadParameter(str(e)) from e
 
 
 def _find_closest(value: str, known: set[str]) -> str | None:
@@ -896,9 +885,9 @@ Examples:
   iris --config cluster.yaml job run -- python script.py
 
   \b
-  # TPU job with environment variables
+  # TPU job with a W&B project override
   iris --config cluster.yaml job run --tpu v5litepod-16 \\
-    -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+    -e WANDB_PROJECT my-project -- python train.py
 
   \b
   # Submit and detach
@@ -920,7 +909,7 @@ Examples:
     "secret_sources",
     multiple=True,
     type=(str, str),
-    help="Deliver a named secret as a file (NAME SOURCE), e.g. --secret SERVICE_KEY env:SERVICE_KEY. Can be repeated.",
+    help="Deliver a named secret as a file (NAME SOURCE), e.g. --secret SERVICE_KEY file:/path/to/key. Can be repeated.",
 )
 @click.option(
     "--secret-behavior",
@@ -971,7 +960,10 @@ Examples:
     "--termination-grace",
     type=int,
     default=None,
-    help="Graceful SIGTERM shutdown budget in seconds (1-110; default: controller setting).",
+    help=(
+        f"Graceful SIGTERM shutdown budget in seconds (Kubernetes: 1-{MAX_TERMINATION_GRACE.to_seconds():g}, "
+        f"RPC workers: 1-{MAX_RPC_TERMINATION_GRACE.to_seconds():g}; default: controller setting)."
+    ),
 )
 @click.option("--region", multiple=True, help="Restrict to region(s) (e.g., --region us-central2). Can be repeated.")
 @click.option("--zone", type=str, help="Restrict to zone (e.g., --zone us-central2-b).")
@@ -1078,28 +1070,8 @@ Examples:
         "EGRESS_POLICY_ALLOWLIST, by default or by --egress-policy."
     ),
 )
-@click.option(
-    "--tracking-category",
-    type=click.Choice([category.value for category in JobCategory]),
-    default=None,
-    help="Job tag: the kind of work; on a root job, what the whole job tree is for. Child jobs inherit it. "
-    + _FINELOG_NOTICE,
-)
-@click.option(
-    "--tracking-gh-issue",
-    type=str,
-    default=None,
-    callback=_normalize_gh_issue,
-    help="Job tag: the GitHub issue the job is for, as https://github.com/<owner>/<repo>/issues/<n> or "
-    "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _FINELOG_NOTICE,
-)
-@click.option(
-    "--description",
-    type=str,
-    default=None,
-    help=f"Free-form text on what this job does, up to {MAX_JOB_DESCRIPTION_CHARS} characters. Child jobs do "
-    "not inherit it. " + _FINELOG_NOTICE,
-)
+@tracking_options
+@description_option
 @click.option(
     "--cancel-on-exit/--no-cancel-on-exit",
     default=True,
