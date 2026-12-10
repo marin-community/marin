@@ -7,6 +7,7 @@ import base64
 import json
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from shellbox.machine import CommandSemantics
@@ -190,6 +191,66 @@ def test_python_archive_does_not_infer_unstated_module_names():
     assert isinstance(converted.spec, PytestSpec)
     assert "calculator" not in converted.spec.candidate_modules
     assert "app.calculator" not in converted.spec.candidate_modules
+
+
+def test_python_archive_disables_only_the_anyio_plugin_for_a_shadowing_candidate(tmp_path):
+    converted = archive_conversion(
+        archive_data(
+            {
+                INSTRUCTION: b"Implement the API in /app/anyio.py.",
+                "tests/test_solution.py": (
+                    b"import pytest\nfrom app.anyio import answer\n"
+                    b"@pytest.mark.asyncio\nasync def test_answer():\n    assert answer() == 42\n"
+                ),
+            }
+        ),
+        convert_python,
+    )
+    assert isinstance(converted, ConvertedTask)
+    assert isinstance(converted.spec, PytestSpec)
+    assert converted.spec.args == ("-p", "no:anyio")
+
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    test = tests / "test_solution.py"
+    test.write_bytes(converted.data_files["tests/test_solution.py"])
+    spec = replace(converted.spec, paths=(str(test),), python=sys.executable)
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    (workspace / "__init__.py").write_text("")
+    candidate = workspace / "anyio.py"
+    candidate.write_text("def answer():\n    return 42\n")
+
+    passing = grade_pytest.grade(spec, tmp_path, workspace)
+    assert (passing.status, passing.reward) == (Status.SCORED, 1.0)
+
+    candidate.write_text("def answer():\n    return 0\n")
+    failing = grade_pytest.grade(spec, tmp_path, workspace)
+    assert (failing.status, failing.reward) == (Status.SCORED, 0.0)
+
+
+def test_python_archive_preserves_salesforce_fixture_and_cassettes():
+    fixture_root = Path(__file__).resolve().parents[1] / "datasets/tasktrove/curriculum_easy_repairs/fixtures/0113/tests"
+    files = {
+        INSTRUCTION: b"Implement TimecardEntry in /app/salesforce_timecard/core.py.",
+        "tests/test_solution.py": b"def test_fixture_files_exist():\n    assert True\n",
+        "tests/fixtures/cfg_user_password.json": (fixture_root / "fixtures/cfg_user_password.json").read_bytes(),
+        "tests/cassettes/test_list_timecard.yaml": (fixture_root / "cassettes/test_list_timecard.yaml").read_bytes(),
+        "tests/cassettes/test_add_time_entry.yaml": (fixture_root / "cassettes/test_add_time_entry.yaml").read_bytes(),
+    }
+    converted = archive_conversion(archive_data(files), convert_python)
+    assert isinstance(converted, ConvertedTask)
+    assert (
+        converted.data_files["tests/fixtures/cfg_user_password.json"] == files["tests/fixtures/cfg_user_password.json"]
+    )
+    assert (
+        converted.data_files["tests/cassettes/test_list_timecard.yaml"]
+        == files["tests/cassettes/test_list_timecard.yaml"]
+    )
+    assert (
+        converted.data_files["tests/cassettes/test_add_time_entry.yaml"]
+        == files["tests/cassettes/test_add_time_entry.yaml"]
+    )
 
 
 def test_a_conversion_lowers_the_archive_environment():

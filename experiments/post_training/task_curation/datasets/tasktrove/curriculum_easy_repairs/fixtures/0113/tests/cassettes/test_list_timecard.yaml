@@ -1,0 +1,66 @@
+interactions:
+- request:
+    body: grant_type=password&client_id=synthetic-client&client_secret=synthetic-client-secret&username=synthetic-user&password=synthetic-passwordsynthetic-token
+    headers:
+      Accept:
+      - '*/*'
+      Accept-Encoding:
+      - gzip, deflate, zstd
+      Connection:
+      - keep-alive
+      Content-Length:
+      - '151'
+      Content-Type:
+      - application/x-www-form-urlencoded
+      User-Agent:
+      - python-requests/2.33.1
+    method: POST
+    uri: https://login.salesforce.invalid/services/oauth2/token
+  response:
+    body:
+      string: '{"access_token": "synthetic-access-token", "instance_url": "https://example.salesforce.invalid"}'
+    headers:
+      Content-Length:
+      - '84'
+      Content-Type:
+      - application/json
+      Date:
+      - Thu, 10 Dec 2026 17:06:11 GMT
+      Server:
+      - BaseHTTP/0.6 Python/3.12.15
+    status:
+      code: 200
+      message: OK
+- request:
+    body: null
+    headers:
+      Accept:
+      - '*/*'
+      Accept-Encoding:
+      - gzip, deflate, zstd
+      Authorization:
+      - Bearer synthetic-access-token
+      Connection:
+      - keep-alive
+      User-Agent:
+      - python-requests/2.33.1
+    method: GET
+    uri: https://example.salesforce.invalid/services/data/v57.0/query/?q=SELECT+pse__Project_Name__c%2Cpse__Date__c%2Cpse__Hours__c%2Cpse__Notes__c%2Cpse__Draft__c+FROM+pse__Timecard__c+WHERE+pse__Date__c+%3E%3D+%272025-01-01%27+AND+pse__Date__c+%3C%3D+%272025-01-31%27+AND+pse__Draft__c+%3D+false
+  response:
+    body:
+      string: '{"totalSize": 1, "done": true, "records": [{"pse__Project_Name__c":
+        "Synthetic Project", "pse__Date__c": "2025-01-15", "pse__Hours__c": 4, "pse__Notes__c":
+        "Offline fixture", "pse__Draft__c": false}]}'
+    headers:
+      Content-Length:
+      - '200'
+      Content-Type:
+      - application/json
+      Date:
+      - Thu, 10 Dec 2026 17:06:11 GMT
+      Server:
+      - BaseHTTP/0.6 Python/3.12.15
+    status:
+      code: 200
+      message: OK
+version: 1

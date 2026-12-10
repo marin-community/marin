@@ -1,0 +1,69 @@
+interactions:
+- request:
+    body: grant_type=password&client_id=synthetic-client&client_secret=synthetic-client-secret&username=synthetic-user&password=synthetic-passwordsynthetic-token
+    headers:
+      Accept:
+      - '*/*'
+      Accept-Encoding:
+      - gzip, deflate, zstd
+      Connection:
+      - keep-alive
+      Content-Length:
+      - '151'
+      Content-Type:
+      - application/x-www-form-urlencoded
+      User-Agent:
+      - python-requests/2.33.1
+    method: POST
+    uri: https://login.salesforce.invalid/services/oauth2/token
+  response:
+    body:
+      string: '{"access_token": "synthetic-access-token", "instance_url": "https://example.salesforce.invalid"}'
+    headers:
+      Content-Length:
+      - '84'
+      Content-Type:
+      - application/json
+      Date:
+      - Thu, 10 Dec 2026 17:06:11 GMT
+      Server:
+      - BaseHTTP/0.6 Python/3.12.15
+    status:
+      code: 200
+      message: OK
+- request:
+    body: '{"pse__Project__c": "701000000000000", "pse__Day_of_Week__c": "Wednesday",
+      "pse__Hours__c": 4, "pse__Notes__c": "Test time entry"}'
+    headers:
+      Accept:
+      - '*/*'
+      Accept-Encoding:
+      - gzip, deflate, zstd
+      Authorization:
+      - Bearer synthetic-access-token
+      Connection:
+      - keep-alive
+      Content-Length:
+      - '130'
+      Content-Type:
+      - application/json
+      User-Agent:
+      - python-requests/2.33.1
+    method: POST
+    uri: https://example.salesforce.invalid/services/data/v57.0/sobjects/pse__Timecard__c/
+  response:
+    body:
+      string: '{"success": true, "id": "synthetic-timecard-001"}'
+    headers:
+      Content-Length:
+      - '49'
+      Content-Type:
+      - application/json
+      Date:
+      - Thu, 10 Dec 2026 17:06:11 GMT
+      Server:
+      - BaseHTTP/0.6 Python/3.12.15
+    status:
+      code: 200
+      message: OK
+version: 1

@@ -1,0 +1,26 @@
+--- a/tests/test_curriculum.py
++++ b/tests/test_curriculum.py
+@@ -24,10 +24,9 @@
+ 
+ def test_list_timecard_happy_path():
+     cfg_path = os.path.join(os.path.dirname(__file__), "fixtures", "cfg_user_password.json")
+-    entry = TimecardEntry(cfg_path)
+-
+     with my_vcr.use_cassette("test_list_timecard.yaml"):
+         with freeze_time("2025-01-15"):
++            entry = TimecardEntry(cfg_path)
+             results = entry.list_timecard(include_drafts=False, start_date="2025-01-01", end_date="2025-01-31")
+             assert isinstance(results, list)
+             assert len(results) > 0
+@@ -44,10 +43,9 @@
+ 
+ def test_add_time_entry_happy_path():
+     cfg_path = os.path.join(os.path.dirname(__file__), "fixtures", "cfg_user_password.json")
+-    entry = TimecardEntry(cfg_path)
+-
+     with my_vcr.use_cassette("test_add_time_entry.yaml"):
+         with freeze_time("2025-01-15"):
++            entry = TimecardEntry(cfg_path)
+             response = entry.add_time_entry(
+                 project_id="701000000000000",
+                 day_of_week="Wednesday",
