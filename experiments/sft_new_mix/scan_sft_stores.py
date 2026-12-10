@@ -36,7 +36,6 @@ import os
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from functools import cache
 
 import numpy as np
 import pyarrow as pa
@@ -186,7 +185,6 @@ def write_index(index: ReferenceIndex, path: str) -> None:
         stream.write(buffer.getvalue())
 
 
-@cache
 def read_index(path: str) -> ReferenceIndex:
     with StoragePath(path).open("rb") as stream:
         data = np.load(io.BytesIO(stream.read()))
@@ -280,22 +278,13 @@ def _export_tensorstore_credentials() -> None:
     os.environ["AWS_ACCESS_KEY_ID"], os.environ["AWS_SECRET_ACCESS_KEY"] = credentials
 
 
-@cache
-def _tokenizer(path: str):
-    return load_tokenizer(path)
-
-
-def scan_chunk(chunk: Chunk, index_path: str, tokenizer_path: str, output_dir: str) -> dict[str, int]:
+def scan_chunk(chunk: Chunk, index: ReferenceIndex, tokenizer, output_dir: str) -> dict[str, int]:
     """Write the chunk's (row, record) pairs and return its counters; a written chunk is not rescanned."""
     output = StoragePath(chunk.pairs_path(output_dir))
     counters_path = StoragePath(chunk.counters_path(output_dir))
     if counters_path.exists():
         with counters_path.open("r") as stream:
             return json.load(stream)
-    configure_coreweave_s3()
-    _export_tensorstore_credentials()
-    index = read_index(index_path)
-    tokenizer = _tokenizer(tokenizer_path)
     store = JaggedArrayStore.open(
         prefix_join(chunk.shard_path, TOKEN_FIELD), mode="r", dtype=np.int32, cache_metadata=True
     )
@@ -345,8 +334,12 @@ def scan_chunk(chunk: Chunk, index_path: str, tokenizer_path: str, output_dir: s
 
 def _scan_shard(index_path: str, tokenizer_path: str, output_dir: str):
     def scan(chunks: Iterator[Chunk], _: ShardInfo) -> Iterator[dict[str, int]]:
+        configure_coreweave_s3()
+        _export_tensorstore_credentials()
+        index = read_index(index_path)
+        tokenizer = load_tokenizer(tokenizer_path)
         for chunk in chunks:
-            yield scan_chunk(chunk, index_path, tokenizer_path, output_dir)
+            yield scan_chunk(chunk, index, tokenizer, output_dir)
 
     return scan
 
@@ -509,8 +502,9 @@ def scan_chunks(
     chunks: list[Chunk], index_path: str, tokenizer_path: str, output_dir: str, workers: int, worker_ram: str
 ) -> None:
     """Scan every chunk: in this process when ``workers`` is 0, else on a Zephyr pool of that size."""
+    scan = _scan_shard(index_path, tokenizer_path, output_dir)
     if workers == 0:
-        results = [scan_chunk(chunk, index_path, tokenizer_path, output_dir) for chunk in chunks]
+        results = list(scan(iter(chunks), ShardInfo(shard_idx=0, total_shards=1)))
     else:
         resources = ResourceConfig(cpu=1, ram=worker_ram, disk="16g")
         context = ZephyrContext(
@@ -520,7 +514,7 @@ def scan_chunks(
             max_workers=workers,
             stage_runner_factory=SubprocessRunner,
         )
-        pipeline = Dataset.from_list(chunks).map_shard(_scan_shard(index_path, tokenizer_path, output_dir))
+        pipeline = Dataset.from_list(chunks).map_shard(scan)
         results = context.execute(pipeline, map_task_resources=resources).results
     total: collections.Counter[str] = collections.Counter()
     for counters in results:

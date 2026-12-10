@@ -18,7 +18,7 @@ from experiments.sft_new_mix.scan_sft_stores import (
     all_chunks,
     build_index,
     collect,
-    scan_chunk,
+    scan_chunks,
     write_drop_list,
     write_index,
 )
@@ -56,15 +56,14 @@ def _scan(tmp_path, stores: dict[str, SftStore]) -> str:
     index = str(tmp_path / "index.npz")
     write_index(build_index(REFERENCE), index)
     chunks = all_chunks(stores)
-    for chunk in chunks:
-        scan_chunk(chunk, index, "tokenizer", str(tmp_path / "chunks"))
+    scan_chunks(chunks, index, "tokenizer", str(tmp_path / "chunks"), workers=0, worker_ram="1g")
     collect(chunks, str(tmp_path / "chunks"), str(tmp_path / "scan"))
     return str(tmp_path / "scan")
 
 
 @pytest.fixture(autouse=True)
 def word_tokenizer(monkeypatch):
-    monkeypatch.setattr(scan_sft_stores, "_tokenizer", lambda path: WordTokenizer())
+    monkeypatch.setattr(scan_sft_stores, "load_tokenizer", lambda path: WordTokenizer())
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "unused")
 
 
