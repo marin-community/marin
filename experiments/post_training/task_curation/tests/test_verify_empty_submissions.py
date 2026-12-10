@@ -55,16 +55,27 @@ class _ShellSimDockerFactory(MachineFactory):
 _DIGEST_IMAGE = f"ubuntu:24.04@sha256:{'0' * 64}"
 
 
-def _agent_machine_lowered_spec(*, setup_command: str) -> LoweredSpec:
-    verifier = (
-        "#!/bin/sh\n"
-        "mkdir -p /logs/verifier\n"
-        'if [ "$(cat /etc/task-ready)" = "yes" ]; then\n'
-        '  printf \'{"reward": 0.0, "total": 2, "report": 1}\\n\' > /logs/verifier/reward.json\n'
-        "  exit 0\n"
-        "fi\n"
-        "exit 1\n"
-    )
+def _agent_machine_lowered_spec(*, setup_command: str, text_answer: bool = False) -> LoweredSpec:
+    if text_answer:
+        verifier = (
+            "#!/bin/sh\n"
+            "mkdir -p /logs/verifier\n"
+            "if [ -f /app/answer.txt ]; then\n"
+            '  printf \'{"reward": 0.0, "total": 2, "report": 1}\\n\' > /logs/verifier/reward.json\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n"
+        )
+    else:
+        verifier = (
+            "#!/bin/sh\n"
+            "mkdir -p /logs/verifier\n"
+            'if [ "$(cat /etc/task-ready)" = "yes" ]; then\n'
+            '  printf \'{"reward": 0.0, "total": 2, "report": 1}\\n\' > /logs/verifier/reward.json\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n"
+        )
     task = TaskSpec(
         id="agent-machine-fixture",
         context=ConversationInput(events=(TextMessage(role="user", content="Solve the task."),)),
@@ -75,13 +86,13 @@ def _agent_machine_lowered_spec(*, setup_command: str) -> LoweredSpec:
             working_directory="/app",
             setup_commands=(setup_command,),
         ),
-        answer_type=AnswerType.WORKSPACE_STATE,
+        answer_type=AnswerType.TEXT if text_answer else AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),
         grader=ScriptGrader(
             argv=("sh", "/tests/test.sh"),
             cwd="/app",
             placement=AgentMachine(),
-            answer_path=None,
+            answer_path="/app/answer.txt" if text_answer else None,
             reward=FileReward(
                 files=(RewardFile(path="/logs/verifier/reward.json", format=RewardFileFormat.JSON_METRICS),)
             ),
@@ -119,3 +130,12 @@ def test_run_one_grades_agent_machine_after_setup_and_reports_setup_failure():
     bad_result = asyncio.run(run_one(bad_spec, "ubuntu:24.04", machines))
     assert bad_result.outcome == LivenessOutcome.INFRA_ERROR
     assert "Setup command failed" in bad_result.detail
+
+
+def test_run_one_executes_the_verifier_for_an_empty_text_submission():
+    """A text grader whose empty-output policy rejects a blank reply still runs its verifier."""
+    machines = ShellboxContext((_ShellSimDockerFactory(),))
+    spec = _agent_machine_lowered_spec(setup_command="true", text_answer=True)
+    result = asyncio.run(run_one(spec, "ubuntu:24.04", machines))
+    assert result.outcome == LivenessOutcome.NEGATIVE_VERDICT
+    assert result.passed and result.tests_executed == 2

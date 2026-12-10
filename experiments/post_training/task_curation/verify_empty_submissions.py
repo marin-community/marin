@@ -19,7 +19,11 @@ Run it with an explicit Shellbox deployment::
         --lowered /path/to/lowered-tasks.parquet \
         --manifest /path/to/manifest.json \
         --output /path/to/liveness.jsonl \
-        --sample-per-base 20
+        --sample-per-base 20 \
+        --network deny
+
+Qualification denies machine network by default, matching the Stage 6 controls;
+pass ``--network allow`` to reproduce a forced-network run.
 
 """
 
@@ -43,19 +47,16 @@ from shellbox.users import setup_user
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     AgentMachine,
-    ConversationTrace,
     EnvironmentRequirements,
     ScriptGrader,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     grader_environment,
 )
 from taskcompendium.runtime.environment import setup_commands
 from taskcompendium.runtime.grading import (
-    GradingAttempt,
+    grade_empty_in_agent_machine,
     grade_empty_in_sandbox,
-    grade_in_agent_machine,
     required_verifier_capabilities,
 )
 from taskcompendium.runtime.staging import resource_files, write_archive
@@ -65,6 +66,13 @@ from experiments.post_training.task_curation.lowered_envelope import LOWERED_TAS
 logger = logging.getLogger(__name__)
 
 VERIFIER_TIMEOUT = 900.0
+
+QUALIFICATION_NETWORK = NetworkPolicy.DENY
+"""Liveness qualification runs under the controls' offline policy by default.
+
+Verifier dependency installs that need network fail here the way they would at
+Stage 6 controls; pass ``NetworkPolicy.ALLOW`` to reproduce a forced-network run.
+"""
 
 UNKNOWN_BASE = "<unknown>"
 """The base bucket for tasks whose rebuild manifest names no base."""
@@ -161,12 +169,13 @@ def _liveness_request(
     requirements: EnvironmentRequirements,
     shape: MachineShape,
     extra_capabilities: MachineCapability = MachineCapability.NONE,
+    network: NetworkPolicy = QUALIFICATION_NETWORK,
 ) -> MachineSpec:
     base_request = machine_spec(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR)
     return replace(
         base_request,
         capabilities=base_request.capabilities | extra_capabilities,
-        network=NetworkPolicy.ALLOW,
+        network=network,
         cpus=shape.cpus,
         memory_mb=shape.memory_mb,
         storage_mb=shape.storage_mb,
@@ -187,13 +196,12 @@ async def _grade_empty(
         setup_error = await _prepare_agent_machine(task, machine, request)
         if setup_error is not None:
             return setup_error
-        attempt = GradingAttempt(
-            ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="")))
-        )
-        return await grade_in_agent_machine(task, attempt, machine, timeout=VERIFIER_TIMEOUT)
+        return await grade_empty_in_agent_machine(task, machine, timeout=VERIFIER_TIMEOUT)
 
 
-async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> LivenessResult:
+async def run_one(
+    spec: LoweredSpec, base: str, machines: ShellboxContext, *, network: NetworkPolicy = QUALIFICATION_NETWORK
+) -> LivenessResult:
     """Grade an empty submission in the declared grader environment (or set-up task machine for AgentMachine)."""
     task = spec.task
     in_agent_machine = _is_agent_machine_grader(task)
@@ -214,7 +222,7 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
             task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "CPU qualification cannot provision GPUs"
         )
     try:
-        request = _liveness_request(requirements, shape, extra_capabilities)
+        request = _liveness_request(requirements, shape, extra_capabilities, network)
         outcome = await _grade_empty(task, request, machines, in_agent_machine=in_agent_machine)
     except TimeoutError as error:
         return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, str(error))
@@ -257,11 +265,13 @@ async def run(
     task_ids: list[str],
     output: Path,
     deployment: ShellboxConfig,
+    *,
+    network: NetworkPolicy = QUALIFICATION_NETWORK,
 ) -> None:
     async with deployment.context() as machines:
         with output.open("a") as handle:
             for index, task_id in enumerate(task_ids, start=1):
-                result = await run_one(specs[task_id], bases.get(task_id, UNKNOWN_BASE), machines)
+                result = await run_one(specs[task_id], bases.get(task_id, UNKNOWN_BASE), machines, network=network)
                 handle.write(json.dumps(asdict(result)) + "\n")
                 handle.flush()
                 print(f"[{index}/{len(task_ids)}] {task_id}: {result.outcome}", flush=True)
@@ -276,6 +286,13 @@ def main() -> None:
     parser.add_argument("--sample-per-base", type=int, default=20)
     parser.add_argument("--limit", type=int, default=0, help="cap the sample for a pilot run")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--network",
+        type=NetworkPolicy,
+        choices=list(NetworkPolicy),
+        default=QUALIFICATION_NETWORK,
+        help="machine network policy during qualification (default: the controls' denied policy)",
+    )
     args = parser.parse_args()
     deployment = ShellboxConfig.model_validate_json(args.deployment.read_text())
     specs = load_specs(args.lowered)
@@ -288,7 +305,7 @@ def main() -> None:
     if args.limit:
         task_ids = task_ids[: args.limit]
     print(f"sampled {len(task_ids)} of {len(specs)} tasks", flush=True)
-    asyncio.run(run(specs, bases, task_ids, args.output, deployment))
+    asyncio.run(run(specs, bases, task_ids, args.output, deployment, network=args.network))
 
 
 if __name__ == "__main__":
