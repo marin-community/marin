@@ -3,6 +3,8 @@
 
 """Tests for writers module."""
 
+import http.server
+import json
 import tempfile
 import threading
 import uuid
@@ -13,6 +15,7 @@ import fsspec.config
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+import rigging.filesystem.cluster_config as cluster_config
 import vortex
 from pyarrow import fs as pa_fs
 from zephyr.readers import load_jsonl
@@ -320,7 +323,7 @@ def test_s3_filesystem_kwargs_from_fsspec_conf(monkeypatch):
             "config_kwargs": {"s3": {"addressing_style": "virtual"}},
         },
     )
-    kwargs = _s3_filesystem_kwargs()
+    kwargs = _s3_filesystem_kwargs("s3://bucket/out.parquet")
     assert kwargs["endpoint_override"] == "https://object.example.coreweave.com"
     assert kwargs["region"] == "auto"
     assert kwargs["force_virtual_addressing"] is True
@@ -330,8 +333,80 @@ def test_s3_filesystem_kwargs_from_fsspec_conf(monkeypatch):
     monkeypatch.setitem(fsspec.config.conf, "s3", {})
     monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
     monkeypatch.delenv("AWS_REGION", raising=False)
-    assert "endpoint_override" not in _s3_filesystem_kwargs()
-    assert "force_virtual_addressing" not in _s3_filesystem_kwargs()
+    assert "endpoint_override" not in _s3_filesystem_kwargs("s3://bucket/out.parquet")
+    assert "force_virtual_addressing" not in _s3_filesystem_kwargs("s3://bucket/out.parquet")
+
+
+_CW_CLUSTER_YAML = """
+data:
+  scheme: s3
+  region_buckets:
+    us-east-02a: { bucket: marin-cw, store: coreweave, signing_region: US-EAST-02A }
+  stores:
+    coreweave:
+      endpoint: https://cwobject.example
+      endpoint_env: CW_S3_ENDPOINT
+      key_id_env: CW_KEY_ID
+      key_secret_env: CW_KEY_SECRET
+"""
+
+
+def test_native_s3_filesystem_signs_with_credential_process_profile(tmp_path, monkeypatch):
+    """Iris task pods get CoreWeave keys only as a ``credential_process`` profile in
+    ``AWS_SHARED_CREDENTIALS_FILE``. The AWS C++ SDK under pyarrow does not read that
+    profile, so parquet writes went out unsigned and CoreWeave refused them with 403.
+    """
+    auth_headers: list[str] = []
+
+    class _StubS3Handler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self) -> None:
+            auth_headers.append(self.headers.get("Authorization", ""))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.send_header("Last-Modified", "Wed, 09 Dec 2026 00:00:00 GMT")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _StubS3Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    cluster_dir = tmp_path / "clusters"
+    cluster_dir.mkdir()
+    (cluster_dir / "test.yaml").write_text(_CW_CLUSTER_YAML)
+    monkeypatch.setattr(cluster_config, "MARIN_CLUSTER_CONFIG_DIRS", (str(cluster_dir),))
+    cluster_config.reset_data_config_cache()
+
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    payload = secrets_dir / ".aws-credential-process.json"
+    payload.write_text(json.dumps({"Version": 1, "AccessKeyId": "AKIA_PROFILE", "SecretAccessKey": "profile-secret"}))
+    credentials = secrets_dir / ".aws-credentials"
+    credentials.write_text(f"[default]\ncredential_process = cat {payload}\n")
+    empty_config = tmp_path / "aws-config"
+    empty_config.write_text("")
+    for name in ("CW_KEY_ID", "CW_KEY_SECRET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(empty_config))
+    monkeypatch.setenv("AWS_PROFILE", "default")
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    monkeypatch.setitem(
+        fsspec.config.conf,
+        "s3",
+        {"endpoint_url": f"http://127.0.0.1:{server.server_address[1]}", "client_kwargs": {"region_name": "auto"}},
+    )
+
+    try:
+        fs, path = _pyarrow_filesystem("s3://marin-cw/data/shard.parquet")
+        fs.get_file_info(path)
+    finally:
+        server.shutdown()
+        cluster_config.reset_data_config_cache()
+
+    assert "Credential=AKIA_PROFILE/" in auth_headers[-1]
 
 
 def test_infer_arrow_schema_basic():

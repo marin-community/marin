@@ -314,6 +314,21 @@ def s3_credentials(store: StoreType) -> tuple[str, str] | None:
     return resolved[0] if resolved is not None else None
 
 
+def s3_url_credentials(url: str) -> tuple[str, str] | None:
+    """Resolve the key/secret pair of the declared R2 or CoreWeave store that serves *url*.
+
+    For native clients that cannot read the files Iris delivers credentials in.
+    Undeclared buckets, non-S3 URLs, and stores without available credentials
+    return ``None``, leaving the client's own credential chain in charge.
+    """
+    if not url.startswith("s3://"):
+        return None
+    spec = data_buckets().get(urlparse(url).netloc)
+    if spec is None or spec.store not in (StoreType.R2, StoreType.COREWEAVE):
+        return None
+    return s3_credentials(spec.store)
+
+
 def polars_s3_storage_options(url: str) -> dict[str, str]:
     """Return the declared store's credentials as Polars scan storage options.
 
@@ -323,12 +338,7 @@ def polars_s3_storage_options(url: str) -> dict[str, str]:
     Undeclared buckets, non-S3 URLs, and stores without available credentials
     yield ``{}``, leaving the ambient chain in charge.
     """
-    if not url.startswith("s3://"):
-        return {}
-    spec = data_buckets().get(urlparse(url).netloc)
-    if spec is None or spec.store not in (StoreType.R2, StoreType.COREWEAVE):
-        return {}
-    credentials = s3_credentials(spec.store)
+    credentials = s3_url_credentials(url)
     if credentials is None:
         return {}
     key, secret = credentials
