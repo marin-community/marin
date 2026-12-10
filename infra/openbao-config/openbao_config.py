@@ -163,6 +163,7 @@ STATIC_POLICY_NAMES: tuple[str, ...] = (
     "marina-public-applets",
     "cert-manager-dns01",
     "cert-manager-pg-grafana",
+    "cert-manager-pg-loom",
     "cert-manager-pg-marina",
     "cert-manager-pg-postgres",
     "ci-main",
@@ -181,6 +182,7 @@ STATIC_PRIMARY_K8S_ROLES: tuple[K8sAuthRoleSpec, ...] = (
     K8sAuthRoleSpec("marina-public-applets", "marina", "marina-public-applets", "marina-public-applets"),
     K8sAuthRoleSpec("cert-manager-dns01", "cert-manager", "cert-manager-dns01", "cert-manager-dns01"),
     K8sAuthRoleSpec("cert-manager-pg-grafana", "grafana", "cert-manager-pg-client", "cert-manager-pg-grafana"),
+    K8sAuthRoleSpec("cert-manager-pg-loom", "loom", "cert-manager-pg-client", "cert-manager-pg-loom"),
     K8sAuthRoleSpec("cert-manager-pg-marina", "marina", "cert-manager-pg-client", "cert-manager-pg-marina"),
     K8sAuthRoleSpec("cert-manager-pg-postgres", "postgres", "cert-manager-pg-client", "cert-manager-pg-postgres"),
 )
@@ -227,6 +229,7 @@ SERVER_PKI_ROLES: tuple[ServerPkiRoleSpec, ...] = (
 PG_CLIENT_PKI_ROLES: tuple[PgClientPkiRoleSpec, ...] = (
     PgClientPkiRoleSpec("grafana", ("grafana",)),
     PgClientPkiRoleSpec("marina", ("marina", "marina_public_ro")),
+    PgClientPkiRoleSpec("codehealth", ("codehealth",)),
     PgClientPkiRoleSpec("postgres-replication", ("streaming_replica",)),
 )
 

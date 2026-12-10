@@ -66,10 +66,12 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
 4. **Certificate Issuers (`cert_issuers.py`)**
    - `letsencrypt-dns01-prod` and `letsencrypt-dns01-staging` `ClusterIssuer`s using Cloudflare
      DNS-01 (backed by VSO sync of `secret/cert-manager/cloudflare-dns`).
-   - Namespace-scoped OpenBao PKI `Issuer`s backed by two independent OpenBao CAs (internal
-     server TLS vs PostgreSQL mTLS client certs, bootstrapped in `openbao/bootstrap.sh`), with
-     short-lived certificates replacing CRL revocation and the public internal root CA synced
-     from `secret/shared/internal-ca`.
+   - Namespace-scoped OpenBao PKI `Issuer`s (`grafana/openbao-postgres-client` for `CN=grafana`
+     and `loom/openbao-postgres-client` for `CN=codehealth`, each with a dedicated
+     `cert-manager-pg-client` ServiceAccount and single-SA TokenRequest RBAC) backed by two
+     independent OpenBao CAs (internal server TLS vs PostgreSQL mTLS client certs, bootstrapped
+     in `openbao/bootstrap.sh`), with short-lived certificates replacing CRL revocation and the
+     public internal root CA synced via workload VSO policies from `secret/shared/internal-ca`.
 5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
    - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
      explicit allowlist) and Service Token policy (`iris-grafana`, `iris-loom`, `iris-ci`,

@@ -14,6 +14,11 @@ from cert_issuers import (  # pyrefly: ignore[missing-import]
     CERT_MANAGER_DNS01_SA,
     CLOUDFLARE_DNS01_SECRET_NAME,
     GRAFANA_PKI_SERVICE_ACCOUNT,
+    GRAFANA_PKI_SIGN_PATH,
+    GRAFANA_PKI_VAULT_ROLE,
+    LOOM_PKI_SERVICE_ACCOUNT,
+    LOOM_PKI_SIGN_PATH,
+    LOOM_PKI_VAULT_ROLE,
     OPENBAO_POSTGRES_CLIENT_ISSUER,
     CertIssuersStack,
     CertIssuersStackArgs,
@@ -793,14 +798,16 @@ def test_cloudflare_access_rejects_empty_openbao_operators() -> None:
         )
 
 
-def _recorded_resources_by_kind_and_name(mocks: _RecordingMocks) -> dict[tuple[str, str], dict[str, Any]]:
-    by_kind_and_name: dict[tuple[str, str], dict[str, Any]] = {}
+def _recorded_resources_by_kind_namespace_and_name(
+    mocks: _RecordingMocks,
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
     for resource in mocks.resources:
         metadata = resource.inputs.get("metadata") or {}
         kind = resource.inputs.get("kind") or resource.typ.rsplit(":", 1)[-1]
         if metadata.get("name"):
-            by_kind_and_name[(kind, metadata["name"])] = resource.inputs
-    return by_kind_and_name
+            by_key[(kind, metadata.get("namespace", ""), metadata["name"])] = resource.inputs
+    return by_key
 
 
 @pulumi.runtime.test
@@ -816,52 +823,71 @@ def test_cert_issuers_stack_enforces_namespace_scoped_pki_and_token_isolation() 
     )
 
     def _assert_security_boundaries(_ids: list[str]) -> None:
-        by_kind_and_name = _recorded_resources_by_kind_and_name(mocks)
+        by_key = _recorded_resources_by_kind_namespace_and_name(mocks)
 
         # No cluster-wide OpenBao PKI ClusterIssuers may exist; only ACME DNS-01 uses ClusterIssuer.
-        for (kind, _name), doc in by_kind_and_name.items():
+        for (kind, _namespace, _name), doc in by_key.items():
             if kind == "ClusterIssuer":
                 assert "vault" not in doc["spec"]
 
-        # Dedicated SAs never automount default tokens, and TokenRequest RBAC is restricted
-        # to grafana's cert-manager-pg-client SA (never wildcard resourceNames).
-        for sa_name in (CERT_MANAGER_DNS01_SA, GRAFANA_PKI_SERVICE_ACCOUNT):
-            assert by_kind_and_name[("ServiceAccount", sa_name)]["automountServiceAccountToken"] is False
-
-        token_role = by_kind_and_name[("Role", "cert-manager-pki-token-request")]
-        assert token_role["metadata"]["namespace"] == GRAFANA_NAMESPACE
-        assert token_role["rules"] == [
-            {
-                "apiGroups": [""],
-                "resources": ["serviceaccounts/token"],
-                "resourceNames": [GRAFANA_PKI_SERVICE_ACCOUNT],
-                "verbs": ["create"],
-            }
-        ]
-        token_role_binding = by_kind_and_name[("RoleBinding", "cert-manager-pki-token-request")]
-        assert token_role_binding["subjects"] == [
-            {
-                "kind": "ServiceAccount",
-                "name": CERT_MANAGER_CONTROLLER_SA,
-                "namespace": CERT_MANAGER_NAMESPACE,
-            }
-        ]
-
-        vss = by_kind_and_name[("VaultStaticSecret", CLOUDFLARE_DNS01_SECRET_NAME)]
+        # DNS-01 SA never automounts default tokens and VSO never accesses secret/marin/*.
+        assert (
+            by_key[("ServiceAccount", CERT_MANAGER_NAMESPACE, CERT_MANAGER_DNS01_SA)]["automountServiceAccountToken"]
+            is False
+        )
+        vss = by_key[("VaultStaticSecret", CERT_MANAGER_NAMESPACE, CLOUDFLARE_DNS01_SECRET_NAME)]
         assert not vss["spec"]["path"].startswith("marin/")
 
-        # Grafana's Issuer is namespace-scoped, uses TokenRequest auth (no secretRef),
-        # and targets the independent Postgres client CA rather than the server CA.
-        issuer = by_kind_and_name[("Issuer", OPENBAO_POSTGRES_CLIENT_ISSUER)]
-        assert issuer["metadata"]["namespace"] == GRAFANA_NAMESPACE
-        vault = issuer["spec"]["vault"]
-        assert vault["path"] == "pki_pg_client/sign/grafana"
-        k8s_auth = vault["auth"]["kubernetes"]
-        assert "secretRef" not in k8s_auth
-        assert k8s_auth["serviceAccountRef"]["name"] == GRAFANA_PKI_SERVICE_ACCOUNT
+        # Grafana and Loom each get an isolated namespace-scoped Issuer, dedicated non-automounted
+        # SA, and single-SA TokenRequest RBAC targeting only their own Postgres client PKI role.
+        expected_issuers = (
+            (GRAFANA_NAMESPACE, GRAFANA_PKI_SERVICE_ACCOUNT, GRAFANA_PKI_VAULT_ROLE, GRAFANA_PKI_SIGN_PATH),
+            (LOOM_NAMESPACE, LOOM_PKI_SERVICE_ACCOUNT, LOOM_PKI_VAULT_ROLE, LOOM_PKI_SIGN_PATH),
+        )
+        for namespace, service_account, vault_role, pki_sign_path in expected_issuers:
+            assert by_key[("ServiceAccount", namespace, service_account)]["automountServiceAccountToken"] is False
+
+            token_role = by_key[("Role", namespace, "cert-manager-pki-token-request")]
+            assert token_role["metadata"]["namespace"] == namespace
+            assert token_role["rules"] == [
+                {
+                    "apiGroups": [""],
+                    "resources": ["serviceaccounts/token"],
+                    "resourceNames": [service_account],
+                    "verbs": ["create"],
+                }
+            ]
+            token_role_binding = by_key[("RoleBinding", namespace, "cert-manager-pki-token-request")]
+            assert token_role_binding["metadata"]["namespace"] == namespace
+            assert token_role_binding["subjects"] == [
+                {
+                    "kind": "ServiceAccount",
+                    "name": CERT_MANAGER_CONTROLLER_SA,
+                    "namespace": CERT_MANAGER_NAMESPACE,
+                }
+            ]
+
+            issuer = by_key[("Issuer", namespace, OPENBAO_POSTGRES_CLIENT_ISSUER)]
+            assert issuer["metadata"]["namespace"] == namespace
+            vault = issuer["spec"]["vault"]
+            assert vault["path"] == pki_sign_path
+            k8s_auth = vault["auth"]["kubernetes"]
+            assert "secretRef" not in k8s_auth
+            assert k8s_auth["role"] == vault_role
+            assert k8s_auth["serviceAccountRef"] == {"name": service_account, "audiences": ["vault"]}
+
+        # Explicitly pin Loom's issuer to Codehealth only (never grafana/marina/postgres).
+        loom_vault = by_key[("Issuer", LOOM_NAMESPACE, OPENBAO_POSTGRES_CLIENT_ISSUER)]["spec"]["vault"]
+        assert loom_vault["path"] == "pki_pg_client/sign/codehealth"
+        assert loom_vault["auth"]["kubernetes"]["role"] == "cert-manager-pg-loom"
+        assert stack.namespaced_issuer_names == (
+            f"{GRAFANA_NAMESPACE}/{OPENBAO_POSTGRES_CLIENT_ISSUER}",
+            f"{LOOM_NAMESPACE}/{OPENBAO_POSTGRES_CLIENT_ISSUER}",
+        )
 
     return pulumi.Output.all(
         stack.cloudflare_dns01_secret.id,
         stack.letsencrypt_dns01_prod.id,
         stack.grafana_postgres_issuer.issuer.id,
+        stack.loom_postgres_issuer.issuer.id,
     ).apply(_assert_security_boundaries)

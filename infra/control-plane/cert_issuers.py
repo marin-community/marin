@@ -9,8 +9,9 @@ Public TLS uses cluster-wide ACME DNS-01 `ClusterIssuer`s (`letsencrypt-dns01-pr
 Internal TLS and PostgreSQL mTLS avoid cluster-wide OpenBao PKI `ClusterIssuer`s.
 `NamespacedOpenBaoIssuer` builds a namespace-scoped `Issuer`, ServiceAccount, and
 single-SA TokenRequest Role bound to a matching OpenBao Kubernetes auth role and PKI
-role; `CertIssuersStack` provisions that issuer for `grafana`, while `postgres` and
-`marina` provision their own namespace-scoped issuers alongside their workloads.
+role; `CertIssuersStack` provisions those issuers for `grafana` and `loom`, while
+`postgres` and `marina` provision their own namespace-scoped issuers alongside their
+workloads.
 """
 
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from openbao import OPENBAO_ACTIVE_SERVICE_URL  # pyrefly: ignore[missing-import
 from substrate import (  # pyrefly: ignore[missing-import]
     CERT_MANAGER_NAMESPACE,
     GRAFANA_NAMESPACE,
+    LOOM_NAMESPACE,
     OPENBAO_NAMESPACE,
     PLANE_LABEL_KEY,
     PLANE_LABEL_VALUE,
@@ -46,9 +48,15 @@ LETSENCRYPT_DNS01_STAGING_ISSUER = "letsencrypt-dns01-staging"
 
 OPENBAO_POSTGRES_CLIENT_ISSUER = "openbao-postgres-client"
 
-GRAFANA_PKI_SERVICE_ACCOUNT = "cert-manager-pg-client"
+CERT_MANAGER_PG_CLIENT_SA = "cert-manager-pg-client"
+
+GRAFANA_PKI_SERVICE_ACCOUNT = CERT_MANAGER_PG_CLIENT_SA
 GRAFANA_PKI_VAULT_ROLE = "cert-manager-pg-grafana"
 GRAFANA_PKI_SIGN_PATH = "pki_pg_client/sign/grafana"
+
+LOOM_PKI_SERVICE_ACCOUNT = CERT_MANAGER_PG_CLIENT_SA
+LOOM_PKI_VAULT_ROLE = "cert-manager-pg-loom"
+LOOM_PKI_SIGN_PATH = "pki_pg_client/sign/codehealth"
 
 OPENBAO_K8S_AUTH_MOUNT_PATH = "/v1/auth/kubernetes"
 OPENBAO_VAULT_AUDIENCE = "vault"
@@ -56,12 +64,13 @@ OPENBAO_VAULT_AUDIENCE = "vault"
 
 @dataclass(frozen=True)
 class CertIssuersStackArgs:
-    """Arguments for deploying ACME DNS-01 ClusterIssuers and Grafana's OpenBao PKI Issuer."""
+    """Arguments for deploying ACME DNS-01 ClusterIssuers and Grafana/Loom OpenBao PKI Issuers."""
 
     acme_email: str = ACME_DEFAULT_EMAIL
     openbao_server: str = OPENBAO_ACTIVE_SERVICE_URL
     vso_dependency: pulumi.Resource | None = None
     grafana_namespace_dependency: pulumi.Resource | None = None
+    loom_namespace_dependency: pulumi.Resource | None = None
 
     def __post_init__(self) -> None:
         if not self.acme_email or "@" not in self.acme_email:
@@ -306,7 +315,7 @@ class NamespacedOpenBaoIssuer(pulumi.ComponentResource):
 
 
 class CertIssuersStack(pulumi.ComponentResource):
-    """Cloudflare DNS-01 ACME ClusterIssuers and Grafana's namespace-scoped OpenBao PKI Issuer."""
+    """Cloudflare DNS-01 ACME ClusterIssuers and namespace-scoped OpenBao PKI Issuers for Grafana and Loom."""
 
     def __init__(
         self,
@@ -334,12 +343,29 @@ class CertIssuersStack(pulumi.ComponentResource):
             namespace_dependency=args.grafana_namespace_dependency,
             opts=pulumi.ResourceOptions(parent=self),
         )
+        self.loom_postgres_issuer = NamespacedOpenBaoIssuer(
+            "loom-postgres-client",
+            NamespacedOpenBaoIssuerSpec(
+                issuer_name=OPENBAO_POSTGRES_CLIENT_ISSUER,
+                namespace=LOOM_NAMESPACE,
+                service_account=LOOM_PKI_SERVICE_ACCOUNT,
+                vault_role=LOOM_PKI_VAULT_ROLE,
+                pki_sign_path=LOOM_PKI_SIGN_PATH,
+            ),
+            openbao_server=args.openbao_server,
+            k8s_provider=k8s_provider,
+            namespace_dependency=args.loom_namespace_dependency,
+            opts=pulumi.ResourceOptions(parent=self),
+        )
 
         self.cluster_issuer_names: tuple[str, ...] = (
             LETSENCRYPT_DNS01_PROD_ISSUER,
             LETSENCRYPT_DNS01_STAGING_ISSUER,
         )
-        self.namespaced_issuer_names: tuple[str, ...] = (f"{GRAFANA_NAMESPACE}/{OPENBAO_POSTGRES_CLIENT_ISSUER}",)
+        self.namespaced_issuer_names: tuple[str, ...] = (
+            f"{GRAFANA_NAMESPACE}/{OPENBAO_POSTGRES_CLIENT_ISSUER}",
+            f"{LOOM_NAMESPACE}/{OPENBAO_POSTGRES_CLIENT_ISSUER}",
+        )
         self.register_outputs(
             {
                 "certClusterIssuers": list(self.cluster_issuer_names),
