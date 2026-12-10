@@ -61,11 +61,10 @@ export function shortSha(sha: string | null | undefined): string {
   return sha.length > 10 ? sha.slice(0, 10) : sha
 }
 
-// A browsable Cloud Console URL for a gs:// object path, or null for anything else (local dev paths,
-// or s3:// CoreWeave paths whose console is not public). Used to linkify results/weight locations.
-export function objectStoreUrl(path: string | null | undefined): string | null {
-  if (!path || !path.startsWith('gs://')) return null
-  return `https://console.cloud.google.com/storage/browser/${path.slice('gs://'.length)}`
+// Object-store console links are disabled on CoreWeave because s3:// buckets have no public
+// web console URL (legacy gs:// Cloud Console links were retired with GCP).
+export function objectStoreUrl(_path: string | null | undefined): string | null {
+  return null
 }
 
 // The GitHub commit page for a marin git SHA, or null when absent.

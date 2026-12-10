@@ -36,6 +36,7 @@ from marina.database_setup import (
     APPLET_ROLE_PREFIX,
     MARINA_SCHEMA,
     PROVISION_APPLET_FUNCTION,
+    public_applet_reader_grant_sql,
 )
 from marina.db import DatabaseSpec, QueryEngineCache, engine_for, engine_for_role, grant_read_on_connection, schema_name
 from marina.host_bindings import migrate_host_bindings, normalize_hostname
@@ -445,9 +446,9 @@ def _manifest_from_json(value: dict[str, object]) -> AppletManifest:
 class AppletStore:
     """Postgres-backed registry and inline blob store for dynamic applets."""
 
-    def __init__(self, database: DatabaseSpec):
+    def __init__(self, database: DatabaseSpec, *, read_only: bool = False):
         self.database = database
-        self.engine = engine_for(database, MARINA_SCHEMA)
+        self.engine = engine_for(database, MARINA_SCHEMA, create_schema=not read_only)
         self._query_engines = QueryEngineCache(database)
 
     def close(self) -> None:
@@ -514,6 +515,7 @@ class AppletStore:
             for statement in statements:
                 connection.execute(text(statement))
             migrate_host_bindings(connection)
+            connection.execute(text(public_applet_reader_grant_sql()))
 
     def host_applet(self, hostname: str) -> uuid.UUID | None:
         """Resolve a hostname; disabled hosts raise to keep their origins isolated."""

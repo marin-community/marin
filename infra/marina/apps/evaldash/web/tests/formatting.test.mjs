@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { formatDelta, formatInterval, formatScore, formatValue } from '../src/utils/formatting.ts'
+import { formatDelta, formatInterval, formatScore, formatValue, objectStoreUrl } from '../src/utils/formatting.ts'
 
 test('scores and intervals use metric kind even when measurements have the same values', () => {
   const aggregate = { value: 0.85, low: 0.75, high: 0.95 }
@@ -70,4 +70,11 @@ test('the Value display keeps sign, integers, and ordinary magnitudes readable',
   assert.equal(formatValue(Number.NaN), '—')
   assert.equal(formatValue(Infinity), 'Infinity')
   assert.equal(formatValue(-Infinity), '-Infinity')
+})
+
+test('objectStoreUrl disables legacy Cloud Console links on CoreWeave', () => {
+  assert.equal(objectStoreUrl('s3://marin-us-east-02a/marin/evals/run-1'), null)
+  assert.equal(objectStoreUrl('gs://marin-eval-metadata/evals/run-1'), null)
+  assert.equal(objectStoreUrl(null), null)
+  assert.equal(objectStoreUrl(undefined), null)
 })

@@ -1,7 +1,7 @@
 # Mochi rollouts
 
 Open the [Mochi rollout applet](https://applets.marina.oa.dev/a/4e4b5c39-f669-4d7c-bc16-89eefd8c1df4/).
-Choose a retained run or paste an `s3://` or `gs://` rollout path.
+Choose a retained run or paste an `s3://` rollout path.
 The app lists the training ZIPs across steps and caches the listing in your
 browser tab. Filter by step or archive ID, then select a rollout to open its
 conversation beside the list. If a ZIP contains several records, use the
@@ -27,7 +27,7 @@ asset hashes during the build, and calls `marina release` with the observed base
 revision. Publishing requires the chart bundle.
 
 ```bash
-uv run python infra/marina/apps/mochi_rollouts/web/release_with_charts.py
+uv run infra/marina/apps/mochi_rollouts/web/release_with_charts.py
 ```
 
 Add `--release-branch BRANCH` for a pushed integration branch or

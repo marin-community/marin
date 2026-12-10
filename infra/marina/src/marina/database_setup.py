@@ -9,6 +9,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 APPLET_READER_ROLE = "marina_reader"
+PUBLIC_APPLET_READER_ROLE = "marina_public_ro"
+PUBLIC_APPLET_READ_TABLES = ("applets", "applet_versions", "blobs", "applet_files", "applet_hosts")
 APPLET_ROLE_PREFIX = "applet_"
 MARINA_SCHEMA = "marina"
 DEFAULT_SERVICE_ROLE = "marina"
@@ -21,6 +23,26 @@ def _quoted_role(role: str) -> str:
     if not POSTGRES_ROLE_PATTERN.fullmatch(role):
         raise ValueError(f"invalid Postgres role {role!r}")
     return '"' + role.replace('"', '""') + '"'
+
+
+def public_applet_reader_grant_sql(role: str = PUBLIC_APPLET_READER_ROLE) -> str:
+    """Grant read-only registry access to ``role`` when that role exists in Postgres.
+
+    The public applet reader deployment connects to a read-only replica as
+    ``marina_public_ro`` and only reads the applet metadata, blobs, files, and host
+    bindings tables; guarding on ``pg_roles`` keeps local disposable databases working
+    without requiring pre-created cluster roles.
+    """
+    quoted_role = _quoted_role(role)
+    tables = ", ".join(f'"{MARINA_SCHEMA}"."{table}"' for table in PUBLIC_APPLET_READ_TABLES)
+    return f"""DO $$
+    BEGIN
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN
+            GRANT USAGE ON SCHEMA "{MARINA_SCHEMA}" TO {quoted_role};
+            GRANT SELECT ON {tables} TO {quoted_role};
+        END IF;
+    END
+    $$"""
 
 
 def applet_provisioning_statements(service_role: str = DEFAULT_SERVICE_ROLE) -> tuple[str, ...]:
@@ -69,7 +91,7 @@ def ensure_applet_provisioning(engine: Engine) -> None:
     """Install provisioning as a local admin, or verify an operator already installed it."""
     with engine.begin() as connection:
         service_role, can_create_role = connection.execute(
-            text("SELECT current_user, rolcreaterole OR rolsuper FROM pg_roles " "WHERE rolname = current_user")
+            text("SELECT current_user, rolcreaterole OR rolsuper FROM pg_roles WHERE rolname = current_user")
         ).one()
         installed = connection.execute(
             text(f"SELECT to_regprocedure('{PROVISION_APPLET_FUNCTION}(uuid)') IS NOT NULL")
