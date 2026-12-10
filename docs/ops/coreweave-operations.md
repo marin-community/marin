@@ -13,18 +13,19 @@ Operators need:
    - `marin-rn02a_RNO2A` (`cw-rno2a` spoke)
    - `marin-us-east-08a_US-EAST-08A` (`cw-us-east-08a` spoke)
    - `marin_US-WEST-04A` (`cw-us-west-04a` CI spoke, namespace `iris-ci`)
-2. **Cloudflare Access CLI** (`brew install cloudflared`) and an `@openathena.ai` account listed in `openbaoOperatorEmails` in `infra/control-plane/Pulumi.cw-us-east-02a.yaml` (plus the live Cloudflare Access policy for `openbao.oa.dev`).
+2. **Cloudflare Access CLI** (`brew install cloudflared`) for `iris.oa.dev` / `grafana.oa.dev`, and an `@openathena.ai` account listed in `operatorEmails` in `infra/openbao-config/Pulumi.cw-us-east-02a.yaml` for OpenBao operator administration.
 3. **OpenBao CLI** (`brew install openbao`) and **Pulumi CLI** (`brew install pulumi`).
 
-Authenticate to Iris and OpenBao:
+Authenticate to Iris and OpenBao (OpenBao UI and admin APIs are blocked on `https://openbao.oa.dev`; operators connect over a `kubectl port-forward` to `svc/openbao-active`):
 
 ```bash
 cloudflared access login https://iris.oa.dev
-cloudflared access login https://openbao.oa.dev
 
-# Browser OIDC login to OpenBao (grants the `operator-admin` policy)
-export BAO_ADDR=https://openbao.oa.dev
-bao login -method=oidc
+# Port-forward OpenBao locally for admin CLI / UI / Pulumi openbao-config
+kubectl --context marin-gpu_US-EAST-02A -n openbao port-forward svc/openbao-active 8200:8200 &
+export BAO_ADDR="http://127.0.0.1:8200"
+export VAULT_ADDR="${BAO_ADDR}"
+bao login -method=oidc -role=operator
 ```
 
 ## 2. Running Pulumi Against CoreWeave S3
@@ -184,7 +185,7 @@ kubectl --context marin-gpu_US-EAST-02A -n openbao create job \
 
 ## 6. Managing Operators and Service Tokens
 
-- **Add/remove OpenBao operators:** update `marin-control-plane:openbaoOperatorEmails` in `infra/control-plane/Pulumi.cw-us-east-02a.yaml` and run `pulumi -C infra/control-plane up --stack cw-us-east-02a` (or update the `openbao.oa.dev` Access policy in Cloudflare Zero Trust Dashboard to match).
+- **Add/remove OpenBao operators:** update `marin-openbao-config:operatorEmails` in `infra/openbao-config/Pulumi.cw-us-east-02a.yaml` and run `pulumi -C infra/openbao-config up --stack cw-us-east-02a` over a local port-forward to `svc/openbao-active`.
 - **Add/rotate Iris service tokens:** create the service token in Cloudflare Zero Trust, map its `<client-id>.access` to `{ user_id: <friendly-name>, role: user|dashboard }` in `lib/iris/config/marin.yaml`, add `<friendly-name>` to `auth.allowed_submitters` in `lib/iris/config/cw-*.yaml` (if it submits jobs), and roll the ConfigMaps as in Section 3.
 
 ## 7. Pulumi State Adoption & Remaining Cutover Items
@@ -251,4 +252,4 @@ Once `pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff` is cl
 2. **Tighten the `marin-iac-state` bucket policy:** apply the explicit-deny policy from `infra/pulumi/src/iac/buckets/coreweave.py` via `infra/buckets` (or CoreWeave Console if needed ahead of `infra/buckets` reconciliation) so Belay and all workload OIDC roles (`cw-task-user`, `cw-task-belay`, `cw-iris-hub`, `cw-iris-spoke`, `cw-finelog-hub`, `cw-finelog-spoke`, `cw-openbao-backup`) are explicitly denied `s3:*` on `marin-iac-state` and `marin-iac-state/*`, overriding CoreWeave's org-wide `admin-use-bucket-go-fast` policy. Once active, operators running Pulumi should mint S3 credentials with `cw-human` (`eval "$(uv run python -m rigging.cw_oidc --role cw-human --format env)"`) or direct operator credentials rather than `iris auth cw-s3-creds` (which mints `cw-task-user`).
 3. **Cut over `grafana.oa.dev` DNS and Cloudflare Access:** point the `grafana.oa.dev` CNAME at the `cw-us-east-02a` Traefik LoadBalancer (`control-plane.208261-marin-gpu.coreweave.app`) and verify Cloudflare Access gates the CoreWeave Grafana deployment (`infra/grafana/k8s/cw-us-east-02a.yaml`).
 4. **Migrate control-plane pods off the temporary static S3 key onto OpenBao OIDC WIF:** move `iris-hub`, `finelog-hub`, and `openbao-raft-snapshot` onto short-lived S3 credentials minted through OpenBao Identity OIDC (`cw-iris-hub`, `cw-finelog-hub`, `cw-openbao-backup`), confirm snapshots and state writes succeed, and revoke the temporary static S3 key in CoreWeave Console.
-5. **Revoke the OpenBao root token:** once every operator in `openbaoOperatorEmails` verifies `bao login -method=oidc` grants `operator-admin`, revoke the initial bootstrap root token (`bao token revoke -self`).
+5. **Revoke the OpenBao root token:** once every operator in `marin-openbao-config:operatorEmails` verifies `bao login -method=oidc -role=operator` grants `operator-admin` over port-forward, revoke the initial bootstrap root token (`bao token revoke -self`).
