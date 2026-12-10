@@ -404,7 +404,8 @@ Engine rates preserve counter growth across resets and keep distinct producers s
 The RL board defaults to one hour. Recent-run links clamp to each run's last hour,
 and header links open the board at its own default. Large-run engine queries can
 exceed Finelog's 30-second deadline at wider ranges; narrow the range if they time out.
-The bridge uses the same 30-second query deadline.
+The bridge keeps its shared 20-second query deadline: the one-hour default loads in
+about 11–13s on the largest run measured.
 
 RL panels have a 360-point budget. Overview, GPU and execution requests pass
 Grafana's interval. Execution panels use a 30-second minimum; run-wide charts use one minute.
