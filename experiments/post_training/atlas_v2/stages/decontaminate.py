@@ -106,10 +106,10 @@ class BenchmarkCorpusPin:
 
     name: str
     benchmarks: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    ngram_size: int = 8
-    overlap_threshold: float = 0.0
-    stride: int = 1
-    min_matched_features: int = 1
+    ngram_size: int = CANONICAL_NGRAM_LENGTH
+    overlap_threshold: float = CANONICAL_OVERLAP_THRESHOLD
+    stride: int = CANONICAL_STRIDE
+    min_matched_features: int = CANONICAL_MIN_MATCHED_FEATURES
     artifact_paths: dict[str, str] = field(default_factory=dict)
     manifest_refs: tuple[str, ...] = ()
     manifest_sha256: str | None = None

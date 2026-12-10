@@ -345,3 +345,26 @@ def test_canonical_eval_corpus_loading_scanning_and_receipt_provenance(
         "lmh:gsm8k": 1,
         "micro210-math500": 1,
     }
+
+
+def test_default_benchmark_corpus_pin_uses_canonical_threshold_against_stock_phrases() -> None:
+    """Default BenchmarkCorpusPin parameters avoid single-phrase false positives while catching copied problems."""
+    eval_problem = (
+        "Let ABC be a triangle with side lengths 13, 14, and 15. Compute the area of its inscribed circle "
+        "expressed as m/n where m and n are relatively prime positive integers."
+    )
+    distinct_problem_same_boilerplate = (
+        "A bag contains seven red marbles and five blue marbles drawn without replacement. Find the probability "
+        "that both drawn marbles are red, written as m/n where m and n are relatively prime positive integers."
+    )
+    corpus = BenchmarkCorpusPin(name="math-eval-pin", benchmarks={"math500": (eval_problem,)})
+
+    hits = scan_lexical_contamination(
+        [
+            TaskSpec(task_id="clean_boilerplate", prompt=distinct_problem_same_boilerplate, grader_type="python"),
+            TaskSpec(task_id="copied_eval", prompt=eval_problem, grader_type="python"),
+        ],
+        corpus,
+    )
+    assert hits.contaminated_task_ids == {"copied_eval"}
+    assert hits.per_benchmark_counts == {"math500": 1}
