@@ -619,6 +619,36 @@ def test_curated_group_submission_declares_resources_and_source_egress(
     assert {rule.domain for rule in request.egress_allow} == expected_hosts
 
 
+@pytest.mark.parametrize(
+    ("marin_prefix", "expected"),
+    [
+        (None, None),
+        ("s3://marin-rno2a/tmp/ttl=30d/eval-corpora/marin", "s3://marin-rno2a/tmp/ttl=30d/eval-corpora/marin"),
+    ],
+    ids=["cluster-default", "explicit"],
+)
+def test_the_orchestrator_takes_only_an_explicit_marin_prefix(tmp_path, monkeypatch, marin_prefix, expected):
+    requests = []
+
+    def submit(request, **_kwargs):
+        requests.append(request)
+        return controller_pb2.Controller.LaunchJobResponse(job_id=request.name)
+
+    monkeypatch.setattr(
+        remote_client,
+        "ControllerServiceClientSync",
+        lambda **_kwargs: SimpleNamespace(launch_job=submit, close=lambda: None),
+    )
+    # A launching shell's MARIN_PREFIX belongs to that machine, never to the remote orchestrator.
+    monkeypatch.setenv("MARIN_PREFIX", "gs://launching-shell-prefix")
+    batch = prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), marin_prefix=marin_prefix))
+    with IrisClient.remote("http://controller.invalid") as client:
+        launch_module.launch_group(batch, client)
+
+    (request,) = requests
+    assert dict(request.environment.env_vars).get("MARIN_PREFIX") == expected
+
+
 _ISSUE_7 = "https://github.com/marin-community/marin/issues/7"
 
 

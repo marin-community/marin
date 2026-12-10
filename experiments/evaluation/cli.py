@@ -154,6 +154,7 @@ def _print_plan(spec: LaunchSpec, batch: EvaluationBatch) -> None:
             f"tasks={tasks}  "
             f"{agent_context}"
             f"records={batch.records_prefix}  "
+            f"marin_prefix={batch.marin_prefix or 'cluster default'}  "
             f"results={evaluation.identity.output_dir}"
         )
 
@@ -279,6 +280,11 @@ def cli() -> None:
     help="Object-store prefix for run records; defaults to GCS, or CW S3 for CoreWeave-routed runs.",
 )
 @click.option(
+    "--marin-prefix",
+    default=None,
+    help="Object-store prefix for corpus builds in the orchestrator job; defaults to the target cluster's MARIN_PREFIX.",
+)
+@click.option(
     "--federated_cluster",
     default=None,
     help="Override the federated cluster for GPU serving; defaults to the fleet profile.",
@@ -321,6 +327,7 @@ def launch(
     no_wait: bool,
     dry_run: bool,
     records_prefix: str | None,
+    marin_prefix: str | None,
     federated_cluster: str | None,
     priority: str | None,
     tracking_category: str | None,
@@ -363,6 +370,7 @@ def launch(
         task_machine_backend=Backend(task_machine_backend) if task_machine_backend is not None else None,
         task_evidence=TaskEvidence(task_evidence) if task_evidence is not None else None,
         records_prefix=records_prefix,
+        marin_prefix=marin_prefix,
         submission_cluster=EVALUATION_CONTROLLER_CLUSTER,
         federated_cluster=federated_cluster,
         priority_band=(job_pb2.PRIORITY_BAND_INHERIT if priority is None else priority_band_value(priority)),

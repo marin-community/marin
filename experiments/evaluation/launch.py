@@ -174,6 +174,8 @@ class LaunchSpec:
     rl_attempt: RLAttemptRef | None = None
     task_machine_backend: Backend | None = None
     """Replaces the task-machine backend of every curated selection that runs on task machines."""
+    marin_prefix: str | None = None
+    """Object-store prefix for the orchestrator's corpus steps; ``None`` keeps the target cluster's ``MARIN_PREFIX``."""
 
 
 # EvalDash scans these record roots (`DEFAULT_SCAN_PREFIXES` adds read-only legacy roots).
@@ -587,6 +589,7 @@ def build_evaluation_batch(
         prepared_judges=(policy_judge,) if policy_judge is not None else (),
         secret_env=secret_env,
         egress_allow=tuple(dict.fromkeys(rule for _, definition in definitions for rule in definition.egress_allow)),
+        marin_prefix=spec.marin_prefix,
         source_model_config=source_model_config,
     )
 
@@ -771,6 +774,8 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
         constraints = [region_constraint([batch.accelerator.region])]
     launch_env = env_vars_from_keys(EVAL_ENV_KEYS)
     launch_env.pop("MARIN_PREFIX", None)
+    if batch.marin_prefix is not None:
+        launch_env["MARIN_PREFIX"] = batch.marin_prefix
     secrets = {name: value for name in EVAL_SECRET_KEYS if (value := get_secret(name))}
     secrets.update({name: resolve_secret_spec(spec).value for name, spec in batch.secret_env.items()})
     job = client.submit(

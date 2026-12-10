@@ -266,6 +266,8 @@ class EvaluationBatch:
     secret_env: Mapping[str, SecretSpec] = field(default_factory=dict)
     egress_allow: tuple[str, ...] = ()
     """Egress rules the orchestrator job and its children need beyond the cluster allowlist."""
+    marin_prefix: str | None = None
+    """``MARIN_PREFIX`` for the orchestrator, where corpus steps write; ``None`` keeps the cluster's default."""
     tags: JobTags | None = None
     """The orchestrator job's Iris tags; a child job takes each tag it does not set itself."""
     source_model_config: ModelConfigRef | None = None
