@@ -9,14 +9,25 @@ import re
 from pathlib import Path
 
 DNA_TAG = re.compile(r"</?dna>", re.IGNORECASE)
+ANSWER_TAG = re.compile(r"</?answer>", re.IGNORECASE)
 DIFFERENCE = re.compile(r"([0-9]+)\s*:?\s*([ACGT])")
 
 
 def score(reply: str, answer_text: str, task_type: str) -> float:
-    _, opening, suffix = reply.rstrip().rpartition("<answer>")
-    if not opening or not suffix.endswith("</answer>"):
+    reply = reply.rstrip()
+    if not reply.endswith("</answer>"):
         return 0.0
-    candidate = DNA_TAG.sub("", suffix.removesuffix("</answer>")).strip().upper()
+    expected_tag = "<answer>"
+    answer_start = 0
+    for tag in ANSWER_TAG.finditer(reply):
+        if tag[0] != expected_tag:
+            return 0.0
+        if tag[0] == "<answer>":
+            answer_start = tag.end()
+            expected_tag = "</answer>"
+        else:
+            expected_tag = "<answer>"
+    candidate = DNA_TAG.sub("", reply[answer_start : -len("</answer>")]).strip().upper()
     if task_type == "diff":
         difference = DIFFERENCE.fullmatch(candidate)
         if difference is None:
