@@ -35,7 +35,7 @@ import math
 import os
 import re
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from functools import cache
 
 import numpy as np
@@ -44,6 +44,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from levanter.compat.hf_checkpoints import load_tokenizer
+from levanter.store.cache import CacheLedger
 from levanter.store.jagged_array import JaggedArrayStore
 from rigging.filesystem.cluster_config import StoreType
 from rigging.filesystem.s3_compat import configure_coreweave_s3, s3_credentials
@@ -52,6 +53,9 @@ from rigging.log_setup import configure_logging
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset, ShardInfo
 from zephyr.runners import SubprocessRunner
+
+from experiments.grug.moe_hero_ep.launch_hero_sft import SftStore
+from experiments.sft_new_mix.decontaminate_1005 import SPLIT, TOKEN_FIELD, read_stores
 
 logger = logging.getLogger(__name__)
 
@@ -243,15 +247,21 @@ class Chunk:
     def output_name(self) -> str:
         return f"{self.store.replace('/', '__')}/{self.shard}-{self.row_start:09d}.parquet"
 
+    def pairs_path(self, output_dir: str) -> str:
+        return prefix_join(output_dir, "pairs/" + self.output_name)
+
+    def counters_path(self, output_dir: str) -> str:
+        """The counters file; it is written last, so it marks the chunk as scanned."""
+        return self.pairs_path(output_dir) + ".json"
+
 
 def store_chunks(name: str, cache_path: str) -> list[Chunk]:
     """Split every shard of a store into row runs of about ``CHUNK_TOKENS`` tokens."""
-    train = prefix_join(cache_path, "train")
-    with StoragePath(prefix_join(train, "shard_ledger.json")).open("r") as stream:
-        ledger = json.load(stream)
+    train = prefix_join(cache_path, SPLIT)
+    ledger = CacheLedger.load(train)
     chunks = []
-    for shard, rows in sorted(ledger["shard_rows"].items()):
-        tokens = ledger["field_counts_by_shard"][shard]["input_ids"]
+    for shard, rows in sorted(ledger.shard_rows.items()):
+        tokens = ledger.field_counts_by_shard[shard][TOKEN_FIELD]
         step = math.ceil(rows / max(1, math.ceil(tokens / CHUNK_TOKENS)))
         chunks += [
             Chunk(name, shard, prefix_join(train, shard), start, min(rows, start + step))
@@ -260,7 +270,7 @@ def store_chunks(name: str, cache_path: str) -> list[Chunk]:
     return chunks
 
 
-def _tensorstore_credentials() -> None:
+def _export_tensorstore_credentials() -> None:
     """Give tensorstore's default AWS credential chain the CoreWeave key pair."""
     if os.environ.get("AWS_ACCESS_KEY_ID"):
         return
@@ -277,17 +287,17 @@ def _tokenizer(path: str):
 
 def scan_chunk(chunk: Chunk, index_path: str, tokenizer_path: str, output_dir: str) -> dict[str, int]:
     """Write the chunk's (row, record) pairs and return its counters; a written chunk is not rescanned."""
-    output = StoragePath(prefix_join(output_dir, "pairs/" + chunk.output_name))
-    counters_path = StoragePath(prefix_join(output_dir, "pairs/" + chunk.output_name + ".json"))
+    output = StoragePath(chunk.pairs_path(output_dir))
+    counters_path = StoragePath(chunk.counters_path(output_dir))
     if counters_path.exists():
         with counters_path.open("r") as stream:
             return json.load(stream)
     configure_coreweave_s3()
-    _tensorstore_credentials()
+    _export_tensorstore_credentials()
     index = read_index(index_path)
     tokenizer = _tokenizer(tokenizer_path)
     store = JaggedArrayStore.open(
-        prefix_join(chunk.shard_path, "input_ids"), mode="r", dtype=np.int32, cache_metadata=True
+        prefix_join(chunk.shard_path, TOKEN_FIELD), mode="r", dtype=np.int32, cache_metadata=True
     )
     counters: collections.Counter[str] = collections.Counter()
     pairs = []
@@ -334,28 +344,27 @@ def scan_chunk(chunk: Chunk, index_path: str, tokenizer_path: str, output_dir: s
 
 
 def _scan_shard(index_path: str, tokenizer_path: str, output_dir: str):
-    def scan(chunks: Iterator[dict], shard: ShardInfo) -> Iterator[dict]:
+    def scan(chunks: Iterator[Chunk], _: ShardInfo) -> Iterator[dict[str, int]]:
         for chunk in chunks:
-            counters = scan_chunk(Chunk(**chunk), index_path, tokenizer_path, output_dir)
-            yield {"chunk": chunk, "counters": counters}
+            yield scan_chunk(chunk, index_path, tokenizer_path, output_dir)
 
     return scan
 
 
-def read_manifest_stores(manifest: str) -> dict[str, dict]:
-    return json.loads(StoragePath(manifest).read_text())["stores"]
+def read_manifest_stores(manifest: str) -> dict[str, SftStore]:
+    return read_stores(manifest)[1]
 
 
-def rebuilt_stores(stores: dict[str, dict], previous: dict[str, dict]) -> dict[str, dict]:
+def rebuilt_stores(stores: dict[str, SftStore], previous: dict[str, SftStore]) -> dict[str, SftStore]:
     """The stores that an earlier manifest lacks or holds at another ``cache_path``."""
     return {
         name: store
         for name, store in stores.items()
-        if name not in previous or previous[name]["cache_path"] != store["cache_path"]
+        if name not in previous or previous[name].cache_path != store.cache_path
     }
 
 
-def selected_stores(manifest: str, names: str, previous_manifest: str | None) -> dict[str, dict]:
+def selected_stores(manifest: str, names: str, previous_manifest: str | None) -> dict[str, SftStore]:
     stores = read_manifest_stores(manifest)
     if previous_manifest is not None:
         stores = rebuilt_stores(stores, read_manifest_stores(previous_manifest))
@@ -364,10 +373,10 @@ def selected_stores(manifest: str, names: str, previous_manifest: str | None) ->
     return {name: stores[name] for name in names.split(",")}
 
 
-def all_chunks(stores: dict[str, dict]) -> list[Chunk]:
+def all_chunks(stores: dict[str, SftStore]) -> list[Chunk]:
     chunks = []
     for name, store in stores.items():
-        chunks += store_chunks(name, store["cache_path"])
+        chunks += store_chunks(name, store.cache_path)
     return chunks
 
 
@@ -375,13 +384,11 @@ def collect(chunks: list[Chunk], output_dir: str, destination: str) -> None:
     """Write every finished chunk's pairs to one file, and per-store counters with the unfinished chunks."""
 
     def read(chunk: Chunk) -> tuple[dict[str, int], pa.Table] | None:
-        base = prefix_join(output_dir, "pairs/" + chunk.output_name)
-        if not StoragePath(base + ".json").exists():
+        counters_path = StoragePath(chunk.counters_path(output_dir))
+        if not counters_path.exists():
             return None
-        with StoragePath(base + ".json").open("r") as stream:
-            chunk_counters = json.load(stream)
-        with StoragePath(base).open("rb") as stream:
-            return chunk_counters, pq.read_table(stream)
+        with StoragePath(chunk.pairs_path(output_dir)).open("rb") as stream:
+            return json.loads(counters_path.read_text()), pq.read_table(stream)
 
     counters: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
     missing = []
@@ -468,7 +475,7 @@ class EarlierScan:
 
 
 def write_drop_list(
-    scan_dir: str, reference_path: str, stores: dict[str, dict], earlier: EarlierScan | None, output: str
+    scan_dir: str, reference_path: str, stores: dict[str, SftStore], earlier: EarlierScan | None, output: str
 ) -> None:
     """Verify a collected scan and write the drop list of ``stores``.
 
@@ -496,6 +503,29 @@ def write_drop_list(
         tables.append(kept)
     with StoragePath(output).open("wb") as stream:
         pq.write_table(pa.concat_tables(tables), stream)
+
+
+def scan_chunks(
+    chunks: list[Chunk], index_path: str, tokenizer_path: str, output_dir: str, workers: int, worker_ram: str
+) -> None:
+    """Scan every chunk: in this process when ``workers`` is 0, else on a Zephyr pool of that size."""
+    if workers == 0:
+        results = [scan_chunk(chunk, index_path, tokenizer_path, output_dir) for chunk in chunks]
+    else:
+        resources = ResourceConfig(cpu=1, ram=worker_ram, disk="16g")
+        context = ZephyrContext(
+            name="sft-decon-scan",
+            resources=resources,
+            coordinator_resources=ResourceConfig(cpu=1, ram="8g", preemptible=False),
+            max_workers=workers,
+            stage_runner_factory=SubprocessRunner,
+        )
+        pipeline = Dataset.from_list(chunks).map_shard(_scan_shard(index_path, tokenizer_path, output_dir))
+        results = context.execute(pipeline, map_task_resources=resources).results
+    total: collections.Counter[str] = collections.Counter()
+    for counters in results:
+        total.update(counters)
+    logger.info("total: %s", dict(total))
 
 
 def main() -> None:
@@ -540,7 +570,7 @@ def main() -> None:
         write_drop_list(args.scan, args.reference, read_manifest_stores(args.manifest), earlier, args.output)
         return
     stores = selected_stores(args.manifest, args.stores, args.rebuilt_since)
-    tokenizers = {store["tokenizer"] for store in stores.values()}
+    tokenizers = {store.tokenizer for store in stores.values()}
     if len(tokenizers) != 1:
         raise ValueError(f"stores use several tokenizers: {sorted(tokenizers)}")
     chunks = all_chunks(stores)
@@ -548,31 +578,7 @@ def main() -> None:
     if args.command == "collect":
         collect(chunks, args.output_dir, args.destination)
         return
-    tokenizer_path = tokenizers.pop()
-    if args.workers == 0:
-        total: collections.Counter[str] = collections.Counter()
-        for chunk in chunks:
-            counters = scan_chunk(chunk, args.index, tokenizer_path, args.output_dir)
-            total.update(counters)
-            logger.info("%s: %s", chunk.output_name, counters)
-        logger.info("total: %s", dict(total))
-        return
-    resources = ResourceConfig(cpu=1, ram=args.worker_ram, disk="16g")
-    context = ZephyrContext(
-        name="sft-decon-scan",
-        resources=resources,
-        coordinator_resources=ResourceConfig(cpu=1, ram="8g", preemptible=False),
-        max_workers=args.workers,
-        stage_runner_factory=SubprocessRunner,
-    )
-    pipeline = Dataset.from_list([asdict(chunk) for chunk in chunks]).map_shard(
-        _scan_shard(args.index, tokenizer_path, args.output_dir)
-    )
-    outcome = context.execute(pipeline, map_task_resources=resources)
-    total = collections.Counter()
-    for result in outcome.results:
-        total.update(result["counters"])
-    logger.info("total: %s", dict(total))
+    scan_chunks(chunks, args.index, tokenizers.pop(), args.output_dir, args.workers, args.worker_ram)
 
 
 if __name__ == "__main__":
