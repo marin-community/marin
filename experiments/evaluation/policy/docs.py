@@ -318,10 +318,9 @@ def render_runtime_harnesses(root: Path, ref: str) -> str:
     table = _md_table(("Harness", "Pinned revision", "Implementation"), rows)
     pi_link = symbol_link("experiments.evaluation.benchmarks.harbor:PI_PACKAGE", root, ref)
     node_link = symbol_link("experiments.evaluation.benchmarks.harbor:NODE_VERSION", root, ref)
-    pin_test = code_link(resolve_anchor("tests/evaluation/test_harness_revisions.py", root), ref=ref)
     rev_link = symbol_link("marin.evaluation.task_worker:EPISODE_HARNESS_REVISIONS", root, ref)
     footer = (
-        f"\n\nHarness revisions are declared in {rev_link} and digest-pinned against source files by {pin_test}. "
+        f"\n\nHarness revisions are declared in {rev_link}. "
         f"Pi episodes install `{PI_PACKAGE}` ({pi_link}) on Node.js `{NODE_VERSION}` ({node_link})."
     )
     return table + footer
