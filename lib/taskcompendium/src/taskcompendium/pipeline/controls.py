@@ -29,7 +29,15 @@ from shellbox.machine import (
 from shellbox.requirements import machine_spec, resource_capabilities
 from verifyit.grade import positive_candidate
 from verifyit.modes.grade_judge import JudgeConnection
-from verifyit.spec import ExactSpec, MathSpec, McqSpec, NumericSpec, StructureClosureSpec
+from verifyit.spec import (
+    ArcGridSpec,
+    ExactSpec,
+    MathSpec,
+    McqSpec,
+    NonceSimilaritySpec,
+    NumericSpec,
+    StructureClosureSpec,
+)
 
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
@@ -111,13 +119,11 @@ def reference_reply(task: TaskSpec) -> Reply | None:
     if not isinstance(grader, VerifyitGrader):
         return None
     spec = verifyit_spec(grader)
-    if isinstance(spec, MathSpec):
-        return answer_reply(task, rf"\boxed{{{spec.expected}}}")
-    if isinstance(spec, NumericSpec | McqSpec):
+    if isinstance(spec, NumericSpec):
         return answer_reply(task, spec.expected)
     if isinstance(spec, StructureClosureSpec):
         return answer_reply(task, spec.expected[len(spec.prefix) :])
-    if isinstance(spec, ExactSpec):
+    if isinstance(spec, MathSpec | McqSpec | ExactSpec | NonceSimilaritySpec | ArcGridSpec):
         candidate = positive_candidate(spec)
         return answer_reply(task, candidate) if candidate is not None else None
     return None

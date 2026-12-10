@@ -3,6 +3,7 @@
 
 import pytest
 from verifyit.spec import (
+    ArcGridSpec,
     Compare,
     Constraint,
     EmptyOutputPolicy,
@@ -14,6 +15,7 @@ from verifyit.spec import (
     MathType,
     McqExtraction,
     McqSpec,
+    NonceSimilaritySpec,
     NumericSpec,
     PredictedActionSpec,
     PytestSpec,
@@ -40,6 +42,18 @@ def test_round_trip_every_field_kind():
             extraction=McqExtraction.SUPERGPQA_REFERENCE,
             option_texts=("4", "6", "7", "{9}"),
         ),
+        McqSpec(expected="A", options=4, extraction=McqExtraction.GPQA_EVALCHEMY, empty_output=EmptyOutputPolicy.GRADE),
+        McqSpec(expected="B", options=4, extraction=McqExtraction.LONGBENCH_V2, empty_output=EmptyOutputPolicy.GRADE),
+        McqSpec(
+            expected="B",
+            options=2,
+            extraction=McqExtraction.GENOMEQA,
+            weighted_metric="genomeqa_macro",
+            weight=5.0,
+            empty_output=EmptyOutputPolicy.GRADE,
+        ),
+        NonceSimilaritySpec(expected="NONCE hello", nonce="NONCE"),
+        ArcGridSpec(expected=((1, 2), (3, 4)), weight=0.5),
         StructuredExactSpec(expected={"values": [None, True, 1, 1.0, {"text": "value"}]}),
         StructuredExactSpec(expected=None, empty_output=EmptyOutputPolicy.GRADE),
         PredictedActionSpec(

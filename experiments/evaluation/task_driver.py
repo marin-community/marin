@@ -12,6 +12,7 @@ from iris.cli.connect import open_iris_client
 from iris.client.client import IrisClient, Job
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
+from marin.evaluation.dataset_evaluator import worker_container_profile
 from marin.evaluation.task_worker import (
     DEFAULT_MAX_ATTEMPTS,
     JUDGE_API_KEY,
@@ -47,7 +48,7 @@ def submit_evaluation(
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
 ) -> Job:
-    """Submit a disposable privileged CPU worker; Shellbox contains every grader command."""
+    """Submit a disposable CPU worker; request PRIVILEGED only when the deployment uses in-pod bubblewrap."""
     roots = (*datasets, output, *((responses_from,) if responses_from else ()))
     if any(not StoragePath(root).is_remote for root in roots):
         raise ValueError(
@@ -61,7 +62,7 @@ def submit_evaluation(
         resources=resources,
         environment=EnvironmentSpec(setup_scripts=(worker_setup_script(config),), secrets=secrets),
         egress_allow=config.deployment.egress(),
-        container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
+        container_profile=worker_container_profile(config.deployment),
         timeout=Duration.from_seconds(timeout),
         max_retries_failure=0,
         tags=job_pb2.JobTags(category=JobCategory.EVALUATION),

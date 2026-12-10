@@ -140,7 +140,7 @@ class ReleaseCandidate:
     changes: Mapping[str, str]
 
 
-def _released_run(model: str, planned: PlannedEvaluation, record: EvalRunRecord, scored: EvalRunRecord) -> ReleasedRun:
+def _released_run(model: str, planned: PlannedEvaluation, record: EvalRunRecord) -> ReleasedRun:
     token = ReadView(record.results_path).token
     assert token is not None, "a compliant run has an archive"
     return ReleasedRun(
@@ -152,7 +152,6 @@ def _released_run(model: str, planned: PlannedEvaluation, record: EvalRunRecord,
         commit=record.provenance.git_sha,
         record_sha256=record_sha256(planned.records_prefix, record.run_id),
         archive_version=token.version,
-        scores=scored.metrics,
     )
 
 
@@ -197,7 +196,7 @@ def release_candidate(
                 continue
             found, check = hit
             assert found.record is not None
-            runs.append(_released_run(name, item, found.record, check.record))
+            runs.append(_released_run(name, item, found.record))
             warnings.extend(f"{name} {item.name}: {warning}" for warning in check.warnings)
 
     changes = {

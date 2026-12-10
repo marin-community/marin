@@ -41,6 +41,7 @@ from evalrecords.rollout_results import score_curated_record
 from fray.client import JobHandle
 from fray.types import JobTags
 from iris.client.client import Job, iris_ctx
+from iris.rpc import job_pb2
 from iris.rpc.proto_display import job_state_friendly
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
@@ -270,6 +271,7 @@ class EvaluationBatch:
     """The orchestrator job's Iris tags; a child job takes each tag it does not set itself."""
     source_model_config: ModelConfigRef | None = None
     rl_attempt: RLAttemptRef | None = None
+    container_profile: int = job_pb2.CONTAINER_PROFILE_UNSPECIFIED
 
 
 @dataclass(frozen=True)

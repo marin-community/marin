@@ -9,30 +9,15 @@ from pathlib import Path
 
 from verifyit.file_ops.read import read_regular_bytes
 from verifyit.grade import DEFAULT_LOGS_DIR, InvalidTask, Reward, infra_error, invalid_task, scored, write_reward
+from verifyit.modes.grade_arc_grid import INVALID_ARC_GRID_MESSAGE, is_arc_grid
 from verifyit.modes.grade_json_schema import grade_json_schema_candidate
-
-
-def _is_grid(value: object) -> bool:
-    """ARC cells are JSON integers 0-9; Python bool and integral floats are not cells."""
-    return (
-        isinstance(value, list)
-        and 1 <= len(value) <= 30
-        and isinstance(value[0], list)
-        and 1 <= len(value[0]) <= 30
-        and all(
-            isinstance(row, list)
-            and len(row) == len(value[0])
-            and all(type(cell) is int and 0 <= cell <= 9 for cell in row)
-            for row in value
-        )
-    )
 
 
 def grade_grids(expected: object, candidate: object) -> Reward:
     """Keep the source's per-test-pair binary equality with strict cell types."""
-    if not _is_grid(expected):
-        raise InvalidTask("ARC-AGI-2 expected grid must be rectangular, 1-30 cells per side, integers 0-9")
-    if not _is_grid(candidate):
+    if not is_arc_grid(expected):
+        raise InvalidTask(INVALID_ARC_GRID_MESSAGE)
+    if not is_arc_grid(candidate):
         return scored(0.0, reason="invalid_candidate_grid")
     return grade_json_schema_candidate({"const": expected}, candidate)
 
@@ -45,8 +30,8 @@ def grade_files(expected_path: Path, candidate_path: Path) -> Reward:
         return invalid_task(f"invalid ARC-AGI-2 expected grid: {error}")
     except OSError as error:
         return infra_error(f"cannot read ARC-AGI-2 expected grid: {error}")
-    if not _is_grid(expected):
-        return invalid_task("ARC-AGI-2 expected grid must be rectangular, 1-30 cells per side, integers 0-9")
+    if not is_arc_grid(expected):
+        return invalid_task(INVALID_ARC_GRID_MESSAGE)
     try:
         candidate = json.loads(read_regular_bytes(candidate_path))
     except FileNotFoundError:

@@ -15,9 +15,8 @@ from taskcompendium.evaluation.spec import (
     SummaryKind,
     TrialPolicy,
 )
-from taskcompendium.importers.evalchemy.grader import scorer_revision
-from taskcompendium.importers.evalchemy.scorers.genomeqa import MACRO_METRIC
 from taskcompendium.importers.genomeqa import (
+    GENOMEQA_MACRO_METRIC,
     PROMPT_FILENAME,
     convert_genomeqa,
     genomeqa_item,
@@ -26,7 +25,6 @@ from taskcompendium.importers.genomeqa import (
 from taskcompendium.pipeline.inputs import SourceFormat
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
-from experiments.evaluation.benchmarks.environments import BASIC_GRADER
 from experiments.evaluation.prompt_compilation import evaluation_source
 from experiments.post_training.task_curation.pipeline import HfSource, UrlSource
 
@@ -42,11 +40,11 @@ def benchmarks() -> list[EvaluationBenchmark]:
         sampling=Sampling(temperature=None, top_p=None, top_k=None, stop=(), max_tokens=None, chat_template_kwargs={}),
         trials=TrialPolicy(count=1, seed=None),
         metrics=(
-            Metric(name=MACRO_METRIC, kind=MetricKind.CONTINUOUS, higher_is_better=True),
+            Metric(name=GENOMEQA_MACRO_METRIC, kind=MetricKind.CONTINUOUS, higher_is_better=True),
             Metrics.ACCURACY,
             Metric(name="unanswered", kind=MetricKind.BINARY, higher_is_better=False),
         ),
-        primary_metric=MACRO_METRIC,
+        primary_metric=GENOMEQA_MACRO_METRIC,
         summary=SummaryKind.WEIGHTED_MEAN,
         context_policy=ContextPolicy(output_fit=OutputFit.REQUIRE, context_reserve=0),
     )
@@ -60,10 +58,10 @@ def benchmarks() -> list[EvaluationBenchmark]:
             read=read_genomeqa,
         ),
         convert=convert_genomeqa,
-        version=VERSION + "-" + scorer_revision("genomeqa"),
+        version=VERSION,
         protocol=protocol,
         item_builder=genomeqa_item,
-        grader=BASIC_GRADER,
+        grader=None,
         inputs={
             "prompt": UrlSource(
                 PROMPT_URL,

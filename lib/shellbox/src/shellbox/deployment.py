@@ -24,7 +24,13 @@ from shellbox.machine import Backend
 from shellbox.task import MachineFactory
 
 DAYTONA_API_KEY = "DAYTONA_API_KEY"
-DAYTONA_EGRESS = ("app.daytona.io", "*.app.daytona.io")
+# Daytona uploads Dockerfile COPY build-context tarballs to its us-east-1 S3 bucket.
+DAYTONA_EGRESS = (
+    "app.daytona.io",
+    "*.app.daytona.io",
+    "s3.us-east-1.amazonaws.com",
+    "prod-daytona-build-context.s3.us-east-1.amazonaws.com",
+)
 
 
 class _DaytonaOptions(BaseModel):

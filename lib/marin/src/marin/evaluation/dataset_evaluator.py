@@ -51,7 +51,9 @@ from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity
 
 RUN_CLEANUP_TIMEOUT = 60
 VERIFIER_TIMEOUT = 600
-CURATED_IMAGE_BACKENDS = (Backend.DAYTONA, Backend.DOCKER, Backend.LOCAL)
+CURATED_IMAGE_BACKENDS = (Backend.DAYTONA, Backend.DOCKER, Backend.IRIS, Backend.LOCAL)
+DEFAULT_GRADER_BACKENDS = (Backend.IRIS,)
+_LOCAL_HOST_ONLY = {"image_mode": "host_only"}
 
 
 PI_THINKING_FORMAT = "thinking_format"
@@ -89,26 +91,46 @@ def terminus_interleaved_thinking(model: ModelConfig) -> bool:
     return AGENT_BOOLEANS[value]
 
 
-def evaluation_deployment(settings: TaskMachineSettings | None) -> ShellboxConfig:
-    """Bind curated evaluation settings to Shellbox's deployment schema."""
-    if settings is None:
-        return ShellboxConfig(order=(Backend.LOCAL,))
-    backend = Backend(settings.backend)
-    if backend not in CURATED_IMAGE_BACKENDS:
-        raise ValueError(f"The curated evaluation launcher does not configure the {backend} image backend")
-    options = settings.model_dump(mode="json", include={"image_build"}, exclude_none=True)
-    if backend is Backend.DAYTONA:
-        options["api_key_env"] = DAYTONA_EVAL_API_KEY_ENV
-    if backend is Backend.LOCAL:
-        return ShellboxConfig(order=(backend,), options={backend: options})
-    return ShellboxConfig(
-        order=(backend, Backend.LOCAL),
-        options={backend: options, Backend.LOCAL: {"image_mode": "host_only"}},
+def worker_container_profile(deployment: ShellboxConfig) -> int:
+    """Request PRIVILEGED only when the deployment uses in-pod bubblewrap."""
+    return (
+        job_pb2.CONTAINER_PROFILE_PRIVILEGED
+        if Backend.LOCAL in deployment.order
+        else job_pb2.CONTAINER_PROFILE_UNSPECIFIED
     )
 
 
+def evaluation_deployment(
+    settings: TaskMachineSettings | None,
+    *,
+    grader_backends: tuple[Backend, ...] = DEFAULT_GRADER_BACKENDS,
+) -> ShellboxConfig:
+    """Bind curated evaluation settings to Shellbox's deployment schema."""
+    if settings is None:
+        order = tuple(dict.fromkeys(grader_backends))
+        options = {Backend.LOCAL: _LOCAL_HOST_ONLY} if Backend.LOCAL in order and len(order) > 1 else {}
+        return ShellboxConfig(order=order, options=options)
+    backend = Backend(settings.backend)
+    if backend not in CURATED_IMAGE_BACKENDS:
+        raise ValueError(f"The curated evaluation launcher does not configure the {backend} image backend")
+    backend_options = settings.model_dump(mode="json", include={"image_build"}, exclude_none=True)
+    if backend is Backend.DAYTONA:
+        backend_options["api_key_env"] = DAYTONA_EVAL_API_KEY_ENV
+    if backend is Backend.LOCAL:
+        return ShellboxConfig(order=(backend,), options={backend: backend_options})
+    order = tuple(dict.fromkeys((backend, *grader_backends)))
+    options: dict[Backend, dict] = {backend: backend_options}
+    if Backend.LOCAL in order:
+        options[Backend.LOCAL] = _LOCAL_HOST_ONLY
+    return ShellboxConfig(order=order, options=options)
+
+
 def runtime_config(
-    model: ModelConfig, settings: CuratedSettings, session: RemoteInferenceSession
+    model: ModelConfig,
+    settings: CuratedSettings,
+    session: RemoteInferenceSession,
+    *,
+    deployment: ShellboxConfig | None = None,
 ) -> EvaluationRunConfig:
     """Read the running server's context limit before admitting any evaluation rows."""
     endpoint = session.model.endpoint
@@ -153,7 +175,7 @@ def runtime_config(
             verifier_timeout=VERIFIER_TIMEOUT,
             cleanup_timeout=RUN_CLEANUP_TIMEOUT,
         ),
-        deployment=evaluation_deployment(settings.task_machine),
+        deployment=deployment if deployment is not None else evaluation_deployment(settings.task_machine),
         task_machine=(
             MachineRuntimeSpec(
                 # Agent episodes replace the network policy and GPUs with each task's own.
@@ -183,6 +205,8 @@ class DatasetEvaluator:
     """The recorded agent plan, whose budgets assume the server runs ``serve.max_model_len``."""
     task_secrets: tuple[str, ...] = ()
     """Launch variables that task machines read through ``${NAME}``; the worker receives them as secrets."""
+    deployment: ShellboxConfig | None = None
+    """Resolved Shellbox backend deployment; defaults to ``evaluation_deployment(settings.task_machine)``."""
 
     def __call__(
         self,
@@ -208,7 +232,9 @@ class DatasetEvaluator:
                 )
         secrets.update({name: env_vars[name] for name in self.task_secrets})
         config = execution_config(
-            runtime_config(self.model, self.settings, session).model_copy(update={"task_secrets": self.task_secrets})
+            runtime_config(self.model, self.settings, session, deployment=self.deployment).model_copy(
+                update={"task_secrets": self.task_secrets}
+            )
         )
         if self.agent is not None and config.model.context_window != self.model.serve.max_model_len:
             raise ValueError(
@@ -226,7 +252,7 @@ class DatasetEvaluator:
                 env_vars={key: value for key, value in env_vars.items() if key not in secrets},
             ),
             egress_allow=config.deployment.egress(),
-            container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
+            container_profile=worker_container_profile(config.deployment),
             timeout=Duration.from_seconds(WORKER_TIMEOUT),
             max_retries_failure=0,
             tags=job_pb2.JobTags(category=JobCategory.EVALUATION),

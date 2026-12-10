@@ -9,17 +9,19 @@ from functools import lru_cache
 from string import ascii_uppercase
 
 from rigging.filesystem.storage_path import StoragePath
+from verifyit.spec import EmptyOutputPolicy, McqExtraction, McqSpec
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item, file_sha256, parquet_rows
 from taskcompendium.evaluation.spec import EvaluationItem
-from taskcompendium.importers.evalchemy.grader import source_package
+from taskcompendium.grader import verifyit_package
 from taskcompendium.models import TaskSpec, TextMessage
-from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
+from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
 PROMPT_FILENAME = "run.py"
+GENOMEQA_MACRO_METRIC = "genomeqa_macro"
 FORMAT_BY_SHA256 = {
     "0ef4c3d33541980e3fded9a5b23a952296ce3c51cb0415b42c0299a61c21938a": "binary",
     "c1cbb51449eb8a5241890337c88dc1bc0a58974b8eb4cb8bc49f310b12faeb75": "mcq",
@@ -65,15 +67,16 @@ def convert_genomeqa(row: RawRow, context: ConversionContext) -> TaskSpec:
     task = conversation_task(
         row,
         events=(TextMessage(role="system", content=prompt), TextMessage(role="user", content=render_question(data))),
-        package=source_package(
-            "genomeqa",
-            {
-                "expected": ascii_uppercase[data["answer_index"]],
-                "options": ascii_uppercase[: len(data["options"])],
+        package=verifyit_package(
+            McqSpec(
+                ascii_uppercase[data["answer_index"]],
+                options=len(data["options"]),
+                extraction=McqExtraction.GENOMEQA,
+                weighted_metric=GENOMEQA_MACRO_METRIC,
                 # Each motif cell has 100 questions. The other cells have 500.
-                "cell_weight": 5 if data["subtask"] == "6_motif" else 1,
-            },
-            environment=required_grader_environment(context),
+                weight=5.0 if data["subtask"] == "6_motif" else 1.0,
+                empty_output=EmptyOutputPolicy.GRADE,
+            )
         ),
         evidence=data,
     )

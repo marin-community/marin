@@ -6,10 +6,9 @@
 import json
 
 from fray.local_backend import LocalClient
-from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
-from taskcompendium.models import EnvironmentRequirements, GraderMachine, verifyit_spec
+from taskcompendium.models import verifyit_spec
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from verifyit.spec import McqExtraction, McqSpec
 from zephyr.context import ZephyrContext
@@ -33,11 +32,6 @@ def row(uuid, question, options, letter, discipline, difficulty):
     }
 
 
-ENVIRONMENT = EnvironmentRequirements(
-    command_semantics=CommandSemantics.LINUX_PROCESS, docker_image="fixture@sha256:" + "0" * 64
-)
-
-
 def publish(tmp_path, benchmark, rows):
     """Publish ``rows`` through ``benchmark``'s recipe and return its cases in source order."""
     [source] = evaluation_benchmarks()[benchmark].resolve()
@@ -46,7 +40,7 @@ def publish(tmp_path, benchmark, rows):
     primary = source_root / dataset.recipe.files[0]
     primary.parent.mkdir(parents=True)
     primary.write_text("".join(json.dumps(item) + "\n" for item in rows))
-    recipe = source_recipe(dataset.recipe, {}, ENVIRONMENT)
+    recipe = source_recipe(dataset.recipe, {}, None)
     protocol = dataset.protocol
     output = tmp_path / "output"
     client = LocalClient()
@@ -76,7 +70,7 @@ def test_publication_renders_reference_prompt_with_discipline_and_difficulty_gro
         McqSpec("C", options=4, extraction=reference, option_texts=("4", "6", "7", "9")),
         McqSpec("A", options=5, extraction=reference, option_texts=("8", "3", "5", "7", "9")),
     ]
-    assert all(case.task.grader.placement == GraderMachine(environment=ENVIRONMENT) for case in cases)
+    assert all(case.task.grader.placement is None for case in cases)
 
 
 def test_the_fixed_sample_publishes_only_questions_whose_uuid_hash_is_in_it(tmp_path):

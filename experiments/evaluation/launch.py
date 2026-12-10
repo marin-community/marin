@@ -27,6 +27,7 @@ from evalrecords.records import (
     EvaluationSelection,
     ModelConfigRef,
     ModelRef,
+    ResolvedEvaluationSelection,
     RLAttemptRef,
     RunStatus,
     TaskEvidence,
@@ -42,7 +43,12 @@ from iris.cluster.config import load_config
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp, region_constraint
 from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
-from marin.evaluation.dataset_evaluator import DatasetEvaluator, evaluation_deployment
+from marin.evaluation.dataset_evaluator import (
+    DEFAULT_GRADER_BACKENDS,
+    DatasetEvaluator,
+    evaluation_deployment,
+    worker_container_profile,
+)
 from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV, EVAL_ENV_KEYS, EVAL_SECRET_KEYS, env_vars_from_keys
 from marin.evaluation.harbor.dataset import validate_harbor_dataset_source
 from marin.evaluation.harbor.driver_config import (
@@ -79,6 +85,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.provenance import Provenance, git_output
 from rigging.secrets import SecretSpec, get_secret, resolve_secret_spec
+from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend
 from zephyr.context import ZephyrContext
 
@@ -109,6 +116,7 @@ from experiments.evaluation.policy_finalization import (
     requires_policy_judge,
 )
 from experiments.post_training.task_curation.campaign import CampaignRuntime
+from experiments.post_training.task_curation.environment import Placement, placement
 from experiments.post_training.task_curation.pipeline import download_hosts
 
 EVALUATION_CONTROLLER_CLUSTER = "marin"
@@ -262,6 +270,19 @@ class _ResolvedDefinition:
     endpoint_route: EndpointRoute
     secret_env: dict[str, SecretSpec]
     egress_allow: tuple[str, ...]
+    deployment: ShellboxConfig | None = None
+
+
+def _grader_backends(protocol: ResolvedEvaluationSelection) -> tuple[Backend, ...]:
+    """Select Shellbox grader backends; include LOCAL only for worker-placed lockfile graders."""
+    for source in selected_sources(protocol):
+        if (
+            source.config is not None
+            and source.config.recipe.grader is not None
+            and placement(source.config.recipe.grader) == Placement.WORKER
+        ):
+            return (Backend.IRIS, Backend.LOCAL)
+    return DEFAULT_GRADER_BACKENDS
 
 
 def _resolve_definitions(
@@ -306,7 +327,8 @@ def _resolve_definitions(
                 if source.config is not None
                 for host in download_hosts(source.config.recipe)
             )
-            deployment = evaluation_deployment(settings.task_machine)
+            grader_backends = _grader_backends(protocol)
+            deployment = evaluation_deployment(settings.task_machine, grader_backends=grader_backends)
             backend_secrets = {DAYTONA_EVAL_API_KEY_ENV: DAYTONA_EVAL_SECRET}
             for credential in deployment.credentials():
                 secret_env[credential] = backend_secrets.get(credential, (f"secret:{credential}",))
@@ -324,6 +346,7 @@ def _resolve_definitions(
                         endpoint_route=EndpointRoute.DIRECT,
                         secret_env=secret_env,
                         egress_allow=egress_allow,
+                        deployment=deployment,
                     ),
                 )
             )
@@ -522,6 +545,7 @@ def build_evaluation_batch(
                 reference,
                 selection.run.judge_endpoint,
                 tuple(selection.run.task_secrets),
+                definition.deployment,
                 spec.policy_finalization,
                 policy_judge.accelerator if policy_judge is not None else None,
                 spec.priority_band,
@@ -588,6 +612,15 @@ def build_evaluation_batch(
         secret_env=secret_env,
         egress_allow=tuple(dict.fromkeys(rule for _, definition in definitions for rule in definition.egress_allow)),
         source_model_config=source_model_config,
+        container_profile=(
+            job_pb2.CONTAINER_PROFILE_PRIVILEGED
+            if any(
+                definition.deployment is not None
+                and worker_container_profile(definition.deployment) == job_pb2.CONTAINER_PROFILE_PRIVILEGED
+                for _, definition in definitions
+            )
+            else job_pb2.CONTAINER_PROFILE_UNSPECIFIED
+        ),
     )
 
 
@@ -672,6 +705,7 @@ def _execute_curated(
     reference: EvalRef,
     judge_endpoint: str | None,
     task_secrets: tuple[str, ...],
+    deployment: ShellboxConfig | None,
     policy: PolicyFinalization | None,
     judge_accelerator: AcceleratorChoice | None,
     priority: int,
@@ -692,6 +726,7 @@ def _execute_curated(
         judge_endpoint,
         agent=reference.curated.agent,
         task_secrets=task_secrets,
+        deployment=deployment,
     )
     executor = source if policy is None else policy_executor(source, reference, policy, judge_accelerator, priority)
     return executor(session, output_dir, env_vars, backend_state=backend_state, judge=judge)
@@ -779,11 +814,7 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
         resources=ResourceSpec(cpu=_ORCHESTRATOR_CPU, memory=_ORCHESTRATOR_MEMORY, disk=_ORCHESTRATOR_DISK),
         environment=EnvironmentSpec(env_vars=launch_env, secrets=secrets),
         # Child grader workers can inherit this profile, but cannot elevate a default parent.
-        container_profile=(
-            job_pb2.CONTAINER_PROFILE_PRIVILEGED
-            if any(evaluation.identity.eval_ref.curated is not None for evaluation in batch.evaluations)
-            else job_pb2.CONTAINER_PROFILE_UNSPECIFIED
-        ),
+        container_profile=batch.container_profile,
         constraints=constraints,
         egress_allow=batch.egress_allow,
         max_retries_failure=0,

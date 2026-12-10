@@ -29,7 +29,6 @@ from taskcompendium.importers.evalchemy.supergpqa import convert_supergpqa, supe
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
-from experiments.evaluation.benchmarks.environments import BASIC_GRADER
 from experiments.evaluation.preparation import EvaluationCorpusRecipe
 from experiments.evaluation.prompt_compilation import evaluation_source
 from experiments.post_training.task_curation.pipeline import HfSource, RowSelector
@@ -83,5 +82,5 @@ def _source(name: str, select: RowSelector | None) -> RlDataSource[EvaluationCor
         version=VERSION,
         protocol=protocol,
         item_builder=supergpqa_item,
-        grader=BASIC_GRADER,
+        grader=None,
     )

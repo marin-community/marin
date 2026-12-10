@@ -7,7 +7,8 @@ import io
 import json
 import tarfile
 
-from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.models import verifyit_spec
+from verifyit.spec import ArcGridSpec
 
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.evaluation.publication_cases import published_cases
@@ -55,14 +56,11 @@ def test_publication_renders_each_test_input_with_task_weights(tmp_path, monkeyp
     [source] = evaluation_benchmarks()["arc-agi-2"].resolve()
     cases = sorted(published_cases(source, write_archive, tmp_path, monkeypatch), key=lambda c: c.item.source_ordinal)
     assert {case.item.operation.response_selection for case in cases} == {"final_only"}
-    configs = [
-        json.loads(resource_bytes(next(r for r in case.task.resources.verifier if r.path == "config.json")))
-        for case in cases
-    ]
-    assert configs == [
-        {"expected": [[0, 9], [9, 0]], "weight": 1.0},
-        {"expected": [[4]], "weight": 0.5},
-        {"expected": [[7, 8]], "weight": 0.5},
+    assert [case.task.grader.placement for case in cases] == [None, None, None]
+    assert [verifyit_spec(case.task.grader) for case in cases] == [
+        ArcGridSpec(expected=((0, 9), (9, 0)), weight=1.0),
+        ArcGridSpec(expected=((4,),), weight=0.5),
+        ArcGridSpec(expected=((7, 8),), weight=0.5),
     ]
     [event] = cases[0].task.context.events
     assert (event.role, event.content) == ("user", AAAA0001_PROMPT)

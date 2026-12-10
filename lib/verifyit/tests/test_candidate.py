@@ -8,13 +8,17 @@ from dataclasses import asdict, dataclass
 
 import pytest
 from verifyit.candidate import Candidate, candidate_spec, grade_candidate, grade_ejection_candidate
-from verifyit.grade import InvalidTask, Status, run
+from verifyit.grade import InvalidTask, Status, negative_candidate, positive_candidate, run
 from verifyit.json_comparison import NumericTypePolicy
 from verifyit.spec import (
+    ArcGridSpec,
     ExactSpec,
     FunctionCall,
     JsonSchemaSpec,
+    McqExtraction,
+    McqSpec,
     Mode,
+    NonceSimilaritySpec,
     PredictedActionSpec,
     StructuredExactSpec,
     parse_spec,
@@ -35,6 +39,18 @@ class DispatchCase:
 
 DISPATCH_CASES = {
     Mode.EXACT: DispatchCase({"expected": ["The Answer"]}, "the   answer", "other", {}),
+    Mode.NONCE_SIMILARITY: DispatchCase(
+        {"expected": "NONCE a poem", "nonce": "NONCE"},
+        "\nNONCE a poem",
+        "a poem",
+        {},
+    ),
+    Mode.ARC_GRID: DispatchCase(
+        {"expected": [[1, 2], [3, 4]], "weight": 0.5},
+        "\\boxed{[[1, 2], [3, 4]]}",
+        "[[0, 0], [0, 0]]",
+        {},
+    ),
     Mode.STRUCTURE_CLOSURE: DispatchCase(
         {"prefix": '{"a":', "expected": '{"a":1}', "format": "json"},
         "1}",
@@ -233,3 +249,28 @@ def test_structured_exact_numeric_policy_survives_json_and_toml_roundtrips(polic
         assert isinstance(restored, StructuredExactSpec)
         assert grade_candidate(restored, {"nested": [16.0, True]}, {}).reward == reward
         assert grade_candidate(restored, {"nested": [16, 1]}, {}).reward == 0.0
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        McqSpec("C", options=4, extraction=McqExtraction.ANSWER_LINE),
+        McqSpec("C", options=4, extraction=McqExtraction.GPQA_EVALCHEMY),
+        McqSpec("C", options=4, extraction=McqExtraction.LONGBENCH_V2),
+        McqSpec("C", options=4, extraction=McqExtraction.GENOMEQA),
+        McqSpec("C", options=4, extraction=McqExtraction.MEDMCQA_COT_REFERENCE),
+        McqSpec("C", options=4, extraction=McqExtraction.SUPERGPQA_REFERENCE, option_texts=("a", "b", "c", "d")),
+        NonceSimilaritySpec(expected="ab12cd34hello", nonce="ab12cd34"),
+        ArcGridSpec(expected=((1, 2), (3, 4))),
+    ],
+)
+def test_positive_and_negative_probes_score_one_and_zero(spec, tmp_path):
+    positive = positive_candidate(spec)
+    negative = negative_candidate(spec)
+    assert positive is not None and negative is not None
+    spec_path = tmp_path / "verifier.toml"
+    spec_path.write_text(render_spec(spec))
+    for text, expected_reward in ((positive, 1.0), (negative, 0.0)):
+        assert grade_candidate(spec, text, {}).reward == expected_reward
+        (tmp_path / "answer.txt").write_text(text)
+        assert run(spec_path, tmp_path).reward == expected_reward

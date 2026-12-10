@@ -23,6 +23,10 @@ from taskcompendium.evaluation.spec import (
 )
 from taskcompendium.importers.evalchemy.grader import scorer_revision
 from taskcompendium.importers.evalchemy.long_context import (
+    O200K_BASE_FILENAME,
+    O200K_BASE_INPUT,
+    O200K_BASE_SHA256,
+    O200K_BASE_URL,
     convert_graphwalks,
     convert_mrcr,
     graphwalks_item,
@@ -41,14 +45,16 @@ from taskcompendium.importers.evalchemy.scorers.long_context import (
 )
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.pipeline.models import IntendedUse
+from verifyit.modes.grade_nonce_similarity import PREFIX_HIT_RATE_METRIC
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.environments import BASIC_GRADER
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
-from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, UrlSource
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 MRCR_REVISION = "f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d"
+O200K_BASE_SOURCE = UrlSource(O200K_BASE_URL, O200K_BASE_SHA256, O200K_BASE_FILENAME, SourceFormat.GENERATED)
 LONG_CONTEXT_RESOURCE_BYTES = 64 * 1024 * 1024
 MRCR_FILES = (
     "2needle/2needle_0.parquet",
@@ -106,10 +112,11 @@ def mrcr_source(*, name: str, max_context: int) -> RlDataSource[EvaluationCorpus
                 name="evalchemy-" + name.lower(),
                 source=HfSource("openai/mrcr", MRCR_REVISION, MRCR_FILES, SourceFormat.PARQUET, read=read_mrcr),
                 convert=convert_mrcr,
-                version=scorer_revision("mrcr"),
+                version="2026.11.24",
                 intended_use=IntendedUse.EVAL,
                 resource_budget_bytes=LONG_CONTEXT_RESOURCE_BYTES,
-                grader=BASIC_GRADER,
+                grader=None,
+                inputs={O200K_BASE_INPUT: O200K_BASE_SOURCE},
             ),
             EvaluationProtocol(
                 benchmark=name,
@@ -126,7 +133,7 @@ def mrcr_source(*, name: str, max_context: int) -> RlDataSource[EvaluationCorpus
                 trials=TrialPolicy(count=1, seed=None),
                 metrics=(
                     Metric(name="accuracy", kind=MetricKind.CONTINUOUS, higher_is_better=True),
-                    Metric(name="prefix_hit_rate", kind=MetricKind.BINARY, higher_is_better=True),
+                    Metric(name=PREFIX_HIT_RATE_METRIC, kind=MetricKind.BINARY, higher_is_better=True),
                 ),
                 primary_metric="accuracy",
                 summary=SummaryKind.MEAN,

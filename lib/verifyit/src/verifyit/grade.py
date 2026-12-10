@@ -25,12 +25,14 @@ from verifyit.spec import (
     DEFAULT_WORKSPACE,
     MODE_DESCRIPTORS,
     RUBRIC_REFERENCE,
+    ArcGridSpec,
     EmptyOutputPolicy,
     ExactSpec,
     JudgeSpec,
     MathSpec,
     McqSpec,
     Mode,
+    NonceSimilaritySpec,
     NumericSpec,
     Spec,
     mode_of,
@@ -273,14 +275,24 @@ def read_contract(spec: Spec, tests_dir: Path) -> dict[str, Any]:
     return contract
 
 
+def validate_positive_weight(value: object, label: str) -> None:
+    """Require a finite, strictly positive non-boolean numeric weight."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+        raise InvalidTask(f"{label} must be a positive finite number, got {value!r}")
+
+
 def positive_candidate(spec: Spec) -> str | None:
     """Return a candidate that must score one, when the mode has a safe probe."""
     if isinstance(spec, McqSpec):
-        return f"Answer: {spec.expected}"
+        return mode_module(Mode.MCQ).mcq_probe(spec, spec.expected)
     if isinstance(spec, MathSpec | NumericSpec):
         return f"\\boxed{{{spec.expected}}}"
     if isinstance(spec, ExactSpec):
         return "\n".join(spec.expected)
+    if isinstance(spec, NonceSimilaritySpec):
+        return spec.expected
+    if isinstance(spec, ArcGridSpec):
+        return json.dumps([list(row) for row in spec.expected])
     if isinstance(spec, JudgeSpec):
         gated = spec.rubric == RUBRIC_REFERENCE and spec.exact_gate and spec.references and not spec.constraints
         return spec.references[0] if gated else None
@@ -290,8 +302,12 @@ def positive_candidate(spec: Spec) -> str | None:
 def negative_candidate(spec: Spec) -> str | None:
     """Return a zero-scoring negative control when available."""
     if isinstance(spec, McqSpec):
-        other = "B" if spec.expected.upper() != "B" else "A"
-        return f"Answer: {other}"
+        other = "B" if spec.expected.strip().upper() != "B" else "A"
+        return mode_module(Mode.MCQ).mcq_probe(spec, other)
+    if isinstance(spec, NonceSimilaritySpec):
+        return "__incorrect_answer__"
+    if isinstance(spec, ArcGridSpec):
+        return "[[0]]" if spec.expected == ((9,),) else "[[9]]"
     if isinstance(spec, NumericSpec):
         try:
             tolerance = numeric_tolerance(spec)
