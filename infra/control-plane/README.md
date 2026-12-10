@@ -26,10 +26,10 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
        is the only egress allow policy.
      - `loom`: TCP 7878 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
        public internet (`0.0.0.0/0` excluding RFC1918 `10.0.0.0/8`, `172.16.0.0/12`,
-       `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, and `iris-hub:10000`,
-       blocking Loom sessions from reaching the K8s API server, `postgres`, or `iris` task pods.
+       `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, `iris-hub:10000`, and
+       `postgres:5432`, blocking Loom sessions from reaching the K8s API server or `iris` task pods.
      - `postgres`: internal-only (no public Ingress); ingress allows intra-namespace traffic,
-       TCP 5432 from `marina`, `grafana`, and `postgres`, and TCP 9443 to CNPG admission
+       TCP 5432 from `marina`, `grafana`, `loom`, and `postgres`, and TCP 9443 to CNPG admission
        webhooks; egress allows self, CoreDNS, K8s API (6443), `openbao:8200`, and public HTTPS
        (443 excluding RFC1918 and link-local) for Barman S3 backups.
      - `marina`: TCP 8080 ingress from `traefik`, `loom`, and `iris-hub` plus ACME HTTP-01 solver;
@@ -68,10 +68,12 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
 4. **Certificate Issuers (`cert_issuers.py`)**
    - `letsencrypt-dns01-prod` and `letsencrypt-dns01-staging` `ClusterIssuer`s using Cloudflare
      DNS-01 (backed by VSO sync of `secret/cert-manager/cloudflare-dns`).
-   - Namespace-scoped OpenBao PKI `Issuer`s backed by two independent OpenBao CAs (internal
-     server TLS vs PostgreSQL mTLS client certs, bootstrapped in `openbao/bootstrap.sh`), with
-     short-lived certificates replacing CRL revocation and the public internal root CA synced
-     from `secret/shared/internal-ca`.
+   - Namespace-scoped OpenBao PKI `Issuer`s (`grafana/openbao-postgres-client` for `CN=grafana`
+     and `loom/openbao-postgres-client` for `CN=codehealth`, each with a dedicated
+     `cert-manager-pg-client` ServiceAccount and single-SA TokenRequest RBAC) backed by two
+     independent OpenBao CAs (internal server TLS vs PostgreSQL mTLS client certs, bootstrapped
+     in `openbao/bootstrap.sh`), with short-lived certificates replacing CRL revocation and the
+     public internal root CA synced via workload VSO policies from `secret/shared/internal-ca`.
 5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
    - `iris.oa.dev` self-hosted Access application (24h session): human SSO (`openathena.ai` +
      explicit allowlist) and Service Token policy (`iris-grafana`, `iris-marina`).
