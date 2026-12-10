@@ -80,7 +80,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="FineDNA RL mix",
                 family="qa-multiple-choice",
                 tags=("rlvr", "single-turn", "genomics"),
-                data_restriction=DataRestriction.PRIVATE_ALWAYS,
+                data_restriction=DataRestriction.OPEN,
             ),
             config=CurationRecipe(
                 name="finedna-genomeqa",
