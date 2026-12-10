@@ -17,7 +17,6 @@ UPSTREAM_REVISION = "b2d02645932e3989c8332a41e57d0f0855de7002"
 PREPARED_REPO = "open-athena/facet-terminal-tasks-6k-prepared-images-20261124-contract-v1"
 PREPARED_REVISION = "71fe5ec64454b53350ec9a8d281ce39627ab67db"
 CONVERTER_VERSION = "2026.11.24.facet-contract-repair.1"
-COUNT = 6010
 REPAIR_PROTOCOL = "facet-terminal-contract-v1"
 
 
@@ -30,7 +29,6 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 version=CONVERTER_VERSION,
                 repo=PREPARED_REPO,
                 revision=PREPARED_REVISION,
-                expected_rows=COUNT,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,

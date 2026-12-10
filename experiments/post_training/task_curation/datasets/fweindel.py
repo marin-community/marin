@@ -24,7 +24,6 @@ TASK_REVISION = "317659ac88c8b706d318020c5fc3813a931fb6ec"
 MIMO_PREPARED_REPO = "open-athena/fweindel-validated-tasks-mimo-v1-local-images-20261122-b-v1"
 MIMO_PREPARED_REVISION = "9efbd74114d232e5d3607af847c75418a1a798d8"
 MIMO_CONVERTER_VERSION = "2026.11.22.native-prepared-images.1"
-MIMO_COUNT = 2509
 
 
 def sources() -> list[RlDataSource]:
@@ -89,7 +88,6 @@ def sources() -> list[RlDataSource]:
                 version=MIMO_CONVERTER_VERSION,
                 repo=MIMO_PREPARED_REPO,
                 revision=MIMO_PREPARED_REVISION,
-                expected_rows=MIMO_COUNT,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,

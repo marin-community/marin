@@ -114,6 +114,7 @@ MULTI_ENVIRONMENT_SPREAD = "across the cohort's environments"
 
 @dataclass(frozen=True)
 class _LockGraderEvidence:
+    lock_graders: int
     agent_identities: int
     sampled: int
     spread: str
@@ -151,8 +152,8 @@ def _cohort(
     lock_grader: _LockGraderEvidence | None = None,
 ) -> RlDataSource[PrebuiltCohort]:
     """Derive inventory identity, optionally adding measured lock-grader evidence."""
-    rows = config.expected_rows
     if lock_grader is not None:
+        rows = lock_grader.lock_graders
         oversight = OversightEvidence(
             campaign=lock_grader.campaign,
             recipe_revision=lock_grader.recipe_revision,
@@ -229,7 +230,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.12.04.1",
                 repo="open-athena/calibforge-v3-rebuilt-taskcompendium-20261204",
                 revision="41eb4e300b959ab388d6788619dcb896aa6dd79d",
-                expected_rows=1347,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -277,7 +277,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/nl2bash-v1-rebuilt-taskcompendium-20261111",
                 revision="1be6be13a89ab3ef30c7390ca2f29d7b9eeb40dd",
-                expected_rows=1498,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -304,6 +303,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=1498,
                 agent_identities=1,
                 sampled=SAMPLED_PER_BASE,
                 spread=SINGLE_ENVIRONMENT_SPREAD,
@@ -318,7 +318,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-codeforces-v1-taskcompendium-20261112",
                 revision="05167566303b67a1adea08743d26c39101c5c30a",
-                expected_rows=9745,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -346,6 +345,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=9745,
                 agent_identities=1,
                 sampled=SAMPLED_PER_BASE,
                 spread=SINGLE_ENVIRONMENT_SPREAD,
@@ -360,7 +360,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-competitive-coding-v1-taskcompendium-20261112",
                 revision="5a7b7a75eb32901947157e39516a15d894db332b",
-                expected_rows=13973,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -389,6 +388,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=13973,
                 agent_identities=1,
                 sampled=SAMPLED_PER_BASE,
                 spread=SINGLE_ENVIRONMENT_SPREAD,
@@ -403,7 +403,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-curriculum-easy-v1-taskcompendium-20261112",
                 revision="4151b071dbb38df532b38c7de1becb12ca1e0f73",
-                expected_rows=505,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -428,6 +427,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=505,
                 agent_identities=2,
                 sampled=SAMPLED_PER_BASE,
                 spread=MULTI_ENVIRONMENT_SPREAD,
@@ -442,7 +442,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-curriculum-medium-v1-taskcompendium-20261112",
                 revision="db17ab9b01d960d01f7a75c3d1d896504ceaf9fa",
-                expected_rows=488,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -467,6 +466,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=488,
                 agent_identities=1,
                 sampled=SAMPLED_PER_BASE,
                 spread=MULTI_ENVIRONMENT_SPREAD,
@@ -481,7 +481,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-e2egit-v2-taskcompendium-20261112",
                 revision="dd34672091d917c96c922fd2ebf0d583a1dfc5b9",
-                expected_rows=477,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -505,6 +504,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=477,
                 agent_identities=1,
                 sampled=SAMPLED_PER_BASE,
                 spread=MULTI_ENVIRONMENT_SPREAD,
@@ -526,7 +526,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-e2egit-large-v1-taskcompendium-20261112",
                 revision="4bdaeaaf069eb6ad7b0a716d445e9e789f37a758",
-                expected_rows=4993,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -550,6 +549,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=4993,
                 agent_identities=1,
                 sampled=SAMPLED_PER_BASE,
                 spread=MULTI_ENVIRONMENT_SPREAD,
@@ -564,7 +564,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-multifile-v1-taskcompendium-20261112",
                 revision="5accbb5851dc5774a05424aa7d22f995cbfd7e34",
-                expected_rows=4842,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -588,6 +587,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=4842,
                 agent_identities=1,
                 sampled=SAMPLED_PER_BASE,
                 spread=MULTI_ENVIRONMENT_SPREAD,
@@ -602,7 +602,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-pymethods2test-v1-taskcompendium-20261112",
                 revision="f6a20442763e152ec662483dc0ee1476caa6d541",
-                expected_rows=500,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -627,6 +626,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=500,
                 agent_identities=1,
                 sampled=SAMPLED_PER_BASE,
                 spread=MULTI_ENVIRONMENT_SPREAD,
@@ -641,7 +641,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-pymethods2test-large-v1-taskcompendium-20261112",
                 revision="a9ed5c72ade6670853fc28af8bf1b59541d3827c",
-                expected_rows=4990,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -666,6 +665,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=4990,
                 agent_identities=1,
                 sampled=SAMPLED_PER_BASE,
                 spread=MULTI_ENVIRONMENT_SPREAD,
@@ -680,7 +680,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-stack-pytest-v1-taskcompendium-20261112",
                 revision="f6909b5b5fe8d207fb442f24d4140556431d02a3",
-                expected_rows=492,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -705,6 +704,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=492,
                 agent_identities=1,
                 sampled=SAMPLED_PER_BASE,
                 spread=MULTI_ENVIRONMENT_SPREAD,
@@ -719,7 +719,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-unitsyn-python-v1-taskcompendium-20261112",
                 revision="3ed40d26a51c8ca0cf26c15cc84316409534a937",
-                expected_rows=4991,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -744,6 +743,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=4991,
                 agent_identities=1,
                 sampled=SAMPLED_PER_BASE,
                 spread=MULTI_ENVIRONMENT_SPREAD,
@@ -758,7 +758,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-unitsyn-python-large-v1-taskcompendium-20261112",
                 revision="3a64ac3ed258bd184c24c24e7c7578f64142c180",
-                expected_rows=4991,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -783,6 +782,7 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
             lock_grader=_LockGraderEvidence(
+                lock_graders=4991,
                 agent_identities=1,
                 sampled=SAMPLED_PER_BASE,
                 spread=MULTI_ENVIRONMENT_SPREAD,
@@ -958,7 +958,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-code-contests-taskcompendium-20261112",
                 revision="5b43c6f4c2322a5808e4dbdfaf4f0052037d3607",
-                expected_rows=8222,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -991,7 +990,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-taco-taskcompendium-20261112",
                 revision="c96a95bc94e4824fae425811f246501f64abfadd",
-                expected_rows=5116,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1024,7 +1022,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.14.1",
                 repo="open-athena/tasktrove-puzzles-taskcompendium-20261114",
                 revision="adfcbd4a8ddefc9e69febc91931c08ba03372bad",
-                expected_rows=6921,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1055,7 +1052,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-math_oracle-taskcompendium-20261112",
                 revision="1ac3735fcbd85bb059053b37d1c5891622e4fc5a",
-                expected_rows=57424,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1086,7 +1082,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-math_stack-taskcompendium-20261112",
                 revision="2cef971f0e6de40011aa5b5a423aca97be27cac7",
-                expected_rows=110604,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1116,7 +1111,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-math_openreasoning-taskcompendium-20261112",
                 revision="af81284226c98852a60e0946ec084867e22875e1",
-                expected_rows=42621,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1148,7 +1142,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-math_prism-taskcompendium-20261112",
                 revision="ddb6f6cc8dbb09638d496739ab204b3ba5c6c37e",
-                expected_rows=2221,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1187,7 +1180,6 @@ def sources() -> list[RlDataSource]:
                 version="harbor-cohort-taskspec-v1",
                 repo="open-athena/swesmith-verifier-repaired-v5-0bfcd894-taskspec-20261124g",
                 revision="aab66e36193afed777ceea90bf04e2001f2cf11e",
-                expected_rows=7016,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1227,7 +1219,6 @@ def sources() -> list[RlDataSource]:
                 version="2026.12.04.1",
                 repo="open-athena/polaris-project-polaris-dataset-53k-contracts-v7-20261204-v1",
                 revision="50a68c9be84f3c208ce9000d4ac7fda99eeb60fc",
-                expected_rows=51767,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,

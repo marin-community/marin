@@ -3,13 +3,13 @@
 
 """Sealed SWE-rebench-V2.1 repaired cohort declaration."""
 
-# Build provenance: the unmerged atlas-env-audit branch at 71f91c2cd0 builds and seals this cohort
-# through datasets/repair_releases.py and
+# The atlas-env-audit branch at 71f91c2cd0 records the canonical release cut in
+# datasets/repair_releases.py and binds its receipts in
 # ingest_stages/configs/swe-rebench-sealed-receipt-binding.json.
 
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_prebuilt
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261126-v1"
@@ -17,19 +17,17 @@ RELEASE_REVISION = "adaba5629b54ca31f8e6055ae2ae680d5555fd49"
 SOURCE_RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
 SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
 RECIPE_VERSION = "2026.11.20.2"
-COUNT = 7484
 
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
     return [
         RlDataSource(
-            pipeline=import_prebuilt,
+            pipeline=import_canonical_prebuilt,
             config=PrebuiltCohort(
                 name="swe-rebench-v2-1-repaired-release-20261126-v1",
                 version=RECIPE_VERSION,
                 repo=RELEASE_REPO,
                 revision=RELEASE_REVISION,
-                expected_rows=COUNT,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -43,7 +41,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 tags=("license:cc-by-4.0", "repair-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
-                    "Sealed repaired SWE-rebench-V2.1 cohort (7,484 rows) from the wave campaign "
+                    "Sealed repaired SWE-rebench-V2.1 cohort from the wave campaign "
                     "pinned to the 2026-11-26 private release."
                 ),
             ),

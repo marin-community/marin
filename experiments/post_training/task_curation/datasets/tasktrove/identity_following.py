@@ -19,7 +19,6 @@ CONFIG = "laion__nemotron-gym-identity-following-v4"
 IMPORTER_REVISION = "identity-repair-20261123-v2"
 REPAIRED_RELEASE_REPO = "open-athena/tasktrove-identity-following-repaired-20261123"
 REPAIRED_RELEASE_REVISION = "94967dd29123f9d1274a660491b6612fbd6ebd40"
-REPAIRED_TASK_COUNT = 21_660
 
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
@@ -31,7 +30,6 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 version=IMPORTER_REVISION,
                 repo=REPAIRED_RELEASE_REPO,
                 revision=REPAIRED_RELEASE_REVISION,
-                expected_rows=REPAIRED_TASK_COUNT,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,

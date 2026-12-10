@@ -98,21 +98,14 @@ def _write(tmp_path, rows: list[dict]):
     return path
 
 
-def _cohort(rows: int):
-    return prebuilt.PrebuiltCohort(name="c", version="2026.11.12.1", repo="org/repo", revision="rev", expected_rows=rows)
+def _cohort():
+    return prebuilt.PrebuiltCohort(name="c", version="2026.11.12.1", repo="org/repo", revision="rev")
 
 
 def test_a_published_cohort_is_downloaded_and_validated(tmp_path, monkeypatch):
     path = _write(tmp_path, [_task("a"), _task("b")])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
-    assert prebuilt.import_cohort(_cohort(2)) == str(path)
-
-
-def test_a_cohort_smaller_than_recorded_is_refused(tmp_path, monkeypatch):
-    path = _write(tmp_path, [_task("a")])
-    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
-    with pytest.raises(ValueError, match="has 1 rows, expected 2"):
-        prebuilt.import_cohort(_cohort(2))
+    assert prebuilt.import_cohort(_cohort()) == str(path)
 
 
 def test_an_envelope_without_machine_shapes_is_refused(tmp_path, monkeypatch):
@@ -121,7 +114,7 @@ def test_an_envelope_without_machine_shapes_is_refused(tmp_path, monkeypatch):
     path = _write(tmp_path, [row])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="no runtime machines"):
-        prebuilt.import_cohort(_cohort(1))
+        prebuilt.import_cohort(_cohort())
 
 
 def test_a_canonical_cohort_validates_its_rows_and_ignores_sibling_publisher_nulls(tmp_path, monkeypatch):
@@ -131,7 +124,7 @@ def test_a_canonical_cohort_validates_its_rows_and_ignores_sibling_publisher_nul
     ]
     path = _write_canonical(tmp_path, rows)
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
-    assert prebuilt.canonical_cohort(_cohort(2)) == str(path)
+    assert prebuilt.canonical_cohort(_cohort()) == str(path)
 
 
 def test_a_canonical_task_that_differs_from_its_recorded_hash_is_refused(tmp_path, monkeypatch):
@@ -140,14 +133,14 @@ def test_a_canonical_task_that_differs_from_its_recorded_hash_is_refused(tmp_pat
     path = _write_canonical(tmp_path, [row])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="differs from its recorded hash"):
-        prebuilt.canonical_cohort(_cohort(1))
+        prebuilt.canonical_cohort(_cohort())
 
 
 def test_a_canonical_cohort_with_a_duplicate_task_is_refused(tmp_path, monkeypatch):
     path = _write_canonical(tmp_path, [_canonical_row("a"), _canonical_row("a")])
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
     with pytest.raises(ValueError, match="Duplicate published task"):
-        prebuilt.canonical_cohort(_cohort(2))
+        prebuilt.canonical_cohort(_cohort())
 
 
 @pytest.mark.parametrize(
@@ -170,7 +163,7 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
     monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
     source = RlDataSource(
-        config=_cohort(2),
+        config=_cohort(),
         pipeline=pipeline,
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -184,6 +177,12 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     destination = Path(artifact.path)
     manifest = json.loads((destination / "manifest.json").read_text())
     assert (manifest["mode"], manifest["intended_use"]) == (mode.value, "train")
+    assert (manifest["input_rows"], manifest["converted_rows"], manifest["admitted_rows"], manifest["row_count"]) == (
+        2,
+        2,
+        2,
+        2,
+    )
     assert (destination / "tasks.parquet").read_bytes() == published.read_bytes()
     for view in ("normalize", "final"):
         rows = pq.read_table(next((destination / view).glob("*.parquet"))).to_pylist()

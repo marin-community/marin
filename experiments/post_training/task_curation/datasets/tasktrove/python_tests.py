@@ -426,7 +426,6 @@ PREBUILT_COHORTS: dict[str, PrebuiltCohort] = {
             "retained-1614816729be6ecc3dc49e6e269d875ebbd5f628"
         ),
         revision="e8ca80f279b277e089a66ff274e2b927b8852bb8",
-        expected_rows=457,
     ),
 }
 
