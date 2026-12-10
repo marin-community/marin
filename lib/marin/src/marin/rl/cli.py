@@ -192,7 +192,9 @@ def _coordinator_request(
                 job_pb2.ContainerProfile.Name(route.container_profile) if route.container_profile is not None else None
             ),
         ),
-        environment=create_environment(workspace=str(workspace), env_vars=selected_env, secrets=secrets, extras=["cpu"]),
+        environment=create_environment(
+            workspace=str(workspace), env_vars=selected_env, secrets=secrets, extras=["cpu", "daytona"]
+        ),
         priority=priority_band_value(route.priority),
         timeout=Duration.from_hours(route.timeout_hours) if route.timeout_hours else None,
         tags=tags,

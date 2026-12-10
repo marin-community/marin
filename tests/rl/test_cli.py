@@ -71,6 +71,8 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
     assert request.resources.cpu == 4
     assert request.resources.ram == "16GB"
     assert request.environment is not None
+    # Re-entering the experiment resolves effective routes through the Daytona factory.
+    assert "daytona" in request.environment.extras
     assert request.environment.secrets["DAYTONA_API_KEY"] == "secret"
     assert request.timeout == Duration.from_hours(18)
     assert request.entrypoint.binary_entrypoint is not None
