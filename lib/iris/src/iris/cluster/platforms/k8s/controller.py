@@ -766,7 +766,9 @@ class _SyncedSecrets:
 
     The deploy reads them to validate, then only mounts them: it never writes or
     deletes them. The mounted files update in place when the sync rotates a
-    value, and rigging reads them on each lookup.
+    value. Rigging reads them on each lookup, but clients built at startup,
+    such as the controller's bundle store, keep the old value until the
+    controller restarts.
     """
 
     def __init__(self, kubectl: K8sService, namespace: str, synced: CoreweaveSyncedSecrets):
@@ -815,7 +817,7 @@ class _SyncedSecrets:
         return [(self._synced.storage_credentials, key, path) for path, key in _storage_credential_files()]
 
     def _read(self, items: Iterable[tuple[str, str, str]]) -> dict[tuple[str, str], str]:
-        """Read each ``(secret, key)`` value, failing when a Secret or key is absent."""
+        """Read each ``(secret, key)`` value, failing when a Secret is absent or a value is absent or blank."""
         secrets: dict[str, dict | None] = {}
         values: dict[tuple[str, str], str] = {}
         for name, key, _ in sorted(items):
@@ -824,10 +826,10 @@ class _SyncedSecrets:
             secret = secrets[name]
             if secret is None:
                 raise InfraError(f"Synced Secret {self._namespace}/{name} does not exist")
-            encoded = (secret.get("data") or {}).get(key)
-            if not encoded:
-                raise InfraError(f"Synced Secret {self._namespace}/{name} has no {key} key")
-            values[(name, key)] = base64.b64decode(encoded).decode().strip()
+            value = base64.b64decode((secret.get("data") or {}).get(key, "")).decode().strip()
+            if not value:
+                raise InfraError(f"Synced Secret {self._namespace}/{name} has no value for {key}")
+            values[(name, key)] = value
         return values
 
     @staticmethod

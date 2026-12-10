@@ -11,11 +11,10 @@
 # whatever the NodePools hold. See lib/iris/docs/coreweave.md.
 #
 # Workflow:
-#   1. Authenticate to Google Cloud Secret Manager with Application Default Credentials.
-#   2. Install the kubeconfig (Console -> Tokens) at ~/.kube/coreweave-iris.
+#   1. Install the kubeconfig (Console -> Tokens) at ~/.kube/coreweave-iris.
 #      Operations are bound to kube_context below, so no KUBECONFIG export and no
 #      current-context switching is needed.
-#   3. Start / inspect the cluster:
+#   2. Start / inspect the cluster:
 #        uv run iris --cluster=cw-us-east-02a cluster start
 #        uv run iris --cluster=cw-us-east-02a cluster status
 

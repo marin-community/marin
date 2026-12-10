@@ -1,7 +1,7 @@
 # CoreWeave US-EAST-08A cluster (cluster name: cw-us-east-08a) — GB200 delivery.
 #
 # GB200 NVL72 fleet target: 13 racks (234x gb200-4x nodes, 4 GB200 GPUs each =
-# 936 Blackwell GPUs) plus 4x cd-gp-i64-erapids CPU nodes (controller + CPU tasks).
+# 936 Blackwell GPUs) plus 4x cd-gp-i64-erapids CPU nodes for CPU tasks.
 # The reservation covers 12 racks and CoreWeave quota allows one more as buffer.
 # Same KubernetesProvider model as cw-us-east-02a: task Pods dispatch directly to
 # the k8s API (Pod-per-task), Kueue gang-admits coscheduled groups, and CoreWeave's
@@ -17,11 +17,10 @@
 # NodePools (cpu-erapids, gb200) match this file's scale_groups exactly.
 #
 # Workflow:
-#   1. Authenticate to Google Cloud Secret Manager with Application Default Credentials.
-#   2. Install the kubeconfig (Console -> Tokens) at ~/.kube/coreweave-iris.
+#   1. Install the kubeconfig (Console -> Tokens) at ~/.kube/coreweave-iris.
 #      Operations are bound to kube_context below, so no KUBECONFIG export and no
 #      current-context switching is needed.
-#   3. Start / inspect the cluster:
+#   2. Start / inspect the cluster:
 #        uv run iris --cluster=cw-us-east-08a cluster start
 #        uv run iris --cluster=cw-us-east-08a cluster status
 

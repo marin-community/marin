@@ -1,7 +1,7 @@
 # CoreWeave RNO2A cluster (cluster name: cw-rno2a).
 #
 # Reserved H100 fleet: 64x gd-8xh100ib-i128 (8 GPU each, 512 H100 total) plus a
-# single turin-gp-l CPU node for the controller. Same KubernetesProvider model
+# single turin-gp-l CPU node. Same KubernetesProvider model
 # as cw-us-east-02a: task Pods dispatch directly to the k8s API (Pod-per-task),
 # Kueue gang-admits coscheduled groups, and CoreWeave's cluster autoscaler
 # provisions nodes. See lib/iris/docs/coreweave.md.
@@ -10,11 +10,10 @@
 # fleet is prepaid, so there is nothing to save by autoscaling it down.
 #
 # Workflow:
-#   1. Authenticate to Google Cloud Secret Manager with Application Default Credentials.
-#   2. Install the kubeconfig (Console -> Tokens) at ~/.kube/coreweave-iris.
+#   1. Install the kubeconfig (Console -> Tokens) at ~/.kube/coreweave-iris.
 #      Operations are bound to kube_context below, so no KUBECONFIG export and no
 #      current-context switching is needed.
-#   3. Start / inspect the cluster:
+#   2. Start / inspect the cluster:
 #        uv run iris --cluster=cw-rno2a cluster start
 #        uv run iris --cluster=cw-rno2a cluster status
 
@@ -197,7 +196,7 @@ scale_groups:
     worker:
       attributes:
         pool: cpu-turin
-    buffer_slices: 1     # one CPU node always warm for the controller
+    buffer_slices: 1     # one CPU node always warm
     max_slices: 1
     priority: 50
     slice_template:

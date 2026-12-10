@@ -511,15 +511,22 @@ Credentials have separate owners and scopes:
 | `defaults.task_env` | Non-secret cluster defaults written into task Pod environments. |
 
 Production CoreWeave spokes set `synced_secrets`. OpenBao holds each spoke's
-values under `secret/iris/spokes/<cluster>/`, and VSO refreshes the Secrets every
-five minutes. The deploy reads them with the operator's Kubernetes access; it
-needs no Secret Manager access. To rotate the S3 pair, validate a new pair
-against the controller-state, bundle, and node-health paths, then write both
-`CW_KEY_ID` and `CW_KEY_SECRET` to OpenBao. Mounted files update in place, and
-the next controller rollout restarts the node agents.
+signing key and S3 pair under `secret/iris/spokes/<cluster>/` and the shared
+principal directory under `secret/shared/principal-directory`. VSO refreshes
+the Secrets every five minutes. The deploy reads them with the operator's
+Kubernetes access; it needs no Secret Manager access.
+
+To rotate the S3 pair:
+
+1. Validate a new pair against the controller-state, bundle, and node-health
+   paths.
+2. Write both `CW_KEY_ID` and `CW_KEY_SECRET` to OpenBao and wait for the sync.
+3. Run `cluster controller restart`. The controller's bundle store keeps the
+   pair it read at startup, and the restart also rolls the node agents.
+4. Revoke the old pair only after the restart.
+
 Development configs can supply the pair through the operator's Rigging secret
-files or environment. The West 04a CI workflows supply the pair through their
-environment.
+files or environment.
 
 The Iris CLI loads `.marin.yaml` only when run from that checkout. SDK
 submissions and commands from another directory must pass checkout-local values

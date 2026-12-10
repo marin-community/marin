@@ -701,7 +701,12 @@ def test_synced_storage_rotation_rolls_node_agents_on_the_next_deploy():
         (
             lambda k8s: _apply_secret(k8s, _SYNCED.storage_credentials, {"CW_KEY_ID": "synced-key"}),
             InfraError,
-            "has no CW_KEY_SECRET key",
+            "has no value for CW_KEY_SECRET",
+        ),
+        (
+            lambda k8s: _apply_secret(k8s, _SYNCED.signing_key, {"IRIS_SIGNING_KEY": "\n"}),
+            InfraError,
+            "has no value for IRIS_SIGNING_KEY",
         ),
         (
             lambda k8s: _apply_secret(k8s, _SYNCED.principal_directory, {"IRIS_PRINCIPAL_DIRECTORY": "{}"}),
@@ -709,7 +714,7 @@ def test_synced_storage_rotation_rolls_node_agents_on_the_next_deploy():
             "principal:human-1 is missing",
         ),
     ],
-    ids=["missing-secret", "missing-key", "unknown-principal"],
+    ids=["missing-secret", "missing-key", "blank-value", "unknown-principal"],
 )
 def test_synced_secrets_preflight_stops_before_changing_the_cluster(break_cluster, error, message):
     provider, k8s = _make_provider()
