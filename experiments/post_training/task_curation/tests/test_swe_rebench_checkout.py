@@ -10,7 +10,57 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from experiments.post_training.task_curation.datasets.swe_rebench_v2.repair_release import repaired_row
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from pydantic import ValidationError
+
+from experiments.post_training.task_curation.datasets.swe_rebench_v2 import repair_release
+
+PROJECT_URL = "https://github.com/example/project"
+
+
+def archived_task(base: str) -> dict:
+    original = (
+        f"git clone -o origin {PROJECT_URL} /testbed\nchmod -R 777 /testbed\ncd /testbed\n"
+        f"git reset --hard {base}\ngit remote remove origin"
+    )
+    setup = shlex.join(["bash", "-c", "set -eu\n" + original + "\nprintf '%s' \"done\""])
+    manifest = "[environment.setup]\ncommand = " + json.dumps(setup) + "\n"
+    resource = {
+        "path": "task.toml",
+        "source": {"kind": "inline_file", "content_base64": base64.b64encode(manifest.encode()).decode()},
+    }
+    return {
+        "id": "fixture",
+        "context": {"events": [{"type": "message", "role": "user", "content": "Fix the project."}]},
+        "source": {"dataset": "fixture", "revision": "1", "row": "0", "importer_revision": "1"},
+        "answer_type": "workspace_state",
+        "answer_format": {"kind": "plain_text"},
+        "environment_requirements": {"setup_commands": [setup]},
+        "resources": {"verifier": [resource]},
+        "grader": {"kind": "none", "reason": "native harness"},
+        "tags": ["harbor"],
+    }
+
+
+def release_row(task: dict) -> dict:
+    encoded = json.dumps(task)
+    return {"path": "fixture", "task_spec": encoded, "task_sha256": hashlib.sha256(encoded.encode()).hexdigest()}
+
+
+def test_invalid_task_prevents_release_publication(tmp_path, monkeypatch):
+    task = archived_task("a" * 40)
+    source = tmp_path / "source.parquet"
+    destination = tmp_path / "release.parquet"
+    rows = [release_row(task), release_row({**task, "answer_type": "unknown"})]
+    pq.write_table(pa.Table.from_pylist(rows), source)
+    monkeypatch.setattr(repair_release, "SOURCE_SHA256", hashlib.sha256(source.read_bytes()).hexdigest())
+
+    with pytest.raises(ValidationError, match="answer_type"):
+        repair_release.repair_release(source, destination)
+
+    assert not destination.exists()
 
 
 def test_solver_checkout_contains_base_tree_and_no_later_objects(tmp_path):
@@ -36,26 +86,9 @@ def test_solver_checkout_contains_base_tree_and_no_later_objects(tmp_path):
     future = git("rev-parse", "HEAD")
     fixed_blob = git("rev-parse", "HEAD:source")
     git("tag", "later")
-    url = "https://github.com/example/project"
-    original = (
-        f"git clone -o origin {url} /testbed\nchmod -R 777 /testbed\ncd /testbed\n"
-        f"git reset --hard {base}\ngit remote remove origin"
-    )
     checkout = tmp_path / "checkout"
-    setup = shlex.join(["bash", "-c", "set -eu\n" + original + "\nprintf '%s' \"done\""])
-    manifest = "[environment.setup]\ncommand = " + json.dumps(setup) + "\n"
-    resource = {"path": "task.toml", "source": {"content_base64": base64.b64encode(manifest.encode()).decode()}}
-    task = {
-        "id": "fixture",
-        "environment_requirements": {"setup_commands": [setup]},
-        "resources": {"verifier": [resource]},
-        "grader": {"kind": "none", "reason": "native harness"},
-        "tags": ["harbor"],
-    }
-    encoded = json.dumps(task)
-    row = repaired_row(
-        {"path": "fixture", "task_spec": encoded, "task_sha256": hashlib.sha256(encoded.encode()).hexdigest()}
-    )
+    task = archived_task(base)
+    row = repair_release.repaired_row(release_row(task))
     assert hashlib.sha256(row["task_spec"].encode()).hexdigest() == row["task_sha256"]
     repaired = json.loads(row["task_spec"])
     (command,) = repaired["environment_requirements"]["setup_commands"]
@@ -68,7 +101,7 @@ def test_solver_checkout_contains_base_tree_and_no_later_objects(tmp_path):
         **os.environ,
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": f"url.{upstream.as_uri()}.insteadOf",
-        "GIT_CONFIG_VALUE_0": url,
+        "GIT_CONFIG_VALUE_0": PROJECT_URL,
     }
     subprocess.run(["sh", "-c", command], env=env, check=True)
     assert git("rev-parse", "HEAD", cwd=checkout) == base
