@@ -108,7 +108,7 @@ def test_report_counts_families_and_flags_copies_templates_and_summary_mismatche
     assert duplicates.loc["alpha", "top_template_share"] == 1.0
     assert duplicates.loc["beta", "duplicate_template"] == 0
     checks = json.loads((tmp_path / "out" / "checks.json").read_text())
-    assert checks == ["family beta: summary 9, read 10"]
+    assert checks == [{"count": "family:beta", "summary": 9, "read": 10}]
 
 
 def test_difficulty_labels_match_prompts_inside_labelled_prompts_and_skip_ambiguous_labels(tmp_path):

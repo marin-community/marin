@@ -7,8 +7,8 @@ Selection tooling outside this runtime (``experiments/post_training/task_curatio
 runs this module to see what a sampling policy feeds training. It drives the real ``PromptLoader``
 with the same prompt order the trainer builds: per-family seeded passes under
 ``groups_per_family``, or one seeded pass over all rows otherwise. A row stays live from its draw until its batch trains, and
-with ``full_batch`` up to ``max_staleness_steps`` later batches are leased before that, so the
-replay treats a row as live for ``max_staleness_steps + 1`` batches.
+the trainer leases at most ``max_staleness_steps + 1`` untrained batches, so a draw for one batch
+skips rows drawn for that batch and the ``max_staleness_steps`` batches before it.
 
 The replay leaves out what depends on rollouts: stale regenerations, quarantine and dynamic
 sampling. It reads one JSON request from the file named by its argument and prints ``{"draws": [[row, ...], ...]}``, one list
@@ -81,7 +81,7 @@ def replay_draws(request: Mapping[str, Any]) -> list[list[int]]:
         max_unusable_groups=_UNUSED_UNUSABLE_LIMIT,
         families=family_map,
     )
-    window: collections.deque[list[str]] = collections.deque(maxlen=staleness + 1)
+    window: collections.deque[list[str]] = collections.deque(maxlen=staleness)
     draws: list[list[int]] = []
     for _ in range(int(request["steps"])):
         live = {uid for batch in window for uid in batch}

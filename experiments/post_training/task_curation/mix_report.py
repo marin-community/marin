@@ -32,12 +32,12 @@ from taskcompendium.models import AgentMachine, ScriptGrader, TaskSpec, TextMess
 from taskcompendium.pipeline.fingerprints import deduplication_key
 
 from experiments.post_training.task_curation.selection import (
-    PARQUET_BATCH_ROWS,
     SUMMARY_FILENAME,
     TASK_SPEC_COLUMN,
     TRAIN_FILENAME,
     GraderKind,
     _grader_kind,
+    _parquet_rows,
 )
 
 TASK_FACTS_FILENAME = "tasks.parquet"
@@ -121,10 +121,19 @@ class SelectionRead:
 
 
 @dataclass(frozen=True)
+class SummaryMismatch:
+    """A count in the selection's summary.json that differs from what the report read."""
+
+    count: str
+    summary: object
+    read: object
+
+
+@dataclass(frozen=True)
 class SelectionReport:
     facts: pd.DataFrame
     tables: dict[str, pd.DataFrame]
-    checks: list[str]
+    checks: list[SummaryMismatch]
     label_join: LabelJoin | None
 
 
@@ -204,8 +213,8 @@ def read_parquet(location: str, columns: list[str] | None = None) -> pd.DataFram
 
 def _rows(path: StoragePath) -> Iterator[dict]:
     with path.open("rb") as stream:
-        for batch in pq.ParquetFile(stream).iter_batches(batch_size=PARQUET_BATCH_ROWS):
-            yield from batch.to_pylist()
+        columns = pq.ParquetFile(stream).schema_arrow.names
+    return _parquet_rows(path, *columns)
 
 
 def read_selection(path: StoragePath) -> SelectionRead:
@@ -372,20 +381,19 @@ def drop_overlap(facts: pd.DataFrame, drops: pd.DataFrame) -> pd.DataFrame:
     return hits.groupby(["family", "reason"]).size().rename("tasks").reset_index()
 
 
-def summary_checks(facts: pd.DataFrame, summary: Mapping) -> list[str]:
-    """Compare the facts with the selection's own summary; each returned line is a mismatch."""
-    problems = []
-    if summary.get("training_rows") != len(facts):
-        problems.append(f"training_rows: summary {summary.get('training_rows')}, read {len(facts)}")
+def summary_checks(facts: pd.DataFrame, summary: Mapping) -> list[SummaryMismatch]:
+    """Compare the facts with the selection's own summary and return every count that differs."""
+    expected: dict[str, object] = {"training_rows": summary.get("training_rows")}
+    actual: dict[str, object] = {"training_rows": len(facts)}
     families = facts["family"].value_counts().to_dict()
     for family, count in (summary.get("training_family_counts") or {}).items():
-        if families.get(family, 0) != count:
-            problems.append(f"family {family}: summary {count}, read {families.get(family, 0)}")
+        expected[f"family:{family}"] = count
+        actual[f"family:{family}"] = families.get(family, 0)
     graders = facts["grader_kind"].value_counts().to_dict()
     for kind, count in summary.get("grader_kind_counts", {}).get("train", {}).items():
-        if graders.get(kind, 0) != count:
-            problems.append(f"grader {kind}: summary {count}, read {graders.get(kind, 0)}")
-    return problems
+        expected[f"grader:{kind}"] = count
+        actual[f"grader:{kind}"] = graders.get(kind, 0)
+    return [SummaryMismatch(key, expected[key], actual[key]) for key in expected if expected[key] != actual[key]]
 
 
 def report_tables(facts: pd.DataFrame) -> dict[str, pd.DataFrame]:
@@ -416,7 +424,9 @@ def build_report(
     if drops is not None:
         tables["drops"] = drop_overlap(facts, read_parquet(drops, columns=["task_digest", "reason"]))
     summary_path = StoragePath(summary) if summary is not None else train.parent / SUMMARY_FILENAME
-    checks = summary_checks(facts, json.loads(summary_path.read_text())) if summary_path.exists() else []
+    # Without --summary, a selection that has no summary.json beside it is checked against nothing.
+    has_summary = summary is not None or summary_path.exists()
+    checks = summary_checks(facts, json.loads(summary_path.read_text())) if has_summary else []
     return SelectionReport(facts, tables, checks, join)
 
 
@@ -493,7 +503,11 @@ def report_markdown(selection: str, report: SelectionReport) -> str:
     facts = report.facts
     lines = [f"# Task mix report: `{selection}`", "", f"{len(facts):,} tasks in {facts['family'].nunique()} families."]
     if report.checks:
-        lines += ["", "**Mismatches against the selection summary:**", *[f"- {line}" for line in report.checks]]
+        lines += [
+            "",
+            "**Mismatches against the selection summary:**",
+            *[f"- {check.count}: summary {check.summary}, read {check.read}" for check in report.checks],
+        ]
     if report.label_join is not None:
         join = report.label_join
         lines += [
@@ -509,7 +523,7 @@ def write_report(selection: str, report: SelectionReport, directory: Path) -> No
     directory.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.Table.from_pandas(report.facts, preserve_index=False), directory / TASK_FACTS_FILENAME)
     write_tables(directory, report.tables)
-    (directory / "checks.json").write_text(json.dumps(report.checks, indent=1) + "\n")
+    (directory / "checks.json").write_text(json.dumps([asdict(check) for check in report.checks], indent=1) + "\n")
     if report.label_join is not None:
         join = report.label_join
         counts = {

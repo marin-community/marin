@@ -60,8 +60,8 @@ def report(
     result = build_report(selection, difficulty_labels=difficulty_labels, drops=drops, summary=summary)
     write_report(selection, result, output)
     logger.info("Wrote %s", output / REPORT_FILENAME)
-    for line in result.checks:
-        logger.warning("Summary mismatch: %s", line)
+    for check in result.checks:
+        logger.warning("Summary mismatch for %s: summary %s, read %s", check.count, check.summary, check.read)
     simulations = {}
     for path in policies:
         policy = load_policy(path)
