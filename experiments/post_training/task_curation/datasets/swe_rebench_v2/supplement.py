@@ -110,7 +110,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             pipeline=process_rows,
             config=CurationRecipe(
                 name="swe-rebench-v2-prs-pilot-100",
-                version="2026.12.08.1",
+                version="2026.12.10.1",
                 source=PANEL,
                 convert=convert,
                 intended_use=IntendedUse.TRAIN,
