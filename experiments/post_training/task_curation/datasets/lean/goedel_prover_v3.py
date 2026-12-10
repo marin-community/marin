@@ -12,6 +12,7 @@ kernel replay (``proof_task``).
 
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
@@ -33,6 +34,12 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 REPO = "PrincetonPLI/Goedel-Prover-V3-train"
 REVISION = "2205e193110016515f81a5a799e2526910159add"
 ITERATIONS = ("iter1", "iter2")
+
+EVAL_OVERLAP_FILE = Path(__file__).resolve().parent / "goedel_prover_v3_overlap.json"
+EVAL_OVERLAP = frozenset(json.loads(EVAL_OVERLAP_FILE.read_text())["overlapping"])
+"""Rows that state one of the frozen Lean eval problems (miniF2F, ProofNet-Verified, PutnamBench,
+IMO-LeanProofBench), as ``goedel_overlap.py`` finds them at the pinned revisions; rerun it, and bump
+the recipe's ``version``, when an eval set changes."""
 
 PROTECTED_DECLARATION = re.compile(r"The protected declaration is ([^\s.]+(?:\.[^\s.]+)*)\.")
 MAIN_LEAN_MENTION = re.compile(r"(?<![\w.-])(?:/work/)?Main\.lean\b")
@@ -124,6 +131,8 @@ def _is_initial_segment(data: dict[str, Any], _context: ConversionContext | None
 def convert_goedel_prover_v3(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     """Convert one segment-0 Goedel-Prover-V3 trajectory row into a Lean proof TaskSpec."""
     data = row.data
+    if data.get("key") in EVAL_OVERLAP:
+        return unsupported("eval_overlap", "The row states a problem of the frozen Lean eval set")
     messages = data.get("messages")
     if not isinstance(messages, list):
         return unsupported("missing_messages", "Trajectory messages are missing")

@@ -10,7 +10,10 @@ from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
-from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 import convert_goedel_prover_v3
+from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 import (
+    EVAL_OVERLAP,
+    convert_goedel_prover_v3,
+)
 
 
 def _context() -> ConversionContext:
@@ -19,13 +22,13 @@ def _context() -> ConversionContext:
     )
 
 
-def _row(messages: list[dict]) -> RawRow:
+def _row(messages: list[dict], *, key: str = "numina/demo") -> RawRow:
     return RawRow(
         "gpv3-row",
         Source(dataset="PrincetonPLI/Goedel-Prover-V3-train", revision="pin", row="0", importer_revision="1"),
         {
             "task_id": "t-demo",
-            "key": "numina/demo",
+            "key": key,
             "task_source": "numina",
             "kind": "statement",
             "run": "iter2-flash1017",
@@ -120,3 +123,10 @@ def test_rejects_post_edit_main_lean():
     rejected_write = convert_goedel_prover_v3(_row(post_edit), _context())
     assert isinstance(rejected_write, ImportRejection)
     assert rejected_write.reason == "missing_main_lean"
+
+
+def test_rejects_rows_that_state_a_frozen_eval_problem():
+    rejected = convert_goedel_prover_v3(_row([], key=min(EVAL_OVERLAP)), _context())
+    assert isinstance(rejected, ImportRejection)
+    assert rejected.reason == "eval_overlap"
+

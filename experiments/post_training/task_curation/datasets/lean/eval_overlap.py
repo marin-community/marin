@@ -41,10 +41,7 @@ from experiments.post_training.task_curation.datasets.lean.proofs import PROOFNE
 MINIF2F_REVISION = "f0a20e14c1eeccd859d51bb4c2b3ee487889c303"
 PUTNAMBENCH_REVISION = "f423c173cef31a61fc3e69cbe606c8bc31fcb229"
 IMO_BENCH_REVISION = "80b2527a0b4e4bfc6a8b28825fadbdcfdd6048a1"
-PINNED_INPUTS = {
-    "train-00000-of-00001.parquet": (
-        f"https://huggingface.co/datasets/project-numina/NuminaMath-LEAN/resolve/{NUMINA_REVISION}/{NUMINA_FILE}"
-    ),
+EVAL_INPUT_FILES = {
     "Test.lean": f"https://raw.githubusercontent.com/google-deepmind/miniF2F/{MINIF2F_REVISION}/MiniF2F/Test.lean",
     "Valid.lean": f"https://raw.githubusercontent.com/google-deepmind/miniF2F/{MINIF2F_REVISION}/MiniF2F/Valid.lean",
     "proofnet-verified.jsonl": (
@@ -58,8 +55,18 @@ PINNED_INPUTS = {
         f"https://raw.githubusercontent.com/google-deepmind/superhuman/{IMO_BENCH_REVISION}/imobench/lean_proof_bench_v2.csv"
     ),
 }
-"""Where each input comes from, by file name: the dataset, then miniF2F as DeepMind maintains it, the
+"""Where each frozen eval input comes from, by file name: miniF2F as DeepMind maintains it, the
 ProofNet-Verified source, PutnamBench's informal statements and IMO-LeanProofBench's problems and Lean files."""
+
+NUMINA_INPUT_FILE = "train-00000-of-00001.parquet"
+
+PINNED_INPUTS = {
+    NUMINA_INPUT_FILE: (
+        f"https://huggingface.co/datasets/project-numina/NuminaMath-LEAN/resolve/{NUMINA_REVISION}/{NUMINA_FILE}"
+    ),
+    **EVAL_INPUT_FILES,
+}
+"""Where each input comes from, by file name: the dataset, then the eval files."""
 
 REVIEWED_OVERLAPS = {
     "62e924b4-6d70-563a-9c8e-191a2c7a2396": "IMO-LeanProofBench:PB-Basic-003",
