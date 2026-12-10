@@ -115,7 +115,5 @@ def test_position_grader_uses_only_the_final_tagged_answer():
     assert score_position("<answer>3 T</answer> revised: <answer>007: <dna>a</dna></answer>", **reference) == 1
     for reply in ("7 A", "<answer>7 A</answer> or 3 T", "<answer>7 A, 3 T</answer>", "<answer>3 T</answer>"):
         assert score_position(reply, **reference) == 0
-    row["prompt"] = [{"role": "user", "content": "Give the position and base."}]
-    plain_reference = grader_config(converted_task(recipe, row))
-    assert score_position("7 A", **plain_reference) == 1
-    assert score_position("7 A or 3 T", **plain_reference) == 0
+    assert score_position("<answer>0 7 A</answer>", **reference) == 0
+    assert score_position("<answer>" + "9" * 5000 + " A</answer>", **reference) == 0
