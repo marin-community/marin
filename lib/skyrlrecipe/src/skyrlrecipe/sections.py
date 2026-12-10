@@ -704,9 +704,9 @@ class Loop(Section):
     advantage_penalty_per_token: int | float = field(0.0)
     max_advantage_penalty: int | float = field(0.2)
     penalty: int | float = field(0.0)
-    """Trajectory charge for a failed loop."""
+    "Trajectory charge for a failed loop."
     penalty_source: Literal["family", "cutoff"] = field("family")
-    """Use transcript heuristics or a decode or tool loop cutoff."""
+    "Use transcript heuristics or a decode or tool loop cutoff."
     family: Family = Field(default_factory=Family)
 
 
