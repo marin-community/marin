@@ -118,7 +118,7 @@ def _fetch_worker_bootstrap_rows(client, worker_ids: list[str]) -> dict[str, Wor
 # =============================================================================
 
 
-def _preflight_principal_references(config: IrisClusterConfig) -> IrisClusterConfig:
+def _preflight_controller_secrets(config: IrisClusterConfig) -> IrisClusterConfig:
     try:
         if config.controller.controller_kind() != "local":
             assert_no_inlined_secrets(config)
@@ -698,7 +698,7 @@ def cluster_start(ctx, local: bool, fresh: bool, task_image_platforms: str | Non
         raise click.ClickException("--config is required for cluster start")
     if local:
         config = make_local_config(config)
-    resolved_config = _preflight_principal_references(config)
+    resolved_config = _preflight_controller_secrets(config)
     is_local = config.controller.controller_kind() == "local"
     if is_local:
         config = resolved_config
@@ -789,7 +789,7 @@ def cluster_restart(ctx):
     config = ctx.obj.get("config")
     if not config:
         raise click.ClickException("--config is required for cluster restart")
-    _preflight_principal_references(config)
+    _preflight_controller_secrets(config)
     ctx.invoke(cluster_stop)
     click.echo("")
     ctx.invoke(cluster_start)
@@ -1311,7 +1311,7 @@ def controller_restart(
     if not config:
         raise click.ClickException("--config is required")
 
-    _preflight_principal_references(config)
+    _preflight_controller_secrets(config)
     is_local = config.controller.controller_kind() == "local"
     if is_local:
         raise click.ClickException(

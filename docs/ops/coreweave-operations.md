@@ -71,7 +71,7 @@ pulumi -C <project-dir> stack init <stack-name> --secrets-provider=passphrase
 ## 3. Rolling Out `iris-controller` and `iris-node-agent`
 
 Task pods launch their `log-shipper` sidecar from `controller.image`, so roll
-every spoke, then the hub. `cw-us-west-04a` runs no controller.
+every spoke that runs a controller, then the hub.
 
 ### Spokes
 

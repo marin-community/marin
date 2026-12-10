@@ -19,14 +19,15 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from rigging.filesystem.cluster_config import StoreType, store_config
 from rigging.filesystem.s3_compat import configure_fsspec_s3, fsspec_s3_conf, s3_credentials
 from rigging.secrets import (
+    AWS_SHARED_CREDENTIALS_FILE_ENV,
     FILE_SCHEME,
     SECRETS_DIR_ENV,
     as_secret_spec,
@@ -207,71 +208,6 @@ def _projects_controller_env_secret(config: IrisClusterConfig) -> bool:
     return _synced_secrets(config) is not None or bool(
         config.auth and (config.auth.signing_key or config.auth.principal_directory)
     )
-
-
-@dataclass(frozen=True)
-class _SyncedFile:
-    """One key of an externally synced Secret, projected as a file named ``path``."""
-
-    secret: str
-    key: str
-    path: str
-
-
-def _synced_controller_files(synced: CoreweaveSyncedSecrets) -> tuple[_SyncedFile, ...]:
-    return (
-        _SyncedFile(synced.signing_key, SIGNING_KEY_ENV_VAR, SIGNING_KEY_ENV_VAR),
-        _SyncedFile(synced.principal_directory, PRINCIPAL_DIRECTORY_ENV_VAR, PRINCIPAL_DIRECTORY_ENV_VAR),
-    )
-
-
-def _synced_storage_files(synced: CoreweaveSyncedSecrets) -> tuple[_SyncedFile, ...]:
-    """Project the CoreWeave pair under its own names and the generic AWS names rigging reads.
-
-    The files update in place when the sync rotates the pair, and rigging reads them
-    on each lookup, so a rotation needs no pod restart.
-    """
-    store = store_config(StoreType.COREWEAVE)
-    secret = synced.storage_credentials
-    return (
-        _SyncedFile(secret, store.key_id_env, store.key_id_env),
-        _SyncedFile(secret, store.key_secret_env, store.key_secret_env),
-        _SyncedFile(secret, store.key_id_env, "AWS_ACCESS_KEY_ID"),
-        _SyncedFile(secret, store.key_secret_env, "AWS_SECRET_ACCESS_KEY"),
-    )
-
-
-def _written_secret_volume(name: str) -> dict:
-    """Mount every key of a Secret the deploy writes."""
-    return {"name": name, "secret": {"secretName": name, "defaultMode": SECRET_FILE_MODE}}
-
-
-def _synced_secret_volume(name: str, files: Sequence[_SyncedFile]) -> dict:
-    """Project keys of externally synced Secrets into one volume."""
-    items: dict[str, list[dict[str, str]]] = {}
-    for file in files:
-        items.setdefault(file.secret, []).append({"key": file.key, "path": file.path})
-    return {
-        "name": name,
-        "projected": {
-            "defaultMode": SECRET_FILE_MODE,
-            "sources": [{"secret": {"name": secret, "items": entries}} for secret, entries in items.items()],
-        },
-    }
-
-
-def _controller_secret_volume(config: IrisClusterConfig) -> dict:
-    synced = _synced_secrets(config)
-    if synced is None:
-        return _written_secret_volume(CONTROLLER_SECRET_NAME)
-    return _synced_secret_volume(CONTROLLER_SECRET_NAME, _synced_controller_files(synced))
-
-
-def _storage_secret_volume(config: IrisClusterConfig) -> dict:
-    synced = _synced_secrets(config)
-    if synced is None:
-        return _written_secret_volume(STORAGE_SECRET_NAME)
-    return _synced_secret_volume(STORAGE_SECRET_NAME, _synced_storage_files(synced))
 
 
 def resolve_controller_secrets(config: IrisClusterConfig) -> dict[str, str]:
@@ -644,15 +580,26 @@ def _operator_storage_credentials() -> tuple[str, str]:
     return key_id, key_secret
 
 
+def _storage_credential_files() -> tuple[tuple[str, str], ...]:
+    """``(file name, CoreWeave key)`` pairs that deliver the controller's S3 pair.
+
+    Rigging's CoreWeave store reads the ``CW_*`` names; generic S3 clients read the
+    ``AWS_*`` names.
+    """
+    store = store_config(StoreType.COREWEAVE)
+    return (
+        (store.key_id_env, store.key_id_env),
+        (store.key_secret_env, store.key_secret_env),
+        ("AWS_ACCESS_KEY_ID", store.key_id_env),
+        ("AWS_SECRET_ACCESS_KEY", store.key_secret_env),
+    )
+
+
 def _storage_secret_files(key_id: str, key_secret: str) -> dict[str, str]:
     store = store_config(StoreType.COREWEAVE)
+    values = {store.key_id_env: key_id, store.key_secret_env: key_secret}
     return secret_file_contents(
-        {
-            "AWS_ACCESS_KEY_ID": key_id,
-            "AWS_SECRET_ACCESS_KEY": key_secret,
-            store.key_id_env: key_id,
-            store.key_secret_env: key_secret,
-        },
+        {path: values[key] for path, key in _storage_credential_files()},
         directory=Path(STORAGE_SECRETS_DIR),
     )
 
@@ -683,6 +630,218 @@ def _build_s3_task_env(endpoint: str) -> dict[str, str]:
         # so a bucket-routed filesystem in a task uses LOTA rather than the public VIP.
         env[store.endpoint_env] = endpoint
     return env
+
+
+# ============================================================================
+# Controller credential sources
+# ============================================================================
+
+
+def _apply_secret(kubectl: K8sService, namespace: str, name: str, values: Mapping[str, str]) -> None:
+    """Create or replace an Opaque Secret of file-mounted credentials."""
+    kubectl.apply_json(
+        {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {"name": name, "namespace": namespace},
+            "type": "Opaque",
+            "data": {key: base64.b64encode(value.encode()).decode() for key, value in values.items()},
+        }
+    )
+
+
+class _ControllerSecretSource(Protocol):
+    """Where the controller's signing key, principal directory, and S3 pair come from."""
+
+    @property
+    def storage_secret_name(self) -> str:
+        """The Secret whose revision rolls the node agents."""
+        ...
+
+    def preflight(self, config: IrisClusterConfig) -> tuple[str, str] | None:
+        """Validate the credentials without changing Kubernetes; return the S3 pair for rollout records."""
+        ...
+
+    def prepare(self, config: IrisClusterConfig) -> None:
+        """Validate the credentials at the start of a deploy, before any cluster change."""
+        ...
+
+    def write(self, config: IrisClusterConfig) -> None: ...
+
+    def delete(self, config: IrisClusterConfig) -> None: ...
+
+    def controller_volume(self) -> dict: ...
+
+    def storage_volume(self) -> dict: ...
+
+    def storage_environment(self) -> dict[str, str]:
+        """Settings the S3 clients in the controller and node agents need beyond the mounted files."""
+        ...
+
+
+class _WrittenSecrets:
+    """Credentials the deploy resolves in the operator's shell and writes as Secrets.
+
+    Preflight caches the values, so a deploy that follows a long image build
+    writes the values that preflight validated.
+    """
+
+    storage_secret_name = STORAGE_SECRET_NAME
+
+    def __init__(self, kubectl: K8sService, namespace: str):
+        self._kubectl = kubectl
+        self._namespace = namespace
+        self._controller_secret_specs: tuple[tuple[str, ...], ...] = ()
+        self._controller_env: dict[str, str] | None = None
+        self._storage_credentials_ref: tuple[str, ...] = ()
+        self._storage_credentials: tuple[str, str] | None = None
+
+    def preflight(self, config: IrisClusterConfig) -> tuple[str, str] | None:
+        env = resolve_controller_secrets(config)
+        auth = (
+            config.auth.model_copy(update={"principal_directory": env.get(PRINCIPAL_DIRECTORY_ENV_VAR, "")})
+            if config.auth
+            else None
+        )
+        resolve_principal_references(config.model_copy(update={"auth": auth}))
+        cw = config.controller.coreweave
+        assert cw is not None
+        reference = as_secret_spec(cw.storage_credentials_ref) if cw.storage_credentials_ref else ()
+        credentials = (
+            resolve_controller_storage_credentials(reference)
+            if reference and needs_controller_storage_credentials(config)
+            else None
+        )
+        self._storage_credentials = credentials
+        self._storage_credentials_ref = reference
+        self._controller_secret_specs = _controller_secret_specs(config)
+        self._controller_env = env
+        return credentials if controller_state_uses_s3(config) else None
+
+    def prepare(self, config: IrisClusterConfig) -> None:
+        """Reuse the preflight values unless the config's references changed since."""
+        cw = config.controller.coreweave
+        assert cw is not None
+        reference = as_secret_spec(cw.storage_credentials_ref) if cw.storage_credentials_ref else ()
+        if (
+            self._controller_env is None
+            or self._controller_secret_specs != _controller_secret_specs(config)
+            or self._storage_credentials_ref != reference
+            or (reference and (self._storage_credentials is not None) != needs_controller_storage_credentials(config))
+        ):
+            self.preflight(config)
+
+    def write(self, config: IrisClusterConfig) -> None:
+        assert self._controller_env is not None
+        if needs_controller_storage_credentials(config):
+            credentials = self._storage_credentials or resolve_controller_storage_credentials(None)
+            _apply_secret(self._kubectl, self._namespace, STORAGE_SECRET_NAME, _storage_secret_files(*credentials))
+        if self._controller_env:
+            _apply_secret(self._kubectl, self._namespace, CONTROLLER_SECRET_NAME, self._controller_env)
+
+    def delete(self, config: IrisClusterConfig) -> None:
+        if controller_state_uses_s3(config):
+            self._kubectl.delete(K8sResource.SECRETS, STORAGE_SECRET_NAME)
+        if _projects_controller_env_secret(config):
+            self._kubectl.delete(K8sResource.SECRETS, CONTROLLER_SECRET_NAME)
+
+    def controller_volume(self) -> dict:
+        return {
+            "name": CONTROLLER_SECRET_NAME,
+            "secret": {"secretName": CONTROLLER_SECRET_NAME, "defaultMode": SECRET_FILE_MODE},
+        }
+
+    def storage_volume(self) -> dict:
+        return {
+            "name": STORAGE_SECRET_NAME,
+            "secret": {"secretName": STORAGE_SECRET_NAME, "defaultMode": SECRET_FILE_MODE},
+        }
+
+    def storage_environment(self) -> dict[str, str]:
+        return {AWS_SHARED_CREDENTIALS_FILE_ENV: STORAGE_CREDENTIALS_FILE}
+
+
+class _SyncedSecrets:
+    """Credentials an external sync (OpenBao through VSO) keeps in the namespace.
+
+    The deploy reads them to validate, then only mounts them: it never writes or
+    deletes them. The mounted files update in place when the sync rotates a
+    value, and rigging reads them on each lookup.
+    """
+
+    def __init__(self, kubectl: K8sService, namespace: str, synced: CoreweaveSyncedSecrets):
+        self._kubectl = kubectl
+        self._namespace = namespace
+        self._synced = synced
+        self.storage_secret_name = synced.storage_credentials
+
+    def preflight(self, config: IrisClusterConfig) -> tuple[str, str] | None:
+        values = self._read({*self._controller_items(), *self._storage_items()})
+        directory = values[(self._synced.principal_directory, PRINCIPAL_DIRECTORY_ENV_VAR)]
+        auth = (config.auth or AuthConfig()).model_copy(update={"principal_directory": directory})
+        resolve_principal_references(config.model_copy(update={"auth": auth}))
+        if not controller_state_uses_s3(config):
+            return None
+        store = store_config(StoreType.COREWEAVE)
+        secret = self._synced.storage_credentials
+        return values[(secret, store.key_id_env)], values[(secret, store.key_secret_env)]
+
+    def prepare(self, config: IrisClusterConfig) -> None:
+        self.preflight(config)
+
+    def write(self, config: IrisClusterConfig) -> None:
+        """The sync owns the Secrets."""
+
+    def delete(self, config: IrisClusterConfig) -> None:
+        """The sync owns the Secrets and would recreate them."""
+
+    def controller_volume(self) -> dict:
+        return self._projected_volume(CONTROLLER_SECRET_NAME, self._controller_items())
+
+    def storage_volume(self) -> dict:
+        return self._projected_volume(STORAGE_SECRET_NAME, self._storage_items())
+
+    def storage_environment(self) -> dict[str, str]:
+        return {}
+
+    def _controller_items(self) -> list[tuple[str, str, str]]:
+        """``(secret, key, file name)`` triples for the controller-only volume."""
+        return [
+            (self._synced.signing_key, SIGNING_KEY_ENV_VAR, SIGNING_KEY_ENV_VAR),
+            (self._synced.principal_directory, PRINCIPAL_DIRECTORY_ENV_VAR, PRINCIPAL_DIRECTORY_ENV_VAR),
+        ]
+
+    def _storage_items(self) -> list[tuple[str, str, str]]:
+        return [(self._synced.storage_credentials, key, path) for path, key in _storage_credential_files()]
+
+    def _read(self, items: Iterable[tuple[str, str, str]]) -> dict[tuple[str, str], str]:
+        """Read each ``(secret, key)`` value, failing when a Secret or key is absent."""
+        secrets: dict[str, dict | None] = {}
+        values: dict[tuple[str, str], str] = {}
+        for name, key, _ in sorted(items):
+            if name not in secrets:
+                secrets[name] = self._kubectl.get_json(K8sResource.SECRETS, name)
+            secret = secrets[name]
+            if secret is None:
+                raise InfraError(f"Synced Secret {self._namespace}/{name} does not exist")
+            encoded = (secret.get("data") or {}).get(key)
+            if not encoded:
+                raise InfraError(f"Synced Secret {self._namespace}/{name} has no {key} key")
+            values[(name, key)] = base64.b64decode(encoded).decode().strip()
+        return values
+
+    @staticmethod
+    def _projected_volume(name: str, items: Sequence[tuple[str, str, str]]) -> dict:
+        by_secret: dict[str, list[dict[str, str]]] = {}
+        for secret, key, path in items:
+            by_secret.setdefault(secret, []).append({"key": key, "path": path})
+        return {
+            "name": name,
+            "projected": {
+                "defaultMode": SECRET_FILE_MODE,
+                "sources": [{"secret": {"name": secret, "items": entries}} for secret, entries in by_secret.items()],
+            },
+        }
 
 
 # ============================================================================
@@ -724,10 +883,7 @@ class K8sControllerProvider:
         self._poll_interval = poll_interval
         self._shutdown_event = threading.Event()
         self._s3_enabled = False
-        self._controller_secret_specs: tuple[tuple[str, ...], ...] = ()
-        self._prepared_controller_env: dict[str, str] | None = None
-        self._storage_credentials_ref: tuple[str, ...] = ()
-        self._prepared_storage_credentials: tuple[str, str] | None = None
+        self._written_secrets = _WrittenSecrets(self._kubectl, self._namespace)
 
     @property
     def kubectl(self) -> K8sService:
@@ -750,79 +906,18 @@ class K8sControllerProvider:
         return f"{service_name}.{self._namespace}.svc.cluster.local:{port}"
 
     def preflight_controller(self, config: IrisClusterConfig) -> tuple[str, str] | None:
-        """Resolve deploy-side secrets without changing Kubernetes resources.
+        """Validate deploy-side secrets without changing Kubernetes resources.
 
-        Returns the configured S3 key ID and secret when needed, so the caller
-        can use the same pair for rollout record I/O. With synced Secrets, reads
-        them from the cluster instead of the operator's shell.
+        Returns the controller's S3 key ID and secret when its state is in S3, so
+        the caller can use the same pair for rollout record I/O.
         """
+        return self._secret_source(config).preflight(config)
+
+    def _secret_source(self, config: IrisClusterConfig) -> _ControllerSecretSource:
         synced = _synced_secrets(config)
-        if synced is not None:
-            return self._preflight_synced_secrets(config, synced)
-        env = resolve_controller_secrets(config)
-        auth = (
-            config.auth.model_copy(update={"principal_directory": env.get(PRINCIPAL_DIRECTORY_ENV_VAR, "")})
-            if config.auth
-            else None
-        )
-        resolve_principal_references(config.model_copy(update={"auth": auth}))
-        cw = config.controller.coreweave
-        assert cw is not None
-        reference = as_secret_spec(cw.storage_credentials_ref) if cw.storage_credentials_ref else ()
-        credentials = (
-            resolve_controller_storage_credentials(reference)
-            if reference and needs_controller_storage_credentials(config)
-            else None
-        )
-        self._prepared_storage_credentials = credentials
-        self._storage_credentials_ref = reference
-        self._controller_secret_specs = _controller_secret_specs(config)
-        self._prepared_controller_env = env
-        return credentials if controller_state_uses_s3(config) else None
-
-    def _preflight_synced_secrets(
-        self, config: IrisClusterConfig, synced: CoreweaveSyncedSecrets
-    ) -> tuple[str, str] | None:
-        """Check every synced Secret key and resolve principal references against the cluster directory."""
-        values = self._read_synced_secrets((*_synced_controller_files(synced), *_synced_storage_files(synced)))
-        directory = values[(synced.principal_directory, PRINCIPAL_DIRECTORY_ENV_VAR)]
-        auth = (config.auth or AuthConfig()).model_copy(update={"principal_directory": directory})
-        resolve_principal_references(config.model_copy(update={"auth": auth}))
-        if not controller_state_uses_s3(config):
-            return None
-        store = store_config(StoreType.COREWEAVE)
-        return (
-            values[(synced.storage_credentials, store.key_id_env)],
-            values[(synced.storage_credentials, store.key_secret_env)],
-        )
-
-    def _read_synced_secrets(self, files: Sequence[_SyncedFile]) -> dict[tuple[str, str], str]:
-        """Read each ``(secret, key)`` value, failing when a Secret or key is absent."""
-        secrets: dict[str, dict | None] = {}
-        values: dict[tuple[str, str], str] = {}
-        for file in files:
-            if file.secret not in secrets:
-                secrets[file.secret] = self._kubectl.get_json(K8sResource.SECRETS, file.secret)
-            secret = secrets[file.secret]
-            if secret is None:
-                raise InfraError(f"Synced Secret {self._namespace}/{file.secret} does not exist")
-            encoded = (secret.get("data") or {}).get(file.key)
-            if not encoded:
-                raise InfraError(f"Synced Secret {self._namespace}/{file.secret} has no {file.key} key")
-            values[(file.secret, file.key)] = base64.b64decode(encoded).decode().strip()
-        return values
-
-    def _prepare_controller_if_needed(
-        self, config: IrisClusterConfig, reference: str | Sequence[str] | None, needs_storage: bool
-    ) -> None:
-        normalized = as_secret_spec(reference) if reference else ()
-        if (
-            self._prepared_controller_env is None
-            or self._controller_secret_specs != _controller_secret_specs(config)
-            or self._storage_credentials_ref != normalized
-            or (normalized and (self._prepared_storage_credentials is not None) != needs_storage)
-        ):
-            self.preflight_controller(config)
+        if synced is None:
+            return self._written_secrets
+        return _SyncedSecrets(self._kubectl, self._namespace, synced)
 
     def start_controller(self, config: IrisClusterConfig, *, fresh: bool = False) -> str:
         """Start the controller, reconciling all resources. Returns address (host:port).
@@ -842,13 +937,8 @@ class K8sControllerProvider:
                 f"{list(config.scale_groups.keys())}"
             )
 
-        needs_storage = needs_controller_storage_credentials(config)
-        synced = cw.synced_secrets
-        if synced is None:
-            self._prepare_controller_if_needed(config, cw.storage_credentials_ref, needs_storage)
-            assert self._prepared_controller_env is not None
-        else:
-            self._preflight_synced_secrets(config, synced)
+        secrets = self._secret_source(config)
+        secrets.prepare(config)
 
         # storage.local_state_dir set => mount it from node-local hostPath rather
         # than the default network-attached PVC.
@@ -862,15 +952,12 @@ class K8sControllerProvider:
         self._s3_enabled = controller_state_uses_s3(config)
         default_env = _build_s3_task_env(self._config.object_storage_endpoint) if self._s3_enabled else {}
         storage_health = config.kubernetes_provider.node_health and config.kubernetes_provider.node_health.storage
-        if needs_storage and synced is None:
-            credentials = self._prepared_storage_credentials or resolve_controller_storage_credentials(None)
-            self.ensure_secret(STORAGE_SECRET_NAME, _storage_secret_files(*credentials))
+        secrets.write(config)
         storage_environment = {
             **default_env,
             **config.defaults.task_env,
             SECRETS_DIR_ENV: STORAGE_SECRETS_DIR,
-            # Synced Secrets carry the plain pair only; rigging reads the AWS_* files.
-            **({"AWS_SHARED_CREDENTIALS_FILE": STORAGE_CREDENTIALS_FILE} if synced is None else {}),
+            **secrets.storage_environment(),
         }
         config = config.model_copy(deep=True)
         config.defaults.task_env = {**default_env, **config.defaults.task_env}
@@ -878,8 +965,7 @@ class K8sControllerProvider:
 
         if storage_health is not None:
             # A Secret revision rolls agents and fences reports from old clients.
-            storage_secret = synced.storage_credentials if synced is not None else STORAGE_SECRET_NAME
-            secret = self._kubectl.get_json(K8sResource.SECRETS, storage_secret)
+            secret = self._kubectl.get_json(K8sResource.SECRETS, secrets.storage_secret_name)
             assert secret is not None
             environment_revision = hashlib.sha256(
                 json.dumps(
@@ -894,9 +980,6 @@ class K8sControllerProvider:
                     "kubernetes_provider": config.kubernetes_provider.model_copy(update={"node_health": node_health})
                 }
             )
-
-        if synced is None and self._prepared_controller_env:
-            self.ensure_secret(CONTROLLER_SECRET_NAME, self._prepared_controller_env)
 
         config_json = self._config_json_for_configmap(config)
         configmap_manifest = {
@@ -916,7 +999,7 @@ class K8sControllerProvider:
                 namespace=self._namespace,
                 image=config.controller.image,
                 cache_dir=cache_dir,
-                storage_secret_volume=_storage_secret_volume(config),
+                storage_secret_volume=secrets.storage_volume(),
                 cache_max_age=config.kubernetes_provider.cache_max_age,
                 storage_health_env=(storage_environment if storage_health is not None else None),
                 storage_health_config=(storage_health.model_dump_json() if storage_health is not None else "disabled"),
@@ -932,8 +1015,8 @@ class K8sControllerProvider:
         secret_volumes = [
             volume
             for volume, projected in (
-                (_storage_secret_volume(config), controller_state_uses_s3(config)),
-                (_controller_secret_volume(config), _projects_controller_env_secret(config)),
+                (secrets.storage_volume(), controller_state_uses_s3(config)),
+                (secrets.controller_volume(), _projects_controller_env_secret(config)),
             )
             if projected
         ]
@@ -1047,12 +1130,7 @@ class K8sControllerProvider:
         self._kubectl.delete(K8sResource.PDBS, "iris-controller-pdb")
         self._kubectl.delete(K8sResource.CONFIGMAPS, "iris-cluster-config")
         self._kubectl.delete(K8sResource.PERSISTENT_VOLUME_CLAIMS, _CONTROLLER_STATE_PVC_NAME)
-        # Synced Secrets belong to their sync, which would recreate them anyway.
-        if _synced_secrets(config) is None:
-            if controller_state_uses_s3(config):
-                self._kubectl.delete(K8sResource.SECRETS, STORAGE_SECRET_NAME)
-            if _projects_controller_env_secret(config):
-                self._kubectl.delete(K8sResource.SECRETS, CONTROLLER_SECRET_NAME)
+        self._secret_source(config).delete(config)
 
         # RBAC (ClusterRole/ClusterRoleBinding) is IaC-provisioned (spec.md §4), not deleted
         # here: verify_prerequisites hard-fails the next start_controller if it's missing, so
@@ -1261,18 +1339,6 @@ class K8sControllerProvider:
     # -- Storage Detection ----------------------------------------------------
 
     # -- Storage credential delivery ----------------------------------------
-
-    def ensure_secret(self, name: str, values: dict[str, str]) -> None:
-        """Create file-mounted credentials separately from rendered configuration."""
-        self._kubectl.apply_json(
-            {
-                "apiVersion": "v1",
-                "kind": "Secret",
-                "metadata": {"name": name, "namespace": self._namespace},
-                "type": "Opaque",
-                "data": {k: base64.b64encode(v.encode()).decode() for k, v in values.items()},
-            }
-        )
 
     def ensure_egress_network_policies(self, config: IrisClusterConfig) -> None:
         """Create the policies for pods off the cluster network, one per egress policy.
