@@ -16,6 +16,7 @@ from openai.types.chat import ChatCompletionMessageParam
 from rigging.redaction import redact_string
 from marinskyrl.resource_locator import is_cloud_uri, join_resource_path
 from skyrl_train.metric_names import LOOP_JUDGE_METRIC_PREFIX as METRIC_PREFIX
+from skyrl_train.metric_names import TIS_ALIGNED_TOKENS_METRIC
 from skyrl_gym.verification import VerificationStatus
 from transformers import PreTrainedTokenizerBase
 from verifyit.grade import GradingInfraError, InvalidTask
@@ -74,7 +75,7 @@ class LoopJudgeConfig:
         return config
 
 
-def _eligible_groups(
+def _judgeable_groups(
     output: TrajectoryBatch,
     raw: list[float],
     excluded: list[bool],
@@ -82,7 +83,7 @@ def _eligible_groups(
 ) -> list[list[int]]:
     """Return the groups whose final row is a verified failure this run may judge."""
     verifications = output["verification_results"]
-    eligible = []
+    judgeable = []
     for group in shaping_groups(output.get("is_last_step"), len(raw)):
         last = group[-1]
         result = verifications[last]
@@ -93,13 +94,13 @@ def _eligible_groups(
         timeout_mask = None if timeout_masks is None else timeout_masks[last]
         if timeout_mask is not None and excluded[last]:
             # A masked wall-clock timeout is judged through the transcript the
-            # verdict may restore; the rest of its group must stay eligible.
+            # verdict may restore; the rest of its group must stay judgeable.
             if any(excluded[index] for index in group if index != last) or not any(timeout_mask):
                 continue
         elif any(excluded[index] for index in group) or not any(output["loss_masks"][last]):
             continue
-        eligible.append(group)
-    return eligible
+        judgeable.append(group)
+    return judgeable
 
 
 def judge_context(
@@ -398,7 +399,7 @@ class LoopJudgeCallback:
         await asyncio.gather(
             *(
                 self._judge(request, output, group)
-                for group in _eligible_groups(output, raw, excluded, timeout_masks)
+                for group in _judgeable_groups(output, raw, excluded, timeout_masks)
             )
         )
         if output.get("reward_shaping_components") is not None:
@@ -450,6 +451,12 @@ class LoopJudgeCallback:
             raise ValueError("un-masking a judged timeout requires baseline exclusions")
         output["loss_masks"][last] = list(mask)
         excluded[last] = False
+        metrics = output.get("rollout_metrics")
+        if metrics is not None and TIS_ALIGNED_TOKENS_METRIC in metrics:
+            # Alignment metrics are recorded before the judge pass, so a restored
+            # timeout adds the trainable tokens its verdict makes aligned again.
+            metrics[TIS_ALIGNED_TOKENS_METRIC] += sum(bool(value) for value in mask)
+            output["rollout_metrics"] = metrics
 
     def _trajectory_trace(
         self, request: TrajectoryRequestBatch, output: TrajectoryBatch, group: list[int]

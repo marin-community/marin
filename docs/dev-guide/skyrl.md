@@ -602,12 +602,16 @@ records verdicts and preserves the existing rewards.
 **Masked wall-clock timeouts:** Set `judge_masked_timeouts` explicitly when
 enabling the judge. Setting it to `true` adds failed, masked `total_turn_timeout`
 rows with trainable transcripts and any required behavior logprobs. This requires
-`AgentTimeoutError` in `error_handling.mask_exceptions` and whole-trajectory
-projection. A run with `apply_overlong_filtering` keeps a timeout whose response
-does not end in EOS unjudged, because the overlong filter would strip its tokens.
-A flagged training verdict restores the loss mask, returns the row
-to the group baseline, and applies the loop penalty to its zero task reward.
-Clean verdicts, failed calls, and evaluation preserve the mask.
+`AgentTimeoutError`'s effective training treatment to be mask — the same
+classification the projection applies, so listing the exception in
+`error_handling.passthrough_exceptions` as well as `mask_exceptions` is rejected
+— plus whole-trajectory projection. A run with `apply_overlong_filtering` keeps
+a timeout whose response does not end in EOS unjudged, because the overlong
+filter would strip its tokens. A flagged training verdict restores the loss
+mask, returns the row to the group baseline, refreshes
+`generate/tis/aligned_tokens` by the restored tokens, and applies the loop
+penalty to its zero task reward. Clean verdicts, failed calls, and evaluation
+preserve the mask.
 
 **Effect:** a `looping` or `rambling` verdict applies `-penalty` to the row's
 terminal reward (down to `reward_floor`, default −2.0, `0` disables); the

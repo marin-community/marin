@@ -7,8 +7,11 @@ import threading
 
 import pytest
 from omegaconf import DictConfig, OmegaConf
+from rigging.task_errors import AGENT_TIMEOUT_ERROR
 from skyrl_gym.verification import VerificationResult
+from skyrl_train.config.driver_validation import validate_loop_judge_config
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
+from skyrl_train.metric_names import TIS_ALIGNED_TOKENS_METRIC
 from skyrl_train.rollouts import loop_judge
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig, METRIC_PREFIX, judge_context
@@ -175,6 +178,23 @@ async def test_flagged_masked_timeout_rejoins_training_on_the_loop_penalty(tmp_p
     assert JUDGE_TIMEOUT_LOSS_MASKS_KEY not in output
     (trace,) = traces(tmp_path)
     assert trace["penalty"] == -0.7
+
+
+@pytest.mark.asyncio
+async def test_unmasked_timeout_refreshes_the_alignment_metric(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(verdict(looping=True)), {}))
+    # Finalization counts alignment from the pre-judge masks, where the masked
+    # timeout contributes nothing; the verdict restores two trainable tokens.
+    request, output = masked_timeout_batch()
+    output["rollout_metrics"] = {TIS_ALIGNED_TOKENS_METRIC: 0.0}
+    await timeout_callback(tmp_path).apply(request, output)
+    assert output["rollout_metrics"][TIS_ALIGNED_TOKENS_METRIC] == 2.0
+    # A clean verdict keeps the metric exactly as finalization recorded it.
+    monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(verdict()), {}))
+    request, output = masked_timeout_batch()
+    output["rollout_metrics"] = {TIS_ALIGNED_TOKENS_METRIC: 3.0}
+    await timeout_callback(tmp_path).apply(request, output)
+    assert output["rollout_metrics"][TIS_ALIGNED_TOKENS_METRIC] == 3.0
 
 
 @pytest.mark.asyncio
@@ -398,3 +418,34 @@ def test_worker_build_rejects_judging_without_a_remote_judge_session(monkeypatch
     spec = TaskRolloutWorkerSpec(config(False), [])
     with pytest.raises(ValueError, match="remote_judge"):
         spec.build(Tokenizer(), None)
+
+
+def test_judge_opt_in_requires_the_effective_timeout_treatment_to_be_mask():
+    def config(error_handling: dict) -> DictConfig:
+        return OmegaConf.create(
+            {
+                "generator": {
+                    "loop_judge": {"enabled": True, "judge_masked_timeouts": True},
+                    "error_handling": error_handling,
+                },
+                "trainer": {"step_wise_training": False},
+            }
+        )
+
+    # Passthrough precedence wins over mask_exceptions, so a launch that lists
+    # AgentTimeoutError in both never produces a masked timeout to judge.
+    both = {
+        "enable_error_classification": True,
+        "mask_exceptions": [AGENT_TIMEOUT_ERROR],
+        "passthrough_exceptions": [AGENT_TIMEOUT_ERROR],
+    }
+    with pytest.raises(ValueError, match="effective training treatment to be mask"):
+        validate_loop_judge_config(config(both))
+
+    # Dropping the passthrough override restores the mask treatment.
+    masked = {"enable_error_classification": True, "mask_exceptions": [AGENT_TIMEOUT_ERROR]}
+    validate_loop_judge_config(config(masked))
+
+    # With classification disabled the projection masks every failure, so the
+    # overrides need not name the timeout at all.
+    validate_loop_judge_config(config({"enable_error_classification": False}))
