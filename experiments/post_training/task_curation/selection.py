@@ -520,10 +520,9 @@ def _grader_environments(sources: tuple[SelectionInput, ...]) -> dict[str, Envir
         if record is None:
             raise ValueError(f"No admitted grader environment for {source.source_id}")
         task, _ = record
-        if not isinstance(task.grader, ScriptGrader) or _grader_kind(task) != GraderKind.PACKAGE:
-            raise ValueError(f"Admitted component needs a local script grader: {source.source_id}")
         environment = grader_environment(task.grader)
-        assert environment is not None
+        if not isinstance(task.grader, ScriptGrader) or _grader_kind(task) != GraderKind.PACKAGE or environment is None:
+            raise ValueError(f"Admitted component needs a local script grader: {source.source_id}")
         environments[components[source.source_id]] = environment
     return environments
 
@@ -535,10 +534,10 @@ def _grader_kind(task: TaskSpec) -> GraderKind:
         return GraderKind.REMOTE_JUDGE
     if grades_in_process(task.grader):
         return GraderKind.IN_PROCESS
-    # An AgentMachine grader runs its package script in the task machine the agent left behind.
-    if grades_in_agent_machine(task.grader):
-        return GraderKind.PACKAGE
-    environment = grader_environment(task.grader)
+    # An agent-machine grader runs in the task's own environment.
+    environment = (
+        task.environment_requirements if grades_in_agent_machine(task.grader) else grader_environment(task.grader)
+    )
     if environment is None:
         raise ValueError(f"Task has no runnable grader: {task.id}")
     return (
