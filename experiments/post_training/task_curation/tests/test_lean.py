@@ -3,23 +3,32 @@
 
 """Lean proof sources freeze each statement into the contract the kernel-replay grader checks."""
 
+import errno
+import io
 import json
 import os
+import shutil
 import time
+from pathlib import Path
 
 import pytest
 from taskcompendium.models import TextMessage
 from taskcompendium.pipeline.models import ImportRejection
 
-from experiments.post_training.task_curation.datasets.lean import proofs
+from experiments.post_training.task_curation.datasets.lean import lean_grade, proofs
 from experiments.post_training.task_curation.datasets.lean.check_statements import failed_unexpectedly
 from experiments.post_training.task_curation.datasets.lean.eval_overlap import REVIEWED_OVERLAPS, statement_key
 from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     DEADLINE_SECONDS,
+    EXPORT_BIN,
+    OBJECT_FILE,
+    PROOF_DATA,
+    RM,
     STEP_MARGIN_SECONDS,
     STEP_SECONDS,
     Contract,
     GraderFailure,
+    GraderSteps,
     Rejected,
     StepResult,
     Stop,
@@ -27,6 +36,7 @@ from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     candidate_source,
     copy_untrusted,
     declares_target,
+    grade,
     proof_block,
     remove_candidate,
     step_limit,
@@ -511,3 +521,69 @@ def test_a_step_is_stopped_at_its_allowance_only_while_the_deadline_leaves_a_mar
 
 def test_the_deadline_leaves_every_step_its_whole_allowance():
     assert DEADLINE_SECONDS >= sum(STEP_SECONDS.values()) + STEP_MARGIN_SECONDS + 20
+
+
+class FinishedProcess:
+    """A step's process that has already exited with ``returncode``."""
+
+    def __init__(self, returncode: int = 0) -> None:
+        self.returncode, self.pid = returncode, os.getpid()
+
+    def poll(self) -> int:
+        return self.returncode
+
+    def wait(self) -> int:
+        return self.returncode
+
+
+def test_every_steps_log_exists_before_the_first_step_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(lean_grade, "WORK", tmp_path)
+    steps = GraderSteps(time.monotonic(), "lean", "", 20000)
+    assert all((steps.logs / f"{step}.{kind}").is_file() for step in STEP_SECONDS for kind in ("log", "out"))
+
+
+@pytest.mark.parametrize(("exhausted_by", "status"), [("compile", "export_crashed"), ("export", "rejected")])
+def test_a_candidate_that_uses_up_the_free_inodes_is_graded_not_a_grader_failure(
+    exhausted_by, status, tmp_path, monkeypatch
+):
+    """From the end of the candidate's compile or export on, no new file or directory can be made, as when the
+    candidate's files have taken every free inode; removing its directory frees them again."""
+    monkeypatch.setattr(lean_grade, "WORK", tmp_path)
+    monkeypatch.setattr(lean_grade, "stop_candidate", lambda uid: None)
+    monkeypatch.setattr(os, "chown", lambda *args: None)
+    exhausted, real_open, real_mkdir = [False], io.open, os.mkdir
+
+    def no_new_file(file, mode="r", *args, **kwargs):
+        if exhausted[0] and set(mode) & set("wax") and not os.path.exists(file):
+            raise OSError(errno.ENOSPC, "No space left on device", str(file))
+        return real_open(file, mode, *args, **kwargs)
+
+    def no_new_directory(path, *args, **kwargs):
+        if exhausted[0]:
+            raise OSError(errno.ENOSPC, "No space left on device", str(path))
+        return real_mkdir(path, *args, **kwargs)
+
+    def run_step(argv, cwd, stdout, **kwargs):
+        cwd = Path(cwd)
+        if str(EXPORT_BIN) in argv:
+            try:
+                (cwd / PROOF_DATA).write_text("{}")
+            except OSError:
+                return FinishedProcess(1)
+            exhausted[0] = True
+        elif argv[0] == str(RM):
+            shutil.rmtree(argv[-1])
+            exhausted[0] = False
+        elif cwd.name == "verify":
+            stdout.write(b'{"ok": false, "targets": [{"name": "t", "ok": false, "mode": "prove", "axioms": []}]}\n')
+        else:
+            (cwd / OBJECT_FILE).write_text("compiled")
+            exhausted[0] = exhausted_by == "compile" and cwd.name == "candidate"
+        return FinishedProcess()
+
+    monkeypatch.setattr(io, "open", no_new_file)
+    monkeypatch.setattr(os, "mkdir", no_new_directory)
+    monkeypatch.setattr(lean_grade.subprocess, "Popen", run_step)
+    steps = GraderSteps(time.monotonic(), "lean", "", 20000)
+    reward, details = grade(ADD_ZERO, b"```lean4\nby\n  simp\n```", steps)
+    assert (reward, details["status"]) == (0.0, status)

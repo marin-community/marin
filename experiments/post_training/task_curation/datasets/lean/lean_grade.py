@@ -313,7 +313,9 @@ def step_limit(step: str, available: float) -> tuple[float, Stop]:
 
 
 class GraderSteps:
-    """Runs the grader's steps against one overall deadline."""
+    """Runs the grader's steps against one overall deadline. Every step's log is made before the first step runs,
+    so a step after the candidate's only reopens existing files: the candidate may have used up the sandbox's
+    free inodes by then, and a file it then failed to create would end the grade as the grader's failure."""
 
     def __init__(self, start: float, lean: str, lean_path: str, uid: int) -> None:
         self.start = start
@@ -324,6 +326,9 @@ class GraderSteps:
         """``lean-verify`` runs ``lean`` itself, to find the toolchain's library, so the toolchain is on ``PATH``."""
         self.logs = WORK / "logs"
         self.logs.mkdir(mode=0o700)
+        for step in STEP_SECONDS:
+            (self.logs / f"{step}.log").touch(mode=0o600)
+            (self.logs / f"{step}.out").touch(mode=0o600)
         self.timings: dict[str, float] = {}
 
     def compile_argv(self) -> list[str]:
@@ -495,8 +500,10 @@ def remove_candidate(candidate: Path, steps: GraderSteps) -> None:
 
 def build_candidate(contract: Contract, block: str, steps: GraderSteps) -> Path:
     """Compile the candidate and export its proof data as the candidate's uid; the data, copied where only
-    root can write."""
+    root can write. The verify directory and the file the data is copied to are made before the candidate runs, so
+    that copying needs no new inode."""
     verify = make_step_dir("verify")
+    (verify / PROOF_DATA).touch(mode=0o600)
     candidate = make_step_dir("candidate", steps.uid)
     (candidate / MODULE_FILE).write_text(candidate_source(contract, block))
     (candidate / MODULE_FILE).chmod(0o644)
