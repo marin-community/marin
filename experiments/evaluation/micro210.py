@@ -117,8 +117,8 @@ def run_micro210(config: Micro210Run) -> SkyRLRun:
     (StoragePath(config.evaluation.output_uri) / "canonical-evaluation.json").write_text(
         json.dumps(asdict(config.evaluation.record()), indent=2)
     )
-    # Bind credentials at launch; the frozen protocol retains its historical locator.
-    api_key = resolve_secret_spec((MICRO210_JUDGE.credential,)).value
+    # Pinned policies record the historical credential source. Resolve the current launcher's key.
+    api_key = resolve_secret_spec(MICRO210_JUDGE.credential).value
     return run_skyrl(config.skyrl, env_vars={"JUDGE_API_KEY": api_key, "OPENAI_API_KEY": api_key})
 
 

@@ -200,7 +200,7 @@ class SelectionRecipe(BaseModel):
     atlas_load_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, Any]:
+def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
     """Keep the serialized recipe shape of published local-grader selections."""
     fields = vars(recipe).copy()
     if recipe.admitted_graders == LOCAL_GRADERS:

@@ -14,20 +14,19 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from datasets import Dataset
-from finestore.rl.rollouts import TaskInputRow
-from finestore.rl.strata import SelectionManifest, TaskEvaluationIdentity, TaskStrata, read_selection_manifest
 from loguru import logger
 from marinskyrl.task_sources import PreparedTaskCacheSource
 from rigging.filesystem.storage_path import StoragePath
-from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, assistant_prefix_prompt
 from rolloutengine.harness.shell import task_prompt as marin_task_prompt
+from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, assistant_prefix_prompt
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
-from rolloutengine.validation import task_machine_reason
-from shellbox.machine import CommandSemantics
 from shellbox.requirements import MachineRuntimeSpec
+from rolloutengine.validation import task_machine_reason
+from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec, shell_harness
 from skyrl_gym.source_task import session_parameters, source_task
 from taskcompendium.identity import canonical_sha256
+from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     EnvironmentRequirements,
     NoGrader,
@@ -41,7 +40,6 @@ from taskcompendium.models import (
 from taskcompendium.runtime.shell import resolve_shell_tool
 from transformers import PreTrainedTokenizerBase
 
-from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_train.dataset.dataset import PromptDataset, _prompt_token_count, dataset_num_proc, read_prompt_files
 from skyrl_train.dataset.prepared_tasks import (
     PREPARED_TASK_BATCH_SIZE,
@@ -53,6 +51,8 @@ from skyrl_train.dataset.prepared_tasks import (
 from skyrl_train.inference_engines.chat_template import assistant_prefix_token_ids
 from skyrl_train.rollouts.group_grader import task_group_grader
 from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata, task_messages
+from finestore.rl.rollouts import TaskInputRow
+from finestore.rl.strata import SelectionManifest, TaskEvaluationIdentity, TaskStrata, read_selection_manifest
 
 TASKCOMPENDIUM_ENVIRONMENT = "taskcompendium"
 TASK_SPEC_COLUMN = "task_spec"
@@ -91,7 +91,6 @@ class TaskDataset(PromptDataset):
     """Render public conversation fields and retain private lowered tasks for workers."""
 
     _input_artifacts: Mapping[str, tuple[str, str | None]] = MappingProxyType({})
-    _excluded_families: Mapping[str, Sequence[str]] = MappingProxyType({})
 
     def _attach_input_rows(self, source: str, dataset: Dataset) -> Dataset:
         uri, identity = self._input_artifacts.get(source, (source, None))
@@ -110,14 +109,7 @@ class TaskDataset(PromptDataset):
         def prepare_source(source: str, dataset: Dataset) -> Dataset:
             if self._prepare_source is not None:
                 dataset = self._prepare_source(source, dataset)
-            dataset = self._attach_input_rows(source, dataset)
-            excluded = self._excluded_families.get(source, ())
-            if excluded:
-                if FAMILY_COLUMN not in dataset.column_names:
-                    raise ValueError("Training family exclusions require a family column")
-                keep = pc.indices_nonzero(pc.invert(pc.is_in(dataset.data.column(FAMILY_COLUMN), value_set=pa.array(excluded))))
-                dataset = dataset.select(keep.to_numpy())
-            return dataset
+            return self._attach_input_rows(source, dataset)
 
         return self.prepare_dataset(read_prompt_files(self.datasets, prepare_source=prepare_source))
 
@@ -276,51 +268,52 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     session = {**config["session"], "task_session": harness}
     if task.source.dataset in config["max_turns_by_dataset"]:
         session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
-    task_machine, verifier = canonical_machine_selections(task, config)
-    lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
+    lowered = rollout_spec(
+        task,
+        session,
+        task_machine=_task_machine_settings(config, task),
+        verifier_machine=_verifier_machine_settings(config, task),
+    )
     return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
 
 
-def canonical_machine_selections(
-    task: TaskSpec, config: Mapping[str, Any]
-) -> tuple[MachineRuntimeSpec | None, MachineRuntimeSpec | None]:
-    """The task and verifier machines one canonical TaskSpec row binds, or ``(None, None)``.
-
-    Image and package environments select the existing deployment profile when no explicit route applies.
-    The rollout worker validates these selections against the configured task-machine
-    factories at generate time (``Unknown Shellbox factory``), so the launch preflight
-    runs the same selection here: a backend with no factory fails the plan before
-    engines start. ``config`` is the composed ``task_spec`` section of task sessions.
-    """
+def _task_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
+    """The actor's machine settings, overridden when it declares a backend."""
+    if task_machine_reason(task) is None:
+        return None
     required = task.environment_requirements.required_backend
-    task_machine = None
-    if task_machine_reason(task) is not None:
-        settings = _declared_backend_settings(config, required) if required is not None else dict(config["task_machine"])
-        if required is None and task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
-            for field, size in config.get("linux_task_resources", {}).items():
-                if settings[field] is None:
-                    settings[field] = size
-        task_machine = MachineRuntimeSpec.model_validate(settings)
-    verifier = None
+    if required is not None:
+        return MachineRuntimeSpec.model_validate(_declared_backend_settings(config, required))
+    settings = dict(config["task_machine"])
+    if task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
+        settings = _filled_resource_defaults(settings, config.get("linux_task_resources", {}))
+    return MachineRuntimeSpec.model_validate(settings)
+
+
+def _verifier_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
+    """The verifier's machine settings, overridden when the grader declares a backend."""
     grader_build = grader_environment(task.grader)
-    if grader_build is not None and not grades_with_judge(task.grader):
-        # The verifier's backend comes from the grader's own declaration, not the actor's.
-        grader_backend = grader_build.required_backend
-        settings = (
-            _declared_backend_settings(config, grader_backend)
-            if grader_backend is not None
-            else dict(config["verifier_machine"])
-        )
-        if grader_backend is None and (grader_build.docker_image is not None or grader_build.docker_build is not None):
-            for field, size in config["image_verifier_resources"].items():
-                if settings[field] is None:
-                    settings[field] = size
-        verifier = MachineRuntimeSpec.model_validate(settings)
-    return task_machine, verifier
+    if grader_build is None or grades_with_judge(task.grader):
+        return None
+    # The verifier's backend comes from the grader's own declaration, not the actor's.
+    if grader_build.required_backend is not None:
+        return MachineRuntimeSpec.model_validate(_declared_backend_settings(config, grader_build.required_backend))
+    settings = dict(config["verifier_machine"])
+    if grader_build.docker_image is not None or grader_build.docker_build is not None:
+        settings = _filled_resource_defaults(settings, config["image_verifier_resources"])
+    return MachineRuntimeSpec.model_validate(settings)
+
+
+def _filled_resource_defaults(settings: dict[str, Any], defaults: Mapping[str, Any]) -> dict[str, Any]:
+    """Fill each unset resource size from a template's default."""
+    for field, size in defaults.items():
+        if settings[field] is None:
+            settings[field] = size
+    return settings
 
 
 def _declared_backend_settings(config: Mapping[str, Any], backend: str) -> dict[str, Any]:
-    """The machine settings a task's declared backend pins, refusing an unknown template."""
+    """The machine settings a declared backend pins, refusing an unknown template."""
     machine = config.get("task_machine_by_backend", {}).get(backend)
     if machine is None:
         raise ValueError(f"No task_machine_by_backend template serves the required {backend} backend")
@@ -368,14 +361,10 @@ class SourceTaskDataset(TaskDataset):
         chat_template_kwargs: dict | None = None,
         prepared_cache: PreparedTaskCacheSource | None = None,
         input_artifacts: Mapping[str, tuple[str, str | None]] = MappingProxyType({}),
-        excluded_families: Mapping[str, Sequence[str]] = MappingProxyType({}),
     ):
         self.environment_configs = environment_configs
-        # The complete-selection cache preserves source-row offsets. A selected
-        # view filters after attaching those offsets and before lowering tasks.
-        self.prepared_cache = None if any(excluded_families.get(path) for path in datasets) else prepared_cache
+        self.prepared_cache = prepared_cache
         self._input_artifacts = input_artifacts
-        self._excluded_families = excluded_families
         identities: dict[str, TaskEvaluationIdentity | None] = {}
 
         def prepare_source(source: str, dataset: Dataset) -> Dataset:
@@ -416,12 +405,9 @@ class SourceTaskDataset(TaskDataset):
         if prepared is None:
             return super()._read_files_and_tokenize()
         lengths = prepared.data.column(PROMPT_LENGTH_COLUMN)
-        length_values = lengths.to_pylist()
-        eligible = pc.indices_nonzero(pc.less_equal(lengths, self.max_prompt_length))
-        surviving_lengths = [value for value in length_values if value <= self.max_prompt_length]
-        self.longest_prompt_tokens = max(surviving_lengths) if surviving_lengths else 0
         prepared = prepared.remove_columns(PROMPT_LENGTH_COLUMN).with_transform(_restore_task_prompts)
         logger.info("Total dataset size: {}", len(prepared))
+        eligible = pc.indices_nonzero(pc.less_equal(lengths, self.max_prompt_length))
         self.prompts_dropped_too_long = len(prepared) - len(eligible)
         self.dataframe = prepared.select(eligible.to_numpy()) if self.prompts_dropped_too_long else prepared
         logger.info("Filtered dataset size: {}", len(self.dataframe))

@@ -35,7 +35,7 @@ REFERENCE = (
 BOXED_RESPONSE = f"The victim state may act only in the narrow case described.\n\\boxed{{{REFERENCE}}}"
 SPACED_RESPONSE = REFERENCE.lower().replace("attack and", "attack   and").rstrip(".")
 QUESTION = "Under the narrow interpretation of Article 51 of the UN Charter, when may force be used?"
-ENV_VARS = ("VERIFYIT_JUDGE_BASE_URL", "VERIFYIT_JUDGE_API_KEY", "VERIFYIT_JUDGE_MODEL")
+ENV_VARS = ("VERIFYIT_JUDGE_BASE_URL", "VERIFYIT_JUDGE_API_KEY", "VERIFYIT_JUDGE_MODEL", "VERIFYIT_JUDGE_EXTRA_BODY")
 
 
 class FakeJudgeServer(ThreadingHTTPServer):
@@ -45,7 +45,6 @@ class FakeJudgeServer(ThreadingHTTPServer):
     prompts: list[str]
     finish_reason: str
     requests: list[dict]
-    authorizations: list[str]
     finish_reasons: list[str]
     http_status: int
     message_fields: dict
@@ -62,7 +61,6 @@ class _Handler(BaseHTTPRequestHandler):
         server: FakeJudgeServer = self.server  # pyrefly: ignore[bad-assignment]
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.requests.append(request)
-        server.authorizations.append(self.headers.get("Authorization"))
         inputs = request.get("messages", request.get("input"))
         server.prompts.append(inputs if isinstance(inputs, str) else inputs[-1]["content"])
         reply = server.replies[min(len(server.prompts) - 1, len(server.replies) - 1)]
@@ -135,7 +133,6 @@ def fake_judge(monkeypatch):
     server.replies = ["SCORE: 1"]
     server.prompts = []
     server.requests = []
-    server.authorizations = []
     server.finish_reasons = []
     server.http_status = 200
     server.http_statuses = []
@@ -856,6 +853,44 @@ def test_direct_candidate_uses_explicit_connection_and_preserves_text(fake_judge
     assert "private-test-key" not in repr(connection)
 
 
+ROUTING = {"provider": {"only": ["together"], "allow_fallbacks": False}}
+
+
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+def test_connection_extra_body_reaches_the_judge_request(fake_judge, api):
+    fake_judge.replies = ["CORRECT"]
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1", "test-key", extra_body=ROUTING
+    )
+    spec = _label_spec(model="explicit-model", api=api, label_scan="whole", label_scores={"CORRECT": 1.0})
+    assert grade_judge.grade_judge_candidate(spec, "candidate", connection=connection).reward == 1.0
+    assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
+
+
+def test_environment_extra_body_reaches_the_judge_request(tmp_path, fake_judge, monkeypatch):
+    monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(ROUTING))
+    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False)
+    assert grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "an answer")).reward == 1.0
+    assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
+
+
+@pytest.mark.parametrize(
+    "bad_extra_body",
+    [
+        {"model": "override"},
+        {"provider": {"only": ["together"], "order": ["together"]}},
+        {"provider": {"only": []}},
+        {"provider": {"allow_fallbacks": "false"}},
+    ],
+)
+def test_unrecognized_or_malformed_extra_body_is_rejected(bad_extra_body, monkeypatch):
+    with pytest.raises(ValueError):
+        grade_judge.JudgeConnection("http://127.0.0.1:1/v1", "test-key", extra_body=bad_extra_body)
+    monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(bad_extra_body))
+    with pytest.raises(InvalidTask):
+        grade_judge.env_extra_body()
+
+
 @pytest.mark.parametrize(
     "statuses,retry_after,budget,expected_status,expected_requests",
     [
@@ -1526,90 +1561,3 @@ def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fa
         assert detail["judge_response"]["choices"][0]["message"]["refusal"] == "Cannot judge"
     else:
         assert detail["response_message"]["content"]
-
-
-@pytest.mark.parametrize("entrypoint", ["reply", "grading"])
-def test_explicit_gateway_routing_preserves_judge_contract(entrypoint):
-    requests = []
-
-    def respond(request):
-        payload = json.loads(request.content)
-        requests.append(payload)
-        return httpx.Response(
-            200,
-            json={
-                "id": "gateway-test",
-                "object": "chat.completion",
-                "created": 0,
-                "model": payload["model"],
-                "provider": "Together",
-                "choices": [
-                    {"index": 0, "message": {"role": "assistant", "content": "SCORE: 1"}, "finish_reason": "stop"}
-                ],
-            },
-        )
-
-    spec = JudgeSpec(
-        rubric="checklist",
-        criteria=("Correct",),
-        model="logical/model",
-        sampling=JudgeSamplingParams(temperature=0.25),
-        max_completion_tokens=8192,
-        reasoning_effort="low",
-    )
-    connection = grade_judge.JudgeConnection(
-        "https://gateway.invalid/v1",
-        "fixture-key",
-        transport=httpx.MockTransport(respond),
-        routing=grade_judge.JudgeRouting({"logical/model": "gateway/model"}, ("together",), False),
-    )
-    if entrypoint == "reply":
-        reply = grade_judge.judge_reply(spec, [{"role": "user", "content": "Judge this trace."}], connection)
-        assert reply.text == "SCORE: 1"
-        assert reply.detail["provider"] == "Together"
-        assert requests[0]["messages"] == [{"role": "user", "content": "Judge this trace."}]
-    else:
-        reward = grade_judge.grade_judge_candidate(spec, "Correct answer", connection=connection)
-        assert reward.reward == 1.0
-    assert len(requests) == 1
-    payload = requests[0]
-    assert payload["model"] == "gateway/model"
-    assert payload["provider"] == {"order": ["together"], "allow_fallbacks": False}
-    assert payload["temperature"] == 0.25
-    assert payload["max_completion_tokens"] == 8192
-    assert payload["reasoning_effort"] == "low"
-    assert spec.model == "logical/model"
-
-
-@pytest.mark.parametrize(
-    "model,provider", [("wrong/model", "Together"), ("gateway/model", "Other"), ("gateway/model", None)]
-)
-def test_pinned_gateway_identity_mismatch_fails_without_fallback(model, provider):
-    requests = []
-
-    def respond(request):
-        requests.append(json.loads(request.content))
-        return httpx.Response(
-            200,
-            json={
-                "id": "gateway-test",
-                "object": "chat.completion",
-                "created": 0,
-                "model": model,
-                "provider": provider,
-                "choices": [
-                    {"index": 0, "message": {"role": "assistant", "content": "SCORE: 1"}, "finish_reason": "stop"}
-                ],
-            },
-        )
-
-    connection = grade_judge.JudgeConnection(
-        "https://gateway.invalid/v1",
-        "fixture-key",
-        transport=httpx.MockTransport(respond),
-        routing=grade_judge.JudgeRouting({"logical/model": "gateway/model"}, ("together",), False),
-    )
-    spec = JudgeSpec(model="logical/model", rubric="checklist", criteria=("Correct",))
-    with pytest.raises(GradingInfraError, match=r"different|missing"):
-        grade_judge.judge_reply(spec, [{"role": "user", "content": "Judge this trace."}], connection)
-    assert len(requests) == 1

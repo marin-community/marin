@@ -14,8 +14,9 @@ JSON verdict per reference, and the task scores 1 only when every one is correct
 All rubrics can sit behind ``constraints``, deterministic IFEval checks that must all pass first.
 
 The judge is any OpenAI-compatible chat endpoint, configured through ``VERIFYIT_JUDGE_BASE_URL``,
-``VERIFYIT_JUDGE_API_KEY`` and ``VERIFYIT_JUDGE_MODEL`` (``spec.model`` wins when set). A runner
-without a configured endpoint returns an infrastructure failure.
+``VERIFYIT_JUDGE_API_KEY`` and ``VERIFYIT_JUDGE_MODEL`` (``spec.model`` wins when set), plus optional
+request-body fields in ``VERIFYIT_JUDGE_EXTRA_BODY``. A runner without a configured endpoint returns an
+infrastructure failure.
 """
 
 import json
@@ -65,11 +66,14 @@ from verifyit.spec import (
     JudgeRuntimeSource,
     JudgeSpec,
     Spec,
+    validate_judge_extra_body,
 )
 
 BASE_URL_ENV = "VERIFYIT_JUDGE_BASE_URL"
 API_KEY_ENV = "VERIFYIT_JUDGE_API_KEY"
 MODEL_ENV = "VERIFYIT_JUDGE_MODEL"
+EXTRA_BODY_ENV = "VERIFYIT_JUDGE_EXTRA_BODY"
+"""A JSON object of fields added to every judge request body, for environment-configured callers."""
 
 REASONING_LIMIT = 400
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
@@ -129,15 +133,6 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
-class JudgeRouting:
-    """Model ID mapping and provider selection for an explicitly chosen gateway."""
-
-    model_aliases: dict[str, str]
-    provider_order: tuple[str, ...]
-    allow_fallbacks: bool
-
-
-@dataclass(frozen=True)
 class JudgeConnection:
     """Per-call endpoint credentials, kept outside serialized task specifications.
 
@@ -148,15 +143,30 @@ class JudgeConnection:
     base_url: str
     api_key: str = field(repr=False)
     default_model: str | None = field(default=None, kw_only=True)
-    routing: JudgeRouting | None = field(default=None, kw_only=True)
+    extra_body: dict[str, Any] = field(default_factory=dict, kw_only=True)
+    """Fields added to every judge request body, such as OpenRouter's provider routing."""
     transport: Any = field(default=None, kw_only=True, repr=False, compare=False)
     """Optional in-process HTTP transport; runtime-only, like the endpoint credentials."""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "extra_body", validate_judge_extra_body(self.extra_body))
+
+
+def env_extra_body() -> dict[str, Any]:
+    """The judge request-body fields that ``VERIFYIT_JUDGE_EXTRA_BODY`` names, or none."""
+    try:
+        extra_body = json.loads(os.environ.get(EXTRA_BODY_ENV) or "{}")
+        return validate_judge_extra_body(extra_body)
+    except ValueError as error:
+        raise InvalidTask(f"{EXTRA_BODY_ENV}: {error}") from error
 
 
 @dataclass(frozen=True)
 class _JudgeClient:
+    """An OpenAI client and the fields added to each of its request bodies."""
+
     api: openai.OpenAI
-    routing: JudgeRouting | None
+    extra_body: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -201,7 +211,6 @@ class _LabelCompletion:
     prompt_tokens: int | None = None
     usage: dict[str, Any] | None = None
     response_message: dict[str, Any] | None = None
-    response_provider: str | None = None
 
 
 def grade(
@@ -263,8 +272,6 @@ def judge_reply(
         "usage": completion.usage,
         "response_message": completion.response_message,
     }
-    if completion.response_provider is not None:
-        detail["provider"] = completion.response_provider
     if completion.incomplete:
         raise GradingInfraError("judge completion is incomplete", **detail)
     return JudgeReply(completion.text, detail)
@@ -630,7 +637,6 @@ def _label_completion(
                 response.usage.prompt_tokens if response.usage else None,
                 usage=response.usage.model_dump(mode="json") if response.usage else None,
                 response_message=choice.message.model_dump(mode="json"),
-                response_provider=response.model_dump(mode="json").get("provider"),
             )
         try:
             choice = _completion_choice(response)
@@ -654,7 +660,6 @@ def _label_completion(
             response.usage.prompt_tokens if response.usage else None,
             usage=response.usage.model_dump(mode="json") if response.usage else None,
             response_message=choice.message.model_dump(mode="json"),
-            response_provider=response.model_dump(mode="json").get("provider"),
         )
     options: dict[str, Any] = {"reasoning": {"effort": spec.reasoning_effort}} if spec.reasoning_effort else {}
     if temperature is not None:
@@ -664,7 +669,7 @@ def _label_completion(
         "input": messages if spec.system_prompt else messages[0]["content"],
         "max_output_tokens": budget,
         **options,
-        **_routing_options(client.routing),
+        **({"extra_body": client.extra_body} if client.extra_body else {}),
     }
     response, attempts = _judge_transport(
         spec,
@@ -675,7 +680,6 @@ def _label_completion(
     json.dumps(payload, allow_nan=False)
     if not isinstance(payload, dict) or payload.get("error") is not None:
         raise RuntimeError("judge transport returned an error")
-    _validate_routing_response(client.routing, payload, model)
     if payload.get("status") == "incomplete" and payload.get("incomplete_details") == {"reason": "max_output_tokens"}:
         return _LabelCompletion(
             "", True, payload.get("model"), payload.get("id"), payload.get("status"), attempts, request
@@ -701,14 +705,7 @@ def _label_completion(
     if block.get("type") != "output_text" or not isinstance(text, str) or not text.strip():
         raise RuntimeError("judge output is empty or contains a refusal")
     return _LabelCompletion(
-        text,
-        False,
-        payload.get("model"),
-        payload.get("id"),
-        payload.get("status"),
-        attempts,
-        request,
-        response_provider=payload.get("provider"),
+        text, False, payload.get("model"), payload.get("id"), payload.get("status"), attempts, request
     )
 
 
@@ -835,13 +832,6 @@ def _client(spec: JudgeSpec, connection: JudgeConnection | None) -> tuple[_Judge
         raise InvalidTask(f"no judge endpoint: set {BASE_URL_ENV}")
     if not model:
         raise InvalidTask(f"no judge model: set {MODEL_ENV} or the spec's model field")
-    routing = connection.routing if connection is not None else None
-    if routing is not None:
-        if not routing.provider_order:
-            raise InvalidTask("judge gateway requires an explicit provider order")
-        if model not in routing.model_aliases:
-            raise InvalidTask(f"judge gateway has no model ID mapping for {model!r}")
-        model = routing.model_aliases[model]
     http_client = None
     if connection is not None and connection.transport is not None:
         # Only an in-process host transport needs httpx; staged grader runtimes need not ship it.
@@ -849,18 +839,13 @@ def _client(spec: JudgeSpec, connection: JudgeConnection | None) -> tuple[_Judge
 
         http_client = httpx.Client(transport=connection.transport)
     # Local OpenAI-compatible servers ignore the key, but the client insists on a non-empty one.
-    return (
-        _JudgeClient(
-            openai.OpenAI(
-                base_url=base_url,
-                api_key=(connection.api_key if connection else os.environ.get(API_KEY_ENV) or "unused"),
-                max_retries=0,
-                http_client=http_client,
-            ),
-            routing,
-        ),
-        model,
+    client = openai.OpenAI(
+        base_url=base_url,
+        api_key=(connection.api_key if connection else os.environ.get(API_KEY_ENV) or "unused"),
+        max_retries=0,
+        http_client=http_client,
     )
+    return _JudgeClient(client, connection.extra_body if connection else env_extra_body()), model
 
 
 def _question(spec: JudgeSpec) -> str:
@@ -970,9 +955,11 @@ def _chat_result(
     options: dict[str, Any] = {"reasoning_effort": spec.reasoning_effort} if spec.reasoning_effort else {}
     if spec.response_format:
         options["response_format"] = spec.response_format
-    options.update(_routing_options(client.routing))
+    extra_body = {**client.extra_body}
     if spec.chat_template_kwargs:
-        options.setdefault("extra_body", {})["chat_template_kwargs"] = spec.chat_template_kwargs
+        extra_body["chat_template_kwargs"] = spec.chat_template_kwargs
+    if extra_body:
+        options["extra_body"] = extra_body
     if temperature is not None:
         options["temperature"] = temperature
     request = {"model": model, "messages": messages, "max_completion_tokens": budget, **options}
@@ -982,42 +969,12 @@ def _chat_result(
     return _ChatResult(response, attempts, request)
 
 
-def _routing_options(routing: JudgeRouting | None) -> dict[str, Any]:
-    if routing is None:
-        return {}
-    return {
-        "extra_body": {"provider": {"order": list(routing.provider_order), "allow_fallbacks": routing.allow_fallbacks}}
-    }
-
-
-def _validate_routing_response(routing: JudgeRouting | None, response: dict[str, Any], model: str) -> None:
-    if routing is None:
-        return
-    if response.get("model") != model:
-        raise GradingInfraError(
-            "judge gateway returned a different model",
-            expected_model=model,
-            response_model=response.get("model"),
-            provider=response.get("provider"),
-        )
-    if not routing.allow_fallbacks:
-        provider = str(response.get("provider", "")).casefold()
-        if provider not in {name.casefold() for name in routing.provider_order}:
-            raise GradingInfraError(
-                "judge gateway returned a different or missing provider",
-                expected_model=model,
-                response_model=response.get("model"),
-                provider=response.get("provider"),
-            )
-
-
 def _chat_completion(client: _JudgeClient, **options: Any) -> ChatCompletion:
     response = client.api.chat.completions.with_raw_response.create(**options)
     transport = json.loads(response.http_response.text, object_pairs_hook=unique_object)
     json.dumps(transport, allow_nan=False)
     if not isinstance(transport, dict) or transport.get("error") is not None:
         raise RuntimeError("judge transport returned an error")
-    _validate_routing_response(client.routing, transport, options["model"])
     return cast(ChatCompletion, response.parse())
 
 

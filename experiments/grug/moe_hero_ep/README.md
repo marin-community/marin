@@ -269,7 +269,7 @@ offline. Each periodic eval (`HERO_STEPS_PER_EVAL`) runs before that step's chec
 steps since the last checkpoint and fails again on retry. A rehearsal at a new context length should include an eval
 with `--eval-every`.
 
-Both commands below require `WANDB_API_KEY`, an authenticated GitHub CLI (`gh`),
+Both commands below require a `WANDB_API_KEY` file in your Rigging secrets directory, an authenticated GitHub CLI (`gh`),
 and a pristine checkout. Fork creation requires fetched main; subsequent launches
 use the same SHA recorded on the child, even if main advances.
 
@@ -531,7 +531,7 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
   --target-cluster cw-us-east-08a --priority interactive \
   --cpu 2 --memory 8GB --disk 32GB \
   --job-name "${run_id}-coord" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" -e WANDB_PROJECT "$WANDB_PROJECT" \
+  -e WANDB_PROJECT "$WANDB_PROJECT" \
   -e IRIS_PORT_JAX 32575 \
   -- python -m experiments.grug.moe_hero_ep.launch_diagnostics \
     --run-id "$run_id" --num-steps 200 --version dev --run
@@ -550,7 +550,7 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
   --target-cluster cw-us-east-08a --priority interactive \
   --cpu 2 --memory 8GB --disk 32GB \
   --job-name "${run_id}-coord" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" -e WANDB_PROJECT "$WANDB_PROJECT" \
+  -e WANDB_PROJECT "$WANDB_PROJECT" \
   -e IRIS_PORT_JAX 32576 \
   -- python -m experiments.grug.moe_hero_ep.launch_diagnostics \
     --run-id "$run_id" --num-steps 8 --schedule-steps 390251 \
@@ -560,30 +560,6 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
 
 The default batch, 16 at 262K, keeps the production local batch of one sequence per expert shard. The trace
 does not include the 11-rack `replica_dcn` collectives or their global histogram reduction.
-
-### Daily hero canary
-
-[`marin-canary-hero-gb200.yaml`](../../../.github/workflows/marin-canary-hero-gb200.yaml) runs the
-hero model and training step from `main` daily on one rack through `launch_diagnostics.py`.
-It leaves out `gate_router_weight_decay`, which the production `launch_scaling_ladder.py` applies and which is 0
-past the schedule. The canary restores the pinned permanent checkpoint `step-390251` and trains 35 updates on the
-long-context mix with a fixed seed. One dropless eval
-runs after the last update. A healthy run holds the rack for more than 20 minutes: 35 updates take about 17 minutes at 29 s/step, before restore, compile, and eval. The diagnostic does
-not exercise cross-rack collectives or checkpoint recovery.
-
-The workflow submits at 11:00 UTC at `batch` priority, the band of the hero-completions sampler,
-so neither preempts the other. If the training job has not started within five hours,
-`iris_monitor.py wait --child-wait-timeout-policy shutdown` cancels it and the day is skipped with
-a warning; a failed run alerts through Slack and Loom.
-
-[`hero_canary_report.py`](../../../scripts/ci/hero_canary_report.py) drops 4 warmup steps and
-reports median step time, MFU and tokens/s, peak HBM, drop fraction, final train loss and dropless
-eval loss against a baseline: the per-metric median of the last 5 scheduled canaries from the same
-checkpoint, limiting the effect of one outlier. Manual dispatches (`hero-canary-manual-*`) never
-enter it. The run fails when the final train loss is above 1.5 or the dropless eval macro loss
-is above 2.5; one-rack runs at 262K end near 0.83 and 2.05. The 30-step median is within about ±0.5%; a step-time change beyond 1.5% posts to Slack.
-Re-pin `HERO_CANARY_CHECKPOINT` when the checkpoint layout or context length changes; the next run
-starts a new baseline.
 
 ### Profile-guided scheduling
 
@@ -653,7 +629,7 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
   --target-cluster cw-us-east-08a --priority interactive \
   --cpu 2 --memory 8GB --disk 32GB \
   --job-name "${run_id}-coord" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" -e WANDB_PROJECT "$WANDB_PROJECT" \
+  -e WANDB_PROJECT "$WANDB_PROJECT" \
   -e IRIS_PORT_JAX 32576 \
   -- python -m experiments.grug.moe_hero_ep.small_scale_abl_launch \
     --run-id "$run_id" --size d1024 --flavor ep --version dev --run

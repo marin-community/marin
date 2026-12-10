@@ -29,8 +29,9 @@ task_spec:
   harness_by_dataset: {}
   max_turns_by_dataset: {}
   # Machine settings for tasks that declare environment_requirements.required_backend.
-  # The backend template overrides task_machine, linux_task_resources, and the verifier
-  # templates for both the task machine and the verifier machine.
+  # Each machine's own declaration selects its template: the actor's replaces
+  # task_machine and linux_task_resources, a grader's replaces verifier_machine and
+  # image_verifier_resources.
   task_machine_by_backend:
     local:
       cpus: 1

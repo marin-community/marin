@@ -1,6 +1,7 @@
 """Load canonical task rows into the rollout worker's execution contract."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -48,23 +49,13 @@ class LocalAdmissionFactory:
     backend = Backend.LOCAL
 
     def matches(self, spec: MachineSpec) -> bool:
-        return spec.required_backend in (None, self.backend) and matches_local_environment(
-            spec.__class__(
-                source=HostImage() if isinstance(spec.source, RegistryImage) else spec.source,
-                workdir=spec.workdir,
-                env=spec.env,
-                network=spec.network,
-                memory_mb=spec.memory_mb,
-                cpus=spec.cpus,
-                storage_mb=spec.storage_mb,
-                gpus=spec.gpus,
-                startup_timeout=spec.startup_timeout,
-                required_command_user=spec.required_command_user,
-                capabilities=spec.capabilities,
-                required_image=None if isinstance(spec.source, RegistryImage) else spec.required_image,
-                required_backend=spec.required_backend,
-            )
+        # Only the platform limits differ: admission checks the remaining requirements as shipped.
+        platform_spec = replace(
+            spec,
+            source=HostImage() if isinstance(spec.source, RegistryImage) else spec.source,
+            required_image=None if isinstance(spec.source, RegistryImage) else spec.required_image,
         )
+        return matches_local_environment(platform_spec)
 
     async def create(self, spec: MachineSpec) -> Machine:
         raise AssertionError(f"Admission must not acquire a machine: {spec}")

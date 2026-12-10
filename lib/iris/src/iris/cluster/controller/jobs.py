@@ -55,6 +55,7 @@ from iris.cluster.federation.router import RoutingRequest, SubmitDisposition, Su
 from iris.cluster.federation.store import HandoffState
 from iris.cluster.redaction import redact_request_env_vars
 from iris.cluster.runtime.sandbox import resolve_egress_policy
+from iris.cluster.secrets import validate_task_credentials
 from iris.cluster.types import (
     GH_ISSUE_URL,
     LOCAL_ADMIN_SUBMITTER,
@@ -497,6 +498,9 @@ def _validate_launch_request(request: controller_pb2.Controller.LaunchJobRequest
     if TERMINATION_GRACE_ENV in request.environment.env_vars:
         raise ConnectError(Code.INVALID_ARGUMENT, f"{TERMINATION_GRACE_ENV} is reserved for Iris runtime metadata")
     try:
+        validate_task_credentials(request.environment.env_vars, request.environment.secrets)
+        for name in request.environment.secrets:
+            validate_secret_name(name)
         requested_grace = (
             Duration.from_ms(request.termination_grace.milliseconds) if request.HasField("termination_grace") else None
         )
@@ -504,11 +508,6 @@ def _validate_launch_request(request: controller_pb2.Controller.LaunchJobRequest
     except ValueError as error:
         raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
     request.termination_grace.milliseconds = grace.to_ms()
-    for name in request.environment.secrets:
-        try:
-            validate_secret_name(name)
-        except ValueError as error:
-            raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
     if not request.name:
         raise ConnectError(Code.INVALID_ARGUMENT, "Job name is required")
     if request.tags.category and request.tags.category not in JobCategory:
@@ -1189,8 +1188,6 @@ def terminate_job(
         dependencies.runtime.federation.cancel_federated(job_id)
         return job_pb2.Empty()
 
-    # cancel_job uses a recursive CTE to walk the full subtree in a single
-    # transaction, so there is no need to recurse manually.
     with dependencies.db.transaction() as cur:
         ops.job.cancel(
             cur,

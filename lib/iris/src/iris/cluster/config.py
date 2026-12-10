@@ -40,6 +40,7 @@ from rigging.timing import Duration
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.platforms.k8s.constants import DEFAULT_SANDBOX_RUNTIME_CLASS
 from iris.cluster.platforms.k8s.coreweave_topology import TopologyMode
+from iris.cluster.secrets import validate_task_credentials
 from iris.cluster.tpu_topology import TPU_FAMILY_VARIANT_PREFIX, get_tpu_topology, tpu_variant_name
 from iris.cluster.types import (
     AUTO_DEVICE_VARIANT,
@@ -132,8 +133,8 @@ class SecretRef:
     """
 
 
-# A secret-bearing config field: a bare reference (``env:`` / ``file:`` /
-# ``gcp-secret://``) or an ordered list of them (first-present-wins). Empty means
+# A secret-bearing config field: a Rigging source reference or an ordered list
+# of references (first-present-wins). Empty means
 # unset. Marked with :class:`SecretRef` so the resolver / render guard find it.
 SecretRefSpec = Annotated[str | tuple[str, ...], SecretRef()]
 
@@ -607,7 +608,7 @@ class IapAuthConfig(_Config):
     url: str = ""
     # Desktop OAuth client the CLI drives for the browser edge-login flow.
     oauth_client_id: str = ""
-    # A secret reference (env: / file: / gcp-secret://), never an inlined value.
+    # A secret reference (secret: / env: / file: / gcp-secret://), never an inlined value.
     oauth_client_secret: SecretRefSpec = ""
     # Audiences a service-account (CI / in-cluster) caller mints its IAP *edge*
     # token for. Empty falls back to the desktop client id, which IAP registers as
@@ -687,7 +688,7 @@ class AuthConfig(_OneofConfig):
     # requests fall through as anonymous admin; invalid tokens still rejected.
     optional: bool = False
     # The controller's per-cluster EdDSA private signing key, as a secret
-    # reference (env: / file: / gcp-secret://). Empty = unset → the controller
+    # reference (secret: / env: / file: / gcp-secret://). Empty = unset → the controller
     # mints an ephemeral in-process keypair (dev / null-auth; tokens do not
     # survive a restart). Never inlined; never stored in the DB.
     signing_key: SecretRefSpec = ""
@@ -1239,6 +1240,8 @@ def validate_config(config: IrisClusterConfig) -> None:
     _validate_slice_templates(config)
     _validate_worker_settings(config)
     _validate_worker_defaults(config)
+    validate_task_credentials(config.defaults.task_env, {})
+    validate_task_credentials(config.defaults.worker.task_env, {})
     _validate_gcp_service_accounts(config)
     validate_autoscaler_config(config.defaults.autoscaler, context="config.defaults.autoscaler")
 
@@ -1362,7 +1365,7 @@ def assert_no_inlined_secrets(config: IrisClusterConfig) -> None:
             if ref and not is_secret_reference(ref):
                 raise ValueError(
                     f"{type(model).__name__}.{field} holds an inlined secret literal; a SecretRefSpec "
-                    "field must be a reference (env: / file: / gcp-secret://) so plaintext is never "
+                    "field must be a reference (secret: / env: / file: / gcp-secret://) so plaintext is never "
                     "serialized into a ConfigMap or GCE metadata (#6873). Provision the secret and set "
                     "the field to its reference."
                 )

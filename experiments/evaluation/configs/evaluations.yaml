@@ -8,8 +8,7 @@ judges:
       default_model: openai/gpt-oss-120b
     judge_endpoint: https://api.together.xyz/v1
     judge_api_key:
-    - env:TOGETHER_API_KEY
-    - gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
+    - secret:TOGETHER_API_KEY
 evaluations:
   aime24-smoke:
     benchmark: aime24
@@ -98,8 +97,7 @@ evaluations:
         default_model: zai-org/GLM-5.3-Flash
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key:
-      - env:TOGETHER_API_KEY
-      - gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
+      - secret:TOGETHER_API_KEY
   physics-verified:
     benchmark: physics-verified
     run:
@@ -110,8 +108,7 @@ evaluations:
         default_model: zai-org/GLM-5.3-Flash
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key:
-      - env:TOGETHER_API_KEY
-      - gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
+      - secret:TOGETHER_API_KEY
   arc-challenge-10shot:
     benchmark: arc-challenge
     num_fewshot: 10

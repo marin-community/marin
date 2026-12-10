@@ -13,11 +13,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from rigging.task_errors import setup_exit_is_task_failure
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import (
     DEFAULT_MACHINE_WORKDIR,
     Command,
+    ExitReason,
     Machine,
     MachineCapability,
     MachineSpec,
@@ -61,16 +63,11 @@ from taskcompendium.pipeline.models import (
 )
 from taskcompendium.pipeline.verification import answer_event, control_result
 from taskcompendium.runtime.environment import resolve_host_environment, setup_commands
-from taskcompendium.runtime.grading import (
-    grade_empty_in_agent_machine,
-    grade_in_agent_machine,
-    grader_requires_task_machine,
-    required_verifier_capabilities,
-)
+from taskcompendium.runtime.grading import grader_requires_task_machine
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 
-CONTROLS_REVISION = "23"
+CONTROLS_REVISION = "22"
 ORACLE_TIMEOUT = 600.0
 ORACLE_OUTPUT_LIMIT_BYTES = 1_048_576
 ORACLE_STDERR_TAIL_CHARS = 2000
@@ -205,6 +202,16 @@ async def _control_checks(
                 )
             ]
         )
+    if isinstance(grader.placement, AgentMachine):
+        return VerificationReport(
+            [
+                CheckResult(
+                    check="grader",
+                    status=CheckStatus.UNSUPPORTED,
+                    detail="Controls do not run graders placed in the agent's machine",
+                )
+            ]
+        )
     judge_task = grades_with_judge(task.grader)
     if judge_task and judge_connection is None:
         raise ValueError("Judge controls require an explicit remote connection")
@@ -236,7 +243,7 @@ async def _control_checks(
 
 
 class _TaskSetupFailed(Exception):
-    """A task machine setup step exited non-zero."""
+    """A task machine setup step exited with a task-failure exit code."""
 
 
 @dataclass(frozen=True)
@@ -256,25 +263,6 @@ def _task_machine_environment(task: TaskSpec) -> EnvironmentRequirements:
     return environment
 
 
-def _uses_agent_machine(task: TaskSpec) -> bool:
-    return not isinstance(task.grader, NoGrader) and isinstance(task.grader.placement, AgentMachine)
-
-
-async def _grade_with_task_machine(
-    task: TaskSpec,
-    attempt: GradingAttempt | None,
-    machines: ShellboxContext,
-    memory_mb: int,
-    judge_connection: JudgeConnection | None,
-    task_machine: Machine,
-) -> GradeResult:
-    if _uses_agent_machine(task):
-        if attempt is None:
-            return await grade_empty_in_agent_machine(task, task_machine, judge_connection=judge_connection)
-        return await grade_in_agent_machine(task, attempt, task_machine, judge_connection=judge_connection)
-    return await _sandbox_grade(task, attempt, machines, memory_mb, judge_connection, task_machine=task_machine)
-
-
 async def _grade_in_sandbox_control(
     task: TaskSpec,
     attempt: GradingAttempt | None,
@@ -284,15 +272,15 @@ async def _grade_in_sandbox_control(
     *,
     workspace_files: Mapping[str, bytes] | None = None,
 ) -> GradeResult:
-    if not _uses_agent_machine(task) and not grader_requires_task_machine(task):
+    if not grader_requires_task_machine(task):
         return await _sandbox_grade(task, attempt, machines, memory_mb, judge_connection)
     resources = task.resources.all + task.resources.worker
     try:
         async with _open_task_machine(task, machines, memory_mb, resources=resources) as task_machine:
             if workspace_files:
                 await _upload_workspace_files(task_machine.machine, workspace_files)
-            return await _grade_with_task_machine(
-                task, attempt, machines, memory_mb, judge_connection, task_machine.machine
+            return await _sandbox_grade(
+                task, attempt, machines, memory_mb, judge_connection, task_machine=task_machine.machine
             )
     except (RuntimeError, OSError) as error:
         return GradeResult(Outcome.INFRA_ERROR, None, str(error))
@@ -308,9 +296,9 @@ async def _grade_oracle_control(
     resources = task.resources.all + task.resources.worker + task.resources.oracle
     async with _open_task_machine(task, machines, memory_mb, resources=resources) as task_machine:
         attempt = await _run_oracle_on_machine(task, command, task_machine)
-        if _uses_agent_machine(task) or grader_requires_task_machine(task):
-            return await _grade_with_task_machine(
-                task, attempt, machines, memory_mb, judge_connection, task_machine.machine
+        if grader_requires_task_machine(task):
+            return await _sandbox_grade(
+                task, attempt, machines, memory_mb, judge_connection, task_machine=task_machine.machine
             )
     return await _sandbox_grade(task, attempt, machines, memory_mb, judge_connection)
 
@@ -402,10 +390,7 @@ async def _open_task_machine(
     """Boot a fresh task machine with ``resources`` staged and environment setup run."""
     environment = _task_machine_environment(task)
     request = control_machine_spec(environment, memory_mb)
-    capabilities = request.capabilities | resource_capabilities(resources)
-    if _uses_agent_machine(task):
-        capabilities |= required_verifier_capabilities(task)
-    request = replace(request, capabilities=capabilities)
+    request = replace(request, capabilities=request.capabilities | resource_capabilities(resources))
     machines.check(request)
     async with AsyncExitStack() as lifetime:
         async with asyncio.timeout(request.startup_timeout):
@@ -419,9 +404,14 @@ async def _open_task_machine(
         commands.extend(setup_commands(environment, request, timeout=ORACLE_TIMEOUT))
         for step in commands:
             result = await machine.run(step)
-            if result.exit_code != 0:
-                detail = result.stderr.decode(errors="replace")[-ORACLE_STDERR_TAIL_CHARS:]
+            if result.reason is ExitReason.EXITED and result.exit_code == 0:
+                continue
+            detail = result.stderr.decode(errors="replace")[-ORACLE_STDERR_TAIL_CHARS:]
+            if result.reason is ExitReason.EXITED and setup_exit_is_task_failure(result.exit_code or 0):
                 raise _TaskSetupFailed(f"Task machine setup exited {result.exit_code}: {detail}")
+            if result.reason is ExitReason.TIMED_OUT:
+                raise RuntimeError(f"Task machine setup timed out: {detail}")
+            raise RuntimeError(f"Task machine setup exited {result.exit_code}: {detail}")
         yield _TaskMachine(machine=machine, environment=environment, request=request)
 
 

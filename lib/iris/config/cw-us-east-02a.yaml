@@ -134,6 +134,11 @@ kubernetes_provider:
   cache_max_age:
     seconds: 604800
   controller_address: http://iris-controller-svc.iris.svc.cluster.local:10000
+  cilium:
+    egress_endpoints:
+      # LOTA resolves to an in-cluster endpoint that FQDN rules do not cover.
+      - namespace: cw-object-storage
+        labels: {app.kubernetes.io/name: lota}
   kueue:
     # Pulumi owns the cluster-scoped ClusterQueue and cw-tas ResourceFlavor;
     # Iris reconciles the namespaced LocalQueue bound to it at controller start.
@@ -175,6 +180,13 @@ defaults:
     # peer's rails, so transfers fail with IBV_WC_RETRY_EXC_ERR(12). Restrict NCCL
     # to the rails, as CoreWeave documents.
     NCCL_IB_HCA: "ibp"
+  egress_allowlist:
+    default: true
+    allow:
+      - cwlota.com
+      - "*.cwlota.com"
+      - cwobject.com
+      - "*.cwobject.com"
   worker:
     docker_image: ghcr.io/marin-community/iris-worker:latest
     port: 10001
