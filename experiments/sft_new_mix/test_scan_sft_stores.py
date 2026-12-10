@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from dataclasses import asdict, replace
 
 import numpy as np
 import pyarrow as pa
@@ -9,6 +10,7 @@ import pyarrow.parquet as pq
 import pytest
 from levanter.store.cache import consolidate_shard_cache_ledgers, write_levanter_cache
 
+from experiments.grug.moe_hero_ep.launch_hero_sft import SftStore
 from experiments.sft_new_mix import scan_sft_stores
 from experiments.sft_new_mix.scan_sft_stores import (
     DROP_SCHEMA,
@@ -41,14 +43,14 @@ def _tokens(text: str) -> np.ndarray:
     return np.array([VOCABULARY.index(word) for word in text.split()], dtype=np.int32)
 
 
-def _write_store(cache_path, conversations: list[str]) -> dict:
+def _write_store(cache_path, conversations: list[str]) -> SftStore:
     shard = cache_path / "train" / SHARD
     write_levanter_cache([{"input_ids": _tokens(text)} for text in conversations], str(shard), metadata={})
     consolidate_shard_cache_ledgers([str(shard)], str(cache_path / "train"), {"input_ids": np.zeros(0, np.int32)})
-    return {"cache_path": str(cache_path), "tokenizer": "tokenizer"}
+    return SftStore(str(cache_path), "tokenizer", max_length=8, packed_sequences=1)
 
 
-def _scan(tmp_path, stores: dict[str, dict]) -> str:
+def _scan(tmp_path, stores: dict[str, SftStore]) -> str:
     """Scan ``stores`` against ``REFERENCE`` and return the directory of the collected scan."""
     pq.write_table(pa.Table.from_pylist(REFERENCE), tmp_path / "reference.parquet")
     index = str(tmp_path / "index.npz")
@@ -82,9 +84,10 @@ def test_drop_list_names_rows_that_copy_an_eval_item_and_not_rows_that_share_a_t
 
 
 def test_drop_list_keeps_earlier_rows_of_unchanged_stores_only(tmp_path):
-    kept = {"cache_path": "kept-store", "tokenizer": "tokenizer"}
+    kept = SftStore("kept-store", "tokenizer", max_length=8, packed_sequences=1)
     earlier_manifest = tmp_path / "earlier.json"
-    earlier_manifest.write_text(json.dumps({"stores": {"kept": kept, "rebuilt": {**kept, "cache_path": "old-build"}}}))
+    old_build = replace(kept, cache_path="old-build")
+    earlier_manifest.write_text(json.dumps({"stores": {"kept": asdict(kept), "rebuilt": asdict(old_build)}}))
     pair = {"shard": SHARD, "record": "item", "eval": "bench", "share": 1.0, "matched": 48, "run": 60, "alpha": 60}
     earlier_pairs = [{"store": "kept", "row": 7, **pair}, {"store": "rebuilt", "row": 9, **pair}]
     pq.write_table(pa.Table.from_pylist(earlier_pairs, schema=DROP_SCHEMA), tmp_path / "earlier.parquet")
@@ -97,6 +100,6 @@ def test_drop_list_keeps_earlier_rows_of_unchanged_stores_only(tmp_path):
 
     assert _drop_positions(tmp_path / "drop") == [("kept", 7), ("rebuilt", 0)]
 
-    also_rebuilt = {"kept": {**kept, "cache_path": "another-build"}, "rebuilt": rebuilt}
+    also_rebuilt = {"kept": replace(kept, cache_path="another-build"), "rebuilt": rebuilt}
     with pytest.raises(ValueError, match="not finished"):
         write_drop_list(scan, reference, also_rebuilt, earlier, str(tmp_path / "drop"))
