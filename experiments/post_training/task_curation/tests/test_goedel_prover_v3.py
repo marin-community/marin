@@ -129,4 +129,3 @@ def test_rejects_rows_that_state_a_frozen_eval_problem():
     rejected = convert_goedel_prover_v3(_row([], key=min(EVAL_OVERLAP)), _context())
     assert isinstance(rejected, ImportRejection)
     assert rejected.reason == "eval_overlap"
-
