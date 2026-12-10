@@ -60,13 +60,20 @@ TRIAL_CHECKPOINT_SCHEMA = pa.schema([("report_json", pa.string())])
 
 @dataclass(frozen=True)
 class SourceVerificationPolicy:
-    sample_size: int
+    """How a source's controls run.
+
+    ``sample_size`` is the number of seeded sample tasks whose pass fraction can admit the rest
+    without their own controls. ``None`` runs every eligible task's control and gates each task on
+    its own result.
+    """
+
+    sample_size: int | None
     seed: int
     attempts: int
     minimum_pass_fraction: float
 
     def __post_init__(self) -> None:
-        if self.sample_size < 1 or self.attempts < 1:
+        if (self.sample_size is not None and self.sample_size < 1) or self.attempts < 1:
             raise ValueError("Verification requires positive sample and attempt counts")
         if not 0 <= self.minimum_pass_fraction <= 1:
             raise ValueError("minimum_pass_fraction must be between zero and one")
@@ -496,14 +503,14 @@ class _VerificationRun:
         return self.output / VERIFICATION_REPORT_FILENAME
 
 
-def _select_sample(run: _VerificationRun, policy: SourceVerificationPolicy) -> VerificationSample:
+def _select_sample(run: _VerificationRun, size: int, seed: int) -> VerificationSample:
     return execute_phase(
         run.context,
         Dataset.from_files(run.inputs)
         .load_parquet(columns=["task_id", "task_json", "filter_status"])
         .reduce(
-            partial(sample_rows, size=policy.sample_size, seed=policy.seed),
-            partial(merge_samples, size=policy.sample_size, seed=policy.seed),
+            partial(sample_rows, size=size, seed=seed),
+            partial(merge_samples, size=size, seed=seed),
         ),
         telemetry=run.telemetry,
         operation="select",
@@ -724,6 +731,8 @@ def verify_source(
 ) -> dict[str, Any]:
     """Validate a sample, then each kept task when the sample cannot justify skipping.
 
+    A policy without a sample size validates each kept task directly.
+
     Complete trials that an earlier attempt at ``output_path`` saved are reused.
     """
     source, output = StoragePath(source_path), StoragePath(output_path)
@@ -735,24 +744,30 @@ def verify_source(
         else ZephyrContext(max_workers=max_workers, resources=worker_resources, name="verify-source")
     ) as context:
         run = _VerificationRun(context, source, output, telemetry)
-        sample = _select_sample(run, policy)
+        sample = (
+            VerificationSample(0, [])
+            if policy.sample_size is None
+            else _select_sample(run, policy.sample_size, policy.seed)
+        )
         verified = _run_trials(run, sample, prior, suite, policy, identity)
         results = [item.result for item in verified]
         decision = source_verification_report(sample, results, policy)
-        if sample.rows and decision.status in {SourceVerificationStatus.REJECTED, SourceVerificationStatus.INCONCLUSIVE}:
+        if policy.sample_size is None or (
+            sample.rows and decision.status in {SourceVerificationStatus.REJECTED, SourceVerificationStatus.INCONCLUSIVE}
+        ):
             verified.extend(
                 _remaining_trials(run, sample, prior, suite, policy, identity, context.max_workers or max_workers)
             )
-            if len(verified) != sample.eligible_count:
+            if policy.sample_size is not None and len(verified) != sample.eligible_count:
                 raise ValueError("Per-task validation did not cover every eligible task")
             results = [item.result for item in verified]
-            population = VerificationSample(sample.eligible_count, [{"task_id": result.task_id} for result in results])
+            population = VerificationSample(len(results), [{"task_id": result.task_id} for result in results])
             decision = source_verification_report(population, results, policy).model_copy(
                 update={"status": SourceVerificationStatus.VALIDATED}
             )
             if not decision.counts.checked:
                 decision = decision.model_copy(update={"status": SourceVerificationStatus.INCONCLUSIVE})
-        if not sample.rows:
+        if not decision.eligible_count:
             decision = decision.model_copy(update={"status": SourceVerificationStatus.SKIPPED})
         report = _write_report(run, suite, decision, verified)
         counts = _gate_rows(run, decision, results, prior)
