@@ -4,7 +4,6 @@
 """Build Mochi SFT training and export its final checkpoint for policy initialization."""
 
 import os
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -12,6 +11,7 @@ from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
 from typing import Literal
 
+import humanfriendly
 from fray.types import ResourceConfig
 from levanter.checkpoint import discover_checkpoint_candidates
 from levanter.grug.grug_moe import ShadowExperts
@@ -36,7 +36,6 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
 )
 from experiments.grug.moe_hero_ep.ops.export_cpu import (
     DEFAULT_EXPORT_HOST_BUDGET_BYTES,
-    DEFAULT_READ_HOST_BUDGET_BYTES,
     CpuExportConfig,
     export,
     full_expert_bank_read_bytes,
@@ -163,7 +162,6 @@ class MochiSFT:
         relative_path = "hf"
         source_revision = self.source_revision
         export_resources = self.export_resources
-        export_fn: Callable[..., None] = _export_final_sft
         if source_revision is None or self.checkpoints == "final":
             try:
                 source_revision = os.environ.get("GIT_COMMIT") or get_git_commit()
@@ -171,15 +169,20 @@ class MochiSFT:
                 raise ValueError("Set GIT_COMMIT to the source revision when exporting a new Mochi SFT run") from error
             if not source_revision:
                 raise ValueError("A new Mochi SFT export requires the submission's source revision")
+        gib = 1024**3
         if self.checkpoints == "final":
             # A final-only checkpoint can store a whole expert bank in one native chunk.
-            gib = 1024**3
             reservation_increment = 64 * gib
             cache_bytes = full_expert_bank_read_bytes(sft_model_config(self.capacity_factor, self.shadow_experts))
             read_budget = (cache_bytes + reservation_increment - 1) // reservation_increment * reservation_increment
             host_bytes = read_budget + DEFAULT_EXPORT_HOST_BUDGET_BYTES + 32 * gib
             export_resources = replace(export_resources, cpu=32, ram=f"{host_bytes // gib}GiB")
-            export_fn = partial(_export_final_sft, read_host_budget_bytes=read_budget)
+        else:
+            # Periodic chunks span more layers on fewer racks: four racks need 114 GB. Read with all the
+            # host memory the export does not otherwise hold.
+            host_bytes = humanfriendly.parse_size(export_resources.ram, binary=True)
+            read_budget = host_bytes - DEFAULT_EXPORT_HOST_BUDGET_BYTES - 32 * gib
+        export_fn = partial(_export_final_sft, read_host_budget_bytes=read_budget)
         export_step = apply(
             f"{step.name}-hf",
             remote(
@@ -212,7 +215,7 @@ def _export_final_sft(
     relative_path: str,
     tokenizer_uri: str,
     tokenizer_revision: str,
-    read_host_budget_bytes: int = DEFAULT_READ_HOST_BUDGET_BYTES,
+    read_host_budget_bytes: int,
 ) -> None:
     configure_coreweave_s3()
     directory = permanent_checkpoint_dir(trained, None, placement)
