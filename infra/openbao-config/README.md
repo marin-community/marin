@@ -23,13 +23,17 @@ signing roles on `https://openbao.oa.dev`.
 
 ## Operator Workflow
 
-Normal updates require **no root token and no Shamir unseal shares** — log in via OIDC as
-an allowlisted operator (`operator-admin` policy):
+Admin endpoints (`/v1/sys/*`, `/v1/auth/*/role/*`, `/v1/identity/oidc/key/*`) and the UI
+are blocked on `https://openbao.oa.dev`. Port-forward `svc/openbao-active` locally and
+log in via OIDC as an allowlisted operator (`operator-admin` policy — no root token or
+Shamir shares required):
 
 ```bash
 uv sync --all-packages --extra deploy
 
-export BAO_ADDR="https://openbao.oa.dev"
+kubectl --context marin-gpu_US-EAST-02A -n openbao port-forward svc/openbao-active 8200:8200 &
+export BAO_ADDR="http://127.0.0.1:8200"
+export VAULT_ADDR="${BAO_ADDR}"
 bao login -method=oidc -role=operator
 export VAULT_TOKEN="$(bao print token)"
 

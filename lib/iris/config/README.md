@@ -38,10 +38,13 @@ see [Pulumi conventions](../../../infra/pulumi.md).
 Apply that reviewed stack before deploying configs that use the directory.
 
 GCP controllers load the reference at startup using their service account.
-On CoreWeave the deploy operator reads the same reference and writes the value
-into the `iris-controller-secrets` Kubernetes Secret. The rendered config uses
-a controller-only file reference; tasks do not mount this Secret. Operators need
-directory-read access; ordinary submitters do not need it for login or submission.
+CoreWeave spokes set `controller.coreweave.synced_secrets` instead: VSO syncs the
+directory from OpenBao into a Kubernetes Secret, and the deploy reads it from the
+cluster for preflight. Without `synced_secrets`, the deploy operator resolves the
+reference and writes the value into the `iris-controller-secrets` Secret. Either
+way the rendered config uses a controller-only file reference that tasks do not
+mount. Operators need directory-read access; ordinary submitters do not need it
+for login or submission.
 Use tracked configs for normal start and restart commands. Preflight rejects a
 missing, malformed, or incomplete directory before stopping a controller.
 Startup resolves role, admission, and budget identities before persistent-state
