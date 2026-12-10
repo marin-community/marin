@@ -18,8 +18,12 @@ Provide a shared `MARIN_PREFIX` in the same region as the H100 workers, a Huggin
 
 ```bash
 export MARIN_PREFIX=s3://your-bucket/snowball-sft
-export HF_TOKEN=hf_example
 ```
+
+On the submitting machine, put the token in a file named `HF_TOKEN` in your
+Rigging secrets directory. For W&B logging, put the API key in `WANDB_API_KEY`
+in the same directory. Set `RIGGING_SECRETS_DIR` to that directory if it differs
+from `/run/rigging/secrets`. Iris forwards both files by default.
 
 ## Launch
 
@@ -29,8 +33,7 @@ Print the plan by running `python -m experiments.post_training.snowball_sft --pr
 uv run iris --cluster=marin job run --job-name snowball-sft-coord \
   --region us-east5 --cpu 1 --memory 2G --extra cpu \
   --priority interactive --no-wait \
-  -e MARIN_PREFIX "$MARIN_PREFIX" -e HF_TOKEN "$HF_TOKEN" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" \
+  -e MARIN_PREFIX "$MARIN_PREFIX" \
   -- python -m experiments.post_training.snowball_sft --preset openthoughts-32k-4node --run
 ```
 

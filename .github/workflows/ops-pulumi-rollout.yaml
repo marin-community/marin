@@ -15,6 +15,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v5
         with:
+          persist-credentials: false
           fetch-depth: 0
           # Selection compares paths, so historical file contents can stay remote.
           filter: blob:none
@@ -39,6 +40,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v7

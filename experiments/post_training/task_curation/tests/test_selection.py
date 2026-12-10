@@ -604,7 +604,7 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, fault, message):
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
-def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
+def test_selection_reads_lowered_releases(tmp_path):
     tasks = tuple(selection_module.with_agentic_tag(source_task(f"lowered-{index}")) for index in range(3))
     release = lowered_release(tmp_path / "lowered.parquet", *tasks)
     step = task_selection_step({}, released_recipe(release, family_limits={"agentic": 1}))
@@ -647,6 +647,7 @@ def test_every_recipe_builds_and_the_training_fingerprint_stays_pinned():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
     eval_lite_path = recipes / "eval-lite.json"
+    agentic = SelectionRecipe.model_validate_json((recipes / "snowball-100k-agentic.json").read_text())
     evaluation = EvalLiteRecipe.model_validate_json(eval_lite_path.read_text())
 
     def curated(sources):
@@ -663,6 +664,7 @@ def test_every_recipe_builds_and_the_training_fingerprint_stays_pinned():
         selection = SelectionRecipe.model_validate_json(path.read_text())
         # Building the step validates family coverage and the AAII category for each release.
         task_selection_step(curated(selection.sources), selection)
+    task_selection_step(curated(agentic.sources), agentic)
 
     training_sources = curated(training.sources)
     assert "released" not in training.model_dump(mode="json")

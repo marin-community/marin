@@ -8,14 +8,14 @@ from shellbox.machine import MachineCapability
 from shellbox.requirements import machine_spec, resource_capabilities
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
-    AgentMachine,
     AnswerType,
     EnvironmentRequirements,
     GraderMachine,
     NoGrader,
-    ScriptGrader,
     TaskSpec,
     VerifyitGrader,
+    grader_collects_task_machine,
+    grades_in_agent_machine,
     grades_with_judge,
 )
 from taskcompendium.runtime.grading import required_verifier_capabilities
@@ -43,18 +43,16 @@ def task_machine_reason(task: TaskSpec) -> str | None:
         return "Output paths require a task machine"
     if not isinstance(grader, NoGrader) and task.answer_type in WORKSPACE_ANSWERS:
         return "Workspace tasks require a task machine"
-    placement = None if isinstance(grader, NoGrader) else grader.placement
-    if isinstance(placement, GraderMachine) and (placement.collect or placement.artifacts):
+    if grader_collects_task_machine(grader):
         return "Artifact grading requires a task machine"
-    if isinstance(placement, AgentMachine):
+    if grades_in_agent_machine(grader):
         return "Grading in the agent's machine requires a task machine"
     return None
 
 
 def agent_verifier_capabilities(task: TaskSpec) -> MachineCapability:
     """Return the capabilities to install verifier resources in the agent machine."""
-    grader = task.grader
-    if isinstance(grader, ScriptGrader | VerifyitGrader) and isinstance(grader.placement, AgentMachine):
+    if grades_in_agent_machine(task.grader):
         return resource_capabilities(task.resources.verifier)
     return MachineCapability.NONE
 

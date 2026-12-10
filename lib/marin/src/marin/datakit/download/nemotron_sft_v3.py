@@ -10,13 +10,16 @@ from types import MappingProxyType
 
 import msgspec
 import pyarrow as pa
+import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from openai_harmony import Message
+from rigging.filesystem.factory import open_url
 from rigging.filesystem.storage_path import prefix_join
 from zephyr import counters
 from zephyr.context import ZephyrContext
-from zephyr.dataset import Dataset
+from zephyr.dataset import Dataset, ShardInfo
 from zephyr.readers import open_file
+from zephyr.worker_context import zephyr_worker_ctx
 
 from marin.datakit.chat_normalize import (
     CHAT_SCHEMA,
@@ -27,9 +30,11 @@ from marin.datakit.chat_normalize import (
 from marin.datakit.download.huggingface import download_hf_step
 from marin.datakit.download.nemotron_chat_prompts import SEED_DATASET_REVISIONS, restore_chat_prompts
 from marin.datakit.download.rollout_transforms import load_parquet_batched, openai_chat_document
+from marin.datakit.multilingual_math import MULTILINGUAL_V2_LANGUAGES, multilingual_math_defect
 from marin.execution.step_spec import StepSpec
 
 TRANSFORM_VERSION = "2026.09.17.chat-v4"
+MULTILINGUAL_MATH_FILTER_VERSION = "2026.12.03.v1"
 MAX_CONSECUTIVE_IDENTICAL_LINES = 256
 _SKIPPED_JSONL_LINES = MappingProxyType({("agentic_v2", "tool_calling"): frozenset({1095})})
 _RESTORED_CHAT_FAMILY = "instruction_following_chat_v3"
@@ -58,6 +63,8 @@ _PARTITION_REPAIR_VERSIONS = MappingProxyType(
 )
 _SWE_V2_FAMILY = "swe_v2"
 _SWE_V2_AGENTLESS_PARTITION = "agentless"
+_UUID_FIELD = "uuid"
+_EXCLUDED_UUIDS_KEY = "excluded_uuids"
 # The source response uses separate reasoning_content, so this wire-format request conflicts with Marin's template.
 _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
     "\n\nOutput format requirement: Please put your reasoning tokens in a separate code block, starting with <think> "
@@ -66,7 +73,7 @@ _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
 )
 
 _MULTILINGUAL_V1_LANGUAGES = ("de", "es", "fr", "it", "ja", "zh")
-_MULTILINGUAL_V2_LANGUAGES = ("hi", "ja", "ko", "pt")
+_MULTILINGUAL_V2_FAMILY = "multilingual_v2"
 _ARC_AGI_CONFIGS = (
     "small_reasoning_and_tools",
     "small_reasoning_no_tools",
@@ -185,7 +192,7 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
                         f"ultra-v3_{domain}_{language}_translated{('_postedit' if domain == 'stem' else '')}_final.jsonl"
                     )
                     for domain in ("code", "math", "stem")
-                    for language in _MULTILINGUAL_V2_LANGUAGES
+                    for language in MULTILINGUAL_V2_LANGUAGES
                 },
             ),
             "safety_v2": (
@@ -368,6 +375,10 @@ def _template_kwargs(row: dict) -> dict:
     return kwargs
 
 
+def _is_multilingual_math(family: str, partition_name: str) -> bool:
+    return family == _MULTILINGUAL_V2_FAMILY and partition_name.startswith("math_")
+
+
 def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict]:
     """Convert a self-contained source row to validated Harmony chat."""
     hf_dataset_id, _, _ = NEMOTRON_SFT_V3_REPOSITORIES[family]
@@ -399,6 +410,12 @@ def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict
         if _has_pathological_line_repetition(source_text):
             counters.pipeline.update_counter(f"{counter}/pathological_repetition_filtered", 1)
             return []
+        if _is_multilingual_math(family, partition_name):
+            reply = next((m.get("content") for m in reversed(messages) if m.get("role") == "assistant"), None)
+            defect = multilingual_math_defect(reply or "", partition_name.removeprefix("math_"))
+            if defect is not None:
+                counters.pipeline.update_counter(f"{counter}/{defect}_filtered", 1)
+                return []
         kwargs = _template_kwargs(row)
         document = openai_chat_document(
             messages,
@@ -447,7 +464,31 @@ def download_nemotron_sft_v3_step(family: str) -> StepSpec:
     )
 
 
-def _transform_chat(input_path: str, output_path: str, *, family: str, partition_name: str) -> None:
+def load_excluded_uuids(exclusion_path: str, exclusion_file: str) -> frozenset[str]:
+    """Load the `uuid` column of a parquet row list under a downloaded exclusion artifact."""
+    with open_url(prefix_join(exclusion_path, exclusion_file), "rb") as source:
+        return frozenset(pq.read_table(source, columns=[_UUID_FIELD]).column(_UUID_FIELD).to_pylist())
+
+
+def _drop_excluded_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
+    """Drop the rows whose uuid is in the excluded set held in Zephyr shared data."""
+    excluded_uuids: frozenset[str] = zephyr_worker_ctx().get_shared(_EXCLUDED_UUIDS_KEY)
+    for row in rows:
+        if row[_UUID_FIELD] in excluded_uuids:
+            counters.pipeline.update_counter("nemotron_sft_v3/excluded_uuid", 1)
+            continue
+        yield row
+
+
+def transform_chat(
+    input_path: str,
+    output_path: str,
+    *,
+    family: str,
+    partition_name: str,
+    excluded_uuids: frozenset[str] = frozenset(),
+) -> None:
+    """Convert one pinned partition to chat documents, dropping rows whose `uuid` is in `excluded_uuids`."""
     _, _, partitions = NEMOTRON_SFT_V3_REPOSITORIES[family]
     file_glob = partitions[partition_name]
     files = Dataset.from_files(prefix_join(input_path, file_glob))
@@ -458,6 +499,12 @@ def _transform_chat(input_path: str, output_path: str, *, family: str, partition
     else:
         rows = files.load_jsonl()
 
+    context = ZephyrContext(
+        name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
+    )
+    if excluded_uuids:
+        context.put(_EXCLUDED_UUIDS_KEY, excluded_uuids)
+        rows = rows.map_shard(_drop_excluded_rows)
     pipeline = rows.flat_map(
         lambda row: row_to_chat_doc(row, family=family, partition_name=partition_name)
     ).write_parquet(
@@ -465,19 +512,19 @@ def _transform_chat(input_path: str, output_path: str, *, family: str, partition
         schema=SOURCE_CHAT_SCHEMA,
         skip_existing=True,
     )
-    ZephyrContext(
-        name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
-    ).execute(pipeline)
+    context.execute(pipeline)
 
 
 def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str) -> StepSpec:
     hash_attrs = {"family": family, "partition": partition_name, "version": TRANSFORM_VERSION}
     if repair_version := _PARTITION_REPAIR_VERSIONS.get((family, partition_name)):
         hash_attrs["repair_version"] = repair_version
+    if _is_multilingual_math(family, partition_name):
+        hash_attrs["math_reply_filter"] = MULTILINGUAL_MATH_FILTER_VERSION
     return StepSpec(
         name=f"processed-chat/nemotron_sft_v3/{family}/{partition_name}",
         deps=[download],
-        fn=lambda output_path: _transform_chat(
+        fn=lambda output_path: transform_chat(
             download.output_path, output_path, family=family, partition_name=partition_name
         ),
         hash_attrs=hash_attrs,

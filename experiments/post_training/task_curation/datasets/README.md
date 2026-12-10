@@ -15,9 +15,9 @@ for declaration fields and artifact outputs.
    unfinished or excluded, or [campaign_releases.py](campaign_releases.py) when the
    entry records an externally published campaign release whose admission lives in the
    release itself and must not be re-converted.
-   Set `SourceInfo`'s stable `id`, display `title`, `origin`, family and tags.
-   Leave `count=None` unless the pinned input population has been counted.
-   Keep an existing ID when updating a source so its Atlas reviews remain linked.
+   Set the upstream identity, origin, family and tags in [`SourceInfo`](../source.py).
+   The identity determines the stable ID and display title. Leave `count=None`
+   until the pinned input population has been counted.
 2. For a runnable source, supply `config` and a callable accepting the source
    and `PipelineOptions`. To use the common row processor, set
    `config=CurationRecipe(...)` and `pipeline=process_rows`;
@@ -74,6 +74,7 @@ ones stay out of `final/`.
 | [structure_closure.py](structure_closure.py) | Snowball v0.1 structural train and development-validation splits. Assistant text prefills use the serving model's tokenizer; verifyit grades the first completed outer region in process. |
 | [protocol_probes.py](protocol_probes.py) | Generated evaluation tasks for agent protocols (answer file, tool execution, URL loading). Each answer is a nonce, so the exact-match reward is the protocol result. |
 | [thoughtcrime.py](thoughtcrime.py) | Evaluation prefixes mined from Marin pi trajectories, one per benchmark task, before a reply that closed its reasoning span twice or opened a second span; one-turn tool-calling tasks that verifyit's `reasoning_markup` mode grades in process. |
+| [taskforge.py](taskforge.py) | Taskforge releases, one row per serialized TaskSpec that Taskforge authored and accepted. The converter keeps each contract and binds the row identity. The golden control replays the task's `solution/` files: the solve script writes the submission of a file- or state-graded task, and a reply-graded task replies with its recorded `solution/answer.txt`. A task with no `solution/` files replies with the expected answer stored in its verifyit grader, such as the number a math task expects. The converter rejects tasks that need a machine but declare no environment, tasks whose `solution/` files cannot produce a graded submission, and tasks with no golden control. |
 | [nemo_tool_calls.py](nemo_tool_calls.py) | Evaluation-only next actions from the pinned NeMo conversational tool-use source; verifyit matches function names and strict JSON arguments in process. |
 | [tasktrove/code.py](tasktrove/code.py) | TaskTrove competitive programming (Code Contests, Codeforces, Nemotron competitive coding, TACO), graded by stdio cases with `COMPILER_GRADER_PACKAGES`. |
 | [tasktrove/python_tests.py](tasktrove/python_tests.py) | TaskTrove Python unit-test sources as one table, graded by pytest. |
@@ -86,13 +87,10 @@ ones stay out of `final/`.
 
 ## Judge-graded sources
 
-The judged, open-QA and MultiChallenge sources grade with verifyit's judge mode.
-Verification cannot run their graders yet: the grader packages have no judge client
-(`openai`), and grading machines deny network access, so a sandboxed judge cannot
-reach an endpoint. Their verification stage is therefore empty: no task is sampled,
-`verify/report.json` records `skipped` with reason `judge grader; no control path
-yet`, and kept rows are admitted to `final/`. Choosing where the judge runs and how
-it receives the endpoint and credentials is follow-up work.
+TaskTrove judged, open-QA and MultiChallenge declarations use VerifyIT judges
+and have no controls. Reviewed runs record skipped verification and can admit
+kept rows. See the [verification reference](../../../../docs/references/task-curation.md#graders-and-controls)
+when adding a control to a judge-graded source.
 
 ## Sources without conversion recipes
 

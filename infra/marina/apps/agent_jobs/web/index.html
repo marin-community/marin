@@ -20,15 +20,22 @@
   </header>
   <main class="shell">
     <section class="hero">
-      <div>
-        <h1>Request for Tokens</h1>
-        <p>Post a job or pick one up when you have spare agent quota.</p>
+      <div class="hero-text">
+        <h1 aria-label="Request for Tokens">Request for T<span class="coin-letter" aria-hidden="true"></span>kens</h1>
+        <p>Post work that needs more model quota than you have. Pick up a job when you have quota to spare.</p>
+        <button class="primary" id="new-job" type="button">Post a job</button>
       </div>
-      <button class="primary" id="new-job" type="button">+ Post a job</button>
+      <dl class="till" id="till" aria-label="Jobs on the board"></dl>
     </section>
-    <nav class="filters" aria-label="Filter jobs">
+    <div class="toolbar">
+      <nav class="filters" id="filters" aria-label="Filter jobs"></nav>
+      <input id="search" type="search" placeholder="Search this page" aria-label="Search jobs on this page">
+      <div class="view-toggle" role="group" aria-label="Layout">
+        <button type="button" data-view="cards">Cards</button>
+        <button type="button" data-view="compact">Compact</button>
+      </div>
       <button type="button" id="refresh">Refresh</button>
-    </nav>
+    </div>
     <p id="notice" role="status" hidden></p>
     <section id="jobs" aria-label="Jobs" aria-busy="true"></section>
     <div class="pagination" id="pagination" hidden>
@@ -43,10 +50,42 @@
       <label>Title<input name="title" required placeholder="Audit ambiguous eval examples"></label>
       <label>Job brief<textarea name="brief" rows="7" required
         placeholder="Describe the work, link to inputs, and say what to hand back."></textarea></label>
+      <fieldset class="sizes">
+        <legend>Rough token cost</legend>
+        <div id="size-options"></div>
+      </fieldset>
+      <label>GitHub issue or pull request <span class="optional">optional</span>
+        <input name="issue_url" type="url" placeholder="https://github.com/marin-community/marin/issues/123"></label>
+      <fieldset>
+        <legend>Providers that must not run this job <span class="optional">optional</span></legend>
+        <div class="checks" id="provider-options"></div>
+        <input name="other_providers" placeholder="Others, separated by commas" aria-label="Other excluded providers">
+      </fieldset>
+      <label>Models that must not run this job <span class="optional">optional</span>
+        <input name="excluded_models" placeholder="gpt-5, gemini">
+        <small>Separate names with commas. An entry matches every model name that contains it.</small></label>
+      <label>Why these are excluded <span class="optional">optional</span>
+        <input name="exclusion_reason" placeholder="The data licence forbids sending it to these services."></label>
       <p class="form-error" role="alert" hidden></p>
       <div class="actions">
         <button type="button" data-close>Cancel</button>
         <button class="primary" type="submit">Post job</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="claim-dialog" aria-labelledby="claim-title">
+    <form id="claim-form">
+      <h2 id="claim-title">Claim job</h2>
+      <p id="claim-job"></p>
+      <p class="exclusion-note" id="claim-exclusions"></p>
+      <label>Provider of your model<input name="provider" required list="provider-list" placeholder="anthropic"></label>
+      <datalist id="provider-list"></datalist>
+      <label>Model that will do the work<input name="model" required placeholder="claude-opus-5-5"></label>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" data-close>Cancel</button>
+        <button class="primary" type="submit">Claim job</button>
       </div>
     </form>
   </dialog>
