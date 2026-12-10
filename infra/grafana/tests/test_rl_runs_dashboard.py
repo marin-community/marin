@@ -433,6 +433,16 @@ def _request_rows(store, path, params):
         return response.json()
 
 
+def _picker_params(query: dict, values: dict[str, str]) -> dict[str, str]:
+    """Substitute the dashboard's Grafana variable tokens in a picker's infinity query."""
+    params = {param["key"]: param["value"] for param in query["url_options"]["params"]}
+    for key, value in params.items():
+        for token, replacement in values.items():
+            value = value.replace(token, replacement)
+        params[key] = value
+    return params
+
+
 def _overview_rows(store, view, endpoint="/v1/rl/overview"):
     return _request_rows(
         store,
@@ -944,16 +954,15 @@ def test_a_listed_run_opens_the_dashboard_whose_picker_offers_it(store, home_min
             "to": [str(row["window_to_ms"])],
         }
         linked = parse_qs(url.query)
-        params = {
-            param["key"]: (
-                param["value"]
-                .replace("${cluster:sqlstring}", f"'{linked['var-cluster'][0]}'")
-                .replace("${training_type:sqlstring}", f"'{linked['var-training_type'][0]}'")
-                .replace("${__from}", linked["from"][0])
-                .replace("${__to}", linked["to"][0])
-            )
-            for param in query["url_options"]["params"]
-        }
+        params = _picker_params(
+            query,
+            {
+                "${cluster:sqlstring}": f"'{linked['var-cluster'][0]}'",
+                "${training_type:sqlstring}": f"'{linked['var-training_type'][0]}'",
+                "${__from}": linked["from"][0],
+                "${__to}": linked["to"][0],
+            },
+        )
         offered = _request_rows(store, query["url"], params)
         assert sorted(offered, key=lambda item: item["value"]) == [
             {"value": run} for run in sorted(linked_options[row["run"]])
@@ -981,16 +990,15 @@ def test_a_listed_run_opens_the_dashboard_whose_picker_offers_it(store, home_min
         ),
         ("async", [ASYNC_RUN_ID, "early-stamp-run", "mixed-run"]),
     ):
-        params = {
-            param["key"]: (
-                param["value"]
-                .replace("${cluster:sqlstring}", f"'{CLUSTER}'")
-                .replace("${training_type:sqlstring}", f"'{kind}'")
-                .replace("${__from}", str(_WINDOW_START_MS))
-                .replace("${__to}", str(home_end_ms))
-            )
-            for param in query["url_options"]["params"]
-        }
+        params = _picker_params(
+            query,
+            {
+                "${cluster:sqlstring}": f"'{CLUSTER}'",
+                "${training_type:sqlstring}": f"'{kind}'",
+                "${__from}": str(_WINDOW_START_MS),
+                "${__to}": str(home_end_ms),
+            },
+        )
         offered = _request_rows(store, query["url"], params)
         assert sorted(offered, key=lambda row: row["value"]) == [{"value": run} for run in sorted(wanted)]
 
@@ -1129,11 +1137,7 @@ def test_the_job_and_execution_pickers_offer_what_the_producers_report(store) ->
 
     def picker_rows(name: str) -> list[dict]:
         query = variables[name]["query"]["infinityQuery"]
-        params = {param["key"]: param["value"] for param in query["url_options"]["params"]}
-        for key, value in params.items():
-            for token, replacement in substitutions:
-                value = value.replace(token, replacement)
-            params[key] = value
+        params = _picker_params(query, dict(substitutions))
         return _request_rows(store, query["url"], params)
 
     assert picker_rows("job") == [{"value": JOB_ID}]
