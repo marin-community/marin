@@ -28,6 +28,7 @@ from iris.cluster.local_cluster import LocalCluster
 from iris.cluster.platforms.factory import ProviderBundle
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
 from iris.rpc.controller_connect import ControllerServiceClientSync, EndpointServiceClientSync
+from iris.rpc.tls import controller_http_client
 
 logger = logging.getLogger(__name__)
 
@@ -260,6 +261,7 @@ def rpc_client(
         interceptors=interceptors,
         accept_compression=IRIS_RPC_COMPRESSIONS,
         send_compression=None,
+        http_client=controller_http_client(address),
     )
 
 
@@ -302,6 +304,7 @@ def endpoint_rpc_client_for_ctx(
         interceptors=interceptors,
         accept_compression=IRIS_RPC_COMPRESSIONS,
         send_compression=None,
+        http_client=controller_http_client(controller_url),
     )
 
 

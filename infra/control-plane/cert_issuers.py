@@ -45,10 +45,23 @@ LETSENCRYPT_DNS01_PROD_ISSUER = "letsencrypt-dns01-prod"
 LETSENCRYPT_DNS01_STAGING_ISSUER = "letsencrypt-dns01-staging"
 
 OPENBAO_POSTGRES_CLIENT_ISSUER = "openbao-postgres-client"
+OPENBAO_IRIS_CONTROLLER_ISSUER = "openbao-iris-controller"
 
 GRAFANA_PKI_SERVICE_ACCOUNT = "cert-manager-pg-client"
 GRAFANA_PKI_VAULT_ROLE = "cert-manager-pg-grafana"
 GRAFANA_PKI_SIGN_PATH = "pki_pg_client/sign/grafana"
+
+IRIS_NAMESPACE = "iris"
+IRIS_CONTROLLER_SERVICE_NAME = "iris-controller-svc"
+IRIS_CONTROLLER_SERVICE_ACCOUNT = "iris-controller"
+IRIS_PKI_SERVICE_ACCOUNT = "cert-manager-iris-tls"
+IRIS_PKI_VAULT_ROLE = "cert-manager-iris-controller"
+IRIS_PKI_SIGN_PATH = "pki_int/sign/iris-controller"
+IRIS_CONTROLLER_TLS_SECRET = "iris-controller-tls"
+IRIS_INTERNAL_CA_SECRET = "iris-internal-ca"
+IRIS_INTERNAL_CA_VAULT_AUTH = "iris-internal-ca-auth"
+IRIS_INTERNAL_CA_VAULT_PATH = "shared/internal-ca"
+IRIS_SPOKE_PRIMARY_VAULT_ROLE = "iris-spoke-cw-us-east-02a"
 
 OPENBAO_K8S_AUTH_MOUNT_PATH = "/v1/auth/kubernetes"
 OPENBAO_VAULT_AUDIENCE = "vault"
@@ -56,12 +69,18 @@ OPENBAO_VAULT_AUDIENCE = "vault"
 
 @dataclass(frozen=True)
 class CertIssuersStackArgs:
-    """Arguments for deploying ACME DNS-01 ClusterIssuers and Grafana's OpenBao PKI Issuer."""
+    """Arguments for deploying ACME DNS-01 ClusterIssuers and namespace-scoped OpenBao PKI Issuers.
+
+    On a fresh cluster, `infra/pulumi`'s `IrisRbac` must create namespace `iris` and
+    ServiceAccount `iris-controller` before `CertIssuersStack` provisions Iris's
+    controller TLS issuer, certificate, and VSO CA sync (or supply `iris_namespace_dependency`).
+    """
 
     acme_email: str = ACME_DEFAULT_EMAIL
     openbao_server: str = OPENBAO_ACTIVE_SERVICE_URL
     vso_dependency: pulumi.Resource | None = None
     grafana_namespace_dependency: pulumi.Resource | None = None
+    iris_namespace_dependency: pulumi.Resource | None = None
 
     def __post_init__(self) -> None:
         if not self.acme_email or "@" not in self.acme_email:
@@ -221,6 +240,76 @@ def _namespaced_vault_pki_issuer_manifest(
     )
 
 
+def _iris_controller_certificate_manifest() -> _CustomResourceManifest:
+    dns_name = f"{IRIS_CONTROLLER_SERVICE_NAME}.{IRIS_NAMESPACE}.svc.cluster.local"
+    return _CustomResourceManifest(
+        api_version="cert-manager.io/v1",
+        kind="Certificate",
+        metadata={
+            "name": IRIS_CONTROLLER_TLS_SECRET,
+            "namespace": IRIS_NAMESPACE,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        spec={
+            "secretName": IRIS_CONTROLLER_TLS_SECRET,
+            "duration": "72h",
+            "renewBefore": "24h",
+            "commonName": dns_name,
+            "dnsNames": [dns_name],
+            "usages": ["server auth"],
+            "issuerRef": {
+                "name": OPENBAO_IRIS_CONTROLLER_ISSUER,
+                "kind": "Issuer",
+            },
+        },
+    )
+
+
+def _iris_internal_ca_vault_auth_manifest() -> _CustomResourceManifest:
+    return _CustomResourceManifest(
+        api_version="secrets.hashicorp.com/v1beta1",
+        kind="VaultAuth",
+        metadata={
+            "name": IRIS_INTERNAL_CA_VAULT_AUTH,
+            "namespace": IRIS_NAMESPACE,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        spec={
+            "vaultConnectionRef": DEFAULT_VAULT_CONNECTION_REF,
+            "method": "kubernetes",
+            "mount": "kubernetes",
+            "kubernetes": {
+                "role": IRIS_SPOKE_PRIMARY_VAULT_ROLE,
+                "serviceAccount": IRIS_CONTROLLER_SERVICE_ACCOUNT,
+                "audiences": [OPENBAO_VAULT_AUDIENCE],
+            },
+        },
+    )
+
+
+def _iris_internal_ca_secret_manifest() -> _CustomResourceManifest:
+    return _CustomResourceManifest(
+        api_version="secrets.hashicorp.com/v1beta1",
+        kind="VaultStaticSecret",
+        metadata={
+            "name": IRIS_INTERNAL_CA_SECRET,
+            "namespace": IRIS_NAMESPACE,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        spec={
+            "vaultAuthRef": IRIS_INTERNAL_CA_VAULT_AUTH,
+            "mount": "secret",
+            "type": "kv-v2",
+            "path": IRIS_INTERNAL_CA_VAULT_PATH,
+            "refreshAfter": "1h",
+            "destination": {
+                "create": True,
+                "name": IRIS_INTERNAL_CA_SECRET,
+            },
+        },
+    )
+
+
 class NamespacedOpenBaoIssuer(pulumi.ComponentResource):
     """Namespace-scoped OpenBao PKI `Issuer` with dedicated SA and single-SA TokenRequest RBAC."""
 
@@ -306,7 +395,7 @@ class NamespacedOpenBaoIssuer(pulumi.ComponentResource):
 
 
 class CertIssuersStack(pulumi.ComponentResource):
-    """Cloudflare DNS-01 ACME ClusterIssuers and Grafana's namespace-scoped OpenBao PKI Issuer."""
+    """Cloudflare DNS-01 ACME ClusterIssuers and namespace-scoped OpenBao PKI Issuers (Grafana, Iris)."""
 
     def __init__(
         self,
@@ -334,12 +423,45 @@ class CertIssuersStack(pulumi.ComponentResource):
             namespace_dependency=args.grafana_namespace_dependency,
             opts=pulumi.ResourceOptions(parent=self),
         )
+        self.iris_controller_issuer = NamespacedOpenBaoIssuer(
+            "iris-controller-tls",
+            NamespacedOpenBaoIssuerSpec(
+                issuer_name=OPENBAO_IRIS_CONTROLLER_ISSUER,
+                namespace=IRIS_NAMESPACE,
+                service_account=IRIS_PKI_SERVICE_ACCOUNT,
+                vault_role=IRIS_PKI_VAULT_ROLE,
+                pki_sign_path=IRIS_PKI_SIGN_PATH,
+            ),
+            openbao_server=args.openbao_server,
+            k8s_provider=k8s_provider,
+            namespace_dependency=args.iris_namespace_dependency,
+            opts=pulumi.ResourceOptions(parent=self),
+        )
+        self.iris_controller_certificate = _create_custom_resource(
+            "certificate-iris-controller-tls",
+            _iris_controller_certificate_manifest(),
+            opts=self._child_opts(depends_on=[self.iris_controller_issuer]),
+        )
+        vso_deps = [dep for dep in (args.vso_dependency, args.iris_namespace_dependency) if dep is not None] or None
+        self.iris_internal_ca_auth = _create_custom_resource(
+            "iris-internal-ca-vault-auth",
+            _iris_internal_ca_vault_auth_manifest(),
+            opts=self._child_opts(depends_on=vso_deps),
+        )
+        self.iris_internal_ca_secret = _create_custom_resource(
+            "vss-iris-internal-ca",
+            _iris_internal_ca_secret_manifest(),
+            opts=self._child_opts(depends_on=[self.iris_internal_ca_auth]),
+        )
 
         self.cluster_issuer_names: tuple[str, ...] = (
             LETSENCRYPT_DNS01_PROD_ISSUER,
             LETSENCRYPT_DNS01_STAGING_ISSUER,
         )
-        self.namespaced_issuer_names: tuple[str, ...] = (f"{GRAFANA_NAMESPACE}/{OPENBAO_POSTGRES_CLIENT_ISSUER}",)
+        self.namespaced_issuer_names: tuple[str, ...] = (
+            f"{GRAFANA_NAMESPACE}/{OPENBAO_POSTGRES_CLIENT_ISSUER}",
+            f"{IRIS_NAMESPACE}/{OPENBAO_IRIS_CONTROLLER_ISSUER}",
+        )
         self.register_outputs(
             {
                 "certClusterIssuers": list(self.cluster_issuer_names),

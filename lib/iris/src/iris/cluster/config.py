@@ -516,6 +516,25 @@ class LocalControllerConfig(_Config):
     port: int = 0  # 0 = auto-assign
 
 
+DEFAULT_COREWEAVE_CONTROLLER_PORT = 10000
+
+
+class CoreweaveControllerTlsConfig(_Config):
+    """Intra-cluster TLS settings for the CoreWeave controller Service.
+
+    ``secret_name`` holds the cert-manager ``Certificate`` Secret (``tls.crt`` and
+    ``tls.key``) and is mounted only in the controller Pod. ``ca_secret_name`` holds
+    only the public ``ca.crt`` bundle and is mounted in task Pods, init containers,
+    logship sidecars, and Traefik's ``ServersTransport``.
+    """
+
+    secret_name: str = Field(default="iris-controller-tls", min_length=1)
+    ca_secret_name: str = Field(default="iris-internal-ca", min_length=1)
+    # Loopback-only HTTP port (127.0.0.1) for kubectl port-forward tunnels; never
+    # reachable over the cluster network. 0 disables the loopback listener.
+    loopback_http_port: int = Field(default=10080, ge=0, le=65535)
+
+
 class CoreweaveControllerConfig(_Config):
     port: int = 0  # default: 10000
     service_name: str = ""  # K8s Service name for discovery
@@ -528,6 +547,8 @@ class CoreweaveControllerConfig(_Config):
     # Optional pod scheduling constraints (e.g. targeting a tainted control-plane NodePool).
     node_selector: dict[str, str] = Field(default_factory=dict)
     tolerations: list[dict[str, str]] = Field(default_factory=list)
+    # Intra-cluster TLS configuration. Absent keeps plaintext HTTP on the controller port.
+    tls: CoreweaveControllerTlsConfig | None = None
 
 
 class ControllerVmConfig(_OneofConfig):
@@ -985,6 +1006,22 @@ def _validate_provider_platform_compat(config: IrisClusterConfig) -> None:
             "bundles from the controller. Set it to the in-cluster service URL, e.g. "
             "http://iris-controller-svc.<namespace>.svc.cluster.local:<port>"
         )
+    cw_controller = config.controller.coreweave
+    if cw_controller is not None and cw_controller.tls is not None:
+        controller_port = cw_controller.port or DEFAULT_COREWEAVE_CONTROLLER_PORT
+        if cw_controller.tls.loopback_http_port == controller_port:
+            raise ValueError(
+                f"controller.coreweave.tls.loopback_http_port ({cw_controller.tls.loopback_http_port}) "
+                f"must differ from controller.coreweave.port ({controller_port})"
+            )
+        if (
+            config.provider_kind() == "kubernetes_provider"
+            and not config.kubernetes_provider.controller_address.startswith("https://")
+        ):
+            raise ValueError(
+                "controller.coreweave.tls is enabled, so kubernetes_provider.controller_address "
+                f"must use https:// (got {config.kubernetes_provider.controller_address!r})"
+            )
 
 
 def _validate_egress_allowlist(config: IrisClusterConfig) -> None:

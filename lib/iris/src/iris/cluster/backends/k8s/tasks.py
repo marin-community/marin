@@ -156,6 +156,7 @@ from iris.preemption import SHUTDOWN_MARGIN, resolve_termination_grace
 from iris.resources.limits import ResourceLimitReason
 from iris.rpc import controller_pb2, job_pb2, worker_pb2
 from iris.rpc.proto_display import ADMIN_PRIORITY_BAND_VALUES, priority_band_name, resolve_container_profile
+from iris.rpc.tls import CONTROLLER_CA_DIR, CONTROLLER_CA_FILE, IRIS_TLS_CA_FILE_ENV
 from iris.time_proto import timestamp_to_proto
 
 logger = logging.getLogger(__name__)
@@ -639,6 +640,7 @@ class PodConfig:
     sandbox_runtime_class: str = DEFAULT_SANDBOX_RUNTIME_CLASS
     host_network: bool = False
     controller_address: str | None = None
+    controller_ca_secret: str | None = None
     log_server_address: str | None = None
     managed_label: str = ""
     task_env: dict[str, str] = field(default_factory=dict)
@@ -683,11 +685,33 @@ def _build_task_script(run_req: job_pb2.RunTaskRequest, privileged_gpu_count: in
     return "\n".join(lines)
 
 
+_CONTROLLER_CA_VOLUME_NAME = "iris-controller-ca"
+_PUBLIC_CA_FILE_MODE = 0o444
+
+
+def _controller_ca_volume(secret_name: str) -> dict:
+    """Build a read-only volume projecting only the public ``ca.crt`` key."""
+    return {
+        "name": _CONTROLLER_CA_VOLUME_NAME,
+        "secret": {
+            "secretName": secret_name,
+            "defaultMode": _PUBLIC_CA_FILE_MODE,
+            "items": [{"key": "ca.crt", "path": "ca.crt"}],
+        },
+    }
+
+
+def _controller_ca_mount() -> dict:
+    return {"name": _CONTROLLER_CA_VOLUME_NAME, "mountPath": CONTROLLER_CA_DIR, "readOnly": True}
+
+
 def _build_init_container_spec(
     run_req: job_pb2.RunTaskRequest,
     pod_name: str,
     default_image: str,
     controller_address: str | None,
+    *,
+    controller_ca_secret: str | None = None,
 ) -> tuple[list[dict], list[dict], str | None]:
     """Build init containers for bundle fetch and workdir file staging.
 
@@ -714,6 +738,10 @@ def _build_init_container_spec(
 
     if has_bundle or has_blob_refs:
         init_env.append({"name": "IRIS_CONTROLLER_URL", "value": controller_address})
+        if controller_ca_secret:
+            init_env.append({"name": IRIS_TLS_CA_FILE_ENV, "value": CONTROLLER_CA_FILE})
+            init_mounts.append(_controller_ca_mount())
+            extra_volumes.append(_controller_ca_volume(controller_ca_secret))
 
     if has_bundle:
         init_env.append({"name": "IRIS_BUNDLE_ID", "value": run_req.bundle_id})
@@ -771,6 +799,7 @@ def _build_logship_sidecar(
     logship_image: str,
     *,
     log_server_address: str | None = None,
+    controller_ca_secret: str | None = None,
 ) -> dict:
     """Build the native log-shipping sidecar container spec.
 
@@ -791,8 +820,12 @@ def _build_logship_sidecar(
         {"name": "IRIS_POD_NAMESPACE", "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
         {"name": "IRIS_POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
     ]
+    volume_mounts: list[dict] = [{"name": _LOGSHIP_VOLUME_NAME, "mountPath": _NODE_POD_LOG_DIR, "readOnly": True}]
     if controller_address:
         env.append({"name": "IRIS_CONTROLLER_ADDRESS", "value": controller_address})
+        if controller_ca_secret:
+            env.append({"name": IRIS_TLS_CA_FILE_ENV, "value": CONTROLLER_CA_FILE})
+            volume_mounts.append(_controller_ca_mount())
     if log_server_address:
         env.append({"name": "IRIS_LOG_SERVER_URL", "value": log_server_address})
     return {
@@ -804,7 +837,7 @@ def _build_logship_sidecar(
         # WORKDIR), so launch the same interpreter the controller container does.
         "command": [".venv/bin/python", "-m", "iris.cluster.backends.k8s.logship"],
         "env": env,
-        "volumeMounts": [{"name": _LOGSHIP_VOLUME_NAME, "mountPath": _NODE_POD_LOG_DIR, "readOnly": True}],
+        "volumeMounts": volume_mounts,
         "resources": {"requests": {"cpu": LOGSHIP_CPU_REQUEST, "memory": "64Mi"}},
     }
 
@@ -1109,6 +1142,11 @@ def _build_pod_manifest(
     if privileged_gpu_count:
         # Kubelet injects this value from the plugin after assigning the GPUs.
         combined.pop("NVIDIA_VISIBLE_DEVICES", None)
+    inject_controller_ca = bool(
+        config.controller_ca_secret and isolation.include_controller_address and config.controller_address
+    )
+    if inject_controller_ca:
+        combined[IRIS_TLS_CA_FILE_ENV] = CONTROLLER_CA_FILE
     env_list: list[dict] = [{"name": k, "value": v} for k, v in combined.items()]
     env_list.extend(
         [
@@ -1145,6 +1183,10 @@ def _build_pod_manifest(
         # message with the container's own tail log output instead.
         "terminationMessagePolicy": "FallbackToLogsOnError",
     }
+    needs_controller_ca_volume = False
+    if inject_controller_ca:
+        container["volumeMounts"].append(_controller_ca_mount())
+        needs_controller_ca_volume = True
     if job_secrets or _needs_task_policy(run_req, network):
         # The required volume also holds task startup until the pod's egress
         # policy exists: the provider writes the Secret after the policy.
@@ -1273,14 +1315,19 @@ def _build_pod_manifest(
                 config.controller_address,
                 config.logship_image,
                 log_server_address=config.log_server_address,
+                controller_ca_secret=config.controller_ca_secret,
             )
         )
+        if config.controller_ca_secret and config.controller_address:
+            needs_controller_ca_volume = True
         volumes.append(
             {
                 "name": _LOGSHIP_VOLUME_NAME,
                 "hostPath": {"path": _NODE_POD_LOG_DIR, "type": "Directory"},
             }
         )
+    if needs_controller_ca_volume and config.controller_ca_secret:
+        volumes.append(_controller_ca_volume(config.controller_ca_secret))
 
     containers = [container]
     if config.task_outputs is not None and sidecars:
@@ -3044,6 +3091,7 @@ class K8sTaskProvider:
             pod_name,
             self.pods.default_image,
             self.pods.controller_address,
+            controller_ca_secret=self.pods.controller_ca_secret,
         )
 
         if configmap_name:
@@ -3074,7 +3122,8 @@ class K8sTaskProvider:
         if init_containers:
             manifest["spec"]["initContainers"] = init_containers + manifest["spec"]["initContainers"]
         if extra_volumes:
-            manifest["spec"]["volumes"].extend(extra_volumes)
+            existing_names = {v["name"] for v in manifest["spec"]["volumes"]}
+            manifest["spec"]["volumes"].extend(v for v in extra_volumes if v["name"] not in existing_names)
 
         network = TaskNetwork(manifest["metadata"]["labels"].get(EGRESS_LABEL, TaskNetwork.CLUSTER.value))
         task_policy = None
@@ -3108,7 +3157,7 @@ class K8sTaskProvider:
             self._apply_pod_owned_resources(pod_name, task_policy, job_secrets)
         logger.info(
             "Applied pod %s for task %s attempt %d",
-            manifest["metadata"]["name"],
+            pod_name,
             task_id,
             run_req.attempt_id,
         )

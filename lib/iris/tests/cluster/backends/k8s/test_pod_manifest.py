@@ -2310,3 +2310,54 @@ def test_pod_workdir_mount_preserves_prepared_sandbox_image(sandbox: bool, stage
     assert any(mount["mountPath"] == "/app" for mount in mounts) is expects_workdir
     volumes = manifest["spec"]["volumes"]
     assert any(volume["name"] == "workdir" for volume in volumes) is expects_workdir
+
+
+def test_pod_controller_ca_mounts_public_ca_only_without_overriding_ssl_cert_file() -> None:
+    """When controller_ca_secret is configured, task, logship, and stage-workdir
+    mount only ca.crt (0444) and set IRIS_TLS_CA_FILE without touching SSL_CERT_FILE."""
+    req = make_run_req("/tls-task/0")
+    req.bundle_id = "bundle-123"
+    cfg = pod_config(
+        controller_address="https://iris-controller-svc.iris.svc.cluster.local:10000",
+        controller_ca_secret="iris-internal-ca",
+    )
+    manifest = _build_pod_manifest(req, cfg)
+    task = manifest["spec"]["containers"][0]
+    task_env = {e["name"]: e.get("value") for e in task["env"]}
+    assert task_env["IRIS_TLS_CA_FILE"] == "/etc/iris/ca/ca.crt"
+    assert "SSL_CERT_FILE" not in task_env
+    assert {"name": "iris-controller-ca", "mountPath": "/etc/iris/ca", "readOnly": True} in task["volumeMounts"]
+
+    logship = next(c for c in manifest["spec"]["initContainers"] if c["name"] == "log-shipper")
+    logship_env = {e["name"]: e.get("value") for e in logship["env"]}
+    assert logship_env["IRIS_TLS_CA_FILE"] == "/etc/iris/ca/ca.crt"
+    assert {"name": "iris-controller-ca", "mountPath": "/etc/iris/ca", "readOnly": True} in logship["volumeMounts"]
+
+    ca_vols = [v for v in manifest["spec"]["volumes"] if v["name"] == "iris-controller-ca"]
+    assert len(ca_vols) == 1
+    assert ca_vols[0]["secret"] == {
+        "secretName": "iris-internal-ca",
+        "defaultMode": 0o444,
+        "items": [{"key": "ca.crt", "path": "ca.crt"}],
+    }
+
+    stage_workdir = next(c for c in manifest["spec"]["initContainers"] if c["name"] == "stage-workdir")
+    stage_env = {e["name"]: e.get("value") for e in stage_workdir["env"]}
+    assert stage_env["IRIS_TLS_CA_FILE"] == "/etc/iris/ca/ca.crt"
+    assert {"name": "iris-controller-ca", "mountPath": "/etc/iris/ca", "readOnly": True} in stage_workdir["volumeMounts"]
+
+
+def test_sandbox_pod_does_not_mount_controller_ca_when_controller_address_excluded() -> None:
+    """Isolated sandbox tasks never receive IRIS_CONTROLLER_ADDRESS or IRIS_TLS_CA_FILE."""
+    req = make_run_req("/sandbox-tls/0")
+    req.container_profile = job_pb2.CONTAINER_PROFILE_SANDBOX
+    cfg = pod_config(
+        controller_address="https://iris-controller-svc.iris.svc.cluster.local:10000",
+        controller_ca_secret="iris-internal-ca",
+    )
+    manifest = _build_pod_manifest(req, cfg)
+    task = manifest["spec"]["containers"][0]
+    task_env = {e["name"]: e.get("value") for e in task["env"]}
+    assert "IRIS_TLS_CA_FILE" not in task_env
+    assert all(m["name"] != "iris-controller-ca" for m in task["volumeMounts"])
+    assert all(v["name"] != "iris-controller-ca" for v in manifest["spec"]["volumes"])

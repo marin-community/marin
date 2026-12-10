@@ -57,7 +57,10 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
    - Namespace-scoped OpenBao PKI `Issuer`s backed by two independent OpenBao CAs (internal
      server TLS vs PostgreSQL mTLS client certs, bootstrapped in `openbao/bootstrap.sh`), with
      short-lived certificates replacing CRL revocation and the public internal root CA synced
-     from `secret/shared/internal-ca`.
+     from `secret/shared/internal-ca`:
+     - `grafana/openbao-postgres-client` (`pki_pg_client/sign/grafana`)
+     - `iris/openbao-iris-controller` (`pki_int/sign/iris-controller`), plus the
+       `iris/iris-controller-tls` `Certificate` and VSO-synced `iris/iris-internal-ca` Secret.
 5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
    - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
      explicit allowlist) and Service Token policy (`iris-grafana`, `iris-loom`, `iris-ci`).

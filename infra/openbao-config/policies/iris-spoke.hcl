@@ -10,6 +10,10 @@ path "secret/data/shared/principal-directory" {
   capabilities = ["read"]
 }
 
+path "secret/data/shared/internal-ca" {
+  capabilities = ["read"]
+}
+
 path "identity/oidc/token/cw-iris-spoke" {
   capabilities = ["read"]
 }

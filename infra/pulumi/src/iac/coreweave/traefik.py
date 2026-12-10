@@ -19,6 +19,7 @@ import pulumi
 import pulumi_kubernetes as k8s
 from iris.cluster.platforms.k8s.network_manifests import (
     CERT_MANAGER_CHART,
+    CONTROLLER_SERVERS_TRANSPORT_NAME,
     DEFAULT_CERT_MANAGER_NAMESPACE,
     DEFAULT_CERT_MANAGER_RELEASE,
     DEFAULT_TLS_SECRET,
@@ -27,6 +28,7 @@ from iris.cluster.platforms.k8s.network_manifests import (
     ISSUER_ENVS,
     MIDDLEWARE_NAME,
     TRAEFIK_CHART,
+    controller_servers_transport,
     default_federation_host,
     federation_ingress,
     http01_issuer,
@@ -56,6 +58,9 @@ class TraefikAddonArgs:
     # ComponentResources on its own, so a fresh cluster with no namespace yet needs this wired
     # explicitly — see IrisRbac.namespace.
     namespace_dependency: pulumi.Resource | None = None
+    # When the controller serves intra-cluster TLS, name the Secret holding the public
+    # internal CA (`ca.crt`) so Traefik's ServersTransport verifies the backend cert.
+    controller_tls_ca_secret: str | None = None
 
 
 class TraefikAddon(pulumi.ComponentResource):
@@ -170,6 +175,26 @@ class TraefikAddon(pulumi.ComponentResource):
             opts=child_opts(depends_on=[traefik_release, *namespace_deps]),
         )
         imports.register(middleware, parent=self, provider_id=f"{args.namespace}/{MIDDLEWARE_NAME}")
+
+        if args.controller_tls_ca_secret:
+            transport_manifest = controller_servers_transport(
+                namespace=args.namespace,
+                server_name=f"{args.service_name}.{args.namespace}.svc.cluster.local",
+                ca_secret_name=args.controller_tls_ca_secret,
+            )
+            servers_transport = k8s.apiextensions.CustomResource(
+                "controller-servers-transport",
+                api_version=transport_manifest["apiVersion"],
+                kind=transport_manifest["kind"],
+                metadata=transport_manifest["metadata"],
+                spec=transport_manifest["spec"],
+                opts=child_opts(depends_on=[traefik_release, *namespace_deps]),
+            )
+            imports.register(
+                servers_transport,
+                parent=self,
+                provider_id=f"{args.namespace}/{CONTROLLER_SERVERS_TRANSPORT_NAME}",
+            )
 
         ingress_manifest = federation_ingress(
             namespace=args.namespace,

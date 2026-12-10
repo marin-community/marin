@@ -206,6 +206,9 @@ def _build_coreweave(cluster: str, *, imports: ImportRegistrar) -> None:
             port=controller_coreweave.port or DEFAULT_CONTROLLER_PORT,
             spec=coreweave_provisioning.ingress,
             namespace_dependency=rbac.namespace,
+            controller_tls_ca_secret=(
+                controller_coreweave.tls.ca_secret_name if controller_coreweave.tls is not None else None
+            ),
         ),
         k8s_provider=k8s_provider,
         imports=imports,

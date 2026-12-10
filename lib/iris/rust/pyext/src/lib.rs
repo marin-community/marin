@@ -1,11 +1,13 @@
 // Copyright The Marin Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use iris_proxy::{
-    serve, MappingDelta, NativeAuthConfig, ProxyConfig, ProxyControl, RegistrySnapshot,
+    build_tls_acceptor, serve_with_tls, MappingDelta, NativeAuthConfig, ProxyConfig, ProxyControl,
+    RegistrySnapshot, TlsConfig,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -22,7 +24,31 @@ struct NativeProxy {
     shutdown_tx: Option<oneshot::Sender<()>>,
     serve: Option<JoinHandle<Result<(), String>>>,
     address: SocketAddr,
+    tls_enabled: bool,
+    loopback_http_port: Option<u16>,
     control: ProxyControl,
+}
+
+fn bind_tcp_listener(bind: SocketAddr) -> PyResult<(tokio::net::TcpListener, SocketAddr)> {
+    let socket = if bind.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()
+    } else {
+        tokio::net::TcpSocket::new_v6()
+    }
+    .map_err(|error| PyRuntimeError::new_err(format!("failed to create proxy socket: {error}")))?;
+    socket.set_reuseaddr(true).map_err(|error| {
+        PyRuntimeError::new_err(format!("failed to configure proxy socket: {error}"))
+    })?;
+    socket
+        .bind(bind)
+        .map_err(|error| PyRuntimeError::new_err(format!("failed to bind {bind}: {error}")))?;
+    let listener = socket
+        .listen(LISTEN_BACKLOG)
+        .map_err(|error| PyRuntimeError::new_err(format!("failed to listen on {bind}: {error}")))?;
+    let address = listener.local_addr().map_err(|error| {
+        PyRuntimeError::new_err(format!("failed to inspect proxy listener: {error}"))
+    })?;
+    Ok((listener, address))
 }
 
 #[pymethods]
@@ -35,7 +61,11 @@ impl NativeProxy {
         decision_secret,
         auth_config_json,
         worker_threads=0,
+        tls_cert_path=None,
+        tls_key_path=None,
+        loopback_http_port=None,
     ))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         public_host: String,
         public_port: u16,
@@ -43,7 +73,32 @@ impl NativeProxy {
         decision_secret: String,
         auth_config_json: String,
         worker_threads: usize,
+        tls_cert_path: Option<String>,
+        tls_key_path: Option<String>,
+        loopback_http_port: Option<u16>,
     ) -> PyResult<Self> {
+        let tls_acceptor = match (tls_cert_path, tls_key_path) {
+            (Some(cert), Some(key)) => Some(
+                build_tls_acceptor(&TlsConfig {
+                    cert_path: PathBuf::from(cert),
+                    key_path: PathBuf::from(key),
+                })
+                .map_err(PyValueError::new_err)?,
+            ),
+            (None, None) => None,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "tls_cert_path and tls_key_path must both be set",
+                ));
+            }
+        };
+        if loopback_http_port.is_some() && tls_acceptor.is_none() {
+            return Err(PyValueError::new_err(
+                "loopback_http_port requires tls_cert_path and tls_key_path",
+            ));
+        }
+        let tls_enabled = tls_acceptor.is_some();
+
         let mut builder = tokio::runtime::Builder::new_multi_thread();
         builder.enable_all();
         if worker_threads > 0 {
@@ -57,35 +112,27 @@ impl NativeProxy {
             .map_err(|error| {
                 PyRuntimeError::new_err(format!("invalid proxy bind address: {error}"))
             })?;
-        let (listener, address) = runtime.block_on(async {
-            let socket = if bind.is_ipv4() {
-                tokio::net::TcpSocket::new_v4()
-            } else {
-                tokio::net::TcpSocket::new_v6()
-            }
-            .map_err(|error| {
-                PyRuntimeError::new_err(format!("failed to create proxy socket: {error}"))
+        let (listener, address, loopback_listener, bound_loopback_port) =
+            runtime.block_on(async {
+                let (listener, address) = bind_tcp_listener(bind)?;
+                let (loopback_listener, bound_loopback_port) = match loopback_http_port {
+                    Some(port) => {
+                        let loopback_bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+                        let (lb_listener, lb_addr) = bind_tcp_listener(loopback_bind)?;
+                        (Some(lb_listener), Some(lb_addr.port()))
+                    }
+                    None => (None, None),
+                };
+                Ok::<_, PyErr>((listener, address, loopback_listener, bound_loopback_port))
             })?;
-            socket.set_reuseaddr(true).map_err(|error| {
-                PyRuntimeError::new_err(format!("failed to configure proxy socket: {error}"))
-            })?;
-            socket.bind(bind).map_err(|error| {
-                PyRuntimeError::new_err(format!("failed to bind {bind}: {error}"))
-            })?;
-            let listener = socket.listen(LISTEN_BACKLOG).map_err(|error| {
-                PyRuntimeError::new_err(format!("failed to listen on {bind}: {error}"))
-            })?;
-            let address = listener.local_addr().map_err(|error| {
-                PyRuntimeError::new_err(format!("failed to inspect proxy listener: {error}"))
-            })?;
-            Ok::<_, PyErr>((listener, address))
-        })?;
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let control = ProxyControl::default();
         let auth: NativeAuthConfig = serde_json::from_str(&auth_config_json)
             .map_err(|error| PyValueError::new_err(format!("invalid auth config: {error}")))?;
-        let serve = runtime.spawn(serve(
+        let serve = runtime.spawn(serve_with_tls(
             listener,
+            tls_acceptor,
+            loopback_listener,
             ProxyConfig {
                 controller_url,
                 decision_secret,
@@ -101,6 +148,8 @@ impl NativeProxy {
             shutdown_tx: Some(shutdown_tx),
             serve: Some(serve),
             address,
+            tls_enabled,
+            loopback_http_port: bound_loopback_port,
             control,
         })
     }
@@ -111,8 +160,14 @@ impl NativeProxy {
     }
 
     #[getter]
+    fn loopback_http_port(&self) -> Option<u16> {
+        self.loopback_http_port
+    }
+
+    #[getter]
     fn address(&self) -> String {
-        format!("http://{}", self.address)
+        let scheme = if self.tls_enabled { "https" } else { "http" };
+        format!("{scheme}://{}", self.address)
     }
 
     #[getter]

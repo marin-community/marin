@@ -34,6 +34,8 @@ ISSUER_ENVS = {name: env for env, name in ISSUER_NAMES.items()}
 CLUSTERISSUER_CRD = "clusterissuers.cert-manager.io"
 MIDDLEWARE_CRD = "middlewares.traefik.io"
 
+CONTROLLER_SERVERS_TRANSPORT_NAME = "iris-controller-tls"
+
 # Federation route: an IP-locked Ingress + ipAllowList Middleware covering the WHOLE
 # controller host. It is the only off-cluster ingress for a CoreWeave controller — there
 # is no world-open surface (users reach Iris via iris.oa.dev, marin federates outward, so
@@ -157,4 +159,28 @@ def federation_ingress(
         "kind": "Ingress",
         "metadata": {"name": INGRESS_NAME, "namespace": namespace, "annotations": annotations},
         "spec": spec,
+    }
+
+
+def controller_servers_transport(
+    *,
+    namespace: str,
+    server_name: str,
+    ca_secret_name: str,
+    name: str = CONTROLLER_SERVERS_TRANSPORT_NAME,
+) -> dict:
+    """Traefik ``ServersTransport`` verifying the controller Service's internal TLS cert.
+
+    Traefik terminates public Let's Encrypt TLS at the Ingress and re-encrypts
+    to the in-cluster controller Service using the internal OpenBao root CA from
+    ``ca_secret_name`` (which holds only the public ``ca.crt``).
+    """
+    return {
+        "apiVersion": "traefik.io/v1alpha1",
+        "kind": "ServersTransport",
+        "metadata": {"name": name, "namespace": namespace},
+        "spec": {
+            "serverName": server_name,
+            "rootCAsSecrets": [ca_secret_name],
+        },
     }

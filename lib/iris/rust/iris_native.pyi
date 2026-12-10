@@ -24,10 +24,16 @@ class NativeProxy:
         decision_secret: str,
         auth_config_json: str,
         worker_threads: int = ...,
+        tls_cert_path: str | None = ...,
+        tls_key_path: str | None = ...,
+        loopback_http_port: int | None = ...,
     ) -> None: ...
 
     @property
     def port(self) -> int: ...
+
+    @property
+    def loopback_http_port(self) -> int | None: ...
 
     @property
     def address(self) -> str: ...

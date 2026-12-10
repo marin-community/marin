@@ -11,6 +11,7 @@
 
 mod auth;
 mod metrics;
+pub mod tls;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -1457,20 +1458,59 @@ pub fn app(config: ProxyConfig, control: ProxyControl) -> Result<Router, String>
     Ok(Router::new().fallback(any(ingress)).with_state(state))
 }
 
-pub async fn serve(
+pub use tls::{build_tls_acceptor, TlsConfig, TlsServer};
+
+pub async fn serve_with_tls(
     listener: TcpListener,
+    tls_server: Option<TlsServer>,
+    loopback_listener: Option<TcpListener>,
     config: ProxyConfig,
     control: ProxyControl,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
     let app = app(config, control)?;
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await
-    .map_err(|error| format!("native proxy server failed: {error}"))
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown.await;
+        let _ = shutdown_tx.send(true);
+    });
+
+    let wait_shutdown = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|v| *v).await;
+    };
+
+    let primary_shutdown = wait_shutdown(shutdown_rx.clone());
+    let primary_app = app.clone();
+    let primary = async move {
+        match tls_server {
+            Some(server) => tls::serve_tls(listener, primary_app, server, primary_shutdown).await,
+            None => axum::serve(
+                listener,
+                primary_app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(primary_shutdown)
+            .await
+            .map_err(|error| format!("native proxy server failed: {error}")),
+        }
+    };
+
+    match loopback_listener {
+        Some(loopback) => {
+            let loopback_shutdown = wait_shutdown(shutdown_rx);
+            let secondary = async move {
+                axum::serve(
+                    loopback,
+                    app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .with_graceful_shutdown(loopback_shutdown)
+                .await
+                .map_err(|error| format!("native proxy loopback server failed: {error}"))
+            };
+            tokio::try_join!(primary, secondary)?;
+            Ok(())
+        }
+        None => primary.await,
+    }
 }
 
 #[cfg(test)]

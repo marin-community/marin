@@ -13,10 +13,21 @@ import hashlib
 import json
 import os
 import shutil
+import ssl
 import sys
 import time
 import urllib.request
 import zipfile
+
+
+def _ssl_context_for_url(url: str) -> ssl.SSLContext | None:
+    """Build an SSLContext pinned to ``IRIS_TLS_CA_FILE`` for HTTPS controller URLs."""
+    if not url.startswith("https://"):
+        return None
+    ca_file = os.environ.get("IRIS_TLS_CA_FILE", "").strip()
+    if not ca_file:
+        return None
+    return ssl.create_default_context(cafile=ca_file)
 
 
 def _download_verified(url: str, expected_sha: str | None, label: str) -> bytes:
@@ -27,10 +38,11 @@ def _download_verified(url: str, expected_sha: str | None, label: str) -> bytes:
     ``X-Bundle-SHA256`` response header is used when present. Re-raises the last
     error if every attempt fails.
     """
+    ssl_context = _ssl_context_for_url(url)
     for attempt in range(3):
         try:
             req = urllib.request.Request(url)
-            with urllib.request.urlopen(req, timeout=300) as resp:
+            with urllib.request.urlopen(req, timeout=300, context=ssl_context) as resp:
                 data = resp.read()
                 sha = expected_sha if expected_sha is not None else resp.getheader("X-Bundle-SHA256")
             if sha:

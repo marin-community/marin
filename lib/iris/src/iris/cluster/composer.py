@@ -109,6 +109,11 @@ def make_task_backend(
         # The LocalQueue name is derived from label_prefix, not configured; Kueue is
         # mandatory (checked above), so it is always set.
         local_queue = local_queue_name(label_prefix)
+        controller_ca_secret = (
+            config.controller.coreweave.tls.ca_secret_name
+            if (config.controller.coreweave is not None and config.controller.coreweave.tls is not None)
+            else None
+        )
         return K8sTaskProvider(
             descriptor=descriptor,
             kubectl=CloudK8sService(
@@ -125,6 +130,7 @@ def make_task_backend(
                 host_network=kp.host_network,
                 cache_dir=kp.cache_dir or DEFAULT_TASK_CACHE_DIR,
                 controller_address=kp.controller_address or None,
+                controller_ca_secret=controller_ca_secret,
                 log_server_address=log_server_address or None,
                 managed_label=managed_label,
                 task_env=dict(config.defaults.task_env),

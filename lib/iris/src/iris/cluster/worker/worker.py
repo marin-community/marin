@@ -66,6 +66,7 @@ from iris.preemption import DEFAULT_WORKER_STOP_TIMEOUT_SECONDS, SHUTDOWN_MARGIN
 from iris.rpc import controller_pb2, job_pb2, worker_pb2
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
 from iris.rpc.controller_connect import ControllerServiceClientSync, EndpointServiceClientSync
+from iris.rpc.tls import controller_http_client
 from iris.time_proto import timestamp_to_proto
 
 logger = logging.getLogger(__name__)
@@ -286,13 +287,16 @@ class Worker:
                     LOG_SERVER_ENDPOINT_NAME,
                     interceptors=interceptors,
                     resolver=self._resolve_log_service,
+                    http_client_factory=controller_http_client,
                 )
+            http_client = controller_http_client(self._config.controller_address)
             self._controller_client = ControllerServiceClientSync(
                 address=self._config.controller_address,
                 timeout_ms=10_000,
                 interceptors=interceptors,
                 accept_compression=IRIS_RPC_COMPRESSIONS,
                 send_compression=None,
+                http_client=http_client,
             )
             self._endpoint_client = EndpointServiceClientSync(
                 address=self._config.controller_address,
@@ -300,6 +304,7 @@ class Worker:
                 interceptors=interceptors,
                 accept_compression=IRIS_RPC_COMPRESSIONS,
                 send_compression=None,
+                http_client=http_client,
             )
             # Register stats namespaces eagerly. Schema bugs surface here at
             # startup rather than silently producing empty namespaces.

@@ -12,6 +12,7 @@ from iris.cluster.types import Namespace
 from iris.rpc import controller_pb2
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
 from iris.rpc.controller_connect import EndpointServiceClientSync
+from iris.rpc.tls import controller_http_client
 
 
 def _rewrite_address_for_host(address: str) -> str:
@@ -62,6 +63,7 @@ class ClusterResolver:
             interceptors=credentials.interceptors() if credentials is not None else (),
             accept_compression=IRIS_RPC_COMPRESSIONS,
             send_compression=None,
+            http_client=controller_http_client(self._address),
         )
 
     def _namespace_prefix(self) -> str:
