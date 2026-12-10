@@ -12,8 +12,6 @@ reference answer is. The converter rejects a task whose solution files cannot pr
 its grader reads, and a task with no golden control: the releases do not carry the controls that
 Taskforge authored, and an empty submission alone never shows that the grader gives credit. It
 rejects a task graded by an LLM judge, which these releases are meant to leave out.
-A control machine gets 1 GB unless the task declares its memory: a ShellSim grading machine needs
-about 540 MiB for its simulated CPython.
 """
 
 import json
@@ -53,7 +51,6 @@ UNBUILDABLE_GOLDEN = "unbuildable_golden_control"
 MACHINE_SHAPE = "machine_shape_not_carried"
 MISSING_GOLDEN = "missing_golden_control"
 JUDGE_GRADED = "judge_graded"
-CONTROL_MEMORY_MB = 1024
 
 ORACLE_SOLVE_SCRIPT = "solution/solve.sh"
 ORACLE_ANSWER_FILE = "solution/answer.txt"
@@ -167,7 +164,7 @@ def _release(
             source=HfSource(repository, revision, (TASKS_FILENAME,), SourceFormat.PARQUET),
             convert=convert,
             intended_use=IntendedUse.TRAIN,
-            controls=Controls(golden=reference_solution, memory_mb=CONTROL_MEMORY_MB),
+            controls=Controls(golden=reference_solution),
         ),
         pipeline=process_rows,
     )
