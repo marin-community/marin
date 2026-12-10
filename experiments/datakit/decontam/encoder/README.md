@@ -6,13 +6,19 @@ classifier training, and the measurements that chose each setting. The method us
 with no values set per eval:
 
 1. **Stage 1, the wide net.** Each eval item gets up to three key streams: its question; for a
-   question shorter than a key, the question and its choices without letters; and its passage, when
-   it has one. Each stream's key is its rarest 20-character window, where rarity is the count of
-   records that hold the window in a reference sample. Windows come from outside the prefix and suffix
-   that all of an eval's streams share (its prompt template, such as "Question: ... Answer:"), and among
-   equally rare windows the one that the fewest other items hold wins. A stream other than the question keeps its key
-   only when no reference record holds that window, so a generic stem adds no load. A record that
-   holds an item's key is a candidate for that item.
+   question shorter than its window width, the question and its choices without letters; and its passage,
+   when it has one. Streams whose characters are at least half CJK (ideographs, kana, or Hangul syllables)
+   use width 10 (`CJK_WINDOW`); all other streams use width 20 (`WINDOW`). Each stream's key is its rarest
+   window in a reference sample. Windows come from outside the prefix and suffix that all of an eval's
+   streams share (its prompt template, such as "Question: ... Answer:"), and among equally rare windows
+   the one that the fewest other items hold wins. A stream other than the question keeps its key only when
+   no reference record holds that window; a question key held more than 10 times (`QUESTION_DROP_COUNT`) is
+   dropped when the item already has a count-0 passage or choices key. Items without a count-0 passage or
+   choices key (outside the excluded families in `config.KEY_SET_EXCLUDE_PREFIXES`: QNLI, WNLI, SQuAD, HLE,
+   and Uncheatable) also get a spread key set: the rarest window in each eighth of the template-stripped
+   question (strided every 5 characters, dropping windows shared by more than 20 items), keeping windows
+   held at most 100 times in the reference (`KEY_SET_CAP`). A record is a candidate when it holds an item's
+   key 1 or at least 3 distinct windows of its spread key set (`KEY_SET_MIN_HITS`).
 2. **Stage 2, the classifier.** A fine-tuned multilingual encoder reads the pair `(left, right)`,
    where `left` is the item (passage, question, choices, answer) and `right` is the record text
    around the key. It gives two probabilities: that `right` holds the item (`label_q`), and that
@@ -44,7 +50,7 @@ other production stages are pipeline steps (see the `reference_pipeline.py` docs
 | Stage | Code | Output |
 |---|---|---|
 | Item table: one row per required eval record (question, choices, answer, passage) | `experiments/datakit/decontam/items.py` | `items/<eval>.parquet`, `report.json` |
-| Keys: count candidate windows in two reference shards per source, keep the rarest | `marin.datakit.decon.build_keys`, `decon_keys` | `keys.parquet`, `locators.parquet` |
+| Keys: count candidate windows in two reference shards per source, keep the rarest and spread key sets | `marin.datakit.decon.build_keys`, `decon_keys` | `keys.parquet`, `locators.parquet`, `key_sets.parquet` |
 | Scan, per source: the candidate pairs | `marin.datakit.decon.scan_source` | `pairs/`, `stats/` |
 | Score, per source: the models' mean per pair | `marin.datakit.decon.score_pairs`, `../encoder_models.py`, `../pair_text.py` | `scores/` |
 | Mark, per source: records whose best pair reaches the cutoff | `marin.datakit.decon.mark_source` | `outputs/main/`, `outputs/flagged_sample/` |
@@ -61,6 +67,7 @@ The research steps in this directory:
 | Fine-tuning (one H100) | `train.py` | `model/`, `results.json`, `test_scores.parquet` |
 | Scoring pairs with one saved model | `score.py` | one parquet |
 | Planted copies in 14 layouts and 5 edits, stage 1 and stage 2 (gate G2) | `planted.py` | `stats/*.json`, `pairs/*.parquet` |
+| Fixed regression set check (7,450 rows, F8) | `regression.py` | printed per-kind hit-rate table |
 
 Pairs and label rows store an item id. Training, scoring and context synthesis read the item's texts
 from the item table (`pair_text.item_texts`), so a fix of the table reaches every stored label.
@@ -139,9 +146,9 @@ Each production setting, with the check that chose it. The checks and their labe
 | Setting | Value | Evidence |
 |---|---|---|
 | Precision floor | weighted precision >= 0.75, item-clustered bootstrap 5% bound >= 0.65 | Set by the user for recall-first removal, in place of a 5% bound of 0.95, which the models met only near cutoff 0.99, with recall about 0.62 (set 14) |
-| Key width (`WINDOW`) | 20 characters | Width comparison on the same 41,350 planted items: planted recall 0.985 / 0.966 / 0.952 / 0.944 at widths 10 / 13 / 16 / 20, for 6.1e9 / 1.5e9 / 1.3e8 / 4.2e7 catalog candidates (about 3,900 / 970 / 83 / 27 H100-hours). No width reached full planted recall; the misses are the same kinds at every width (mostly ZhoBLiMP sentence pairs laid out numbered or as JSON, accepted as a limit), so the cheapest width is used |
-| Key streams | question; unlettered question with choices for a short question; passage, each kept only when no reference record holds it | Planted recall 0.944 -> 0.960 (Markdown 0.858 -> 0.999) |
-| Matched keys | key 1 of each stream | Key 1 or key 2 (key 2 only where no reference record holds it): planted recall 0.960 -> 0.962, edited copies +0.05 to +0.13 (below); on 209 real copies that key 1 misses it catches 25, since both keys come from the same 16 sampled windows; key 2 without that guard gives about 73 times the pairs on a 61,882-record sample ([logbook](https://github.com/marin-community/marin-logbooks/issues/81)) |
+| Key width (`WINDOW`, `CJK_WINDOW`) | 20 characters (10 for CJK-majority streams) | Width comparison on the same 41,350 planted items: planted recall 0.985 / 0.966 / 0.952 / 0.944 at widths 10 / 13 / 16 / 20, for 6.1e9 / 1.5e9 / 1.3e8 / 4.2e7 catalog candidates. Width 16 adds only 3-5 points on edits for 3.6x candidates; keeping width 20 for general text and width 10 for >=50% CJK streams raises CJK planted recall from 0.834 to 0.963 (ZhoBLiMP 0.734 -> 0.942) with negligible load (8 reference hits across 80,319 CJK items; [logbook #81](https://github.com/marin-community/marin-logbooks/issues/81)) |
+| Key streams & generic question drop | question; unlettered question with choices for a short question; passage (count 0 only); drop question key when count > 10 and a count-0 passage/choices key exists | Extra streams raised planted recall 0.944 -> 0.960 (Markdown 0.858 -> 0.999); dropping generic question keys removes 76.9% of fresh-shard pairs while losing 2 of 1,372 v11 removals (both DROP; [logbook #81](https://github.com/marin-community/marin-logbooks/issues/81)) |
+| Matched keys & spread key set | key 1 of each stream, plus spread key set (rarest window in each eighth of located question, cap 100, candidate at >= 3 of 8) for items without a count-0 other key outside `KEY_SET_EXCLUDE_PREFIXES` | On 128 fresh shards (20.9M records), catches 120/124 confirmed key-1 misses outside the excluded families at 0.76x catalog-weighted pairs; set 29 removal-check precision 0.784 [0.742] family-weighted (all families) and 0.974 record-weighted without QNLI, WNLI, SQuAD, HLE, and Uncheatable; regression set (F8) judged copy 0.970 -> 0.989, judged edited 0.871 -> 0.917 ([logbook #81](https://github.com/marin-community/marin-logbooks/issues/81)) |
 | Readings | as is, JSON escapes read once and twice | Planted copies escaped once and twice: stage-1 recall 1.000 |
 | Template-free windows, shared tie order | windows outside each eval's shared prefix and suffix; ties to the window that the fewest items hold | Clear copies of the block rule with a candidate: 99.0% (GSM8K 100%) against 79.8% (GSM8K 46%), at 1.44 times the pairs; planted recall 95.98% |
 | Reference sample (`REFERENCE_SHARDS_PER_SOURCE`, `REFERENCE_SEED`) | 2 shards per source, seed 11 | The reference sample of every measured key build; not varied |
@@ -325,21 +332,22 @@ a copy.
 - **1,052 items (0.07%) have no key:** every key stream is shorter than a window once reduced to letters
   and digits (BBH 552: multi-step arithmetic and boolean expressions such as "not ( True ) and ( True )
   is"; ZhoBLiMP 477; AGIEval 15, Gaokao math cloze items that are mostly LaTeX).
-- **ZhoBLiMP copies in a numbered or JSON layout are not found** (see the planted copies above).
-- **Key 1 can sit on a join that the eval built, which natural copies lack.** A survey of 24.6 million
-  records (160 sampled shards) compared key 1 with a rule that needs half of an item's question windows.
-  Stage 2 at 0.6 removes 157 records that key 1 never sent it: mostly ASDiv (the "Question:" label inside
-  the item), MMLU high-school math and MMLU-Pro (the question joined to its rendered choices), SQuAD
-  completion (the cloze stem after the passage), HumanEval (a signature without type hints) and HellaSwag (the
-  category label joined to the title). Scaled to the catalog this is at most about 120,000 records; the
-  sample over-weights small sources. A key set spread over the question caught 78 of 79 such misses on 80
-  shards at 0.44 times the pairs; it is measured in the
-  [logbook](https://github.com/marin-community/marin-logbooks/issues/81), not in production.
+- **Short CJK items below 10 stream characters still cross a choice boundary** in numbered or JSON layouts;
+  using width 10 (`CJK_WINDOW`) raises ZhoBLiMP planted layout recall from 0.734 to 0.942 and overall CJK
+  planted recall from 0.834 to 0.963 ([logbook #81](https://github.com/marin-community/marin-logbooks/issues/81)).
+- **Spread key sets are excluded for QNLI, WNLI, SQuAD, HLE, and Uncheatable.** On 128 fresh shards (20.9M
+  records), the spread key set catches 120 of 124 confirmed key-1 misses outside those families (0.974
+  record-weighted removal precision in set 29), while QNLI, WNLI, and SQuAD add-on removals had 0.00-0.50
+  precision (reused passages/sentences, `VARIANT` under the rubric). Those families stay on key 1.
 - **Encoded copies are not read.** URL percent-encoding, HTML tags or `&nbsp;` between words, base64 and
   `\xNN` escapes change every window across them (planted recall 0.000-0.002). Decoding them in 42.8 million
   surveyed records found 12 copies in 5 records (SQuAD passages URL-encoded in model-card widget links, DROP
   questions split by HTML tags, an MMLU question with HTML entities), about 2,000 catalog records.
-- **Paraphrased and translated copies are not measured.** No planted form or survey covers them.
+- **Paraphrased and translated copies evade text-overlap keys.** An embedding audit (`bge-m3`, set 30 in
+  [logbook #81](https://github.com/marin-community/marin-logbooks/issues/81)) estimated ~186,000 catalog
+  records holding reworded copies (mostly synthetic and SFT data) that stage 1 misses and stage 2 would
+  remove, plus ~147,000 (0-310,473) that neither stage sees; addressing these requires a targeted embedding
+  and judge pass over synthetic and SFT sources.
 - **Records with a passage but not its question are removed** for SQuAD, DROP, QQP, QNLI and RACE: at
   0.5 their removals have precision 0.05-0.58 (set 20), and they hold most of the 22,362 removals of the
   16 families below 0.6.

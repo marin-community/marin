@@ -18,11 +18,18 @@ import random
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 import pyarrow as pa
 from fray.types import ResourceConfig
-from marin.datakit.decon_keys import WINDOW, readings, text_stream, window_hashes
+from marin.datakit.decon_keys import (
+    KEY_SET_MIN_HITS,
+    WINDOW,
+    readings,
+    text_stream,
+    window_hashes,
+)
 from marin.datakit.decon_tables import parquet_files, read_frame, read_table, write_table
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.log_setup import configure_logging
@@ -134,80 +141,177 @@ def negative_forms(item: dict[str, Any], other_choice: str, far_text: str) -> di
     return forms
 
 
+@dataclass(frozen=True)
+class _Stage1Keys:
+    key1: dict[str, dict[int, set[int]]]
+    either: dict[str, dict[int, set[int]]]
+    spread: dict[str, dict[int, set[int]]]
+
+
+def _reading_hashes_by_width(record: str, widths: set[int]) -> tuple[list[str], dict[int, list[set[int]]]]:
+    """Readings of *record* and, per width, each reading's set of window hashes."""
+    record_readings_text = readings(record)
+    streams = [text_stream(r) for r in record_readings_text]
+    hashes = {w: [set(window_hashes(s, w).tolist()) for s in streams] for w in widths}
+    return record_readings_text, hashes
+
+
+def _match_keys(
+    record_readings_text: list[str],
+    hashes_by_width: dict[int, list[set[int]]],
+    keys_by_width: dict[int, set[int]],
+) -> str | None:
+    """First reading holding any hash in *keys_by_width*."""
+    for idx, reading in enumerate(record_readings_text):
+        for w, wanted in keys_by_width.items():
+            if wanted & hashes_by_width[w][idx]:
+                return reading
+    return None
+
+
+def _match_spread(
+    hashes_by_width: dict[int, list[set[int]]],
+    spread_by_width: dict[int, set[int]],
+    min_hits: int = KEY_SET_MIN_HITS,
+) -> bool:
+    """True when the union of all readings holds at least *min_hits* distinct spread windows."""
+    if not spread_by_width:
+        return False
+    hits = 0
+    for w, wanted in spread_by_width.items():
+        union: set[int] = set().union(*hashes_by_width[w])
+        hits += len(wanted & union)
+        if hits >= min_hits:
+            return True
+    return False
+
+
 def reading_with_key(record: str, keys: set[int], width: int = WINDOW) -> str | None:
     """The first reading of *record* that holds any of *keys*, as ``pairs.extract`` cuts its excerpt from it."""
-    return next((r for r in readings(record) if keys & set(window_hashes(text_stream(r), width).tolist())), None)
+    rec_readings, hashes_by_width = _reading_hashes_by_width(record, {width})
+    return _match_keys(rec_readings, hashes_by_width, {width: keys})
 
 
 def holds_key(record: str, keys: set[int], width: int = WINDOW) -> bool:
     return reading_with_key(record, keys, width) is not None
 
 
+def _load_stage1_keys(keys_path: str, key_sets_path: str | None, default_width: int) -> _Stage1Keys:
+    keys_table = read_table(keys_path)
+    has_width = "width" in keys_table.column_names
+    cols = ["id", "key1_hash", "key2_hash", "key2_count"] + (["width"] if has_width else [])
+    keys = keys_table.select(cols).to_pandas()
+    key1_of: dict[str, dict[int, set[int]]] = {}
+    # Key 1 and, where no reference record holds it, key 2 (the guard of the extra key streams).
+    either_of: dict[str, dict[int, set[int]]] = {}
+    widths_col = keys["width"].tolist() if has_width else [default_width] * len(keys)
+    columns = (
+        keys["id"],
+        keys["key1_hash"].to_numpy(dtype="uint64").tolist(),
+        keys["key2_hash"].to_numpy(dtype="uint64").tolist(),
+        keys["key2_count"].tolist(),
+        widths_col,
+    )
+    for item_id, key1, key2, key2_count, row_width in zip(*columns, strict=True):
+        w = int(row_width)
+        if key1:
+            key1_of.setdefault(item_id, {}).setdefault(w, set()).add(key1)
+            either_of.setdefault(item_id, {}).setdefault(w, set()).add(key1)
+        if key1 and key2 and key2_count == 0:
+            either_of[item_id].setdefault(w, set()).add(key2)
+    spread_of: dict[str, dict[int, set[int]]] = {}
+    if key_sets_path:
+        key_sets = read_table(key_sets_path, ["item", "hash", "width"]).to_pandas()
+        for item_id, h, row_width in zip(
+            key_sets["item"],
+            key_sets["hash"].to_numpy(dtype="uint64").tolist(),
+            key_sets["width"].tolist(),
+            strict=True,
+        ):
+            spread_of.setdefault(item_id, {}).setdefault(int(row_width), set()).add(h)
+    return _Stage1Keys(key1=key1_of, either=either_of, spread=spread_of)
+
+
+def _plant_eval(
+    path: str,
+    stage1_keys: _Stage1Keys,
+    hosts: list[str],
+    per_eval: int,
+    scored_per_eval: int,
+    rng: random.Random,
+    output: str,
+) -> dict[str, Any]:
+    items = read_table(path, ["id", "eval", "question", "choices", "answer", "passage", "reason"]).to_pylist()
+    items = [item for item in items if not item["reason"] and item["question"]]
+    sampled = random.Random(0).sample(items, min(per_eval, len(items)))
+    counts: Counter = Counter()
+    misses, pairs = [], []
+    for number, item in enumerate(sampled):
+        item_id = item["id"]
+        key = stage1_keys.key1.get(item_id, {})
+        spread = stage1_keys.spread.get(item_id, {})
+        if not key and not spread:
+            counts["not_indexable"] += 1
+            continue
+        other = rng.choice(sampled)
+        other_choice = (list(other["choices"]) or [other["question"][:80]])[0]
+        host = rng.choice(hosts)
+        before, after = host[:CONTEXT], host[CONTEXT : 2 * CONTEXT]
+        either = stage1_keys.either.get(item_id, {})
+        item_widths = set(key) | set(either) | set(spread)
+        for form, text in positive_forms(item, other_choice, rng).items():
+            record = f"{before}\n{text}\n{after}"
+            rec_readings, hashes_by_width = _reading_hashes_by_width(record, item_widths)
+            reading = _match_keys(rec_readings, hashes_by_width, key)
+            found_key1 = reading is not None
+            found_stage1 = found_key1 or _match_spread(hashes_by_width, spread)
+            found_either = found_key1 or _match_keys(rec_readings, hashes_by_width, either) is not None
+            counts[f"{form}|planted"] += 1
+            counts[f"{form}|found"] += found_stage1
+            counts[f"{form}|found_key1"] += found_key1
+            counts[f"{form}|found_either"] += found_either
+            if not found_stage1:
+                misses.append({"id": item_id, "eval": item["eval"], "form": form})
+            if number < scored_per_eval:
+                pairs.append({**_pair(item, reading or record), "form": form, "planted": "positive"})
+        # Edited copies: stage 1 only, counted apart from the layout forms.
+        for form, text in edited_forms(item, rng).items():
+            record = f"{before}\n{text}\n{after}"
+            rec_readings, hashes_by_width = _reading_hashes_by_width(record, item_widths)
+            found_key1 = _match_keys(rec_readings, hashes_by_width, key) is not None
+            found_stage1 = found_key1 or _match_spread(hashes_by_width, spread)
+            found_either = found_key1 or _match_keys(rec_readings, hashes_by_width, either) is not None
+            counts[f"edited/{form}|planted"] += 1
+            counts[f"edited/{form}|found"] += found_stage1
+            counts[f"edited/{form}|found_key1"] += found_key1
+            counts[f"edited/{form}|found_either"] += found_either
+        if number < scored_per_eval:
+            far = host[2 * CONTEXT : 2 * CONTEXT + FAR]
+            for form, text in negative_forms(item, other_choice, far).items():
+                pairs.append({**_pair(item, f"{before}\n{text}\n{after}"), "form": form, "planted": "negative"})
+    name = StoragePath(path).name.removesuffix(".parquet")
+    stats = {"eval": name, "items": len(sampled), "counts": dict(counts), "misses": misses}
+    StoragePath(prefix_join(output, f"stats/{name}.json")).write_text(json.dumps(stats))
+    if pairs:
+        write_table(pa.Table.from_pylist(pairs), prefix_join(output, f"pairs/{name}.parquet"))
+    return {"eval": name, "items": len(sampled), "misses": len(misses)}
+
+
 def make_plant(
-    output: str, keys_path: str, hosts_path: str, per_eval: int, scored_per_eval: int, width: int = WINDOW
+    output: str,
+    keys_path: str,
+    hosts_path: str,
+    per_eval: int,
+    scored_per_eval: int,
+    width: int = WINDOW,
+    key_sets_path: str | None = None,
 ) -> Callable:
     def plant(paths: Iterator[str], shard: ShardInfo) -> Iterator[dict]:
-        keys = read_frame(keys_path, ["id", "key1_hash", "key2_hash", "key2_count"])
-        key_of: dict[str, set[int]] = {}
-        # Key 1 and, where no reference record holds it, key 2 (the guard of the extra key streams).
-        either_of: dict[str, set[int]] = {}
-        columns = (
-            keys["id"],
-            keys["key1_hash"].to_numpy(dtype="uint64").tolist(),
-            keys["key2_hash"].to_numpy(dtype="uint64").tolist(),
-            keys["key2_count"].tolist(),
-        )
-        for item_id, key1, key2, key2_count in zip(*columns, strict=True):
-            if key1:
-                key_of.setdefault(item_id, set()).add(key1)
-                either_of.setdefault(item_id, set()).add(key1)
-            if key1 and key2 and key2_count == 0:
-                either_of[item_id].add(key2)
+        stage1_keys = _load_stage1_keys(keys_path, key_sets_path, width)
         hosts = [text for text in read_frame(hosts_path, ["text"])["text"] if text and len(text) >= MIN_HOST]
         rng = random.Random(shard.shard_idx)
         for path in paths:
-            items = read_table(path, ["id", "eval", "question", "choices", "answer", "passage", "reason"]).to_pylist()
-            items = [item for item in items if not item["reason"] and item["question"]]
-            sampled = random.Random(0).sample(items, min(per_eval, len(items)))
-            counts: Counter = Counter()
-            misses, pairs = [], []
-            for number, item in enumerate(sampled):
-                key = key_of.get(item["id"], set())
-                if not key:
-                    counts["not_indexable"] += 1
-                    continue
-                other = rng.choice(sampled)
-                other_choice = (list(other["choices"]) or [other["question"][:80]])[0]
-                host = rng.choice(hosts)
-                before, after = host[:CONTEXT], host[CONTEXT : 2 * CONTEXT]
-                either = either_of[item["id"]]
-                for form, text in positive_forms(item, other_choice, rng).items():
-                    record = f"{before}\n{text}\n{after}"
-                    reading = reading_with_key(record, key, width)
-                    found = reading is not None
-                    counts[f"{form}|planted"] += 1
-                    counts[f"{form}|found"] += found
-                    counts[f"{form}|found_either"] += found or holds_key(record, either, width)
-                    if not found:
-                        misses.append({"id": item["id"], "eval": item["eval"], "form": form})
-                    if number < scored_per_eval:
-                        pairs.append({**_pair(item, reading or record), "form": form, "planted": "positive"})
-                # Edited copies: stage 1 only, counted apart from the layout forms.
-                for form, text in edited_forms(item, rng).items():
-                    record = f"{before}\n{text}\n{after}"
-                    counts[f"edited/{form}|planted"] += 1
-                    counts[f"edited/{form}|found"] += holds_key(record, key, width)
-                    counts[f"edited/{form}|found_either"] += holds_key(record, either, width)
-                if number < scored_per_eval:
-                    far = host[2 * CONTEXT : 2 * CONTEXT + FAR]
-                    for form, text in negative_forms(item, other_choice, far).items():
-                        pairs.append({**_pair(item, f"{before}\n{text}\n{after}"), "form": form, "planted": "negative"})
-            name = StoragePath(path).name.removesuffix(".parquet")
-            stats = {"eval": name, "items": len(sampled), "counts": dict(counts), "misses": misses}
-            StoragePath(prefix_join(output, f"stats/{name}.json")).write_text(json.dumps(stats))
-            if pairs:
-                write_table(pa.Table.from_pylist(pairs), prefix_join(output, f"pairs/{name}.parquet"))
-            yield {"eval": name, "items": len(sampled), "misses": len(misses)}
+            yield _plant_eval(path, stage1_keys, hosts, per_eval, scored_per_eval, rng, output)
 
     return plant
 
@@ -229,16 +333,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--items", required=True, help="the item table directory (items/*.parquet)")
     parser.add_argument("--keys", required=True, help="the frozen stage-1 keys.parquet")
+    parser.add_argument("--key-sets", default=None, help="optional stage-1 key_sets.parquet for spread key sets")
     parser.add_argument("--hosts", required=True, help="parquet with a text column: real records to plant into")
     parser.add_argument("--output", required=True)
     parser.add_argument("--per-eval", type=int, default=50, help="items checked per eval")
     parser.add_argument("--scored-per-eval", type=int, default=10, help="items per eval written as pairs for stage 2")
-    parser.add_argument("--width", type=int, default=WINDOW, help="key window width of the stage-1 keys")
+    parser.add_argument(
+        "--width", type=int, default=WINDOW, help="default key window width when keys lack a width column"
+    )
     args = parser.parse_args()
     files = parquet_files(args.items)
     resources = ResourceConfig(cpu=1, ram="8g")
     context = ZephyrContext(name="decon-encoder-planted", resources=resources, max_workers=min(100, len(files)))
-    plant = make_plant(args.output, args.keys, args.hosts, args.per_eval, args.scored_per_eval, args.width)
+    plant = make_plant(
+        args.output, args.keys, args.hosts, args.per_eval, args.scored_per_eval, args.width, args.key_sets
+    )
     outcome = context.execute(Dataset.from_list(files).map_shard(plant), map_task_resources=resources)
     logger.info("planted: %d evals, %d misses", len(outcome.results), sum(r["misses"] for r in outcome.results))
 
