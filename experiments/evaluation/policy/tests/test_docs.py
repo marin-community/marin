@@ -193,3 +193,22 @@ def test_missing_policy_docs_reported_as_coverage_errors(tmp_path: Path):
     coverage = [error for result in results for error in result.coverage_errors]
     assert coverage
     assert not any(result.anchor_errors for result in results)
+
+
+def test_benchmark_block_renders_pinned_sources_variants_and_code_provenance(tmp_path: Path):
+    benchmarks_dir = tmp_path / "benchmarks"
+    benchmarks_dir.mkdir()
+    doc = benchmarks_dir / "arc-agi-2.md"
+    doc.write_text(
+        "---\nbenchmarks:\n  - arc-agi-2\n---\n"
+        "# ARC-AGI-2\n\n"
+        "<!-- BEGIN GENERATED: benchmark:arc-agi-2 -->\n"
+        "<!-- END GENERATED: benchmark:arc-agi-2 -->\n",
+        encoding="utf-8",
+    )
+    write_docs(tmp_path, policy=None, root=ROOT)
+    text = doc.read_text(encoding="utf-8")
+    assert "### Pinned Sources" in text
+    assert "`arc-agi-2`" in text
+    assert "best-of-trials" in text
+    assert all(result.ok for result in check_docs(tmp_path, policy=None, root=ROOT))

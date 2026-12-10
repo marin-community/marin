@@ -38,7 +38,7 @@ from marin.rollouts.evaluation import (
     served_chat_template_kwargs,
 )
 from taskcompendium.evaluation.corpus import ItemBuilder
-from taskcompendium.evaluation.spec import AgentEpisode, EvaluationProtocol, PiAgent
+from taskcompendium.evaluation.spec import AgentEpisode, EvaluationProtocol, PiAgent, TrialAggregation
 from taskcompendium.pipeline.models import Converter
 
 from experiments.evaluation.benchmarks.harbor import (
@@ -547,8 +547,8 @@ def _format_metrics(protocol: EvaluationProtocol) -> str:
     parts: list[str] = []
     for metric in protocol.metrics:
         label = f"**`{metric.name}`**" if metric.name == protocol.primary_metric else f"`{metric.name}`"
-        if metric.any_trial_of:
-            label += f" (any-trial of `{metric.any_trial_of}`)"
+        if metric.trial_aggregation is TrialAggregation.MAX:
+            label += " (best-of-trials)"
         parts.append(label)
     return ", ".join(parts) + f" (`{protocol.summary.value}`)"
 
@@ -621,9 +621,6 @@ def _collect_benchmark_components(
             sources = benchmark.resolve(variant.protocol, variant.num_fewshot, variant.prompt_format)
             dataset = sources[0].config
             assert dataset is not None
-            population = sum(
-                source.config.protocol.expected_population for source in sources if source.config is not None
-            )
 
             source_kind, source_description = _format_source(dataset.recipe.source)
             source_key = (name, source_kind, source_description)
@@ -635,7 +632,6 @@ def _collect_benchmark_components(
                         f"`{name}`",
                         source_kind,
                         source_description,
-                        f"{population:,}",
                         f"`{restriction}`",
                         f"`{dataset.version}`",
                     )
@@ -713,7 +709,7 @@ def render_benchmark_block(benchmark_names: tuple[str, ...], root: Path, ref: st
     sections = [
         "### Pinned Sources\n\n"
         + _md_table(
-            ("Benchmark", "Source kind", "Upstream pin", "Population", "Data restriction", "Recipe version"),
+            ("Benchmark", "Source kind", "Upstream pin", "Data restriction", "Recipe version"),
             source_rows,
         ),
         "### Declared Protocol Variants\n\n"
