@@ -129,7 +129,7 @@ def test_run_one_grades_agent_machine_after_setup_and_reports_setup_failure():
     bad_spec = _agent_machine_lowered_spec(setup_command="exit 2")
     bad_result = asyncio.run(run_one(bad_spec, "ubuntu:24.04", machines))
     assert bad_result.outcome == LivenessOutcome.INFRA_ERROR
-    assert "Setup command failed" in bad_result.detail
+    assert "setup command failed" in bad_result.detail.lower()
 
 
 def test_run_one_executes_the_verifier_for_an_empty_text_submission():

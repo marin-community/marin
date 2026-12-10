@@ -36,36 +36,30 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import pyarrow.parquet as pq
+from rolloutengine.machines import MachineSetupError, prepare_machine
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
-from shellbox.machine import DEFAULT_MACHINE_WORKDIR, Command, Machine, MachineCapability, MachineSpec, NetworkPolicy
-from shellbox.requirements import machine_spec
-from shellbox.users import setup_user
+from shellbox.machine import DEFAULT_MACHINE_WORKDIR, MachineCapability, MachineSpec, NetworkPolicy
+from shellbox.requirements import MachineRuntimeSpec, machine_spec
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import (
-    AgentMachine,
-    EnvironmentRequirements,
-    ScriptGrader,
-    TaskSpec,
-    VerifyitGrader,
-    grader_environment,
-)
-from taskcompendium.runtime.environment import setup_commands
+from taskcompendium.models import EnvironmentRequirements, TaskSpec, grader_environment, grades_in_agent_machine
 from taskcompendium.runtime.grading import (
     grade_empty_in_agent_machine,
     grade_empty_in_sandbox,
     required_verifier_capabilities,
 )
-from taskcompendium.runtime.staging import resource_files, write_archive
 
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec, MachineShape
 
 logger = logging.getLogger(__name__)
 
-VERIFIER_TIMEOUT = 900.0
+PREPARATION_TIMEOUT = 900.0
+"""Machine startup, resource staging and task-setup budget for one liveness run.
+
+The verifier itself runs under the grader's own declared limit.
+"""
 
 QUALIFICATION_NETWORK = NetworkPolicy.DENY
 """Liveness qualification runs under the controls' offline policy by default.
@@ -92,8 +86,6 @@ class LivenessOutcome(StrEnum):
 
 DETAIL_LIMIT = 500
 """Characters of a provider error kept for a report; the rest is truncation noise."""
-
-_SETUP_ARCHIVE = "/tmp/taskcompendium-setup.tar"
 
 
 @dataclass(frozen=True)
@@ -138,31 +130,16 @@ def sample_by_base(specs: dict[str, LoweredSpec], bases: dict[str, str], per_bas
     return chosen
 
 
-def _is_agent_machine_grader(task: TaskSpec) -> bool:
-    return isinstance(task.grader, (ScriptGrader, VerifyitGrader)) and isinstance(task.grader.placement, AgentMachine)
-
-
-async def _prepare_agent_machine(task: TaskSpec, machine: Machine, request: MachineSpec) -> str | None:
-    """Stage task resources and run setup commands; return an error string if setup fails."""
-    user = setup_user(request)
-    staged = resource_files(task.resources.all + task.resources.worker, "")
-    if staged:
-        with TemporaryDirectory(prefix="taskcompendium-setup-") as directory:
-            archive_path = Path(directory) / "setup.tar"
-            write_archive(archive_path, staged, [])
-            await machine.upload(archive_path, _SETUP_ARCHIVE)
-        for argv, label in (
-            (("tar", "-xf", _SETUP_ARCHIVE, "-C", "/"), "unpack task resources"),
-            (("rm", "-f", _SETUP_ARCHIVE), "remove setup archive"),
-        ):
-            outcome = await machine.run(Command(argv, cwd="/", timeout=VERIFIER_TIMEOUT, user=user))
-            if outcome.exit_code != 0:
-                return f"Could not {label} (exit {outcome.exit_code}): {outcome.stderr}"[:DETAIL_LIMIT]
-    for command in setup_commands(task.environment_requirements, request, timeout=VERIFIER_TIMEOUT):
-        outcome = await machine.run(command)
-        if outcome.exit_code != 0:
-            return f"Setup command failed (exit {outcome.exit_code}): {outcome.stderr}"[:DETAIL_LIMIT]
-    return None
+def _agent_machine_runtime(shape: MachineShape, network: NetworkPolicy) -> MachineRuntimeSpec:
+    return MachineRuntimeSpec(
+        network=network,
+        cpus=shape.cpus,
+        memory_mb=shape.memory_mb,
+        storage_mb=shape.storage_mb,
+        gpus=shape.gpus,
+        startup_timeout=PREPARATION_TIMEOUT,
+        cleanup_timeout=PREPARATION_TIMEOUT,
+    )
 
 
 def _liveness_request(
@@ -179,24 +156,28 @@ def _liveness_request(
         cpus=shape.cpus,
         memory_mb=shape.memory_mb,
         storage_mb=shape.storage_mb,
-        startup_timeout=VERIFIER_TIMEOUT,
+        startup_timeout=PREPARATION_TIMEOUT,
     )
 
 
-async def _grade_empty(
-    task: TaskSpec,
-    request: MachineSpec,
-    machines: ShellboxContext,
-    *,
-    in_agent_machine: bool,
+async def _grade_empty_in_sandbox(task: TaskSpec, request: MachineSpec, machines: ShellboxContext) -> GradeResult:
+    """Grade the empty attempt in a fresh grader machine with the grader's own limit."""
+    return await grade_empty_in_sandbox(task, machines, request, timeout=None)
+
+
+async def _grade_empty_in_agent_machine(
+    task: TaskSpec, shape: MachineShape, machines: ShellboxContext, network: NetworkPolicy
 ) -> GradeResult | str:
-    if not in_agent_machine:
-        return await grade_empty_in_sandbox(task, machines, request, timeout=VERIFIER_TIMEOUT)
-    async with machines.allocate_machine(request) as machine:
-        setup_error = await _prepare_agent_machine(task, machine, request)
-        if setup_error is not None:
-            return setup_error
-        return await grade_empty_in_agent_machine(task, machine, timeout=VERIFIER_TIMEOUT)
+    """Set up the task machine with rollout's preparation and grade the empty attempt in place."""
+    resources = (*task.resources.all, *task.resources.worker)
+    runtime = _agent_machine_runtime(shape, network)
+    try:
+        async with prepare_machine(
+            task.environment_requirements, resources, machines, runtime, cleanup_timeout=PREPARATION_TIMEOUT
+        ) as machine:
+            return await grade_empty_in_agent_machine(task, machine, timeout=None)
+    except MachineSetupError as error:
+        return str(error)[:DETAIL_LIMIT]
 
 
 async def run_one(
@@ -204,11 +185,11 @@ async def run_one(
 ) -> LivenessResult:
     """Grade an empty submission in the declared grader environment (or set-up task machine for AgentMachine)."""
     task = spec.task
-    in_agent_machine = _is_agent_machine_grader(task)
+    in_agent_machine = grades_in_agent_machine(task.grader)
     if in_agent_machine:
-        requirements = task.environment_requirements
         shape = spec.task_machine
         extra_capabilities = required_verifier_capabilities(task)
+        requirements = task.environment_requirements
     else:
         requirements = grader_environment(task.grader)
         if requirements is None:
@@ -222,8 +203,11 @@ async def run_one(
             task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "CPU qualification cannot provision GPUs"
         )
     try:
-        request = _liveness_request(requirements, shape, extra_capabilities, network)
-        outcome = await _grade_empty(task, request, machines, in_agent_machine=in_agent_machine)
+        if in_agent_machine:
+            outcome = await _grade_empty_in_agent_machine(task, shape, machines, network)
+        else:
+            request = _liveness_request(requirements, shape, extra_capabilities, network)
+            outcome = await _grade_empty_in_sandbox(task, request, machines)
     except TimeoutError as error:
         return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, str(error))
     except Exception as error:

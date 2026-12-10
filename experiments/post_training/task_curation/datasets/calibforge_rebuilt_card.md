@@ -105,9 +105,9 @@ The cohort ships no oracle solutions, so execution is qualified without one:
 - **Verifier liveness** — `verify_empty_submissions` provisions each sampled task's
   `AgentMachine`, stages its resources, runs `setup_commands` (including any
   verifier-dependency pre-installs), and grades the untouched machine in place via
-  `grade_in_agent_machine`, requiring exit code 0, reward below 1.0, and a positive
-  CTRF executed-test count (for TaskCompendium pipeline controls, see #12972). In the
-  stratified `US-EAST-02A` sample across all 7 bases, 43 of 43 retained tasks returned
+  `grade_empty_in_agent_machine`, requiring exit code 0, reward below 1.0, and a positive
+  CTRF executed-test count. The TaskCompendium pipeline controls grade the same way. In
+  the stratified `US-EAST-02A` sample across all 7 bases, 43 of 43 retained tasks returned
   `negative_verdict` with reward 0.0 and 389 executed tests recorded via CTRF receipts
   (0 infrastructure errors, 0 verifier errors, 0 pre-solved; the 1 no-CTRF task found in
   the 44-task sample, `contrastive_solver/data-processing_20260503_182123_004`, is
