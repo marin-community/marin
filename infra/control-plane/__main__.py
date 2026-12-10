@@ -147,6 +147,7 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
         "openbao-public-routes",
         k8s_provider=k8s_provider,
         cluster_issuer=LETSENCRYPT_DNS01_PROD_ISSUER,
+        ingress_class=config.ingress_class,
         depends_on=[openbao.openbao_release, cert_issuers.letsencrypt_dns01_prod],
     )
 

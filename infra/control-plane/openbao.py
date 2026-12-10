@@ -47,37 +47,65 @@ OPENBAO_ACTIVE_SERVICE_URL = f"http://openbao-active.{OPENBAO_NAMESPACE}.svc.clu
 OPENBAO_API_TLS_SECRET_NAME = "openbao-api-tls"
 OPENBAO_API_TLS_CERTIFICATE_NAME = "openbao-api-tls"
 OPENBAO_API_INGRESS_ROUTE_NAME = "openbao-api"
+OPENBAO_CW_SPOKES_MIDDLEWARE_NAME = "openbao-cw-spokes-ipallowlist"
 OPENBAO_BACKUP_SERVICE_ACCOUNT = "openbao-backup"
 OPENBAO_BACKUP_R2_SECRET_NAME = "openbao-r2-backup-creds"
 OPENBAO_BACKUP_ROLE = "snapshot-backup"
 OPENBAO_BACKUP_SCHEDULE = "0 */6 * * *"
 OPENBAO_REPLICAS = 3
 
-# Strict HTTPS-only machine/CLI API path allowlist served on `openbao.oa.dev`.
-# Exposes only CoreWeave WIF OIDC discovery/tokens, non-admin login/OIDC callbacks,
-# token self-lifecycle, and remote spoke / CI KV-v2 reads. Blocks `/ui/*`, `/v1/sys/*`,
-# `/v1/pki*`, `/v1/auth/kubernetes/*`, auth/identity `/config` & `/role/*` & `/key/*`,
-# and hub/admin KV paths at Traefik before reaching OpenBao. Operators access the UI
-# and admin APIs over `kubectl -n openbao port-forward svc/openbao-active 8200:8200`.
-OPENBAO_API_ALLOWED_EXACT_PATHS: tuple[str, ...] = (
-    "/v1/identity/oidc/.well-known/openid-configuration",
-    "/v1/identity/oidc/.well-known/keys",
-    "/v1/auth/github/login",
-    "/v1/auth/oidc/oidc/auth_url",
-    "/v1/auth/oidc/oidc/callback",
-    "/v1/auth/oidc/login",
-    "/v1/auth/token/lookup-self",
-    "/v1/auth/token/renew-self",
-    "/v1/auth/token/revoke-self",
-    "/v1/secret/data/shared/principal-directory",
+# CoreWeave remote-spoke public egress CIDRs (`cw-rno2a`, `cw-us-east-08a`,
+# `cw-us-west-04a`). Intentionally excludes `10.0.0.0/8` (hub workloads use
+# cluster-internal `openbao-active:8200`, avoiding a fail-open SNAT trap if
+# Traefik's `externalTrafficPolicy` ever changed) and never sets `ipStrategy`
+# so Traefik checks TCP RemoteAddr directly rather than spoofable XFF headers.
+COREWEAVE_SPOKE_IP_RANGES: tuple[str, ...] = (
+    "192.112.160.0/20",
+    "166.19.0.0/16",
 )
-OPENBAO_API_ALLOWED_PATH_PREFIXES: tuple[str, ...] = (
-    "/v1/identity/oidc/token/",
+
+# Hub's co-located spoke secrets are fetched cluster-internally; never expose
+# them on `openbao.oa.dev`.
+HUB_COLOCATED_SPOKE_KV_EXCLUDED_PREFIXES: tuple[str, ...] = (
+    "/v1/secret/data/iris/spokes/cw-us-east-02a/",
+    "/v1/secret/data/finelog/spokes/cw-us-east-02a/",
+)
+
+# Strict HTTPS-only, method-pinned machine/CLI API routes on `openbao.oa.dev`.
+# Split into CoreWeave-spoke-only routes (gated by `openbao-cw-spokes-ipallowlist`)
+# and global routes (CoreWeave WIF discovery, human CLI OIDC + S3, GitHub CI).
+# Blocks `/ui/*`, `/v1/sys/*` (outside spoke-only `GET /v1/sys/seal-status`),
+# `/v1/pki*`, `/v1/auth/kubernetes/*`, auth/identity `/config` & `/role/*` & `/key/*`,
+# hub-only OIDC roles (`cw-iris-hub`, `cw-finelog-hub`, `cw-openbao-backup`), and
+# hub/admin KV paths at Traefik before reaching OpenBao. Operators access the UI
+# and admin APIs over `kubectl -n openbao port-forward svc/openbao-active 8200:8200`.
+OPENBAO_SPOKE_GET_EXACT_PATHS: tuple[str, ...] = (
+    "/v1/sys/seal-status",
+    "/v1/secret/data/shared/principal-directory",
+    "/v1/identity/oidc/token/cw-iris-spoke",
+    "/v1/identity/oidc/token/cw-finelog-spoke",
+    "/v1/identity/oidc/token/cw-task-user",
+)
+OPENBAO_SPOKE_GET_PATH_PREFIXES: tuple[str, ...] = (
     "/v1/secret/data/iris/spokes/",
     "/v1/secret/data/finelog/spokes/",
-    "/v1/secret/data/ci/main/",
 )
-OPENBAO_API_ALLOWED_PATH_REGEXPS: tuple[str, ...] = (r"^/v1/auth/k8s-[a-z0-9-]+/login$",)
+OPENBAO_SPOKE_WRITE_PATH_REGEXPS: tuple[str, ...] = (r"^/v1/auth/k8s-[a-z0-9-]+/login$",)
+
+OPENBAO_PUBLIC_GET_EXACT_PATHS: tuple[str, ...] = (
+    "/v1/identity/oidc/.well-known/openid-configuration",
+    "/v1/identity/oidc/.well-known/keys",
+    "/v1/auth/oidc/oidc/callback",
+    "/v1/auth/token/lookup-self",
+    "/v1/identity/oidc/token/cw-human",
+)
+OPENBAO_PUBLIC_GET_PATH_PREFIXES: tuple[str, ...] = ("/v1/secret/data/ci/main/",)
+OPENBAO_PUBLIC_WRITE_EXACT_PATHS: tuple[str, ...] = (
+    "/v1/auth/oidc/oidc/auth_url",
+    "/v1/auth/github/login",
+    "/v1/auth/token/renew-self",
+    "/v1/auth/token/revoke-self",
+)
 
 VSO_ALLOWED_NAMESPACES: tuple[str, ...] = (
     "openbao",
@@ -264,22 +292,81 @@ def build_openbao_certificate_manifest(
     }
 
 
-def build_openbao_api_match_rule(*, host: str = OPENBAO_PUBLIC_HOST) -> str:
-    """Build the Traefik route match rule exposing only the allowlisted machine/CLI API."""
+def build_openbao_spokes_ipallowlist_middleware_manifest(
+    *,
+    source_ranges: tuple[str, ...] = COREWEAVE_SPOKE_IP_RANGES,
+) -> dict[str, Any]:
+    """Build the Traefik IPAllowList Middleware restricting spoke endpoints to CoreWeave CIDRs."""
+    return {
+        "apiVersion": "traefik.io/v1alpha1",
+        "kind": "Middleware",
+        "metadata": {
+            "name": OPENBAO_CW_SPOKES_MIDDLEWARE_NAME,
+            "namespace": OPENBAO_NAMESPACE,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        "spec": {
+            "ipAllowList": {
+                "sourceRange": list(source_ranges),
+            }
+        },
+    }
+
+
+def _join_path_matchers(
+    *,
+    exact: tuple[str, ...] = (),
+    prefixes: tuple[str, ...] = (),
+    regexps: tuple[str, ...] = (),
+) -> str:
     clauses = [
-        *(f"Path(`{path}`)" for path in OPENBAO_API_ALLOWED_EXACT_PATHS),
-        *(f"PathPrefix(`{prefix}`)" for prefix in OPENBAO_API_ALLOWED_PATH_PREFIXES),
-        *(f"PathRegexp(`{pattern}`)" for pattern in OPENBAO_API_ALLOWED_PATH_REGEXPS),
+        *(f"Path(`{path}`)" for path in exact),
+        *(f"PathPrefix(`{prefix}`)" for prefix in prefixes),
+        *(f"PathRegexp(`{pattern}`)" for pattern in regexps),
     ]
-    return f"Host(`{host}`) && ({' || '.join(clauses)})"
+    return " || ".join(clauses)
+
+
+def build_openbao_api_routes(*, host: str = OPENBAO_PUBLIC_HOST) -> list[dict[str, Any]]:
+    """Build method-pinned Traefik IngressRoute rules split by CoreWeave-spoke vs global scope."""
+    backend = [{"name": f"{OPENBAO_RELEASE_NAME}-active", "port": OPENBAO_API_PORT}]
+    spoke_middlewares = [{"name": OPENBAO_CW_SPOKES_MIDDLEWARE_NAME, "namespace": OPENBAO_NAMESPACE}]
+
+    spoke_exact = _join_path_matchers(exact=OPENBAO_SPOKE_GET_EXACT_PATHS)
+    spoke_kv_prefixes = _join_path_matchers(prefixes=OPENBAO_SPOKE_GET_PATH_PREFIXES)
+    hub_exclusions = " && ".join(f"!PathPrefix(`{p}`)" for p in HUB_COLOCATED_SPOKE_KV_EXCLUDED_PREFIXES)
+    spoke_get_rule = f"Host(`{host}`) && Method(`GET`) && ({spoke_exact} || (({spoke_kv_prefixes}) && {hub_exclusions}))"
+
+    spoke_write_paths = _join_path_matchers(regexps=OPENBAO_SPOKE_WRITE_PATH_REGEXPS)
+    # Vault/OpenBao Go SDK Logical().Write sends PUT; CLI/urllib clients send POST.
+    spoke_write_rule = f"Host(`{host}`) && (Method(`POST`) || Method(`PUT`)) && ({spoke_write_paths})"
+
+    public_get_paths = _join_path_matchers(
+        exact=OPENBAO_PUBLIC_GET_EXACT_PATHS,
+        prefixes=OPENBAO_PUBLIC_GET_PATH_PREFIXES,
+    )
+    public_get_rule = f"Host(`{host}`) && Method(`GET`) && ({public_get_paths})"
+
+    public_write_paths = _join_path_matchers(exact=OPENBAO_PUBLIC_WRITE_EXACT_PATHS)
+    public_write_rule = f"Host(`{host}`) && (Method(`POST`) || Method(`PUT`)) && ({public_write_paths})"
+
+    return [
+        {"match": spoke_get_rule, "kind": "Rule", "middlewares": spoke_middlewares, "services": backend},
+        {"match": spoke_write_rule, "kind": "Rule", "middlewares": spoke_middlewares, "services": backend},
+        {"match": public_get_rule, "kind": "Rule", "services": backend},
+        {"match": public_write_rule, "kind": "Rule", "services": backend},
+    ]
 
 
 def build_openbao_api_ingress_route_manifest(
     *,
+    ingress_class: str,
     host: str = OPENBAO_PUBLIC_HOST,
     tls_secret: str = OPENBAO_API_TLS_SECRET_NAME,
 ) -> dict[str, Any]:
     """Build the HTTPS-only Traefik IngressRoute exposing OpenBao's allowlisted machine/CLI API."""
+    if not ingress_class:
+        raise ValueError("ingress_class must be non-empty so Traefik's CRD provider selects IngressRoute/openbao-api")
     return {
         "apiVersion": "traefik.io/v1alpha1",
         "kind": "IngressRoute",
@@ -289,19 +376,9 @@ def build_openbao_api_ingress_route_manifest(
             "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
         },
         "spec": {
+            "ingressClassName": ingress_class,
             "entryPoints": ["websecure"],
-            "routes": [
-                {
-                    "match": build_openbao_api_match_rule(host=host),
-                    "kind": "Rule",
-                    "services": [
-                        {
-                            "name": f"{OPENBAO_RELEASE_NAME}-active",
-                            "port": OPENBAO_API_PORT,
-                        }
-                    ],
-                }
-            ],
+            "routes": build_openbao_api_routes(host=host),
             "tls": {"secretName": tls_secret},
         },
     }
@@ -571,6 +648,7 @@ class OpenBaoPublicRoutes(pulumi.ComponentResource):
         *,
         k8s_provider: pulumi.ProviderResource,
         cluster_issuer: str,
+        ingress_class: str,
         depends_on: list[pulumi.Resource] | None = None,
         opts: pulumi.ResourceOptions | None = None,
     ) -> None:
@@ -579,6 +657,16 @@ class OpenBaoPublicRoutes(pulumi.ComponentResource):
         def child_opts(*, extra_deps: list[pulumi.Resource] | None = None) -> pulumi.ResourceOptions:
             deps = [*(depends_on or ()), *(extra_deps or ())]
             return pulumi.ResourceOptions(parent=self, provider=k8s_provider, depends_on=deps or None)
+
+        spokes_mw_manifest = build_openbao_spokes_ipallowlist_middleware_manifest()
+        self.spokes_ipallowlist_middleware = k8s.apiextensions.CustomResource(
+            "openbao-cw-spokes-ipallowlist",
+            api_version=spokes_mw_manifest["apiVersion"],
+            kind=spokes_mw_manifest["kind"],
+            metadata=spokes_mw_manifest["metadata"],
+            spec=spokes_mw_manifest["spec"],
+            opts=child_opts(),
+        )
 
         api_cert_manifest = build_openbao_certificate_manifest(
             name=OPENBAO_API_TLS_CERTIFICATE_NAME,
@@ -595,14 +683,14 @@ class OpenBaoPublicRoutes(pulumi.ComponentResource):
             opts=child_opts(),
         )
 
-        api_route_manifest = build_openbao_api_ingress_route_manifest()
+        api_route_manifest = build_openbao_api_ingress_route_manifest(ingress_class=ingress_class)
         self.api_ingress_route = k8s.apiextensions.CustomResource(
             "openbao-api-ingress-route",
             api_version=api_route_manifest["apiVersion"],
             kind=api_route_manifest["kind"],
             metadata=api_route_manifest["metadata"],
             spec=api_route_manifest["spec"],
-            opts=child_opts(extra_deps=[self.api_certificate]),
+            opts=child_opts(extra_deps=[self.api_certificate, self.spokes_ipallowlist_middleware]),
         )
 
         self.register_outputs({"openbaoApiHost": OPENBAO_PUBLIC_HOST})

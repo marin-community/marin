@@ -44,15 +44,18 @@ from iris_hub import (  # pyrefly: ignore[missing-import]
     serialize_iris_hub_config,
 )
 from openbao import (  # pyrefly: ignore[missing-import]
+    COREWEAVE_SPOKE_IP_RANGES,
     OPENBAO_ACTIVE_SERVICE_URL,
     OPENBAO_API_TLS_CERTIFICATE_NAME,
     OPENBAO_API_TLS_SECRET_NAME,
     OPENBAO_BACKUP_R2_SECRET_NAME,
     OPENBAO_BACKUP_SERVICE_ACCOUNT,
+    OPENBAO_CW_SPOKES_MIDDLEWARE_NAME,
     OpenBaoPublicRoutes,
     build_default_vault_connection_manifest,
     build_openbao_api_ingress_route_manifest,
     build_openbao_helm_values,
+    build_openbao_spokes_ipallowlist_middleware_manifest,
     build_raft_backup_cronjob_manifest,
     build_vso_helm_values,
 )
@@ -304,68 +307,179 @@ def test_openbao_helm_values_configure_ha_raft_on_control_plane_nodes() -> None:
         assert f"http://openbao-{idx}.openbao-internal:8200" in hcl
 
 
-def _eval_traefik_rule(rule: str, *, host: str, path: str) -> bool:
-    host_match = re.fullmatch(r"Host\(`([^`]+)`\) && \((.+)\)", rule)
-    assert host_match is not None, f"unexpected Traefik rule shape: {rule!r}"
-    if host_match.group(1) != host:
-        return False
-    for clause in (c.strip() for c in host_match.group(2).split("||")):
-        m = re.fullmatch(r"(Path|PathPrefix|PathRegexp)\(`([^`]+)`\)", clause)
-        assert m is not None, f"unsupported Traefik matcher clause: {clause!r}"
-        kind, value = m.group(1), m.group(2)
-        if kind == "Path" and path == value:
-            return True
-        if kind == "PathPrefix" and path.startswith(value):
-            return True
-        if kind == "PathRegexp" and re.search(value, path) is not None:
-            return True
+_TRAEFIK_TOKEN_RE = re.compile(r"\s*(?:(\|\||&&|[()!])|([A-Za-z]+)\(`([^`]*)`\))")
+
+
+def _eval_traefik_rule(rule: str, *, host: str, method: str, path: str) -> bool:
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(rule):
+        if rule[pos].isspace():
+            pos += 1
+            continue
+        m = _TRAEFIK_TOKEN_RE.match(rule, pos)
+        assert m is not None, f"failed to tokenize Traefik rule at {pos}: {rule[pos:]!r}"
+        pos = m.end()
+        if m.group(1) is not None:
+            tokens.append(("OP", m.group(1)))
+        else:
+            tokens.append((m.group(2), m.group(3)))
+
+    idx = 0
+
+    def parse_or() -> bool:
+        nonlocal idx
+        val = parse_and()
+        while idx < len(tokens) and tokens[idx] == ("OP", "||"):
+            idx += 1
+            rhs = parse_and()
+            val = val or rhs
+        return val
+
+    def parse_and() -> bool:
+        nonlocal idx
+        val = parse_not()
+        while idx < len(tokens) and tokens[idx] == ("OP", "&&"):
+            idx += 1
+            rhs = parse_not()
+            val = val and rhs
+        return val
+
+    def parse_not() -> bool:
+        nonlocal idx
+        if idx < len(tokens) and tokens[idx] == ("OP", "!"):
+            idx += 1
+            return not parse_not()
+        return parse_atom()
+
+    def parse_atom() -> bool:
+        nonlocal idx
+        kind, value = tokens[idx]
+        idx += 1
+        if kind == "OP" and value == "(":
+            val = parse_or()
+            assert tokens[idx] == ("OP", ")"), f"expected ')' at token {idx}"
+            idx += 1
+            return val
+        if kind == "Host":
+            return host == value
+        if kind == "Method":
+            return method == value
+        if kind == "Path":
+            return path == value
+        if kind == "PathPrefix":
+            return path.startswith(value)
+        if kind == "PathRegexp":
+            return re.search(value, path) is not None
+        raise AssertionError(f"unsupported Traefik matcher {kind!r}")
+
+    result = parse_or()
+    assert idx == len(tokens), f"unconsumed Traefik rule tokens: {tokens[idx:]}"
+    return result
+
+
+def _eval_ingress_route(
+    manifest: dict[str, Any],
+    *,
+    host: str,
+    method: str,
+    path: str,
+    from_cw_spoke: bool,
+) -> bool:
+    for route in manifest["spec"]["routes"]:
+        if not _eval_traefik_rule(route["match"], host=host, method=method, path=path):
+            continue
+        mw_names = {m["name"] for m in route.get("middlewares", ())}
+        if OPENBAO_CW_SPOKES_MIDDLEWARE_NAME in mw_names and not from_cw_spoke:
+            continue
+        return True
     return False
 
 
 def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
-    api_route = build_openbao_api_ingress_route_manifest()
+    spokes_mw = build_openbao_spokes_ipallowlist_middleware_manifest()
+    assert spokes_mw["metadata"]["name"] == OPENBAO_CW_SPOKES_MIDDLEWARE_NAME
+    ip_cfg = spokes_mw["spec"]["ipAllowList"]
+    assert ip_cfg["sourceRange"] == list(COREWEAVE_SPOKE_IP_RANGES)
+    assert "10.0.0.0/8" not in ip_cfg["sourceRange"]
+    assert "ipStrategy" not in ip_cfg
+
+    api_route = build_openbao_api_ingress_route_manifest(ingress_class="traefik")
+    assert api_route["spec"]["ingressClassName"] == "traefik"
     assert api_route["spec"]["entryPoints"] == ["websecure"]
     assert api_route["spec"]["tls"] == {"secretName": OPENBAO_API_TLS_SECRET_NAME}
-    match_rule = api_route["spec"]["routes"][0]["match"]
-    for allowed in (
-        "/v1/identity/oidc/.well-known/openid-configuration",
-        "/v1/identity/oidc/.well-known/keys",
-        "/v1/auth/github/login",
-        "/v1/auth/oidc/oidc/auth_url",
-        "/v1/auth/oidc/oidc/callback",
-        "/v1/auth/oidc/login",
-        "/v1/auth/k8s-cw-rno2a/login",
-        "/v1/auth/k8s-cw-us-east-08a/login",
-        "/v1/auth/token/lookup-self",
-        "/v1/auth/token/renew-self",
-        "/v1/auth/token/revoke-self",
-        "/v1/identity/oidc/token/cw-human",
-        "/v1/identity/oidc/token/cw-iris-spoke",
-        "/v1/secret/data/iris/spokes/cw-rno2a/signing-key",
-        "/v1/secret/data/finelog/spokes/cw-rno2a/env",
-        "/v1/secret/data/shared/principal-directory",
-        "/v1/secret/data/ci/main/deploy-token",
+
+    # Globally reachable, method-pinned machine/CLI endpoints.
+    for method, path in (
+        ("GET", "/v1/identity/oidc/.well-known/openid-configuration"),
+        ("GET", "/v1/identity/oidc/.well-known/keys"),
+        ("POST", "/v1/auth/github/login"),
+        ("PUT", "/v1/auth/github/login"),
+        ("POST", "/v1/auth/oidc/oidc/auth_url"),
+        ("GET", "/v1/auth/oidc/oidc/callback"),
+        ("GET", "/v1/auth/token/lookup-self"),
+        ("POST", "/v1/auth/token/renew-self"),
+        ("PUT", "/v1/auth/token/renew-self"),
+        ("POST", "/v1/auth/token/revoke-self"),
+        ("GET", "/v1/identity/oidc/token/cw-human"),
+        ("GET", "/v1/secret/data/ci/main/deploy-token"),
     ):
-        assert _eval_traefik_rule(match_rule, host="openbao.oa.dev", path=allowed), f"expected {allowed} allowed"
-    for blocked in (
-        "/",
-        "/ui/",
-        "/ui/vault/auth",
-        "/v1/sys/health",
-        "/v1/sys/policies/acl/operator-admin",
-        "/v1/pki_pg_client/sign/grafana",
-        "/v1/auth/kubernetes/login",
-        "/v1/auth/oidc/config",
-        "/v1/auth/oidc/role/operator",
-        "/v1/auth/k8s-cw-rno2a/config",
-        "/v1/auth/k8s-cw-rno2a/role/iris-spoke",
-        "/v1/auth/token/create",
-        "/v1/identity/oidc/key/coreweave",
-        "/v1/secret/data/marin/pulumi",
-        "/v1/secret/data/iris/hub/signing-key",
-        "/v1/secret/data/cert-manager/cloudflare-dns",
+        assert _eval_ingress_route(
+            api_route, host="openbao.oa.dev", method=method, path=path, from_cw_spoke=False
+        ), f"expected global {method} {path} allowed"
+
+    # Spoke-only endpoints: allowed from CoreWeave spoke CIDRs, rejected from public internet.
+    for method, path in (
+        ("GET", "/v1/sys/seal-status"),
+        ("POST", "/v1/auth/k8s-cw-rno2a/login"),
+        ("PUT", "/v1/auth/k8s-cw-us-east-08a/login"),
+        ("GET", "/v1/identity/oidc/token/cw-iris-spoke"),
+        ("GET", "/v1/identity/oidc/token/cw-finelog-spoke"),
+        ("GET", "/v1/identity/oidc/token/cw-task-user"),
+        ("GET", "/v1/secret/data/iris/spokes/cw-rno2a/signing-key"),
+        ("GET", "/v1/secret/data/finelog/spokes/cw-rno2a/env"),
+        ("GET", "/v1/secret/data/shared/principal-directory"),
     ):
-        assert not _eval_traefik_rule(match_rule, host="openbao.oa.dev", path=blocked), f"expected {blocked} blocked"
+        assert _eval_ingress_route(
+            api_route, host="openbao.oa.dev", method=method, path=path, from_cw_spoke=True
+        ), f"expected spoke {method} {path} allowed"
+        assert not _eval_ingress_route(
+            api_route, host="openbao.oa.dev", method=method, path=path, from_cw_spoke=False
+        ), f"expected spoke-only {method} {path} blocked from public internet"
+
+    # Blocked everywhere (even from CoreWeave spoke IPs): admin/UI/PKI/hub-only paths and wrong HTTP methods.
+    for method, path in (
+        ("GET", "/"),
+        ("GET", "/ui/"),
+        ("GET", "/ui/vault/auth"),
+        ("GET", "/v1/sys/health"),
+        ("POST", "/v1/sys/seal-status"),
+        ("GET", "/v1/sys/policies/acl/operator-admin"),
+        ("POST", "/v1/pki_pg_client/sign/grafana"),
+        ("POST", "/v1/auth/kubernetes/login"),
+        ("POST", "/v1/auth/oidc/login"),
+        ("POST", "/v1/auth/oidc/config"),
+        ("GET", "/v1/auth/oidc/role/operator"),
+        ("POST", "/v1/auth/k8s-cw-rno2a/config"),
+        ("GET", "/v1/auth/k8s-cw-rno2a/login"),
+        ("POST", "/v1/auth/token/create"),
+        ("GET", "/v1/identity/oidc/key/coreweave"),
+        ("GET", "/v1/identity/oidc/token/cw-iris-hub"),
+        ("GET", "/v1/identity/oidc/token/cw-finelog-hub"),
+        ("GET", "/v1/identity/oidc/token/cw-openbao-backup"),
+        ("POST", "/v1/identity/oidc/token/cw-human"),
+        ("GET", "/v1/secret/data/marin/pulumi"),
+        ("GET", "/v1/secret/data/iris/hub/signing-key"),
+        ("GET", "/v1/secret/data/iris/spokes/cw-us-east-02a/signing-key"),
+        ("GET", "/v1/secret/data/finelog/spokes/cw-us-east-02a/env"),
+        ("POST", "/v1/secret/data/iris/spokes/cw-rno2a/signing-key"),
+        ("DELETE", "/v1/secret/data/shared/principal-directory"),
+        ("POST", "/v1/secret/data/ci/main/deploy-token"),
+        ("GET", "/v1/secret/data/cert-manager/cloudflare-dns"),
+    ):
+        assert not _eval_ingress_route(
+            api_route, host="openbao.oa.dev", method=method, path=path, from_cw_spoke=True
+        ), f"expected {method} {path} blocked"
 
     vso_values = build_vso_helm_values()
     assert vso_values["controller"]["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
@@ -680,6 +794,7 @@ def test_openbao_public_routes_issues_distinct_dns01_certificate() -> pulumi.Out
         "openbao-public-routes",
         k8s_provider=k8s_provider,
         cluster_issuer=LETSENCRYPT_DNS01_PROD_ISSUER,
+        ingress_class="traefik",
     )
 
     def _assert_cert(_ids: list[str]) -> None:
@@ -692,5 +807,12 @@ def test_openbao_public_routes_issues_distinct_dns01_certificate() -> pulumi.Out
             "name": LETSENCRYPT_DNS01_PROD_ISSUER,
             "kind": "ClusterIssuer",
         }
+        mw = by_kind_and_name[("Middleware", OPENBAO_CW_SPOKES_MIDDLEWARE_NAME)]
+        assert mw["spec"]["ipAllowList"]["sourceRange"] == list(COREWEAVE_SPOKE_IP_RANGES)
+        route = by_kind_and_name[("IngressRoute", "openbao-api")]
+        assert route["spec"]["ingressClassName"] == "traefik"
 
-    return pulumi.Output.all(routes.api_ingress_route.id).apply(_assert_cert)
+    return pulumi.Output.all(
+        routes.spokes_ipallowlist_middleware.id,
+        routes.api_ingress_route.id,
+    ).apply(_assert_cert)
