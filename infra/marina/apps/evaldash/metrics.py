@@ -566,20 +566,27 @@ class ScoredRecords:
     ) -> list[PolicyRejection]:
         if request.cohort_version not in self.verified_cohorts:
             return []
-        return [
-            {
-                "run_id": record.run_id,
-                "model": record.model.name,
-                "benchmark": benchmark,
-                "reasons": list(violations),
-            }
-            for record in self._non_smoke
-            if models is None or record.model.name in models
-            if (violations := self.policy_rejection(record, request.cohort_version))
-            if (benchmark := _benchmark_column(record))
-            if request.panel is None or benchmark in request.panel
-            if matches_filters(record.model.name, self.metadata[record.run_id], request)
-        ]
+        rejections: list[PolicyRejection] = []
+        for record in self._non_smoke:
+            if models is not None and record.model.name not in models:
+                continue
+            violations = self.policy_rejection(record, request.cohort_version)
+            if not violations:
+                continue
+            benchmark = _benchmark_column(record)
+            if request.panel is not None and benchmark not in request.panel:
+                continue
+            if not matches_filters(record.model.name, self.metadata[record.run_id], request):
+                continue
+            rejections.append(
+                {
+                    "run_id": record.run_id,
+                    "model": record.model.name,
+                    "benchmark": benchmark,
+                    "reasons": list(violations),
+                }
+            )
+        return rejections
 
     def history(self, model: str, benchmark: str, request: SelectionRequest) -> list[dict]:
         """Return a scored column or raw eval's history across versions, oldest first."""

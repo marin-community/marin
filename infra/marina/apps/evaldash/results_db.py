@@ -22,7 +22,7 @@ from enum import StrEnum
 from itertools import batched
 
 import sqlalchemy
-from evalrecords.policy_release import PolicyRelease, ReleaseAdmission
+from evalrecords.policy_release import PolicyRelease, RecordOrigin, ReleaseAdmission
 from evalrecords.records import EvalRunRecord
 from evalrecords.repeat_aggregates import normalize_repeat_record
 from sqlalchemy import (
@@ -107,6 +107,8 @@ catalog_runs = Table(
     Column("image_digest", Text),
     Column("error", Text),
     Column("record", json_type, nullable=False),
+    Column("source_prefix", Text),
+    Column("record_sha256", Text),
 )
 
 catalog_metrics = Table(
@@ -140,6 +142,7 @@ record_sources = Table(
     Column("next_verify_at", DateTime(timezone=True), nullable=False),
     Column("missing_since", DateTime(timezone=True)),
     Column("error", Text),
+    Column("record_sha256", Text),
     CheckConstraint(
         "record IS NULL OR run_id IS NOT NULL",
         name="eval_record_sources_record_identity",
@@ -199,6 +202,7 @@ class SourceState:
     next_verify_at: datetime
     missing_since: datetime | None
     error: str | None
+    record_sha256: str | None = None
 
 
 class ObservationKind(StrEnum):
@@ -221,6 +225,7 @@ class RecordObservation:
     run_id: str | None = None
     record: EvalRunRecord | None = None
     error: str | None = None
+    record_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -431,14 +436,27 @@ def fetch_snapshot(engine: Engine) -> CatalogSnapshot:
             conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         state_stmt = sqlalchemy.select(catalog_state.c.generation, catalog_state.c.updated_at)
         generation, updated_at = conn.execute(state_stmt).one()
-        rows = conn.execute(sqlalchemy.select(catalog_runs.c.record).order_by(catalog_runs.c.created_at)).scalars().all()
+        rows = conn.execute(
+            sqlalchemy.select(
+                catalog_runs.c.record,
+                catalog_runs.c.source_prefix,
+                catalog_runs.c.record_sha256,
+            ).order_by(catalog_runs.c.created_at)
+        ).all()
         release_rows = conn.execute(sqlalchemy.select(policy_releases.c.version, policy_releases.c.manifest)).all()
     releases = {version: PolicyRelease.model_validate(manifest) for version, manifest in release_rows}
+    records: list[EvalRunRecord] = []
+    origins: dict[str, RecordOrigin] = {}
+    for row_record, source_prefix, record_sha256 in rows:
+        record = EvalRunRecord.model_validate(row_record)
+        records.append(record)
+        if source_prefix is not None:
+            origins[record.run_id] = RecordOrigin(records_prefix=source_prefix, record_sha256=record_sha256)
     return CatalogSnapshot(
-        records=[EvalRunRecord.model_validate(row) for row in rows],
+        records=records,
         generation=generation,
         updated_at=updated_at,
-        admission=ReleaseAdmission(releases=releases),
+        admission=ReleaseAdmission(releases=releases, origins=origins),
     )
 
 
@@ -452,6 +470,7 @@ def source_states(engine: Engine, prefix: str) -> dict[str, SourceState]:
         record_sources.c.next_verify_at,
         record_sources.c.missing_since,
         record_sources.c.error,
+        record_sources.c.record_sha256,
     ).where(record_sources.c.prefix == prefix)
     with engine.begin() as conn:
         rows = conn.execute(stmt).mappings().all()
@@ -464,21 +483,33 @@ def source_states(engine: Engine, prefix: str) -> dict[str, SourceState]:
             next_verify_at=row["next_verify_at"],
             missing_since=row["missing_since"],
             error=row["error"],
+            record_sha256=row["record_sha256"],
         )
         for row in rows
     }
 
 
 def store_releases(engine: Engine, releases: Mapping[str, PolicyRelease], *, probed_at: datetime | None = None) -> bool:
-    """Sync released policy manifests, returning True if stored releases changed and generation incremented."""
+    """Append or update released policy manifests, bumping generation only when stored rows change.
+
+    Scheduled sync never deletes stored releases, so an empty or misconfigured prefix listing
+    cannot clear published cohorts.
+    """
     desired = {version: release.model_dump(mode="json") for version, release in releases.items()}
     now = _utc(probed_at or datetime.now(UTC))
     with engine.begin() as conn:
         _lock_catalog(conn)
-        previous_success = conn.execute(
-            sqlalchemy.select(policy_releases_state.c.last_success_at).where(policy_releases_state.c.singleton.is_(True))
-        ).scalar_one_or_none()
-        if previous_success is not None and _utc(previous_success) >= now:
+        row = conn.execute(
+            sqlalchemy.select(
+                policy_releases_state.c.last_probe_at,
+                policy_releases_state.c.last_success_at,
+            ).where(policy_releases_state.c.singleton.is_(True))
+        ).one_or_none()
+        previous_probe = _utc(row.last_probe_at) if row is not None and row.last_probe_at is not None else None
+        previous_success = _utc(row.last_success_at) if row is not None and row.last_success_at is not None else None
+        if (previous_success is not None and previous_success >= now) or (
+            previous_probe is not None and previous_probe >= now
+        ):
             return False
         _upsert(
             conn,
@@ -487,18 +518,14 @@ def store_releases(engine: Engine, releases: Mapping[str, PolicyRelease], *, pro
             "singleton",
         )
         existing = dict(conn.execute(sqlalchemy.select(policy_releases.c.version, policy_releases.c.manifest)).all())
-        if existing == desired:
-            return False
-        removed = sorted(set(existing) - set(desired))
-        if removed:
-            conn.execute(policy_releases.delete().where(policy_releases.c.version.in_(removed)))
         changed = [
             {"version": version, "manifest": payload, "updated_at": now}
             for version, payload in sorted(desired.items())
             if existing.get(version) != payload
         ]
-        if changed:
-            _upsert(conn, policy_releases, changed, "version")
+        if not changed:
+            return False
+        _upsert(conn, policy_releases, changed, "version")
         conn.execute(
             catalog_state.update()
             .where(catalog_state.c.singleton.is_(True))
@@ -690,6 +717,8 @@ def _materialize_run_batch(conn: Connection, run_ids: set[str]) -> bool:
     stmt = (
         sqlalchemy.select(
             record_sources.c.run_id,
+            record_sources.c.prefix,
+            record_sources.c.record_sha256,
             record_sources.c.record,
             record_prefixes.c.priority,
             record_sources.c.path,
@@ -699,7 +728,7 @@ def _materialize_run_batch(conn: Connection, run_ids: set[str]) -> bool:
         .where(record_prefixes.c.active.is_(True))
         .order_by(record_prefixes.c.priority, record_sources.c.path)
     )
-    winners: dict[str, EvalRunRecord] = {}
+    winners: dict[str, tuple[EvalRunRecord, str, str | None]] = {}
     tracked: set[str] = set()
     for row in conn.execute(stmt).mappings():
         run_id = row["run_id"]
@@ -707,7 +736,11 @@ def _materialize_run_batch(conn: Connection, run_ids: set[str]) -> bool:
         if row["record"] is None:
             continue
         if run_id not in winners:
-            winners[run_id] = EvalRunRecord.model_validate(row["record"])
+            winners[run_id] = (
+                EvalRunRecord.model_validate(row["record"]),
+                row["prefix"],
+                row["record_sha256"],
+            )
 
     changed = set(winners) | (run_ids - tracked)
     if not changed:
@@ -715,8 +748,14 @@ def _materialize_run_batch(conn: Connection, run_ids: set[str]) -> bool:
     conn.execute(catalog_metrics.delete().where(catalog_metrics.c.run_id.in_(changed)))
     conn.execute(catalog_runs.delete().where(catalog_runs.c.run_id.in_(changed)))
     if winners:
-        conn.execute(catalog_runs.insert(), [run_row(record) for record in winners.values()])
-        metrics = [row for record in winners.values() for row in _metric_rows(record)]
+        conn.execute(
+            catalog_runs.insert(),
+            [
+                {**run_row(record), "source_prefix": source_prefix, "record_sha256": record_sha256}
+                for record, source_prefix, record_sha256 in winners.values()
+            ],
+        )
+        metrics = [row for record, _, _ in winners.values() for row in _metric_rows(record)]
         if metrics:
             conn.execute(catalog_metrics.insert(), metrics)
     conn.execute(
@@ -834,6 +873,7 @@ def reconcile_prefix(
                     "next_verify_at": observation.next_verify_at,
                     "missing_since": None,
                     "error": None,
+                    "record_sha256": observation.record_sha256,
                 }
                 for observation in valid
                 if observation.record is not None

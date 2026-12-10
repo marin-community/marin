@@ -48,7 +48,7 @@ from evalrecords.eval_stats import (
     MissingPolicy,
     SelectionRequest,
 )
-from evalrecords.policy_release import NO_RELEASES, RELEASES_PREFIX, ReleaseAdmission, load_releases
+from evalrecords.policy_release import NO_RELEASES, RELEASES_PREFIX, RecordOrigin, ReleaseAdmission, load_releases
 from evalrecords.records import (
     DEFAULT_SCAN_PREFIXES,
     EvalRunRecord,
@@ -773,7 +773,9 @@ class Ingestor:
         self._lock = asyncio.Lock()
         self._probes = {prefix: PrefixProbe(prefix=prefix) for prefix in prefixes}
         self._last_good: dict[str, list[EvalRunRecord]] = {prefix: [] for prefix in prefixes}
+        self._last_good_origins: dict[str, dict[str, RecordOrigin]] = {prefix: {} for prefix in prefixes}
         self._record_cache: dict[str, dict[str, EvalRunRecord]] = {prefix: {} for prefix in prefixes}
+        self._sha256_cache: dict[str, dict[str, str]] = {prefix: {} for prefix in prefixes}
         self.last_pass_time: str | None = None
         self.cycle_error: str | None = None
         self.releases_last_probe_time: str | None = None
@@ -788,16 +790,26 @@ class Ingestor:
             return ()
         async with self._lock:
             records: list[EvalRunRecord] = []
+            origins: dict[str, RecordOrigin] = {}
             failed_prefixes: list[str] = []
             for prefix in self._prefixes:
                 probe = self._probes[prefix]
                 probe.last_probe_time = _utcnow_iso()
                 try:
-                    scan = await asyncio.to_thread(scan_records, prefix, self._record_cache[prefix])
-                    found = [
-                        score_curated_record(record.model_copy(update={"step_status": step_status_for_record(path)}))
-                        for path, record in scan.records_by_path.items()
-                    ]
+                    scan = await asyncio.to_thread(
+                        scan_records, prefix, self._record_cache[prefix], self._sha256_cache[prefix]
+                    )
+                    found: list[EvalRunRecord] = []
+                    prefix_origins: dict[str, RecordOrigin] = {}
+                    for path, record in scan.records_by_path.items():
+                        scored = score_curated_record(
+                            record.model_copy(update={"step_status": step_status_for_record(path)})
+                        )
+                        found.append(scored)
+                        prefix_origins.setdefault(
+                            scored.run_id,
+                            RecordOrigin(records_prefix=prefix, record_sha256=scan.sha256_by_path.get(path)),
+                        )
                     failures = list(scan.failures)
                 except Exception as exc:
                     # One unreachable store (missing CW keys, transient outage) must not hide the
@@ -807,6 +819,8 @@ class Ingestor:
                     failed_prefixes.append(prefix)
                     logger.exception("ingest: listing %s failed; keeping last-good records this pass", prefix)
                     records.extend(self._last_good[prefix])
+                    for run_id, origin in self._last_good_origins[prefix].items():
+                        origins.setdefault(run_id, origin)
                     continue
                 probe.last_success_time = probe.last_probe_time
                 probe.record_count = len(found)
@@ -814,23 +828,27 @@ class Ingestor:
                 probe.error = None
                 logger.info("ingest: %d records (%d unparseable) from %s", len(found), len(failures), prefix)
                 self._last_good[prefix] = found
+                self._last_good_origins[prefix] = prefix_origins
                 self._record_cache[prefix] = scan.records_by_path
+                self._sha256_cache[prefix] = scan.sha256_by_path
                 records.extend(found)
+                for run_id, origin in prefix_origins.items():
+                    origins.setdefault(run_id, origin)
             if self._releases_prefix is None:
-                admission = self._store.admission()
+                admission = ReleaseAdmission(releases=self._store.admission().releases, origins=origins)
                 self.releases_error = None
             else:
                 self.releases_last_probe_time = _utcnow_iso()
                 try:
                     releases = await asyncio.to_thread(load_releases, self._releases_prefix)
-                    admission = ReleaseAdmission(releases=releases)
+                    admission = ReleaseAdmission(releases=releases, origins=origins)
                     self.releases_last_success_time = self.releases_last_probe_time
                     self.releases_error = None
                 except Exception as exc:
                     self.releases_error = f"{type(exc).__name__}: {exc}"
                     failed_prefixes.append("policy releases")
                     logger.exception("ingest: reading policy releases failed; keeping previous releases")
-                    admission = self._store.admission()
+                    admission = ReleaseAdmission(releases=self._store.admission().releases, origins=origins)
             await asyncio.to_thread(self._store.refresh, records, admission)
             self.last_pass_time = _utcnow_iso()
             return tuple(failed_prefixes)
@@ -1085,7 +1103,7 @@ def _status_payload(store: RecordStore, ingestor: IngestorLike) -> dict:
 
 
 def _run_headline(record: EvalRunRecord, admission: ReleaseAdmission) -> dict | None:
-    """Return an admitted run's primary grade (using pinned scores when released), or None if excluded."""
+    """Return an admitted run's primary grade, or None if excluded from its cohort."""
     view = admission.cohort_record(record, record.version)
     if view is None:
         return None
@@ -1205,15 +1223,12 @@ def _run_router(store: RecordStore, gateway: ClusterGatewayLike, config: Evaldas
             return JSONResponse({"error": "unknown run_id"}, status_code=404)
         parsed = EvalRunRecord.model_validate(record)
         admission = store.admission()
-        display = admission.cohort_record(parsed, parsed.version) or parsed
         return RunDetailResponse.model_validate(
             {
                 **record,
-                "metrics": display.metrics,
-                "canonical_metrics": display.canonical_metrics,
                 "headline": _run_headline(parsed, admission),
                 "policy_violations": list(admission.violations(parsed)),
-                "metric_rows": run_metric_rows(display),
+                "metric_rows": run_metric_rows(parsed),
             }
         )
 

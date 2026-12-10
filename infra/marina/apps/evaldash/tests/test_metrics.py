@@ -26,6 +26,7 @@ from evalrecords.policy_release import (
     PolicyEvalSpec,
     PolicyFormatSpec,
     PolicyRelease,
+    RecordOrigin,
     ReleaseAdmission,
     ReleasedRun,
     strip_agent_budgets,
@@ -1285,20 +1286,34 @@ def _eval_spec(record: EvalRunRecord) -> PolicyEvalSpec:
     )
 
 
-def _pin(record: EvalRunRecord, value: float, *, carried_from: str | None = None) -> ReleasedRun:
-    eval_name = record.evaluation.name
+def _pin(
+    record: EvalRunRecord,
+    *,
+    records_prefix: str = "s3://records",
+    record_sha256: str = "0" * 64,
+    carried_from: str | None = None,
+) -> ReleasedRun:
     return ReleasedRun(
         model=record.model.name,
-        evaluation=eval_name,
+        evaluation=record.evaluation.name,
         run_id=record.run_id,
-        records_prefix="s3://records",
+        records_prefix=records_prefix,
         inputs_digest="1" * 32,
         commit=record.provenance.git_sha,
-        record_sha256="0" * 64,
+        record_sha256=record_sha256,
         archive_version="1",
-        scores={eval_name: {"acc,none": value, "acc_stderr,none": 0.01, "sample_len": float(ITEMS)}},
         carried_from=carried_from,
     )
+
+
+def _origins(
+    *records: EvalRunRecord,
+    records_prefix: str = "s3://records",
+    record_sha256: str = "0" * 64,
+) -> dict[str, RecordOrigin]:
+    return {
+        record.run_id: RecordOrigin(records_prefix=records_prefix, record_sha256=record_sha256) for record in records
+    }
 
 
 def test_released_cohort_admits_pinned_runs_and_verifies_post_release_checkpoints_directly():
@@ -1318,17 +1333,18 @@ def test_released_cohort_admits_pinned_runs_and_verifies_post_release_checkpoint
         commit=RELEASE_COMMIT,
         baselines=("baseline",),
         evaluations={"mmlu": _eval_spec(checkpoint)},
-        runs=(_pin(pinned, 0.55),),
+        runs=(_pin(pinned),),
     )
+    records = [pinned, checkpoint, smoke, elsewhere, dirty, undecided, unpinned_baseline]
     store = MemoryRecordStore()
     store.refresh(
-        [pinned, checkpoint, smoke, elsewhere, dirty, undecided, unpinned_baseline],
-        ReleaseAdmission(releases={version: release}),
+        records,
+        ReleaseAdmission(releases={version: release}, origins=_origins(*records)),
     )
     panel = store.panel(panel_request(cohort=version), None, include_archived=True)
 
     assert {row["model"]: row["cells"]["mmlu [default]"]["value"] for row in panel["rows"]} == {
-        "baseline": 0.55,
+        "baseline": 0.5,
         "checkpoint": 0.6,
     }
     reasons = {item["run_id"]: item["reasons"] for item in panel["policy_rejections"]}
@@ -1345,7 +1361,7 @@ def test_released_cohort_admits_pinned_runs_and_verifies_post_release_checkpoint
     store.set_model_archived("checkpoint", True, "test")
     without_checkpoint = store.panel(panel_request(cohort=version), None, include_archived=False)
     assert {row["model"]: row["cells"]["mmlu [default]"]["value"] for row in without_checkpoint["rows"]} == {
-        "baseline": 0.55
+        "baseline": 0.5
     }
     assert store.comparison_models(panel_request(cohort=version))["models"] == ["baseline", "checkpoint"]
     compared = store.comparison(panel_request(cohort=version), ("baseline", "checkpoint"))
@@ -1353,20 +1369,31 @@ def test_released_cohort_admits_pinned_runs_and_verifies_post_release_checkpoint
     detail = store.model_detail("baseline", panel_request(cohort=version))
     assert detail is not None
     pinned_run = next(run for run in detail["runs"] if run["run_id"] == pinned.run_id)
-    assert pinned_run["headline"]["value"] == 0.55
+    assert pinned_run["headline"]["value"] == 0.5
     raw_history = store.history("baseline", "mmlu", panel_request(cohort=version))
-    assert [(point["run_id"], point["value"]) for point in raw_history] == [(pinned.run_id, 0.55)]
+    assert [(point["run_id"], point["value"]) for point in raw_history] == [(pinned.run_id, 0.5)]
 
-    # Launch member headlines and /runs/{run_id} also serve the pinned manifest score (0.55 vs raw 0.50).
+    # Launch member headlines and /runs/{run_id} serve the record's own metrics without overwriting them.
     config = evaldash_app.EvaldashConfig.from_env({"EVALDASH_STORE": "local", "RECORDS_PREFIXES": " "})
     api = evaldash_app.build_api(store, evaldash_app.NullClusterGateway(), config)
     with TestClient(api.app) as client:
         run_detail = client.get(f"/runs/{pinned.run_id}").json()
-    assert run_detail["headline"]["value"] == 0.55
+    assert run_detail["headline"]["value"] == 0.5
+    assert run_detail["metrics"] == pinned.metrics
     launches = store.launches_with_members(evaldash_app.CatalogFilters(), limit=20)
     member = next(m for launch in launches for m in launch["evals"] if m["run_id"] == pinned.run_id)
     assert member["headline"] is not None
-    assert member["headline"]["value"] == 0.55
+    assert member["headline"]["value"] == 0.5
+
+    # A pin only admits the record when both records_prefix and record_sha256 match.
+    for mismatched_origin in (
+        RecordOrigin(records_prefix="s3://other-prefix", record_sha256="0" * 64),
+        RecordOrigin(records_prefix="s3://records", record_sha256="f" * 64),
+    ):
+        mismatched = ReleaseAdmission(releases={version: release}, origins={pinned.run_id: mismatched_origin})
+        assert mismatched.pinned_runs(version) == {}
+        assert mismatched.violations(pinned)
+        assert mismatched.cohort_record(pinned, version) is None
 
 
 def test_patch_cohort_overlays_carried_runs_without_mutating_base_cohort():
@@ -1380,7 +1407,7 @@ def test_patch_cohort_overlays_carried_runs_without_mutating_base_cohort():
                 commit=RELEASE_COMMIT,
                 baselines=("baseline",),
                 evaluations={"mmlu": _eval_spec(carried)},
-                runs=(_pin(carried, 0.5),),
+                runs=(_pin(carried),),
             ),
             patch: PolicyRelease(
                 version=patch,
@@ -1388,9 +1415,10 @@ def test_patch_cohort_overlays_carried_runs_without_mutating_base_cohort():
                 base=base,
                 baselines=("baseline",),
                 evaluations={"mmlu": _eval_spec(carried), "gsm8k": _eval_spec(rerun)},
-                runs=(_pin(carried, 0.5, carried_from=base), _pin(rerun, 0.7)),
+                runs=(_pin(carried, carried_from=base), _pin(rerun)),
             ),
-        }
+        },
+        origins=_origins(carried, rerun),
     )
     store = MemoryRecordStore()
     store.refresh([carried, rerun], admission)
@@ -1411,31 +1439,36 @@ def test_patch_cohort_overlays_carried_runs_without_mutating_base_cohort():
                 base=base,
                 baselines=("baseline",),
                 evaluations={"mmlu": _eval_spec(carried)},
-                runs=(_pin(carried, 0.52, carried_from=base),),
+                runs=(_pin(carried, carried_from=base),),
             ),
-        }
+        },
+        origins=_origins(carried),
     )
     store.refresh([carried], carried_only_admission)
     detail = store.model_detail("baseline", panel_request(cohort=only_carried_patch))
     assert detail is not None
     assert {cohort["version"] for cohort in detail["cohorts"]} == {base, only_carried_patch}
     assert detail["runs"][0]["version"] == only_carried_patch
-    assert detail["runs"][0]["headline"]["value"] == 0.52
+    assert detail["runs"][0]["headline"]["value"] == 0.5
     carried_history = store.history("baseline", "mmlu", panel_request(cohort=only_carried_patch))
-    assert [(point["version"], point["value"]) for point in carried_history] == [(only_carried_patch, 0.52)]
+    assert [(point["version"], point["value"]) for point in carried_history] == [(only_carried_patch, 0.5)]
     catalog_page = store.catalog_models("", only_carried_patch, include_archived=True, offset=0, limit=24)
     assert [row["model"] for row in catalog_page.rows] == ["baseline"]
 
 
 def test_unreleased_policy_run_keeps_headlines_consistently_across_views():
-    unreleased = _curated_policy_run("candidate", "mmlu", "marin-2026-12-99", 0.65)
+    version = "marin-2026-12-99"
+    policy_run_id = f"policy-{version}-candidate-mmlu-{'1' * 32}-{'a' * 12}-a1"
+    unreleased = _curated_policy_run("candidate", "mmlu", version, 0.65).model_copy(
+        update={"run_id": policy_run_id, "results_path": f"s3://records/{policy_run_id}/results"}
+    )
     store = MemoryRecordStore()
     store.refresh([unreleased])
 
-    panel = store.panel(panel_request(cohort="marin-2026-12-99"), None, include_archived=True)
+    panel = store.panel(panel_request(cohort=version), None, include_archived=True)
     assert panel["rows"][0]["cells"]["mmlu [default]"]["value"] == 0.65
 
-    detail = store.model_detail("candidate", panel_request(cohort="marin-2026-12-99"))
+    detail = store.model_detail("candidate", panel_request(cohort=version))
     assert detail is not None
     assert detail["runs"][0]["headline"]["value"] == 0.65
 
@@ -1449,3 +1482,4 @@ def test_unreleased_policy_run_keeps_headlines_consistently_across_views():
     with TestClient(api.app) as client:
         run_detail = client.get(f"/runs/{unreleased.run_id}").json()
     assert run_detail["headline"]["value"] == 0.65
+    assert run_detail["policy_violations"] == []
