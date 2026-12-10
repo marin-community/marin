@@ -11,7 +11,7 @@ from uuid import uuid4
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from marin.datakit.decon import BestEffortEvalSuite, RequiredEvalManifest, RequiredEvalSuite
+from marin.datakit.eval_manifests import BestEffortEvalSuite, RequiredEvalManifest, RequiredEvalSuite
 
 from experiments.datakit.decontam.required_binding import RequiredDatakitEvals
 from experiments.post_training.atlas_v2.db import LocalAtlasDb

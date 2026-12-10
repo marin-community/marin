@@ -1,25 +1,24 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Stage 8: decontaminate (bloom-filter paragraph-overlap decontamination via marin.datakit.decon)."""
+"""Stage 8: decontaminate (bloom-filter paragraph-overlap decontamination over sealed eval manifests)."""
 
-from collections.abc import Mapping
+import hashlib
+import json
+import os
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
+import dupekit
 import pyarrow.parquet as pq
-from marin.datakit import decon as datakit_decon
-from marin.datakit.decon import (
-    DEFAULT_PARAGRAPH_DELIMITER,
-    NGramConfig,
-)
+from marin.datakit.eval_manifests import validate_best_effort_manifest, validate_required_manifest
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.datakit.decontam.prepare_eval_corpus import DECON_EXCLUDED_EVAL_TASKS
 from experiments.datakit.decontam.required_binding import (
-    BLOOM_ESTIMATED_DOC_COUNT,
     RequiredDatakitEvals,
     required_eval_binding,
 )
@@ -38,34 +37,80 @@ from experiments.post_training.atlas_v2.storage import ObjectStore
 
 DECONTAM_LEASE_TTL = 1200
 DEFAULT_BLOOM_FPR = 1e-9
+DEFAULT_PARAGRAPH_DELIMITER = "\n\n"
+BLOOM_ESTIMATED_DOC_COUNT = 500_000
+MIN_SHORT_EXACT_TOKENS = 3
 CANONICAL_NGRAM_LENGTH = 13
 CANONICAL_OVERLAP_THRESHOLD = 0.5
 CANONICAL_STRIDE = 0
 CANONICAL_MIN_MATCHED_FEATURES = 2
 _ARTIFACT_LOAD_WORKERS = 16
-_BLOOM_INDEX_CACHE: dict[str, tuple[datakit_decon.dupekit.Bloom, dict[str, datakit_decon.dupekit.Bloom]]] = {}
+_BLOOM_INDEX_CACHE: dict[str, tuple[dupekit.Bloom, dict[str, dupekit.Bloom]]] = {}
+_blake2b = hashlib.blake2b
+
+
+@dataclass(frozen=True, kw_only=True)
+class NGramConfig:
+    """Word-ngram matching parameters for lexical bloom decontamination."""
+
+    ngram_length: int = CANONICAL_NGRAM_LENGTH
+    stride: int = CANONICAL_STRIDE
+    overlap_threshold: float = CANONICAL_OVERLAP_THRESHOLD
+    min_matched_features: int = CANONICAL_MIN_MATCHED_FEATURES
+    paragraph_delimiter: str = DEFAULT_PARAGRAPH_DELIMITER
+
+    def __post_init__(self) -> None:
+        if self.min_matched_features < 1:
+            raise ValueError("min_matched_features must be at least 1")
 
 
 def _normalize_for_decon(text: str) -> str:
     return text.strip().lower()
 
 
+def _bloom_hash(value: str) -> int:
+    return int.from_bytes(_blake2b(value.encode(), digest_size=8).digest(), "big")
+
+
+def _has_alpha(token: str) -> bool:
+    return any(map(str.isalpha, token))
+
+
+def _iter_paragraphs(text: str, delimiter: str) -> Iterator[str]:
+    if not delimiter:
+        raise ValueError("empty paragraph delimiter")
+    for part in text.split(delimiter):
+        stripped = part.strip()
+        if stripped:
+            yield stripped
+
+
+def _short_exact_feature_from_tokens(tokens: list[str], n: int) -> str | None:
+    if MIN_SHORT_EXACT_TOKENS <= len(tokens) < n and any(_has_alpha(token) for token in tokens):
+        return " ".join(tokens)
+    return None
+
+
+def _extract_token_ngrams(tokens: list[str], n: int, stride: int) -> Iterator[str]:
+    token_has_alpha = bytearray(_has_alpha(token) for token in tokens)
+    for i in range(0, len(tokens) - n + 1, stride + 1):
+        if any(token_has_alpha[i : i + n]):
+            yield " ".join(tokens[i : i + n])
+
+
 def _paragraph_feature_hashes(paragraph: str, ngram: NGramConfig) -> list[int]:
-    """Extract canonical marin.datakit.decon bloom feature hashes for one normalized paragraph."""
+    """Extract bloom feature hashes for one normalized paragraph."""
     tokens = paragraph.split()
-    short_exact = datakit_decon._short_exact_feature_from_tokens(tokens, ngram.ngram_length)
+    short_exact = _short_exact_feature_from_tokens(tokens, ngram.ngram_length)
     if short_exact is not None:
-        return [datakit_decon._bloom_hash(short_exact)]
-    return [
-        datakit_decon._bloom_hash(feature)
-        for feature in datakit_decon._extract_token_ngrams(tokens, ngram.ngram_length, ngram.stride)
-    ]
+        return [_bloom_hash(short_exact)]
+    return [_bloom_hash(feature) for feature in _extract_token_ngrams(tokens, ngram.ngram_length, ngram.stride)]
 
 
 def _extract_bloom_features(text: str, ngram: NGramConfig) -> list[int]:
-    """Extract canonical marin.datakit.decon bloom feature hashes over paragraphs."""
+    """Extract bloom feature hashes over paragraphs."""
     hashes: list[int] = []
-    for paragraph in datakit_decon._iter_paragraphs(_normalize_for_decon(text), ngram.paragraph_delimiter):
+    for paragraph in _iter_paragraphs(_normalize_for_decon(text), ngram.paragraph_delimiter):
         hashes.extend(_paragraph_feature_hashes(paragraph, ngram))
     return hashes
 
@@ -86,14 +131,14 @@ def _read_artifact_feature_hashes(
 
 
 def _add_benchmark_bloom(
-    blooms: dict[str, datakit_decon.dupekit.Bloom],
-    combined: datakit_decon.dupekit.Bloom,
+    blooms: dict[str, dupekit.Bloom],
+    combined: dupekit.Bloom,
     bench_name: str,
     feature_hashes: list[int],
 ) -> None:
     if not feature_hashes:
         return
-    bf = datakit_decon.dupekit.Bloom(max(len(feature_hashes), 16), DEFAULT_BLOOM_FPR)
+    bf = dupekit.Bloom(max(len(feature_hashes), 16), DEFAULT_BLOOM_FPR)
     for h in feature_hashes:
         bf.add(h)
         combined.add(h)
@@ -163,17 +208,17 @@ class BenchmarkCorpusPin:
             min_matched_features=self.min_matched_features,
         )
 
-    def build_bloom_index(self) -> tuple[datakit_decon.dupekit.Bloom, dict[str, datakit_decon.dupekit.Bloom]]:
+    def build_bloom_index(self) -> tuple[dupekit.Bloom, dict[str, dupekit.Bloom]]:
         """Build a combined pre-filter bloom and one per-benchmark dupekit.Bloom."""
         self.validate_non_empty()
         cache_key = self.sha256
         if self.artifact_paths and cache_key in _BLOOM_INDEX_CACHE:
             return _BLOOM_INDEX_CACHE[cache_key]
         ngram = self.ngram_config()
-        blooms: dict[str, datakit_decon.dupekit.Bloom] = {}
+        blooms: dict[str, dupekit.Bloom] = {}
 
         if self.artifact_paths:
-            combined = datakit_decon.dupekit.Bloom(BLOOM_ESTIMATED_DOC_COUNT, DEFAULT_BLOOM_FPR)
+            combined = dupekit.Bloom(BLOOM_ESTIMATED_DOC_COUNT, DEFAULT_BLOOM_FPR)
             for bench_name, texts in sorted(self.benchmarks.items()):
                 feature_hashes = [h for sample_text in texts for h in _extract_bloom_features(sample_text, ngram)]
                 _add_benchmark_bloom(blooms, combined, bench_name, feature_hashes)
@@ -195,7 +240,7 @@ class BenchmarkCorpusPin:
                     continue
                 hashes_by_bench[bench_name] = feature_hashes
                 total_hashes += len(feature_hashes)
-            combined = datakit_decon.dupekit.Bloom(max(total_hashes, 16), DEFAULT_BLOOM_FPR)
+            combined = dupekit.Bloom(max(total_hashes, 16), DEFAULT_BLOOM_FPR)
             for bench_name, feature_hashes in hashes_by_bench.items():
                 _add_benchmark_bloom(blooms, combined, bench_name, feature_hashes)
 
@@ -223,13 +268,15 @@ SYNTHETIC_LOCAL_SMOKE_CORPUS = BenchmarkCorpusPin(
 )
 
 
-def _canonical_ngram_config() -> NGramConfig:
-    return NGramConfig(
-        ngram_length=CANONICAL_NGRAM_LENGTH,
-        overlap_threshold=CANONICAL_OVERLAP_THRESHOLD,
-        stride=CANONICAL_STRIDE,
-        min_matched_features=CANONICAL_MIN_MATCHED_FEATURES,
-    )
+def _read_eval_manifest(manifest_path: str) -> Mapping[str, Any]:
+    storage = StoragePath(manifest_path)
+    if not storage.exists():
+        raise ValueError(f"eval manifest does not exist: {manifest_path}")
+    with storage.open("r") as stream:
+        manifest = json.load(stream)
+    if not isinstance(manifest, Mapping):
+        raise ValueError(f"eval manifest must be a JSON object: {manifest_path}")
+    return manifest
 
 
 def _load_required_manifest_entries(
@@ -238,30 +285,29 @@ def _load_required_manifest_entries(
     expected_corpus_version: str,
     expected_names: tuple[str, ...],
     text_field: str,
-    ngram: NGramConfig,
     expected_source_catalog_sha256: str | None = None,
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
-    manifest = datakit_decon._read_eval_manifest(manifest_path)
-    artifact_paths = datakit_decon._validate_required_eval_manifest(
+    manifest = _read_eval_manifest(manifest_path)
+    validate_required_manifest(
         manifest_path,
-        manifest,
         expected_corpus_version,
         expected_names,
         text_field=text_field,
-        ngram=ngram,
         expected_source_catalog_sha256=expected_source_catalog_sha256,
+        manifest=manifest,
     )
-    assert isinstance(manifest, Mapping)
+    manifest_parent = os.path.dirname(manifest_path)
     benchmarks = manifest["benchmarks"]
     mapping: dict[str, str] = {}
     digest_entries: list[dict[str, Any]] = []
-    for entry, artifact_path in zip(benchmarks, artifact_paths, strict=True):
+    for entry in benchmarks:
         bench_name = str(entry["name"])
-        mapping[bench_name] = artifact_path
+        artifact_rel = str(entry["artifact"])
+        mapping[bench_name] = prefix_join(manifest_parent, artifact_rel)
         digest_entries.append(
             {
                 "name": bench_name,
-                "artifact": str(entry["artifact"]),
+                "artifact": artifact_rel,
                 "expected_records": int(entry["expected_records"]),
                 "sha256": entry.get("sha256"),
                 "corpus_version": expected_corpus_version,
@@ -278,7 +324,6 @@ def load_canonical_eval_corpus(
 ) -> BenchmarkCorpusPin:
     """Load and validate the canonical Datakit eval decontamination corpus from sealed manifests."""
     effective_binding = binding if binding is not None else required_eval_binding()
-    ngram = _canonical_ngram_config()
 
     artifact_paths: dict[str, str] = {}
     manifest_refs: list[str] = []
@@ -289,7 +334,6 @@ def load_canonical_eval_corpus(
         expected_corpus_version=effective_binding.atlas.version,
         expected_names=effective_binding.atlas.names,
         text_field=text_field,
-        ngram=ngram,
         expected_source_catalog_sha256=effective_binding.atlas.source_catalog_sha256,
     )
     artifact_paths.update(atlas_paths)
@@ -302,30 +346,29 @@ def load_canonical_eval_corpus(
             expected_corpus_version=effective_binding.version,
             expected_names=suite.names,
             text_field=text_field,
-            ngram=ngram,
         )
         artifact_paths.update(suite_paths)
         manifest_refs.append(suite.manifest_path)
         digest_entries.extend(suite_digest)
 
     if include_lmh:
-        lmh_manifest = datakit_decon._read_eval_manifest(effective_binding.lmh.manifest_path)
-        lmh_paths = datakit_decon._validate_best_effort_eval_manifest(
+        lmh_manifest = _read_eval_manifest(effective_binding.lmh.manifest_path)
+        validate_best_effort_manifest(
             effective_binding.lmh.manifest_path,
-            lmh_manifest,
             effective_binding.lmh.corpus_version,
             effective_binding.lmh.required_tasks,
+            manifest=lmh_manifest,
         )
-        assert isinstance(lmh_manifest, Mapping)
+        lmh_parent = os.path.dirname(effective_binding.lmh.manifest_path)
         manifest_refs.append(effective_binding.lmh.manifest_path)
-        for entry, artifact_path in zip(lmh_manifest["artifacts"], lmh_paths, strict=True):
+        for entry in lmh_manifest["artifacts"]:
             task_name = str(entry["task"])
             artifact_rel = str(entry["artifact"])
             top_dir = artifact_rel.split("/", 1)[0]
             if task_name in DECON_EXCLUDED_EVAL_TASKS or top_dir in DECON_EXCLUDED_EVAL_TASKS:
                 continue
             bench_name = f"lmh:{task_name}"
-            artifact_paths[bench_name] = artifact_path
+            artifact_paths[bench_name] = prefix_join(lmh_parent, artifact_rel)
             digest_entries.append(
                 {
                     "name": bench_name,
@@ -394,7 +437,7 @@ def scan_lexical_contamination(tasks: list[TaskSpec], corpus: BenchmarkCorpusPin
     matches_sample: list[dict[str, str]] = []
 
     for task in tasks:
-        paragraphs = list(datakit_decon._iter_paragraphs(_normalize_for_decon(task.prompt), DEFAULT_PARAGRAPH_DELIMITER))
+        paragraphs = list(_iter_paragraphs(_normalize_for_decon(task.prompt), DEFAULT_PARAGRAPH_DELIMITER))
         paragraph_hashes = [
             hashes for paragraph in paragraphs if (hashes := _paragraph_feature_hashes(paragraph, ngram))
         ]
