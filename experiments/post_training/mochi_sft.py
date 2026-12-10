@@ -81,6 +81,28 @@ def _short_preset(racks: int) -> SFTPreset[MochiSFT]:
 MIXTURE_262K_176NODE = _preset(MOCHI_SFT)
 MIXTURE_262K_16NODE = _short_preset(1)
 MIXTURE_262K_48NODE = _short_preset(3)
+# The production recipe on four racks with 13% replay and a 10x MuonH rate on the routed expert banks, on the
+# 10.05 stores with the #12738 data fixes. Whole mixture blocks put the replay at 13.47% over 15,000 updates.
+MIXTURE_1208_262K_64NODE = replace(
+    _preset(
+        replace(
+            MOCHI_SFT,
+            run_id="mochi-sft-1208-4-rack",
+            dp_racks=4,
+            replay_fraction=0.13,
+            expert_bank_lr_multiplier=10.0,
+            stores_manifest=launch_hero_sft.SFT_STORES_MANIFEST_2026_12_08,
+            version="2026.12.09",
+        )
+    ),
+    name="mixture-1208-262k-64node",
+)
+# The first tenth of that epoch, with its own 1,500-update horizon and decay over the last 150 updates.
+MIXTURE_1208_1500_262K_64NODE = replace(
+    MIXTURE_1208_262K_64NODE,
+    recipe=replace(MIXTURE_1208_262K_64NODE.recipe, run_id="mochi-sft-1208-4-rack-1500", updates=1500),
+    name="mixture-1208-1500-262k-64node",
+)
 
 
 def _updates_for(recipe: MochiSFT, sequences: int) -> int:
@@ -105,7 +127,14 @@ V10_1_262K_176NODE = replace(
     ),
     name="v10-1-262k-176node",
 )
-MOCHI_SFT_PRESETS = (MIXTURE_262K_176NODE, MIXTURE_262K_16NODE, MIXTURE_262K_48NODE, V10_1_262K_176NODE)
+MOCHI_SFT_PRESETS = (
+    MIXTURE_262K_176NODE,
+    MIXTURE_262K_16NODE,
+    MIXTURE_262K_48NODE,
+    MIXTURE_1208_262K_64NODE,
+    MIXTURE_1208_1500_262K_64NODE,
+    V10_1_262K_176NODE,
+)
 _BY_NAME = {preset.name: preset for preset in MOCHI_SFT_PRESETS}
 
 

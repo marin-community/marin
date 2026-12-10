@@ -4,6 +4,7 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
+import pytest
 from levanter.models.snowball import SnowballConfig
 from levanter.utils.mesh import MeshConfig
 from marin.execution.lazy import StepContext
@@ -11,7 +12,12 @@ from marin.execution.lazy import StepContext
 from experiments.grug.moe_hero_ep import launch_hero_sft
 from experiments.post_training.curriculum_sft import math_trial, trial
 from experiments.post_training.iceball_micro import build_workflow
-from experiments.post_training.mochi_sft import MIXTURE_262K_176NODE, V10_1_262K_176NODE
+from experiments.post_training.mochi_sft import (
+    MIXTURE_262K_176NODE,
+    MIXTURE_1208_262K_64NODE,
+    MIXTURE_1208_1500_262K_64NODE,
+    V10_1_262K_176NODE,
+)
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE, OPENTHOUGHTS_32K_4NODE, OPENTHOUGHTS_SPEC
 from experiments.sft.configs import delphi_1e22
 from experiments.sft.launcher import resources_from_accelerator, sft_step
@@ -102,3 +108,41 @@ def test_mochi_v10_1_rl_reuses_the_shared_full_run(monkeypatch):
     bounded = recipe.train_artifact(V10_1_262K_176NODE.resources, steps=3)
     config = bounded.build_config(StepContext.for_fingerprint(bounded.runtime_args.keys(), bounded.deps))
     assert (config.trainer.trainer.num_train_steps, config.stop_step) == (393491 + 524, 393491 + 3)
+
+
+def test_mochi_four_rack_preset_trains_one_epoch_of_the_1208_stores(monkeypatch):
+    _stub_mochi_initializer(monkeypatch)
+    preset = MIXTURE_1208_262K_64NODE
+    assert preset.recipe.stores_manifest == launch_hero_sft.SFT_STORES_MANIFEST_2026_12_08
+    assert len(launch_hero_sft.load_sft_stores(preset.recipe.stores_manifest)) == 199
+
+    full = preset.recipe.train_artifact(preset.resources)
+    config = full.build_config(StepContext.for_fingerprint(full.runtime_args.keys(), full.deps))
+    assert (config.trainer.trainer.train_batch_size, config.optimizer.decay) == (64, 1500)
+    assert config.optimizer.expert_bank_lr_multiplier == 10.0
+    assert config.stop_step == config.trainer.trainer.num_train_steps == 393491 + 15000
+    assert "full-ab-2026.12.08" in config.trainer.trainer.tracker.tags
+    assert (full.name, full.version, full.fingerprint()) == ("grug/mochi-sft-1208-4-rack", "2026.12.09", "30fc0431")
+
+    bounded = preset.recipe.train_artifact(preset.resources, steps=1500)
+    config = bounded.build_config(StepContext.for_fingerprint(bounded.runtime_args.keys(), bounded.deps))
+    assert (config.trainer.trainer.num_train_steps, config.stop_step) == (393491 + 15000, 393491 + 1500)
+
+
+def test_mochi_four_rack_1500_preset_decays_over_its_own_horizon(monkeypatch):
+    _stub_mochi_initializer(monkeypatch)
+    preset = MIXTURE_1208_1500_262K_64NODE
+    step = preset.recipe.train_artifact(preset.resources)
+    config = step.build_config(StepContext.for_fingerprint(step.runtime_args.keys(), step.deps))
+    assert (config.trainer.trainer.train_batch_size, config.optimizer.decay) == (64, 150)
+    assert config.optimizer.expert_bank_lr_multiplier == 10.0
+    assert config.stop_step == config.trainer.trainer.num_train_steps == 393491 + 1500
+    assert "full-ab-2026.12.08" in config.trainer.trainer.tracker.tags
+    assert (step.name, step.version, step.fingerprint()) == ("grug/mochi-sft-1208-4-rack-1500", "2026.12.09", "8d31dcc4")
+
+
+def test_store_plan_updates_must_fit_the_epoch(monkeypatch):
+    _stub_mochi_initializer(monkeypatch)
+    preset = MIXTURE_1208_1500_262K_64NODE
+    with pytest.raises(ValueError, match="within the 15000-update epoch"):
+        replace(preset.recipe, updates=15001).train_artifact(preset.resources)
