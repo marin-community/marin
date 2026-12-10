@@ -3,6 +3,7 @@
 
 """Tests for writers module."""
 
+import os
 import tempfile
 import threading
 import uuid
@@ -18,6 +19,7 @@ from pyarrow import fs as pa_fs
 from zephyr.readers import load_jsonl
 from zephyr.writers import (
     ThreadedBatchWriter,
+    _native_s3_filesystem,
     _pyarrow_filesystem,
     _s3_filesystem_kwargs,
     infer_arrow_schema,
@@ -416,3 +418,24 @@ def test_threaded_batch_writer_discards_partial_output_when_producer_fails(tmp_p
             raise RuntimeError("producer failed")
 
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("shared", "config", "expected"),
+    [
+        ("/run/rigging/secrets/.aws-credentials", None, "/run/rigging/secrets/.aws-credentials"),
+        ("/run/rigging/secrets/.aws-credentials", "/etc/aws/config", "/etc/aws/config"),
+        (None, None, None),
+    ],
+    ids=["iris-pod-profile", "explicit-config-wins", "no-profile"],
+)
+def test_native_s3_sees_the_iris_credential_profile(monkeypatch, shared, config, expected):
+    # The AWS C++ SDK reads credential_process only from AWS_CONFIG_FILE; an Iris pod sets only the shared file.
+    for name, value in (("AWS_SHARED_CREDENTIALS_FILE", shared), ("AWS_CONFIG_FILE", config)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    _native_s3_filesystem.cache_clear()
+    _native_s3_filesystem((("region", "auto"),))
+    assert os.environ.get("AWS_CONFIG_FILE") == expected

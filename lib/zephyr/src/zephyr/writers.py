@@ -310,6 +310,19 @@ def _s3_filesystem_kwargs() -> dict[str, str | bool | int]:
     return kwargs
 
 
+def _expose_shared_credentials_to_aws_sdk() -> None:
+    """Point ``AWS_CONFIG_FILE`` at the shared-credentials file when only the latter is set.
+
+    Iris delivers CoreWeave keys as a ``credential_process`` profile named by
+    ``AWS_SHARED_CREDENTIALS_FILE``. The AWS C++ SDK under pyarrow reads
+    ``credential_process`` only from the config file, so without this its requests
+    carry no credentials and CoreWeave answers 403. ``s3fs`` reads either file.
+    """
+    shared = os.environ.get("AWS_SHARED_CREDENTIALS_FILE")
+    if shared and not os.environ.get("AWS_CONFIG_FILE"):
+        os.environ["AWS_CONFIG_FILE"] = shared
+
+
 @functools.cache
 def _native_s3_filesystem(kwargs: tuple[tuple[str, str | bool | int], ...]) -> pa_fs.S3FileSystem:
     """One S3 filesystem per configuration, held for the life of the process.
@@ -319,6 +332,7 @@ def _native_s3_filesystem(kwargs: tuple[tuple[str, str | bool | int], ...]) -> p
     strategy is explicit because pyarrow otherwise uses the AWS C++ SDK
     default.
     """
+    _expose_shared_credentials_to_aws_sdk()
     return pa_fs.S3FileSystem(
         retry_strategy=pa_fs.AwsStandardS3RetryStrategy(max_attempts=S3_RETRY_MAX_ATTEMPTS),
         **dict(kwargs),
