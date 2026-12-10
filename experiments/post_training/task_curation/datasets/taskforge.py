@@ -11,7 +11,7 @@ solution, in its ``oracle`` resources, is its golden control; without one, its i
 reference answer is. The converter rejects a task whose solution files cannot produce a submission
 its grader reads, and a task with no golden control: the releases do not carry the controls that
 Taskforge authored, and an empty submission alone never shows that the grader gives credit. It
-rejects a task graded by an LLM judge: curation has no judge service to run its controls against.
+rejects a task graded by an LLM judge, which these releases are meant to leave out.
 A control machine gets 2 GB unless the task declares its memory: grading on a ShellSim machine
 starts a simulated CPython that peaks above the 512 MB default.
 """
