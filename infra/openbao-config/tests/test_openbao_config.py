@@ -12,8 +12,11 @@ import pulumi_vault as vault
 import pytest
 import yaml
 from openbao_config import (  # pyrefly: ignore[missing-import]
+    K8S_AUTH_BACKEND,
     OPENBAO_PUBLIC_URL,
     POLICIES_DIR,
+    WORKLOAD_TOKEN_MAX_TTL,
+    WORKLOAD_TOKEN_TTL,
     OpenBaoConfigStack,
     OpenBaoConfigStackArgs,
     build_primary_k8s_roles,
@@ -172,3 +175,121 @@ def test_primary_cluster_threads_into_spoke_roles_and_spokes_parser_validates_bo
         parse_spokes_config(
             [{"name": "cw-rno2a", "oidcIssuer": "https://oidc.example.com/id/1", "enableFinelog": "false"}]
         )
+
+
+def test_loom_policies_enforce_explicit_leaf_paths_and_isolation() -> None:
+    expected_loom_policies: dict[str, dict[str, set[str]]] = {
+        "loom-control-plane.hcl": {
+            "secret/data/loom/control-plane/env": {"read"},
+            "secret/data/loom/control-plane/marina-cf-access": {"read"},
+            "secret/data/shared/internal-ca": {"read"},
+        },
+        "loom-profile-belay.hcl": {
+            "secret/data/loom/profiles/belay/env": {"read"},
+        },
+        "loom-profile-claude.hcl": {
+            "secret/data/loom/profiles/claude/env": {"read"},
+        },
+        "loom-profile-ops-report.hcl": {
+            "secret/data/loom/profiles/ops-report/env": {"read"},
+        },
+        "loom-profile-pm.hcl": {
+            "secret/data/loom/profiles/pm/env": {"read"},
+        },
+    }
+
+    parsed_by_policy = {policy_file.name: _parse_hcl_policy(policy_file) for policy_file in POLICIES_DIR.glob("*.hcl")}
+
+    for filename, expected_rules in expected_loom_policies.items():
+        assert filename in parsed_by_policy, f"missing expected Loom policy {filename}"
+        rules = parsed_by_policy[filename]
+        assert rules == expected_rules, f"{filename} rules drifted: {rules!r} != {expected_rules!r}"
+        assert not any("*" in path or "+" in path for path in rules), f"{filename} must not use wildcards"
+
+    # Control-plane policy must never read any per-profile secret path.
+    cp_paths = set(parsed_by_policy["loom-control-plane.hcl"])
+    assert not any(path.startswith("secret/data/loom/profiles/") for path in cp_paths)
+
+    # Profile policies must never read control-plane secrets, shared CA, or another profile's secrets.
+    profile_bundles = ("belay", "claude", "ops-report", "pm")
+    for bundle in profile_bundles:
+        filename = f"loom-profile-{bundle}.hcl"
+        rules = parsed_by_policy[filename]
+        assert "secret/data/loom/control-plane/env" not in rules
+        assert "secret/data/loom/control-plane/marina-cf-access" not in rules
+        assert "secret/data/shared/internal-ca" not in rules
+        for other in profile_bundles:
+            if other != bundle:
+                assert f"secret/data/loom/profiles/{other}/env" not in rules
+
+    # No non-admin policy outside Loom's own policies may read any `secret/data/loom/` path,
+    # and every Loom secret leaf has exactly one non-admin reader.
+    non_admin_policies = {name: rules for name, rules in parsed_by_policy.items() if name != "operator-admin.hcl"}
+    for name, rules in non_admin_policies.items():
+        if name not in expected_loom_policies:
+            assert not any(path.startswith("secret/data/loom/") for path in rules), f"{name} leaked secret/data/loom/*"
+
+    for control_plane_leaf in (
+        "secret/data/loom/control-plane/env",
+        "secret/data/loom/control-plane/marina-cf-access",
+    ):
+        readers = [name for name, rules in non_admin_policies.items() if control_plane_leaf in rules]
+        assert readers == ["loom-control-plane.hcl"]
+
+    for bundle in profile_bundles:
+        leaf = f"secret/data/loom/profiles/{bundle}/env"
+        readers = [name for name, rules in non_admin_policies.items() if leaf in rules]
+        assert readers == [f"loom-profile-{bundle}.hcl"]
+
+
+@pulumi.runtime.test
+def test_openbao_config_stack_registers_loom_policies_and_k8s_roles_matching_loom_cw() -> pulumi.Output[None]:
+    loom_cw_cfg = yaml.safe_load(
+        (OPENBAO_CONFIG_DIR.parent / "loom-cw" / "Pulumi.cw-us-east-02a.yaml").read_text(encoding="utf-8")
+    )["config"]
+    loom_namespace = loom_cw_cfg["marin-loom-cw:namespace"]
+    loom_auth_mount = loom_cw_cfg["marin-loom-cw:vaultAuthMount"]
+    profile_bundles = loom_cw_cfg["marin-loom-cw:profileSecretBundles"]
+    expected_loom_roles = ["loom-control-plane", *(f"loom-profile-{bundle}" for bundle in profile_bundles)]
+
+    mocks = _RecordingMocks()
+    pulumi.runtime.set_mocks(mocks, preview=False)
+
+    provider = vault.Provider("openbao-test", address=OPENBAO_PUBLIC_URL, skip_child_token=True)
+    stack = OpenBaoConfigStack("openbao-config", _load_checked_in_args(), vault_provider=provider)
+
+    def _assert_loom_bindings(_ids: list[str]) -> None:
+        policies = {
+            r.inputs["name"]: r.inputs["policy"] for r in mocks.resources if r.typ == "vault:index/policy:Policy"
+        }
+        k8s_roles = {
+            r.inputs["roleName"]: r.inputs
+            for r in mocks.resources
+            if r.typ == "vault:kubernetes/authBackendRole:AuthBackendRole"
+        }
+
+        assert loom_auth_mount == K8S_AUTH_BACKEND
+        for role_name in expected_loom_roles:
+            assert role_name in policies, f"missing OpenBao policy resource for {role_name}"
+            assert policies[role_name] == (POLICIES_DIR / f"{role_name}.hcl").read_text(encoding="utf-8")
+            assert "*" not in policies[role_name], f"OpenBao policy {role_name} must not contain wildcards"
+
+            assert role_name in k8s_roles, f"missing OpenBao K8s auth role resource for {role_name}"
+            role = k8s_roles[role_name]
+            assert role["backend"] == K8S_AUTH_BACKEND
+            assert role["boundServiceAccountNamespaces"] == [loom_namespace]
+            assert role["boundServiceAccountNames"] == [role_name]
+            assert role["tokenPolicies"] == [role_name]
+            assert role["tokenTtl"] == WORKLOAD_TOKEN_TTL
+            assert role["tokenMaxTtl"] == WORKLOAD_TOKEN_MAX_TTL
+
+        # The Loom pod's own runtime SA (`loom-server`, automountServiceAccountToken=false) must never
+        # have an OpenBao Kubernetes auth role; only VSO's dedicated per-scope SAs authenticate.
+        assert "loom-server" not in k8s_roles
+        for role_name, role in k8s_roles.items():
+            assert "loom-server" not in role["boundServiceAccountNames"], f"{role_name} must not bind loom-server"
+
+    return pulumi.Output.all(
+        *(stack.policies[name].id for name in expected_loom_roles),
+        *(stack.primary_k8s_roles[name].id for name in expected_loom_roles),
+    ).apply(_assert_loom_bindings)
