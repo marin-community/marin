@@ -9,9 +9,9 @@ extraction and reward rules.
 """
 
 
-from staging import staged_answer, staged_contract
 from verifyit.grade import Status, grade
 from verifyit.spec import LitmusSpec
+from verifyit.test_support import staged_answer, staged_contract
 
 
 def test_litmus_scores_the_last_formatted_answer(staged):

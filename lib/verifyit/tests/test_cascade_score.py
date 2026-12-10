@@ -13,9 +13,9 @@ import importlib.util
 import json
 
 import pytest
-from staging import staged_answer, staged_contract
 from verifyit.grade import Status, grade
 from verifyit.spec import CascadeSpec
+from verifyit.test_support import staged_answer, staged_contract
 
 pytest.importorskip("pydantic", reason="the cascade mode's MCQA record needs pydantic")
 for _module in ("math_verify", "xmltodict", "openapi_schema_validator"):
