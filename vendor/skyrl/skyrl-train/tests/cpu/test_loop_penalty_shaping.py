@@ -104,6 +104,18 @@ def test_loop_cutoff_penalty_uses_raw_grade_and_shares_nontermination_cap(stop):
     assert batch["loss_masks"] == [[1, 1, 1]] * 3
 
 
+def test_cutoff_mode_reports_detected_loops_with_an_ordinary_stop():
+    batch = make_batch([0])
+    del batch["evidence_messages"]
+    batch["response_ids"] = [[31, 32] * 16]
+    batch["loss_masks"] = [[1] * 32]
+    shape_trajectory_rewards(batch, base_config(loop={"penalty_source": "cutoff", "penalty": 0.2}))
+
+    assert batch["rewards"] == [0.0]
+    assert batch["rollout_metrics"]["generate/reward_shaping/loop_incidence"] == 1.0
+    assert batch["rollout_metrics"]["generate/reward_shaping/loop_family_incidence"] == 1.0
+
+
 def test_wait_only_polls_never_fire_the_family():
     # A failed trajectory that started a long job and waited on it: every wait-only
     # turn — empty keystrokes, Enter-only, a typed sleep — canonicalizes to the

@@ -118,8 +118,6 @@ def _build_loop_credit(
     config: LoopCreditConfig,
 ) -> tuple[list[list[RewardShapingLoopSpan]], list[list[float]]]:
     advantages = [[0.0] * len(response) for response in response_ids]
-    if config.penalty_source is LoopPenaltySource.CUTOFF and not config.advantage_penalty_per_token:
-        return [[] for _ in response_ids], advantages
     final_indices = {group[-1] for group in groups}
     detected_spans = [
         _tail_loop_span(response, loss_mask, config) if index in final_indices else None
@@ -190,14 +188,16 @@ def _loop_family_hits(
     evidence_messages: Sequence[Sequence[dict[str, Any]] | None] | None,
     config: LoopCreditConfig,
 ) -> list[bool]:
-    """Record family detections on eligible final rows when the family supplies the penalty evidence."""
+    """Record family detections on eligible final rows."""
     batch_size = len(response_ids)
     if evidence_messages is not None and len(evidence_messages) != batch_size:
         raise ValueError("evidence_messages must have one entry per generated row")
     hits = [False] * batch_size
-    if config.penalty_source is LoopPenaltySource.CUTOFF:
-        return hits
-    if config.penalty > 0 and (evidence_messages is None or any(messages is None for messages in evidence_messages)):
+    if (
+        config.penalty_source is LoopPenaltySource.FAMILY
+        and config.penalty > 0
+        and (evidence_messages is None or any(messages is None for messages in evidence_messages))
+    ):
         raise ValueError(
             "loop.penalty requires evidence_messages with one message list per generated row; "
             "the shaping path derives each row's acting assistant turns from them"
