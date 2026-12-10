@@ -51,4 +51,4 @@ def golden(task: TaskSpec) -> Reply:
 
 
 def source() -> RlDataSource[CurationRecipe]:
-    return group_source("basic_dna", "dna-computation", convert, Controls(golden=golden))
+    return group_source("basic_dna", "dna-computation", convert, Controls(golden=golden), version="2")

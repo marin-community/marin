@@ -116,10 +116,8 @@ def test_position_grader_uses_only_the_final_tagged_answer():
     assert score_position("<answer>3 T</answer> revised: <answer>007: <dna>a</dna></answer>", **reference) == 1
     for reply in ("7 A", "<answer>7 A</answer> or 3 T", "<answer>7 A, 3 T</answer>", "<answer>3 T</answer>"):
         assert score_position(reply, **reference) == 0
-    row["prompt"] = [{"role": "user", "content": "Give the position and base."}]
-    plain_reference = grader_config(converted_task(recipe, row))
-    assert score_position("7 A", **plain_reference) == 1
-    assert score_position("7 A or 3 T", **plain_reference) == 0
+    assert score_position("<answer>0 7 A</answer>", **reference) == 0
+    assert score_position("<answer>" + "9" * 5000 + " A</answer>", **reference) == 0
 
 
 @pytest.mark.parametrize(
@@ -153,3 +151,33 @@ def test_basic_dna_reward_respects_prompt_format(instruction, reply, expected_re
         },
     )
     assert score_basic(reply, **grader_config(task)) == expected_reward
+
+
+@pytest.mark.parametrize(
+    ("kind", "reference", "correct", "incorrect"),
+    [
+        ("pyrimidine_count", "2", ["2"], ["2%", "2 amino acids", "2.04"]),
+        ("gc_content", "44%", ["44.05%"], ["44 °C", "44.06%"]),
+        ("wallace_tm", "22 °C", ["22", "22 C"], ["22%", "22.1 °C"]),
+        ("orf_amino_acid_count", "2 amino acids", ["2"], ["2%", "2.04 amino acids"]),
+        ("restriction_enzyme_identity", "NotI, PstI", ["NotI and PstI"], ["PstI, NotI"]),
+        (
+            "nr_spacing",
+            "TR/RXR (thyroid hormone receptor; also LXR/RXR) (DR4)",
+            ["TR/RXR (DR4)", "LXR/RXR"],
+            ["TR/RXR (DR2)", "TR/RXR or VDR/RXR (DR4)"],
+        ),
+        (
+            "mutation_effect",
+            "Binding likely retained, since the motif still matches the consensus",
+            ["Binding retained", "Binding likely retained"],
+            ["Binding retained or completely lost"],
+        ),
+    ],
+)
+def test_basic_dna_accepts_complete_answers_in_each_format(kind, reference, correct, incorrect):
+    for prefix in ("", "Answer: ", "My result follows.\nAnswer: "):
+        for answer in correct:
+            assert score_basic(prefix + answer, reference, kind, False, False) == 1
+        for answer in incorrect:
+            assert score_basic(prefix + answer, reference, kind, False, False) == 0

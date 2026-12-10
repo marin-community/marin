@@ -6,6 +6,7 @@
 
 import json
 import re
+from decimal import Decimal
 from pathlib import Path
 
 ANSWER_LINE = re.compile(r"[ \t]*answer[ \t]*:[ \t]*(.+)", re.IGNORECASE)
@@ -21,27 +22,53 @@ BASIC_DNA_SEQUENCE_TASKS = {
 }
 
 
-def _basic_dna_key(answer: str, task_type: str) -> str:
-    # Carbon's tokenizer wraps DNA runs in <dna> tags, which the reference answers do not have
-    answer = re.sub(r"</?dna>", "", answer, flags=re.IGNORECASE).strip().rstrip(".").strip()
+NUMERIC_ANSWER = re.compile(r"([+-]?[0-9]+(?:\.[0-9]+)?)\s*(%|°?\s*c|amino acids?)?")
+TEMPERATURE_TASKS = {"long_oligo_tm", "primer_tm_delta", "wallace_tm"}
+
+
+def _normalized(answer: str) -> str:
+    answer = re.sub(r"</?dna>", "", answer, flags=re.IGNORECASE)
+    return " ".join(answer.split()).casefold().removesuffix(".").strip()
+
+
+def _numeric_match(candidate: str, expected: re.Match[str], task_type: str) -> bool:
+    actual = NUMERIC_ANSWER.fullmatch(candidate)
+    if actual is None:
+        return False
+    unit = actual[2]
+    if task_type == "gc_content" or task_type in TEMPERATURE_TASKS:
+        allowed_units = {"%"} if task_type == "gc_content" else {"c", "°c"}
+        if unit and unit.replace(" ", "") not in allowed_units:
+            return False
+        return abs(Decimal(actual[1]) - Decimal(expected[1])) <= Decimal("0.05")
+    if unit and (task_type != "orf_amino_acid_count" or unit not in {"amino acid", "amino acids"}):
+        return False
+    return Decimal(actual[1]) == Decimal(expected[1])
+
+
+def _matches(candidate: str, expected: str, task_type: str) -> bool:
+    candidate, expected = _normalized(candidate), _normalized(expected)
+    if candidate == expected:
+        return True
     if task_type in BASIC_DNA_SEQUENCE_TASKS:
-        answer = re.sub(r"\s|-|5'|3'", "", answer).upper()
-        # The reference mixes RNA and DNA spellings of the anticodon; T and U stay distinct for transcription
-        return answer.replace("U", "T") if task_type == "trna_anticodon_3to5" else answer
-    answer = re.sub(r"\s+", " ", answer).casefold()
+        candidate, expected = (re.sub(r"\s|-|5'|3'", "", text) for text in (candidate, expected))
+        if task_type == "trna_anticodon_3to5":
+            return candidate.replace("u", "t") == expected.replace("u", "t")
+        return candidate == expected
     if task_type == "restriction_enzyme_identity":
-        return ",".join(sorted(name.strip() for name in re.split(r",|\band\b", answer) if name.strip()))
+        return re.split(r"\s*(?:,|\band\b)\s*", candidate) == re.split(r"\s*,\s*", expected)
     if task_type == "nr_spacing":
-        # The question asks for the receptor pair, which follows from the direct-repeat spacing
-        pair, spacing = re.search(r"\w+/rxr", answer), re.findall(r"\bdr\s*(\d+)", answer)
-        return f"{pair.group() if pair else ''}@dr{spacing[-1] if spacing else ''}"
+        # The keys can spell out several receptor pairs and end with the direct-repeat spacing.
+        short = re.fullmatch(r"(\w+/rxr)(?:\s*\(dr\s*([0-9]+)\)|\s+dr\s*([0-9]+))?", candidate)
+        if short is None or short[1] not in re.findall(r"\b\w+/rxr\b", expected):
+            return False
+        spacing = short[2] or short[3]
+        return spacing is None or expected.endswith(f"(dr{spacing})")
     if task_type == "mutation_effect":
-        # The rest of the sentence restates the consensus, whose IUPAC N the DNA tokenizer cannot write
-        if re.match(r"binding (?:likely )?retained", answer):
-            return "retained"
-        position = re.match(r"reduced\b.*?\bposition (\d+)", answer)
-        return f"reduced@{position.group(1)}" if position else answer
-    return re.sub(r"(?<=\d)\s*(?:°?\s*c|amino acids?)$", "", answer)
+        effect = expected.partition(",")[0]
+        return candidate in {effect, effect.replace("likely ", "")}
+    number = NUMERIC_ANSWER.fullmatch(expected)
+    return number is not None and _numeric_match(candidate, number, task_type)
 
 
 def score(reply: str, answer_text: str, task_type: str, requires_label: bool, requires_work: bool) -> float:
@@ -55,15 +82,7 @@ def score(reply: str, answer_text: str, task_type: str, requires_label: bool, re
         return 0.0
     else:
         candidate = last_line.strip() if requires_work else reply.strip()
-        # These upstream normalizers extract part of a sentence. A bare reply must match the whole answer.
-        if task_type in {"mutation_effect", "nr_spacing"}:
-            return float(candidate.casefold().rstrip(".") == answer_text.casefold().rstrip("."))
-    actual = _basic_dna_key(candidate, task_type)
-    expected = _basic_dna_key(answer_text, task_type)
-    try:
-        return float(abs(float(actual.removesuffix("%")) - float(expected.removesuffix("%"))) <= 0.05)
-    except ValueError:
-        return float(actual == expected)
+    return float(_matches(candidate, answer_text, task_type))
 
 
 if __name__ == "__main__":

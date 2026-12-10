@@ -46,7 +46,9 @@ def graded_conversation(
     return conversation_task(row, events=events, package=package)
 
 
-def group_source(group: str, family: str, convert: Converter, controls: Controls) -> RlDataSource[CurationRecipe]:
+def group_source(
+    group: str, family: str, convert: Converter, controls: Controls, *, version: str
+) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         info=SourceInfo(
             origin=SourceOrigin.HUGGINGFACEBIO,
@@ -62,7 +64,7 @@ def group_source(group: str, family: str, convert: Converter, controls: Controls
             name="finedna-" + group.replace("_", "-"),
             source=HfSource("HuggingFaceBio/FineDNA", RELEASE, (SHARD,), SourceFormat.PARQUET, select=TaskGroup(group)),
             convert=convert,
-            version="1",
+            version=version,
             intended_use=IntendedUse.TRAIN,
             controls=controls,
             grader=GRADER_PACKAGES,

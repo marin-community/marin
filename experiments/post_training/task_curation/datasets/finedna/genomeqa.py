@@ -51,4 +51,4 @@ def golden(task: TaskSpec) -> Reply:
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
-    return [group_source("genomeqa", "qa-multiple-choice", convert, Controls(golden=golden))]
+    return [group_source("genomeqa", "qa-multiple-choice", convert, Controls(golden=golden), version="1")]

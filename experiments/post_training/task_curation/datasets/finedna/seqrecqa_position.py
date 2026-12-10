@@ -25,8 +25,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     kind = nonempty_text(row.data.get("task_type"))
     if expected is None or kind is None:
         return source_defect("invalid_reference", "SeqRecQA Position needs an answer and task type")
-    requires_tags = any("<answer>" in turn["content"].lower() for turn in row.data["prompt"])
-    reference = {"answer_text": expected, "task_type": kind, "requires_tags": requires_tags}
+    reference = {"answer_text": expected, "task_type": kind}
     return graded_conversation(row, context, SCORER, reference)
 
 
@@ -35,4 +34,4 @@ def golden(task: TaskSpec) -> Reply:
 
 
 def source() -> RlDataSource[CurationRecipe]:
-    return group_source("seqrecqa_position", "dna-computation", convert, Controls(golden=golden))
+    return group_source("seqrecqa_position", "dna-computation", convert, Controls(golden=golden), version="2")
