@@ -17,7 +17,7 @@ def test_unlisted_daytona_needs_no_credentials(monkeypatch):
         }
     )
 
-    assert launcher.config_task_environment(config) == {}
+    assert launcher.config_task_settings(config) == launcher.TaskSettings(environment={})
 
 
 @pytest.mark.parametrize("export", [False, True])
@@ -43,16 +43,17 @@ def test_backend_secret_is_resolved_for_training_without_mutating_launch_config(
     monkeypatch.setenv("JUDGE_TEST_KEY", "secret-at-submission")
     monkeypatch.setenv("UNRELATED_SECRET", "do-not-forward")
     expected = {"SETTING": "1"}
-    if not export:
-        expected["JUDGE_TEST_KEY"] = "secret-at-submission"
-    assert launcher.config_task_environment(config) == expected
+    expected = launcher.TaskSettings(
+        environment=expected, secrets={} if export else {"JUDGE_TEST_KEY": "secret-at-submission"}
+    )
+    assert launcher.config_task_settings(config) == expected
     assert OmegaConf.to_yaml(config) == serialized
     monkeypatch.delenv("JUDGE_TEST_KEY")
     if export:
-        assert launcher.config_task_environment(config) == expected
+        assert launcher.config_task_settings(config) == expected
     else:
         with pytest.raises(ValueError, match="JUDGE_TEST_KEY"):
-            launcher.config_task_environment(config)
+            launcher.config_task_settings(config)
 
 
 def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monkeypatch):
@@ -74,14 +75,17 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
     monkeypatch.setenv("DAYTONA_RL_API_KEY", "rl-credential")
     monkeypatch.setenv("EVAL_ORG_KEY", "eval-credential")
     monkeypatch.setenv("DAYTONA_API_KEY", "generic-credential")
-    assert launcher.config_task_environment(config) == {
-        "DAYTONA_RL_API_KEY": "rl-credential",
-        "EVAL_ORG_KEY": "eval-credential",
-    }
+    assert launcher.config_task_settings(config) == launcher.TaskSettings(
+        environment={},
+        secrets={
+            "DAYTONA_RL_API_KEY": "rl-credential",
+            "EVAL_ORG_KEY": "eval-credential",
+        },
+    )
     assert OmegaConf.to_yaml(config) == serialized
     monkeypatch.delenv("EVAL_ORG_KEY")
     with pytest.raises(ValueError, match="EVAL_ORG_KEY"):
-        launcher.config_task_environment(config)
+        launcher.config_task_settings(config)
 
 
 @pytest.mark.parametrize("key_env", ["", "JUDGE_LOOP_KEY"])
@@ -104,12 +108,12 @@ def test_loop_judge_endpoint_credential_selection(monkeypatch, key_env):
     )
     serialized = OmegaConf.to_yaml(config)
     monkeypatch.setenv("JUDGE_LOOP_KEY", "judge-credential")
-    expected = {"JUDGE_LOOP_KEY": "judge-credential"} if key_env else {}
-    assert launcher.config_task_environment(config) == expected
+    expected = launcher.TaskSettings(environment={}, secrets={"JUDGE_LOOP_KEY": "judge-credential"} if key_env else {})
+    assert launcher.config_task_settings(config) == expected
     assert OmegaConf.to_yaml(config) == serialized
     monkeypatch.delenv("JUDGE_LOOP_KEY")
     if key_env:
         with pytest.raises(ValueError, match="JUDGE_LOOP_KEY"):
-            launcher.config_task_environment(config)
+            launcher.config_task_settings(config)
     else:
-        assert launcher.config_task_environment(config) == {}
+        assert launcher.config_task_settings(config) == launcher.TaskSettings(environment={})

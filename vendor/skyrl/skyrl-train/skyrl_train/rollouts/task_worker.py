@@ -2,7 +2,6 @@
 
 import asyncio
 import math
-import os
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -20,6 +19,7 @@ from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from marinskyrl.runtime_options import shellbox_configs
 from omegaconf import DictConfig, OmegaConf
 from rigging.redaction import redact_string
+from rigging.secrets import require_secret
 from rigging.task_errors import (
     AGENT_SETUP_TIMEOUT_ERROR,
     AGENT_TIMEOUT_ERROR,
@@ -401,7 +401,7 @@ class RemoteJudgeSettings:
             provider_order=tuple(self.routing["provider_order"]),
             allow_fallbacks=self.routing["allow_fallbacks"],
         )
-        return JudgeConnection(self.base_url, os.environ[self.api_key_env], routing=routing)
+        return JudgeConnection(self.base_url, require_secret(self.api_key_env), routing=routing)
 
 
 def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:

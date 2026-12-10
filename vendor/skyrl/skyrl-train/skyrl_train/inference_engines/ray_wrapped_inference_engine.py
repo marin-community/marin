@@ -14,6 +14,7 @@ from ray.util.placement_group import PlacementGroupSchedulingStrategy, placement
 from rigging.timing import ExponentialBackoff, retry_with_backoff
 from transformers import AutoConfig, PretrainedConfig
 
+from marinskyrl.environment_contract import RUNAI_STREAMER_NO_BOTO3_SESSION_ENV
 from marinskyrl.inference_placement import COLOCATED_EXPERT_BLOCK_GPU_COUNT, InferenceReplicaPlacement
 from marinskyrl.inference_startup_diagnostics import capture_startup_timeout
 from skyrl_train.inference_engines.base import (
@@ -265,6 +266,19 @@ def _build_inference_engine_runtime_env(
         # Set this before actor import so the EngineCore and TP workers agree.
         env_vars[VLLM_USE_V2_MODEL_RUNNER_ENV] = "0"
     if runai_streamer_enabled:
+        # The native provider does not resolve Iris credential_process profiles.
+        # Let boto3 read the mounted refreshable profile before every stream.
+        env_vars[RUNAI_STREAMER_NO_BOTO3_SESSION_ENV] = "0"
+        for name in (
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "AWS_CONFIG_FILE",
+            "AWS_PROFILE",
+            "AWS_ENDPOINT_URL",
+            "AWS_DEFAULT_REGION",
+            "AWS_REGION",
+        ):
+            if value := os.environ.get(name):
+                env_vars[name] = value
         # RunAI 0.16.x defaults the S3 low-throughput interval to one second;
         # the bundled AWS CRT raises that to only three seconds. A ten-second
         # interval tolerates brief object-store stalls while leaving the whole-

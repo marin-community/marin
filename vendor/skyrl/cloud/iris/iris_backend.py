@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -36,6 +36,8 @@ from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from omegaconf import DictConfig, OmegaConf
 from rigging.config_discovery import find_project_root
+from rigging.redaction import is_credential_env_var
+from rigging.secrets import get_secret, list_secret_names
 
 from cloud.iris.launch_config import SubmissionMode, derive_launch_topology, load_launch_config
 from cloud.iris.launch import LaunchOutcome
@@ -565,7 +567,13 @@ def _load_cluster_config(cluster_config: str) -> dict[str, Any]:
     return loaded
 
 
-def config_task_environment(config: DictConfig) -> dict[str, str]:
+@dataclass(frozen=True)
+class TaskSettings:
+    environment: dict[str, str]
+    secrets: dict[str, str] = field(default_factory=dict, repr=False)
+
+
+def config_task_settings(config: DictConfig) -> TaskSettings:
     """Resolve task settings and explicitly named backend secrets at submission."""
     extra = dict(config.runtime.task_env)
     skyrl_controls = sorted(str(key) for key in extra if str(key).startswith("SKYRL_"))
@@ -581,6 +589,7 @@ def config_task_environment(config: DictConfig) -> dict[str, str]:
         if isinstance(v, bool):
             v = int(v)
         out[str(k)] = str(v)
+    secrets = {}
     if config.runtime.entrypoint != CHECKPOINT_EXPORT_ENTRYPOINT:
         from marinskyrl.runtime_options import shellbox_configs  # noqa: PLC0415
 
@@ -599,11 +608,11 @@ def config_task_environment(config: DictConfig) -> dict[str, str]:
             *evaluation.credentials(),
         ]
         for key_env in dict.fromkeys(credential_names):
-            value = os.environ.get(key_env)
+            value = get_secret(key_env)
             if not value:
                 raise ValueError(f"Missing credential environment variable: {key_env}")
-            out[key_env] = value
-    return out
+            secrets[key_env] = value
+    return TaskSettings(environment=out, secrets=secrets)
 
 
 def _job_scope_fr_dump_path(prefix: str, job_name: str) -> str:
@@ -659,7 +668,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     if not args.job_name:
         args.job_name = f"rl-iris-{time.strftime('%Y%m%d-%H%M%S')}"
 
-    config_extra_env = config_task_environment(args.config)
+    config_extra_env = config_task_settings(args.config)
     command = build_config_task_command(args)
 
     # Per-task resources: one whole selected GPU node per task.
@@ -755,9 +764,9 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     env_vars: dict[str, str] = {}
     # Forward runtime.task_env; launcher-owned rendezvous and secret values below
     # win on collision.
-    if config_extra_env:
-        env_vars.update(config_extra_env)
-        print(f"[rl-iris] Config extra_env: {', '.join(sorted(config_extra_env))}", flush=True)
+    if config_extra_env.environment:
+        env_vars.update(config_extra_env.environment)
+        print(f"[rl-iris] Config extra_env: {', '.join(sorted(config_extra_env.environment))}", flush=True)
     env_vars.update(args.launch_config_bundle.task_environment())
     # ── Per-cluster infra-env DEFAULTS (fill-gap belt for cluster-specific footguns) ──────────
     # Some clusters need a specific network/NCCL interface that a cluster-AGNOSTIC RL config
@@ -795,21 +804,16 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
                 print(f"[rl-iris] FR-slug re-scope: {_fr_cvar} {_old} -> {_new}", flush=True)
     if args.rendezvous_dir:
         env_vars["OT_AGENT_IRIS_RENDEZVOUS_DIR"] = args.rendezvous_dir
-    # Keep launch-host AWS overrides out of cluster jobs. The read-only
-    # submitted CoreWeave files and AWS_SHARED_CREDENTIALS_FILE supply storage
-    # authentication. Iris bundles HF/W&B credentials as files; these provider
-    # clients still consume explicitly forwarded environment values.
-    for k in (
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "GOOGLE_API_KEY",
-        "GEMINI_API_KEY",
-        "TOGETHER_API_KEY",
-    ):
-        v = os.environ.get(k)
-        if v:
-            env_vars[k] = v
-    env_vars.update(_forwarded_environment(forward_env))
+    secrets = dict(config_extra_env.secrets)
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "TOGETHER_API_KEY"):
+        if value := get_secret(name):
+            secrets[name] = value
+    mounted = list_secret_names()
+    for name, value in _forwarded_environment(forward_env).items():
+        if name in mounted or name in secrets or is_credential_env_var(name, value):
+            secrets[name] = value
+        else:
+            env_vars[name] = value
     env_vars.update(wandb_launch_environment(entity=args.wandb_entity))
     with submission_client(args.cluster_config, args.target_cluster, args.parent_cluster_config, workspace) as (
         client,
@@ -826,6 +830,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             resources=resources,
             environment=EnvironmentSpec(
                 env_vars=env_vars,
+                secrets=secrets,
                 extras=["gpu"],
                 setup_scripts=[
                     task_setup_command(args.runtime_profile),

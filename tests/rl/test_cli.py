@@ -71,7 +71,7 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
     assert request.resources.cpu == 4
     assert request.resources.ram == "16GB"
     assert request.environment is not None
-    assert request.environment.env_vars["DAYTONA_API_KEY"] == "secret"
+    assert request.environment.secrets["DAYTONA_API_KEY"] == "secret"
     assert request.timeout == Duration.from_hours(18)
     assert request.entrypoint.binary_entrypoint is not None
     assert request.entrypoint.binary_entrypoint.command == "python"
@@ -271,7 +271,10 @@ def test_rl_launch_requires_and_forwards_credentials_before_submission(
 
     assert result.exit_code == 0, result.output
     environment = client.submit.call_args.kwargs["environment"]
-    assert expected_env.items() <= environment.env_vars.items()
+    expected_secrets = {name: value for name, value in expected_env.items() if name not in {"JUDGE_KEY", "EVAL_KEY"}}
+    assert expected_secrets.items() <= environment.secrets.items()
+    assert {"JUDGE_KEY", "EVAL_KEY"} <= environment.env_vars.keys()
+    assert expected_secrets.keys().isdisjoint(environment.env_vars)
     assert {"HF_TOKEN", "WANDB_API_KEY", "UNRELATED_SECRET"}.isdisjoint(environment.env_vars)
 
 
