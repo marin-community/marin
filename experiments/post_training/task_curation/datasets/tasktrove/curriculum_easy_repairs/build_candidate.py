@@ -13,6 +13,12 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from taskcompendium.models import TaskSpec
+from taskcompendium.runtime.resources import inline_resource
+
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.python_unit_tests import (
+    ANYIO_PLUGIN_EXCLUSION,
+)
 
 ROOT = Path(__file__).parent
 SEALED_SHA = "aa68c5e7c05a7800d2caa1558927ab0c87bec1cae7f78cb618797cb74b59807b"
@@ -26,8 +32,20 @@ ROWS = {
 
 def repair(spec: dict, number: str, work: Path) -> None:
     if number == "0185":
-        spec["grader"]["parameters"]["args"].extend(["-p", "no:anyio"])
+        spec["grader"]["parameters"]["args"].extend(ANYIO_PLUGIN_EXCLUSION)
         return
+    patch_resources(spec, number, work)
+    if number == "0200":
+        spec["context"]["events"][0]["content"] = (work / "instruction.md").read_text()
+    if number == "0113":
+        fixtures = ROOT / "fixtures/0113/tests"
+        for path in sorted(fixtures.rglob("*")):
+            if path.is_file():
+                resource = inline_resource(path.relative_to(fixtures).as_posix(), path.read_bytes())
+                spec["resources"]["verifier"].append(resource.model_dump(mode="json"))
+
+
+def patch_resources(spec: dict, number: str, work: Path) -> None:
     tests = work / "tests"
     tests.mkdir()
     resources = spec["resources"]
@@ -40,20 +58,6 @@ def repair(spec: dict, number: str, work: Path) -> None:
     )
     for name, ref in inline.items():
         ref["source"]["content_base64"] = base64.b64encode((work / name).read_bytes()).decode()
-    if number == "0200":
-        spec["context"]["events"][0]["content"] = (work / "instruction.md").read_text()
-    if number == "0113":
-        fixtures = ROOT / "fixtures/0113/tests"
-        for path in sorted(fixtures.rglob("*")):
-            if path.is_file():
-                resources["verifier"].append(
-                    dict(
-                        path=path.relative_to(fixtures).as_posix(),
-                        mode=None,
-                        mtime_ns=None,
-                        source=dict(kind="inline_file", content_base64=base64.b64encode(path.read_bytes()).decode()),
-                    )
-                )
 
 
 def main() -> None:
@@ -73,6 +77,7 @@ def main() -> None:
         spec = json.loads(row["task_spec"])
         with tempfile.TemporaryDirectory() as tmp:
             repair(spec, number, Path(tmp))
+        TaskSpec.model_validate(spec)
         row["task_spec"] = json.dumps(spec, separators=(",", ":"), ensure_ascii=False)
         row["task_sha256"] = hashlib.sha256(row["task_spec"].encode()).hexdigest()
         changed.append(number)

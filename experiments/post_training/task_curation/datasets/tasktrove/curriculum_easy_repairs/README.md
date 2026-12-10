@@ -56,16 +56,3 @@ preservation of Salesforce fixture/cassette files. The patched Salesforce
 task also graded through `verifyit.modes.grade_pytest`: the synthetic
 known-good implementation scored 1.0 and the deliberately wrong implementation
 scored 0.0 without network access.
-
-Repository checks in the dedicated worktree:
-
-```bash
-uv run pytest experiments/post_training/task_curation/tests/test_tasktrove_archives.py -q
-./infra/pre-commit.py --changed-files
-uv run --with 'pyrefly>=1.0.0,<1.1.0' pyrefly check \
-  experiments/post_training/task_curation/datasets/tasktrove/conversion/python_unit_tests.py \
-  experiments/post_training/task_curation/tests/test_tasktrove_archives.py
-```
-
-Results: 16 tests passed; pre-commit Ruff, Black, license, large-file, AST,
-conflict, whitespace and newline checks passed; Pyrefly reported 0 errors.

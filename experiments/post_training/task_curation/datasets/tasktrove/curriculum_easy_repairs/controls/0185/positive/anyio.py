@@ -39,7 +39,7 @@ def create_event():
 
 
 async def wait_all_tasks_blocked():
-    while len(waiters) < 2:
+    while sum(t.get_loop() is asyncio.get_running_loop() for t in waiters) < 2:
         await asyncio.sleep(0)
 
 
