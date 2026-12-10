@@ -521,7 +521,6 @@ def test_isolated_cuda_vllm_marin_fork_uses_verified_wheel(monkeypatch, machine)
     assert "VLLM_USE_PRECOMPILED" not in env
     assert "VLLM_USE_FLASHINFER_SAMPLER" not in env
     assert "addressing_style = virtual" in Path(env["AWS_CONFIG_FILE"]).read_text()
-    assert env["RUNAI_STREAMER_NO_BOTO3_SESSION"] == "0"
     assert requirement in launcher.cache_identity()
     assert VLLM_GPU_RELEASE.torch_version in launcher.cache_identity()
 
@@ -583,7 +582,6 @@ def test_isolated_cuda_vllm_bootstrap_exposes_wheel_nvcc_and_flashinfer_kernels(
     # The vllm[runai] extra only sets a floor, so the streamer must be pinned exactly.
     assert any(requirement.startswith("runai-model-streamer[s3]==") for requirement in requirements)
     assert "addressing_style = virtual" in Path(launcher.env()["AWS_CONFIG_FILE"]).read_text()
-    assert launcher.env()["RUNAI_STREAMER_NO_BOTO3_SESSION"] == "0"
     bootstrap_index = command.index("-c")
     bootstrap = command[bootstrap_index + 1]
     wrapped_command = command[bootstrap_index + 2 :]

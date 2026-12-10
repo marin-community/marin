@@ -56,6 +56,20 @@ def test_vllm_env_allows_large_streamed_checkpoints_to_finish_loading(monkeypatc
     assert vllm_server._vllm_env()["VLLM_ENGINE_READY_TIMEOUT_S"] == "2400"
 
 
+def test_cuda_vllm_child_resolves_streamer_credentials_through_boto3(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Iris pods hold CoreWeave keys in a credential_process profile, which RunAI's default C++ chain
+    # cannot run; the launcher's setting must win over an inherited default.
+    monkeypatch.setenv("RUNAI_STREAMER_NO_BOTO3_SESSION", "1")
+    _, environment = _prepare_vllm_compilation_cache(
+        model_name_or_path="s3://bucket/model",
+        extra_cli_args=None,
+        launcher=IsolatedCudaVllm(version="test"),
+        mode=VllmCompilationCacheMode.CALLER_MANAGED,
+    )
+
+    assert environment["RUNAI_STREAMER_NO_BOTO3_SESSION"] == "0"
+
+
 def test_nccl_ras_probe_supports_direct_and_wrapped_cuda_launchers() -> None:
     cuda = IsolatedCudaVllm(version="test")
     preinstalled = PreinstalledVllm()
