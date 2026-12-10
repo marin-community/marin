@@ -211,7 +211,6 @@ def _quick_conversion(
 
 
 def source_key(root: str) -> str:
-    """Hash a curated source's manifest."""
     return canonical_sha256(json.loads((StoragePath(root) / "manifest.json").read_text()))
 
 
