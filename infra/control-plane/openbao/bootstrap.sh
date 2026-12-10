@@ -18,7 +18,8 @@
 #   1. OpenBao 3-node HA Raft cluster is deployed (`pulumi -C infra/control-plane up`) and initialized:
 #        kubectl -n openbao exec -it openbao-0 -- bao operator init -key-shares=5 -key-threshold=3
 #   2. All 3 Raft nodes are unsealed with 3 of the 5 Shamir key shares.
-#   3. Export BAO_ADDR (e.g. https://openbao.oa.dev) and BAO_TOKEN (initial root token).
+#   3. Port-forward `svc/openbao-active` (`kubectl -n openbao port-forward svc/openbao-active 8200:8200`)
+#      and export BAO_ADDR=http://127.0.0.1:8200 and BAO_TOKEN (initial root token).
 #
 # Optional environment variables:
 #   OIDC_DISCOVERY_URL      - OIDC issuer URL (Google Workspace or Cloudflare Access OIDC)
@@ -47,7 +48,7 @@ require_cmd() {
 require_cmd bao
 require_cmd jq
 
-: "${BAO_ADDR:?BAO_ADDR must be set (e.g. https://openbao.oa.dev or http://127.0.0.1:8200)}"
+: "${BAO_ADDR:?BAO_ADDR must be set (port-forward svc/openbao-active and set http://127.0.0.1:8200)}"
 : "${BAO_TOKEN:?BAO_TOKEN must be set to an admin/root token}"
 
 echo "==> Checking OpenBao initialization and seal status at ${BAO_ADDR}"

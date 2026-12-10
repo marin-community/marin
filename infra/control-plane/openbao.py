@@ -42,24 +42,42 @@ OPENBAO_CLI_IMAGE = "ghcr.io/openbao/openbao:2.2.1"
 AWS_CLI_IMAGE = "amazon/aws-cli:2.27.3"
 
 OPENBAO_ACTIVE_SERVICE_URL = f"http://openbao-active.{OPENBAO_NAMESPACE}.svc.cluster.local:{OPENBAO_API_PORT}"
-DEFAULT_CLUSTER_ISSUER = "letsencrypt-http01-prod"
-OPENBAO_DNS01_CLUSTER_ISSUER = "letsencrypt-dns01-prod"
-OPENBAO_TLS_SECRET_NAME = "openbao-tls"
-OPENBAO_TLS_CERTIFICATE_NAME = "openbao-tls"
-OPENBAO_OIDC_DISCOVERY_INGRESS_ROUTE_NAME = "openbao-oidc-discovery"
+# Distinct cert/secret name so rollout issues cleanly alongside legacy `Ingress/openbao`
+# (whose cert-manager ingress-shim owns `Certificate/openbao-tls`).
+OPENBAO_API_TLS_SECRET_NAME = "openbao-api-tls"
+OPENBAO_API_TLS_CERTIFICATE_NAME = "openbao-api-tls"
+OPENBAO_API_INGRESS_ROUTE_NAME = "openbao-api"
 OPENBAO_BACKUP_SERVICE_ACCOUNT = "openbao-backup"
 OPENBAO_BACKUP_R2_SECRET_NAME = "openbao-r2-backup-creds"
 OPENBAO_BACKUP_ROLE = "snapshot-backup"
 OPENBAO_BACKUP_SCHEDULE = "0 */6 * * *"
 OPENBAO_REPLICAS = 3
 
-# Public OIDC discovery paths served on `openbao.oa.dev` for CoreWeave WIF.
-# UI and admin APIs (`/ui/*`, `/v1/sys/*`) are never exposed publicly; operators
-# administer OpenBao over `kubectl -n openbao port-forward svc/openbao-active 8200:8200`.
-OPENBAO_OIDC_DISCOVERY_PATHS: tuple[str, ...] = (
+# Strict HTTPS-only machine/CLI API path allowlist served on `openbao.oa.dev`.
+# Exposes only CoreWeave WIF OIDC discovery/tokens, non-admin login/OIDC callbacks,
+# token self-lifecycle, and remote spoke / CI KV-v2 reads. Blocks `/ui/*`, `/v1/sys/*`,
+# `/v1/pki*`, `/v1/auth/kubernetes/*`, auth/identity `/config` & `/role/*` & `/key/*`,
+# and hub/admin KV paths at Traefik before reaching OpenBao. Operators access the UI
+# and admin APIs over `kubectl -n openbao port-forward svc/openbao-active 8200:8200`.
+OPENBAO_API_ALLOWED_EXACT_PATHS: tuple[str, ...] = (
     "/v1/identity/oidc/.well-known/openid-configuration",
     "/v1/identity/oidc/.well-known/keys",
+    "/v1/auth/github/login",
+    "/v1/auth/oidc/oidc/auth_url",
+    "/v1/auth/oidc/oidc/callback",
+    "/v1/auth/oidc/login",
+    "/v1/auth/token/lookup-self",
+    "/v1/auth/token/renew-self",
+    "/v1/auth/token/revoke-self",
+    "/v1/secret/data/shared/principal-directory",
 )
+OPENBAO_API_ALLOWED_PATH_PREFIXES: tuple[str, ...] = (
+    "/v1/identity/oidc/token/",
+    "/v1/secret/data/iris/spokes/",
+    "/v1/secret/data/finelog/spokes/",
+    "/v1/secret/data/ci/main/",
+)
+OPENBAO_API_ALLOWED_PATH_REGEXPS: tuple[str, ...] = (r"^/v1/auth/k8s-[a-z0-9-]+/login$",)
 
 VSO_ALLOWED_NAMESPACES: tuple[str, ...] = (
     "openbao",
@@ -74,10 +92,8 @@ VSO_ALLOWED_NAMESPACES: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class OpenBaoStackArgs:
-    """Arguments for deploying OpenBao HA, VSO, Ingress, and Raft backup CronJob."""
+    """Arguments for deploying OpenBao HA, VSO, and Raft backup CronJob."""
 
-    ingress_class: str
-    cluster_issuer: str
     r2_endpoint: str
     r2_snapshot_bucket: str
     r2_snapshot_prefix: str = "openbao-snapshots"
@@ -226,7 +242,7 @@ def build_openbao_certificate_manifest(
     name: str,
     host: str,
     tls_secret: str,
-    cluster_issuer: str = OPENBAO_DNS01_CLUSTER_ISSUER,
+    cluster_issuer: str,
 ) -> dict[str, Any]:
     """Build a cert-manager DNS-01 Certificate for direct TLS on an OpenBao public host."""
     return {
@@ -248,23 +264,27 @@ def build_openbao_certificate_manifest(
     }
 
 
-def build_openbao_oidc_discovery_match_rule(*, host: str = OPENBAO_PUBLIC_HOST) -> str:
-    """Build the Traefik route match rule exposing only OIDC discovery on the issuer host."""
-    joined = " || ".join(f"Path(`{path}`)" for path in OPENBAO_OIDC_DISCOVERY_PATHS)
-    return f"Host(`{host}`) && ({joined})"
+def build_openbao_api_match_rule(*, host: str = OPENBAO_PUBLIC_HOST) -> str:
+    """Build the Traefik route match rule exposing only the allowlisted machine/CLI API."""
+    clauses = [
+        *(f"Path(`{path}`)" for path in OPENBAO_API_ALLOWED_EXACT_PATHS),
+        *(f"PathPrefix(`{prefix}`)" for prefix in OPENBAO_API_ALLOWED_PATH_PREFIXES),
+        *(f"PathRegexp(`{pattern}`)" for pattern in OPENBAO_API_ALLOWED_PATH_REGEXPS),
+    ]
+    return f"Host(`{host}`) && ({' || '.join(clauses)})"
 
 
-def build_openbao_oidc_discovery_ingress_route_manifest(
+def build_openbao_api_ingress_route_manifest(
     *,
     host: str = OPENBAO_PUBLIC_HOST,
-    tls_secret: str = OPENBAO_TLS_SECRET_NAME,
+    tls_secret: str = OPENBAO_API_TLS_SECRET_NAME,
 ) -> dict[str, Any]:
-    """Build the HTTPS-only Traefik IngressRoute exposing OIDC discovery for CoreWeave WIF."""
+    """Build the HTTPS-only Traefik IngressRoute exposing OpenBao's allowlisted machine/CLI API."""
     return {
         "apiVersion": "traefik.io/v1alpha1",
         "kind": "IngressRoute",
         "metadata": {
-            "name": OPENBAO_OIDC_DISCOVERY_INGRESS_ROUTE_NAME,
+            "name": OPENBAO_API_INGRESS_ROUTE_NAME,
             "namespace": OPENBAO_NAMESPACE,
             "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
         },
@@ -272,7 +292,7 @@ def build_openbao_oidc_discovery_ingress_route_manifest(
             "entryPoints": ["websecure"],
             "routes": [
                 {
-                    "match": build_openbao_oidc_discovery_match_rule(host=host),
+                    "match": build_openbao_api_match_rule(host=host),
                     "kind": "Rule",
                     "services": [
                         {
@@ -538,11 +558,11 @@ class OpenBaoStack(pulumi.ComponentResource):
 
 
 class OpenBaoPublicRoutes(pulumi.ComponentResource):
-    """HTTPS-only DNS-01 TLS certificate and OIDC discovery Traefik route for OpenBao.
+    """HTTPS-only DNS-01 TLS certificate and allowlisted machine/CLI API route for OpenBao.
 
     Provisioned after `CertIssuersStack` so `openbao.oa.dev` issues its certificate via
-    `letsencrypt-dns01-prod` with zero port-80 HTTP-01 exposure and serves only the two
-    read-only CoreWeave WIF OIDC discovery paths.
+    `letsencrypt-dns01-prod` with zero port-80 HTTP-01 exposure and exposes only the
+    allowlisted machine/CLI endpoints (blocking `/ui/*` and `/v1/sys/*` at Traefik).
     """
 
     def __init__(
@@ -550,7 +570,7 @@ class OpenBaoPublicRoutes(pulumi.ComponentResource):
         name: str,
         *,
         k8s_provider: pulumi.ProviderResource,
-        cluster_issuer: str = OPENBAO_DNS01_CLUSTER_ISSUER,
+        cluster_issuer: str,
         depends_on: list[pulumi.Resource] | None = None,
         opts: pulumi.ResourceOptions | None = None,
     ) -> None:
@@ -560,29 +580,29 @@ class OpenBaoPublicRoutes(pulumi.ComponentResource):
             deps = [*(depends_on or ()), *(extra_deps or ())]
             return pulumi.ResourceOptions(parent=self, provider=k8s_provider, depends_on=deps or None)
 
-        oidc_cert_manifest = build_openbao_certificate_manifest(
-            name=OPENBAO_TLS_CERTIFICATE_NAME,
+        api_cert_manifest = build_openbao_certificate_manifest(
+            name=OPENBAO_API_TLS_CERTIFICATE_NAME,
             host=OPENBAO_PUBLIC_HOST,
-            tls_secret=OPENBAO_TLS_SECRET_NAME,
+            tls_secret=OPENBAO_API_TLS_SECRET_NAME,
             cluster_issuer=cluster_issuer,
         )
-        self.oidc_discovery_certificate = k8s.apiextensions.CustomResource(
-            "openbao-oidc-discovery-certificate",
-            api_version=oidc_cert_manifest["apiVersion"],
-            kind=oidc_cert_manifest["kind"],
-            metadata=oidc_cert_manifest["metadata"],
-            spec=oidc_cert_manifest["spec"],
+        self.api_certificate = k8s.apiextensions.CustomResource(
+            "openbao-api-certificate",
+            api_version=api_cert_manifest["apiVersion"],
+            kind=api_cert_manifest["kind"],
+            metadata=api_cert_manifest["metadata"],
+            spec=api_cert_manifest["spec"],
             opts=child_opts(),
         )
 
-        oidc_route_manifest = build_openbao_oidc_discovery_ingress_route_manifest()
-        self.oidc_discovery_ingress_route = k8s.apiextensions.CustomResource(
-            "openbao-oidc-discovery-ingress-route",
-            api_version=oidc_route_manifest["apiVersion"],
-            kind=oidc_route_manifest["kind"],
-            metadata=oidc_route_manifest["metadata"],
-            spec=oidc_route_manifest["spec"],
-            opts=child_opts(extra_deps=[self.oidc_discovery_certificate]),
+        api_route_manifest = build_openbao_api_ingress_route_manifest()
+        self.api_ingress_route = k8s.apiextensions.CustomResource(
+            "openbao-api-ingress-route",
+            api_version=api_route_manifest["apiVersion"],
+            kind=api_route_manifest["kind"],
+            metadata=api_route_manifest["metadata"],
+            spec=api_route_manifest["spec"],
+            opts=child_opts(extra_deps=[self.api_certificate]),
         )
 
-        self.register_outputs({"openbaoOidcDiscoveryHost": OPENBAO_PUBLIC_HOST})
+        self.register_outputs({"openbaoApiHost": OPENBAO_PUBLIC_HOST})

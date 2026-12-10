@@ -121,11 +121,15 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
             "repository": "marin-community/marin",
             "environment": "production",
         }
-        assert "email" in jwt_roles[("oidc", "operator")]["boundClaims"]
+        operator_oidc = jwt_roles[("oidc", "operator")]
+        assert "email" in operator_oidc["boundClaims"]
+        assert "http://localhost:8250/oidc/callback" in operator_oidc["allowedRedirectUris"]
+        assert all("openbao.oa.dev/ui/" not in uri for uri in operator_oidc["allowedRedirectUris"])
         human_s3 = jwt_roles[("oidc", "human-s3")]
         assert human_s3["tokenPolicies"] == ["cw-human-s3"]
         assert human_s3["boundClaimsType"] == "glob"
         assert human_s3["boundClaims"] == {"email": "*@openathena.ai"}
+        assert human_s3["allowedRedirectUris"] == ["http://localhost:8250/oidc/callback"]
 
         # Spoke JWT roles require audience "vault" and a concrete K8s serviceaccount subject.
         for (backend, _role_name), inputs in jwt_roles.items():

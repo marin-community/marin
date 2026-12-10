@@ -15,6 +15,7 @@ from cert_issuers import (  # pyrefly: ignore[missing-import]
     CERT_MANAGER_DNS01_SA,
     CLOUDFLARE_DNS01_SECRET_NAME,
     GRAFANA_PKI_SERVICE_ACCOUNT,
+    LETSENCRYPT_DNS01_PROD_ISSUER,
     OPENBAO_POSTGRES_CLIENT_ISSUER,
     CertIssuersStack,
     CertIssuersStackArgs,
@@ -23,8 +24,6 @@ from cloudflare_access import (  # pyrefly: ignore[missing-import]
     GRAFANA_PUBLIC_HOST,
     IRIS_PUBLIC_HOST,
     IRIS_SERVICE_TOKENS,
-    OPENBAO_OIDC_WELL_KNOWN_PATHS,
-    OPENBAO_PUBLIC_HOST,
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
 )
@@ -46,14 +45,14 @@ from iris_hub import (  # pyrefly: ignore[missing-import]
 )
 from openbao import (  # pyrefly: ignore[missing-import]
     OPENBAO_ACTIVE_SERVICE_URL,
+    OPENBAO_API_TLS_CERTIFICATE_NAME,
+    OPENBAO_API_TLS_SECRET_NAME,
     OPENBAO_BACKUP_R2_SECRET_NAME,
     OPENBAO_BACKUP_SERVICE_ACCOUNT,
-    OPENBAO_DNS01_CLUSTER_ISSUER,
-    OPENBAO_TLS_SECRET_NAME,
     OpenBaoPublicRoutes,
     build_default_vault_connection_manifest,
+    build_openbao_api_ingress_route_manifest,
     build_openbao_helm_values,
-    build_openbao_oidc_discovery_ingress_route_manifest,
     build_raft_backup_cronjob_manifest,
     build_vso_helm_values,
 )
@@ -311,32 +310,62 @@ def _eval_traefik_rule(rule: str, *, host: str, path: str) -> bool:
     if host_match.group(1) != host:
         return False
     for clause in (c.strip() for c in host_match.group(2).split("||")):
-        m = re.fullmatch(r"Path\(`([^`]+)`\)", clause)
+        m = re.fullmatch(r"(Path|PathPrefix|PathRegexp)\(`([^`]+)`\)", clause)
         assert m is not None, f"unsupported Traefik matcher clause: {clause!r}"
-        if path == m.group(1):
+        kind, value = m.group(1), m.group(2)
+        if kind == "Path" and path == value:
+            return True
+        if kind == "PathPrefix" and path.startswith(value):
+            return True
+        if kind == "PathRegexp" and re.search(value, path) is not None:
             return True
     return False
 
 
 def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
-    oidc_route = build_openbao_oidc_discovery_ingress_route_manifest()
-    assert oidc_route["spec"]["entryPoints"] == ["websecure"]
-    assert oidc_route["spec"]["tls"] == {"secretName": OPENBAO_TLS_SECRET_NAME}
-    match_rule = oidc_route["spec"]["routes"][0]["match"]
+    api_route = build_openbao_api_ingress_route_manifest()
+    assert api_route["spec"]["entryPoints"] == ["websecure"]
+    assert api_route["spec"]["tls"] == {"secretName": OPENBAO_API_TLS_SECRET_NAME}
+    match_rule = api_route["spec"]["routes"][0]["match"]
     for allowed in (
         "/v1/identity/oidc/.well-known/openid-configuration",
         "/v1/identity/oidc/.well-known/keys",
+        "/v1/auth/github/login",
+        "/v1/auth/oidc/oidc/auth_url",
+        "/v1/auth/oidc/oidc/callback",
+        "/v1/auth/oidc/login",
+        "/v1/auth/k8s-cw-rno2a/login",
+        "/v1/auth/k8s-cw-us-east-08a/login",
+        "/v1/auth/token/lookup-self",
+        "/v1/auth/token/renew-self",
+        "/v1/auth/token/revoke-self",
+        "/v1/identity/oidc/token/cw-human",
+        "/v1/identity/oidc/token/cw-iris-spoke",
+        "/v1/secret/data/iris/spokes/cw-rno2a/signing-key",
+        "/v1/secret/data/finelog/spokes/cw-rno2a/env",
+        "/v1/secret/data/shared/principal-directory",
+        "/v1/secret/data/ci/main/deploy-token",
     ):
-        assert _eval_traefik_rule(match_rule, host="openbao.oa.dev", path=allowed)
+        assert _eval_traefik_rule(match_rule, host="openbao.oa.dev", path=allowed), f"expected {allowed} allowed"
     for blocked in (
         "/",
         "/ui/",
+        "/ui/vault/auth",
         "/v1/sys/health",
-        "/v1/auth/oidc/login",
-        "/v1/cubbyhole/job",
-        "/v1/identity/oidc/token/cw-human",
+        "/v1/sys/policies/acl/operator-admin",
+        "/v1/pki_pg_client/sign/grafana",
+        "/v1/auth/kubernetes/login",
+        "/v1/auth/oidc/config",
+        "/v1/auth/oidc/role/operator",
+        "/v1/auth/k8s-cw-rno2a/config",
+        "/v1/auth/k8s-cw-rno2a/role/iris-spoke",
+        "/v1/auth/token/create",
+        "/v1/identity/oidc/key/coreweave",
+        "/v1/secret/data/marin/pulumi",
+        "/v1/secret/data/iris/hub/signing-key",
+        "/v1/secret/data/cert-manager/cloudflare-dns",
     ):
-        assert not _eval_traefik_rule(match_rule, host="openbao.oa.dev", path=blocked)
+        assert not _eval_traefik_rule(match_rule, host="openbao.oa.dev", path=blocked), f"expected {blocked} blocked"
 
     vso_values = build_vso_helm_values()
     assert vso_values["controller"]["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
@@ -397,7 +426,6 @@ def test_cloudflare_access_gating_and_policy_isolation(
             traefik_target="control-plane.208261-marin-gpu.coreweave.app",
             iris_allowed_email_domain="openathena.ai",
             iris_allowed_emails=("contractor@example.org",),
-            openbao_operator_emails=("ops@openathena.ai",),
             enable_dns_cutover=enable_dns_cutover,
             enable_grafana_cutover=enable_grafana_cutover,
         ),
@@ -432,26 +460,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
             for r in mocks.resources
             if r.typ == "cloudflare:index/zeroTrustAccessApplication:ZeroTrustAccessApplication"
         }
-        expected_domains = {
-            IRIS_PUBLIC_HOST,
-            GRAFANA_PUBLIC_HOST,
-            OPENBAO_PUBLIC_HOST,
-            *(d for _, d in OPENBAO_OIDC_WELL_KNOWN_PATHS),
-        }
-        assert set(apps.keys()) == expected_domains
-        for _, oidc_domain in OPENBAO_OIDC_WELL_KNOWN_PATHS:
-            oidc_policies = apps[oidc_domain]["policies"]
-            assert len(oidc_policies) == 1
-            assert oidc_policies[0]["decision"] == "bypass"
-
-        # OpenBao must only permit explicit operator emails (never an email domain rule).
-        openbao_policies = apps[OPENBAO_PUBLIC_HOST]["policies"]
-        assert apps[OPENBAO_PUBLIC_HOST]["sessionDuration"] == "4h"
-        assert len(openbao_policies) == 1
-        for include in openbao_policies[0]["includes"]:
-            assert "emailDomain" not in include
-            assert "email_domain" not in include
-            assert include["email"]["email"] == "ops@openathena.ai"
+        assert set(apps.keys()) == {IRIS_PUBLIC_HOST, GRAFANA_PUBLIC_HOST}
 
         # Iris permits openathena.ai + explicit email + 3 non-identity service tokens.
         assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "8h"
@@ -481,7 +490,6 @@ def test_cloudflare_access_gating_and_policy_isolation(
     return pulumi.Output.all(
         component.iris_aud,
         component.grafana_aud,
-        component.openbao_aud,
         all_secrets_flagged.apply(_assert_secrets),
     ).apply(_assert_graph)
 
@@ -589,16 +597,6 @@ def test_iris_hub_stack_codifies_live_resources_and_protects_state_pvc() -> pulu
     ).apply(_assert_graph)
 
 
-def test_cloudflare_access_rejects_empty_openbao_operators() -> None:
-    with pytest.raises(ValueError, match="openbao_operator_emails"):
-        CloudflareAccessArgs(
-            zone_id="zone-123",
-            account_id="acct-456",
-            traefik_target="control-plane.208261-marin-gpu.coreweave.app",
-            openbao_operator_emails=(),
-        )
-
-
 def _recorded_resources_by_kind_and_name(mocks: _RecordingMocks) -> dict[tuple[str, str], dict[str, Any]]:
     by_kind_and_name: dict[tuple[str, str], dict[str, Any]] = {}
     for resource in mocks.resources:
@@ -674,19 +672,25 @@ def test_cert_issuers_stack_enforces_namespace_scoped_pki_and_token_isolation() 
 
 
 @pulumi.runtime.test
-def test_openbao_public_routes_issues_dns01_certificate_for_oidc_discovery() -> pulumi.Output[None]:
+def test_openbao_public_routes_issues_distinct_dns01_certificate() -> pulumi.Output[None]:
     mocks = _RecordingMocks()
     pulumi.runtime.set_mocks(mocks, preview=False)
     k8s_provider = k8s.Provider("k8s-test", kubeconfig="", context="test")
-    routes = OpenBaoPublicRoutes("openbao-public-routes", k8s_provider=k8s_provider)
+    routes = OpenBaoPublicRoutes(
+        "openbao-public-routes",
+        k8s_provider=k8s_provider,
+        cluster_issuer=LETSENCRYPT_DNS01_PROD_ISSUER,
+    )
 
     def _assert_cert(_ids: list[str]) -> None:
         by_kind_and_name = _recorded_resources_by_kind_and_name(mocks)
-        cert = by_kind_and_name[("Certificate", "openbao-tls")]
+        cert = by_kind_and_name[("Certificate", OPENBAO_API_TLS_CERTIFICATE_NAME)]
+        assert OPENBAO_API_TLS_CERTIFICATE_NAME != "openbao-tls"
+        assert cert["spec"]["secretName"] == OPENBAO_API_TLS_SECRET_NAME
         assert cert["spec"]["dnsNames"] == ["openbao.oa.dev"]
         assert cert["spec"]["issuerRef"] == {
-            "name": OPENBAO_DNS01_CLUSTER_ISSUER,
+            "name": LETSENCRYPT_DNS01_PROD_ISSUER,
             "kind": "ClusterIssuer",
         }
 
-    return pulumi.Output.all(routes.oidc_discovery_ingress_route.id).apply(_assert_cert)
+    return pulumi.Output.all(routes.api_ingress_route.id).apply(_assert_cert)
