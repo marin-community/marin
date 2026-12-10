@@ -91,10 +91,20 @@ def tables(directory: Path) -> dict[str, pd.DataFrame]:
 def test_report_counts_families_and_flags_copies_templates_and_summary_mismatches(tmp_path):
     selection = arithmetic_selection(tmp_path / "selection")
     (selection / "summary.json").write_text(
-        json.dumps({"training_rows": 16, "training_family_counts": {"alpha": 6, "beta": 9}})
+        json.dumps(
+            {
+                "training_rows": 16,
+                "training_family_counts": {"alpha": 6, "beta": 9},
+                "source_counts": {
+                    "hf://alpha/tasks.parquet": {"selected": 6},
+                    "hf://beta/tasks.parquet": {"selected": 9},
+                },
+            }
+        )
     )
 
     result = CliRunner().invoke(cli, ["report", str(selection), "--out", str(tmp_path / "out")])
+    rerun = CliRunner().invoke(cli, ["report", str(selection), "--out", str(tmp_path / "out")])
 
     assert result.exit_code == 0, result.output
     report = tables(tmp_path / "out")
@@ -108,7 +118,11 @@ def test_report_counts_families_and_flags_copies_templates_and_summary_mismatche
     assert duplicates.loc["alpha", "top_template_share"] == 1.0
     assert duplicates.loc["beta", "duplicate_template"] == 0
     checks = json.loads((tmp_path / "out" / CHECKS_FILENAME).read_text())
-    assert checks == [{"key": "family:beta", "summary": 9, "read": 10}]
+    assert checks == [
+        {"key": "family:beta", "summary": 9, "read": 10},
+        {"key": "source:beta", "summary": 9, "read": 10},
+    ]
+    assert rerun.exit_code != 0 and "not empty" in rerun.output
 
 
 def test_difficulty_labels_match_prompts_inside_labelled_prompts_and_skip_ambiguous_labels(tmp_path):
@@ -157,7 +171,10 @@ def test_compare_reads_an_earlier_report_and_reports_bucket_and_membership_chang
     assert CliRunner().invoke(cli, ["report", str(old_selection), "--out", str(old)]).exit_code == 0
     (old_selection / "train.parquet").unlink()
     kept = [("alpha", task(f"alpha-{index}", f"{LONG_PREFIX}What is {index} plus {index + 1}?")) for index in range(5)]
-    new = write_selection(tmp_path / "new", [*kept, ("gamma", task("gamma-0", f"{LONG_PREFIX}Spell cat."))])
+    moved = task("beta-0", f"{LONG_PREFIX}Name prime number one.", tags=("agentic",))
+    new = write_selection(
+        tmp_path / "new", [*kept, ("gamma", task("gamma-0", f"{LONG_PREFIX}Spell cat.")), ("gamma", moved)]
+    )
 
     result = CliRunner().invoke(cli, ["compare", str(old), str(new), "--out", str(tmp_path / "out")])
 
@@ -165,11 +182,11 @@ def test_compare_reads_an_earlier_report_and_reports_bucket_and_membership_chang
     report = tables(tmp_path / "out")
     family = report["by_family"].set_index("family")
     assert family.loc["beta", "tasks_delta"] == -10
-    assert family.loc["gamma", "tasks_delta"] == 1
+    assert family.loc["gamma", "tasks_delta"] == 2
     membership = report["membership"].set_index("family")
     assert membership.loc["alpha"].to_dict() == {"kept": 5, "removed": 0, "added": 0}
     assert membership.loc["beta"].to_dict() == {"kept": 0, "removed": 10, "added": 0}
-    assert membership.loc["gamma", "added"] == 1
+    assert membership.loc["gamma", "added"] == 2
 
 
 def policy(kind: PolicyKind, horizons: tuple[int, ...], **fields) -> SamplingPolicy:

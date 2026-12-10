@@ -37,7 +37,7 @@ uv run python -m experiments.post_training.task_curation.mix_check report <selec
 uv run python -m experiments.post_training.task_curation.mix_check compare <old-selection> <new-selection> --out <dir>
 ```
 
-A family quota must name exactly the selection's families, so a selection with other families needs its own policy file. `compare` also accepts an earlier report directory in place of a selection. `--difficulty-labels` fills difficulty only where the selection left it unrated, by finding each task's prompt inside a labelled prompt. The replay runs in the SkyRL CPU runtime, assumes the trainer reads rows in `train.parquet` order, and leaves out stale regenerations, quarantine and dynamic sampling.
+A family quota must name exactly the selection's families, so a selection with other families needs its own policy file. `compare` also accepts an earlier report directory in place of a selection. `--difficulty-labels` fills difficulty only where the selection left it unrated, by finding each task's prompt inside a labelled prompt. The replay runs in the SkyRL CPU runtime, assumes the trainer reads rows in `train.parquet` order, and leaves out stale regenerations, quarantine and dynamic sampling. It also counts every row as drawable, while the trainer drops rows whose prompt is longer than `max_prompt_length` tokens before sampling.
 
 ## Local conversion loop
 

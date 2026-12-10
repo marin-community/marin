@@ -28,7 +28,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import AgentMachine, ScriptGrader, TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec, TextMessage, grades_in_agent_machine, grades_with_judge
 from taskcompendium.pipeline.fingerprints import deduplication_key
 
 from experiments.post_training.task_curation.selection import (
@@ -193,8 +193,8 @@ def subsource(task: TaskSpec) -> str:
 
 
 def grader_kind(task: TaskSpec) -> GraderKind:
-    """The selection's grader kind, where a script graded on the agent's own machine is a package grader."""
-    if isinstance(task.grader, ScriptGrader) and isinstance(task.grader.placement, AgentMachine):
+    """The selection's grader kind, where a judge-free grader on the agent's own machine is a package grader."""
+    if grades_in_agent_machine(task.grader) and not grades_with_judge(task.grader):
         return GraderKind.PACKAGE
     return _grader_kind(task)
 
@@ -300,7 +300,8 @@ def join_pass_rates(prompts: Mapping[int, str], labels: pd.DataFrame) -> LabelJo
         if not matches:
             unmatched += 1
             continue
-        if len({normalized[row] for row in matches}) > 1:
+        # Raw prompts, because normalizing drops symbols: "x < 3" and "x > 3" normalize alike.
+        if len({prompts[row] for row in matches}) > 1:
             ambiguous += 1
             continue
         for row in matches:
@@ -378,7 +379,7 @@ def duplicates(facts: pd.DataFrame) -> pd.DataFrame:
 
 def drop_overlap(facts: pd.DataFrame, drops: pd.DataFrame) -> pd.DataFrame:
     """Selected tasks that a drop list names, by family and reason."""
-    hits = facts.merge(drops[["task_digest", "reason"]], on="task_digest", how="inner")
+    hits = facts.merge(drops[["task_digest", "reason"]].drop_duplicates(), on="task_digest", how="inner")
     return hits.groupby(["family", "reason"]).size().rename("tasks").reset_index()
 
 
@@ -390,6 +391,10 @@ def summary_checks(facts: pd.DataFrame, summary: Mapping) -> list[SummaryMismatc
     for family, count in (summary.get("training_family_counts") or {}).items():
         expected[f"family:{family}"] = count
         actual[f"family:{family}"] = families.get(family, 0)
+    sources = facts["source"].value_counts().to_dict()
+    for source, counts in (summary.get("source_counts") or {}).items():
+        expected[f"source:{short_source(source)}"] = counts["selected"]
+        actual[f"source:{short_source(source)}"] = sources.get(short_source(source), 0)
     graders = facts["grader_kind"].value_counts().to_dict()
     for kind, count in summary.get("grader_kind_counts", {}).get("train", {}).items():
         expected[f"grader:{kind}"] = count
@@ -444,7 +449,10 @@ def load_facts(location: str) -> pd.DataFrame:
 
 
 def compare_facts(old: pd.DataFrame, new: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    """Per-bucket count and share changes, and per-family task membership changes by digest."""
+    """Per-bucket count and share changes, and per-family task membership changes by digest.
+
+    A task that moves family counts as removed from its old family and added to its new one.
+    """
     tables = {}
     for key in STRATA:
         before = bucket_counts(old, (key,)).set_index(key)
@@ -453,8 +461,6 @@ def compare_facts(old: pd.DataFrame, new: pd.DataFrame) -> dict[str, pd.DataFram
         table["tasks_delta"] = table["tasks_new"] - table["tasks_old"]
         table["share_delta_pp"] = 100 * (table["share_new"] - table["share_old"])
         tables[f"by_{key}"] = table.reset_index().sort_values("tasks_new", ascending=False, ignore_index=True)
-    old_digests = set(old["task_digest"])
-    new_digests = set(new["task_digest"])
     records = []
     for family in sorted(set(old["family"]) | set(new["family"])):
         before = set(old.loc[old["family"] == family, "task_digest"])
@@ -462,9 +468,9 @@ def compare_facts(old: pd.DataFrame, new: pd.DataFrame) -> dict[str, pd.DataFram
         records.append(
             {
                 "family": family,
-                "kept": len(before & new_digests),
-                "removed": len(before - new_digests),
-                "added": len(after - old_digests),
+                "kept": len(before & after),
+                "removed": len(before - after),
+                "added": len(after - before),
             }
         )
     tables["membership"] = pd.DataFrame(records)

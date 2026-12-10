@@ -36,6 +36,12 @@ logger = logging.getLogger(__name__)
 SIMULATIONS_DIRECTORY = "simulations"
 
 
+def require_empty(output: Path) -> None:
+    """Refuse an output directory that already holds files, so a report never mixes with an earlier one."""
+    if output.exists() and any(output.iterdir()):
+        raise click.UsageError(f"--out {output} is not empty")
+
+
 @click.group()
 def cli() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -57,6 +63,7 @@ def report(
     policies: tuple[Path, ...],
 ) -> None:
     """Describe SELECTION and simulate each sampling policy over it."""
+    require_empty(output)
     result = build_report(selection, difficulty_labels=difficulty_labels, drops=drops, summary=summary)
     write_report(selection, result, output)
     logger.info("Wrote %s", output / REPORT_FILENAME)
@@ -81,6 +88,7 @@ def report(
 @click.option("--out", "output", type=click.Path(path_type=Path), required=True)
 def compare(old: str, new: str, output: Path) -> None:
     """Show what changed per bucket from OLD to NEW, each a selection or an earlier report directory."""
+    require_empty(output)
     tables = compare_facts(load_facts(old), load_facts(new))
     write_comparison(old, new, tables, output)
     logger.info("Wrote %s", output / REPORT_FILENAME)
