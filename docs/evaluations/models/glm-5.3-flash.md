@@ -29,7 +29,7 @@ code_anchors:
 
 ## Serving Rationale
 
-GLM-5.3-Flash is a 320B-A18B multimodal MoE with native FP8 weights (328 GB, 1M native context), served text-only on 4x GB200 at TP4 and `max_model_len: 262144` ([PR #13083](https://github.com/marin-community/marin/pull/13083)) using upstream vLLM `0.34.0` with `--tokenizer-mode glm5_next` and an FP8 KV cache per the vLLM recipe. Upstream vLLM is required because Marin's fork lacks the `glm5_next` tokenizer mode, without which the model misreads prompts.
+GLM-5.3-Flash is a 320B-A18B multimodal MoE with native FP8 weights (328 GB, 1M native context), served text-only on 4x GB200 at TP4 and `max_model_len: 262144` using upstream vLLM `0.34.0` with `--tokenizer-mode glm5_next` and an FP8 KV cache per the vLLM recipe. Upstream vLLM is required because Marin's fork lacks the `glm5_next` tokenizer mode, without which the model misreads prompts.
 
 ## Reasoning & Sampling
 

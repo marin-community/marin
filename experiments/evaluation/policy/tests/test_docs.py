@@ -8,11 +8,11 @@ from pathlib import Path
 import pytest
 from rigging.config_discovery import find_project_root
 
+from experiments.evaluation.policy.doc_anchors import code_link, resolve_anchor
+from experiments.evaluation.policy.doc_lint import EvidenceViolationKind
 from experiments.evaluation.policy.docs import (
     DEFAULT_DOCS_RELPATH,
     check_docs,
-    code_link,
-    resolve_anchor,
     write_docs,
 )
 from experiments.evaluation.policy.versions import POLICIES
@@ -30,9 +30,10 @@ def test_checked_in_evaluation_docs_match_code_and_anchors():
         root=ROOT,
     )
     failures = [
-        f"{r.path.relative_to(ROOT)}: stale={r.stale_blocks} anchors={r.anchor_errors} evidence={r.evidence_errors}"
-        for r in results
-        if not r.ok
+        f"{result.path.relative_to(ROOT)}: stale={result.stale_blocks} "
+        f"anchors={result.anchor_errors} evidence={result.evidence_errors} coverage={result.coverage_errors}"
+        for result in results
+        if not result.ok
     ]
     assert not failures, "\n".join(failures)
 
@@ -162,6 +163,33 @@ def test_evidence_linter_rejects_unsubstantiated_caveats_and_private_body_links(
     results = check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT)
     assert len(results) == 1
     assert not results[0].ok
-    assert any("unsubstantiated bullet" in err for err in results[0].evidence_errors)
-    assert any("private link" in err and "evaldash.marina.oa.dev" in err for err in results[0].evidence_errors)
-    assert not any("echo.marina.oa.dev" in err for err in results[0].evidence_errors)
+    kinds = [violation.kind for violation in results[0].evidence_errors]
+    assert kinds == [EvidenceViolationKind.PRIVATE_LINK, EvidenceViolationKind.UNSUBSTANTIATED_CAVEAT]
+
+    doc.write_text(
+        "---\n"
+        "internal_evidence:\n"
+        "  - kind: evaldash\n"
+        "    url: https://evaldash.marina.oa.dev/runs/1\n"
+        "    note: Verified run\n"
+        "---\n"
+        "# Bench\n\n"
+        "## Known Limitations\n\n"
+        "- Substantiated claim ([PR #12667](https://github.com/marin-community/marin/pull/12667)).\n",
+        encoding="utf-8",
+    )
+    clean = check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT)
+    assert all(result.ok for result in clean)
+
+
+def test_missing_policy_docs_reported_as_coverage_errors(tmp_path: Path):
+    results = check_docs(
+        tmp_path,
+        policy=TRIAL_POLICY,
+        root=ROOT,
+        require_all_baselines=True,
+        require_all_benchmarks=True,
+    )
+    coverage = [error for result in results for error in result.coverage_errors]
+    assert coverage
+    assert not any(result.anchor_errors for result in results)

@@ -41,10 +41,8 @@ This page documents execution, retry, error-classification, harness, and complia
 | Wait between retry passes (normal / outage) | 60 s (1 min) / 900 s (15 min) | [`task_worker.py#L42`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L42), [`task_worker.py#L45`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L45) |
 | Iris worker lifetime | 129,600 s (36 h) | [`task_worker.py#L48`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L48) |
 | Known retryable infrastructure errors | `APIError`, `ModelResponseError`, `ConnectionError`, `TimeoutError`, `MachineTerminated`, `AgentKilledBySignalError`, `TmuxBatchProtocolError`, `TmuxCommandError`, `TmuxSessionEndedError`, `ModelAuthenticationError` | [`evaluation.py#L157-L168`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L157-L168) |
-| Repeated unexpected-error stop threshold | `8` consecutive first attempts in a pass (or all of a smaller pass) | [`evaluation.py#L173`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L173) |
-| Permanent API status filter | HTTP 4xx except `408`, `409`, `429` | [`evaluation.py#L245-L246`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L245-L246) |
-| Verifier timeout rule (agent episodes) | Scored as `SUBMISSION_FAILURE` (`0.0`) | [`evaluation.py#L253-L256`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L253-L256) |
-| Judge grading timeout margin | 30 s | [`evaluation.py#L129-L139`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L129-L139) |
+| Repeated unexpected-error stop threshold | `8` | [`evaluation.py#L173`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L173) |
+| Judge grading timeout margin | 30 s | [`evaluation.py#L126`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L126) |
 | Harbor default model-turn timeout | 600 s (10 min) | [`harbor.py#L73`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L73) |
 | Harbor default attempt backstop | 14,400 s (4 h) | [`harbor.py#L74`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L74) |
 | Harbor default reply cap (non-Pi / Pi) | 8,192 / 16,384 tokens | [`harbor.py#L76`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L76), [`harbor.py#L78`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L78) |
@@ -60,13 +58,13 @@ Marin classifies attempt outcomes into four categories:
   - Reaching the outer `attempt_timeout` backstop (which is validated to exceed `agent_timeout + verifier_timeout`).
   - Losing the verifier machine during grading (other than a verifier timeout).
   - For single-turn generation, a grader or LLM-judge infrastructure failure keeps the saved model response and reuses it on resume instead of re-querying the model.
-- **Unexpected post-start errors:** An unexpected exception outside `RETRYABLE_ERRORS` fails only its attempt and is retried on the next pass; the run stops only when the first `REPEATED_ERROR_ATTEMPTS` attempts of a pass (or all attempts of a smaller pass) repeat the same exception type in the same operation ([PR #12599](https://github.com/marin-community/marin/pull/12599)). A permanent API 4xx rejection (`_permanent_api_error`) on an episode's *first* request (or authentication/not-found errors) stops the run immediately as a configuration error.
+- **Unexpected post-start errors:** An unexpected exception outside `RETRYABLE_ERRORS` fails only its attempt and is retried on the next pass; the run stops only when the first `REPEATED_ERROR_ATTEMPTS` attempts of a pass (or all attempts of a smaller pass) repeat the same exception type in the same operation. A permanent HTTP 4xx API rejection (any 4xx other than `408`, `409`, or `429`) on an episode's *first* request, or an authentication or not-found error, stops the run immediately as a configuration error.
 - **Scoreable model / submission failures (`SUBMISSION_FAILURE`, `0.0`):**
   - `MachineDiskFull` or `CommandOutputLost` after an agent episode starts (e.g., an agent filling its sandbox disk or removing what its commands need).
-  - An oversized or rejected output file (`DownloadRejected`, [PR #12759](https://github.com/marin-community/marin/pull/12759)).
-  - An agent episode whose verifier times out (`_verifier_timed_out`, [PR #12639](https://github.com/marin-community/marin/pull/12639)), because the verifier runs what the agent left behind.
+  - An oversized or rejected output file (`DownloadRejected`).
+  - An agent episode whose verifier times out, because the verifier runs what the agent left behind.
 - **Preserved-work grading and unsupported tasks:**
-  - Reaching `total_turn_timeout` (agent execution timeout) or a provider request-content rejection (`_rejected_request`) on a *later* turn of an agent episode stops the agent and runs the verifier on the work produced so far rather than forcing `0.0`.
+  - Reaching `total_turn_timeout` (agent execution timeout) or a provider request-content rejection on a *later* turn of an agent episode stops the agent and runs the verifier on the work produced so far rather than forcing `0.0`.
   - A task the harness cannot run (`UnsupportedTask`) records `Outcome.INVALID_TASK` rather than retrying indefinitely.
 
 ### Judge Deadlines
@@ -103,14 +101,14 @@ Harness revisions are declared in [`task_worker.py#L64-L66`](https://github.com/
 ## Scoring, Compliance, and Releases
 
 <!-- BEGIN GENERATED: runtime:compliance -->
-| Control | Rule | Source |
+| Control | Value / entry point | Source |
 | --- | --- | --- |
 | Execution revision | `2026.12.02` | [`evaluation.py#L122`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L122) |
-| Default reply-cap warning threshold | `> 10%` of replies stopped at token limit | [`schema.py#L24-L34`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/schema.py#L24-L34) |
-| Default scored-attempt warning threshold | `< 95%` of task attempts scored | [`schema.py#L24-L34`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/schema.py#L24-L34) |
-| Compliance verifier | `policy verify` checks clean commit, archive window, coverage, and selection completeness | [`verify.py#L61-L99`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/verify.py#L61-L99) |
-| Score aggregation | Latest finished attempt per `(dataset, source_row, trial)` | [`rollout_results.py#L365-L408`](https://github.com/marin-community/marin/blob/main/lib/evalrecords/src/evalrecords/rollout_results.py#L365-L408) |
-| Release manifest & tag | Annotated git tag `eval-policy-<version>` embedding `PolicyRelease` JSON + manifest object | [`release.py#L292-L350`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/release.py#L292-L350) |
+| Default reply-cap warning threshold | `> 10%` | [`schema.py#L24-L34`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/schema.py#L24-L34) |
+| Default scored-attempt warning threshold | `< 95%` | [`schema.py#L24-L34`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/schema.py#L24-L34) |
+| Compliance verifier | [`verify.py#L61-L99`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/verify.py#L61-L99) | [`verify.py#L43-L58`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/verify.py#L43-L58) |
+| Score aggregation | [`rollout_results.py#L365-L408`](https://github.com/marin-community/marin/blob/main/lib/evalrecords/src/evalrecords/rollout_results.py#L365-L408) | [`rollout_results.py#L365-L408`](https://github.com/marin-community/marin/blob/main/lib/evalrecords/src/evalrecords/rollout_results.py#L365-L408) |
+| Release publisher | [`release.py#L292-L350`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/release.py#L292-L350) | [`release.py#L292-L350`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/release.py#L292-L350) |
 <!-- END GENERATED: runtime:compliance -->
 
 - **Run identity:** Every policy run ID has the form `policy-<version>-<model>-<evaluation>-<inputs_digest>-<commit>[-dirty<tree>]-a<attempt>`. `inputs_digest` is independent of the policy version so patch releases (`base="<released-version>"`) can carry forward unchanged baseline runs. See [Eval policy](../explanations/eval-policy.md).

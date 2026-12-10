@@ -40,4 +40,4 @@ Command A+ (05-2026) is a multimodal model (438 GB bf16, 128k input context) ser
 
 ## Known Caveats
 
-- **Unique tool-call ID plugin:** The model numbers tool calls from `0` in every turn; Marin serves [`cohere_command4_unique_ids.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/vllm_plugins/cohere_command4_unique_ids.py) to mint unique IDs across multi-turn agent episodes ([PR #12366](https://github.com/marin-community/marin/pull/12366)).
+- **Unique tool-call ID plugin:** The model numbers tool calls from `0` in every turn; Marin serves [`cohere_command4_unique_ids.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/vllm_plugins/cohere_command4_unique_ids.py) to mint unique IDs across multi-turn agent episodes.

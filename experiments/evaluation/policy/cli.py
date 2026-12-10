@@ -723,7 +723,9 @@ def docs(
             click.echo(f"{rel}: stale generated block {block!r}")
         for error in result.anchor_errors:
             click.echo(f"{rel}: {error}")
-        for error in result.evidence_errors:
+        for violation in result.evidence_errors:
+            click.echo(f"{rel}: {violation.message}")
+        for error in result.coverage_errors:
             click.echo(f"{rel}: {error}")
     if failures:
         raise SystemExit(1)

@@ -27,7 +27,7 @@ code_anchors:
 
 ## Serving Rationale
 
-Trinity Large Thinking is a 399B text MoE (`AfmoeForCausalLM`, 797 GB bf16, 512k native context). Because the bf16 weights exceed one 4x GB200 node, it serves expert-parallel TP4 across two pipeline stages (PP2) at `max_model_len: 262144` ([PR #13083](https://github.com/marin-community/marin/pull/13083)) with `memory: 768g` per stage. Parsers follow the model card.
+Trinity Large Thinking is a 399B text MoE (`AfmoeForCausalLM`, 797 GB bf16, 512k native context). Because the bf16 weights exceed one 4x GB200 node, it serves expert-parallel TP4 across two pipeline stages (PP2) at `max_model_len: 262144` with `memory: 768g` per stage. Parsers follow the model card.
 
 ## Reasoning & Sampling
 

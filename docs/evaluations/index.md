@@ -7,12 +7,11 @@ Every policy is defined in code under `experiments/evaluation/policy/` and pinne
 ## Structure
 
 - **[Runtime & Error Semantics](runtime.md)**: shared retry budgets, infrastructure vs. scoreable error classification, agent harness pins, context/thinking resolution, and compliance rules.
-- **[Policy Governance](governance.md)**: in-distribution vs. out-of-distribution rules, baseline selection, reporting standards, evidence rules, and Echo intake workflow.
+- **[Policy Governance](governance.md)**: in-distribution vs. out-of-distribution rules, baseline selection, reporting standards, and evidence rules.
 - **[Baseline Models](models/index.md)**: per-model serving geometry, vLLM builds, reasoning settings, and substantiated caveats for Marin's comparison baselines.
 
 ## Policies
 
 | Policy | Scope | Status |
 | --- | --- | --- |
-| `marin-2026-12-10` ([PR #13084](https://github.com/marin-community/marin/pull/13084)) | December 2026 post-training policy (14 baselines, 23 full evaluations) | In review |
 | [Marin Eval Policy (2026-10-16)](https://github.com/marin-community/marin/issues/10197) | October 2026 Snowball release policy (legacy GitHub issue record) | Superseded |

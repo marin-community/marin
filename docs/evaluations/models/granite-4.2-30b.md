@@ -36,4 +36,4 @@ Granite 4.2 30B is a dense 30B model (59 GB bf16, 128k native context). It uses 
 
 ## Known Caveats
 
-- Native context is 131,072 tokens ([`granite-4.2-30b.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/ibm-granite/granite-4.2-30b.yaml)), below the 262,144-token window of the 10 longer-context baselines ([PR #13083](https://github.com/marin-community/marin/pull/13083)).
+- Native context is 131,072 tokens ([`granite-4.2-30b.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/ibm-granite/granite-4.2-30b.yaml)), below the 262,144-token window used by longer-context baselines ([Runtime & Error Semantics](../runtime.md)).

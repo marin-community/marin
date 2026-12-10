@@ -30,7 +30,7 @@ code_anchors:
 
 ## Serving Rationale
 
-Mistral Large 4 1T-A52B is a multimodal MoE in its native FP8 release (1,061 GB, 1M native context), served text-only on upstream vLLM `0.34.0` because Marin's vLLM fork does not register its architecture. It runs TP4 across two 4x GB200 pipeline stages (PP2) at `max_model_len: 262144` ([PR #13083](https://github.com/marin-community/marin/pull/13083)) with `pipeline_layer_partition: [35, 37]` (per the vLLM recipe, because layers share KV caches across the default even split). Weights use Mistral's consolidated format, which vLLM loads only from local disk (`stage_local`), so each stage provisions `1400g` disk.
+Mistral Large 4 1T-A52B is a multimodal MoE in its native FP8 release (1,061 GB, 1M native context), served text-only on upstream vLLM `0.34.0` because Marin's vLLM fork does not register its architecture. It runs TP4 across two 4x GB200 pipeline stages (PP2) at `max_model_len: 262144` with `pipeline_layer_partition: [35, 37]` (per the vLLM recipe, because layers share KV caches across the default even split). Weights use Mistral's consolidated format, which vLLM loads only from local disk (`stage_local`), so each stage provisions `1400g` disk.
 
 ## Reasoning & Sampling
 

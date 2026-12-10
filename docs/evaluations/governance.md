@@ -45,23 +45,9 @@ Unsubstantiated claims are not allowed in `## Known Limitations` (benchmark page
 ```yaml
 internal_evidence:
   - kind: echo          # echo | evaldash | run_id | issue | pr | other
-    url: <echo-wiki-url>
+    url: <internal-url>
     note: Short description of the finding
   - kind: evaldash
     url: <evaldash-run-or-cohort-url>
     note: Observed truncation or failure rate
 ```
-
-### Echo Intake Workflow for Evaluation Findings
-
-Internal teams and agents should record recurring benchmark defects, grader-audit results, judge failure modes, and truncation investigations in Echo using lowercase kebab-case tags:
-
-- Tag every evaluation finding with `eval-finding` and its benchmark family or model tag (for example `benchmark-frontierscience`, `benchmark-swebench-pro`, `model-k2-horizon`).
-- Include the EvalDash links, `run_id`s, and any associated GitHub issue/PR inside the Echo note.
-- Before releasing a policy or updating a benchmark page, query Echo for recorded findings:
-
-```bash
-uv run infra/marina/apps/echo/cli.py wiki search --tag eval-finding
-```
-
-Promote verified, material findings into public `## Known Limitations` / `## Known Caveats` bullets backed by a public citation (GitHub issue/PR, code permalink, or release health-check), and record the Echo and EvalDash URLs in `internal_evidence:`.

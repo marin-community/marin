@@ -27,7 +27,7 @@ code_anchors:
 
 ## Serving Rationale
 
-Nemotron 3.5 Super VL 120B-A12B is a hybrid Mamba/attention MoE with a vision encoder (249 GB bf16). It follows the model card's 4x H100 TP4 vLLM recipe and parsers at `max_model_len: 262144` ([PR #13083](https://github.com/marin-community/marin/pull/13083)), without the card's MTP speculative decoding.
+Nemotron 3.5 Super VL 120B-A12B is a hybrid Mamba/attention MoE with a vision encoder (249 GB bf16). It follows the model card's 4x H100 TP4 vLLM recipe and parsers at `max_model_len: 262144`, without the card's MTP speculative decoding.
 
 ## Reasoning & Sampling
 

@@ -28,7 +28,7 @@ code_anchors:
 
 ## Serving Rationale
 
-Inkling 2 Small is a 594B-A17B multimodal MoE in its native NVFP4 checkpoint (393 GB, 1M native context), served text-only on one 4x GB200 node at TP4 and `max_model_len: 262144` ([PR #13083](https://github.com/marin-community/marin/pull/13083)) per the vLLM recipe. Because Inkling support is not yet in a released vLLM version, the catalog pins an upstream vLLM nightly commit (`vllm_nightly`, [PR #12282](https://github.com/marin-community/marin/pull/12282)). Weights use `object_store_load_mode: stage_local` because the repository ships an `mtp.safetensors` draft head outside its weight index that object-store streaming would otherwise load as model weights.
+Inkling 2 Small is a 594B-A17B multimodal MoE in its native NVFP4 checkpoint (393 GB, 1M native context), served text-only on one 4x GB200 node at TP4 and `max_model_len: 262144` per the vLLM recipe. Because Inkling support is not yet in a released vLLM version, the catalog pins an upstream vLLM nightly commit (`vllm_nightly`). Weights use `object_store_load_mode: stage_local` because the repository ships an `mtp.safetensors` draft head outside its weight index that object-store streaming would otherwise load as model weights.
 
 ## Reasoning & Sampling
 

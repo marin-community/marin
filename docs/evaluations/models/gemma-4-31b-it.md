@@ -28,7 +28,7 @@ code_anchors:
 
 ## Serving Rationale
 
-Gemma 4 31B-it is a dense multimodal model (63 GB bf16, 262k native context), served text-only on 4x H100 at TP4 and `max_model_len: 262144` ([PR #13083](https://github.com/marin-community/marin/pull/13083), moved off GCP TPUs onto CoreWeave H100s).
+Gemma 4 31B-it is a dense multimodal model (63 GB bf16, 262k native context), served text-only on 4x H100 at TP4 and `max_model_len: 262144`.
 
 ## Reasoning & Sampling
 

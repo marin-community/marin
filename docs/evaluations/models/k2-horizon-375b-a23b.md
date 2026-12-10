@@ -29,7 +29,7 @@ code_anchors:
 
 ## Serving Rationale
 
-K2 Horizon 375B-A23B is a text MoE (758 GB bf16, 512k native context). Because the bf16 weights exceed a single 4x GB200 node, it serves expert-parallel TP4 across two pipeline stages (PP2) at `max_model_len: 262144` ([PR #13083](https://github.com/marin-community/marin/pull/13083)) with host memory set to `768g` per stage. Upstream vLLM `0.34.0` is used because Marin's vLLM fork cannot pickle K2's remote-code config across pipeline stages ([#12215](https://github.com/marin-community/marin/issues/12215)).
+K2 Horizon 375B-A23B is a text MoE (758 GB bf16, 512k native context). Because the bf16 weights exceed a single 4x GB200 node, it serves expert-parallel TP4 across two pipeline stages (PP2) at `max_model_len: 262144` with host memory set to `768g` per stage. Upstream vLLM `0.34.0` is used because Marin's vLLM fork cannot pickle K2's remote-code config across pipeline stages ([#12215](https://github.com/marin-community/marin/issues/12215)).
 
 ## Reasoning & Sampling
 

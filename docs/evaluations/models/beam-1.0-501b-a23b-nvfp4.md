@@ -28,7 +28,7 @@ code_anchors:
 
 ## Serving Rationale
 
-Beam 1.0 501B-A23B is a text MoE (1M native context) served in Reflection's ModelOpt NVFP4 checkpoint (NVFP4 on the routed experts, bf16 elsewhere; 294 GB). It serves on a single 4x GB200 node at TP4 with an FP8 KV cache and `max_model_len: 262144` ([PR #13083](https://github.com/marin-community/marin/pull/13083)), following vLLM's Beam recipe for Blackwell on upstream vLLM `0.34.0` (Marin's vLLM fork does not register `BeamForCausalLM`).
+Beam 1.0 501B-A23B is a text MoE (1M native context) served in Reflection's ModelOpt NVFP4 checkpoint (NVFP4 on the routed experts, bf16 elsewhere; 294 GB). It serves on a single 4x GB200 node at TP4 with an FP8 KV cache and `max_model_len: 262144`, following vLLM's Beam recipe for Blackwell on upstream vLLM `0.34.0` (Marin's vLLM fork does not register `BeamForCausalLM`).
 
 ## Reasoning & Sampling
 

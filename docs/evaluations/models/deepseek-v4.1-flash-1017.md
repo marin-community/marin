@@ -29,7 +29,7 @@ code_anchors:
 
 ## Serving Rationale
 
-DeepSeek V4.1 Flash (1017) is a multimodal MoE with FP8 weights (510 GB) and engram n-gram memory, served text-only on 8x H100 at TP8 and `max_model_len: 262144` ([PR #13083](https://github.com/marin-community/marin/pull/13083)) per the vLLM recipe, offloading engram tables to host memory (`--engram-config '{"cpu_offload":true}'`) and bounding `max_num_batched_tokens: 4096`. Weights are staged to local disk (`stage_local`, `700g` disk, `1600g` host memory) because its 98.3 GB engram tensor exhausts host buffers under object-store streaming and exceeds a single 80 GB GPU during distributed loading. `--tokenizer-mode deepseek_v41` renders DeepSeek's reference prompt encoding.
+DeepSeek V4.1 Flash (1017) is a multimodal MoE with FP8 weights (510 GB) and engram n-gram memory, served text-only on 8x H100 at TP8 and `max_model_len: 262144` per the vLLM recipe, offloading engram tables to host memory (`--engram-config '{"cpu_offload":true}'`) and bounding `max_num_batched_tokens: 4096`. Weights are staged to local disk (`stage_local`, `700g` disk, `1600g` host memory) because its 98.3 GB engram tensor exhausts host buffers under object-store streaming and exceeds a single 80 GB GPU during distributed loading. `--tokenizer-mode deepseek_v41` renders DeepSeek's reference prompt encoding.
 
 ## Reasoning & Sampling
 

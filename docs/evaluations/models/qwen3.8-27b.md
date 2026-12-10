@@ -28,7 +28,7 @@ code_anchors:
 
 ## Serving Rationale
 
-Qwen 3.8 27B is a dense hybrid linear-attention model with a vision tower (56 GB bf16, 262k native context). It serves text-only on 2x H100 at TP2 and `max_model_len: 262144` ([PR #13083](https://github.com/marin-community/marin/pull/13083)) with the vLLM recipe's parsers.
+Qwen 3.8 27B is a dense hybrid linear-attention model with a vision tower (56 GB bf16, 262k native context). It serves text-only on 2x H100 at TP2 and `max_model_len: 262144` with the vLLM recipe's parsers.
 
 ## Reasoning & Sampling
 
