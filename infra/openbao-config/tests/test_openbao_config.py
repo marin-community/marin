@@ -112,6 +112,12 @@ def test_hcl_policies_enforce_least_privilege_isolation() -> None:
     marinmirror_readers = [name for name, rules in parsed_by_policy.items() if "secret/data/marina/marinmirror" in rules]
     assert marinmirror_readers == ["marina-hourly.hcl"]
 
+    # Namespace-scoped Postgres client PKI signers are isolated per consumer with zero wildcards.
+    assert parsed_by_policy["cert-manager-pg-grafana.hcl"] == {"pki_pg_client/sign/grafana": {"create", "update"}}
+    assert parsed_by_policy["cert-manager-pg-loom.hcl"] == {"pki_pg_client/sign/codehealth": {"create", "update"}}
+    assert parsed_by_policy["cert-manager-pg-marina.hcl"] == {"pki_pg_client/sign/marina": {"create", "update"}}
+    assert not any("*" in path for path in parsed_by_policy["cert-manager-pg-loom.hcl"])
+
 
 @pulumi.runtime.test
 def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> pulumi.Output[None]:
@@ -130,11 +136,17 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
         # Primary K8s roles must bind one concrete (namespace, SA) pair with zero wildcards.
         k8s_roles = [r for r in mocks.resources if r.typ == "vault:kubernetes/authBackendRole:AuthBackendRole"]
         assert k8s_roles
+        k8s_roles_by_name = {r.inputs["roleName"]: r.inputs for r in k8s_roles}
         for role in k8s_roles:
             names = role.inputs["boundServiceAccountNames"]
             namespaces = role.inputs["boundServiceAccountNamespaces"]
             assert len(names) == 1 and "*" not in names[0]
             assert len(namespaces) == 1 and "*" not in namespaces[0]
+
+        loom_pki_k8s_role = k8s_roles_by_name["cert-manager-pg-loom"]
+        assert loom_pki_k8s_role["boundServiceAccountNamespaces"] == ["loom"]
+        assert loom_pki_k8s_role["boundServiceAccountNames"] == ["cert-manager-pg-client"]
+        assert loom_pki_k8s_role["tokenPolicies"] == ["cert-manager-pg-loom"]
 
         jwt_roles = {
             (r.inputs["backend"], r.inputs["roleName"]): r.inputs
@@ -195,6 +207,7 @@ def test_openbao_config_stack_enforces_hardened_pki_roles() -> pulumi.Output[Non
         assert ("pki_pg_client", "postgres-replication") in pki_roles
         assert ("pki_pg_client", "marina") in pki_roles
         assert ("pki_pg_client", "grafana") in pki_roles
+        assert ("pki_pg_client", "codehealth") in pki_roles
 
         for (backend, name), inputs in pki_roles.items():
             assert inputs["allowIpSans"] is False
@@ -213,10 +226,18 @@ def test_openbao_config_stack_enforces_hardened_pki_roles() -> pulumi.Output[Non
                 assert backend == "pki_pg_client"
                 assert inputs["serverFlag"] is False
                 assert inputs["clientFlag"] is True
+                assert inputs["allowBareDomains"] is True
                 assert inputs["allowSubdomains"] is False
+                assert inputs["enforceHostnames"] is False
                 assert inputs["extKeyUsages"] == ["ClientAuth"]
+                assert "postgres" not in inputs["allowedDomains"]
                 if name != "postgres-replication":
                     assert "streaming_replica" not in inputs["allowedDomains"]
+
+        codehealth_pki = pki_roles[("pki_pg_client", "codehealth")]
+        assert codehealth_pki["allowedDomains"] == ["codehealth"]
+        assert codehealth_pki["ttl"] == "259200"
+        assert codehealth_pki["maxTtl"] == "604800"
 
     return pulumi.Output.all(*(_r.id for _r in stack.pki_roles.values())).apply(_assert_pki_roles)
 

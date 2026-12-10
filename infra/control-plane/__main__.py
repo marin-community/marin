@@ -30,7 +30,9 @@ from openbao import (  # pyrefly: ignore[missing-import]
 )
 from substrate import (  # pyrefly: ignore[missing-import]
     CONTROL_PLANE_NAMESPACES,
+    GRAFANA_NAMESPACE,
     IRIS_HUB_NAMESPACE,
+    LOOM_NAMESPACE,
     OPENBAO_NAMESPACE,
     ControlPlaneNodePoolSpec,
     ControlPlaneSubstrate,
@@ -142,7 +144,8 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
         "cert-issuers",
         CertIssuersStackArgs(
             vso_dependency=openbao.default_vault_connection,
-            grafana_namespace_dependency=substrate.namespaces["grafana"],
+            grafana_namespace_dependency=substrate.namespaces[GRAFANA_NAMESPACE],
+            loom_namespace_dependency=substrate.namespaces[LOOM_NAMESPACE],
         ),
         k8s_provider=k8s_provider,
     )
