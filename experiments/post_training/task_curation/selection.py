@@ -35,6 +35,7 @@ from marin.execution.fingerprint import fingerprint_hash, register_fingerprint
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact_identity
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_cases
@@ -540,11 +541,15 @@ def _grader_kind(task: TaskSpec) -> GraderKind:
     )
     if environment is None:
         raise ValueError(f"Task has no runnable grader: {task.id}")
-    return (
-        GraderKind.PACKAGE
-        if environment.packages_lock is not None or environment.package_spec is not None
-        else GraderKind.IMAGE
-    )
+    if (
+        environment.packages_lock is not None
+        or environment.package_spec is not None
+        or environment.command_semantics == CommandSemantics.SHELL_SIMULATOR
+    ):
+        return GraderKind.PACKAGE
+    if environment.docker_image is not None or environment.docker_build is not None:
+        return GraderKind.IMAGE
+    raise ValueError(f"Task has no runnable grader: {task.id}")
 
 
 def _manifest_records(tasks: tuple[TaskSpec, ...], active: set[str]) -> Iterator[dict[str, Any]]:

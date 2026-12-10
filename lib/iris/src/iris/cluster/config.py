@@ -516,12 +516,30 @@ class LocalControllerConfig(_Config):
     port: int = 0  # 0 = auto-assign
 
 
+class CoreweaveSyncedSecrets(_Config):
+    """Secrets that an external sync, such as OpenBao through VSO, keeps in the controller namespace.
+
+    The deploy mounts these Secrets and never writes or deletes them. Each field names
+    a Secret: ``signing_key`` holds ``IRIS_SIGNING_KEY``, ``principal_directory``
+    holds ``IRIS_PRINCIPAL_DIRECTORY``, and ``storage_credentials`` holds the
+    ``CW_KEY_ID`` and ``CW_KEY_SECRET`` pair.
+    """
+
+    signing_key: str
+    principal_directory: str
+    storage_credentials: str
+
+
 class CoreweaveControllerConfig(_Config):
     port: int = 0  # default: 10000
     service_name: str = ""  # K8s Service name for discovery
     scale_group: str = ""  # scale group whose NodePool runs the controller
     hostname: str = ""  # pins node-local controller state across restarts
     storage_credentials_ref: SecretRefSpec = ""  # deploy-only reference(s) to the S3 key pair
+    # Deploy-only: mount these cluster Secrets instead of resolving secrets in the
+    # operator's shell. Replaces auth.signing_key, auth.principal_directory, and
+    # storage_credentials_ref.
+    synced_secrets: CoreweaveSyncedSecrets | None = None
     # IngressClass the operator-managed federation ingress binds to; see
     # scripts/install_cw_network.py and docs/coreweave.md.
     ingress_class: str = "traefik"
@@ -987,6 +1005,19 @@ def _validate_provider_platform_compat(config: IrisClusterConfig) -> None:
         )
 
 
+def _validate_synced_secrets(config: IrisClusterConfig) -> None:
+    coreweave = config.controller.coreweave
+    if coreweave is None or coreweave.synced_secrets is None:
+        return
+    if coreweave.storage_credentials_ref:
+        raise ValueError("controller.coreweave.synced_secrets replaces storage_credentials_ref; remove it")
+    if config.auth and (config.auth.signing_key or config.auth.principal_directory):
+        raise ValueError(
+            "controller.coreweave.synced_secrets supplies the signing key and principal directory; "
+            "remove auth.signing_key and auth.principal_directory"
+        )
+
+
 def _validate_egress_allowlist(config: IrisClusterConfig) -> None:
     kubernetes = config.kubernetes_provider
     if config.defaults.egress_allowlist.default and kubernetes is not None and kubernetes.cilium is None:
@@ -1234,6 +1265,7 @@ def validate_config(config: IrisClusterConfig) -> None:
     _validate_cluster_name(config)
     _validate_peers(config)
     _validate_provider_platform_compat(config)
+    _validate_synced_secrets(config)
     _validate_egress_allowlist(config)
     _validate_accelerator_types(config)
     validate_scale_group_resources(config.scale_groups)

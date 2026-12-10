@@ -618,13 +618,14 @@ def test_selection_reads_lowered_releases(tmp_path):
     [
         ({"packages_lock": "numpy==2.3.5\n"}, "package"),
         ({"docker_image": "python@sha256:" + "a" * 64}, "image"),
+        ({"command_semantics": CommandSemantics.SHELL_SIMULATOR}, "package"),
     ],
 )
 def test_agent_machine_grader_takes_its_kind_from_the_task_environment(tmp_path, environment, kind):
     task = source_task("agent-machine").model_copy(
         update={
             "environment_requirements": EnvironmentRequirements(
-                command_semantics=CommandSemantics.LINUX_PROCESS, **environment
+                **{"command_semantics": CommandSemantics.LINUX_PROCESS, **environment}
             ),
             "grader": ScriptGrader(
                 argv=("python", "/tests/grade.py"), env={"MODE": "fixture"}, placement=AgentMachine()
@@ -643,6 +644,23 @@ def test_agent_machine_grader_takes_its_kind_from_the_task_environment(tmp_path,
     output = Path(run(task_selection_step({}, settings))[0].path)
     summary = json.loads((output / "summary.json").read_text())
     assert summary["grader_kind_counts"]["train"][kind] == 1
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [EnvironmentRequirements(), EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS)],
+)
+def test_agent_machine_grader_rejects_a_task_environment_without_a_machine_source(tmp_path, environment):
+    task = source_task("agent-machine").model_copy(
+        update={
+            "environment_requirements": environment,
+            "grader": ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine()),
+        }
+    )
+    release = lowered_release(tmp_path / "lowered.parquet", task)
+    with pytest.raises(RuntimeError) as error:
+        run(task_selection_step({}, released_recipe(release, family_limits={"agentic": 1})))
+    assert "Task has no runnable grader" in error_chain(error.value)
 
 
 def test_grader_admission_preserves_published_selection_fingerprints():

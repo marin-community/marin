@@ -9,14 +9,17 @@ import pytest
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import numeric_answer_task
+from taskcompendium.grader import verifyit_package
 from taskcompendium.models import AnswerType, EnvironmentRequirements, ResourceGroups, Source, TaskSpec
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import JudgeSpec
 
 from experiments.post_training.task_curation.datasets.taskforge import (
+    JUDGE_GRADED,
     MACHINE_SHAPE,
     MISSING_GOLDEN,
     NO_ENVIRONMENT,
@@ -147,6 +150,16 @@ def test_a_task_without_a_buildable_golden_control_is_rejected(task, kind, reaso
 
     assert isinstance(result, ImportRejection)
     assert (result.kind, result.reason) == (kind, reason)
+
+
+@pytest.mark.parametrize("release", sorted(RELEASES))
+def test_a_judge_graded_task_is_rejected(release):
+    task = numeric_task(answer=b"7").model_copy(update={"grader": verifyit_package(JudgeSpec(references=("7",))).grader})
+
+    result = converted(release, task)
+
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, JUDGE_GRADED)
 
 
 def test_a_lowered_envelope_with_machine_sizes_the_task_cannot_carry_is_rejected():
