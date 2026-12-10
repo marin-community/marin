@@ -313,7 +313,10 @@ def _s3_filesystem_kwargs(path: str) -> dict[str, str | bool | int]:
     # AWS C++ SDK under pyarrow does not read (it reads credential_process only from AWS_CONFIG_FILE).
     credentials = s3_url_credentials(path)
     if credentials is not None:
-        kwargs["access_key"], kwargs["secret_key"] = credentials
+        kwargs["access_key"] = credentials.key
+        kwargs["secret_key"] = credentials.secret
+        if credentials.token:
+            kwargs["session_token"] = credentials.token
     return kwargs
 
 

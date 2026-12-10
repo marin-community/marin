@@ -351,16 +351,23 @@ data:
 """
 
 
-def test_native_s3_filesystem_signs_with_credential_process_profile(tmp_path, monkeypatch):
+@pytest.mark.parametrize("source", ["credential_process_profile", "aws_environment"])
+def test_native_s3_filesystem_signs_with_the_declared_store_credentials(source, tmp_path, monkeypatch):
     """Iris task pods get CoreWeave keys only as a ``credential_process`` profile in
-    ``AWS_SHARED_CREDENTIALS_FILE``. The AWS C++ SDK under pyarrow does not read that
-    profile, so parquet writes went out unsigned and CoreWeave refused them with 403.
+    ``AWS_SHARED_CREDENTIALS_FILE``, which the AWS C++ SDK under pyarrow does not read:
+    parquet writes went out unsigned and CoreWeave refused them with 403. Temporary
+    credentials must keep their session token on the way to pyarrow.
     """
-    auth_headers: list[str] = []
+    requests: list[dict[str, str]] = []
 
     class _StubS3Handler(http.server.BaseHTTPRequestHandler):
         def do_HEAD(self) -> None:
-            auth_headers.append(self.headers.get("Authorization", ""))
+            requests.append(
+                {
+                    "authorization": self.headers.get("Authorization", ""),
+                    "token": self.headers.get("x-amz-security-token", ""),
+                }
+            )
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.send_header("Last-Modified", "Wed, 09 Dec 2026 00:00:00 GMT")
@@ -380,19 +387,40 @@ def test_native_s3_filesystem_signs_with_credential_process_profile(tmp_path, mo
 
     secrets_dir = tmp_path / "secrets"
     secrets_dir.mkdir()
-    payload = secrets_dir / ".aws-credential-process.json"
-    payload.write_text(json.dumps({"Version": 1, "AccessKeyId": "AKIA_PROFILE", "SecretAccessKey": "profile-secret"}))
-    credentials = secrets_dir / ".aws-credentials"
-    credentials.write_text(f"[default]\ncredential_process = cat {payload}\n")
     empty_config = tmp_path / "aws-config"
     empty_config.write_text("")
-    for name in ("CW_KEY_ID", "CW_KEY_SECRET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+    for name in (
+        "CW_KEY_ID",
+        "CW_KEY_SECRET",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_SHARED_CREDENTIALS_FILE",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
-    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials))
     monkeypatch.setenv("AWS_CONFIG_FILE", str(empty_config))
     monkeypatch.setenv("AWS_PROFILE", "default")
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    if source == "credential_process_profile":
+        payload = secrets_dir / ".aws-credential-process.json"
+        payload.write_text(
+            json.dumps(
+                {
+                    "Version": 1,
+                    "AccessKeyId": "AKIA_TEST",
+                    "SecretAccessKey": "test-secret",
+                    "SessionToken": "test-token",
+                }
+            )
+        )
+        credentials = secrets_dir / ".aws-credentials"
+        credentials.write_text(f"[default]\ncredential_process = cat {payload}\n")
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials))
+    else:
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIA_TEST")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+        monkeypatch.setenv("AWS_SESSION_TOKEN", "test-token")
     monkeypatch.setitem(
         fsspec.config.conf,
         "s3",
@@ -406,7 +434,8 @@ def test_native_s3_filesystem_signs_with_credential_process_profile(tmp_path, mo
         server.shutdown()
         cluster_config.reset_data_config_cache()
 
-    assert "Credential=AKIA_PROFILE/" in auth_headers[-1]
+    assert "Credential=AKIA_TEST/" in requests[-1]["authorization"]
+    assert requests[-1]["token"] == "test-token"
 
 
 def test_infer_arrow_schema_basic():

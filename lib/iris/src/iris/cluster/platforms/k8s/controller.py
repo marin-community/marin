@@ -147,8 +147,10 @@ def configure_client_s3(config: IrisClusterConfig) -> None:
     if not endpoint:
         return
     credentials = s3_credentials(StoreType.COREWEAVE)
-    key, secret = credentials if credentials else (None, None)
-    configure_fsspec_s3(endpoint, key=key, secret=secret)
+    if credentials is None:
+        configure_fsspec_s3(endpoint)
+        return
+    configure_fsspec_s3(endpoint, key=credentials.key, secret=credentials.secret)
 
 
 # ============================================================================

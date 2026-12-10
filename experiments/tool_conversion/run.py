@@ -292,7 +292,8 @@ def main() -> None:
     region = data_buckets()["marin-us-east-02a"].signing_region
     if credentials is None or region is None:
         raise ValueError("CoreWeave credentials and signing region are required")
-    os.environ["AWS_ACCESS_KEY_ID"], os.environ["AWS_SECRET_ACCESS_KEY"] = credentials
+    os.environ["AWS_ACCESS_KEY_ID"] = credentials.key
+    os.environ["AWS_SECRET_ACCESS_KEY"] = credentials.secret
     os.environ["AWS_REGION"] = os.environ["AWS_DEFAULT_REGION"] = region
     selection = read_json(args.selection)
     tokenizer_bytes = StoragePath(args.tokenizer).read_bytes()
