@@ -65,14 +65,15 @@ def _tool_output(content: Any) -> str:
     return content
 
 
-def _bash_command(call: dict[str, Any]) -> str:
+def _bash_command(call: dict[str, Any]) -> str | None:
+    """The call's bash command, or ``None`` when its arguments cannot be read."""
     args = (call.get("function") or {}).get("arguments") or {}
     if isinstance(args, str):
         try:
             args = json.loads(args)
         except json.JSONDecodeError:
-            return ""
-    return args.get("command", "") if isinstance(args, dict) else ""
+            return None
+    return args.get("command", "") if isinstance(args, dict) else None
 
 
 def _slice_statement(raw_output: str, target: str) -> tuple[str, str] | None:
@@ -109,6 +110,9 @@ def _extract_main_lean(messages: list[dict[str, Any]], target: str) -> tuple[str
             continue
         for call in msg.get("tool_calls") or ():
             command = _bash_command(call)
+            if command is None:
+                # Unreadable arguments could hide a write to Main.lean; no later read is trustworthy.
+                return None
             if not MAIN_LEAN_MENTION.search(command):
                 continue
             if MAIN_LEAN_WRITE.search(command):
@@ -128,6 +132,16 @@ def _is_initial_segment(data: dict[str, Any], _context: ConversionContext | None
     return data.get("segment") == 0
 
 
+def protected_target(data: dict[str, Any]) -> str | None:
+    """The declaration the row's first user prompt names, when it names one."""
+    messages = data.get("messages")
+    if not isinstance(messages, list):
+        return None
+    first_user = next((m.get("content", "") for m in messages if m.get("role") == "user"), "")
+    target_match = PROTECTED_DECLARATION.search(first_user)
+    return target_match.group(1) if target_match else None
+
+
 def convert_goedel_prover_v3(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     """Convert one segment-0 Goedel-Prover-V3 trajectory row into a Lean proof TaskSpec."""
     data = row.data
@@ -136,11 +150,9 @@ def convert_goedel_prover_v3(row: RawRow, context: ConversionContext) -> TaskSpe
     messages = data.get("messages")
     if not isinstance(messages, list):
         return unsupported("missing_messages", "Trajectory messages are missing")
-    first_user = next((m.get("content", "") for m in messages if m.get("role") == "user"), "")
-    target_match = PROTECTED_DECLARATION.search(first_user)
-    if target_match is None:
+    target = protected_target(data)
+    if target is None:
         return unsupported("missing_protected_declaration", "No protected declaration named in user prompt")
-    target = target_match.group(1)
 
     extracted = _extract_main_lean(messages, target)
     if extracted is None:
