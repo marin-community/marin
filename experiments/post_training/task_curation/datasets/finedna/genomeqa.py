@@ -22,7 +22,7 @@ from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
 
 SCORER = grade_script(Path(__file__).with_name("mcq_grade.py"))
 RELEASE = "e918c3649ffc614684d10e46e1eb5ba41170e7f9"
@@ -79,9 +79,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 subset="genomeqa",
                 build_path="FineDNA RL mix",
                 family="qa-multiple-choice",
-                tags=("rlvr", "single-turn", "genomics", EXCLUDED_TAG),
+                tags=("rlvr", "single-turn", "genomics"),
                 data_restriction=DataRestriction.PRIVATE_ALWAYS,
-                notes="Curation is excluded pending permission to stage the full FineDNA RL shard (#12601).",
             ),
             config=CurationRecipe(
                 name="finedna-genomeqa",
