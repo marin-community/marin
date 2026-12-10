@@ -194,7 +194,7 @@ the backend.
 | `docker_build` | Optional `DockerBuildContext(files=...)` containing inline regular files relative to the build-context root, including `Dockerfile`. Backends that support builds build it when they create the machine. |
 | `required_backend` | Optional Shellbox backend name, such as `local` or `docker`. A machine whose environment declares it refuses any factory of another backend. |
 | `working_directory` | Optional normalized absolute POSIX path for the main workspace. Omission declares no required working directory. |
-| `setup_commands` | Ordered commands required to establish the initial workspace. |
+| `setup_commands` | Ordered scripts that establish the initial workspace. Native environments must provide `bash` on `PATH` when setup scripts are present. Simulated environments use their simulated shell. |
 | `environment_variables` | String values required in the worker or grading machine environment. |
 | `tool_providers` | Mapping from a task-local provider instance name to a required action interface and initial state. |
 | `packages_lock` | Storage URL of an artifact-backed, hash-pinned Python requirements lock. Current runtime preparation supports these through Shellbox local. |
