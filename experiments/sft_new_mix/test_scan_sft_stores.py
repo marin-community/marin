@@ -1,0 +1,102 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from levanter.store.cache import consolidate_shard_cache_ledgers, write_levanter_cache
+
+from experiments.sft_new_mix import scan_sft_stores
+from experiments.sft_new_mix.scan_sft_stores import (
+    DROP_SCHEMA,
+    EarlierScan,
+    all_chunks,
+    build_index,
+    collect,
+    scan_chunk,
+    write_drop_list,
+    write_index,
+)
+
+SHARD = "part-00000-of-00001"
+VOCABULARY = [f"word{n}" for n in range(400)]
+EVAL_ITEM = " ".join(VOCABULARY[100:160])
+TEMPLATE = " ".join(VOCABULARY[200:230])
+REFERENCE = [
+    {"id": "item", "eval": "bench", "text": EVAL_ITEM},
+    # The same instructions open three records of one evaluation, so they are template text.
+    *({"id": f"templated-{n}", "eval": "forms", "text": f"{TEMPLATE} {VOCABULARY[300 + n]}"} for n in range(3)),
+]
+
+
+class WordTokenizer:
+    def decode(self, ids: list[int], skip_special_tokens: bool) -> str:
+        return " ".join(VOCABULARY[i] for i in ids)
+
+
+def _tokens(text: str) -> np.ndarray:
+    return np.array([VOCABULARY.index(word) for word in text.split()], dtype=np.int32)
+
+
+def _write_store(cache_path, conversations: list[str]) -> dict:
+    shard = cache_path / "train" / SHARD
+    write_levanter_cache([{"input_ids": _tokens(text)} for text in conversations], str(shard), metadata={})
+    consolidate_shard_cache_ledgers([str(shard)], str(cache_path / "train"), {"input_ids": np.zeros(0, np.int32)})
+    return {"cache_path": str(cache_path), "tokenizer": "tokenizer"}
+
+
+def _scan(tmp_path, stores: dict[str, dict]) -> str:
+    """Scan ``stores`` against ``REFERENCE`` and return the directory of the collected scan."""
+    pq.write_table(pa.Table.from_pylist(REFERENCE), tmp_path / "reference.parquet")
+    index = str(tmp_path / "index.npz")
+    write_index(build_index(REFERENCE), index)
+    chunks = all_chunks(stores)
+    for chunk in chunks:
+        scan_chunk(chunk, index, "tokenizer", str(tmp_path / "chunks"))
+    collect(chunks, str(tmp_path / "chunks"), str(tmp_path / "scan"))
+    return str(tmp_path / "scan")
+
+
+@pytest.fixture(autouse=True)
+def word_tokenizer(monkeypatch):
+    monkeypatch.setattr(scan_sft_stores, "_tokenizer", lambda path: WordTokenizer())
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "unused")
+
+
+def _drop_positions(path) -> list[tuple[str, int]]:
+    table = pq.read_table(path)
+    return sorted(zip(table["store"].to_pylist(), table["row"].to_pylist(), strict=True))
+
+
+def test_drop_list_names_rows_that_copy_an_eval_item_and_not_rows_that_share_a_template(tmp_path):
+    filler = " ".join(VOCABULARY[:40])
+    conversations = [filler, f"{filler} {EVAL_ITEM}", f"{filler} {TEMPLATE} {VOCABULARY[300]}"]
+    stores = {"mixed": _write_store(tmp_path / "mixed", conversations)}
+
+    write_drop_list(_scan(tmp_path, stores), str(tmp_path / "reference.parquet"), stores, None, str(tmp_path / "drop"))
+
+    assert _drop_positions(tmp_path / "drop") == [("mixed", 1)]
+
+
+def test_drop_list_keeps_earlier_rows_of_unchanged_stores_only(tmp_path):
+    kept = {"cache_path": "kept-store", "tokenizer": "tokenizer"}
+    earlier_manifest = tmp_path / "earlier.json"
+    earlier_manifest.write_text(json.dumps({"stores": {"kept": kept, "rebuilt": {**kept, "cache_path": "old-build"}}}))
+    pair = {"shard": SHARD, "record": "item", "eval": "bench", "share": 1.0, "matched": 48, "run": 60, "alpha": 60}
+    earlier_pairs = [{"store": "kept", "row": 7, **pair}, {"store": "rebuilt", "row": 9, **pair}]
+    pq.write_table(pa.Table.from_pylist(earlier_pairs, schema=DROP_SCHEMA), tmp_path / "earlier.parquet")
+    earlier = EarlierScan(str(earlier_manifest), str(tmp_path / "earlier.parquet"))
+    rebuilt = _write_store(tmp_path / "new-build", [EVAL_ITEM])
+    scan = _scan(tmp_path, {"rebuilt": rebuilt})
+    reference = str(tmp_path / "reference.parquet")
+
+    write_drop_list(scan, reference, {"kept": kept, "rebuilt": rebuilt}, earlier, str(tmp_path / "drop"))
+
+    assert _drop_positions(tmp_path / "drop") == [("kept", 7), ("rebuilt", 0)]
+
+    also_rebuilt = {"kept": {**kept, "cache_path": "another-build"}, "rebuilt": rebuilt}
+    with pytest.raises(ValueError, match="not finished"):
+        write_drop_list(scan, reference, also_rebuilt, earlier, str(tmp_path / "drop"))
