@@ -345,7 +345,9 @@ def missing_labels(facts: pd.DataFrame) -> pd.DataFrame:
 def duplicates(facts: pd.DataFrame) -> pd.DataFrame:
     """Duplicate and template-repetition rates per family and source.
 
-    A duplicate row repeats an earlier row's key within the whole selection. ``top_template_share`` is the
+    A duplicate row repeats an earlier row's key within the whole selection. ``near_duplicate_prompt`` compares
+    prompts reduced to letters and digits, so it catches copies that differ only in spacing or LaTeX markup, and
+    also merges prompts that differ only in symbols, such as ``2 + 3`` and ``2 - 3``. ``top_template_share`` is the
     share of a source's tasks in its most common number-masked prompt template: a high value marks a
     source generated from few templates. ``top_prefix_share`` is the share whose first normalized prompt
     characters match the most common opening, which catches a shared instruction scaffold around varied content.
@@ -355,7 +357,7 @@ def duplicates(facts: pd.DataFrame) -> pd.DataFrame:
     repeated = {
         "duplicate_digest": facts.duplicated("task_digest"),
         "duplicate_contract": facts.duplicated("contract"),
-        "duplicate_prompt": facts.duplicated("prompt_digest") & has_prompt,
+        "near_duplicate_prompt": facts.duplicated("prompt_digest") & has_prompt,
         "duplicate_template": facts.duplicated("template_digest") & has_prompt,
     }
     for (family, source), group in facts.groupby(["family", "source"]):

@@ -27,7 +27,7 @@ includes its run evidence.
 
 ## Checking a selection's mix
 
-`mix_check report` describes a selection's `train.parquet`: tasks per family, source, sub-source, difficulty, topic, agentic flag, answer type and grader kind, cross-tabs, missing labels, exact, contract, prompt and template duplicates, and mismatches against the selection's `summary.json`. With `--policy`, it also replays the trainer's prompt loader over the selection and reports how many draws each bucket gets, how many tasks are never drawn and how often drawn tasks repeat. Policies are YAML files; [mix_policies/](mix_policies/) holds the 105/115 family quota and the uniform baseline, and `mix_simulation.py` documents the fields.
+`mix_check report` describes a selection's `train.parquet`: tasks per family, source, sub-source, difficulty, topic, agentic flag, answer type and grader kind, cross-tabs, missing labels, exact and contract duplicates, near-duplicate prompts (compared on letters and digits only, so prompts differing only in symbols also count) and template duplicates, and mismatches against the selection's `summary.json`. With `--policy`, it also replays the trainer's prompt loader over the selection and reports how many draws each bucket gets, how many tasks are never drawn and how often drawn tasks repeat. Policies are YAML files; [mix_policies/](mix_policies/) holds the 105/115 family quota and the uniform baseline, and `mix_simulation.py` documents the fields.
 
 ```bash
 uv run python -m experiments.post_training.task_curation.mix_check report <selection-dir-or-train.parquet> --out <dir> \
