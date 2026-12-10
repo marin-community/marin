@@ -32,16 +32,14 @@ import tomlkit
 from harbor_config.models.task.config import EnvironmentConfig
 from shellbox.image import InlineFile, TaskResource
 from shellbox.machine import CommandSemantics
+from taskcompendium.importers.harbor.package import PACKAGE_REWARD
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
-    FileReward,
     PlainText,
     ResourceGroups,
-    RewardFile,
-    RewardFileFormat,
     ScriptGrader,
     Source,
     TaskSpec,
@@ -655,12 +653,7 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
             placement=AgentMachine(),
             answer_path=None,
             timeout=verifier_timeout,
-            reward=FileReward(
-                files=(
-                    RewardFile(path=VERIFIER_RECEIPT_PATH, format=RewardFileFormat.JSON_METRICS),
-                    RewardFile(path=VERIFIER_REWARD_PATH, format=RewardFileFormat.NUMBER),
-                )
-            ),
+            reward=PACKAGE_REWARD,
         ),
         source=Source(
             dataset="smartie-calibforge-rebuilt", revision="1", row=task_id, importer_revision=REPAIR_IMPORTER_REVISION

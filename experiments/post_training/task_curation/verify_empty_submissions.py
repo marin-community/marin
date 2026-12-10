@@ -1,11 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run a lowered task's verifier in its real sandbox, with no agent.
+"""Run a lowered task's verifier with no agent.
 
 The verifier-liveness phase of the no-oracle procedure grades an empty submission
-in each task's declared environment. Lock-based graders run locally; other
-graders use a sandbox. No agent solution is executed.
+in each task's declared grader environment: a fresh machine for sandbox graders,
+the task machine itself for ``AgentMachine`` placements, prepared with
+rolloutengine's machine preparation. No agent solution is executed.
 
 A qualifying rejection requires exit code zero, reward below one, and a positive
 structured executed-test count in the grader result. Numeric reward files without
@@ -41,15 +42,11 @@ import pyarrow.parquet as pq
 from rolloutengine.machines import MachineSetupError, prepare_machine
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
-from shellbox.machine import DEFAULT_MACHINE_WORKDIR, MachineCapability, MachineSpec, NetworkPolicy
+from shellbox.machine import DEFAULT_MACHINE_WORKDIR, MachineSpec, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec, machine_spec
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements, TaskSpec, grader_environment, grades_in_agent_machine
-from taskcompendium.runtime.grading import (
-    grade_empty_in_agent_machine,
-    grade_empty_in_sandbox,
-    required_verifier_capabilities,
-)
+from taskcompendium.runtime.grading import grade_empty_in_agent_machine, grade_empty_in_sandbox
 
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec, MachineShape
 
@@ -145,13 +142,11 @@ def _agent_machine_runtime(shape: MachineShape, network: NetworkPolicy) -> Machi
 def _liveness_request(
     requirements: EnvironmentRequirements,
     shape: MachineShape,
-    extra_capabilities: MachineCapability = MachineCapability.NONE,
     network: NetworkPolicy = QUALIFICATION_NETWORK,
 ) -> MachineSpec:
     base_request = machine_spec(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR)
     return replace(
         base_request,
-        capabilities=base_request.capabilities | extra_capabilities,
         network=network,
         cpus=shape.cpus,
         memory_mb=shape.memory_mb,
@@ -160,16 +155,17 @@ def _liveness_request(
     )
 
 
-async def _grade_empty_in_sandbox(task: TaskSpec, request: MachineSpec, machines: ShellboxContext) -> GradeResult:
-    """Grade the empty attempt in a fresh grader machine with the grader's own limit."""
-    return await grade_empty_in_sandbox(task, machines, request, timeout=None)
-
-
 async def _grade_empty_in_agent_machine(
     task: TaskSpec, shape: MachineShape, machines: ShellboxContext, network: NetworkPolicy
 ) -> GradeResult | str:
-    """Set up the task machine with rollout's preparation and grade the empty attempt in place."""
-    resources = (*task.resources.all, *task.resources.worker)
+    """Set up the task machine with rollout's preparation and grade the empty attempt in place.
+
+    Returns the grade, or a truncated ``MachineSetupError`` message that ``run_one``
+    reports as ``infra_error``.
+    """
+    # Verifier resources join the staged set so their capabilities reach the request;
+    # grading stages them again under its own archive.
+    resources = (*task.resources.all, *task.resources.worker, *task.resources.verifier)
     runtime = _agent_machine_runtime(shape, network)
     try:
         async with prepare_machine(
@@ -187,9 +183,8 @@ async def run_one(
     task = spec.task
     in_agent_machine = grades_in_agent_machine(task.grader)
     if in_agent_machine:
-        shape = spec.task_machine
-        extra_capabilities = required_verifier_capabilities(task)
         requirements = task.environment_requirements
+        shape = spec.task_machine
     else:
         requirements = grader_environment(task.grader)
         if requirements is None:
@@ -197,7 +192,6 @@ async def run_one(
                 task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "Grader declares no sandbox environment"
             )
         shape = spec.verifier_machine
-        extra_capabilities = MachineCapability.NONE
     if shape.gpus:
         return LivenessResult(
             task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "CPU qualification cannot provision GPUs"
@@ -206,8 +200,8 @@ async def run_one(
         if in_agent_machine:
             outcome = await _grade_empty_in_agent_machine(task, shape, machines, network)
         else:
-            request = _liveness_request(requirements, shape, extra_capabilities, network)
-            outcome = await _grade_empty_in_sandbox(task, request, machines)
+            request = _liveness_request(requirements, shape, network)
+            outcome = await grade_empty_in_sandbox(task, machines, request, timeout=None)
     except TimeoutError as error:
         return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, str(error))
     except Exception as error:
