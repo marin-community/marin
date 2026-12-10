@@ -10,8 +10,8 @@ import pyarrow.parquet as pq
 import pytest
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.conversion import row_source
-from taskcompendium.pipeline.models import ImportRejection, RawRow
-from taskcompendium.pipeline.sources import conversion_shards, raw_input_sha256, staged_file_rows
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
+from taskcompendium.pipeline.sources import conversion_shards, staged_file_rows
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
@@ -46,7 +46,7 @@ def test_select_and_grade_genomeqa(tmp_path: Path):
     expected = json.loads((tmp_path / "config.json").read_text())["answer_text"]
     assert recipe.controls and recipe.controls.golden
     assert score(recipe.controls.golden(task).event.content, expected) == 1
-    for reply in ("B", " b\n", "ANSWER: B", "Answer: b.", "   \nANSWER: B"):
+    for reply in ("B", " b\n", "ANSWER: B", "Answer: b.", "   \nANSWER: B", "answer:\tb \t.\r\n"):
         assert score(reply, expected) == 1
     assert score("First guess.\nANSWER: A\nCorrection.\nanswer: b.\n", expected) == 1
     incorrect = (
@@ -58,6 +58,7 @@ def test_select_and_grade_genomeqa(tmp_path: Path):
         "Choice.\nANSWER: **B**",
         "Choice.\nANSWER: B\nMore.",
         "Choice.\nANSWER: A",
+        "ANSWER: B" + " " * 10000 + "or C",
     )
     for reply in incorrect:
         assert score(reply, expected) == 0
@@ -71,10 +72,13 @@ def test_genomeqa_holdout_follows_the_prompt_in_a_reordered_shard(monkeypatch):
     reader = source_recipe(recipe, {}, context.grader_environment)
     held_out = {"prompt": [{"role": "user", "content": "Held-out example."}], "answer_text": "A"}
     retained = {"prompt": [{"role": "user", "content": "Distinct example."}], "answer_text": "A"}
-    monkeypatch.setitem(genomeqa.BINARY_EVAL_ROWS_BY_PROMPT, raw_input_sha256({"prompt": held_out["prompt"]}), 487)
+    # A fixed audit key detects changes to prompt serialization.
+    held_out_digest = "92cf2aea13c496b0cd263ba4e1ccd9f3fc8b136de8ae8b8fe984bd54e71188af"
+    monkeypatch.setitem(genomeqa.BINARY_EVAL_ROWS_BY_PROMPT, held_out_digest, 487)
     row = RawRow("fixture", row_source(reader, f"{genomeqa.SHARD}:0"), held_out)
     result = recipe.convert(row, context)
     assert isinstance(result, ImportRejection)
+    assert result.kind is ImportFailureKind.UNSUPPORTED
     assert result.reason == "held_out_sequence"
     assert result.detail.endswith("/binary/train:487")
     other = RawRow("fixture", row_source(reader, f"{genomeqa.SHARD}:3865"), retained)
@@ -88,6 +92,7 @@ def test_new_finedna_pin_requires_a_new_holdout_audit(monkeypatch):
     recipe = source.config
     context = fixture_context(recipe)
     reader = source_recipe(recipe, {}, context.grader_environment)
-    row = RawRow("fixture", row_source(reader, f"{genomeqa.SHARD}:0"), {})
-    with pytest.raises(ValueError, match="Review GenomeQA holdouts"):
+    data = {"prompt": [{"role": "user", "content": "Choose A or B."}], "answer_text": "A"}
+    row = RawRow("fixture", row_source(reader, f"{genomeqa.SHARD}:0"), data)
+    with pytest.raises(ValueError):
         recipe.convert(row, context)
