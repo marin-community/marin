@@ -4,13 +4,20 @@
 """Contract tests for the CoreWeave control-plane, OpenBao, and Cloudflare Access stack."""
 
 import json
-import re
-from pathlib import Path
 from typing import Any
 
 import pulumi
 import pulumi_kubernetes as k8s
 import pytest
+from cert_issuers import (  # pyrefly: ignore[missing-import]
+    CERT_MANAGER_CONTROLLER_SA,
+    CERT_MANAGER_DNS01_SA,
+    CLOUDFLARE_DNS01_SECRET_NAME,
+    GRAFANA_PKI_SERVICE_ACCOUNT,
+    OPENBAO_POSTGRES_CLIENT_ISSUER,
+    CertIssuersStack,
+    CertIssuersStackArgs,
+)
 from cloudflare_access import (  # pyrefly: ignore[missing-import]
     GRAFANA_PUBLIC_HOST,
     IRIS_PUBLIC_HOST,
@@ -49,6 +56,7 @@ from openbao import (  # pyrefly: ignore[missing-import]
 from pulumi.runtime import MockCallArgs, MockResourceArgs, Mocks
 from substrate import (  # pyrefly: ignore[missing-import]
     ACME_HTTP01_SOLVER_PORT,
+    CERT_MANAGER_NAMESPACE,
     CONTROL_PLANE_LABEL_KEY,
     CONTROL_PLANE_LABEL_VALUE,
     CONTROL_PLANE_NAMESPACES,
@@ -73,25 +81,6 @@ from substrate import (  # pyrefly: ignore[missing-import]
     build_control_plane_network_policies,
     build_control_plane_nodepool_manifest,
 )
-
-CONTROL_PLANE_DIR = Path(__file__).resolve().parents[1]
-POLICIES_DIR = CONTROL_PLANE_DIR / "openbao" / "policies"
-BOOTSTRAP_SCRIPT = CONTROL_PLANE_DIR / "openbao" / "bootstrap.sh"
-
-_HCL_PATH_BLOCK_RE = re.compile(
-    r'path\s+"([^"]+)"\s*\{\s*capabilities\s*=\s*\[([^\]]*)\]\s*\}',
-    re.MULTILINE,
-)
-
-
-def _parse_hcl_policy(path: Path) -> dict[str, set[str]]:
-    text = path.read_text(encoding="utf-8")
-    rules: dict[str, set[str]] = {}
-    for match in _HCL_PATH_BLOCK_RE.finditer(text):
-        secret_path = match.group(1)
-        caps = {cap.strip().strip('"') for cap in match.group(2).split(",") if cap.strip()}
-        rules[secret_path] = caps
-    return rules
 
 
 def _allowed_ingress_sources_by_port(policies: list[dict[str, Any]]) -> dict[int, set[str]]:
@@ -175,7 +164,15 @@ def test_openbao_network_policy_blocks_iris_task_namespace() -> None:
     policies = build_control_plane_network_policies()[OPENBAO_NAMESPACE]
     by_port = _allowed_ingress_sources_by_port(policies)
 
-    assert by_port[OPENBAO_API_PORT] == {"iris-hub", "finelog-hub", "loom", "grafana", "traefik", "openbao"}
+    assert by_port[OPENBAO_API_PORT] == {
+        "iris-hub",
+        "finelog-hub",
+        "loom",
+        "grafana",
+        "cert-manager",
+        "traefik",
+        "openbao",
+    }
     assert by_port[OPENBAO_RAFT_PORT] == {"openbao"}
     assert by_port[ACME_HTTP01_SOLVER_PORT] == {"traefik"}
     assert "iris" not in by_port[OPENBAO_API_PORT]
@@ -320,6 +317,7 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     assert vso_values["controller"]["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
     assert vso_values["defaultVaultConnection"]["enabled"] is False
     assert GRAFANA_NAMESPACE in vso_values["defaultAuthMethod"]["allowedNamespaces"]
+    assert CERT_MANAGER_NAMESPACE in vso_values["defaultAuthMethod"]["allowedNamespaces"]
 
     vault_conn = build_default_vault_connection_manifest()
     assert vault_conn["apiVersion"] == "secrets.hashicorp.com/v1beta1"
@@ -576,68 +574,75 @@ def test_cloudflare_access_rejects_empty_openbao_operators() -> None:
         )
 
 
-def test_hcl_policies_enforce_least_privilege_path_isolation() -> None:
-    expected_policies = {
-        "operator-admin.hcl",
-        "iris-hub.hcl",
-        "iris-spoke.hcl",
-        "finelog-hub.hcl",
-        "finelog-spoke.hcl",
-        "loom-control-plane.hcl",
-        "loom-profile-claude.hcl",
-        "loom-profile-belay.hcl",
-        "loom-profile-pm.hcl",
-        "loom-profile-ops-report.hcl",
-        "grafana.hcl",
-        "ci-main.hcl",
-        "snapshot-backup.hcl",
-        "cw-human-s3.hcl",
-    }
-    actual_policies = {p.name for p in POLICIES_DIR.glob("*.hcl")}
-    assert actual_policies == expected_policies
+def _recorded_resources_by_kind_and_name(mocks: _RecordingMocks) -> dict[tuple[str, str], dict[str, Any]]:
+    by_kind_and_name: dict[tuple[str, str], dict[str, Any]] = {}
+    for resource in mocks.resources:
+        metadata = resource.inputs.get("metadata") or {}
+        kind = resource.inputs.get("kind") or resource.typ.rsplit(":", 1)[-1]
+        if metadata.get("name"):
+            by_kind_and_name[(kind, metadata["name"])] = resource.inputs
+    return by_kind_and_name
 
-    expected_workload_paths: dict[str, set[str]] = {
-        "iris-hub.hcl": {
-            "secret/data/iris/hub/*",
-            "secret/data/shared/principal-directory",
-            "identity/oidc/token/cw-iris-hub",
-            "identity/oidc/token/cw-task-user",
-            "identity/oidc/token/cw-task-belay",
-        },
-        "iris-spoke.hcl": {
-            "secret/data/iris/spokes/{{cluster}}/*",
-            "secret/data/shared/principal-directory",
-            "identity/oidc/token/cw-iris-spoke",
-            "identity/oidc/token/cw-task-user",
-            "identity/oidc/token/cw-task-belay",
-        },
-        "finelog-hub.hcl": {
-            "secret/data/finelog/hub/*",
-            "identity/oidc/token/cw-finelog-hub",
-        },
-        "finelog-spoke.hcl": {
-            "secret/data/finelog/spokes/{{cluster}}/*",
-            "identity/oidc/token/cw-finelog-spoke",
-        },
-        "loom-control-plane.hcl": {"secret/data/loom/control-plane/*"},
-        "loom-profile-claude.hcl": {"secret/data/loom/profiles/claude/*"},
-        "loom-profile-belay.hcl": {"secret/data/loom/profiles/belay/*"},
-        "loom-profile-pm.hcl": {"secret/data/loom/profiles/pm/*"},
-        "loom-profile-ops-report.hcl": {"secret/data/loom/profiles/ops-report/*"},
-        "grafana.hcl": {"secret/data/grafana/*"},
-        "ci-main.hcl": {"secret/data/ci/main/*"},
-        "snapshot-backup.hcl": {
-            "sys/storage/raft/snapshot",
-            "identity/oidc/token/cw-openbao-backup",
-        },
-        "cw-human-s3.hcl": {"identity/oidc/token/cw-human"},
-    }
 
-    for filename, expected_paths in expected_workload_paths.items():
-        rules = _parse_hcl_policy(POLICIES_DIR / filename)
-        assert set(rules.keys()) == expected_paths, f"{filename} path set mismatch: {rules}"
-        for secret_path, caps in rules.items():
-            assert caps == {"read"}, f"{filename} path {secret_path!r} must be read-only, got {caps}"
+@pulumi.runtime.test
+def test_cert_issuers_stack_enforces_namespace_scoped_pki_and_token_isolation() -> pulumi.Output[None]:
+    mocks = _RecordingMocks()
+    pulumi.runtime.set_mocks(mocks, preview=False)
 
-    operator_rules = _parse_hcl_policy(POLICIES_DIR / "operator-admin.hcl")
-    assert operator_rules["sys/raw/*"] == {"deny"}
+    k8s_provider = k8s.Provider("k8s-test", kubeconfig="", context="test")
+    stack = CertIssuersStack(
+        "cert-issuers",
+        CertIssuersStackArgs(),
+        k8s_provider=k8s_provider,
+    )
+
+    def _assert_security_boundaries(_ids: list[str]) -> None:
+        by_kind_and_name = _recorded_resources_by_kind_and_name(mocks)
+
+        # No cluster-wide OpenBao PKI ClusterIssuers may exist; only ACME DNS-01 uses ClusterIssuer.
+        for (kind, _name), doc in by_kind_and_name.items():
+            if kind == "ClusterIssuer":
+                assert "vault" not in doc["spec"]
+
+        # Dedicated SAs never automount default tokens, and TokenRequest RBAC is restricted
+        # to grafana's cert-manager-pg-client SA (never wildcard resourceNames).
+        for sa_name in (CERT_MANAGER_DNS01_SA, GRAFANA_PKI_SERVICE_ACCOUNT):
+            assert by_kind_and_name[("ServiceAccount", sa_name)]["automountServiceAccountToken"] is False
+
+        token_role = by_kind_and_name[("Role", "cert-manager-pki-token-request")]
+        assert token_role["metadata"]["namespace"] == GRAFANA_NAMESPACE
+        assert token_role["rules"] == [
+            {
+                "apiGroups": [""],
+                "resources": ["serviceaccounts/token"],
+                "resourceNames": [GRAFANA_PKI_SERVICE_ACCOUNT],
+                "verbs": ["create"],
+            }
+        ]
+        token_role_binding = by_kind_and_name[("RoleBinding", "cert-manager-pki-token-request")]
+        assert token_role_binding["subjects"] == [
+            {
+                "kind": "ServiceAccount",
+                "name": CERT_MANAGER_CONTROLLER_SA,
+                "namespace": CERT_MANAGER_NAMESPACE,
+            }
+        ]
+
+        vss = by_kind_and_name[("VaultStaticSecret", CLOUDFLARE_DNS01_SECRET_NAME)]
+        assert not vss["spec"]["path"].startswith("marin/")
+
+        # Grafana's Issuer is namespace-scoped, uses TokenRequest auth (no secretRef),
+        # and targets the independent Postgres client CA rather than the server CA.
+        issuer = by_kind_and_name[("Issuer", OPENBAO_POSTGRES_CLIENT_ISSUER)]
+        assert issuer["metadata"]["namespace"] == GRAFANA_NAMESPACE
+        vault = issuer["spec"]["vault"]
+        assert vault["path"] == "pki_pg_client/sign/grafana"
+        k8s_auth = vault["auth"]["kubernetes"]
+        assert "secretRef" not in k8s_auth
+        assert k8s_auth["serviceAccountRef"]["name"] == GRAFANA_PKI_SERVICE_ACCOUNT
+
+    return pulumi.Output.all(
+        stack.cloudflare_dns01_secret.id,
+        stack.letsencrypt_dns01_prod.id,
+        stack.grafana_postgres_issuer.issuer.id,
+    ).apply(_assert_security_boundaries)

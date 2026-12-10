@@ -54,6 +54,13 @@ use metrics::{ProxyMetrics, ProxyRequestTimer, RpcMetrics, RpcRequestTimer};
 const MAX_DECISION_BODY_BYTES: usize = 64 * 1024;
 const PROXY_PATH_PREFIX: &str = "/proxy/";
 const LOG_SERVER_ENDPOINT_NAME: &str = "/system/log-server";
+// Cloudflare Access client credentials. Each one is a bearer credential for
+// the whole Access application, so they must not reach proxied endpoints.
+const CF_ACCESS_CLIENT_CREDENTIAL_HEADERS: [&str; 3] = [
+    "cf-access-token",
+    "cf-access-client-id",
+    "cf-access-client-secret",
+];
 // Non-admin callers proxying to /system/log-server get read-only Finelog access
 // (the web SPA, health/introspection GETs, and read-only ConnectRPC queries).
 const LOG_SERVER_READ_ONLY_POST_PATHS: &[&str] = &[
@@ -656,6 +663,9 @@ fn prepare_proxy_request(
     headers.remove(header::COOKIE);
     headers.remove(IAP_ASSERTION_HEADER);
     headers.remove(CF_ACCESS_ASSERTION_HEADER);
+    for name in CF_ACCESS_CLIENT_CREDENTIAL_HEADERS {
+        headers.remove(name);
+    }
     headers.remove(header::HOST);
     remove_internal_headers(headers);
 
@@ -1514,6 +1524,28 @@ mod tests {
         assert!(control.resolve("a").unwrap().is_none());
         assert_eq!(control.resolve("b").unwrap().unwrap().endpoint_id, "b");
         assert_eq!(control.resolve("c").unwrap().unwrap().endpoint_id, "c");
+    }
+
+    #[test]
+    fn proxy_request_strips_caller_credentials() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("authorization", "Bearer caller"),
+            ("cookie", "session=caller"),
+            ("cf-access-jwt-assertion", "edge-assertion"),
+            ("cf-access-token", "caller-access-jwt"),
+            ("cf-access-client-id", "svc.access"),
+            ("cf-access-client-secret", "svc-secret"),
+            ("x-session-id", "conversation-123"),
+        ] {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+
+        prepare_proxy_request(&mut headers, None, None);
+
+        let mut forwarded: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
+        forwarded.sort_unstable();
+        assert_eq!(forwarded, vec!["x-forwarded-proto", "x-session-id"]);
     }
 
     fn route(path: &str) -> ProxyRoute {

@@ -19,7 +19,6 @@ from haliax.partitioning import ResourceAxis, set_mesh
 from jax._src.random import PRNGKey
 from jax.sharding import Mesh
 from jaxtyping import PRNGKeyArray
-from transformers import AutoConfig
 
 from levanter.layers.attention import AttentionMask
 
@@ -162,24 +161,6 @@ def skip_if_module_missing(module: str):
             return True
 
     return pytest.mark.skipif(not try_import_module(module), reason=f"{module} not installed")
-
-
-def skip_if_hf_model_not_accessible(model_id: str):
-    """Skip if the HF model is not present in the local cache.
-
-    Uses ``local_files_only=True`` so the probe (which runs at decoration
-    time) never issues network requests.
-    """
-
-    def try_load_hf(model_id):
-        try:
-            AutoConfig.from_pretrained(model_id, local_files_only=True)
-        except Exception:
-            return False
-        else:
-            return True
-
-    return pytest.mark.skipif(not try_load_hf(model_id), reason="HuggingFace model not accessible")
 
 
 def parameterize_with_configs(pattern, config_path=None):

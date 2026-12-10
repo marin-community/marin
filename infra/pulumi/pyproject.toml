@@ -41,6 +41,7 @@ deploy = [
     "pulumi-command>=1,<2",
     "pulumi-coreweave>=1,<2",
     "google-cloud-kms>=2.24.0",
+    "pulumi-vault>=6,<8",
 ]
 
 # marin-iris / marin-rigging resolve via the root workspace [tool.uv.sources]

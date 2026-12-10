@@ -41,6 +41,7 @@ from shellbox.backends.local.python_environment import (
     resolve_python_environment,
 )
 from shellbox.backends.local.transfers import unpack_local_archive
+from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpRequest, HttpResponse, serve_http
 from shellbox.machine import (
     Command,
@@ -222,6 +223,17 @@ def test_local_numeric_limits_allow_execution_without_delegation(undelegated_fac
             assert (result.exit_code, result.stdout) == (0, b"answer")
         finally:
             await machine.close()
+
+    asyncio.run(check())
+
+
+def test_cpu_limited_machine_reports_the_limit_through_nproc(undelegated_factory):
+    # The local backend leaves every host CPU visible, so `nproc` reports the limit only through the machine environment.
+    async def check():
+        async with ShellboxContext((undelegated_factory,)) as context:
+            async with context.allocate_machine(replace(SPEC, cpus=1)) as machine:
+                result = await machine.run(Command(("nproc",)))
+        assert (result.exit_code, result.stdout) == (0, b"1\n")
 
     asyncio.run(check())
 
