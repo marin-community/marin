@@ -4,3 +4,7 @@
 path "secret/data/ci/main/*" {
   capabilities = ["read"]
 }
+
+path "secret/data/marina/ci-cf-access" {
+  capabilities = ["read"]
+}

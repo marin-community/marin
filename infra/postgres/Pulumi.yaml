@@ -1,0 +1,12 @@
+name: marin-postgres
+# Dedicated CoreWeave S3 state backend (virtual-hosted style; do not set s3ForcePathStyle=true).
+# Operators configure AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION=us-east-02a,
+# AWS_ENDPOINT_URL_S3=https://cwobject.com, KUBECONFIG, and PULUMI_CONFIG_PASSPHRASE before
+# running `pulumi preview` / `up`. See infra/postgres/README.md.
+backend:
+  url: s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2
+runtime:
+  name: python
+  options:
+    virtualenv: ../../.venv
+description: CloudNativePG PostgreSQL 16 + pgvector cluster and Barman S3 PITR on CoreWeave.
