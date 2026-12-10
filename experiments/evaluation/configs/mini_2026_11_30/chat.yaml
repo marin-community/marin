@@ -3,10 +3,15 @@
 # The marin-2026-11-30 mini's chat evaluations: the full policy's protocols and judges on fixed item subsets.
 # README.md says how the items were chosen and how to launch them.
 
-# Pinned to Together, with no fallback to OpenRouter's other hosts, so every judgment comes from one deployment.
+# Each judge is pinned to one host, with no fallback to OpenRouter's others, so all its judgments come from one deployment.
 together_only: &together_only
   provider:
     only: [together]
+    allow_fallbacks: false
+# Crusoe serves GPT-OSS-120B in bf16. Together no longer serves it without a dedicated endpoint.
+crusoe_only: &crusoe_only
+  provider:
+    only: [crusoe]
     allow_fallbacks: false
 # GPT-OSS-120B through OpenRouter.
 gpt_oss_judge: &gpt_oss_judge
@@ -14,7 +19,7 @@ gpt_oss_judge: &gpt_oss_judge
   models:
     openai/gpt-oss-120b: provider-managed:openai/gpt-oss-120b
   default_model: openai/gpt-oss-120b
-  extra_body: *together_only
+  extra_body: *crusoe_only
 # GLM-5.3-Flash through OpenRouter, the judge of IMO-ProofBench and PHYSICS-Verified.
 glm_judge: &glm_judge
   deployment: openrouter
