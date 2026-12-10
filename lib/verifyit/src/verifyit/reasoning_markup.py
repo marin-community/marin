@@ -20,7 +20,7 @@ REASONING_DELIMITERS = (
     ("<thinking>", "</thinking>"),
     ("<|start_think|>", "<|end_think|>"),
 )
-_LENGTH_STOP_REASON = "length"
+_TRUNCATED_STOP_REASONS = frozenset({"length", "repetition"})
 COMPLETED_STOP_REASON = "stop"
 
 _CLOSING_MARKER = dict(REASONING_DELIMITERS)
@@ -54,7 +54,7 @@ def first_reasoning_violation(
 ) -> ReasoningSpanError | None:
     """Find the first malformed marker among a reply's reasoning markers, in order.
 
-    A closing marker must match the opening marker of its span. A length stop excuses an open span.
+    A closing marker must match the opening marker of its span. Length and repetition cutoffs excuse an open span.
     ``prompt_opens_span`` says whether the prompt ends inside a span, which only a leading closing
     marker may close.
     """
@@ -68,7 +68,7 @@ def first_reasoning_violation(
             return ReasoningSpanError(ReasoningViolation.SECOND_SPAN, index)
         else:
             return ReasoningSpanError(ReasoningViolation.STRAY_END, index)
-    if expected_close is not None and stop_reason != _LENGTH_STOP_REASON:
+    if expected_close is not None and stop_reason not in _TRUNCATED_STOP_REASONS:
         return ReasoningSpanError(ReasoningViolation.UNCLOSED, None)
     return None
 
