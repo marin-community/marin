@@ -78,7 +78,7 @@ every spoke that runs a controller, then the hub.
 Each spoke config names the Secrets that VSO syncs from OpenBao under
 `controller.coreweave.synced_secrets`. The deploy mounts them and reads them
 from the cluster, so the operator needs Kubernetes access but no Secret Manager
-access. Follow the [controller rollout procedure](../../.agents/skills/use-iris/references/controller-rollout.md)
+access. Follow the [controller rollout procedure](https://github.com/marin-community/marin/blob/main/.agents/skills/use-iris/references/controller-rollout.md)
 one spoke at a time. To deploy images that CI already built and pushed for both
 `linux/amd64` and `linux/arm64`:
 
