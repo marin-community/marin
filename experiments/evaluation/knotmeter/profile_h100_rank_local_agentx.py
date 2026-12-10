@@ -5,9 +5,11 @@
 
 import argparse
 import asyncio
+import csv
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -18,6 +20,8 @@ import httpx
 from experiments.evaluation.knotmeter.replicated_h100_probe import wait_ready
 
 MODEL = "open-athena/Marin-Snowball-67B-A2B-v0.1"
+COMPILE_EVENT = re.compile(r"Compiling jit\(([^)]+)\)")
+REUSED_PROMPT_TOKENS = re.compile(r"Reused (\d+) prompt tokens")
 MODEL_REVISION = "adc0078a19a4383bc998fcdb43867b3360baf5f3"
 WEIGHT_DIGESTS = {
     "config.json": "c7e1e7ac08e7b8b712d2728596765d2a5f954a7372ba1090cf87709e5fa9fbd5",
@@ -167,14 +171,33 @@ def main() -> None:
                 (url,) = wait_ready([process], [args.output])
                 results["ready_seconds"] = time.monotonic() - started
                 results["waves"] = []
-                for wave in ("fresh", "reused"):
-                    results["waves"].append(asyncio.run(complete_wave(url, cases, wave)))
-                    (args.output / "result.json").write_text(json.dumps(results, indent=2) + "\n")
-                    print(f"AGENTX_NATIVE_SMOKE_WAVE {json.dumps(results['waves'][-1])}", flush=True)
+                with (args.output / "worker.log").open("rb") as phase_log:
+                    phase_log.seek(0, os.SEEK_END)
+                    for wave in ("fresh", "first_prefix_hit", "warmed_prefix_hit"):
+                        timing = asyncio.run(complete_wave(url, cases, wave))
+                        recent_log = phase_log.read().decode(errors="replace")
+                        compiled = COMPILE_EVENT.findall(recent_log)
+                        timing["compiled_functions"] = sorted(set(compiled))
+                        timing["compile_events"] = len(compiled)
+                        timing["reused_prompt_tokens"] = sum(map(int, REUSED_PROMPT_TOKENS.findall(recent_log)))
+                        results["waves"].append(timing)
+                        (args.output / "result.json").write_text(json.dumps(results, indent=2) + "\n")
+                        print(f"AGENTX_NATIVE_SMOKE_WAVE {json.dumps(timing)}", flush=True)
             finally:
                 stop(process)
         finally:
             stop(hbm)
+
+    with (args.output / "hbm.csv").open(newline="") as samples:
+        rows = csv.reader(samples)
+        next(rows, None)
+        minimum_free = {}
+        for _, ordinal, _, free in rows:
+            gpu, free_mib = int(ordinal), int(free)
+            minimum_free[gpu] = min(free_mib, minimum_free.get(gpu, free_mib))
+    results["min_hbm_free_mib_by_gpu"] = minimum_free
+    (args.output / "result.json").write_text(json.dumps(results, indent=2) + "\n")
+    print(f"AGENTX_NATIVE_SMOKE_HBM {json.dumps(minimum_free)}", flush=True)
 
 
 if __name__ == "__main__":
