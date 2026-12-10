@@ -77,6 +77,7 @@ from marin.inference.config import (
     InferenceWorkerConfig,
     IrisConfig,
     LevanterEngineConfig,
+    ObjectStoreLoadMode,
     ServedModelConfig,
     ServingGeometry,
     VllmEngineConfig,
@@ -539,6 +540,12 @@ def _wait_and_report_endpoint(
     default=None,
     help="Model name clients send to the OpenAI API and the dashboard uses (default: the model path).",
 )
+@click.option(
+    "--object-store-load-mode",
+    type=click.Choice([mode.value for mode in ObjectStoreLoadMode]),
+    default=ObjectStoreLoadMode.STREAM.value,
+    help="How object-store weights reach the engine: stream them, or copy them to worker-local disk first.",
+)
 @click.option("--vllm-arg", "vllm_args", multiple=True, help="Extra raw flag forwarded to `vllm serve` (repeatable).")
 @click.option(
     "--vllm-metrics-config",
@@ -628,6 +635,7 @@ def main(
     instances: int,
     broker: bool,
     served_model_name: str | None,
+    object_store_load_mode: str,
     vllm_args: tuple[str, ...],
     vllm_metrics_config: Path | None,
     vllm_version: str,
@@ -772,6 +780,7 @@ def main(
         max_model_len=max_model_len,
         tensor_parallel_size=tensor_parallel_size,
         chat_template_content=_resolve_chat_template(chat_template),
+        object_store_load_mode=ObjectStoreLoadMode(object_store_load_mode),
     )
     iris_config = IrisConfig(
         worker_resources=worker_resources,
