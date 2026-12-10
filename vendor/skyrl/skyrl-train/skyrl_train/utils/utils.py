@@ -7,7 +7,7 @@ import logging
 import ray
 import torch
 from loguru import logger
-from rigging.secrets import SECRETS_DIR_ENV
+from rigging.secrets import AWS_SDK_ENVIRONMENT_NAMES, SECRETS_DIR_ENV
 from omegaconf import DictConfig
 from ray.util.placement_group import (
     placement_group,
@@ -463,6 +463,9 @@ def prepare_runtime_environment(cfg: DictConfig) -> dict[str, str]:
     elif os.environ.get("WANDB_API_KEY"):
         logger.info("Exporting wandb api key to ray runtime env")
         env_vars["WANDB_API_KEY"] = os.environ["WANDB_API_KEY"]
+
+    # Native FineStore lease/commit clients resolve the mounted, refreshable profile.
+    env_vars.update({name: os.environ[name] for name in AWS_SDK_ENVIRONMENT_NAMES if name in os.environ})
 
     if os.environ.get("MLFLOW_TRACKING_URI"):
         logger.info("Exporting mlflow tracking uri to ray runtime env")

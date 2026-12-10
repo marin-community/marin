@@ -30,6 +30,8 @@ On every non-sandbox job submitted to `marin`, `iris-hub` strips caller-supplied
 - `AWS_SHARED_CREDENTIALS_FILE` for native AWS SDK, boto3, and TensorStore clients
 - `AWS_ENDPOINT_URL=http://cwlota.com` and `FSSPEC_S3` for CoreWeave in-cluster LOTA object storage
 
+Ray workers also need the nonsecret AWS SDK file/profile and endpoint settings in their runtime environment. Forwarding only `RIGGING_SECRETS_DIR` supports Rigging's named-secret reads but leaves native clients, including FineStore maintenance leases, without the mounted AWS profile. Keep the credential-process profile attached so cached SDK clients can refresh credentials; do not export key material into worker environments.
+
 Submit jobs with zero S3 environment variables or storage secrets:
 
 ```bash

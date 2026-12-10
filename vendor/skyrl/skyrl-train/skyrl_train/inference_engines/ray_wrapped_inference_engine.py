@@ -11,6 +11,7 @@ from loguru import logger
 from packaging import version
 from ray.actor import ActorHandle, ActorMethod
 from ray.util.placement_group import PlacementGroupSchedulingStrategy, placement_group, remove_placement_group
+from rigging.secrets import AWS_SDK_ENVIRONMENT_NAMES
 from rigging.timing import ExponentialBackoff, retry_with_backoff
 from transformers import AutoConfig, PretrainedConfig
 
@@ -269,14 +270,7 @@ def _build_inference_engine_runtime_env(
         # The native provider does not resolve Iris credential_process profiles.
         # Let boto3 read the mounted refreshable profile before every stream.
         env_vars[RUNAI_STREAMER_NO_BOTO3_SESSION_ENV] = "0"
-        for name in (
-            "AWS_SHARED_CREDENTIALS_FILE",
-            "AWS_CONFIG_FILE",
-            "AWS_PROFILE",
-            "AWS_ENDPOINT_URL",
-            "AWS_DEFAULT_REGION",
-            "AWS_REGION",
-        ):
+        for name in AWS_SDK_ENVIRONMENT_NAMES:
             if value := os.environ.get(name):
                 env_vars[name] = value
         # RunAI 0.16.x defaults the S3 low-throughput interval to one second;
