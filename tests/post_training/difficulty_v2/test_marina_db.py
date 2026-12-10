@@ -16,8 +16,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from finestore.rl.difficulty import DifficultyGap
 from sqlalchemy import create_engine, insert, text
 from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
+from taskcompendium.task_key import TaskKey
 
 from experiments.post_training.atlas_v2.db import TABLES as ATLAS_TABLES
 from experiments.post_training.atlas_v2.db import open_atlas_db
@@ -27,11 +29,11 @@ from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from experiments.post_training.difficulty_v2.db import DifficultyDb
 from experiments.post_training.difficulty_v2.import_seal import import_seal, read_frozen_seal
 from experiments.post_training.difficulty_v2.marina_db import MarinaDifficultyDb, parse_marina_dsn
-from experiments.post_training.difficulty_v2.models import TrialStatus
+from experiments.post_training.difficulty_v2.models import Trial, TrialStatus
 from experiments.post_training.difficulty_v2.run_trials import TrialExecution, run_trials
 from experiments.post_training.difficulty_v2.sample_panel import read_tasks, sample_panel
 from experiments.post_training.difficulty_v2.seal import seal
-from experiments.post_training.difficulty_v2.status import status
+from experiments.post_training.difficulty_v2.status import aggregate_cells, status
 
 ALLOWED_MARINA_COMMANDS = {
     "ALTER",
@@ -69,6 +71,10 @@ class StrictMarinaSimulator:
             match is not None and match.group(0).upper() in ALLOWED_MARINA_COMMANDS
         ), f"disallowed Marina SQL command: {statement}"
         command = match.group(0).upper()
+        if command == "WITH":
+            assert not re.search(
+                r"\b(INSERT|UPDATE|DELETE)\b", statement, re.IGNORECASE
+            ), f"data-modifying WITH is rejected by Marina HTTP /query: {statement}"
         assert not re.search(
             r"\bRETURNING\b", statement, re.IGNORECASE
         ), f"RETURNING is rejected by Marina HTTP /query: {statement}"
@@ -79,10 +85,11 @@ class StrictMarinaSimulator:
         ), f"Marina text() param mismatch: parsed={set(compiled_pg.params)} passed={set(parameters)} sql={statement}"
         self.recorded_sql.append(statement)
 
-        # Normalize PostgreSQL DDL types to SQLite equivalents for in-process simulation.
+        # Normalize PostgreSQL DDL/locking clauses to SQLite equivalents for in-process simulation.
         sqlite_sql = re.sub(r"\bTIMESTAMP WITH TIME ZONE\b", "TEXT", statement)
         sqlite_sql = re.sub(r"\bDOUBLE PRECISION\b", "REAL", sqlite_sql)
         sqlite_sql = re.sub(r"\bJSONB\b", "TEXT", sqlite_sql)
+        sqlite_sql = re.sub(r"\s+FOR\s+SHARE\b", "", sqlite_sql, flags=re.IGNORECASE)
 
         with self._lock:
             cursor = self._conn.execute(sqlite_sql, parameters)
@@ -279,5 +286,156 @@ def test_marina_difficulty_db_end_to_end_single_statement_contract(tmp_path: Pat
         )
         assert frozen_sealed["load_id"] == f"frozen:{frozen.manifest.snapshot_id}"
         assert len(sim.recorded_sql) > 10
+    finally:
+        sim.close()
+
+
+def test_marina_write_trial_fences_stale_worker_after_lease_steal(tmp_path: Path, store, tasks, solver):
+    """A worker that stalls between lease renewal and trial upsert must not write after losing the cell."""
+    db_path = tmp_path / "marina_fence.db"
+    _seed_atlas_population(db_path, store, tasks)
+    now_box = [datetime(2026, 12, 7, 12, 0, tzinfo=UTC)]
+    sim = StrictMarinaSimulator(db_path)
+    steal_armed = False
+
+    def intercepting_query(sql: str, parameters: dict[str, Any]) -> dict[str, Any]:
+        nonlocal steal_armed
+        result = sim(sql, parameters)
+        # Immediately after the stale worker's lease renewal commits, expire its lease and let worker-2 acquire it.
+        if steal_armed and sql.lstrip().upper().startswith("UPDATE ATLAS_DIFFICULTY_CELL_LOCKS"):
+            steal_armed = False
+            now_box[0] = now_box[0] + timedelta(seconds=120)
+            sim(
+                "UPDATE atlas_difficulty_cell_locks SET run_id = :new_owner, lease_expires_at = :new_exp "
+                "WHERE panel_id = :panel_id AND solver_id = :solver_id",
+                {
+                    "new_owner": "run-replacement",
+                    "new_exp": (now_box[0] + timedelta(seconds=600)).isoformat(),
+                    "panel_id": parameters["panel_id_1"],
+                    "solver_id": parameters["solver_id_1"],
+                },
+            )
+        return result
+
+    try:
+        db = MarinaDifficultyDb(intercepting_query, now=lambda: now_box[0])
+        db.ensure_schema()
+        panel = sample_panel(db, store, sample_size=2, seed=0)[0]
+        task_key = panel.task_keys[0]
+
+        stale_trial = Trial(
+            panel_id=panel.panel_id,
+            task_key=task_key,
+            solver_id=solver.solver_id,
+            solver_fingerprint=solver.fingerprint,
+            attempt_idx=0,
+            status=TrialStatus.SCORED,
+            reward=0.0,
+            gap_reason=None,
+            trace_uri="s3://regional/traces/stale.json",
+            trace_sha256="a" * 64,
+            prompt_tokens=10,
+            completion_tokens=5,
+            latency_ms=100,
+        )
+        with db.cell_lease(panel.panel_id, solver, "run-stale", "iris-stale", 60) as lease:
+            steal_armed = True
+            with pytest.raises(LockHeldError, match="Cell lease expired or changed owners"):
+                db.write_trial(lease, stale_trial, ttl=60)
+
+        # No stale row may have been written to atlas_difficulty_trials.
+        rows = sim("SELECT status, reward FROM atlas_difficulty_trials", {})["rows"]
+        assert rows == []
+
+        # Replacement owner writes an infra_error, then replaces it with scored, then idempotently re-writes scored.
+        now_box[0] = now_box[0] + timedelta(seconds=700)
+        with db.cell_lease(panel.panel_id, solver, "run-fresh", "iris-fresh", 600) as fresh_lease:
+            infra_trial = replace(
+                stale_trial,
+                status=TrialStatus.INFRA_ERROR,
+                reward=None,
+                gap_reason=DifficultyGap.PROVIDER_CAPACITY_WAIT,
+            )
+            db.write_trial(fresh_lease, infra_trial, ttl=600)
+            scored_trial = replace(stale_trial, reward=1.0)
+            db.write_trial(fresh_lease, scored_trial, ttl=600)
+            # Duplicate write of an already-scored trial while holding the lease succeeds without overwriting.
+            db.write_trial(fresh_lease, replace(stale_trial, reward=0.0), ttl=600)
+
+        final_rows = sim("SELECT status, reward FROM atlas_difficulty_trials", {})["rows"]
+        assert final_rows == [{"status": "scored", "reward": 1.0}]
+    finally:
+        sim.close()
+
+
+def test_marina_aggregation_is_single_statement_and_rejects_isolation_level(tmp_path: Path, store, tasks, solver):
+    """Marina rejects unsupported isolation levels and aggregates coverage + gaps in one SQL statement."""
+    db_path = tmp_path / "marina_agg.db"
+    load_id = _seed_atlas_population(db_path, store, tasks)
+    now_box = [datetime(2026, 12, 7, 12, 0, tzinfo=UTC)]
+    sim = StrictMarinaSimulator(db_path)
+    try:
+        db = MarinaDifficultyDb(sim, now=lambda: now_box[0])
+        db.ensure_schema()
+
+        with db.engine.connect() as conn:
+            with pytest.raises(NotImplementedError, match="isolation"):
+                conn.execution_options(isolation_level="REPEATABLE READ")
+
+        panel = sample_panel(db, store, sample_size=2, seed=0)[0]
+        with db.cell_lease(panel.panel_id, solver, "run-1", "iris-1", 600) as lease:
+            db.write_trial(
+                lease,
+                Trial(
+                    panel_id=panel.panel_id,
+                    task_key=TaskKey(panel.task_keys[0].source_id, panel.task_keys[0].task_id),
+                    solver_id=solver.solver_id,
+                    solver_fingerprint=solver.fingerprint,
+                    attempt_idx=0,
+                    status=TrialStatus.SCORED,
+                    reward=1.0,
+                    gap_reason=None,
+                    trace_uri="s3://regional/traces/t0.json",
+                    trace_sha256="b" * 64,
+                    prompt_tokens=10,
+                    completion_tokens=5,
+                    latency_ms=50,
+                ),
+                ttl=600,
+            )
+            db.write_trial(
+                lease,
+                Trial(
+                    panel_id=panel.panel_id,
+                    task_key=TaskKey(panel.task_keys[0].source_id, panel.task_keys[0].task_id),
+                    solver_id=solver.solver_id,
+                    solver_fingerprint=solver.fingerprint,
+                    attempt_idx=1,
+                    status=TrialStatus.INFRA_ERROR,
+                    reward=None,
+                    gap_reason=DifficultyGap.PROVIDER_CAPACITY_WAIT,
+                    trace_uri="s3://regional/traces/t1.json",
+                    trace_sha256="c" * 64,
+                    prompt_tokens=10,
+                    completion_tokens=0,
+                    latency_ms=50,
+                ),
+                ttl=600,
+            )
+
+        before_count = len(sim.recorded_sql)
+        with db.snapshot_connection() as conn:
+            cells = aggregate_cells(conn, load_id=load_id, solvers=[solver], sample_size=2, seed=0)
+        agg_queries = sim.recorded_sql[before_count:]
+        assert len(agg_queries) == 1
+        assert len(cells) == 1
+        cell = cells[0]
+        assert cell.scored_attempts == 1
+        assert cell.missing_attempts == 3
+        gaps_by_reason = {gap.reason: gap.count for gap in cell.gaps}
+        assert gaps_by_reason == {
+            DifficultyGap.PROVIDER_CAPACITY_WAIT: 1,
+            DifficultyGap.AWAITING_SCORED_COVERAGE: 2,
+        }
     finally:
         sim.close()

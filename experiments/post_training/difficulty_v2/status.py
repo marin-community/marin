@@ -4,7 +4,7 @@
 """D4: SQL-only coverage, recent scored-attempt deltas and gap counts."""
 
 import re
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -21,20 +21,9 @@ from experiments.post_training.difficulty_v2.models import Cell, GapCount, Solve
 
 @contextmanager
 def snapshot_connection(db: DifficultyDb) -> Iterator[Connection]:
-    """Read sources, counts and gaps from one database snapshot."""
-    with db.engine.connect() as conn:
-        if conn.dialect.name == "postgresql":
-            conn = conn.execution_options(isolation_level="REPEATABLE READ")
-        if conn.dialect.name == "sqlite":
-            conn.exec_driver_sql("BEGIN")
-        else:
-            conn.begin()
-        try:
-            yield conn
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
+    """Open a read connection using the database's snapshot semantics."""
+    with db.snapshot_connection() as conn:
+        yield conn
 
 
 def parse_since(value: str) -> timedelta:
@@ -79,6 +68,9 @@ def aggregate_cells(
         )
         eligible = (sources.c.load_id == load_id, sources.c.status == "Available")
         scored = TRIALS.c.status == "scored"
+        gap_columns = [
+            func.count(case((TRIALS.c.gap_reason == gap.name, 1))).label(f"gap__{gap.name}") for gap in DifficultyGap
+        ]
         grouped = (
             conn.execute(
                 select(
@@ -96,6 +88,7 @@ def aggregate_cells(
                         if since is not None
                         else func.count(case((scored, 1))).label("recent")
                     ),
+                    *gap_columns,
                 )
                 .select_from(joined)
                 .where(*eligible)
@@ -104,21 +97,14 @@ def aggregate_cells(
             .mappings()
             .all()
         )
-        gap_rows = conn.execute(
-            select(sources.c.source_id, TRIALS.c.gap_reason, func.count().label("n"))
-            .select_from(joined)
-            .where(*eligible, TRIALS.c.gap_reason.is_not(None))
-            .group_by(sources.c.source_id, TRIALS.c.gap_reason)
-        ).mappings()
-        gaps: dict[str, list[GapCount]] = defaultdict(list)
-        for row in gap_rows:
-            gaps[row["source_id"]].append(GapCount(DifficultyGap[row["gap_reason"]], row["n"]))
         for row in grouped:
             if row["config_mismatches"]:
                 raise ValueError(f"Solver configuration differs from stored receipts: {solver.solver_id}")
             selected = min(sample_size, row["final_task_count"])
             missing = selected * solver.attempts - row["scored_attempts"]
-            recorded_gaps = gaps[row["source_id"]]
+            recorded_gaps = [
+                GapCount(gap, int(row[f"gap__{gap.name}"])) for gap in DifficultyGap if row[f"gap__{gap.name}"]
+            ]
             unattempted = missing - sum(gap.count for gap in recorded_gaps)
             if unattempted:
                 recorded_gaps.append(GapCount(DifficultyGap.AWAITING_SCORED_COVERAGE, unattempted))

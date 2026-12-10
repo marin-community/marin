@@ -11,15 +11,22 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from sqlalchemy import bindparam, cast, select
 from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.sql import Executable
 
+from experiments.post_training.atlas_v2.models import LockHeldError
 from experiments.post_training.difficulty_v2.db import (
+    LOCKS,
+    TRIALS,
     DifficultyDb,
     postgres_schema,
+    trial_values,
     utc_now,
 )
+from experiments.post_training.difficulty_v2.models import CellLease, Trial, TrialStatus
 
 MarinaQuery = Callable[[str, dict[str, Any]], dict[str, Any]]
 _PG_NAMED_DIALECT = postgres_dialect(paramstyle="named")
@@ -125,17 +132,13 @@ class _MarinaConnection:
     def __init__(self, query: MarinaQuery) -> None:
         self._query = query
 
-    def execution_options(self, **_kwargs: Any) -> "_MarinaConnection":
+    def execution_options(self, **kwargs: Any) -> "_MarinaConnection":
+        if "isolation_level" in kwargs:
+            raise NotImplementedError(
+                "Marina HTTP /query executes each statement in its own transaction "
+                "and does not support multi-statement isolation levels"
+            )
         return self
-
-    def begin(self) -> None:
-        return None
-
-    def commit(self) -> None:
-        return None
-
-    def rollback(self) -> None:
-        return None
 
     def exec_driver_sql(self, sql: str, parameters: Mapping[str, Any] | None = None) -> _MarinaResult:
         params = {k: _serialize_param(v) for k, v in (parameters or {}).items()}
@@ -215,6 +218,57 @@ class MarinaDifficultyDb(DifficultyDb):
 
         applet_id, service_url = parse_marina_dsn(dsn)
         return cls(applet_query(service_url or DEFAULT_MARINA_URL, applet_id))
+
+    @contextmanager
+    def snapshot_connection(self) -> Iterator[Any]:
+        """Yield a per-statement Marina connection (no multi-statement snapshot isolation)."""
+        with self.engine.connect() as conn:
+            yield conn
+
+    def write_trial(self, lease: CellLease, trial: Trial, ttl: int) -> None:
+        """Renew the lease, then upsert the trial fenced atomically on live lease ownership."""
+        self._validate_trial_for_lease(lease, trial)
+        with self.engine.connect() as conn:
+            self._renew_lease(conn, lease, ttl)
+
+            write_now = self.now()
+            values = trial_values(trial, write_now)
+            columns = list(values)
+            fenced_select = (
+                select(*(cast(bindparam(col, value=values[col]), TRIALS.c[col].type) for col in columns))
+                .select_from(LOCKS)
+                .where(
+                    LOCKS.c.panel_id == lease.panel_id,
+                    LOCKS.c.solver_id == lease.solver_id,
+                    LOCKS.c.run_id == lease.run_id,
+                    LOCKS.c.lease_expires_at > write_now,
+                )
+                .with_for_update(read=True)
+            )
+            statement = pg_insert(TRIALS).from_select(columns, fenced_select)
+            excluded = statement.excluded
+            result = conn.execute(
+                statement.on_conflict_do_update(
+                    index_elements=[TRIALS.c.panel_id, TRIALS.c.task_key, TRIALS.c.solver_id, TRIALS.c.attempt_idx],
+                    set_={
+                        col: excluded[col]
+                        for col in columns
+                        if col not in {"panel_id", "task_key", "solver_id", "attempt_idx"}
+                    },
+                    where=TRIALS.c.status == TrialStatus.INFRA_ERROR.value,
+                )
+            )
+            if result.rowcount == 0:
+                still_held = conn.execute(
+                    select(LOCKS.c.run_id).where(
+                        LOCKS.c.panel_id == lease.panel_id,
+                        LOCKS.c.solver_id == lease.solver_id,
+                        LOCKS.c.run_id == lease.run_id,
+                        LOCKS.c.lease_expires_at > self.now(),
+                    )
+                ).scalar_one_or_none()
+                if still_held is None:
+                    raise LockHeldError("Cell lease expired or changed owners")
 
     def ensure_schema(self) -> None:
         """Apply idempotent single-statement DDL over Marina HTTP without multi-statement blocks."""

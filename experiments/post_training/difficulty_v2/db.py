@@ -159,6 +159,23 @@ class DifficultyDb:
     def close(self) -> None:
         self.engine.dispose()
 
+    @contextmanager
+    def snapshot_connection(self) -> Iterator[Connection]:
+        """Open a REPEATABLE READ transaction on PostgreSQL (or a BEGIN transaction on SQLite)."""
+        with self.engine.connect() as conn:
+            if conn.dialect.name == "postgresql":
+                conn = conn.execution_options(isolation_level="REPEATABLE READ")
+            if conn.dialect.name == "sqlite":
+                conn.exec_driver_sql("BEGIN")
+            else:
+                conn.begin()
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
     def active_load(self, conn: Connection) -> str:
         current = ATLAS_TABLES["current"]
         return conn.execute(select(current.c.load_id).where(current.c.singleton_id == 1)).scalar_one()
@@ -280,8 +297,7 @@ class DifficultyDb:
             if (format_task_key(key.source_id, key.task_id), attempt) not in complete
         ]
 
-    def write_trial(self, lease: CellLease, trial: Trial, ttl: int) -> None:
-        """Commit a validated receipt only while this worker owns a live cell lease."""
+    def _validate_trial_for_lease(self, lease: CellLease, trial: Trial) -> None:
         trial.validate()
         if (lease.panel_id, lease.solver_id) != (trial.panel_id, trial.solver_id):
             raise ValueError("Receipt is outside the leased cell")
@@ -290,19 +306,27 @@ class DifficultyDb:
         panel = self.panel(trial.panel_id)
         if trial.task_key not in panel.task_keys:
             raise ValueError("Trial is outside the panel")
-        with self.engine.begin() as conn:
-            renewed = conn.execute(
-                update(LOCKS)
-                .where(
-                    LOCKS.c.panel_id == lease.panel_id,
-                    LOCKS.c.solver_id == lease.solver_id,
-                    LOCKS.c.run_id == lease.run_id,
-                    LOCKS.c.lease_expires_at > self.now(),
-                )
-                .values(lease_expires_at=self.now() + timedelta(seconds=ttl))
+
+    def _renew_lease(self, conn: Any, lease: CellLease, ttl: int) -> None:
+        now = self.now()
+        renewed = conn.execute(
+            update(LOCKS)
+            .where(
+                LOCKS.c.panel_id == lease.panel_id,
+                LOCKS.c.solver_id == lease.solver_id,
+                LOCKS.c.run_id == lease.run_id,
+                LOCKS.c.lease_expires_at > now,
             )
-            if renewed.rowcount != 1:
-                raise LockHeldError("Cell lease expired or changed owners")
+            .values(lease_expires_at=now + timedelta(seconds=ttl))
+        )
+        if renewed.rowcount != 1:
+            raise LockHeldError("Cell lease expired or changed owners")
+
+    def write_trial(self, lease: CellLease, trial: Trial, ttl: int) -> None:
+        """Commit a validated receipt only while this worker owns a live cell lease."""
+        self._validate_trial_for_lease(lease, trial)
+        with self.engine.begin() as conn:
+            self._renew_lease(conn, lease, ttl)
             values = trial_values(trial, self.now())
             statement = self.conflict_insert(conn, TRIALS).values(**values)
             conn.execute(
