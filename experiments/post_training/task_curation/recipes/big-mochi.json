@@ -82,7 +82,7 @@
       "version": "2026.12.07.1"
     },
     {
-      "agentic": true,
+      "agentic": false,
       "family": "reasoning_gym",
       "format": "task_spec",
       "license": "cc-by-4.0",
