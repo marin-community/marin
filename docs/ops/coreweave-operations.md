@@ -70,95 +70,56 @@ pulumi -C <project-dir> stack init <stack-name> --secrets-provider=passphrase
 
 ## 3. Rolling Out `iris-controller` and `iris-node-agent`
 
-Task pods launch their `log-shipper` sidecar from `controller.image` inside each spoke's `cm/iris-cluster-config`. Always roll the controller image across:
+Task pods launch their `log-shipper` sidecar from `controller.image`, so roll
+every spoke that runs a controller, then the hub.
 
-1. `cm/iris-cluster-config` (`controller.image`) on every spoke,
-2. `deploy/iris-controller` and `ds/iris-node-agent` on every spoke, and
-3. `cm/iris-hub-config` + `deploy/iris-hub-controller` on `cw-us-east-02a` (`namespace: iris-hub`).
+### Spokes
 
-### Build and push an immutable `linux/amd64` digest
+Each spoke config names the Secrets that VSO syncs from OpenBao under
+`controller.coreweave.synced_secrets`. The deploy mounts them and reads them
+from the cluster, so the operator needs Kubernetes access but no Secret Manager
+access. Follow the [controller rollout procedure](https://github.com/marin-community/marin/blob/main/.agents/skills/use-iris/references/controller-rollout.md)
+one spoke at a time. To deploy images that CI already built and pushed for both
+`linux/amd64` and `linux/arm64`:
 
 ```bash
-TAG="rollout-$(date +%Y%m%d-%H%M)-amd64"
-docker buildx build --platform linux/amd64 --target controller \
-  --build-arg CARGO_PROFILE=fast \
-  -f lib/iris/Dockerfile \
-  -t "ghcr.io/marin-community/iris-controller:${TAG}" \
-  --push .
-
-DIGEST="$(docker buildx imagetools inspect "ghcr.io/marin-community/iris-controller:${TAG}" \
-  --format '{{json .Manifest}}' | python3 -c 'import sys,json; print(json.load(sys.stdin)["digest"])')"
-IMG="ghcr.io/marin-community/iris-controller:${TAG}@${DIGEST}"
-echo "Pushed: ${IMG}"
+uv run --package marin-iris --extra controller iris \
+  --cluster=cw-rno2a cluster controller restart --prebuilt-tag <tag>
 ```
 
-### Update ConfigMaps (spokes first, then hub)
+`--prebuilt-tag` digest-pins `iris-controller` and `iris-task` and writes the
+pins into `cm/iris-cluster-config`. Without it, the restart builds and pushes
+both images from the working tree.
 
-Spoke `cm/iris-cluster-config` holds live `defaults.task_env` (`AWS_ENDPOINT_URL=http://cwlota.com`, `FSSPEC_S3`, etc.) and scale groups — patch `controller.image` and `auth.allowed_submitters` in place rather than overwriting the ConfigMap wholesale:
+### Hub
+
+`infra/control-plane` defines the hub (`deploy/iris-hub-controller` and
+`cm/iris-hub-config` in namespace `iris-hub` on `marin-gpu_US-EAST-02A`). Never
+run `iris --cluster=marin cluster start`, `stop`, `restart`, or
+`controller restart`: they target objects the hub does not use and can delete
+its Service. Update the hub image with the multi-arch digest from the spoke
+rollout:
 
 ```bash
+export KUBECONFIG="${HOME}/.kube/coreweave-iris"
+IMG="ghcr.io/marin-community/iris-controller@sha256:<digest>"
+
 IMG="$IMG" uv run python - <<'PY'
 import json, os, subprocess
 from iris.cluster.config import load_config
 
-img = os.environ["IMG"]
-kcfg = os.path.expanduser("~/.kube/coreweave-iris")
-spokes = [
-    ("marin-gpu_US-EAST-02A", "iris", "lib/iris/config/cw-us-east-02a.yaml"),
-    ("marin-rn02a_RNO2A", "iris", "lib/iris/config/cw-rno2a.yaml"),
-    ("marin-us-east-08a_US-EAST-08A", "iris", "lib/iris/config/cw-us-east-08a.yaml"),
-    ("marin_US-WEST-04A", "iris-ci", "lib/iris/config/cw-us-west-04a.yaml"),
-]
-
-def patch_cm(ctx: str, ns: str, cm: str, cfg_json: str) -> None:
-    subprocess.run(
-        ["kubectl", "--kubeconfig", kcfg, "--context", ctx, "-n", ns,
-         "patch", "cm", cm, "--type=merge", "-p", json.dumps({"data": {"config.json": cfg_json}})],
-        check=True,
-    )
-
-for ctx, ns, yaml_path in spokes:
-    repo = load_config(yaml_path)
-    live = json.loads(subprocess.check_output(
-        ["kubectl", "--kubeconfig", kcfg, "--context", ctx, "-n", ns,
-         "get", "cm", "iris-cluster-config", "-o", "jsonpath={.data.config\\.json}"],
-        text=True,
-    ))
-    live.setdefault("controller", {})["image"] = img
-    live.setdefault("auth", {})["allowed_submitters"] = list(repo.auth.allowed_submitters)
-    patch_cm(ctx, ns, "iris-cluster-config", json.dumps(live))
-
-hub_json = load_config("lib/iris/config/marin.yaml").model_dump_json(exclude_none=True)
-patch_cm("marin-gpu_US-EAST-02A", "iris-hub", "iris-hub-config", hub_json)
+config = load_config("lib/iris/config/marin.yaml")
+config.controller.image = os.environ["IMG"]
+patch = {"data": {"config.json": config.model_dump_json(exclude_none=True)}}
+subprocess.run(
+    ["kubectl", "--context", "marin-gpu_US-EAST-02A", "-n", "iris-hub",
+     "patch", "cm", "iris-hub-config", "--type=merge", "-p", json.dumps(patch)],
+    check=True,
+)
 PY
-```
-
-### Roll workloads and wait for readiness
-
-```bash
-export KUBECONFIG="${HOME}/.kube/coreweave-iris"
-
-for pair in \
-  "marin-gpu_US-EAST-02A iris" \
-  "marin-rn02a_RNO2A iris" \
-  "marin-us-east-08a_US-EAST-08A iris" \
-  "marin_US-WEST-04A iris-ci"; do
-  ctx=${pair% *}; ns=${pair#* }
-  kubectl --context "$ctx" -n "$ns" set image deploy/iris-controller iris-controller="$IMG"
-  kubectl --context "$ctx" -n "$ns" set image ds/iris-node-agent iris-node-agent="$IMG"
-done
 
 kubectl --context marin-gpu_US-EAST-02A -n iris-hub \
   set image deploy/iris-hub-controller iris-controller="$IMG"
-
-for pair in \
-  "marin-gpu_US-EAST-02A iris" \
-  "marin-rn02a_RNO2A iris" \
-  "marin-us-east-08a_US-EAST-08A iris" \
-  "marin_US-WEST-04A iris-ci"; do
-  ctx=${pair% *}; ns=${pair#* }
-  kubectl --context "$ctx" -n "$ns" rollout status deploy/iris-controller --timeout=180s
-done
 kubectl --context marin-gpu_US-EAST-02A -n iris-hub \
   rollout status deploy/iris-hub-controller --timeout=180s
 ```
