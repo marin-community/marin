@@ -327,7 +327,7 @@ def test_historical_heldout_takes_grader_environments_from_non_training_componen
     assert image_environment is not None
     for row in rows:
         document = json.loads(row["lowered_task_spec"])
-        if document["task"]["source"]["dataset"] != "structure-closure":
+        if document["task"]["source"]["dataset"] != selection_module.STRUCTURE_CLOSURE_DATASET:
             document["task"]["grader"]["environment"] = image_environment.model_dump(mode="json")
         row["lowered_task_spec"] = json.dumps(document)
     pq.write_table(pa.Table.from_pylist(rows), settings.heldout[0].uri)
