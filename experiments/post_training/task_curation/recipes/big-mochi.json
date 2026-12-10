@@ -21,9 +21,9 @@
     },
     {
       "format": "task_spec",
-      "rows": 2598,
-      "uri": "s3://marin-us-east-02a/marin/users/amysartran/drops/2026.12.10.1/drops.parquet",
-      "version": "2026.12.10.1"
+      "rows": 2683,
+      "uri": "s3://marin-us-east-02a/marin/users/amysartran/drops/2026.12.10.2/drops.parquet",
+      "version": "2026.12.10.2"
     },
     {
       "format": "task_spec",
@@ -37,9 +37,9 @@
     "goedel": 940,
     "if_calendar": 5672,
     "ifeval": 11788,
-    "polaris": 48340,
+    "polaris": 48256,
     "reasoning_gym": 1838,
-    "stem_mcqa_rima": 2062
+    "stem_mcqa_rima": 2061
   },
   "heldout": [
     {
