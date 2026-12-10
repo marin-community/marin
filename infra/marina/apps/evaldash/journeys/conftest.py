@@ -45,7 +45,7 @@ def seeded_records(marina_database: DatabaseSpec) -> Iterator[str]:
     with tempfile.TemporaryDirectory(prefix="evaldash-records-") as prefix, pytest.MonkeyPatch.context() as env:
         env.setenv(evaldash_app.PREFIXES_ENV, prefix)
         env.setenv(evaldash_app.STORE_ENV, evaldash_app.StoreMode.POSTGRES.value)
-        env.delenv(evaldash_app.INGEST_JOB_ENV, raising=False)
+        env.delenv(evaldash_app.K8S_CRONJOB_ENV, raising=False)
         fixtures.build_fixtures(prefix)
         record = read_record(record_path(prefix, "snowball-2026.07.20-mmlu"))
         write_record(

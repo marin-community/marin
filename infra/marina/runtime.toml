@@ -1,5 +1,5 @@
 # Base-runtime infrastructure. Application code and selected revisions live in Postgres.
-named_readers = ["eng-all@openathena.ai"]
+named_readers = ["marina_human_ro"]
 [required_apps]
 echo = "7082d9d8-6c10-4a6f-b544-c8cb825034f2"
 evaldash = "04ce4ca4-6904-4de8-8a78-e7e86f8de615"
@@ -22,7 +22,7 @@ secrets = ["CW_KEY_ID", "CW_KEY_SECRET"]
 
 [job_triggers]
 ECHO_SYNC_JOB = "hourly"
-EVALDASH_INGEST_JOB = "evaldash"
+EVALDASH_K8S_CRONJOB = "evaldash"
 
 [job_permissions."7082d9d8-6c10-4a6f-b544-c8cb825034f2"]
 runner = "hourly"

@@ -10,6 +10,7 @@ are covered rather than assumed.
 """
 
 import asyncio
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from threading import Event
@@ -276,12 +277,12 @@ def test_the_mounted_api_serves_what_the_reconciler_committed(engine, records, d
         evaldash_app.migrate(migration_connection)
     monkeypatch.setenv("RECORDS_PREFIXES", records)
     monkeypatch.delenv("EVALDASH_STORE", raising=False)
-    monkeypatch.setenv("EVALDASH_INGEST_JOB", "projects/hai-gcp-models/locations/us-central1/jobs/marina-evaldash")
+    monkeypatch.setenv("EVALDASH_K8S_CRONJOB", "marina/marina-evaldash")
     triggered = []
     monkeypatch.setattr(
         evaldash_app,
-        "trigger_cloud_run_job",
-        lambda job: triggered.append(job) or "operations/evaldash-ingest",
+        "trigger_k8s_cronjob",
+        lambda cronjob, **_kwargs: triggered.append(cronjob) or "marina/marina-evaldash-manual-1",
     )
     services = SourceServices(name=APP, data_url="memory://evaldash", database=UrlDatabase(url=database_url))
 
@@ -296,7 +297,7 @@ def test_the_mounted_api_serves_what_the_reconciler_committed(engine, records, d
         response = client.post("/refresh")
         assert response.status_code == 202
         assert response.json()["store"]["backend"] == "postgres"
-        assert triggered == ["projects/hai-gcp-models/locations/us-central1/jobs/marina-evaldash"]
+        assert triggered == ["marina/marina-evaldash"]
 
         runs = client.get("/catalog", params={"view": "runs", "limit": 100}).json()["rows"]
         assert len(runs) == 21
@@ -364,3 +365,45 @@ def test_catalog_check_failure_serves_cached_snapshot_until_retry(engine, record
     now[0] += evaldash_app.CATALOG_CHECK_INTERVAL
     assert reader.get_record("snowball-2026.07.20-mmlu") == cached
     assert reader.store_info().catalog_error is None
+
+
+def test_evaldash_k8s_cronjob_trigger_instantiates_job_from_cronjob_template() -> None:
+    requests_seen: list[tuple[str, str, dict | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer sa-token"
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        requests_seen.append((request.method, request.url.path, body))
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "metadata": {"name": "marina-evaldash", "uid": "cj-uid-1"},
+                    "spec": {
+                        "jobTemplate": {
+                            "metadata": {"labels": {"app": "marina-evaldash"}},
+                            "spec": {"template": {"spec": {"restartPolicy": "Never", "containers": []}}},
+                        }
+                    },
+                },
+            )
+        return httpx.Response(201, json={"metadata": {"name": "marina-evaldash-manual-abcde"}})
+
+    operation = evaldash_app.trigger_k8s_cronjob(
+        "marina/marina-evaldash",
+        api_base="https://kubernetes.default.svc",
+        token="sa-token",
+        ca_cert=False,
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert operation == "marina/marina-evaldash-manual-abcde"
+    assert [req[:2] for req in requests_seen] == [
+        ("GET", "/apis/batch/v1/namespaces/marina/cronjobs/marina-evaldash"),
+        ("POST", "/apis/batch/v1/namespaces/marina/jobs"),
+    ]
+    created_body = requests_seen[1][2]
+    assert created_body is not None
+    assert created_body["metadata"]["generateName"] == "marina-evaldash-manual-"
+    assert created_body["metadata"]["annotations"]["cronjob.kubernetes.io/instantiate"] == "manual"
+    assert created_body["metadata"]["ownerReferences"][0]["uid"] == "cj-uid-1"
