@@ -1,6 +1,8 @@
 name: ducky
 backend:
-  url: gs://marin-iac-state/
+  # Disabled: legacy gs://marin-iac-state is frozen. Every pulumi command fails here until
+  # this project moves to the CoreWeave S3 backend (see infra/pulumi.md).
+  url: file:///dev/null/marin-iac-disabled
 runtime:
   name: python
   # Pin the shared repo venv (which has iac, iris, ducky, and pulumi-command via
