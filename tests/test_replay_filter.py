@@ -26,6 +26,12 @@ WRAPPED_BASE64 = "\n".join(
 )
 
 
+def words(count, seed=7):
+    """Varied text, so the repetition rule stays out of a test of another rule."""
+    rng = random.Random(seed)
+    return ["".join(rng.choices(string.ascii_lowercase, k=rng.randint(2, 9))) for _ in range(count)]
+
+
 @pytest.fixture
 def tokenizers():
     tokenizer = Tokenizer(models.BPE())
@@ -120,7 +126,9 @@ def test_document_markers_come_from_the_caller():
         (WRAPPED_BASE64, ReplayLabel.BASE64_HEX),
         ("if(a){return 1;}" * 150, ReplayLabel.MINIFIED_CODE),
         ("The node is now operating in the normal range.\n" * 80, ReplayLabel.REPETITIVE),
-        ("red,blue,black,orange,yellow\ngray,green,magenta,white,cyan\n", ReplayLabel.STRUCTURED_DUMP),
+        ("red,blue,black,orange,yellow\ngray,green,magenta,white,cyan\n" * 4, ReplayLabel.STRUCTURED_DUMP),
+        # Unbroken prose is one line, which is no evidence of a table.
+        (", ".join(words(400)), ReplayLabel.KEEP),
         ("SELECT a, b FROM reading;\n" + CODE, ReplayLabel.KEEP),
         ("日本語の文章であり、用語の中に英数字が入ってもかまいません。\n" + CODE, ReplayLabel.KEEP),
         ("You are OpenHands agent\nThis trajectory failed", ReplayLabel.AGENT_TRACE),
@@ -128,6 +136,35 @@ def test_document_markers_come_from_the_caller():
 )
 def test_audited_signals(text, label):
     assert classify_replay_text(text) is label
+
+
+def json_records(count):
+    names = words(3 * count)
+    rows = (
+        f'  {{"id": {i}, "name": "{names[3 * i]}", "tags": ["{names[3 * i + 1]}", "{names[3 * i + 2]}"]}}'
+        for i in range(count)
+    )
+    return "[\n" + ",\n".join(rows) + "\n]\n"
+
+
+def test_keeps_small_json_but_removes_a_bulk_json_export(tokenizers):
+    keep = START + "Repository: team/repo\n\nFile: a.py\n" + CODE
+    config = "\n\nFile: package.json\n" + json_records(12)
+    assert filtered(keep + config + END, tokenizers) == keep + config + END
+    assert filtered(keep + "\n\nFile: export.json\n" + json_records(400) + END, tokenizers) == keep + END
+
+
+def test_keeps_notebooks_of_any_size(tokenizers):
+    cell = '{"cell_type": "code", "metadata": {}, "outputs": [], "source": ["%s = load(%s)\\n", "plot(%s)"]}'
+    names = iter(words(900))
+    notebook = (
+        '{"cells": ['
+        + ", ".join(cell % (next(names), next(names), next(names)) for _ in range(300))
+        + '], "nbformat": 4}'
+    )
+    text = START + "Repository: team/repo\n\nFile: a.py\n" + CODE + "\n\nFile: analysis.ipynb\n" + notebook + END
+    assert filtered(text, tokenizers) == text
+    assert filtered(START + notebook + END, tokenizers) == START + notebook + END
 
 
 def test_keeps_coherent_chinese_prose_without_spaces():

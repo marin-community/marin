@@ -20,12 +20,17 @@ from marin.datakit.low_value.features import TRAJECTORY, chunk_features
 SEGMENT_TOKENS = 1024
 _FILE_SAMPLE_LIMIT = 32
 _MIN_HEURISTIC_TOKENS = 256
+# A JSON file this small is a config, manifest or schema. Bulk exports and lockfiles are larger.
+_MIN_JSON_DUMP_TOKENS = 4096
+# One line always agrees with itself on its delimiter count, so a few lines are no evidence of a table.
+_MIN_DELIMITED_LINES = 8
 _DECODE_BLOCK = 1024 * 1024
 _REPOSITORY = re.compile(rb"Repository: [^\r\n]+\r?\n(?=\r?\nFile: )")
 _FILE = re.compile(rb"\r?\n\r?\nFile: [^\x00-\x1f\x7f]+\r?\n")
 _PICKLE = re.compile(r"numpy\.core\.multiarray|_reconstruct\np\d|\(dp\d+\n|ccopy_reg")
 _NON_LATIN_LETTER = regex.compile(r"[\p{L}&&\P{scx=Latin}]", regex.V1)
 _JSON_PUNCTUATION = '{}[]":'
+_NOTEBOOK = re.compile(rb'"(?:nbformat|cell_type)"\s*:')
 _UTF8_CONTINUATION = bytes(range(0x80, 0xC0))
 
 
@@ -44,8 +49,12 @@ class ReplayLabel(StrEnum):
         return self not in (ReplayLabel.KEEP, ReplayLabel.AGENT_TRACE)
 
 
-def classify_replay_text(text: str) -> ReplayLabel:
+def classify_replay_text(text: str, *, json_dump: bool = True, notebook: bool = False) -> ReplayLabel:
     """Classify a text excerpt with rules over the shared low-value chunk measurements.
+
+    ``json_dump`` says whether dense JSON punctuation marks a data dump. The caller clears it for
+    small files, where the same punctuation is a config or a schema. A ``notebook`` is JSON around
+    code and prose, often on one line, so neither its punctuation nor its line length counts.
 
     The signals are the ones ``marin.datakit.low_value`` measures, so the two filters cannot drift apart.
     The cut-offs are set so that under 1% of 1,024-token excerpts of hand-written source and prose are
@@ -60,15 +69,15 @@ def classify_replay_text(text: str) -> ReplayLabel:
         return ReplayLabel.BINARY
     if features.encoded_share > 0.5:
         return ReplayLabel.BASE64_HEX
-    if features.mean_line_chars > 1000 and features.syntax_share > 0.08:
+    if not notebook and features.mean_line_chars > 1000 and features.syntax_share > 0.08:
         return ReplayLabel.MINIFIED_CODE
     if features.compression_ratio < 0.12 or (features.compression_ratio < 0.25 and features.templated_line_share > 0.7):
         return ReplayLabel.REPETITIVE
     if (
-        sum(text.count(char) for char in _JSON_PUNCTUATION) > 0.15 * len(text)
+        (json_dump and not notebook and sum(text.count(char) for char in _JSON_PUNCTUATION) > 0.15 * len(text))
         or features.sql_line_share > 0.3
         or features.log_line_share > 0.3
-        or features.delimited_line_share > 0.8
+        or (features.lines >= _MIN_DELIMITED_LINES and features.delimited_line_share > 0.8)
     ):
         return ReplayLabel.STRUCTURED_DUMP
     # Whitespace scarcity is a weak machine-text signal in scripts that do not separate words with spaces.
@@ -122,12 +131,12 @@ class ReplayRemoval:
     stop: int
 
 
-def _text_label(tokenizer: ReplayTokenizer, ids: np.ndarray) -> ReplayLabel:
+def _text_label(tokenizer: ReplayTokenizer, ids: np.ndarray, **context: bool) -> ReplayLabel:
     raw = tokenizer.decode_bytes(ids)
     # Excerpt edges can split valid UTF-8. Ignore only edge fragments before
     # checking the remaining bytes for actual invalid sequences.
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    return classify_replay_text(decoder.decode(raw.lstrip(_UTF8_CONTINUATION), final=False))
+    return classify_replay_text(decoder.decode(raw.lstrip(_UTF8_CONTINUATION), final=False), **context)
 
 
 def _drop_file(tokenizer: ReplayTokenizer, ids: np.ndarray) -> bool:
@@ -138,26 +147,21 @@ def _drop_file(tokenizer: ReplayTokenizer, ids: np.ndarray) -> bool:
         return False
     if size < _MIN_HEURISTIC_TOKENS:
         return _text_label(tokenizer, ids) in (ReplayLabel.BINARY, ReplayLabel.BASE64_HEX)
+    # A notebook names its format or its first cell at the top, whichever key order the writer used.
+    context = {
+        "json_dump": size > _MIN_JSON_DUMP_TOKENS,
+        "notebook": _NOTEBOOK.search(tokenizer.decode_bytes(ids[:SEGMENT_TOKENS])) is not None,
+    }
+
+    def remove(start: int) -> bool:
+        return _text_label(tokenizer, ids[start : start + SEGMENT_TOKENS], **context).remove
+
     if size <= SEGMENT_TOKENS * _FILE_SAMPLE_LIMIT:
         starts = range(0, size, SEGMENT_TOKENS)
-        return (
-            2
-            * sum(
-                min(SEGMENT_TOKENS, size - start)
-                for start in starts
-                if _text_label(tokenizer, ids[start : start + SEGMENT_TOKENS]).remove
-            )
-            > size
-        )
+        return 2 * sum(min(SEGMENT_TOKENS, size - start) for start in starts if remove(start)) > size
     width = size // _FILE_SAMPLE_LIMIT
-    return (
-        2
-        * sum(
-            _text_label(tokenizer, ids[start : start + SEGMENT_TOKENS]).remove
-            for start in range((width - SEGMENT_TOKENS) // 2, width * _FILE_SAMPLE_LIMIT, width)
-        )
-        > _FILE_SAMPLE_LIMIT
-    )
+    starts = range((width - SEGMENT_TOKENS) // 2, width * _FILE_SAMPLE_LIMIT, width)
+    return 2 * sum(map(remove, starts)) > _FILE_SAMPLE_LIMIT
 
 
 def _repository_files(tokenizer: ReplayTokenizer, ids: np.ndarray) -> Iterator[tuple[int, int, int]]:
