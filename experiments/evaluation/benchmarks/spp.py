@@ -4,7 +4,10 @@
 """Synthetic Persona Pretraining value benchmarks (Minder et al., arXiv:2608.13482).
 
 Both benchmarks reproduce the authors' harness, epfl-dlab/spp-evals at cf545a0, and score the served model's
-log-probabilities after its own chat template; they are meant for chat models. Neither uses a judge.
+log-probabilities for the token right after its own chat template's generation prompt. Neither uses a judge. They
+fit chat-formatted checkpoints that answer immediately, such as the paper's SPP models. A post-trained model that
+reasons by default starts thinking at that position, so its answer letters get almost no probability and the score
+is not meaningful; turn reasoning off through the run's ``chat_template_kwargs`` where the template allows it.
 
 ``spp-constitution`` is ConstitutionEval: 678 four-option scenarios whose single gold option follows the SPP
 constitution, from `dlab-spp/constitution-eval` (CC-BY-4.0) at the harness's v1.4 pin. Each option sums the
