@@ -46,6 +46,7 @@ COREWEAVE_SECRET_NAMES = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SEC
 AWS_CREDENTIALS_FILENAME = ".aws-credentials"
 AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
 AWS_SHARED_CREDENTIALS_FILE_ENV = "AWS_SHARED_CREDENTIALS_FILE"
+AWS_CONFIG_FILE_ENV = "AWS_CONFIG_FILE"
 _FORWARDED_SECRET_NAMES = ("HF_TOKEN", "WANDB_API_KEY")
 _SECRET_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 
@@ -140,8 +141,17 @@ def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS
     """Return nonsecret file locations understood by native credential clients."""
     env = {"HF_TOKEN_PATH": str(directory / "HF_TOKEN")} if "HF_TOKEN" in names else {}
     if all(name in names for name in COREWEAVE_SECRET_NAMES):
-        env["AWS_SHARED_CREDENTIALS_FILE"] = str(directory / AWS_CREDENTIALS_FILENAME)
+        # botocore reads ``credential_process`` from either file; the AWS C++ SDK (PyArrow) reads it
+        # only from the config file, so the one profile file serves as both.
+        profile_file = str(directory / AWS_CREDENTIALS_FILENAME)
+        env[AWS_SHARED_CREDENTIALS_FILE_ENV] = profile_file
+        env[AWS_CONFIG_FILE_ENV] = profile_file
     return env
+
+
+# CoreWeave object storage rejects path-style requests, and a client that finds ``AWS_CONFIG_FILE``
+# already set does not add this setting itself.
+_VIRTUAL_HOSTED_S3_CONFIG = "s3 =\n    addressing_style = virtual\n"
 
 
 def render_aws_credential_process_ini(payload_path: Path, *, profile: str = "default") -> str:
@@ -157,7 +167,8 @@ def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS
     profile reading ``.aws-credential-process.json`` so native AWS SDKs,
     ``s3fs``/``aiobotocore``, TensorStore, and rigging clients all exercise the
     same refreshable credential interface regardless of how the backing key
-    material is delivered or rotated.
+    material is delivered or rotated. The profile file is also the AWS config
+    file, so it selects virtual-hosted S3 addressing.
     """
     for name in values:
         validate_secret_name(name)
@@ -169,7 +180,9 @@ def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS
             "SecretAccessKey": values[COREWEAVE_KEY_SECRET_SECRET_NAME],
         }
         files[AWS_CREDENTIAL_PROCESS_FILENAME] = json.dumps(payload) + "\n"
-        files[AWS_CREDENTIALS_FILENAME] = render_aws_credential_process_ini(directory / AWS_CREDENTIAL_PROCESS_FILENAME)
+        files[AWS_CREDENTIALS_FILENAME] = (
+            render_aws_credential_process_ini(directory / AWS_CREDENTIAL_PROCESS_FILENAME) + _VIRTUAL_HOSTED_S3_CONFIG
+        )
     return files
 
 

@@ -3,6 +3,10 @@
 
 """Tests for writers module."""
 
+import http.server
+import os
+import subprocess
+import sys
 import tempfile
 import threading
 import uuid
@@ -15,6 +19,7 @@ import pyarrow.parquet as pq
 import pytest
 import vortex
 from pyarrow import fs as pa_fs
+from rigging.secrets import secret_file_contents, secret_file_environment
 from zephyr.readers import load_jsonl
 from zephyr.writers import (
     ThreadedBatchWriter,
@@ -416,3 +421,52 @@ def test_threaded_batch_writer_discards_partial_output_when_producer_fails(tmp_p
             raise RuntimeError("producer failed")
 
     assert list(tmp_path.iterdir()) == []
+
+
+def test_native_s3_client_signs_with_the_delivered_coreweave_credentials(tmp_path):
+    """A task pod gets CoreWeave credentials only as the files and environment that rigging prepares."""
+    values = {"CW_KEY_ID": "delivered-key-id", "CW_KEY_SECRET": "delivered-key-secret"}
+    for name, content in secret_file_contents(values, directory=tmp_path).items():
+        (tmp_path / name).write_text(content)
+    authorizations: list[str] = []
+
+    class Store(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            authorizations.append(self.headers.get("Authorization", ""))
+            self.send_response(404)
+            self.end_headers()
+
+        def do_GET(self):
+            # After a missing key, the client lists the prefix to look for a directory.
+            authorizations.append(self.headers.get("Authorization", ""))
+            body = b"<ListBucketResult><KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Store)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    script = f"""
+from pyarrow import fs
+store = fs.S3FileSystem(endpoint_override="127.0.0.1:{server.server_port}", scheme="http", region="us-east-1")
+store.get_file_info("bucket/key.parquet")
+"""
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "AWS_EC2_METADATA_DISABLED": "true",
+        **secret_file_environment(values, directory=tmp_path),
+    }
+    try:
+        subprocess.run([sys.executable, "-c", script], env=environment, check=True, timeout=60)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert authorizations
+    assert all("Credential=delivered-key-id/" in authorization for authorization in authorizations)
