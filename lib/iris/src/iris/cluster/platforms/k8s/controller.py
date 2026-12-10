@@ -69,7 +69,14 @@ from iris.cluster.platforms.k8s.kueue_manifests import (
     build_workload_priority_class,
 )
 from iris.cluster.platforms.k8s.nodepool_manifests import nodepool_name
-from iris.cluster.platforms.k8s.rbac_manifests import TASK_SECRET_ROLE_NAME, cluster_role_name
+from iris.cluster.platforms.k8s.rbac_manifests import (
+    CONTROLLER_ROLE_NAME,
+    NODE_AGENT_ROLE_NAME,
+    NODE_AGENT_SERVICE_ACCOUNT,
+    TASK_SECRET_ROLE_NAME,
+    cluster_role_name,
+    node_agent_qualified_role_name,
+)
 from iris.cluster.platforms.k8s.service import CloudK8sService, K8sService
 from iris.cluster.platforms.k8s.types import (
     IRIS_PRIORITY_CLASS_SYSTEM,
@@ -419,7 +426,7 @@ def _build_node_agent_daemonset(
                     },
                 },
                 "spec": {
-                    "serviceAccountName": "iris-controller",
+                    "serviceAccountName": NODE_AGENT_SERVICE_ACCOUNT,
                     **({"securityContext": {"fsGroup": SECRET_GROUP}} if storage_health_env is not None else {}),
                     "priorityClassName": IRIS_PRIORITY_CLASS_SYSTEM,
                     "hostNetwork": True,
@@ -1224,21 +1231,38 @@ class K8sControllerProvider:
             missing.append(f"Namespace/{self._namespace}")
         if self._kubectl.get_json(K8sResource.SERVICE_ACCOUNTS, "iris-controller") is None:
             missing.append(f"ServiceAccount/{self._namespace}/iris-controller")
+        if self._kubectl.get_json(K8sResource.SERVICE_ACCOUNTS, NODE_AGENT_SERVICE_ACCOUNT) is None:
+            missing.append(f"ServiceAccount/{self._namespace}/{NODE_AGENT_SERVICE_ACCOUNT}")
         role_name = self.rbac_cluster_role_name()
-        role = self._kubectl.get_json(K8sResource.CLUSTER_ROLES, role_name)
-        if role is None:
+        if self._kubectl.get_json(K8sResource.CLUSTER_ROLES, role_name) is None:
             missing.append(f"ClusterRole/{role_name}")
-        elif config.kubernetes_provider.cilium is not None and not _grants_cilium_policy_writes(role.get("rules", [])):
-            missing.append(
-                f"ClusterRole/{role_name} rule granting create and patch on cilium.io ciliumnetworkpolicies "
-                "(kubernetes_provider.cilium)"
-            )
         if self._kubectl.get_json(K8sResource.CLUSTER_ROLE_BINDINGS, role_name) is None:
             missing.append(f"ClusterRoleBinding/{role_name}")
+        controller_role = self._kubectl.get_json(K8sResource.ROLES, CONTROLLER_ROLE_NAME)
+        if controller_role is None:
+            missing.append(f"Role/{self._namespace}/{CONTROLLER_ROLE_NAME}")
+        elif config.kubernetes_provider.cilium is not None and not _grants_cilium_policy_writes(
+            controller_role.get("rules", [])
+        ):
+            missing.append(
+                f"Role/{self._namespace}/{CONTROLLER_ROLE_NAME} rule granting create and patch on cilium.io "
+                "ciliumnetworkpolicies (kubernetes_provider.cilium)"
+            )
+        if self._kubectl.get_json(K8sResource.ROLE_BINDINGS, CONTROLLER_ROLE_NAME) is None:
+            missing.append(f"RoleBinding/{self._namespace}/{CONTROLLER_ROLE_NAME}")
         if self._kubectl.get_json(K8sResource.ROLES, TASK_SECRET_ROLE_NAME) is None:
             missing.append(f"Role/{self._namespace}/{TASK_SECRET_ROLE_NAME}")
         if self._kubectl.get_json(K8sResource.ROLE_BINDINGS, TASK_SECRET_ROLE_NAME) is None:
             missing.append(f"RoleBinding/{self._namespace}/{TASK_SECRET_ROLE_NAME}")
+        agent_cluster_role = node_agent_qualified_role_name(self._namespace)
+        if self._kubectl.get_json(K8sResource.CLUSTER_ROLES, agent_cluster_role) is None:
+            missing.append(f"ClusterRole/{agent_cluster_role}")
+        if self._kubectl.get_json(K8sResource.CLUSTER_ROLE_BINDINGS, agent_cluster_role) is None:
+            missing.append(f"ClusterRoleBinding/{agent_cluster_role}")
+        if self._kubectl.get_json(K8sResource.ROLES, NODE_AGENT_ROLE_NAME) is None:
+            missing.append(f"Role/{self._namespace}/{NODE_AGENT_ROLE_NAME}")
+        if self._kubectl.get_json(K8sResource.ROLE_BINDINGS, NODE_AGENT_ROLE_NAME) is None:
+            missing.append(f"RoleBinding/{self._namespace}/{NODE_AGENT_ROLE_NAME}")
 
         runtime_class = config.kubernetes_provider.sandbox_runtime_class
         if self._kubectl.get_json(K8sResource.RUNTIME_CLASSES, runtime_class) is None:
