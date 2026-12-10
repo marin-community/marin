@@ -24,7 +24,7 @@ from taskcompendium.models import (
 )
 
 from experiments.post_training.task_curation.mix_check import cli
-from experiments.post_training.task_curation.mix_report import TABLES_FILENAME, read_selection
+from experiments.post_training.task_curation.mix_report import CHECKS_FILENAME, TABLES_FILENAME, read_selection
 from experiments.post_training.task_curation.mix_simulation import (
     PolicyKind,
     SamplingPolicy,
@@ -107,8 +107,8 @@ def test_report_counts_families_and_flags_copies_templates_and_summary_mismatche
     assert duplicates.loc["alpha", "duplicate_template"] == 5
     assert duplicates.loc["alpha", "top_template_share"] == 1.0
     assert duplicates.loc["beta", "duplicate_template"] == 0
-    checks = json.loads((tmp_path / "out" / "checks.json").read_text())
-    assert checks == [{"count": "family:beta", "summary": 9, "read": 10}]
+    checks = json.loads((tmp_path / "out" / CHECKS_FILENAME).read_text())
+    assert checks == [{"key": "family:beta", "summary": 9, "read": 10}]
 
 
 def test_difficulty_labels_match_prompts_inside_labelled_prompts_and_skip_ambiguous_labels(tmp_path):
@@ -144,7 +144,7 @@ def test_difficulty_labels_match_prompts_inside_labelled_prompts_and_skip_ambigu
     assert result.exit_code == 0, result.output
     facts = pd.read_parquet(tmp_path / "out" / "tasks.parquet").set_index("task_id")
     assert facts.loc["alpha-2", "pass_rate"] == 0.5
-    assert facts.loc["alpha-2", "difficulty"] == "medium"
+    assert facts.loc["alpha-2", "difficulty"] == "sometimes_solved"
     assert facts.loc["beta-0", "difficulty_origin"] == "none"
     assert (facts["difficulty_origin"] == "labels").sum() == 1
     join = json.loads((tmp_path / "out" / "label_join.json").read_text())

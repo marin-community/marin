@@ -21,7 +21,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from skyrl_train.config.rollout_validation import FAMILY_COLUMN, SPARE_PROMPTS_PER_POOL, validate_family_pools
+from skyrl_train.config.rollout_validation import FAMILY_COLUMN, minimum_family_pool_sizes, validate_family_pools
 from skyrl_train.rollouts.loader import PromptLoader, SeededPasses
 
 FAMILY_QUOTA = "family_quota"
@@ -76,7 +76,8 @@ def replay_draws(request: Mapping[str, Any]) -> list[list[int]]:
         dataset,
         passes,
         batch_size=batch_size,
-        minimum_pool_size=(staleness + 1) * batch_size + SPARE_PROMPTS_PER_POOL,
+        # The trainer's whole-dataset minimum is the family formula applied to one pool of batch_size groups.
+        minimum_pool_size=minimum_family_pool_sizes({"all": batch_size}, staleness)["all"],
         max_stale_retries=0,
         max_unusable_groups=_UNUSED_UNUSABLE_LIMIT,
         families=family_map,

@@ -43,6 +43,7 @@ from experiments.post_training.task_curation.selection import (
 TASK_FACTS_FILENAME = "tasks.parquet"
 TABLES_FILENAME = "tables.json"
 REPORT_FILENAME = "report.md"
+CHECKS_FILENAME = "checks.json"
 LABEL_JOIN_FILENAME = "label_join.json"
 UNRATED = "unrated"
 UNTAGGED = "untagged"
@@ -124,7 +125,7 @@ class SelectionRead:
 class SummaryMismatch:
     """A count in the selection's summary.json that differs from what the report read."""
 
-    count: str
+    key: str
     summary: object
     read: object
 
@@ -203,7 +204,7 @@ def difficulty_bucket(pass_rate: float) -> str:
         return "never_solved"
     if pass_rate == 1:
         return "always_solved"
-    return "hard" if pass_rate <= 0.25 else "easy" if pass_rate >= 0.75 else "medium"
+    return "rarely_solved" if pass_rate <= 0.25 else "mostly_solved" if pass_rate >= 0.75 else "sometimes_solved"
 
 
 def read_parquet(location: str, columns: list[str] | None = None) -> pd.DataFrame:
@@ -506,7 +507,7 @@ def report_markdown(selection: str, report: SelectionReport) -> str:
         lines += [
             "",
             "**Mismatches against the selection summary:**",
-            *[f"- {check.count}: summary {check.summary}, read {check.read}" for check in report.checks],
+            *[f"- {check.key}: summary {check.summary}, read {check.read}" for check in report.checks],
         ]
     if report.label_join is not None:
         join = report.label_join
@@ -523,7 +524,7 @@ def write_report(selection: str, report: SelectionReport, directory: Path) -> No
     directory.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.Table.from_pandas(report.facts, preserve_index=False), directory / TASK_FACTS_FILENAME)
     write_tables(directory, report.tables)
-    (directory / "checks.json").write_text(json.dumps([asdict(check) for check in report.checks], indent=1) + "\n")
+    (directory / CHECKS_FILENAME).write_text(json.dumps([asdict(check) for check in report.checks], indent=1) + "\n")
     if report.label_join is not None:
         join = report.label_join
         counts = {
