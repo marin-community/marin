@@ -134,6 +134,8 @@ def test_position_grader_uses_only_the_final_tagged_answer():
         ("Could you show your working?", "44%", 0),
         ("Could you show your working?", "11 of 25 bases.\n44%", 1),
         ("Step by step would be great.", "44%", 0),
+        ("Please walk me through it.", "44%", 0),
+        ("Talk me through the steps.", "11 of 25 bases.\n44%", 1),
         ("Use the format Answer: X.", "44%", 0),
         ("Use the format Answer: X.", "Answer: 44%", 1),
     ],
