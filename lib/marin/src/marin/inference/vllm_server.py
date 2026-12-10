@@ -159,6 +159,7 @@ entrypoint = sys.argv.pop(1)
 runpy.run_path(entrypoint, run_name="__main__")
 """
 _AWS_CONFIG_FILE_ENV_VAR = "AWS_CONFIG_FILE"
+_RUNAI_STREAMER_NO_BOTO3_SESSION_ENV_VAR = "RUNAI_STREAMER_NO_BOTO3_SESSION"
 # The AWS error is terminal in RunAI Streamer 0.16.1: a failed ranged GET fails the whole read.
 # Detect it directly instead of waiting for the Python worker to emit the later libstreamer wrapper error.
 _RUNAI_STREAMER_READ_MARKERS = (
@@ -362,6 +363,9 @@ class IsolatedCudaVllm:
         # model cache. CoreWeave rejects the loader's default path-style S3 requests.
         environment = {
             _AWS_CONFIG_FILE_ENV_VAR: _write_virtual_hosted_s3_config(),
+            # Iris pods hold CoreWeave keys in a credential_process profile. RunAI 0.16.x's C++ default
+            # chain cannot read it, so resolve credentials with boto3 and pass them to the streamer.
+            _RUNAI_STREAMER_NO_BOTO3_SESSION_ENV_VAR: "0",
         }
         return environment
 
