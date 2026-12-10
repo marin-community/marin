@@ -21,6 +21,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from finestore.rl.curation import CurationMode
 from finestore.rl.source_identity import canonical_source_id
+from finestore.rl.status_taxonomy import SourceStatus
 from finestore.rl.strata import (
     DifficultyBands,
     MembershipState,
@@ -81,7 +82,7 @@ ATLAS_DATABASE_URL_ENV_VARS: tuple[str, ...] = (
     "MARINA_DATABASE_URL",
     "DATABASE_URL",
 )
-type AtlasStatusLookup = Callable[[Sequence[str], str | None], Mapping[str, str]]
+type AtlasStatusLookup = Callable[[Sequence[str], str | None], Mapping[str, SourceStatus]]
 logger = logging.getLogger(__name__)
 VALIDATION_FILENAME = "validation.parquet"
 SUMMARY_FILENAME = "summary.json"
@@ -495,11 +496,13 @@ def atlas_source_statuses(
     *,
     load_id: str | None = None,
     database_url: str | None = None,
-) -> dict[str, str]:
+) -> dict[str, SourceStatus]:
     """Look up Atlas ``status`` values for ``source_ids`` in ``load_id`` or ``atlas_v2_current``.
 
     Uses ``database_url`` when provided, otherwise the first set variable in
     ``ATLAS_DATABASE_URL_ENV_VARS``, raising ``ValueError`` if none is configured.
+    An unrecognized catalog status raises ``ValueError`` so the caller's
+    non-blocking skip records it rather than treating the row as known.
     """
     unique_ids = list(dict.fromkeys(source_ids))
     if not unique_ids:
@@ -520,7 +523,7 @@ def atlas_source_statuses(
     try:
         with engine.connect() as conn:
             rows = conn.execute(stmt, {"load_id": load_id, "source_ids": unique_ids}).all()
-        return {str(row[0]): str(row[1]) for row in rows}
+        return {str(row[0]): SourceStatus(row[1]) for row in rows}
     finally:
         engine.dispose()
 
@@ -539,11 +542,14 @@ def warn_non_available_atlas_sources(
     try:
         statuses = lookup(source_ids, load_id)
     except Exception as exc:
+        # The check is advisory: any failure, including a missing database URL,
+        # degrades to a logged skip that carries the cause instead of silently
+        # reading as a clean pass.
         logger.warning("Atlas availability check skipped for %s (%s); proceeding anyway.", ", ".join(source_ids), exc)
         return
     for source_id in source_ids:
         status = statuses.get(source_id)
-        if status != "Available":
+        if status != SourceStatus.AVAILABLE:
             logger.warning(
                 "Released source %s is not Available in Atlas (status=%s); proceeding anyway.",
                 source_id,
