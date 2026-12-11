@@ -363,15 +363,21 @@ def test_grug_tpu_wide_fused_prefill_matches_separate_append(window):
 @pytest.mark.skipif(jax.default_backend() != "tpu", reason="TPU Pallas kernel")
 def test_grug_tpu_paged_attention_compacts_distinct_packed_windows():
     rng = np.random.default_rng(21)
+    head_dim = 128
+    num_pages = 32
+    pages_per_sequence = 12
     args = _PagedCase(
-        q=jnp.asarray(rng.normal(size=(8, 5, 4, 128)), jnp.float32),
-        kv_pages=jnp.asarray(rng.normal(size=(32, 128, 10, 128)), jnp.float32),
+        q=jnp.asarray(rng.normal(size=(8, 5, 4, head_dim)), jnp.float32),
+        kv_pages=jnp.asarray(rng.normal(size=(num_pages, 128, 10, head_dim)), jnp.float32),
         kv_lens=jnp.array([643, 1191, -1], jnp.int32),
-        page_indices=jnp.array([rng.choice(32, 12, replace=False) for _ in range(2)] + [[-1] * 12], jnp.int32),
+        page_indices=jnp.array(
+            [rng.choice(num_pages, pages_per_sequence, replace=False) for _ in range(2)] + [[-1] * pages_per_sequence],
+            jnp.int32,
+        ),
         cu_q_lens=jnp.array([0, 3, 4, -1], jnp.int32),
         num_seqs=jnp.array(2, jnp.int32),
     )
-    attention = jax.jit(partial(_attend_cached, sm_scale=128**-0.5, sliding_window=128, implementation="tpu"))
+    attention = jax.jit(partial(_attend_cached, sm_scale=head_dim**-0.5, sliding_window=128, implementation="tpu"))
     actual, _ = attention(*args)
     # One extra empty row makes a compact cache larger than the original.
     # Keep the active queries, physical pages and tile size identical.
