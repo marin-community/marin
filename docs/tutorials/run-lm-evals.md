@@ -9,7 +9,8 @@ Evaldash computes scores from the raw results.
 
 Use the repository environment and configure Iris access for the selected cluster.
 Hugging Face credentials must permit any gated source datasets. Executable graders
-run inside a privileged Iris CPU worker, isolated with Shellbox bubblewrap.
+run inside a non-privileged Iris CPU worker on Kubernetes, isolated with Shellbox
+bubblewrap.
 
 Keep source corpora, grader environments and result storage near the evaluation
 cluster. The launcher uses that cluster's artifact prefix. See

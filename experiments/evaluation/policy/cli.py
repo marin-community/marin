@@ -27,6 +27,14 @@ from rigging.provenance import git_output
 from experiments.evaluation.curated import selection_dataset
 from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER, launch_group
 from experiments.evaluation.models import models
+from experiments.evaluation.policy.docs import (
+    DEFAULT_DOCS_RELPATH,
+    DEFAULT_REF,
+    check_docs,
+    format_doc_issues,
+    read_docs_snapshot,
+    write_docs,
+)
 from experiments.evaluation.policy.identity import (
     CheckoutState,
     FoundRun,
@@ -626,8 +634,31 @@ def release(version: str, dry_run: bool, outside_history: tuple[str, ...]) -> No
         click.echo(f"\nevaluation code changed between {commit[:12]} and {head[:12]}:\n{log or '  none'}")
     for warning in candidate.warnings:
         click.echo(f"warning: {warning}")
+    try:
+        doc_issues = format_doc_issues(
+            check_docs(
+                root / DEFAULT_DOCS_RELPATH,
+                policy=policy,
+                root=root,
+                ref=release_tag(version),
+                require_all_baselines=True,
+                require_all_benchmarks=True,
+                require_policy_doc=True,
+            ),
+            root,
+        )
+    except (FileNotFoundError, KeyError, ValueError) as error:
+        raise click.ClickException(f"docs check failed: {error}") from error
+    for issue in doc_issues:
+        click.echo(f"docs: {issue}")
     if candidate.missing:
         raise click.ClickException("no release; missing runs:\n" + "\n".join(candidate.missing))
+    if doc_issues and not dry_run:
+        raise click.ClickException(
+            f"no release; docs under {DEFAULT_DOCS_RELPATH} are out of sync for {version}. "
+            f"Refresh and merge a docs PR with: uv run python -m experiments.evaluation.policy.cli docs "
+            f"--policy {version} --write --update-anchors --ref {release_tag(version)}"
+        )
     if dry_run:
         return
     click.confirm(f"Push tag {release_tag(version)} at {head[:12]} and write the release manifest?", abort=True)
@@ -636,6 +667,118 @@ def release(version: str, dry_run: bool, outside_history: tuple[str, ...]) -> No
     except ValueError as error:
         raise click.ClickException(str(error)) from error
     click.echo(f"released {version} at {head}: manifest sha256 {digest}")
+
+
+@cli.command()
+@click.option(
+    "--policy",
+    "version",
+    default=None,
+    type=click.Choice(sorted(POLICIES)),
+    help="Policy version to freeze or check against (defaults to the snapshot recorded in docs/evaluations/index.md).",
+)
+@click.option(
+    "--docs-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Documentation root (default: docs/evaluations).",
+)
+@click.option(
+    "--ref",
+    default=None,
+    help="Git ref for generated GitHub permalinks (defaults to the recorded snapshot ref or eval-policy-<version>).",
+)
+@click.option(
+    "--draft",
+    is_flag=True,
+    help="Unfreeze docs back to an unreleased main-branch draft snapshot.",
+)
+@click.option("--write", "do_write", is_flag=True, help="Update generated blocks in place instead of checking.")
+@click.option(
+    "--update-anchors",
+    is_flag=True,
+    help="Refresh recorded SHA-256 digests in code_anchors frontmatter after verifying prose.",
+)
+@click.option(
+    "--require-all-baselines",
+    is_flag=True,
+    help="Fail check if any baseline of --policy lacks a model doc.",
+)
+@click.option(
+    "--require-all-benchmarks",
+    is_flag=True,
+    help="Fail check if any benchmark of --policy lacks a benchmark family doc.",
+)
+@click.option(
+    "--require-policy-doc",
+    is_flag=True,
+    help="Fail check if policies/<version>.md or its generated policy blocks are missing.",
+)
+def docs(
+    version: str | None,
+    docs_dir: Path | None,
+    ref: str | None,
+    draft: bool,
+    do_write: bool,
+    update_anchors: bool,
+    require_all_baselines: bool,
+    require_all_benchmarks: bool,
+    require_policy_doc: bool,
+) -> None:
+    """Render or verify code-backed evaluation policy documentation under docs/evaluations/."""
+    root = find_project_root()
+    if root is None:
+        raise click.ClickException("not inside a Marin repository checkout")
+    if draft and version is not None:
+        raise click.UsageError("--draft cannot be combined with --policy")
+    target_dir = docs_dir.resolve() if docs_dir is not None else root / DEFAULT_DOCS_RELPATH
+    try:
+        recorded_policy, recorded_ref = read_docs_snapshot(target_dir)
+    except (KeyError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    if draft:
+        policy = None
+        effective_ref = ref if ref is not None else DEFAULT_REF
+    else:
+        policy = _load_policy(version) if version is not None else recorded_policy
+        effective_ref = ref if ref is not None else (release_tag(version) if version is not None else recorded_ref)
+    if update_anchors and not do_write:
+        raise click.UsageError("--update-anchors requires --write")
+    if do_write:
+        if version is None and not draft and recorded_ref != DEFAULT_REF:
+            raise click.ClickException(
+                f"docs are frozen to {recorded_ref!r}; pass --policy <version> to freeze a release or "
+                "--draft to refresh as an unreleased main draft"
+            )
+        try:
+            changed = write_docs(target_dir, policy=policy, root=root, ref=effective_ref, update_anchors=update_anchors)
+        except (FileNotFoundError, KeyError, ValueError) as error:
+            raise click.ClickException(str(error)) from error
+        for path in changed:
+            display = path.relative_to(root) if path.is_relative_to(root) else path
+            click.echo(f"updated {display}")
+        if not changed:
+            click.echo("docs already up to date")
+        return
+
+    try:
+        results = check_docs(
+            target_dir,
+            policy=policy,
+            root=root,
+            ref=effective_ref,
+            require_all_baselines=require_all_baselines,
+            require_all_benchmarks=require_all_benchmarks,
+            require_policy_doc=require_policy_doc,
+        )
+    except (FileNotFoundError, KeyError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    issues = format_doc_issues(results, root)
+    for line in issues:
+        click.echo(line)
+    if issues:
+        raise SystemExit(1)
+    click.echo(f"checked {len(results)} doc files: ok")
 
 
 if __name__ == "__main__":

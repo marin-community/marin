@@ -119,5 +119,3 @@ can change it with `uv run marina apps hosts bind <hostname> <app-id>`.
 The named host redirects its root to the current app revision at `/v/<revision>/`.
 Release selects a new current revision for new visits; existing revision URLs
 continue to serve that revision while it is retained.
-It uses the existing Marina IAP authentication. Production rollouts load the DNS
-token from Secret Manager through `marin-deploy marina rollout`.

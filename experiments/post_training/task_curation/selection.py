@@ -13,7 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -41,7 +41,7 @@ from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_cases
 from taskcompendium.evaluation.spec import ChatGeneration, TextGeneration
 from taskcompendium.grader import grader_config
-from taskcompendium.identity import canonical_sha256
+from taskcompendium.identity import canonical_sha256, stored_task_digest
 from taskcompendium.importers.evalchemy.assets.code_protocol import mbpp_example
 from taskcompendium.models import (
     UPGRADABLE_SCHEMA_VERSION,
@@ -93,16 +93,21 @@ HELDOUT_FAMILIES = MappingProxyType(
         "ultra_sft_step3200_stem_mcqa": "stem",
     }
 )
-AAII_CATEGORIES = MappingProxyType(
+FAMILY_CATEGORIES = MappingProxyType(
     {
         "agentic": "coding",
         "calibforge": "coding",
         "calendar": "format",
         "competitive_coding": "coding",
         "curriculum_easy": "coding",
+        "goedel": "scientific_reasoning",
+        "if_calendar": "format",
+        "ifeval": "format",
         "math_tir": "scientific_reasoning",
+        "polaris": "scientific_reasoning",
         "reasoning_gym": "scientific_reasoning",
         "stem": "scientific_reasoning",
+        "stem_mcqa_rima": "scientific_reasoning",
         "terminal_pivot": "agents",
         STRUCTURAL_FAMILY: "format",
     }
@@ -172,6 +177,9 @@ class SelectionRecipe(BaseModel):
     seed: int
     admitted_graders: frozenset[GraderKind] = LOCAL_GRADERS
     released: tuple[ReleasedSource, ...] = Field(default=(), exclude_if=lambda sources: not sources)
+    skip: dict[str, Annotated[str, Field(min_length=1)]] = Field(
+        default_factory=dict, max_length=50, exclude_if=lambda skip: not skip
+    )
 
 
 def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
@@ -181,6 +189,8 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
         fields.pop("admitted_graders")
     if not recipe.released:
         fields.pop("released")
+    if not recipe.skip:
+        fields.pop("skip")
     recipe_type = type(recipe)
     return {"__repr__": f"{recipe_type.__module__}.{recipe_type.__qualname__}", "vars": fields}
 
@@ -297,6 +307,7 @@ class SourceCounts:
     duplicate: int = 0
     eligible: int = 0
     selected: int = 0
+    skipped: int = 0
 
 
 def _grader_contract(task: TaskSpec) -> dict[str, Any]:
@@ -459,9 +470,14 @@ def _admitted_records(source: SelectionInput) -> Iterator[tuple[TaskSpec, str]]:
             yield TaskSpec.model_validate_json(task_json), task_json
 
 
-def with_agentic_tag(task: TaskSpec) -> TaskSpec:
-    """Use the agentic tag that selection adds to published rows from an agentic source."""
-    return task if "agentic" in task.tags else task.model_copy(update={"tags": (*task.tags, "agentic")})
+def with_agentic_tag(task_json: str) -> str:
+    """Add the agentic tag without migrating the stored TaskSpec."""
+    document = json.loads(task_json)
+    tags = document.get("tags", [])
+    if "agentic" in tags:
+        return task_json
+    document["tags"] = [*tags, "agentic"]
+    return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
 
 
 def _release_parquet(source: ReleasedSource) -> pq.ParquetFile:
@@ -494,8 +510,10 @@ def _release_tasks(source: ReleasedSource) -> Iterator[tuple[TaskSpec, str]]:
             task = _parse_task_spec(raw, column)
             if "agentic" in task.tags and not source.agentic:
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
-            published = with_agentic_tag(task) if source.agentic else task
-            yield task, published.model_dump_json()
+            task_json = task.model_dump_json() if column == LOWERED_TASK_SPEC_COLUMN else raw
+            if source.agentic:
+                task_json = with_agentic_tag(task_json)
+            yield task, task_json
 
 
 def _heldout_catalog_ids() -> dict[str, str]:
@@ -562,7 +580,7 @@ def _manifest_records(tasks: tuple[TaskSpec, ...], active: set[str]) -> Iterator
             task,
             TaskStrata(
                 family=family,
-                aai_category=AAII_CATEGORIES[family],
+                aai_category=FAMILY_CATEGORIES[family],
                 source=structural_catalog_id if structural else catalog_ids[contract["dataset"]],
             ),
             state=MembershipState.ACTIVE if task.id in active else MembershipState.CANDIDATE,
@@ -586,11 +604,13 @@ def write_training(
     destination: Path,
     *,
     excluded_digests: frozenset[str] = frozenset(),
-) -> dict[str, SourceCounts]:
+) -> tuple[dict[str, SourceCounts], list[str], dict[str, int]]:
     """Sample admitted training tasks after excluding panel overlaps and duplicates."""
     heldout_keys = {key for task in heldout for key in _panel_keys(task).exclusion}
     excluded_keys = {key for task in exclusions for key in _panel_keys(task).exclusion}
     selected_ids: set[str] = set()
+    unknown_skip_ids = set(config.recipe.skip)
+    skipped_ids: list[str] = []
     selected_contracts: set[str] = set()
     releases = {source.uri: source for source in config.recipe.released}
     inputs = (*config.sources, *(SelectionInput(uri, source.family, uri) for uri, source in releases.items()))
@@ -606,6 +626,7 @@ def write_training(
             for task, task_json in rows:
                 source_counts = counts[source.source_id]
                 source_counts.input += 1
+                unknown_skip_ids.discard(task.id)
                 grader = _grader_kind(task)
                 if grader not in config.recipe.admitted_graders:
                     raise ValueError(f"Training selection does not admit {grader} graders: {task.id}")
@@ -615,9 +636,7 @@ def write_training(
                 if not heldout_keys.isdisjoint(exclusion):
                     source_counts.heldout_overlap += 1
                     continue
-                if not excluded_keys.isdisjoint(exclusion) or (
-                    excluded_digests and canonical_sha256(json.loads(task_json)) in excluded_digests
-                ):
+                if not excluded_keys.isdisjoint(exclusion):
                     source_counts.excluded += 1
                     continue
                 contract = deduplication_key(task)
@@ -652,6 +671,12 @@ def write_training(
             for row in sample:
                 selected_ids.add(row.task_id)
                 selected_contracts.add(row.contract)
+                if row.task_id in config.recipe.skip or (
+                    excluded_digests and stored_task_digest(row.task_json) in excluded_digests
+                ):
+                    counts[row.source_id].skipped += 1
+                    skipped_ids.append(row.task_id)
+                    continue
                 counts[row.source_id].selected += 1
                 task = TaskSpec.model_validate_json(row.task_json)
                 family = families[row.source_id]
@@ -659,15 +684,21 @@ def write_training(
                     TASK_SPEC_COLUMN: row.task_json,
                     **TaskStrata(
                         family=family,
-                        aai_category=AAII_CATEGORIES.get(family, "untagged"),
+                        aai_category=FAMILY_CATEGORIES.get(family, "untagged"),
                         source=row.source_id,
-                        difficulty="unrated" if row.source_id in releases else "untagged",
+                        topic=task.labels.get("topic", "untagged"),
+                        difficulty=task.labels.get("difficulty", "unrated" if row.source_id in releases else "untagged"),
                         agentic="agentic" in task.tags,
                     ).model_dump(),
                 }
 
     write_parquet_file(selected_records(), str(destination), schema=TASK_SCHEMA)
-    return counts
+    if unknown_skip_ids:
+        raise ValueError(f"skip names ids that no source holds: {sorted(unknown_skip_ids)}")
+    family_counts = dict.fromkeys(sorted(config.recipe.family_limits), 0)
+    for source, count in counts.items():
+        family_counts[families[source]] += count.selected
+    return counts, skipped_ids, family_counts
 
 
 def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
@@ -690,17 +721,15 @@ def prepare(config: SelectionConfig) -> None:
         excluded = []
         digests = set()
         for source in config.exclusions:
-            tasks = _panel_source_tasks(source, environments)
             if source.format == PanelFormat.TASK_DIGEST:
-                digests.update(canonical_sha256(task.model_dump(mode="json")) for task in tasks)
+                rows = list(_parquet_rows(StoragePath(source.uri), TASK_SPEC_COLUMN))
+                if len(rows) != source.rows:
+                    raise ValueError(f"Panel source row count changed: {source.uri}: expected {source.rows}")
+                digests.update(stored_task_digest(row[TASK_SPEC_COLUMN]) for row in rows)
             else:
-                excluded.extend(tasks)
-        counts = write_training(
-            config,
-            selection.full,
-            tuple(excluded),
-            directory / TRAIN_FILENAME,
-            excluded_digests=frozenset(digests),
+                excluded.extend(_panel_source_tasks(source, environments))
+        counts, skipped_ids, training_families = write_training(
+            config, selection.full, tuple(excluded), directory / TRAIN_FILENAME, excluded_digests=frozenset(digests)
         )
         annotations = tuple(_manifest_records(selection.full, {task.id for task in selection.sample}))
         strata = {
@@ -742,7 +771,8 @@ def prepare(config: SelectionConfig) -> None:
             "sources": [asdict(source) for source in config.sources],
             "source_counts": {source: asdict(count) for source, count in counts.items()},
             "training_rows": sum(count.selected for count in counts.values()),
-            "training_family_counts": dict(sorted(config.recipe.family_limits.items())),
+            "training_family_counts": training_families,
+            "skipped_task_ids": skipped_ids,
             "validation_rows": len(selection.sample),
             "full_validation_rows": len(selection.full),
             "validation_family_counts": selection.family_counts,
@@ -910,8 +940,8 @@ def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecip
     missing = recipe.sources.keys() - curated.keys()
     if missing:
         raise ValueError(f"Selection requires curation sources: {', '.join(sorted(missing))}")
-    if uncategorized := sorted({source.family for source in recipe.released} - AAII_CATEGORIES.keys()):
-        raise ValueError(f"Released families require AAII categories: {', '.join(uncategorized)}")
+    if uncategorized := sorted({source.family for source in recipe.released} - FAMILY_CATEGORIES.keys()):
+        raise ValueError(f"Released families require categories: {', '.join(uncategorized)}")
     source_families = {**recipe.sources, **{source.uri: source.family for source in recipe.released}}
     if len(source_families) != len(recipe.sources) + len(recipe.released):
         raise ValueError("Selection sources must have distinct IDs")
@@ -1074,7 +1104,7 @@ def prepare_eval_lite(config: EvalLiteConfig) -> None:
             task = TaskSpec.model_validate_json(raw)
             raw_tasks[task.id] = raw
             rows[task.id] = parent.tasks[task.id].model_copy(
-                update={"task_digest": canonical_sha256(json.loads(raw)), "agentic": "agentic" in task.tags}
+                update={"task_digest": stored_task_digest(raw), "agentic": "agentic" in task.tags}
             )
     selection = (
         select_eval_lite(
