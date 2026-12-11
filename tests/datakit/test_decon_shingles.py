@@ -60,7 +60,11 @@ def test_shingle_marks_cover_every_record_of_every_shard_in_input_order(tmp_path
         tmp_path / "normalized/part-00000-of-00002.parquet",
         [{"id": "a0", "text": CLEAN}, {"id": "a1", "text": RESTATED}],
     )
-    _write(tmp_path / "normalized/part-00001-of-00002.parquet", [{"id": "b0", "text": CLEAN.upper()}])
+    # A source normalized without deduplication repeats the ID of a repeated text.
+    _write(
+        tmp_path / "normalized/part-00001-of-00002.parquet",
+        [{"id": "b0", "text": CLEAN.upper()}, {"id": "a1", "text": RESTATED}],
+    )
     attributes = mark_shingles(
         normalized=NormalizedData(main_output_dir=str(tmp_path / "normalized"), dup_output_dir="", counters={}),
         items_dir=str(tmp_path / "items/items"),
@@ -74,11 +78,15 @@ def test_shingle_marks_cover_every_record_of_every_shard_in_input_order(tmp_path
         {"id": "a1", "partition_id": 0, "contaminated": True, "max_score": 1.0, "matched_items": ["bench:1"]},
     ]
     assert pq.read_table(main / "part-00001-of-00002.parquet").to_pylist() == [
-        {"id": "b0", "partition_id": 1, "contaminated": False, "max_score": 0.0, "matched_items": []}
+        {"id": "b0", "partition_id": 1, "contaminated": False, "max_score": 0.0, "matched_items": []},
+        {"id": "a1", "partition_id": 1, "contaminated": True, "max_score": 1.0, "matched_items": ["bench:1"]},
     ]
     flagged = Path(attributes.flagged_output_dir)
-    assert sorted(path.name for path in flagged.glob("*.parquet")) == ["part-00000-of-00002.parquet"]
+    assert sorted(path.name for path in flagged.glob("*.parquet")) == [
+        "part-00000-of-00002.parquet",
+        "part-00001-of-00002.parquet",
+    ]
     [row] = pq.read_table(flagged / "part-00000-of-00002.parquet").to_pylist()
     assert (row["id"], row["text"], row["matched_evals"]) == ("a1", RESTATED, ["bench"])
     assert attributes.num_partitions == 2
-    assert attributes.counters == {"decon/contaminated": 1, "decon/clean": 2}
+    assert attributes.counters == {"decon/contaminated": 2, "decon/clean": 2}

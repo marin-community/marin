@@ -17,7 +17,7 @@ high when either side adds text: answer options on the eval side, an answer-form
 Every training text is compared with every question in memory, so the matcher suits post-training sources (SFT
 conversations, RL tasks), not pretraining corpora; those use the rarest-key scan of :mod:`marin.datakit.decon`.
 
-:func:`shingle_mark_step` marks one normalized source with the attributes contract of :mod:`marin.datakit.decon`
+:func:`mark_shingles` marks one normalized source with the attributes contract of :mod:`marin.datakit.decon`
 (``id``, ``partition_id``, ``contaminated``, ``max_score``, ``matched_items``), where ``max_score`` is the record's
 highest overlap and ``matched_items`` the eval items it poses.
 """
@@ -36,17 +36,8 @@ from zephyr.input_file import InputFileSpec
 from zephyr.readers import load_file
 from zephyr.writers import write_parquet_file
 
-from marin.datakit.decon import (
-    ATTRIBUTE_SCHEMA,
-    DECON_ATTRIBUTES_VERSION,
-    FLAGGED_SCHEMA,
-    ITEMS_SUBDIR,
-    DeconAttributes,
-    _shards,
-)
+from marin.datakit.decon import ATTRIBUTE_SCHEMA, FLAGGED_SCHEMA, DeconAttributes, _shards
 from marin.datakit.normalize import NormalizedData
-from marin.execution.artifact import read_artifact
-from marin.execution.step_spec import StepSpec
 
 # Bump when the shingles, the template rule or the overlap rule change; every shingle mark re-runs.
 SHINGLE_RULE_VERSION = 1
@@ -236,10 +227,10 @@ def mark_shingles(*, normalized: NormalizedData, items_dir: str, output_path: st
         [TextRecord(str(row["id"]), row["text"]) for row in load_file(InputFileSpec(path=path, columns=["id", "text"]))]
         for path in files
     ]
-    population = [record for records in shards for record in records]
-    if len({record.id for record in population}) != len(population):
-        raise ValueError(f"the records under {normalized.main_output_dir} must have distinct IDs")
-    flags = {flag.record.id: flag for flag in flag_records(item_questions(items_dir), {"source": population})}
+    # A record's ID derives from its text, so repeated rows are compared once and share their mark; counting each
+    # repeat would make its text look like a template of the source.
+    distinct = list({record.id: record for records in shards for record in records}.values())
+    flags = {flag.record.id: flag for flag in flag_records(item_questions(items_dir), {"source": distinct})}
     for partition, (path, records) in enumerate(zip(files, shards, strict=True)):
         name = os.path.basename(path)
         write_parquet_file(
@@ -263,27 +254,10 @@ def mark_shingles(*, normalized: NormalizedData, items_dir: str, output_path: st
                 output_path=prefix_join(output_path, f"outputs/flagged_sample/{name}"),
                 schema=FLAGGED_SCHEMA,
             )
+    contaminated = sum(record.id in flags for records in shards for record in records)
     return DeconAttributes(
         main_output_dir=prefix_join(output_path, "outputs/main"),
         flagged_output_dir=prefix_join(output_path, "outputs/flagged_sample"),
         num_partitions=len(files),
-        counters={"decon/contaminated": len(flags), "decon/clean": len(population) - len(flags)},
-    )
-
-
-def shingle_mark_step(
-    *, name: str, normalized: StepSpec, items: StepSpec, output_path_prefix: str | None = None
-) -> StepSpec:
-    """A StepSpec for :func:`mark_shingles` over the output of *normalized*, against the item table of *items* (a
-    step whose output holds ``items/*.parquet``)."""
-    return StepSpec(
-        name=name,
-        fn=lambda output_path: mark_shingles(
-            normalized=read_artifact(normalized.output_path, NormalizedData),
-            items_dir=prefix_join(items.output_path, ITEMS_SUBDIR),
-            output_path=output_path,
-        ),
-        deps=[normalized, items],
-        hash_attrs={"shingle_rule_version": SHINGLE_RULE_VERSION, "attribute_schema_version": DECON_ATTRIBUTES_VERSION},
-        output_path_prefix=output_path_prefix,
+        counters={"decon/contaminated": contaminated, "decon/clean": sum(map(len, shards)) - contaminated},
     )
