@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -13,7 +14,7 @@ from marinskyrl.model_manifest import MODEL_MANIFEST_FILENAME, write_local_model
 from skyrl_train.checkpoint_exporter import CheckpointExportPlan, CheckpointExporter, RayPolicyExportWorkers
 from skyrl_train.hf_export_schema import HFExportRequest, HFUploadMode
 from skyrl_train.hf_publisher import publish_verified_hf_export
-from skyrl_train.hf_model_io import verify_hf_model_export
+from skyrl_train.hf_model_io import EXPORT_TIMINGS_FILENAME, HfExportTiming, verify_hf_model_export
 
 
 class FakePolicyExportWorkers:
@@ -30,29 +31,32 @@ class FakePolicyExportWorkers:
     def load_model_checkpoint(self, checkpoint_path: str) -> None:
         self.checkpoint_path = checkpoint_path
 
-    def save_hf_model(self, export_path: str, tokenizer: object) -> None:
+    def save_hf_model(self, export_path: str, tokenizer: object) -> HfExportTiming:
         self.export_path = export_path
         self.tokenizer = tokenizer
         Path(export_path).mkdir(parents=True)
         Path(export_path, "model.safetensors").write_bytes(b"weights")
+        return HfExportTiming(bytes_written=len(b"weights"))
 
     def close(self) -> None:
         self.closed = True
 
 
 class MissingExportWorkers(FakePolicyExportWorkers):
-    def save_hf_model(self, export_path: str, tokenizer: object) -> None:
+    def save_hf_model(self, export_path: str, tokenizer: object) -> HfExportTiming:
         self.export_path = export_path
+        return HfExportTiming()
 
 
 class MetadataOnlyExportWorkers(FakePolicyExportWorkers):
-    def save_hf_model(self, export_path: str, tokenizer: object) -> None:
+    def save_hf_model(self, export_path: str, tokenizer: object) -> HfExportTiming:
         self.export_path = export_path
         Path(export_path).mkdir(parents=True)
         Path(export_path, "config.json").write_text("{}")
         Path(export_path, "model.safetensors.index.json").write_text(
             '{"weight_map": {"model.layers.0.weight": "model-00001-of-00001.safetensors"}}'
         )
+        return HfExportTiming()
 
 
 class FakeRayActorGroup:
@@ -128,6 +132,8 @@ def _plan(tmp_path: Path, step: int = 12) -> CheckpointExportPlan:
         checkpoint_path=str(checkpoint_path),
         export_root=str(tmp_path / "exports"),
         model_path="org/model",
+        policy_hosts=2,
+        policy_gpus_per_host=4,
     )
 
 
@@ -146,6 +152,11 @@ def test_checkpoint_exporter_converts_only_the_policy_model(tmp_path, monkeypatc
     assert workers.export_path == result.export_path
     assert workers.tokenizer is tokenizer
     assert workers.closed
+    timings = json.loads(Path(result.export_path).with_name(EXPORT_TIMINGS_FILENAME).read_text())
+    assert timings["step"] == 12
+    assert timings["bytes_written"] == len(b"weights")
+    assert (timings["policy_hosts"], timings["policy_gpus"]) == (2, 8)
+    assert timings["policy_gpu_hours"] == timings["wall_seconds"] * 8 / 3600
 
 
 def test_checkpoint_exporter_rejects_a_mismatched_checkpoint_marker(tmp_path):
@@ -192,11 +203,17 @@ def test_unsharded_cloud_export_verification_does_not_head_optional_index(monkey
 def test_ray_policy_export_workers_loads_model_state_without_training_state():
     group = FakeRayActorGroup()
     resolved_refs = []
-    workers = RayPolicyExportWorkers(group, resolve=lambda refs: resolved_refs.append(refs))
+    timing = HfExportTiming(bytes_written=23)
+
+    def resolve(refs):
+        resolved_refs.append(refs)
+        return [timing, None] if refs == ["save_hf_model-ref"] else [None]
+
+    workers = RayPolicyExportWorkers(group, resolve=resolve)
 
     workers.initialize("org/model")
     workers.load_model_checkpoint("/checkpoints/global_step_12/policy")
-    workers.save_hf_model("/exports/global_step_12/policy", tokenizer="tokenizer")
+    assert workers.save_hf_model("/exports/global_step_12/policy", tokenizer="tokenizer") == timing
     workers.close()
 
     assert group.calls == [

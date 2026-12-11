@@ -11,12 +11,36 @@ from safetensors.torch import load_file
 from marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 from marinskyrl.model_manifest import HF_WEIGHT_INDEX_FILENAME, write_local_model_manifest
 from skyrl_train.hf_model_io import (
+    HfExportTiming,
+    _upload_hf_model_directory,
     has_completed_hf_model_export,
     local_hf_model_dir,
     save_megatron_hf_model,
     verify_completed_hf_model_export,
     write_hf_weight_shards,
 )
+
+
+def test_multipart_override_applies_to_weights_before_completion_markers(tmp_path, monkeypatch):
+    (tmp_path / "config.json").write_text("{}")
+    (tmp_path / "tokenizer.json").write_text("{}")
+    save_file({"weight": np.arange(4, dtype=np.float32)}, tmp_path / "model.safetensors")
+    write_local_model_manifest(tmp_path)
+    calls = []
+
+    def record_upload(path, _destination, *, max_concurrency=None):
+        calls.append((Path(path).name, max_concurrency))
+
+    monkeypatch.setattr("skyrl_train.hf_model_io.io.upload_file", record_upload)
+    _upload_hf_model_directory(str(tmp_path), "s3://bucket/export", timings=HfExportTiming(upload_max_concurrency=16))
+
+    assert calls == [
+        ("model.safetensors", 16),
+        ("config.json", None),
+        ("tokenizer.json", None),
+        (HF_WEIGHT_INDEX_FILENAME, None),
+        (MODEL_MANIFEST_FILENAME, None),
+    ]
 
 
 def test_completed_export_can_be_reused_and_partial_export_cannot(tmp_path):

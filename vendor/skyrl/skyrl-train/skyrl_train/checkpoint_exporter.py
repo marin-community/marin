@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from time import monotonic
 from typing import Callable, Protocol, Sequence
 
 import ray
@@ -13,6 +15,7 @@ from ray.util.placement_group import PlacementGroup, placement_group, remove_pla
 from transformers import PreTrainedTokenizerBase
 
 from marinskyrl.checkpoint_paths import POLICY_CHECKPOINT_SUBDIRECTORY, policy_export_path
+from marinskyrl.resource_locator import join_resource_path
 from skyrl_train import hf_model_io
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
 from skyrl_train.tokenizer import tokenizer_from_config
@@ -34,6 +37,8 @@ class CheckpointExportPlan:
     checkpoint_path: str
     export_root: str
     model_path: str
+    policy_hosts: int
+    policy_gpus_per_host: int
 
     @property
     def policy_checkpoint_path(self) -> str:
@@ -57,7 +62,7 @@ class PolicyExportWorkers(Protocol):
 
     def load_model_checkpoint(self, checkpoint_path: str) -> None: ...
 
-    def save_hf_model(self, export_path: str, tokenizer: PreTrainedTokenizerBase) -> None: ...
+    def save_hf_model(self, export_path: str, tokenizer: PreTrainedTokenizerBase) -> hf_model_io.HfExportTiming: ...
 
     def close(self) -> None: ...
 
@@ -69,15 +74,15 @@ class RayPolicyExportWorkers:
         self,
         actor_group: PPORayActorGroup,
         placement: PlacementGroup | None = None,
-        resolve: Callable[[Sequence[object]], object] = ray.get,
+        resolve: Callable[[Sequence[object]], Sequence[object]] = ray.get,
     ):
         self._actor_group = actor_group
         self._placement = placement
         self._resolve = resolve
 
-    def _run(self, method_name: str, *args, **kwargs) -> None:
+    def _run(self, method_name: str, *args, **kwargs) -> Sequence[object]:
         refs = self._actor_group.async_run_ray_method("pass_through", method_name, *args, **kwargs)
-        self._resolve(refs)
+        return self._resolve(refs)
 
     def initialize(self, model_path: str) -> None:
         self._run("init_model_for_export", model_path)
@@ -89,8 +94,13 @@ class RayPolicyExportWorkers:
             load_training_state=False,
         )
 
-    def save_hf_model(self, export_path: str, tokenizer: PreTrainedTokenizerBase) -> None:
-        self._run("save_hf_model", export_path, tokenizer)
+    def save_hf_model(self, export_path: str, tokenizer: PreTrainedTokenizerBase) -> hf_model_io.HfExportTiming:
+        results = self._run("save_hf_model", export_path, tokenizer)
+        fragments = [result for result in results if isinstance(result, hf_model_io.HfExportFragment)]
+        if fragments:
+            return hf_model_io.finish_hf_export_fragments(fragments, export_path)
+        (timing,) = (result for result in results if isinstance(result, hf_model_io.HfExportTiming))
+        return timing
 
     def close(self) -> None:
         self._actor_group.kill_actors()
@@ -128,10 +138,31 @@ class CheckpointExporter:
     def run(self) -> CheckpointExportResult:
         try:
             self._validate_checkpoint()
+            started = monotonic()
             self._workers.initialize(self._plan.model_path)
+            ready = monotonic()
             self._workers.load_model_checkpoint(self._plan.policy_checkpoint_path)
-            self._workers.save_hf_model(self._plan.policy_export_path, self._tokenizer)
+            loaded = monotonic()
+            timing = self._workers.save_hf_model(self._plan.policy_export_path, self._tokenizer)
             hf_model_io.verify_hf_model_export(self._plan.policy_export_path)
+            wall_seconds = monotonic() - started
+            policy_gpus = self._plan.policy_hosts * self._plan.policy_gpus_per_host
+            record = {
+                "step": self._plan.step,
+                "checkpoint_path": self._plan.checkpoint_path,
+                "export_path": self._plan.policy_export_path,
+                "initialize_policy_seconds": ready - started,
+                "load_native_seconds": loaded - ready,
+                "wall_seconds": wall_seconds,
+                "policy_hosts": self._plan.policy_hosts,
+                "policy_gpus": policy_gpus,
+                "policy_gpu_hours": wall_seconds * policy_gpus / 3600,
+                **asdict(timing),
+            }
+            timings_path = join_resource_path(
+                os.path.dirname(self._plan.policy_export_path), hf_model_io.EXPORT_TIMINGS_FILENAME
+            )
+            io.write_bytes_atomic(timings_path, (json.dumps(record, indent=2, sort_keys=True) + "\n").encode())
             return CheckpointExportResult(step=self._plan.step, export_path=self._plan.policy_export_path)
         finally:
             self._workers.close()
@@ -149,11 +180,24 @@ def checkpoint_export_plan(cfg: DictConfig) -> CheckpointExportPlan:
         raise ValueError("checkpoint_export.checkpoint_path is required")
     if not export_root:
         raise ValueError("checkpoint_export.export_root is required")
+    stream_weights = export_cfg.get("stream_weights", False)
+    parallel_writers = export_cfg.get("parallel_writers", False)
+    concurrency = export_cfg.get("upload_max_concurrency")
+    if stream_weights and concurrency is not None:
+        raise ValueError("The streaming writer uses sequential parts per file")
+    if concurrency is not None and (type(concurrency) is not int or concurrency < 1):
+        raise ValueError("checkpoint_export.upload_max_concurrency must be a positive integer")
+    if stream_weights or parallel_writers:
+        path = policy_export_path(export_root, step)
+        if not path.startswith("s3://") or io.exists(path):
+            raise ValueError("The experimental writers require a fresh S3 policy prefix")
     return CheckpointExportPlan(
         step=step,
         checkpoint_path=str(checkpoint_path).rstrip("/"),
         export_root=str(export_root).rstrip("/"),
         model_path=str(cfg.trainer.policy.model.path),
+        policy_hosts=int(cfg.trainer.placement.policy_num_nodes),
+        policy_gpus_per_host=int(cfg.trainer.placement.policy_num_gpus_per_node),
     )
 
 

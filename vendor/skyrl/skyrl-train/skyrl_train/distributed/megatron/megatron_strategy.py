@@ -611,7 +611,9 @@ class MegatronStrategy(DistributedStrategy):
 
         return ckpt_dir, states
 
-    def save_hf_model(self, bridge, model: MegatronModelWrapper, output_dir: str, tokenizer=None, **kwargs) -> None:
+    def save_hf_model(
+        self, bridge, model: MegatronModelWrapper, output_dir: str, tokenizer=None, **kwargs
+    ) -> hf_model_io.HfExportTiming | hf_model_io.HfExportFragment | None:
         materialize_megatron_params(model.actor_module)
         # Create checkpoint directory if it doesn't exist.
         rank_zero = self.is_rank_0()
@@ -619,15 +621,36 @@ class MegatronStrategy(DistributedStrategy):
             io.makedirs(output_dir, exist_ok=True)
         dist.barrier()
 
-        hf_model_io.save_megatron_hf_model(
+        save_configs = partial(self.save_hf_configs, self.hf_config, tokenizer=tokenizer)
+        parallel_writers = kwargs.get("parallel_writers", False)
+        stream_weights = kwargs.get("stream_weights", False)
+        upload_max_concurrency = kwargs.get("upload_max_concurrency")
+        if parallel_writers or stream_weights:
+            weights = bridge.export_hf_weights(model.actor_module, cpu=True)
+            if not parallel_writers and not rank_zero:
+                for _ in weights:
+                    pass
+                return None
+            return hf_model_io.save_hf_export_fragment(
+                weights,
+                output_dir,
+                rank=dist.get_rank(),
+                writer_count=dist.get_world_size() if parallel_writers else 1,
+                stream_weights=stream_weights,
+                save_configs=save_configs,
+                upload_max_concurrency=upload_max_concurrency,
+            )
+        timing = hf_model_io.save_megatron_hf_model(
             bridge,
             model.actor_module,
             output_dir,
             rank_zero=rank_zero,
             local_state_source_type=SafeTensorsStateSource,
-            save_configs=partial(self.save_hf_configs, self.hf_config, tokenizer=tokenizer),
+            save_configs=save_configs,
+            upload_max_concurrency=upload_max_concurrency,
         )
         if rank_zero:
             self.log(f"Successfully saved HF model and tokenizer to {output_dir}")
 
         # The Ray caller waits for every rank result; no collective needs to span artifact publication.
+        return timing
