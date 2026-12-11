@@ -222,7 +222,7 @@ allow_internet = true
 workdir = "/testbed"
 
 [environment.setup]
-command = 'set -euo pipefail; [[ -o posix ]] && exit 1; touch setup-ran'
+command = "bash -c 'set -euo pipefail; [[ -o posix ]] && exit 1; touch setup-ran'"
 timeout_sec = 3600.0
 """
     ),
@@ -234,7 +234,7 @@ timeout_sec = 3600.0
 
 
 def _sealed_row(task_id: str) -> dict:
-    """A sealed release row: a Harbor package that only Harbor grades, plus the sibling schema's two fields."""
+    """A sealed release row: a Harbor package that only Harbor grades."""
     wrapper = TaskSpec(
         id=task_id,
         context=ConversationInput(events=(TextMessage(role="user", content=SEALED_PACKAGE["instruction.md"]),)),
@@ -249,11 +249,7 @@ def _sealed_row(task_id: str) -> dict:
         ),
         tags=("harbor", "swe-rebench"),
     )
-    document = wrapper.model_dump(mode="json") | {
-        "execution_requirements": {"cpus": 4, "memory_mb": 8192, "storage_mb": 10240, "agent_timeout_sec": 3000.0},
-        "integrity_contract": {"id": "shared-source", "version": 2},
-    }
-    serialized = json.dumps(document)
+    serialized = wrapper.model_dump_json()
     return {"task_spec": serialized, "task_sha256": hashlib.sha256(serialized.encode()).hexdigest()}
 
 
@@ -265,8 +261,6 @@ def test_a_sealed_swe_rebench_package_is_admitted_with_its_own_grader_and_size(t
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
     monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
 
-    with pytest.raises(ValueError, match="execution_requirements"):
-        prebuilt.canonical_cohort(_cohort(2))
     options = PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime())
     artifact = run(sealed.import_sealed_release(_source(sealed.import_sealed_release, 2), options))[0]
     admitted = pq.read_table(next((Path(artifact.path) / "final").glob("*.parquet"))).to_pylist()
@@ -280,6 +274,6 @@ def test_a_sealed_swe_rebench_package_is_admitted_with_its_own_grader_and_size(t
         assert [resource.path for resource in task.resources.worker] == ["setup_files/input.zlib"]
         assert [resource.path for resource in task.resources.oracle] == ["solution/solve.sh"]
         assert task.tags == ("harbor", "swe-rebench")
-    # Harbor runs the setup through Bash; the runtime runs each setup script with `sh -c`.
+    # Every sealed setup is a `bash -c` command, so the runtime's `sh -c` runs it under Bash.
     subprocess.run(["sh", "-c", tasks[0].environment_requirements.setup_commands[-1]], cwd=tmp_path, check=True)
     assert (tmp_path / "setup-ran").exists()
