@@ -63,7 +63,7 @@ from levanter.grug.sharding import (
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.layers.attention import AttentionMask as LmHeadAttentionMask
 from levanter.layers.kv_cache import KvPageCache, StackedKvPageCache
-from levanter.layers.paged_attention import ragged_paged_attention_append
+from levanter.layers.paged_attention import PagedAttentionImplementation, ragged_paged_attention_append
 from levanter.metrics import Metric, ReductionType
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
 from levanter.sharding import partition_spec_of
@@ -143,6 +143,7 @@ def validate_single_name_config(serialized: dict, config: Any) -> None:
 
 _GATED_NORM_RANK = 128
 _CACHE_LAYER_AXIS = "layer"
+_FUSED_APPEND_MAX_TOKENS = 32
 # June recipe: every _LONG_ATTENTION_INTERVAL-th layer and the last layer run full-causal attention.
 _LONG_ATTENTION_INTERVAL = 4
 _ROUTING_RENORM_SUM = 2.5
@@ -553,6 +554,7 @@ class SnowballAttention(eqx.Module):
         pos_ids: jax.Array,
         *,
         mode: Literal["short", "long"],
+        implementation: PagedAttentionImplementation | None = None,
     ) -> tuple[jax.Array, KvPageCache]:
         """Write the new keys and values, then attend over each request's cached prefix."""
         cfg = self.cfg
@@ -562,6 +564,7 @@ class SnowballAttention(eqx.Module):
         cache_v = reshard(v[:, 0], P(None, "model", None))
         q = q.reshape(x.shape[0], cfg.num_kv_heads, cfg.num_heads // cfg.num_kv_heads, head_dim)
         q = reshard(q, P(None, "model", None, None))
+        # The scheduler assigns contiguous suffixes to exclusive writers.
         out, pages = ragged_paged_attention_append(
             q,
             cache.kv_pages.array,
@@ -570,6 +573,8 @@ class SnowballAttention(eqx.Module):
             v=cache_v,
             sm_scale=head_dim**-0.5,
             sliding_window=cfg.sliding_window if mode == "short" else None,
+            implementation=implementation,
+            max_fused_append_tokens=_FUSED_APPEND_MAX_TOKENS,
         )
         out = out.reshape(x.shape[0], 1, cfg.num_heads, head_dim)
         return self._project_output(x, out, v), KvPageCache(hax.named(pages, cache.kv_pages.axes))
@@ -839,11 +844,20 @@ class SnowballBlock(eqx.Module):
         pos_ids: Array,
         use_long: bool | Bool[Array, ""],
         token_valid: Array,
+        *,
+        implementation: PagedAttentionImplementation | None = None,
     ) -> tuple[Array, KvPageCache]:
         attn_in = self.attn_gated_norm(self.rms_attn(x))
 
         def attend(long_context: bool):
-            return self.attn.decode(attn_in, cache, batch_info, pos_ids, mode="long" if long_context else "short")
+            return self.attn.decode(
+                attn_in,
+                cache,
+                batch_info,
+                pos_ids,
+                mode="long" if long_context else "short",
+                implementation=implementation,
+            )
 
         if isinstance(use_long, bool):
             attn_out, cache = attend(use_long)
@@ -969,7 +983,12 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     transformer: SnowballTransformer
     _config: SnowballConfig = eqx.field(static=True)
+    _paged_attention: PagedAttentionImplementation | None = eqx.field(static=True, default=None)
     _unroll_decode: bool = eqx.field(static=True, default=False)
+
+    def with_paged_attention(self, implementation: PagedAttentionImplementation) -> "SnowballLMHeadModel":
+        """Select the attention backend for cache-based generation."""
+        return dataclasses.replace(self, _paged_attention=implementation)
 
     def with_unrolled_decode(self) -> "SnowballLMHeadModel":
         """Return a model that unrolls its layer loop during token decode."""
@@ -1170,7 +1189,9 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             layer, block, use_long = layer_data
             layer_pages = jax.lax.dynamic_index_in_dim(pages, layer, keepdims=False)
             cache = KvPageCache(hax.named(layer_pages, cache_axes))
-            x, cache = block.decode(x, cache, batch_info, pos_ids.array, use_long, token_valid)
+            x, cache = block.decode(
+                x, cache, batch_info, pos_ids.array, use_long, token_valid, implementation=self._paged_attention
+            )
             pages = jax.lax.dynamic_update_index_in_dim(pages, cache.kv_pages.array, layer, axis=0)
             return (x, pages), None
 
