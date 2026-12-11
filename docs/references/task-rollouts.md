@@ -779,9 +779,12 @@ A judge grades on the host even when its grader declares a placement, so it uses
 the service of `TaskRolloutSpec.judge_connection`, or else of `VERIFYIT_JUDGE_BASE_URL` with the key in
 `VERIFYIT_JUDGE_API_KEY`. The judge model is `JudgeSpec.model`, or else `VERIFYIT_JUDGE_MODEL`. Every judge request
 also carries the connection's `extra_body` fields, or else the JSON object in `VERIFYIT_JUDGE_EXTRA_BODY` (currently restricted to OpenRouter's `provider.only` and `provider.allow_fallbacks`). The judge
-reads the conversation's answer, or for a `file` answer the captured file's text. Each judge request has `JudgeSpec.request_timeout`, 120 s by default, and for every rubric except
-labels the OpenAI client retries a failed request up to two times. The verifier deadline stops only the engine's
-wait: the judge call continues in its worker thread until it ends
+reads the conversation's answer, or for a `file` answer the captured file's text. Each judge call has a window of
+`max(JudgeSpec.transport_budget, JudgeSpec.request_timeout)`, 180 s by default, which its retries of transient
+failures share. `verifyit.modes.grade_judge.judge_grading_time` gives the time a grade takes when every call its
+rubric allows uses its full window. When a judged attempt's verifier deadline is shorter, a curated evaluation
+raises it to a script grader's `timeout`, or for a verifyit judge to that time, plus 30 s. The verifier deadline
+stops only the engine's wait: the judge call continues in its worker thread until it ends
 ([#10246](https://github.com/marin-community/marin/issues/10246)). `check` rejects a judge task with a verifier
 machine, a judge task whose answer is not in the conversation, such as a file, a judge task with no connection when
 `VERIFYIT_JUDGE_BASE_URL` is not set, and a judge task with no model.
