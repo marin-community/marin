@@ -30,6 +30,7 @@ from marin.evaluation.serving_config import checkpoint_digest, inference_build_s
 from marin.execution.step_status import StatusFile
 from rigging.filesystem.step_status import STATUS_RUNNING, STATUS_SUCCESS
 from rigging.filesystem.storage_path import prefix_join
+from taskcompendium.evaluation.spec import OutputFit
 
 from experiments.evaluation.curated import (
     CURATED_EVAL_RUNTIME,
@@ -155,12 +156,19 @@ def _incompatibility(model: ModelConfig, evaluation: EvaluationSelection) -> str
         protocol_window=protocol_window,
         agent_max_input_tokens=variant.agent.max_input_tokens if variant.agent is not None else None,
     )
+    context_policy = variant.protocol.context_policy
     if (
-        evaluation.run.max_tokens is not None
+        context_policy is not None
+        and context_policy.output_fit is OutputFit.REQUIRE
+        and context_policy.output_budget is None
+        and evaluation.run.max_tokens is not None
         and effective_window is not None
-        and evaluation.run.max_tokens >= effective_window
     ):
-        return f"output limit {evaluation.run.max_tokens} does not fit in context {effective_window}"
+        sampling = variant.protocol.sampling
+        protocol_cap = sampling.max_tokens if sampling is not None else None
+        cap = min(evaluation.run.max_tokens, protocol_cap) if protocol_cap is not None else evaluation.run.max_tokens
+        if cap + context_policy.context_reserve >= effective_window:
+            return f"output limit {cap} does not fit in context {effective_window}"
     return None
 
 
@@ -237,7 +245,6 @@ def plan_evaluations(
                 inputs_digest=digest,
                 base=run_base(policy.version, model.name, evaluation.name, digest),
                 protocol_context_window=variant.protocol.context_window,
-                agent_max_input_tokens=variant.agent.max_input_tokens if variant.agent is not None else None,
             )
         )
     return tuple(planned)
