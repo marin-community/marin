@@ -83,7 +83,7 @@ import rolloutengine.event_delivery as event_delivery_runtime
 from rolloutengine.cleanup import finish_cleanup
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness
-from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
+from rolloutengine.harness.external import AgentHarness, LengthStopPolicy
 from rolloutengine.harness.shell import ShellHarness, ToolCallResult, ToolContext
 from rolloutengine.harness.step import StepHarness
 from rolloutengine.machines import MachineSetupError
@@ -130,6 +130,7 @@ from rolloutengine.test_support import (
     rollout_spec,
     shell_call,
 )
+from rolloutengine.tool_stall import ToolAction
 
 FIXTURE_IMAGE = "fixture@sha256:" + "0" * 64
 GRADER_ENVIRONMENT = EnvironmentRequirements(
@@ -1390,6 +1391,8 @@ async def test_shell_calls_keep_private_files_hidden_and_mask_tool_observations(
         (["echo a", "echo b"] * 5, 4, "repeat_stall", 9),
         (["echo a", "echo b"] * 5, None, "stop", 12),
         (["ps"] * 8, 4, "stop", 10),
+        (["jobs -p"] * 8, 4, "stop", 10),
+        (["jobs -x printf done"] * 8, 4, "repeat_stall", 5),
         (['sleep "$POLL_SECONDS"', 'sleep "${POLL_SECONDS}"'] * 5, 4, "stop", 12),
         (['sleep "$(printf 0)"'] * 8, 4, "repeat_stall", 5),
         (['sleep "$POLL_SECONDS"; printf done'] * 8, 4, "repeat_stall", 5),
@@ -1410,15 +1413,19 @@ async def test_shell_stalls_stop_only_repeated_completed_tool_cycles(commands, c
             machine=machine_runtime(),
             verifier_machine=machine_runtime(),
             max_turns=16,
-            repeat_stall_batches=copies,
+            repeat_stall_copies=copies,
         )
     )
 
     assert (result.rollout.stop_reason, result.grade.reward) == (reason, 1.0)
     conversation = result.rollout.conversations[-1]
-    assert len(conversation.steps) == sum(conversation.loss_mask) == turns
+    assert len(conversation.steps) == len(model.requests) == turns
+    assert conversation.loss_mask == (1,) + (0, 0, 1) * (turns - 1)
     if reason == "repeat_stall":
-        assert conversation.steps[-1].transition.observations[0]["tool_call_id"] == str(turns - 1)
+        [last_result] = conversation.steps[-1].transition.observations
+        assert last_result["tool_call_id"] == str(turns - 1)
+        first_run = commands.index(commands[turns - 2]) + 1
+        assert last_result["content"] == conversation.steps[first_run].transition.observations[0]["content"]
         assert conversation.logprobs[-1] == -0.5
 
 
@@ -1448,7 +1455,9 @@ async def test_rollout_limits_win_on_the_tool_stall_boundary(limits, reason, mon
                     now += 2
                     with pytest.raises(asyncio.CancelledError):
                         await asyncio.Future()
-                turn = await session.reply(observations)
+                turn = await session.reply(
+                    observations, tool_actions=(ToolAction("shell", '{"command": "cat notes.txt"}', is_wait=False),)
+                )
 
     class Model(ReplayModel):
         async def complete(self, request):
@@ -1459,44 +1468,10 @@ async def test_rollout_limits_win_on_the_tool_stall_boundary(limits, reason, mon
     with monkeypatch.context() as clock:
         clock.setattr(loop, "time", lambda: now)
         result = await runner.run_task(
-            rollout_spec(arithmetic_task(), harness="fixture", max_turns=5, repeat_stall_batches=3, **limits)
+            rollout_spec(arithmetic_task(), harness="fixture", max_turns=5, repeat_stall_copies=3, **limits)
         )
 
     assert (result.rollout.stop_reason, len(model.requests)) == (reason, 3)
-
-
-@pytest.mark.parametrize(
-    "malformed_turn,reason,turns",
-    [(None, "repeat_stall", 4), (2, "stop", 6)],
-)
-async def test_agent_tool_stall_uses_confirmed_observations_across_restarts(malformed_turn, reason, turns):
-    messages = [{**shell_call("echo ready", call_id=f"call-{index}"), "annotations": []} for index in range(6)]
-    if malformed_turn is not None:
-        messages[malformed_turn]["tool_calls"][0]["function"]["arguments"] = "{"
-    model = ReplayModel(messages)
-
-    async def agent(_context, complete):
-        history = ({"role": "user", "content": "Check the shell"},)
-        for index in range(len(messages)):
-            turn = await complete(Prompt(history, {}))
-            assistant = {key: value for key, value in turn.message.items() if key != "annotations"}
-            content = "Invalid tool arguments" if index == malformed_turn else "ready"
-            result = {"role": "tool", "tool_call_id": f"call-{index}", "content": content}
-            history = (*history, assistant, result)
-
-    rollout = await harness_rollout(
-        AgentHarness(agent, reply_match=ReplyMatch.EXACT),
-        arithmetic_task(),
-        model.complete,
-        limits=rollout_limits(max_turns=12, repeat_stall_batches=4),
-    )
-
-    assert rollout.stop_reason == reason
-    assert [record.loss_mask for record in rollout.conversations] == [(1,)] * turns
-    if reason == "repeat_stall":
-        assert rollout.conversations[-1].steps[-1].transition.observations == (
-            {"role": "tool", "tool_call_id": "call-3", "content": "ready"},
-        )
 
 
 async def test_shell_binding_collision_rejects_before_machine_or_model_start():

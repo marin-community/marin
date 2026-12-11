@@ -56,9 +56,7 @@ def _normalized_message(message: dict[str, Any]) -> dict[str, Any]:
     result = {
         key: value
         for key, value in message.items()
-        if value is not None
-        and (key not in {"reasoning", "reasoning_content", "content"} or value != "")
-        and (key != "annotations" or value != [])
+        if value is not None and (key not in {"reasoning", "reasoning_content", "content"} or value != "")
     }
     if result.get("tool_calls"):
         result["tool_calls"] = [_normalized_tool_call(call) for call in result["tool_calls"]]
@@ -88,8 +86,7 @@ async def complete_agent_prompt(
     A prompt that extends the last turn exactly is a reply. Under ``ReplyMatch.NORMALIZED``, so is one whose
     messages match it after normalization, unless that turn was cut by its output limit. ``length_stop``
     decides whether a prompt that extends a cut turn exactly is a reply, which ends the attempt, or a new
-    conversation. A restart that extends the normalized history forwards the added messages as
-    observations of the previous turn.
+    conversation.
     """
     if last is not None:
         previous, turn = last
@@ -114,8 +111,6 @@ async def complete_agent_prompt(
             return await session.reply(
                 prompt.messages[len(history) :], token_ids=prompt.token_ids, options=prompt.options
             )
-        if len(prompt.messages) > len(history) and _messages_equal(prefix, history):
-            return await session.start(prompt, observations=prompt.messages[len(history) :])
     return await session.start(prompt)
 
 
@@ -165,12 +160,7 @@ class AgentHarness(Harness):
 class _Completions:
     """Answer the agent's completion calls with the model session, each call in its caller's task."""
 
-    def __init__(
-        self,
-        session: ModelSession,
-        length_stop: LengthStopPolicy,
-        reply_match: ReplyMatch,
-    ):
+    def __init__(self, session: ModelSession, length_stop: LengthStopPolicy, reply_match: ReplyMatch):
         self.session = session
         self.length_stop = length_stop
         self.reply_match = reply_match
@@ -188,13 +178,7 @@ class _Completions:
         await asyncio.sleep(0)
         if not self.ended.done():
             try:
-                turn = await complete_agent_prompt(
-                    self.session,
-                    prompt,
-                    self.last,
-                    self.length_stop,
-                    self.reply_match,
-                )
+                turn = await complete_agent_prompt(self.session, prompt, self.last, self.length_stop, self.reply_match)
             except RolloutEnded:
                 self.end()
             else:
