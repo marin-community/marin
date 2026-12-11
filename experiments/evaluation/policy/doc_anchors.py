@@ -19,6 +19,7 @@ import yaml
 DEFAULT_REPO_URL = "https://github.com/marin-community/marin"
 DEFAULT_REF = "main"
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?", re.DOTALL)
+_REPO_BLOB_REF_RE = re.compile(rf"({re.escape(DEFAULT_REPO_URL)}/blob/)(?:main|eval-policy-[^/\s)\]>]+)(/)")
 
 
 @dataclass(frozen=True)
@@ -188,14 +189,33 @@ def symbol_link(target: str, root: Path, ref: str, *, label: str | None = None) 
     return code_link(resolve_anchor(target, root), ref=ref, label=label)
 
 
-def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
-    """Split optional YAML frontmatter from the Markdown body."""
+def split_frontmatter(text: str) -> tuple[str, dict[str, Any], str]:
+    """Split optional YAML frontmatter into ``(raw_frontmatter, parsed_mapping, body)``."""
     match = _FRONTMATTER_RE.match(text)
     if match is None:
-        return {}, text
+        return "", {}, text
     loaded = yaml.safe_load(match.group(1))
     data = loaded if isinstance(loaded, dict) else {}
-    return data, text[match.end() :]
+    return match.group(0), data, text[match.end() :]
+
+
+def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """Split optional YAML frontmatter from the Markdown body."""
+    _, data, body = split_frontmatter(text)
+    return data, body
+
+
+def rewrite_repo_blob_ref(body: str, ref: str) -> str:
+    """Rewrite Marin ``blob/main`` or ``blob/eval-policy-*`` links outside fenced code blocks to ``ref``."""
+    lines: list[str] = []
+    in_fence = False
+    for line in body.splitlines(keepends=True):
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            lines.append(line)
+            continue
+        lines.append(line if in_fence else _REPO_BLOB_REF_RE.sub(rf"\g<1>{ref}\g<2>", line))
+    return "".join(lines)
 
 
 def render_frontmatter(data: Mapping[str, Any]) -> str:

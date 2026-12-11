@@ -1,20 +1,33 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Behavior tests for code-backed evaluation policy documentation rendering and verification."""
+"""Behavior tests for code-backed evaluation policy documentation rendering, linting, and release gating."""
 
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+from click.testing import CliRunner
+from evalrecords.policy_release import PolicyRelease
 from rigging.config_discovery import find_project_root
 
-from experiments.evaluation.policy.doc_anchors import code_link, parse_frontmatter, resolve_anchor
-from experiments.evaluation.policy.doc_lint import EvidenceViolationKind, check_evidence
+from experiments.evaluation.benchmarks.long_context import (
+    GRAPHWALKS_MIN_OUTPUT_TOKENS,
+    GRAPHWALKS_OUTPUT_BUDGET_MULTIPLIER,
+    GRAPHWALKS_REASONING_RESERVE,
+)
+from experiments.evaluation.policy import cli as policy_cli
+from experiments.evaluation.policy.doc_lint import EvidenceViolationKind, lint_docs_dir
 from experiments.evaluation.policy.docs import (
     DEFAULT_DOCS_RELPATH,
     check_docs,
+    read_docs_snapshot,
+    render_benchmark_block,
+    render_policy_evaluations,
     write_docs,
 )
+from experiments.evaluation.policy.release import ReleaseCandidate
 from experiments.evaluation.policy.versions import POLICIES
 
 _ROOT = find_project_root()
@@ -23,21 +36,19 @@ ROOT: Path = _ROOT
 TRIAL_POLICY = POLICIES["marin-2026-11-20-trial"]
 
 
-def test_checked_in_evaluation_docs_pass_evidence_checks():
-    """Checked-in public docs never leak private links or uncited caveats, even between releases."""
-    docs_dir = ROOT / DEFAULT_DOCS_RELPATH
-    failures: list[str] = []
-    for path in sorted(docs_dir.rglob("*.md")):
-        frontmatter, body = parse_frontmatter(path.read_text(encoding="utf-8"))
-        violations = check_evidence(frontmatter, body)
-        if violations:
-            failures.append(f"{path.relative_to(ROOT)}: {[violation.message for violation in violations]}")
-    assert not failures, "\n".join(failures)
+def test_checked_in_evaluation_docs_pass_evidence_lint():
+    """Checked-in public docs never leak private links, moving refs on frozen pages, or uncited caveats."""
+    assert lint_docs_dir(ROOT / DEFAULT_DOCS_RELPATH) == []
 
 
-def test_stale_block_is_detected_and_refreshed_without_touching_prose(tmp_path: Path):
+def test_stale_block_refreshes_without_touching_prose_or_frontmatter_comments(tmp_path: Path):
     doc = tmp_path / "runtime.md"
     doc.write_text(
+        "---\n"
+        "# Hand-written YAML comment that must survive block refreshes.\n"
+        "code_anchors:\n"
+        "  - marin.evaluation.task_worker:MODEL_REQUEST_RETRIES\n"
+        "---\n"
         "# Runtime\n\nIntro prose.\n\n"
         "<!-- BEGIN GENERATED: runtime:harnesses -->\nstale content\n<!-- END GENERATED: runtime:harnesses -->\n\n"
         "Closing prose.\n",
@@ -53,12 +64,10 @@ def test_stale_block_is_detected_and_refreshed_without_touching_prose(tmp_path: 
     assert changed == (doc,)
 
     after_text = doc.read_text(encoding="utf-8")
+    assert "# Hand-written YAML comment that must survive block refreshes." in after_text
     assert "Intro prose." in after_text
     assert "Closing prose." in after_text
-    assert "<!-- END GENERATED: runtime:harnesses -->" in after_text
-
-    after = check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT)
-    assert all(result.ok for result in after)
+    assert all(result.ok for result in check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT))
 
 
 def test_anchor_digest_drift_fails_check_and_refreshes_only_with_update_anchors(tmp_path: Path):
@@ -80,32 +89,154 @@ def test_anchor_digest_drift_fails_check_and_refreshes_only_with_update_anchors(
         write_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT, update_anchors=False)
 
     write_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT, update_anchors=True)
-    refreshed = check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT)
-    assert all(result.ok for result in refreshed)
+    assert all(result.ok for result in check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT))
 
 
-def test_unresolved_anchor_fails_even_with_update_anchors(tmp_path: Path):
-    doc = tmp_path / "broken.md"
-    doc.write_text(
+def test_write_docs_is_atomic_when_another_file_has_broken_anchor(tmp_path: Path):
+    good = tmp_path / "a_good.md"
+    good_original = (
+        "# Good\n\n" "<!-- BEGIN GENERATED: runtime:thresholds -->\nstale\n<!-- END GENERATED: runtime:thresholds -->\n"
+    )
+    good.write_text(good_original, encoding="utf-8")
+    bad = tmp_path / "z_bad.md"
+    bad.write_text(
         "---\ncode_anchors:\n"
         "  - target: marin.evaluation.task_worker:DOES_NOT_EXIST\n"
         "    sha256: pending\n---\n# Broken\n",
         encoding="utf-8",
     )
 
-    checked = check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT)
-    assert not checked[0].ok
-    assert any("DOES_NOT_EXIST" in err for err in checked[0].anchor_errors)
-
     with pytest.raises(ValueError, match="DOES_NOT_EXIST"):
         write_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT, update_anchors=True)
+    assert good.read_text(encoding="utf-8") == good_original
 
 
-def test_release_ref_rewrites_github_permalinks_with_line_range():
-    resolved = resolve_anchor("marin.rollouts.evaluation:RETRYABLE_ERRORS", ROOT)
-    assert resolved.start_line is not None and resolved.end_line is not None
-    link = code_link(resolved, ref="eval-policy-marin-2026-12-10")
-    assert "/blob/eval-policy-marin-2026-12-10/lib/marin/src/marin/rollouts/evaluation.py#L" in link
+def test_two_successive_releases_preserve_prior_policy_page_and_record_snapshot(tmp_path: Path, monkeypatch):
+    v1 = TRIAL_POLICY
+    v2 = replace(TRIAL_POLICY, version="marin-2026-12-99-test", base=v1.version)
+    monkeypatch.setitem(POLICIES, v2.version, v2)
+
+    index_doc = tmp_path / "index.md"
+    index_doc.write_text(
+        "# Eval Policies\n\n<!-- BEGIN GENERATED: docs:policy-banner -->\n<!-- END GENERATED: docs:policy-banner -->\n",
+        encoding="utf-8",
+    )
+    policies_dir = tmp_path / "policies"
+    policies_dir.mkdir()
+    v1_doc = policies_dir / f"{v1.version}.md"
+    v1_doc.write_text(
+        f"# {v1.version}\n\n"
+        "<!-- BEGIN GENERATED: docs:policy-banner -->\n<!-- END GENERATED: docs:policy-banner -->\n\n"
+        f"<!-- BEGIN GENERATED: policy:{v1.version}:summary -->\n<!-- END GENERATED: policy:{v1.version}:summary -->\n",
+        encoding="utf-8",
+    )
+    v1_ref = f"eval-policy-{v1.version}"
+    write_docs(tmp_path, policy=v1, root=ROOT, ref=v1_ref)
+    v1_frozen = v1_doc.read_text(encoding="utf-8")
+    assert f"Policy snapshot: `{v1.version}`" in v1_frozen
+    assert f"blob/{v1_ref}/" in v1_frozen
+    assert read_docs_snapshot(tmp_path) == (v1, v1_ref)
+
+    v2_doc = policies_dir / f"{v2.version}.md"
+    v2_doc.write_text(
+        f"# {v2.version}\n\n"
+        "<!-- BEGIN GENERATED: docs:policy-banner -->\n<!-- END GENERATED: docs:policy-banner -->\n\n"
+        f"<!-- BEGIN GENERATED: policy:{v2.version}:baselines -->\n"
+        f"<!-- END GENERATED: policy:{v2.version}:baselines -->\n",
+        encoding="utf-8",
+    )
+    v2_ref = f"eval-policy-{v2.version}"
+    write_docs(tmp_path, policy=v2, root=ROOT, ref=v2_ref)
+
+    assert v1_doc.read_text(encoding="utf-8") == v1_frozen
+    assert f"Policy snapshot: `{v2.version}`" in v2_doc.read_text(encoding="utf-8")
+    assert read_docs_snapshot(tmp_path) == (v2, v2_ref)
+    assert all(result.ok for result in check_docs(tmp_path, policy=v2, root=ROOT, ref=v2_ref))
+
+
+def test_frozen_release_rejects_moving_main_links_and_write_freezes_them(tmp_path: Path):
+    doc = tmp_path / "model.md"
+    doc.write_text(
+        "# Beam\n\n"
+        "## Known Caveats\n\n"
+        "- Cannot disable reasoning ([Beam.yaml]"
+        "(https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/reflection/Beam-1.0-501B-A23B-NVFP4.yaml)).\n"
+        "- Pinned PR ([PR #12366](https://github.com/marin-community/marin/pull/12366)).\n",
+        encoding="utf-8",
+    )
+    frozen_ref = f"eval-policy-{TRIAL_POLICY.version}"
+
+    before = check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT, ref=frozen_ref)
+    assert [v.kind for v in before[0].evidence_errors] == [EvidenceViolationKind.MOVING_REPO_LINK]
+
+    write_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT, ref=frozen_ref)
+    frozen_text = doc.read_text(encoding="utf-8")
+    assert (
+        f"/blob/{frozen_ref}/experiments/evaluation/serve/models/reflection/Beam-1.0-501B-A23B-NVFP4.yaml" in frozen_text
+    )
+    assert "https://github.com/marin-community/marin/pull/12366" in frozen_text
+    assert all(result.ok for result in check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT, ref=frozen_ref))
+
+
+def test_evidence_linter_rejects_unsubstantiated_caveats_fragment_links_and_private_urls(tmp_path: Path):
+    doc = tmp_path / "bench.md"
+    doc.write_text(
+        "---\n"
+        "internal_evidence:\n"
+        "  - kind: echo\n"
+        "    url: https://echo.marina.oa.dev/wiki/123\n"
+        "    note: Internal judge audit\n"
+        "---\n"
+        "# Bench\n\n"
+        "## Known Limitations\n\n"
+        "- Unsupported claim with no citation.\n"
+        "- Self-anchor only ([section](#known-limitations)).\n"
+        "- Private link [dashboard](https://evaldash.marina.oa.dev/runs/1).\n"
+        "- Substantiated claim ([PR #12667](https://github.com/marin-community/marin/pull/12667)).\n",
+        encoding="utf-8",
+    )
+    results = check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT)
+    kinds = [violation.kind for violation in results[0].evidence_errors]
+    assert kinds == [
+        EvidenceViolationKind.PRIVATE_LINK,
+        EvidenceViolationKind.UNSUBSTANTIATED_CAVEAT,
+        EvidenceViolationKind.UNSUBSTANTIATED_CAVEAT,
+    ]
+
+
+def test_coverage_checks_require_files_and_expected_generated_blocks(tmp_path: Path):
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    # Stub file present, but missing the required model:<key> block.
+    first_baseline = TRIAL_POLICY.baselines[0]
+    (models_dir / f"{first_baseline}.md").write_text("# Stub\n", encoding="utf-8")
+
+    benchmarks_dir = tmp_path / "benchmarks"
+    benchmarks_dir.mkdir()
+    first_benchmark = TRIAL_POLICY.evaluations[0].benchmark
+    (benchmarks_dir / "stub.md").write_text(f"---\nbenchmarks:\n  - {first_benchmark}\n---\n# Stub\n", encoding="utf-8")
+
+    policies_dir = tmp_path / "policies"
+    policies_dir.mkdir()
+    (policies_dir / f"{TRIAL_POLICY.version}.md").write_text(
+        f"<!-- BEGIN GENERATED: policy:{TRIAL_POLICY.version}:summary -->\n"
+        f"<!-- END GENERATED: policy:{TRIAL_POLICY.version}:summary -->\n",
+        encoding="utf-8",
+    )
+
+    results = check_docs(
+        tmp_path,
+        policy=TRIAL_POLICY,
+        root=ROOT,
+        require_all_baselines=True,
+        require_all_benchmarks=True,
+        require_policy_doc=True,
+    )
+    coverage = [error for result in results for error in result.coverage_errors]
+    assert any(f"{first_baseline}.md is missing generated block 'model:{first_baseline}'" in err for err in coverage)
+    assert any("has no 'benchmark:*' generated block" in err for err in coverage)
+    assert any(f"missing generated block 'policy:{TRIAL_POLICY.version}:baselines'" in err for err in coverage)
+    assert any(f"missing generated block 'policy:{TRIAL_POLICY.version}:evaluations'" in err for err in coverage)
 
 
 def test_duplicate_benchmark_declaration_is_rejected(tmp_path: Path):
@@ -122,119 +253,86 @@ def test_duplicate_benchmark_declaration_is_rejected(tmp_path: Path):
         check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT)
 
 
-def test_policy_blocks_and_banner_render_cleanly_for_registered_policy(tmp_path: Path):
-    policies_dir = tmp_path / "policies"
-    policies_dir.mkdir()
-    policy_doc = policies_dir / "marin-2026-11-20-trial.md"
-    policy_doc.write_text(
-        "# Trial\n\n"
-        "<!-- BEGIN GENERATED: docs:policy-banner -->\n"
-        "<!-- END GENERATED: docs:policy-banner -->\n\n"
-        "<!-- BEGIN GENERATED: policy:marin-2026-11-20-trial:summary -->\n"
-        "<!-- END GENERATED: policy:marin-2026-11-20-trial:summary -->\n\n"
-        "<!-- BEGIN GENERATED: policy:marin-2026-11-20-trial:baselines -->\n"
-        "<!-- END GENERATED: policy:marin-2026-11-20-trial:baselines -->\n\n"
-        "<!-- BEGIN GENERATED: policy:marin-2026-11-20-trial:evaluations -->\n"
-        "<!-- END GENERATED: policy:marin-2026-11-20-trial:evaluations -->\n",
-        encoding="utf-8",
+def test_benchmark_renderer_preserves_variant_trials_partitions_and_output_budget_formula():
+    pdbthink = render_benchmark_block(("pdbthink",), {}, ROOT, "main")
+    assert "| `pdbthink` | `chat` | `chat_generation` | - | 3 |" in pdbthink
+    assert "| `pdbthink` | `chat` | `chat_generation` | - | 1 |" in pdbthink
+
+    mmlu = render_benchmark_block(("mmlu",), {}, ROOT, "main")
+    assert "(+54 more)" in mmlu
+
+    graphwalks = render_benchmark_block(("graphwalks",), {}, ROOT, "main")
+    expected_budget = (
+        f"out_budget={GRAPHWALKS_OUTPUT_BUDGET_MULTIPLIER}*"
+        f"max({GRAPHWALKS_MIN_OUTPUT_TOKENS}, ref+{GRAPHWALKS_REASONING_RESERVE})"
     )
-    models_dir = tmp_path / "models"
-    models_dir.mkdir()
-    model_doc = models_dir / "qwen3.8-27b.md"
-    model_doc.write_text(
-        "# Qwen\n\n"
-        "<!-- BEGIN GENERATED: docs:policy-banner -->\n"
-        "<!-- END GENERATED: docs:policy-banner -->\n\n"
-        "<!-- BEGIN GENERATED: model:qwen3.8-27b -->\n"
-        "<!-- END GENERATED: model:qwen3.8-27b -->\n",
-        encoding="utf-8",
+    assert expected_budget in graphwalks
+
+
+def test_policy_evaluations_table_reports_model_specific_thinking_off_overrides(tmp_path: Path):
+    thinking_off_eval = next(e for e in TRIAL_POLICY.evaluations if e.name == "humanevalplus")
+    policy = replace(
+        TRIAL_POLICY,
+        baselines=("muse-glimmer-30b", "nvidia-nemotron-3.5-super-vl-120b-a12b-bf16"),
+        evaluations=(thinking_off_eval,),
     )
-    ref = "eval-policy-marin-2026-11-20-trial"
-    write_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT, ref=ref)
-    policy_text = policy_doc.read_text(encoding="utf-8")
-    assert "Policy snapshot: `marin-2026-11-20-trial`" in policy_text
-    assert f"`{ref}`" in policy_text
-    assert "../policies/marin-2026-11-20-trial.md" in model_doc.read_text(encoding="utf-8")
-    assert all(result.ok for result in check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT, ref=ref))
+    rendered = render_policy_evaluations(policy, tmp_path)
+    assert "`reasoning_strength=low`" in rendered
+    assert "off" in rendered
 
 
-def test_evidence_linter_rejects_unsubstantiated_caveats_and_private_body_links(tmp_path: Path):
-    doc = tmp_path / "bench.md"
-    doc.write_text(
-        "---\n"
-        "internal_evidence:\n"
-        "  - kind: echo\n"
-        "    url: https://echo.marina.oa.dev/wiki/123\n"
-        "    note: Internal judge audit\n"
-        "---\n"
-        "# Bench\n\n"
-        "## Known Limitations\n\n"
-        "- Unsupported claim with no citation.\n"
-        "- Private link [dashboard](https://evaldash.marina.oa.dev/runs/1).\n"
-        "- Substantiated claim ([PR #12667](https://github.com/marin-community/marin/pull/12667)).\n",
-        encoding="utf-8",
-    )
-    results = check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT)
-    assert len(results) == 1
-    assert not results[0].ok
-    kinds = [violation.kind for violation in results[0].evidence_errors]
-    assert kinds == [EvidenceViolationKind.PRIVATE_LINK, EvidenceViolationKind.UNSUBSTANTIATED_CAVEAT]
-
-    doc.write_text(
-        "---\n"
-        "internal_evidence:\n"
-        "  - kind: evaldash\n"
-        "    url: https://evaldash.marina.oa.dev/runs/1\n"
-        "    note: Verified run\n"
-        "---\n"
-        "# Bench\n\n"
-        "## Known Limitations\n\n"
-        "- Substantiated claim ([PR #12667](https://github.com/marin-community/marin/pull/12667)).\n",
-        encoding="utf-8",
-    )
-    clean = check_docs(tmp_path, policy=TRIAL_POLICY, root=ROOT)
-    assert all(result.ok for result in clean)
-
-
-def test_missing_policy_docs_reported_as_coverage_errors(tmp_path: Path):
-    results = check_docs(
-        tmp_path,
-        policy=TRIAL_POLICY,
-        root=ROOT,
-        require_all_baselines=True,
-        require_all_benchmarks=True,
-    )
-    coverage = [error for result in results for error in result.coverage_errors]
-    assert coverage
-    assert not any(result.anchor_errors for result in results)
-
-
-def test_runtime_and_benchmark_renderers_succeed_against_current_code(tmp_path: Path):
+def test_runtime_blocks_render_cleanly_against_current_code(tmp_path: Path):
     runtime_doc = tmp_path / "runtime.md"
     runtime_doc.write_text(
         "# Runtime\n\n"
-        "<!-- BEGIN GENERATED: docs:policy-banner -->\n"
-        "<!-- END GENERATED: docs:policy-banner -->\n\n"
-        "<!-- BEGIN GENERATED: runtime:retries-and-errors -->\n"
-        "<!-- END GENERATED: runtime:retries-and-errors -->\n\n"
-        "<!-- BEGIN GENERATED: runtime:compliance -->\n"
-        "<!-- END GENERATED: runtime:compliance -->\n",
-        encoding="utf-8",
-    )
-    benchmarks_dir = tmp_path / "benchmarks"
-    benchmarks_dir.mkdir()
-    doc = benchmarks_dir / "arc-agi-2.md"
-    doc.write_text(
-        "---\nbenchmarks:\n  - arc-agi-2\n---\n"
-        "# ARC-AGI-2\n\n"
-        "<!-- BEGIN GENERATED: benchmark:arc-agi-2 -->\n"
-        "<!-- END GENERATED: benchmark:arc-agi-2 -->\n",
+        "<!-- BEGIN GENERATED: docs:policy-banner -->\n<!-- END GENERATED: docs:policy-banner -->\n\n"
+        "<!-- BEGIN GENERATED: runtime:retries-and-errors -->\n<!-- END GENERATED: runtime:retries-and-errors -->\n\n"
+        "<!-- BEGIN GENERATED: runtime:harnesses -->\n<!-- END GENERATED: runtime:harnesses -->\n\n"
+        "<!-- BEGIN GENERATED: runtime:thresholds -->\n<!-- END GENERATED: runtime:thresholds -->\n\n"
+        "<!-- BEGIN GENERATED: runtime:entrypoints -->\n<!-- END GENERATED: runtime:entrypoints -->\n",
         encoding="utf-8",
     )
     write_docs(tmp_path, policy=None, root=ROOT)
-    assert "Unreleased draft (`main`)" in runtime_doc.read_text(encoding="utf-8")
-    text = doc.read_text(encoding="utf-8")
-    assert "### Pinned Sources" in text
-    assert "`arc-agi-2`" in text
-    assert "best-of-trials" in text
+    text = runtime_doc.read_text(encoding="utf-8")
+    assert "Unreleased draft (`main`)" in text
+    assert "| Setting | Value | Source |" in text
+    assert "| Threshold | Default | When it fires | Source |" in text
+    assert "| Component | Role | Code |" in text
     assert all(result.ok for result in check_docs(tmp_path, policy=None, root=ROOT))
+
+
+def test_policy_release_blocks_when_docs_out_of_sync_and_dry_run_only_reports(tmp_path: Path, monkeypatch):
+    (tmp_path / DEFAULT_DOCS_RELPATH).mkdir(parents=True)
+    fake_release = PolicyRelease(
+        version=TRIAL_POLICY.version,
+        commit="a" * 40,
+        baselines=TRIAL_POLICY.baselines,
+        evaluations={},
+        runs=(),
+    )
+    fake_candidate = ReleaseCandidate(release=fake_release, missing=(), warnings=(), changes={})
+    publish_mock = MagicMock(return_value="deadbeef")
+
+    monkeypatch.setattr(policy_cli, "configure_coreweave_s3", lambda: None)
+    monkeypatch.setattr(policy_cli, "find_project_root", lambda: tmp_path)
+    monkeypatch.setattr(policy_cli, "pending_release_from_tag", lambda _v, _r: None)
+    monkeypatch.setattr(
+        policy_cli,
+        "current_checkout",
+        lambda _r: policy_cli.CheckoutState(commit="a" * 40, dirty_tree=None),
+    )
+    monkeypatch.setattr(policy_cli, "git_output", lambda _args, _root: "")
+    monkeypatch.setattr(policy_cli, "is_ancestor", lambda _a, _b, _r: True)
+    monkeypatch.setattr(policy_cli, "release_candidate", lambda *_a, **_k: fake_candidate)
+    monkeypatch.setattr(policy_cli, "publish", publish_mock)
+
+    runner = CliRunner()
+    dry = runner.invoke(policy_cli.cli, ["release", "--policy", TRIAL_POLICY.version, "--dry-run"])
+    assert dry.exit_code == 0, dry.output
+    assert "docs:" in dry.output
+    publish_mock.assert_not_called()
+
+    live = runner.invoke(policy_cli.cli, ["release", "--policy", TRIAL_POLICY.version])
+    assert live.exit_code != 0
+    assert "out of sync" in live.output
+    publish_mock.assert_not_called()

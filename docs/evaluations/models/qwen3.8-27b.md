@@ -45,7 +45,3 @@ Qwen 3.8 27B serves text-only on 2x H100 at TP2 and its full native `max_model_l
 
 - **Thinking-on / agent / Pi:** Thinking enabled by default at `reasoning_effort: xhigh`. Qwen recommends `temperature=1.0`, `top_p=0.95`, `top_k=20`, `presence_penalty=0.0` in thinking mode.
 - **Thinking-off:** `enable_thinking=false` is honored directly by the chat template. Qwen recommends `temperature=0.7`, `top_p=0.80`, `top_k=20`, `presence_penalty=1.5` in non-thinking mode (protocols that leave sampling at model defaults use the checkpoint's default sampling config).
-
-## Known Caveats
-
-_No substantiated caveats recorded yet._

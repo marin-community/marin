@@ -29,9 +29,9 @@ from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER, launch_
 from experiments.evaluation.models import models
 from experiments.evaluation.policy.docs import (
     DEFAULT_DOCS_RELPATH,
-    DEFAULT_REF,
     check_docs,
     format_doc_issues,
+    read_docs_snapshot,
     write_docs,
 )
 from experiments.evaluation.policy.identity import (
@@ -633,17 +633,21 @@ def release(version: str, dry_run: bool, outside_history: tuple[str, ...]) -> No
         click.echo(f"\nevaluation code changed between {commit[:12]} and {head[:12]}:\n{log or '  none'}")
     for warning in candidate.warnings:
         click.echo(f"warning: {warning}")
-    doc_issues = format_doc_issues(
-        check_docs(
-            root / DEFAULT_DOCS_RELPATH,
-            policy=policy,
-            root=root,
-            ref=release_tag(version),
-            require_all_baselines=True,
-            require_all_benchmarks=True,
-        ),
-        root,
-    )
+    try:
+        doc_issues = format_doc_issues(
+            check_docs(
+                root / DEFAULT_DOCS_RELPATH,
+                policy=policy,
+                root=root,
+                ref=release_tag(version),
+                require_all_baselines=True,
+                require_all_benchmarks=True,
+                require_policy_doc=True,
+            ),
+            root,
+        )
+    except (FileNotFoundError, KeyError, ValueError) as error:
+        raise click.ClickException(f"docs check failed: {error}") from error
     for issue in doc_issues:
         click.echo(f"docs: {issue}")
     if candidate.missing:
@@ -670,7 +674,7 @@ def release(version: str, dry_run: bool, outside_history: tuple[str, ...]) -> No
     "version",
     default=None,
     type=click.Choice(sorted(POLICIES)),
-    help="Policy version used for policy and coverage checks.",
+    help="Policy version to freeze or check against (defaults to the snapshot recorded in docs/evaluations/index.md).",
 )
 @click.option(
     "--docs-dir",
@@ -680,9 +684,8 @@ def release(version: str, dry_run: bool, outside_history: tuple[str, ...]) -> No
 )
 @click.option(
     "--ref",
-    default=DEFAULT_REF,
-    show_default=True,
-    help="Git ref for generated GitHub permalinks (e.g. main or eval-policy-<version>).",
+    default=None,
+    help="Git ref for generated GitHub permalinks (defaults to the recorded snapshot ref or eval-policy-<version>).",
 )
 @click.option("--write", "do_write", is_flag=True, help="Update generated blocks in place instead of checking.")
 @click.option(
@@ -700,26 +703,37 @@ def release(version: str, dry_run: bool, outside_history: tuple[str, ...]) -> No
     is_flag=True,
     help="Fail check if any benchmark of --policy lacks a benchmark family doc.",
 )
+@click.option(
+    "--require-policy-doc",
+    is_flag=True,
+    help="Fail check if policies/<version>.md or its generated policy blocks are missing.",
+)
 def docs(
     version: str | None,
     docs_dir: Path | None,
-    ref: str,
+    ref: str | None,
     do_write: bool,
     update_anchors: bool,
     require_all_baselines: bool,
     require_all_benchmarks: bool,
+    require_policy_doc: bool,
 ) -> None:
     """Render or verify code-backed evaluation policy documentation under docs/evaluations/."""
     root = find_project_root()
     if root is None:
         raise click.ClickException("not inside a Marin repository checkout")
     target_dir = docs_dir if docs_dir is not None else root / DEFAULT_DOCS_RELPATH
-    policy = _load_policy(version) if version is not None else None
+    try:
+        recorded_policy, recorded_ref = read_docs_snapshot(target_dir)
+    except (KeyError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    policy = _load_policy(version) if version is not None else recorded_policy
+    effective_ref = ref if ref is not None else (release_tag(version) if version is not None else recorded_ref)
     if update_anchors and not do_write:
         raise click.UsageError("--update-anchors requires --write")
     if do_write:
         try:
-            changed = write_docs(target_dir, policy=policy, root=root, ref=ref, update_anchors=update_anchors)
+            changed = write_docs(target_dir, policy=policy, root=root, ref=effective_ref, update_anchors=update_anchors)
         except (FileNotFoundError, KeyError, ValueError) as error:
             raise click.ClickException(str(error)) from error
         for path in changed:
@@ -728,14 +742,18 @@ def docs(
             click.echo("docs already up to date")
         return
 
-    results = check_docs(
-        target_dir,
-        policy=policy,
-        root=root,
-        ref=ref,
-        require_all_baselines=require_all_baselines,
-        require_all_benchmarks=require_all_benchmarks,
-    )
+    try:
+        results = check_docs(
+            target_dir,
+            policy=policy,
+            root=root,
+            ref=effective_ref,
+            require_all_baselines=require_all_baselines,
+            require_all_benchmarks=require_all_benchmarks,
+            require_policy_doc=require_policy_doc,
+        )
+    except (FileNotFoundError, KeyError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
     issues = format_doc_issues(results, root)
     for line in issues:
         click.echo(line)

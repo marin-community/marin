@@ -53,7 +53,7 @@ from experiments.evaluation.benchmarks.harbor import (
     PackageCopy,
     PackageEdit,
 )
-from experiments.evaluation.catalog import benchmark_modules, evaluation_benchmarks
+from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.evaluation.curated import selection_dataset
 from experiments.evaluation.models import model_catalog_paths, models
 from experiments.evaluation.policy.doc_anchors import (
@@ -66,7 +66,9 @@ from experiments.evaluation.policy.doc_anchors import (
     parse_frontmatter,
     render_frontmatter,
     resolve_anchor,
+    rewrite_repo_blob_ref,
     serialize_anchor,
+    split_frontmatter,
     symbol_link,
 )
 from experiments.evaluation.policy.doc_lint import (
@@ -169,13 +171,17 @@ def _hf_dataset_link(repo: str, revision: str) -> str:
     )
 
 
+def _format_hf_source(repo: str, revision: str, files: tuple[str, ...]) -> tuple[str, str]:
+    shown = ", ".join(f"`{filename}`" for filename in files[:3])
+    if len(files) > 3:
+        shown += f" (+{len(files) - 3} more)"
+    return "Hugging Face dataset", f"{_hf_dataset_link(repo, revision)} ({shown})"
+
+
 def _format_source(source: RecipeSource) -> tuple[str, str]:
     """Return ``(kind, human_description_with_links)`` for a curation source."""
     if isinstance(source, HfSource):
-        files = ", ".join(f"`{filename}`" for filename in source.files[:3])
-        if len(source.files) > 3:
-            files += f" (+{len(source.files) - 3} more)"
-        return "Hugging Face dataset", f"{_hf_dataset_link(source.repo, source.revision)} ({files})"
+        return _format_hf_source(source.repo, source.revision, source.files)
     if isinstance(source, UrlSource):
         return "Pinned URL", f"[{source.filename}]({source.url}) (sha256 `{source.sha256[:12]}`)"
     if isinstance(source, HarborRepoSource):
@@ -197,15 +203,6 @@ def _thinking_summary(kwargs: Mapping[str, object]) -> str:
     if "enable_thinking" in kwargs:
         return "on" if kwargs["enable_thinking"] else "off"
     return ", ".join(f"`{key}={value}`" for key, value in kwargs.items()) or "model default"
-
-
-def _response_selection(item_builder: ItemBuilder) -> str | None:
-    current: object = item_builder
-    while isinstance(current, functools.partial):
-        if "response_selection" in current.keywords:
-            return str(current.keywords["response_selection"])
-        current = current.func
-    return None
 
 
 def _harbor_conversion_details(convert: Converter) -> tuple[HarborConversion | None, tuple[PackageChange, ...]]:
@@ -304,7 +301,7 @@ def render_runtime_retries(root: Path, ref: str) -> str:
             + symbol_link("experiments.evaluation.benchmarks.harbor:PI_MAX_OUTPUT_TOKENS", root, ref),
         ),
     ]
-    return _md_table(("Setting", "Value in code", "Source"), rows)
+    return _md_table(("Setting", "Value", "Source"), rows)
 
 
 def render_runtime_harnesses(root: Path, ref: str) -> str:
@@ -326,41 +323,76 @@ def render_runtime_harnesses(root: Path, ref: str) -> str:
     return table + footer
 
 
-def render_runtime_compliance(root: Path, ref: str) -> str:
+def render_runtime_thresholds(root: Path, ref: str) -> str:
     defaults = ComplianceThresholds()
+    thresholds_link = symbol_link("experiments.evaluation.policy.schema:ComplianceThresholds", root, ref)
     rows = [
         (
-            "Execution revision",
-            f"`{EVALUATION_EXECUTION_REVISION}`",
-            symbol_link("marin.rollouts.evaluation:EVALUATION_EXECUTION_REVISION", root, ref),
-        ),
-        (
-            "Default reply-cap warning threshold",
+            "Reply-cap hit rate",
             f"`> {defaults.max_length_stop_fraction:.0%}`",
-            symbol_link("experiments.evaluation.policy.schema:ComplianceThresholds", root, ref),
+            'Flags compliant runs where more than 10% of scored attempts ended at `stop_reason="length"`.',
+            thresholds_link,
         ),
         (
-            "Default scored-attempt warning threshold",
+            "Scored-attempt coverage",
             f"`< {defaults.min_scored_fraction:.0%}`",
-            symbol_link("experiments.evaluation.policy.schema:ComplianceThresholds", root, ref),
+            "Flags compliant runs where fewer than 95% of selected attempts finished with a scored outcome.",
+            thresholds_link,
+        ),
+        (
+            "Repeated unexpected errors",
+            f"`{REPEATED_ERROR_ATTEMPTS}` attempts",
+            "Stops a worker pass early when its first 8 attempts (or all attempts of a smaller pass of at least 2) "
+            "repeat the same unexpected exception in the same operation.",
+            symbol_link("marin.rollouts.evaluation:REPEATED_ERROR_ATTEMPTS", root, ref),
+        ),
+    ]
+    return _md_table(("Threshold", "Default", "When it fires", "Source"), rows)
+
+
+def render_runtime_entrypoints(root: Path, ref: str) -> str:
+    rows = [
+        (
+            "Evaluation runner",
+            f"Streams corpora through `RolloutEngine`, enforces outcome/retry semantics, and persists FineStore "
+            f"attempts (execution revision `{EVALUATION_EXECUTION_REVISION}`).",
+            symbol_link("marin.rollouts.evaluation:run_evaluation", root, ref)
+            + ", "
+            + symbol_link("marin.rollouts.evaluation:EVALUATION_EXECUTION_REVISION", root, ref),
+        ),
+        (
+            "Worker retry loop",
+            "Runs resume passes over infrastructure failures with normal/outage backoff and builds agent harnesses.",
+            symbol_link("marin.evaluation.task_worker:execute_with_retries", root, ref),
+        ),
+        (
+            "Judge deadline allocation",
+            "Extends `verifier_timeout` and `attempt_timeout` to cover each judged task's transport budget plus margin.",
+            symbol_link("marin.rollouts.evaluation:grading_limits", root, ref),
+        ),
+        (
+            "Context window resolution",
+            "Resolves the effective context window across model, benchmark protocol, and agent input limits.",
+            symbol_link("experiments.evaluation.policy.plan:evaluation_context_window", root, ref),
         ),
         (
             "Compliance verifier",
-            symbol_link("experiments.evaluation.policy.verify:_record_problems", root, ref),
+            "Scores a run archive and checks clean checkout, identity, served window, coverage, and warning thresholds.",
             symbol_link("experiments.evaluation.policy.verify:check_record", root, ref),
         ),
         (
             "Score aggregation",
-            symbol_link("evalrecords.rollout_results:score_curated_record", root, ref),
+            "Reduces declared metrics over the latest finished attempt per logical trial.",
             symbol_link("evalrecords.rollout_results:score_curated_record", root, ref),
         ),
         (
             "Release publisher",
-            symbol_link("experiments.evaluation.policy.release:publish", root, ref),
+            "Pushes the annotated `eval-policy-<version>` git tag with embedded manifest SHA-256 and writes the "
+            "immutable release manifest.",
             symbol_link("experiments.evaluation.policy.release:publish", root, ref),
         ),
     ]
-    return _md_table(("Control", "Value / entry point", "Source"), rows)
+    return _md_table(("Component", "Role", "Code"), rows)
 
 
 # ---------------------------------------------------------------------------
@@ -590,7 +622,7 @@ def _format_context_and_cohort(protocol: EvaluationProtocol) -> str:
         if context_policy.output_budget is not None:
             output_budget = context_policy.output_budget
             parts.append(
-                f"out_budget=max({output_budget.minimum}, ref)*{output_budget.multiplier}+{output_budget.reserve}"
+                f"out_budget={output_budget.multiplier}*max({output_budget.minimum}, ref+{output_budget.reserve})"
             )
     cohort = protocol.cohort
     if cohort.groups or cohort.order.value != "source" or cohort.limit_stage.value != "candidates":
@@ -599,50 +631,65 @@ def _format_context_and_cohort(protocol: EvaluationProtocol) -> str:
 
 
 def _collect_benchmark_components(
-    benchmark_names: tuple[str, ...], root: Path, ref: str
+    benchmark_names: tuple[str, ...], frontmatter: Mapping[str, Any], root: Path, ref: str
 ) -> tuple[list[tuple[str, ...]], list[tuple[str, ...]], dict[str, str]]:
     catalog = evaluation_benchmarks()
-    owners = benchmark_modules()
-    source_rows: list[tuple[str, ...]] = []
+    hf_groups: dict[tuple[str, str, str, str, str], list[str]] = {}
+    other_sources: list[tuple[str, ...]] = []
+    seen_other: set[tuple[str, str, str, str, str]] = set()
     variant_rows: list[tuple[str, ...]] = []
-    seen_sources: set[tuple[str, str, str]] = set()
     code_links: dict[str, str] = {}
+
+    for anchor in parse_anchors(frontmatter):
+        if anchor.target.startswith("experiments/evaluation/benchmarks/"):
+            resolved = resolve_anchor(anchor.target, root)
+            code_links.setdefault(f"Benchmark module (`{Path(resolved.path).stem}`)", code_link(resolved, ref=ref))
 
     for name in benchmark_names:
         if name not in catalog:
             raise KeyError(f"benchmark {name!r} is not in the evaluation catalog")
         benchmark = catalog[name]
-        for module in owners.get(name, ()):
-            module_file = getattr(module, "__file__", None)
-            if module_file is not None:
-                rel_path = Path(module_file).resolve().relative_to(root.resolve()).as_posix()
-                code_links.setdefault(f"Benchmark module (`{name}`)", code_link(resolve_anchor(rel_path, root), ref=ref))
 
         for variant in benchmark.variants:
-            sources = benchmark.resolve(variant.protocol, variant.num_fewshot, variant.prompt_format)
-            dataset = sources[0].config
-            assert dataset is not None
+            sources = benchmark.build(variant)
+            for source_entry in sources:
+                dataset = source_entry.config
+                assert dataset is not None
+                restriction = source_entry.info.data_restriction.value
+                recipe_source = dataset.recipe.source
+                if isinstance(recipe_source, HfSource):
+                    group_key = (name, recipe_source.repo, recipe_source.revision, restriction, dataset.version)
+                    files = hf_groups.setdefault(group_key, [])
+                    for filename in recipe_source.files:
+                        if filename not in files:
+                            files.append(filename)
+                else:
+                    source_kind, source_description = _format_source(recipe_source)
+                    other_key = (name, source_kind, source_description, restriction, dataset.version)
+                    if other_key not in seen_other:
+                        seen_other.add(other_key)
+                        other_sources.append(
+                            (
+                                f"`{name}`",
+                                source_kind,
+                                source_description,
+                                f"`{restriction}`",
+                                f"`{dataset.version}`",
+                            )
+                        )
 
-            source_kind, source_description = _format_source(dataset.recipe.source)
-            source_key = (name, source_kind, source_description)
-            if source_key not in seen_sources:
-                seen_sources.add(source_key)
-                restriction = sources[0].info.data_restriction.value
-                source_rows.append(
-                    (
-                        f"`{name}`",
-                        source_kind,
-                        source_description,
-                        f"`{restriction}`",
-                        f"`{dataset.version}`",
-                    )
-                )
-
+            primary = sources[0].config
+            assert primary is not None
             _record_variant_code_links(
-                name, variant.protocol, dataset.recipe.convert, dataset.item_builder, root, ref, code_links
+                name, variant.protocol, primary.recipe.convert, primary.item_builder, root, ref, code_links
             )
-            variant_rows.append(_format_variant_row(name, variant.protocol, variant.num_fewshot, dataset))
+            variant_rows.append(_format_variant_row(name, variant.protocol, variant.num_fewshot, primary))
 
+    source_rows: list[tuple[str, ...]] = []
+    for (name, repo, revision, restriction, version), files in hf_groups.items():
+        source_kind, source_description = _format_hf_source(repo, revision, tuple(files))
+        source_rows.append((f"`{name}`", source_kind, source_description, f"`{restriction}`", f"`{version}`"))
+    source_rows.extend(other_sources)
     return source_rows, variant_rows, code_links
 
 
@@ -685,12 +732,9 @@ def _format_variant_row(
     dataset: Any,
 ) -> tuple[str, ...]:
     protocol: EvaluationProtocol = dataset.protocol
-    response_selection = _response_selection(dataset.item_builder)
-    operation_description = f"`{protocol.operation.value}`"
-    if dataset.agent is not None:
-        operation_description = _format_agent_details(dataset.agent)
-    elif response_selection is not None:
-        operation_description += f", response=`{response_selection}`"
+    operation_description = (
+        _format_agent_details(dataset.agent) if dataset.agent is not None else f"`{protocol.operation.value}`"
+    )
     trials = f"{protocol.trials.count}" + (f" (seed {protocol.trials.seed})" if protocol.trials.seed is not None else "")
     return (
         f"`{benchmark_name}`",
@@ -705,8 +749,10 @@ def _format_variant_row(
     )
 
 
-def render_benchmark_block(benchmark_names: tuple[str, ...], root: Path, ref: str) -> str:
-    source_rows, variant_rows, code_links = _collect_benchmark_components(benchmark_names, root, ref)
+def render_benchmark_block(
+    benchmark_names: tuple[str, ...], frontmatter: Mapping[str, Any], root: Path, ref: str
+) -> str:
+    source_rows, variant_rows, code_links = _collect_benchmark_components(benchmark_names, frontmatter, root, ref)
     sections = [
         "### Pinned Sources\n\n"
         + _md_table(
@@ -749,11 +795,7 @@ def render_benchmarks_index(docs_dir: Path, policy: Policy | None) -> str:
             if benchmark_name not in catalog:
                 continue
             for variant in catalog[benchmark_name].variants:
-                dataset = (
-                    catalog[benchmark_name]
-                    .resolve(variant.protocol, variant.num_fewshot, variant.prompt_format)[0]
-                    .config
-                )
+                dataset = catalog[benchmark_name].build(variant)[0].config
                 assert dataset is not None
                 operation = dataset.agent.harness.kind if dataset.agent is not None else dataset.protocol.operation.value
                 if operation not in operations:
@@ -870,6 +912,33 @@ def _effective_policy_budgets(
     return _fmt_int_range(contexts, "model window"), _fmt_int_range(replies, _fmt_int(evaluation.run.max_tokens))
 
 
+def _effective_policy_thinking(
+    policy: Policy, evaluation: EvaluationSelection, catalog: Mapping[str, ModelConfig]
+) -> str:
+    """Resolve effective thinking settings across all non-excluded policy baselines."""
+    labels: list[str] = []
+    for model_key in policy.baselines:
+        if (model_key, evaluation.name) in policy.exclusions:
+            continue
+        model = catalog[model_key]
+        dataset = selection_dataset(evaluation, prompt_format(model))
+        protocol = dataset.protocol
+        sampling = protocol.sampling
+        if sampling is None or protocol.operation not in CHAT_OPERATIONS:
+            continue
+        resolved = served_chat_template_kwargs(
+            sampling.chat_template_kwargs,
+            model.generation.chat_template_kwargs,
+            model.generation.thinking_off_template_kwargs,
+        )
+        label = _thinking_summary(resolved)
+        if label not in labels:
+            labels.append(label)
+    if not labels:
+        return "-"
+    return " / ".join(labels)
+
+
 def render_policy_evaluations(policy: Policy, docs_dir: Path) -> str:
     catalog = models()
     reference_model = catalog[policy.baselines[0]]
@@ -878,7 +947,6 @@ def render_policy_evaluations(policy: Policy, docs_dir: Path) -> str:
     for evaluation in policy.evaluations:
         dataset = selection_dataset(evaluation, prompt_format(reference_model))
         protocol = dataset.protocol
-        sampling = protocol.sampling
         context_cell, reply_cap_cell = _effective_policy_budgets(policy, evaluation, catalog)
         seed = evaluation.run.seed if evaluation.run.seed is not None else protocol.trials.seed
 
@@ -892,10 +960,7 @@ def render_policy_evaluations(policy: Policy, docs_dir: Path) -> str:
         if dataset.agent is not None:
             runs_as = f"`{dataset.protocol_name}` / `{dataset.agent.harness.kind}`"
 
-        if sampling is not None and protocol.operation in CHAT_OPERATIONS:
-            think = _thinking_summary(served_chat_template_kwargs(sampling.chat_template_kwargs, {}, {}))
-        else:
-            think = "-"
+        think = _effective_policy_thinking(policy, evaluation, catalog)
 
         judge = evaluation.run.judge
         judge_cell = f"`{judge.deployment}:{judge.default_model}`" if judge is not None else "-"
@@ -966,6 +1031,36 @@ def format_doc_issues(results: tuple[DocCheckResult, ...], root: Path) -> list[s
     return lines
 
 
+def read_docs_snapshot(docs_dir: Path) -> tuple[Policy | None, str]:
+    """Read the recorded ``(policy, ref)`` snapshot from ``docs_dir/index.md`` frontmatter."""
+    index_path = docs_dir / "index.md"
+    if not index_path.is_file():
+        return None, DEFAULT_REF
+    frontmatter, _ = parse_frontmatter(index_path.read_text(encoding="utf-8"))
+    snapshot = frontmatter.get("policy_snapshot")
+    if not isinstance(snapshot, Mapping):
+        return None, DEFAULT_REF
+    version = snapshot.get("policy")
+    if version is not None and version not in POLICIES:
+        raise ValueError(f"{index_path}: unknown policy_snapshot.policy {version!r}")
+    policy = POLICIES[version] if version is not None else None
+    raw_ref = snapshot.get("ref")
+    ref = str(raw_ref) if raw_ref else (release_tag(policy.version) if policy is not None else DEFAULT_REF)
+    return policy, ref
+
+
+def _block_ids(body: str) -> frozenset[str]:
+    return frozenset(match.group("id") for match in _BLOCK_RE.finditer(body))
+
+
+def _is_archived_policy_doc(path: Path, docs_dir: Path, policy: Policy | None) -> bool:
+    """Whether ``path`` is a frozen policy page belonging to an earlier policy than ``policy``."""
+    policies_dir = (docs_dir / POLICIES_SUBDIR).resolve()
+    if path.parent.resolve() != policies_dir or path.name == "index.md":
+        return False
+    return policy is None or path.stem != policy.version
+
+
 def render_block(
     block_id: str,
     *,
@@ -983,8 +1078,10 @@ def render_block(
         return render_runtime_retries(root, ref)
     if block_id == "runtime:harnesses":
         return render_runtime_harnesses(root, ref)
-    if block_id == "runtime:compliance":
-        return render_runtime_compliance(root, ref)
+    if block_id == "runtime:thresholds":
+        return render_runtime_thresholds(root, ref)
+    if block_id == "runtime:entrypoints":
+        return render_runtime_entrypoints(root, ref)
     if block_id == "benchmarks:index":
         return render_benchmarks_index(docs_dir, policy)
     if block_id == "models:index":
@@ -995,7 +1092,7 @@ def render_block(
         declared = tuple(str(name) for name in frontmatter.get("benchmarks") or ())
         if not declared:
             declared = (block_id.removeprefix("benchmark:"),)
-        return render_benchmark_block(declared, root, ref)
+        return render_benchmark_block(declared, frontmatter, root, ref)
     if block_id.startswith("policy:"):
         _, version, section = block_id.split(":", 2)
         target_policy = POLICIES[version]
@@ -1079,6 +1176,8 @@ def sync_doc(
     root: Path,
     ref: str = DEFAULT_REF,
     update_anchors: bool = False,
+    freeze_prose_links: bool = False,
+    record_snapshot: bool = False,
 ) -> tuple[str, DocCheckResult]:
     """Re-render generated blocks and check anchors/evidence for one Markdown file without writing to disk.
 
@@ -1086,13 +1185,34 @@ def sync_doc(
     with regenerated blocks (and refreshed anchor digests when ``update_anchors=True``).
     """
     original = path.read_text(encoding="utf-8")
-    frontmatter, body = parse_frontmatter(original)
-    frontmatter, anchor_errors = _sync_anchors(path, frontmatter, root=root, update_anchors=update_anchors)
+    raw_frontmatter, frontmatter, body = split_frontmatter(original)
+    if _is_archived_policy_doc(path, docs_dir, policy):
+        archived_ref = str(frontmatter.get("policy_ref") or release_tag(path.stem))
+        return original, DocCheckResult(path=path, evidence_errors=check_evidence(frontmatter, body, ref=archived_ref))
+
+    updated_frontmatter, anchor_errors = _sync_anchors(path, frontmatter, root=root, update_anchors=update_anchors)
+    if record_snapshot and path.resolve() == (docs_dir / "index.md").resolve():
+        snapshot = {"policy": policy.version if policy is not None else None, "ref": ref}
+        if updated_frontmatter.get("policy_snapshot") != snapshot:
+            updated_frontmatter = {**updated_frontmatter, "policy_snapshot": snapshot}
+    if (
+        record_snapshot
+        and policy is not None
+        and path.resolve() == (docs_dir / POLICIES_SUBDIR / f"{policy.version}.md").resolve()
+        and ref != DEFAULT_REF
+        and updated_frontmatter.get("policy_ref") != ref
+    ):
+        updated_frontmatter = {**updated_frontmatter, "policy_ref": ref}
+
     new_body, stale_blocks = _render_file_blocks(
-        body, path=path, frontmatter=frontmatter, policy=policy, docs_dir=docs_dir, root=root, ref=ref
+        body, path=path, frontmatter=updated_frontmatter, policy=policy, docs_dir=docs_dir, root=root, ref=ref
     )
-    new_text = render_frontmatter(frontmatter) + new_body
-    evidence_errors = check_evidence(frontmatter, new_body)
+    if freeze_prose_links and ref != DEFAULT_REF:
+        new_body = rewrite_repo_blob_ref(new_body, ref)
+
+    frontmatter_text = raw_frontmatter if updated_frontmatter == frontmatter else render_frontmatter(updated_frontmatter)
+    new_text = frontmatter_text + new_body
+    evidence_errors = check_evidence(updated_frontmatter, new_body, ref=ref)
     result = DocCheckResult(
         path=path,
         stale_blocks=stale_blocks,
@@ -1100,6 +1220,59 @@ def sync_doc(
         evidence_errors=evidence_errors,
     )
     return new_text, result
+
+
+def _policy_coverage_results(
+    docs_dir: Path,
+    policy: Policy,
+    *,
+    require_all_baselines: bool,
+    require_all_benchmarks: bool,
+    require_policy_doc: bool,
+) -> list[DocCheckResult]:
+    results: list[DocCheckResult] = []
+    if require_all_baselines:
+        model_errors: list[str] = []
+        for key in policy.baselines:
+            model_path = docs_dir / MODELS_SUBDIR / f"{key}.md"
+            if not model_path.is_file():
+                model_errors.append(f"missing baseline model doc: {key}.md")
+                continue
+            _, body = parse_frontmatter(model_path.read_text(encoding="utf-8"))
+            if f"model:{key}" not in _block_ids(body):
+                model_errors.append(f"{key}.md is missing generated block 'model:{key}'")
+        if model_errors:
+            results.append(DocCheckResult(path=docs_dir / MODELS_SUBDIR, coverage_errors=tuple(model_errors)))
+
+    if require_all_benchmarks:
+        family_map = _benchmark_family_map(docs_dir)
+        bench_errors: list[str] = []
+        for benchmark in sorted({evaluation.benchmark for evaluation in policy.evaluations}):
+            if benchmark not in family_map:
+                bench_errors.append(f"missing benchmark doc covering {benchmark!r}")
+                continue
+            doc_path = family_map[benchmark]
+            _, body = parse_frontmatter(doc_path.read_text(encoding="utf-8"))
+            if not any(block_id.startswith("benchmark:") for block_id in _block_ids(body)):
+                bench_errors.append(f"{doc_path.name} declares {benchmark!r} but has no 'benchmark:*' generated block")
+        if bench_errors:
+            results.append(DocCheckResult(path=docs_dir / BENCHMARKS_SUBDIR, coverage_errors=tuple(bench_errors)))
+
+    if require_policy_doc:
+        policy_path = docs_dir / POLICIES_SUBDIR / f"{policy.version}.md"
+        policy_errors: list[str] = []
+        if not policy_path.is_file():
+            policy_errors.append(f"missing policy release doc: {policy.version}.md")
+        else:
+            _, body = parse_frontmatter(policy_path.read_text(encoding="utf-8"))
+            blocks = _block_ids(body)
+            for section in ("summary", "baselines", "evaluations"):
+                block_id = f"policy:{policy.version}:{section}"
+                if block_id not in blocks:
+                    policy_errors.append(f"{policy.version}.md is missing generated block {block_id!r}")
+        if policy_errors:
+            results.append(DocCheckResult(path=docs_dir / POLICIES_SUBDIR, coverage_errors=tuple(policy_errors)))
+    return results
 
 
 def check_docs(
@@ -1110,34 +1283,24 @@ def check_docs(
     ref: str = DEFAULT_REF,
     require_all_baselines: bool = False,
     require_all_benchmarks: bool = False,
+    require_policy_doc: bool = False,
 ) -> tuple[DocCheckResult, ...]:
-    """Check every Markdown file under ``docs_dir`` for stale blocks, anchor drift, and policy coverage."""
+    """Check every Markdown file under ``docs_dir`` for stale blocks, anchor drift, evidence, and policy coverage."""
     results: list[DocCheckResult] = []
     for path in sorted(docs_dir.rglob("*.md")):
         _, result = sync_doc(path, policy=policy, docs_dir=docs_dir, root=root, ref=ref, update_anchors=False)
         results.append(result)
 
-    if policy is not None and require_all_baselines:
-        missing_models = [key for key in policy.baselines if not (docs_dir / MODELS_SUBDIR / f"{key}.md").is_file()]
-        if missing_models:
-            results.append(
-                DocCheckResult(
-                    path=docs_dir / MODELS_SUBDIR,
-                    coverage_errors=tuple(f"missing baseline model doc: {key}.md" for key in missing_models),
-                )
+    if policy is not None:
+        results.extend(
+            _policy_coverage_results(
+                docs_dir,
+                policy,
+                require_all_baselines=require_all_baselines,
+                require_all_benchmarks=require_all_benchmarks,
+                require_policy_doc=require_policy_doc,
             )
-    if policy is not None and require_all_benchmarks:
-        family_map = _benchmark_family_map(docs_dir)
-        missing_benchmarks = sorted({evaluation.benchmark for evaluation in policy.evaluations} - set(family_map))
-        if missing_benchmarks:
-            results.append(
-                DocCheckResult(
-                    path=docs_dir / BENCHMARKS_SUBDIR,
-                    coverage_errors=tuple(
-                        f"missing benchmark doc covering {benchmark!r}" for benchmark in missing_benchmarks
-                    ),
-                )
-            )
+        )
     return tuple(results)
 
 
@@ -1150,7 +1313,8 @@ def write_docs(
     update_anchors: bool = False,
 ) -> tuple[Path, ...]:
     """Update generated blocks (and optionally code-anchor digests) in place under ``docs_dir``."""
-    changed: list[Path] = []
+    planned: list[tuple[Path, str, str]] = []
+    errors: list[str] = []
     for path in sorted(docs_dir.rglob("*.md")):
         original = path.read_text(encoding="utf-8")
         new_text, result = sync_doc(
@@ -1160,9 +1324,17 @@ def write_docs(
             root=root,
             ref=ref,
             update_anchors=update_anchors,
+            freeze_prose_links=ref != DEFAULT_REF,
+            record_snapshot=True,
         )
         if result.anchor_errors:
-            raise ValueError(f"{path}: " + "; ".join(result.anchor_errors))
+            errors.append(f"{path}: " + "; ".join(result.anchor_errors))
+        planned.append((path, original, new_text))
+    if errors:
+        raise ValueError("\n".join(errors))
+
+    changed: list[Path] = []
+    for path, original, new_text in planned:
         if new_text != original:
             path.write_text(new_text, encoding="utf-8")
             changed.append(path)

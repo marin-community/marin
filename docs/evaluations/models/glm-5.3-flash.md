@@ -51,4 +51,4 @@ GLM-5.3-Flash serves text-only on 4x GB200 at TP4 and `max_model_len: 262144` us
 
 - **Cannot disable reasoning:** Thinking-off rows run at `reasoning_effort=low` ([`GLM-5.3-Flash.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/zai-org/GLM-5.3-Flash.yaml)) and must be labeled accordingly, not as non-thinking ([Policy Governance](../governance.md)).
 - **Served below native context:** Served at 262,144 tokens rather than its 1M native context window ([`GLM-5.3-Flash.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/zai-org/GLM-5.3-Flash.yaml)).
-- **Self-judged benchmarks:** Where a policy uses `zai-org/GLM-5.3-Flash` as an external judge (for example IMO-ProofBench and PHYSICS-Verified), GLM-5.3-Flash grades its own responses ([Policy Governance](../governance.md)).
+- **Self-judged benchmarks:** Where a policy uses `zai-org/GLM-5.3-Flash` as an external judge (as documented for PHYSICS-Verified in [`physics_verified.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/physics_verified.py)), GLM-5.3-Flash grades its own responses.

@@ -310,11 +310,6 @@ def scan_model_config_entries(root: Path) -> dict[str, tuple[Path, ModelConfig]]
     return entries
 
 
-def scan_model_configs(root: Path) -> dict[str, ModelConfig]:
-    """Load every ``*.yaml`` under ``root`` into a ``{name: ModelConfig}`` registry."""
-    return {name: config for name, (_, config) in scan_model_config_entries(root).items()}
-
-
 def prompt_format(model: ModelConfig) -> PromptFormat:
     """Return the prompt format a model's evaluations use."""
     return PromptFormat.CHAT if model.apply_chat_template else PromptFormat.COMPLETION
