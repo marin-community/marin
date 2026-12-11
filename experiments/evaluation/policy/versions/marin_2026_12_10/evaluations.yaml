@@ -1,7 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 # Full evaluations for the marin-2026-12-10 policy: the same 23 benchmarks (17 chat, 6 agent) as
-# configs/mini_2026_11_30/, run on their complete item sets and full benchmark trial counts.
+# configs/mini_2026_11_30/, run on complete item sets with full trial counts, 131k chat caps,
+# full-context agent protocols, and OpenRouter Muse/GLM judges.
 
 # Muse Spark Open through OpenRouter, pinned to Fireworks at low reasoning effort.
 muse_judge: &muse_judge
@@ -86,6 +87,7 @@ evaluations:
       max_tokens: *reply_cap
   frontierscience-olympiad:
     benchmark: frontierscience-olympiad
+    # Overrides the benchmark's default high judge effort to low via muse_judge.extra_body.
     run:
       max_tokens: *reply_cap
       judge: *muse_judge
@@ -93,6 +95,7 @@ evaluations:
       judge_api_key: *openrouter_key
   frontierscience-research:
     benchmark: frontierscience-research
+    # Overrides the benchmark's default high judge effort to low via muse_judge.extra_body.
     run:
       max_tokens: *reply_cap
       judge: *muse_judge
