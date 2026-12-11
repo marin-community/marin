@@ -242,9 +242,10 @@ EVALUATION_TIMER_KEY = "eval"
 
 def _rollout_data_matches(current: DictConfig, saved: DictConfig) -> bool:
     """Check the immutable inputs and settings that define a resumable rollout cursor."""
+
     def sources(config: DictConfig) -> list:
-        artifacts = config.get("runtime", {}).get("input_artifacts", {})
-        paths = config.data.get("train_data") or ()
+        artifacts = OmegaConf.select(config, "runtime.input_artifacts") or {}
+        paths = OmegaConf.select(config, "data.train_data") or ()
         return [artifacts.get(path) if isinstance(path, str) else None for path in paths]
 
     pinned = sources(current)
