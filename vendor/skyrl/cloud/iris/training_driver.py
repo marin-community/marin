@@ -16,20 +16,25 @@ import signal
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List
 
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig, OmegaConf, open_dict
 
 from cloud.iris.artifacts import fs_and_path
 from cloud.iris.rl_data import (
+    ResolvedRLData,
     check_rl_environment,
     compute_num_inference_engines,
     resolve_rl_train_data_with_sources,
 )
+from marinskyrl.environment_contract import skyrl_source_paths
 from marinskyrl.process_diagnostics import ProcessOutcomeKind, write_process_outcome
 from marinskyrl.resource_locator import is_cloud_uri, model_source_for_path
+from marinskyrl.task_sources import DataSourceKind, data_source
+from rigging.filesystem.storage_path import prefix_join
 from cloud.iris.launch_config import RunMode, load_launch_config
 from cloud.iris.rl_config_translation import TaskLocalSkyRLValues, apply_task_local_values
 
@@ -67,6 +72,7 @@ class LocalRLRunner:
         self._train_data_sources = list(config.train_data)
         self._val_data_sources = list(config.val_data)
         self._evaluation_data = {}
+        self._input_artifacts: dict[str, tuple[str, str | None]] = {}
         self._processes: List[subprocess.Popen] = []
         self.rl_env_path: Path | None = None
 
@@ -83,12 +89,10 @@ class LocalRLRunner:
         skyrl_home = os.environ.get("SKYRL_HOME")
         if skyrl_home and Path(skyrl_home).exists():
             print(f"SkyRL home: {skyrl_home}")
-            skyrl_train = os.path.join(skyrl_home, "skyrl-train")
-            if skyrl_train not in sys.path:
-                sys.path.insert(0, skyrl_train)
-            pythonpath = os.environ.get("PYTHONPATH", "")
-            if skyrl_train not in pythonpath:
-                os.environ["PYTHONPATH"] = f"{skyrl_train}:{pythonpath}"
+            source_paths = skyrl_source_paths(skyrl_home)
+            sys.path[:0] = [path for path in source_paths if path not in sys.path]
+            inherited = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+            os.environ["PYTHONPATH"] = os.pathsep.join(dict.fromkeys((*source_paths, *filter(None, inherited))))
         else:
             print("\nWARNING: SKYRL_HOME not found! Set SKYRL_HOME to the MarinSkyRL clone.")
 
@@ -152,6 +156,7 @@ class LocalRLRunner:
                 continue
             print(f"\nResolving {role} data (kind={data_kind}): {values}")
             resolved = resolve_rl_train_data_with_sources(values, kind=data_kind)
+            self._record_input_artifacts(resolved)
             paths = list(resolved.paths)
             sources = list(resolved.sources)
             setattr(self.config, attribute, paths)
@@ -161,6 +166,20 @@ class LocalRLRunner:
         for name, values in (evaluation_data or {}).items():
             resolved = resolve_rl_train_data_with_sources(list(values), kind=data_kind)
             self._evaluation_data[name] = tuple(resolved.paths)
+            self._record_input_artifacts(resolved)
+
+    def _record_input_artifacts(self, resolved: ResolvedRLData) -> None:
+        for path, source in zip(resolved.paths, resolved.sources, strict=True):
+            match (path, source):
+                case (str(local_path), str(uri)) if local_path != uri:
+                    self._input_artifacts[local_path] = (uri, None)
+                case (str(local_path), Mapping() as fields):
+                    directory = data_source(fields)
+                    if directory.kind is DataSourceKind.DIRECTORY:
+                        self._input_artifacts[local_path] = (
+                            prefix_join(directory.uri, directory.relative_path),
+                            directory.identity,
+                        )
 
     def run(self) -> int:
         """Execute the RL training job. Returns an exit code (0 for success)."""
@@ -174,21 +193,17 @@ class LocalRLRunner:
             self._write_resolved_config(launch_config)
             return self._run_skyrl(launch_config)
         self._resolve_data_inputs(str(launch_config.inputs.data_kind), launch_config.inputs.get("evaluation_data"))
-        terminal_bench_data = skyrl_config.get("data", {}).get("terminal_bench_data", ())
-        if terminal_bench_data:
-            terminal_bench_data = tuple(
-                resolve_rl_train_data_with_sources(list(terminal_bench_data), kind="tasks").paths
-            )
         self._setup_environment()
         skyrl_config = apply_task_local_values(
             skyrl_config,
             TaskLocalSkyRLValues(
                 train_data=tuple(self.config.train_data),
                 validation_data=tuple(self.config.val_data),
-                terminal_bench_data=terminal_bench_data,
                 evaluation_data=tuple(self._evaluation_data.items()),
             ),
         )
+        with open_dict(skyrl_config):
+            skyrl_config.runtime = {**skyrl_config.get("runtime", {}), "input_artifacts": self._input_artifacts}
         launch_config.skyrl = skyrl_config
         self._write_resolved_config(launch_config)
         return self._run_skyrl(launch_config)
@@ -209,7 +224,7 @@ class LocalRLRunner:
         )
         os.environ["POLICY_NUM_NODES"] = str(self.config.num_nodes)
 
-        os.environ["VLLM_USE_V1"] = "1"
+        os.environ.setdefault("VLLM_USE_V1", "1")
 
         wandb_dir = os.path.join(self.config.experiments_dir, "wandb")
         os.makedirs(wandb_dir, exist_ok=True)
@@ -241,15 +256,6 @@ class LocalRLRunner:
         )
 
         python_exe = str(self.rl_env_path / "bin" / "python") if self.rl_env_path else sys.executable
-        config_path = Path(tempfile.gettempdir()) / "marinskyrl" / "skyrl-launch.yaml"
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-        OmegaConf.save(launch_config, config_path, resolve=True)
-        cmd = [python_exe, "-m", "cloud.iris.skyrl_entrypoint", "--config", str(config_path)]
-
-        print("\nRunning SkyRL:")
-        print(f"  Entrypoint: {launch_config.runtime.entrypoint}")
-        print(f"  Config: {config_path}")
-
         skyrl_home = os.environ.get("SKYRL_HOME")
         cwd = None
         if skyrl_home:
@@ -258,12 +264,14 @@ class LocalRLRunner:
                 cwd = candidate
                 print(f"  Working dir: {cwd}")
 
-        print(f"\nCommand: {' '.join(cmd[:3])} [... {len(cmd) - 3} more args]")
-        sys.stdout.flush()
-
-        proc = subprocess.Popen(cmd, cwd=cwd)
-        self._processes.append(proc)
-        returncode = proc.wait()
+        with tempfile.TemporaryDirectory(prefix="skyrl-launch-") as directory:
+            config_path = Path(directory) / "launch.yaml"
+            OmegaConf.save(launch_config, config_path, resolve=True)
+            cmd = [python_exe, "-m", "cloud.iris.skyrl_entrypoint", "--config", str(config_path)]
+            print(f"Running SkyRL {launch_config.runtime.entrypoint} with {config_path}", flush=True)
+            proc = subprocess.Popen(cmd, cwd=cwd)
+            self._processes.append(proc)
+            returncode = proc.wait()
         outcome, receipt = write_process_outcome(
             "skyrl-entrypoint",
             returncode,

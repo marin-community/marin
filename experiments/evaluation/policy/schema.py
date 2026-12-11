@@ -1,103 +1,111 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Typed declarations of Marin's eval policy: which candidates run which evaluations, with which exceptions.
+"""Eval policy declarations and catalog validation."""
 
-Candidates wrap model catalog entries and evaluations hold launcher evaluation definitions.
-"""
-
+import re
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 
+from evalrecords.policy_release import RELEASE_TAG_PREFIX
 from evalrecords.records import EvaluationSelection
 from marin.evaluation.model_config import ModelConfig
 
-from experiments.evaluation.evals import EvaluationDefinition
+from experiments.evaluation.catalog import evaluation_benchmarks
+from experiments.evaluation.curated import requires_judge
+from experiments.evaluation.models import models
+
+HF_COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
-@dataclass(frozen=True, kw_only=True)
-class PolicyCandidate:
-    """A model catalog entry under evaluation.
+@dataclass(frozen=True)
+class ComplianceThresholds:
+    """Warning thresholds for compliant runs of a policy."""
 
-    ``max_context`` is the largest context window the model supports; no evaluation runs it with more.
-    """
-
-    model: ModelConfig
-    max_context: int
-
-    @property
-    def name(self) -> str:
-        return self.model.name
-
-
-@dataclass(frozen=True, kw_only=True)
-class PolicyEvaluation:
-    """One evaluation definition and the settings the policy runs it with.
-
-    The policy owns ``max_output`` and ``seed``, so a selection may not set them in its run overrides.
-    """
-
-    definition: EvaluationDefinition
-    context: int
-    max_output: int | None
-    """None leaves output limited only by the context."""
-    seed: int
+    max_length_stop_fraction: float = 0.10
+    min_scored_fraction: float = 0.95
 
     def __post_init__(self) -> None:
-        if isinstance(self.definition, EvaluationSelection) and (
-            self.definition.run.max_tokens is not None or self.definition.run.seed is not None
-        ):
-            raise ValueError(f"{self.name}: set max_output and seed on the policy evaluation, not the selection")
-
-    @property
-    def name(self) -> str:
-        return self.definition.name
+        if not 0.0 <= self.max_length_stop_fraction <= 1.0:
+            raise ValueError(f"max_length_stop_fraction must be in [0, 1], got {self.max_length_stop_fraction}")
+        if not 0.0 <= self.min_scored_fraction <= 1.0:
+            raise ValueError(f"min_scored_fraction must be in [0, 1], got {self.min_scored_fraction}")
 
 
-@dataclass(frozen=True, kw_only=True)
-class PolicyExclusion:
-    candidate: PolicyCandidate
-    evaluation: PolicyEvaluation
-    reason: str
-
-
-@dataclass(frozen=True, kw_only=True)
-class PolicyOverride:
-    """Settings for one candidate on one evaluation; unset ones keep the evaluation's value."""
-
-    candidate: PolicyCandidate
-    evaluation: PolicyEvaluation
-    reason: str
-    context: int | None = None
-    max_output: int | None = None
-
-    def __post_init__(self) -> None:
-        if self.context is not None and self.context > self.candidate.max_context:
-            raise ValueError(
-                f"override for {self.candidate.name} on {self.evaluation.name} "
-                "sets a context larger than the candidate's window"
-            )
-
-
-@dataclass(frozen=True, kw_only=True)
-class EvalPolicy:
-    """One version of the eval policy. Every evaluation runs for every candidate unless excluded."""
+@dataclass(frozen=True)
+class Policy:
+    """One eval policy version: baselines, evaluations, exclusions, and compliance thresholds."""
 
     version: str
-    candidates: tuple[PolicyCandidate, ...]
-    in_distribution: tuple[PolicyEvaluation, ...]
-    exclusions: tuple[PolicyExclusion, ...] = ()
-    overrides: tuple[PolicyOverride, ...] = ()
+    baselines: tuple[str, ...]
+    evaluations: tuple[EvaluationSelection, ...]
+    exclusions: Mapping[tuple[str, str], str] = field(default_factory=lambda: MappingProxyType({}))
+    thresholds: ComplianceThresholds = ComplianceThresholds()
+    base: str | None = None
+    evaluations_per_server: int = 4
+    smoke_limit: int = 20
 
     def __post_init__(self) -> None:
-        exceptions = (*self.exclusions, *self.overrides)
-        _require_unique("candidate", [candidate.name for candidate in self.candidates])
-        _require_unique("evaluation", [evaluation.name for evaluation in self.in_distribution])
-        _require_unique("exception for", [f"{item.candidate.name} on {item.evaluation.name}" for item in exceptions])
-        # Full-value comparison rejects exceptions built from stale definitions.
-        for item in exceptions:
-            if item.candidate not in self.candidates or item.evaluation not in self.in_distribution:
-                raise ValueError(f"exception for {item.candidate.name} on {item.evaluation.name} is not in this policy")
+        if self.version.startswith(RELEASE_TAG_PREFIX):
+            raise ValueError(f"{self.version}: {RELEASE_TAG_PREFIX!r} is reserved for policy release tags")
+        if self.base == self.version:
+            raise ValueError(f"{self.version} cannot patch itself")
+        if self.evaluations_per_server < 1:
+            raise ValueError(f"evaluations_per_server must be at least 1, got {self.evaluations_per_server}")
+        if self.smoke_limit < 1:
+            raise ValueError(f"smoke_limit must be at least 1, got {self.smoke_limit}")
+        _require_unique("baseline", list(self.baselines))
+        _require_unique("evaluation", [evaluation.name for evaluation in self.evaluations])
+        evaluation_names = {evaluation.name for evaluation in self.evaluations}
+        for model_name, evaluation_name in self.exclusions:
+            if model_name not in self.baselines or evaluation_name not in evaluation_names:
+                raise ValueError(
+                    f"exclusion ({model_name!r}, {evaluation_name!r}) is not a baseline and evaluation of {self.version}"
+                )
+        for evaluation in self.evaluations:
+            if evaluation.run.limit is not None:
+                raise ValueError(f"{evaluation.name}: policy evaluations run every item; use --limit for smoke runs")
+
+    def baseline(self, name: str) -> ModelConfig:
+        """Return the catalog entry for a declared baseline of this policy."""
+        if name not in self.baselines:
+            raise ValueError(f"{name} is not a baseline of {self.version}; known: {list(self.baselines)}")
+        entries = models()
+        if name not in entries:
+            raise ValueError(f"{name} is not in the model catalog")
+        return entries[name]
+
+
+def validate_policy(policy: Policy) -> None:
+    """Validate that a policy's baselines and evaluations match the model and benchmark catalogs."""
+    model_catalog = models()
+    for name in policy.baselines:
+        if name not in model_catalog:
+            raise ValueError(f"{name} is not in the model catalog")
+        _require_pinned(model_catalog[name])
+    benchmark_catalog = evaluation_benchmarks()
+    for evaluation in policy.evaluations:
+        if evaluation.benchmark not in benchmark_catalog:
+            raise ValueError(f"{evaluation.name}: no benchmark {evaluation.benchmark!r} in the benchmark catalog")
+        benchmark_catalog[evaluation.benchmark].resolve(
+            evaluation.protocol, evaluation.num_fewshot, evaluation.prompt_format
+        )
+        if (evaluation.run.judge is not None) != requires_judge(evaluation):
+            needs = "needs a judge" if evaluation.run.judge is None else "takes no judge"
+            raise ValueError(f"{evaluation.name}: the benchmark {needs}")
+
+
+def _require_pinned(model: ModelConfig) -> None:
+    if "://" in model.location:
+        return
+    if model.revision is None or HF_COMMIT.fullmatch(model.revision) is None:
+        raise ValueError(f"{model.name}: pin {model.location} to a Hugging Face commit SHA")
+    tokenizer = model.tokenizer or model.location
+    tokenizer_revision = model.effective_tokenizer_revision
+    if "://" not in tokenizer and (tokenizer_revision is None or HF_COMMIT.fullmatch(tokenizer_revision) is None):
+        raise ValueError(f"{model.name}: pin tokenizer {tokenizer} to a Hugging Face commit SHA")
 
 
 def _require_unique(kind: str, names: list[str]) -> None:

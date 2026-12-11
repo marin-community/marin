@@ -100,7 +100,7 @@ def test_reasoning_gym_prime_factorization_prose_scores_zero(machines):
 def test_golden_control_scores_the_reference_one(path, machines):
     controls = RECIPES[pipeline_name("rlvr2", path)].controls
     assert controls is not None
-    report = run_controls(task(path), controls=controls, machines=machines)
+    report = run_controls(task(path), controls=controls, machines=machines.context())
     statuses = {check.check: check.status for check in report.checks}
     assert statuses == {"golden": CheckStatus.PASS}, report
 

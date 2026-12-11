@@ -82,6 +82,7 @@ class PriorityBand(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     PRIORITY_BAND_SYSTEM: _ClassVar[PriorityBand]
     PRIORITY_BAND_INTERACTIVE: _ClassVar[PriorityBand]
     PRIORITY_BAND_BATCH: _ClassVar[PriorityBand]
+    PRIORITY_BAND_SCAVENGER: _ClassVar[PriorityBand]
 
 class ContainerProfile(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -92,6 +93,7 @@ class ContainerProfile(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     CONTAINER_PROFILE_PRIVILEGED: _ClassVar[ContainerProfile]
     CONTAINER_PROFILE_GVISOR: _ClassVar[ContainerProfile]
     CONTAINER_PROFILE_SANDBOX: _ClassVar[ContainerProfile]
+    CONTAINER_PROFILE_USERNS: _ClassVar[ContainerProfile]
 
 class EgressPolicy(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -150,6 +152,7 @@ PRIORITY_BAND_PRODUCTION: PriorityBand
 PRIORITY_BAND_SYSTEM: PriorityBand
 PRIORITY_BAND_INTERACTIVE: PriorityBand
 PRIORITY_BAND_BATCH: PriorityBand
+PRIORITY_BAND_SCAVENGER: PriorityBand
 CONTAINER_PROFILE_UNSPECIFIED: ContainerProfile
 CONTAINER_PROFILE_RESTRICTED: ContainerProfile
 CONTAINER_PROFILE_DEFAULT: ContainerProfile
@@ -157,6 +160,7 @@ CONTAINER_PROFILE_DOCKER_ACCESS: ContainerProfile
 CONTAINER_PROFILE_PRIVILEGED: ContainerProfile
 CONTAINER_PROFILE_GVISOR: ContainerProfile
 CONTAINER_PROFILE_SANDBOX: ContainerProfile
+CONTAINER_PROFILE_USERNS: ContainerProfile
 EGRESS_POLICY_UNSPECIFIED: EgressPolicy
 EGRESS_POLICY_CLUSTER: EgressPolicy
 EGRESS_POLICY_INTERNET: EgressPolicy
@@ -763,6 +767,14 @@ class WorkerMetadata(_message.Message):
     attributes: _containers.MessageMap[str, AttributeValue]
     provenance: Provenance
     def __init__(self, hostname: _Optional[str] = ..., ip_address: _Optional[str] = ..., cpu_count: _Optional[int] = ..., memory_bytes: _Optional[int] = ..., disk_bytes: _Optional[int] = ..., device: _Optional[_Union[DeviceConfig, _Mapping]] = ..., tpu_name: _Optional[str] = ..., tpu_worker_hostnames: _Optional[str] = ..., tpu_worker_id: _Optional[str] = ..., tpu_chips_per_host_bounds: _Optional[str] = ..., gpu_count: _Optional[int] = ..., gpu_name: _Optional[str] = ..., gpu_memory_mb: _Optional[int] = ..., gce_instance_name: _Optional[str] = ..., gce_zone: _Optional[str] = ..., attributes: _Optional[_Mapping[str, AttributeValue]] = ..., provenance: _Optional[_Union[Provenance, _Mapping]] = ...) -> None: ...
+
+class JobTags(_message.Message):
+    __slots__ = ("category", "gh_issue")
+    CATEGORY_FIELD_NUMBER: _ClassVar[int]
+    GH_ISSUE_FIELD_NUMBER: _ClassVar[int]
+    category: str
+    gh_issue: str
+    def __init__(self, category: _Optional[str] = ..., gh_issue: _Optional[str] = ...) -> None: ...
 
 class EgressRule(_message.Message):
     __slots__ = ("domain", "cidr", "ports")

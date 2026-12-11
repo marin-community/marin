@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 
 from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, TaskRow, source_order, text_prompt
 from taskcompendium.evaluation.spec import (
+    AgentEpisode,
     ChatGeneration,
     CohortOrder,
     CohortPolicy,
@@ -144,6 +145,9 @@ def _context_decision(
     if protocol.sampling is None:
         return SelectionDecision(record, case)
     cap = min(max_tokens, protocol.sampling.max_tokens or max_tokens)
+    if isinstance(case.item.operation, AgentEpisode):
+        # The harness renders the prompts, so the episode has no prompt to admit before it starts.
+        return SelectionDecision(record.model_copy(update={"max_tokens": cap}), case)
     case = replace(case, task=prompt_variant(case, context_window, cap, tokenizer))
     if tokenizer is None:
         if protocol.context_policy is not None:
@@ -258,7 +262,7 @@ def _candidate_rows(rows: Sequence[TaskRow], policy: CohortPolicy, context_windo
 
 
 def select_cases(
-    root: str,
+    corpus: EvaluationCorpus,
     protocol: EvaluationProtocol,
     *,
     dataset_id: str,
@@ -267,9 +271,13 @@ def select_cases(
     limit: int | None,
     tokenizer: EvaluationTokenizer | None,
     chat_template_kwargs: Mapping[str, bool | str] | None = None,
+    source_rows: frozenset[str] = frozenset(),
 ) -> Iterator[SelectionDecision]:
-    """Yield a full source-order ledger with task-group ordering and the declared limit stage."""
-    corpus = EvaluationCorpus(root)
+    """Yield a full source-order ledger with task-group ordering and the declared limit stage.
+
+    Nonempty ``source_rows`` restricts the candidates to those of its rows this corpus holds; every other row is
+    excluded. Rows of other corpora are ignored, so one list can span a benchmark's partitions.
+    """
     if protocol.fingerprint != corpus.protocol.fingerprint:
         raise ValueError("Selection protocol differs from its published corpus")
     rendering = protocol
@@ -284,6 +292,9 @@ def select_cases(
     rows = corpus.rows()
     policy = protocol.cohort
     ordered = _candidate_rows(rows, policy, context_window)
+    held = frozenset(row.source_row for row in corpus.select(source_rows)) if source_rows else None
+    if held is not None:
+        ordered = [row for row in ordered if row.source_row in held]
     ranks = {row.source_row: rank for rank, row in enumerate(ordered)}
     candidates = ordered[:limit] if policy.limit_stage is LimitStage.CANDIDATES and limit is not None else ordered
     decisions: dict[str, Selection] = {}
@@ -297,6 +308,12 @@ def select_cases(
             if policy.order is CohortOrder.SOURCE and policy.limit_stage is LimitStage.ELIGIBLE:
                 rank = len(eligible)
             decision = _context_decision(case, rendering, dataset_id, context_window, max_tokens, tokenizer, rank)
+            if (
+                protocol.context_policy is not None
+                and protocol.context_policy.overflow == "error"
+                and decision.record.status is SelectionStatus.EXCLUDED
+            ):
+                raise ValueError(f"{protocol.benchmark}: {case.item.source_row} cannot fit: {decision.record.reason}")
             decisions[case.item.source_row] = decision.record
             if decision.case is not None:
                 eligible.append(case.item.source_row)
@@ -344,7 +361,11 @@ def select_cases(
                     status=(
                         SelectionStatus.EXCLUDED if rank is None or record is not None else SelectionStatus.UNINSPECTED
                     ),
-                    reason="group_filter" if rank is None else "source_limit",
+                    reason=(
+                        "source_rows"
+                        if held is not None and row.source_row not in held
+                        else "group_filter" if rank is None else "source_limit"
+                    ),
                     rank=rank if policy.order is not CohortOrder.SOURCE else None,
                     context_window=context_window,
                     max_tokens=record.max_tokens if record is not None else None,

@@ -3,14 +3,31 @@
 
 """Machine contract shared by local and remote task runtimes."""
 
+import errno
+import os
+import uuid
+from abc import abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from enum import StrEnum
+from enum import Flag, StrEnum, auto
 from pathlib import Path, PurePosixPath
-from typing import ClassVar, Protocol, runtime_checkable
+from tempfile import TemporaryDirectory
+from types import MappingProxyType
+from typing import ClassVar, Protocol
 
-from shellbox.image import DockerfileSource, PreparedImage, RegistryImage
+from rigging.task_errors import ErrorIdentity
+
+from shellbox.image import (
+    DockerBuildContext,
+    DockerfileSource,
+    PreparedImage,
+    RegistryImage,
+    TaskResource,
+    write_resource,
+)
 
 DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES = 1_048_576
+DEFAULT_MACHINE_WORKDIR = "/workspace"
 
 
 class NetworkPolicy(StrEnum):
@@ -21,6 +38,7 @@ class NetworkPolicy(StrEnum):
 class Backend(StrEnum):
     DOCKER = "docker"
     GVISOR = "gvisor"
+    IRIS = "iris"
     QEMU = "qemu"
     SHELLSIM = "shellsim"
     DAYTONA = "daytona"
@@ -34,21 +52,54 @@ class CommandSemantics(StrEnum):
     SHELL_SIMULATOR = "shell_simulator"
 
 
-SHELL_SIMULATOR_CAPABILITIES = frozenset({"shell", "filesystem", "python"})
-LINUX_PROCESS_CAPABILITIES = SHELL_SIMULATOR_CAPABILITIES | {"process", "network", "git_repository"}
+class MachineCapability(Flag):
+    """Features a backend can provide for a machine request."""
+
+    NONE = 0
+    SHELL = auto()
+    FILESYSTEM = auto()
+    PYTHON = auto()
+    LINUX_PROCESS = auto()
+    SHELL_SIMULATOR = auto()
+    PROCESS = auto()
+    NETWORK = auto()
+    GIT_REPOSITORY = auto()
+    CUSTOM_USER = auto()
+    RETAINED_COMMAND_CANCELLATION = auto()
+    PERSISTENT_PROCESS = auto()
+    FILE_MTIME = auto()
+    ISOLATED_LOOPBACK = auto()
+
+    @classmethod
+    def from_names(cls, names: tuple[str, ...]) -> "MachineCapability":
+        """Convert serialized task capabilities to a mask."""
+        required = cls.NONE
+        for name in names:
+            try:
+                required |= _TASK_CAPABILITIES[name]
+            except KeyError as error:
+                raise UnsupportedMachineSpec(f"Unsupported capabilities: {name}") from error
+        return required
 
 
-class ExecutionRequirements(Protocol):
-    """The task contract factories inspect without importing a task schema."""
+_COMMON_CAPABILITIES = MachineCapability.SHELL | MachineCapability.FILESYSTEM | MachineCapability.PYTHON
+SHELL_SIMULATOR_CAPABILITIES = _COMMON_CAPABILITIES | MachineCapability.SHELL_SIMULATOR
+LINUX_PROCESS_CAPABILITIES = (
+    _COMMON_CAPABILITIES
+    | MachineCapability.LINUX_PROCESS
+    | MachineCapability.PROCESS
+    | MachineCapability.PERSISTENT_PROCESS
+    | MachineCapability.NETWORK
+    | MachineCapability.GIT_REPOSITORY
+    | MachineCapability.FILE_MTIME
+)
 
-    @property
-    def command_semantics(self) -> CommandSemantics | None: ...
-
-    @property
-    def capabilities(self) -> tuple[str, ...]: ...
-
-    @property
-    def docker_image(self) -> str | None: ...
+_TASK_CAPABILITIES = MappingProxyType(
+    {
+        bit.name.lower(): bit
+        for bit in LINUX_PROCESS_CAPABILITIES | SHELL_SIMULATOR_CAPABILITIES | MachineCapability.ISOLATED_LOOPBACK
+    }
+)
 
 
 class ExitReason(StrEnum):
@@ -89,13 +140,6 @@ class ShellSession(Protocol):
     async def interrupt(self) -> None: ...
 
     async def close(self) -> None: ...
-
-
-@runtime_checkable
-class BashSessionProvider(Protocol):
-    """An environment that can open an agent-owned persistent Bash session."""
-
-    async def open_bash_session(self) -> ShellSession: ...
 
 
 @dataclass(frozen=True)
@@ -143,14 +187,22 @@ class HostImage:
 
 @dataclass(frozen=True)
 class MachineSpec:
-    """Machine inputs, with a provider startup timeout for Daytona.
+    """Inputs and execution requirements for a Shellbox lease.
 
-    Other factories do not apply startup_timeout. Callers enforce their own
-    deadline for the complete create operation.
+    The startup timeout covers allocation across the configured backends.
     """
 
-    source: QemuBundle | DockerImage | PreparedImage | RegistryImage | DockerfileSource | PackageSpec | HostImage
-    workdir: str = "/workspace"
+    source: (
+        QemuBundle
+        | DockerImage
+        | PreparedImage
+        | RegistryImage
+        | DockerfileSource
+        | DockerBuildContext
+        | PackageSpec
+        | HostImage
+    )
+    workdir: str = DEFAULT_MACHINE_WORKDIR
     env: dict[str, str] = field(default_factory=dict)
     network: NetworkPolicy = NetworkPolicy.DENY
     memory_mb: int | None = None
@@ -158,6 +210,10 @@ class MachineSpec:
     storage_mb: int | None = None
     gpus: int = 0
     startup_timeout: float | None = None
+    required_command_user: str | None = None
+    capabilities: MachineCapability = MachineCapability.NONE
+    required_image: str | None = None
+    required_backend: Backend | None = None
 
     def __post_init__(self) -> None:
         if self.cpus is not None and self.cpus <= 0:
@@ -168,6 +224,8 @@ class MachineSpec:
 
 @dataclass(frozen=True)
 class Command:
+    """A command and its execution limits."""
+
     argv: tuple[str, ...]
     cwd: str | None = None
     env: dict[str, str] = field(default_factory=dict)
@@ -191,32 +249,123 @@ class UnsupportedMachineSpec(ValueError):
     """The selected backend cannot create the requested machine."""
 
 
-def check_execution_requirements(
-    requirements: ExecutionRequirements,
+def matches_execution_requirements(
     spec: MachineSpec,
     *,
-    semantics: CommandSemantics,
-    capabilities: frozenset[str],
+    capabilities: MachineCapability,
     image_reference: str | None = None,
-) -> None:
-    """Check declared execution support and image origin, without acquiring resources.
+    backend: Backend | None = None,
+) -> bool:
+    """Match the required capabilities, image, and declared backend.
 
-    Backends check their source and allocation features separately. This does not
-    promise installed executables, available capacity or successful acquisition.
+    A network capability needs allowed egress. A spec that declares one backend
+    matches only that backend's factory.
     """
-    if requirements.command_semantics != semantics:
-        raise UnsupportedMachineSpec(f"The selected factory requires {semantics} semantics")
-    unsupported = set(requirements.capabilities) - capabilities
-    if unsupported:
-        raise UnsupportedMachineSpec(f"Unsupported capabilities: {', '.join(sorted(unsupported))}")
-    if "network" in requirements.capabilities and spec.network == NetworkPolicy.DENY:
-        raise UnsupportedMachineSpec("Network capability requires an allow network policy")
-    if requirements.docker_image is not None and requirements.docker_image != image_reference:
-        raise UnsupportedMachineSpec("Machine must use the task's required image")
+    required = spec.capabilities
+    if spec.required_command_user is not None:
+        required |= MachineCapability.CUSTOM_USER
+    return (
+        required in capabilities
+        and (spec.required_backend is None or spec.required_backend == backend)
+        and (MachineCapability.NETWORK not in required or spec.network == NetworkPolicy.ALLOW)
+        and (spec.required_image is None or spec.required_image == image_reference)
+    )
+
+
+class MachineOperationFailed(RuntimeError):
+    """A backend could not complete a machine operation."""
+
+    def __init__(self, message: str, *, failure: ErrorIdentity | None = None):
+        super().__init__(message)
+        self.failure = failure
+
+
+class MachineStartupRefused(MachineOperationFailed):
+    """Startup failed and Shellbox can try the next matching backend."""
 
 
 class MachineTerminated(RuntimeError):
     """The machine ended before ``close``: killed, expired, preempted, or lost with its host."""
+
+
+class MachineResourceExhausted(MachineTerminated):
+    """The machine exhausted its resource budget; recreating it cannot repair the task."""
+
+
+class MachineOutputLimitExceeded(MachineResourceExhausted):
+    """The machine exhausted its cumulative output budget."""
+
+
+class MachineUnavailable(ConnectionError):
+    """The machine's controller stayed unreachable through its bounded retry budget."""
+
+
+class CommandOutcomeUnknown(MachineUnavailable):
+    """The controller accepted the command, or may have, but its result was lost; rerunning it may repeat it."""
+
+
+class RequestNotSent(MachineUnavailable):
+    """The request never reached the controller and can be sent again."""
+
+
+class GuestPathError(OSError):
+    """The guest reported ``errno`` for the caller's path, never a failure on the host side of a transfer."""
+
+
+class GuestHelperFailed(RuntimeError):
+    """A guest utility that a transfer relies on is missing or failed; the caller's path is not at fault."""
+
+
+# Transfer helpers report pathname failures with exit statuses reserved for this protocol.
+_PATH_ERRNOS = {101: errno.EISDIR, 102: errno.ENOENT, 103: errno.ENOTDIR, 104: errno.EACCES, 106: errno.ENAMETOOLONG}
+_CLASSIFY_PATH = (
+    'if [ ${{#p}} -ge 4096 ]; then exit 106; fi; if [ -d "$p" ]; then exit 101; fi; '
+    'if [ -e "$p" ]; then [ -{access} "$p" ] || exit 104; else a=$p; while :; do '
+    'leaf=${{a##*/}}; [ ${{#leaf}} -le 255 ] || exit 106; [ ! -L "$a" ] || exit 102; '
+    "case $a in */*) a=${{a%/*}}; a=${{a:-/}};; *) a=.;; esac; "
+    '[ ! -e "$a" ] || break; done; [ -d "$a" ] || exit 103; [ -x "$a" ] || exit 104; {missing}; fi; '
+)
+
+
+def write_file_script(write: str) -> str:
+    """Return a shell script that classifies guest path errors on failed writes."""
+    return (
+        "case $p in */*) d=${p%/*}; d=${d:-/};; *) d=.;; esac; "
+        f'if {{ [ -d "$d" ] || mkdir -p -- "$d"; }} && {write}; then exit 0; fi; '
+        + _CLASSIFY_PATH.format(access="w", missing='[ -w "$a" ] || exit 104')
+        + "exit 1"
+    )
+
+
+def read_file_script(read: str) -> str:
+    """Return a shell script that checks the guest path before reading a file."""
+    return (
+        f'if [ ! -d "$p" ] && [ -r "$p" ]; then {read}; exit; fi; '
+        + _CLASSIFY_PATH.format(access="r", missing="exit 102")
+        + "exit 1"
+    )
+
+
+def check_guest_file(exit_code: int | None, detail: str, path: str) -> None:
+    """Distinguish a caller's path error from a failed transfer helper."""
+    if exit_code is None:
+        raise TimeoutError(f"Guest file operation timed out: {path}")
+    if (code := _PATH_ERRNOS.get(exit_code)) is not None:
+        raise GuestPathError(code, os.strerror(code), path)
+    if exit_code:
+        raise GuestHelperFailed(f"Guest file operation failed ({exit_code}): {detail}")
+
+
+class MachineCancelled(RuntimeError):
+    """The machine or the job that owns it was cancelled before the operation completed."""
+
+
+class ExecSetupFailed(RuntimeError):
+    """A helper exec's transport reported a setup failure; Kubernetes also reports one after a lost upgrade reply."""
+
+
+class MachineDiskFull(RuntimeError):
+    """The machine's filesystem has no space left for the files that start a command."""
 
 
 class CommandOutputLost(RuntimeError):
@@ -230,9 +379,48 @@ class Machine(Protocol):
 
     async def upload(self, source: Path, target: str) -> None: ...
 
+    async def upload_resource(self, resource: TaskResource) -> None:
+        """Install an inline file at its declared path from the machine root."""
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "resource"
+            write_resource(resource, source)
+            await self.upload(source, f"/{resource.path}")
+
+    async def upload_files(self, files: Sequence[tuple[str, bytes]]) -> None:
+        """Write bytes in order, keeping modes of existing files. Bad guest paths raise GuestPathError."""
+        for path, data in files:
+            try:
+                await self._write_file(path, data)
+            except RequestNotSent:
+                raise
+            except (TimeoutError, ConnectionError, ExecSetupFailed) as error:
+                raise CommandOutcomeUnknown(f"write outcome unknown: {error}") from error
+
+    async def _write_file(self, target: str, data: bytes) -> None:
+        staged = f"/tmp/.shellbox-write-{uuid.uuid4().hex}"
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "file"
+            source.write_bytes(data)
+            await self.upload(source, staged)
+        write = write_file_script('cat "$2" > "$p"')
+        script = f'LC_ALL=C; p=$1; ({write}); status=$?; rm -f "$2"; exit "$status"'
+        result = await self.run(Command(("sh", "-c", script, "shellbox", target, staged), cwd="/"))
+        check_guest_file(result.exit_code, result.stderr.decode(errors="replace"), target)
+
     async def download(self, source: str, target: Path) -> None: ...
 
+    async def download_file(self, source: str, target: Path) -> None:
+        """Download one file. Bad guest paths, including directories, raise GuestPathError."""
+        script = f"LC_ALL=C; p=$1; {read_file_script('true')}"
+        probe = await self.run(Command(("sh", "-c", script, "shellbox", source)))
+        check_guest_file(probe.exit_code, probe.stderr.decode(errors="replace"), source)
+        await self.download(source, target)
+
     async def close(self) -> None: ...
+
+    async def reset(self) -> bool:
+        """Clear task state for reuse, or return false if the machine must be recreated."""
+        return False
 
 
 class ProcessScope(Protocol):
@@ -246,28 +434,6 @@ class ProcessScope(Protocol):
     async def run(self, command: Command) -> Result: ...
 
     async def terminate(self) -> None: ...
-
-
-class ProcessScopeMachine(Machine, Protocol):
-    """A machine that can reject or create a scoped command boundary."""
-
-    async def open_process_scope(self) -> ProcessScope: ...
-
-
-class MachineFactory(Protocol):
-    """Check execution support and create a fresh machine from declared software."""
-
-    @property
-    def backend(self) -> Backend: ...
-
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        """Reject unsupported task contracts before preparation or acquisition.
-
-        Checks declared features, not available capacity or installed executables.
-        """
-        ...
-
-    async def create(self, spec: MachineSpec) -> Machine: ...
 
 
 class ProcessSession(Protocol):
@@ -289,10 +455,10 @@ class ProcessSession(Protocol):
     async def close(self) -> None: ...
 
 
-@runtime_checkable
-class ProcessMachine(Machine, Protocol):
+class ProcessMachine(Machine):
     """A machine supporting foreground processes with persistent pipes."""
 
+    @abstractmethod
     async def open_process(self, command: Command) -> ProcessSession:
         """Start a process; stdin and timeout belong to the session, not Command."""
         ...

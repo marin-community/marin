@@ -8,7 +8,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useApi } from '@/composables/useApi'
 import type { SamplesResponse, SampleTasksResponse } from '@/types/api'
-import { sampleFilters, sampleHint, sampleOutcome, outcomeChipClass, type SampleFilter } from '@/utils/samples'
+import { sampleFilters, sampleHint, sampleInput, sampleOutcome, outcomeChipClass, type SampleFilter } from '@/utils/samples'
 import ReviewPanel from '@/components/runs/ReviewPanel.vue'
 
 const props = defineProps<{ runId: string }>()
@@ -126,7 +126,9 @@ function openViewer(rowIndex: number) {
               <tr class="border-b border-surface-border bg-surface-raised text-text-secondary">
                 <th class="px-2 py-1.5 text-left w-16">Doc</th>
                 <th class="px-2 py-1.5 text-left w-24">Outcome</th>
+                <th class="px-2 py-1.5 text-left">Input</th>
                 <th class="px-2 py-1.5 text-left">Why</th>
+                <th class="px-2 py-1.5 text-right w-20">Score</th>
                 <th class="px-2 py-1.5 text-left w-28">Grader</th>
               </tr>
             </thead>
@@ -144,7 +146,11 @@ function openViewer(rowIndex: number) {
                     :class="outcomeChipClass(sampleOutcome(row))"
                   >{{ sampleOutcome(row) }}</span>
                 </td>
+                <td class="px-2 py-1.5 text-text-secondary max-w-[40ch] truncate">{{ sampleInput(row) }}</td>
                 <td class="px-2 py-1.5 font-mono text-text-secondary max-w-[48ch] truncate">{{ sampleHint(row) }}</td>
+                <td class="px-2 py-1.5 text-right font-mono tabular-nums text-text-secondary">
+                  {{ (data.primary_metric !== null ? row.metrics[data.primary_metric] : row.grading?.score) ?? '—' }}
+                </td>
                 <td class="px-2 py-1.5 font-mono text-text-muted truncate">{{ row.grading?.method ?? '—' }}</td>
               </tr>
             </tbody>

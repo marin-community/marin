@@ -11,10 +11,22 @@ from marin.execution.lazy import StepContext
 from experiments.grug.moe_hero_ep import launch_hero_sft
 from experiments.post_training.curriculum_sft import math_trial, trial
 from experiments.post_training.iceball_micro import build_workflow
-from experiments.post_training.mochi_sft import MIXTURE_262K_176NODE
+from experiments.post_training.mochi_sft import MIXTURE_262K_176NODE, V10_1_262K_176NODE
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE, OPENTHOUGHTS_32K_4NODE, OPENTHOUGHTS_SPEC
 from experiments.sft.configs import delphi_1e22
 from experiments.sft.launcher import resources_from_accelerator, sft_step
+
+
+def _stub_mochi_initializer(monkeypatch):
+    monkeypatch.setattr("experiments.grug.moe_hero_ep.sft_recipe.checkpoint_step", lambda _: 393491)
+    anchors = {
+        text: [token_id]
+        for (_, text), token_id in zip(
+            launch_hero_sft.SPECIAL_TOKEN_ANCHORS, launch_hero_sft.EXPECTED_ANCHOR_IDS, strict=True
+        )
+    }
+    tokenizer = SimpleNamespace(encode=lambda text, *, add_special_tokens: anchors[text])
+    monkeypatch.setattr(launch_hero_sft, "load_tokenizer", lambda _: tokenizer)
 
 
 def test_sft_recipe_identities(monkeypatch):
@@ -26,20 +38,15 @@ def test_sft_recipe_identities(monkeypatch):
     monkeypatch.setattr("marin.experiment.checkpoints.resolve_lm_config", lambda *args: SnowballConfig(qk_mult=1.75))
     curriculum = math_trial.build_math_trial("2026.11.19.1", 1e-5, 10, "glm")["train"]
     [conversion] = [dep for dep in curriculum.deps if dep.name.startswith("checkpoints/hf-to-levanter/")]
-    monkeypatch.setattr("experiments.grug.moe_hero_ep.sft_recipe.checkpoint_step", lambda _: 393491)
-    anchors = {
-        text: [token_id]
-        for (_, text), token_id in zip(
-            launch_hero_sft.SPECIAL_TOKEN_ANCHORS, launch_hero_sft.EXPECTED_ANCHOR_IDS, strict=True
-        )
-    }
-    tokenizer = SimpleNamespace(encode=lambda text, *, add_special_tokens: anchors[text])
-    monkeypatch.setattr(launch_hero_sft, "load_tokenizer", lambda _: tokenizer)
+    _stub_mochi_initializer(monkeypatch)
+    # The export records the submitting commit, which is in its hash; pin it so the hash does not follow HEAD.
+    monkeypatch.setenv("GIT_COMMIT", "0" * 40)
     production = MIXTURE_262K_176NODE
     mochi_export = production.model().step
     relocated = production.recipe.train_artifact(production.resources, prefix="/tmp/mochi-production")
     config = relocated.build_config(StepContext.for_fingerprint(relocated.runtime_args.keys(), relocated.deps))
-    assert config.stop_step == 400407
+    # The base checkpoint step plus the 6188-update epoch.
+    assert config.stop_step == 393491 + 6188
     assert config.trainer.save_checkpoints
     assert config.trainer.trainer.checkpointer.keep == [{"every": 500}]
 
@@ -75,6 +82,25 @@ def test_sft_recipe_identities(monkeypatch):
             "2026.09.25.2",
             "c939e384",
         ),
-        ("grug/hero-sft-fullab-step393k-v2", "2026.11.10", "ed4a0467"),
-        ("grug/hero-sft-fullab-step393k-v2-hf", "2026.11.10", "df950f55"),
+        ("grug/mochi-sft", "2026.12.08", "450f3ffa"),
+        ("grug/mochi-sft-hf", "2026.12.08", "afbb7097"),
     ]
+
+
+def test_mochi_v10_1_rl_reuses_the_shared_full_run(monkeypatch):
+    _stub_mochi_initializer(monkeypatch)
+    monkeypatch.setenv("GIT_COMMIT", "0" * 40)
+    standalone = V10_1_262K_176NODE.model().step
+    from_rl = V10_1_262K_176NODE.model(coordinator_prefix="s3://bucket/tmp/ttl=3d/rl").step
+    assert (from_rl.name, from_rl.output_path_prefix) == (standalone.name, standalone.output_path_prefix)
+    assert standalone.name == "grug/mochi-sft-v10-1-hf"
+
+    [training] = [dep for dep in standalone.deps if dep.name == "grug/mochi-sft-v10-1"]
+    config = training.build_config(StepContext.for_fingerprint(training.runtime_args.keys(), training.deps))
+    assert (config.trainer.trainer.num_train_steps, config.stop_step) == (393491 + 524, 393491 + 524)
+    assert config.trainer.trainer.checkpointer.keep == [{"every": 500}]
+
+    recipe = V10_1_262K_176NODE.recipe
+    bounded = recipe.train_artifact(V10_1_262K_176NODE.resources, steps=3)
+    config = bounded.build_config(StepContext.for_fingerprint(bounded.runtime_args.keys(), bounded.deps))
+    assert (config.trainer.trainer.num_train_steps, config.stop_step) == (393491 + 524, 393491 + 3)

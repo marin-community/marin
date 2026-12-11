@@ -16,7 +16,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TaskSpec
+from shellbox.machine import CommandSemantics
+from taskcompendium.models import EnvironmentRequirements, TaskSpec
 
 from experiments.post_training.task_curation.environment import dockerfile_lines
 

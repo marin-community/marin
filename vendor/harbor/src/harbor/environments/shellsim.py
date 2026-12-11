@@ -4,9 +4,11 @@
 """Harbor adapter for ShellSim's built-in Unix-like environment."""
 
 import asyncio
+from contextlib import AsyncExitStack
 from enum import StrEnum
 from functools import cache
 from pathlib import Path
+from typing import cast
 
 import shellsim
 from harbor.environments.artifacts import download_artifact
@@ -25,8 +27,9 @@ from shellbox.backends.shellsim.machine import (
     DEFAULT_MEMORY_MB,
     DEFAULT_OUTPUT_LIMIT,
     ShellSimMachine,
-    ShellSimMachineFactory,
 )
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend
 from shellbox.machine import (
     MachineSpec,
     NetworkPolicy,
@@ -60,12 +63,18 @@ class ShellSimEnvironment(BaseEnvironment):
         output_limit_bytes: int = DEFAULT_OUTPUT_LIMIT,
         **kwargs,
     ):
-        self.factory = ShellSimMachineFactory(
-            context=context if context is not None else _worker_context(),
-            cpu=cpu_limit,
-            disk=disk_limit_bytes,
-            output=output_limit_bytes,
+        self.deployment = ShellboxConfig(
+            order=(Backend.SHELLSIM,),
+            options={
+                Backend.SHELLSIM: {
+                    "context": context if context is not None else _worker_context(),
+                    "cpu": cpu_limit,
+                    "disk": disk_limit_bytes,
+                    "output": output_limit_bytes,
+                }
+            },
         )
+        self._lifetime = AsyncExitStack()
         self.package_spec = package_spec
         self.network_policy = TaskNetworkPolicy(network_policy)
         self.memory_mb = memory_mb
@@ -104,8 +113,10 @@ class ShellSimEnvironment(BaseEnvironment):
             network=NetworkPolicy.DENY,
             memory_mb=self.memory_mb,
         )
-        self.machine = await self.factory.create(spec)
         try:
+            machines = await self._lifetime.enter_async_context(self.deployment.context())
+            machine = await self._lifetime.enter_async_context(machines.allocate_machine(spec))
+            self.machine = cast(ShellSimMachine, machine)
             if self.environment_dir.is_dir():
                 await self.machine.upload(self.environment_dir, workdir)
         except BaseException:
@@ -113,8 +124,9 @@ class ShellSimEnvironment(BaseEnvironment):
             raise
 
     async def stop(self, delete: bool) -> None:
-        if self.machine is not None:
-            await self.machine.close()
+        try:
+            await self._lifetime.aclose()
+        finally:
             self.machine = None
 
     async def open_bash_session(self) -> ShellSession:

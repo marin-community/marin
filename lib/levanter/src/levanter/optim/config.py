@@ -500,6 +500,10 @@ class AdamConfig(OptimizerConfig):
         if self.clip_update_norm is not None and self.update_rms_clipping is not None:
             raise ValueError("Cannot use both update_rms_clipping and clip_update_norm at the same time.")
 
+    def _preconditioner(self) -> optax.GradientTransformation:
+        """The Adam step that weight decay, update clipping and the learning rate are applied to."""
+        return optax.scale_by_adam(self.beta1, self.beta2, self.epsilon, nesterov=self.nesterov)
+
     def build(self, num_train_steps):
         """Creates the optimizer"""
 
@@ -510,7 +514,7 @@ class AdamConfig(OptimizerConfig):
             if self.max_grad_norm:
                 components.append(optax.clip_by_global_norm(self.max_grad_norm))
 
-            components.append(optax.scale_by_adam(self.beta1, self.beta2, self.epsilon, nesterov=self.nesterov))
+            components.append(self._preconditioner())
 
             if self.weight_decay > 0:
                 if self.adamc_weight_decay:

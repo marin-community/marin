@@ -19,7 +19,6 @@ from skyrl_train.rollout_observability import RolloutTimings, current_rollout_ob
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter
 from skyrl_train.tokenizer import tokenizer_from_config
 from skyrl_train.trajectory_runners.base import TrajectoryRunner
-from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink
 from skyrl_train.trajectory_runners.types import TrainingPhase, TrajectoryBatch, TrajectoryRequestBatch
 from skyrl_train.utils.fd_monitor import start_fd_monitor
 from skyrl_train.utils.utils import configure_ray_worker_logging
@@ -91,14 +90,12 @@ class RolloutWorkerStalledError(TimeoutError):
 class RolloutWorker:
     """One rollout process; its event loop runs many requests concurrently on one trajectory runner."""
 
-    def __init__(self, spec: RunnerSpec, shard: WorkerShard, sink: RetentionSink | None, executor_threads: int):
+    def __init__(self, spec: RunnerSpec, shard: WorkerShard, executor_threads: int):
         configure_worker_process()
         configure_ray_worker_logging()
         start_fd_monitor()
         self._executor_threads = executor_threads
         self._runner = spec.build(tokenizer_from_config(spec.config), shard)
-        if sink is not None:
-            self._runner.set_trajectory_sink(sink)
 
     async def startup(self) -> None:
         asyncio.get_running_loop().set_default_executor(
@@ -150,7 +147,6 @@ class RolloutWorkerPool:
     def __init__(self, spec: RunnerSpec, resources: RolloutWorkerResources):
         self._spec = spec
         self._resources = resources
-        self._sink: RetentionSink | None = None
         self._actors: list[ActorHandle] = []
         # Ray async actors accept every request concurrently, and a runner may queue them behind its own limits, so
         # a worker is stalled only when none of its requests completes, not when one request is slow.
@@ -158,15 +154,6 @@ class RolloutWorkerPool:
         self._last_progress: list[float | None] = [None] * resources.num_workers
         self._routing = asyncio.Condition()
         self._eval_session_active = False
-
-    def set_trajectory_sink(self, sink: RetentionSink) -> None:
-        """Retain trajectories inside each worker, where its runner produces them.
-
-        Workers receive the sink when they start, so a different sink cannot be attached afterwards.
-        """
-        if self._actors and sink is not self._sink:
-            raise RuntimeError("attach the trajectory sink before the rollout workers start")
-        self._sink = sink
 
     async def startup(self) -> None:
         count = self._resources.num_workers
@@ -188,9 +175,7 @@ class RolloutWorkerPool:
     def _launch_worker(self, index: int) -> ActorHandle:
         node = NodeAffinitySchedulingStrategy(node_id=ray.get_runtime_context().get_node_id(), soft=False)
         worker = RolloutWorker.options(num_cpus=self._resources.cpus_per_worker, scheduling_strategy=node)
-        return worker.remote(
-            self._spec, WorkerShard(index, self._resources.num_workers), self._sink, self._resources.executor_threads
-        )
+        return worker.remote(self._spec, WorkerShard(index, self._resources.num_workers), self._resources.executor_threads)
 
     async def shutdown(self) -> None:
         actors, self._actors = self._actors, []

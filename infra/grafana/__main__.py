@@ -112,6 +112,7 @@ def main() -> None:
         env["LOOM_ALERT_URL"] = loom_client.apply(lambda client: client["loomUrl"])
         env["LOOM_ALERT_PROFILE"] = loom_client.apply(lambda client: client["profile"])
         env["LOOM_ALERT_REPOSITORY"] = LOOM_ALERT_REPOSITORY
+        env["GRAFANA_BRIDGE_HTTP_TIMEOUT"] = "60"
         # The bridge is the only thing that announces alerts now, so neither the
         # channel nor the token is optional the way SMTP is: without them the
         # container refuses to boot rather than dropping alerting silently. The

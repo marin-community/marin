@@ -74,7 +74,7 @@ dense recipe (20 TPP) with **~4.2× less compute**.
 
 ## Launch commands
 
-Set `$WANDB_API_KEY` in your shell.
+Set up the [W&B credential file](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
 
 `fast-track` is the single entry point. Run it locally to print the lowered plan for inspection; add
 `--submit` to launch it as an 8×H100 Iris job:
@@ -87,8 +87,7 @@ uv run fast-track --run-id dense-d768 --size d768 --dense --version 2026.09.17
 uv run fast-track --submit --run-id dense-d768 --size d768 --dense --version 2026.09.17
 ```
 
-`--submit` wraps the launcher in `iris job run … -- python -m …launch … --run` and forwards
-`$WANDB_API_KEY` to the job. Iris selects an H100 cluster by default.
+`--submit` wraps the launcher in `iris job run … -- python -m …launch … --run`. Iris selects an H100 cluster by default.
 Add `--target-cluster cw-us-east-02a` or `--target-cluster cw-rno2a` to select a specific cluster.
 
 Pick a size and variant; the budget defaults to **data-matching** that variant's baseline (dense at

@@ -200,6 +200,16 @@ class AppletVersionSummary:
 
 
 @dataclass(frozen=True)
+class AppletRelease:
+    applet_id: uuid.UUID
+    version: int
+    name: str | None
+    title: str
+    description: str
+    published_at: datetime
+
+
+@dataclass(frozen=True)
 class StoredFile:
     body: bytes
     media_type: str
@@ -215,7 +225,11 @@ class PublishResult:
 
     @property
     def path(self) -> str:
-        return f"/a/{self.applet_id}/v/{self.version}/"
+        return applet_revision_path(self.applet_id, self.version)
+
+
+def applet_revision_path(applet_id: uuid.UUID, version: int) -> str:
+    return f"/a/{applet_id}/v/{version}/"
 
 
 class _InlineScriptParser(HTMLParser):
@@ -871,6 +885,31 @@ class AppletStore:
             if applet.name == name:
                 return applet
         raise AppletNotFound(name)
+
+    def recent_releases(self, limit: int) -> list[AppletRelease]:
+        """Return the newest retained releases of active apps."""
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT v.applet_id, v.version, a.name, v.manifest->>'title' AS title, "
+                    "v.manifest->>'description' AS description, v.published_at "
+                    "FROM applet_versions v JOIN applets a ON a.id = v.applet_id "
+                    "WHERE a.archived_at IS NULL "
+                    "ORDER BY v.published_at DESC, v.applet_id, v.version DESC LIMIT :limit"
+                ),
+                {"limit": limit},
+            ).mappings()
+            return [
+                AppletRelease(
+                    applet_id=row["applet_id"],
+                    version=row["version"],
+                    name=row["name"],
+                    title=row["title"],
+                    description=row["description"],
+                    published_at=row["published_at"],
+                )
+                for row in rows
+            ]
 
     def schema(self, applet_id: uuid.UUID) -> str:
         with self.engine.connect() as connection:

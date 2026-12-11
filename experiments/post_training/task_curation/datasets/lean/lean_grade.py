@@ -23,15 +23,18 @@ Each grade runs in a fresh sandbox, in four steps:
    uses no axioms beyond ``propext``, ``Classical.choice`` and ``Quot.sound``.
 
 Before step 1, ``/tests``, which can hold a reference proof the reply must not see, is made root-only, and
-the machine's world-writable directories are closed to the candidate's uid. The sandbox itself stops every
-process and frees the disk when the grade ends.
+the machine's world-writable directories are closed to the candidate's uid. Before root copies the proof
+data, every process of the candidate's uid is killed, and once the data is copied, the candidate's directory
+is removed within its own allowance, so nothing the reply started or wrote can starve step 4 of CPU or disk.
+The sandbox itself stops every process and frees the disk when the grade ends.
 
 The reward on stdout is 0 for anything the proof causes: a failed or crashed compile or export, running
-out of time or space, missing proof data, or a rejection by ``lean-verify``. Any other failure (a broken
-reference or tool, ``lean-verify`` failing or timing out, a malformed verdict, the overall deadline) exits
-non-zero, so the pipeline records an infrastructure error. RL training skips those rollouts, and a reply
-can reach one only with proof data that ``lean-verify`` cannot finish checking. Details go to stderr as
-JSON.
+out of time or space, missing proof data, files that take longer to remove than the cleanup's allowance,
+``lean-verify`` running out of its allowance on the proof data, or a rejection by ``lean-verify``. Any other
+failure (a broken reference or tool, ``lean-verify`` exiting without a verdict, a malformed verdict, the
+overall deadline) exits non-zero, so the pipeline records an infrastructure error. RL training skips those
+rollouts, and a reply can still reach one with proof data that makes ``lean-verify`` fail, for example by
+running it out of memory. Details go to stderr as JSON.
 """
 
 import json
@@ -55,6 +58,8 @@ LEAN_ROOT = Path("/opt/lean")
 VERIFY_BIN = LEAN_ROOT / "verify/.lake/build/bin/lean-verify"
 EXPORT_BIN = LEAN_ROOT / "verify/.lake/build/bin/lean-export"
 SETPRIV = Path("/usr/bin/setpriv")
+RM = Path("/usr/bin/rm")
+"""Removes the candidate's directory: unlike ``shutil.rmtree`` before Python 3.13, it has no depth limit."""
 WORK = Path("/tmp/lean-grade")
 MODULE_FILE = "Task.lean"
 OBJECT_FILE = "Task.olean"
@@ -82,14 +87,20 @@ the export is a crash on the candidate's object file, which scores 0 as well."""
 MISSING_TARGET = "target is not declared in the reference"
 """``lean-verify``'s reason when the reference lacks the target, which the reference check should prevent."""
 
-STEP_SECONDS = {"reference": 90.0, "candidate": 120.0, "export": 30.0, "verify": 90.0}
-"""Each step's own allowance. The candidate's compile or export exceeding its allowance scores 0; the
-reference or verify step exceeding its allowance is an infrastructure error. The ProofNet-Verified
-references compiled in 12.6 s at the median and 33 s at most, so the trusted steps have room for a busy
-machine."""
-DEADLINE_SECONDS = 360.0
-"""From the script's start to its verdict: the step allowances plus the checks and copies between them, so
-that it binds only when the machine itself is slow. The task's scorer timeout leaves a margin above it."""
+STEP_SECONDS = {"reference": 90.0, "candidate": 120.0, "export": 30.0, "cleanup": 30.0, "verify": 120.0}
+"""Each step's own allowance. The candidate's compile or export, the cleanup of the candidate's files and the
+verify step exceeding their allowances score 0: the reference depends only on the task and is compiled before the
+reply is graded, and the candidate's processes are stopped before the replay, so what takes ``lean-verify`` longer
+than its allowance is the proof data. The reference step exceeding its allowance is an infrastructure error. The
+ProofNet-Verified references compiled in 12.6 s at the median and 33 s at most, and the verify step of 39 accepted
+Goedel-Prover-V3 proofs took 6.2 s at the median and 14 s at most, and 35 s on the task whose prefix is slowest to
+replay, so both have room for a busy machine."""
+STEP_MARGIN_SECONDS = 5.0
+"""A step is stopped at its own allowance only while the overall deadline leaves this much more, so that a step
+that runs to its allowance still ends before the deadline."""
+DEADLINE_SECONDS = 420.0
+"""From the script's start to its verdict: the step allowances (390 s) plus 30 s for the checks and copies between
+them, so that it binds only when the machine itself is slow. The task's scorer timeout leaves a margin above it."""
 MAX_REPLY = 1 << 20
 """Largest reply read, in bytes."""
 MAX_PROOF = 1 << 16
@@ -293,8 +304,18 @@ def has_lean_error(log: Path) -> bool:
     return False
 
 
+def step_limit(step: str, available: float) -> tuple[float, Stop]:
+    """How long ``step`` may run with ``available`` seconds left before the deadline, and why it is stopped if it
+    runs that long: its own allowance, while the deadline leaves ``STEP_MARGIN_SECONDS`` more, else the deadline."""
+    if STEP_SECONDS[step] + STEP_MARGIN_SECONDS < available:
+        return STEP_SECONDS[step], Stop.TIMEOUT
+    return available, Stop.DEADLINE
+
+
 class GraderSteps:
-    """Runs the grader's steps against one overall deadline."""
+    """Runs the grader's steps against one overall deadline. Every step's log is made before the first step runs,
+    so a step after the candidate's only reopens existing files: the candidate may have used up the sandbox's
+    free inodes by then, and a file it then failed to create would end the grade as the grader's failure."""
 
     def __init__(self, start: float, lean: str, lean_path: str, uid: int) -> None:
         self.start = start
@@ -305,6 +326,9 @@ class GraderSteps:
         """``lean-verify`` runs ``lean`` itself, to find the toolchain's library, so the toolchain is on ``PATH``."""
         self.logs = WORK / "logs"
         self.logs.mkdir(mode=0o700)
+        for step in STEP_SECONDS:
+            (self.logs / f"{step}.log").touch(mode=0o600)
+            (self.logs / f"{step}.out").touch(mode=0o600)
         self.timings: dict[str, float] = {}
 
     def compile_argv(self) -> list[str]:
@@ -323,9 +347,7 @@ class GraderSteps:
         available = self.remaining()
         if available <= 1:
             raise GraderFailure(f"the {DEADLINE_SECONDS:g} s grading deadline left no time for the {step} step")
-        limit, bound = (
-            (STEP_SECONDS[step], Stop.TIMEOUT) if STEP_SECONDS[step] < available else (available, Stop.DEADLINE)
-        )
+        limit, bound = step_limit(step, available)
         log = self.logs / f"{step}.log"
         stdout = self.logs / f"{step}.out" if capture else None
         started = time.monotonic()
@@ -353,6 +375,25 @@ class GraderSteps:
                 time.sleep(0.2)
         self.timings[step] = round(time.monotonic() - started, 2)
         return StepResult(None if stopped else process.returncode, stopped, log, stdout)
+
+
+def stop_candidate(uid: int) -> None:
+    """Kill every process of ``uid`` with one ``kill(-1)`` sent as that uid, which reaches all of them at once."""
+    child = os.fork()
+    if child == 0:
+        status = 1
+        try:
+            os.setgid(uid)
+            os.setuid(uid)
+            os.kill(-1, signal.SIGKILL)
+            status = 0
+        except ProcessLookupError:
+            status = 0  # no process of the uid was left
+        finally:
+            os._exit(status)
+    _, status = os.waitpid(child, 0)
+    if status != 0:
+        raise GraderFailure(f"cannot stop the processes of uid {uid}")
 
 
 def copy_untrusted(source: Path, destination: Path, limit: int) -> bool:
@@ -445,9 +486,24 @@ def graded_block(reply: bytes) -> str:
     return block
 
 
+def remove_candidate(candidate: Path, steps: GraderSteps) -> None:
+    """Remove the candidate's directory as root within the cleanup's allowance; files that take longer to remove
+    than that are the reply's doing, so the grade scores 0."""
+    removed = steps.run("cleanup", [str(RM), "-rf", "--", str(candidate)], WORK)
+    if removed.stopped == Stop.DEADLINE:
+        raise GraderFailure("the grading deadline passed while the candidate's files were removed")
+    if removed.stopped:
+        raise Rejected(status="cleanup_timeout")
+    if removed.exit_code != 0:
+        raise GraderFailure(f"cannot remove the candidate's files ({removed.exit_code}): {removed.tail()}")
+
+
 def build_candidate(contract: Contract, block: str, steps: GraderSteps) -> Path:
     """Compile the candidate and export its proof data as the candidate's uid; the data, copied where only
-    root can write."""
+    root can write. The verify directory and the file the data is copied to are made before the candidate runs, so
+    that copying needs no new inode."""
+    verify = make_step_dir("verify")
+    (verify / PROOF_DATA).touch(mode=0o600)
     candidate = make_step_dir("candidate", steps.uid)
     (candidate / MODULE_FILE).write_text(candidate_source(contract, block))
     (candidate / MODULE_FILE).chmod(0o644)
@@ -471,8 +527,10 @@ def build_candidate(contract: Contract, block: str, steps: GraderSteps) -> Path:
         rejected = exported.exit_code == 1 and any(message in output for message in EXPORT_REJECTIONS)
         status = "export_rejected" if rejected else "export_crashed"
         raise Rejected(status=status, exit_code=exported.exit_code, output=output)
-    verify = make_step_dir("verify")
-    if not copy_untrusted(candidate / PROOF_DATA, verify / PROOF_DATA, MAX_PROOF_DATA):
+    stop_candidate(steps.uid)
+    copied = copy_untrusted(candidate / PROOF_DATA, verify / PROOF_DATA, MAX_PROOF_DATA)
+    remove_candidate(candidate, steps)
+    if not copied:
         raise Rejected(status="proof_data_missing_or_unreadable")
     return verify / PROOF_DATA
 
@@ -485,9 +543,13 @@ def verdict_line(output: str) -> str | None:
 
 
 def verify_candidate(contract: Contract, reference: Path, proof_data: Path, steps: GraderSteps) -> tuple[float, dict]:
-    """Replay the proof data against the reference as root; the reward and ``lean-verify``'s verdict."""
+    """Replay the proof data against the reference as root; the reward and ``lean-verify``'s verdict, or, when
+    the replay runs out of its allowance, no verdict but the end of its output, to tell a slow proof from a slow
+    machine or a broken tool."""
     argv = [str(VERIFY_BIN), str(reference), str(proof_data), "--target", contract.target]
     result = steps.run("verify", argv, proof_data.parent, capture=True)
+    if result.stopped == Stop.TIMEOUT:
+        return 0.0, {"status": "verify_timeout", "output": result.tail()}
     assert result.stdout is not None
     line = verdict_line(result.stdout.read_text(errors="replace"))
     if result.exit_code != 0 or line is None:
@@ -520,7 +582,7 @@ def main() -> None:
         lean_path = (LEAN_ROOT / "lean-path").read_text().strip()
     except OSError as error:
         raise GraderFailure(f"the Lean toolchain is not installed: {error}") from error
-    for tool in (Path(lean), VERIFY_BIN, EXPORT_BIN, SETPRIV):
+    for tool in (Path(lean), VERIFY_BIN, EXPORT_BIN, SETPRIV, RM):
         if not os.access(tool, os.X_OK):
             raise GraderFailure(f"missing grader tool {tool}")
     WORK.mkdir(mode=0o755)

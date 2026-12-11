@@ -18,7 +18,8 @@ from iris.client.client import JobAlreadyExists
 from iris.cluster.config import load_config
 from iris.cluster.platforms.k8s.coreweave_topology import NVL72_GPUS_PER_NODE, gpu_gang_coscheduling_level
 from iris.cluster.redaction import redact_submit_argv
-from iris.cluster.types import CoschedulingConfig, Entrypoint, JobName, ResourceSpec, gpu_device
+from iris.cluster.types import CoschedulingConfig, Entrypoint, JobCategory, JobName, ResourceSpec, gpu_device
+from iris.rpc import job_pb2
 
 from scripts.iris.coreweave_dev_pod import (
     HOLDER_COMMAND,
@@ -269,6 +270,7 @@ def allocate(
                 replicas=node_count,
                 coscheduling=coscheduling,
                 task_image=task_image,
+                tags=job_pb2.JobTags(category=JobCategory.DEVELOPMENT),
             )
         except JobAlreadyExists as exc:
             raise click.ClickException(f"Job already exists for session '{session_name}': {exc}") from exc

@@ -14,6 +14,7 @@ from typing import cast
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from shellbox.deployment import ShellboxConfig
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import JudgeSpec
 from zephyr.context import ZephyrContext
@@ -23,8 +24,14 @@ from zephyr.readers import load_jsonl
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import NoGrader, ResourceGroups, Source, TaskSpec
-from taskcompendium.pipeline.controls import GradingMachines, answer_reply, reference_reply
+from taskcompendium.models import (
+    GraderMachine,
+    NoGrader,
+    ResourceGroups,
+    Source,
+    TaskSpec,
+)
+from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFileOverride, SourceFormat
 from taskcompendium.pipeline.models import (
     Controls,
@@ -53,7 +60,7 @@ from taskcompendium.runtime.resources import inline_resource
 from .pipeline_stages import (
     GRADER_ENVIRONMENT,
     SOURCE_FILES,
-    FixtureGradingMachines,
+    FixtureDeployment,
     UnavailableImages,
     convert_svamp,
     fixture_recipe,
@@ -138,7 +145,7 @@ def convert_mixed_graders(row: RawRow, context: ConversionContext) -> TaskSpec |
                 model="fixture-judge",
                 exact_gate=False,
             ),
-            environment=GRADER_ENVIRONMENT,
+            placement=GraderMachine(environment=GRADER_ENVIRONMENT),
         ).grader
     return TaskSpec.model_validate_json(task.model_copy(update={"grader": grader}).model_dump_json())
 
@@ -165,7 +172,7 @@ def pipeline_config(
     *,
     execution: AuditExecution | None = None,
     verification: SourceVerificationPolicy = SourceVerificationPolicy(10, 0, 1, 1),
-    machines: GradingMachines | None = None,
+    deployment: ShellboxConfig | None = None,
     judge_connection: JudgeConnection | None = None,
     normalized_shards: int = 2,
 ) -> SourcePipelineConfig:
@@ -177,7 +184,7 @@ def pipeline_config(
         execution if execution is not None else AuditExecution(reviewer=reviewer),
         FilterPolicy(),
         normalized_shards=normalized_shards,
-        machines=machines,
+        deployment=deployment,
         judge_connection=judge_connection,
     )
 
@@ -568,19 +575,19 @@ def test_source_retry_reuses_successful_reviews_after_unavailable_evidence(tmp_p
     write_jsonl(source, apple_rows(population))
     if failure == "verification":
         recipe = fixture_recipe(convert_script_graded, controls=ORACLE_CONTROLS)
-        unavailable, available = FixtureGradingMachines(UnavailableImages()), FixtureGradingMachines()
+        unavailable, available = FixtureDeployment(UnavailableImages()), FixtureDeployment()
     else:
         recipe = fixture_recipe(convert_svamp)
         unavailable = available = None
     service = BatchService(interrupted=failure == "quality_panel")
     reviewer = BatchReviewer(service, "fixture", "revision", max_attempts=1, query_cache_root=str(tmp_path / "cache"))
-    config = pipeline_config(SourceProcessingMode.FULL, reviewer, machines=unavailable)
+    config = pipeline_config(SourceProcessingMode.FULL, reviewer, deployment=unavailable)
     first = run_pipeline(recipe, source, tmp_path / "output", config)
     assert first.status == "incomplete"
     assert Path(first.manifest_path).exists()
     submitted = sum(len(rows) for rows in service.files.values())
     first_files = set(service.files)
-    second = run_pipeline(recipe, source, tmp_path / "output", replace(config, machines=available))
+    second = run_pipeline(recipe, source, tmp_path / "output", replace(config, deployment=available))
     assert second.status == "completed"
     retried_ids = [
         row["custom_id"] for file_id, rows in service.files.items() if file_id not in first_files for row in rows
@@ -899,8 +906,8 @@ def test_judge_graded_source_runs_controls_through_explicit_remote_connection(tm
 @pytest.mark.parametrize(
     "machines,admission,status",
     [
-        (FixtureGradingMachines(), "admitted", "completed"),
-        (FixtureGradingMachines(UnavailableImages()), "deferred", "incomplete"),
+        (FixtureDeployment(), "admitted", "completed"),
+        (FixtureDeployment(UnavailableImages()), "deferred", "incomplete"),
     ],
     ids=["verified", "machines_unavailable"],
 )
@@ -912,7 +919,7 @@ def test_sandbox_rows_reach_final_only_after_controls_pass(tmp_path, machines, a
         fixture_recipe(convert_script_graded, rubric=None, controls=ORACLE_CONTROLS),
         source,
         tmp_path / "output",
-        pipeline_config(SourceProcessingMode.FULL, reviewer, machines=machines),
+        pipeline_config(SourceProcessingMode.FULL, reviewer, deployment=machines),
     )
     manifest = read_json(result.manifest_path)
     assert result.status == status

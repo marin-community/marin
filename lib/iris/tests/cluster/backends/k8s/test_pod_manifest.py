@@ -4,6 +4,8 @@
 """Tests for pod manifest building: naming, env vars, volumes, constraints, init containers."""
 
 import json
+import os
+import subprocess
 from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
@@ -15,11 +17,14 @@ from iris.cluster.backends.k8s.tasks import (
     PodConfig,
 )
 from iris.cluster.config import EgressAllowlistConfig, TaskOutputPolicy
+from iris.cluster.constraints import Constraint, ConstraintOp
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
 from iris.cluster.controller.task_state import RunningTaskEntry
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.platforms.k8s.constants import EGRESS_LABEL, RDMA_RESOURCE
 from iris.cluster.platforms.k8s.coreweave_topology import (
+    COSCHEDULE_NVLINK_DOMAIN,
+    CW_LABEL_NVLINK_DOMAIN,
     NVL72_GPUS_PER_NODE,
     RACK_SIZE,
     SCHEDULABLE_RACK_NODES,
@@ -77,9 +82,11 @@ def _dispatch(
     config: PodConfig,
     *,
     regions: tuple[str, ...] = ("US-WEST-04A",),
+    k8s: InMemoryK8sService | None = None,
 ) -> tuple[list[TaskUpdate], dict[K8sResource, list[dict]]]:
     """Dispatch one request through the provider and snapshot its K8s effects."""
-    k8s = InMemoryK8sService(namespace=config.namespace)
+    if k8s is None:
+        k8s = InMemoryK8sService(namespace=config.namespace)
     provider = K8sTaskProvider(
         descriptor=k8s_backend_descriptor(advertised_attributes={"region": set(regions)}),
         kubectl=k8s,
@@ -211,7 +218,7 @@ def test_task_output_policy_adds_uploader_and_dedicated_volume() -> None:
     request.environment.secrets.update({"CW_KEY_ID": "user-key", "CW_KEY_SECRET": "user-secret"})
     manifest = _build_pod_manifest(
         request,
-        pod_config(logship_image="iris-controller", task_outputs=TaskOutputPolicy(), require_coreweave_credentials=True),
+        pod_config(logship_image="iris-controller", task_outputs=TaskOutputPolicy()),
     )
 
     uploader = next(container for container in manifest["spec"]["containers"] if container["name"] == "output-uploader")
@@ -429,14 +436,15 @@ def test_build_pod_manifest_env_vars():
     assert "IRIS_ADVERTISE_HOST" in env_names
 
 
-def test_pod_termination_grace_uses_typed_budget_and_overrides_user_env():
+@pytest.mark.parametrize(("grace_ms", "pod_grace"), [(60001, 66), (600000, 605)])
+def test_pod_termination_grace_uses_typed_budget_and_overrides_user_env(grace_ms, pod_grace):
     req = make_run_req("/test-job/0")
-    req.termination_grace.milliseconds = 60001
+    req.termination_grace.milliseconds = grace_ms
     req.environment.env_vars["IRIS_TERMINATION_GRACE_MS"] = "999999"
     manifest = _build_pod_manifest(req, pod_config())
-    assert manifest["spec"]["terminationGracePeriodSeconds"] == 66
+    assert manifest["spec"]["terminationGracePeriodSeconds"] == pod_grace
     env = {entry["name"]: entry.get("value") for entry in manifest["spec"]["containers"][0]["env"]}
-    assert env["IRIS_TERMINATION_GRACE_MS"] == "60001"
+    assert env["IRIS_TERMINATION_GRACE_MS"] == str(grace_ms)
     assert "IRIS_TERMINATION_GRACE_MS" not in json.loads(env["IRIS_JOB_ENV"])
 
 
@@ -710,6 +718,56 @@ def test_constraints_to_node_selector_pool():
     assert manifest["spec"]["nodeSelector"] == {"iris.pool": "h100-8x"}
 
 
+def test_nvlink_domain_exclusion_requires_node_affinity_with_pool_selector():
+    request = make_run_req("/excluded-rack/0")
+    add_eq_constraint(request, "pool", "gb200")
+    # Real submit path: Constraint.create keeps the Kubernetes label spelling on
+    # the wire, matching the uppercase `ds.coreweave.com/nvlink.domain` values
+    # observed on cw-us-east-08a Nodes (DH1-<rack>-US-EAST-08A).
+    request.constraints.append(
+        Constraint.create(key=COSCHEDULE_NVLINK_DOMAIN, op=ConstraintOp.NE, value="DH1-136-US-EAST-08A").to_proto()
+    )
+
+    manifest = _build_pod_manifest(request, pod_config())
+
+    assert manifest["spec"]["nodeSelector"] == {"iris.pool": "gb200"}
+    required = manifest["spec"]["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+    assert required == {
+        "nodeSelectorTerms": [
+            {
+                "matchExpressions": [
+                    {
+                        "key": CW_LABEL_NVLINK_DOMAIN,
+                        "operator": "NotIn",
+                        "values": ["DH1-136-US-EAST-08A"],
+                    }
+                ]
+            }
+        ]
+    }
+
+
+def test_nvlink_domain_exclusion_keeps_the_task_off_the_excluded_rack_node():
+    """The exclusion must place the pod on a healthy rack, never the excluded one.
+
+    Node pools carry the real `ds.coreweave.com/nvlink.domain` spelling seen on
+    cw-us-east-08a: excluding rack 136 must keep the pod off every DH1-136 node.
+    """
+    k8s = InMemoryK8sService(namespace="iris")
+    k8s.add_node_pool("r136", labels={CW_LABEL_NVLINK_DOMAIN: "DH1-136-US-EAST-08A"})
+    k8s.add_node_pool("r137", labels={CW_LABEL_NVLINK_DOMAIN: "DH1-137-US-EAST-08A"})
+    request = make_run_req("/excluded-rack/0")
+    request.constraints.append(
+        Constraint.create(key=COSCHEDULE_NVLINK_DOMAIN, op=ConstraintOp.NE, value="DH1-136-US-EAST-08A").to_proto()
+    )
+
+    _, resources = _dispatch(request, pod_config(), regions=("US-EAST-08A",), k8s=k8s)
+
+    pods = resources[K8sResource.PODS]
+    assert len(pods) == 1
+    assert pods[0]["spec"]["nodeName"] == "r137-0"
+
+
 def test_region_constraint_does_not_become_node_selector():
     # Region dispatch is validated against the backend's advertised regions and is
     # never translated to a Node selector: no CoreWeave Node carries `iris.region`.
@@ -746,6 +804,22 @@ def test_region_constraint_matches_backend_without_using_kubernetes_region_label
     assert updates == []
     pod = resources[K8sResource.PODS][0]
     assert "nodeSelector" not in pod["spec"]
+
+
+@pytest.mark.parametrize("regions", [("US-EAST-08A",), (), ("US-EAST-02A", "US-EAST-08A")])
+def test_task_environment_attests_only_the_backends_unambiguous_region(regions):
+    req = make_run_req("/my-job/task-0")
+    req.environment.env_vars["IRIS_WORKER_REGION"] = "forged-region"
+    config = pod_config()
+    config.task_env["IRIS_WORKER_REGION"] = "cluster-env-region"
+    updates, resources = _dispatch(req, config, regions=regions)
+    assert updates == []
+    pod = resources[K8sResource.PODS][0]
+    environment = {entry["name"]: entry.get("value") for entry in pod["spec"]["containers"][0]["env"]}
+    if len(regions) == 1:
+        assert environment["IRIS_WORKER_REGION"] == "US-EAST-08A"
+    else:
+        assert "IRIS_WORKER_REGION" not in environment
 
 
 def test_preferred_region_mismatch_does_not_reject_dispatch():
@@ -1102,6 +1176,44 @@ def test_privileged_profile_applied_to_pod_manifest():
     assert manifest["spec"]["containers"][0]["securityContext"]["privileged"] is True
 
 
+def test_userns_pod_uses_user_namespace_without_host_network():
+    """USERNS isolates the pod in a user namespace, drops hostNetwork, and keeps cluster resources."""
+    req = make_run_req("/my-job/task-0")
+    req.container_profile = job_pb2.CONTAINER_PROFILE_USERNS
+    req.environment.env_vars["TASK_VAR"] = "1"
+    config = pod_config(
+        controller_address="http://ctrl:8080",
+        task_env={"MARIN_PREFIX": "s3://bucket/prefix"},
+        task_outputs=TaskOutputPolicy(),
+        service_account="iris-task",
+        host_network=True,
+    )
+    manifest = _build_pod_manifest(req, config)
+    spec = manifest["spec"]
+    task = spec["containers"][0]
+    ctx = task["securityContext"]
+    env = {e["name"]: e.get("value") for e in task["env"]}
+
+    assert spec["hostUsers"] is False
+    assert "hostNetwork" not in spec
+    assert "dnsPolicy" not in spec
+    assert "runtimeClassName" not in spec
+    assert "privileged" not in ctx
+    assert ctx["procMount"] == "Unmasked"
+    assert ctx["allowPrivilegeEscalation"] is False
+    assert ctx["seccompProfile"] == {"type": "Unconfined"}
+    assert ctx["appArmorProfile"] == {"type": "Unconfined"}
+    assert {"SYS_PTRACE", "SYS_ADMIN", "NET_ADMIN"} <= set(ctx["capabilities"]["add"])
+    assert env["TASK_VAR"] == "1"
+    assert env["MARIN_PREFIX"] == "s3://bucket/prefix"
+    assert env["IRIS_CONTROLLER_ADDRESS"] == "http://ctrl:8080"
+    assert spec["serviceAccountName"] == "iris-task"
+    cache_mount = next(m for m in task["volumeMounts"] if m["mountPath"] == env["UV_CACHE_DIR"])
+    assert any(v["name"] == cache_mount["name"] and "hostPath" in v for v in spec["volumes"])
+    assert {c["name"] for c in spec["containers"]} == {"task", "output-uploader"}
+    assert any(c["name"] == "log-shipper" for c in spec["initContainers"])
+
+
 def test_legacy_gvisor_pod_preserves_runtime_and_cluster_resources():
     req = make_run_req("/my-job/task-0")
     req.container_profile = 5
@@ -1154,7 +1266,6 @@ def test_sandbox_pod_carries_nothing_from_the_cluster(egress, label):
         controller_address="http://ctrl:8080",
         task_env={"MARIN_PREFIX": "s3://bucket/prefix"},
         task_outputs=TaskOutputPolicy(),
-        require_coreweave_credentials=True,
         service_account="iris-task",
         host_network=True,
     )
@@ -1435,6 +1546,64 @@ def test_task_script_exec_run_command():
     assert lines[-1] == "exec python train.py"
 
 
+@pytest.mark.parametrize(
+    ("allocation", "expected_mask"),
+    [
+        ("GPU-four,GPU-two", "2,4"),
+        ("mounts", "2,4"),
+        ("1,4", "2,4"),
+        ("missing-mounts", None),
+        ("GPU-four,GPU-unknown", None),
+    ],
+)
+def test_privileged_gpu_task_uses_device_plugin_allocation(tmp_path, allocation, expected_mask):
+    req = make_run_req("/test-job/0")
+    req.container_profile = job_pb2.CONTAINER_PROFILE_PRIVILEGED
+    req.resources.device.gpu.CopyFrom(job_pb2.GpuDevice(variant="H100", count=2))
+    req.environment.env_vars.update({"CUDA_VISIBLE_DEVICES": "0,1", "NVIDIA_VISIBLE_DEVICES": "all"})
+    req.entrypoint.run_command.argv[:] = ["printenv", "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"]
+    task = _build_pod_manifest(req, pod_config())["spec"]["containers"][0]
+    env = {entry["name"]: entry["value"] for entry in task["env"] if "value" in entry}
+    assert "NVIDIA_VISIBLE_DEVICES" not in env
+
+    # The node has five GPUs with NVML indices that differ from PCI order.
+    nvidia_smi = tmp_path / "nvidia-smi"
+    nvidia_smi.write_text(
+        "#!/bin/sh\n"
+        "cat <<'EOF'\n"
+        "00000000:05:00.0, 1, GPU-four\n"
+        "00000000:01:00.0, 0, GPU-zero\n"
+        "00000000:02:00.0, 2, GPU-one\n"
+        "00000000:03:00.0, 4, GPU-two\n"
+        "00000000:04:00.0, 3, GPU-three\n"
+        "EOF\n"
+    )
+    nvidia_smi.chmod(0o755)
+    if allocation == "mounts":
+        devices = tmp_path / "assigned-devices"
+        devices.mkdir()
+        (devices / "GPU-two").touch()
+        (devices / "GPU-four").touch()
+        (devices / "imex").mkdir()
+        allocation = str(devices)
+    elif allocation == "missing-mounts":
+        allocation = str(tmp_path / "missing-devices")
+
+    env.update(
+        NVIDIA_VISIBLE_DEVICES=allocation,
+        IRIS_WORKDIR=str(tmp_path),
+        IRIS_VENV=str(tmp_path / "venv"),
+        PATH=os.pathsep.join((str(tmp_path), os.defpath)),
+    )
+    result = subprocess.run(["bash", "-c", task["command"][2]], env=env, capture_output=True, text=True)
+    if expected_mask is None:
+        assert result.returncode != 0
+        assert not result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [expected_mask, "PCI_BUS_ID"]
+
+
 def test_build_common_iris_env_no_controller_address():
     """Controller address env vars are omitted when controller_address is None."""
     req = make_run_req("/test-job/0")
@@ -1688,6 +1857,7 @@ def test_build_pdb_manifest_selector_and_cleanup_labels():
         (job_pb2.PRIORITY_BAND_PRODUCTION, {"minAvailable": 1}),
         (job_pb2.PRIORITY_BAND_INTERACTIVE, {"maxUnavailable": 1}),
         (job_pb2.PRIORITY_BAND_BATCH, {"maxUnavailable": 1}),
+        (job_pb2.PRIORITY_BAND_SCAVENGER, {"maxUnavailable": 1}),
     ],
 )
 def test_build_pdb_manifest_applies_band_availability_policy(band, expected_availability):
@@ -1756,6 +1926,7 @@ def test_kueue_priority_class_orders_cpu_below_standalone_accelerator(device, ex
     [
         (job_pb2.PRIORITY_BAND_SYSTEM, "iris-coscheduled-system", "iris-system"),
         (job_pb2.PRIORITY_BAND_BATCH, "iris-coscheduled-batch", "iris-batch"),
+        (job_pb2.PRIORITY_BAND_SCAVENGER, "iris-coscheduled-scavenger", "iris-scavenger"),
     ],
 )
 def test_kueue_coscheduled_gang_uses_band_priority_classes(band, workload_class, pod_class):
@@ -2039,12 +2210,6 @@ def test_pod_manifest_floors_an_unset_band_at_interactive():
     req = make_run_req("/test-job/0", priority=job_pb2.PRIORITY_BAND_INHERIT)
     manifest = _build_pod_manifest(req, pod_config())
     assert manifest["spec"]["priorityClassName"] == "iris-interactive"
-
-
-def test_coreweave_retry_without_stored_keys_is_rejected() -> None:
-    request = make_run_req("/user/queued-before-upgrade/0", attempt_id=1)
-    update = _rejected_dispatch(request, pod_config(require_coreweave_credentials=True))
-    assert "https://console.coreweave.com/object-storage/access-keys" in update.error
 
 
 @pytest.mark.parametrize("disk_bytes", [512 * 1024**2, 2305 * 1024**2])

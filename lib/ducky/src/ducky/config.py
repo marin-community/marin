@@ -52,16 +52,11 @@ ENDPOINT_NAME = "/ducky"
 # stay public: the controller proxy strips auth headers before forwarding.
 HEALTH_PATH = "/health"
 
-# Default object-store roots for the pre-baked catalog (see catalog.py), applied by
-# `from_environment` when the DUCKY_* env var is unset; set `DUCKY_FINELOG_ROOT=`/
-# `DUCKY_DATAKIT_ROOT=` (empty) to disable a source's views. Catalog views over a root
-# outside `allowed_buckets` are skipped, so these defaults never silently egress across
-# regions — the allowlist gates them (see QueryRunner._create_catalog_views).
-#
-# finelog's marin deployment writes to us-central2. datakit normalized parquet lives under
-# `<MARIN_PREFIX>/normalized`, so its root is derived from the MARIN_PREFIX env when set
-# (the datakit corpus is canonical in eu-west4); the constant is only a last-resort fallback.
-DEFAULT_FINELOG_ROOT = "gs://marin-us-central2/finelog/marin"
+# Default object-store root for the pre-baked catalog (see catalog.py), applied by
+# `from_environment` when DUCKY_DATAKIT_ROOT is unset; set `DUCKY_DATAKIT_ROOT=` (empty) to
+# disable the catalog views. datakit normalized parquet lives under
+# `<MARIN_PREFIX>/normalized`, so the root is derived from the MARIN_PREFIX env when set (the
+# datakit corpus is canonical in eu-west4); the constant is only a last-resort fallback.
 DEFAULT_DATAKIT_ROOT = "gs://marin-us-east5/normalized"
 _MARIN_PREFIX_ENV = "MARIN_PREFIX"
 
@@ -120,15 +115,12 @@ class DuckyConfig:
     cw_scope: str = "s3://marin-us-east-02a"
     """DuckDB SECRET scope for the CoreWeave backend."""
 
-    finelog_root: str | None = None
-    """Object-store root of the finelog store (``<root>/<namespace>/seg_L*.parquet``).
-    Pre-baked ``finelog.*`` views are created over it. ``None``/empty skips them.
-    `from_environment` supplies :data:`DEFAULT_FINELOG_ROOT`; direct construction defaults
-    to ``None`` so unit tests don't reach the network binding views."""
     datakit_root: str | None = None
     """Object-store root of datakit normalized parquet
     (``<root>/<name>_<hash>/outputs/main/*.parquet``). Curated ``datakit.*`` views are
-    created over it. ``None``/empty skips them; see :attr:`finelog_root` on the default."""
+    created over it. ``None``/empty skips them. `from_environment` supplies the default;
+    direct construction defaults to ``None`` so unit tests don't reach the network binding
+    views."""
 
     preview_row_cap: int = 10_000
     """Max rows returned inline to the browser. The full result always spills to parquet."""
@@ -176,15 +168,15 @@ class DuckyConfig:
 
     @property
     def catalog_root_prefixes(self) -> tuple[str, ...]:
-        """The configured catalog roots (``finelog_root``/``datakit_root``). These are a
-        deliberate always-on egress, so a literal ``read_parquet`` of a root is exempt from the
-        cross-region opt-in — it behaves like the pre-baked view over the same prefix."""
-        return tuple(root for root in (self.finelog_root, self.datakit_root) if root)
+        """The configured catalog root (``datakit_root``), if any. It is a deliberate always-on
+        egress, so a literal ``read_parquet`` of the root is exempt from the cross-region
+        opt-in — it behaves like the pre-baked views over the same prefix."""
+        return (self.datakit_root,) if self.datakit_root else ()
 
     @property
     def effective_allowed_buckets(self) -> tuple[str, ...]:
         """Object-store prefixes a query may read: the configured allowlist plus the catalog
-        roots. Configuring a catalog root (``finelog_root``/``datakit_root``) declares that
+        root. Configuring the catalog root (``datakit_root``) declares that
         prefix readable, so a pre-baked view and a literal ``read_parquet`` of the same prefix
         behave identically — the view can't reach a bucket a literal URI couldn't. An empty
         allowlist means allow-all and stays empty (adding roots would turn it into a
@@ -248,7 +240,6 @@ class DuckyConfig:
             persist_cache=_env_bool(f"{_ENV_PREFIX}PERSIST_CACHE", cls.persist_cache),
             r2_scope=os.environ.get(f"{_ENV_PREFIX}R2_SCOPE", cls.r2_scope),
             cw_scope=os.environ.get(f"{_ENV_PREFIX}CW_SCOPE", cls.cw_scope),
-            finelog_root=os.environ.get(f"{_ENV_PREFIX}FINELOG_ROOT", DEFAULT_FINELOG_ROOT) or None,
             datakit_root=_resolve_datakit_root(),
             **creds,
         )

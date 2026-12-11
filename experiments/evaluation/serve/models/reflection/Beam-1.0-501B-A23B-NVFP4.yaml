@@ -1,0 +1,34 @@
+# Beam 1.0 501B-A23B: text MoE, 1M context, in Reflection's NVFP4 checkpoint (ModelOpt NVFP4 on the routed
+# experts, everything else bf16; 294 GB). Served on one 4x GB200 node at TP4 with an FP8 KV cache, as in vLLM's
+# Beam recipe for Blackwell. Marin's vLLM fork does not register BeamForCausalLM, so this serves upstream vLLM
+# 0.34.0. The template cannot disable reasoning; reasoning_effort runs from minimal to max (the default), so
+# thinking-off benchmarks use minimal. Reflection's evaluation guide requires prior assistant turns to keep
+# their reasoning, so Terminus resends it.
+name: beam-1.0-501b-a23b-nvfp4
+location: reflection/Beam-1.0-501B-A23B-NVFP4
+revision: bf06a4cef0664104f4dec6b2dd6777c5ff8be2d8
+apply_chat_template: true
+generation:
+  thinking_off_template_kwargs:
+    reasoning_effort: minimal
+resource_hint:
+  gpu:
+    GB200: 4
+# Long reasoning at 262,144 tokens outlasts the default 30-minute request deadline on a loaded server; the reply cap,
+# not the clock, should end a reply. Not part of the launch identity.
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 4
+  max_model_len: 262144
+  reasoning_parser: beam
+  tool_call_parser: beam
+  vllm_source: upstream
+  vllm_version: 0.34.0
+  vllm_extra_args:
+  - --enable-prefix-caching
+  - --kv-cache-dtype
+  - fp8
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    interleaved_thinking: true

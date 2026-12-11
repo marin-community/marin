@@ -76,7 +76,7 @@ pipeline = [
     "triton>=3.6.0,<3.7; sys_platform == 'linux'",
     # Flash Attention's Python helpers import Torch, but the Grug kernels execute
     # through JAX/CuTe. Keep the pipeline environment on one CUDA runtime.
-    "torch==2.11.0+cpu; sys_platform == 'linux'",
+    "torch==2.13.0+cpu; sys_platform == 'linux'",
 ]
 
 [tool.uv]
@@ -108,6 +108,8 @@ constraint-dependencies = [
     "dnspython>=2.9.0",
     "msgpack>=1.2.3",
     "nltk>=3.10.4",
+    # Opt in to FlashAttention betas across uv splits because its GPU requirements are Linux-only.
+    "flash-attn-4>=4.0.0b27,<4.1",
     # Enable pre-releases for transitive deps that publish no stable release at
     # all. A constraint intersects (rather than replaces) the upstream
     # specifier, so the resolved version still follows whatever requires them;
@@ -124,11 +126,17 @@ constraint-dependencies = [
 override-dependencies = [
     # Torch pins an older NCCL; 2.32.6 fixes NVLSTree buffer corruption.
     # https://github.com/NVIDIA/nccl/issues/2625
-    "nvidia-nccl-cu12>=2.32.6; sys_platform == 'linux'",
+    "nvidia-nccl-cu13>=2.32.6; sys_platform == 'linux'",
     "omegaconf>=2.4.0.dev4",
     "aiofiles>=24.1.0",
     "anthropic>=0.71.0",
     "antlr4-python3-runtime==4.11",
+    # latex2sympy2_extended 1.11.0, math-verify 0.9.0's pin, raises on every LaTeX percentage under
+    # antlr 4.9.3 and 4.11: its converter calls FUNC_GAMMA, which only its 4.13.2 parser has. This
+    # build checks FUNC_GAMMA last and ships the 1.11.0 parsers. vendor/skyrl/pyproject.toml and the
+    # grader environments (task_curation/datasets/environments.py) pin the same commit. Drop all three
+    # once math-verify pins a latex2sympy2_extended release with the fix.
+    "latex2sympy2-extended @ git+https://github.com/XiaoyuanWang111/latex2sympy2_extended@8178050ae0122dbe8ef711c8e7ee1b724b8e98c4",
     "python-multipart>=0.0.27",
     "wheel>=0.46.2",
     "datasets>=5.0.1,<6",
@@ -326,9 +334,7 @@ marin-finestore = { workspace = true }
 marin-iac = { workspace = true }
 jaxpp = { git = "https://github.com/NVIDIA/jaxpp.git", rev = "46b8443eed01f54688dd24ae451203a504b1cff8" }
 torch = [{ index = "pytorch-cpu", extra = "pipeline", marker = "sys_platform == 'linux'" }]
-nvidia-cutlass-dsl = { index = "nvidia" }
-nvidia-cutlass-dsl-libs-base = { index = "nvidia" }
-nvidia-cutlass-dsl-libs-cu13 = { index = "nvidia" }
+torchcodec = { index = "pytorch-cpu" }
 rocm = { index = "rocm" }
 rocm-sdk-core = { index = "rocm" }
 rocm-sdk-libraries = { index = "rocm" }
@@ -336,11 +342,6 @@ rocm-sdk-device-gfx942 = { index = "rocm" }
 rocm-sdk-device-gfx950 = { index = "rocm" }
 # ### BEGIN RUST-DEV SOURCES ###
 # ### END RUST-DEV SOURCES ###
-
-[[tool.uv.index]]
-name = "nvidia"
-url = "https://pypi.nvidia.com"
-explicit = true
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
@@ -383,11 +384,10 @@ line-length = 121
 target-version = "py312"
 
 # Note :: Grow more strict over time!
-# Most of `scripts/**` is excluded until cleaned up, but `scripts/ci/**` and
-# `scripts/cost_manager/**` hold scripts invoked directly by `.github/workflows`
-# and stay under ruff.
+# Most of `scripts/**` is excluded until cleaned up, but `scripts/ci/**` holds
+# scripts invoked directly by `.github/workflows` and stays under ruff.
 extend-exclude = ["scripts/", "vendor/skyrl/", "vendor/harbor/"]
-extend-include = ["scripts/ci/**/*.py", "scripts/cost_manager/**/*.py"]
+extend-include = ["scripts/ci/**/*.py"]
 
 [tool.ruff.lint]
 # A,B,E,F,I,NPY,RUF,UP,W are the established families. The individually-listed
@@ -429,10 +429,13 @@ ignore = ["F722", "B008", "UP015", "UP046", "UP047", "A005", "E741"]
 # The decon report renderer embeds CSS/JS/HTML as long string literals; wrapping
 # those lines hurts readability far more than the length limit helps.
 "experiments/datakit/decontam/viewer/report.py" = ["E501"]
+# The NeMo source scorers match multilingual answer labels and punctuation by design;
+# their "ambiguous" Unicode characters are the very thing they recognize.
+"lib/verifyit/src/verifyit/modes/cascade_scorers/*.py" = ["RUF001"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["experiments"]
-# "config" is the local module in infra/tpu-ci/{setup,vm_manager}.py. The repo-root
+# "config" is the local module in infra/grafana and infra/xprof. The repo-root
 # config/ directory (cluster YAMLs) would otherwise make isort treat ``import config``
 # as first-party and reorder it, so pin it to the third-party group it already sits in.
 known-third-party = ["wandb", "config", "marin"]
@@ -468,7 +471,6 @@ project-includes = [
     "infra/deploy/src/**/*.py",
     "experiments/grug/moe_hero_ep/ops/**/*.py",
     "scripts/ci",
-    "scripts/cost_manager",
 ]
 
 # Explicitly tell Pyrefly where our editable packages live so it resolves imports
@@ -650,8 +652,8 @@ filterwarnings = ["ignore::DeprecationWarning"]
 log_format = "%(asctime)s %(levelname)s %(message)s"
 log_date_format = "%Y-%m-%d %H:%M:%S"
 markers = [
-    "tpu: include in TPU CI; also run on CPU when supported",
-    "multidevice: exercise multi-device code in TPU CI and CPU CI",
+    "tpu: exercises TPU code paths; also runs on CPU when supported",
+    "multidevice: exercises multi-device code; runs in CPU CI",
     "slow: mark tests as slow for CI - use -m 'not slow'",
     "integration: mark tests as integration tests that require cluster infrastructure",
     "data_integration: mark tests that require external data fixtures (e.g. HuggingFace datasets)",
@@ -664,12 +666,6 @@ testpaths = ["tests", "experiments"]
 pythonpath = ["."]
 
 # Don't run slow, integration, data_integration, cluster-bound, Docker, or manual tests by default.
-# Integration tests require external infrastructure (Iris cluster, GCS,
-# gated HF repos, etc.); data_integration tests fetch fixtures from HF;
-# cluster and requires_cluster tests submit jobs or start cluster infrastructure;
-# Docker tests require a local daemon;
-# manual tests are run by hand (e.g. live TPU smokes in a custom container).
-# All but manual are run from dedicated CI workflows. Tests that need a TPU carry
-# @skip_if_no_tpu (tests/vllm/tpu_availability.py) and skip themselves when none is present;
-# the Iris markers also apply when lib/iris test paths are passed from the root.
+# Dedicated jobs start local services and Docker when needed. Optional data
+# integration cases may load public fixtures from Hugging Face or GitHub.
 addopts = "-p infra.ci.pytest_timeout_guard --session-timeout=600 -n auto --dist=worksteal -m 'not slow and not integration and not data_integration and not cluster and not requires_cluster and not docker and not manual' --import-mode=importlib"

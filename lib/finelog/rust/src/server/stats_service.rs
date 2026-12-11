@@ -236,13 +236,16 @@ impl StatsService for StatsServiceImpl {
             let effective = store.register_table(&ns, schema, policy)?;
             let effective_policy = store.get_policy(&ns)?;
             let spec_lifecycle = store.spec_lifecycle(&ns)?;
+            // Under object-store acknowledgement a new table starts object-backed
+            // and is published like a versioned registration.
+            let object_backed = store.namespace_uses_object_state(&ns)?;
             Ok(RegistrationOutcome {
                 namespace: ns,
                 schema: effective,
                 policy: effective_policy,
                 ignored_columns: Vec::new(),
                 spec_lifecycle,
-                object_backed: false,
+                object_backed,
             })
         })
         .await?;
@@ -479,6 +482,7 @@ impl StatsService for StatsServiceImpl {
                     .with_max_seq(stats.max_seq)
                     .with_segment_count(stats.segment_count);
                 NamespaceInfo {
+                    segment_count_by_level: stats.segment_count_by_level,
                     schema: MessageField::some(schema_to_proto_owned(&schema)),
                     storage_policy: MessageField::some(policy.to_proto_owned()),
                     ..info
@@ -659,6 +663,69 @@ mod tests {
         // identity. Refusing rather than defaulting fails closed: an unauthenticated
         // write can never silently become a hub-local row.
         assert!(write_origin_cluster(&ctx_with(None)).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_registration_without_a_spec_is_published_before_it_returns() {
+        use crate::proto::finelog::stats::ColumnType;
+        use crate::store::object_store::build_remote_object_store;
+        use crate::store::schema::Column;
+        use crate::store::state_store::object::ObjectTableStateStore;
+        use crate::store::table::AckDurability;
+        use crate::store::{ServeMode, Store};
+        use buffa::{view::HasMessageView, Message};
+
+        let data_dir = crate::test_support::unique_dir("unversioned_registration_data");
+        let remote_dir = crate::test_support::unique_dir("unversioned_registration_remote");
+        let store = Arc::new(
+            Store::new(
+                Some(data_dir.clone()),
+                remote_dir.to_string_lossy().into_owned(),
+                crate::indices::cache::DEFAULT_INDEX_CACHE_MB,
+                ServeMode::Shadow,
+            )
+            .unwrap(),
+        );
+        store
+            .configure_ack_durability(AckDurability::ObjectStore)
+            .unwrap();
+        let schema = Schema::new(
+            vec![
+                Column::new("worker_id", ColumnType::COLUMN_TYPE_STRING, false),
+                Column::new("timestamp_ms", ColumnType::COLUMN_TYPE_INT64, false),
+            ],
+            "",
+        );
+        let request = RegisterTableRequest {
+            namespace: Some("iris.worker".to_string()),
+            schema: MessageField::some(schema_to_proto_owned(&schema)),
+            ..Default::default()
+        };
+        let body = bytes::Bytes::from(request.encode_to_vec());
+        let view = RegisterTableRequest::decode_view(&body).unwrap();
+
+        let response = StatsServiceImpl::new(Arc::clone(&store))
+            .register_table(
+                ctx_with(Some(AuthIdentity::Network)),
+                ServiceRequest::from_parts(&view, &body),
+            )
+            .await
+            .unwrap()
+            .body;
+
+        assert_eq!(response.active_table_spec_version, Some(1));
+        let states = ObjectTableStateStore::new(Arc::new(
+            build_remote_object_store(remote_dir.to_str().unwrap())
+                .unwrap()
+                .unwrap(),
+        ));
+        assert!(
+            states.load("iris.worker").await.unwrap().is_some(),
+            "the registration is in object storage when the call returns"
+        );
+        store.shutdown(std::time::Duration::from_secs(1)).await;
+        std::fs::remove_dir_all(data_dir).ok();
+        std::fs::remove_dir_all(remote_dir).ok();
     }
 
     #[test]

@@ -9,7 +9,8 @@ import sys
 from dataclasses import replace
 
 import pytest
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, Source
+from shellbox.machine import CommandSemantics
+from taskcompendium.models import EnvironmentRequirements, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow
 from verifyit.grade import Status

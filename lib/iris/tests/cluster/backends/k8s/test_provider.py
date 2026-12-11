@@ -41,7 +41,7 @@ from iris.cluster.platforms.k8s.coreweave_topology import RACK_SIZE
 from iris.cluster.platforms.k8s.types import ExecResult, K8sResource, KubectlError
 from iris.cluster.stats.tables import ProfileTrigger
 from iris.cluster.types import JobName
-from iris.rpc import job_pb2
+from iris.rpc import job_pb2, worker_pb2
 from iris.test_util import FakeStatsTable, wait_for_condition
 from iris.testing.k8s import (
     k8s_backend_descriptor,
@@ -105,7 +105,7 @@ def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile
     provider = K8sTaskProvider(
         descriptor=k8s_backend_descriptor(),
         kubectl=k8s,
-        pods=pod_config(require_coreweave_credentials=True, task_outputs=TaskOutputPolicy()),
+        pods=pod_config(task_outputs=TaskOutputPolicy()),
         cluster_scan_interval=0.0,
     )
     req = make_run_req("/test-user/job/0", attempt_uid="abcdef0123456789")
@@ -136,12 +136,28 @@ def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile
             uploader = next(c for c in pod["spec"]["containers"] if c["name"] == "output-uploader")
             mount = next(m for m in uploader["volumeMounts"] if m["name"] == "job-storage-secrets")
             projection = next(v["secret"] for v in pod["spec"]["volumes"] if v["name"] == mount["name"])
-            assert projection["items"] == [{"key": ".aws-credentials", "path": ".aws-credentials"}]
+            assert projection["items"] == [
+                {"key": ".aws-storage-credentials", "path": ".aws-credentials"},
+                {"key": ".aws-credential-process.json", "path": ".aws-credential-process.json"},
+            ]
             assert projection["secretName"] == secret_name
             credentials = ConfigParser(interpolation=None)
             credentials.read_string(base64.b64decode(secret["data"][".aws-credentials"]).decode())
-            assert credentials["default"]["aws_access_key_id"] == "personal-key"
-            assert credentials["default"]["aws_secret_access_key"] == "personal-secret"
+            assert (
+                credentials["default"]["credential_process"] == "cat /run/rigging/secrets/.aws-credential-process.json"
+            )
+            storage_credentials = ConfigParser(interpolation=None)
+            storage_credentials.read_string(base64.b64decode(secret["data"][".aws-storage-credentials"]).decode())
+            assert (
+                storage_credentials["default"]["credential_process"]
+                == "cat /run/rigging/storage-secrets/.aws-credential-process.json"
+            )
+            payload = json.loads(base64.b64decode(secret["data"][".aws-credential-process.json"]).decode())
+            assert payload == {
+                "Version": 1,
+                "AccessKeyId": "personal-key",
+                "SecretAccessKey": "personal-secret",
+            }
             assert "personal-secret" not in json.dumps(pod)
         assert not any(
             mount["name"] == "job-secrets"
@@ -969,6 +985,48 @@ def _success_cp(stdout: str = "", stderr: str = "") -> ExecResult:
 
 def _failure_cp(stderr: str = "", stdout: str = "") -> ExecResult:
     return ExecResult(returncode=1, stdout=stdout, stderr=stderr)
+
+
+@pytest.mark.parametrize("phase", [None, "Pending", "Succeeded"])
+def test_exec_without_running_pod_reports_attempt_and_pod_state(provider, k8s, phase):
+    pod_name = _pod_name(JobName.from_wire("/job/0"), 0)
+    if phase is not None:
+        populate_pod(k8s, pod_name, phase)
+
+    resp = provider.exec_in_container(
+        TaskTarget(task_id="/job/0", attempt_id=0, worker_id=None, address=None),
+        worker_pb2.Worker.ExecInContainerRequest(task_id="/job/0", command=["echo", "hello"]),
+    )
+
+    assert "/job/0" in resp.error
+    assert "attempt 0" in resp.error
+    assert (phase or "missing") in resp.error
+
+
+def test_exec_with_running_pod_returns_command_output(provider, k8s):
+    pod_name = _pod_name(JobName.from_wire("/job/0"), 0)
+    populate_pod(k8s, pod_name, "Running")
+    k8s.set_exec_response(pod_name, _success_cp(stdout="hello"))
+
+    resp = provider.exec_in_container(
+        TaskTarget(task_id="/job/0", attempt_id=0, worker_id=None, address=None),
+        worker_pb2.Worker.ExecInContainerRequest(task_id="/job/0", command=["echo", "hello"]),
+    )
+
+    assert resp.exit_code == 0
+    assert resp.stdout == "hello"
+    assert not resp.error
+
+
+def test_exec_pod_lookup_failure_returns_exec_error(provider, k8s):
+    k8s.inject_failure("get_json", KubectlError("api unavailable"))
+
+    resp = provider.exec_in_container(
+        TaskTarget(task_id="/job/0", attempt_id=0, worker_id=None, address=None),
+        worker_pb2.Worker.ExecInContainerRequest(task_id="/job/0", command=["echo", "hello"]),
+    )
+
+    assert "api unavailable" in resp.error
 
 
 def test_profile_threads_via_kubectl_exec(provider, k8s):

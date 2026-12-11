@@ -34,6 +34,7 @@ from iris.cluster.controller.auth import ControllerAuth, create_controller_auth
 from iris.cluster.controller.federation_store import ControllerFederationStore, build_queued_candidates
 from iris.cluster.controller.jobs import WORKDIR_FILE_OFFLOAD_THRESHOLD, peer_status
 from iris.cluster.controller.projections.run_templates import RunTemplatesProjection
+from iris.cluster.controller.reconcile import dispatch
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.federation.manager import FederationManager
@@ -47,11 +48,13 @@ from iris.testing.controller import (
     assign_task,
     dispatch_task,
     make_direct_job_request,
+    make_job_request,
     promote_queued_federation,
     query_job,
     query_task,
     query_tasks_for_job,
     register_worker,
+    submit_job,
     transition_task,
 )
 from iris.testing.controller_state import ControllerTestState
@@ -183,6 +186,28 @@ def test_a_federated_job_carries_its_workspace_bundle_to_the_peer(tmp_path, log_
         manager.sync_once()
 
         assert peer_service._bundle_store.get(content_id(blob)) == blob
+
+
+def test_sync_once_records_last_sync_ms_only_after_apply(tmp_path, log_client, monkeypatch):
+    """A failed batch apply must not advance last_sync_ms; a completed sync_once does."""
+    with ExitStack() as stack:
+        parent_service, _ = _make_service(stack, "parent", tmp_path, log_client)
+        peer_service, _ = _make_service(stack, "peer", tmp_path, log_client)
+        manager = _attach_federation(parent_service, _InProcessPeerConnection(peer_service))
+
+        assert manager.peer_summaries()[0].last_sync_ms == 0
+
+        def fail_apply(*_args, **_kwargs):
+            raise RuntimeError("store write failed")
+
+        monkeypatch.setattr(manager._store, "apply_sync_batch", fail_apply)
+        with pytest.raises(RuntimeError, match="store write failed"):
+            manager.sync_once()
+        assert manager.peer_summaries()[0].last_sync_ms == 0
+
+        monkeypatch.undo()
+        manager.sync_once()
+        assert manager.peer_summaries()[0].last_sync_ms > 0
 
 
 def test_an_unreadable_bundle_delays_only_its_own_handoff(tmp_path, log_client, monkeypatch):
@@ -415,6 +440,34 @@ def test_a_federated_job_carries_its_container_profile_to_the_peer(tmp_path, log
             template = tx.caches[RunTemplatesProjection].get(tx, job_id)
         assert template is not None
         assert template.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
+
+
+def test_a_federated_job_carries_its_tags_and_description_to_the_peer(tmp_path, log_client):
+    with ExitStack() as stack:
+        parent_service, parent_state = _make_service(stack, "parent", tmp_path, log_client)
+        peer_service, peer_state = _make_service(stack, "peer", tmp_path, log_client)
+        manager = _attach_federation(parent_service, _InProcessPeerConnection(peer_service))
+
+        request = _cluster_pinned_request("fed-tags")
+        request.tags.CopyFrom(job_pb2.JobTags(category="evaluation"))
+        request.description = "Sweep sizes."
+        parent_service.launch_job(request, None)
+        promote_queued_federation(manager, parent_state)
+        manager.sync_once()
+
+        root = JobName.root(_USER, "fed-tags")
+        child = root.child("shard")
+        submit_job(peer_state, child.to_wire(), make_job_request(child.to_wire()))
+
+        expected = {"category": "evaluation"}
+        with peer_state._db.read_snapshot() as tx:
+            assert json.loads(reads.get_job_detail(tx, root).tags_json) == expected
+            assert json.loads(reads.get_job_detail(tx, child).tags_json) == expected
+            # The description is the handed-off job's own; its child on the peer has none.
+            assert reads.get_job_detail(tx, root).description == "Sweep sizes."
+            assert reads.get_job_detail(tx, child).description is None
+        status = peer_service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=root.to_wire()), None)
+        assert status.request.description == "Sweep sizes."
 
 
 # ---------------------------------------------------------------------------
@@ -1470,3 +1523,33 @@ def test_full_resync_reports_the_whole_subtree_under_a_received_root(tmp_path, l
         mirrored = query_job(parent_state, child)
         assert mirrored is not None, "full resync dropped the child under a received root"
         assert mirrored.state == job_pb2.JOB_STATE_SUCCEEDED
+
+
+def test_direct_dispatch_promotion_mirrors_assigned_state_before_pod_poll(tmp_path, log_client):
+    """Promoting a federated task for direct Kubernetes dispatch records a
+    federation changelog entry so the hub mirrors ASSIGNED / attempt 0 on the
+    next incremental sync instead of staying on PENDING / attempt -1 until a
+    later pod poll commits."""
+    with ExitStack() as stack:
+        parent_service, parent_state = _make_service(stack, "parent", tmp_path, log_client)
+        peer_service, peer_state = _make_service(stack, "peer", tmp_path, log_client)
+        manager = _attach_federation(parent_service, _InProcessPeerConnection(peer_service))
+
+        response = parent_service.launch_job(_cluster_pinned_request("direct-promoted"), None)
+        job_id = JobName.from_wire(response.job_id)
+        promote_queued_federation(manager, parent_state)
+        manager.sync_once()
+
+        mirrored_before = query_task(parent_state, job_id.task(0))
+        assert mirrored_before.state == job_pb2.TASK_STATE_PENDING
+        assert mirrored_before.current_attempt_id == -1
+
+        with peer_state._db.transaction() as cur:
+            batch = dispatch.drain_for_dispatch(cur)
+        assert len(batch.tasks_to_run) == 1
+
+        manager.sync_once()
+
+        mirrored_after = query_task(parent_state, job_id.task(0))
+        assert mirrored_after.state == job_pb2.TASK_STATE_ASSIGNED
+        assert mirrored_after.current_attempt_id == 0

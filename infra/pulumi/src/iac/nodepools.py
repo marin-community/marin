@@ -19,6 +19,8 @@ from iris.cluster.platforms.k8s.nodepool_manifests import (
 )
 from iris.cluster.types import AcceleratorType
 
+from iac.config import CoreweaveProvisioning, NodeConfigurationUpdateStrategy
+
 
 @dataclass(frozen=True)
 class NodePoolSpec:
@@ -35,14 +37,17 @@ class NodePoolSpec:
     node_labels: dict[str, str]
     autoscaling: bool = True
     target_racks: int | None = None
+    node_configuration_update_strategy: NodeConfigurationUpdateStrategy | None = None
 
 
-def derive_nodepools(config: IrisClusterConfig, *, cpu_scale_group: str | None = None) -> list[NodePoolSpec]:
+def derive_nodepools(config: IrisClusterConfig, provisioning: CoreweaveProvisioning) -> list[NodePoolSpec]:
     """Return one NodePoolSpec per scale group that defines a CoreWeave slice_template.
 
-    Scale groups without a CoreWeave `instance_type` are skipped, not errored.
+    An update strategy must name a scale group with a CoreWeave instance type.
     """
     label_prefix = config.platform.label_prefix
+    cpu_scale_group = provisioning.kueue.cpu_scale_group
+    update_strategies = dict(provisioning.node_configuration_update_strategies)
     specs: list[NodePoolSpec] = []
     for name, scale_group in config.scale_groups.items():
         template = scale_group.slice_template
@@ -73,6 +78,9 @@ def derive_nodepools(config: IrisClusterConfig, *, cpu_scale_group: str | None =
                 ),
                 autoscaling=target_racks is None,
                 target_racks=target_racks,
+                node_configuration_update_strategy=update_strategies.pop(name, None),
             )
         )
+    if update_strategies:
+        raise ValueError(f"unknown CoreWeave scale groups in update strategies: {sorted(update_strategies)}")
     return specs

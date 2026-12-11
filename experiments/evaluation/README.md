@@ -6,7 +6,7 @@ results and `record.json`. Serving workers stop when the launch ends.
 
 Run commands from the repository root. You need Iris access and permission to use
 the selected compute and storage. Daytona runs also need a credential; see
-[Harbor credentials](../../docs/tutorials/run-lm-evals.md#harbor-credentials).
+[Daytona and verifier credentials](../../docs/tutorials/run-lm-evals.md#daytona-and-verifier-credentials).
 
 For Hugging Face checkpoint preparation, cache placement, and failure behavior,
 see [running evaluations](../../docs/tutorials/run-lm-evals.md).
@@ -31,7 +31,7 @@ Choose exactly one model source:
 Pass a suite name or comma-separated evaluation keys to `--evals`. Suites are
 `smoke`, `core`, `nlp`, `chat`, `math`, `code`, `econevals`, `econevals-o3`, `econevals-sampled`,
 `econevals-sampled-o3`, and `agentic`.
-[configs/evalchemy.yaml](configs/evalchemy.yaml) declares curated suite choices and run overrides. The benchmark catalog supplies ordinary defaults.
+[configs/evaluations.yaml](configs/evaluations.yaml) declares curated suite choices and run overrides. The benchmark catalog supplies ordinary defaults.
 
 Use `--evaluation-config` for a suite or campaign document. Repeat it to combine their named benchmark selections; `--evals` selects entries from the combined documents, or all entries run when omitted. Repeat `--harbor-config` to add Harbor jobs. With no selection, the launcher uses `smoke`.
 
@@ -57,6 +57,7 @@ uv run python -m experiments.evaluation.cli launch \
 | `--instances N` | Start N candidate serving instances, each with the selected accelerator shape. Default: 1. |
 | `--max-concurrent N` | Run at most N evaluators at once on shared serving. Default: 1. |
 | `--seed N` | Override the curated run seed. Default: 0, or unseeded on TPU vLLM, which rejects seeded sampling. |
+| `--task-machine-backend daytona\|docker\|local` | Run curated agent benchmarks' task machines on this backend. Default: each selection's `run.task_machine`, else Daytona. |
 | `--version <label>` | Set the cohort label. Labels do not change evaluator settings. |
 | `--records-prefix <URI>` | Choose the root for records and default result paths. |
 | `--run-id <id>` | Set a launch ID that you can reuse to retry failed evaluations. |
@@ -89,7 +90,9 @@ from the task-curation catalog. Named menus select exact protocol variants, incl
 shots and raw/chat transport. Missing corpus dependencies build before inference.
 The artifact graph binds their completed roots into execution; an evaluation launch
 does not publish a catalog snapshot. Catalog publication uses the curation workflow.
-The standalone `task_driver` also accepts already published corpus roots.
+The standalone `task_driver` also accepts already published corpus roots. `trivial_replies` scores replies that
+ignore the task on those roots; see the
+[trivial-reply floor](../../docs/references/evaluation-tasks.md#trivial-reply-floor).
 
 A benchmark owns its pinned population, partitions and supported protocol builders. Shot count is a protocol parameter. Chat and completion formats compile into separate immutable artifacts before inference; callers do not name those artifacts.
 
@@ -109,7 +112,7 @@ evaluations:
     num_fewshot: 5
 ```
 
-`prompt_format: chat` or `completion` selects an explicit supported format. Otherwise planning selects the benchmark's supported format for the model and records it. `partitions` selects named dataset-owned partitions, such as MMLU subjects. Each `run` can override `limit`, `max_tokens`, `seed` and judge deployment bindings. Protocol sampling, stopping, grading, metrics and population remain in curation. Output caps also respect the model budget and actual server context. `standard-local` excludes external-judge protocols. GraphWalks needs at least 8,192 output tokens even in a bounded smoke.
+`prompt_format: chat` or `completion` selects an explicit supported format. Otherwise planning selects the benchmark's supported format for the model and records it. `trials` selects a trial count the benchmark declares, such as `trials: 1` for GPQA Diamond, PDBThink and the IMO sets; without it a benchmark runs its default count. `partitions` selects named dataset-owned partitions, such as MMLU subjects. Each `run` can override `limit`, `source_rows` (a fixed item subset: the corpus source rows it runs, every other row excluded), `max_tokens`, `seed`, judge deployment bindings and, for agent benchmarks, `task_machine` (see [curated agent benchmarks](../../docs/tutorials/run-lm-evals.md#curated-agent-benchmarks)). Protocol sampling, stopping, grading, metrics and population remain in curation. Output caps also respect the model budget and actual server context. `standard-local` excludes external-judge protocols. GraphWalks needs at least 8,192 output tokens even in a bounded smoke.
 
 The driver writes raw attempts, samples, selection decisions and evidence. Evaldash
 computes metadata-driven summaries and selects the latest terminal retry for both
@@ -131,10 +134,6 @@ for git-ignored task files, add include globs under `[tool.iris.bundle]` in the 
 Agent arguments in the Harbor file override the model's agent arguments. Marin supplies the
 endpoint, served model name, output path, local dataset path, and explicit
 `--limit`. Those values cannot be overridden in the Harbor file.
-
-Daytona runs use the Daytona eval org only: `DAYTONA_EVAL_API_KEY` from the launch
-environment, then the `DAYTONA_EVAL_API_KEY` secret in the `hai-gcp-models` GCP project.
-An exported `DAYTONA_API_KEY`, such as an RL or data org key, is ignored.
 
 ## Results
 
@@ -221,10 +220,10 @@ a `ModelConfig`. The returned `EvaluationResult.results_paths` lists
 the FineStore archives. Downstream steps should consume that result instead of
 rebuilding paths.
 
-When a checkpoint pipeline itself runs on Iris, submit its parent with
-`--container-profile CONTAINER_PROFILE_PRIVILEGED`. Curated evaluation groups and
-their isolated grader workers inherit this profile; Iris forbids a default task
-from elevating a child to it.
+Bubblewrap evaluation workers run under Iris's non-elevated
+`CONTAINER_PROFILE_USERNS` profile, which requires a Kubernetes cluster (Docker
+workers reject `USERNS`). Parent checkpoint pipelines run under the default
+profile.
 
 Evaluation workers create their environment with the Iris task image's
 `/usr/local/bin/python3.12`. Shellbox requires its Linux namespace and pidfd APIs;
@@ -243,8 +242,11 @@ To extend the catalog:
 - Add a curated benchmark by following
   [Add an evaluation benchmark](../../docs/tutorials/add-evaluation.md). It covers
   source pins, prompts, scorers, protocols, catalog registration and validation.
-- Add Harbor files under `configs/harbor/` and register them with
-  `harbor_definition()`. Add keys to `SUITES` when they belong in a suite.
+- Add an agentic benchmark by declaring a `HarborDataset` in
+  [benchmarks/agentic.py](benchmarks/agentic.py), locking its images with
+  `uv run python -m experiments.evaluation.benchmarks.agentic lock <lock>`, and adding
+  a `protocol: terminus-2` entry to [configs/evaluations.yaml](configs/evaluations.yaml).
+  Add keys to a suite when they belong in one.
 
 ## Archive maintenance
 
@@ -266,7 +268,8 @@ source files. Read each command's `--help` before writing to production storage.
 Micro210 uses a [Together serverless judge](judge_config.py) and a
 [content-pinned policy](micro210_policy.py). Scores are not directly comparable
 to the 2026.11.18 MiniMax policy; see [#11818](https://github.com/marin-community/marin/pull/11818)
-for the proposed paired re-score.
+for the proposed paired re-score. To launch a run, save `TOGETHER_API_KEY` in
+the submitter's [job secrets directory](../../docs/tutorials/installation.md#credentials-for-iris-jobs).
 
 To read a past run's policy, pass the `policy_reference` from its
 `canonical-evaluation.json` to `read_micro210_policy` in the policy module.

@@ -9,12 +9,19 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
-from marin.execution.artifact import read_record
+from marin.execution.artifact import RECORD_FILENAME, ArtifactRecord, read_record, result_type_name
 from marin.execution.lazy import ArtifactStep, StepContext, lower, run
+from marin.rl.skyrl import SkyRLRun
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.evaluation.judge_config import MICRO210_JUDGE
-from experiments.evaluation.micro210 import PREPARED_INPUTS, PREPARED_INPUTS_VERSION, micro210_step, run_micro210
+from experiments.evaluation.micro210 import (
+    PREPARED_INPUTS,
+    PREPARED_INPUTS_VERSION,
+    micro210_policy_step,
+    micro210_step,
+    run_micro210,
+)
 from experiments.evaluation.micro210_policy import (
     LEGACY_POLICY_REFERENCE,
     POLICY_REFERENCE,
@@ -23,6 +30,7 @@ from experiments.evaluation.micro210_policy import (
     read_micro210_policy,
 )
 from tests.rl.micro210_fixture import policy_fixture_reference
+from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
 
 @pytest.fixture(autouse=True)
@@ -98,11 +106,8 @@ def test_micro210_launch_records_protocol_and_rejects_changed_inputs_before_gpu_
     )
     submitted = []
 
-    def resolve_key(spec):
-        assert spec == ("gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/1",)
-        return SimpleNamespace(value="test-together-key")
-
-    monkeypatch.setattr("experiments.evaluation.micro210.resolve_secret_spec", resolve_key)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "TOGETHER_API_KEY").write_text("test-together-key")
 
     def submit_evaluation(skyrl, *, env_vars):
         assert env_vars == {"JUDGE_API_KEY": "test-together-key", "OPENAI_API_KEY": "test-together-key"}
@@ -116,6 +121,8 @@ def test_micro210_launch_records_protocol_and_rejects_changed_inputs_before_gpu_
     monkeypatch.setattr("experiments.evaluation.micro210.run_skyrl", submit_evaluation)
     run_micro210(config)
     launch = submitted[0]
+    assert launch["skyrl"]["entrypoint"] == "generate"
+    assert launch["skyrl"]["trainer"]["placement"]["colocate_all"] is False
     assert launch["skyrl"]["environment"]["task_sessions"]["remote_judge"]["base_url"] == "https://api.together.ai/v1"
     assert launch["skyrl"]["terminal_bench"]["installed_agent"]["judge_model"] == "zai-org/GLM-5.3-Flash"
     assert all("test-together-key" not in str(value) for value in launch.values())
@@ -206,3 +213,35 @@ def test_prepared_inputs_adopt_the_pinned_hugging_face_source():
     prepared = next(dep for dep in step.deps if dep.name == "evaluation/micro210/prepared")
     assert prepared.adopt_source == PREPARED_INPUTS
     assert re.fullmatch(r"hf://datasets/open-athena/micro210-prepared-tasks@[0-9a-f]{40}", PREPARED_INPUTS)
+
+
+def test_rl_policy_evaluation_binds_the_selected_export_once_the_run_completes(tmp_path):
+    rl_output = tmp_path / "rl"
+    export = rl_output / "export" / "global_step_7"
+    export.mkdir(parents=True)
+    manifest = b'{"files": ["model.safetensors"]}'
+    (export / MODEL_MANIFEST_FILENAME).write_bytes(manifest)
+    rl_run = ArtifactStep.adopt("tests/rl-run", "2026.11.20.1", str(rl_output), kind=SkyRLRun)
+    step = micro210_policy_step(rl_run)
+
+    result = SkyRLRun(
+        path=str(rl_output),
+        hf_model_uri=str(export),
+        global_step=7,
+        tokenizer_uri="fixture/tokenizer",
+        tokenizer_revision="c" * 40,
+        checkpoint_root=str(rl_output / "checkpoints"),
+        draft_checkpoint_root=None,
+        terminal_manifest_uri=str(rl_output / "terminal.json"),
+        iris_job_id="/test/rl-run",
+    )
+    record = ArtifactRecord(result_type=result_type_name(SkyRLRun), result=result.result_payload())
+    (rl_output / RECORD_FILENAME).write_text(record.model_dump_json())
+    config = step.build_config(
+        StepContext.for_run(str(tmp_path / "evaluation"), str(tmp_path), runtime_args=step.runtime_args, deps=step.deps)
+    )
+    assert config.evaluation.model == Micro210Model(
+        str(export), "sha256:" + hashlib.sha256(manifest).hexdigest(), "fixture/tokenizer", "c" * 40
+    )
+    assert yaml.safe_load(config.skyrl.launch_config_yaml)["inputs"]["model"]["uri"] == str(export)
+    assert config.evaluation.run_id == "evaluation/micro210/tests/rl-run@2026.11.20.1"

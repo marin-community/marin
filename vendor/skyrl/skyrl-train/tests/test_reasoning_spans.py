@@ -91,7 +91,7 @@ def _step(violation):
         stop_reason="stop",
         reasoning_violation=violation,
     )
-    return RolloutStep(turn, Transition(done=True), 0, ())
+    return RolloutStep(turn, Transition(done=True), 0, 0)
 
 
 def _rollout(*violations, step_reward=None):
@@ -106,7 +106,7 @@ def _rollout(*violations, step_reward=None):
         logprobs=None,
         grade=GradeResult(Outcome.GRADED, 1.0, passed=True),
         stop_reason="stop",
-        steps=(TrainingStep(last.turn, TrainingTransition(done=True, reward=step_reward), 0, ()),),
+        steps=(TrainingStep(last.turn, TrainingTransition(done=True, reward=step_reward), 0, 0),),
         conversations=conversations,
     )
 
@@ -220,7 +220,7 @@ def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rew
         )
 
     def conversation(*turns):
-        steps = tuple(RolloutStep(t, Transition(done=False), 0, ()) for t in turns)
+        steps = tuple(RolloutStep(t, Transition(done=False), 0, 0) for t in turns)
         return ConversationRecord((), (3,), (4,) * 2 * len(turns), (1,) * 2 * len(turns), None, steps)
 
     optimized = (turn(None), turn(ReasoningViolation.SECOND_SPAN, token=1))
@@ -234,7 +234,7 @@ def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rew
         grade=GradeResult(Outcome.GRADED, 1.0, passed=True),
         stop_reason="stop",
         steps=tuple(
-            TrainingStep(t, TrainingTransition(done=index == 1), 2 * index + 1, ()) for index, t in enumerate(optimized)
+            TrainingStep(t, TrainingTransition(done=index == 1), 2 * index + 1, 0) for index, t in enumerate(optimized)
         ),
         conversations=(conversation(turn(earlier_violation)), conversation(*optimized)),
     )

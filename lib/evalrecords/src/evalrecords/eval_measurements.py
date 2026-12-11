@@ -14,7 +14,7 @@ in these two modules alone.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from evalrecords.eval_stats import (
@@ -236,9 +236,11 @@ def _mechanism_coverage(record: EvalRunRecord, n_scored: int | None) -> Coverage
 
 
 def _item_cap(record: EvalRunRecord) -> int | None:
-    """The per-run item cap the launcher declared, if any."""
+    """Return the declared item cap: the run's limit or its source-row list's size, whichever is smaller."""
     if record.evaluation.curated is not None:
-        return record.evaluation.curated.settings.source_limit
+        settings = record.evaluation.curated.settings
+        caps = [cap for cap in (settings.source_limit, len(settings.source_rows) or None) if cap is not None]
+        return min(caps, default=None)
     if record.evaluation.evalchemy is not None:
         return record.evaluation.evalchemy.max_eval_instances
     if record.evaluation.harbor is not None:
@@ -328,11 +330,6 @@ def measurement_from_record(record: EvalRunRecord) -> Measurement | None:
         ),
         protocol_identity=next(iter(identities)) if declared and len(identities) == 1 else None,
     )
-
-
-def measurements_from_records(records: Iterable[EvalRunRecord]) -> list[Measurement]:
-    """Every record's benchmark measurement, skipping records that produced no primary metric."""
-    return [measurement for record in records if (measurement := measurement_from_record(record)) is not None]
 
 
 def declared_metric_gap(record: EvalRunRecord) -> str | None:

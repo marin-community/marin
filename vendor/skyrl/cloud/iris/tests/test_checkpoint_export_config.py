@@ -49,6 +49,7 @@ def _training_config():
                 "attempts_root": "s3://run/attempts",
                 "resolved_config_uri": "s3://run/resolved.yaml",
                 "terminal_manifest_uri": "s3://run/terminal.json",
+                "trace_jobs_root": "s3://run/trace_jobs",
             },
             "skyrl": {
                 "trainer": {

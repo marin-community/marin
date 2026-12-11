@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from rigging.port_lease import DYNAMIC_TCP_PORTS
 from rigging.timing import Duration, Timestamp
 
 from iris.cluster.bundle import BundleStore
@@ -168,32 +169,13 @@ def _resolve_profiler_bin(container_id: str, venv_bin: str, fallback: str) -> st
     return venv_bin if probe.returncode == 0 else fallback
 
 
-# Widened ephemeral port range for high-connection workloads: the controller and
-# workers fan out to thousands of peers and would otherwise exhaust the default
-# ~28k-port pool. The floor is deliberately above every port the cluster
-# statically allocates — the TPU/JAX runtime (8081, 8431, 8470-8482), iris'
-# controller/worker RPC (10000/10001), and the task named-port range (default
-# 12000-13999, `WorkerConfig.port_range`). An earlier floor of 1024 pulled the
-# fixed service ports into the kernel's random ephemeral pool, so a co-tenant's
-# outbound connection could be handed e.g. 8431 and block the TPU trainer from
-# binding it, crash-looping with "[::]:8431 ... Address already in use". Task
-# named ports had the same failure while they lived at 30000-40000, inside both
-# this range and the kernel *default* range (32768-60999): a task binds its
-# allocated port only after container setup, and an outbound socket handed that
-# exact port in the window killed the bind with EADDRINUSE (#7392). Keeping the
-# task range below both floors makes allocated ports safe even on hosts where
-# these sysctls never ran. 14000-65535 still leaves ~51k ephemeral ports.
-EPHEMERAL_PORT_RANGE = "14000 65535"
-
-# Belt-and-suspenders for the statically allocated ports that sit below the
-# floor: reserve them so they stay out of automatic ephemeral assignment even
-# if the floor is ever lowered again. An explicit bind() is unaffected.
-# libtpu's Runtime Metric Service is 8431; 8470-8482 is the Cloud TPU
-# runtime/SliceBuilder block (incl. the JAX coordinator 8482 and marin's
-# default 8476); 8081 is levanter megascale. The worker bootstrap appends the
-# worker's configured task named-port range, which also covers clusters that
-# override `port_range` back into the ephemeral span.
-RESERVED_HOST_PORTS = "8081,8431,8470-8482"
+# Reserve TPU runtime, Megascale, and the shared TCP lease pool.
+_RESERVED_HOST_PORTS = (
+    "8081",
+    "8431",
+    "8470-8482",
+    f"{DYNAMIC_TCP_PORTS.start}-{DYNAMIC_TCP_PORTS.stop - 1}",
+)
 
 # Network sysctl tuning for containers with their own network namespace (#3066).
 # Host-network containers inherit host settings (configured at VM bootstrap).
@@ -209,11 +191,15 @@ EGRESS_RUN_DIR = "/run/iris"
 EGRESS_RESOLV_CONF = f"{EGRESS_RUN_DIR}/egress/resolv.conf"
 EGRESS_DNS_SERVERS: tuple[str, ...] = ("8.8.8.8", "1.1.1.1")
 
-_NETWORK_SYSCTLS: dict[str, str] = {
-    "net.ipv4.ip_local_port_range": EPHEMERAL_PORT_RANGE,
-    "net.ipv4.ip_local_reserved_ports": RESERVED_HOST_PORTS,
-    "net.ipv4.tcp_tw_reuse": "1",
-}
+
+def network_sysctls(*extra_reserved_ports: str) -> dict[str, str]:
+    """Widen the ephemeral range and reserve listener ports from automatic assignment."""
+    reserved_ports = dict.fromkeys((*_RESERVED_HOST_PORTS, *extra_reserved_ports))
+    return {
+        "net.ipv4.ip_local_port_range": "14000 65535",
+        "net.ipv4.ip_local_reserved_ports": ",".join(reserved_ports),
+        "net.ipv4.tcp_tw_reuse": "1",
+    }
 
 
 @dataclass(frozen=True)
@@ -272,6 +258,12 @@ def _security_flags(profile: int, is_tpu_run: bool) -> list[str]:
     so on TPU even RESTRICTED/DEFAULT run privileged.
     """
     resolved = resolve_container_profile(profile)
+
+    if resolved == job_pb2.CONTAINER_PROFILE_USERNS:
+        raise ValueError(
+            "CONTAINER_PROFILE_USERNS is not supported on the Docker runtime; "
+            "use the Kubernetes backend or CONTAINER_PROFILE_PRIVILEGED."
+        )
 
     # gVisor runs the whole container under the runsc runtime: the host worker's
     # dockerd (root) builds the sandbox, and the intercepted guest kernel gives
@@ -727,7 +719,7 @@ exec {quoted_cmd}
         # container without a network has nothing to tune, and gVisor sandboxes
         # on the egress network do not accept every host sysctl.
         if config.network_mode not in (NETWORK_MODE_HOST, NETWORK_MODE_NONE, EGRESS_NETWORK):
-            for key, value in _NETWORK_SYSCTLS.items():
+            for key, value in network_sysctls().items():
                 cmd.extend(["--sysctl", f"{key}={value}"])
 
         # Device flags (TPU passthrough etc) - only for run container

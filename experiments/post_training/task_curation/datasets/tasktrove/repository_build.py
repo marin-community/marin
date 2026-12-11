@@ -3,16 +3,16 @@
 
 """Deferred repository images and private workspace graders."""
 
+from shellbox.image import DockerBuildContext, TaskResource
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
-    DockerBuildContext,
     EnvironmentRequirements,
+    GraderMachine,
     ResourceGroups,
     ScriptGrader,
-    TaskResource,
     TaskSpec,
     VerifierArtifact,
 )
@@ -101,8 +101,10 @@ def repository_build_task(
     grader = ScriptGrader(
         argv=("bash", "/tests/test.sh"),
         cwd="/",
-        environment=environment,
-        artifacts=(VerifierArtifact(source=WORKSPACE, target=WORKSPACE, kind=ArtifactKind.DIRECTORY),),
+        placement=GraderMachine(
+            environment=environment,
+            artifacts=(VerifierArtifact(source=WORKSPACE, target=WORKSPACE, kind=ArtifactKind.DIRECTORY),),
+        ),
         answer_path=None,
         reward=TEST_SH_REWARD,
     )

@@ -16,7 +16,7 @@ from haliax.nn.normalization import LayerNormBase
 from haliax.nn.scan import BlockFoldable, BlockSeq, Stacked
 from haliax.state_dict import ModuleWithStateDictSerialization
 
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, HFCompatConfig
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
 from levanter.compat.hf_config import hf_config_from_kwargs, hf_rope_config, hf_rope_parameter_mapping
 from levanter.layers.attention import Attention, AttentionBackend, AttentionConfig, AttentionMask
 from levanter.layers.normalization import LayerNormConfigBase
@@ -181,8 +181,8 @@ class GemmaConfig(HFCompatConfig):
             self.num_heads % self.num_kv_heads == 0
         ), f"num_heads={self.num_heads} not divisible by num_kv_heads={self.num_kv_heads}."
 
-    def hf_checkpoint_converter(self, ref_checkpoint: str = "google/gemma-2b") -> HFCheckpointConverter["GemmaConfig"]:  # type: ignore
-        return HFCheckpointConverter(
+    def hf_checkpoint_converter(self, ref_checkpoint: str = "google/gemma-2b") -> HfLmCheckpointConverter["GemmaConfig"]:  # type: ignore
+        return HfLmCheckpointConverter(
             self,
             reference_checkpoint=ref_checkpoint,
             trust_remote_code=True,
@@ -211,8 +211,7 @@ class GemmaConfig(HFCompatConfig):
         assert activation_function is not None, "No activation function found in HF configuration."
         activation_function_enum = getattr(ActivationFunctionEnum, activation_function)
 
-        rope_theta = hf_config.rope_theta
-        rope_config = RotaryEmbeddingsConfig.from_hf_config(rope_theta, getattr(hf_config, "rope_scaling", None))
+        rope_config = _gemma_rope_config_from_hf(hf_config)
 
         return GemmaConfig(
             max_seq_len=hf_config.max_position_embeddings,
@@ -535,8 +534,8 @@ class Gemma2Config(GemmaConfig):
     # ---------- HF checkpoint helpers ----------
     def hf_checkpoint_converter(  # pyrefly: ignore[bad-override]
         self, ref_checkpoint: str = "google/gemma-2-2b"
-    ) -> HFCheckpointConverter["Gemma2Config"]:  # type: ignore
-        return HFCheckpointConverter(
+    ) -> HfLmCheckpointConverter["Gemma2Config"]:  # type: ignore
+        return HfLmCheckpointConverter(
             self,
             reference_checkpoint=ref_checkpoint,
             trust_remote_code=True,
@@ -854,8 +853,8 @@ class Gemma3Config(Gemma2Config):
     # ---------- HF helpers ----------
     def hf_checkpoint_converter(  # pyrefly: ignore[bad-override]
         self, ref_checkpoint: str = "google/gemma-3-1b-pt"
-    ) -> HFCheckpointConverter["Gemma3Config"]:  # type: ignore
-        return HFCheckpointConverter(
+    ) -> HfLmCheckpointConverter["Gemma3Config"]:  # type: ignore
+        return HfLmCheckpointConverter(
             self,
             reference_checkpoint=ref_checkpoint,
             trust_remote_code=True,

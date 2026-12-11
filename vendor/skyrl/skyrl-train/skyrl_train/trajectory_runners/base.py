@@ -9,7 +9,6 @@ from skyrl_train.trajectory_runners.types import (
     TrainingPhase as TrainingPhase,
 )
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter
-from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink
 
 
 class TrajectoryRunner(Protocol):
@@ -20,8 +19,6 @@ class TrajectoryRunner(Protocol):
     async def run_task(self, task: RolloutTask, writer: RolloutWriter) -> int:
         """Commit a leased prompt group and return its response token count."""
         ...
-
-    def set_trajectory_sink(self, sink: RetentionSink) -> None: ...
 
     async def startup(self) -> None: ...
 

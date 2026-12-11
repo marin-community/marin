@@ -289,8 +289,8 @@ def _s3_filesystem_kwargs() -> dict[str, str | bool | int]:
     (see ``configure_client_s3``): ``endpoint_url``, a signing region of
     ``auto`` for non-AWS endpoints, and ``addressing_style: virtual`` where
     the endpoint rejects path-style requests (CoreWeave object storage).
-    Credentials come from the ``AWS_*`` environment, which pyarrow reads
-    natively.
+    Credentials come from pyarrow's own AWS credential chain, which reads
+    the ``credential_process`` profile Iris names in ``AWS_CONFIG_FILE``.
     """
     conf = fsspec.config.conf.get("s3") or {}
     client_kwargs = conf.get("client_kwargs") or {}

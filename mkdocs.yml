@@ -70,6 +70,7 @@ nav:
       - Training on Cloud GPUs: tutorials/cloud-gpu.md
       - Fine-tune Snowball on Your H100 Cluster: tutorials/run-snowball-sft-on-h100.md
       - RL experiments: recipes/rl-experiments.md
+      - Offline DSpark training: recipes/offline-dspark.md
       - Prepare a Storage Bucket: tutorials/storage-bucket.md
       - Publishing an Analysis Site: tutorials/publish-analysis-site.md
       - Training an LM: tutorials/train-an-lm.md
@@ -78,11 +79,11 @@ nav:
   - Explanations:
       - The Language Modeling Pipeline: explanations/lm-pipeline.md
       - Evaluation: explanations/evaluation.md
+      - Eval Policy: explanations/eval-policy.md
       - Experiments: explanations/experiments.md
       - Lazy artifacts: explanations/lazy-artifacts.md
       - Guidelines: explanations/guidelines.md
   - Experiments:
-      - Daily Ferry Log: experiments/daily-ferry-log.md
       - Report Index: reports/index.md
       - Agent MoE Experiment Digest: reports/agent-moe-experiments.md
       - Marin 8B Retro: reports/marin-8b-retro.md
@@ -91,6 +92,12 @@ nav:
   - Reproducibility:
       - Pretraining source pool: reproducibility/pretraining-source-pool.md
       - Delphi seed repeats: reproducibility/delphi-seed-repeats.md
+  - Evaluation Policies:
+      - Overview: evaluations/index.md
+      - Runtime & Error Semantics: evaluations/runtime.md
+      - Policy Governance: evaluations/governance.md
+      - Baseline Models:
+          - Index: evaluations/models/index.md
   - Developer Guide:
       - Contributing: dev-guide/contributing.md
       - Agent Workflows: dev-guide/agent-workflows.md
@@ -127,9 +134,11 @@ nav:
       - Launching RL experiments: references/rl-launching.md
       - RL Data Atlas: references/rl-data-atlas.md
       - Snowball Model Family Tree: references/snowball-family-tree.md
+      - Serving Numerical Parity: references/serving-parity.md
       - Building Marina apps: references/marina.md
       - Task rollouts: references/task-rollouts.md
       - Training Configuration: references/train-config.md
+      - SFT data mixes: references/sft-mixes.md
       - Gated DeltaNet-2 TPU kernel: references/gdn2-kernels.md
       - HBM Optimization: references/hbm-optimization.md
       - Hero Pipeline on H100: references/hero-pipeline-h100.md

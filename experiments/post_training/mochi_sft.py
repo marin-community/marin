@@ -1,8 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run the production Mochi SFT recipe at eleven, three, or one rack."""
+"""Run the production Mochi SFT recipe at eleven, three, or one rack, and on published SFT mixes."""
 
+import math
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,34 +15,42 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.grug.moe_hero_ep import launch_hero_sft
 from experiments.grug.moe_hero_ep.expert_placement import ExpertPlacement
+from experiments.grug.moe_hero_ep.hero_recipe import hero_rack_batch_size
 from experiments.grug.moe_hero_ep.sft_recipe import MochiSFT
 from experiments.grug.moe_hero_ep.train import RouterBiasMode
+from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
+from experiments.post_training.sft_mixes import V10_1, V10_1_SEQUENCES
 from experiments.sft.launcher import SFTPreset
 
-# This reproduces the eleven-rack `hero-sft-fullab-step393k-v2` run through step 400407.
+# The v2 run's transport: the most capacity that fit in HBM, without shadowing.
+V2_CAPACITY_FACTOR = 1.625
+
+# Whole mixture blocks put the 10% replay at 11.06% over 6188 updates.
 MOCHI_SFT = MochiSFT(
-    run_id="hero-sft-fullab-step393k-v2",
+    run_id="mochi-sft",
     initialize_from=(
         "s3://marin-us-east-02a/marin/grug/hero-lce-log65536sq-step390k/2026.08.19.2/checkpoints/step-393491"
     ),
     muon_lr=3.2905e-5,
     adam_lr=3.2905e-5,
     max_grad_norm=1.0,
-    replay_fraction=0.2035,
+    replay_fraction=0.10,
     dp_racks=11,
     router_bias_mode=RouterBiasMode.FROZEN,
-    capacity_factor=launch_hero_sft.SFT_CAPACITY_FACTOR,
+    capacity_factor=V2_CAPACITY_FACTOR,
+    shadow_experts=None,
     eval_every=500,
     checkpoints="periodic",
     expert_placement=ExpertPlacement.from_json(
         Path(launch_hero_sft.__file__).with_name("hero_sft_expert_placement_step393491.json").read_text()
     ),
-    version="2026.11.10",
-    source_revision="406dff47f217637ceca499b266989588cb0df5ab",
+    version="2026.12.08",
+    # Not trained yet, so the export records the submitting commit. Pin it to that commit once the run trains.
+    source_revision=None,
     export_resources=ResourceConfig.with_cpu(cpu=64, ram="256g", disk="512g", regions=(ANY_REGION,)),
     # The pinned Hub tokenizer, config, and chat template match the training copy at S3 version 2026.09.18 by SHA-256.
-    tokenizer_uri="marin-community/marin-tokenizer-tools",
-    tokenizer_revision="3f6879acdaf3dae7874b2d48c7d11b9d8c6faf09",
+    tokenizer_uri=MOCHI_TOKENIZER_URI,
+    tokenizer_revision=MOCHI_TOKENIZER_REVISION,
 )
 
 
@@ -57,14 +66,46 @@ def _preset(recipe: MochiSFT) -> SFTPreset[MochiSFT]:
 
 def _short_preset(racks: int) -> SFTPreset[MochiSFT]:
     return _preset(
-        replace(MOCHI_SFT, run_id=f"mochi-sft-{racks}-rack", dp_racks=racks, stop_after_steps=3, checkpoints="none")
+        replace(
+            MOCHI_SFT,
+            run_id=f"mochi-sft-{racks}-rack",
+            dp_racks=racks,
+            capacity_factor=launch_hero_sft.SFT_CAPACITY_FACTOR,
+            shadow_experts=launch_hero_sft.SFT_SHADOW_EXPERTS,
+            stop_after_steps=3,
+            checkpoints="none",
+        )
     )
 
 
 MIXTURE_262K_176NODE = _preset(MOCHI_SFT)
 MIXTURE_262K_16NODE = _short_preset(1)
 MIXTURE_262K_48NODE = _short_preset(3)
-MOCHI_SFT_PRESETS = (MIXTURE_262K_176NODE, MIXTURE_262K_16NODE, MIXTURE_262K_48NODE)
+
+
+def _updates_for(recipe: MochiSFT, sequences: int) -> int:
+    """Updates that read at least ``sequences`` at the recipe's rack count."""
+    seq_len = launch_hero_sft.sft_model_config(recipe.capacity_factor, recipe.shadow_experts).max_seq_len
+    return math.ceil(sequences / (hero_rack_batch_size(seq_len) * recipe.dp_racks))
+
+
+# The same sequences as Snowball's V10.1 preset: 524 updates at eleven racks. Like the production
+# run, it keeps periodic checkpoints under a shared name; the export records the submission's commit.
+V10_1_262K_176NODE = replace(
+    _preset(
+        replace(
+            MOCHI_SFT,
+            run_id="mochi-sft-v10-1",
+            prepared_data=V10_1,
+            updates=_updates_for(MOCHI_SFT, V10_1_SEQUENCES),
+            replay_fraction=0.0,
+            source_revision=None,
+            version="2026.12.01",
+        )
+    ),
+    name="v10-1-262k-176node",
+)
+MOCHI_SFT_PRESETS = (MIXTURE_262K_176NODE, MIXTURE_262K_16NODE, MIXTURE_262K_48NODE, V10_1_262K_176NODE)
 _BY_NAME = {preset.name: preset for preset in MOCHI_SFT_PRESETS}
 
 

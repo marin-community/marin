@@ -34,7 +34,7 @@ def _with_grade(rollout: TrainingRollout, grade: GradeResult, metrics: dict[str,
         )
         for step in rollout.steps
     )
-    return replace(rollout, grade=grade, steps=steps, metrics={**rollout.metrics, **metrics})
+    return replace(rollout, grade=grade, grade_from_group=True, steps=steps, metrics={**rollout.metrics, **metrics})
 
 
 def grade_genrm_rollouts(

@@ -6,7 +6,8 @@
 import json
 from pathlib import Path
 
-from taskcompendium.models import TaskResource, TextMessage
+from shellbox.image import TaskResource
+from taskcompendium.models import TextMessage
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, IntendedUse
