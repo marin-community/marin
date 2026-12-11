@@ -17,14 +17,19 @@ Use ``--batch-size`` for one-off batch comparisons. The step count and compute-s
 recomputed from the override unless ``--num-steps`` is also set.
 
 ``--lce-phase`` continues a finished 4K rung through Mochi's long-context phases, scaled to the rung's
-schedule: phase 1 trains at 16K (qk_mult 1.48) for 29.3% of the schedule and phase 2 at 65K (qk_mult 1.66)
-for 4.7%, the shares Mochi spent at each length. Tokens per step stay at the 4K batch's. The optimizer and
-data stages keep the rung's schedule; the steps past it run under a ``ScheduleExtension`` that moves the
-learning rate from the schedule's floor to 1% of peak, as Mochi's 262K extension did. Phase 1 initializes
-from the rung's final checkpoint and phase 2 from phase 1's. The rungs train on simulated epochs, which
-levanter cannot combine with ``prior_context_phases``, so a phase reads its step's position in the
-re-chunked data without skipping the shuffle windows earlier phases left unread. Both phases clip the
-global gradient norm at 1.0, as Mochi did from late in its 16K phase onward.
+schedule: phase 1 trains at 16K (qk_mult 1.48) for 29.3% of the schedule, phase 2 at 65K (qk_mult 1.66)
+for 4.7%, and phase 3 at 262K for 0.83%, the shares Mochi spent at each length. Tokens per step stay at the
+4K batch's. The optimizer and data stages keep the rung's schedule; the steps past it run under a
+``ScheduleExtension`` that moves the learning rate from the schedule's floor to 1% of peak, as Mochi's 262K
+extension did. Phases 1 and 2 decay over their combined steps and so end at 1% of peak. Phase 3 extends
+that decay through its own steps, so its rate starts at about 1.1% of peak and ends at 1%. Each phase
+initializes from the previous phase's final checkpoint, and phase 1 from the rung's final 4K checkpoint.
+The rungs train on simulated epochs, which levanter cannot combine with ``prior_context_phases``, so
+phases 1 and 2 read their step's position in the re-chunked data without skipping the shuffle windows
+earlier phases left unread. Phase 3 reads Mochi's long-context mix (cooldown weights, documents over 65K
+upweighted 4x) and uses Mochi's 262K attention: qk_mult 1.66 with log scaling of global-layer queries from
+65,536 visible keys. Every phase clips the global gradient norm at 1.0, as Mochi did from late in its 16K
+phase onward.
 """
 
 import dataclasses
@@ -50,6 +55,12 @@ from rigging.filesystem.storage_path import prefix_join
 from experiments.datasets.paloma import paloma_datasets
 from experiments.datasets.uncheatable import uncheatable_datasets
 from experiments.grug.checkpointing import RESTORE_BARRIER_TIMEOUT
+from experiments.grug.moe_hero_ep.harrier_length_stats import harrier_length_statistics
+from experiments.grug.moe_hero_ep.harrier_long_context_mix import (
+    LONG_CONTEXT_TAG,
+    LONG_CONTEXT_THRESHOLD,
+    harrier_long_context_data_config,
+)
 from experiments.grug.moe_hero_ep.harrier_mix_2026_08_18 import (
     HARRIER_MIX_2026_08_18_STORE,
     HARRIER_MIX_2026_08_18_TAG,
@@ -104,19 +115,49 @@ MAX_TASK_FAILURES = 3
 
 
 @dataclasses.dataclass(frozen=True)
+class LogScaling:
+    """Mochi's 262K query log scaling; see ``GrugModelConfig.log_scaling_n_floor``."""
+
+    n_floor: int
+    alpha: float
+    power: float
+
+
+@dataclasses.dataclass(frozen=True)
 class LcePhase:
     seq_len: int
     qk_mult: float
     schedule_share: float
     """Fraction of the rung's schedule spent at ``seq_len``."""
+    log_scaling: LogScaling | None
 
 
-# Mochi's 390,251-step schedule trained at 4K to step 257,553, at 16K to 372,000 and at 65K to the end.
+# Mochi's 390,251-step schedule trained at 4K to step 257,553, at 16K to 372,000 and at 65K to the end. Its
+# 262K extension then trained 3,240 steps past the schedule.
 MOCHI_SCHEDULE_STEPS = 390_251
+MOCHI_262K_EXTENSION_STEPS = 3_240
 LCE_PHASES = (
-    LcePhase(seq_len=16_384, qk_mult=1.48, schedule_share=(372_000 - 257_553) / MOCHI_SCHEDULE_STEPS),
-    LcePhase(seq_len=65_536, qk_mult=1.66, schedule_share=(MOCHI_SCHEDULE_STEPS - 372_000) / MOCHI_SCHEDULE_STEPS),
+    LcePhase(
+        seq_len=16_384,
+        qk_mult=1.48,
+        schedule_share=(372_000 - 257_553) / MOCHI_SCHEDULE_STEPS,
+        log_scaling=None,
+    ),
+    LcePhase(
+        seq_len=65_536,
+        qk_mult=1.66,
+        schedule_share=(MOCHI_SCHEDULE_STEPS - 372_000) / MOCHI_SCHEDULE_STEPS,
+        log_scaling=None,
+    ),
+    LcePhase(
+        seq_len=262_144,
+        qk_mult=1.66,
+        schedule_share=MOCHI_262K_EXTENSION_STEPS / MOCHI_SCHEDULE_STEPS,
+        log_scaling=LogScaling(n_floor=65_536, alpha=0.1, power=2.0),
+    ),
 )
+# Phase 2 (65K) is the last phase whose learning rate decay its predecessors share; later phases extend it.
+LCE_SHARED_DECAY_PHASES = 2
 # Mochi's 262K extension moved its learning rate from the schedule's floor to 1% of peak.
 LCE_FINAL_LR_RATIO = 0.01
 
@@ -136,11 +177,12 @@ def lce_continuation(schedule_steps: int, phase_number: int) -> LceContinuation:
     if not 1 <= phase_number <= len(LCE_PHASES):
         raise ValueError(f"phase_number must be in 1..{len(LCE_PHASES)}, got {phase_number}")
     phase_steps = [max(1, round(phase.schedule_share * schedule_steps)) for phase in LCE_PHASES]
+    decay_steps = sum(phase_steps[: max(phase_number, LCE_SHARED_DECAY_PHASES)])
     return LceContinuation(
         phase=LCE_PHASES[phase_number - 1],
         start_step=schedule_steps + sum(phase_steps[: phase_number - 1]),
         stop_step=schedule_steps + sum(phase_steps[:phase_number]),
-        schedule_extension=ScheduleExtension(steps=sum(phase_steps), final_lr_ratio=LCE_FINAL_LR_RATIO),
+        schedule_extension=ScheduleExtension(steps=decay_steps, final_lr_ratio=LCE_FINAL_LR_RATIO),
     )
 
 
@@ -262,10 +304,22 @@ def build_h100_ladder_run(
     train_batch_size = batch_size
     stop_step = num_steps
     max_grad_norm = None
+    length_statistics = None
+    long_context_start_step = None
     if lce_phase is not None:
         continuation = lce_continuation(num_steps, lce_phase)
         phase = continuation.phase
         model = dataclasses.replace(model, max_seq_len=phase.seq_len, qk_mult=phase.qk_mult)
+        if phase.log_scaling is not None:
+            model = dataclasses.replace(
+                model,
+                log_scaling_n_floor=phase.log_scaling.n_floor,
+                log_scaling_alpha=phase.log_scaling.alpha,
+                log_scaling_power=phase.log_scaling.power,
+            )
+        if phase.seq_len > LONG_CONTEXT_THRESHOLD:
+            length_statistics = harrier_length_statistics()
+            long_context_start_step = continuation.start_step
         train_batch_size = global_tokens_per_step // phase.seq_len
         if train_batch_size % batch_shards:
             raise ValueError(f"{phase.seq_len}-token batch {train_batch_size} must divide {batch_shards} batch shards")
@@ -335,6 +389,7 @@ def build_h100_ladder_run(
                     f"cp{context_axis_size}",
                     f"ctx-{model.max_seq_len}",
                     HARRIER_MIX_2026_08_18_TAG,
+                    *([LONG_CONTEXT_TAG] if length_statistics is not None else []),
                 ],
                 group="moe-hero-ep-h100-scaling-ladder",
                 name=run_id,
@@ -367,14 +422,24 @@ def build_h100_ladder_run(
         return GrugRunConfig(
             model=model,
             termination_grace_seconds=None if ctx.is_fingerprint else HERO_TERMINATION_GRACE_SECONDS,
-            data=harrier_mix_2026_08_18_data_config(
-                ctx=ctx,
-                total_steps=num_steps,
-                batch_size=train_batch_size,
-                max_seq_len=model.max_seq_len,
-                enable_simulated_epoching=run_flops <= SIMULATED_EPOCHING_MAX_FLOPS,
-                validation=validation,
-                **switch,
+            data=(
+                harrier_long_context_data_config(
+                    ctx=ctx,
+                    start_step=long_context_start_step,
+                    max_seq_len=model.max_seq_len,
+                    validation=validation,
+                    stats_path=ctx.artifact_path(length_statistics),
+                )
+                if length_statistics is not None
+                else harrier_mix_2026_08_18_data_config(
+                    ctx=ctx,
+                    total_steps=num_steps,
+                    batch_size=train_batch_size,
+                    max_seq_len=model.max_seq_len,
+                    enable_simulated_epoching=run_flops <= SIMULATED_EPOCHING_MAX_FLOPS,
+                    validation=validation,
+                    **switch,
+                )
             ),
             resources=ctx.runtime_arg("train_resources"),
             tensorstore_cache_bytes=HERO_TENSORSTORE_CACHE_BYTES,
@@ -400,7 +465,11 @@ def build_h100_ladder_run(
         artifact_type=HeroThroughputResult,
         run=run_grug,
         build_config=build_config,
-        deps=(HARRIER_MIX_2026_08_18_STORE, *validation),
+        deps=(
+            HARRIER_MIX_2026_08_18_STORE,
+            *validation,
+            *((length_statistics,) if length_statistics is not None else ()),
+        ),
         runtime_args={"train_resources": train_resources},
     )
 
@@ -438,12 +507,12 @@ def build_h100_ladder_run(
     "--lce-phase",
     type=click.IntRange(min=1, max=len(LCE_PHASES)),
     default=None,
-    help="Continue the finished 4K rung through this long-context phase: 1 is 16K, 2 is 65K.",
+    help="Continue the finished 4K rung through this long-context phase: 1 is 16K, 2 is 65K, 3 is 262K.",
 )
 @click.option(
     "--initialize-from-checkpoint",
     default=None,
-    help="Checkpoint step directory an LCE phase starts from: the rung's final 4K step, or phase 1's final step.",
+    help="Checkpoint step directory an LCE phase starts from: the rung's final 4K step, or the previous phase's.",
 )
 @click.option("--seed", type=int, default=0, show_default=True, help="Trainer seed.")
 @click.option(
