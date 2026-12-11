@@ -14,6 +14,7 @@ import math
 import threading
 from abc import ABC
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from typing import Any, Dict, List, Optional
 
 from loguru import logger
@@ -590,12 +591,20 @@ class CallbackHandler:
         return control
 
     async def collect_evaluation(
-        self, callback: TrainerCallback, state: TrainerState, *, trainer, pool
+        self,
+        callback: TrainerCallback,
+        state: TrainerState,
+        *,
+        trainer,
+        pool,
+        is_fatal: Callable[[Exception], bool] | None = None,
     ) -> Dict[str, float]:
-        """Collect one callback's evaluation metrics, applying its error_behavior on failure."""
+        """Collect a callback's evaluation metrics using its error policy for recoverable errors."""
         try:
             return await callback.collect_evaluation(state, trainer=trainer, pool=pool)
         except Exception as e:
+            if is_fatal is not None and is_fatal(e):
+                raise
             self._handle_error(callback, "collect_evaluation", e)
             return {}
 

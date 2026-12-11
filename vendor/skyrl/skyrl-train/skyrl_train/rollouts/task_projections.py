@@ -303,6 +303,12 @@ def _training_decision(
 
 
 @dataclass(frozen=True)
+class TaskProjectionResult:
+    batch: TrajectoryBatch
+    attempts: list[TrainingRollout]
+
+
+@dataclass(frozen=True)
 class WholeTaskProjection:
     """Emit one training sample from each RolloutEngine record."""
 
@@ -311,6 +317,9 @@ class WholeTaskProjection:
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
+        return self.project_attempts(rollouts, request).batch
+
+    def project_attempts(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TaskProjectionResult:
         required = logprobs_requested(request, self.runner_config)
         decisions = [
             _training_decision(rollout, self.error_handling, logprobs_required=required) for rollout in rollouts
@@ -334,7 +343,7 @@ class WholeTaskProjection:
         )
         _attach_reasoning_violations(batch, projected, ends_attempt=[True] * len(rollouts))
         _merge_task_metrics(batch, projected, projected, request)
-        return batch
+        return TaskProjectionResult(batch, projected)
 
 
 @dataclass(frozen=True)
@@ -346,6 +355,9 @@ class StepTaskProjection:
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
+        return self.project_attempts(rollouts, request).batch
+
+    def project_attempts(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TaskProjectionResult:
         trajectory_ids = request.trajectory_ids
         if trajectory_ids is None:
             raise ValueError("Per-turn training samples require trajectory_ids")
@@ -393,10 +405,14 @@ class StepTaskProjection:
         for index, sample, projected_sample in zip(sample_attempts, samples, projected, strict=True):
             if sample is not projected_sample:
                 attempts[index] = replace(
-                    attempts[index], grade=projected_sample.grade, failure=projected_sample.failure
+                    attempts[index],
+                    grade=projected_sample.grade,
+                    failure=projected_sample.failure,
+                    stop_reason=projected_sample.stop_reason,
+                    masking_disposition=projected_sample.masking_disposition,
                 )
         _merge_task_metrics(batch, attempts, projected, request)
-        return batch
+        return TaskProjectionResult(batch, attempts)
 
 
 def logprobs_requested(request: TaskRequestBatch, runner_config: DictConfig) -> bool:

@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from jaxtyping import Float
 import ray
 from ray import ObjectRef
-from finestore.rl.run_records import CheckpointReference
+from finestore.rl.run_records import CheckpointReference, EVALUATION_FAILURE_METRIC, record_evaluation_failure
 import torch
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
@@ -135,7 +135,8 @@ from skyrl_train.inference_engines.inference_engine_client import InferenceFleet
 from skyrl_train.grader_reporting import write_grader_report
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.callbacks.base import TrainerCallback, TrainerState, TrainerControl, CallbackHandler
-from skyrl_train.callbacks.builtin import DefaultCallbackHandler, RefModelUpdateCallback
+from skyrl_train.callbacks.builtin import DefaultCallbackHandler, EvaluationMetricError, RefModelUpdateCallback
+from skyrl_train.rollouts.group_grading import GroupGradingInvariantError
 from skyrl_train.telemetry import (
     TRAINER_ROLE,
     ConsumedWork,
@@ -240,7 +241,7 @@ def batch_summary(plan: BatchPlan) -> BatchSummary:
 
 
 EVALUATION_TIMER_KEY = "eval"
-FATAL_EVALUATION_ERRORS = (InferenceFleetUnavailable, TrainingGroupInvariantError)
+FATAL_EVALUATION_ERRORS = (InferenceFleetUnavailable, GroupGradingInvariantError, TrainingGroupInvariantError)
 
 
 def _is_fatal_evaluation_error(error: Exception) -> bool:
@@ -1688,7 +1689,11 @@ class RayPPOTrainer:
         async with asyncio.TaskGroup() as tasks:
             native = tasks.create_task(self.eval(evaluation_pool=pool))
             additional = [
-                tasks.create_task(callback.collect_evaluation(state, trainer=self, pool=pool))
+                tasks.create_task(
+                    self.callback_handler.collect_evaluation(
+                        callback, state, trainer=self, pool=pool, is_fatal=_is_fatal_evaluation_error
+                    )
+                )
                 for callback in self.callback_handler.callbacks
             ]
         metrics = native.result()
@@ -1724,12 +1729,20 @@ class RayPPOTrainer:
                 except Exception as error:
                     self._handle_evaluation_failure(error)
                     eval_metrics = None
+            if eval_metrics is not None:
+                try:
+                    self._control = await self.callback_handler.call_event_async(
+                        "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
+                    )
+                except EvaluationMetricError as error:
+                    self._handle_evaluation_failure(error)
+                    eval_metrics = None
             if eval_metrics is None:
-                eval_metrics = {"eval/failures": 1.0}
-            else:
-                self._control = await self.callback_handler.call_event_async(
-                    "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
-                )
+                attempt_id = self.cfg.get("runtime", {}).get("attempt_id")
+                export_root = self.cfg.trainer.get("export_path")
+                if attempt_id and export_root:
+                    await asyncio.to_thread(record_evaluation_failure, export_root, attempt_id, self.global_step)
+                eval_metrics = {EVALUATION_FAILURE_METRIC: 1.0}
             self._log_metrics_stdout(eval_metrics, step=self.global_step, kind="eval")
             self.tracker.log(eval_metrics, step=self.global_step, commit=commit)
             self._last_evaluated_step = self.global_step

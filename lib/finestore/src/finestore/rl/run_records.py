@@ -35,6 +35,7 @@ ATTEMPTS_TABLE = "attempts"
 EVALUATIONS_TABLE = "evaluations"
 EVALUATION_TRACES_TABLE = "evaluation_traces"
 EVAL_ONLY_STEP = -1
+EVALUATION_FAILURE_METRIC = "eval/failures"
 METRIC_ATTEMPT_IDS = "metric_attempt_ids"
 METRIC_METADATA_KEYS = frozenset(("step", "attempt_id", METRIC_ATTEMPT_IDS))
 
@@ -415,6 +416,13 @@ def write_evaluations(
                 transaction.table(EVALUATION_TRACES_TABLE).extend(row.model_dump() for row in traces)
 
 
+def record_evaluation_failure(export_root: str, attempt_id: str, step: int) -> None:
+    """Mark a skipped round even when some profiles wrote results before it failed."""
+    row = MetricRow(attempt_id=attempt_id, step=step, name=EVALUATION_FAILURE_METRIC, value=1.0)
+    with DataStore.open(run_records_root(export_root)) as store:
+        register_run_tables(store)[METRICS_TABLE].append(row.model_dump())
+
+
 def _evaluation_filters(attempt_id: str, evaluation: str | None, step: int | None) -> list[tuple[str, str, object]]:
     where: list[tuple[str, str, object]] = [("attempt_id", "==", attempt_id)]
     if evaluation is not None:
@@ -427,10 +435,16 @@ def _evaluation_filters(attempt_id: str, evaluation: str | None, step: int | Non
 def read_evaluations(
     export_root: str, *, attempt_id: str, evaluation: str | None = None, step: int | None = None
 ) -> list[EvaluationTaskRow]:
-    """Read one attempt's scores, optionally limited to a profile or step."""
+    """Read one attempt's scores from rounds that were not skipped."""
     view = ReadView(run_records_root(export_root))
     where = _evaluation_filters(attempt_id, evaluation, step)
-    return [EvaluationTaskRow.model_validate(row) for row in view.iter_rows(EVALUATIONS_TABLE, where=where)]
+    failure_filters = _evaluation_filters(attempt_id, None, step) + [("name", "==", EVALUATION_FAILURE_METRIC)]
+    skipped = {row["step"] for row in view.iter_rows(METRICS_TABLE, where=failure_filters) if row["value"] > 0}
+    return [
+        EvaluationTaskRow.model_validate(row)
+        for row in view.iter_rows(EVALUATIONS_TABLE, where=where)
+        if row["step"] not in skipped
+    ]
 
 
 def iter_evaluation_traces(

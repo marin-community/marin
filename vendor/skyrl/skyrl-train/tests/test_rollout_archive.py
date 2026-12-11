@@ -23,11 +23,13 @@ from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, rea
 from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY
 from omegaconf import OmegaConf
 from rigging.task_errors import RetrySettings
+from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import (
     ConversationRecord,
     ModelRequest,
     ModelTurn,
     Prompt,
+    RolloutContractError,
     RolloutStep,
     TaskGradeSource,
     Transition,
@@ -251,7 +253,7 @@ async def test_worker_masks_model_and_contract_errors_and_archives_partial_rollo
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("operation", "exception_type"),
-    [("prepare", TypeError), ("advance", AttributeError), ("grade", AssertionError)],
+    [("preflight", TypeError), ("prepare", TypeError), ("advance", AttributeError), ("grade", AssertionError)],
 )
 async def test_worker_masks_harness_and_grader_exceptions(monkeypatch, operation, exception_type):
     class Episode:
@@ -276,6 +278,15 @@ async def test_worker_masks_harness_and_grader_exceptions(monkeypatch, operation
 
     if operation == "grade":
         monkeypatch.setattr("rolloutengine.engine._grade_rollout", fail_grader)
+    elif operation == "preflight":
+        check = RolloutEngine.check
+
+        def fail_preflight(engine, spec):
+            if spec.task.id != "healthy":
+                raise exception_type("fixture harness preflight error")
+            check(engine, spec)
+
+        monkeypatch.setattr(RolloutEngine, "check", fail_preflight)
 
     cfg = get_default_config().generator
     worker = TaskRolloutWorker(
@@ -288,14 +299,20 @@ async def test_worker_masks_harness_and_grader_exceptions(monkeypatch, operation
         row = task_input(lowered_task(task))
     else:
         row = task_input(lowered_task(text_task(), "cat_count"))
+    rows = (row,)
+    if operation == "preflight":
+        grader = verifyit_package(ExactSpec(expected=("sample response",))).grader
+        healthy = text_task("healthy").model_copy(update={"grader": grader})
+        rows += (task_input(lowered_task(healthy)),)
     try:
-        batch = await worker.run(TaskRequestBatch(rows=(row,)))
+        batch = await worker.run(TaskRequestBatch(rows=rows))
     finally:
         await worker.shutdown()
-    (failure,) = batch[ERROR_IDENTITIES_KEY]
-    assert (failure.exception_type, failure.operation) == (exception_type.__name__, operation)
+    failure = batch[ERROR_IDENTITIES_KEY][0]
+    expected = "prepare" if operation == "preflight" else operation
+    assert (failure.exception_type, failure.operation) == (exception_type.__name__, expected)
     assert failure.diagnostics[MASKED_ROW_TRACEBACK]
-    assert batch["exclude_from_baseline"] == [True]
+    assert batch["exclude_from_baseline"] == ([True, False] if operation == "preflight" else [True])
     assert not any(batch["loss_masks"][0])
 
 
@@ -360,7 +377,7 @@ async def test_evidence_write_retries_preserve_or_mask_the_affected_row(tmp_path
         pytest.param(StepTaskProjection, True, id="per-step"),
     ],
 )
-async def test_retry_archive_failure_keeps_rollout_ids_aligned(tmp_path, projection, keyed):
+async def test_retry_archive_failure_keeps_rollout_ids_aligned(tmp_path, monkeypatch, projection, keyed):
     disconnected_prompt = "Disconnected"
 
     class UnreliableModel(Model):
@@ -378,6 +395,17 @@ async def test_retry_archive_failure_keeps_rollout_ids_aligned(tmp_path, project
                 raise OSError("Archive write failed after disconnect")
             super().write_group(completed, metadata, sampling)
 
+    from skyrl_train.rollouts import task_projections
+
+    row_logprobs = task_projections._row_logprobs
+
+    def invalid_logprobs(rollout, decision, required):
+        if rollout.task_id == "masked" and rollout.masking_disposition is None:
+            raise RolloutContractError("fixture invalid logprobs")
+        return row_logprobs(rollout, decision, required)
+
+    monkeypatch.setattr(task_projections, "_row_logprobs", invalid_logprobs)
+
     cfg = get_default_config().generator
     worker = TaskRolloutWorker(
         cfg,
@@ -389,9 +417,15 @@ async def test_retry_archive_failure_keeps_rollout_ids_aligned(tmp_path, project
         shutdown_timeout=5,
     )
     verifier = verifyit_package(ExactSpec(expected=("sample response",)))
+    wrong = verifyit_package(ExactSpec(expected=("other response",)))
     rows = tuple(
-        task_input(lowered_task(text_task(name, prompt=prompt).model_copy(update={"grader": verifier.grader})))
-        for name, prompt in (("first", "First"), ("disconnected", disconnected_prompt), ("last", "Last"))
+        task_input(lowered_task(text_task(name, prompt=prompt).model_copy(update={"grader": grader.grader})))
+        for name, prompt, grader in (
+            ("first", "First", verifier),
+            ("disconnected", disconnected_prompt, verifier),
+            ("masked", "Wrong answer", wrong),
+            ("last", "Last", verifier),
+        )
     )
     ids = tuple(TrajectoryID(row.spec.task.id, 0) for row in rows) if keyed else None
     try:
@@ -400,15 +434,24 @@ async def test_retry_archive_failure_keeps_rollout_ids_aligned(tmp_path, project
         await worker.shutdown()
 
     records = {
-        row.attempt.task_id: row.attempt.rollout_id
+        row.attempt.task_id: row.attempt
         for row in iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     }
-    assert set(records) == {"first", "last"}
-    assert batch["rollout_ids"] == [records["first"], None, records["last"]]
-    assert batch["loss_masks"] == [[1], [0], [1]]
-    assert batch["exclude_from_baseline"] == [False, True, False]
+    assert set(records) == {"first", "masked", "last"}
+    assert batch["rollout_ids"] == [
+        records["first"].rollout_id,
+        None,
+        records["masked"].rollout_id,
+        records["last"].rollout_id,
+    ]
+    assert batch["loss_masks"] == [[1], [0], [0], [1]]
+    assert batch["exclude_from_baseline"] == [False, True, True, False]
     assert batch[ERROR_IDENTITIES_KEY][1].operation == "archive"
-    assert dict(GeneratedWork.from_batch(batch).errors) == {"ConnectionError": 1, "OSError": 1}
+    assert records["masked"].failure.operation == "projection"
+    assert records["masked"].outcome.status == GradeStatus.INFRA_ERROR
+    assert records["masked"].outcome.reward is None
+    assert any(grade.score == 0.0 for grade in records["masked"].grades)
+    assert dict(GeneratedWork.from_batch(batch).errors) == {"ConnectionError": 1, "OSError": 1, "RolloutContractError": 1}
 
 
 @pytest.mark.asyncio

@@ -417,6 +417,11 @@ class _CompletedGroup:
     def finished(self) -> tuple[CompletedRollout, ...]:
         return tuple(self.rollouts[index] for index in sorted(self.rollouts))
 
+    def mask_archive_failure(self, outputs: list[TrainingRollout]) -> None:
+        if self.archive_failure is not None:
+            for index in self.rollouts:
+                outputs[index] = mask_rollout_error(outputs[index], self.archive_failure, operation="archive")
+
     def rollout_ids(self, batch: TrajectoryBatch) -> list[str | None]:
         """Return the archive IDs in the batch's row order."""
         count = len(batch["response_ids"])
@@ -551,8 +556,12 @@ class TaskRolloutWorker:
         agents = {} if self.agents is None else self.agents.bind(max_context_length, int(sampling["max_tokens"]))
         machines = self.training_machines if phase == "train" else self.evaluation_machines
         engines = [RolloutEngine(machines, self._harnesses(spec, agents)) for spec in lowered_tasks]
-        for engine, lowered in zip(engines, lowered_tasks, strict=True):
-            engine.check(lowered)
+        preflight_failures = {}
+        for index, (engine, lowered) in enumerate(zip(engines, lowered_tasks, strict=True)):
+            try:
+                engine.check(lowered)
+            except (TypeError, AttributeError, AssertionError) as error:
+                preflight_failures[index] = error
         tasks = [item.task for item in lowered_tasks]
         evidence: list[tuple[int, AttemptReceipt]] = []
 
@@ -591,6 +600,10 @@ class TaskRolloutWorker:
                 rollout_id = uuid4().hex
                 result = None
                 try:
+                    if error := preflight_failures.get(index):
+                        failed = _failed_attempt(task.id, rollout_id, error)
+                        result = mask_rollout_error(failed, error, operation=RolloutOperation.PREPARE.value)
+                        return result
                     async with machine_slots, self.task_slots:
                         try:
                             graded = await engine.run_task(lowered, model, rollout_id=rollout_id)
@@ -600,7 +613,8 @@ class TaskRolloutWorker:
                                 if error.partial_rollout is not None
                                 else _failed_attempt(task.id, rollout_id, error)
                             )
-                            result = mask_rollout_error(result, error, operation=RolloutOperation.MODEL.value)
+                            operation = result.failure.operation if result.failure is not None else None
+                            result = mask_rollout_error(result, error, operation=operation or RolloutOperation.MODEL.value)
                         except GradedRolloutInterrupted as interruption:
                             graded = GradedRollout(
                                 interruption.rollout, interruption.grade, interruption.grade_source
@@ -700,18 +714,10 @@ class TaskRolloutWorker:
 
     async def generate(self, request: TaskRequestBatch) -> list[TrainingRollout]:
         with self._active_request():
-            rollouts, _ = await self._generate_recorded(request, None)
+            async with self._record_group(request, None) as group:
+                rollouts = await self._generate(request, group)
+            group.mask_archive_failure(rollouts)
             return rollouts
-
-    async def _generate_recorded(
-        self, request: TaskRequestBatch, group_id: str | None
-    ) -> tuple[list[TrainingRollout], _CompletedGroup]:
-        async with self._record_group(request, group_id) as group:
-            outputs = await self._generate(request, group)
-        if group.archive_failure is not None:
-            for index in group.rollouts:
-                outputs[index] = mask_rollout_error(outputs[index], group.archive_failure, operation="archive")
-        return outputs, group
 
     @asynccontextmanager
     async def _record_group(self, request: TaskRequestBatch, group_id: str | None) -> AsyncIterator[_CompletedGroup]:
@@ -746,20 +752,24 @@ class TaskRolloutWorker:
             )
 
     async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
-        outputs, group = await self._generate_recorded(request, group_id)
-        batch = await self.training_batch(request, outputs)
-        if self.archive is not None:
-            batch["rollout_ids"] = group.rollout_ids(batch)
-        return batch
-
-    async def training_batch(self, request: TaskRequestBatch, outputs: Sequence[TrainingRollout]) -> TrajectoryBatch:
+        async with self._record_group(request, group_id) as group:
+            outputs = await self._generate(request, group)
+            with rollout_phase("assemble"):
+                projected = self.projection.project_attempts(outputs, request)
+            for index, item in group.rollouts.items():
+                group.rollouts[index] = replace(item, rollout=projected.attempts[index])
+        if group.archive_failure is not None:
+            group.mask_archive_failure(outputs)
+            projected = self.projection.project_attempts(outputs, request)
+        batch = projected.batch
         with rollout_phase("assemble"):
-            batch = self.projection.project(outputs, request)
             propagate_data_sources(request, batch)
         batch = finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg)
         if self.loop_judge is not None:
             with rollout_phase("judge"):
                 await judge_trajectory_batch(request, batch, self.loop_judge)
+        if self.archive is not None:
+            batch["rollout_ids"] = group.rollout_ids(batch)
         return batch
 
     async def startup(self) -> None:

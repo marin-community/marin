@@ -17,6 +17,10 @@ GroupGrader = Callable[
 GROUP_GRADERS: Mapping[str, GroupGrader] = {GENRM_GROUP_GRADER: grade_genrm_rollouts}
 
 
+class GroupGradingInvariantError(ValueError):
+    """The grader must preserve the group shape and match every result to its input."""
+
+
 async def grade_groups(
     tasks: Sequence[TaskSpec],
     specifications: Sequence[GroupGraderSpec | None],
@@ -35,11 +39,13 @@ async def grade_groups(
     outside model requests.
     """
     if len(specifications) != len(tasks):
-        raise ValueError("Group grader specifications must align with their tasks")
+        raise GroupGradingInvariantError("Group grader specifications must align with their tasks")
+    if len(rollouts) != len(tasks) or len(group_ids) != len(tasks):
+        raise GroupGradingInvariantError("Group grader inputs must contain one rollout and group ID per task")
     groups: dict[str, list[int]] = {}
     for index, (task, rollout, group_id) in enumerate(zip(tasks, rollouts, group_ids, strict=True)):
         if rollout.task_id != task.id:
-            raise ValueError("Rollout task ID does not match its request")
+            raise GroupGradingInvariantError("Rollout task ID does not match its request")
         groups.setdefault(group_id, []).append(index)
     result = list(rollouts)
     for indices in groups.values():
@@ -47,10 +53,10 @@ async def grade_groups(
         if all(specifications[index] is None for index in indices):
             continue
         if any(tasks[index] != task for index in indices):
-            raise ValueError(f"Task group {task.id!r} contains different task definitions")
+            raise GroupGradingInvariantError(f"Task group {task.id!r} contains different task definitions")
         specification = specifications[indices[0]]
         if specification is None or any(specifications[index] != specification for index in indices):
-            raise ValueError(f"Task group {task.id!r} contains different group graders")
+            raise GroupGradingInvariantError(f"Task group {task.id!r} contains different group graders")
         grader = graders[specification.name]
         records = [rollouts[index] for index in indices]
         eligible = [rollout_loss_eligible(record, error_handling, logprobs_required=logprobs_required) for record in records]
@@ -58,8 +64,10 @@ async def grade_groups(
             graded = await asyncio.to_thread(grader, task, specification, records, eligible, phase)
         except (TypeError, AttributeError, AssertionError) as error:
             graded = [mask_rollout_error(record, error, operation="grade") for record in records]
+        if len(graded) != len(indices):
+            raise GroupGradingInvariantError("Group grader must return one rollout per input")
         for index, record in zip(indices, graded, strict=True):
             if record.task_id != task.id:
-                raise ValueError("Group grader changed a rollout task ID")
+                raise GroupGradingInvariantError("Group grader changed a rollout task ID")
             result[index] = record
     return result

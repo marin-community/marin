@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import json
 import hashlib
 from inspect import getfile
@@ -26,7 +27,6 @@ from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
 from skyrl_train.batch_sampling import filter_trajectory_batch
 from skyrl_train.callbacks.base import TrainerCallback, TrainerState
 from skyrl_train.callbacks.builtin import BestCheckpointCallback, EvaluationCallback
-from skyrl_train.group_admission import AdmissionDecision, AdmissionRejection, TrainingGroupInvariantError
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient, InferenceFleetUnavailable
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.config.utils import get_default_config
@@ -39,6 +39,8 @@ from skyrl_train.evaluation_profiles import (
     evaluation_profile_config,
     resolve_evaluation_profiles,
 )
+from skyrl_train.rollouts.group_grader import GENRM_GROUP_GRADER, GroupGraderSpec
+from skyrl_train.rollouts.group_grading import GroupGradingInvariantError, grade_groups
 from skyrl_train.rollouts.task_projections import StepTaskProjection, WholeTaskProjection
 from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition, mask_rollout_error
 from skyrl_train.trajectory_runners.trajectory_processing import (
@@ -46,6 +48,7 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
     get_metrics_from_trajectory_batch,
 )
 from skyrl_train.trajectory_runners.types import TaskRequestBatch, TrajectoryID
+from skyrl_train.task_error_handling import DEFAULT_ERROR_HANDLING_CONFIG
 from skyrl_train.utils.trainer_utils import evaluation_response_metrics
 from tests.cpu.task_specs import NATIVE_ENVIRONMENT, lowered_task, task_input, text_task, write_selection_panel
 from tests.cpu.tiny_training.tiny_model import build_tiny_policy
@@ -54,7 +57,10 @@ from tests.cpu.tiny_training.tiny_model import build_tiny_policy
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure",
-    ["drain", "setup", "native", "cohort", "optional", "teardown", "masked", "fleet", "group", "sync", "checkpoint"],
+    [
+        "drain", "setup", "native", "cohort", "optional", "aggregation", "teardown", "masked", "fleet", "group",
+        "sync", "checkpoint",
+    ],
 )
 async def test_step_end_evaluation_failure_policy(tmp_path, failure):
     assert Path(getfile(RayPPOTrainer)).resolve().is_relative_to(Path(__file__).resolve().parents[2])
@@ -120,17 +126,20 @@ async def test_step_end_evaluation_failure_policy(tmp_path, failure):
             native = evaluation_key == evaluation_metric_prefix(None)
             result = rollout
             if self.step == 1:
-                if failure in {"native", "cohort"} and evaluation_key == evaluation_metric_prefix(
-                    None if failure == "native" else failure
-                ):
+                if failure == "native" and native:
                     raise OSError("evaluation worker request failed")
+                if failure == "cohort" and evaluation_key == evaluation_metric_prefix("cohort"):
+                    await asyncio.Event().wait()
                 if failure == "group" and native:
-                    raise TrainingGroupInvariantError(
-                        uid=task.id,
-                        decision=AdmissionDecision((AdmissionRejection.PHYSICAL_GROUP_SIZE,)),
-                        physical_count=1,
-                        expected_physical_count=2,
-                        row_indices=(0,),
+                    await grade_groups(
+                        [task],
+                        [GroupGraderSpec(name=GENRM_GROUP_GRADER, parameters_json="{}")],
+                        [rollout],
+                        [task.id],
+                        {GENRM_GROUP_GRADER: lambda *_: []},
+                        "eval",
+                        DEFAULT_ERROR_HANDLING_CONFIG,
+                        logprobs_required=True,
                     )
                 if failure == "masked" and native:
                     result = mask_rollout_error(rollout, OSError("model unavailable"), operation="model")
@@ -153,6 +162,7 @@ async def test_step_end_evaluation_failure_policy(tmp_path, failure):
     coverage = EvaluationCoverage(expected_tasks=1, minimum_scored_tasks=1)
     evaluation = EvaluationCallback(
         eval_steps=1,
+        metric_groups={"eval/aggregate": ["eval/missing"]} if failure == "aggregation" else None,
         additional_evaluations={"cohort": EvaluationProfile(n_samples_per_prompt=1)},
         checkpoint_scores=PooledCheckpointEvaluation(primary=coverage, cohorts={"cohort": coverage}, timeout=1),
     )
@@ -189,7 +199,7 @@ async def test_step_end_evaluation_failure_policy(tmp_path, failure):
 
     fatal = {
         "fleet": pytest.RaisesGroup(InferenceFleetUnavailable, flatten_subgroups=True),
-        "group": pytest.RaisesGroup(TrainingGroupInvariantError, flatten_subgroups=True),
+        "group": pytest.RaisesGroup(GroupGradingInvariantError, flatten_subgroups=True),
         "sync": pytest.raises(OSError, match="failed to pause for weight sync"),
         "checkpoint": pytest.raises(FileExistsError),
     }
@@ -201,15 +211,19 @@ async def test_step_end_evaluation_failure_policy(tmp_path, failure):
         return
 
     await trainer._run_step_end_callbacks(first)
-    assert observations == [{"eval/failures": 1.0}]
+    if failure == "optional":
+        assert observations[-1]["eval/selection_eligible"] == 1.0
+    else:
+        assert observations == [{"eval/failures": 1.0}]
+        assert read_evaluations(cfg.trainer.export_path, attempt_id="eval-attempt", step=1) == []
     assert scheduler.dispatch_open and not runner.active
+    evaluation.metric_groups.clear()
     trainer.global_step = 2
     await trainer._run_step_end_callbacks(replace(first, global_step=2))
     assert observations[-1]["eval/selection_eligible"] == 1.0
     assert observations[-1]["eval/all/num_scored"] == 2.0
     if failure == "masked":
         primary = evaluation_metric_prefix(None)
-        assert read_evaluations(cfg.trainer.export_path, attempt_id="eval-attempt", evaluation=primary, step=1) == []
         [wrong] = read_evaluations(cfg.trainer.export_path, attempt_id="eval-attempt", evaluation=primary, step=2)
         assert wrong.score == 0.0
 
