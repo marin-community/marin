@@ -58,6 +58,7 @@ from experiments.post_training.task_curation.config import (
     RecipeSettings,
 )
 from experiments.post_training.task_curation.curation_catalog import CATALOG_DIRECTORY
+from experiments.post_training.task_curation.decontamination import selection_step
 from experiments.post_training.task_curation.embedding import (
     INPUTS_VERSION,
     DescriptionEndpoint,
@@ -69,7 +70,6 @@ from experiments.post_training.task_curation.selection import (
     EvalLiteRecipe,
     SelectionRecipe,
     eval_lite_step,
-    task_selection_step,
 )
 from experiments.post_training.task_curation.source import CurationPipeline, RlDataSource
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
@@ -577,7 +577,7 @@ def main(
         else:
             assert selection_recipe is not None
             inputs = _corpus_inputs(_corpus_sources(corpus), "admitted", selection_recipe.name, selection_recipe.version)
-            step = task_selection_step(inputs, selection_recipe)
+            step = selection_step(inputs, selection_recipe)
         _selection_pass(step, cache_dir=cache_dir, do_run=do_run)
         return
     if embed is not None:
@@ -664,7 +664,7 @@ def main(
         )
         if selection_recipe is not None:
             inputs = _corpus_inputs(restored, "admitted", selection_recipe.name, selection_recipe.version)
-            _selection_pass(task_selection_step(inputs, selection_recipe), cache_dir=cache_dir, do_run=do_run)
+            _selection_pass(selection_step(inputs, selection_recipe), cache_dir=cache_dir, do_run=do_run)
         return
     if input_root is not None and local_files:
         raise click.UsageError("Choose either --input-root or --input-file")
@@ -772,8 +772,8 @@ def main(
         publication_root = publication_catalog or str(StoragePath(report_path).parent / CATALOG_DIRECTORY)
         steps = [cast(CurationPipeline, source.pipeline)(source, options) for source in selected.values()]
         curation_steps = steps
-        selection_step = (
-            task_selection_step(
+        selected_step = (
+            selection_step(
                 {source.info.id: step for source, step in zip(selected.values(), curation_steps, strict=True)},
                 selection_recipe,
             )
@@ -801,7 +801,7 @@ def main(
             plan["publication_catalog"] = publication_root
             plan["quality_policy"] = {"sample_size": quality_sample_size, "seed": seed}
             plan["embedding_stage"] = embed
-            plan[TASK_SELECTION_KEY] = _selection_plan(selection_step) if selection_step is not None else None
+            plan[TASK_SELECTION_KEY] = _selection_plan(selected_step) if selected_step is not None else None
             click.echo(json.dumps(plan, indent=2))
             return
         if cache_dir is not None:
@@ -827,11 +827,11 @@ def main(
             raise
         else:
             _publish_campaign(report_path, selected, publication_root)
-        if selection_step is not None or embedding is not None:
+        if selected_step is not None or embedding is not None:
             roots = {source.info.id: step.path() for source, step in zip(selected.values(), curation_steps, strict=True)}
             _write_corpus(roots, inventory, report_path, "admitted")
-        if selection_step is not None:
-            result = run(selection_step, max_concurrent=1)[0]
+        if selected_step is not None:
+            result = run(selected_step, max_concurrent=1)[0]
             click.echo(json.dumps({TASK_SELECTION_KEY: result.path}, indent=2))
         if embedding is not None:
             embedding(roots, inventory=inventory, population="admitted", do_run=True)

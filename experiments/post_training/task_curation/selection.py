@@ -8,7 +8,7 @@ import io
 import json
 from collections import Counter
 from collections.abc import Iterator, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -79,6 +79,8 @@ VALIDATION_FILENAME = "validation.parquet"
 SUMMARY_FILENAME = "summary.json"
 FULL_VALIDATION_FILENAME = "full_validation.parquet"
 TASK_MANIFEST_FILENAME = "task_manifest.parquet"
+# Training tasks a decontamination artifact flags, keyed by the digest selection compares.
+FLAGGED_FILENAME = "flagged.parquet"
 TASK_SPEC_COLUMN = "task_spec"
 TASK_JSON_COLUMN = "task_json"
 LOWERED_TASK_SPEC_COLUMN = "lowered_task_spec"
@@ -156,6 +158,19 @@ class ReleasedSource(HeldoutSource):
     license: str
 
 
+class Decontamination(BaseModel):
+    """Removal of training tasks that pose an evaluation question, before sampling.
+
+    The Data Kit eval item table, the recipe's heldout and exclusion panels, and ``targets`` are the evaluation
+    side. ``eval_items`` names the item table the recipe was cleaned against and must match the code.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    eval_items: str
+    targets: tuple[HeldoutSource, ...] = ()
+
+
 class SelectionRecipe(BaseModel):
     """An explicit source allowlist, family quotas and fixed evaluation input."""
 
@@ -172,6 +187,7 @@ class SelectionRecipe(BaseModel):
     seed: int
     admitted_graders: frozenset[GraderKind] = LOCAL_GRADERS
     released: tuple[ReleasedSource, ...] = Field(default=(), exclude_if=lambda sources: not sources)
+    decontamination: Decontamination | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
@@ -181,6 +197,8 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
         fields.pop("admitted_graders")
     if not recipe.released:
         fields.pop("released")
+    if recipe.decontamination is None:
+        fields.pop("decontamination")
     recipe_type = type(recipe)
     return {"__repr__": f"{recipe_type.__module__}.{recipe_type.__qualname__}", "vars": fields}
 
@@ -202,6 +220,8 @@ class SelectionConfig:
     heldout: tuple[HeldoutSource, ...]
     output_path: str
     exclusions: tuple[HeldoutSource, ...]
+    # Flagged-task artifact of the decontamination step; omitted from fingerprints of recipes without one.
+    decontamination: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
 
 
 @dataclass(frozen=True)
@@ -294,6 +314,7 @@ class SourceCounts:
     input: int = 0
     heldout_overlap: int = 0
     excluded: int = 0
+    decontaminated: int = 0
     duplicate: int = 0
     eligible: int = 0
     selected: int = 0
@@ -586,6 +607,7 @@ def write_training(
     destination: Path,
     *,
     excluded_digests: frozenset[str] = frozenset(),
+    decontaminated_digests: frozenset[str] = frozenset(),
 ) -> dict[str, SourceCounts]:
     """Sample admitted training tasks after excluding panel overlaps and duplicates."""
     heldout_keys = {key for task in heldout for key in _panel_keys(task).exclusion}
@@ -615,10 +637,12 @@ def write_training(
                 if not heldout_keys.isdisjoint(exclusion):
                     source_counts.heldout_overlap += 1
                     continue
-                if not excluded_keys.isdisjoint(exclusion) or (
-                    excluded_digests and canonical_sha256(json.loads(task_json)) in excluded_digests
-                ):
+                digest = canonical_sha256(json.loads(task_json)) if excluded_digests or decontaminated_digests else ""
+                if not excluded_keys.isdisjoint(exclusion) or digest in excluded_digests:
                     source_counts.excluded += 1
+                    continue
+                if digest in decontaminated_digests:
+                    source_counts.decontaminated += 1
                     continue
                 contract = deduplication_key(task)
                 if (
@@ -678,6 +702,11 @@ def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
     return row.model_copy(update={"task_digest": canonical_sha256(json.loads(raw))})
 
 
+def _flagged_digests(decontamination: str) -> frozenset[str]:
+    rows = _parquet_rows(StoragePath(decontamination) / FLAGGED_FILENAME, "task_digest")
+    return frozenset(row["task_digest"] for row in rows)
+
+
 def prepare(config: SelectionConfig) -> None:
     """Publish selected training TaskSpecs and the fixed and complete heldout panels."""
     environments = _grader_environments(config.sources)
@@ -701,6 +730,9 @@ def prepare(config: SelectionConfig) -> None:
             tuple(excluded),
             directory / TRAIN_FILENAME,
             excluded_digests=frozenset(digests),
+            decontaminated_digests=(
+                _flagged_digests(config.decontamination) if config.decontamination is not None else frozenset()
+            ),
         )
         annotations = tuple(_manifest_records(selection.full, {task.id for task in selection.sample}))
         strata = {
@@ -899,8 +931,10 @@ def _canonical_eval_lite_sources(parts: tuple[EvalLiteSource, ...]) -> tuple[Eva
     return tuple(canonical.values())
 
 
-def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecipe) -> ArtifactStep[Artifact]:
-    """Bind admitted sources and fixed evaluation exclusions to a versioned training selection."""
+def selection_inputs(
+    curated: dict[str, ArtifactStep], recipe: SelectionRecipe
+) -> tuple[SelectionRecipe, dict[str, ArtifactStep]]:
+    """Resolve the recipe's source IDs and quotas to canonical identities and bind their curation artifacts."""
     limits = (
         {canonical_source_id(source_id): limit for source_id, limit in recipe.source_limits.items()}
         if recipe.source_limits is not None
@@ -910,6 +944,19 @@ def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecip
     missing = recipe.sources.keys() - curated.keys()
     if missing:
         raise ValueError(f"Selection requires curation sources: {', '.join(sorted(missing))}")
+    return recipe, {source_id: curated[source_id] for source_id in sorted(recipe.sources)}
+
+
+def task_selection_step(
+    curated: dict[str, ArtifactStep], recipe: SelectionRecipe, decontamination: ArtifactStep | None = None
+) -> ArtifactStep[Artifact]:
+    """Bind admitted sources and fixed evaluation exclusions to a versioned training selection.
+
+    ``decontamination`` is the flagged-task artifact that a recipe with a ``decontamination`` block requires.
+    """
+    if (recipe.decontamination is None) != (decontamination is None):
+        raise ValueError("A decontamination artifact is required exactly when the recipe declares decontamination")
+    recipe, inputs = selection_inputs(curated, recipe)
     if uncategorized := sorted({source.family for source in recipe.released} - AAII_CATEGORIES.keys()):
         raise ValueError(f"Released families require AAII categories: {', '.join(uncategorized)}")
     source_families = {**recipe.sources, **{source.uri: source.family for source in recipe.released}}
@@ -927,7 +974,6 @@ def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecip
             raise ValueError("Source quotas must sum to each family quota")
     heldout = _pinned_inputs(f"{recipe.name}-heldout", recipe.heldout)
     exclusions = _pinned_inputs(f"{recipe.name}-exclude", recipe.exclusions)
-    inputs = {source_id: curated[source_id] for source_id in sorted(recipe.sources)}
 
     def build_config(ctx: StepContext) -> SelectionConfig:
         return SelectionConfig(
@@ -939,13 +985,14 @@ def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecip
             _resolved(ctx, recipe.heldout, heldout),
             ctx.output_path,
             _resolved(ctx, recipe.exclusions, exclusions),
+            ctx.artifact_path(decontamination) if decontamination is not None else None,
         )
 
     return ArtifactStep(
         name=f"{SELECTION_PREFIX}/{recipe.name}",
         version=recipe.version,
         artifact_type=Artifact,
-        deps=(*inputs.values(), *heldout, *exclusions),
+        deps=(*inputs.values(), *heldout, *exclusions, *((decontamination,) if decontamination is not None else ())),
         run=prepare,
         build_config=build_config,
     )
