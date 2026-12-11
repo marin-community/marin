@@ -37,7 +37,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" wait --for=delete pod -l "app=
 # 3. Preserve any bloated newer checkpoint prefixes by moving them aside in S3
 #    (never delete them so the recovery stays reversible) until `<epoch_ms>` is
 #    the newest entry under `$REMOTE/controller-state/`.
-uv run fsutil mv \
+uv run fsutil mv -r \
   "$REMOTE/controller-state/<bloated_epoch_ms>" \
   "$REMOTE/controller-state-quarantine/<bloated_epoch_ms>"
 
@@ -52,4 +52,5 @@ dropped. Running task Pods on CoreWeave are reconciled when the controller
 restarts.
 
 If recovery fails, scale the Deployment back to `0`, move the quarantined
-checkpoint prefix back under `$REMOTE/controller-state/`, and scale back to `1`.
+checkpoint prefix back under `$REMOTE/controller-state/` with `uv run fsutil mv -r`,
+and scale back to `1`.

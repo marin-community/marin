@@ -573,8 +573,9 @@ CLUSTER=cw-rno2a
 openssl genpkey -algorithm ed25519 -out "/tmp/$CLUSTER.pem"
 openssl pkey -in "/tmp/$CLUSTER.pem" -pubout          # -> paste into marin-cw.yaml
 
-# Store the private half in OpenBao (over port-forward to svc/openbao-active)
-bao kv put "secret/finelog/$CLUSTER" FINELOG_SIGNING_KEY=@"/tmp/$CLUSTER.pem"
+# Store the private half in OpenBao under the spoke's authorized policy path
+# (infra/openbao-config/policies/finelog-spoke.hcl, over port-forward to svc/openbao-active)
+bao kv put "secret/finelog/spokes/$CLUSTER/signing" FINELOG_SIGNING_KEY=@"/tmp/$CLUSTER.pem"
 shred -u "/tmp/$CLUSTER.pem"
 ```
 
@@ -823,9 +824,10 @@ against the regional target without a `cluster` predicate to inspect its local c
 
 To rotate a key, add its public key alongside the old one under the same
 `keys[].cluster` in `lib/finelog/config/marin-cw.yaml` (the hub accepts either),
-roll `marin-cw`, write the new private key into OpenBao so VSO refreshes the
-sender's mounted secret, restart the sender pod (or roll its stack), then drop
-the old public key and roll `marin-cw` again.
+roll `marin-cw`, write the new private key to
+`secret/finelog/spokes/$CLUSTER/signing` in OpenBao (`FINELOG_SIGNING_KEY`) so
+VSO refreshes the sender's mounted secret, restart the sender pod (or roll its
+stack), then drop the old public key and roll `marin-cw` again.
 
 ## Checking that a server is ingesting
 
