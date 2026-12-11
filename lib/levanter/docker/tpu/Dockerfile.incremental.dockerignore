@@ -1,0 +1,78 @@
+# The build context is the marin repo root, but the incremental Levanter image
+# only needs marin-levanter, its workspace dependencies, and the root workspace
+# metadata so `uv sync --frozen --package marin-levanter --extra serve --extra tpu`
+# resolves against the committed root uv.lock.
+# Exclude everything, then selectively re-include.
+#
+# NOTE: this allowlist must stay in sync with the COPY and bind-mount paths in
+# Dockerfile.incremental — a path referenced there but not re-included here
+# fails the build with "<path>: not found" during context transfer.
+*
+
+# Root lockfile, workspace manifest, and cluster configs force-included by
+# marin-rigging's editable wheel build.
+!uv.lock
+!pyproject.toml
+!config/
+
+# Workspace dependencies of marin-levanter
+!lib/haliax/pyproject.toml
+!lib/haliax/README.md
+!lib/haliax/src/
+
+!lib/fray/pyproject.toml
+!lib/fray/src/
+
+!lib/zephyr/pyproject.toml
+!lib/zephyr/README.md
+!lib/zephyr/src/
+
+!lib/rigging/pyproject.toml
+!lib/rigging/src/
+
+!lib/finestore/pyproject.toml
+!lib/finestore/src/
+
+!lib/finelog/pyproject.toml
+!lib/finelog/src/
+!lib/finelog/config/
+
+!lib/iris/pyproject.toml
+!lib/iris/hatch_build.py
+!lib/iris/src/
+!lib/iris/config/
+
+# Levanter package and runtime/test assets
+!lib/levanter/pyproject.toml
+!lib/levanter/README.md
+!lib/levanter/src/
+!lib/levanter/config/
+!lib/levanter/scripts/
+!lib/levanter/tests/
+!infra/ci/pytest_timeout_guard.py
+
+# Drop hidden files/directories and credential-shaped files even inside
+# re-included directories (covers .config, .levanter.yaml, .marin.yaml,
+# .env*, .entire/, .claude/, gha-creds-*.json, private keys, etc.).
+**/.*
+**/gha-creds-*.json
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.kubeconfig
+**/*.tfstate
+**/*.tfstate.*
+**/id_rsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/*credentials*.json
+**/*service-account*.json
+
+# Exclude build artifacts within included paths
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/node_modules
+**/target

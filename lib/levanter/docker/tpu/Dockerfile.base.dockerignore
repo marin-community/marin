@@ -1,0 +1,14 @@
+# Build context is the marin repo root; Dockerfile.base only bind-mounts
+# uv.lock, pyproject.toml, and the workspace dependency manifests.
+*
+
+!uv.lock
+!pyproject.toml
+!lib/levanter/pyproject.toml
+!lib/haliax/pyproject.toml
+!lib/fray/pyproject.toml
+!lib/zephyr/pyproject.toml
+!lib/iris/pyproject.toml
+!lib/rigging/pyproject.toml
+!lib/finestore/pyproject.toml
+!lib/finelog/pyproject.toml

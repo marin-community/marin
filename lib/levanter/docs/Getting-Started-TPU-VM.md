@@ -109,6 +109,7 @@ Levanter also reads `.levanter.yaml` from the current checkout. Use it for repos
 override your personal defaults in `~/.config/marin/config.yaml`.
 
 If you want to customize the docker image that is created and uploaded to Artifact Registry, you can add config `image_name: "YOUR-DOCKER-NAME"`.
+Artifact Registry repositories created by `launch.py` are private (not public `allUsers`): `launch.py` configures Docker auth on the TPU VM via `gcloud auth configure-docker`, and the TPU VM's service account must have `roles/artifactregistry.reader` on the repository.
 
 #### (Optional) Using GitHub Container Registry
 
@@ -136,9 +137,8 @@ Now run `launch.py`. This will package your current directory into a Docker imag
 python infra/launch.py -- python src/levanter/main/train_lm.py --config_path config/gpt2_small.yaml --trainer.checkpointer.base_path gs://<somewhere>'
 ```
 
-The command you run should be run as though it's being run on the TPU VM, from the root of the Levanter repo. Everything
-in your current directory not covered by `.dockerignore` will be copied to the TPU VM. (This can lead to surprises
-if you have large files in your directory that you don't want to copy over.)
+The command you run should be run as though it's being run on the TPU VM, from `lib/levanter`.
+`Dockerfile.incremental` uses an allow-list and only packages `lib/levanter/{src,config,scripts,tests}` and its workspace dependencies (files at the repo root or under `experiments/` are excluded), so place local configs under `lib/levanter/config/` or on GCS.
 
 ### Launch a GPT-2 Small in interactive mode
 
