@@ -92,10 +92,10 @@ def test_checkpoint_scoring_recovers_best_and_scores_the_terminal_export(tmp_pat
     export_root = str(output / "exports")
     marker = checkpoints / LATEST_CHECKPOINT_FILE
     marker.write_text("9")
-    state = output / "checkpoint-scores/a123"
-    state.mkdir(parents=True)
-    best = state.parent / "best.json"
-    (state / "4.json").write_text(
+    score_dir = output / "checkpoint-scores/a123"
+    score_dir.mkdir(parents=True)
+    best = score_dir.parent / "best.json"
+    (score_dir / "4.json").write_text(
         json.dumps(
             {
                 "step": 4,
@@ -117,7 +117,12 @@ def test_checkpoint_scoring_recovers_best_and_scores_the_terminal_export(tmp_pat
     attempt = AttemptRecord(run_id="training", attempt_id="a123", config=config, resumed_step=8)
     foreign = {**config, "run": {**config["run"], "attempt_id": "foreign", "coordinator_iris_job_id": "/other/run"}}
     launch_config.write_text(json.dumps({"config": foreign}))
-    write_attempt(export_root, AttemptRecord(run_id="training", attempt_id="foreign", config=foreign))
+    write_attempt(
+        export_root,
+        AttemptRecord(
+            run_id="training", attempt_id="foreign", config=foreign, result=LaunchResult(state=LaunchState.FAILED)
+        ),
+    )
 
     attempted, scored = [], []
     updates = iter((8, 10, 20, 25, 30, None))
@@ -133,6 +138,7 @@ def test_checkpoint_scoring_recovers_best_and_scores_the_terminal_export(tmp_pat
         if step is not None:
             marker.write_text(str(step))
             return
+        assert json.loads((score_dir / "25.json").read_text())["pooled_score"] == 0.4
         model = ExportedPolicy(
             policy_export_uri=policy_export_path(export_root, 25),
             global_step=25,
@@ -146,12 +152,14 @@ def test_checkpoint_scoring_recovers_best_and_scores_the_terminal_export(tmp_pat
 
     def export(command, **_kwargs):
         step = int(command[command.index("--checkpoint-step") + 1])
+        destination = command[command.index("--export_path") + 1]
+        assert destination == str(score_dir / "exports")
         attempted.append(step)
         assert json.loads(Path(command[command.index("--launch-config") + 1]).read_text()) == config
         return CompletedProcess(
             command,
             2 if step == 10 else 0,
-            json.dumps({"export_path": policy_export_path(str(state / "exports"), step)}),
+            json.dumps({"export_path": policy_export_path(destination, step)}),
         )
 
     def evaluate(step):
@@ -161,8 +169,9 @@ def test_checkpoint_scoring_recovers_best_and_scores_the_terminal_export(tmp_pat
 
     def score(launches):
         job = launches[0]
-        pooled = 0.8 if job.rl_attempt.step == 20 else 0.5 if job.model.tokenizer_revision == "terminal-pin" else None
-        return {}, pooled
+        if job.model.tokenizer_revision == "terminal-pin":
+            return {}, 0.5
+        return {}, {20: 0.8, 25: 0.4}[job.rl_attempt.step]
 
     monkeypatch.setattr(rl_mini_scoring, "run_skyrl_cpu", export)
     monkeypatch.setattr(rl_mini_scoring, "run", evaluate)
@@ -175,12 +184,12 @@ def test_checkpoint_scoring_recovers_best_and_scores_the_terminal_export(tmp_pat
     assert scored[-2].evals == scored[-4].evals
     assert scored[-1].model.location == policy_export_path(export_root, 25)
     assert scored[-1].model.tokenizer_revision == "terminal-pin"
-    result = json.loads((state / "25.json").read_text())
+    result = json.loads((score_dir / "25.json").read_text())
     assert result["pooled_score"] == 0.5
     assert result["export_path"] == policy_export_path(export_root, 25)
     assert json.loads(best.read_text()) == {
         "step": 20,
         "attempt_id": "a123",
         "pooled_score": 0.8,
-        "export_path": str(state / "exports/global_step_20/policy"),
+        "export_path": str(score_dir / "exports/global_step_20/policy"),
     }

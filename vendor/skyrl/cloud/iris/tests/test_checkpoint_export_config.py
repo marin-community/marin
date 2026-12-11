@@ -349,8 +349,8 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     checkpoint = str(checkpoints / "global_step_17")
     document = raw_launch_config()
     document["artifacts"].update(checkpoint_root=str(checkpoints), export_root=str(stock))
-    training = tmp_path / "training.yaml"
-    OmegaConf.save(OmegaConf.create(document), training)
+    training = tmp_path / "training.json"
+    training.write_text(json.dumps(document))
     root = tmp_path / "checkpoint-scores" / document["run"]["attempt_id"]
     output = str(root / "exports")
     policy = Path(policy_export_path(output, 17))
