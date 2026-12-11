@@ -517,17 +517,18 @@ class Preset:
 
 
 @dataclass(frozen=True)
-class RackScaling:
-    default: int
-    allowed: range
-    layout: Callable[[int], Layout]
+class RackSettings:
+    train_batch_size: int
+    max_in_flight: int
 
 
 @dataclass(frozen=True, kw_only=True)
 class RackScaledPreset(Preset):
     require_default_holdout: ClassVar[bool] = True
 
-    scaling: RackScaling
+    rack_settings: Mapping[int, RackSettings]
+    default_racks: int
+    build_rack_recipe: Callable[[Recipe, int, RackSettings], Recipe]
     storage_prefix: str
     racks: int | None = None
 
