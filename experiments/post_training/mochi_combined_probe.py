@@ -37,8 +37,9 @@ _PROBE = RecipePatch.from_document(_PROBE_DOCUMENT).merge(
 )
 _EVALUATION = Evaluation(
     name="mismatch",
-    file="validation",
+    file="train",
     source="tasks",
+    sample=_SETTINGS.prompt_count,
     profile=EvaluationProfile(sampling_params=EvalSamplingParams(temperature=1.0, top_p=1.0), n_samples_per_prompt=2),
 )
 

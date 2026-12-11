@@ -91,7 +91,7 @@ from experiments.post_training.task_curation.swesmith_training import SWESMITH_D
 REPO_ROOT = find_project_root(Path(__file__))
 SELECTION_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX)
 # Version of the stored run artifact. Preset versions are composed configuration hashes.
-RUN_ARTIFACT_VERSION = "2026.12.11.2"
+RUN_ARTIFACT_VERSION = "2026.12.11.3"
 logger = logging.getLogger(__name__)
 
 
@@ -154,8 +154,15 @@ def selection_summary(selection: ArtifactStep) -> dict:
 
 
 def evaluation_answer_count(evaluation: Evaluation, tasks: ArtifactStep) -> int:
-    key = "training_rows" if not evaluation.held_out else f"{evaluation.file}_rows"
-    return (evaluation.sample or selection_summary(tasks)[key]) * evaluation.answers
+    key = "training_rows" if evaluation.file == "train" else f"{evaluation.file}_rows"
+    available = selection_summary(tasks)[key]
+    requested = evaluation.sample or available
+    if available == 0 or requested > available:
+        raise click.BadParameter(
+            f"evaluation {evaluation.name} needs {requested} prompts from {evaluation.file}; "
+            f"only {available} are available"
+        )
+    return requested * evaluation.answers
 
 
 def _write_sample(selection: str, filename: str, count: int, seed: int, output: str) -> None:

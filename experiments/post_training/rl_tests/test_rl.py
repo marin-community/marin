@@ -67,6 +67,23 @@ def test_preset_table_rejects_duplicate_names():
         replace(table, presets=(*table.presets, table.by_name["eval-short"]))
 
 
+def test_empty_validation_rejected_even_when_training_pool_is_nonempty(selection):
+    path = Path(selection.path()) / "summary.json"
+    summary = json.loads(path.read_text())
+    summary["validation_rows"] = 0
+    path.write_text(json.dumps(summary))
+    evaluation = replace(
+        snowball_model.SNOWBALL.by_name["eval-short"].evaluations[0],
+        file="validation",
+        source="tasks",
+        sample=None,
+    )
+    with pytest.raises(click.BadParameter, match="validation; only 0 are available"):
+        recipe.evaluation_answer_count(evaluation, selection)
+    sampled = replace(evaluation, file="train", sample=16)
+    assert recipe.evaluation_answer_count(sampled, selection) == 16 * sampled.answers
+
+
 def test_preset_config_composes_from_s3_with_only_coreweave_credentials(
     selection, cache_native_compositions, tmp_path, monkeypatch, capsys
 ):
