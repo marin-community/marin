@@ -23,6 +23,7 @@ def shellbox_configs(settings: Mapping[str, Any]) -> tuple[ShellboxConfig, Shell
 
 
 class BatchBuilder(StrEnum):
+    AUTO = "auto"
     DRIVER = "driver"
     WORKER = "worker"
 
