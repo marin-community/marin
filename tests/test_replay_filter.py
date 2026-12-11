@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import random
 import string
 
@@ -162,6 +163,8 @@ def test_keeps_notebooks_of_any_size(tokenizers):
         + ", ".join(cell % (next(names), next(names), next(names)) for _ in range(300))
         + '], "nbformat": 4}'
     )
+    # The same notebook may serialize its metadata before the cells and format version.
+    notebook = json.dumps({"metadata": {"tags": words(500)}, **json.loads(notebook)})
     text = START + "Repository: team/repo\n\nFile: a.py\n" + CODE + "\n\nFile: analysis.ipynb\n" + notebook + END
     assert filtered(text, tokenizers) == text
     assert filtered(START + notebook + END, tokenizers) == START + notebook + END
