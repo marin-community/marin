@@ -1,11 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""SFT an H100 ladder rung after its 65K LCE phase, scaled down from Mochi's production SFT.
+"""SFT an H100 ladder rung after its 262K LCE phase, scaled down from Mochi's production SFT.
 
 Mochi's SFT (``hero-sft-fullab-step393k-v2``) trained one epoch of the 2026.09.29 SFT stores with 20.35%
 long-context replay: 318.8B tokens, 1.77% of its 18.0T pretraining tokens. A rung trains the same share
-of its own pretraining tokens (4K schedule plus both LCE phases), so it sees a uniform sample of the SFT
+of its own pretraining tokens (4K schedule plus all three LCE phases), so it sees a uniform sample of the SFT
 stores rather than a full epoch. Everything else follows Mochi's run:
 
 - learning rate 1% of the rung's peak Muon rate for both Muon and Adam, constant, then a linear decay to
@@ -15,8 +15,8 @@ stores rather than a full epoch. Everything else follows Mochi's run:
 - replay from the first stage of the Harrier long-context mix;
 - the SFT tokenizer.
 
-The rung trains at its 65K context with the LCE batch (64 sequences, 4M tokens per step). The stores
-were packed at 262K, so documents longer than 65K keep only their first 65,536 tokens.
+The rung trains at 262K context with the LCE batch: 16 sequences, 4M tokens per step, the tokens per step
+of one Mochi rack.
 """
 
 import dataclasses
@@ -57,7 +57,6 @@ from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
     GLOBAL_BATCH_SIZE,
     H100_LADDER_SIZES,
     LCE_PHASES,
-    LCE_SHARED_DECAY_PHASES,
     MAX_RETRIES_FAILURE,
     MAX_TASK_FAILURES,
     PROCESS_STALL_TIMEOUT,
@@ -67,6 +66,8 @@ from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
     WATCH_INTERVAL,
     _h100_ladder_model,
     _h100_ladder_rung,
+    adopted_run,
+    final_checkpoint_path,
     lce_continuation,
 )
 from experiments.grug.moe_hero_ep.launch_hero_sft import (
@@ -78,7 +79,6 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
     SFT_TOKENIZER,
     SFT_WANDB_PROJECT,
     _store_component,
-    checkpoint_step,
     load_sft_stores,
     special_token_init,
 )
@@ -97,16 +97,14 @@ from experiments.grug.moe_hero_ep.train import (
 logger = logging.getLogger(__name__)
 
 # Mochi's SFT: 968,596 packed 262K-token sequences over 0.7965 of each block, against 18,005,144,633,344 tokens
-# of pretraining through its 65K phase (step 390250).
+# of pretraining through its 65K phase (step 390250). Its 262K extension adds under 1%.
 MOCHI_SFT_TOKENS = 968_596 * 262_144 / (1 - 0.2035)
 MOCHI_PRETRAINING_TOKENS = 18_005_144_633_344
 SFT_TOKEN_SHARE = MOCHI_SFT_TOKENS / MOCHI_PRETRAINING_TOKENS
 SFT_REPLAY_FRACTION = 0.2035
 # Mochi's SFT rate, 3.2905e-5 for Muon and Adam, was 1% of its peak Muon rate.
 SFT_LR_RATIO = 0.01
-# The SFT starts from the 65K phase.
-SFT_LCE_PHASE = LCE_SHARED_DECAY_PHASES
-SFT_SEQ_LEN = LCE_PHASES[SFT_LCE_PHASE - 1].seq_len
+SFT_SEQ_LEN = LCE_PHASES[-1].seq_len
 
 
 @dataclasses.dataclass(frozen=True)
@@ -122,27 +120,24 @@ class LadderSftPlan:
         return max(2, round(self.steps * SFT_DECAY_FRACTION))
 
 
-def ladder_sft_plan(schedule_steps: int, start_step: int) -> LadderSftPlan:
-    """The SFT that follows a rung's 65K phase: Mochi's SFT share of the rung's pretraining tokens."""
+def ladder_sft_plan(schedule_steps: int) -> LadderSftPlan:
+    """The SFT that follows a rung's 262K phase: Mochi's SFT share of the rung's pretraining tokens."""
     tokens_per_step = GLOBAL_BATCH_SIZE * SEQ_LEN
-    lce_end = lce_continuation(schedule_steps, SFT_LCE_PHASE).stop_step
-    if start_step != lce_end:
-        raise ValueError(f"SFT starts from the 65K phase's final step {lce_end}, got {start_step}")
-    pretraining_tokens = lce_end * tokens_per_step
-    steps = max(1, round(SFT_TOKEN_SHARE * pretraining_tokens / tokens_per_step))
-    return LadderSftPlan(schedule_steps, start_step, steps, tokens_per_step // SFT_SEQ_LEN)
+    lce_end = lce_continuation(schedule_steps, len(LCE_PHASES)).stop_step
+    steps = max(1, round(SFT_TOKEN_SHARE * lce_end))
+    return LadderSftPlan(schedule_steps, lce_end, steps, tokens_per_step // SFT_SEQ_LEN)
 
 
 def build_h100_ladder_sft_run(
     *,
     run_id: str,
     size: str,
-    initialize_from: str,
+    initialize_from: ArtifactStep[HeroThroughputResult],
     version: str | None = None,
     nodes: int | None = None,
     context_axis_size: int = 1,
 ) -> ArtifactStep[HeroThroughputResult]:
-    """SFT ``size`` from ``initialize_from``, its 65K phase's final checkpoint.
+    """SFT ``size`` from the final checkpoint of ``initialize_from``, its 262K phase's run.
 
     ``nodes`` overrides the rung's 8-GPU node count; the global batch is unchanged. ``context_axis_size``
     splits each sequence over that many GPUs of a node, leaving the rest of the node to the expert axis.
@@ -156,10 +151,10 @@ def build_h100_ladder_sft_run(
     batch_shards = rung.global_device_count // context_axis_size
     base_model = _h100_ladder_model(rung)
     schedule_steps = max(1, round(TOKENS_PER_ACTIVE_PARAM * _active_params(base_model) / (GLOBAL_BATCH_SIZE * SEQ_LEN)))
-    plan = ladder_sft_plan(schedule_steps, checkpoint_step(initialize_from))
+    plan = ladder_sft_plan(schedule_steps)
     if plan.batch_size % batch_shards:
         raise ValueError(f"batch {plan.batch_size} must divide {batch_shards} batch shards")
-    phase = LCE_PHASES[SFT_LCE_PHASE - 1]
+    phase = LCE_PHASES[-1]
     model = dataclasses.replace(
         base_model,
         max_seq_len=phase.seq_len,
@@ -253,7 +248,10 @@ def build_h100_ladder_sft_run(
             use_explicit_mesh_axes=True,
             require_accelerator=True,
             allow_nondivisible_batch_size=False,
-            load_checkpoint_path=[*checkpoint_resume_paths(ctx.output_path), initialize_from],
+            load_checkpoint_path=[
+                *checkpoint_resume_paths(ctx.output_path),
+                final_checkpoint_path(ctx.artifact_path(initialize_from), plan.start_step),
+            ],
             load_checkpoint=True,
             checkpointer=CheckpointerConfig(
                 base_path=permanent_checkpoint_path,
@@ -317,7 +315,7 @@ def build_h100_ladder_sft_run(
         artifact_type=HeroThroughputResult,
         run=run_grug,
         build_config=build_config,
-        deps=(HARRIER_MIX_2026_08_18_STORE, length_statistics),
+        deps=(HARRIER_MIX_2026_08_18_STORE, length_statistics, initialize_from),
         runtime_args={"train_resources": train_resources},
     )
 
@@ -325,7 +323,7 @@ def build_h100_ladder_sft_run(
 @click.command()
 @click.option("--run-id", required=True, help="Run identifier for artifact and W&B names.")
 @click.option("--size", required=True, type=click.Choice(H100_LADDER_SIZES), help="H100 ladder rung width.")
-@click.option("--initialize-from-checkpoint", "initialize_from", required=True, help="The 65K phase's final step.")
+@click.option("--initialize-from-run", required=True, help="Output root of the rung's 262K phase run.")
 @click.option("--nodes", type=click.IntRange(min=1), default=None, help="8-GPU nodes. Default: the rung's own count.")
 @click.option(
     "--context-axis-size",
@@ -336,12 +334,12 @@ def build_h100_ladder_sft_run(
 )
 @build_options
 def main(
-    run_id: str, size: str, initialize_from: str, nodes: int | None, context_axis_size: int
+    run_id: str, size: str, initialize_from_run: str, nodes: int | None, context_axis_size: int
 ) -> ArtifactStep[HeroThroughputResult]:
     return build_h100_ladder_sft_run(
         run_id=run_id,
         size=size,
-        initialize_from=initialize_from,
+        initialize_from=adopted_run(run_id, initialize_from_run),
         nodes=nodes,
         context_axis_size=context_axis_size,
     )
