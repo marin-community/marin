@@ -997,6 +997,13 @@ python -m experiments.post_training.loop_rubric_judge.score \
   --concurrency 8 --smoke-per-run 4
 ```
 
+Run `python -m experiments.post_training.loop_rubric_judge.serve --endpoint ENDPOINT`
+inside each allocated eight-H100 job after regional model staging. Scale with independent
+TP8 servers and distinct endpoints. The pinned FP8 model's quantization blocks are incompatible
+with native TP8/DP16 sharding in vLLM 0.34. Pass all registered names after `--endpoint` when
+scoring with several servers; trace keys deterministically partition requests across them.
+Compilation and CUDA graphs remain enabled.
+
 Use `--source retained` for legacy retained episodes. Omit `--smoke-per-run` after inspecting
 the smoke results to score a deterministic 80% selection. Judgment shards are resumable and
 record compound rollout keys, exact source snapshots, input hashes, criterion flags and

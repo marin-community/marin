@@ -201,7 +201,7 @@ def retained_inputs(run: dict, decoder: Decoder, limit: int) -> Iterator[Scoring
                 return
 
 
-def score_run(inputs, output: str, connection: JudgeConnection, tokenizer, concurrency: int) -> dict:
+def score_run(inputs, output: str, connections: list[JudgeConnection], tokenizer, concurrency: int) -> dict:
     fs, base = filesystem_for(output)
     totals = Counter()
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
@@ -214,7 +214,14 @@ def score_run(inputs, output: str, connection: JudgeConnection, tokenizer, concu
                 ]:
                     raise ValueError("resume shard does not match the frozen source input")
             else:
-                rows = list(pool.map(lambda item: score_input(item, connection, tokenizer), batch))
+                rows = list(
+                    pool.map(
+                        lambda item: score_input(
+                            item, connections[int(item.identity.key[:16], 16) % len(connections)], tokenizer
+                        ),
+                        batch,
+                    )
+                )
                 content = "".join(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n" for row in rows).encode()
                 fs.pipe(key, gzip.compress(content, mtime=0))
             totals["attempted"] += len(rows)
@@ -229,7 +236,7 @@ def score_run(inputs, output: str, connection: JudgeConnection, tokenizer, concu
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", choices=("native", "retained"), required=True)
-    parser.add_argument("--endpoint", required=True)
+    parser.add_argument("--endpoint", nargs="+", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--concurrency", type=int, required=True)
     parser.add_argument("--smoke-per-run", type=int, default=0)
@@ -238,7 +245,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     decoder = AutoTokenizer.from_pretrained(MOCHI_TOKENIZER_URI, revision=MOCHI_TOKENIZER_REVISION)
     tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=MODEL_REVISION)
-    connection = endpoint_connection(args.endpoint)
+    connections = [endpoint_connection(endpoint) for endpoint in args.endpoint]
     if args.source == "native":
         values = dotenv_values(secret_path("SOURCE_ENV"), interpolate=False)
         token = values.get("HF_READ_TOKEN") or values["HF_WRITE_TOKEN"]
@@ -251,7 +258,7 @@ def main() -> None:
             result = score_run(
                 native_inputs(run, decoder, archive, args.smoke_per_run, counts),
                 output,
-                connection,
+                connections,
                 tokenizer,
                 args.concurrency,
             )
@@ -271,7 +278,7 @@ def main() -> None:
                 continue
             output = f"{args.output}/91/{run['run']}"
             result = score_run(
-                retained_inputs(run, decoder, args.smoke_per_run), output, connection, tokenizer, args.concurrency
+                retained_inputs(run, decoder, args.smoke_per_run), output, connections, tokenizer, args.concurrency
             )
             fs, key = filesystem_for(output + "/coverage.json")
             fs.pipe(

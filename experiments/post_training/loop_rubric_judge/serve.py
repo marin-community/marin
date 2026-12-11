@@ -15,7 +15,6 @@ from marin.inference.config import (
     IrisConfig,
     ObjectStoreLoadMode,
     ServedModelConfig,
-    ServingGeometry,
     VllmEngineConfig,
     VllmLauncherType,
     VllmSource,
@@ -26,16 +25,12 @@ from rigging.filesystem.buckets import filesystem_for
 from experiments.post_training.loop_rubric_judge.judge import MODEL, MODEL_REVISION
 
 MODEL_ROOT = "s3://marin-rno2a/marin/users/benfeuer/loop-rubric-judge/models/GLM-5.3-Flash/" + MODEL_REVISION
-ENDPOINT = "/serve/loop-rubric-judge-glm"
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-parallel-size", type=int, required=True)
+    parser.add_argument("--endpoint", required=True)
     args = parser.parse_args()
-    geometry = ServingGeometry(
-        tensor_parallel_size=8, data_parallel_size=args.data_parallel_size, pipeline_parallel_size=1, gpus_per_task=8
-    )
     fs, key = filesystem_for(MODEL_ROOT + "/STAGING_COMPLETE.json")
     receipt = json.loads(fs.cat(key))
     if (
@@ -83,13 +78,12 @@ def main() -> None:
                 ram=f"{task_resources.memory_bytes}B",
                 disk="1TB",
                 device=GpuConfig(variant="H100", count=8),
-                replicas=geometry.task_count,
+                replicas=1,
             ),
-            serving_geometry=geometry,
             worker_environment=create_environment(),
             cache_ttl_days=0,
         ),
-        endpoint_name=ENDPOINT,
+        endpoint_name=args.endpoint,
         timeout_hours=48,
         port_name=None,
         controller_proxy_timeout_seconds=1800,
