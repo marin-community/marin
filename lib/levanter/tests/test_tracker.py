@@ -18,6 +18,7 @@ import levanter.tracker
 import levanter.tracker.tracker_fns as tracker_fns
 import levanter.tracker.wandb as wandb_tracker_mod
 from levanter.tracker import CompositeTracker, NoopTracker, TrackerConfig
+from levanter.trainer import TrainerConfig
 from levanter.tracker.tracker import NoopConfig
 from levanter.tracker.wandb import (
     MAX_WANDB_ARTIFACT_BYTES,
@@ -278,6 +279,31 @@ def test_wandb_config_fork_initializes_child_without_resume(monkeypatch):
 def test_wandb_config_rejects_invalid_fork_lineage(fork_from, child_run_id):
     with pytest.raises(ValueError):
         WandbConfig(id=child_run_id, fork_from=fork_from).init(None)
+
+
+def test_tracker_id_sets_run_id(monkeypatch):
+    monkeypatch.delenv("RUN_ID", raising=False)
+    config = TrainerConfig(tracker=WandbConfig(id="my_run_id", mode="disabled"))
+    assert config._maybe_set_id() == "my_run_id"
+
+
+def test_trainer_id_and_run_id_env_override_tracker_id(monkeypatch):
+    monkeypatch.delenv("RUN_ID", raising=False)
+    config = TrainerConfig(id="from_trainer", tracker=WandbConfig(id="my_run_id", mode="disabled"))
+    assert config._maybe_set_id() == "from_trainer"
+
+    monkeypatch.setenv("RUN_ID", "from_env")
+    config = TrainerConfig(tracker=WandbConfig(id="my_run_id", mode="disabled"))
+    assert config._maybe_set_id() == "from_env"
+
+
+def test_conflicting_tracker_ids_raise(monkeypatch):
+    monkeypatch.delenv("RUN_ID", raising=False)
+    config = TrainerConfig(
+        tracker=(WandbConfig(id="a", mode="disabled"), WandbConfig(id="b", mode="disabled")),
+    )
+    with pytest.raises(ValueError):
+        config._maybe_set_id()
 
 
 def test_wandb_tracker_suppressed_logging_materializes_after_resume_step(monkeypatch):
