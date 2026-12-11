@@ -79,13 +79,16 @@ def test_big_mochi_compatibility_pins():
     """A resumed Big Mochi run depends on these trainer, task, and storage pins."""
     preset = MOCHI.by_name["big-mochi"]
     assert isinstance(preset, RackScaledPreset)
-    assert (preset.scaling.default, list(preset.scaling.allowed)) == (3, list(range(3, 11)))
-    for racks in preset.scaling.allowed:
-        layout = preset.scaling.layout(racks)
+    assert (preset.default_racks, set(preset.rack_settings)) == (3, {3, 10})
+    for racks, settings in preset.rack_settings.items():
+        recipe = preset.build_rack_recipe(preset.recipe, racks, settings)
+        layout = recipe.layout
         training = layout.workload.plan
         assert astuple(layout.megatron) == (1, 16, 4, 4, 1)
         assert (training.policy_num_nodes, training.policy_num_gpus_per_node) == (16, 4)
         assert training.num_inference_engines == 4 * (racks - 1)
+        assert settings.max_in_flight == 16 * training.num_inference_engines
+        assert recipe.config.to_skyrl()["trainer"]["rollout_buffer"]["max_in_flight"] == settings.max_in_flight
         assert (training.inference_engine_data_parallel_size, training.inference_engine_expert_parallel_size) == (16, 16)
         assert (training.train_batch_size, training.policy_mini_batch_size, training.n_samples_per_prompt) == (32, 32, 8)
         assert (layout.job_timeout_seconds, layout.coordinator_timeout_hours) == (120 * 3600, 144)
@@ -489,14 +492,18 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     assert relocked_launch["inputs"]["train_data"][0]["identity"] != source_launch["inputs"]["train_data"][0]["identity"]
     source_trainer = source_launch["skyrl"]["trainer"].copy()
     scaled_trainer = scaled_launch["skyrl"]["trainer"].copy()
-    for trainer in (source_trainer, scaled_trainer):
+    for trainer, max_in_flight in ((source_trainer, 128), (scaled_trainer, 576)):
         trainer.pop("resume_path", None)
+        buffer = trainer["rollout_buffer"].copy()
+        assert buffer.pop("max_in_flight") == max_in_flight
+        assert buffer["max_staleness_steps"] == 3
+        trainer["rollout_buffer"] = buffer
     assert source_trainer == scaled_trainer
     assert source_launch["skyrl"]["generator"]["num_inference_engines"] == 8
     assert scaled_launch["skyrl"]["generator"]["num_inference_engines"] == 36
 
-    invalid = plan(table, preset.name, "--racks", "11")
-    assert invalid.exit_code != 0 and "--racks for big-mochi must be between 3 and 10" in invalid.output
+    invalid = plan(table, preset.name, "--racks", "4")
+    assert invalid.exit_code != 0 and "--racks for big-mochi must be one of 3, 10" in invalid.output
     invalid = plan(SNOWBALL, "train-long", "--racks", "3")
     assert invalid.exit_code != 0 and "train-long does not accept --racks" in invalid.output
 

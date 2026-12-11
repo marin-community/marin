@@ -32,7 +32,7 @@ from experiments.post_training.rl_presets import (
     ModelPresets,
     Preset,
     RackScaledPreset,
-    RackScaling,
+    RackSettings,
     Recipe,
     Training,
     WindowStatistic,
@@ -92,7 +92,17 @@ _BIG_MOCHI_JOB_HOURS = 120
 _BIG_MOCHI_COORDINATOR_HOURS = _BIG_MOCHI_JOB_HOURS + 24
 
 
-def _big_mochi_layout(racks: int) -> Layout:
+def _big_mochi_inference_engines(racks: int) -> int:
+    return 4 * (racks - 1)
+
+
+BIG_MOCHI_RACKS = {
+    3: RackSettings(train_batch_size=32, max_in_flight=16 * _big_mochi_inference_engines(3)),
+    10: RackSettings(train_batch_size=32, max_in_flight=16 * _big_mochi_inference_engines(10)),
+}
+
+
+def _big_mochi_layout(racks: int, train_batch_size: int = _ONE_RACK_PLAN.train_batch_size) -> Layout:
     return replace(
         ONE_RACK,
         name=f"big-mochi-{racks}-rack",
@@ -103,12 +113,21 @@ def _big_mochi_layout(racks: int) -> Layout:
             replace(
                 _ONE_RACK_PLAN,
                 policy_num_nodes=16,
-                num_inference_engines=4 * (racks - 1),
+                num_inference_engines=_big_mochi_inference_engines(racks),
                 inference_engine_data_parallel_size=16,
                 inference_engine_expert_parallel_size=16,
+                train_batch_size=train_batch_size,
+                policy_mini_batch_size=train_batch_size,
             ),
         ),
     )
+
+
+def _big_mochi_recipe(recipe: Recipe, racks: int, settings: RackSettings) -> Recipe:
+    layout = _big_mochi_layout(racks, settings.train_batch_size)
+    buffer = sections.RolloutBuffer(max_in_flight=settings.max_in_flight)
+    config = recipe.config.merge(RecipePatch(trainer=sections.Trainer(rollout_buffer=buffer)))
+    return replace(recipe, layout=layout, config=config)
 
 
 THREE_RACK = replace(
@@ -242,10 +261,10 @@ _BIG_MOCHI_CHECKPOINT_EVERY = 5
 _BIG_MOCHI_PREFIX = "s3://marin-us-east-08a/marin"
 _BIG_MOCHI_CORE = Preset(
     name="big-mochi",
-    recipe=Recipe(
-        layout=_big_mochi_layout(_BIG_MOCHI_DEFAULT_RACKS),
-        fixed_reply_tokens=None,
-        config=_ONE_TURN.merge(_THREE_RACK_PATCH),
+    recipe=_big_mochi_recipe(
+        Recipe(layout=ONE_RACK, fixed_reply_tokens=None, config=_ONE_TURN.merge(_THREE_RACK_PATCH)),
+        _BIG_MOCHI_DEFAULT_RACKS,
+        BIG_MOCHI_RACKS[_BIG_MOCHI_DEFAULT_RACKS],
     ),
     updates=_BIG_MOCHI_UPDATES,
     measured=range(1, _BIG_MOCHI_UPDATES + 1),
@@ -349,7 +368,9 @@ _big_mochi_agentic = replace(
 )
 _BIG_MOCHI = RackScaledPreset(
     **{field.name: getattr(_big_mochi_agentic, field.name) for field in fields(_big_mochi_agentic)},
-    scaling=RackScaling(default=_BIG_MOCHI_DEFAULT_RACKS, allowed=range(3, 11), layout=_big_mochi_layout),
+    rack_settings=BIG_MOCHI_RACKS,
+    default_racks=_BIG_MOCHI_DEFAULT_RACKS,
+    build_rack_recipe=_big_mochi_recipe,
     storage_prefix=_BIG_MOCHI_PREFIX,
 )
 

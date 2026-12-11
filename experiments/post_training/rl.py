@@ -219,25 +219,25 @@ def _with_run_options(
     retention = checkpoints if checkpoints is not None else preset.checkpoints
     export_policy = export if export is not None else preset.export
     cadence = preset.checkpoint_every if checkpoint_every is None else checkpoint_every or None
-    layout = preset.recipe.layout
+    recipe = preset.recipe
     if racks is not None:
         if not isinstance(preset, presets.RackScaledPreset):
             raise click.BadParameter(f"{preset.name} does not accept --racks")
-        scaling = preset.scaling
-        if racks not in scaling.allowed:
-            raise click.BadParameter(
-                f"--racks for {preset.name} must be between {scaling.allowed[0]} and {scaling.allowed[-1]}"
-            )
-        if racks != scaling.default:
+        settings = preset.rack_settings.get(racks)
+        if settings is None:
+            choices = ", ".join(map(str, sorted(preset.rack_settings)))
+            raise click.BadParameter(f"--racks for {preset.name} must be one of {choices}")
+        if racks != preset.default_racks:
             preset = replace(preset, racks=racks)
-            layout = scaling.layout(racks)
+            recipe = preset.build_rack_recipe(recipe, racks, settings)
+    layout = recipe.layout
     try:
         return replace(
             preset,
             checkpoints=retention,
             checkpoint_every=cadence,
             export=export_policy,
-            recipe=replace(preset.recipe, layout=replace(layout, priority=priority or layout.priority)),
+            recipe=replace(recipe, layout=replace(layout, priority=priority or layout.priority)),
         )
     except ValueError as error:
         raise click.BadParameter(str(error)) from error
