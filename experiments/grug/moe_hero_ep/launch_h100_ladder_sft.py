@@ -17,10 +17,14 @@ stores rather than a full epoch. Everything else follows Mochi's run:
 
 The rung trains at 262K context with the LCE batch: 16 sequences, 4M tokens per step, the tokens per step
 of one Mochi rack.
+
+``LadderSftVariant`` names the departures a learning-rate sweep makes from that recipe; ``sft_lr_sweep.py``
+fans them out over rungs.
 """
 
 import dataclasses
 import logging
+from pathlib import Path
 
 import click
 import jmp
@@ -78,12 +82,14 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
     SFT_DECAY_FRACTION,
     SFT_MIN_LR_RATIO,
     SFT_POOLED_COMPONENT,
+    SFT_STORES_MANIFEST,
     SFT_TOKENIZER,
     SFT_WANDB_PROJECT,
     _store_component,
     load_sft_stores,
     special_token_init,
 )
+from experiments.grug.moe_hero_ep.model import GrugModelConfig
 from experiments.grug.moe_hero_ep.small_scale_abl_launch import SEQ_LEN
 from experiments.grug.moe_hero_ep.train import (
     GrugRunConfig,
@@ -109,6 +115,51 @@ SFT_SEQ_LEN = LCE_PHASES[-1].seq_len
 
 
 @dataclasses.dataclass(frozen=True)
+class LadderSftVariant:
+    """Where a rung's SFT departs from Mochi's recipe. The defaults are Mochi's."""
+
+    lr_multiplier: float = 1.0
+    """Muon learning rate as a multiple of the Mochi rule, ``SFT_LR_RATIO`` of the rung's peak Muon rate."""
+    adam_muon_ratio: float = 1.0
+    """Adam learning rate over the Muon learning rate."""
+    budget_fraction: float = 1.0
+    """Share of the rung's Mochi-scaled SFT updates to train."""
+    replay_fraction: float = SFT_REPLAY_FRACTION
+    """Share of each mixture block drawn from long-context replay."""
+    data_seed: int | None = None
+    """Seed for the data order and mixture draws; ``None`` keeps the trainer seed's order."""
+    stores_manifest: Path = SFT_STORES_MANIFEST
+    """Manifest of the packed SFT stores to pool: the SFT data mix."""
+
+    def __post_init__(self) -> None:
+        if self.lr_multiplier <= 0 or self.adam_muon_ratio <= 0:
+            raise ValueError(f"learning-rate factors must be positive: {self}")
+        if not 0 < self.budget_fraction <= 1:
+            raise ValueError(f"budget_fraction must be in (0, 1], got {self.budget_fraction}")
+        if not 0 <= self.replay_fraction < 1:
+            raise ValueError(f"replay_fraction must be in [0, 1), got {self.replay_fraction}")
+
+    @property
+    def tag(self) -> str:
+        """Run-name suffix naming every non-default field, empty for Mochi's recipe."""
+        default = LadderSftVariant()
+        parts = []
+        if self.lr_multiplier != default.lr_multiplier:
+            parts.append(f"lr{self.lr_multiplier:g}x")
+        if self.adam_muon_ratio != default.adam_muon_ratio:
+            parts.append(f"adam{self.adam_muon_ratio:g}")
+        if self.budget_fraction != default.budget_fraction:
+            parts.append(f"budget{self.budget_fraction:g}")
+        if self.replay_fraction != default.replay_fraction:
+            parts.append(f"replay{self.replay_fraction:g}")
+        if self.stores_manifest != default.stores_manifest:
+            parts.append(self.stores_manifest.stem.replace("_", "-"))
+        if self.data_seed is not None:
+            parts.append(f"seed{self.data_seed}")
+        return "-".join(parts)
+
+
+@dataclasses.dataclass(frozen=True)
 class LadderSftPlan:
     start_step: int
     steps: int
@@ -119,12 +170,24 @@ class LadderSftPlan:
         return max(2, round(self.steps * SFT_DECAY_FRACTION))
 
 
-def ladder_sft_plan(rung_schedule_steps: int) -> LadderSftPlan:
-    """The SFT that follows a rung's 262K phase: Mochi's SFT share of the rung's pretraining tokens."""
+def ladder_sft_plan(rung_schedule_steps: int, *, budget_fraction: float = 1.0) -> LadderSftPlan:
+    """The SFT that follows a rung's 262K phase: Mochi's SFT share of the rung's pretraining tokens.
+
+    ``budget_fraction`` trains that share of the updates; the decay still covers the final tenth of them.
+    """
     tokens_per_step = GLOBAL_BATCH_SIZE * SEQ_LEN
     lce_end = lce_continuation(rung_schedule_steps, len(LCE_PHASES)).stop_step
-    steps = max(1, round(SFT_TOKEN_SHARE * lce_end))
+    steps = max(1, round(budget_fraction * SFT_TOKEN_SHARE * lce_end))
     return LadderSftPlan(lce_end, steps, tokens_per_step // SFT_SEQ_LEN)
+
+
+def ladder_sft_model(base_model: GrugModelConfig) -> GrugModelConfig:
+    """A rung's model as its SFT trains it: the 262K context at Mochi's SFT capacity factor."""
+    return dataclasses.replace(
+        lce_model(base_model, LCE_PHASES[-1]),
+        capacity_factor=SFT_CAPACITY_FACTOR,
+        pooled_transport_capacity_factor=SFT_CAPACITY_FACTOR,
+    )
 
 
 def build_h100_ladder_sft_run(
@@ -132,27 +195,26 @@ def build_h100_ladder_sft_run(
     run_id: str,
     size: str,
     initialize_from: ArtifactStep[HeroThroughputResult],
+    variant: LadderSftVariant = LadderSftVariant(),
     version: str | None = None,
     nodes: int | None = None,
     context_axis_size: int = 1,
 ) -> ArtifactStep[HeroThroughputResult]:
     """SFT ``size`` from the final checkpoint of ``initialize_from``, its 262K phase's run.
 
-    ``nodes`` overrides the rung's 8-GPU node count; the global batch is unchanged. ``context_axis_size``
-    splits each sequence over that many GPUs of a node, leaving the rest of the node to the expert axis.
+    ``variant`` changes the learning rates, budget, replay share, data order or SFT stores from Mochi's
+    recipe. ``nodes`` overrides the rung's 8-GPU node count; the global batch is unchanged.
+    ``context_axis_size`` splits each sequence over that many GPUs of a node, leaving the rest of the node
+    to the expert axis.
     """
     layout = ladder_layout(size, nodes=nodes, context_axis_size=context_axis_size)
     rung, expert_axis_size, batch_shards = layout.rung, layout.expert_axis_size, layout.batch_shards
     base_model = _h100_ladder_model(rung)
     rung_schedule_steps = schedule_steps(base_model)
-    plan = ladder_sft_plan(rung_schedule_steps)
+    plan = ladder_sft_plan(rung_schedule_steps, budget_fraction=variant.budget_fraction)
     if plan.batch_size % batch_shards:
         raise ValueError(f"batch {plan.batch_size} must divide {batch_shards} batch shards")
-    model = dataclasses.replace(
-        lce_model(base_model, LCE_PHASES[-1]),
-        capacity_factor=SFT_CAPACITY_FACTOR,
-        pooled_transport_capacity_factor=SFT_CAPACITY_FACTOR,
-    )
+    model = ladder_sft_model(base_model)
     validate_model_split(model, context_axis_size=context_axis_size, expert_axis_size=expert_axis_size)
     pretrain_optimizer = MoeHeuristic().build_optimizer_config(
         num_train_steps=rung_schedule_steps,
@@ -160,12 +222,13 @@ def build_h100_ladder_sft_run(
         hidden_dim=model.hidden_dim,
         seq_len=SEQ_LEN,
     )
-    sft_lr = SFT_LR_RATIO * pretrain_optimizer.learning_rate
+    sft_lr = variant.lr_multiplier * SFT_LR_RATIO * pretrain_optimizer.learning_rate
+    adam_lr = variant.adam_muon_ratio * sft_lr
     optimizer = dataclasses.replace(
         pretrain_optimizer,
         use_syrk=True,
         learning_rate=sft_lr,
-        adam_lr=sft_lr,
+        adam_lr=adam_lr,
         warmup=0,
         decay=plan.decay_steps,
         min_lr_ratio=SFT_MIN_LR_RATIO,
@@ -174,9 +237,9 @@ def build_h100_ladder_sft_run(
         schedule_extension=None,
     )
     num_train_steps = plan.start_step + plan.steps
-    stores = load_sft_stores()
+    stores = load_sft_stores(variant.stores_manifest)
     grug_trainer = GrugTrainerConfig(
-        data_seed=None,
+        data_seed=variant.data_seed,
         log_every=1,
         ema_beta=None,
         z_loss_weight=1e-4,
@@ -200,14 +263,18 @@ def build_h100_ladder_sft_run(
     version = resolve_version(name, version)
     length_statistics = harrier_length_statistics()
     logger.info(
-        "Ladder SFT %s: %d updates of %d x %d tokens from step %d, lr %.3g, decay over the last %d",
+        "Ladder SFT %s: %d updates of %d x %d tokens from step %d, Muon lr %.3g, Adam lr %.3g, "
+        "decay over the last %d, replay %.4f, stores %s",
         run_id,
         plan.steps,
         plan.batch_size,
         SFT_SEQ_LEN,
         plan.start_step,
         sft_lr,
+        adam_lr,
         plan.decay_steps,
+        variant.replay_fraction,
+        variant.stores_manifest.name,
     )
 
     def build_config(ctx: StepContext) -> GrugRunConfig:
@@ -223,7 +290,7 @@ def build_h100_ladder_sft_run(
                 save_code=False,
                 entity="marin-community",
                 project=SFT_WANDB_PROJECT,
-                tags=["grug", "moe", "sft", "scaling-ladder", "h100", f"shape-{size}", "full-ab-2026.09.29"],
+                tags=["grug", "moe", "sft", "scaling-ladder", "h100", f"shape-{size}", variant.stores_manifest.stem],
                 group="h100-ladder-sft",
                 name=run_id,
                 replicate_path=ctx.output_path,
@@ -269,12 +336,12 @@ def build_h100_ladder_sft_run(
                 children={n: _store_component(s) for n, s in sorted(stores.items())}
             )
         }
-        weights = {SFT_POOLED_COMPONENT: 1.0 - SFT_REPLAY_FRACTION}
+        weights = {SFT_POOLED_COMPONENT: 1.0 - variant.replay_fraction}
         for name_, weight in replay_stage.items():
             if weight <= 0:
                 continue
             components[REPLAY_COMPONENT_PREFIX + name_] = replay.components[name_]
-            weights[REPLAY_COMPONENT_PREFIX + name_] = SFT_REPLAY_FRACTION * weight / replay_total
+            weights[REPLAY_COMPONENT_PREFIX + name_] = variant.replay_fraction * weight / replay_total
         data = LmDataConfig(
             tokenizer=SFT_TOKENIZER,
             cache_dir=None,
