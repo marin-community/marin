@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import asdict
-from enum import Enum
 
 from loguru import logger
 from marinskyrl.checkpoint_paths import HF_EXPORT_REQUEST_FILENAME
-from rigging.filesystem.conditional_object import conditional_object
+from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
+from rigging.filesystem.storage_path import StoragePath
 
 from skyrl_train.io import io
 from skyrl_train.checkpoint_listing import extract_step_from_path, list_checkpoint_dirs
@@ -25,21 +25,17 @@ def hf_export_request_path(checkpoint_path: str) -> str:
     return os.path.join(checkpoint_path, HF_EXPORT_REQUEST_FILENAME)
 
 
-class _WriteMode(Enum):
-    REPLACE = "replace"
-
-
-def write_hf_export_request(
-    request: HFExportRequest, *, expected_version: str | None | _WriteMode = _WriteMode.REPLACE
-) -> str:
-    """Persist a request, returning the version for a conditional write or the path otherwise."""
-    path = hf_export_request_path(request.checkpoint_path)
+def encode_hf_export_request(request: HFExportRequest) -> bytes:
+    """Encode a durable export request."""
     payload = asdict(request)
     payload["status"] = request.status.value
-    data = json.dumps(payload, sort_keys=True).encode("utf-8")
-    if not isinstance(expected_version, _WriteMode):
-        return conditional_object(path).write(data, expected_version=expected_version)
-    io.write_bytes_atomic(path, data)
+    return json.dumps(payload, sort_keys=True).encode("utf-8")
+
+
+def write_hf_export_request(request: HFExportRequest) -> str:
+    """Persist an export request and return its path."""
+    path = hf_export_request_path(request.checkpoint_path)
+    io.write_bytes_atomic(path, encode_hf_export_request(request))
     return path
 
 
@@ -63,6 +59,34 @@ def read_hf_export_request(checkpoint_path: str) -> HFExportRequest | None:
         return None
     with io.open_file(path, "r") as source:
         return decode_hf_export_request(source.read(), path)
+
+
+def scoring_export_attempt(export_root: str, destination: str) -> str | None:
+    """Identify the attempt that requested an export for checkpoint scoring."""
+    path = StoragePath(destination)
+    if path.name == "exports" and path.parent.parent == StoragePath(export_root).parent / "checkpoint-scores":
+        return path.parent.name
+    return None
+
+
+def release_abandoned_checkpoint_exports(checkpoint_root: str, export_root: str, attempt_id: str) -> None:
+    """Release scoring requests left in progress by earlier attempts."""
+    if not io.exists(checkpoint_root):
+        return
+    for directory in list_checkpoint_dirs(checkpoint_root, strict=True):
+        marker = conditional_object(hf_export_request_path(os.path.join(checkpoint_root, directory)))
+        try:
+            if (stored := marker.read()) is None:
+                continue
+            request = decode_hf_export_request(stored.data, marker.path)
+            owner = scoring_export_attempt(export_root, request.export_path)
+            if request.status == HFExportStatus.IN_PROGRESS and owner is not None and owner != attempt_id:
+                failed = request.with_status(HFExportStatus.FAILED, last_exit_code=1)
+                marker.write(encode_hf_export_request(failed), expected_version=stored.version)
+        except ConditionalWriteError:
+            continue
+        except (OSError, KeyError, TypeError, ValueError):
+            logger.exception("Could not reconcile export request at {}", marker.path)
 
 
 def protected_hf_export_steps(checkpoint_base_path: str, *, strict: bool = False) -> set[int]:

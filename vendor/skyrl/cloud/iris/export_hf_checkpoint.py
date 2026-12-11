@@ -33,6 +33,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stdout
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -586,9 +587,10 @@ def main() -> None:
     if args.checkpoint_step is not None:
         if args.export_path is None:
             parser.error("--checkpoint-step requires --export_path")
-        if args.dry_run:
-            parser.error("--dry-run is available for manual and terminal exports")
-        export_checkpoint_step(Path(args.launch_config), args.checkpoint_step, args.export_path)
+        if not args.dry_run:
+            with redirect_stdout(sys.stderr):
+                export = export_checkpoint_step(Path(args.launch_config), args.checkpoint_step, args.export_path)
+            print(json.dumps({"export_path": export}))
         return
     if args.gpu_variant is None:
         parser.error("--gpu-variant is required")
@@ -623,24 +625,27 @@ def main() -> None:
         submit_requested_export(spec, cmd)
 
 
-def export_checkpoint_step(training_config_path: Path, step: int, output: str) -> None:
+def export_checkpoint_step(training_config_path: Path, step: int, output: str) -> str:
     """Export one retained checkpoint using its saved training geometry."""
     from skyrl_train.hf_export import (  # noqa: PLC0415 - keep launcher imports Torch-free
         decode_hf_export_request,
+        encode_hf_export_request,
         hf_export_request_path,
-        write_hf_export_request,
+        scoring_export_attempt,
     )
 
     training = load_launch_config(training_config_path)
-    if _has_completed_hf_model_export(policy_export_path(str(training.artifacts.export_root), step)):
-        return
+    stock_root = str(training.artifacts.export_root)
+    stock = policy_export_path(stock_root, step)
+    if _has_completed_hf_model_export(stock):
+        return stock
     request = replace(_training_export_request(training, step), export_path=output, hf_hub_repo_id=None)
     export = policy_export_path(output, step)
     checkpoint = StoragePath(request.checkpoint_path)
     completed = _has_completed_hf_model_export(export)
     if not (checkpoint / TRAINER_STATE_FILENAME).exists():
         if completed:
-            return
+            return export
         raise ValueError(f"No committed checkpoint at {request.checkpoint_path}")
     spec = replace(
         _export_job_spec(training, request),
@@ -654,31 +659,30 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
     previous = marker.read()
     if previous is not None:
         stored = decode_hf_export_request(previous.data, marker.path)
-        if stored.export_path != output:
+        abandoned = stored.status == HFExportStatus.FAILED and scoring_export_attempt(stock_root, stored.export_path)
+        if stored.export_path != output and not abandoned:
             if completed:
-                return
+                return export
             raise ValueError(f"Checkpoint {checkpoint} already has an export request for another destination")
         if stored.status == HFExportStatus.IN_PROGRESS and not completed:
             raise ExportFailed(f"Checkpoint export for step {step} is already in progress")
     request = request.with_status(HFExportStatus.IN_PROGRESS, timeout=spec.timeout, increment_attempts=True)
-    version = write_hf_export_request(request, expected_version=previous.version if previous else None)
+    version = marker.write(encode_hf_export_request(request), expected_version=previous.version if previous else None)
+    result = request.with_status(HFExportStatus.FAILED, last_exit_code=1)
     try:
         if not completed:
             if not (checkpoint / TRAINER_STATE_FILENAME).exists():
                 raise ValueError(f"Checkpoint {checkpoint} was pruned before export started")
             _run_export(resolved, command)
             _verify_hf_model_export(export)
-    except BaseException:
-        result = request.with_status(HFExportStatus.FAILED, last_exit_code=1)
-        raise
-    else:
         result = request.with_status(HFExportStatus.COMPLETE, last_exit_code=0)
     finally:
         try:
-            write_hf_export_request(result, expected_version=version)
+            marker.write(encode_hf_export_request(result), expected_version=version)
         except ConditionalWriteError:
             # Training can queue its terminal export while this conversion is in flight.
             print(f"[export-hf] retained the newer export request for global_step_{step}")
+    return export
 
 
 if __name__ == "__main__":

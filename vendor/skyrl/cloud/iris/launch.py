@@ -48,7 +48,7 @@ from skyrl_train.checkpoint_listing import (
     committed_checkpoint_steps,
     periodic_checkpoint_steps,
 )
-from skyrl_train.hf_export import protected_hf_export_steps
+from skyrl_train.hf_export import protected_hf_export_steps, release_abandoned_checkpoint_exports
 from skyrl_train.io import io as checkpoint_io
 
 
@@ -320,6 +320,13 @@ def execute_launch(
         if config.run.submission == SubmissionMode.PREPARE:
             active_backend.validate(resolved_path)
             return _result(config, LaunchState.PREPARED)
+        if config.run.mode == RunMode.TRAIN:
+            try:
+                release_abandoned_checkpoint_exports(
+                    str(config.artifacts.checkpoint_root), str(config.artifacts.export_root), str(config.run.attempt_id)
+                )
+            except OSError:
+                logger.exception("Could not reconcile checkpoint exports for {}", config.run.id)
         _record_prepared_attempt(config)
         _prepare_model_caches(config)
         OmegaConf.save(config, resolved_file.name, resolve=False)

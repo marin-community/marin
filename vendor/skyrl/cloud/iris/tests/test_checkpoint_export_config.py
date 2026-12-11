@@ -339,7 +339,7 @@ def _write_verified_policy(export: Path) -> None:
 
 
 @pytest.mark.parametrize("outcome", ["success", "failure", "terminal-request", "terminal-export"])
-def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, outcome):
+def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, capsys, outcome):
     checkpoints, stock = tmp_path / "checkpoints", tmp_path / "exports"
     for step in (17, 20):
         checkpoint = checkpoints / f"global_step_{step}"
@@ -356,6 +356,14 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, out
     policy = Path(policy_export_path(output, 17))
     if outcome == "terminal-export":
         _write_verified_policy(Path(policy_export_path(str(stock), 17)))
+    if outcome == "success":
+        abandoned = HFExportRequest.from_trainer(
+            load_launch_config(training).skyrl.trainer,
+            step=17,
+            checkpoint_root=str(checkpoints),
+            export_root=str(root.parent / "abandoned-attempt" / "exports"),
+        )
+        write_hf_export_request(abandoned.with_status(HFExportStatus.FAILED))
 
     def child_export(command, *, stdout):
         assert outcome != "terminal-export"
@@ -386,6 +394,8 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, out
             export_hf_checkpoint.main()
     else:
         export_hf_checkpoint.main()
+        expected = policy_export_path(str(stock), 17) if outcome == "terminal-export" else str(policy)
+        assert json.loads(capsys.readouterr().out) == {"export_path": expected}
     request = read_hf_export_request(checkpoint)
     if outcome == "terminal-export":
         assert request is None and not policy.exists()
