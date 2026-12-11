@@ -8,13 +8,14 @@ from typing import Any
 import numpy as np
 
 from rolloutengine.agents.terminus.terminus_xml_plain_parser import TerminusXMLPlainParser
-from rolloutengine.tool_stall import SHELL_WAIT_COMMANDS
 
 from skyrl_train.config.reward_shaping import LoopFamilyConfig
 
 PART_SEPARATOR = "\x1e"
 """Joins the parts of one identity string; a character no action payload contains."""
 
+_WAIT_COMMANDS = ("sleep", "ps", "wait", "jobs")
+"""Shell commands that observe or wait without changing anything."""
 _SHELL_OPERATORS = {"&&", "||", ";", "|", "&", ">", "<", ">>"}
 """Standalone shell tokens that disqualify an otherwise wait-only command."""
 
@@ -120,7 +121,7 @@ def _is_wait_shell_command(command: str) -> bool:
     plain words qualify; the first word must be a wait command.
     """
     words = command.split()
-    if not words or words[0] not in SHELL_WAIT_COMMANDS:
+    if not words or words[0] not in _WAIT_COMMANDS:
         return False
     return not any(word in _SHELL_OPERATORS for word in words[1:])
 
