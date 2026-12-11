@@ -21,6 +21,7 @@ from verifyit.spec import (
     JudgeSpec,
     StripOuterWhitespace,
     StripReasoningBlocks,
+    apply_judge_extra_body,
     parse_spec,
     render_spec,
     spec_to_table,
@@ -887,6 +888,30 @@ def test_connection_extra_body_reasoning_effort_overrides_spec(fake_judge, api):
     else:
         assert request["reasoning"] == {"effort": "low"}
         assert "reasoning_effort" not in request
+
+
+@pytest.mark.parametrize(
+    "api,payload,expected",
+    [
+        (
+            "chat_completions",
+            {"model": "m", "reasoning": {"effort": "high", "max_tokens": 2000, "summary": "auto"}},
+            {"model": "m", "reasoning_effort": "low", "reasoning": {"summary": "auto"}, **ROUTING},
+        ),
+        (
+            "chat_completions",
+            {"model": "m", "reasoning": {"max_tokens": 2000}},
+            {"model": "m", "reasoning_effort": "low", **ROUTING},
+        ),
+        (
+            "responses",
+            {"model": "m", "reasoning": {"max_tokens": 2000, "summary": "auto"}, "reasoning_effort": "high"},
+            {"model": "m", "reasoning": {"effort": "low", "summary": "auto"}, **ROUTING},
+        ),
+    ],
+)
+def test_apply_judge_extra_body_clears_conflicting_reasoning_controls(api, payload, expected):
+    assert apply_judge_extra_body(payload, {**ROUTING, "reasoning_effort": "low"}, api=api) == expected
 
 
 def test_environment_extra_body_reaches_the_judge_request(tmp_path, fake_judge, monkeypatch):

@@ -940,13 +940,18 @@ async def test_script_judge_relay_rewrites_reasoning_effort_for_chat_and_respons
             relay_url = f"http://127.0.0.1:{relay_port}/v1"
             chat = await client.post(
                 f"{relay_url}/chat/completions",
-                json={"model": "meta/muse-spark-open", "reasoning_effort": "high", "messages": []},
+                json={
+                    "model": "meta/muse-spark-open",
+                    "reasoning_effort": "high",
+                    "reasoning": {"max_tokens": 2000},
+                    "messages": [],
+                },
             )
             responses = await client.post(
                 f"{relay_url}/responses",
                 json={
                     "model": "meta/muse-spark-open",
-                    "reasoning": {"effort": "high", "summary": "auto"},
+                    "reasoning": {"effort": "high", "max_tokens": 2000, "summary": "auto"},
                     "input": "grade this",
                 },
             )

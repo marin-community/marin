@@ -821,17 +821,16 @@ def apply_judge_extra_body(payload: Mapping[str, Any], extra_body: Mapping[str, 
     reasoning_effort, overrides = split_judge_reasoning_effort(extra_body)
     merged.update(overrides)
     if reasoning_effort:
+        existing = merged.get("reasoning")
         if api == "responses":
-            existing = merged.get("reasoning")
-            reasoning = dict(existing) if isinstance(existing, Mapping) else {}
+            reasoning = {k: v for k, v in existing.items() if k != "max_tokens"} if isinstance(existing, Mapping) else {}
             reasoning["effort"] = reasoning_effort
             merged["reasoning"] = reasoning
             merged.pop(JUDGE_REASONING_EFFORT_KEY, None)
         else:
             merged[JUDGE_REASONING_EFFORT_KEY] = reasoning_effort
-            existing = merged.get("reasoning")
-            if isinstance(existing, Mapping) and "effort" in existing:
-                remaining_reasoning = {k: v for k, v in existing.items() if k != "effort"}
+            if isinstance(existing, Mapping):
+                remaining_reasoning = {k: v for k, v in existing.items() if k not in {"effort", "max_tokens"}}
                 if remaining_reasoning:
                     merged["reasoning"] = remaining_reasoning
                 else:
