@@ -267,6 +267,12 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     assert projected["label"] == "Tracker update"
     assert "settings" not in projected and projected["has_launch_config"]
 
+    plain = client.get(api_path, params=params, headers={"Accept-Encoding": "identity"})
+    zipped = client.get(api_path, params=params, headers={"Accept-Encoding": "gzip"})
+    assert "content-encoding" not in plain.headers
+    assert zipped.headers["content-encoding"] == "gzip" and zipped.content == plain.content
+    assert zipped.headers["etag"] == plain.headers["etag"]
+
     def projected_count():
         result = request(
             "http://localhost",
@@ -282,6 +288,12 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         return result["rows"][0]["projected"]
 
     assert projected_count() == 2
+    request(
+        "http://localhost",
+        "POST",
+        query_path,
+        json_body={"sql": "ALTER TABLE rl_runs DROP COLUMN tracker, DROP COLUMN tracker_imported_at"},
+    )
     source = Path(__file__).parents[1] / "apps/rl_progress"
     release = client.post(f"/api/marina/applets/{APPLET_ID}", params={"base_version": 1}, content=package_applet(source))
     assert release.status_code == 201, release.text

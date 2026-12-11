@@ -152,17 +152,10 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     row.press("Enter")
     expect(dialog).to_be_visible()
     picker = journey.page.get_by_role("combobox", name="Attempt for Learning fixture")
-    dismissed_hash = journey.page.evaluate(
-        """() => {
-        document.querySelector('dialog').requestClose();
-        const dismissedHash = location.hash;
-        const picker = document.querySelector('select[aria-label="Attempt for Learning fixture"]');
-        picker.value = 'native-second';
-        picker.dispatchEvent(new Event('change'));
-        return dismissedHash;
-    }"""
-    )
-    assert dismissed_hash == ""
+    journey.page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    assert not urlsplit(journey.page.url).fragment
+    picker.select_option("native-second")
     expect(dialog).to_contain_text("eval_lite_100@25/task_coverage")
     expect(row.locator("td[colspan='3']")).to_have_text("No gate report")
     expect(dialog.get_by_role("link", name="Experiment #")).to_have_count(0)
@@ -178,7 +171,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
         refresh.click()
     assert refresh_response.value.status == 304
     expect(refresh).to_be_enabled()
-    assert current_row.evaluate("node => node.isConnected")
+    assert current_row.get_property("isConnected").json_value()
     changed = deepcopy(record)
     changed["label"] = "Updated learning fixture"
     changed["evaluations"][0]["run"] = 0.625

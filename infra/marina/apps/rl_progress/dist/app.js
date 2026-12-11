@@ -171,8 +171,8 @@ async function showDetails(run) {
     const record = await response.json();
     if (!request.signal.aborted) {
       renderDetails(record, details);
-      if (!run.native_run_id && record.native_run_id) loadMiniEval(record.native_run_id, miniEval, request.signal);
-      details.append(miniEval);
+      if (record.native_run_id && record.native_run_id === run.native_run_id) details.append(miniEval);
+      else if (record.native_run_id) loadMiniEval(record.native_run_id, details, request.signal);
     }
   } catch (error) {
     if (!request.signal.aborted) details.replaceChildren(element('p', error.message, { role: 'alert' }));

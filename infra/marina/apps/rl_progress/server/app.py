@@ -6,6 +6,7 @@
 import gzip
 import json
 import re
+from collections.abc import Iterable, Iterator
 from threading import Lock
 from typing import Any
 
@@ -64,22 +65,16 @@ _TRACKER_FIELDS = (
 )
 _RUNS = text(
     """SELECT run_id, attempt_id,
-    CASE WHEN jsonb_typeof(record) <> 'object' THEN record
-         WHEN :tracker AND COALESCE(jsonb_typeof(record -> 'evaluations'), 'array') = 'array'
-             THEN (record - ARRAY['grader_report', 'launch_config', 'evaluations'])
-             || jsonb_build_object('evaluations', jsonb_path_query_array(record,
-                 '$.evaluations[*] ? (@.type() != "object" || !exists(@.metric) || @.metric.type() != "string" ||
-                     (@.evaluation_score.final == true &&
-                      @.evaluation_score.statistic like_regex "^(family_mean|mean|family/[^/]+/mean)$"))'))
-         ELSE record - 'grader_report' - 'launch_config' END AS record,
+    CASE WHEN jsonb_typeof(record) = 'object' THEN record - 'grader_report' - 'launch_config'
+         ELSE record END AS record,
     COALESCE(record -> 'grader_report' <> 'null'::jsonb, false) AS has_grader_report,
     COALESCE(record -> 'launch_config' <> 'null'::jsonb, false) AS has_launch_config
-    FROM rl_runs WHERE NOT :tracker OR :backfill OR tracker_imported_at IS DISTINCT FROM imported_at
+    FROM rl_runs WHERE NOT :tracker OR tracker_imported_at IS DISTINCT FROM imported_at
     ORDER BY run_id, attempt_id"""
 )
 _TRACKER_VERSION = text("SELECT count(*), max(imported_at) FROM rl_runs")
 _TRACKER_ROWS = text(
-    """SELECT string_agg(tracker::text, ',' ORDER BY run_id, attempt_id)
+    """SELECT COALESCE(jsonb_agg(tracker ORDER BY run_id, attempt_id), '[]'::jsonb)
     FROM rl_runs WHERE tracker_imported_at = imported_at"""
 )
 _STORE_TRACKER = text(
@@ -129,6 +124,7 @@ def migrate(connection: Connection) -> None:
             "ADD COLUMN IF NOT EXISTS tracker_imported_at timestamptz"
         )
     )
+    # Projection format migrations clear the import watermark before backfill.
     projections = [
         {
             "run_id": record["run_id"],
@@ -136,7 +132,7 @@ def migrate(connection: Connection) -> None:
             "record": None,
             "tracker": json.dumps(record, allow_nan=False),
         }
-        for record, _ in _records(connection, tracker=True, backfill=True)
+        for record, _ in _records(connection, tracker=True)
     ]
     if projections:
         connection.execute(_STORE_TRACKER, projections)
@@ -156,7 +152,7 @@ def _tracker_record(record: dict) -> dict:
     result = {field: record[field] for field in _TRACKER_FIELDS if field in record}
     result["evaluations"] = [
         {"run": evaluation.get("run"), "evaluation_score": evaluation["evaluation_score"]}
-        for evaluation in record["evaluations"]
+        for evaluation in record.get("evaluations", ())
         if (score := evaluation.get("evaluation_score"))
         and score["final"]
         and _TRACKER_STATISTIC.fullmatch(score["statistic"])
@@ -169,8 +165,8 @@ def _tracker_record(record: dict) -> dict:
     return result
 
 
-def _records(connection: Connection, *, tracker: bool, backfill: bool = False):
-    for row in connection.execute(_RUNS, {"tracker": tracker, "backfill": backfill}).mappings():
+def _records(connection: Connection, *, tracker: bool) -> Iterator[tuple[dict, AttemptSummary | None]]:
+    for row in connection.execute(_RUNS, {"tracker": tracker}).mappings():
         try:
             record, summary = _validated_record(row)
         except (ValidationError, ValueError) as error:
@@ -190,7 +186,7 @@ def _records(connection: Connection, *, tracker: bool, backfill: bool = False):
         yield record, summary
 
 
-def _listing(entries, *, tracker: bool) -> dict:
+def _listing(entries: Iterable[tuple[dict, AttemptSummary | None]], *, tracker: bool) -> dict:
     records = []
     summaries = []
     skipped = []
@@ -310,7 +306,7 @@ def create_api(services):
                 return Response(status_code=304, headers=headers)
             if cached is None or cached[0] != tag:
                 aggregate = connection.execute(_TRACKER_ROWS).scalar_one()
-                stored = [(record, None) for record in json.loads(f"[{aggregate or ''}]")]
+                stored = [(record, None) for record in aggregate]
                 if len(stored) != count:
                     stored.extend(_records(connection, tracker=True))
                     stored.sort(key=lambda entry: (entry[0]["run_id"], entry[0]["attempt_id"]))
