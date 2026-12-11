@@ -518,6 +518,22 @@ def test_math_grades_from_a_worker_thread(tmp_path):
     assert results[0].status == Status.SCORED and results[0].reward == 1.0
 
 
+def test_math_comparison_past_its_deadline_scores_zero_on_a_worker_thread():
+    """SymPy's solve on this Polaris reference runs for more than 30 minutes against a wrong equation."""
+    spec = MathSpec(expected=r"4\cos^22x+2\cos2x-1=0", math_type=MathType.EQUATION)
+    results: list = []
+    worker = threading.Thread(
+        target=lambda: results.append(grade_math.grade_math_text_candidate(spec, r"\boxed{q=-987654321}")),
+        daemon=True,
+    )
+    worker.start()
+    worker.join(60)
+    assert results, "the grade did not return within its deadline"
+    assert (results[0].status, results[0].reward) == (Status.SCORED, 0.0)
+    assert results[0].detail["reason"] == grade_math.MATH_VERIFIER_DEADLINE
+    assert results[0].detail["phase"] == grade_math.MATH_DEADLINE_COMPARISON
+
+
 @pytest.mark.parametrize(
     "expected,candidate,reward", [("0.5", r"\frac{1}{2}", 1), ("2", "3", 0), ("red", "red", 1), ("2", "???", 0)]
 )
@@ -551,8 +567,8 @@ def test_parser_failure_cannot_trigger_fallback_or_positive_reward(monkeypatch, 
     assert (result.status, result.reward) == (Status.INFRA_ERROR, 0.0)
 
 
-@pytest.mark.parametrize("operation, status", [("parse", Status.SCORED), ("verify", Status.INFRA_ERROR)])
-def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, operation, status):
+@pytest.mark.parametrize("operation", ["parse", "verify"])
+def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, operation):
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text('mode="math"\nexpected="2"\n')
     _answer(tmp_path, "The answer is 1+1.")
@@ -576,20 +592,16 @@ def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, op
     else:
         monkeypatch.setattr(math_verify, "verify", expired)
     result = run(spec_path, tmp_path)
-    assert (result.status, result.reward) == (status, 0.0)
+    assert (result.status, result.reward) == (Status.SCORED, 0.0)
     write_reward(logs, result)
-    assert json.loads((logs / "verdict.json").read_text())["status"] == status
-    if status is Status.SCORED:
-        assert float((logs / "reward.txt").read_text()) == 0.0
-    else:
-        assert result.detail["code"] == grade_math.MATH_VERIFIER_DEADLINE
-        assert not (logs / "reward.txt").exists()
-        assert not (logs / "reward.json").exists()
+    assert json.loads((logs / "verdict.json").read_text())["status"] == Status.SCORED
+    assert float((logs / "reward.txt").read_text()) == 0.0
 
 
 def test_math_deadline_verdicts_carry_their_phase(monkeypatch):
     """Reference-parse deadlines are a task property; candidate-parse and comparison
-    deadlines follow the reply. The verdict tags which step ran out."""
+    deadlines follow the reply. The verdict tags which step ran out, and a comparison
+    that runs out scores the reply 0."""
 
     spec = MathSpec(expected="y=x+1", math_type=MathType.EQUATION)
     original_reference_parse = latex2sympy2_extended.latex2sympy
@@ -616,12 +628,11 @@ def test_math_deadline_verdicts_carry_their_phase(monkeypatch):
 
     monkeypatch.setattr(math_verify, "parse", original_parse)
     monkeypatch.setattr(math_verify, "verify", deadline)
-    with pytest.raises(GradingInfraError) as comparison:
-        grade_math.grade_math_candidate(spec, "y=x+2")
-    assert comparison.value.detail["phase"] == grade_math.MATH_DEADLINE_COMPARISON
-    assert all(
-        error.value.detail["code"] == grade_math.MATH_VERIFIER_DEADLINE for error in (reference, candidate, comparison)
-    )
+    comparison = grade_math.grade_math_candidate(spec, "y=x+2")
+    assert (comparison.status, comparison.reward) == (Status.SCORED, 0.0)
+    assert comparison.detail["phase"] == grade_math.MATH_DEADLINE_COMPARISON
+    assert comparison.detail["reason"] == grade_math.MATH_VERIFIER_DEADLINE
+    assert all(error.value.detail["code"] == grade_math.MATH_VERIFIER_DEADLINE for error in (reference, candidate))
 
 
 @pytest.mark.parametrize(
@@ -664,7 +675,7 @@ def test_nonfinite_difference_cannot_be_an_additive_constant(monkeypatch, tmp_pa
     assert result.reward == 0.0
 
 
-def test_additive_backend_deadline_is_infrastructure_failure(tmp_path, monkeypatch):
+def test_additive_backend_deadline_scores_zero(tmp_path, monkeypatch):
     def deadline(expression):
         raise TimeoutException("additive simplification deadline")
 
@@ -673,7 +684,7 @@ def test_additive_backend_deadline_is_infrastructure_failure(tmp_path, monkeypat
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(MathSpec(expected="x", allow_additive_constant=True)))
     result = run(spec_path, tmp_path)
-    assert result.status is Status.INFRA_ERROR
+    assert result.status is Status.SCORED
     assert result.reward == 0.0
 
 

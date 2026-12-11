@@ -62,6 +62,9 @@ jobs:
       - name: Validate docs source links
         run: uv run python infra/check_docs_source_links.py
 
+      - name: Lint evaluation policy docs evidence
+        run: uv run python -m experiments.evaluation.policy.doc_lint docs/evaluations
+
       - name: Build documentation
         run: |
           uv run mkdocs build --strict
