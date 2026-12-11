@@ -18,6 +18,7 @@ from experiments.post_training.mochi_sft import (
     MIXTURE_1208_1500_262K_64NODE,
     MIXTURE_1210_262K_64NODE,
     MIXTURE_1210_1500_262K_64NODE,
+    MIXTURE_1210_NODECONTAM_1500_262K_64NODE,
     V10_1_262K_176NODE,
 )
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE, OPENTHOUGHTS_32K_4NODE, OPENTHOUGHTS_SPEC
@@ -167,6 +168,25 @@ def test_mochi_1210_presets_replay_the_filtered_harrier_slice(monkeypatch, prese
     shares = [sum(weights[name] for name in replay) for _, weights in config.data.train_weights]
     assert sum(shares) / len(shares) == pytest.approx(0.1307, abs=1e-4)
     assert step.fingerprint() == fingerprint
+
+
+def test_mochi_nodecontam_preset_changes_only_the_sft_stores(monkeypatch):
+    _stub_mochi_initializer(monkeypatch)
+    decontaminated, original = (
+        preset.recipe.train_artifact(preset.resources)
+        for preset in (MIXTURE_1210_1500_262K_64NODE, MIXTURE_1210_NODECONTAM_1500_262K_64NODE)
+    )
+    old, new = (
+        step.build_config(StepContext.for_fingerprint(step.runtime_args.keys(), step.deps))
+        for step in (decontaminated, original)
+    )
+    assert new.optimizer == old.optimizer
+    assert new.stop_step == old.stop_step
+    assert new.data.components.keys() == old.data.components.keys()
+    changed = [name for name, component in new.data.components.items() if component != old.data.components[name]]
+    assert len(changed) == 38
+    assert all(name.startswith(launch_hero_sft.SFT_COMPONENT_PREFIX) for name in changed)
+    assert original.fingerprint() == "d66c049f"
 
 
 def test_replay_store_requires_its_length_stats(monkeypatch):

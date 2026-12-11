@@ -98,6 +98,10 @@ SFT_STORES_MANIFEST = Path(__file__).with_name("hero_sft_stores_2026_09_29.json"
 SFT_STORES_MANIFEST_2026_12_08 = Path(__file__).with_name("hero_sft_stores_2026_12_08.json")
 # The 12.08 stores with 38 of them decontaminated and `nemotron_sft_v3/science_v2/vendor` removed.
 SFT_STORES_MANIFEST_2026_12_10 = Path(__file__).with_name("hero_sft_stores_2026_12_10.json")
+# The same 198 sources as the 12.10 stores, before decontamination.
+SFT_STORES_MANIFEST_2026_12_09_NO_SCIENCE_V2_VENDOR = Path(__file__).with_name(
+    "hero_sft_stores_2026_12_09_no_science_v2_vendor.json"
+)
 # A slice of the Harrier cooldown cells without machine-generated text, and its document-length statistics. Both are
 # published artifacts, so a read-only handle leaves their records alone.
 HARRIER_REPLAY_FILTERED = ArtifactStep.adopt(

@@ -124,6 +124,16 @@ MIXTURE_1210_1500_262K_64NODE = replace(
     recipe=replace(MIXTURE_1210_262K_64NODE.recipe, run_id="mochi-sft-1210-4-rack-1500", updates=1500),
     name="mixture-1210-1500-262k-64node",
 )
+# The 1,500-update 12.10 run without decontamination: the same 198 sources, 38 of them from their original stores.
+MIXTURE_1210_NODECONTAM_1500_262K_64NODE = replace(
+    MIXTURE_1210_1500_262K_64NODE,
+    recipe=replace(
+        MIXTURE_1210_1500_262K_64NODE.recipe,
+        run_id="mochi-sft-1210-nodecontam-4-rack-1500",
+        stores_manifest=launch_hero_sft.SFT_STORES_MANIFEST_2026_12_09_NO_SCIENCE_V2_VENDOR,
+    ),
+    name="mixture-1210-nodecontam-1500-262k-64node",
+)
 
 
 def _updates_for(recipe: MochiSFT, sequences: int) -> int:
@@ -156,6 +166,7 @@ MOCHI_SFT_PRESETS = (
     MIXTURE_1208_1500_262K_64NODE,
     MIXTURE_1210_262K_64NODE,
     MIXTURE_1210_1500_262K_64NODE,
+    MIXTURE_1210_NODECONTAM_1500_262K_64NODE,
     V10_1_262K_176NODE,
 )
 _BY_NAME = {preset.name: preset for preset in MOCHI_SFT_PRESETS}
