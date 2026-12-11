@@ -187,7 +187,10 @@ def ladder_schedule(
     """``rung``'s 4K schedule: ``TOKENS_PER_ACTIVE_PARAM`` tokens per active parameter unless ``num_steps`` is set."""
     model = _h100_ladder_model(rung)
     if num_steps is None:
-        num_steps = max(1, round(TOKENS_PER_ACTIVE_PARAM * _active_params(model) / (batch_size * SEQ_LEN)))
+        # The token budget grows with the model, and the step count is that budget at this batch.
+        training_tokens = TOKENS_PER_ACTIVE_PARAM * _active_params(model)
+        tokens_per_step = batch_size * SEQ_LEN
+        num_steps = max(1, round(training_tokens / tokens_per_step))
     elif num_steps <= 0:
         raise ValueError(f"num_steps must be positive, got {num_steps}")
     flops_per_example, _ = _compute_flops(model_config=model)
