@@ -457,7 +457,8 @@ def test_the_bake_also_carries_the_recipes_own_dependency_installs():
     assert lines[0] == f"FROM {rebuilt.base_ref}" and lines[1] == f"WORKDIR {rebuilt.workdir}"
     assert "RUN DEBIAN_FRONTEND=noninteractive apt-get update" in lines
     assert "RUN DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip" in lines
-    assert "RUN pip3 install pybind11 numpy" in lines
+    # The moved pip install carries the bake's pins.
+    assert "RUN pip3 install pybind11==2.13.6 numpy==2.2.6" in lines
     for install in VERIFIER_DEP_BUILD_RECIPES[task_id]:
         assert f"RUN {install}" in lines
     staged = {f.path.strip("/"): f.data for f in resource_files(spec.task.resources.all, "")}

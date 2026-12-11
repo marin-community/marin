@@ -168,7 +168,7 @@ def _ubuntu_verifier_install(*packages: str) -> str:
 
 
 _BAKE_NUMPY = "numpy==2.2.6"
-_UBUNTU_PYTEST_NUMPY = _ubuntu_verifier_install("pytest==8.4.1", "pytest-json-ctrf==0.3.5", _BAKE_NUMPY)
+_UBUNTU_PYTEST_NUMPY = _ubuntu_verifier_install("pytest==8.4.1", "pytest-json-ctrf==0.3.5")
 
 
 def _tb2_torch_install() -> str:
@@ -180,6 +180,27 @@ def _tb2_torch_install() -> str:
         + TB2_VERIFIER_PYTHON
         + " --extra-index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu"
     )
+
+
+_BAKE_PINS = MappingProxyType({"numpy": _BAKE_NUMPY, "pybind11": "pybind11==2.13.6"})
+"""Pins the bake applies to the recipe's own unpinned pip packages it now installs at build time.
+
+apt packages stay unpinned: the digest-pinned base fixes their repository state."""
+
+
+def _pin_dependency_install(command: str) -> str:
+    """Version-pin the pip packages of one moved recipe install when the bake knows them."""
+    tokens = command.split()
+    installer = tokens[0] if tokens else ""
+    if installer not in {"pip", "pip3", "uv"}:
+        return command
+    pinned = []
+    for token in tokens:
+        if token in _BAKE_PINS and "=" not in token and not token.startswith("-"):
+            pinned.append(_BAKE_PINS[token])
+        else:
+            pinned.append(token)
+    return " ".join(pinned)
 
 
 # Builds for tasks whose archived test.sh declares these installs at grade time (failing
@@ -677,7 +698,9 @@ def lowered_task_spec(task_id: str, task_binary: bytes, dependency_commands: tup
     if dep_installs:
         # The verifier's packages and the recipe's own dependency RUNs are baked into
         # the task image build so the machine works under the controls' denied network;
-        # setup keeps only the fixture staging.
+        # setup keeps only the fixture staging. Moved recipe installs get the bake's
+        # pins; apt packages stay on the digest-pinned base's repository state.
+        pinned_recipe = tuple(_pin_dependency_install(command) for command in dependency_commands)
         requirements = EnvironmentRequirements(
             capabilities=("shell", "filesystem"),
             command_semantics=CommandSemantics.LINUX_PROCESS,
@@ -685,7 +708,7 @@ def lowered_task_spec(task_id: str, task_binary: bytes, dependency_commands: tup
                 files=(
                     resource(
                         VERIFIER_DEP_DOCKERFILE,
-                        bake_recipe_dockerfile(base_ref, workdir, (*dependency_commands, *dep_installs)).encode(),
+                        bake_recipe_dockerfile(base_ref, workdir, (*pinned_recipe, *dep_installs)).encode(),
                     ),
                 )
             ),
