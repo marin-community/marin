@@ -737,7 +737,7 @@ message JobTags {
   string category = 1;
   // The GitHub issue the job is for, as its URL
   // (https://github.com/<owner>/<repo>/issues/<n>); the controller refuses any
-  // other form (iris.cluster.types.GH_ISSUE_URL).
+  // other form (iris.cluster.types.GH_ISSUE_URL_PATTERN).
   string gh_issue = 2;
 }
 

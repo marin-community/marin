@@ -81,8 +81,6 @@ def test_sandbox_submission_carries_no_bundle_or_submitter_env(tmp_path, monkeyp
 
 
 def test_an_untagged_submission_sends_no_tags_field():
-    """An untagged submit is the same on the wire as before tags existed."""
-
     stub = _RecordingController()
     client = RemoteClusterClient("http://controller.example:8080/", bundle_id="test-bundle")
     client._client = stub
