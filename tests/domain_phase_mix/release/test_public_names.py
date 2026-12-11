@@ -30,6 +30,8 @@ def _tables(**overrides: pd.DataFrame) -> dict[str, pd.DataFrame]:
     tables["validation_3e18"] = pd.DataFrame({"launch": ["table9_snr_subset", "factorial"]})
     tables["fits_proposal_predictions"] = pd.DataFrame({"launch": ["factorial"]})
     tables["fits_reliability"] = pd.DataFrame({"source_table": ["snr_fit_components_delphi"]})
+    tables["fits_surrogate_benchmark"] = pd.DataFrame({"model": ["lightgbm_regmix", "rw1210_sedova_multibucket"]})
+    tables["fits_harm_curve_selection"] = pd.DataFrame({"model": ["pf1208_mariner", "hs17_log1"]})
     tables.update(overrides)
     return tables
 
@@ -43,6 +45,10 @@ def test_publish_renames_labels_and_records_every_alias():
     assert list(published["heldout"].proposal_method) == ["value_room_obe_easy", "factorial"]
     assert list(published["validation_3e18"].launch) == ["obe_easy_snr_subset", "factorial"]
     assert list(published["fits_reliability"].source_table) == ["snr_fit_components"]
+    # The screens' dated model ids: a published law takes its paper's name, and the MARINER control is MARINER.
+    assert list(published["fits_surrogate_benchmark"].model) == ["lightgbm_regmix", "sedova"]
+    mariner = "weibull_softplus_unscaled@kappa_floor_link_flat15_nocap"
+    assert list(published["fits_harm_curve_selection"].model) == [mariner, f"{mariner}_log_harm"]
     deletion = aliases[(aliases.table == "swarm_qwen3_360m_1p6b") & (aliases.observation_id == "d")]
     assert deletion[["legacy", "public"]].values.tolist() == [
         ["pctrl_del_dolma3_cc_art_and_design_high", "deletion_cc_art_and_design_high"]

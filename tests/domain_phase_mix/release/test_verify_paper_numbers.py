@@ -99,6 +99,8 @@ PAPER_LABELS = {
     "tab:a-baseline-validation",
     "tab:a-accuracy-components",
     "tab:a-ablations-full",
+    "tab:a-fit-quality",
+    "tab:a-harm-screen",
 }
 SECTIONS = paths.DRIVE / "sections"
 # The numbers of the paper that differ from the build, as .agents/projects/mariner_release/AUDIT.md explains them.
@@ -115,6 +117,13 @@ def test_parse_tables_resolves_label_and_body_rows():
     body = tables["tab:example"]
     assert body[0][0] == "MARINER" and body[1][2] == "1.0820"
     assert v.numeric(body[0][1]) == 0.9814 and v.numeric(body[0][2]) == 1.0678
+
+
+def test_parse_tables_reads_a_tabular_star():
+    # tabular* takes its width before the column spec, which may nest braces.
+    tex = TEX.replace(r"\begin{tabular}{lrr}", r"\begin{tabular*}{\linewidth}{@{}l@{\extracolsep{\fill}}rr@{}}")
+    tex = tex.replace(r"\end{tabular}", r"\end{tabular*}")
+    assert v.parse_tables(tex) == v.parse_tables(TEX)
 
 
 def test_parse_tables_reads_every_table_form():
@@ -197,10 +206,19 @@ def test_evaluate_extensions():
     assert v.evaluate(f"{extra}.std", tables) == pytest.approx(np.std([9.0, 2.0, 3.0], ddof=1))
     combined = "concat(runs[launch=='a' & trainer_seed==0].bpb__x, runs[launch=='b' & trainer_seed>0].bpb__x)"
     assert v.evaluate(f"paired({combined}, runs[launch=='a'].bpb__x, trainer_seed).sum", tables) == pytest.approx(-0.5)
+    # Correlations of two selections paired on a key, whatever their order; tied values take their mean rank.
+    spearman = "spearman(runs[launch=='b'].bpb__x, runs[launch=='a'].bpb__y/z, trainer_seed)"
+    assert v.evaluate(spearman, tables) == pytest.approx(-1.0)
+    pearson = "pearson(runs[launch=='a'].bpb__x, runs[launch=='a'].bpb__y/z, trainer_seed)"
+    assert v.evaluate(pearson, tables) == pytest.approx(-1.0)
+    tied = {"t": pd.DataFrame({"k": [3, 0, 1, 2], "x": [3.0, 1.0, 2.0, 2.0], "y": [4.0, 1.0, 3.0, 2.0]})}
+    assert v.evaluate("spearman(t[].x, t[].y, k)", tied) == pytest.approx(3 / np.sqrt(10))
     # A null is never averaged away.
     runs.loc[0, "bpb__x"] = np.nan
     with pytest.raises(ValueError, match="null"):
         v.evaluate("runs[launch=='a'].bpb__x.mean", tables)
+    with pytest.raises(ValueError, match="null"):
+        v.evaluate(pearson, tables)
 
 
 def test_untraced_cell_fails(tmp_path):

@@ -33,6 +33,7 @@ from experiments.domain_phase_mix.release.configs import (
     fits,
     heldout,
     ladder,
+    large_scale,
     partition_tasks,
     starcoder,
     swarm_llama,
@@ -63,6 +64,7 @@ EXPORTER = {
     "starcoder": starcoder,
     "domain_sweeps": domain_sweeps,
     "fits": fits,
+    "large_scale": large_scale,
 }
 
 NO_IDS = "The table has no observation ids."
@@ -131,6 +133,15 @@ KEYING = {
     ),
     "fits_olmix_task_laws": NO_IDS,
     "fits_surrogate_benchmark": NO_IDS,
+    "fits_harm_curve_selection": (
+        "The table has no observation ids; selected_exposure_id names each selected mixture by the exposure_id of its "
+        "frozen runs of the row's swarm in heldout."
+    ),
+    "fits_model_predictions": (
+        "A swarm run's id is its swarm_qwen3_360m_1p6b id; a held-out row has none and names its mixture by the "
+        "exposure_id of its frozen Qwen3 360M/1.6B runs in heldout."
+    ),
+    "large_scale": NO_IDS,
     "run_sets": "The ids of the run tables.",
 }
 NOTES = {
@@ -225,14 +236,78 @@ NOTES = {
         "repeats and the reference fit's inner-fold rule.",
     ],
     "fits_swarm_predictions": [
-        "In-sample fitted values of the reference fit, which trained on these runs. True out-of-fold predictions "
-        "are not exported; fits_learning_curves and fits_reliability hold the out-of-fold metrics.",
+        "In-sample fitted values of the reference fit, which trained on these runs. fits_model_predictions holds five "
+        "models' out-of-fold predictions of the two objectives; fits_learning_curves and fits_reliability hold "
+        "out-of-fold metrics.",
     ],
-    "fits_learning_curves": ["The out-of-fold predictions behind these metrics are not exported."],
+    "fits_learning_curves": [
+        "The out-of-fold predictions behind these metrics are not exported.",
+        "The sedova_oof study fits Sedova et al.'s law with per-bucket parameters (model sedova, as in "
+        "fits_surrogate_benchmark) on the subsets and folds of the mariner_regmix_oof study, out of fold only. Its "
+        "source averages every column of a fold_mean row over the draw's five folds; this table gives its fold_mean "
+        "rows the other studies' form: n is the total over the folds, and calibration_intercept, n_basin and n_failed "
+        "are null.",
+    ],
+    "fits_surrogate_benchmark": [
+        "MARINER with another harm curve adds a suffix to MARINER's model name: _log_harm (logarithmic, s(E) - s(0)), "
+        "_bounded_exp_harm (1 - exp(-H(E))), _bounded_rational_harm (H(E) / (1 + H(E))), _tied_inflection (the "
+        "harm's inflection at four times the benefit's half-saturation epochs), _no_threshold_harm (log(1 + E)^2), "
+        "and _repeat_power_1, _repeat_power_1p5 and _repeat_power_2 ((E - 1)_+ to that power, divided by its root "
+        "mean square over the fitted runs) and _repeat_power_2_unscaled.",
+        "shukor_additive, sedova, infolaw, camel and autoscale are published mixing laws reduced to one model size "
+        "and token budget and fitted per task with a Huber loss (delta 0.02 BPB): Shukor et al.'s additive law, "
+        "Sedova et al.'s law with per-bucket parameters, InfoLaw with a free information density per bucket, CAMEL "
+        "with three latent domains, and AutoScale's per-domain law.",
+        "The harm-curve and mixing-law rows come from screens that score the same runs in the same folds as the "
+        "other rows; each harm-curve screen's refit of MARINER reproduces MARINER's row within 1e-12.",
+    ],
+    "fits_harm_curve_selection": [
+        "Each full-swarm fit selects the candidate with the lowest predicted objective; regret_bpb is the selected "
+        "mixture's measured BPB minus the lowest measured BPB among the swarm's candidates, whose number is "
+        "candidates.",
+        "A candidate is a frozen held-out mixture of the swarm with every component of the objective in the held-out "
+        "registry that the selection read. That registry lacks the Uncheatable components that heldout takes from W&B "
+        "summaries and final evaluation files, so the Uncheatable candidates leave out 4 Qwen3 360M/1.6B, 17 Llama "
+        "200M/6B and 1 Llama 160M/1.2B frozen mixtures that heldout holds complete.",
+        "A mixture's measured BPB is the mean over its runs of the objective computed from components with the "
+        "swarm's own weights. On the two Llama swarms these weight the Uncheatable corpora by the archived swarms' "
+        "byte shares, so a measured Uncheatable value there differs from the mean of heldout's bpb__uncheatable by up "
+        "to 1e-4; every other measured value equals heldout's mean.",
+    ],
+    "fits_model_predictions": [
+        "In-sample predictions come from each model's fit to the whole swarm and out-of-fold predictions from five "
+        "mixture-blocked folds of one fold assignment (fold), at the swarm's 279 fit runs other than the proportional "
+        "anchor, which every fit includes and no set scores. Held-out predictions come from the whole-swarm fit, at "
+        "the mixtures of the frozen held-out set measured on each objective.",
+        "A swarm run's measured_bpb equals its bpb__<objective> in swarm_qwen3_360m_1p6b within 1.2e-15. A held-out "
+        "mixture's is the mean over its frozen runs, which every set scores once: it equals the mean of heldout's "
+        "bpb__<objective> over the runs of that exposure_id within 1.6e-7, since the held-out registry averages each "
+        "run's recorded Uncheatable aggregate.",
+        "The below-swarm set holds the held-out mixtures whose measured_bpb is lower than the lowest of the swarm's "
+        "out-of-fold rows. The figures' grey bands are plus and minus 0.000804 BPB on Uncheatable and 0.00458 on "
+        "OlmoBaseEval Easy: the root mean square of 25 standard deviations, those of the runs of each of the 24 "
+        "frozen held-out mixtures trained more than once and that of the ten proportional repeats.",
+        "The out-of-fold predictions reproduce fits_surrogate_benchmark's RMSE within 1e-7 (it scores each run's "
+        "recorded Uncheatable aggregate) and its Spearman correlation within 1e-12, or 2e-4 for the two RegMix "
+        "models, whose many tied tree predictions reorder when their aggregates change by one ulp.",
+    ],
+    "large_scale": [
+        "The three anchors of the forecast in marin-community/marin#6044, each trained on the 67B run's optimized "
+        "two-phase mixture and on proportional mixing in the 67B run's recipe, and the 67B run's final checkpoint. "
+        "target_bpb is the mean of HumanEval (10-shot) and GSM8K (5-shot) BPB on the tasks' reference solutions.",
+        "Parameter counts and tokens are those of the forecast's record, rounded to three significant digits. An "
+        "anchor's train_tokens and compute_flops scale the record's values at its 80% checkpoint by its final step "
+        "over that step; the 67B run's scale 1.19e23 FLOPs at 8.02T tokens to its 9.97T tokens.",
+        "Both arms' laws, law_e + law_a * compute_flops ** -law_alpha, share the floor law_e, set so that the "
+        "optimized law passes through the 67B run's target_bpb; law_a and law_alpha are least squares on "
+        "log(target_bpb - law_e) over each arm's three anchors. On optimized rows, proportional_compute_to_match is "
+        "the compute at which the proportional law reaches the row's target_bpb, and multiplier is that compute over "
+        "compute_flops.",
+    ],
     "fits_path_predictions": [
         "A path's mixture at position s is (1 - s) times its start mixture's weights plus s times its end mixture's. "
         "Olmix's proposals have a fourth validation_3e18 run, olmix_cap_kl_sweep's retraining of the same mixture; "
-        "Figure 20 draws the three matched_olmix runs at each Olmix endpoint.",
+        "Figure 24 draws the three matched_olmix runs at each Olmix endpoint.",
     ],
 }
 RELEASE_NOTES = [
@@ -246,7 +321,7 @@ RELEASE_NOTES = [
     "byte shares) and bpb__obe_easy (the mean of the 51 OlmoBaseEval Easy tasks) are computed from a run's components "
     "whenever it has all of that objective's components, and otherwise are the aggregate its source recorded under "
     "the same weights, or null where the source recorded none under those weights.",
-    "figures_tables.csv lists the paper's 27 figures and 20 tables, the file name of each figure in the paper's "
+    "figures_tables.csv lists the paper's 31 figures and 22 tables, the file name of each figure in the paper's "
     "source, and the configs each one reads: deferred marks two-phase data this release omits, and constant marks "
     "configuration constants typed into the paper.",
 ]
@@ -279,6 +354,7 @@ def build_tables(ctx: context.ExportContext) -> tuple[dict[str, pd.DataFrame], p
     _add(tables, starcoder.export())
     _add(tables, domain_sweeps.export())
     _add(tables, fits.export(ctx, heldout_table=tables["heldout"], validation_table=tables["validation_3e18"]))
+    _add(tables, large_scale.export())
     tables, aliases = public_names.publish(tables)
     _add(tables, {"run_sets": checks.run_sets(tables)})
     return tables, aliases

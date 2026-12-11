@@ -39,6 +39,9 @@ being skipped. `A diff: B` is A minus B. Extensions, each needed by a paper tabl
 - `paired(<selection>, <selection>, <key>).<agg>` aggregates the differences of two selections paired on a key
   column, which must hold the same values once each: `paired(a.bpb, b.bpb, trainer_seed).se` is the standard error of
   a mean paired difference.
+- `spearman(<selection>, <selection>, <key>)` and `pearson(<selection>, <selection>, <key>)` are the correlation of two
+  selections paired on a key column as `paired` pairs them: `spearman(p[...].predicted_bpb, p[...].measured_bpb,
+  exposure_id)` is the rank correlation of predictions with measurements, with tied values given their mean rank.
 - Scalars combine with numbers through `+ - * /`, parentheses and `sqrt(...)`, for units and ratios:
   `100 * partition[bucket_id=='arxiv'].pool_tokens.value / partition[].pool_tokens.sum`.
 """
@@ -61,7 +64,7 @@ TABLE_ENV = re.compile(
     re.S,
 )
 LABEL = re.compile(r"\\label\{(tab:[^}]+)\}")
-TABULAR = re.compile(r"\\begin\{(?P<env>tabular|longtable)\}\s*(?:\[[^\]]*\])?\s*")
+TABULAR = re.compile(r"\\begin\{(?P<env>tabular\*?|longtable)\}\s*(?:\[[^\]]*\])?\s*")
 COMMENT = re.compile(r"(?<!\\)((?:\\\\)*)%.*$", re.M)
 MIDRULE = re.compile(r"\\midrule(?:\[[^\]]*\])?")
 LONGTABLE_HEADS = re.compile(r"\\end(?:firsthead|head|foot|lastfoot)(?![A-Za-z])")
@@ -75,6 +78,7 @@ PRINTED = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 SKIP_KINDS = ("constant", "deferred_two_phase", "untraced")
 UNREGISTERED = "unregistered"
 AGGREGATES = ("value", "unique", "mean", "std", "se", "median", "min", "max", "sum", "count")
+CORRELATIONS = ("spearman", "pearson")
 QUOTES = "'\"`"
 NAME = re.compile(r"[A-Za-z_]\w*")
 COLUMN = re.compile(r"[A-Za-z_][\w/]*")
@@ -187,11 +191,15 @@ def numeric(cell: str) -> float | None:
 
 
 def _tabular_body(block: str, label: str) -> tuple[str, str]:
-    """The environment name and the rows text of the one tabular or longtable in a table block."""
+    """The environment name and the rows text of the one tabular, tabular* or longtable in a table block."""
     begins = list(TABULAR.finditer(block))
     if len(begins) != 1:
         raise ValueError(f"{label}: expected one tabular or longtable, found {len(begins)}")
     env, spec = begins[0].group("env"), begins[0].end()
+    if env == "tabular*":  # its width comes before the column spec
+        spec = _balanced_end(block, spec, "{", "}") + 1
+        while block[spec].isspace():
+            spec += 1
     spec_end = _balanced_end(block, spec, "{", "}")
     end = block.find(f"\\end{{{env}}}", spec_end)
     if end < 0:
@@ -256,14 +264,29 @@ def _aggregate(values: pd.Series, agg: str) -> float:
     return float(getattr(values, agg)())
 
 
-def _paired(left: _Selection, right: _Selection, key: str) -> pd.Series:
+def _aligned(left: _Selection, right: _Selection, key: str) -> tuple[pd.Series, pd.Series]:
+    """Two selections' values, each indexed by its rows' `key`, in the left selection's order."""
     a = pd.Series(left.values.to_numpy(), index=left.rows[key].to_numpy())
     b = pd.Series(right.values.to_numpy(), index=right.rows[key].to_numpy())
     if not (a.index.is_unique and b.index.is_unique) or set(a.index) != set(b.index):
         raise ValueError(
             f"paired selections must hold the same {key} values once each: {list(a.index)}, {list(b.index)}"
         )
-    return a - b.reindex(a.index)
+    return a, b.reindex(a.index)
+
+
+def _paired(left: _Selection, right: _Selection, key: str) -> pd.Series:
+    a, b = _aligned(left, right, key)
+    return a - b
+
+
+def _correlation(left: _Selection, right: _Selection, key: str, method: str) -> float:
+    a, b = _aligned(left, right, key)
+    if a.isna().any() or b.isna().any():
+        raise ValueError(f"the paired selections hold {a.isna().sum() + b.isna().sum()} null value(s)")
+    if len(a) < 3:
+        raise ValueError(f"{method} needs three or more pairs, got {len(a)}")
+    return float(a.corr(b, method=method))
 
 
 class _Query:
@@ -348,7 +371,7 @@ class _Query:
             value = self._sum()
             self._expect(")")
             return math.sqrt(value)
-        if name == "paired":
+        if name == "paired" or name in CORRELATIONS:
             self._expect("(")
             left = self._selection(self._match(NAME))
             self._expect(",")
@@ -356,6 +379,8 @@ class _Query:
             self._expect(",")
             key = self._match(NAME)
             self._expect(")")
+            if name in CORRELATIONS:
+                return _correlation(left, right, key, name)
             return _aggregate(_paired(left, right, key), self._agg())
         return _aggregate(self._selection(name).values, self._agg())
 

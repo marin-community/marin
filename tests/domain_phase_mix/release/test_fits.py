@@ -52,8 +52,8 @@ def test_task_parameters(out):
 
 def test_learning_curves_round_trip_parquet(out, tmp_path):
     t = out["fits_learning_curves"]
-    assert len(t) == 165_360
-    assert set(t.study) == {"mariner_regmix_oof", "pbt", "extra"}
+    assert len(t) == 167_040
+    assert set(t.study) == {"mariner_regmix_oof", "pbt", "extra", "sedova_oof"}
     path = tmp_path / "lc.parquet"
     t.to_parquet(path, index=False)
     back = pd.read_parquet(path)
@@ -80,6 +80,31 @@ def test_learning_curves_name_tasks_and_selections_publicly(out, heldout_table):
         expected = rows.selected_exposure_id.map(means[objective])
         assert expected.notna().all()
         assert ((rows.selected_measured_bpb - expected).abs() <= 1e-9).all()
+
+
+def test_sedova_fold_means_take_the_other_studies_form(out):
+    # Sedova et al.'s law runs out of fold on the main study's subsets and folds: its pooled rows score as many runs as
+    # MARINER's, and its fold_mean rows, like every study's, count the folds' runs and average the rest.
+    t = out["fits_learning_curves"]
+    oof = t[t.evaluation == "oof"]
+    sedova, mariner = (
+        oof[(oof.study == study) & (oof.model == model)]
+        for study, model in (
+            ("sedova_oof", "sedova"),
+            ("mariner_regmix_oof", "mariner"),
+        )
+    )
+    assert set(t.model[t.study == "sedova_oof"]) == {"sedova"} and len(sedova) == 2 * 12 * 10 * 7
+    key = ["target", "k", "draw", "stratum", "fold"]
+    joined = sedova.merge(mariner, on=key, suffixes=("", "_mariner"), validate="one_to_one")
+    assert len(joined) == len(sedova)
+    assert (joined.n == joined.n_mariner).all()
+    assert (joined.random_regret_at_1 == joined.random_regret_at_1_mariner).all()  # the same subsets and folds
+    means = sedova[sedova.stratum == "fold_mean"]
+    assert means[["calibration_intercept", "n_basin", "n_failed"]].isna().all().all()
+    folds = sedova[sedova.stratum == "fold"].groupby(["target", "k", "draw"])
+    expected = folds.rmse.mean().reindex(pd.MultiIndex.from_frame(means[["target", "k", "draw"]]))
+    assert np.allclose(means.rmse, expected, rtol=0, atol=1e-15)
 
 
 def test_swarm_predictions_name_tasks_publicly(out):
@@ -335,12 +360,110 @@ def test_factorial_predictions_reproduce_the_predicted_effects(out):
 
 def test_surrogate_benchmark_holds_every_model_on_every_swarm(out):
     bench = out["fits_surrogate_benchmark"]
-    assert len(bench) == 29 * 6 and not bench.duplicated(["model", "swarm", "objective"]).any()
+    assert len(bench) == 43 * 6 and not bench.duplicated(["model", "swarm", "objective"]).any()
     assert set(bench.swarm) == set(heldout.SWARM.values()) and set(bench.objective) == {"obe_easy", "uncheatable"}
     # Epochs rescale weights invertibly, so the two linear models fit identically (the paper's two linear rows).
     linear = bench[bench.model.str.startswith("linear_")].pivot(index=["swarm", "objective"], columns="model")
     weight, exposure = (linear.xs(model, axis=1, level=1) for model in ("linear_weight", "linear_exposure"))
     assert np.allclose(weight, exposure, rtol=0, atol=1e-12) and (weight.spearman == exposure.spearman).all()
+
+
+def test_surrogate_benchmark_reproduces_the_new_rows_of_the_ablation_table(out):
+    # tab:a-ablations-full's harm-curve and published-law rows: out-of-fold Spearman on Qwen3 360M/1.6B (Uncheatable,
+    # OBE Easy), Llama 200M/6B and Llama 160M/1.2B, as printed; the export names them before public_names renames them.
+    printed = {
+        "hs17_bounded_exp_c1": ("0.971", "0.918", "0.966", "0.938", "0.971", "0.933"),
+        "pf1208_repeat_power_p2_unscaled": ("0.815", "0.647", "0.851", "0.827", "0.825", "0.732"),
+        "rw1210_sedova_multibucket": ("0.936", "0.827", "0.980", "0.929", "0.951", "0.892"),
+        "rw1210_camel_k3": ("0.831", "0.690", "0.918", "0.779", "0.859", "0.734"),
+    }
+    bench = out["fits_surrogate_benchmark"].set_index(["model", "swarm", "objective"]).spearman
+    columns = [
+        (swarm, objective)
+        for swarm in ("qwen3_360m_1p6b", "llama_200m_6b", "llama_160m_1p2b")
+        for objective in (
+            "uncheatable",
+            "obe_easy",
+        )
+    ]
+    for model, values in printed.items():
+        assert tuple(f"{bench[(model, *column)]:.3f}" for column in columns) == values, model
+
+
+def test_harm_curve_selection_reproduces_the_harm_screen_table(out, heldout_table):
+    # tab:a-harm-screen: selection regret on each swarm's frozen held-out set, as printed (Qwen3 360M/1.6B, Llama
+    # 200M/6B, Llama 160M/1.2B; Uncheatable, OBE Easy).
+    printed = {
+        "pf1208_mariner": ("0", "0.0151", "0", "0", "0", "0"),
+        "hs17_bounded_exp_c1": ("0.0007", "0.0157", "0", "0.0124", "0", "0"),
+        "pf1208_repeat_power_p1": ("0.0065", "0.0157", "0", "0.0124", "0", "0"),
+        "pf1208_repeat_power_p2": ("0.0044", "0.0143", "0", "0", "0", "0"),
+    }
+    t = out["fits_harm_curve_selection"]
+    assert len(t) == 8 * 6 and not t.duplicated(["model", "swarm", "objective"]).any()
+    regret = t.set_index(["model", "swarm", "objective"]).regret_bpb
+    for model, values in printed.items():
+        cells = [
+            regret[(model, swarm, objective)]
+            for swarm in ("qwen3_360m_1p6b", "llama_200m_6b", "llama_160m_1p2b")
+            for objective in ("uncheatable", "obe_easy")
+        ]
+        assert tuple("0" if cell == 0 else f"{cell:.4f}" for cell in cells) == values, model
+    # Each selected mixture is a frozen held-out mixture of its swarm; an exposure id names a mixture at every scale.
+    frozen = heldout_table[heldout_table.cohort == "frozen"]
+    assert set(zip(t.swarm, t.selected_exposure_id, strict=True)) <= set(
+        zip(frozen.swarm, frozen.exposure_id, strict=True)
+    )
+
+
+def test_model_predictions_reproduce_the_fit_quality_table(out):
+    # tab:a-fit-quality: RMSE, Spearman and Pearson of each model's predictions, as printed, on the in-sample,
+    # out-of-fold, held-out and below-swarm sets.
+    printed = {
+        ("MARINER", "uncheatable"): "0.0048 0.984 0.982 0.0076 0.960 0.958 0.0136 0.953 0.909 0.0038 0.931 0.925",
+        (
+            "RegMix (released)",
+            "uncheatable",
+        ): "0.0087 0.960 0.951 0.0167 0.817 0.823 0.0234 0.855 0.810 0.0284 0.303 0.370",
+        (
+            "Natural cubic spline",
+            "table9",
+        ): "0.0148 0.964 0.953 0.0237 0.886 0.866 0.0417 0.781 0.733 0.0480 -0.208 -0.151",
+    }
+    scores = {(r.model, r.target, r.set): r for r in fits.fit_quality_scores(out["fits_model_predictions"]).itertuples()}
+    for (model, target), values in printed.items():
+        cells = []
+        for name in ("In-sample", "Out of fold", "Held-out set", "Below swarm"):
+            row = scores[(model, target, name)]
+            cells += [f"{row.rmse:.4f}", f"{row.spearman:.3f}", f"{row.pearson:.3f}"]
+        assert " ".join(cells) == values, (model, target)
+
+
+def test_model_predictions_measure_the_run_tables_values(ctx, out, heldout_table):
+    p = out["fits_model_predictions"]
+    assert len(p) == 5 * 2 * (2 * 279) + 5 * (425 + 264)
+    swarm = swarm_qwen3.export(ctx)["swarm_qwen3_360m_1p6b"].set_index("observation_id")
+    runs = p[p.evaluation != "heldout"]
+    assert runs.observation_id.notna().all() and runs.exposure_id.isna().all()
+    assert set(runs.observation_id) == set(
+        swarm.index[swarm.fit_inclusion & (swarm.run_label != "baseline_proportional")]
+    )
+    for objective, rows in runs.groupby("objective"):
+        assert np.allclose(rows.measured_bpb, rows.observation_id.map(swarm[f"bpb__{objective}"]), rtol=0, atol=2e-15)
+    assert runs.fold.isna().eq(runs.evaluation == "in_sample").all() and set(runs.fold.dropna()) == set(range(5))
+    mixtures = p[p.evaluation == "heldout"]
+    assert mixtures.observation_id.isna().all() and not mixtures.duplicated(["model", "objective", "exposure_id"]).any()
+    frozen = heldout_table[(heldout_table.cohort == "frozen") & (heldout_table.swarm == "qwen3_360m_1p6b")]
+    for objective, rows in mixtures.groupby("objective"):
+        means = frozen.groupby("exposure_id")[f"bpb__{objective}"].mean()
+        assert np.allclose(rows.measured_bpb, rows.exposure_id.map(means), rtol=0, atol=2e-7)
+    # The figures' bands: the root mean square of the repeat standard deviations of the frozen mixtures trained more
+    # than once and of the ten proportional repeats.
+    repeats = swarm[swarm.design_kind == "repeat"]
+    for objective, band in (("uncheatable", 0.000804), ("obe_easy", 0.00458)):
+        deviations = frozen.groupby("exposure_id")[f"bpb__{objective}"].std(ddof=1).dropna()
+        sd = np.sqrt(np.mean([*deviations**2, repeats[f"bpb__{objective}"].std(ddof=1) ** 2]))
+        assert len(deviations) == 24 and round(sd, 6 if objective == "uncheatable" else 5) == band
 
 
 def test_no_internal_strings(out):

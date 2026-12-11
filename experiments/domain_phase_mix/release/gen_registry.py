@@ -20,7 +20,7 @@ MARINER_U = "launch.isin(['frozen_procedure','fairness_repeats']) & variant=='lw
 MARINER_O = "launch.isin(['frozen_procedure','fairness_repeats']) & variant=='lwspu_t9_snc_cap08'"
 PRED = "fits_proposal_predictions"
 REL = "fits_reliability"
-COMPONENTS = "source_table=='snr_fit_components_delphi' & task_id.notna()"
+COMPONENTS = "source_table=='snr_fit_components' & task_id.notna()"
 METHODS = {"Proportional": "proportional", "UniMax-8": "unimax8", "Olmix": "olmix", "MARINER": "mariner"}
 RUNGS = ["3e18", "2e19", "3e20", "1e21"]
 # Paper row of the baseline tables -> (Uncheatable selection, OBE Easy selection) of validation_3e18.
@@ -47,20 +47,20 @@ BASELINE_ROWS = {
         "launch=='comparator_proposals' & variant=='cmp_t9_quad_cap12'",
     ),
     "Natural cubic spline": (
-        "launch.isin(['comparator_proposals','table5_repeats']) & variant=='cmp_u_spline_cap08'",
-        "launch.isin(['comparator_proposals','table5_repeats']) & variant=='cmp_t9_spline_cap12'",
+        "launch.isin(['comparator_proposals','baseline_proposal_repeats']) & variant=='cmp_u_spline_cap08'",
+        "launch.isin(['comparator_proposals','baseline_proposal_repeats']) & variant=='cmp_t9_spline_cap12'",
     ),
     "RegMix (tuned, sampled proposal)": (
-        "launch.isin(['comparator_proposals','table5_repeats']) & variant=='cmp_u_lgbm_cap08'",
-        "launch.isin(['comparator_proposals','table5_repeats']) & variant=='cmp_t9_lgbm_cap12'",
+        "launch.isin(['comparator_proposals','baseline_proposal_repeats']) & variant=='cmp_u_lgbm_cap08'",
+        "launch.isin(['comparator_proposals','baseline_proposal_repeats']) & variant=='cmp_t9_lgbm_cap12'",
     ),
     "RegMix (released)": (
-        "launch.isin(['regmix_reference','table5_repeats']) & variant=='rgref_u_endpoint_cap64'",
-        "launch.isin(['regmix_reference','table5_repeats']) & variant=='rgref_t9_endpoint_cap64'",
+        "launch.isin(['regmix_reference','baseline_proposal_repeats']) & variant=='rgref_u_endpoint_cap64'",
+        "launch.isin(['regmix_reference','baseline_proposal_repeats']) & variant=='rgref_t9_endpoint_cap64'",
     ),
-    "Hellinger kernel ridge": (
-        "launch.isin(['comparator_proposals','table5_repeats']) & variant=='cmp_u_krr_cap12'",
-        "launch.isin(['comparator_proposals','table5_repeats']) & variant=='cmp_t9_krr_cap16'",
+    "Kernel ridge": (
+        "launch.isin(['comparator_proposals','baseline_proposal_repeats']) & variant=='cmp_u_krr_cap12'",
+        "launch.isin(['comparator_proposals','baseline_proposal_repeats']) & variant=='cmp_t9_krr_cap16'",
     ),
 }
 # Paper row of the baseline table -> the model whose own prediction for the row's trained proposal the Predicted
@@ -75,12 +75,17 @@ PREDICTORS = {
     "Natural cubic spline": "spline",
     "RegMix (tuned, sampled proposal)": "regmix",
     "RegMix (released)": "regmix_official",
-    "Hellinger kernel ridge": "krr",
+    "Kernel ridge": "krr",
+}
+# Rows of tab:ablations, the main text's shorter baseline table, under their names in tab:a-baseline-validation.
+ABLATIONS_ROWS = {
+    "RegMix (tuned)": "RegMix (tuned, sampled proposal)",
+    "Best swarm mixture": "Best swarm mixture, retrained",
 }
 # The swarm's best mixture: the swarm's own run (trainer seed 0) and its two retrains at the same data seed.
 BEST_SWARM = (
     "concat(swarm_qwen3_360m_1p6b[run_label=='run_00125'].{c}, "
-    "validation_3e18[launch=='table5_repeats' & variant=='swarm_run00125_cap08'].{c})"
+    "validation_3e18[launch=='baseline_proposal_repeats' & variant=='swarm_run00125_cap08'].{c})"
 )
 LAMBDAS = {
     "0": "0",
@@ -100,12 +105,12 @@ FIT_GROUPS = {
     "math": COMPONENTS + " & group=='Math'",
     "code": COMPONENTS + " & group=='Code'",
     "question answering": COMPONENTS + " & group=='QA'",
-    "Uncheatable": "source_table=='snr_fit_uncheatable_delphi' & task_id.notna()",
+    "Uncheatable": "source_table=='snr_fit_uncheatable' & task_id.notna()",
 }
 SUBSET_RUNS = {
     "Full mean (MARINER)": MARINER_O,
-    "SNR geq 5 subset": "launch=='table9_snr_subset' & variant=='snr5_t9_cap09'",
-    "SNR geq 8 subset": "launch=='table9_snr_subset' & variant=='snr8_t9_cap07'",
+    "SNR geq 5 subset": "launch=='obe_easy_snr_subset' & variant=='snr5_t9_cap09'",
+    "SNR geq 8 subset": "launch=='obe_easy_snr_subset' & variant=='snr8_t9_cap07'",
 }
 # Paper column -> (column of the selection, objective of the predictions).
 SUBSET_COLUMNS = {
@@ -156,6 +161,15 @@ BENCHMARK_ROWS = [
     ("fully convex objective, per-bucket threshold", MV + "_raw_epoch_hinge_per_bucket_threshold"),
     ("fully convex objective, per-bucket shapes", MV + "_raw_epoch_hinge_per_bucket_shape"),
     ("without the harm term", MV + "_no_harm"),
+    ("logarithmic, s(E)-s(0)", MV + "_log_harm"),
+    ("bounded exponential, 1-e^-H(E)", MV + "_bounded_exp_harm"),
+    ("bounded rational, H(E)/(1+H(E))", MV + "_bounded_rational_harm"),
+    ("inflection tied to the benefit", MV + "_tied_inflection"),
+    ("no threshold, \\log^2(1+E)", MV + "_no_threshold_harm"),
+    ("repeats, (E-1)_+", MV + "_repeat_power_1"),
+    ("repeats, (E-1)_+^1.5", MV + "_repeat_power_1p5"),
+    ("repeats, (E-1)_+^2", MV + "_repeat_power_2"),
+    ("repeats, (E-1)_+^2, unscaled", MV + "_repeat_power_2_unscaled"),
     ("harm reads scrambled exposures", MV + "_row_scrambled_harm"),
     ("weights in place of epochs", MV + "_weight_coordinate"),
     ("permuted bucket sizes", MV + "_permuted_inventory"),
@@ -167,10 +181,44 @@ BENCHMARK_ROWS = [
     ("on materialized epochs", "linear_exposure"),
     ("Quadratic", "quadratic_log_epoch@kappa_floor_link_flat15_nocap"),
     ("Natural cubic spline", "spline_log_epoch@kappa_floor_link_flat15_nocap"),
-    ("Hellinger kernel ridge", "hellinger_krr"),
+    ("Kernel ridge", "hellinger_krr"),
     ("RegMix (tuned)", "lightgbm_regmix"),
     ("RegMix (released)", "lightgbm_regmix_released"),
+    ("Shukor et al. (additive)", "shukor_additive"),
+    ("Sedova et al. (per bucket)", "sedova"),
+    ("InfoLaw (density per bucket)", "infolaw"),
+    ("CAMEL (three latent domains)", "camel"),
+    ("AutoScale (per-domain law)", "autoscale"),
 ]
+# Rows of tab:a-harm-screen and the fits_harm_curve_selection model of each; its columns are BENCHMARK_COLUMNS'.
+HARM_SCREEN_ROWS = [
+    ("MARINER", MV),
+    ("Logarithmic", MV + "_log_harm"),
+    ("Bounded exponential", MV + "_bounded_exp_harm"),
+    ("No threshold", MV + "_no_threshold_harm"),
+    ("Repeats, (E-1)_+", MV + "_repeat_power_1"),
+    ("Repeats, (E-1)_+^1.5", MV + "_repeat_power_1p5"),
+    ("Repeats, (E-1)_+^2", MV + "_repeat_power_2"),
+    ("unscaled", MV + "_repeat_power_2_unscaled"),
+]
+# tab:a-fit-quality: each objective's block of rows (Uncheatable first) and the fits_model_predictions model of each
+# row, and the evaluation and run key of each three-column set (RMSE, Spearman, Pearson); the last set is the held-out
+# mixtures measured below the swarm's best fit run.
+FIT_QUALITY_OBJECTIVES = ("uncheatable", "obe_easy")
+FIT_QUALITY_ROWS = {
+    "MARINER": MV,
+    "Olmix": "olmix_loglinear_taskwise",
+    "RegMix (tuned)": "lightgbm_regmix",
+    "RegMix (released)": "lightgbm_regmix_released",
+    "Natural cubic spline": "spline_log_epoch@kappa_floor_link_flat15_nocap",
+}
+FIT_QUALITY_SETS = [
+    ("in_sample", "observation_id"),
+    ("oof", "observation_id"),
+    ("heldout", "exposure_id"),
+    ("below_swarm", "exposure_id"),
+]
+PREDICTIONS = "fits_model_predictions"
 BENCHMARK_COLUMNS = [
     ("qwen3_360m_1p6b", "uncheatable"),
     ("qwen3_360m_1p6b", "obe_easy"),
@@ -179,6 +227,10 @@ BENCHMARK_COLUMNS = [
     ("llama_160m_1p2b", "uncheatable"),
     ("llama_160m_1p2b", "obe_easy"),
 ]
+
+
+# What a row label's text drops: color, indentation and emphasis commands, braces and math mode.
+STUB_MARKUP = re.compile(r"\\textcolor\{[^{}]*\}|\\(?:quad|textbf|textit|emph)(?![A-Za-z])|[{}$]")
 
 
 @dataclasses.dataclass
@@ -192,8 +244,9 @@ class _Registry:
         return range(len(v.printed_numbers(self.parsed[label][row][col])))
 
     def stub(self, label: str, row: int) -> str:
-        """A row's label without LaTeX indentation, bold or math mode."""
-        return " ".join(re.sub(r"\\quad\s*|\\textbf\{|\}|\$", "", self.parsed[label][row][0]).split())
+        """A row's label without LaTeX indentation, color, emphasis, math mode, braces or control spaces."""
+        text = STUB_MARKUP.sub("", self.parsed[label][row][0])
+        return " ".join(text.replace("\\ ", " ").split())
 
     def add(self, label: str, row: int, col: int, part: int, query: str, note: str) -> None:
         printed = v.printed_numbers(self.parsed[label][row][col])
@@ -255,7 +308,7 @@ def _scaling_main(reg: _Registry) -> None:
 def _baselines(reg: _Registry) -> None:
     label = "tab:ablations"
     for i in range(len(reg.parsed[label])):
-        name = reg.stub(label, i)
+        name = ABLATIONS_ROWS.get(reg.stub(label, i), reg.stub(label, i))
         reg.mean_std(label, i, 1, _selection(name, U), f"{name}, Uncheatable, trainer seeds 0-2")
     label = "tab:a-baseline-validation"
     for i in range(len(reg.parsed[label])):
@@ -359,9 +412,9 @@ def _snr(reg: _Registry, build: dict[str, pd.DataFrame]) -> None:
             continue  # a task heading such as `Minerva MATH (7)`
         name = reg.stub(label, i)
         if name == "OlmoBaseEval Easy mean":
-            sel = f"{REL}[source_table=='snr_fit_components_delphi' & task_id.isna()]"
+            sel = f"{REL}[source_table=='snr_fit_components' & task_id.isna()]"
         else:
-            sel = f"{REL}[source_table=='snr_fit_components_delphi' & task_id=='{_task_of(build, name)}']"
+            sel = f"{REL}[source_table=='snr_fit_components' & task_id=='{_task_of(build, name)}']"
         for j, column in enumerate(SNR_COLUMNS, start=1):
             reg.add(label, i, j, 0, f"{sel}.{column}.value", f"{name}: {column}")
 
@@ -576,6 +629,42 @@ def _ablations_full(reg: _Registry) -> None:
             reg.add(label, i, col, 0, f"fits_surrogate_benchmark[{filters}].spearman.value", note)
 
 
+def _harm_screen(reg: _Registry) -> None:
+    label = "tab:a-harm-screen"
+    names = [reg.stub(label, i) for i in range(len(reg.parsed[label]))]
+    if names != [name for name, _ in HARM_SCREEN_ROWS]:
+        raise ValueError(f"{label}: the rows are not those of HARM_SCREEN_ROWS: {names}")
+    for i, (name, model) in enumerate(HARM_SCREEN_ROWS):
+        for col, (swarm, objective) in enumerate(BENCHMARK_COLUMNS, start=1):
+            filters = f"model=='{model}' & swarm=='{swarm}' & objective=='{objective}'"
+            note = f"{name}: selection regret on the frozen held-out set, {swarm}, {objective}"
+            reg.add(label, i, col, 0, f"fits_harm_curve_selection[{filters}].regret_bpb.value", note)
+
+
+def _fit_quality(reg: _Registry, build: dict[str, pd.DataFrame]) -> None:
+    label = "tab:a-fit-quality"
+    names = [reg.stub(label, i) for i in range(len(reg.parsed[label]))]
+    if names != list(FIT_QUALITY_ROWS) * len(FIT_QUALITY_OBJECTIVES):
+        raise ValueError(f"{label}: the rows are not FIT_QUALITY_ROWS once per objective: {names}")
+    predictions = build[PREDICTIONS]
+    for i, name in enumerate(names):
+        objective = FIT_QUALITY_OBJECTIVES[i // len(FIT_QUALITY_ROWS)]
+        oof = predictions[(predictions.evaluation == "oof") & (predictions.objective == objective)]
+        best_swarm_run = float(oof.measured_bpb.min())
+        for k, (evaluation, key) in enumerate(FIT_QUALITY_SETS):
+            filters = f"model=='{FIT_QUALITY_ROWS[name]}' & objective=='{objective}'"
+            if evaluation == "below_swarm":  # the held-out mixtures measured below the swarm's best fit run
+                filters += f" & evaluation=='heldout' & measured_bpb < {best_swarm_run!r}"
+            else:
+                filters += f" & evaluation=='{evaluation}'"
+            rows = f"{PREDICTIONS}[{filters}]"
+            what = f"{name}, {objective}, {evaluation}"
+            reg.add(label, i, 1 + 3 * k, 0, f"sqrt({rows}.{{(predicted_bpb - measured_bpb)**2}}.mean)", f"{what}: RMSE")
+            for col, method in ((2, "spearman"), (3, "pearson")):
+                query = f"{method}({rows}.predicted_bpb, {rows}.measured_bpb, {key})"
+                reg.add(label, i, col + 3 * k, 0, query, f"{what}: {method} correlation")
+
+
 def registry(parsed: dict[str, list[list[str]]], build: dict[str, pd.DataFrame]) -> pd.DataFrame:
     """One row per printed number of the paper's tables, in the order of the parsed tables."""
     reg = _Registry(parsed)
@@ -596,6 +685,8 @@ def registry(parsed: dict[str, list[list[str]]], build: dict[str, pd.DataFrame])
     _heteroskedastic(reg, build)
     _compute_equivalence(reg)
     _ablations_full(reg)
+    _harm_screen(reg)
+    _fit_quality(reg, build)
     reg.skip_all("tab:a-matched-swarms", "deferred_two_phase")
     reg.skip_all("tab:a-phase-fiber", "deferred_two_phase")
     order = {label: n for n, label in enumerate(parsed)}
