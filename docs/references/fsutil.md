@@ -140,7 +140,12 @@ objects appear one at a time and must check for the manifest before using the de
 The command hashes each source object while uploading it. For configured S3-compatible
 destinations, it uses fixed-size multipart parts, calculates the corresponding
 content-derived ETag, and compares that value with destination metadata after the upload. Other
-destinations are read back and checked against the source SHA-256. The command records the SHA-256
+destinations are read back and checked against the source SHA-256. These checks prove that the
+destination holds the bytes the command read. The bytes read are also compared with the source's
+own ETag when it is an MD5 of the content: an S3 single upload, or a multipart upload whose part
+size the store reports. A mismatch fails the object. Every other source is copied unchecked on that
+point: the command prints how many files it could not check, and the manifest records
+`source_check` and the reason for each file. The command records the SHA-256
 and source and staging identities under a sibling `<DST>.verified-copy-status` prefix. A retry skips
 both object reads when those identities, the path and size of either the staged or already promoted
 object, and the verified record still match. Sources without stable generation, version, checksum,

@@ -62,7 +62,12 @@ from rigging.fsutil.usage import (
     render_usage_report,
     scan_usage,
 )
-from rigging.fsutil.verified_copy import DEFAULT_VERIFIED_COPY_WORKERS, VerifiedCopyError, verified_copy_prefix
+from rigging.fsutil.verified_copy import (
+    DEFAULT_VERIFIED_COPY_WORKERS,
+    VerifiedCopyError,
+    source_check_summary,
+    verified_copy_prefix,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -418,6 +423,7 @@ def verified_copy(source: str, destination: str, status_prefix: str | None, work
         f"verified {result.total_files} files ({result.total_bytes} bytes): "
         f"{result.copied_files} copied, {result.resumed_files} resumed"
     )
+    click.echo(source_check_summary(result.total_files - result.source_unchecked_files, result.source_unchecked_files))
     click.echo(result.manifest_url)
 
 

@@ -22,7 +22,7 @@ import rigging.filesystem.transfer as transfer_module
 import rigging.fsutil.cli as cli_module
 import rigging.fsutil.verified_copy as verified_copy_module
 import rigging.timing as timing
-from botocore.exceptions import EndpointConnectionError
+from botocore.exceptions import ClientError, EndpointConnectionError
 from click.testing import CliRunner
 from rigging.filesystem.buckets import S3UploadPolicy
 from rigging.filesystem.cross_region import CrossRegionGuardedFS
@@ -40,7 +40,17 @@ from rigging.fsutil.usage import (
     scan_usage,
     threshold_prefix_groups,
 )
-from rigging.fsutil.verified_copy import COMPLETION_MANIFEST, STAGING_SUFFIX, VerifiedCopyError, verified_copy_prefix
+from rigging.fsutil.verified_copy import (
+    COMPLETION_MANIFEST,
+    SOURCE_MATCHED,
+    STAGING_SUFFIX,
+    SourceCheck,
+    SourceUncheckedReason,
+    SourceVerification,
+    VerifiedCopyError,
+    copy_verified_object,
+    verified_copy_prefix,
+)
 
 
 @pytest.fixture
@@ -548,6 +558,71 @@ def test_verified_copy_s3_head_metadata_preserves_copy_and_detects_overwrite(
         verified_copy_prefix(str(source), str(destination), workers=1)
 
     assert (destination / "weights.bin").read_bytes() == b"first!!"
+
+
+def _route_source(monkeypatch, source: Path, filesystem, source_path: str) -> None:
+    """Make verified copies read *source* through *filesystem*; every other URL routes as usual."""
+    original_filesystem_for = verified_copy_module.filesystem_for
+
+    def route(url, *, s3_upload_policy=S3UploadPolicy.STANDARD):
+        if url == str(source):
+            return filesystem, source_path
+        return original_filesystem_for(url, s3_upload_policy=s3_upload_policy)
+
+    monkeypatch.setattr(verified_copy_module, "filesystem_for", route)
+
+
+def _route_versioned_source(monkeypatch, source: Path, head_version):
+    """Serve *source* as an S3-like source listed at ``version-1`` whose ``info`` reports *head_version*()."""
+    source_filesystem, source_path = verified_copy_module.filesystem_for(str(source))
+
+    def object_info(path, version):
+        info = source_filesystem.info(path)
+        return {"name": path, "size": info["size"], "type": info["type"], "VersionId": version}
+
+    class VersionedSource:
+        def __getattr__(self, name):
+            return getattr(source_filesystem, name)
+
+        def find(self, path, *, detail):
+            return {name: object_info(name, "version-1") for name in source_filesystem.find(path)}
+
+        def info(self, path):
+            return object_info(path, head_version())
+
+    versioned_source = VersionedSource()
+    _route_source(monkeypatch, source, versioned_source, source_path)
+    return versioned_source, source_path
+
+
+def test_verified_copy_names_the_full_source_path_when_the_source_changes_mid_copy(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    source.mkdir()
+    (source / "weights.bin").write_bytes(b"first!!")
+    _, source_path = _route_versioned_source(monkeypatch, source, lambda: "version-2")
+
+    with pytest.raises(VerifiedCopyError) as raised:
+        verified_copy_prefix(str(source), str(destination), workers=1)
+
+    assert str(raised.value) == f"source identity changed while copying {source_path}/weights.bin"
+    assert not (destination / "weights.bin").exists()
+
+
+def test_verified_copy_rechecks_the_source_past_a_cached_info(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    source.mkdir()
+    (source / "weights.bin").write_bytes(b"first!!")
+    # The cache still holds the listed version until the copy invalidates it.
+    cached = {"version": "version-1"}
+    versioned_source, _ = _route_versioned_source(monkeypatch, source, lambda: cached.get("version", "version-2"))
+    monkeypatch.setattr(versioned_source, "invalidate_cache", lambda path=None: cached.clear(), raising=False)
+
+    with pytest.raises(VerifiedCopyError, match="source identity changed while copying"):
+        verified_copy_prefix(str(source), str(destination), workers=1)
+
+    assert not (destination / "weights.bin").exists()
 
 
 def test_verified_copy_identityless_source_rereads_content_on_completion(tmp_path, monkeypatch):
@@ -1784,3 +1859,183 @@ def test_usage_size_parser_accepts_decimal_and_binary_units():
     assert parse_byte_size("1TiB") == 1024**4
     with pytest.raises(ValueError):
         parse_byte_size("1iB")
+
+
+# ETags of ``_SOURCE_BYTES`` under the S3 rule, worked out apart from the code under test: the MD5 of
+# the content for a single upload, and the MD5 of the part MD5s plus the part count for a multipart one.
+_SOURCE_BYTES = b"abcdefghij"
+_SINGLE_ETAG = "a925576942e94b2ef57a066101b48876"
+_FOUR_BYTE_PARTS_ETAG = "446feba4c1b5cc7ad93bf4d44a0e36ac-3"
+# Uploaded as parts of 4, 2 and 4 bytes: the first part and the part count look like even 4-byte parts.
+_UNEVEN_PARTS_ETAG = "ac260dade4eda922b33fdcc266981004-3"
+
+
+def _head_error(code: str) -> OSError:
+    """The error s3fs raises for a failed ``HeadObject``: an OSError wrapping botocore's."""
+    error = OSError(code)
+    error.__cause__ = ClientError({"Error": {"Code": code}}, "HeadObject")
+    return error
+
+
+class _S3Source:
+    """A local file served as an S3 object with a chosen ETag, part layout and ``HeadObject`` replies."""
+
+    protocol = "s3"
+
+    def __init__(self, filesystem, etag, *, part_lengths=None, served=None, encryption=None, part_error=None):
+        self.filesystem = filesystem
+        self.etag = etag
+        self.part_lengths = part_lengths
+        self.served = served
+        self.encryption = encryption
+        self.part_error = part_error
+
+    def __getattr__(self, name):
+        return getattr(self.filesystem, name)
+
+    def info(self, path):
+        return {**self.filesystem.info(path), "ETag": f'"{self.etag}"'}
+
+    def open(self, path, mode, **kwargs):
+        if self.served is not None:
+            return io.BytesIO(self.served)
+        return self.filesystem.open(path, mode, **kwargs)
+
+    def call_s3(self, method, *, Bucket, Key, PartNumber=None):
+        assert method == "head_object"
+        reply = {"ContentLength": self.filesystem.info(f"{Bucket}/{Key}")["size"]}
+        if self.encryption is not None:
+            reply["ServerSideEncryption"] = self.encryption
+        if PartNumber is None:
+            return reply
+        if self.part_error is not None:
+            raise self.part_error
+        if self.part_lengths is None:
+            # A store that ignores PartNumber answers for the whole object.
+            return reply
+        return {**reply, "ContentLength": self.part_lengths[PartNumber - 1], "PartsCount": len(self.part_lengths)}
+
+
+def _copy_from_s3_source(tmp_path, contents: bytes, **source_options):
+    source_file = tmp_path / "source.bin"
+    source_file.write_bytes(contents)
+    destination_file = tmp_path / "destination.bin"
+    local, source_path = verified_copy_module.filesystem_for(str(source_file))
+    source = _S3Source(local, **source_options)
+    result = copy_verified_object(
+        source,
+        source_path,
+        local,
+        str(destination_file),
+        expected_size=len(contents),
+        expected_identity=verified_copy_module.source_identity(source.info(source_path)),
+    )
+    return result, destination_file
+
+
+@pytest.mark.parametrize(
+    ("contents", "etag", "part_lengths"),
+    [
+        (_SOURCE_BYTES, _SINGLE_ETAG, None),
+        (_SOURCE_BYTES, _FOUR_BYTE_PARTS_ETAG, [4, 4, 2]),
+        # One byte past a part boundary, exactly on it, and one byte short of it.
+        (_SOURCE_BYTES[:9], "8c7423f079d1d123f65ff1de7afac977-3", [4, 4, 1]),
+        (_SOURCE_BYTES[:8], "cb93ad6c9c920e2602b79a11ded63ddb-2", [4, 4]),
+        (_SOURCE_BYTES[:7], "efee1d42ea055682257e9d649afd9754-2", [4, 3]),
+        # A multipart upload of a single part keeps the multipart form.
+        (b"abc", "af5da9f45af7a300e3aded972f8ff687-1", [3]),
+    ],
+)
+def test_bytes_read_that_match_the_source_etag_are_reported_as_matched(tmp_path, contents, etag, part_lengths):
+    result, destination_file = _copy_from_s3_source(tmp_path, contents, etag=etag, part_lengths=part_lengths)
+
+    # A multipart match also reports the layout it was recomputed with.
+    expected = (
+        SOURCE_MATCHED
+        if part_lengths is None
+        else SourceVerification(SourceCheck.MATCHED, part_size=part_lengths[0], parts=len(part_lengths))
+    )
+    assert result.source_verification == expected
+    assert destination_file.read_bytes() == contents
+
+
+@pytest.mark.parametrize(
+    ("etag", "part_lengths"),
+    [(_SINGLE_ETAG, None), (_FOUR_BYTE_PARTS_ETAG, [4, 4, 2])],
+)
+def test_bytes_read_that_differ_from_the_source_etag_fail_the_copy_and_leave_no_destination(
+    tmp_path, etag, part_lengths
+):
+    with pytest.raises(VerifiedCopyError, match="do not match its ETag"):
+        _copy_from_s3_source(tmp_path, _SOURCE_BYTES, etag=etag, part_lengths=part_lengths, served=b"abcdefghiX")
+
+    assert not (tmp_path / "destination.bin").exists()
+
+
+@pytest.mark.parametrize(
+    ("source_options", "reason"),
+    [
+        # The digest differs, but the last part is not what even parts leave over.
+        ({"etag": _UNEVEN_PARTS_ETAG, "part_lengths": [4, 2, 4]}, SourceUncheckedReason.UNEVEN_PARTS),
+        # The first part's size cannot give three even parts.
+        ({"etag": _UNEVEN_PARTS_ETAG, "part_lengths": [6, 2, 2]}, SourceUncheckedReason.UNEVEN_PARTS),
+        ({"etag": _FOUR_BYTE_PARTS_ETAG, "part_lengths": None}, SourceUncheckedReason.PART_SIZE_UNAVAILABLE),
+        (
+            {"etag": _FOUR_BYTE_PARTS_ETAG, "part_lengths": [4, 4, 2], "part_error": _head_error("501")},
+            SourceUncheckedReason.PART_SIZE_UNAVAILABLE,
+        ),
+        (
+            {"etag": _FOUR_BYTE_PARTS_ETAG, "part_lengths": [4, 4, 2], "encryption": "aws:kms"},
+            SourceUncheckedReason.ENCRYPTED,
+        ),
+        # Under KMS a single upload's ETag is not the MD5 of its content, so it cannot match.
+        ({"etag": "0123456789abcdef0123456789abcdef", "encryption": "aws:kms"}, SourceUncheckedReason.ENCRYPTED),
+        ({"etag": "not-an-md5"}, SourceUncheckedReason.ETAG_NOT_MD5),
+    ],
+)
+def test_a_source_etag_that_cannot_be_recomputed_is_copied_and_reported_as_unchecked(tmp_path, source_options, reason):
+    result, destination_file = _copy_from_s3_source(tmp_path, _SOURCE_BYTES, **source_options)
+
+    assert result.source_verification == SourceVerification(SourceCheck.UNCHECKED, reason)
+    assert destination_file.read_bytes() == _SOURCE_BYTES
+
+
+def test_a_failed_part_size_request_that_does_not_mean_unsupported_stops_the_copy(tmp_path):
+    with pytest.raises(OSError, match="SlowDown"):
+        _copy_from_s3_source(
+            tmp_path,
+            _SOURCE_BYTES,
+            etag=_FOUR_BYTE_PARTS_ETAG,
+            part_lengths=[4, 4, 2],
+            part_error=_head_error("SlowDown"),
+        )
+
+    assert not (tmp_path / "destination.bin").exists()
+
+
+def test_verified_copy_records_the_source_check_and_counts_older_records_as_unchecked(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    source.mkdir()
+    (source / "weights.bin").write_bytes(_SOURCE_BYTES)
+    local, source_path = verified_copy_module.filesystem_for(str(source))
+
+    class ListedS3Source(_S3Source):
+        def find(self, path, *, detail):
+            return {name: self.info(name) for name in self.filesystem.find(path)}
+
+    _route_source(monkeypatch, source, ListedS3Source(local, _SINGLE_ETAG), source_path)
+
+    first = verified_copy_prefix(str(source), str(destination), workers=1)
+
+    manifest_path = destination / COMPLETION_MANIFEST
+    manifest = json.loads(manifest_path.read_text())
+    assert first.source_unchecked_files == 0
+    assert manifest["files"][0]["source_check"] == "matched"
+
+    # A manifest written before the check existed has no such field.
+    for file in manifest["files"]:
+        del file["source_check"], file["source_unchecked_reason"]
+    manifest_path.write_text(json.dumps(manifest))
+
+    assert verified_copy_prefix(str(source), str(destination), workers=1).source_unchecked_files == 1
