@@ -26,7 +26,7 @@ from marinskyrl.model_manifest import (
     read_safetensors_header,
 )
 from marinskyrl.resource_locator import join_resource_path
-from omegaconf import OmegaConf
+from omegaconf import DictConfig, OmegaConf
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
 from skyrl_train.hf_model_io import EXPORT_TIMINGS_FILENAME
 from skyrl_train.io import io
@@ -89,10 +89,7 @@ def export_digests(root: str) -> ExportDigests:
     return ExportDigests(tensors, configs)
 
 
-def verify_export(baseline: str, candidate: str) -> int:
-    """Require identical logical tensors and configs, allowing different sharding."""
-    reference = export_digests(baseline)
-    actual = export_digests(candidate)
+def _verify_digests(reference: ExportDigests, actual: ExportDigests) -> int:
     for name in sorted(reference.tensors.keys() | actual.tensors.keys()):
         if reference.tensors.get(name) != actual.tensors.get(name):
             raise ValueError(f"Tensor differs from baseline: {name}")
@@ -100,6 +97,20 @@ def verify_export(baseline: str, candidate: str) -> int:
         if reference.configs[name] != actual.configs[name]:
             raise ValueError(f"Config differs from baseline: {name}")
     return len(reference.tensors)
+
+
+def verify_export(baseline: str, candidate: str) -> int:
+    """Require identical logical tensors and configs, allowing different sharding."""
+    return _verify_digests(export_digests(baseline), export_digests(candidate))
+
+
+def load_benchmark_training(path: str) -> DictConfig:
+    """Load a standalone launch document or the trainer's resolved config receipt."""
+    document = OmegaConf.create(io.read_bytes(path).decode())
+    with tempfile.TemporaryDirectory() as temporary:
+        local_training_path = Path(temporary) / "training.yaml"
+        OmegaConf.save(document.get("config", document), local_training_path)
+        return load_launch_config(local_training_path)
 
 
 def run_benchmark(
@@ -110,10 +121,7 @@ def run_benchmark(
     upload_concurrencies: list[int],
     writers: list[str],
 ) -> None:
-    with tempfile.TemporaryDirectory() as temporary:
-        local_training_path = Path(temporary) / "training.yaml"
-        local_training_path.write_bytes(io.read_bytes(training_path))
-        training = load_launch_config(local_training_path)
+    training = load_benchmark_training(training_path)
     request = _training_export_request(training, step)
     spec = _export_job_spec(training, request)
     if spec.gpu_variant != "H100":
@@ -122,7 +130,7 @@ def run_benchmark(
         raise ValueError("Choose a fresh S3 output root for the benchmark")
     if not io.exists(join_resource_path(request.checkpoint_path, TRAINER_STATE_FILENAME)):
         raise ValueError(f"Checkpoint is not committed: {request.checkpoint_path}")
-    baseline = policy_export_path(join_resource_path(output_root, "baseline", "exports"), step)
+    reference = None
     variants = [
         ("baseline", None),
         *((f"multipart-{concurrency}", concurrency) for concurrency in upload_concurrencies),
@@ -151,10 +159,12 @@ def run_benchmark(
         with io.open_file(timing_path) as source:
             timings = {"variant": name, **json.load(source)}
         if name == "baseline":
-            timings["tensors_verified"] = len(export_digests(policy).tensors)
+            reference = export_digests(policy)
+            timings["tensors_verified"] = len(reference.tensors)
         else:
+            assert reference is not None
             try:
-                timings["tensors_verified"] = verify_export(baseline, policy)
+                timings["tensors_verified"] = _verify_digests(reference, export_digests(policy))
             except ValueError as error:
                 timings["parity_error"] = str(error)
                 rejected.append(name)

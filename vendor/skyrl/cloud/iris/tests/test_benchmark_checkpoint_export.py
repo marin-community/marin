@@ -4,11 +4,24 @@ from shutil import copyfile
 import numpy as np
 import pytest
 import torch
+from omegaconf import OmegaConf
 from safetensors.numpy import save_file
 
-from cloud.iris.benchmark_checkpoint_export import verify_export
+from cloud.iris.benchmark_checkpoint_export import load_benchmark_training, verify_export
+from cloud.iris.tests.launch_config_fixtures import raw_launch_config
 from marinskyrl.model_manifest import write_local_model_manifest
 from skyrl_train.hf_model_io import finish_hf_export_fragments, save_hf_export_fragment
+
+
+def test_benchmark_reads_the_saved_training_receipt(tmp_path):
+    launch = raw_launch_config()
+    path = tmp_path / "resolved.yaml"
+    OmegaConf.save({"config": launch}, path)
+
+    config = load_benchmark_training(str(path))
+
+    assert config.iris.allocation.gpu_variant == "H100"
+    assert config.artifacts.checkpoint_root == "s3://runs/smoke/checkpoints"
 
 
 def _write_export(path: Path, *, separate_shards: bool, first_value: int, generation_config: str) -> None:
