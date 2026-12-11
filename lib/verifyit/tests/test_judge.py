@@ -867,6 +867,28 @@ def test_connection_extra_body_reaches_the_judge_request(fake_judge, api):
     assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
 
 
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+def test_connection_extra_body_reasoning_effort_overrides_spec(fake_judge, api):
+    fake_judge.replies = ["CORRECT"]
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1",
+        "test-key",
+        extra_body={**ROUTING, "reasoning_effort": "low"},
+    )
+    spec = _label_spec(
+        model="explicit-model", api=api, reasoning_effort="high", label_scan="whole", label_scores={"CORRECT": 1.0}
+    )
+    assert grade_judge.grade_judge_candidate(spec, "candidate", connection=connection).reward == 1.0
+    request = fake_judge.requests[0]
+    assert request["provider"] == ROUTING["provider"]
+    if api == "chat_completions":
+        assert request["reasoning_effort"] == "low"
+        assert "reasoning" not in request
+    else:
+        assert request["reasoning"] == {"effort": "low"}
+        assert "reasoning_effort" not in request
+
+
 def test_environment_extra_body_reaches_the_judge_request(tmp_path, fake_judge, monkeypatch):
     monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(ROUTING))
     spec = JudgeSpec(references=(REFERENCE,), exact_gate=False)
@@ -881,6 +903,9 @@ def test_environment_extra_body_reaches_the_judge_request(tmp_path, fake_judge, 
         {"provider": {"only": ["together"], "order": ["together"]}},
         {"provider": {"only": []}},
         {"provider": {"allow_fallbacks": "false"}},
+        {"reasoning_effort": ""},
+        {"reasoning_effort": "   "},
+        {"reasoning_effort": 3},
     ],
 )
 def test_unrecognized_or_malformed_extra_body_is_rejected(bad_extra_body, monkeypatch):
