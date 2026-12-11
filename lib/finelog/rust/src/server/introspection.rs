@@ -126,6 +126,7 @@ struct MetadataCacheInfo {
     size_bytes: i64,
     entries: i64,
     hits: i64,
+    misses: i64,
 }
 
 /// Invalid derived index artifacts observed by this process. Both conditions
@@ -361,6 +362,7 @@ async fn get_server(State(state): State<IntrospectionState>) -> impl IntoRespons
             size_bytes: cache.size_bytes as i64,
             entries: cache.entries as i64,
             hits: cache.hits as i64,
+            misses: cache.misses as i64,
         },
         index_cache: IndexCacheInfo {
             corrupt_bundles: corruption.bundles as i64,
