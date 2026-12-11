@@ -209,6 +209,23 @@ Direct datasets are expected to yield `LmExample` instances that already include
 ---
 
 
+## Image captions and conversations
+
+- **Captions (`type: caption`)** — `ImageCaptionDatasetSourceConfig` reads one `image` and one `text` caption per row. Use `image_key` and `text_key` for other column names.
+- **Conversations (`type: conversation`)** — `ImageTextConversationSourceConfig` reads turns from `messages`. Each `{"type": "image"}` in a turn takes the next image from the row’s `images` list.
+
+Set `id` for a Hugging Face dataset, or list JSON, JSONL, or Parquet files in `train_urls` and `validation_urls`. Do not configure both forms on one source.
+
+Captions work without a chat template. For conversations, wrap assistant replies in `{% generation %}` and `{% endgeneration %}`, or set `mask_prompt: false` to train on all text tokens.
+
+For mixtures, set `shuffle` to `true` for a full shuffle, `false` for source order, or a `BlockShuffleConfig` with `io_block_size` and `window_blocks`.
+
+The cache skips conversations that exceed `max_length` after image tokens are expanded and logs how many rows it drops. Text-only conversations can omit the `images` list.
+
+Set `pixel_cache_dtype` on a single dataset or a mixture. The default, `uint8`, stores RGB pixels as bytes and restores normalized pixel tensors when the dataset is read. A 384×384 RGB image takes about 0.44 MB for byte pixels or 1.77 MB for float32 pixels before compression, excluding padding metadata. Set `pixel_cache_dtype: float32` to keep the processor's native outputs, including layouts that cannot round-trip through uint8. The two formats use separate cache paths.
+
+The cache skips a row if any of its HTTP image downloads fails or returns unreadable image data. The build logs the total number of rows skipped across newly processed shards as `levanter/rows_skipped_failed_image_download`. Errors reading or decoding images from local files, object stores, or embedded bytes fail the build.
+
 # API
 
 
