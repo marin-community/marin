@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 
 import draccus
 from evalrecords.policy_release import PolicyRelease, ReleasedRun
-from evalrecords.policy_runs import PolicyRunId, Verdict, effective_context_window, run_base
+from evalrecords.policy_runs import PolicyRunId, Verdict, effective_context_window, reply_token_budget, run_base
 from evalrecords.records import (
     CW_RECORDS_PREFIX,
     DEFAULT_RECORDS_PREFIX,
@@ -160,15 +160,26 @@ def _incompatibility(model: ModelConfig, evaluation: EvaluationSelection) -> str
     if (
         context_policy is not None
         and context_policy.output_fit is OutputFit.REQUIRE
-        and context_policy.output_budget is None
-        and evaluation.run.max_tokens is not None
+        and served_window is not None
         and effective_window is not None
     ):
         sampling = variant.protocol.sampling
         protocol_cap = sampling.max_tokens if sampling is not None else None
-        cap = min(evaluation.run.max_tokens, protocol_cap) if protocol_cap is not None else evaluation.run.max_tokens
-        if cap + context_policy.context_reserve >= effective_window:
-            return f"output limit {cap} does not fit in context {effective_window}"
+        if context_policy.output_budget is not None:
+            run_cap = reply_token_budget(
+                served_window,
+                settings_max_tokens=evaluation.run.max_tokens,
+                model_max_gen_tokens=model.generation.max_gen_toks,
+            )
+            cap = min(run_cap, protocol_cap) if protocol_cap is not None else run_cap
+            min_required = context_policy.output_budget.multiplier * context_policy.output_budget.minimum
+            if min_required > cap or min_required + context_policy.context_reserve >= effective_window:
+                return f"output limit {min_required} does not fit in context {effective_window}"
+        else:
+            caps = [b for b in (evaluation.run.max_tokens, model.generation.max_gen_toks, protocol_cap) if b is not None]
+            requested = min(caps, default=served_window)
+            if requested + context_policy.context_reserve >= effective_window:
+                return f"output limit {requested} does not fit in context {effective_window}"
     return None
 
 
