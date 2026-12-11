@@ -82,12 +82,3 @@ def task_set_ref(name: str, kind: str = "selection") -> str:
     if lock.kind != kind:
         raise ValueError(f"{name} has kind {lock.kind}. Expected {kind}")
     return f"{name}@{lock.version}"
-
-
-def task_set_declares_holdout(selection: str, held_out: str) -> bool:
-    """Check the holdout declaration for the requested version of a locked selection."""
-    name, _, version = selection.partition("@")
-    if not (TASK_SETS_DIRECTORY / f"{name}.lock.json").is_file():
-        return False
-    lock = read_lock(name)
-    return lock.version == version and held_out.partition("@")[0] in lock.held_out
