@@ -685,6 +685,8 @@ async def test_pi_harness_fails_the_attempt_when_the_host_rejects_pis_last_reque
                 async def send() -> httpx.Response:
                     return await client.post("/v1/chat/completions", json={"model": MODEL, "messages": messages})
 
+                # An earlier host failure must not hide the rejection, which is the last one.
+                self.answers.append(await client.post("/tokenize", json={"model": MODEL, "messages": messages}))
                 async with asyncio.TaskGroup() as requests:
                     requests.create_task(send())
                     await running.wait()
@@ -701,7 +703,9 @@ async def test_pi_harness_fails_the_attempt_when_the_host_rejects_pis_last_reque
             await release.wait()
         return turn({"role": "assistant", "content": "Done."})
 
-    async def tokenize(_payload: dict[str, Any]) -> Any:
+    async def tokenize(payload: dict[str, Any]) -> Any:
+        if len(payload["messages"]) > 1:
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://vllm.test/tokenize"))
         return {"count": 2, "tokens": [1, 2]}
 
     machine = ResendingPi(available_port(), 1)
@@ -724,7 +728,7 @@ async def test_pi_harness_fails_the_attempt_when_the_host_rejects_pis_last_reque
     if recovers:
         rollout = await attempt
         assert rollout.failure is None
-        assert [answer.status_code for answer in machine.answers[2:]] == [502, 200]
+        assert [answer.status_code for answer in machine.answers[2:]] == [502, 502, 200]
         return
     with pytest.raises(RolloutInterrupted) as interrupted:
         await attempt

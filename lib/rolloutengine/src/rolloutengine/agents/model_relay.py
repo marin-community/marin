@@ -160,7 +160,7 @@ class ModelRelay:
     A context rejection answers with an OpenAI ``context_length_exceeded`` error, so the agent can compact and
     retry. A request after the end of the attempt waits for the cleanup, then gets a 503 response. An
     authentication failure of ``tokenize`` answers as one. Any other failure of ``tokenize`` or ``complete``, such
-    as a chat request sent while another one runs, answers with a 502 response. ``upstream_failure`` keeps the first
+    as a chat request sent while another one runs, answers with a 502 response. ``upstream_failure`` keeps the latest
     such failure until a chat request that starts after it completes.
     """
 
@@ -193,7 +193,7 @@ class ModelRelay:
             return ENDED_RESPONSE
         except Exception as error:
             # The HTTP service logs the error and answers with a 502 response.
-            self._record_failure(error)
+            self.upstream_failure = error
             raise
         if self.upstream_failure is earlier_failure:
             # The agent recovered. A failure recorded while this request ran is of a later request, so keep it.
@@ -211,21 +211,17 @@ class ModelRelay:
         except openai.APIStatusError as error:
             response = upstream_error(error.status_code, error.response.content)
             if response is FAILED_RESPONSE:
-                self._record_failure(error)
+                self.upstream_failure = error
             return response
         except PromptTokenizationError as error:
             response = upstream_error(error.status_code or 500, b"{}")
             if response is FAILED_RESPONSE:
-                self._record_failure(error)
+                self.upstream_failure = error
             return response
         except openai.APIError as error:
-            self._record_failure(error)
+            self.upstream_failure = error
             return FAILED_RESPONSE
         return HttpResponse(200, json.dumps(tokens).encode())
-
-    def _record_failure(self, error: Exception) -> None:
-        if self.upstream_failure is None:
-            self.upstream_failure = error
 
 
 @asynccontextmanager
