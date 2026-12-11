@@ -11,52 +11,29 @@ authenticate successfully against the wrong account. Do not substitute it for
 the RL key. Resolve the credential through the launcher's supported secret
 indirection and verify that the coordinator and rollout workers receive it.
 
-Checkpoint evaluation uses the Daytona **eval** account for declarative image
-builds. The evaluation TaskSpecs select the `daytona-eval` backend and training
-tasks select `daytona`. Keep both credentials separately named through the
-coordinator and task launcher. A `DaytonaValidationError` about declarative
-builds identifies an account or build permission failure.
+For checkpoint presets that select Daytona, evaluation uses the Daytona **eval**
+account for declarative image builds. Training and evaluation use the preset's
+same backend order. The evaluation settings override the credential and image
+build mode for Daytona.
+A `DaytonaValidationError` about declarative builds identifies an account or
+build permission failure.
 
-The keys live in Google Secret Manager in project `hai-gcp-models`:
-`DAYTONA_RL_API_KEY` for training and `DAYTONA_EVAL_API_KEY` for validation.
-Load them into the correspondingly named environment variables before submission.
-Do not enable shell tracing or print the environment:
+Save the keys in the submitter's
+[job secrets directory](../../docs/tutorials/installation.md#credentials-for-iris-jobs).
+Name the training key file `DAYTONA_RL_API_KEY` and the validation key file `DAYTONA_EVAL_API_KEY`.
 
-```bash
-set +x
-export DAYTONA_RL_API_KEY="$(gcloud secrets versions access latest \
-  --project=hai-gcp-models --secret=DAYTONA_RL_API_KEY)"
-export DAYTONA_EVAL_API_KEY="$(gcloud secrets versions access latest \
-  --project=hai-gcp-models --secret=DAYTONA_EVAL_API_KEY)"
-: "${DAYTONA_RL_API_KEY:?RL secret resolution failed}"
-: "${DAYTONA_EVAL_API_KEY:?Eval secret resolution failed}"
-```
-
-The Marin RL coordinator allowlist forwards both names. Under
-`environment.task_sessions.daytona`, set `api_key_env: DAYTONA_RL_API_KEY`,
-`eval_api_key_env: DAYTONA_EVAL_API_KEY`, and `eval_image_build: declarative`.
-The task launcher reads those fields and rejects missing credentials. These
-paths are relative to `skyrl` in the generated launch config. Shellbox fixes the
-provider endpoint and target for both accounts.
-
-With [the explicit coordinator-secret declaration](https://github.com/marin-community/marin/pull/10333),
-also set `IrisSkyRLExecution.required_env_vars` to
-`("DAYTONA_RL_API_KEY", "DAYTONA_EVAL_API_KEY")` to reject missing credentials
-before coordinator submission. A field
-ending in `_env` takes the variable name, not the Secret Manager URI or key value.
-At each process boundary, check only `bool(os.environ.get(name))` for these two
-names; do not log their values. Account access still requires a successful
-provider preflight.
+Under `environment.task_sessions.daytona`, set `api_key_env: DAYTONA_RL_API_KEY`.
+Under `environment.task_sessions.evaluation_backend_options.daytona`, set
+`api_key_env: DAYTONA_EVAL_API_KEY` and `image_build: declarative`.
+The coordinator and worker get credential names from the configured Shellbox
+deployments. These paths are relative to `skyrl` in the generated launch config.
+To check whether the credential exists, use `bool(get_secret(name))` from `rigging.secrets`.
+Run the provider preflight to verify account access.
 The standalone evaluation launcher has a separate credential-resolution path;
 see [evaluation credentials](../../experiments/evaluation/README.md).
 
-For launchers that consume only `DAYTONA_API_KEY`, map the RL key immediately
-before invoking the launcher:
-
-```bash
-: "${DAYTONA_RL_API_KEY:?Load the dedicated RL key through the configured secret provider}"
-export DAYTONA_API_KEY="$DAYTONA_RL_API_KEY"
-```
+For an Iris job that expects the RL credential under `DAYTONA_API_KEY`,
+pass `--secret DAYTONA_API_KEY secret:DAYTONA_RL_API_KEY`.
 
 Report presence and successful access only; never print key values. Do not copy
 private secret files into launch records or source control. The legacy
@@ -73,16 +50,9 @@ are also skipped. Other states use the same idle threshold, which defaults to
 60 minutes. Cleanup is account-wide and includes sandboxes created outside
 Shellbox. The command does not change snapshots.
 
-Load the dedicated account keys:
+Use named credential files for the accounts you intend to inspect:
 
 ```bash
-set +x
-set -a
-source /path/to/secrets.env
-set +a
-# If the secrets file names the eval key DAYTONA_API_KEY, map it explicitly:
-# export DAYTONA_EVAL_API_KEY="$DAYTONA_API_KEY"
-
 uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-stale \
   --all --dry-run --threshold 60
 
@@ -134,13 +104,10 @@ image and resource values to Shellbox and does not name, round or build
 snapshots itself.
 
 Use `shellbox-daytona-snapshots` from a checkout instead of ad-hoc SDK scripts.
-It reads credentials from an explicit environment variable and never falls back
-to the SDK's ambient account selection:
+Pass the account's named credential using `--api-key-env`.
 
 ```bash
 # RL account used by training.
-: "${DAYTONA_RL_API_KEY:?Load the dedicated RL key through the configured secret provider}"
-
 uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-snapshots \
   --api-key-env DAYTONA_RL_API_KEY inventory
 ```
@@ -171,9 +138,8 @@ uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-usage \
 `--all` uses the dedicated keys: eval = `DAYTONA_EVAL_API_KEY`,
 rl = `DAYTONA_RL_API_KEY`, data = `DAYTONA_DATA_API_KEY`. Missing keys produce
 explicit skipped-account entries. A single standard key selects its quota
-preset. For another variable, select the limits explicitly, for example
-`--api-key-env DAYTONA_API_KEY --limits eval`. Check that this variable holds
-the intended account's key. The ambient `DAYTONA_API_KEY` never selects an
+preset. For a different credential name, specify the account's limits, for example
+`--api-key-env DAYTONA_API_KEY --limits eval`. Check that the file holds the key for that account. The ambient `DAYTONA_API_KEY` never selects an
 account by itself.
 
 Daytona enforces quota per region (and per sandbox class) with no organization
@@ -456,12 +422,29 @@ re-measurement; none changes a task's own instruction, files or grader.
    express the recipe and the image is available to the RL org, build it, pin the
    resulting digest, and count each distinct image as one identity.
 
-Re-measure with the production path, not a reimplementation:
-`experiments/post_training/task_curation/daytona_identity.py` materializes each
-task's environment, builds the `MachineSpec` through Harbor's mapping
-(`harbor.environments.daytona.machine_spec`), names it with
-`shellbox.backends.daytona.machine.snapshot_identity`, and runs
-`daytona_execution_failure` per task. Record the resulting count, the ten-snapshot
+Build the machine requests using the execution path and pass them to a
+Daytona-only Shellbox context for admission. Use the same image staging helper
+as the factory so inline Docker contexts produce the same snapshot names.
+
+```python
+from dataclasses import replace
+
+from shellbox.backends.daytona.snapshot import snapshot_request_for_spec
+from shellbox.image import stage_image
+from shellbox.machine import UnsupportedMachineSpec
+
+names = set()
+refused = 0
+for request in requests:
+    try:
+        context.check(request)
+        with stage_image(request.source) as source:
+            names.add(snapshot_request_for_spec(replace(request, source=source)).name)
+    except UnsupportedMachineSpec:
+        refused += 1
+```
+
+Record the number of names and refusals, the ten-snapshot
 threshold and the basis on the source; the verdict
 (`finestore.rl.curation.daytona_verdict`) is derived from them. Nothing in this
 procedure creates or deletes a snapshot; cleanup stays with the operator

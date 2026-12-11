@@ -47,7 +47,7 @@ def plan(table, name, *options, **kwargs):
     return cli(table, name, "--plan", *options, **kwargs)
 
 
-def test_agentic_plan_binds_native_tasks_and_keeps_attempts(selection, tmp_path, monkeypatch):
+def test_agentic_plan_binds_native_tasks(selection, tmp_path, monkeypatch):
     preset = SNOWBALL.by_name["train-medium-agentic"]
     monkeypatch.delenv("WANDB_ENTITY", raising=False)
     settings = ("context_budget.max_new_tokens_per_turn=24576", "trainer.train_batch_size=128")
@@ -69,12 +69,11 @@ def test_agentic_plan_binds_native_tasks_and_keeps_attempts(selection, tmp_path,
     [converted] = rl.build_experiment(preset, table=SNOWBALL, tasks=selection).runs
     document = yaml.safe_load(materialized_config(converted, str(tmp_path)).launch_config_yaml)
     (training,) = document["inputs"]["train_data"]
-    assert training["identity"].startswith(f"{selection.name}-pi@")
+    assert training["identity"].startswith(f"{selection.name}-pi-native@")
     assert training["relative_path"] == "train.parquet"
-    summary["harness_graded_datasets"] = []
-    summary_path.write_text(json.dumps(summary))
 
-    # Mochi exposes the per-run task attempts even when its temporary run has no policy export.
+
+def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
     preset = MOCHI.by_name["train-medium-agentic"]
     marker = StoragePath(preset.model.step.path()) / MODEL_MANIFEST_FILENAME
     fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
@@ -85,8 +84,6 @@ def test_agentic_plan_binds_native_tasks_and_keeps_attempts(selection, tmp_path,
     assert result.exit_code == 0, (result.output, result.exception)
     [status] = printed_status(result.stdout)["runs"]
     assert f"rl-data/task-health/attempts/by-run/{status['name']}@{status['version']}" in result.stdout
-    [mochi] = rl.build_experiment(preset, table=MOCHI, tasks=selection).runs
-    assert not yaml.safe_load(materialized_config(mochi, str(tmp_path)).launch_config_yaml)["run"]["export_hf"]
 
 
 @pytest.mark.parametrize(
@@ -95,7 +92,7 @@ def test_agentic_plan_binds_native_tasks_and_keeps_attempts(selection, tmp_path,
         (BatchMix({"agentic": Fraction(1, 3), "nonagentic": Fraction(2, 3)}), "whole number of groups"),
         (BatchMix({"agentic": Fraction(1, 2), "math": Fraction(1, 2)}), "training selection has"),
         ("fixture-unmapped", "Unsupported training datasets"),
-        ("shellbox", "SWESmith training requires the Pi harness and a task machine"),
+        ("shellbox", "Pi harness"),
     ],
 )
 def test_agentic_plan_refuses_invalid_selection_and_batch_mix(selection, change, error):

@@ -1,0 +1,19 @@
+# Stack configuration for declarative OpenBao config on cw-us-east-02a.
+config:
+  marin-openbao-config:openbaoAddress: https://openbao.oa.dev
+  marin-openbao-config:primaryCluster: cw-us-east-02a
+  marin-openbao-config:humanAllowedEmailDomain: openathena.ai
+  marin-openbao-config:operatorEmails:
+    - russell.power@openathena.ai
+    - rafal.wojdyla@openathena.ai
+    - louisa.huang@openathena.ai
+  marin-openbao-config:spokes:
+    - name: cw-rno2a
+      oidcIssuer: https://oidc.cks.coreweave.com/id/0d83cf44-d5ab-45f9-b5a8-7f28d62dd5c8
+      irisNamespace: iris
+      enableFinelog: true
+    - name: cw-us-east-08a
+      oidcIssuer: https://oidc.cks.coreweave.com/id/e3639ad8-580e-49d1-bdca-f4b310d958c7
+      irisNamespace: iris
+      enableFinelog: true
+encryptionsalt: v1:X1ek26jW+L8=:v1:Xb/EzOjzePwkbJVY:okSgSUxXag5IVV5hNh6F89ZeKj/XoA==

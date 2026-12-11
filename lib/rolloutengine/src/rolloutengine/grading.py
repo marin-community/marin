@@ -5,13 +5,16 @@
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from typing import Any
 
 from pydantic import ValidationError
-from shellbox.machine import Machine, MachineFactory, MachineSpec
+from shellbox.context import ShellboxContext
+from shellbox.machine import Machine
+from shellbox.requirements import machine_spec
+from shellbox.users import without_user
 from taskcompendium.chat import assistant_message, conversation_event
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.grading_result import GradeResult, Outcome
@@ -27,16 +30,16 @@ from taskcompendium.models import (
     grades_with_judge,
     judge_spec,
 )
-from taskcompendium.runtime.grading import grade_in_agent_machine, grade_in_sandbox
-from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
+from taskcompendium.runtime.grading import Verifier, grade_in_agent_machine, grade_in_sandbox
+from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection, env_extra_body
 
 from rolloutengine.cleanup import _Cleanup
-from rolloutengine.machines import _AttemptMachineFactory, _machine_spec, _verifier_view
+from rolloutengine.machines import _attempt_machine
 from rolloutengine.models import TaskRolloutSpec
 
 
 def judge_connection(spec: TaskRolloutSpec) -> JudgeConnection:
-    """The spec's judge connection, or else one from ``VERIFYIT_JUDGE_BASE_URL`` and ``VERIFYIT_JUDGE_API_KEY``.
+    """The spec's judge connection, or else one from the ``VERIFYIT_JUDGE_*`` environment variables.
 
     TaskCompendium's host judge path calls verifyit with ``runtime=None``, which needs an explicit connection, so
     the engine reads the environment here. The judge model comes from ``JudgeSpec.model``, the explicit
@@ -59,7 +62,9 @@ def judge_connection(spec: TaskRolloutSpec) -> JudgeConnection:
     if not base_url:
         raise ValueError(f"A judge grader needs TaskRolloutSpec.judge_connection or {BASE_URL_ENV}")
     # Local OpenAI-compatible servers ignore the key, but the client needs one.
-    return JudgeConnection(base_url, os.environ.get(API_KEY_ENV) or "unused", default_model=fallback)
+    return JudgeConnection(
+        base_url, os.environ.get(API_KEY_ENV) or "unused", default_model=fallback, extra_body=env_extra_body()
+    )
 
 
 def _grading_attempt(
@@ -104,11 +109,11 @@ async def _grade_rollout(
     spec: TaskRolloutSpec,
     attempt: GradingAttempt,
     machine: Machine | None,
-    factories: Mapping[str, MachineFactory],
+    machines: ShellboxContext,
     cleanup: _Cleanup,
     resources: AsyncExitStack,
     *,
-    verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None,
+    verify: Callable[[Verifier], Awaitable[GradeResult]] | None = None,
 ) -> GradeResult:
     """Grade locally, through the judge service, in the task machine, or in a verifier machine.
 
@@ -126,18 +131,28 @@ async def _grade_rollout(
     if isinstance(placement, AgentMachine):
         assert machine is not None
         return await grade_in_agent_machine(
-            task, attempt, _verifier_view(machine), timeout=spec.limits.verifier_timeout, judge_connection=judge
+            task, attempt, without_user(machine), timeout=spec.limits.verifier_timeout, judge_connection=judge
         )
     assert isinstance(placement, GraderMachine)
     selection = spec.verifier_machine
     assert selection is not None
-    with _machine_spec(placement.environment, selection) as machine_spec:
-        return await grade_in_sandbox(
-            task,
-            attempt,
-            _AttemptMachineFactory(selection, factories, cleanup, resources, verifier),
-            machine_spec,
-            task_machine=machine,
-            timeout=spec.limits.verifier_timeout,
-            judge_connection=judge,
-        )
+
+    request = machine_spec(placement.environment, selection)
+
+    async def verify_in_attempt(verifier: Verifier) -> GradeResult:
+        async with asyncio.timeout_at(verifier.startup_deadline):
+            sandbox = await resources.enter_async_context(
+                _attempt_machine(machines, verifier.request, selection, cleanup)
+            )
+        return await verifier.grade(sandbox)
+
+    return await grade_in_sandbox(
+        task,
+        attempt,
+        machines,
+        request,
+        task_machine=machine,
+        timeout=spec.limits.verifier_timeout,
+        judge_connection=judge,
+        verify=verify_in_attempt if verify is None else verify,
+    )

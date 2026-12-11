@@ -26,9 +26,9 @@ See [Serving Numerical Parity](../references/serving-parity.md) for SkyRL,
 Megatron, and vLLM numerical-parity knobs (router replay, batch invariance, and
 FP32 LM heads).
 
-The Marin CLI uses SkyRL's `cpu` extra. Set `environment.task_sessions.local: {}`
-to enable the local task backend, which probes Linux bubblewrap before task
-admission. Omitting this key or setting it to `null` disables the backend.
+The Marin CLI uses SkyRL's `cpu` extra. Include `local` in
+`environment.task_sessions.factory_order` to enable the local task backend.
+The backend probes Linux bubblewrap during sandbox startup.
 The launcher forwards `iris.container_profile` to the coordinator and trainer;
 local execution requires a successful sandbox capability check.
 
@@ -281,11 +281,7 @@ Check the lock locally with:
 uv lock --project vendor/skyrl --check
 ```
 
-`Marin - SkyRL Nightly` runs on-policy distillation, Grug/Megatron training and
-serving checks, and asynchronous GPU CatCount at 09:00 UTC from the checked-out
-Marin revision. Its Grug CUTLASS kernel check runs weekly or by manual selection;
-see [the workflow](https://github.com/marin-community/marin/blob/main/.github/workflows/marin-skyrl-nightly.yaml)
-for the selected tests. `Marin - SkyRL CPU Nightly` runs CatCount
+`Marin - SkyRL CPU Nightly` runs CatCount
 learning and checkpoint/resume gates at 06:00 UTC using the nested lock.
 
 ## Grug training communication
@@ -486,18 +482,26 @@ generator:
       moe_backend: triton
 ```
 
-The four-GPU gate is
-`skyrl-train/tests/gpu/test_grug_megatron.py::test_grug_megatron_four_gpu_colocated_expert_block_matches_fresh_load_after_two_updates`.
-It runs an initial publication and two train/sleep/wake/publication/generation cycles.
+The four-GPU gate runs an initial publication and two train/sleep/wake/publication/generation cycles.
 After each update it exports the policy checkpoint, then compares the serving ranks'
 dense and expert tensors byte-for-byte with a fresh vLLM load of that export. Fixed-input
 prompt log-probabilities use a maximum absolute tolerance of `2e-3` for BF16 kernel-order
-variation; stale or swapped experts must still fail the exact tensor comparison. Run this
-gate on four H100s before relying on a new runtime revision for colocated training:
+variation. Stale or swapped experts must still fail the exact tensor comparison.
+
+Submit the test from the root of your local Marin checkout using your Iris login.
+The example requests four H100s on one node in `cw-rno2a`. Use your H100 cluster
+as the target if it differs.
 
 ```bash
-gh workflow run marin-skyrl-nightly.yaml --ref <branch> \
-  -f grug_tests='skyrl-train/tests/gpu/test_grug_megatron.py::test_grug_megatron_four_gpu_colocated_expert_block_matches_fresh_load_after_two_updates'
+test_file=skyrl-train/tests/gpu/test_grug_megatron.py
+test_name=test_grug_megatron_four_gpu_colocated_expert_block_matches_fresh_load_after_two_updates
+uv run iris --cluster=marin job run --target-cluster cw-rno2a \
+  --tracking-category ci-testing --description "Check SkyRL colocated expert-block weight sync" \
+  --enable-extra-resources --gpu H100x4 --cpu 32 --memory 256GB --disk 200GB --timeout 7200 \
+  --no-sync --include 'vendor/skyrl/skyrl-train/tests/**/*' \
+  -e GRUG_MEGATRON_TESTS "${test_file}::${test_name}" \
+  -- env -u PYTHONPATH -u UV_PROJECT_ENVIRONMENT -u UV_WORKING_DIRECTORY -u VIRTUAL_ENV \
+  bash vendor/skyrl/skyrl-train/ci/marin_nightly/run_grug_megatron.sh
 ```
 
 ## Train, resume, and evaluate through Marin
@@ -552,7 +556,7 @@ recipe = SkyRLRecipe(
 Serialize `recipe.to_skyrl()` to YAML for `SkyRLSpec.config_yaml`. Supply the seed and checkpoint
 retention through the launch envelope. Closed sections reject unknown and launcher-owned fields;
 open mappings also check owned paths. `merge` and `with_settings` apply explicit overrides.
-An explicit empty mapping is retained, including `environment.task_sessions.local: {}`.
+Set the enabled task backends with `environment.task_sessions.factory_order`.
 
 After changing SkyRL YAML or group options, regenerate the author classes from the nested environment:
 

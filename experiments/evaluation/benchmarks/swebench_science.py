@@ -17,31 +17,28 @@ from tempfile import TemporaryDirectory
 
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.machine import NetworkPolicy
+from shellbox.image import InlineFile, TaskResource
+from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, EpisodeLimits, PiAgent
 from taskcompendium.importers.harbor.package import (
     AGENT_CAPABILITIES,
     INSTRUCTION,
     LOG_DIRECTORIES,
     TEST_SCRIPT,
-    harbor_shell,
 )
 from taskcompendium.importers.harbor.sources import LoweredSource, extend_source
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
     GraderMachine,
-    InlineFile,
     PlainText,
     ResourceGroups,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
-    TaskResource,
     TaskSpec,
     TextMessage,
     VerifierArtifact,
@@ -49,6 +46,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import IntendedUse, RawRow
+from taskcompendium.runtime.environment import task_shell
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.harbor import (
@@ -148,7 +146,7 @@ def lower_package(directory: Path, row: RawRow) -> TaskSpec:
                     working_directory=verifier_env["workdir"],
                     environment_variables={**verifier_env.get("env", {}), **verifier.get("env", {})},
                 ),
-                collect=(VerifierCommand(argv=harbor_shell(command), timeout=300),),
+                collect=(VerifierCommand(argv=task_shell(command), timeout=300),),
                 artifacts=(VerifierArtifact(source=PATCH, target=PATCH, kind=ArtifactKind.FILE),),
             ),
         ),

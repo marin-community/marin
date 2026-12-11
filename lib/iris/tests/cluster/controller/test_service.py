@@ -805,36 +805,41 @@ def test_submit_argv_empty_when_omitted(service):
     assert list(response.request.submit_argv) == []
 
 
-def test_get_job_status_redacts_sensitive_env_vars(service):
-    """Verify get_job_status redacts env var values whose keys match sensitive patterns."""
-    job_name = JobName.root("test-user", "redact-test")
-    launch_req = controller_pb2.Controller.LaunchJobRequest(
-        name=job_name.to_wire(),
-        entrypoint=make_test_entrypoint(),
-        resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
-        environment=job_pb2.EnvironmentConfig(
-            env_vars={
-                "WANDB_API_KEY": "wk-secret123",
-                "HF_TOKEN": "hf_tok456",
-                "MY_SECRET": "s3cret",
-                "DB_PASSWORD": "hunter2",
-                "SAFE_VAR": "visible",
-                "NUM_WORKERS": "4",
-            }
-        ),
-    )
-    service.launch_job(launch_req, None)
+@pytest.mark.parametrize(
+    ("field", "name", "value", "remedy"),
+    [
+        ("env_vars", "URL", "https://user:ghp_" + "a" * 36 + "@github.com", "fine-grained"),
+        ("secrets", "DEPLOY", "ghp_" + "b" * 36, "fine-grained"),
+        ("secrets", "GH_TOKEN", "a1" * 20, "fine-grained"),
+        ("env_vars", "SERVICE", "github_pat_" + "a" * 82, "--secret"),
+        ("env_vars", "SERVICE", "hf_" + "b" * 34, "--secret"),
+        ("env_vars", "EXTERNAL_API_KEY", "opaque-value", "--secret"),
+    ],
+)
+def test_launch_rejects_credentials_before_storing_job(service, field, name, value, remedy):
+    request = make_job_request("credential-test")
+    getattr(request.environment, field)[name] = value
+    with pytest.raises(ConnectError) as rejected:
+        service.launch_job(request, None)
+    assert rejected.value.code == Code.INVALID_ARGUMENT
+    assert remedy in rejected.value.message
+    assert value not in rejected.value.message
 
-    status_req = controller_pb2.Controller.GetJobStatusRequest(job_id=job_name.to_wire())
-    response = service.get_job_status(status_req, None)
+    with pytest.raises(ConnectError) as missing:
+        service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=request.name), None)
+    assert missing.value.code == Code.NOT_FOUND
 
-    env = dict(response.request.environment.env_vars)
-    assert env["WANDB_API_KEY"] == REDACTED_VALUE
-    assert env["HF_TOKEN"] == REDACTED_VALUE
-    assert env["MY_SECRET"] == REDACTED_VALUE
-    assert env["DB_PASSWORD"] == REDACTED_VALUE
-    assert env["SAFE_VAR"] == "visible"
-    assert env["NUM_WORKERS"] == "4"
+
+def test_get_job_status_redacts_admitted_secrets(service):
+    request = make_job_request("redact-test")
+    request.environment.env_vars.update({"HF_TOKEN_PATH": "/run/rigging/secrets/HF_TOKEN", "MAX_TOKENS": "100"})
+    request.environment.secrets["GH_TOKEN"] = "github_pat_" + "a" * 82
+    job = service.launch_job(request, None)
+    status = service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=job.job_id), None)
+
+    assert status.request.environment.secrets["GH_TOKEN"] == REDACTED_VALUE
+    assert status.request.environment.env_vars["HF_TOKEN_PATH"] == REDACTED_VALUE
+    assert status.request.environment.env_vars["MAX_TOKENS"] == "100"
 
 
 def test_get_job_status_omits_per_task_detail(service):
@@ -1695,43 +1700,14 @@ def test_launch_job_nested_with_stale_client_date_is_exempt(service):
     assert response.job_id == child_id.to_wire()
 
 
-@pytest.mark.parametrize("env", [{}, {"CW_KEY_ID": "user-key"}, {"CW_KEY_ID": "user-key", "CW_KEY_SECRET": ""}])
-def test_coreweave_launch_with_missing_keys_is_rejected(coreweave_service, monkeypatch, env):
-    monkeypatch.setenv("CW_KEY_ID", "operator-key")
-    monkeypatch.setenv("CW_KEY_SECRET", "operator-secret")
-    request = make_job_request("missing-cw-keys")
-    request.environment.secrets.update(env)
-
-    with pytest.raises(ConnectError) as exc:
-        coreweave_service.launch_job(request, None)
-
-    assert exc.value.code == Code.INVALID_ARGUMENT
-    assert "https://console.coreweave.com/object-storage/access-keys" in str(exc.value)
-    with pytest.raises(ConnectError) as missing:
-        coreweave_service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=request.name), None)
-    assert missing.value.code == Code.NOT_FOUND
-
-
-def test_coreweave_invalid_replacement_preserves_existing_job(coreweave_service):
-    request = make_job_request("existing-cw-job")
-    request.environment.secrets.update({"CW_KEY_ID": "user-key", "CW_KEY_SECRET": "user-secret"})
+def test_coreweave_launch_without_static_keys_succeeds(coreweave_service):
+    request = make_job_request("no-static-cw-keys")
     response = coreweave_service.launch_job(request, None)
-    request.environment.secrets.clear()
-    request.existing_job_policy = job_pb2.EXISTING_JOB_POLICY_RECREATE
-
-    with pytest.raises(ConnectError) as exc:
-        coreweave_service.launch_job(request, None)
-
-    assert exc.value.code == Code.INVALID_ARGUMENT
-    status = coreweave_service.get_job_status(
-        controller_pb2.Controller.GetJobStatusRequest(job_id=response.job_id), None
-    )
-    assert status.job.state == job_pb2.JOB_STATE_PENDING
+    assert response.job_id == request.name
 
 
 def test_recreate_running_kubernetes_job_preserves_existing_pod(coreweave_service, mock_controller, state):
     request = make_job_request("running-k8s-recreate")
-    request.environment.secrets.update({"CW_KEY_ID": "user-key", "CW_KEY_SECRET": "user-secret"})
     response = coreweave_service.launch_job(request, None)
 
     with state._db.transaction() as cur:

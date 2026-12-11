@@ -15,8 +15,8 @@ The cluster project retains the `marin-iac` Pulumi name so this directory's move
 `infra/iac` did not change resource URNs or require a state migration.
 
 Stacks: one per cluster, each a `Pulumi.<cluster>.yaml` pointer to the cluster name. CoreWeave —
-`cw-us-west-04a`, `cw-us-east-02a`, `cw-rno2a`, `cw-us-east-08a` (GB200), all adopted into
-`gs://marin-iac-state/`. GCP — `marin`, which declares the reserved federation-egress static
+`cw-us-west-04a`, `cw-us-east-02a`, `cw-rno2a`, `cw-us-east-08a` (GB200), using the CoreWeave S3 state
+backend (`s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2`). GCP — `marin`, which declares the reserved federation-egress static
 IPs (`GcpStaticAddresses`), shared GCE load-balancer ingress (`GcpGclbIap`), and every
 repository-managed GCP IAM grant on `hai-gcp-models` (`GcpIam`, driven by
 `src/iac/gcp/iam_data.yaml` and the adjacent deploy-target modules; see "User grants" below).
@@ -165,10 +165,9 @@ Cluster infrastructure comes from the per-cluster Iris config
   below) prints google-auth's ADC quota-project warning on `preview`/`up`. Skip this for CI:
   its service-account credentials never trigger the warning, and forcing a quota project onto
   an impersonated credential needs its own IAM grant that isn't provisioned.
-- **Cloudflare credential**: stacks with `provisioning.coreweave.federation_dns` read the
-  DNS-only Cloudflare token straight from Secret Manager (`cloudflare-oa-dns-token` in
-  `hai-gcp-models`, the same one `infra/grafana` uses) under your GCP credentials above — no
-  separate export needed, just `roles/secretmanager.secretAccessor` on that secret.
+- **Cloudflare credential**: stacks with `provisioning.coreweave.federation_dns` read
+  `CLOUDFLARE_API_TOKEN` from the ambient operator/CI environment (`pulumi-cloudflare` reads it
+  directly so the token never enters Pulumi config or state).
 - **Cluster access** (for the k8s dry-run): export `KUBECONFIG` with the CoreWeave kubeconfig
   path (typically `~/.kube/coreweave-iris`). The provider keeps this execution credential out
   of Pulumi configuration and state.
@@ -315,16 +314,16 @@ authorization layer outside these Role rules.
 
 ### Backend
 
-The shared backend is a GCS bucket + a GCP KMS secrets provider, both in `hai-gcp-models`,
-already provisioned:
+Active stacks use the dedicated CoreWeave S3 bucket and OpenBao-backed passphrase secrets provider:
 
-- **State bucket**: `gs://marin-iac-state/` (us-central1, uniform bucket-level access, versioned).
-- **Secrets provider**: the KMS key
-  `gcpkms://projects/hai-gcp-models/locations/us-central1/keyRings/marin-iac-keyring/cryptoKeys/marin-iac-key`.
-  Access is asymmetric, not a shared passphrase: preview-only CI holds
-  `roles/cloudkms.cryptoKeyDecrypter`; operators who run `pulumi up` need
-  `roles/cloudkms.cryptoKeyEncrypterDecrypter` on the key. Request this through the central
-  `iam_data.yaml` grant workflow; do not mutate the key policy with `gcloud`.
+- **State bucket**: `s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2`
+  (virtual-hosted style; do not add `s3ForcePathStyle=true`). Export
+  `AWS_ENDPOINT_URL_S3=https://cwobject.com`, `AWS_REGION=us-east-02a`, `AWS_ACCESS_KEY_ID`, and
+  `AWS_SECRET_ACCESS_KEY`.
+- **Secrets provider**: passphrase stored in OpenBao at `secret/marin/pulumi`:
+  ```bash
+  export PULUMI_CONFIG_PASSPHRASE="$(bao kv get -field=passphrase secret/marin/pulumi)"
+  ```
 
 The `marin` GCP stack operator needs both project custom roles:
 

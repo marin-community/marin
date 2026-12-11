@@ -171,6 +171,14 @@ def test_math_positive_symbols_accept_equivalent_ratio_powers(power):
     assert grade_math.grade_math_candidate(MathSpec(expected=reference), regrouped).reward == 0.0
 
 
+def test_math_positive_symbols_accept_a_named_result():
+    reference = r"\frac{a_{1} \left(\frac{a_{3}}{a_{2}}\right)^{\frac{20}{17}}}{a_{3}}"
+    spec = MathSpec(expected=reference, positive_symbols=("a_1", "a_2", "a_3"))
+
+    assert grade_math.grade_math_candidate(spec, r"\epsilon = \frac{a_1 a_3^{3/17}}{a_2^{20/17}}").reward == 1.0
+    assert grade_math.grade_math_candidate(spec, r"\epsilon = \frac{a_1 a_3^{4/17}}{a_2^{20/17}}").reward == 0.0
+
+
 def test_math_positive_symbols_apply_only_to_explicitly_named_symbols():
     assert grade_math.grade_math_candidate(MathSpec(expected=r"\sqrt{x^2}"), "x").reward == 0.0
     assert grade_math.grade_math_candidate(MathSpec(expected=r"\sqrt{x^2}", positive_symbols=("x",)), "x").reward == 1.0
@@ -830,6 +838,22 @@ def test_interval_comparison_keeps_a_relation_chain_whole():
     spec = MathSpec(expected="(1,3)", math_type=MathType.INTERVAL, profile=MathProfile.ANCHORED)
 
     assert grade_math.grade_math_candidate(spec, "1<x<3").reward == 1
+
+
+# math-verify reads a reference inequality as a set when the reply is one, chained or not.
+@pytest.mark.parametrize(
+    ("expected", "text", "reward"),
+    [
+        (r"x > 2", r"\boxed{(2, \infty)}", 1.0),
+        (r"-2 \leq a \leq 6", r"\boxed{[-2, 6]}", 1.0),
+        (r"0 < b \leqslant 1", r"\boxed{(0, 1]}", 1.0),
+        (r"-2 \leq a \leq 6", r"\boxed{(-2, 6)}", 0.0),
+        (r"-2 \leq a \leq 6", r"\boxed{[-2, 5]}", 0.0),
+        (r"-2 \leq a \leq 6", r"\boxed{a \geq -2}", 0.0),
+    ],
+)
+def test_an_inequality_reference_accepts_the_same_interval(expected, text, reward):
+    assert grade_math.grade_math_text_candidate(MathSpec(expected=expected), text).reward == reward
 
 
 @pytest.mark.parametrize("profile", [MathProfile.ANCHORED, MathProfile.BOXED])

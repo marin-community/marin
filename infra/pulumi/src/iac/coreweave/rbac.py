@@ -12,11 +12,21 @@ from dataclasses import dataclass
 
 import pulumi
 import pulumi_kubernetes as k8s
+from iris.cluster.node_agent.kubernetes import CW_EXPORTERS_NAMESPACE
 from iris.cluster.platforms.k8s.rbac_manifests import (
+    NODE_AGENT_ROLE_NAME,
+    NODE_AGENT_SERVICE_ACCOUNT,
     cluster_role_binding_manifest,
     cluster_role_manifest,
     cluster_role_name,
+    controller_role_binding_manifest,
+    controller_role_manifest,
     namespace_manifest,
+    node_agent_cluster_role_manifest,
+    node_agent_exporters_role_manifest,
+    node_agent_qualified_role_name,
+    node_agent_role_manifest,
+    role_binding_manifest,
     service_account_manifest,
     task_secret_binding_manifest,
     task_secret_role_manifest,
@@ -130,6 +140,127 @@ class IrisRbac(pulumi.ComponentResource):
         )
         imports.register(
             task_secret_binding, parent=self, provider_id=f"{args.namespace}/{secret_binding['metadata']['name']}"
+        )
+
+        # Namespace-scoped controller Role/RoleBinding (pods, pods/exec, configmaps,
+        # CiliumNetworkPolicies, PDBs, Kueue workloads) so the controller cannot exec
+        # into or mutate pods outside its own Iris namespace.
+        controller_role_doc = controller_role_manifest(args.namespace)
+        controller_role = k8s.rbac.v1.Role(
+            "controller-role",
+            metadata=controller_role_doc["metadata"],
+            rules=controller_role_doc["rules"],
+            opts=child_opts(depends_on=[namespace]),
+        )
+        imports.register(
+            controller_role, parent=self, provider_id=f"{args.namespace}/{controller_role_doc['metadata']['name']}"
+        )
+        controller_binding_doc = controller_role_binding_manifest(args.namespace, args.spec.service_account)
+        controller_binding = k8s.rbac.v1.RoleBinding(
+            "controller-role-binding",
+            metadata=controller_binding_doc["metadata"],
+            role_ref=controller_binding_doc["roleRef"],
+            subjects=controller_binding_doc["subjects"],
+            opts=child_opts(depends_on=[controller_role, service_account]),
+        )
+        self.controller_binding = controller_binding
+        imports.register(
+            controller_binding, parent=self, provider_id=f"{args.namespace}/{controller_binding_doc['metadata']['name']}"
+        )
+
+        # Dedicated least-privilege ServiceAccount and RBAC for the per-node
+        # iris-node-agent DaemonSet so GPU worker nodes never hold iris-controller's
+        # K8s RBAC or OpenBao iris-spoke-* identity.
+        agent_sa_doc = service_account_manifest(args.namespace, NODE_AGENT_SERVICE_ACCOUNT)
+        node_agent_sa = k8s.core.v1.ServiceAccount(
+            "node-agent-service-account",
+            metadata=agent_sa_doc["metadata"],
+            opts=child_opts(depends_on=[namespace]),
+        )
+        imports.register(
+            node_agent_sa,
+            parent=self,
+            provider_id=f"{args.namespace}/{NODE_AGENT_SERVICE_ACCOUNT}",
+        )
+        agent_cluster_role_name = node_agent_qualified_role_name(args.namespace)
+        agent_cluster_role_doc = node_agent_cluster_role_manifest(agent_cluster_role_name)
+        node_agent_cluster_role = k8s.rbac.v1.ClusterRole(
+            "node-agent-cluster-role",
+            metadata=agent_cluster_role_doc["metadata"],
+            rules=agent_cluster_role_doc["rules"],
+            opts=child_opts(),
+        )
+        imports.register(node_agent_cluster_role, parent=self, provider_id=agent_cluster_role_name)
+        agent_cluster_role_binding_doc = cluster_role_binding_manifest(
+            agent_cluster_role_name, args.namespace, NODE_AGENT_SERVICE_ACCOUNT
+        )
+        node_agent_cluster_role_binding = k8s.rbac.v1.ClusterRoleBinding(
+            "node-agent-cluster-role-binding",
+            metadata=agent_cluster_role_binding_doc["metadata"],
+            role_ref=agent_cluster_role_binding_doc["roleRef"],
+            subjects=agent_cluster_role_binding_doc["subjects"],
+            opts=child_opts(depends_on=[node_agent_cluster_role, node_agent_sa]),
+        )
+        self.node_agent_cluster_role_binding = node_agent_cluster_role_binding
+        imports.register(node_agent_cluster_role_binding, parent=self, provider_id=agent_cluster_role_name)
+
+        agent_role_doc = node_agent_role_manifest(args.namespace)
+        node_agent_role = k8s.rbac.v1.Role(
+            "node-agent-role",
+            metadata=agent_role_doc["metadata"],
+            rules=agent_role_doc["rules"],
+            opts=child_opts(depends_on=[namespace]),
+        )
+        imports.register(
+            node_agent_role, parent=self, provider_id=f"{args.namespace}/{agent_role_doc['metadata']['name']}"
+        )
+        agent_role_binding_doc = role_binding_manifest(NODE_AGENT_ROLE_NAME, args.namespace, NODE_AGENT_SERVICE_ACCOUNT)
+        node_agent_role_binding = k8s.rbac.v1.RoleBinding(
+            "node-agent-role-binding",
+            metadata=agent_role_binding_doc["metadata"],
+            role_ref=agent_role_binding_doc["roleRef"],
+            subjects=agent_role_binding_doc["subjects"],
+            opts=child_opts(depends_on=[node_agent_role, node_agent_sa]),
+        )
+        self.node_agent_role_binding = node_agent_role_binding
+        imports.register(
+            node_agent_role_binding,
+            parent=self,
+            provider_id=f"{args.namespace}/{agent_role_binding_doc['metadata']['name']}",
+        )
+
+        exporters_role_doc = node_agent_exporters_role_manifest(
+            args.namespace, exporters_namespace=CW_EXPORTERS_NAMESPACE
+        )
+        node_agent_exporters_role = k8s.rbac.v1.Role(
+            "node-agent-exporters-role",
+            metadata=exporters_role_doc["metadata"],
+            rules=exporters_role_doc["rules"],
+            opts=child_opts(),
+        )
+        imports.register(
+            node_agent_exporters_role,
+            parent=self,
+            provider_id=f"{CW_EXPORTERS_NAMESPACE}/{exporters_role_doc['metadata']['name']}",
+        )
+        exporters_role_binding_doc = role_binding_manifest(
+            agent_cluster_role_name,
+            CW_EXPORTERS_NAMESPACE,
+            NODE_AGENT_SERVICE_ACCOUNT,
+            subject_namespace=args.namespace,
+        )
+        node_agent_exporters_binding = k8s.rbac.v1.RoleBinding(
+            "node-agent-exporters-role-binding",
+            metadata=exporters_role_binding_doc["metadata"],
+            role_ref=exporters_role_binding_doc["roleRef"],
+            subjects=exporters_role_binding_doc["subjects"],
+            opts=child_opts(depends_on=[node_agent_exporters_role, node_agent_sa]),
+        )
+        self.node_agent_exporters_binding = node_agent_exporters_binding
+        imports.register(
+            node_agent_exporters_binding,
+            parent=self,
+            provider_id=f"{CW_EXPORTERS_NAMESPACE}/{exporters_role_binding_doc['metadata']['name']}",
         )
         self.register_outputs({})
 

@@ -20,7 +20,7 @@ from iris.cli.connect import open_iris_client
 from iris.client.client import IrisClient
 from iris.cluster.backends.k8s.tasks import POD_DELETED_TERMINAL_REASON
 from iris.cluster.client.job_info import resolve_job_user
-from iris.cluster.types import JobName
+from iris.cluster.types import JobCategory, JobName
 from iris.resources.state import JobState, TaskState, is_job_finished
 from marin.execution.remote import sanitize_job_name
 from marin.rl.skyrl import IRIS_HUB_CLUSTER_CONFIG
@@ -188,7 +188,10 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                 options = ["--preset", preset.name, "--control", batch, "--replicates", str(count)]
                 options += ["--control-handoff", str(path)]
                 result = subprocess.run(
-                    [*module, *options, "--version", rl_compose.RUN_ARTIFACT_VERSION, "--run"],
+                    [
+                        *module, *options, "--version", rl_compose.RUN_ARTIFACT_VERSION, "--run",
+                        "--tracking-category", JobCategory.CI_TESTING.value,
+                    ],
                     check=False,
                 )
                 failed |= result.returncode != 0

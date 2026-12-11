@@ -17,7 +17,7 @@ import pytest
 from rigging import telemetry
 from rigging.telemetry.probes import nccl, nccl_client, nccl_ras, nvidia
 from rigging.telemetry.probes.runner import MAX_OUTPUT_BYTES, BoundedCommandRunner, CommandStatus
-from rigging.testing import RecordingTelemetryTransport, nccl_ras_payload
+from rigging.testing import RecordingTelemetryTransport, nccl_ras_payload, use_telemetry_transport
 
 
 @pytest.fixture(autouse=True)
@@ -29,7 +29,7 @@ def reset_telemetry() -> Iterator[None]:
 
 def _configure(monkeypatch: pytest.MonkeyPatch) -> RecordingTelemetryTransport:
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     telemetry.configure(
         endpoint="http://finelog.test/v1/telemetry",
         service="probe-test",

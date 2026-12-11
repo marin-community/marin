@@ -19,7 +19,6 @@ from evalrecords.records import (
     JudgeIdentity,
     TaskEvidence,
     TaskEvidenceSetting,
-    TaskImageBuild,
     scoring_settings,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase, attempt_from_row
@@ -40,6 +39,7 @@ from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field
+from rigging.secrets import get_secret
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
@@ -50,7 +50,6 @@ from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarnes
 from rolloutengine.likelihood import InvalidLikelihoodRequest, LikelihoodScorer, LikelihoodTransportError
 from rolloutengine.models import (
     GradedRolloutInterrupted,
-    MachineRuntimeSpec,
     Model,
     ModelRequest,
     ModelResponseError,
@@ -63,7 +62,17 @@ from rolloutengine.models import (
     TraceMode,
 )
 from rolloutengine.validation import task_machine_reason
-from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
+from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import (
+    Backend,
+    CommandOutputLost,
+    MachineDiskFull,
+    MachineOperationFailed,
+    MachineTerminated,
+    NetworkPolicy,
+)
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, evaluation_protocol, text_prompt
 from taskcompendium.evaluation.metrics import likelihood_metrics
 from taskcompendium.evaluation.response import completion_text
@@ -110,7 +119,7 @@ REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.12.01"
+EVALUATION_EXECUTION_REVISION = "2026.12.02"
 
 
 # Time for a judge-graded attempt's grading beyond the judge's own transport budget.
@@ -271,12 +280,9 @@ class EvaluationRunConfig(RunModel):
     source_limit: int | None = Field(default=None, gt=0)
     source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None
+    deployment: ShellboxConfig = ShellboxConfig(order=(Backend.LOCAL,))
     task_machine: MachineRuntimeSpec | None = None
-    """The backend and default resources of task machines; agent episodes require one."""
-    image_build: TaskImageBuild = Field(
-        default=TaskImageBuild.SNAPSHOT, exclude_if=lambda value: value is TaskImageBuild.SNAPSHOT
-    )
-    """How Daytona task machines get their images."""
+    """Default resources for task machines."""
     verifier_machine: MachineRuntimeSpec | None = None
     judge: JudgeIdentity | None = None
     agent_extra_body: dict[str, Any] = Field(default_factory=dict)
@@ -588,11 +594,13 @@ async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[
     return await model(dataclasses.replace(request, options=merged))
 
 
-def episode_machine(runtime: MachineRuntimeSpec, inputs: EpisodeInputs) -> MachineRuntimeSpec:
-    """The run's task machine with the task's network policy and the resources it sets."""
+def episode_runtime(
+    runtime: MachineRuntimeSpec, inputs: EpisodeInputs, requirements: EnvironmentRequirements
+) -> MachineRuntimeSpec:
+    """Apply episode network and resource defaults to the task runtime."""
     return runtime.model_copy(
         update={
-            "network": inputs.network,
+            "network": requirements.network or inputs.network or runtime.network,
             "cpus": runtime.cpus if inputs.cpus is None else inputs.cpus,
             "memory_mb": runtime.memory_mb if inputs.memory_mb is None else inputs.memory_mb,
             "storage_mb": runtime.storage_mb if inputs.storage_mb is None else inputs.storage_mb,
@@ -601,16 +609,16 @@ def episode_machine(runtime: MachineRuntimeSpec, inputs: EpisodeInputs) -> Machi
     )
 
 
-def grader_machine(
+def grader_runtime(
     runtime: MachineRuntimeSpec | None, environment: EnvironmentRequirements, task_machine: MachineRuntimeSpec | None
 ) -> MachineRuntimeSpec | None:
-    """The run's verifier machine with the network ``environment`` requires and the task machine's resources.
-
-    A grader in its own machine runs the work it would otherwise run in the task machine, so it gets that size.
-    """
+    """Set verifier runtime defaults, which the verifier's declared resource requirements can override."""
     if runtime is None:
         return None
-    update: dict[str, object] = {"network": NetworkPolicy.ALLOW} if "network" in environment.capabilities else {}
+    network = environment.network
+    if network is None and "network" in environment.capabilities:
+        network = NetworkPolicy.ALLOW
+    update: dict[str, object] = {} if network is None else {"network": network}
     if task_machine is not None:
         update |= task_machine.model_dump(include={"cpus", "memory_mb", "storage_mb"}, exclude_none=True)
     return runtime.model_copy(update=update)
@@ -850,8 +858,9 @@ async def _score_rollout(
     attempt: Attempt,
     max_tokens: int,
     *,
-    machine_factories: Mapping[str, MachineFactory],
+    machines: ShellboxContext,
     harnesses: Mapping[str, HarnessFactory],
+    task_secrets: Mapping[str, str],
     judge_connection: JudgeConnection | None,
     retry_turn: ModelTurn | None,
     stored: tuple[dict[str, str], ModelTurn] | None,
@@ -863,10 +872,8 @@ async def _score_rollout(
     if isinstance(operation, AgentEpisode):
         assert case.item.episode is not None and config.task_machine is not None
         harness = operation.harness.kind
-        engine = RolloutEngine(
-            machine_factories, {harness: _episode_harness(operation, harnesses, config.model.context_window, max_tokens)}
-        )
-        task_machine = episode_machine(config.task_machine, case.item.episode)
+        runner = _episode_harness(operation, harnesses, config.model.context_window, max_tokens)
+        task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
         limits = episode_limits(config.limits, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
@@ -878,8 +885,8 @@ async def _score_rollout(
         )
     else:
         assert isinstance(operation, ChatGeneration | TextGeneration)
-        engine = RolloutEngine(machine_factories, {EXACT_CHAT_HARNESS: ExactChatHarness(options)})
         harness = EXACT_CHAT_HARNESS
+        runner = ExactChatHarness(options)
         # A mixed run's task machine serves only the generation tasks that need one.
         task_machine = config.task_machine if task_machine_reason(task) is not None else None
         limits = config.limits
@@ -891,13 +898,14 @@ async def _score_rollout(
             if retry_turn is not None
             else partial(generation_turn, model=transport, operation=operation)
         )
+    engine = RolloutEngine(machines, {harness: runner}, host_environment=task_secrets)
     # A host judge grades without a machine; an agent-machine grader uses the task machine and its network.
     grader_build = (
         None
         if isinstance(task.grader, VerifyitGrader) and grades_with_judge(task.grader)
         else grader_environment(task.grader)
     )
-    verifier = None if grader_build is None else grader_machine(config.verifier_machine, grader_build, task_machine)
+    verifier = None if grader_build is None else grader_runtime(config.verifier_machine, grader_build, task_machine)
     spec = TaskRolloutSpec(
         task=task,
         harness=harness,
@@ -956,7 +964,11 @@ async def _score_rollout(
         ):
             if _permanent_api_error(cause):
                 permanent_error = cause
-            elif not isinstance(cause, RETRYABLE_ERRORS):
+            elif not isinstance(cause, RETRYABLE_ERRORS) and not (
+                isinstance(cause, MachineOperationFailed)
+                and cause.failure is not None
+                and cause.failure.retry_disposition is RetryDisposition.TRANSIENT
+            ):
                 unexpected = (error.operation, cause)
     # A grading step's own timeout, or a machine lost during grading, stays infrastructure.
     if isinstance(operation, AgentEpisode) and verifier_ran and _verifier_timed_out(grade):
@@ -1069,7 +1081,7 @@ def _validate_judge(task: TaskSpec, identity: JudgeIdentity | None) -> None:
 
 
 def _validate_task_secrets(task: TaskSpec, supplied: tuple[str, ...]) -> None:
-    """The runtime resolves templates from the worker's environment, so each name must be one the run supplies."""
+    """Reject task templates that request an undeclared secret."""
     unsupplied = host_variables(task.environment_requirements.environment_variables) - set(supplied)
     if unsupplied:
         raise ValueError(f"Task machine reads host variables the run does not supply: {sorted(unsupplied)} ({task.id})")
@@ -1081,7 +1093,7 @@ async def run_evaluation(
     config: EvaluationRunConfig,
     model: Model,
     *,
-    machine_factories: Mapping[str, MachineFactory],
+    machines: ShellboxContext,
     harnesses: Mapping[str, HarnessFactory] = NO_HARNESSES,
     tokenizer: EvaluationTokenizer | None = None,
     judge_connection: JudgeConnection | None = None,
@@ -1096,7 +1108,7 @@ async def run_evaluation(
     same run identity and seed. Summaries belong to the consumer of these raw results.
 
     ``harnesses`` builds agent harnesses, keyed by the kind of ``AgentEpisode.harness``; their task machines use
-    ``config.task_machine`` and the factory registered for its backend.
+    ``config.task_machine`` and the deployment's Shellbox context.
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
     """
@@ -1104,7 +1116,10 @@ async def run_evaluation(
         raise ValueError("A judge requires both an explicit connection and a recorded judge identity")
     if config.judge is not None:
         assert judge_connection is not None
-        judge_connection = dataclasses.replace(judge_connection, default_model=config.judge.default_model or "")
+        judge_connection = dataclasses.replace(
+            judge_connection, default_model=config.judge.default_model or "", extra_body=config.judge.extra_body
+        )
+    task_secrets = {name: value for name in config.task_secrets if (value := get_secret(name)) is not None}
     corpora = [(root, *evaluation_protocol(root)) for root in datasets]
     if len({canonical_sha256(manifest.model_dump(mode="json", exclude_none=True)) for _, _, manifest in corpora}) != len(
         corpora
@@ -1319,8 +1334,9 @@ async def run_evaluation(
                     writer,
                     attempt,
                     selection.max_tokens,
-                    machine_factories=machine_factories,
+                    machines=machines,
                     harnesses=harnesses,
+                    task_secrets=task_secrets,
                     judge_connection=judge_connection,
                     retry_turn=retry_turn,
                     stored=stored,
