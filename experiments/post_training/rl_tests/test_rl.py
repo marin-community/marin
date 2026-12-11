@@ -12,6 +12,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import click
 import fsspec
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import yaml
 from botocore.exceptions import NoCredentialsError
@@ -103,14 +105,29 @@ def test_preset_config_composes_from_s3_with_only_coreweave_credentials(
 @pytest.mark.parametrize("explicit_version", [False, True])
 def test_launch_resolves_locked_task_set(selection, explicit_version):
     name, version = SELECTION_IDENTITY.split("@")
-    if explicit_version:
-        _json(task_sets.TASK_SETS_DIRECTORY / f"{name}.lock.json", {"kind": "selection", "version": "2026.12.08.1"})
+    lock = task_sets.TASK_SETS_DIRECTORY / f"{name}.lock.json"
+    panel = StoragePath(selection.path())
+    manifest = str(panel / task_sets.SELECTION_MANIFEST_FILENAME)
+    pq.write_table(pa.table({"task_id": ["fixture"], "task_digest": ["0" * 64]}), manifest)
+    locked_version = "2026.12.08.1" if explicit_version else version
+    definition = {"kind": "selection"}
+    _json(lock.parent / f"{name}.json", definition)
+    digest = task_sets.canonical_sha256(definition)
+    fields = dict(definition, version=locked_version, definition_sha256=digest)
+    _json(lock, {**fields, "content_sha256": task_sets.content_sha256(panel)})
     reference = SELECTION_IDENTITY if explicit_version else name
     args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", reference, "--plan"]
     result = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
     assert result.exit_code == 0, (result.output, result.exception)
     status = printed_status(result.stdout)
     assert status["inputs"]["train_data"][0].partition(":")[0].endswith(f"/{name}@{version}")
+    if not explicit_version:
+        pq.write_table(pa.table({"task_id": ["fixture"], "task_digest": ["1" * 64]}), manifest)
+        for stored_lock in (None, fields):
+            if stored_lock is not None:
+                _json(lock, stored_lock)
+            result = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
+            assert result.exit_code == 4 and f"{name}@{version} in storage differs from its lock" in result.output
 
 
 @pytest.mark.parametrize(

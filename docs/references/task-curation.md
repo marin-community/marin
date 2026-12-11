@@ -116,6 +116,7 @@ uv run python -m experiments.post_training.task_sets.lock NAME --corpus URI
 
 Commit both files together. The flat lock records kind, version, definition hash,
 and any source pins, evaluation pins, skip lists, and row counts. Existing pins cover absent sources.
+Full selection and EvalLite locks record a manifest hash that the launcher verifies before use.
 Matching inputs keep the version. Skip lists apply after sampling. Launch with `--tasks NAME`.
 
 ### Checkpoint evaluation cohorts

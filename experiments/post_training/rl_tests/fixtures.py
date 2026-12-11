@@ -361,7 +361,18 @@ def selection(tmp_path, monkeypatch):
             Path(recipe.selection_artifact(binding).path()) / "summary.json",
             selection_summary(20),
         )
+    manifest = pa.table({"task_id": ["fixture"], "task_digest": ["0" * 64]})
+    for binding in training | held_out_sets:
+        name = binding.partition("@")[0]
+        panel = StoragePath(recipe.selection_artifact(binding).path())
+        pq.write_table(manifest, str(panel / task_sets.SELECTION_MANIFEST_FILENAME))
+        _pin_fixture_manifest(name, panel)
     return candidate
+
+
+def _pin_fixture_manifest(name: str, panel: StoragePath) -> None:
+    lock = task_sets.TASK_SETS_DIRECTORY / f"{name}.lock.json"
+    write_json(lock, {**json.loads(lock.read_text()), "content_sha256": task_sets.content_sha256(panel)})
 
 
 def source_provenance(monkeypatch):
@@ -465,6 +476,7 @@ def recorded_runs(selection, tmp_path, monkeypatch, request):
             pa.Table.from_pylist([row.model_dump(mode="json") for row in rows], schema=arrow_schema(SelectionTaskRow)),
             task_set / TASK_MANIFEST_FILENAME,
         )
+        _pin_fixture_manifest(binding.partition("@")[0], StoragePath(str(task_set)))
         summary = json.loads((task_set / "summary.json").read_text())
         if panel_size is not None:
             summary.update(validation_rows=validation.num_rows, full_validation_rows=validation.num_rows)

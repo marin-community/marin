@@ -85,7 +85,7 @@ from experiments.post_training.task_curation.selection import (
 from experiments.post_training.task_curation.swe_verified_release import convert_release
 from experiments.post_training.task_curation.task_health import ATTEMPT_SCHEMA, SKIP_PREFIX, publish_skip_list
 from experiments.post_training.task_curation.tests.conversion import converted_task
-from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, TaskSetLock, read_lock
+from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, TaskSetLock, content_sha256, read_lock
 from experiments.post_training.task_sets import lock as lock_command
 from experiments.post_training.task_sets.lock import lock_problems, lock_task_set
 
@@ -672,6 +672,7 @@ def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
     original = lock_task_set("fixture", (str(corpus),), **options)
     root = artifact_root / selection_module.SELECTION_PREFIX / "fixture"
     original_train = (root / original.version / TRAIN_FILENAME).read_bytes()
+    assert original.content_sha256 == content_sha256(StoragePath(str(root / original.version)))
     assert lock_task_set("fixture", (), **{**options, "day": date(2026, 12, 9)}) == original
     assert sorted(path.name for path in root.iterdir()) == [original.version]
 
@@ -694,6 +695,8 @@ def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
     assert updated.sources["first"].root == str(target)
     training = root / updated.version / TRAIN_FILENAME
     assert {task.id for task in read_tasks(training)} == {"updated", "other-updated", "second-a"}
+    definition.write_text(json.dumps({**json.loads(definition.read_text()), "skip": {"second-a": "fixture failure"}}))
+    assert lock_task_set("fixture", (), **options).content_sha256 != updated.content_sha256
 
 
 def publish_failed_fixture_task(tmp_path, artifacts, baseline):
@@ -881,7 +884,9 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
     lock.write_text(locked.model_dump_json())
     assert lock_problems(directory) == ["fixture lock has kind harbor_cohort"]
     lock.write_text(locked.model_copy(update={"kind": "selection"}).model_dump_json())
-    assert any("family_limits" in problem for problem in lock_problems(directory))
+    problems = lock_problems(directory)
+    assert "fixture lock has no content hash. Run `lock fixture --adopt 2026.12.08.1`." in problems
+    assert any("family_limits" in problem for problem in problems)
     definition.unlink()
     assert lock_problems(directory) == ["fixture: fixture definition differs from its lock. Run `lock fixture`."]
 
