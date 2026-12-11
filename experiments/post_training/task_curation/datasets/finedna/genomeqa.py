@@ -14,7 +14,7 @@ from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import grader_config
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import SUBSET_LABEL, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
@@ -59,7 +59,7 @@ SUBTASK_PATTERNS = {
 }
 
 
-def subtask_tag(prompt: str) -> str:
+def subtask_id(prompt: str) -> str:
     """Identify the reviewed FineDNA question family for training selection."""
     for line in prompt.splitlines():
         question = line.strip()
@@ -67,7 +67,7 @@ def subtask_tag(prompt: str) -> str:
             continue
         for family, pattern in SUBTASK_PATTERNS.items():
             if re.search(pattern, question, re.I):
-                return f"subtask:{family}"
+                return f"genomeqa/{family}"
         break
     raise ValueError("Unrecognized FineDNA GenomeQA question family")
 
@@ -95,7 +95,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         answer_path=DEFAULT_OUTPUT,
     )
     task = conversation_task(row, events=events, package=package)
-    return task.model_copy(update={"tags": (*task.tags, subtask_tag(events[-1].content))})
+    return task.model_copy(update={"labels": {**task.labels, SUBSET_LABEL: subtask_id(events[-1].content)}})
 
 
 def golden(task: TaskSpec) -> Reply:
@@ -119,7 +119,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="finedna-genomeqa",
                 source=HfSource("HuggingFaceBio/FineDNA", RELEASE, (SHARD,), SourceFormat.PARQUET, select=is_genomeqa),
                 convert=convert,
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 controls=Controls(golden=golden),
                 grader=GRADER_PACKAGES,
