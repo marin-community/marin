@@ -85,20 +85,6 @@ def test_local_request_does_not_send_shared_credentials(monkeypatch):
     assert observed[0].body == b"package"
 
 
-def test_marina_uses_a_supplied_iap_token_without_consulting_adc(monkeypatch):
-    monkeypatch.setenv("MARINA_IAP_TOKEN", "supplied-test-token")
-    monkeypatch.setenv("MARINA_GOOGLE_APPLICATION_CREDENTIALS", "/unavailable/credentials.json")
-
-    def send(_session, request, **_kwargs):
-        assert request.headers["Authorization"] == "Bearer supplied-test-token"
-        response = requests.Response()
-        response.status_code = 204
-        return response
-
-    monkeypatch.setattr(requests.Session, "send", send)
-    assert marina_request("https://marina.example", "GET", "/overview") is None
-
-
 def test_marina_uses_its_workload_identity_without_replacing_ambient_adc(monkeypatch, tmp_path):
     iris_file = str(tmp_path / "iris.json")
     marina_file = str(tmp_path / "marina.json")

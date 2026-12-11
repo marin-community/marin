@@ -470,7 +470,7 @@ def test_control_comment_checks_repository_access_and_dispatches_main(
         return b'{"html_url":"https://github.com/example/marin/actions/runs/145"}'
 
     monkeypatch.setattr(nightly.subprocess, "check_output", github)
-    monkeypatch.setattr("sys.argv", ["nightly", "--comment-event", str(event)])
+    monkeypatch.setattr("sys.argv", ["nightly", "--comment-event", str(event), "271"])
     assert nightly.main() == 0
     if selection is None:
         assert calls == []
@@ -483,7 +483,7 @@ def test_control_comment_checks_repository_access_and_dispatches_main(
     else:
         (pull_request, _), (permissions, _), (dispatch, payload), (reply, _) = calls
         assert pull_request[-1] == pull and permissions[-1] == access
-        assert "repos/example/marin/actions/workflows/marin-skyrl-nightly.yaml/dispatches" in dispatch
+        assert "repos/example/marin/actions/workflows/271/dispatches" in dispatch
         assert json.loads(payload) == {"ref": "main", "inputs": {"controls": "true", "presets": selection}}
         assert comments in reply
         assert reply[-1] == "body=🤖 [RL control run](https://github.com/example/marin/actions/runs/145)"

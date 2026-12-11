@@ -210,29 +210,8 @@ dependencies, or CI tooling changes. It checks the nested lock and runs the
 packaging, launcher, and verifier tests in SkyRL's CPU environment. GPU smoke
 tests run separately; see `docs/dev-guide/skyrl.md`.
 
-`Marin - SkyRL Nightly` runs OPD, Grug/Megatron and asynchronous GPU CatCount
-at 09:00 UTC. The Grug CUTLASS case runs weekly or by manual selection.
 `Marin - SkyRL CPU Nightly` runs CatCount learning and checkpoint/resume gates
-at 06:00 UTC. Both use the checked-out nested runtime and its independent lock.
-
-GPU smoke and RL controls submit through the CoreWeave Iris hub at
-`https://iris.oa.dev`. On main, a manual dispatch with `controls=true` refreshes
-the selected control cohorts. A scheduled run reconciles outstanding handoffs,
-refreshes Snowball controls and selects one Mochi cohort by UTC date. A manual
-dispatch from a repository branch with `controls=false` submits only a small
-CPU probe on `cw-rno2a`.
-
-GitHub Actions uses `IRIS_CF_ACCESS_CLIENT_ID` and `IRIS_CF_ACCESS_CLIENT_SECRET`
-for the `iris-github-nightly` principal with the Iris `user` role. The jobs
-receive their scoped storage credentials from `CW_ACCESS_KEY_ID` and
-`CW_SECRET_ACCESS_KEY`. They need read access to training inputs and access to
-read and write the shared control handoffs. The main-only `ci-main` environment
-supplies a valid `MARINA_IAP_TOKEN` from the deployment identity for publication
-and release.
-
-`marin-release-rl-progress.yaml` checks the recorded Git provenance and releases
-changed EvalDash and RL Progress packages from main in that order. Dispatch
-with the default `dry_run=true` to validate, or `dry_run=false` to publish.
+at 06:00 UTC using the checked-out nested runtime and its independent lock.
 
 ## External dependency updates
 

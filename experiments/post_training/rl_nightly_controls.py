@@ -57,7 +57,7 @@ def select_presets(selection: str) -> list[tuple[str, Preset]]:
     return [value for key, value in gated.items() if not selected or key in selected]
 
 
-def dispatch_comment(event_path: Path) -> None:
+def dispatch_comment(event_path: Path, workflow_id: int) -> None:
     event = json.loads(event_path.read_text())
     command = event["comment"]["body"].split(maxsplit=1)
     if not command or command[0] != "/rl-controls" or "pull_request" not in event["issue"]:
@@ -84,7 +84,7 @@ def dispatch_comment(event_path: Path) -> None:
         reply = f"🤖 <code>{escape(str(error))}</code>"
     else:
         response = subprocess.check_output(
-            [*api, "-X", "POST", f"{repository}/actions/workflows/marin-skyrl-nightly.yaml/dispatches", "--input", "-"],
+            [*api, "-X", "POST", f"{repository}/actions/workflows/{workflow_id}/dispatches", "--input", "-"],
             input=json.dumps({"ref": "main", "inputs": {"controls": "true", "presets": selection}}).encode(),
         )
         if not response:
@@ -216,8 +216,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--batch", help="Unique schedule or dispatch identifier.")
-    source.add_argument("--comment-event", type=Path, help="GitHub issue_comment event payload.")
-    source.add_argument("--check-presets", help="Validate a selector list before launch setup.")
+    source.add_argument(
+        "--comment-event", nargs=2, metavar=("EVENT", "WORKFLOW_ID"), help="GitHub comment event path and workflow ID."
+    )
     parser.add_argument("--presets", default="", help="Space-separated models or model/preset selectors.")
     parser.add_argument("--nightly", action="store_true", help="Launch one Mochi control for the current UTC date.")
     parser.add_argument(
@@ -228,10 +229,8 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.comment_event is not None:
-            dispatch_comment(args.comment_event)
-            return 0
-        if args.check_presets is not None:
-            select_presets(args.check_presets)
+            event, workflow_id = args.comment_event
+            dispatch_comment(Path(event), int(workflow_id))
             return 0
         selected = select_presets(args.presets)
     except ValueError as error:
