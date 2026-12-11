@@ -1,0 +1,541 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Rollout summaries and on-demand text matches for a pinned FineStore snapshot."""
+
+import json
+import re
+import sqlite3
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Literal, NamedTuple, NotRequired, TypedDict, cast
+
+import pyarrow as pa
+import pyarrow.compute as pc
+from finestore.commit import read_snapshot_at, validate_archive
+from finestore.layout import FORMAT_VERSION, FineStoreLayout, FormatVersionError, HeadMetadata
+from finestore.reader import ReadView
+from finestore.rl.rollouts import (
+    ROLLOUT_ATTEMPTS_TABLE,
+    ROLLOUT_CONVERSATIONS_TABLE,
+    RolloutAttempt,
+    RolloutConversation,
+    RolloutRecord,
+)
+from rigging.filesystem.storage_path import StoragePath
+
+from .query_contract import RolloutSort
+
+INDEX_IDLE_TIMEOUT = 30 * 60
+INDEX_COUNT = 1
+INDEX_MAX_PAGES = 393_216  # 1.5 GiB at SQLite's 4 KiB page size.
+SEARCH_COUNT = 3
+SNIPPET_CONTEXT = 55
+_CLOUD_BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]+")
+_MESSAGE_PREFIX = "messages.list.element."
+_COUNT_COLUMNS = (
+    _MESSAGE_PREFIX + "generation.response_token_ids",
+    _MESSAGE_PREFIX + "message.tool_calls.list.element.id",
+)
+_TEXT_COLUMNS = tuple(
+    _MESSAGE_PREFIX + field
+    for field in (
+        "message.content",
+        "message.content_json",
+        "message.tool_calls.list.element.name",
+        "message.tool_calls.list.element.arguments_json",
+        "generation.response_text",
+        "invalid_message_json",
+    )
+)
+_SCHEMA = """
+CREATE TABLE attempts (
+    id INTEGER PRIMARY KEY,
+    attempt_id TEXT NOT NULL, rollout_id TEXT NOT NULL, task_id TEXT NOT NULL,
+    phase TEXT NOT NULL, evaluation TEXT, step INTEGER, outcome TEXT NOT NULL, reward REAL,
+    harness TEXT NOT NULL, retry_index INTEGER NOT NULL, stop_reason TEXT NOT NULL, finished_at_ms INTEGER NOT NULL,
+    generated_tokens INTEGER NOT NULL DEFAULT 0, longest_response_tokens INTEGER NOT NULL DEFAULT 0,
+    tool_calls INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+type JsonPath = tuple[str | int, ...]
+type SearchField = tuple[JsonPath, str]
+type RunLookup = tuple[str, str | None]
+
+
+@dataclass(frozen=True)
+class RolloutCounts:
+    generated_tokens: int
+    longest_response_tokens: int
+    tool_calls: int
+
+
+class RolloutMatch(TypedDict):
+    conversation_index: int
+    path: list[str | int]
+    snippet: str
+
+
+class _SearchCall(TypedDict, total=False):
+    name: str
+    arguments_json: str
+
+
+class _SearchMessage(TypedDict, total=False):
+    content: str | None
+    content_json: str | None
+    tool_calls: list[_SearchCall] | None
+
+
+class _SearchGeneration(TypedDict, total=False):
+    response_text: str | None
+
+
+class _SearchEntry(TypedDict, total=False):
+    message: _SearchMessage | None
+    generation: _SearchGeneration | None
+    invalid_message_json: str | None
+
+
+class SearchHit(NamedTuple):
+    attempt_id: str
+    rollout_id: str
+    conversation_index: int
+    path: str
+    snippet: str
+
+
+class RolloutRow(TypedDict):
+    attempt_id: str
+    rollout_id: str
+    task_id: str
+    phase: str
+    evaluation: str | None
+    step: int | None
+    outcome: str
+    reward: float | None
+    harness: str
+    retry_index: int
+    stop_reason: str
+    finished_at_ms: int
+    generated_tokens: int
+    longest_response_tokens: int
+    tool_calls: int
+    match: NotRequired[RolloutMatch]
+
+
+class RolloutPage(TypedDict):
+    state: Literal["ready"]
+    total: int
+    rows: list[RolloutRow]
+
+
+def archive_path(value: object) -> StoragePath | None:
+    """Parse a GCS or S3 archive root, returning None for unsupported paths."""
+    if not isinstance(value, str):
+        return None
+    if any(char.isspace() or ord(char) < 32 or char in "%?#\\" for char in value) or "::" in value:
+        return None
+    path = StoragePath(value)
+    if (
+        path.scheme not in ("gs", "s3")
+        or not _CLOUD_BUCKET.fullmatch(path.bucket)
+        or not path.segments
+        or {".", ".."}.intersection(path.segments)
+    ):
+        return None
+    return path
+
+
+def _require_archive_member(root: StoragePath, uri: str) -> None:
+    path = archive_path(uri)
+    if path is None or path == root or str(path) != uri or not path.is_relative_to(root):
+        raise ValueError("FineStore reference must be inside the selected archive.")
+
+
+def open_archive(root: StoragePath) -> ReadView | None:
+    """Pin a snapshot and check that its files belong to the selected archive."""
+    layout = FineStoreLayout(str(root))
+    try:
+        head = HeadMetadata.model_validate_json(StoragePath(layout.head_path).read_bytes())
+    except FileNotFoundError:
+        validate_archive(layout)
+        return None
+    if head.format_version != FORMAT_VERSION:
+        raise FormatVersionError(layout.root, found=head.format_version)
+    if head.manifest_path != layout.manifest_path(head.commit_id):
+        raise ValueError("FineStore HEAD must reference the manifest for its commit.")
+    _require_archive_member(root, head.manifest_path)
+    snapshot = read_snapshot_at(layout, head.commit_id)
+    if (snapshot.manifest.commit_id, snapshot.manifest.sequence) != (head.commit_id, head.sequence):
+        raise ValueError("FineStore HEAD and manifest describe different commits.")
+    for table in snapshot.manifest.tables.values():
+        _require_archive_member(root, table.metadata_path)
+        for shard in table.shards:
+            _require_archive_member(root, shard.path)
+    return ReadView(layout.root, snapshot)
+
+
+def read_rollout(view: ReadView, *, attempt_id: str, rollout_id: str) -> RolloutRecord | None:
+    """Read one rollout from the snapshot used by the list."""
+    attempt = view.point(ROLLOUT_ATTEMPTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
+    if attempt is None:
+        return None
+    where = [("attempt_id", "==", attempt_id), ("rollout_id", "==", rollout_id)]
+    with closing(view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE, where=where)) as rows:
+        return RolloutRecord(
+            RolloutAttempt.model_validate(attempt),
+            tuple(RolloutConversation.model_validate(row) for row in rows),
+        )
+
+
+def rollout_counts(conversations: Sequence[RolloutConversation]) -> RolloutCounts:
+    """Derive detail counters from the assembled conversations."""
+    tokens = longest = calls = 0
+    for conversation in conversations:
+        for entry in conversation.messages:
+            if entry.generation is not None:
+                length = len(entry.generation.response_token_ids)
+                tokens += length
+                longest = max(longest, length)
+            if entry.message is not None and entry.message.tool_calls:
+                calls += len(entry.message.tool_calls)
+    return RolloutCounts(tokens, longest, calls)
+
+
+def _json_search_text(text: str) -> Iterator[str]:
+    # SkyRL wraps provider argument strings in another layer of JSON.
+    if text.startswith('"'):
+        try:
+            text = json.loads(text)
+        except ValueError:
+            pass
+    yield text
+    if "\\" not in text:
+        return
+
+    # Decode escapes in structured content so a quoted command can match as written.
+    try:
+        values = [json.loads(text)]
+    except (ValueError, RecursionError):
+        return
+    while values:
+        match values.pop():
+            case str(value):
+                yield value
+            case dict() as obj:
+                values.extend(obj.values())
+            case list() as items:
+                values.extend(items)
+
+
+def _search_fields(messages: Sequence[_SearchEntry]) -> Iterator[SearchField]:
+    for index, entry in enumerate(messages):
+        path = ("messages", index)
+        if message := entry.get("message"):
+            if content := message.get("content"):
+                yield (*path, "message", "content"), content
+            if content_json := message.get("content_json"):
+                for text in _json_search_text(content_json):
+                    yield (*path, "message", "content_json"), text
+            for call_index, call in enumerate(message.get("tool_calls") or ()):
+                call_path = (*path, "message", "tool_calls", call_index)
+                if name := call.get("name"):
+                    yield (*call_path, "name"), name
+                if arguments := call.get("arguments_json"):
+                    for text in _json_search_text(arguments):
+                        yield (*call_path, "arguments_json"), text
+        if (generation := entry.get("generation")) and (text := generation.get("response_text")):
+            yield (*path, "generation", "response_text"), text
+        if invalid := entry.get("invalid_message_json"):
+            for text in _json_search_text(invalid):
+                yield (*path, "invalid_message_json"), text
+
+
+def _index_attempt(db: sqlite3.Connection, attempt: RolloutAttempt) -> int:
+    row_id = db.execute(
+        """INSERT INTO attempts (
+            attempt_id, rollout_id, task_id, phase, evaluation, step, outcome, reward,
+            harness, retry_index, stop_reason, finished_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            attempt.attempt_id,
+            attempt.rollout_id,
+            attempt.task_id,
+            attempt.phase,
+            attempt.evaluation,
+            attempt.evaluation_step if attempt.phase == "eval" else attempt.policy_step,
+            attempt.outcome.status,
+            attempt.outcome.reward,
+            attempt.harness,
+            attempt.retry_index,
+            attempt.stop_reason,
+            attempt.finished_at_ms,
+        ),
+    ).lastrowid
+    assert row_id is not None
+    return row_id
+
+
+def _nested_list_lengths(messages: pa.Array, fields: tuple[str, ...]) -> list[int]:
+    values = messages
+    for field in fields:
+        if not pa.types.is_struct(values.type) or values.type.get_field_index(field) < 0:
+            return [0] * len(messages)
+        values = pc.struct_field(values, field)
+    return pc.fill_null(pc.list_value_length(values), 0).to_pylist()
+
+
+def _conversation_counts(rows: pa.RecordBatch) -> pa.RecordBatch:
+    totals = [0] * rows.num_rows
+    longest = [0] * rows.num_rows
+    tool_counts = [0] * rows.num_rows
+    if "messages" in rows.column_names:
+        lists = rows["messages"]
+        messages = pc.list_flatten(lists)
+        parents = pc.list_parent_indices(lists).to_pylist()
+        responses = _nested_list_lengths(messages, ("generation", "response_token_ids"))
+        tools = _nested_list_lengths(messages, ("message", "tool_calls"))
+        for parent, response, calls in zip(parents, responses, tools, strict=True):
+            totals[parent] += response
+            longest[parent] = max(longest[parent], response)
+            tool_counts[parent] += calls
+    return pa.record_batch(
+        {
+            "generated_tokens": pa.array(totals, type=pa.int64()),
+            "longest_response_tokens": pa.array(longest, type=pa.int64()),
+            "tool_calls": pa.array(tool_counts, type=pa.int64()),
+        }
+    )
+
+
+def _build_summary(view: ReadView, db: sqlite3.Connection) -> None:
+    db.execute("PRAGMA page_size = 4096")
+    db.execute(f"PRAGMA max_page_count = {INDEX_MAX_PAGES}")
+    db.executescript(_SCHEMA)
+    conversations = view.scan_reduced(ROLLOUT_CONVERSATIONS_TABLE, columns=_COUNT_COLUMNS, reduce=_conversation_counts)
+    with db:
+        ids = {
+            (row["attempt_id"], row["rollout_id"]): _index_attempt(db, RolloutAttempt.model_validate(row))
+            for row in view.iter_rows(ROLLOUT_ATTEMPTS_TABLE)
+        }
+        if conversations is not None:
+            db.executemany(
+                """UPDATE attempts SET generated_tokens = generated_tokens + ?,
+                   longest_response_tokens = max(longest_response_tokens, ?), tool_calls = tool_calls + ?
+                   WHERE id = ?""",
+                (
+                    (row["generated_tokens"], row["longest_response_tokens"], row["tool_calls"], row_id)
+                    for row in conversations.to_pylist()
+                    if (row_id := ids.get((row["attempt_id"], row["rollout_id"]))) is not None
+                ),
+            )
+
+
+def _snippet(text: str, term: str) -> str:
+    folded = text.casefold()
+    start = folded.index(term)
+    end = start + len(term)
+    if len(folded) != len(text):
+        # Case folding can expand one character, such as ß into ss.
+        offset = 0
+        first = start
+        for index, char in enumerate(text):
+            stop = offset + len(char.casefold())
+            if offset <= start < stop:
+                first = index
+            if offset < end <= stop:
+                start, end = first, index + 1
+                break
+            offset = stop
+    left, right = max(0, start - SNIPPET_CONTEXT), min(len(text), end + SNIPPET_CONTEXT)
+    return ("…" if left else "") + text[left:right] + ("…" if right < len(text) else "")
+
+
+def _conversation_matches(rows: pa.RecordBatch, term: str) -> pa.RecordBatch:
+    paths: list[str | None] = []
+    snippets: list[str | None] = []
+    conversations = (
+        cast(list[list[_SearchEntry]], rows["messages"].to_pylist())
+        if "messages" in rows.column_names
+        else [[] for _ in range(rows.num_rows)]
+    )
+    for messages in conversations:
+        match = next(((path, body) for path, body in _search_fields(messages) if term in body.casefold()), None)
+        if match is None:
+            paths.append(None)
+            snippets.append(None)
+        else:
+            path, body = match
+            paths.append(json.dumps(path))
+            snippets.append(_snippet(body, term).encode("utf-8", errors="backslashreplace").decode("utf-8"))
+    return pa.record_batch({"path": pa.array(paths, type=pa.string()), "snippet": pa.array(snippets, type=pa.string())})
+
+
+def _find_rollout_matches(view: ReadView, term: str) -> tuple[SearchHit, ...]:
+    conversations = view.scan_reduced(
+        ROLLOUT_CONVERSATIONS_TABLE, columns=_TEXT_COLUMNS, reduce=lambda rows: _conversation_matches(rows, term)
+    )
+    if conversations is None:
+        return ()
+    matches: dict[tuple[str, str], SearchHit] = {}
+    for row in conversations.to_pylist():
+        if row["path"] is not None:
+            key = (row["attempt_id"], row["rollout_id"])
+            previous = matches.get(key)
+            if previous is None or row["conversation_index"] < previous.conversation_index:
+                matches[key] = SearchHit(*key, row["conversation_index"], row["path"], row["snippet"])
+    return tuple(matches.values())
+
+
+def _rollout_row(hit: sqlite3.Row, searched: bool) -> RolloutRow:
+    row = RolloutRow(
+        attempt_id=hit["attempt_id"],
+        rollout_id=hit["rollout_id"],
+        task_id=hit["task_id"],
+        phase=hit["phase"],
+        evaluation=hit["evaluation"],
+        step=hit["step"],
+        outcome=hit["outcome"],
+        reward=hit["reward"],
+        harness=hit["harness"],
+        retry_index=hit["retry_index"],
+        stop_reason=hit["stop_reason"],
+        finished_at_ms=hit["finished_at_ms"],
+        generated_tokens=hit["generated_tokens"],
+        longest_response_tokens=hit["longest_response_tokens"],
+        tool_calls=hit["tool_calls"],
+    )
+    if searched:
+        row["match"] = RolloutMatch(
+            conversation_index=hit["conversation_index"], path=json.loads(hit["path"]), snippet=hit["snippet"]
+        )
+    return row
+
+
+def rollout_page(
+    path: Path,
+    *,
+    matches: tuple[SearchHit, ...] | None,
+    sort: RolloutSort,
+    order: Literal["asc", "desc"],
+    offset: int,
+    limit: int,
+) -> RolloutPage:
+    """Filter the full archive, then sort with a stable tie break before slicing."""
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        joins = ""
+        match_columns = ""
+        if matches is not None:
+            db.execute(
+                """CREATE TEMP TABLE hits (
+                    attempt_id TEXT, rollout_id TEXT, conversation_index INTEGER, path TEXT, snippet TEXT,
+                    PRIMARY KEY (attempt_id, rollout_id)
+                ) WITHOUT ROWID"""
+            )
+            db.executemany("INSERT INTO hits VALUES (?, ?, ?, ?, ?)", matches)
+            joins = "JOIN hits USING (attempt_id, rollout_id)"
+            match_columns = ", hits.conversation_index, hits.path, hits.snippet"
+        [total] = db.execute(f"SELECT count(*) FROM attempts {joins}").fetchone()
+        selected = db.execute(
+            f"""SELECT attempts.* {match_columns} FROM attempts {joins}
+                ORDER BY attempts.{sort.value} {order} NULLS LAST, attempts.id LIMIT ? OFFSET ?""",
+            (limit, offset),
+        )
+        return {"state": "ready", "total": total, "rows": [_rollout_row(hit, matches is not None) for hit in selected]}
+
+
+class RolloutSummary:
+    """Keep a pinned snapshot, its compact summary, and recent search matches."""
+
+    def __init__(self, view: ReadView):
+        self.view = view
+        self.directory = TemporaryDirectory(prefix="hublot-rollouts-")
+        self.path = Path(self.directory.name) / "index.sqlite3"
+        self._search_lock = threading.Lock()
+        self._searches: OrderedDict[str, Future[tuple[SearchHit, ...]]] = OrderedDict()
+        try:
+            with closing(sqlite3.connect(self.path)) as db:
+                _build_summary(view, db)
+        except BaseException:
+            self.directory.cleanup()
+            raise
+
+    def start_search(self, term: str, executor: ThreadPoolExecutor) -> tuple[Future[tuple[SearchHit, ...]], bool]:
+        """Share a scan for the same term and serialize different searches."""
+        with self._search_lock:
+            if term in self._searches:
+                self._searches.move_to_end(term)
+                return self._searches[term], True
+            for future in self._searches.values():
+                if not future.done():
+                    return future, False
+            if len(self._searches) >= SEARCH_COUNT:
+                self._searches.popitem(last=False)
+            future = executor.submit(_find_rollout_matches, self.view, term)
+            self._searches[term] = future
+            return future, True
+
+    def forget_search(self, term: str, started: Future[tuple[SearchHit, ...]]) -> None:
+        with self._search_lock:
+            if self._searches.get(term) is started:
+                self._searches.pop(term)
+
+
+class RolloutIndexes:
+    """Share one build at a time and retain a small number of recent indexes."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hublot-rollouts")
+        self.search_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hublot-rollout-search")
+        self._recent: OrderedDict[RunLookup, tuple[Future[RolloutSummary | None], float]] = OrderedDict()
+
+    def start(
+        self, key: RunLookup, build: Callable[[], RolloutSummary | None]
+    ) -> tuple[Future[RolloutSummary | None], bool]:
+        """Return the active future and whether it belongs to the requested run."""
+        with self._lock:
+            now = time.monotonic()
+            for old, (future, accessed) in tuple(self._recent.items()):
+                if future.done() and now - accessed >= INDEX_IDLE_TIMEOUT:
+                    self._recent.pop(old)
+            if key in self._recent:
+                future, _ = self._recent[key]
+                self._recent[key] = future, now
+                self._recent.move_to_end(key)
+                return future, True
+            for future, _ in self._recent.values():
+                if not future.done():
+                    return future, False
+            if len(self._recent) >= INDEX_COUNT:
+                self._recent.popitem(last=False)
+            future = self._executor.submit(build)
+            self._recent[key] = future, now
+            return future, True
+
+    def prepared_view(self, key: RunLookup) -> ReadView | None:
+        """Return the pinned view when the run has a fresh, completed index."""
+        with self._lock:
+            existing = self._recent.get(key)
+            if existing is not None:
+                future, accessed = existing
+                if future.done() and future.exception() is None and time.monotonic() - accessed < INDEX_IDLE_TIMEOUT:
+                    if index := future.result():
+                        return index.view
+        return None
+
+    def forget(self, key: RunLookup, started: Future[RolloutSummary | None]) -> None:
+        with self._lock:
+            existing = self._recent.get(key)
+            if existing is not None and existing[0] is started:
+                self._recent.pop(key)
