@@ -220,6 +220,8 @@ def test_row_facts_match_payload_shaping_with_repeated_marker_penalties(worker_c
         }
         shape_trajectory_rewards(batch, config)
         batches.append(batch)
+    batches[1]["reward_shaping_components"][0]["loop_judge"] = -0.3
+    batches[1]["rewards"][0] -= 0.3
     del batches[-1]["loop_advantages"]
 
     expected = concatenate_trajectory_batches(batches)["rollout_metrics"]
@@ -386,6 +388,7 @@ def test_dp_slices_with_fields_and_longest_rows_on_other_ranks_match_driver(dp_s
 )
 def test_validate_rloo_clamp(worker_config, estimator, shaping_enabled, judge_enabled, message):
     cfg = worker_config
+    cfg.trainer.batch_builder = "worker"
     cfg.trainer.algorithm.advantage_estimator = estimator
     cfg.trainer.algorithm.group_advantage_min_size = 2 if estimator == "rloo_n" else None
     cfg.trainer.algorithm.rloo_clamp_all_fail_positive_advantage = True
