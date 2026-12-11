@@ -1561,3 +1561,42 @@ def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fa
         assert detail["judge_response"]["choices"][0]["message"]["refusal"] == "Cannot judge"
     else:
         assert detail["response_message"]["content"]
+
+
+# Two completion budgets and a 45 s call window.
+SLOW_JUDGE = {
+    "max_completion_tokens": 1024,
+    "incomplete_retry_tokens": 2048,
+    "request_timeout": 30.0,
+    "transport_budget": 45.0,
+}
+
+
+@pytest.mark.parametrize(
+    ("spec", "replies"),
+    [
+        pytest.param(
+            JudgeSpec(references=(REFERENCE,), exact_gate=False, **SLOW_JUDGE),
+            ["", "no score", "", "SCORE: 1"],
+            id="reference",
+        ),
+        pytest.param(
+            JudgeSpec(rubric="checklist", criteria=CRITERIA[:2], **SLOW_JUDGE),
+            ["", "no score", "", "SCORE: 1"] * 2,
+            id="checklist",
+        ),
+        pytest.param(
+            _label_spec(parse_attempts=2, **SLOW_JUDGE), ["", "unclear", "", "unclear", "[[A=B]]"], id="labels"
+        ),
+        pytest.param(replace(_pairwise_spec(), **SLOW_JUDGE), ["", "[[A=B]]", "", "[[A=B]]"], id="pairwise"),
+        pytest.param(replace(_answers_spec(), **SLOW_JUDGE), ["", _verdicts("yes", "yes")], id="answers"),
+    ],
+)
+def test_grading_time_covers_every_call_a_grade_can_make(fake_judge, spec, replies):
+    # A request with a larger budget left gets a truncated reply, and only the grade's last reply is usable, so the
+    # grade makes every call its rubric allows.
+    fake_judge.replies = replies
+    fake_judge.finish_reasons = ["length" if reply == "" else "stop" for reply in replies]
+    result = grade_judge.grade_judge_candidate(spec, "candidate")
+    assert result.status is Status.SCORED
+    assert grade_judge.judge_grading_time(spec) == len(fake_judge.requests) * 45.0
