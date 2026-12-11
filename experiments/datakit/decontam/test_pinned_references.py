@@ -50,6 +50,7 @@ def stage_one_candidates(tmp_path_factory):
             items_dir=str(items),
             reference_shards=[str(reference)],
             output_path=str(root / "keys"),
+            key_set_exclude_prefixes=(),
             worker_resources=ResourceConfig(cpu=1, ram="1g"),
             max_workers=1,
         )

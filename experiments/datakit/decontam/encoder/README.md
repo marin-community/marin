@@ -205,27 +205,32 @@ The scan costs about 4,100 CPU worker-hours for the catalog (160 shards: 4.8 wor
 times faster than the measure step.
 
 **Planted copies (gate G2).** `planted.py` plants up to 50 items per eval into real record text in 14 forms.
-With stage 1 v1 keys (width 20 for all streams, 41,151 indexable items, 609 unkeyed), stage 1 finds 96.0% of
-planted copies (95.98% with template-free keys; 99.85% in Markdown; ZhoBLiMP 73.4% because 97% of its two-sentence
-items are shorter than 20 characters). With stage 1 v2 keys (`CJK_WINDOW = 10` plus spread key sets, 41,644
-indexable items, 116 unkeyed), stage 1 finds **98.98%** of planted copies across all 14 forms (**94.17%** on
-ZhoBLiMP). In the planted stage-2 check (iteration 13, cutoff 0.9) no planted passage without its question was
-flagged; real records are less clean (see the limits).
+With stage 1 v1 keys (width 20 for all streams, earlier v11 key build: 41,151 indexable items, 609 unkeyed),
+stage 1 finds 96.0% of planted copies (95.98% with template-free keys; 99.85% in Markdown; ZhoBLiMP 73.4%
+because 97% of its two-sentence items are shorter than 20 characters). With stage 1 v2 keys (`CJK_WINDOW = 10`
+plus spread key sets, current item table: 41,644 indexable items, 116 unkeyed, evaluated through production
+`ScanIndex` + `record_pairs`), stage 1 finds **98.99%** of planted copies across all 14 forms (**94.23%** on
+ZhoBLiMP). On one real 684.7M-character web shard (`nemotron_cc_v2/high_quality_b451aefe`, 189,604 records),
+the combined per-width `uint8` bitmask prefilter (256 MB at `2^28` for width 20) scans at **10.85 M chars/s**
+against **11.78 M chars/s** for v1 width-20 key-1 only (92% of v1 speed, vs 6.92 M chars/s with a 26-bit
+spread filter). In the planted stage-2 check (iteration 13, cutoff 0.9) no planted passage without its question
+was flagged; real records are less clean (see the limits).
 
-**Edited copies (stage 1).** `planted.py` also plants each indexable item in the plain layout with small edits
-(stage 1 v1: 41,151 items; stage 1 v2: 41,644 items after keying 493 previously unkeyed short CJK items). An edit
-inside a single key's window hides the copy from stage 2; spread key sets and `CJK_WINDOW = 10` raise edited-copy
-recall by +10 to +17 points over v1 key 1 (and +4 to +6 points over v1 key 1 or key 2) while reducing
-catalog-weighted candidate pairs to 0.76x. The 64% recall on edited copies under Validation counts only copies that
-got a candidate.
+**Edited copies (stage 1).** `planted.py` also plants each indexable item in the plain layout with small edits.
+Note that the v1 columns (`n=41,151`) come from the earlier v11 key build, while Stage 1 v2 (`n=41,644`) comes
+from the current item table and v2 key build (evaluated through production `ScanIndex` + `record_pairs`; the
+50-item/eval sample adds 493 newly indexable short CJK items, vs 487 across the full item table). An edit inside
+a single key's window hides the copy from stage 2; spread key sets and `CJK_WINDOW = 10` raise edited-copy recall
+by +10 to +17 points over v1 key 1 while reducing catalog-weighted candidate pairs to 0.76x. The 64% recall on
+edited copies under Validation counts only copies that got a candidate.
 
-| Edit | v1 Key 1 | v1 Key 1 or key 2 | Stage 1 v2 |
+| Edit | v1 Key 1 (`n=41,151`) | v1 Key 1 or key 2 | Stage 1 v2 (`n=41,644`) |
 |---|---|---|---|
 | Typo (two letters swapped) in 1 word | 0.869 | 0.924 | **0.972** |
-| Typos in 3 words | 0.701 | 0.785 | **0.835** |
-| 1 word changed | 0.845 | 0.899 | **0.963** |
-| 3 words changed | 0.685 | 0.769 | **0.795** |
-| 10% of words deleted | 0.740 | 0.873 | **0.913** |
+| Typos in 3 words | 0.701 | 0.785 | **0.834** |
+| 1 word changed | 0.845 | 0.899 | **0.964** |
+| 3 words changed | 0.685 | 0.769 | **0.796** |
+| 10% of words deleted | 0.740 | 0.873 | **0.914** |
 
 Paraphrased and translated copies are not planted.
 

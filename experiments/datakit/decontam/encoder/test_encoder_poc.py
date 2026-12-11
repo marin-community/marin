@@ -118,8 +118,8 @@ def test_a_passage_or_its_question_alone_is_not_a_copy_of_an_item_with_a_passage
 def test_measure_keys_matches_mixed_latin_and_cjk_widths(tmp_path):
     latin_q = "Which gas do plants take in from the air during photosynthesis?"
     cjk_q = "太阳每天早上从东方升起并且照亮大地"
-    latin_hash = int(window_hashes(item_stream(latin_q, [], WINDOW, CJK_WINDOW), WINDOW)[0])
-    cjk_hash = int(window_hashes(item_stream(cjk_q, [], WINDOW, CJK_WINDOW), CJK_WINDOW)[0])
+    latin_hash = int(window_hashes(item_stream(latin_q, []), WINDOW)[0])
+    cjk_hash = int(window_hashes(item_stream(cjk_q, []), CJK_WINDOW)[0])
     keys_path = tmp_path / "keys.parquet"
     pq.write_table(
         pa.table(
@@ -141,7 +141,7 @@ def test_measure_keys_matches_mixed_latin_and_cjk_widths(tmp_path):
         shard_path,
     )
     out_dir = tmp_path / "out"
-    measure = make_measure(str(keys_path), str(out_dir), WINDOW, CJK_WINDOW)
+    measure = make_measure(str(keys_path), str(out_dir))
     stats = list(measure(iter([str(shard_path)]), ShardInfo(shard_idx=0, total_shards=1)))
     assert stats[0]["key1_records"] == 2
     assert stats[0]["key1_pairs"] == 2

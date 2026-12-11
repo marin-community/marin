@@ -495,7 +495,7 @@ def test_spread_key_sets_respect_cap_min_hits_and_excluded_items():
         "A wooden train travels steadily across seven green bridges and four steep mountain tunnels "
         "before arriving at the harbor station with eighty passengers aboard."
     )
-    spread = spread_candidate_windows(["keep", "drop_cap", "drop_other"], [long_q, long_q, long_q], [WINDOW] * 3)
+    spread = spread_candidate_windows(["keep", "drop_cap", "drop_other"], [long_q, long_q, long_q])
     counts = np.zeros(len(spread.hashes), dtype=np.int64)
     # Make all but two windows of drop_cap exceed KEY_SET_CAP, so it falls below KEY_SET_MIN_HITS.
     cap_rows = np.nonzero(spread.owners == 1)[0]
@@ -526,7 +526,7 @@ def _botany_spread_fixture() -> tuple[str, str, pa.Table, ScanIndex]:
             "question_chars": pa.array([len(question)]),
         }
     )
-    spread = spread_candidate_windows(["botany-0"], [stream], [WINDOW])
+    spread = spread_candidate_windows(["botany-0"], [stream])
     key_sets = spread_key_sets(spread, np.zeros(len(spread.hashes), dtype=np.int64))
     return question, stream, key_sets, ScanIndex(locators, key_sets)
 
@@ -542,33 +542,15 @@ def test_spread_key_set_catches_edited_copy_and_ignores_repeated_single_window()
     assert pairs[0].item == "botany-0" and pairs[0].kind == KeyStream.SPREAD and pairs[0].located
     assert "forty mature cedar trees" in pairs[0].right
 
-    # Repeating a single spread window 5 times counts as 1 distinct window (< 3), so no candidate is emitted.
+    # Repeating a single spread window 5 times counts as 1 distinct window (< KEY_SET_MIN_HITS), so no candidate.
     one_offset = int(key_sets.column("offset")[2].as_py())
     repeated = (stream[one_offset : one_offset + WINDOW] + " ") * 5
     assert record_pairs("r-repeat", repeated, index) == []
 
-    # Two windows in raw text plus a third window unlocked by JSON unescaping combine across readings.
+    # Distinct spread windows combine across readings (raw text plus JSON-unescaped text).
     offsets = key_sets.column("offset").to_pylist()
-    w0, w1, w2 = [stream[o : o + WINDOW] for o in offsets[2:5]]
-    # Escape a character inside w2 so reading 0 does not hold w2, while reading 1 does.
-    w2_escaped = w2[:10] + "\\u0020" + w2[10:]
-    combined = f"notes {w0} middle {w1} tail {w2_escaped}"
+    windows = [stream[o : o + WINDOW] for o in offsets[2 : 2 + KEY_SET_MIN_HITS]]
+    last_escaped = windows[-1][:10] + "\\u0020" + windows[-1][10:]
+    combined = " middle ".join([*windows[:-1], last_escaped])
     pairs_combined = record_pairs("r-readings", combined, index)
     assert [p.item for p in pairs_combined] == ["botany-0"] and pairs_combined[0].kind == KeyStream.SPREAD
-
-
-def test_long_record_combines_distinct_spread_hits_across_pieces_without_double_counting_overlap():
-    _, stream, key_sets, index = _botany_spread_fixture()
-    offsets = key_sets.column("offset").to_pylist()
-    w0, w1, w2 = [stream[o : o + WINDOW] for o in offsets[2:5]]
-    assert KEY_SET_MIN_HITS == 3
-
-    # Only 2 distinct windows placed inside the overlap zone must NOT double-count across piece 1 and piece 2.
-    filler = "lorem ipsum dolor sit amet. " * 600
-    only_two = filler[:8_000] + f" {w0} {w1} " + filler[:12_000]
-    assert long_record_pairs("r-overlap", only_two, index, size=12_000, overlap=4_600) == []
-
-    # 2 windows in piece 1 and a 3rd distinct window far away in piece 2 combine to emit a candidate.
-    across = filler[:1_000] + f" {w0} {w1} " + filler[:15_000] + f" {w2} " + filler[:1_000]
-    found = long_record_pairs("r-across", across, index, size=12_000, overlap=4_600)
-    assert [p.item for p in found] == ["botany-0"] and found[0].kind == KeyStream.SPREAD

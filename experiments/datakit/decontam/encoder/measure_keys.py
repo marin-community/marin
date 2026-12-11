@@ -23,9 +23,7 @@ import pyarrow as pa
 from fray.types import ResourceConfig
 from marin.datakit.decon import KEYS_FILENAME, reference_shards
 from marin.datakit.decon_keys import (
-    CJK_WINDOW,
     MAX_DOC_CHARS,
-    WINDOW,
     KeyTable,
     hashes_for_width,
     is_cjk_only_width,
@@ -47,12 +45,10 @@ SAMPLE_ROWS_PER_SHARD = 400
 MEASURE_SEED = 7
 
 
-def make_measure(keys_path: str, output: str, width: int, cjk_width: int = CJK_WINDOW):
+def make_measure(keys_path: str, output: str):
     def measure(paths: Iterator[str], shard: ShardInfo) -> Iterator[dict]:
         keys = read_table(keys_path).to_pandas()
         keys = keys[keys["key1_hash"] != 0]
-        if "width" not in keys.columns:
-            keys["width"] = width
         # Each key row stands for an item and the stream kind it was taken from, grouped by key width.
         tables_by_width: dict[int, dict[str, KeyTable]] = {}
         for w_raw, group in keys.groupby("width"):
@@ -78,12 +74,12 @@ def make_measure(keys_path: str, output: str, width: int, cjk_width: int = CJK_W
                     continue
                 stats["records"] += 1
                 stats["chars"] += len(text)
-                readings_of = record_readings(text, width)
+                readings_of = record_readings(text)
                 first: set[str] = set()
                 kind_of: dict[str, str] = {}
                 key2_items: set[str] = set()
                 for w, tables in tables_by_width.items():
-                    hashes = hashes_for_width(readings_of, w, is_cjk_only_width(w, width, cjk_width))
+                    hashes = hashes_for_width(readings_of, w, is_cjk_only_width(w))
                     if not len(hashes):
                         continue
                     found = {name: table.found(hashes) for name, table in tables.items()}
@@ -138,8 +134,6 @@ def main() -> None:
     parser.add_argument("--input-root", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--ram", default="32g")
-    parser.add_argument("--width", type=int, default=WINDOW, help="default key window width; the keys build's width")
-    parser.add_argument("--cjk-width", type=int, default=CJK_WINDOW, help="key window width for CJK-majority streams")
     parser.add_argument("--seed", type=int, default=MEASURE_SEED, help="seed of the measure-shard draw")
     parser.add_argument("--per-source", type=int, default=1, help="measure shards drawn per source")
     args = parser.parse_args()
@@ -151,7 +145,7 @@ def main() -> None:
     logger.info("measure: %d shards", len(files))
     resources = ResourceConfig(cpu=1, ram=args.ram)
     context = ZephyrContext(name="decon-measure-keys", resources=resources, max_workers=len(files))
-    scan = make_measure(keys_path, args.output, args.width, args.cjk_width)
+    scan = make_measure(keys_path, args.output)
     outcome = context.execute(Dataset.from_list(files).map_shard(scan), map_task_resources=resources)
     logger.info("measure done: %d shards", len(outcome.results))
 

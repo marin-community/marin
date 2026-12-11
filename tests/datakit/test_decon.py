@@ -119,6 +119,7 @@ def _keys(tmp_path: Path) -> DeconKeys:
         items_dir=_items(tmp_path),
         reference_shards=[reference],
         output_path=str(tmp_path / "keys"),
+        key_set_exclude_prefixes=(),
         worker_resources=RESOURCES,
         max_workers=1,
     )
@@ -303,7 +304,7 @@ def test_decon_stages_use_inline_runner_for_worker_caches(tmp_path, monkeypatch)
     assert factories["decon-score"] is InlineRunner
 
 
-def test_stage1_v2_end_to_end_spread_cjk_drop_and_exclusions(tmp_path):
+def test_build_keys_and_scan_cover_spread_cjk_and_generic_question_drop(tmp_path):
     long_q = (
         "During the annual botanical survey of the northern valley, researchers measured the height "
         "of forty mature cedar trees along the river ridge and recorded their ring counts carefully."
@@ -378,7 +379,7 @@ def test_stage1_v2_end_to_end_spread_cjk_drop_and_exclusions(tmp_path):
             break
     assert key1_slice not in text_stream(edited_botany)
 
-    shard = _write(
+    _write(
         tmp_path / "normalized" / "part-00000-of-00001.parquet",
         [
             {"id": "rec-edited", "text": f"Intro text. {edited_botany} Closing text."},
@@ -386,7 +387,6 @@ def test_stage1_v2_end_to_end_spread_cjk_drop_and_exclusions(tmp_path):
             {"id": "rec-generic-only", "text": f"Quiz header: {generic_q}"},
         ],
     )
-    assert shard
     scan = scan_source(
         normalized=NormalizedData(main_output_dir=str(tmp_path / "normalized"), dup_output_dir="", counters={}),
         keys=keys,

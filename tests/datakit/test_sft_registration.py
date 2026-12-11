@@ -252,11 +252,10 @@ def registration(tmp_path, request):
                 "key_sets_path": key_sets_file.uri,
                 "items_dir": str(items_dir),
                 "width": 20,
-                "cjk_width": 10,
                 "counters": {"items": 4, "streams": 4, "keyed_items": 4, "reference_shards": 1},
             },
             [paths[SftStage.EVAL_ITEMS], paths[SftStage.NORMALIZE]],
-            config={"keys_version": 2, "shards_per_source": 2, "seed": 11, "width": 20, "cjk_width": 10},
+            config={"keys_version": 2, "shards_per_source": 2, "seed": 11, "width": 20},
         ),
         SftStage.DECON_SCAN: artifact(
             paths[SftStage.DECON_SCAN],

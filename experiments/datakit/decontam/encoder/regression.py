@@ -16,7 +16,7 @@ import logging
 
 import pandas as pd
 from marin.datakit.decon import KEY_SETS_FILENAME, LOCATORS_FILENAME
-from marin.datakit.decon_keys import CJK_WINDOW, WINDOW, ScanIndex, record_pairs
+from marin.datakit.decon_keys import ScanIndex, record_pairs
 from marin.datakit.decon_tables import read_frame, read_table
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.log_setup import configure_logging
@@ -46,15 +46,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--regression", required=True, help="fixed regression parquet (F8)")
     parser.add_argument("--keys", required=True, help="decon-keys output directory (locators.parquet, key_sets.parquet)")
-    parser.add_argument("--width", type=int, default=WINDOW)
-    parser.add_argument("--cjk-width", type=int, default=CJK_WINDOW)
     args = parser.parse_args()
 
     locators = read_table(prefix_join(args.keys, LOCATORS_FILENAME))
     key_sets_path = prefix_join(args.keys, KEY_SETS_FILENAME)
     key_sets = read_table(key_sets_path) if StoragePath(key_sets_path).exists() else None
-    key1_index = ScanIndex(locators, None, width=args.width, cjk_width=args.cjk_width)
-    full_index = ScanIndex(locators, key_sets, width=args.width, cjk_width=args.cjk_width)
+    key1_index = ScanIndex(locators, None)
+    full_index = ScanIndex(locators, key_sets)
     regression = read_frame(args.regression, ["record", "item", "right", "kind", "label"])
     summary = evaluate_regression(regression, full_index, key1_index)
     print(summary.round(3).to_string())

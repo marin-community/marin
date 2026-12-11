@@ -67,22 +67,30 @@ _JSON_ESCAPE = re.compile(r"\\(\\|[\"/ntr]|u[0-9a-fA-F]{4})")
 _ESCAPED_CHARACTER = {"\\": "\\", '"': '"', "/": "/"}
 WINDOWS_PER_ITEM = 16
 MAX_DOC_CHARS = 5_000_000
-# A key table rejects most window hashes with one lookup in a table of 2**FILTER_BITS flags (64 MB),
-# indexed by the top bits of the hash, before the binary search; this cuts the lookup time about 14x.
+# A key table (or ScanIndex's combined key1+spread filter per width) rejects most window hashes with one
+# lookup indexed by the top bits of the hash before binary search. Sizing to >= _FILTER_BITS_PER_KEY slots per
+# key (up to 2**MAX_FILTER_BITS = 512 MB) keeps false-positive lookup load below ~1.5% for 8M+ spread keys.
 FILTER_BITS = 26
-_FILTER_SHIFT = np.uint64(64 - FILTER_BITS)
-KEY_COLUMNS = (
-    "id",
-    "kind",
-    "width",
-    "first_hash",
-    "first_count",
-    "key1_hash",
-    "key1_count",
-    "key1_offset",
-    "key2_hash",
-    "key2_count",
+MAX_FILTER_BITS = 29
+_MIN_FILTER_BITS = 20
+_FILTER_BITS_PER_KEY = 40
+_FILTER_KEY1 = np.uint8(1)
+_FILTER_SPREAD = np.uint8(2)
+KEYS_SCHEMA = pa.schema(
+    [
+        ("id", pa.string()),
+        ("kind", pa.string()),
+        ("width", pa.int32()),
+        ("first_hash", pa.uint64()),
+        ("first_count", pa.int64()),
+        ("key1_hash", pa.uint64()),
+        ("key1_count", pa.int64()),
+        ("key1_offset", pa.int64()),
+        ("key2_hash", pa.uint64()),
+        ("key2_count", pa.int64()),
+    ]
 )
+KEY_COLUMNS = tuple(KEYS_SCHEMA.names)
 # A chunk of a reading (``Reading``) starts at the first safe character (``_safe_pattern``) after this many
 # characters. A chunk longer than LONG_CHUNK_CHARS of plain ASCII text maps positions by counting.
 CHUNK_CHARS = 4096
@@ -97,7 +105,20 @@ AFTER = 3000
 PIECE_OVERLAP = 2 * (BEFORE + AFTER)
 # A piece edge moves back by at most this much so that it does not cut a LaTeX command or an escape.
 EDGE_SHIFT = 16
-LOCATOR_COLUMNS = ("item", "kind", "eval", "width", "key1_hash", "key", "offset", "question", "question_chars")
+LOCATOR_SCHEMA = pa.schema(
+    [
+        ("item", pa.string()),
+        ("kind", pa.string()),
+        ("eval", pa.string()),
+        ("width", pa.int32()),
+        ("key1_hash", pa.uint64()),
+        ("key", pa.string()),
+        ("offset", pa.int64()),
+        ("question", pa.string()),
+        ("question_chars", pa.int64()),
+    ]
+)
+LOCATOR_COLUMNS = tuple(LOCATOR_SCHEMA.names)
 KEY_SET_SCHEMA = pa.schema(
     [
         ("item", pa.string()),
@@ -107,7 +128,6 @@ KEY_SET_SCHEMA = pa.schema(
         ("count", pa.int64()),
     ]
 )
-KEY_SET_COLUMNS = tuple(KEY_SET_SCHEMA.names)
 
 
 def text_stream(text: str) -> str:
@@ -126,17 +146,16 @@ def is_cjk_stream(stream: str) -> bool:
     return bool(stream) and not stream.isascii() and len(_CJK.findall(stream)) * 2 >= len(stream)
 
 
-def stream_width(stream: str, width: int = WINDOW, cjk_width: int = CJK_WINDOW) -> int:
-    """Key window width for *stream*: *cjk_width* (capped at *width*) when at least half of it is CJK, else *width*."""
-    return min(width, cjk_width) if is_cjk_stream(stream) else width
+def stream_width(stream: str) -> int:
+    """Key window width for *stream*: ``CJK_WINDOW`` when at least half of it is CJK, else ``WINDOW``."""
+    return CJK_WINDOW if is_cjk_stream(stream) else WINDOW
 
 
-def item_stream(question: str, choices: list[str], width: int = WINDOW, cjk_width: int = CJK_WINDOW) -> str:
+def item_stream(question: str, choices: list[str]) -> str:
     """The stream that an item's keys come from: its question, or, for a question shorter than its
     window width, the question followed by each choice with its letter (a, b, ...)."""
     stream = text_stream(question)
-    effective = stream_width(stream, width, cjk_width)
-    if len(stream) < effective and choices:
+    if len(stream) < stream_width(stream) and choices:
         stream += "".join(_LETTERS[i % len(_LETTERS)] + text_stream(c) for i, c in enumerate(choices))
     return stream
 
@@ -154,18 +173,15 @@ class KeyStream(StrEnum):
     """Matched through the spread key set (at least ``KEY_SET_MIN_HITS`` of up to ``KEY_SET_SIZE`` windows)."""
 
 
-def key_streams(
-    question: str, choices: list[str], passage: str, width: int = WINDOW, cjk_width: int = CJK_WINDOW
-) -> dict[KeyStream, str]:
+def key_streams(question: str, choices: list[str], passage: str) -> dict[KeyStream, str]:
     """The streams of one item that stage 1 keys, by kind."""
     question_stream = text_stream(question)
-    q_width = stream_width(question_stream, width, cjk_width)
-    streams = {KeyStream.QUESTION: item_stream(question, choices, width, cjk_width)}
-    if len(question_stream) < q_width and choices:
+    streams = {KeyStream.QUESTION: item_stream(question, choices)}
+    if len(question_stream) < stream_width(question_stream) and choices:
         streams[KeyStream.UNLETTERED] = question_stream + "".join(text_stream(c) for c in choices)
     if passage:
         passage_stream = text_stream(passage)
-        if len(passage_stream) >= stream_width(passage_stream, width, cjk_width):
+        if len(passage_stream) >= stream_width(passage_stream):
             streams[KeyStream.PASSAGE] = passage_stream
     return streams
 
@@ -208,9 +224,9 @@ def record_window_hashes(text: str, width: int = WINDOW) -> np.ndarray:
     return np.concatenate([window_hashes(text_stream(reading), width) for reading in readings(text)])
 
 
-def is_cjk_only_width(width: int, default_width: int = WINDOW, cjk_width: int = CJK_WINDOW) -> bool:
+def is_cjk_only_width(width: int) -> bool:
     """True when *width* indexes only CJK-majority streams, so readings without CJK characters can skip it."""
-    return width == cjk_width and width < default_width
+    return width == CJK_WINDOW and CJK_WINDOW < WINDOW
 
 
 def hashes_for_width(readings_of: Sequence["Reading"], width: int, cjk_only: bool) -> np.ndarray:
@@ -221,12 +237,10 @@ def hashes_for_width(readings_of: Sequence["Reading"], width: int, cjk_only: boo
     return parts[0] if len(parts) == 1 else np.concatenate(parts)
 
 
-def template_bounds(
-    streams: list[str], groups: list[str], width: int = WINDOW, widths: Sequence[int] | None = None
-) -> list[tuple[int, int]]:
+def template_bounds(streams: list[str], groups: list[str]) -> list[tuple[int, int]]:
     """For each stream, the part outside the prefix and suffix that every stream of its group shares (an eval's
     prompt template: "Question: ... Answer:", a fixed instruction). A copy of an item always holds the item's own
-    part, whatever template it was written with; a stream whose own part is shorter than a window keeps all of it.
+    part, whatever template it was written with; a stream whose own part is shorter than its window keeps all of it.
     """
     members: dict[str, list[int]] = {}
     for number, group in enumerate(groups):
@@ -239,7 +253,7 @@ def template_bounds(
         prefix = len(os.path.commonprefix(group_streams))
         suffix = len(os.path.commonprefix([stream[::-1] for stream in group_streams]))
         for n in numbers:
-            item_width = widths[n] if widths is not None else width
+            item_width = stream_width(streams[n])
             low, high = prefix, len(streams[n]) - suffix
             if high - low >= item_width:
                 bounds[n] = (low, high)
@@ -248,15 +262,13 @@ def template_bounds(
 
 def candidate_windows(
     streams: list[str],
-    width: int = WINDOW,
     bounds: list[tuple[int, int]] | None = None,
-    widths: Sequence[int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Hashes of the candidate windows, the stream index of each, and its offset in the stream. With *bounds*, a
     stream's windows lie inside its (start, end) bound (see ``template_bounds``)."""
     hashes, owners, offsets = [], [], []
     for number, stream in enumerate(streams):
-        w = widths[number] if widths is not None else width
+        w = stream_width(stream)
         if len(stream) < w:
             continue
         low, high = bounds[number] if bounds is not None else (0, len(stream))
@@ -290,13 +302,13 @@ class Windows(NamedTuple):
 def spread_candidate_windows(
     ids: Sequence[str],
     located_streams: Sequence[str],
-    widths: Sequence[int],
     *,
     stride: int = KEY_SET_STRIDE,
     max_holders: int = KEY_SET_MAX_HOLDERS,
 ) -> Windows:
     """Every *stride*-th distinct window of each item's located question stream, dropping windows held by more
     than *max_holders* items (per width)."""
+    widths = [stream_width(stream) for stream in located_streams]
     hash_parts, owner_parts, offset_parts = [], [], []
     for owner, (stream, w) in enumerate(zip(located_streams, widths, strict=True)):
         if len(stream) < w:
@@ -331,33 +343,61 @@ def spread_candidate_windows(
     return Windows(hashes[keep], owners[keep], offsets[keep], id_array, kind_array, width_array)
 
 
+def _filter_bits_for(key_count: int) -> int:
+    target = max(1, key_count * _FILTER_BITS_PER_KEY)
+    return max(_MIN_FILTER_BITS, min(MAX_FILTER_BITS, (target - 1).bit_length()))
+
+
 class KeyTable:
     """Keys of one kind and width: the sorted unique hashes, and the rows behind each hash."""
 
-    def __init__(self, hashes: np.ndarray, items: np.ndarray) -> None:
+    def __init__(
+        self, hashes: np.ndarray, items: np.ndarray, *, filter_bits: int | None = None, build_filter: bool = True
+    ) -> None:
         self.unique, inverse = np.unique(hashes, return_inverse=True)
         order = np.argsort(inverse, kind="stable")
         self.items = items[order]
         self.starts = np.searchsorted(inverse[order], np.arange(len(self.unique) + 1))
-        self.present = np.zeros(1 << FILTER_BITS, dtype=bool)
-        if len(self.unique):
-            self.present[self.unique >> _FILTER_SHIFT] = True
+        self._shift = np.uint64(0)
+        self._present: np.ndarray | None = None
+        if build_filter:
+            bits = filter_bits if filter_bits is not None else _filter_bits_for(len(self.unique))
+            self._shift = np.uint64(64 - bits)
+            self._present = np.zeros(1 << bits, dtype=bool)
+            if len(self.unique):
+                self._present[self.unique >> self._shift] = True
+
+    def lookup(self, hashes: np.ndarray) -> np.ndarray:
+        """Indices into ``unique`` of the keys among prefiltered *hashes*."""
+        if not len(hashes) or not len(self.unique):
+            return np.empty(0, dtype=np.int64)
+        slot = np.minimum(np.searchsorted(self.unique, hashes), len(self.unique) - 1)
+        return np.unique(slot[self.unique[slot] == hashes])
 
     def found(self, hashes: np.ndarray) -> np.ndarray:
         """Indices into ``unique`` of the keys among *hashes* (window hashes of a record's readings)."""
         if not len(hashes) or not len(self.unique):
             return np.empty(0, dtype=np.int64)
-        hashes = hashes[self.present[hashes >> _FILTER_SHIFT]]
-        if not len(hashes):
-            return np.empty(0, dtype=np.int64)
-        slot = np.minimum(np.searchsorted(self.unique, hashes), len(self.unique) - 1)
-        return np.unique(slot[self.unique[slot] == hashes])
+        if self._present is not None:
+            hashes = hashes[self._present[hashes >> self._shift]]
+            if not len(hashes):
+                return np.empty(0, dtype=np.int64)
+        return self.lookup(hashes)
 
     def items_of(self, found: np.ndarray) -> list:
         return [item for index in found.tolist() for item in self.items[self.starts[index] : self.starts[index + 1]]]
 
     def slice_of(self, slot: int) -> np.ndarray:
         return self.items[self.starts[slot] : self.starts[slot + 1]]
+
+
+def rare_other_items(ids: Sequence[str], kinds: Sequence[str], kept: Sequence[bool] | np.ndarray) -> frozenset[str]:
+    """Items that kept a count-0 passage or unlettered-choices key."""
+    return frozenset(
+        str(item)
+        for item, kind, has_key in zip(ids, kinds, kept, strict=True)
+        if str(kind) != KeyStream.QUESTION and has_key
+    )
 
 
 def keys_table(
@@ -395,7 +435,7 @@ def keys_table(
         chosen[owner] = (first, second, lowest)
         start = end
 
-    rare_other = {str(ids[owner]) for owner in chosen if str(kinds[owner]) != KeyStream.QUESTION}
+    rare_other = rare_other_items(ids, kinds, [owner in chosen for owner in range(len(ids))])
     columns: dict[str, list] = {name: [] for name in KEY_COLUMNS}
     for owner in range(len(ids)):
         entry = chosen.get(owner)
@@ -425,16 +465,7 @@ def keys_table(
             values = (str(ids[owner]), str(kinds[owner]), int(widths[owner]), 0, -1, 0, -1, -1, 0, -1)
         for name, value in zip(columns, values, strict=True):
             columns[name].append(value)
-    return pa.table(
-        {
-            name: (
-                pa.array(np.array(values, dtype=np.uint64))
-                if name.endswith("_hash")
-                else pa.array(np.array(values, dtype=np.int32)) if name == "width" else pa.array(values)
-            )
-            for name, values in columns.items()
-        }
-    )
+    return pa.table(columns, schema=KEYS_SCHEMA)
 
 
 def spread_key_sets(
@@ -722,12 +753,8 @@ class ScanIndex:
         locators: pa.Table,
         key_sets: pa.Table | None = None,
         *,
-        width: int = WINDOW,
-        cjk_width: int = CJK_WINDOW,
         min_spread_hits: int = KEY_SET_MIN_HITS,
     ) -> None:
-        self.width = width
-        self.cjk_width = cjk_width
         self.min_spread_hits = min_spread_hits
         self.items: list[str] = locators.column("item").to_pylist()
         self.kinds: list[str] = locators.column("kind").to_pylist()
@@ -743,7 +770,7 @@ class ScanIndex:
         self.key1_tables: dict[int, KeyTable] = {}
         for w in sorted(set(self.widths)):
             rows = np.nonzero(locator_widths == w)[0].astype(np.int32)
-            self.key1_tables[w] = KeyTable(key1_hashes[rows], rows)
+            self.key1_tables[w] = KeyTable(key1_hashes[rows], rows, build_filter=False)
 
         self.spread_tables: dict[int, KeyTable] = {}
         self.spread_locators = np.empty(0, dtype=np.int32)
@@ -763,12 +790,24 @@ class ScanIndex:
             key_set_widths = key_sets.column("width").to_numpy().astype(np.int32, copy=False)
             for w in sorted(set(key_set_widths.tolist())):
                 rows = np.nonzero(key_set_widths == w)[0].astype(np.int32)
-                self.spread_tables[w] = KeyTable(key_set_hashes[rows], rows)
+                self.spread_tables[w] = KeyTable(key_set_hashes[rows], rows, build_filter=False)
 
         self.active_widths: tuple[int, ...] = tuple(sorted(set(self.key1_tables) | set(self.spread_tables)))
-
-    def is_cjk_only_width(self, width: int) -> bool:
-        return is_cjk_only_width(width, self.width, self.cjk_width)
+        self.width = max(self.active_widths, default=WINDOW)
+        # One uint8 bitmask prefilter per width checks both key-1 (bit 0) and spread (bit 1) in a single lookup.
+        self._filters: dict[int, tuple[np.ndarray, np.uint64]] = {}
+        for w in self.active_widths:
+            k1 = self.key1_tables.get(w)
+            sp = self.spread_tables.get(w)
+            total_keys = (len(k1.unique) if k1 is not None else 0) + (len(sp.unique) if sp is not None else 0)
+            bits = _filter_bits_for(total_keys)
+            shift = np.uint64(64 - bits)
+            mask = np.zeros(1 << bits, dtype=np.uint8)
+            if k1 is not None and len(k1.unique):
+                mask[k1.unique >> shift] |= _FILTER_KEY1
+            if sp is not None and len(sp.unique):
+                mask[sp.unique >> shift] |= _FILTER_SPREAD
+            self._filters[w] = (mask, shift)
 
 
 def pieces(text: str, size: int = MAX_DOC_CHARS, overlap: int = PIECE_OVERLAP, width: int = WINDOW) -> Iterator[str]:
@@ -806,18 +845,6 @@ def _edge(text: str, position: int) -> int:
     return backslash
 
 
-class _PartialSpreadHit(NamedTuple):
-    """Sub-threshold spread key-set hits for one locator row, carried across long-record pieces.
-
-    ``tokens`` holds distinct ``(width, table_slot)`` hashes matched so far; ``offset`` and ``width``
-    locate the earliest matched spread window in the item's located question stream.
-    """
-
-    tokens: set[tuple[int, int]]
-    offset: int
-    width: int
-
-
 def _spread_candidate(
     record_id: str,
     readings_of: list[Reading],
@@ -848,69 +875,68 @@ def _match_readings(
     readings_of: list[Reading],
     record_chars: int,
     index: ScanIndex,
-    *,
-    collect_partial: bool = False,
-) -> tuple[list[Candidate], dict[int, _PartialSpreadHit]]:
-    """Return candidates matched in *readings_of* and, when *collect_partial* is true, a map from
-    locator row to its sub-threshold :class:`_PartialSpreadHit` for cross-piece accumulation."""
+) -> list[Candidate]:
+    """Return candidates whose key-1 window or spread key set *readings_of* hold."""
     pairs: dict[str, Candidate] = {}
     spread_hits: dict[int, set[tuple[int, int]]] = {}
     earliest_match: dict[int, tuple[int, int]] = {}
 
     for w in index.active_widths:
-        hashes = hashes_for_width(readings_of, w, index.is_cjk_only_width(w))
+        hashes = hashes_for_width(readings_of, w, is_cjk_only_width(w))
         if not len(hashes):
             continue
+        prefilter, shift = index._filters[w]
+        flags = prefilter[hashes >> shift]
         key1_table = index.key1_tables.get(w)
         if key1_table is not None:
-            for row in key1_table.items_of(key1_table.found(hashes)):
-                loc_row = int(row)
-                item = index.items[loc_row]
-                if item in pairs:
-                    continue
-                row_width = index.widths[loc_row]
-                right, _, at = excerpt(
-                    readings_of,
-                    index.question_chars[loc_row],
-                    index.questions[loc_row],
-                    index.keys[loc_row],
-                    index.offsets[loc_row],
-                    width=row_width,
-                )
-                pairs[item] = Candidate(
-                    record=record_id,
-                    item=item,
-                    kind=index.kinds[loc_row],
-                    eval=index.evals[loc_row],
-                    right=right,
-                    record_chars=record_chars,
-                    located=at >= 0,
-                )
+            k1_mask = flags & _FILTER_KEY1
+            if k1_mask.any():
+                for row in key1_table.items_of(key1_table.lookup(hashes[k1_mask.view(bool)])):
+                    loc_row = int(row)
+                    item = index.items[loc_row]
+                    if item in pairs:
+                        continue
+                    row_width = index.widths[loc_row]
+                    right, _, at = excerpt(
+                        readings_of,
+                        index.question_chars[loc_row],
+                        index.questions[loc_row],
+                        index.keys[loc_row],
+                        index.offsets[loc_row],
+                        width=row_width,
+                    )
+                    pairs[item] = Candidate(
+                        record=record_id,
+                        item=item,
+                        kind=index.kinds[loc_row],
+                        eval=index.evals[loc_row],
+                        right=right,
+                        record_chars=record_chars,
+                        located=at >= 0,
+                    )
         spread_table = index.spread_tables.get(w)
         if spread_table is not None:
-            for slot in spread_table.found(hashes).tolist():
-                token = (w, slot)
-                for spread_row in spread_table.slice_of(slot).tolist():
-                    loc_row = int(index.spread_locators[spread_row])
-                    if index.items[loc_row] in pairs:
-                        continue
-                    offset = int(index.spread_offsets[spread_row])
-                    spread_hits.setdefault(loc_row, set()).add(token)
-                    prev = earliest_match.get(loc_row)
-                    if prev is None or offset < prev[0]:
-                        earliest_match[loc_row] = (offset, w)
+            sp_mask = flags & _FILTER_SPREAD
+            if sp_mask.any():
+                for slot in spread_table.lookup(hashes[sp_mask.view(bool)]).tolist():
+                    token = (w, slot)
+                    for spread_row in spread_table.slice_of(slot).tolist():
+                        loc_row = int(index.spread_locators[spread_row])
+                        if index.items[loc_row] in pairs:
+                            continue
+                        offset = int(index.spread_offsets[spread_row])
+                        spread_hits.setdefault(loc_row, set()).add(token)
+                        prev = earliest_match.get(loc_row)
+                        if prev is None or offset < prev[0]:
+                            earliest_match[loc_row] = (offset, w)
 
-    partial: dict[int, _PartialSpreadHit] = {}
     for loc_row, tokens in spread_hits.items():
         item = index.items[loc_row]
-        if item in pairs:
+        if item in pairs or len(tokens) < index.min_spread_hits:
             continue
         offset, matched_width = earliest_match[loc_row]
-        if len(tokens) >= index.min_spread_hits:
-            pairs[item] = _spread_candidate(record_id, readings_of, record_chars, index, loc_row, offset, matched_width)
-        elif collect_partial:
-            partial[loc_row] = _PartialSpreadHit(tokens=tokens, offset=offset, width=matched_width)
-    return list(pairs.values()), partial
+        pairs[item] = _spread_candidate(record_id, readings_of, record_chars, index, loc_row, offset, matched_width)
+    return list(pairs.values())
 
 
 def long_record_pairs(
@@ -923,43 +949,16 @@ def long_record_pairs(
     """``record_pairs`` for a long record: each of its ``readings`` (JSON escapes read on the whole record, as for a
     short record) is cut into ``pieces``, and each piece is scanned as that reading. Every distinct excerpt is a
     pair, so a later exact copy is scored even when an earlier piece holds an edited one; a hit near a piece's edge
-    also gives a pair with its context cut, which the record's best score makes harmless. Partial spread key-set
-    hits are combined by distinct window hash across readings and pieces without double-counting overlaps."""
+    also gives a pair with its context cut, which the record's best score makes harmless."""
     found: dict[tuple[str, str], Candidate] = {}
-    matched_items: set[str] = set()
-    partial_tokens: dict[int, set[tuple[int, int]]] = {}
-    partial_candidates: dict[int, Candidate] = {}
     for reading in readings(text):
         for piece in pieces(reading, size, overlap, index.width):
-            piece_reading = [Reading(piece, index.width)]
-            piece_pairs, piece_partial = _match_readings(
-                record_id, piece_reading, len(text), index, collect_partial=bool(index.spread_tables)
-            )
-            for pair in piece_pairs:
+            for pair in _match_readings(record_id, [Reading(piece, index.width)], len(text), index):
                 found.setdefault((pair.item, pair.right), pair)
-                matched_items.add(pair.item)
-            for loc_row, hit in piece_partial.items():
-                item = index.items[loc_row]
-                if item in matched_items:
-                    partial_tokens.pop(loc_row, None)
-                    partial_candidates.pop(loc_row, None)
-                    continue
-                seen = partial_tokens.setdefault(loc_row, set())
-                seen |= hit.tokens
-                if loc_row not in partial_candidates:
-                    partial_candidates[loc_row] = _spread_candidate(
-                        record_id, piece_reading, len(text), index, loc_row, hit.offset, hit.width
-                    )
-                if len(seen) >= index.min_spread_hits:
-                    pair = partial_candidates.pop(loc_row)
-                    partial_tokens.pop(loc_row, None)
-                    found.setdefault((pair.item, pair.right), pair)
-                    matched_items.add(item)
     return list(found.values())
 
 
 def record_pairs(record_id: str, text: str, index: ScanIndex) -> list[Candidate]:
     """One candidate per item whose key-1 window or spread key set the readings of *text* hold; an item keyed by
     several streams takes the first locator row found, and key-1 hits take precedence over spread hits."""
-    pairs, _ = _match_readings(record_id, record_readings(text, index.width), len(text), index)
-    return pairs
+    return _match_readings(record_id, record_readings(text, index.width), len(text), index)

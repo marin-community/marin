@@ -41,7 +41,7 @@ import os
 import random
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 import numpy as np
 import pandas as pd
@@ -58,8 +58,8 @@ from zephyr.runners import InlineRunner
 from zephyr.writers import write_parquet_file
 
 from marin.datakit.decon_keys import (
-    CJK_WINDOW,
     LOCATOR_COLUMNS,
+    LOCATOR_SCHEMA,
     MAX_DOC_CHARS,
     WINDOW,
     Candidate,
@@ -73,6 +73,7 @@ from marin.datakit.decon_keys import (
     key_streams,
     keys_table,
     long_record_pairs,
+    rare_other_items,
     record_pairs,
     record_readings,
     spread_candidate_windows,
@@ -145,10 +146,9 @@ class DeconKeys(BaseModel):
     Attributes:
         keys_path: ``keys.parquet``, one row per key stream (``decon_keys.KEY_COLUMNS``).
         locators_path: ``locators.parquet``, one row per keyed stream (``decon_keys.LOCATOR_COLUMNS``).
-        key_sets_path: ``key_sets.parquet``, spread key-set windows (``decon_keys.KEY_SET_COLUMNS``).
+        key_sets_path: ``key_sets.parquet``, spread key-set windows (``decon_keys.KEY_SET_SCHEMA``).
         items_dir: The item table the keys were built from; the scorer reads the item texts from it.
-        width: Key window width in stream characters for general streams.
-        cjk_width: Key window width in stream characters for CJK-majority streams.
+        width: General key window width in stream characters (``decon_keys.WINDOW``).
         counters: Item, stream, spread-key-set and reference-shard counts.
     """
 
@@ -157,7 +157,6 @@ class DeconKeys(BaseModel):
     key_sets_path: DatakitArtifactPath
     items_dir: DatakitArtifactPath
     width: int
-    cjk_width: int = CJK_WINDOW
     counters: dict[str, int | float]
 
 
@@ -222,15 +221,12 @@ def shared_holders(windows: Windows) -> np.ndarray:
     return holders
 
 
-def located_questions(
-    questions: dict[str, str], evals: dict[str, str], width: int = WINDOW, cjk_width: int = CJK_WINDOW
-) -> dict[str, str]:
+def located_questions(questions: dict[str, str], evals: dict[str, str]) -> dict[str, str]:
     """Each item's question stream without the prefix and suffix that all of its eval's questions share (the
     prompt text, such as "Question: ... Answer:"), so that the scan finds a copy written without that text."""
     ids = list(questions)
     streams = [text_stream(questions[item]) for item in ids]
-    widths = [stream_width(stream, width, cjk_width) for stream in streams]
-    bounds = template_bounds(streams, [evals[item] for item in ids], width, widths=widths)
+    bounds = template_bounds(streams, [evals[item] for item in ids])
     return {item: stream[low:high] for item, stream, (low, high) in zip(ids, streams, bounds, strict=True)}
 
 
@@ -270,7 +266,7 @@ def _count_tables(windows_path: str, spread_windows_path: str) -> dict[int, KeyT
 
 
 def _make_count(
-    windows_path: str, spread_windows_path: str, counts_dir: str, width: int, cjk_width: int
+    windows_path: str, spread_windows_path: str, counts_dir: str
 ) -> Callable[[Iterator[str], ShardInfo], Iterator[dict]]:
     """A ``map_shard`` function: in how many records of its reference shards each candidate window occurs."""
 
@@ -287,9 +283,9 @@ def _make_count(
                 if len(text) > MAX_DOC_CHARS:
                     continue
                 records += 1
-                readings_of = record_readings(text, width)
+                readings_of = record_readings(text)
                 for w, table in tables.items():
-                    hashes = hashes_for_width(readings_of, w, is_cjk_only_width(w, width, cjk_width))
+                    hashes = hashes_for_width(readings_of, w, is_cjk_only_width(w))
                     if not len(hashes):
                         continue
                     hits = table.found(hashes)
@@ -345,7 +341,7 @@ def _window_counts(hashes: np.ndarray, row_widths: np.ndarray, counts_dir: str) 
     return result
 
 
-def locator_table(keys: pa.Table, items_dir: str, width: int, cjk_width: int = CJK_WINDOW) -> pa.Table:
+def locator_table(keys: pa.Table, items_dir: str) -> pa.Table:
     """One row per keyed stream of *keys*: its key-1 hash, window width, the key window and its offset, and the
     item's question stream without its eval's shared prompt text, so a scan can cut the excerpt around the
     question (or, when the question is not found whole, around the key's first match)."""
@@ -355,7 +351,7 @@ def locator_table(keys: pa.Table, items_dir: str, width: int, cjk_width: int = C
     frame = pd.concat(rows.values(), ignore_index=True)
     texts = {row.id: (row.question, list(row.choices), row.passage or "") for row in frame.itertuples(index=False)}
     evals = dict(zip(frame["id"], frame["eval"], strict=True))
-    question_of = located_questions({item: text[0] for item, text in texts.items()}, evals, width, cjk_width)
+    question_of = located_questions({item: text[0] for item, text in texts.items()}, evals)
     keyed = keys.select(["id", "kind", "width", "key1_hash", "key1_offset"]).to_pandas()
     keyed = keyed[keyed["key1_hash"] != 0]
     columns: dict[str, list] = {name: [] for name in LOCATOR_COLUMNS}
@@ -364,7 +360,7 @@ def locator_table(keys: pa.Table, items_dir: str, width: int, cjk_width: int = C
     ):
         w = int(row_width)
         question, choices, passage = texts[item]
-        stream = key_streams(question, choices, passage, width, cjk_width)[KeyStream(kind)]
+        stream = key_streams(question, choices, passage)[KeyStream(kind)]
         values = (
             item,
             kind,
@@ -378,16 +374,21 @@ def locator_table(keys: pa.Table, items_dir: str, width: int, cjk_width: int = C
         )
         for name, value in zip(LOCATOR_COLUMNS, values, strict=True):
             columns[name].append(value)
-    return pa.table(
-        {
-            name: (
-                pa.array(values, pa.uint64())
-                if name == "key1_hash"
-                else pa.array(values, pa.int32()) if name == "width" else pa.array(values)
-            )
-            for name, values in columns.items()
-        }
-    )
+    return pa.table(columns, schema=LOCATOR_SCHEMA)
+
+
+class ItemRow(NamedTuple):
+    """Fields of one eval item needed to build stage-1 key and spread windows."""
+
+    id: str
+    eval: str
+    question: str
+    choices: list[str]
+    passage: str
+
+
+def _normalize_prefixes(prefixes: Sequence[str]) -> tuple[str, ...]:
+    return tuple(sorted({prefix.lower() for prefix in prefixes}))
 
 
 def _eval_excluded(eval_name: str, exclude_prefixes: tuple[str, ...]) -> bool:
@@ -395,28 +396,32 @@ def _eval_excluded(eval_name: str, exclude_prefixes: tuple[str, ...]) -> bool:
     return any(lower.startswith(prefix) for prefix in exclude_prefixes)
 
 
-def _load_item_rows(items_dir: str) -> list[dict[str, Any]]:
+def _load_item_rows(items_dir: str) -> list[ItemRow]:
     return [
-        row
+        ItemRow(
+            id=str(row["id"]),
+            eval=str(row["eval"]),
+            question=str(row["question"] or ""),
+            choices=list(row["choices"] or []),
+            passage=str(row["passage"] or ""),
+        )
         for path in parquet_files(items_dir)
         for row in read_table(path, ["id", "eval", "question", "choices", "passage"]).to_pylist()
     ]
 
 
-def _key1_windows(rows: list[dict[str, Any]], width: int, cjk_width: int) -> Windows:
+def _key1_windows(rows: list[ItemRow]) -> Windows:
     ids, kinds, streams, evals, widths = [], [], [], [], []
     for row in rows:
-        for kind, stream in key_streams(
-            row["question"], row["choices"] or [], row["passage"] or "", width, cjk_width
-        ).items():
-            ids.append(row["id"])
+        for kind, stream in key_streams(row.question, row.choices, row.passage).items():
+            ids.append(row.id)
             kinds.append(str(kind))
             streams.append(stream)
-            evals.append(row["eval"])
-            widths.append(stream_width(stream, width, cjk_width))
+            evals.append(row.eval)
+            widths.append(stream_width(stream))
     groups = [f"{e}\t{k}" for e, k in zip(evals, kinds, strict=True)]
-    bounds = template_bounds(streams, groups, width, widths=widths)
-    hashes, owners, offsets = candidate_windows(streams, width, bounds, widths=widths)
+    bounds = template_bounds(streams, groups)
+    hashes, owners, offsets = candidate_windows(streams, bounds)
     return Windows(
         hashes,
         owners,
@@ -427,35 +432,28 @@ def _key1_windows(rows: list[dict[str, Any]], width: int, cjk_width: int) -> Win
     )
 
 
-def _spread_windows(
-    rows: list[dict[str, Any]], width: int, cjk_width: int, key_set_exclude_prefixes: Sequence[str]
-) -> Windows:
-    questions = {row["id"]: row["question"] for row in rows}
-    eval_of = {row["id"]: row["eval"] for row in rows}
-    normalized_prefixes = tuple(prefix.lower() for prefix in key_set_exclude_prefixes)
-    located = located_questions(questions, eval_of, width, cjk_width)
-    spread_ids = [item for item in questions if not _eval_excluded(eval_of[item], normalized_prefixes)]
-    spread_streams = [located[item] for item in spread_ids]
-    spread_widths = [stream_width(stream, width, cjk_width) for stream in spread_streams]
-    return spread_candidate_windows(spread_ids, spread_streams, spread_widths)
+def _spread_windows(rows: list[ItemRow], exclude_prefixes: tuple[str, ...]) -> Windows:
+    questions = {row.id: row.question for row in rows}
+    eval_of = {row.id: row.eval for row in rows}
+    located = located_questions(questions, eval_of)
+    spread_ids = [item for item in questions if not _eval_excluded(eval_of[item], exclude_prefixes)]
+    return spread_candidate_windows(spread_ids, [located[item] for item in spread_ids])
 
 
 def _prepare_windows(
     items_dir: str,
     windows_path: str,
     spread_windows_path: str,
-    width: int,
-    cjk_width: int,
-    key_set_exclude_prefixes: Sequence[str],
+    exclude_prefixes: tuple[str, ...],
 ) -> dict[str, int]:
     """Write every item stream's key-1 candidate windows and each eligible item's strided spread candidate windows,
     both outside the prefix and suffix that all of its eval's streams of its kind share."""
     rows = _load_item_rows(items_dir)
-    key1 = _key1_windows(rows, width, cjk_width)
+    key1 = _key1_windows(rows)
     _save_windows(key1, windows_path)
-    spread = _spread_windows(rows, width, cjk_width, key_set_exclude_prefixes)
+    spread = _spread_windows(rows, exclude_prefixes)
     _save_windows(spread, spread_windows_path)
-    return {"items": len({row["id"] for row in rows}), "streams": len(key1.ids), "spread_candidates": len(spread.hashes)}
+    return {"items": len({row.id for row in rows}), "streams": len(key1.ids), "spread_candidates": len(spread.hashes)}
 
 
 def _choose_keys(
@@ -464,20 +462,21 @@ def _choose_keys(
     counts_dir: str,
     items_dir: str,
     output_path: str,
-    width: int,
-    cjk_width: int,
 ) -> dict[str, int]:
     """Write each stream's keys, the locator table, and the spread key sets from the summed window counts."""
     candidates = _load_windows(windows_path)
     counts = _window_counts(candidates.hashes, candidates.widths[candidates.owners], counts_dir)
     table = keys_table(candidates, counts, tie=shared_holders(candidates))
     write_table(table, prefix_join(output_path, KEYS_FILENAME))
-    locators = locator_table(table, items_dir, width, cjk_width)
+    locators = locator_table(table, items_dir)
     write_table(locators, prefix_join(output_path, LOCATORS_FILENAME))
 
     # Items that keep a count-0 passage or choices key do not get a spread key set.
-    keys_frame = table.select(["id", "kind", "key1_hash"]).to_pandas()
-    rare_other = frozenset(keys_frame[(keys_frame["kind"] != KeyStream.QUESTION) & (keys_frame["key1_hash"] != 0)]["id"])
+    rare_other = rare_other_items(
+        table.column("id").to_pylist(),
+        table.column("kind").to_pylist(),
+        table.column("key1_hash").to_numpy() != 0,
+    )
     spread_candidates = _load_windows(spread_windows_path)
     spread_counts = _window_counts(
         spread_candidates.hashes, spread_candidates.widths[spread_candidates.owners], counts_dir
@@ -509,9 +508,7 @@ def build_keys(
     items_dir: str,
     reference_shards: Sequence[str],
     output_path: str,
-    width: int = WINDOW,
-    cjk_width: int = CJK_WINDOW,
-    key_set_exclude_prefixes: Sequence[str] = (),
+    key_set_exclude_prefixes: Sequence[str],
     worker_resources: ResourceConfig,
     max_workers: int,
     zephyr_context: ZephyrContext | None = None,
@@ -521,6 +518,7 @@ def build_keys(
     on workers."""
     if not reference_shards:
         raise ValueError("build_keys needs reference shards")
+    exclude_prefixes = _normalize_prefixes(key_set_exclude_prefixes)
     windows_path = prefix_join(output_path, _WINDOWS_FILENAME)
     spread_windows_path = prefix_join(output_path, _SPREAD_WINDOWS_FILENAME)
     counts_dir = prefix_join(output_path, "counts")
@@ -532,20 +530,16 @@ def build_keys(
     )
     streams = _one_task(
         context,
-        lambda: _prepare_windows(
-            items_dir, windows_path, spread_windows_path, width, cjk_width, key_set_exclude_prefixes
-        ),
+        lambda: _prepare_windows(items_dir, windows_path, spread_windows_path, exclude_prefixes),
         worker_resources,
     )
     context.execute(
-        Dataset.from_list(list(reference_shards)).map_shard(
-            _make_count(windows_path, spread_windows_path, counts_dir, width, cjk_width)
-        ),
+        Dataset.from_list(list(reference_shards)).map_shard(_make_count(windows_path, spread_windows_path, counts_dir)),
         map_task_resources=worker_resources,
     )
     keyed = _one_task(
         context,
-        lambda: _choose_keys(windows_path, spread_windows_path, counts_dir, items_dir, output_path, width, cjk_width),
+        lambda: _choose_keys(windows_path, spread_windows_path, counts_dir, items_dir, output_path),
         worker_resources,
     )
     logger.info("decon keys: %s, %s", streams, keyed)
@@ -554,8 +548,7 @@ def build_keys(
         locators_path=prefix_join(output_path, LOCATORS_FILENAME),
         key_sets_path=prefix_join(output_path, KEY_SETS_FILENAME),
         items_dir=items_dir,
-        width=width,
-        cjk_width=cjk_width,
+        width=WINDOW,
         counters={**streams, **keyed, "reference_shards": len(reference_shards)},
     )
 
@@ -635,15 +628,15 @@ def _make_score(
 
 
 @functools.lru_cache(maxsize=1)
-def _cached_index(locators_path: str, key_sets_path: str, width: int, cjk_width: int) -> ScanIndex:
+def _cached_index(locators_path: str, key_sets_path: str) -> ScanIndex:
     locators = read_table(locators_path)
     key_sets = read_table(key_sets_path)
-    return ScanIndex(locators, key_sets, width=width, cjk_width=cjk_width)
+    return ScanIndex(locators, key_sets)
 
 
 def load_scan_index(keys: DeconKeys) -> ScanIndex:
     """Load (and cache per worker process) the :class:`ScanIndex` described by *keys*."""
-    return _cached_index(keys.locators_path, keys.key_sets_path, keys.width, keys.cjk_width)
+    return _cached_index(keys.locators_path, keys.key_sets_path)
 
 
 def _make_scan(keys: DeconKeys, pairs_dir: str, stats_dir: str):
@@ -880,18 +873,16 @@ def decon_keys_step(
     sources: Mapping[str, StepSpec],
     shards_per_source: int,
     seed: int,
+    key_set_exclude_prefixes: Sequence[str],
     worker_resources: ResourceConfig,
     max_workers: int,
-    width: int = WINDOW,
-    cjk_width: int = CJK_WINDOW,
-    key_set_exclude_prefixes: Sequence[str] = (),
     zephyr_context: ZephyrContext | None = None,
     output_path_prefix: str | None = None,
 ) -> StepSpec:
     """A StepSpec for :func:`build_keys` over the item table of *items* (a step whose output holds
     ``items/*.parquet``), with *shards_per_source* reference shards of each normalized source."""
     source_steps = [sources[source] for source in sorted(sources)]
-    exclude_prefixes = tuple(sorted({prefix.lower() for prefix in key_set_exclude_prefixes}))
+    exclude_prefixes = _normalize_prefixes(key_set_exclude_prefixes)
 
     def run(output_path: str) -> DeconKeys:
         directories = [read_artifact(step.output_path, NormalizedData).main_output_dir for step in source_steps]
@@ -899,8 +890,6 @@ def decon_keys_step(
             items_dir=prefix_join(items.output_path, ITEMS_SUBDIR),
             reference_shards=reference_shards(directories, shards_per_source, seed),
             output_path=output_path,
-            width=width,
-            cjk_width=cjk_width,
             key_set_exclude_prefixes=exclude_prefixes,
             worker_resources=worker_resources,
             max_workers=max_workers,
@@ -915,8 +904,7 @@ def decon_keys_step(
             "keys_version": KEYS_VERSION,
             "shards_per_source": shards_per_source,
             "seed": seed,
-            "width": width,
-            "cjk_width": cjk_width,
+            "width": WINDOW,
             "key_set_exclude_prefixes": list(exclude_prefixes),
         },
         output_path_prefix=output_path_prefix,
