@@ -1,17 +1,20 @@
 """SkyRL training signals projected from Marin's graded attempt records."""
 
 from dataclasses import asdict, dataclass, field, replace
+from traceback import format_exception
 from typing import Any
 
-from rigging.task_errors import ErrorIdentity
+from rigging.redaction import redact_string
+from rigging.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition, exception_identity
 from rolloutengine.models import ConversationRecord, GradedRollout, ModelRequest, ModelTurn, TaskGradeSource, TaskRolloutSpec
 from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, fold_grades, step_reward
-from taskcompendium.grading_result import GradeResult, Outcome, grading_failure_identity
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, grading_failure_identity
 from taskcompendium.models import NoGrader
 from verifyit.reasoning_markup import ReasoningViolation
 
 REASONING_VIOLATIONS_DIAGNOSTIC = "reasoning_violations"
 REASONING_VIOLATION_TOKEN_METADATA_KEY = "reasoning_violation_token"
+MASKED_ROW_TRACEBACK = "masked_row_traceback"
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,24 @@ class TrainingRollout:
     grade_from_group: bool = False
     """Whether the cohort grader supplied the effective grade."""
     rejected_request: ModelRequest | None = None
+
+
+def mask_rollout_error(rollout: TrainingRollout, error: Exception, *, operation: str) -> TrainingRollout:
+    """Record an execution failure that is ineligible for loss and the baseline."""
+    failure = exception_identity(error, operation=operation)
+    traceback = redact_string("".join(format_exception(error)))[-4096:]
+    diagnostics = {**failure.diagnostics, "error": redact_string(str(error))[-1024:], MASKED_ROW_TRACEBACK: traceback}
+    if notes := getattr(error, "__notes__", None):
+        diagnostics["notes"] = [redact_string(note)[-1024:] for note in notes]
+    failure = failure.model_copy(
+        update={
+            "category": ErrorCategory.INFRASTRUCTURE,
+            "retry_disposition": RetryDisposition.PERMANENT,
+            "diagnostics": diagnostics,
+        }
+    )
+    grade = replace(rollout.grade, status=Outcome.INFRA_ERROR, reward=None, passed=None, failure=GradingFailure.EXECUTION)
+    return replace(rollout, failure=failure, grade=grade, stop_reason="error", logprobs=None)
 
 
 def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRollout:

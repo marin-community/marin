@@ -20,6 +20,7 @@ from finestore.rl.rollouts import (
     read_rollout_group,
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, read_evaluations, run_records_root
+from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY
 from omegaconf import OmegaConf
 from rigging.task_errors import RetrySettings
 from rolloutengine.models import (
@@ -27,7 +28,6 @@ from rolloutengine.models import (
     ModelRequest,
     ModelTurn,
     Prompt,
-    RolloutContractError,
     RolloutStep,
     TaskGradeSource,
     Transition,
@@ -44,10 +44,11 @@ from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
-from skyrl_train.rollouts.training_record import TrainingRollout
+from skyrl_train.rollouts.training_record import MASKED_ROW_TRACEBACK, TrainingRollout
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient, REASONING_VIOLATIONS_KEY
 from skyrl_train.trajectory_runners.types import (
     BatchMetadata,
+    ERROR_IDENTITIES_KEY,
     RESPONSE_POLICY_STEPS_KEY,
     TaskRequestBatch,
     TokenProvenance,
@@ -184,7 +185,7 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pinned_prompt", [(1, 2, 3), (7, 8, 9)])
-async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_model_error(tmp_path, pinned_prompt):
+async def test_worker_masks_model_and_contract_errors_and_archives_partial_rollout(tmp_path, pinned_prompt):
     model_error = RuntimeError("missing response")
     model_error.add_note("The second model request produced no response.")
 
@@ -222,11 +223,14 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
     )
     row = task_input(lowered_task(text_task(), "cat_count"))
     try:
-        with pytest.raises(ExceptionGroup) as caught:
-            await worker.run(TaskRequestBatch(rows=(row,)))
+        batch = await worker.run(TaskRequestBatch(rows=(row,)))
     finally:
         await worker.shutdown()
-    [error] = caught.value.exceptions
+    assert batch["exclude_from_baseline"] == [True]
+    assert not any(batch["loss_masks"][0])
+    (failure,) = batch[ERROR_IDENTITIES_KEY]
+    assert failure.exception_type == ("RuntimeError" if pinned_prompt == (1, 2, 3) else "RolloutContractError")
+    assert failure.diagnostics[MASKED_ROW_TRACEBACK]
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     assert record.attempt.stop_reason == "error"
     assert record.attempt.failure.operation == "model"
@@ -235,15 +239,113 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
         "Question", "sample response", "Follow-up"
     ]
     if pinned_prompt == (1, 2, 3):
-        assert error is model_error
         assert chat.unanswered_request.prompt_token_ids == [1, 2, 3]
-        assert json.loads(record.attempt.failure.diagnostics_json) == {
-            "error": "missing response",
-            "notes": ["The second model request produced no response."],
-        }
+        diagnostics = json.loads(record.attempt.failure.diagnostics_json)
+        assert diagnostics["error"] == "missing response"
+        assert diagnostics["notes"] == ["The second model request produced no response."]
     else:
-        assert isinstance(error, RolloutContractError)
         assert chat.unanswered_request is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "exception_type"),
+    [("prepare", TypeError), ("advance", AttributeError), ("grade", AssertionError)],
+)
+async def test_worker_masks_harness_and_grader_exceptions(monkeypatch, operation, exception_type):
+    class Episode:
+        def __init__(self, _spec, _machine):
+            pass
+
+        async def prepare(self):
+            if operation == "prepare":
+                raise exception_type("fixture harness error")
+            return Prompt(({"role": "user", "content": "Question"},), {}, (1,))
+
+        async def advance(self, _turn):
+            if operation == "advance":
+                raise exception_type("fixture harness error")
+            return TaskTransition(True)
+
+        async def close(self):
+            pass
+
+    async def fail_grader(*args, **kwargs):
+        raise exception_type("fixture grader error")
+
+    if operation == "grade":
+        monkeypatch.setattr("rolloutengine.engine._grade_rollout", fail_grader)
+
+    cfg = get_default_config().generator
+    worker = TaskRolloutWorker(
+        cfg, WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)), Model(), ShellboxContext(), RetrySettings(),
+        sessions={"cat_count": Episode}, shutdown_timeout=5,
+    )
+    if operation == "grade":
+        verifier = verifyit_package(ExactSpec(expected=("sample response",)))
+        task = text_task().model_copy(update={"grader": verifier.grader})
+        row = task_input(lowered_task(task))
+    else:
+        row = task_input(lowered_task(text_task(), "cat_count"))
+    try:
+        batch = await worker.run(TaskRequestBatch(rows=(row,)))
+    finally:
+        await worker.shutdown()
+    (failure,) = batch[ERROR_IDENTITIES_KEY]
+    assert (failure.exception_type, failure.operation) == (exception_type.__name__, operation)
+    assert failure.diagnostics[MASKED_ROW_TRACEBACK]
+    assert batch["exclude_from_baseline"] == [True]
+    assert not any(batch["loss_masks"][0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("location", ["archive", "task_health"])
+@pytest.mark.parametrize("permanent", [False, True])
+async def test_evidence_write_retries_preserve_or_mask_the_affected_row(tmp_path, monkeypatch, location, permanent):
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    from skyrl_train.rollouts import task_worker
+
+    write = archive.write_group if location == "archive" else task_worker.write_attempt_receipts
+    attempts = 0
+
+    def fail_write(*args):
+        nonlocal attempts
+        attempts += 1
+        if permanent or attempts < 3:
+            raise OSError("fixture write failure")
+        return write(*args)
+
+    if location == "archive":
+        monkeypatch.setattr(archive, "write_group", fail_write)
+    else:
+        monkeypatch.setattr(task_worker, "write_attempt_receipts", fail_write)
+
+    cfg = get_default_config().generator
+    worker = TaskRolloutWorker(
+        cfg, WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)), Model(), ShellboxContext(), RetrySettings(),
+        archive=archive, task_health_export=str(tmp_path), shutdown_timeout=5,
+    )
+    verifier = verifyit_package(ExactSpec(expected=("sample response",)))
+    task = text_task().model_copy(update={"tags": ("agentic",), "grader": verifier.grader})
+    row = task_input(lowered_task(task))
+    try:
+        batch = await worker.run(TaskRequestBatch(rows=(row,)))
+    finally:
+        await worker.shutdown()
+
+    if permanent:
+        (failure,) = batch[ERROR_IDENTITIES_KEY]
+        assert (failure.exception_type, failure.operation) == ("OSError", location)
+        assert failure.diagnostics[MASKED_ROW_TRACEBACK]
+        assert batch["exclude_from_baseline"] == [True]
+        assert not any(batch["loss_masks"][0])
+    else:
+        assert not batch.get(ERROR_IDENTITIES_KEY)
+        assert batch["exclude_from_baseline"] == [False]
+        if location == "archive":
+            assert len(list(iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt"))) == 1
+        else:
+            assert len(list((tmp_path / ATTEMPT_RECEIPTS_DIRECTORY).glob("*.jsonl"))) == 1
 
 
 @pytest.mark.asyncio

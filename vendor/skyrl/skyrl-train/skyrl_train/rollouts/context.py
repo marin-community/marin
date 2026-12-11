@@ -57,6 +57,7 @@ from skyrl_train.rollouts.payloads import RolloutReader, PAYLOAD_IO_THREADS
 from skyrl_train.rollout_observability import dispatch_wait, observe_rollout_call, record_group_disposition
 from skyrl_train.rollouts.workers import RolloutWorkers
 from skyrl_train.telemetry import record_generated_work, record_rollout_buffer
+from skyrlrecipe.declared import MaskedRowBudget
 from skyrl_train.trajectory_runners.trajectory_processing import prepare_trajectory_request
 from skyrl_train.trajectory_runners.types import TrajectoryRequestBatch
 from skyrl_train.config.objective_spec import rollout_logprobs_required
@@ -97,6 +98,7 @@ class TrainingContextState:
     loader: PromptLoaderState
     ready: list[ReadyRollout]
     object_store_root: str | None
+    masked_row_counts: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -163,6 +165,7 @@ class TrainingContext:
         *,
         rollout_spans: bool,
         grader_report: _GraderReportTarget | None = None,
+        masked_row_budget: MaskedRowBudget | None = None,
     ):
         self.loader = loader
         self.config = config
@@ -170,6 +173,8 @@ class TrainingContext:
         self._workers = workers
         self._rollout_spans = rollout_spans
         self._grader_report = grader_report
+        self._masked_row_budget = masked_row_budget
+        self._masked_row_counts = collections.deque(maxlen=masked_row_budget.window_steps if masked_row_budget else 0)
         self.mode = TrainingType.SYNC if config.max_staleness_steps == 0 else TrainingType.ASYNC
         self._policy_step = 0
         self._buffer = buffer
@@ -233,6 +238,7 @@ class TrainingContext:
         )
         object_store_root = config.trainer.rollout_buffer.object_store_root
         report_graders = bool(config.trainer.get("dump_grader_report", False))
+        budget = config.get("runtime", {}).get("masked_row_budget")
         return cls(
             PromptLoader(
                 dataset,
@@ -256,6 +262,7 @@ class TrainingContext:
             workers,
             ObjectStorePayloads(object_store_root) if object_store_root is not None else MemoryPayloads(),
             rollout_spans=config.trainer.rollout_spans,
+            masked_row_budget=MaskedRowBudget.model_validate(budget) if budget is not None else None,
             grader_report=(
                 _GraderReportTarget(str(config.trainer.grader_report_dir), str(config.runtime.attempt_id))
                 if report_graders
@@ -347,13 +354,17 @@ class TrainingContext:
         """Wait for a selected batch without reading its trajectory payloads."""
         loop = asyncio.get_running_loop()
         groups: list[AdmittedRollout] = []
+        logged_errors: set[str] = set()
+        masked_rows = total_rows = 0
         deadline = loop.time() + stall_timeout
         while True:
             timeout = max(deadline - loop.time(), 0.0)
             admission = await self.wait(self._buffer.admit.remote(timeout))
             await self._release(admission)
             for policy_step, work in admission.generated:
-                record_generated_work(work, policy_step)
+                record_generated_work(work, policy_step, logged_errors)
+                masked_rows += work.masked_rows
+                total_rows += work.sample_count
             if self._rollout_spans:
                 for outcome in admission.dispositions:
                     record_group_disposition(outcome, step=self._policy_step)
@@ -369,12 +380,26 @@ class TrainingContext:
                     raise ValueError(f"selected batch has {len(groups)} groups, expected {self.config.batch_size}")
                 if any(group.index != index for index, group in enumerate(groups)):
                     raise ValueError("selected batch group indices are not ordered from zero")
+                self._check_masked_row_budget(masked_rows, total_rows)
                 await self._write_grader_report()
                 return RolloutBatchMetadata(
                     self._policy_step,
                     tuple(groups),
                     {**admission.selection.metrics, **self.loader.observe(admission.selection.judged)},
                 )
+
+    def _check_masked_row_budget(self, masked_rows: int, total_rows: int) -> None:
+        if (budget := self._masked_row_budget) is None:
+            return
+        self._masked_row_counts.append((masked_rows, total_rows))
+        if len(self._masked_row_counts) < budget.window_steps:
+            return
+        masked, total = map(sum, zip(*self._masked_row_counts, strict=True))
+        if total and masked / total > budget.max_fraction:
+            raise RuntimeError(
+                f"Masked row budget exceeded at step {self._policy_step}: {masked}/{total} rows over "
+                f"{budget.window_steps} steps exceeds {budget.max_fraction:.0%}"
+            )
 
     async def state_dict(self) -> TrainingContextState:
         """Capture every dispatched group that no trained batch has consumed.
@@ -399,7 +424,8 @@ class TrainingContext:
         ]
         retries = [*loader.retries, *snapshot.retries, *uncommitted]
         return TrainingContextState(
-            dataclasses.replace(loader, retries=retries), ready, self._payloads.object_store_root
+            dataclasses.replace(loader, retries=retries), ready, self._payloads.object_store_root,
+            tuple(self._masked_row_counts),
         )
 
     async def load_state_dict(self, state: TrainingContextState) -> None:
@@ -415,6 +441,7 @@ class TrainingContext:
                 "trainer.rollout_buffer.object_store_root to match"
             )
         self.loader.load_state_dict(state.loader)
+        self._masked_row_counts.extend(state.masked_row_counts)
         ready = [
             dataclasses.replace(rollout, payload=self._payloads.restore(rollout.payload)) for rollout in state.ready
         ]

@@ -3,6 +3,8 @@
 
 import json
 import hashlib
+import asyncio
+from contextlib import asynccontextmanager
 from itertools import permutations
 from types import SimpleNamespace
 from dataclasses import replace
@@ -13,7 +15,7 @@ import pytest
 from finestore.rl.run_records import iter_evaluation_traces, read_evaluations
 from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
 from omegaconf import OmegaConf
-from skyrlrecipe.declared import EvaluationProfile
+from skyrlrecipe.declared import EvaluationCoverage, EvaluationProfile, PooledCheckpointEvaluation
 from torchdata.stateful_dataloader import StatefulDataLoader
 from transformers import AutoTokenizer
 from rolloutengine.models import ModelTurn
@@ -22,6 +24,10 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
 
 from skyrl_train.batch_sampling import filter_trajectory_batch
+from skyrl_train.callbacks.base import CallbackHandler, TrainerControl, TrainerState
+from skyrl_train.callbacks.builtin import EvaluationCallback
+from skyrl_train.inference_engines.inference_engine_client import InferenceFleetUnavailable
+from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.dataset.tasks import write_tasks
 from skyrl_train.entrypoints.main_base import BasePPOExp
@@ -38,6 +44,56 @@ from skyrl_train.trajectory_runners.types import TaskRequestBatch, TrajectoryID
 from skyrl_train.utils.trainer_utils import evaluation_response_metrics
 from tests.cpu.task_specs import NATIVE_ENVIRONMENT, lowered_task, task_input, text_task, write_selection_panel
 from tests.cpu.tiny_training.tiny_model import build_tiny_policy
+
+
+@pytest.mark.parametrize(("failed_source", "fleet_unavailable"), [(None, False), ("cohort", False), (None, True)])
+async def test_step_end_evaluation_failure_policy(failed_source, fleet_unavailable):
+    coverage = EvaluationCoverage(expected_tasks=1, minimum_scored_tasks=1)
+    evaluation = EvaluationCallback(
+        eval_steps=1,
+        additional_evaluations={"cohort": EvaluationProfile(n_samples_per_prompt=1)},
+        checkpoint_scores=PooledCheckpointEvaluation(primary=coverage, cohorts={"cohort": coverage}, timeout=1),
+    )
+    trainer = RayPPOTrainer.__new__(RayPPOTrainer)
+    trainer.cfg = get_default_config()
+    trainer.callback_handler = CallbackHandler([evaluation])
+    trainer._control = TrainerControl()
+    trainer.global_step = 1
+    trainer.eval_dataset = ()
+    trainer.all_timings = {}
+    trainer.evaluation_wall_time = 0
+    observations = []
+    trainer.tracker = SimpleNamespace(log=lambda metrics, **_: observations.append(metrics))
+    trainer._log_metrics_stdout = lambda *_args, **_kwargs: None
+
+    @asynccontextmanager
+    async def evaluation_session():
+        yield None
+
+    async def evaluate_fixture(*, val_set_name=None, **_):
+        if trainer.global_step == 1 and val_set_name == failed_source:
+            if fleet_unavailable:
+                raise InferenceFleetUnavailable("All inference engines have died")
+            if val_set_name == "cohort":
+                await asyncio.sleep(10)
+            raise RuntimeError("evaluation unavailable")
+        return {"eval/all/num_attempted": 1.0, "eval/all/num_scored": 1.0, "eval/all/avg_verifier_score": 1.0}
+
+    trainer._evaluation_session = evaluation_session
+    trainer.eval = evaluate_fixture
+    first = TrainerState(global_step=1, epoch=0, total_steps=3, num_steps_per_epoch=3)
+    if fleet_unavailable:
+        with pytest.RaisesGroup(InferenceFleetUnavailable):
+            await trainer._run_step_end_callbacks(first)
+        assert observations == []
+        return
+
+    await trainer._run_step_end_callbacks(first)
+    assert observations == [{"eval/failures": 1.0}]
+    trainer.global_step = 2
+    await trainer._run_step_end_callbacks(replace(first, global_step=2))
+    assert observations[-1]["eval/selection_eligible"] == 1.0
+    assert observations[-1]["eval/all/num_scored"] == 2.0
 
 
 def test_final_profiles_build_primary_and_additional_datasets_without_periodic_evaluation(tmp_path):

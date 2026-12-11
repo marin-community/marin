@@ -539,6 +539,7 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
         document["inputs"]["model"].update(tokenizer_uri=None, tokenizer_revision=None)
     if resume:
         document["run"]["restore_matching_data_on_import"] = True
+        document["run"]["masked_row_budget"] = {"max_fraction": 0.5, "window_steps": 3}
         document["inputs"]["starting_checkpoint"] = {
             "uri": "s3://seed/checkpoints/global_step_2",
             "identity": "checkpoints/seed/resume/step-2@2026.11.13:abc",
@@ -600,6 +601,7 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
         assert config.runtime.iris_job_id == "/tests/bootstrap-trainer"
         if resume:
             assert config.runtime.rollout_data_identity.sources == [[selection_identity, "train.parquet"]]
+            assert config.runtime.masked_row_budget == {"max_fraction": 0.5, "window_steps": 3}
         else:
             assert "rollout_data_identity" not in config.runtime
         if entrypoint == "standard":

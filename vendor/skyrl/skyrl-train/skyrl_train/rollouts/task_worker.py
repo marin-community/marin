@@ -66,7 +66,7 @@ from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_
 from skyrl_gym.task_records import fold_grades, skipped_grade
 
 from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
-from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
+from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient, InferenceFleetUnavailable
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
@@ -96,6 +96,7 @@ from skyrl_train.rollouts.training_record import (
     TrainingRollout,
     reject_malformed_reasoning,
     rollout_with_verifier_failure,
+    mask_rollout_error,
     training_rollout,
 )
 from skyrl_train.error_treatment import ErrorTreatment
@@ -268,12 +269,6 @@ def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupte
 def _interruption_identity(interruption: GradedRolloutInterrupted) -> ErrorIdentity:
     error = interruption.__cause__
     assert isinstance(error, Exception)
-    if isinstance(error, (TypeError, AttributeError, AssertionError, ImportError)):
-        raise error
-    if interruption.operation == RolloutOperation.MODEL and not isinstance(
-        error, (ModelServerError, TimeoutError, ConnectionError, TemplateError)
-    ):
-        raise error
     operation = interruption.operation.value
     provider_failure = error.failure if isinstance(error, MachineOperationFailed) else None
     failure = (
@@ -305,6 +300,14 @@ def _failed_rollout(
     """Retain verified turns and safe diagnostics for the training policy."""
     task = lowered.task
     error = interruption.__cause__
+    assert isinstance(error, Exception)
+    if isinstance(error, (ImportError, InferenceFleetUnavailable)):
+        raise error
+    if isinstance(error, (TypeError, AttributeError, AssertionError)) or (
+        interruption.operation == RolloutOperation.MODEL
+        and not isinstance(error, (ModelServerError, TimeoutError, ConnectionError, TemplateError))
+    ):
+        return mask_rollout_error(rollout, error, operation=interruption.operation.value)
     failure = _interruption_identity(interruption)
     exception_type = failure.exception_type
     if (
@@ -392,12 +395,24 @@ def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> Training
     )
 
 
+async def _write_with_backoff(write: Callable, *args: object) -> None:
+    for attempt in range(3):
+        try:
+            await asyncio.to_thread(write, *args)
+            return
+        except Exception:
+            if attempt == 2:
+                raise
+            await asyncio.sleep(2**attempt)
+
+
 @dataclass
 class _CompletedGroup:
     metadata: BatchMetadata
     sampling: dict[str, Any]
     group_id: str | None
     rollouts: dict[int, CompletedRollout] = field(default_factory=dict)
+    archive_failure: Exception | None = None
 
     def finished(self) -> tuple[CompletedRollout, ...]:
         return tuple(self.rollouts[index] for index in sorted(self.rollouts))
@@ -536,7 +551,7 @@ class TaskRolloutWorker:
         for engine, lowered in zip(engines, lowered_tasks, strict=True):
             engine.check(lowered)
         tasks = [item.task for item in lowered_tasks]
-        evidence: list[AttemptReceipt] = []
+        evidence: list[tuple[int, AttemptReceipt]] = []
 
         async def run(index, lowered):
             task = lowered.task
@@ -577,11 +592,12 @@ class TaskRolloutWorker:
                         try:
                             graded = await engine.run_task(lowered, model, rollout_id=rollout_id)
                         except RolloutContractError as error:
-                            if error.partial_rollout is not None:
-                                result = replace(
-                                    training_rollout(error.partial_rollout, lowered), stop_reason=_ERROR_STOP_REASON
-                                )
-                            raise
+                            result = (
+                                training_rollout(error.partial_rollout, lowered)
+                                if error.partial_rollout is not None
+                                else _failed_attempt(task.id, rollout_id, error)
+                            )
+                            result = mask_rollout_error(result, error, operation=RolloutOperation.MODEL.value)
                         except GradedRolloutInterrupted as interruption:
                             graded = GradedRollout(
                                 interruption.rollout, interruption.grade, interruption.grade_source
@@ -617,7 +633,7 @@ class TaskRolloutWorker:
                     if receipt := attempt_receipt(
                         attempt_id, lowered, result, task_digest=None if identity is None else identity.task_digest
                     ):
-                        evidence.append(receipt)
+                        evidence.append((index, receipt))
                 replayable = not result.steps
                 cleanup_confirmed = not result.grade.diagnostics.get(CLEANUP_ERRORS_DIAGNOSTIC)
                 delay = retry_delay(result.failure, self.retry, retries) if replayable and cleanup_confirmed else None
@@ -631,9 +647,10 @@ class TaskRolloutWorker:
                 if self.archive is not None:
                     # The write can complete after cancellation, so transfer ownership before awaiting it.
                     finished = completed.pop(index)
-                    await asyncio.to_thread(
-                        self.archive.write_group, (finished,), group.metadata, sampling
-                    )
+                    try:
+                        await _write_with_backoff(self.archive.write_group, (finished,), group.metadata, sampling)
+                    except Exception as error:
+                        return mask_rollout_error(result, error, operation="archive")
                 logger.info("Retrying task {} after an infrastructure failure", task.id)
                 with rollout_wait("retry_backoff"):
                     await self.retry_wait(delay)
@@ -643,15 +660,22 @@ class TaskRolloutWorker:
         with rollout_phase("collect"):
             async with asyncio.TaskGroup() as tasks_in_flight:
                 pending = [tasks_in_flight.create_task(run(index, item)) for index, item in enumerate(lowered_tasks)]
+            results = [task.result() for task in pending]
             if evidence:
                 assert self.task_health_export is not None
-                await asyncio.to_thread(write_attempt_receipts, self.task_health_export, evidence)
+                try:
+                    await _write_with_backoff(
+                        write_attempt_receipts, self.task_health_export, [receipt for _, receipt in evidence]
+                    )
+                except Exception as error:
+                    for index in {index for index, _ in evidence}:
+                        results[index] = mask_rollout_error(results[index], error, operation="task_health")
             rollouts = await grade_groups(
                 tasks,
                 group_graders,
                 # Attach the timeout identity before grading so group graders see
                 # the same loss eligibility the training decision will make.
-                [with_timeout_failure(task.result(), self.error_handling) for task in pending],
+                [with_timeout_failure(result, self.error_handling) for result in results],
                 [item.instance_id for item in trajectory_ids],
                 self.group_graders,
                 phase,
@@ -673,8 +697,17 @@ class TaskRolloutWorker:
 
     async def generate(self, request: TaskRequestBatch) -> list[TrainingRollout]:
         with self._active_request():
-            async with self._record_group(request, None) as group:
-                return await self._generate(request, group)
+            rollouts, _ = await self._generate_recorded(request, None)
+            return rollouts
+
+    async def _generate_recorded(
+        self, request: TaskRequestBatch, group_id: str | None
+    ) -> tuple[list[TrainingRollout], _CompletedGroup]:
+        async with self._record_group(request, group_id) as group:
+            outputs = await self._generate(request, group)
+        if group.archive_failure is not None:
+            outputs = [mask_rollout_error(output, group.archive_failure, operation="archive") for output in outputs]
+        return outputs, group
 
     @asynccontextmanager
     async def _record_group(self, request: TaskRequestBatch, group_id: str | None) -> AsyncIterator[_CompletedGroup]:
@@ -694,11 +727,14 @@ class TaskRolloutWorker:
                 error.add_note(f"Archiving completed rollouts failed: {type(archive_error).__name__}")
             raise
         else:
-            await self._write_group(group)
+            try:
+                await self._write_group(group)
+            except Exception as error:
+                group.archive_failure = error
 
     async def _write_group(self, group: _CompletedGroup) -> None:
         if self.archive is not None:
-            await asyncio.to_thread(
+            await _write_with_backoff(
                 self.archive.write_group,
                 group.finished(),
                 group.metadata,
@@ -706,10 +742,9 @@ class TaskRolloutWorker:
             )
 
     async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
-        async with self._record_group(request, group_id) as group:
-            outputs = await self._generate(request, group)
-            batch = await self.training_batch(request, outputs)
-        if self.archive is not None:
+        outputs, group = await self._generate_recorded(request, group_id)
+        batch = await self.training_batch(request, outputs)
+        if self.archive is not None and group.archive_failure is None:
             batch["rollout_ids"] = group.rollout_ids(batch)
         return batch
 

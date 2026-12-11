@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from rigging.task_errors import ENVIRONMENT_START_TIMEOUT_ERROR, ErrorIdentity
 from skyrl_gym.verification import VerificationResult
 from skyrl_train.dynamic_sampling import GroupSelectionPolicy, GroupSelectionResult
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
@@ -20,6 +21,7 @@ from skyrl_train.rollouts.context import TrainingContext
 from skyrl_train.rollouts.payloads import MemoryPayloads, ObjectStorePayloads
 from skyrl_train.telemetry import GeneratedWork
 from skyrl_train.trajectory_runners.types import TrajectoryBatch
+from skyrlrecipe.declared import MaskedRowBudget
 from taskcompendium.grading_result import Outcome
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
@@ -65,6 +67,10 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     fully_masked = rejection == AdmissionRejection.FULLY_MASKED.value
     # Non-ASCII verifier output exercises the exporter's byte limit, not a character limit.
     grade_reason = "Grader did not write a reward file: " + "\u6f22" * 2000
+    errors = [
+        ErrorIdentity(exception_type="UnexpectedTaskFailure"),
+        ErrorIdentity(exception_type=ENVIRONMENT_START_TIMEOUT_ERROR) if fully_masked else None,
+    ]
     batch = TrajectoryBatch(
         prompt_token_ids=[[1], [1]],
         response_ids=[[2], [3]],
@@ -73,7 +79,8 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
         exclude_from_baseline=[True, fully_masked],
         is_last_step=[True, True],
         task_ids=["contrastive-task", "contrastive-task"],
-        exception_types=["VerifierRuntimeError", "EnvironmentStartTimeout" if fully_masked else None],
+        error_identities=errors,
+        exception_types=[error.exception_type if error is not None else None for error in errors],
         verification_results=[
             VerificationResult.error(grade_reason),
             (
@@ -105,6 +112,7 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     )
     metadata = await context.next_batch_metadata(stall_timeout=1)
     assert [group.uid for group in metadata.groups] == ["accepted-uid"]
+    assert sum(delivered_telemetry.values("task_rollout_errors", role="trainer", error_type="UnexpectedTaskFailure")) == 1
     if not record_diagnostics:
         assert committed_verdicts[0].trajectory_summaries == ()
         assert not delivered_telemetry.select("rollout_group_disposition")
@@ -120,7 +128,7 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     assert event["body"]["primary_rejection"] == rejection
     assert event["body"]["trajectory_count"] == 2
     assert json.loads(event["body"]["masked_reasons"]) == (
-        {"VerifierRuntimeError": 1, "EnvironmentStartTimeout": 1} if fully_masked else {"VerifierRuntimeError": 1}
+        {"UnexpectedTaskFailure": 1, ENVIRONMENT_START_TIMEOUT_ERROR: 1} if fully_masked else {"UnexpectedTaskFailure": 1}
     )
     summaries = sorted(
         delivered_telemetry.select("rollout_rejected_trajectory"), key=lambda row: row["body"]["row_index"]
@@ -130,7 +138,7 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     assert [body["uid"] for body in bodies] == ["rejected-uid"] * 2
     assert [body["task_id"] for body in bodies] == ["contrastive-task"] * 2
     assert [body["source"] for body in bodies] == ["calibforge-fixture"] * 2
-    assert bodies[0]["exception_type"] == "VerifierRuntimeError"
+    assert bodies[0]["exception_type"] == "UnexpectedTaskFailure"
     assert bodies[0]["grade_reason_truncated"] is True
     assert 4090 <= len(bodies[0]["grade_reason"].encode()) <= 4096
     assert grade_reason.startswith(bodies[0]["grade_reason"])
@@ -144,6 +152,54 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     assert bodies[1]["baseline_eligible"] is (not fully_masked)
     assert bodies[1]["stop_reason"] == ("error" if fully_masked else "total_turn_timeout")
     assert all(body["batch_id"] == assigned_batch and body["primary_rejection"] == rejection for body in bodies)
+
+
+@pytest.mark.asyncio
+async def test_masked_row_budget_stops_after_three_steps_including_rejected_groups():
+    config = RolloutBufferConfig(1, 2, 1, BatchPolicy.ROLLING, None, None)
+    buffer = RolloutBuffer(config)
+    actor = SimpleNamespace(
+        publish=SimpleNamespace(remote=buffer.publish),
+        admit=SimpleNamespace(remote=buffer.admit),
+    )
+    policy = RolloutContentPolicy(
+        GroupAdmissionPolicy(
+            GroupAdvantageInvariant.minimum_baseline_eligible(physical_group_size=3, minimum_group_size=2),
+            rollout_logprobs_required=False,
+        ),
+        GroupSelectionPolicy(None),
+    )
+    loader = SimpleNamespace(record_disposition=lambda *args: None, observe=lambda judged: {})
+    context = TrainingContext(
+        loader, config, actor, policy, None, None, MemoryPayloads(),
+        rollout_spans=False, masked_row_budget=MaskedRowBudget(max_fraction=0.5, window_steps=3),
+    )
+    context._failure = asyncio.get_running_loop().create_future()
+    for step in range(1, 4):
+        await context.publish(step)
+        rejected, accepted = [await buffer.acquire_lease() for _ in range(2)]
+        await buffer.commit(
+            rejected.lease_id, {},
+            RolloutVerdict(
+                f"rejected-{step}", (AdmissionRejection.FULLY_MASKED,), None, None,
+                GeneratedWork(3, 3, 3, masked_rows=3),
+            ),
+            PayloadReference(None),
+        )
+        await buffer.commit(
+            accepted.lease_id, {},
+            RolloutVerdict(
+                f"accepted-{step}", (), GroupSelectionResult.KEEP, GroupRewards((0, 1, 1), (0, 1, 1), True),
+                GeneratedWork(3, 3, 3, masked_rows=1),
+            ),
+            PayloadReference(f"payload-{step}"),
+        )
+        if step < 3:
+            metadata = await context.next_batch_metadata(stall_timeout=1)
+            assert metadata.batch_id == step
+        else:
+            with pytest.raises(RuntimeError, match=r"Masked row budget exceeded at step 3: 12/18 rows"):
+                await context.next_batch_metadata(stall_timeout=1)
 
 
 @pytest.mark.asyncio

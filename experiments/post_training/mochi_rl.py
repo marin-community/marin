@@ -10,7 +10,7 @@ from pathlib import Path
 from marin.execution.lazy import ArtifactStep
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
 from skyrlrecipe import ContextBudget, RecipePatch, sections
-from skyrlrecipe.declared import EvaluationProfile
+from skyrlrecipe.declared import EvaluationProfile, MaskedRowBudget
 from skyrlrecipe.locality import RoleTopologyMode
 from skyrlrecipe.sampling import EvalSamplingParams
 
@@ -338,6 +338,7 @@ _BIG_MOCHI = RackScaledPreset(
     scaling=RackScaling(default=_BIG_MOCHI_DEFAULT_RACKS, allowed=range(3, 11), layout=_big_mochi_layout),
     storage_prefix=_BIG_MOCHI_PREFIX,
     restore_data_position=True,
+    row_failure_budget=MaskedRowBudget(max_fraction=0.5, window_steps=3),
 )
 
 MOCHI = ModelPresets(

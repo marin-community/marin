@@ -19,8 +19,10 @@ from taskcompendium.grading_result import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
 from rolloutengine.models import RolloutContractError, TOTAL_TURN_TIMEOUT_STOP_REASON
 from skyrl_train.rollouts.training_record import (
+    MASKED_ROW_TRACEBACK,
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
+    mask_rollout_error,
 )
 
 from skyrl_train.error_treatment import ErrorTreatment
@@ -112,6 +114,8 @@ def _failure_policy(
     logprobs_required: bool,
 ) -> tuple[ErrorTreatment, str | None]:
     assert rollout.failure is not None
+    if MASKED_ROW_TRACEBACK in rollout.failure.diagnostics:
+        return ErrorTreatment.MASK, None
     treatment = (
         classify_failure(rollout.failure, error_handling)
         if error_handling.enable_error_classification
@@ -311,6 +315,7 @@ class WholeTaskProjection:
             self.tokenizer,
             classes,
             metrics,
+            self.error_handling,
         )
         _attach_reasoning_violations(batch, rollouts, ends_attempt=[True] * len(rollouts))
         _merge_task_metrics(batch, rollouts, request)
@@ -359,7 +364,9 @@ class StepTaskProjection:
         metrics = [
             {key: value for key, value in sample.metrics.items() if key in TASK_TIMING_KEYS} for sample in samples
         ]
-        batch = _training_batch(samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics)
+        batch = _training_batch(
+            samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics, self.error_handling
+        )
         batch["trajectory_ids"] = projected_ids
         batch["is_last_step"] = final_steps
         _attach_reasoning_violations(batch, samples, ends_attempt=final_steps)
@@ -382,7 +389,25 @@ def _training_batch(
     tokenizer: PreTrainedTokenizerBase,
     env_metric_classes: Sequence[str],
     metrics: list[dict[str, Any]],
+    error_handling: ErrorHandlingConfig,
 ) -> TrajectoryBatch:
+    rollouts = list(rollouts)
+    decisions = list(decisions)
+    logprobs = []
+    topk = []
+    for index, (rollout, decision) in enumerate(zip(rollouts, decisions, strict=True)):
+        try:
+            row_logprobs = _row_logprobs(rollout, decision, logprobs_required)
+            evidence = _student_topk(rollout)
+        except RolloutContractError as error:
+            masked = mask_rollout_error(rollout, error, operation="projection")
+            rollouts[index] = replace(masked, steps=(), response_token_ids=(), loss_mask=())
+            decisions[index] = _training_decision(
+                rollouts[index], error_handling, logprobs_required=logprobs_required
+            )
+            row_logprobs, evidence = np.zeros(1, dtype=np.float32), None
+        logprobs.append(row_logprobs)
+        topk.append(evidence)
     responses = [list(rollout.response_token_ids) or [MASKED_TOKEN_ID] for rollout in rollouts]
     rewards = [decision.reward.to_trainer_reward() for decision in decisions]
     if any(isinstance(reward, list) for reward in rewards):
@@ -398,10 +423,6 @@ def _training_batch(
     ]
     if runner_config.apply_overlong_filtering:
         masks = apply_overlong_filtering(masks, responses, tokenizer.eos_token_id)
-    logprobs = [
-        _row_logprobs(rollout, decision, logprobs_required)
-        for rollout, decision in zip(rollouts, decisions, strict=True)
-    ]
     verification = [decision.verification for decision in decisions]
     batch = TrajectoryBatch(
         prompt_token_ids=[list(rollout.prompt_token_ids) or [MASKED_TOKEN_ID] for rollout in rollouts],
@@ -419,7 +440,7 @@ def _training_batch(
     )
     _attach_reward_channels(batch, decisions)
     _attach_failure_channels(batch, decisions, rollouts)
-    _attach_student_topk(batch, rollouts)
+    _attach_student_topk(batch, topk)
     _attach_routed_experts(batch, rollouts)
     _attach_policy_steps(batch, rollouts)
     _attach_span_tags(batch, rollouts)
@@ -484,8 +505,7 @@ def _attach_failure_channels(
         batch["server_errors"] = server_errors
 
 
-def _attach_student_topk(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout]) -> None:
-    selected = [_student_topk(rollout) for rollout in rollouts]
+def _attach_student_topk(batch: TrajectoryBatch, selected: Sequence[AlignedStudentTopK | None]) -> None:
     template = next((value for value in selected if value is not None), None)
     if template is not None:
         width = template.indices.shape[1]

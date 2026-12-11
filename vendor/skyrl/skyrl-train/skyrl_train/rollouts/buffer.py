@@ -296,11 +296,12 @@ class RolloutContentPolicy:
         """Judge one group, raising when it violates the run's structural contract."""
         decision = self.admission.evaluate(group)
         if decision.fatal:
+            # A malformed group cannot align samples with the batch that consumes them.
             raise TrainingGroupInvariantError.from_generated_group(
                 uid=group.uid, group=group, decision=decision, invariant=self.admission.invariant
             )
         batch = group.trajectory_batch
-        work = GeneratedWork.from_batch(batch["response_ids"], batch.get("is_last_step"))
+        work = GeneratedWork.from_batch(batch)
         summaries = (
             summarize_trajectories(batch, uid=group.uid, source=prompt_data_source(group.prompt))
             if self.record_diagnostics

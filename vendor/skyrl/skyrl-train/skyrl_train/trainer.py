@@ -130,6 +130,8 @@ from skyrl_train.evaluation_profiles import (
     evaluation_profile_config,
 )
 from skyrl_train.evaluate import evaluate, evaluate_step_wise, evaluation_session
+from skyrl_train.group_admission import TrainingGroupInvariantError
+from skyrl_train.inference_engines.inference_engine_client import InferenceFleetUnavailable
 from skyrl_train.grader_reporting import write_grader_report
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.callbacks.base import TrainerCallback, TrainerState, TrainerControl, CallbackHandler
@@ -1660,6 +1662,7 @@ class RayPPOTrainer:
                 await self.context.pause_and_drain()
             async with evaluation_session(self.eval_trajectory_runner, self.cfg, self.global_step) as pool:
                 if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
+                    # A partial broadcast can leave the engines serving different policy versions.
                     await self._sync_policy_for_rollouts(reason="evaluation")
                 yield pool
         finally:
@@ -1674,20 +1677,33 @@ class RayPPOTrainer:
     async def _evaluate_and_log(self, state: TrainerState, timer: Timer, *, commit: bool) -> None:
         with timer:
             async with self._evaluation_session() as pool:
-                async with asyncio.TaskGroup() as tasks:
-                    native = tasks.create_task(self.eval(evaluation_pool=pool))
-                    additional = [
-                        tasks.create_task(
-                            self.callback_handler.collect_evaluation(callback, state, trainer=self, pool=pool)
-                        )
-                        for callback in self.callback_handler.callbacks
-                    ]
-                eval_metrics = native.result()
-                for task in additional:
-                    eval_metrics.update(task.result())
-            self._control = await self.callback_handler.call_event_async(
-                "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
-            )
+                try:
+                    async with asyncio.TaskGroup() as tasks:
+                        native = tasks.create_task(self.eval(evaluation_pool=pool))
+                        additional = [
+                            tasks.create_task(
+                                self.callback_handler.collect_evaluation(callback, state, trainer=self, pool=pool)
+                            )
+                            for callback in self.callback_handler.callbacks
+                        ]
+                    eval_metrics = native.result()
+                    for task in additional:
+                        eval_metrics.update(task.result())
+                except* (InferenceFleetUnavailable, TrainingGroupInvariantError):
+                    raise
+                except* Exception:
+                    logger.opt(exception=True).warning("Skipping evaluation at step {}", self.global_step)
+                    eval_metrics = {"eval/failures": 1.0}
+            if "eval/failures" not in eval_metrics:
+                try:
+                    self._control = await self.callback_handler.call_event_async(
+                        "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
+                    )
+                except (InferenceFleetUnavailable, TrainingGroupInvariantError):
+                    raise
+                except Exception:
+                    logger.opt(exception=True).warning("Skipping evaluation result processing at step {}", self.global_step)
+                    eval_metrics = {"eval/failures": 1.0}
             self._log_metrics_stdout(eval_metrics, step=self.global_step, kind="eval")
             self.tracker.log(eval_metrics, step=self.global_step, commit=commit)
             self._last_evaluated_step = self.global_step

@@ -693,6 +693,7 @@ def run_spec(
         model=model,
         model_name=model_name,
         restore_matching_data_on_import=preset.restore_matching_data_on_import,
+        masked_row_budget=preset.masked_row_budget,
         train_data=workload.training_data(training_selection),
         validation_data=validation_data,
         evaluation_data=tuple(evaluation_data),

@@ -77,6 +77,8 @@ def run_config(config_path: Path) -> None:
             "coordinator_iris_job_id": config.run.coordinator_iris_job_id,
             "iris_job_id": str(job_info.job_id) if job_info is not None else None,
         }
+        if (budget := config.run.get("masked_row_budget")) is not None:
+            config.skyrl.runtime.masked_row_budget = budget
         trainer = config.skyrl.trainer
         if config.run.get("restore_matching_data_on_import") and config.inputs.train_data:
             config.skyrl.runtime.rollout_data_identity = {

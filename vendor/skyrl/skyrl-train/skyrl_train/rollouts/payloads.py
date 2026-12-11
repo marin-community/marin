@@ -121,9 +121,7 @@ class RolloutReader:
         for expected, group in zip(selected, groups, strict=True):
             if group.uid != expected.uid or group.policy_step != expected.policy_step:
                 raise ValueError(f"selected rollout payload does not match batch metadata for {expected.uid}")
-            work = GeneratedWork.from_batch(
-                group.trajectory_batch["response_ids"], group.trajectory_batch.get("is_last_step")
-            )
+            work = GeneratedWork.from_batch(group.trajectory_batch)
             if work.sample_count != expected.sample_count or work.generated_token_count != expected.response_tokens:
                 raise ValueError(f"selected rollout payload size does not match batch metadata for {expected.uid}")
         return groups

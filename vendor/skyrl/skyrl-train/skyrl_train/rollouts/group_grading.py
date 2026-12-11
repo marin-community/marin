@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
 
-from skyrl_train.rollouts.training_record import TrainingRollout
+from skyrl_train.rollouts.training_record import TrainingRollout, mask_rollout_error
 from taskcompendium.models import TaskSpec
 
 from skyrl_train.rollouts.genrm_grading import grade_genrm_rollouts
@@ -52,7 +52,10 @@ async def grade_groups(
         grader = graders[specification.name]
         records = [rollouts[index] for index in indices]
         eligible = [rollout_loss_eligible(record, error_handling, logprobs_required=logprobs_required) for record in records]
-        graded = await asyncio.to_thread(grader, task, specification, records, eligible, phase)
+        try:
+            graded = await asyncio.to_thread(grader, task, specification, records, eligible, phase)
+        except (TypeError, AttributeError, AssertionError) as error:
+            graded = [mask_rollout_error(record, error, operation="grade") for record in records]
         for index, record in zip(indices, graded, strict=True):
             if record.task_id != task.id:
                 raise ValueError("Group grader changed a rollout task ID")

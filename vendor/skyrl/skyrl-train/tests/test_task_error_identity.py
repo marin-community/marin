@@ -156,6 +156,29 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
     assert failed_row.failure.model_dump() == failure.model_dump(exclude={"diagnostics"})
 
 
+def test_projection_masks_only_the_row_with_invalid_logprobs():
+    valid = TrainingRollout(
+        task_id="valid",
+        messages=(),
+        prompt_token_ids=(1,),
+        response_token_ids=(2, 3),
+        loss_mask=(1, 1),
+        logprobs=(-0.1, -0.2),
+        grade=GradeResult(Outcome.GRADED, 1.0),
+        stop_reason="stop",
+    )
+    malformed = replace(valid, task_id="malformed", logprobs=(-0.1,))
+    config = OmegaConf.create({"sampling_params": {"logprobs": 0}, "apply_overlong_filtering": False})
+    request = TaskRequestBatch(rows=tuple(task_input(lowered_task(text_task(name))) for name in ("valid", "malformed")))
+    batch = WholeTaskProjection(config, EvidenceTokenizer()).project([valid, malformed], request)
+
+    assert batch["loss_masks"] == [[1, 1], [0]]
+    assert batch["exclude_from_baseline"] == [False, True]
+    assert batch[ERROR_IDENTITIES_KEY][0] is None
+    assert batch[ERROR_IDENTITIES_KEY][1].exception_type == "RolloutContractError"
+    assert batch[ERROR_IDENTITIES_KEY][1].operation == "projection"
+
+
 def test_failed_rollout_truncates_incomplete_advance_turn():
     prompt = {"role": "user", "content": "Solve."}
     reply1 = {"role": "assistant", "content": "Step 1."}

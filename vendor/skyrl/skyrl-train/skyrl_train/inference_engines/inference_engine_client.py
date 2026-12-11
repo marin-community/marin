@@ -47,6 +47,10 @@ import numpy as np
 ABORT_FINISH_REASON = "abort"
 
 
+class InferenceFleetUnavailable(RuntimeError):
+    """The run cannot generate rollouts after its last live inference engine dies."""
+
+
 def _route_rows(rows: Any, response_length: int) -> np.ndarray:
     """Keep prediction-position routes aligned with the response token they produced."""
     try:
@@ -161,7 +165,7 @@ class InferenceEngineClient(InferenceEngineInterface):
             return engine_idx
         fallback = self._pick_fallback_engine(engine_idx)
         if fallback is None:
-            raise RuntimeError("All inference engines have died")
+            raise InferenceFleetUnavailable("All inference engines have died")
         return fallback
 
     async def _call_engine_with_fallback(self, engine_idx: int, method_name: str, *args: Any) -> tuple[Any, int]:
@@ -175,7 +179,7 @@ class InferenceEngineClient(InferenceEngineInterface):
             self._mark_engine_dead(engine_idx, e)
             fallback = self._pick_fallback_engine(engine_idx)
             if fallback is None:
-                raise RuntimeError("All inference engines have died") from e
+                raise InferenceFleetUnavailable("All inference engines have died") from e
             await self._wait_for_generation_to_resume()
             return await getattr(self.engines[fallback], method_name)(*args), fallback
 
@@ -254,7 +258,7 @@ class InferenceEngineClient(InferenceEngineInterface):
             return []
         live_engines = [engine for i, engine in enumerate(self.engines) if i not in self._dead_engines]
         if not live_engines:
-            raise RuntimeError("All inference engines have died")
+            raise InferenceFleetUnavailable("All inference engines have died")
 
         awaitables = [getattr(engine, method_name)(*args, **kwargs) for engine in live_engines]
         return await asyncio.gather(*awaitables)
@@ -363,7 +367,7 @@ class InferenceEngineClient(InferenceEngineInterface):
                 self._mark_engine_dead(task_engine_idxs[i], result)
                 fallback = self._pick_fallback_engine(task_engine_idxs[i])
                 if fallback is None:
-                    raise RuntimeError("All inference engines have died") from result
+                    raise InferenceFleetUnavailable("All inference engines have died") from result
                 cur_prompt_token_ids = [prompt_token_ids[j] for j in indices_list[i]]
                 engine_input = InferenceEngineInput(
                     prompt_token_ids=cur_prompt_token_ids,
@@ -563,7 +567,7 @@ class InferenceEngineClient(InferenceEngineInterface):
                 self._mark_engine_dead(engine_idx, e)
                 fallback = self._pick_fallback_engine(engine_idx)
                 if fallback is None:
-                    raise RuntimeError("All inference engines have died") from e
+                    raise InferenceFleetUnavailable("All inference engines have died") from e
                 engine_idx = fallback
                 # Reset accumulation — new engine has no prior context
                 accum_response_ids = []
@@ -727,7 +731,7 @@ class InferenceEngineClient(InferenceEngineInterface):
                 self._mark_engine_dead(engine_idx, e)
                 fallback = self._pick_fallback_engine(engine_idx)
                 if fallback is None:
-                    raise RuntimeError("All inference engines have died") from e
+                    raise InferenceFleetUnavailable("All inference engines have died") from e
                 engine_idx = fallback
                 # Reset accumulator — new engine has no prior context
                 accum = AccumulatedResponse()
@@ -996,7 +1000,7 @@ class InferenceEngineClient(InferenceEngineInterface):
                 self._mark_engine_dead(task_engine_idxs[i], result)
                 fallback = self._pick_fallback_engine(task_engine_idxs[i])
                 if fallback is None:
-                    raise RuntimeError("All inference engines have died") from result
+                    raise InferenceFleetUnavailable("All inference engines have died") from result
                 cur_prompt = [prompt[j] for j in indices_list[i]]
                 cur_json = dict(body)
                 cur_json["prompt"] = cur_prompt

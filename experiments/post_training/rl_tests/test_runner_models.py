@@ -453,6 +453,7 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     assert source_launch["inputs"]["validation_data"] == []
     assert source_launch["iris"]["timeout"] == 120 * 3600
     assert source_launch["run"]["export_hf"]
+    assert source_launch["run"]["masked_row_budget"] == {"max_fraction": 0.5, "window_steps": 3}
     root = Path(source_config.output.resolved_config_uri).parent
     checkpoint = write_native_checkpoint(root, source_launch)
     earlier = checkpoint.parent / "global_step_2"
