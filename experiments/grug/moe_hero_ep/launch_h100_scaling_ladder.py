@@ -23,7 +23,8 @@ for 4.7%, and phase 3 at 262K for 0.83%, the shares Mochi spent at each length. 
 ``ScheduleExtension`` that moves the learning rate from the schedule's floor to 1% of peak, as Mochi's 262K
 extension did. Phases 1 and 2 decay over their combined steps and so end at 1% of peak. Phase 3 extends
 that decay through its own steps, so its rate starts at about 1.1% of peak and ends at 1%. Each phase
-initializes from the previous phase's final checkpoint, and phase 1 from the rung's final 4K checkpoint.
+initializes from the previous stage's final checkpoint: phase 1 from the 4K run's, later phases from the
+previous phase's.
 The rungs train on simulated epochs, which levanter cannot combine with ``prior_context_phases``, so
 phases 1 and 2 read their step's position in the re-chunked data without skipping the shuffle windows
 earlier phases left unread. Phase 3 reads Mochi's long-context mix (cooldown weights, documents over 65K
@@ -156,7 +157,7 @@ LCE_PHASES = (
         log_scaling=LogScaling(n_floor=65_536, alpha=0.1, power=2.0),
     ),
 )
-# Phase 2 (65K) is the last phase whose learning rate decay its predecessors share; later phases extend it.
+# Phases 1 and 2 share one learning rate decay; phase 3 extends it through its own steps.
 LCE_SHARED_DECAY_PHASES = 2
 # Mochi's 262K extension moved its learning rate from the schedule's floor to 1% of peak.
 LCE_FINAL_LR_RATIO = 0.01
@@ -170,6 +171,18 @@ class LceContinuation:
     start_step: int
     stop_step: int
     schedule_extension: ScheduleExtension
+
+
+def final_checkpoint_path(run_root: str, step: int) -> str:
+    """The permanent checkpoint a ladder run saves at its final ``step``."""
+    return prefix_join(run_root, f"checkpoints/step-{step}")
+
+
+def adopted_run(run_id: str, run_root: str) -> ArtifactStep[HeroThroughputResult]:
+    """A finished run at ``run_root`` (``.../<name>/<version>``) that ``run_id`` starts from."""
+    return ArtifactStep.adopt(
+        f"grug/{run_id}-init", "adopted", run_root.rstrip("/"), kind=HeroThroughputResult, read_only=True
+    )
 
 
 def lce_continuation(schedule_steps: int, phase_number: int) -> LceContinuation:
@@ -238,7 +251,7 @@ def build_h100_ladder_run(
     wandb_project: str = DEFAULT_WANDB_PROJECT,
     version: str | None = None,
     lce_phase: int | None = None,
-    initialize_from_checkpoint: str | None = None,
+    initialize_from: ArtifactStep[HeroThroughputResult] | None = None,
     seed: int = 0,
     mixture_switch_fraction: float | None = None,
     nodes: int | None = None,
@@ -255,12 +268,12 @@ def build_h100_ladder_run(
     ``context_axis_size`` splits each sequence over that many GPUs of a node, leaving the rest of the node
     to the expert axis, so each batch shard holds that many times more sequences.
 
-    ``lce_phase`` (1 or 2) instead continues the rung past its 4K schedule through that long-context
-    phase (see ``lce_continuation``), starting from ``initialize_from_checkpoint``. It evaluates four
-    times per phase at the phase's context length.
+    ``lce_phase`` (1 to 3) instead continues the rung past its 4K schedule through that long-context
+    phase (see ``lce_continuation``), starting from the final checkpoint of ``initialize_from``, the
+    previous stage's run. It evaluates four times per phase at the phase's context length.
     """
-    if (lce_phase is None) != (initialize_from_checkpoint is None):
-        raise ValueError("lce_phase and initialize_from_checkpoint must be set together")
+    if (lce_phase is None) != (initialize_from is None):
+        raise ValueError("lce_phase and initialize_from must be set together")
     if not run_id.strip():
         raise ValueError("run_id must not be empty")
     if not wandb_project.strip():
@@ -306,8 +319,10 @@ def build_h100_ladder_run(
     max_grad_norm = None
     length_statistics = None
     long_context_start_step = None
+    initialize_from_step = None
     if lce_phase is not None:
         continuation = lce_continuation(num_steps, lce_phase)
+        initialize_from_step = continuation.start_step
         phase = continuation.phase
         model = dataclasses.replace(model, max_seq_len=phase.seq_len, qk_mult=phase.qk_mult)
         if phase.log_scaling is not None:
@@ -363,8 +378,8 @@ def build_h100_ladder_run(
         permanent_checkpoint_path = prefix_join(ctx.output_path, "checkpoints")
         temporary_checkpoint_path = temporary_checkpoint_base_path(ctx.output_path)
         load_checkpoint_path = checkpoint_resume_paths(ctx.output_path)
-        if initialize_from_checkpoint is not None:
-            load_checkpoint_path.append(initialize_from_checkpoint)
+        if initialize_from is not None:
+            load_checkpoint_path.append(final_checkpoint_path(ctx.artifact_path(initialize_from), initialize_from_step))
         trainer = TrainerConfig(
             id=run_id,
             seed=seed,
@@ -408,7 +423,7 @@ def build_h100_ladder_run(
             allow_nondivisible_batch_size=False,
             load_checkpoint_path=load_checkpoint_path,
             # A continuation must start from a checkpoint: its own resume checkpoint or the one it initializes from.
-            load_checkpoint=True if initialize_from_checkpoint is not None else None,
+            load_checkpoint=True if initialize_from is not None else None,
             checkpointer=CheckpointerConfig(
                 base_path=permanent_checkpoint_path,
                 temporary_base_path=temporary_checkpoint_path,
@@ -469,6 +484,7 @@ def build_h100_ladder_run(
             HARRIER_MIX_2026_08_18_STORE,
             *validation,
             *((length_statistics,) if length_statistics is not None else ()),
+            *((initialize_from,) if initialize_from is not None else ()),
         ),
         runtime_args={"train_resources": train_resources},
     )
@@ -510,9 +526,9 @@ def build_h100_ladder_run(
     help="Continue the finished 4K rung through this long-context phase: 1 is 16K, 2 is 65K, 3 is 262K.",
 )
 @click.option(
-    "--initialize-from-checkpoint",
+    "--initialize-from-run",
     default=None,
-    help="Checkpoint step directory an LCE phase starts from: the rung's final 4K step, or the previous phase's.",
+    help="Output root of the run an LCE phase starts from: the rung's 4K run, or the previous phase's run.",
 )
 @click.option("--seed", type=int, default=0, show_default=True, help="Trainer seed.")
 @click.option(
@@ -543,7 +559,7 @@ def main(
     checkpoint_every: int | None,
     wandb_project: str,
     lce_phase: int | None,
-    initialize_from_checkpoint: str | None,
+    initialize_from_run: str | None,
     seed: int,
     mixture_switch_fraction: float | None,
     nodes: int | None,
@@ -557,7 +573,7 @@ def main(
         checkpoint_every=checkpoint_every,
         wandb_project=wandb_project,
         lce_phase=lce_phase,
-        initialize_from_checkpoint=initialize_from_checkpoint,
+        initialize_from=None if initialize_from_run is None else adopted_run(run_id, initialize_from_run),
         seed=seed,
         mixture_switch_fraction=mixture_switch_fraction,
         nodes=nodes,
