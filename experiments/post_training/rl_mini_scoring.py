@@ -8,7 +8,7 @@ import logging
 import math
 import tempfile
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
 from dataclasses import asdict, dataclass, replace
 from statistics import mean
@@ -19,6 +19,7 @@ from evalrecords.records import RLAttemptRef, RunStatus, read_record, record_pat
 from evalrecords.rollout_results import benchmark_scores
 from finestore.reader import ReadView
 from finestore.rl.run_records import AttemptRecord, ExportedPolicy, LaunchState
+from iris.client.client import get_iris_ctx, iris_ctx_scope
 from marin.execution.lazy import ArtifactStep, run
 from marin.rl.skyrl import ArtifactHfModel, run_skyrl_cpu, skyrl_cpu_command
 from marin.rl.skyrl_records import attempt_owned_by, read_stored_skyrl_attempt
@@ -26,10 +27,10 @@ from rigging.filesystem.storage_path import StoragePath
 
 from experiments.evaluation.pipeline import EvaluationResult
 from experiments.post_training.rl_mini import MINI_LITE_EVALUATIONS, MINI_VERSION, mini_steps
-from vendor.skyrl.marinskyrl.checkpoint_paths import policy_export_path, read_latest_checkpoint_step
-from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
+from vendor.skyrl.marinskyrl.checkpoint_paths import read_latest_checkpoint_step
 
 _POLL_SECONDS = 60
+_DRAIN_SECONDS = 3 * 60 * 60
 logger = logging.getLogger(__name__)
 
 
@@ -83,58 +84,64 @@ def mini_lite_scores(results: Sequence[EvaluationResult]) -> tuple[dict[str, Min
 def score_checkpoints_during_run(outputs: Sequence[str], serving_key: str, coordinator: str) -> Iterator[None]:
     """Run the scoring threads next to the coordinator's training graph."""
     finished = Event()
+    cancelled = Event()
     threads = []
     try:
         for output in outputs:
             thread = Thread(
                 target=copy_context().run,
-                args=(watch_checkpoints, output, serving_key, coordinator, finished),
-                daemon=True,
+                args=(watch_checkpoints, output, serving_key, coordinator, finished, cancelled),
             )
-            try:
-                thread.start()
-            except RuntimeError:
-                logger.exception("Could not start checkpoint scoring for %s", output)
-                continue
+            thread.start()
             threads.append(thread)
         yield
     except BaseException:
-        finished.set()
+        cancelled.set()
         raise
-    else:
+    finally:
         finished.set()
+        deadline = monotonic() + _DRAIN_SECONDS
+        for thread in threads:
+            if cancelled.is_set():
+                break
+            thread.join(max(0, deadline - monotonic()))
+            if thread.is_alive():
+                cancelled.set()
         for thread in threads:
             thread.join()
 
 
-def _read_receipt(path: StoragePath) -> dict:
+def _read_score(path: StoragePath) -> dict:
     try:
         return json.loads(path.read_text())
     except FileNotFoundError:
         return {}
 
 
-def _record_step(root: StoragePath, candidate: dict | None = None) -> list[dict]:
-    if candidate is not None:
-        path = root / candidate["attempt_id"] / f"{candidate['step']}.json"
-        previous = _read_receipt(path)
-        final_score = candidate["mini"] == "full" and candidate.get("pooled_score") is not None
-        if previous.get("pooled_score") is None or (final_score and previous["mini"] == "lite"):
-            path.parent.mkdirs()
-            path.write_text(json.dumps(candidate))
-    receipts = [_read_receipt(path) for path in (root / "*" / "[0-9]*.json").glob()]
+def _read_scores(root: StoragePath) -> list[dict]:
+    return [_read_score(path) for path in (root / "*" / "[0-9]*.json").glob()]
+
+
+def _write_best(root: StoragePath, scores: list[dict]) -> None:
     best = max(
-        (row for row in receipts if row.get("pooled_score") is not None),
+        (row for row in scores if row.get("pooled_score") is not None),
         key=lambda row: (row["pooled_score"], -row["step"]),
         default=None,
     )
     if best is not None:
         choice = {name: best[name] for name in ("step", "attempt_id", "export_path", "pooled_score")}
         (root / "best.json").write_text(json.dumps(choice))
-    return receipts
 
 
-def _export_checkpoint(attempt: AttemptRecord, step: int, output: str) -> None:
+def _record_step(root: StoragePath, candidate: dict) -> None:
+    path = root / candidate["attempt_id"] / f"{candidate['step']}.json"
+    if candidate.get("pooled_score") is not None or _read_score(path).get("pooled_score") is None:
+        path.parent.mkdirs()
+        path.write_text(json.dumps(candidate))
+    _write_best(root, _read_scores(root))
+
+
+def _export_checkpoint(attempt: AttemptRecord, step: int, output: str, cancelled: Event) -> str:
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8") as training:
         json.dump(attempt.native.config, training)
         training.flush()
@@ -149,26 +156,28 @@ def _export_checkpoint(attempt: AttemptRecord, step: int, output: str) -> None:
             "--export_path",
             output,
         )
-        run_skyrl_cpu(command, stream_stderr=True).check_returncode()
+        result = run_skyrl_cpu(command, stream_stderr=True, cancelled=cancelled)
+        result.check_returncode()
+        return json.loads(result.stdout)["export_path"]
 
 
 def _score_checkpoint(
-    attempt: AttemptRecord, state: StoragePath, serving_key: str, step: int, terminal: ExportedPolicy | None
+    attempt: AttemptRecord,
+    score_dir: StoragePath,
+    serving_key: str,
+    step: int,
+    completed_policy: ExportedPolicy | None,
+    cancelled: Event,
 ) -> dict:
     started = monotonic()
     config = attempt.native.config
-    size = "lite" if terminal is None else "full"
-    if terminal is None:
-        stock = policy_export_path(config["artifacts"]["export_root"], step)
-        stock_manifest = StoragePath(stock) / MODEL_MANIFEST_FILENAME
-        if not stock_manifest.exists():
-            _export_checkpoint(attempt, step, str(state / "exports"))
-        export_path = stock if stock_manifest.exists() else policy_export_path(str(state / "exports"), step)
+    if completed_policy is None:
+        export_path = _export_checkpoint(attempt, step, str(score_dir / "exports"), cancelled)
         model = config["inputs"]["model"]
         tokenizer_uri, tokenizer_revision = model.get("tokenizer_uri"), model.get("tokenizer_revision")
     else:
-        export_path = terminal.policy_export_uri
-        tokenizer_uri, tokenizer_revision = terminal.tokenizer_uri, terminal.tokenizer_revision
+        export_path = completed_policy.policy_export_uri
+        tokenizer_uri, tokenizer_revision = completed_policy.tokenizer_uri, completed_policy.tokenizer_revision
     policy = ArtifactStep.adopt(
         f"checkpoint-scores/{attempt.attempt_id}/{step}", MINI_VERSION, export_path, read_only=True
     )
@@ -176,8 +185,14 @@ def _score_checkpoint(
         policy, tokenizer_uri=tokenizer_uri, tokenizer_revision=tokenizer_revision, relative_path=""
     )
     reference = RLAttemptRef(run_id=attempt.run_id, attempt_id=attempt.attempt_id, step=step)
-    steps = mini_steps(source, serving_key, size, federated_cluster=config["iris"]["cluster"], rl_attempt=reference)
-    results = [result for step in steps for result in run(replace(step, output_path_prefix=str(state)))]
+    steps = mini_steps(source, serving_key, "lite", federated_cluster=config["iris"]["cluster"], rl_attempt=reference)
+    context = get_iris_ctx()
+    results = []
+    with iris_ctx_scope(replace(context, cancel_waits=cancelled)) if context is not None else nullcontext():
+        for evaluation in steps:
+            if cancelled.is_set():
+                raise InterruptedError("Checkpoint scoring stopped")
+            results.extend(run(replace(evaluation, output_path_prefix=str(score_dir))))
     scores, pooled = mini_lite_scores(results)
     return {
         "export_path": export_path,
@@ -187,33 +202,38 @@ def _score_checkpoint(
     }
 
 
-def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished: Event) -> None:
+def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished: Event, cancelled: Event) -> None:
     """Score new committed checkpoints and the terminal export for an owned attempt."""
     attempt_id = None
     latest_attempted = 0
-    failures = 0
-    while True:
+    while not cancelled.is_set():
         training_finished = finished.is_set()
         try:
             attempt = read_stored_skyrl_attempt(output)
             if attempt_owned_by(attempt, coordinator):
                 config = attempt.native.config
                 outcome = attempt.result
-                terminal = outcome.model if outcome is not None and outcome.state is LaunchState.SUCCEEDED else None
-                if outcome is not None and outcome.state.is_terminal and terminal is None:
+                completed_policy = (
+                    outcome.model if outcome is not None and outcome.state is LaunchState.SUCCEEDED else None
+                )
+                if outcome is not None and outcome.state.is_terminal and completed_policy is None:
                     return
                 root = StoragePath(config["artifacts"]["export_root"]).parent / "checkpoint-scores"
-                state = root / attempt.attempt_id
+                score_dir = root / attempt.attempt_id
                 if attempt_id != attempt.attempt_id:
-                    receipts = _record_step(root)
+                    scores = _read_scores(root)
+                    _write_best(root, scores)
                     latest_attempted = max(
-                        (row["step"] for row in receipts if row.get("attempt_id") == attempt.attempt_id), default=0
+                        (row["step"] for row in scores if row.get("attempt_id") == attempt.attempt_id), default=0
                     )
                     attempt_id = attempt.attempt_id
-                if terminal is not None:
-                    step = terminal.global_step
-                    prior = _read_receipt(state / f"{step}.json")
-                    if prior.get("mini") == "full" and prior.get("pooled_score") is not None:
+                if completed_policy is not None:
+                    step = completed_policy.global_step
+                    prior = _read_score(score_dir / f"{step}.json")
+                    if (
+                        prior.get("export_path") == completed_policy.policy_export_uri
+                        and prior.get("pooled_score") is not None
+                    ):
                         return
                 elif not training_finished:
                     try:
@@ -224,22 +244,26 @@ def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished:
                         step = 0
                 else:
                     return
-                if terminal is not None or step > max(latest_attempted, attempt.resumed_step or 0):
+                if completed_policy is not None or (
+                    not finished.is_set() and step > max(latest_attempted, attempt.resumed_step or 0)
+                ):
                     latest_attempted = step
-                    candidate = {"step": step, "attempt_id": attempt_id, "mini": "full" if terminal else "lite"}
+                    candidate = {"step": step, "attempt_id": attempt_id}
                     try:
-                        candidate.update(_score_checkpoint(attempt, state, serving_key, step, terminal))
+                        candidate.update(
+                            _score_checkpoint(attempt, score_dir, serving_key, step, completed_policy, cancelled)
+                        )
                     except Exception as error:
-                        failures += 1
+                        if cancelled.is_set():
+                            return
                         candidate["error"] = type(error).__name__
-                        logger.exception("Checkpoint evaluation failed at step %s (%s scoring errors)", step, failures)
+                        logger.exception("Checkpoint evaluation failed at step %s", step)
                     _record_step(root, candidate)
-                    if terminal is not None:
+                    if completed_policy is not None:
                         return
                     continue
         except Exception:
-            failures += 1
-            logger.exception("Checkpoint scoring could not read or write %s (%s scoring errors)", output, failures)
+            logger.exception("Checkpoint scoring could not read or write %s", output)
         if training_finished:
             return
         finished.wait(_POLL_SECONDS)

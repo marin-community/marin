@@ -8,7 +8,8 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
-from time import monotonic
+from threading import Event, Thread
+from time import monotonic, sleep
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -620,11 +621,30 @@ def test_reused_native_composer_matches_fresh_process(selection, native_composer
 
 
 @pytest.mark.timeout(15)
-def test_streaming_launcher_can_cancel_its_job_on_interrupt(tmp_path):
+@pytest.mark.parametrize(("mode", "error"), [("interrupt", KeyboardInterrupt), ("cancel", InterruptedError)])
+def test_streaming_launcher_can_cancel_its_job(tmp_path, mode, error):
     marker = tmp_path / "cancellation"
     worker = Path(__file__).with_name("native_build_child.py")
-    with pytest.raises(KeyboardInterrupt):
-        run_skyrl_cpu([sys.executable, "-I", str(worker), "interrupt", str(marker)], stream_stderr=True)
+    cancelled = Event()
+
+    def request_cancel():
+        deadline = monotonic() + 3
+        while not marker.exists() and monotonic() < deadline:
+            sleep(0.01)
+        if marker.exists():
+            cancelled.set()
+
+    trigger = Thread(target=request_cancel) if mode == "cancel" else None
+    if trigger is not None:
+        trigger.start()
+    try:
+        with pytest.raises(error):
+            run_skyrl_cpu(
+                [sys.executable, "-I", str(worker), mode, str(marker)], stream_stderr=True, cancelled=cancelled
+            )
+    finally:
+        if trigger is not None:
+            trigger.join()
     assert marker.read_text() == "cancelled"
 
 

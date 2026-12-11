@@ -662,8 +662,8 @@ def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selec
     if reentry.exit_code:
         pytest.fail(reentry.output, pytrace=False)
     if during_run:
-        (started, output), (trained, path), drained = events
-        assert (started, trained, drained) == ("watch starts", "train", "watch drains")
+        (started, output), (trained, path), drained, terminal = events
+        assert (started, trained, drained, terminal) == ("watch starts", "train", "watch drains", "evaluate terminal")
         assert path == output
     else:
         (trained, _), terminal = events

@@ -956,7 +956,7 @@ def _run_command(
             validate_coordinator_graph(handles)
             prefix = recipe.run_prefix(preset)
             _run_graph(
-                rl_handles, max_concurrent, prefix, str(coordinator.job_id), mini_server=context.meta.get("mini_server")
+                rl_handles, max_concurrent, prefix, str(coordinator.job_id), serving_key=context.meta.get("serving_key")
             )
             if following := handles[count:]:
                 build_artifacts(*following, max_concurrent=max_concurrent)
@@ -1215,29 +1215,24 @@ def command(
         mini_size = "full" if mini_during_run else mini
         if mini_size is not None:
             from experiments.post_training.rl_mini import (  # noqa: PLC0415 - optional evaluation dependencies
+                _SERVING,
                 mini_secret_names,
-                mini_serving_key,
                 mini_steps,
             )
 
-            try:
-                serving = mini_serving_key(table.model)
-                context.meta["mini_secrets"] = mini_secret_names(mini_size)
-                if mini_during_run:
-                    context.meta["mini_server"] = serving
-                else:
-                    scored = tuple(
-                        evaluation
-                        for run_step in run.runs
-                        for evaluation in mini_steps(
-                            SkyRLPolicyModel(run_step),
-                            serving,
-                            mini_size,
-                            federated_cluster=preset.recipe.layout.cluster,
-                        )
-                    )
-            except ValueError as error:
-                raise click.BadParameter(str(error), param_hint="--mini") from error
+            serving_key = _SERVING.get(table.model)
+            if serving_key is None:
+                raise click.BadParameter(f"No mini serving profile for {table.model}", param_hint="--mini")
+            context.meta["mini_secrets"] = mini_secret_names(mini_size)
+            if mini_during_run:
+                context.meta["serving_key"] = serving_key
+            scored = tuple(
+                evaluation
+                for run_step in run.runs
+                for evaluation in mini_steps(
+                    SkyRLPolicyModel(run_step), serving_key, mini_size, federated_cluster=preset.recipe.layout.cluster
+                )
+            )
         preset_version = None
         config = run.nominal_config
         if config is not None and (do_run or plan):
@@ -1303,20 +1298,18 @@ def command(
 
 
 def _run_graph(
-    handles: list[ArtifactStep], max_concurrent: int, prefix: str, coordinator: str, *, mini_server: str | None = None
+    handles: list[ArtifactStep], max_concurrent: int, prefix: str, coordinator: str, *, serving_key: str | None = None
 ) -> None:
     planned = _from_handles(handles)
     cached = _CACHED_ATTEMPTS.validate_json(os.environ.get(CACHED_ATTEMPTS_ENV, "{}"))
-    if mini_server is not None:
+    watch = nullcontext()
+    if serving_key is not None:
         from experiments.post_training.rl_mini_scoring import score_checkpoints_during_run  # noqa: PLC0415
 
-    with (
-        score_checkpoints_during_run(
-            tuple(path for step in planned.runs if (path := step.path(prefix)) not in cached), mini_server, coordinator
+        watch = score_checkpoints_during_run(
+            tuple(path for step in planned.runs if (path := step.path(prefix)) not in cached), serving_key, coordinator
         )
-        if mini_server is not None
-        else nullcontext()
-    ):
+    with watch:
         attempts = build_artifacts(*planned.runs, max_concurrent=max_concurrent)
     for step, artifact in zip(planned.runs, attempts, strict=True):
         path, attempt_id = step.path(prefix), artifact.attempt_id

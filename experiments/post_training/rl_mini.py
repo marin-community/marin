@@ -47,13 +47,6 @@ _SERVING = {
 }
 
 
-def mini_serving_key(model: str) -> str:
-    """Select the catalog entry for the model's mini evaluations."""
-    if model not in _SERVING:
-        raise ValueError(f"No mini serving profile for {model}")
-    return _SERVING[model]
-
-
 def mini_evaluations(
     size: Literal["full", "lite"],
 ) -> tuple[tuple[EvaluationSelection, ...], tuple[EvaluationSelection, ...]]:
@@ -71,12 +64,7 @@ def mini_evaluations(
 def mini_secret_names(size: Literal["full", "lite"]) -> tuple[str, ...]:
     """Return the coordinator secrets required by the selected mini."""
     chat, agent = mini_evaluations(size)
-    names = {
-        ref.removeprefix("secret:")
-        for evaluation in (*chat, *agent)
-        for ref in evaluation.run.judge_api_key
-        if ref.startswith("secret:")
-    }
+    names = {ref.removeprefix("secret:") for evaluation in (*chat, *agent) for ref in evaluation.run.judge_api_key}
     return tuple(sorted(names | {DAYTONA_EVAL_API_KEY_ENV}))
 
 

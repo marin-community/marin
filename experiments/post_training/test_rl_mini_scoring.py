@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from subprocess import CompletedProcess
 from threading import Event
@@ -10,30 +11,54 @@ from types import SimpleNamespace
 import pytest
 from evalrecords.records import RunStatus, TaskCoverage
 from finestore.rl.run_records import AttemptRecord, ExportedPolicy, LaunchResult, LaunchState, write_attempt
+from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
+from iris.cluster.types import JobName
+from iris.rpc import job_pb2
 from marin.execution.lazy import materialized_config
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
 
 from experiments.post_training import rl_mini_scoring
-from experiments.post_training.rl_mini import mini_serving_key
+from experiments.post_training.rl_mini import _SERVING
 from vendor.skyrl.marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, policy_export_path
 
 COORDINATOR = "/fixture/coordinator"
 
 
-def test_scoring_context_starts_and_drains_the_thread(monkeypatch):
+@pytest.mark.parametrize("outcome", ["success", "failure", "expired"])
+def test_scoring_context_waits_or_cancels_the_evaluation(monkeypatch, outcome):
     started = Event()
     completed = []
+    cancelled_jobs = []
+    job_id = JobName.from_string(f"{COORDINATOR}/eval")
+    if outcome == "expired":
+        monkeypatch.setattr(rl_mini_scoring, "_DRAIN_SECONDS", 0)
 
-    def watch(output, serving, coordinator, finished):
-        started.set()
-        if finished.wait(timeout=2):
-            completed.append((output, serving, coordinator))
+    def watch(output, serving, coordinator, finished, cancelled):
+        def wait_for_job(_job_id, _timeout, _poll_interval):
+            started.set()
+            if outcome == "success" and finished.wait(timeout=2):
+                return job_pb2.JobStatus(job_id=str(job_id), state=job_pb2.JOB_STATE_SUCCEEDED)
+            if cancelled.wait(timeout=2):
+                raise TimeoutError
+            raise AssertionError("scoring was not cancelled")
+
+        client = IrisClient(SimpleNamespace(wait_for_job=wait_for_job, terminate_job=cancelled_jobs.append))
+        with iris_ctx_scope(IrisContext(job_id, client=client, cancel_waits=cancelled)):
+            try:
+                client.job(job_id).wait()
+            except InterruptedError:
+                pass
+        completed.append((output, serving, coordinator))
 
     monkeypatch.setattr(rl_mini_scoring, "watch_checkpoints", watch)
-    with rl_mini_scoring.score_checkpoints_during_run(("run-output",), "serving-key", COORDINATOR):
+    failure = pytest.raises(RuntimeError, match="training failed") if outcome == "failure" else nullcontext()
+    with failure, rl_mini_scoring.score_checkpoints_during_run(("run-output",), "serving-key", COORDINATOR):
         assert started.wait(timeout=2)
         assert completed == []
+        if outcome == "failure":
+            raise RuntimeError("training failed")
     assert completed == [("run-output", "serving-key", COORDINATOR)]
+    assert cancelled_jobs == ([] if outcome == "success" else [job_id])
 
 
 @pytest.mark.parametrize(("second_scored", "expected"), [(3, 0.5), (2, None), (0, None)])
@@ -66,7 +91,7 @@ def test_checkpoint_scoring_recovers_best_and_scores_the_terminal_export(tmp_pat
     checkpoints.mkdir()
     export_root = str(output / "exports")
     marker = checkpoints / LATEST_CHECKPOINT_FILE
-    marker.write_text("8")
+    marker.write_text("9")
     state = output / "checkpoint-scores/a123"
     state.mkdir(parents=True)
     best = state.parent / "best.json"
@@ -88,16 +113,24 @@ def test_checkpoint_scoring_recovers_best_and_scores_the_terminal_export(tmp_pat
         "inputs": {"model": {"tokenizer_uri": "org/training-tokenizer", "tokenizer_revision": "train-pin"}},
         "skyrl": {"trainer": {"max_steps": 30}},
     }
-    (output / RESOLVED_LAUNCH_FILENAME).write_text(json.dumps({"config": config}))
+    launch_config = output / RESOLVED_LAUNCH_FILENAME
     attempt = AttemptRecord(run_id="training", attempt_id="a123", config=config, resumed_step=8)
-    write_attempt(export_root, attempt)
+    foreign = {**config, "run": {**config["run"], "attempt_id": "foreign", "coordinator_iris_job_id": "/other/run"}}
+    launch_config.write_text(json.dumps({"config": foreign}))
+    write_attempt(export_root, AttemptRecord(run_id="training", attempt_id="foreign", config=foreign))
 
     attempted, scored = [], []
-    updates = iter((10, 20, 25, 30, None))
+    updates = iter((8, 10, 20, 25, 30, None))
 
     def new_checkpoint(_seconds):
-        assert best.exists()
-        if (step := next(updates)) is not None:
+        step = next(updates)
+        if step == 8:
+            assert not best.exists()
+            launch_config.write_text(json.dumps({"config": config}))
+            write_attempt(export_root, attempt)
+        else:
+            assert best.exists()
+        if step is not None:
             marker.write_text(str(step))
             return
         model = ExportedPolicy(
@@ -115,7 +148,11 @@ def test_checkpoint_scoring_recovers_best_and_scores_the_terminal_export(tmp_pat
         step = int(command[command.index("--checkpoint-step") + 1])
         attempted.append(step)
         assert json.loads(Path(command[command.index("--launch-config") + 1]).read_text()) == config
-        return CompletedProcess(command, 2 if step == 10 else 0)
+        return CompletedProcess(
+            command,
+            2 if step == 10 else 0,
+            json.dumps({"export_path": policy_export_path(str(state / "exports"), step)}),
+        )
 
     def evaluate(step):
         launch = materialized_config(step, str(tmp_path))
@@ -131,15 +168,16 @@ def test_checkpoint_scoring_recovers_best_and_scores_the_terminal_export(tmp_pat
     monkeypatch.setattr(rl_mini_scoring, "run", evaluate)
     monkeypatch.setattr(rl_mini_scoring, "mini_lite_scores", score)
     finished = SimpleNamespace(is_set=lambda: False, wait=new_checkpoint)
-    rl_mini_scoring.watch_checkpoints(str(output), mini_serving_key("mochi"), COORDINATOR, finished)
+    rl_mini_scoring.watch_checkpoints(str(output), _SERVING["mochi"], COORDINATOR, finished, Event())
 
     assert attempted == [10, 20, 25]
     assert [job.rl_attempt.step for job in scored] == [20, 20, 25, 25, 25, 25]
-    assert len(scored[-2].evals) > len(scored[-4].evals)
+    assert scored[-2].evals == scored[-4].evals
     assert scored[-1].model.location == policy_export_path(export_root, 25)
     assert scored[-1].model.tokenizer_revision == "terminal-pin"
     result = json.loads((state / "25.json").read_text())
-    assert (result["mini"], result["pooled_score"]) == ("full", 0.5)
+    assert result["pooled_score"] == 0.5
+    assert result["export_path"] == policy_export_path(export_root, 25)
     assert json.loads(best.read_text()) == {
         "step": 20,
         "attempt_id": "a123",

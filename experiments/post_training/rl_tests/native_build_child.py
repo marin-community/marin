@@ -10,7 +10,7 @@ import sys
 
 def main() -> None:
     mode, lock_path = sys.argv[1:]
-    if mode == "interrupt":
+    if mode in ("interrupt", "cancel"):
 
         def cleanup(_signal, _frame):
             with open(lock_path, "w") as marker:
@@ -18,7 +18,11 @@ def main() -> None:
             raise SystemExit(0)
 
         signal.signal(signal.SIGINT, cleanup)
-        os.kill(os.getppid(), signal.SIGINT)
+        if mode == "interrupt":
+            os.kill(os.getppid(), signal.SIGINT)
+        else:
+            with open(lock_path, "w") as marker:
+                marker.write("ready")
         signal.alarm(8)
         signal.pause()
         return

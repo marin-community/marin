@@ -23,7 +23,13 @@ import experiments.evaluation.launch as launch_module
 import experiments.evaluation.pipeline as pipeline_module
 from experiments.evaluation.curated import load_evaluations
 from experiments.evaluation.evals import resolve_evaluations
-from experiments.post_training.rl_mini import MINI_CONFIG_DIR, MINI_LITE_EVALUATIONS, mini_serving_key, mini_steps
+from experiments.post_training.rl_mini import (
+    _SERVING,
+    MINI_CONFIG_DIR,
+    MINI_LITE_EVALUATIONS,
+    mini_secret_names,
+    mini_steps,
+)
 from experiments.post_training.rl_tests.fixtures import write_skyrl_run_record
 from experiments.post_training.skyrl_evaluation import evaluate_model
 
@@ -143,9 +149,13 @@ def test_evaluate_preserves_model_and_attempt_metadata_on_read_and_reuse(tmp_pat
 
 
 @pytest.mark.parametrize("family", ["mochi", "snowball"])
-def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family):
+def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, monkeypatch):
     run = ArtifactStep.adopt("tests/rl", "2026.12.11", str(tmp_path), kind=SkyRLRun)
     export = tmp_path / "policy"
+    export.mkdir()
+    (export / "config.json").write_text("{}")
+    tokenizer = tmp_path / "training-tokenizer"
+    tokenizer.mkdir()
     write_skyrl_run_record(
         tmp_path,
         run.name,
@@ -155,10 +165,10 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family):
         global_step=12,
         run_id="training-run",
         attempt_id="training-attempt",
-        tokenizer_uri="org/training-tokenizer",
+        tokenizer_uri=str(tokenizer),
         tokenizer_revision="training-revision",
     )
-    serving = mini_serving_key(family)
+    serving = _SERVING[family]
     chat, agent = mini_steps(SkyRLPolicyModel(run), serving, "lite", federated_cluster="cw-us-east-08a")
     chat_launch = materialized_config(chat, str(tmp_path))
     agent_launch = materialized_config(agent, str(tmp_path))
@@ -171,6 +181,22 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family):
     assert chat.path(str(tmp_path)) != full_chat.path(str(tmp_path))
     assert agent.path(str(tmp_path)) == full_agent.path(str(tmp_path))
     assert chat_launch.model.location == agent_launch.model.location == str(export)
-    assert chat_launch.model.tokenizer == "org/training-tokenizer"
+    assert chat_launch.model.tokenizer == str(tokenizer)
     assert agent_launch.model.tokenizer_revision == "training-revision"
     assert agent_launch.max_concurrent == len(agent_launch.evals)
+
+    launch_secrets = set()
+
+    def capture_launch(batch, _client):
+        launch_secrets.update(ref.removeprefix("secret:") for spec in batch.secret_env.values() for ref in spec)
+        return SimpleNamespace(
+            group_id="mini", records_prefix=str(tmp_path), evaluations=(), job=SimpleNamespace(wait=lambda **_: None)
+        )
+
+    monkeypatch.setattr(pipeline_module, "iris_ctx", lambda: SimpleNamespace(client=None))
+    monkeypatch.setattr(pipeline_module, "launch_group", capture_launch)
+    for size, steps in (("lite", (chat, agent)), ("full", (full_chat, full_agent))):
+        launch_secrets.clear()
+        for step in steps:
+            step.run(materialized_config(step, str(tmp_path)))
+        assert set(mini_secret_names(size)) == launch_secrets
