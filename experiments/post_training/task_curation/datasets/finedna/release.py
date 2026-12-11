@@ -47,7 +47,7 @@ def graded_conversation(
 
 
 def group_source(
-    group: str, family: str, convert: Converter, controls: Controls, *, version: str
+    group: str, family: str, convert: Converter, controls: Controls, *, version: str, turn_format: str = "single-turn"
 ) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         info=SourceInfo(
@@ -57,7 +57,7 @@ def group_source(
             subset=group,
             build_path="FineDNA RL mix",
             family=family,
-            tags=("rlvr", "single-turn", "genomics"),
+            tags=("rlvr", turn_format, "genomics"),
             data_restriction=DataRestriction.OPEN,
         ),
         config=CurationRecipe(

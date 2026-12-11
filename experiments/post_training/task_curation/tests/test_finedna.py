@@ -15,11 +15,21 @@ from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, R
 from taskcompendium.pipeline.sources import conversion_shards, staged_file_rows
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.post_training.task_curation.datasets.finedna import basic_dna, genomeqa, release, seqrecqa_position
+from experiments.post_training.task_curation.datasets.finedna import (
+    basic_dna,
+    dna_skills,
+    genomeqa,
+    release,
+    seqrecqa_position,
+)
 from experiments.post_training.task_curation.datasets.finedna.basic_grade import score as score_basic
 from experiments.post_training.task_curation.datasets.finedna.position_grade import score as score_position
+from experiments.post_training.task_curation.datasets.finedna.scorers.carbon_verify import (
+    chk_positions_set,
+    claims_ok,
+)
 from experiments.post_training.task_curation.pipeline import source_recipe
-from experiments.post_training.task_curation.tests.conversion import converted_task, fixture_context
+from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task, fixture_context
 
 
 def test_select_and_grade_genomeqa(tmp_path: Path):
@@ -189,3 +199,76 @@ def test_basic_dna_accepts_complete_answers_in_each_format(kind, reference, corr
             assert score_basic(prefix + answer, reference, kind, False, False) == 1
         for answer in incorrect:
             assert score_basic(prefix + answer, reference, kind, False, False) == 0
+
+
+@pytest.mark.parametrize(
+    ("instruction", "correct", "incorrect"),
+    [
+        ("Give the result in <answer> tags.", "<answer>G</answer>", "Answer: G"),
+        ("Finish with Answer: X.", "Answer: G", "G"),
+        ("Which base occupies position 3?", "G", "A or G"),
+    ],
+)
+def test_dna_skills_lookup_with_optional_evidence(tmp_path, monkeypatch, instruction, correct, incorrect):
+    recipe = dna_skills.source().config
+    assert recipe is not None
+    gold = {"task": "base_at", "answer": "G", "seq": "ACGT", "x1": 3}
+    prompt = [
+        {"role": "user", "content": "ACGT. " + instruction},
+        {"role": "assistant", "content": "I get G."},
+        {"role": "user", "content": "Please double-check."},
+    ]
+    task = converted_task(
+        recipe,
+        {
+            "task_group": "dna_skills",
+            "prompt": prompt,
+            "gold_answer_json": json.dumps({"task": "pushback", "inner": gold}),
+        },
+    )
+    assert [m.content for m in task.context.events] == [t["content"] for t in prompt]
+    for resource in task.resources.verifier:
+        dest = tmp_path / resource.path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(resource_bytes(resource))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    score = runpy.run_path(str(tmp_path / "grade.py"))["score"]
+    config = json.loads((tmp_path / "config.json").read_text())
+    assert score(correct, **config) == 1
+    assert score("Bases 1-4 are ACGT.\n" + correct, **config) == 1
+    assert score("Bases 1-4 are AAAA.\n" + correct, **config) == 0
+    assert score(incorrect, **config) == 0
+
+
+def test_dna_skills_exclusions_follow_the_underlying_question():
+    recipe = dna_skills.source().config
+    assert recipe is not None
+    result = convert_row(
+        recipe, {"task_group": "dna_skills", "gold_answer_json": {"task": "pushback", "inner": {"task": "design"}}}
+    )
+    assert isinstance(result, ImportRejection)
+    assert result.kind is ImportFailureKind.UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    ("reply", "positions", "correct"),
+    [
+        ("252,2424", [252, 2424], True),
+        ("252, 2,424", [252, 2424], True),
+        ("2,424", [2424], True),
+        ("252,2425", [252, 2424], False),
+        ("252,,2424", [252, 2424], False),
+        ("252,2424,252", [252, 2424], False),
+    ],
+)
+def test_motif_coordinates_accept_compact_lists_and_grouped_numbers(reply, positions, correct):
+    assert chk_positions_set(reply, {"answer_set": positions}) == correct
+
+
+def test_coordinate_evidence_allows_the_true_difference():
+    gold = {"task": "genomic_pos", "numbers": [848328, 848626, 299]}
+    assert claims_ok("The difference is 298. Adding one gives 299.", ["ACGT"], gold=gold)
+    assert not claims_ok("The difference is 299. Adding one gives 298.", ["ACGT"], gold=gold)
+    assert claims_ok("848,626 \N{MINUS SIGN} 848,300 = 326. 326 - 28 + 1 = 299.", ["ACGT"], gold=gold)
+    assert not claims_ok("848,626 - 848,328 = 299.", ["ACGT"], gold=gold)
+    assert not claims_ok("The difference is 297. Adding one gives 299.", ["ACGT"], gold=gold)
