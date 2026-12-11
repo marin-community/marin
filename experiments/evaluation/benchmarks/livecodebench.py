@@ -86,7 +86,7 @@ SAMPLE_IDS = tuple(json.loads((HERE / "livecodebench_sample.json").read_text()))
 """``release_v6`` question IDs that an early contamination scan did not find in Marin's training data. Later
 scans found contamination it missed, so this is a fixed subset, not a decontaminated one."""
 GRADE = grade_script(HERE / "livecodebench_grade.py", *shipped_files(SCORERS, "livecodebench.py"))
-CONVERSION_REVISION = "1-" + canonical_sha256({resource.path: resource.source.content_base64 for resource in GRADE})[:16]
+CONVERSION_REVISION = "2-" + canonical_sha256({resource.path: resource.source.content_base64 for resource in GRADE})[:16]
 """Names the prepared corpus. The hash follows the grade scripts; bump the leading counter whenever this
 module's conversion output changes, such as the prompt, the grader config or the test decoding."""
 EVIDENCE_FIELDS = (
@@ -151,7 +151,11 @@ def convert_livecodebench(row: RawRow, context: ConversionContext) -> TaskSpec |
     tests = inline_resource("tests.json.zlib", zlib.compress(json.dumps(cases, sort_keys=True).encode(), 9))
     package = script_package(
         (*GRADE, tests),
-        {"per_test_timeout": PER_TEST_TIMEOUT, "deadline": scorer_deadline(len(cases))},
+        {
+            "answer_path": DEFAULT_OUTPUT,
+            "per_test_timeout": PER_TEST_TIMEOUT,
+            "deadline": scorer_deadline(len(cases)),
+        },
         environment=required_grader_environment(context),
         timeout=scorer_deadline(len(cases)) + GRADER_STARTUP_ALLOWANCE,
         answer_path=DEFAULT_OUTPUT,
@@ -179,14 +183,14 @@ def listed(data: dict, context: ConversionContext, *, question_ids: tuple[str, .
 
 
 def source() -> RlDataSource[EvaluationCorpusRecipe]:
-    return _source("LiveCodeBench", "livecodebench-release-v6", "2026.11.13", variant=None, select=None)
+    return _source("LiveCodeBench", "livecodebench-release-v6", "2026.12.11", variant=None, select=None)
 
 
 def sample_source() -> RlDataSource[EvaluationCorpusRecipe]:
     return _source(
         "LiveCodeBench-Sample",
         "livecodebench-release-v6-sample",
-        "2026.12.01",
+        "2026.12.11",
         variant="sample",
         # Bound by keyword so the corpus identity records the list itself.
         select=partial(listed, question_ids=SAMPLE_IDS),

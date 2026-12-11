@@ -10,8 +10,8 @@ from experiments.post_training.task_curation.environment import Archive, Environ
 
 BASIC_GRADER = Environment(requirements=("tomli-w==1.2.0",))
 PYTHON_GRADER = Environment(requirements=("numpy==2.3.5",))
-# The vendored LiveCodeBench scorer preloads NumPy and pandas for every submission.
-LIVECODEBENCH_GRADER = Environment(requirements=(*PYTHON_GRADER.requirements, "pandas==2.2.2"))
+# The vendored LiveCodeBench scorer preloads NumPy and pandas for every submission; programs may import Numba.
+LIVECODEBENCH_GRADER = Environment(requirements=(*PYTHON_GRADER.requirements, "pandas==2.2.2", "numba==0.63.1"))
 TESTLIB_REVISION = "68f9f300b6abebec82d2a68d8ca04394f2664fb6"
 """MikeMirzayanov/testlib 0.9.41 (MIT), the header the LiveCodeBench Pro judge compiles checkers against."""
 # Compiles replies and testlib checkers with the worker image's g++; testlib.h is installed at /srv/testlib.
