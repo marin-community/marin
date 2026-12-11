@@ -603,6 +603,9 @@ def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selec
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
     (tmp_path / "OPENROUTER_API_KEY").write_text("fixture-judge")
     (tmp_path / "DAYTONA_EVAL_API_KEY").write_text("fixture-daytona")
+    (tmp_path / "DAYTONA_RL_API_KEY").write_text("fixture-rollout")
+    (tmp_path / "WANDB_API_KEY").write_text("fixture-wandb")
+    monkeypatch.delenv("WANDB_ENTITY", raising=False)
     client, job = fake_iris(monkeypatch, "mini-coordinator")
     scoring = ("--score-during-run", "mini-lite", "--checkpoint-every", "1") if during_run else ("--mini", "lite")
     argv = (
