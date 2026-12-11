@@ -9,7 +9,7 @@ from threading import Event
 from types import SimpleNamespace
 
 import pytest
-from evalrecords.records import RunStatus, TaskCoverage
+from evalrecords.records import JudgeIdentity, RunStatus, TaskCoverage
 from finestore.rl.run_records import AttemptRecord, ExportedPolicy, LaunchResult, LaunchState
 from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.types import JobName
@@ -76,9 +76,15 @@ def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch,
         ("long", 0.0, second_scored, 3),
         ("full-only", 1.0, 1, 1),
     ):
-        settings = SimpleNamespace(source_rows=("fixture:0",))
+        settings = SimpleNamespace(source_rows=("fixture:0",), judge=None)
         evaluation = SimpleNamespace(name=name, curated=SimpleNamespace(settings=settings))
-        records[name] = SimpleNamespace(status=RunStatus.SUCCEEDED, evaluation=evaluation, results_path=name)
+        records[name] = SimpleNamespace(
+            status=RunStatus.SUCCEEDED,
+            evaluation=evaluation,
+            results_path=name,
+            model=SimpleNamespace(config=None),
+            provenance=SimpleNamespace(git_sha="a123"),
+        )
         benchmarks[name] = {
             name: SimpleNamespace(
                 protocol=SimpleNamespace(primary_metric="accuracy", trials=SimpleNamespace(count=declared)),
@@ -91,19 +97,47 @@ def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch,
     monkeypatch.setattr(rl_mini_scoring, "ReadView", str)
     monkeypatch.setattr(rl_mini_scoring, "benchmark_scores", benchmarks.__getitem__)
     export_root = str(tmp_path / "exports")
-    artifact = SkyRLRun.model_construct(
-        attempt_id="a123", global_step=25, hf_model_uri=policy_export_path(export_root, 25)
-    )
-    rl_mini_scoring.record_terminal_score(
-        export_root, artifact, [SimpleNamespace(records_prefix="", run_ids=tuple(records))], 12.0
-    )
     score_root = checkpoint_scores_path(export_root)
-    final = json.loads((score_root / "a123" / "25.json").read_text())
+    judge_settings = records["short"].evaluation.curated.settings
+    judge_settings.judge = JudgeIdentity(
+        deployment="openrouter", models={"fixture": "fixture"}, extra_body={"provider": {"only": ["together"]}}
+    )
+
+    def score(step):
+        policy = Path(policy_export_path(export_root, step))
+        policy.mkdir(parents=True)
+        (policy / "generation_config.json").write_text('{"temperature": 0.6, "top_p": 0.95}')
+        artifact = SkyRLRun.model_construct(attempt_id="a123", global_step=step, hf_model_uri=str(policy))
+        rl_mini_scoring.record_terminal_score(
+            export_root, artifact, [SimpleNamespace(records_prefix="", run_ids=tuple(records))], 12.0
+        )
+        return json.loads((score_root / "a123" / f"{step}.json").read_text())
+
+    final = score(25)
     scores = final["scores"]
     assert scores["short"]["value"] == 1
+    assert scores["short"]["record_path"] == "short"
+    assert final["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}
     assert set(scores) == ({"short", "long"} if second_scored else {"short"})
     assert final["pooled_score"] == expected
-    assert (score_root / "best.json").exists() == (expected is not None)
+    best = score_root / "best.json"
+    assert best.exists() == (expected is not None)
+    if expected is not None:
+        benchmarks["short"]["short"].metrics["accuracy"] = 0.5
+        assert score(26)["settings_key"] == final["settings_key"]
+        assert json.loads(best.read_text())["step"] == 25
+        judge_settings.judge = judge_settings.judge.model_copy(
+            update={"extra_body": {"provider": {"only": ["fireworks"]}}}
+        )
+        different_judge = score(27)
+        assert different_judge["settings_key"] != final["settings_key"]
+        assert json.loads(best.read_text())["step"] == 27
+        records["short"].provenance.git_sha = "b456"
+        different_commit = score(28)
+        assert different_commit["settings_key"] != different_judge["settings_key"]
+        selected = json.loads(best.read_text())
+        assert selected["settings_key"] == different_commit["settings_key"]
+        assert selected["score_path"] == str(score_root / "a123" / "28.json")
 
 
 def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_path, monkeypatch):
@@ -113,7 +147,7 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
     score_dir = Path(str(checkpoint_scores_path(export_root) / "a123"))
     score_dir.mkdir(parents=True)
     best = score_dir.parent / "best.json"
-    older = dict(step=4, attempt_id="a123", pooled_score=0.3, export_path="fixture/older")
+    older = dict(step=4, attempt_id="a123", pooled_score=0.3, export_path="fixture/older", settings_key="fixture")
     (score_dir / "4.json").write_text(json.dumps(older))
     config = {
         "run": {"id": "training", "attempt_id": "a123", "coordinator_iris_job_id": COORDINATOR},
@@ -163,10 +197,10 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
         path = policy_export_path(export_root if step == 20 else destination, step)
         return CompletedProcess(command, 2 if step == 10 else 0, path)
 
-    def score(launches):
+    def score(launches, _export_path):
         scored.extend(launches)
         job = launches[0]
-        return {}, {20: 0.8, 25: 0.4}[job.rl_attempt.step]
+        return dict(scores={}, pooled_score={20: 0.8, 25: 0.4}[job.rl_attempt.step], settings_key="fixture")
 
     monkeypatch.setattr(rl_mini_scoring, "run_skyrl_cpu", export)
     monkeypatch.setattr(rl_mini_scoring, "run", lambda step: [materialized_config(step, str(tmp_path))])
@@ -185,4 +219,6 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
         "attempt_id": "a123",
         "pooled_score": 0.8,
         "export_path": policy_export_path(export_root, 20),
+        "settings_key": "fixture",
+        "score_path": str(score_dir / "20.json"),
     }

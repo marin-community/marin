@@ -3,6 +3,7 @@
 
 """Score retained RL checkpoints at the rate the mini completes."""
 
+import hashlib
 import json
 import logging
 import math
@@ -35,20 +36,30 @@ _DRAIN_SECONDS = 3 * 60 * 60
 logger = logging.getLogger(__name__)
 
 
-def mini_lite_scores(results: Sequence[EvaluationResult]) -> tuple[dict[str, dict], float | None]:
-    """Read primary metrics and average the complete mini-lite evaluations."""
-    scores, complete = {}, {}
+def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str) -> dict:
+    """Read mini-lite primary metrics and their scoring provenance."""
+    generation = _read_json(StoragePath(export_path) / "generation_config.json")
+    defaults = {name: generation.get(name) for name in ("temperature", "top_p")}
+    scores, complete, settings = {}, {}, {}
     for result in results:
         for run_id in result.run_ids:
-            record = read_record(record_path(result.records_prefix, run_id))
-            if record.status is not RunStatus.SUCCEEDED:
-                continue
+            path = record_path(result.records_prefix, run_id)
+            record = read_record(path)
             name = record.evaluation.name
             if name not in MINI_LITE_EVALUATIONS:
                 continue
             curated = record.evaluation.curated
             if curated is None:
+                if record.status is not RunStatus.SUCCEEDED:
+                    continue
                 raise ValueError(f"Mini evaluation {run_id} has no curated record")
+            judge = curated.settings.judge
+            model = record.model.config
+            overrides = model.generation.extra_gen_kwargs if model is not None else {}
+            sampling = {key: overrides.get(key, value) for key, value in defaults.items()}
+            settings[name] = (record.provenance.git_sha, judge.model_dump(mode="json") if judge else None, sampling)
+            if record.status is not RunStatus.SUCCEEDED:
+                continue
             (benchmark,) = benchmark_scores(ReadView(record.results_path)).values()
             metric = benchmark.protocol.primary_metric
             value = benchmark.metrics.get(metric)
@@ -57,11 +68,14 @@ def mini_lite_scores(results: Sequence[EvaluationResult]) -> tuple[dict[str, dic
             scored, attempted = benchmark.coverage.n_scored, benchmark.coverage.n_attempted
             expected = len(curated.settings.source_rows) * benchmark.protocol.trials.count
             counts = benchmark.coverage.model_dump(include={"n_scored", "n_attempted"})
-            scores[name] = dict(run_id=run_id, metric=metric, value=value, n_expected=expected, **counts)
+            scores[name] = dict(
+                run_id=run_id, record_path=path, metric=metric, value=value, n_expected=expected, **counts
+            )
             if scored == attempted == expected > 0:
                 complete[name] = value
     pooled = mean(complete.values()) if len(complete) == len(MINI_LITE_EVALUATIONS) else None
-    return scores, pooled
+    key = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest() if settings else None
+    return dict(scores=scores, pooled_score=pooled, settings_key=key, sampling_defaults=defaults)
 
 
 @contextmanager
@@ -98,7 +112,7 @@ def score_checkpoints_during_run(outputs: Sequence[str], serving_key: str, coord
             _prune_after_scoring(output, coordinator)
 
 
-def _read_score(path: StoragePath) -> dict:
+def _read_json(path: StoragePath) -> dict:
     try:
         return json.loads(path.read_text())
     except FileNotFoundError:
@@ -106,26 +120,31 @@ def _read_score(path: StoragePath) -> dict:
 
 
 def _read_scores(root: StoragePath) -> list[dict]:
-    return [_read_score(path) for path in (root / "*" / "[0-9]*.json").glob()]
+    return [_read_json(path) for path in (root / "*" / "[0-9]*.json").glob()]
 
 
-def _write_best(root: StoragePath, scores: list[dict]) -> None:
+def _write_best(root: StoragePath, scores: list[dict], settings_key: str | None = None) -> None:
+    scored = [row for row in scores if row.get("settings_key") and row.get("pooled_score") is not None]
+    if settings_key is None:
+        latest = max(scored, key=lambda row: row["step"], default={})
+        settings_key = _read_json(root / "best.json").get("settings_key") or latest.get("settings_key")
     best = max(
-        (row for row in scores if row.get("pooled_score") is not None),
+        (row for row in scored if row["settings_key"] == settings_key),
         key=lambda row: (row["pooled_score"], -row["step"]),
         default=None,
     )
     if best is not None:
-        choice = {name: best[name] for name in ("step", "attempt_id", "export_path", "pooled_score")}
+        choice = {name: best[name] for name in ("step", "attempt_id", "export_path", "pooled_score", "settings_key")}
+        choice["score_path"] = str(root / best["attempt_id"] / f"{best['step']}.json")
         (root / "best.json").write_text(json.dumps(choice))
 
 
 def _record_step(root: StoragePath, candidate: dict) -> None:
     path = root / candidate["attempt_id"] / f"{candidate['step']}.json"
-    if candidate.get("pooled_score") is not None or _read_score(path).get("pooled_score") is None:
+    if candidate.get("pooled_score") is not None or _read_json(path).get("pooled_score") is None:
         path.parent.mkdirs()
         path.write_text(json.dumps(candidate))
-    _write_best(root, _read_scores(root))
+    _write_best(root, _read_scores(root), candidate.get("settings_key"))
 
 
 def _run_native(attempt: AttemptRecord, module: str, *args: str, config_flag: str = "--launch-config") -> str:
@@ -153,16 +172,14 @@ def record_terminal_score(
     """Record the lite subset of the full evaluation on the final export."""
     if not results or artifact.hf_model_uri is None or artifact.global_step is None or artifact.attempt_id is None:
         return
-    scores, pooled = mini_lite_scores(results)
     _record_step(
         checkpoint_scores_path(export_root),
         dict(
             attempt_id=artifact.attempt_id,
             step=artifact.global_step,
             export_path=artifact.hf_model_uri,
-            pooled_score=pooled,
-            scores=scores,
             seconds=seconds,
+            **mini_lite_scores(results, artifact.hf_model_uri),
         ),
     )
 
@@ -192,8 +209,8 @@ def _score_checkpoint(
         if cancelled.is_set():
             raise InterruptedError("Checkpoint scoring stopped")
         results.extend(run(replace(evaluation, output_path_prefix=str(score_dir))))
-    scores, pooled = mini_lite_scores(results)
-    return dict(export_path=export_path, pooled_score=pooled, scores=scores, seconds=monotonic() - started)
+    score = mini_lite_scores(results, export_path)
+    return dict(score, export_path=export_path, seconds=monotonic() - started)
 
 
 def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished: Event, cancelled: Event) -> None:
