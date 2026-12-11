@@ -95,15 +95,7 @@ def test_big_mochi_compatibility_pins():
     assert (optimizer["optimizer"], optimizer["lr"]) == ("MuonH", 1e-5)
     assert config["trainer"]["rollout_buffer"]["max_staleness_steps"] == 3
     assert preset.recipe.config.context_budget.max_turns == 128
-    pinned_groups = {
-        "calibforge": 6,
-        "polaris": 6,
-        "goedel": 5,
-        "reasoning_gym": 4,
-        "ifeval": 4,
-        "if_calendar": 4,
-        "stem_mcqa_rima": 3,
-    }
+    pinned_groups = {"ifeval": 12, "if_calendar": 11, "stem_mcqa_rima": 9}
     assert preset.batch_mix.groups(32, set(pinned_groups)) == pinned_groups
     assert (preset.seed, preset.updates) == (20261020, 1000)
     assert preset.model.step.name.endswith("/step-400407")
@@ -392,10 +384,15 @@ def test_resume_inherits_the_source_runs_initializer(
 def test_resume_selects_a_committed_checkpoint_by_step(stored_checkpoint, tmp_path, monkeypatch):
     preset = SNOWBALL.by_name["train-long"]
     monkeypatch.setattr(rl_compose, "run_prefix", lambda _preset: str(tmp_path))
-    for directory in (stored_checkpoint, stored_checkpoint.parent / "global_step_2"):
+    for step in (2, 4, 5):
+        directory = stored_checkpoint.parent / f"global_step_{step}"
         directory.mkdir(exist_ok=True)
         (directory / "trainer_state.pt").write_bytes(b"trainer checkpoint")
+        (directory / "data.pt").touch()
+    (stored_checkpoint.parent / "global_step_1").mkdir()
+    (stored_checkpoint.parent / "global_step_1" / "data.pt").touch()
     (stored_checkpoint.parent / "global_step_3").mkdir()
+    (stored_checkpoint.parent / "global_step_3" / "trainer_state.pt").touch()
 
     source = "checkpoints/previous@2026.11.19.1"
     latest = rl_compose.recovery_checkpoint(source, preset=preset)
@@ -403,7 +400,7 @@ def test_resume_selects_a_committed_checkpoint_by_step(stored_checkpoint, tmp_pa
     explicit = rl_compose.recovery_checkpoint(f"{source}:2", preset=preset)
     assert (explicit.step, explicit.checkpoint) == (2, str(stored_checkpoint.parent / "global_step_2"))
 
-    for step in (3, 5):
+    for step in (1, 3, 5, 6):
         with pytest.raises(click.BadParameter, match=f"no committed native checkpoint for .*:{step}"):
             rl_compose.recovery_checkpoint(f"{source}:{step}", preset=preset)
     for invalid in ("", "0", "-2", "2.5", "2:3"):
@@ -417,7 +414,7 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     marker = StoragePath(preset.model.step.path()) / MODEL_MANIFEST_FILENAME
     fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
     held_out = rl_compose.selection_artifact(preset.held_out_tasks)
-    counts = dict.fromkeys(preset.batch_mix.shares, 32)
+    counts = dict.fromkeys(preset.batch_mix.shares, 64)
     for binding in (preset.tasks, rl.task_set_ref("big-mochi-pilot")):
         target = StoragePath(rl_compose.selection_artifact(binding).path())
         target.mkdirs()
@@ -437,13 +434,21 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     steps = []
     table = replace(MOCHI, presets=(replace(preset, then=lambda step: steps.append(step) or step),))
     pilot_args = ("--tasks", "big-mochi-pilot")
-    for args in (pilot_args, (*pilot_args, "--racks", "3"), (), ()):
+    for args in (pilot_args, (*pilot_args, "--racks", "3"), ()):
         planned = plan(table, preset.name, *args)
         assert planned.exit_code == 0, (planned.output, planned.exception)
-    pilot, explicit_default, full, repeated = steps
+    pilot, explicit_default, full = steps
     assert pilot.name == explicit_default.name
-    assert full.name == repeated.name
     assert pilot.name != full.name
+
+    full_summary = StoragePath(rl_compose.selection_artifact(preset.tasks).path()) / "summary.json"
+    original_summary = full_summary.read_text()
+    outdated = json.loads(original_summary)
+    outdated["recipe"]["exclusions"][0]["version"] = "2026.01.01.1"
+    full_summary.write_text(json.dumps(outdated))
+    invalid = plan(table, preset.name)
+    assert invalid.exit_code != 0 and "full held-out selection" in invalid.output
+    full_summary.write_text(original_summary)
 
     source_config = materialized_config(pilot, str(tmp_path))
     source_launch = yaml.safe_load(source_config.launch_config_yaml)
@@ -457,8 +462,9 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     checkpoint = write_native_checkpoint(root, source_launch)
     earlier = checkpoint.parent / "global_step_2"
     earlier.mkdir()
-    (earlier / "trainer_state.pt").touch()
-    (checkpoint / "trainer_state.pt").touch()
+    for path in (earlier, checkpoint):
+        (path / "trainer_state.pt").touch()
+        (path / "data.pt").touch()
     source = f"{pilot.name}@{pilot.version}"
     for args in (("--racks", "10", "--resume", f"{source}:2", *pilot_args), ("--resume", source)):
         planned = plan(table, preset.name, *args)

@@ -306,7 +306,7 @@ def build_experiment(
             "Curate against the default task selection or record its full validation file in recipe.exclusions "
             "with a key-based format such as task_spec."
         )
-    if tasks is not None and preset.held_out_tasks is not None:
+    if preset.held_out_tasks is not None and (tasks is not None or not preset.evaluations):
         if not _full_validation_exclusions(summary, recipe.selection_artifact(preset.held_out_tasks)):
             raise click.BadParameter(
                 "candidate tasks must record the full held-out selection in recipe.exclusions "
@@ -412,7 +412,9 @@ def _status(
     prefix = recipe.run_prefix(preset)
     ttl = preset.output_ttl_days
     source = "cluster default"
-    if ttl is not None:
+    if preset.output_prefix is not None:
+        source = "preset"
+    elif ttl is not None:
         if os.environ.get("MARIN_PREFIX"):
             source = "MARIN_PREFIX"
         elif os.environ.get("MARIN_TEMP_PREFIX"):

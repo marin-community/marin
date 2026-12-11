@@ -352,11 +352,14 @@ def recovery_checkpoint(value: str, *, preset: Preset) -> presets.StoredResume:
     try:
         config = read_skyrl_launch_config(output)
         root = StoragePath(config["artifacts"]["checkpoint_root"])
-        step = requested_step
-        if step is None:
-            step = int((root / "latest_ckpt_global_step.txt").read_text().strip())
+        latest_step = int((root / "latest_ckpt_global_step.txt").read_text().strip())
+        step = latest_step if requested_step is None else requested_step
         checkpoint = root / f"global_step_{step}"
-        committed = step > 0 and (checkpoint / "trainer_state.pt").exists()
+        committed = (
+            0 < step <= latest_step
+            and (checkpoint / "trainer_state.pt").exists()
+            and (requested_step is None or (checkpoint / "data.pt").exists())
+        )
     except (FileNotFoundError, KeyError, ValueError):
         committed = False
     if not committed:
