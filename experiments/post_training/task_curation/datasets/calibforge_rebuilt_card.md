@@ -54,9 +54,11 @@ rebuild changes the environment and the staging mechanism, not the task.
 | Excluded because its verifier fails to produce a CTRF receipt within budget | 10 |
 | Excluded because its untouched workspace already grades 1.0 | 1 |
 
-**Seven** distinct snapshot identities, measured through the production path
-(`shellbox.snapshot_identity` with Harbor's `machine_spec`); zero snapshot-build
-failures and zero tasks refused by `check_execution_requirements`.
+**Fifteen** distinct snapshot identities — the seven digest-pinned registry bases plus
+the eight verifier-dependency image builds — measured through the production path
+(`shellbox.snapshot_request_for_spec` / `snapshot_name` with rollout's `machine_spec`)
+over all 1,346 published specs; zero measurement failures and zero tasks refused by
+`check_execution_requirements`.
 
 ### Deferred tasks, by reason
 
@@ -115,6 +117,10 @@ The cohort ships no oracle solutions, so execution is qualified without one:
   (0 infrastructure errors, 0 verifier errors, 0 pre-solved; the 1 no-CTRF task found in
   the 44-task sample, `contrastive_solver/data-processing_20260503_182123_004`, is
   excluded above).
+- **Verifier-dependency liveness, offline** — each of the eight image-baked tasks was
+  provisioned from its build recipe, its packages checked installed in the verifier
+  interpreter, and an empty attempt graded with machine network denied: 8 of 8 returned
+  `negative_verdict` with reward 0.0, exit code 0, and executed tests recorded.
 
 ## License
 

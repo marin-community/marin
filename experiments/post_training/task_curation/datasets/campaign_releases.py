@@ -226,10 +226,10 @@ def sources() -> list[RlDataSource]:
         _rebuilt_cohort(
             config=PrebuiltCohort(
                 name="calibforge-v1-rebuilt",
-                version="2026.12.04.1",
-                repo="open-athena/calibforge-v3-rebuilt-taskcompendium-20261204",
-                revision="41eb4e300b959ab388d6788619dcb896aa6dd79d",
-                expected_rows=1347,
+                version="2026.12.11.1",
+                repo="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209",
+                revision="69c7e1a2f189321671081dbca062c405b36e95b8",
+                expected_rows=1346,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -241,10 +241,12 @@ def sources() -> list[RlDataSource]:
                 family="terminal-agent",
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
-                daytona_snapshot_count=7,
+                daytona_snapshot_count=15,
                 daytona_count_basis=(
-                    "production snapshot_identity over the V3 lowered task specs at the pinned revision: "
-                    "1,347 specs, seven distinct identities, zero snapshot-build failures (release README)"
+                    "production snapshot_request_for_spec/snapshot_name over the 2026.12.11.1 lowered task specs "
+                    "at the pinned revision: 1,346 specs, fifteen distinct identities (seven digest-pinned "
+                    "registry bases plus the eight verifier-dependency image builds), zero measurement failures "
+                    "(release README)"
                 ),
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.VERIFIER_EXECUTED,
@@ -252,22 +254,27 @@ def sources() -> list[RlDataSource]:
                     campaign="Snowball Smartie RL",
                     recipe_revision=(
                         "experiments/post_training/task_curation/calibforge_rebuild.py @ "
-                        "b23070b880a7e17b8d15031e841735eda110aa09 (PR #12758)"
+                        "42658fb90f449e0d365c3874c7c9dc57207223e2 (PR #12973)"
                     ),
                     verification=(
-                        "Release README qualification: 50 stratified untouched workspaces graded through the "
-                        "rollout engine with Daytona machines; 48 graded exactly 0 with 491 executed tests "
-                        "recorded through the artifact path, zero pristine 1.0s; the policy leg produced "
-                        "graded 1.0s with tool calls and byte-diffed workspaces. Ten defect tasks excluded."
+                        "Release README qualification: 43 of 43 stratified untouched workspaces graded through the "
+                        "rollout engine with Daytona machines scored exactly 0 with 491 executed tests recorded "
+                        "through the artifact path, zero pristine 1.0s; the policy leg produced graded 1.0s with "
+                        "tool calls and byte-diffed workspaces. The eight verifier-dependency tasks bake their "
+                        "packages into their image builds and re-qualified offline with machine network denied: "
+                        "8 of 8 graded 0 with executed-test receipts. Eleven defect tasks excluded."
                     ),
-                    reviewed=1347,
-                    admitted=1347,
+                    reviewed=1346,
+                    admitted=1346,
                     level=OversightLevel.NONE,
                 ),
                 notes=(
-                    "1,347 CalibForge V3 rebuilt tasks (2026-12-04 lowered TaskCompendium release) "
-                    "updating smartie-calibforge-rebuilt-v1 in place. The V3 rebuild excludes the ten "
-                    "defect tasks that kept V1 out of the mix; importer_revision 5."
+                    "1,346 CalibForge rebuilt tasks (2026.12.11.1 lowered TaskCompendium release, "
+                    "importer_revision 6) updating smartie-calibforge-rebuilt-v1 in place. The rebuild excludes "
+                    "the ten defect tasks that kept V1 out of the mix plus one pre-solved task, and the eight "
+                    "tasks whose archived verifier installs packages at grade time carry those packages pinned "
+                    "in their environment_requirements.docker_build image builds (with their recipe's own "
+                    "dependency installs), so grading works under the controls' denied network."
                 ),
             ),
         ),
