@@ -19,7 +19,7 @@ import yaml
 DEFAULT_REPO_URL = "https://github.com/marin-community/marin"
 DEFAULT_REF = "main"
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?", re.DOTALL)
-_REPO_BLOB_REF_RE = re.compile(rf"({re.escape(DEFAULT_REPO_URL)}/blob/)(?:main|eval-policy-[^/\s)\]>]+)(/)")
+_REPO_REF_RE = re.compile(rf"({re.escape(DEFAULT_REPO_URL)}/(?:blob|tree)/)(?:main|eval-policy-[^/\s)\]>]+)(/)")
 
 
 @dataclass(frozen=True)
@@ -206,7 +206,7 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
 
 
 def rewrite_repo_blob_ref(body: str, ref: str) -> str:
-    """Rewrite Marin ``blob/main`` or ``blob/eval-policy-*`` links outside fenced code blocks to ``ref``."""
+    """Rewrite Marin ``blob/`` and ``tree/`` links on ``main`` or ``eval-policy-*`` outside fences to ``ref``."""
     lines: list[str] = []
     in_fence = False
     for line in body.splitlines(keepends=True):
@@ -214,7 +214,7 @@ def rewrite_repo_blob_ref(body: str, ref: str) -> str:
             in_fence = not in_fence
             lines.append(line)
             continue
-        lines.append(line if in_fence else _REPO_BLOB_REF_RE.sub(rf"\g<1>{ref}\g<2>", line))
+        lines.append(line if in_fence else _REPO_REF_RE.sub(rf"\g<1>{ref}\g<2>", line))
     return "".join(lines)
 
 

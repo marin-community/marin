@@ -11,7 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-import yaml
+from experiments.evaluation.policy.doc_anchors import DEFAULT_REF, parse_frontmatter
 
 _EVIDENCE_SECTIONS = frozenset({"known limitations", "known caveats"})
 _INTERNAL_EVIDENCE_KINDS = frozenset({"echo", "evaldash", "run_id", "issue", "pr", "other"})
@@ -20,7 +20,6 @@ _MOVING_MAIN_RE = re.compile(r"https://github\.com/marin-community/marin/(?:blob
 # Require an external URL or non-fragment relative path; bare "#anchor" links do not substantiate caveats.
 _CITATION_LINK_RE = re.compile(r"\[[^\]]+\]\((?:https?://[^)\s]+|[^#)\s][^)\s]*)\)")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
-_FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?", re.DOTALL)
 
 
 class EvidenceViolationKind(StrEnum):
@@ -186,24 +185,18 @@ def check_evidence(frontmatter: Mapping[str, Any], body: str, *, ref: str = "mai
     )
 
 
-def _load_markdown(path: Path) -> tuple[dict[str, Any], str]:
-    text = path.read_text(encoding="utf-8")
-    match = _FRONTMATTER_RE.match(text)
-    if match is None:
-        return {}, text
-    loaded = yaml.safe_load(match.group(1))
-    return (loaded if isinstance(loaded, dict) else {}), text[match.end() :]
-
-
 def _snapshot_ref(docs_dir: Path) -> str:
     index = docs_dir / "index.md"
     if not index.is_file():
-        return "main"
-    frontmatter, _ = _load_markdown(index)
+        return DEFAULT_REF
+    frontmatter, _ = parse_frontmatter(index.read_text(encoding="utf-8"))
     snapshot = frontmatter.get("policy_snapshot")
-    if isinstance(snapshot, Mapping) and isinstance(snapshot.get("ref"), str) and snapshot["ref"]:
-        return snapshot["ref"]
-    return "main"
+    if isinstance(snapshot, Mapping):
+        if isinstance(snapshot.get("ref"), str) and snapshot["ref"]:
+            return snapshot["ref"]
+        if isinstance(snapshot.get("policy"), str) and snapshot["policy"]:
+            return f"eval-policy-{snapshot['policy']}"
+    return DEFAULT_REF
 
 
 def lint_docs_dir(docs_dir: Path) -> list[str]:
@@ -211,7 +204,7 @@ def lint_docs_dir(docs_dir: Path) -> list[str]:
     default_ref = _snapshot_ref(docs_dir)
     issues: list[str] = []
     for path in sorted(docs_dir.rglob("*.md")):
-        frontmatter, body = _load_markdown(path)
+        frontmatter, body = parse_frontmatter(path.read_text(encoding="utf-8"))
         file_ref = (
             frontmatter["policy_ref"]
             if isinstance(frontmatter.get("policy_ref"), str) and frontmatter["policy_ref"]

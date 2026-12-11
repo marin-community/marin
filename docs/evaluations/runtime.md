@@ -26,6 +26,16 @@ code_anchors:
   sha256: 3107ac636cf7ff55a3f0ba7d8e95bd43d83dbcfeaa852f0c46a6b16135e29bfd
 - target: experiments.evaluation.policy.plan:evaluation_context_window
   sha256: d76f5110fcb4e027cf3b35b7022e4b19b136c6a79a4c70cf2f5ba65a60c7afd7
+- target: verifyit.spec:JudgeSpec
+  sha256: d40df6cf934b5ad372d84d3e3c8ececc30dbaebb7a45767da564a9da5672268d
+- target: rolloutengine.agents.terminus.agent:TerminusOptions
+  sha256: f8a4e67fa2262c6f185e565de04a012bded68250277db3891a978e8b62b37fed
+- target: rolloutengine.agents.mini_swe.agent:COMMAND_TIMEOUT
+  sha256: 8334e830e938896feb679776d42e61324beeb8a63beaf1a807413e4e2633a3f0
+- target: rolloutengine.agents.pi.agent:RELAY_PORT
+  sha256: 4c142e0d4d972c6bd238d65349eedb654967f593c06aacdcbabe63c2bb2b8e7b
+- target: taskcompendium.evaluation.selection:select_cases
+  sha256: 68588a0f23df678aac3d2b441cc811d5da17cca0978600679a93311f973aa596
 ---
 # Runtime & Error Semantics
 
@@ -128,11 +138,12 @@ Each model catalog entry owns its serving window (`serve.max_model_len`, or the 
 
 ### Single-Turn Prompt Fitting
 
-Chat protocols never silently truncate prompts at runtime. Instead, each benchmark declares one of three fitting policies:
+Chat protocols never silently truncate prompts at runtime. Instead, each benchmark's `ContextPolicy` selects how prompts and output budgets fit the context window:
 
 | Fitting policy | Behavior | Examples |
 | --- | --- | --- |
-| **Default (no truncation)** | Prompts must fit within `context_window - reply_cap - context_reserve`; items that overflow are excluded or error per `ContextPolicy.overflow`. | Standard chat benchmarks |
+| **Default (`OutputFit.SHRINK`)** | Shrinks per-item `max_tokens` to `min(reply_cap, context_window - prompt_tokens - context_reserve)`; excludes (or errors when `overflow="error"`) only if fewer than 1 output token remains. | Standard chat benchmarks |
+| **Full-budget fit (`OutputFit.REQUIRE`)** | Requires the full `reply_cap` (or dynamic `output_budget`) to fit alongside the prompt (`prompt_tokens <= context_window - required_output - context_reserve`), excluding items that leave less room. | MRCR, GraphWalks |
 | **Pre-truncated variants (`prompt_selection="fit_context"`)** | Corpus ships ranked pre-truncated prompt variants and selects the longest variant that fits the run's window. | LongBench v2 |
 | **Dynamic output budget (`ContextPolicy.output_budget`)** | Reserves `multiplier * max(minimum, reference_tokens + reserve)` output tokens per item before checking prompt fit. | GraphWalks |
 

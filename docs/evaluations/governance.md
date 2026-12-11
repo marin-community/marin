@@ -23,7 +23,7 @@ This page defines Marin's rules for benchmark contamination hygiene, baseline se
 
 ## Baseline Selection
 
-Baseline cohorts are chosen per policy release to represent open-weight and open-source peer models around the target Marin model's weight class and capability tier. Every baseline in a policy must pin immutable Hugging Face commit SHAs for both weights and tokenizer (enforced by `validate_policy` in `experiments/evaluation/policy/schema.py`). Where hardware constraints require a quantized checkpoint, the exact quantized repository and commit are recorded in the model's catalog page.
+Baseline cohorts are chosen per policy release to represent open-weight and open-source peer models around the target Marin model's weight class and capability tier. Every Hugging Face baseline in a policy must pin immutable commit SHAs for both weights and tokenizer (enforced by `validate_policy` in `experiments/evaluation/policy/schema.py`); object-store checkpoints are pinned by content digest at plan time. Where hardware constraints require a quantized checkpoint, the exact quantized repository and commit are recorded in the model's catalog page.
 
 ## Reporting Standards
 

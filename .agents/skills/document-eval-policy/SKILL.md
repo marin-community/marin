@@ -42,7 +42,7 @@ Own public documentation under `docs/evaluations/` for Marin evaluation policies
    uv run python infra/check_docs_source_links.py
    uv run --package marin-core --group dev mkdocs build --strict -d /tmp/marin-docs-check && rm -rf /tmp/marin-docs-check
    ```
-   Running `policy docs` without `--policy` or `--ref` preserves the snapshot currently recorded in `docs/evaluations/index.md`.
+   Running `policy docs` without `--policy` or `--ref` checks against the snapshot recorded in `docs/evaluations/index.md`. When docs are frozen to a release tag (`eval-policy-<version>`), `policy docs --write` refuses to overwrite them unless you pass `--policy <version>` (for a release freeze) or `--draft` (to unfreeze back to an unreleased `main` draft).
 
 ## Workflow 2: Add or update a benchmark family card
 

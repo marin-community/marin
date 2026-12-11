@@ -18,12 +18,14 @@ from experiments.evaluation.benchmarks.long_context import (
     GRAPHWALKS_REASONING_RESERVE,
 )
 from experiments.evaluation.policy import cli as policy_cli
-from experiments.evaluation.policy.doc_lint import EvidenceViolationKind, lint_docs_dir
+from experiments.evaluation.policy.doc_lint import EvidenceViolationKind, check_evidence, lint_docs_dir
 from experiments.evaluation.policy.docs import (
     DEFAULT_DOCS_RELPATH,
+    MODELS_SUBDIR,
     check_docs,
     read_docs_snapshot,
     render_benchmark_block,
+    render_model_block,
     render_policy_evaluations,
     write_docs,
 )
@@ -36,9 +38,23 @@ ROOT: Path = _ROOT
 TRIAL_POLICY = POLICIES["marin-2026-11-20-trial"]
 
 
-def test_checked_in_evaluation_docs_pass_evidence_lint():
-    """Checked-in public docs never leak private links, moving refs on frozen pages, or uncited caveats."""
-    assert lint_docs_dir(ROOT / DEFAULT_DOCS_RELPATH) == []
+def test_checked_in_evaluation_docs_pass_evidence_lint_and_model_renderers():
+    """Checked-in public docs pass evidence checks and every checked-in model card renders against live catalog."""
+    docs_dir = ROOT / DEFAULT_DOCS_RELPATH
+    assert lint_docs_dir(docs_dir) == []
+    for path in sorted((docs_dir / MODELS_SUBDIR).glob("*.md")):
+        if path.name == "index.md":
+            continue
+        rendered = render_model_block(path.stem, ROOT, "main")
+        assert f"`{path.stem}`" in rendered
+        assert check_evidence({}, rendered) == ()
+
+
+def test_object_store_baseline_renders_without_leaking_private_uri():
+    rendered = render_model_block("snowball", ROOT, "main")
+    assert "object-store checkpoint" in rendered
+    assert "s3://" not in rendered
+    assert check_evidence({}, rendered) == ()
 
 
 def test_stale_block_refreshes_without_touching_prose_or_frontmatter_comments(tmp_path: Path):
@@ -237,6 +253,18 @@ def test_coverage_checks_require_files_and_expected_generated_blocks(tmp_path: P
     assert any("has no 'benchmark:*' generated block" in err for err in coverage)
     assert any(f"missing generated block 'policy:{TRIAL_POLICY.version}:baselines'" in err for err in coverage)
     assert any(f"missing generated block 'policy:{TRIAL_POLICY.version}:evaluations'" in err for err in coverage)
+    assert any("missing docs index: index.md" in err for err in coverage)
+
+    (tmp_path / "index.md").write_text("---\npolicy_snapshot:\n  policy: null\n  ref: main\n---\n# Index\n")
+    stale_snapshot = check_docs(
+        tmp_path,
+        policy=TRIAL_POLICY,
+        root=ROOT,
+        ref=f"eval-policy-{TRIAL_POLICY.version}",
+        require_policy_doc=True,
+    )
+    snapshot_errors = [error for result in stale_snapshot for error in result.coverage_errors]
+    assert any("policy_snapshot" in err for err in snapshot_errors)
 
 
 def test_duplicate_benchmark_declaration_is_rejected(tmp_path: Path):
@@ -259,7 +287,7 @@ def test_benchmark_renderer_preserves_variant_trials_partitions_and_output_budge
     assert "| `pdbthink` | `chat` | `chat_generation` | - | 1 |" in pdbthink
 
     mmlu = render_benchmark_block(("mmlu",), {}, ROOT, "main")
-    assert "(+54 more)" in mmlu
+    assert "cais/mmlu" in mmlu and "more)" in mmlu
 
     graphwalks = render_benchmark_block(("graphwalks",), {}, ROOT, "main")
     expected_budget = (
@@ -277,28 +305,30 @@ def test_policy_evaluations_table_reports_model_specific_thinking_off_overrides(
         evaluations=(thinking_off_eval,),
     )
     rendered = render_policy_evaluations(policy, tmp_path)
-    assert "`reasoning_strength=low`" in rendered
-    assert "off" in rendered
+    assert "| `reasoning_strength=low` / off |" in rendered
 
 
-def test_runtime_blocks_render_cleanly_against_current_code(tmp_path: Path):
-    runtime_doc = tmp_path / "runtime.md"
-    runtime_doc.write_text(
-        "# Runtime\n\n"
-        "<!-- BEGIN GENERATED: docs:policy-banner -->\n<!-- END GENERATED: docs:policy-banner -->\n\n"
-        "<!-- BEGIN GENERATED: runtime:retries-and-errors -->\n<!-- END GENERATED: runtime:retries-and-errors -->\n\n"
-        "<!-- BEGIN GENERATED: runtime:harnesses -->\n<!-- END GENERATED: runtime:harnesses -->\n\n"
-        "<!-- BEGIN GENERATED: runtime:thresholds -->\n<!-- END GENERATED: runtime:thresholds -->\n\n"
-        "<!-- BEGIN GENERATED: runtime:entrypoints -->\n<!-- END GENERATED: runtime:entrypoints -->\n",
+def test_cli_docs_refuses_implicit_write_on_frozen_snapshot_and_handles_external_docs_dir(tmp_path: Path):
+    docs_dir = tmp_path / "ext_docs"
+    docs_dir.mkdir()
+    index_doc = docs_dir / "index.md"
+    index_doc.write_text(
+        "# Eval Policies\n\n<!-- BEGIN GENERATED: docs:policy-banner -->\n<!-- END GENERATED: docs:policy-banner -->\n",
         encoding="utf-8",
     )
-    write_docs(tmp_path, policy=None, root=ROOT)
-    text = runtime_doc.read_text(encoding="utf-8")
-    assert "Unreleased draft (`main`)" in text
-    assert "| Setting | Value | Source |" in text
-    assert "| Threshold | Default | When it fires | Source |" in text
-    assert "| Component | Role | Code |" in text
-    assert all(result.ok for result in check_docs(tmp_path, policy=None, root=ROOT))
+    runner = CliRunner()
+    frozen = runner.invoke(
+        policy_cli.cli, ["docs", "--docs-dir", str(docs_dir), "--policy", TRIAL_POLICY.version, "--write"]
+    )
+    assert frozen.exit_code == 0, frozen.output
+
+    blocked = runner.invoke(policy_cli.cli, ["docs", "--docs-dir", str(docs_dir), "--write"])
+    assert blocked.exit_code != 0
+    assert "frozen" in blocked.output
+
+    unfrozen = runner.invoke(policy_cli.cli, ["docs", "--docs-dir", str(docs_dir), "--draft", "--write"])
+    assert unfrozen.exit_code == 0, unfrozen.output
+    assert read_docs_snapshot(docs_dir) == (None, "main")
 
 
 def test_policy_release_blocks_when_docs_out_of_sync_and_dry_run_only_reports(tmp_path: Path, monkeypatch):

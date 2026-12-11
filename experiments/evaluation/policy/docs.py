@@ -20,7 +20,7 @@ from typing import Any
 from evalrecords.policy_release import release_tag
 from evalrecords.policy_runs import agent_token_budgets, reply_token_budget
 from evalrecords.records import EvaluationSelection
-from marin.evaluation.model_config import ModelConfig, prompt_format
+from marin.evaluation.model_config import ModelConfig, ServeBackend, prompt_format
 from marin.evaluation.task_worker import (
     DEFAULT_MAX_ATTEMPTS,
     EPISODE_HARNESS_REVISIONS,
@@ -156,7 +156,7 @@ def _fmt_seconds(value: float | None) -> str:
 
 def _hf_link(repo: str, revision: str | None) -> str:
     if "://" in repo:
-        return f"`{repo}`"
+        return f"object-store checkpoint (`{revision[:12]}`)" if revision else "object-store checkpoint"
     if revision is None:
         return f"[`{repo}`](https://huggingface.co/{repo})"
     return (
@@ -326,24 +326,26 @@ def render_runtime_harnesses(root: Path, ref: str) -> str:
 def render_runtime_thresholds(root: Path, ref: str) -> str:
     defaults = ComplianceThresholds()
     thresholds_link = symbol_link("experiments.evaluation.policy.schema:ComplianceThresholds", root, ref)
+    length_pct = f"{defaults.max_length_stop_fraction:.0%}"
+    scored_pct = f"{defaults.min_scored_fraction:.0%}"
     rows = [
         (
             "Reply-cap hit rate",
-            f"`> {defaults.max_length_stop_fraction:.0%}`",
-            'Flags compliant runs where more than 10% of scored attempts ended at `stop_reason="length"`.',
+            f"`> {length_pct}`",
+            f'Flags compliant runs where more than {length_pct} of scored attempts ended at `stop_reason="length"`.',
             thresholds_link,
         ),
         (
             "Scored-attempt coverage",
-            f"`< {defaults.min_scored_fraction:.0%}`",
-            "Flags compliant runs where fewer than 95% of selected attempts finished with a scored outcome.",
+            f"`< {scored_pct}`",
+            f"Flags compliant runs where fewer than {scored_pct} of selected attempts finished with a scored outcome.",
             thresholds_link,
         ),
         (
             "Repeated unexpected errors",
             f"`{REPEATED_ERROR_ATTEMPTS}` attempts",
-            "Stops a worker pass early when its first 8 attempts (or all attempts of a smaller pass of at least 2) "
-            "repeat the same unexpected exception in the same operation.",
+            f"Stops a worker pass early when its first {REPEATED_ERROR_ATTEMPTS} attempts (or all attempts of a "
+            "smaller pass of at least 2) repeat the same unexpected exception in the same operation.",
             symbol_link("marin.rollouts.evaluation:REPEATED_ERROR_ATTEMPTS", root, ref),
         ),
     ]
@@ -402,7 +404,7 @@ def render_runtime_entrypoints(root: Path, ref: str) -> str:
 
 def _vllm_summary(model: ModelConfig) -> str:
     serve = model.serve
-    if serve.backend.value != "vllm":
+    if serve.backend is not ServeBackend.VLLM:
         return f"`{serve.backend.value}`"
     if serve.vllm_source is None:
         return "Marin vLLM fork (default)"
@@ -466,7 +468,7 @@ def render_model_block(model_key: str, root: Path, ref: str) -> str:
         ("Catalog key", f"`{model.name}` ({source_link})"),
         ("Weights", _hf_link(model.location, model.revision)),
         ("Tokenizer", _hf_link(tokenizer_repo, tokenizer_rev)),
-        ("Prompt format", "`chat`" if model.apply_chat_template else "`completion`"),
+        ("Prompt format", f"`{prompt_format(model).value}`"),
         ("Hardware & parallelism", _hardware_summary(model)),
         ("vLLM runtime", _vllm_summary(model)),
         ("Max model length", f"{_model_window_str(model)} tokens"),
@@ -1114,6 +1116,7 @@ def _sync_anchors(
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     anchor_errors: list[str] = []
     updated_anchors: list[CodeAnchor] = []
+    digest_changed = False
     for anchor in parse_anchors(frontmatter):
         try:
             resolved = resolve_anchor(anchor.target, root)
@@ -1124,6 +1127,7 @@ def _sync_anchors(
         if anchor.sha256 is not None and anchor.sha256 != resolved.sha256:
             if update_anchors:
                 updated_anchors.append(CodeAnchor(target=anchor.target, sha256=resolved.sha256))
+                digest_changed = True
             else:
                 anchor_errors.append(
                     f"anchor {anchor.target!r} changed (recorded {anchor.sha256[:12]}, current {resolved.sha256[:12]}); "
@@ -1132,7 +1136,7 @@ def _sync_anchors(
                 updated_anchors.append(anchor)
         else:
             updated_anchors.append(anchor)
-    if updated_anchors and update_anchors:
+    if updated_anchors and update_anchors and digest_changed:
         frontmatter = {**frontmatter, "code_anchors": [serialize_anchor(anchor) for anchor in updated_anchors]}
     return frontmatter, tuple(anchor_errors)
 
@@ -1226,6 +1230,7 @@ def _policy_coverage_results(
     docs_dir: Path,
     policy: Policy,
     *,
+    ref: str,
     require_all_baselines: bool,
     require_all_benchmarks: bool,
     require_policy_doc: bool,
@@ -1259,6 +1264,23 @@ def _policy_coverage_results(
             results.append(DocCheckResult(path=docs_dir / BENCHMARKS_SUBDIR, coverage_errors=tuple(bench_errors)))
 
     if require_policy_doc:
+        index_path = docs_dir / "index.md"
+        if not index_path.is_file():
+            results.append(DocCheckResult(path=index_path, coverage_errors=("missing docs index: index.md",)))
+        else:
+            recorded_policy, recorded_ref = read_docs_snapshot(docs_dir)
+            expected_snapshot = (policy.version, ref)
+            actual_snapshot = (recorded_policy.version if recorded_policy is not None else None, recorded_ref)
+            if actual_snapshot != expected_snapshot:
+                results.append(
+                    DocCheckResult(
+                        path=index_path,
+                        coverage_errors=(
+                            f"index.md policy_snapshot is {actual_snapshot}, expected {expected_snapshot}; "
+                            f"run `policy docs --policy {policy.version} --write`",
+                        ),
+                    )
+                )
         policy_path = docs_dir / POLICIES_SUBDIR / f"{policy.version}.md"
         policy_errors: list[str] = []
         if not policy_path.is_file():
@@ -1296,6 +1318,7 @@ def check_docs(
             _policy_coverage_results(
                 docs_dir,
                 policy,
+                ref=ref,
                 require_all_baselines=require_all_baselines,
                 require_all_benchmarks=require_all_benchmarks,
                 require_policy_doc=require_policy_doc,

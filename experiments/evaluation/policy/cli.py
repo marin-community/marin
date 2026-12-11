@@ -29,6 +29,7 @@ from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER, launch_
 from experiments.evaluation.models import models
 from experiments.evaluation.policy.docs import (
     DEFAULT_DOCS_RELPATH,
+    DEFAULT_REF,
     check_docs,
     format_doc_issues,
     read_docs_snapshot,
@@ -687,6 +688,11 @@ def release(version: str, dry_run: bool, outside_history: tuple[str, ...]) -> No
     default=None,
     help="Git ref for generated GitHub permalinks (defaults to the recorded snapshot ref or eval-policy-<version>).",
 )
+@click.option(
+    "--draft",
+    is_flag=True,
+    help="Unfreeze docs back to an unreleased main-branch draft snapshot.",
+)
 @click.option("--write", "do_write", is_flag=True, help="Update generated blocks in place instead of checking.")
 @click.option(
     "--update-anchors",
@@ -712,6 +718,7 @@ def docs(
     version: str | None,
     docs_dir: Path | None,
     ref: str | None,
+    draft: bool,
     do_write: bool,
     update_anchors: bool,
     require_all_baselines: bool,
@@ -722,22 +729,34 @@ def docs(
     root = find_project_root()
     if root is None:
         raise click.ClickException("not inside a Marin repository checkout")
-    target_dir = docs_dir if docs_dir is not None else root / DEFAULT_DOCS_RELPATH
+    if draft and version is not None:
+        raise click.UsageError("--draft cannot be combined with --policy")
+    target_dir = docs_dir.resolve() if docs_dir is not None else root / DEFAULT_DOCS_RELPATH
     try:
         recorded_policy, recorded_ref = read_docs_snapshot(target_dir)
     except (KeyError, ValueError) as error:
         raise click.ClickException(str(error)) from error
-    policy = _load_policy(version) if version is not None else recorded_policy
-    effective_ref = ref if ref is not None else (release_tag(version) if version is not None else recorded_ref)
+    if draft:
+        policy = None
+        effective_ref = ref if ref is not None else DEFAULT_REF
+    else:
+        policy = _load_policy(version) if version is not None else recorded_policy
+        effective_ref = ref if ref is not None else (release_tag(version) if version is not None else recorded_ref)
     if update_anchors and not do_write:
         raise click.UsageError("--update-anchors requires --write")
     if do_write:
+        if version is None and not draft and recorded_ref != DEFAULT_REF:
+            raise click.ClickException(
+                f"docs are frozen to {recorded_ref!r}; pass --policy <version> to freeze a release or "
+                "--draft to refresh as an unreleased main draft"
+            )
         try:
             changed = write_docs(target_dir, policy=policy, root=root, ref=effective_ref, update_anchors=update_anchors)
         except (FileNotFoundError, KeyError, ValueError) as error:
             raise click.ClickException(str(error)) from error
         for path in changed:
-            click.echo(f"updated {path.relative_to(root)}")
+            display = path.relative_to(root) if path.is_relative_to(root) else path
+            click.echo(f"updated {display}")
         if not changed:
             click.echo("docs already up to date")
         return
