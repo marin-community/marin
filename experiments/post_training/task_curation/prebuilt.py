@@ -164,6 +164,29 @@ def import_canonical_prebuilt(
     return _prebuilt_artifact(source, options, canonical_cohort, _canonical_rows)
 
 
+def _write_tasks_parquet(local: Path, destination: StoragePath, keep_mask: list[bool]) -> StoragePath:
+    tasks_path = destination / TASKS_FILENAME
+    if all(keep_mask):
+        tasks_path.upload_from(str(local))
+        return tasks_path
+    filtered_table = pq.read_table(local).filter(pa.array(keep_mask, type=pa.bool_()))
+    with tasks_path.open("wb") as handle:
+        pq.write_table(filtered_table, handle)
+    return tasks_path
+
+
+def _write_normalized_views(destination: StoragePath, kept_rows: list[tuple[TaskSpec, str]]) -> None:
+    tasks = [
+        normalization_columns(task.id, task.source, task, None, (), original_path) for task, original_path in kept_rows
+    ]
+    table = pa.Table.from_pylist(tasks, schema=NORMALIZED_SCHEMA)
+    for view in ("normalize", "final"):
+        folder = destination / view
+        folder.mkdirs(exist_ok=True)
+        with (folder / "part-00000.parquet").open("wb") as handle:
+            pq.write_table(table, handle)
+
+
 def _prebuilt_artifact(
     source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
@@ -187,36 +210,22 @@ def _prebuilt_artifact(
         destination.mkdirs(exist_ok=True)
         excluded = frozenset(invocation.cohort.excluded_ids)
         all_rows = invocation.read_rows(local)
-        kept_rows = [(task, original_path) for task, original_path in all_rows if task.id not in excluded]
+        keep_mask = [task.id not in excluded for task, _ in all_rows]
+        kept_rows = [row for row, keep in zip(all_rows, keep_mask, strict=True) if keep]
+        tasks_path = _write_tasks_parquet(local, destination, keep_mask)
+        _write_normalized_views(destination, kept_rows)
         excluded_count = len(all_rows) - len(kept_rows)
-        tasks_path = destination / TASKS_FILENAME
-        if excluded:
-            keep_mask = pa.array([task.id not in excluded for task, _ in all_rows], type=pa.bool_())
-            filtered_table = pq.read_table(local).filter(keep_mask)
-            with tasks_path.open("wb") as handle:
-                pq.write_table(filtered_table, handle)
-        else:
-            tasks_path.upload_from(str(local))
-        tasks = [
-            normalization_columns(task.id, task.source, task, None, (), original_path)
-            for task, original_path in kept_rows
-        ]
-        for view in ("normalize", "final"):
-            folder = destination / view
-            folder.mkdirs(exist_ok=True)
-            with (folder / "part-00000.parquet").open("wb") as handle:
-                pq.write_table(pa.Table.from_pylist(tasks, schema=NORMALIZED_SCHEMA), handle)
         manifest = {
             "mode": invocation.mode.value,
             "intended_use": "train",
             "input_rows": len(all_rows),
-            "converted_rows": len(tasks),
-            "admitted_rows": len(tasks),
+            "converted_rows": len(kept_rows),
+            "admitted_rows": len(kept_rows),
             "rejections": {"excluded": excluded_count} if excluded_count else {},
             "status": "completed",
             "repo": config.repo,
             "revision": config.revision,
-            "row_count": len(tasks),
+            "row_count": len(kept_rows),
             "tasks_sha256": file_sha256(tasks_path),
         }
         (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
