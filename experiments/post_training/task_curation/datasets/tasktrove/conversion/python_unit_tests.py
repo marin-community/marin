@@ -22,6 +22,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.resul
     Rejected,
 )
 
+ANYIO_PLUGIN_EXCLUSION = ("-p", "no:anyio")
 TEST_FILES = (
     "tests/test_curriculum.py",
     "tests/test_multifile.py",
@@ -94,14 +95,21 @@ def convert(task: TaskFiles, *, test_files: tuple[str, ...] = TEST_FILES) -> Con
     if isinstance(solution_files, Rejected):
         return solution_files
 
-    data_files = {test_file: task.files[test_file], **task.under("setup_files/")}
+    data_files = {
+        test_file: task.files[test_file],
+        **task.under("tests/fixtures/"),
+        **task.under("tests/cassettes/"),
+        **task.under("setup_files/"),
+    }
     instruction = task.text(INSTRUCTION)
+    candidate_modules = public_candidate_modules(instruction)
     return ConvertedTask(
         instruction=instruction,
         spec=PytestSpec(
             paths=(f"{TESTS_MOUNT}/{test_file.removeprefix('tests/')}",),
             python="python3",
-            candidate_modules=public_candidate_modules(instruction),
+            candidate_modules=candidate_modules,
+            args=ANYIO_PLUGIN_EXCLUSION if "anyio" in candidate_modules else (),
         ),
         dockerfile=task.text(DOCKERFILE),
         tags=("code", "python", "unit-test", "kata"),

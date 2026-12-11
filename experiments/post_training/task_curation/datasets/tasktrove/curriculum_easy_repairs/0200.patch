@@ -1,0 +1,46 @@
+--- a/instruction.md
++++ b/instruction.md
+@@ -10,20 +10,20 @@
+ 
+ Behavior expected by tests
+ - Invoking the command with no arguments via the test harness:
+-  - `runner.invoke(cli.main)` should return exit_code 0 and output `''` (empty string).
++  - `runner.invoke(cli)` should return exit_code 0 and output `''` (empty string).
+ - Invoking the command with `--help` via the test harness:
+-  - `runner.invoke(cli.main, ['--help'])` should return exit_code 0 and the output should include a help line like:
++  - `runner.invoke(cli, ['--help'])` should return exit_code 0 and the output should include a help line like:
+     `-h, --help          Show this message and exit.`
+     (The test checks for the presence of this line; exact spacing is allowed as long as the line matches the default Click help format.)
+ 
+ Implementation pattern (recommended)
+ - Use a minimal pattern similar to:
+   - `from click import command`
+-  - `@command()`
++  - `@command(context_settings={"help_option_names": ["-h", "--help"]})`
+   - `def cli():`
+   - `    """No-op command used for tests."""`
+   - `    pass`
+-- This ensures `cli.main` exists (provided by Click’s `Command` class) as required by the tests.
++- Pass the decorated command object directly to CliRunner.
+ 
+ Notes
+ - The task is fully self-contained and requires no external dependencies beyond Click.
+--- a/tests/test_curriculum.py
++++ b/tests/test_curriculum.py
+@@ -4,14 +4,14 @@
+ 
+ def test_cli_no_args_returns_zero_and_no_output():
+     runner = CliRunner()
+-    result = runner.invoke(cli.main)
++    result = runner.invoke(cli)
+     assert result.exit_code == 0
+     assert result.output == ""
+ 
+ 
+ def test_cli_help_includes_help_line():
+     runner = CliRunner()
+-    result = runner.invoke(cli.main, ["--help"])
++    result = runner.invoke(cli, ["--help"])
+     assert result.exit_code == 0
+     assert "-h, --help" in result.output
+     assert "Show this message and exit." in result.output

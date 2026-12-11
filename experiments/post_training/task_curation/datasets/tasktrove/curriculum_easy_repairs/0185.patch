@@ -1,0 +1,10 @@
+--- a/tests/test.sh
++++ b/tests/test.sh
+@@ -19,6 +19,6 @@
+ export PYTHONPATH=/app:${PYTHONPATH:-}
+ 
+ echo "Running tests..."
+-pytest /tests/test_curriculum.py -v --tb=short 2>&1 | tee /logs/verifier/test_output.txt
++PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -p pytest_asyncio.plugin /tests/test_curriculum.py -v --tb=short 2>&1 | tee /logs/verifier/test_output.txt
+ 
+ exit ${PIPESTATUS[0]}
