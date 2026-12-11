@@ -9,7 +9,7 @@ Each rung runs five stages, each initialized from the previous stage's final che
 
 Pretraining is the H100 scaling ladder (791 tokens per active parameter) with the Harrier-to-September
 mixture switch at 25% of training, as on the Mix25 ladder. The context phases are
-``launch_h100_scaling_ladder.py --lce-phase`` and the SFT is ``launch_h100_ladder_sft.py``.
+``launch_h100_ladder_lce.py`` and the SFT is ``launch_h100_ladder_sft.py``.
 
 The layouts are the ones each stage trained with on 8-H100 nodes. The 262K stages split each sequence over a
 context axis. d1536 at 262K runs out of memory on 2 nodes with context axis 8 and stalls in its first update
@@ -34,16 +34,18 @@ from marin.experiment.namespacing import user_namespaced_name
 from rigging.filesystem.transfer import execute_sync, sync_plan
 
 from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
+from experiments.grug.moe_hero_ep.launch_h100_ladder_lce import (
+    LCE_PHASES,
+    build_h100_ladder_lce_run,
+    lce_continuation,
+)
 from experiments.grug.moe_hero_ep.launch_h100_ladder_sft import build_h100_ladder_sft_run
 from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
     H100_LADDER_SIZES,
-    LCE_PHASES,
-    _h100_ladder_model,
     _h100_ladder_rung,
     build_h100_ladder_run,
     final_checkpoint_path,
-    lce_continuation,
-    schedule_steps,
+    ladder_schedule,
 )
 
 # The Mix25 ladder's Harrier-to-September switch.
@@ -98,11 +100,8 @@ def copy_final_checkpoint(source_run: str, step: int, output_path: str) -> None:
 
 def _final_steps(size: str) -> list[int]:
     """The final step of each context stage of ``size``, in ``CONTEXT_STAGES`` order."""
-    pretrain_steps = schedule_steps(_h100_ladder_model(_h100_ladder_rung(size)))
-    return [
-        pretrain_steps,
-        *(lce_continuation(pretrain_steps, phase).stop_step for phase in range(1, len(LCE_PHASES) + 1)),
-    ]
+    pretrain_steps = ladder_schedule(_h100_ladder_rung(size)).steps
+    return [pretrain_steps, *(lce_continuation(pretrain_steps, phase).stop_step for phase in LCE_PHASES)]
 
 
 def _mix25_stages(size: str) -> list[ArtifactStep[HeroThroughputResult]]:
@@ -138,14 +137,14 @@ def _trained_stages(size: str, seed: int) -> list[ArtifactStep[HeroThroughputRes
         context_axis_size=layouts.pretrain.context_axis_size,
     )
     stages = [stage]
-    for phase_number, (name, layout) in enumerate(zip(CONTEXT_STAGES[1:], layouts.lce, strict=True), start=1):
-        stage = build_h100_ladder_run(
+    for name, phase, layout in zip(CONTEXT_STAGES[1:], LCE_PHASES, layouts.lce, strict=True):
+        stage = build_h100_ladder_lce_run(
             run_id=f"{tag}-{name}",
             size=size,
+            phase=phase,
+            initialize_from=stage,
             seed=seed,
             mixture_switch_fraction=MOCHIKO_MIXTURE_SWITCH_FRACTION,
-            lce_phase=phase_number,
-            initialize_from=stage,
             nodes=layout.nodes,
             context_axis_size=layout.context_axis_size,
         )

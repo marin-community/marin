@@ -22,7 +22,6 @@ of one Mochi rack.
 import dataclasses
 import logging
 
-import click
 import jmp
 from fray.cluster import ResourceConfig
 from levanter.callbacks.profiler import ProfilerConfig
@@ -36,7 +35,6 @@ from levanter.trainer import TrainerConfig
 from levanter.utils.mesh import MeshConfig
 from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep, StepContext
-from marin.experiment.cli import build_options
 from marin.experiment.namespacing import user_namespaced_name
 from marin.training.training import checkpoint_resume_paths, temporary_checkpoint_base_path
 from rigging.filesystem.storage_path import prefix_join
@@ -52,11 +50,8 @@ from experiments.grug.moe_hero_ep.hero_recipe import (
     HeroThroughputResult,
     validate_model_split,
 )
-from experiments.grug.moe_hero_ep.heuristic import MoeHeuristic
+from experiments.grug.moe_hero_ep.launch_h100_ladder_lce import LCE_262K, lce_continuation, lce_model
 from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
-    GLOBAL_BATCH_SIZE,
-    H100_LADDER_SIZES,
-    LCE_PHASES,
     MAX_RETRIES_FAILURE,
     MAX_TASK_FAILURES,
     PROCESS_STALL_TIMEOUT,
@@ -64,13 +59,10 @@ from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
     STARTUP_TIMEOUT,
     STEP_TIMEOUT,
     WATCH_INTERVAL,
-    _h100_ladder_model,
-    adopted_run,
+    LadderSchedule,
     final_checkpoint_path,
     ladder_layout,
-    lce_continuation,
-    lce_model,
-    schedule_steps,
+    ladder_schedule,
 )
 from experiments.grug.moe_hero_ep.launch_hero_sft import (
     REPLAY_COMPONENT_PREFIX,
@@ -84,7 +76,6 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
     load_sft_stores,
     special_token_init,
 )
-from experiments.grug.moe_hero_ep.small_scale_abl_launch import SEQ_LEN
 from experiments.grug.moe_hero_ep.train import (
     GrugRunConfig,
     GrugTrainerConfig,
@@ -105,7 +96,7 @@ MOCHI_PRETRAINING_TOKENS = 18_005_144_633_344
 SFT_TOKEN_SHARE = MOCHI_SFT_TOKENS / MOCHI_PRETRAINING_TOKENS
 # Mochi's SFT rate, 3.2905e-5 for Muon and Adam, was 1% of its peak Muon rate.
 SFT_LR_RATIO = 0.01
-SFT_SEQ_LEN = LCE_PHASES[-1].seq_len
+SFT_SEQ_LEN = LCE_262K.seq_len
 
 
 @dataclasses.dataclass(frozen=True)
@@ -119,12 +110,11 @@ class LadderSftPlan:
         return max(2, round(self.steps * SFT_DECAY_FRACTION))
 
 
-def ladder_sft_plan(rung_schedule_steps: int) -> LadderSftPlan:
+def ladder_sft_plan(schedule: LadderSchedule) -> LadderSftPlan:
     """The SFT that follows a rung's 262K phase: Mochi's SFT share of the rung's pretraining tokens."""
-    tokens_per_step = GLOBAL_BATCH_SIZE * SEQ_LEN
-    lce_end = lce_continuation(rung_schedule_steps, len(LCE_PHASES)).stop_step
+    lce_end = lce_continuation(schedule.steps, LCE_262K).stop_step
     steps = max(1, round(SFT_TOKEN_SHARE * lce_end))
-    return LadderSftPlan(lce_end, steps, tokens_per_step // SFT_SEQ_LEN)
+    return LadderSftPlan(lce_end, steps, schedule.tokens_per_step // SFT_SEQ_LEN)
 
 
 def build_h100_ladder_sft_run(
@@ -143,27 +133,19 @@ def build_h100_ladder_sft_run(
     """
     layout = ladder_layout(size, nodes=nodes, context_axis_size=context_axis_size)
     rung, expert_axis_size, batch_shards = layout.rung, layout.expert_axis_size, layout.batch_shards
-    base_model = _h100_ladder_model(rung)
-    rung_schedule_steps = schedule_steps(base_model)
-    plan = ladder_sft_plan(rung_schedule_steps)
+    schedule = ladder_schedule(rung)
+    plan = ladder_sft_plan(schedule)
     if plan.batch_size % batch_shards:
         raise ValueError(f"batch {plan.batch_size} must divide {batch_shards} batch shards")
     model = dataclasses.replace(
-        lce_model(base_model, LCE_PHASES[-1]),
+        lce_model(schedule.model, LCE_262K),
         capacity_factor=SFT_CAPACITY_FACTOR,
         pooled_transport_capacity_factor=SFT_CAPACITY_FACTOR,
     )
     validate_model_split(model, context_axis_size=context_axis_size, expert_axis_size=expert_axis_size)
-    pretrain_optimizer = MoeHeuristic().build_optimizer_config(
-        num_train_steps=rung_schedule_steps,
-        batch_size=GLOBAL_BATCH_SIZE,
-        hidden_dim=model.hidden_dim,
-        seq_len=SEQ_LEN,
-    )
-    sft_lr = SFT_LR_RATIO * pretrain_optimizer.learning_rate
+    sft_lr = SFT_LR_RATIO * schedule.optimizer.learning_rate
     optimizer = dataclasses.replace(
-        pretrain_optimizer,
-        use_syrk=True,
+        schedule.optimizer,
         learning_rate=sft_lr,
         adam_lr=sft_lr,
         warmup=0,
@@ -309,32 +291,3 @@ def build_h100_ladder_sft_run(
         deps=(HARRIER_MIX_2026_08_18_STORE, length_statistics, initialize_from),
         runtime_args={"train_resources": train_resources},
     )
-
-
-@click.command()
-@click.option("--run-id", required=True, help="Run identifier for artifact and W&B names.")
-@click.option("--size", required=True, type=click.Choice(H100_LADDER_SIZES), help="H100 ladder rung width.")
-@click.option("--initialize-from-run", required=True, help="Output root of the rung's 262K phase run.")
-@click.option("--nodes", type=click.IntRange(min=1), default=None, help="8-GPU nodes. Default: the rung's own count.")
-@click.option(
-    "--context-axis-size",
-    type=click.IntRange(min=1),
-    default=1,
-    show_default=True,
-    help="GPUs per node each sequence is split over; the rest of the node is the expert axis.",
-)
-@build_options
-def main(
-    run_id: str, size: str, initialize_from_run: str, nodes: int | None, context_axis_size: int
-) -> ArtifactStep[HeroThroughputResult]:
-    return build_h100_ladder_sft_run(
-        run_id=run_id,
-        size=size,
-        initialize_from=adopted_run(run_id, initialize_from_run),
-        nodes=nodes,
-        context_axis_size=context_axis_size,
-    )
-
-
-if __name__ == "__main__":
-    main()
