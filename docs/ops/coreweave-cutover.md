@@ -110,7 +110,7 @@ gh api -X PUT orgs/marin-community/actions/permissions/fork-pr-contributor-appro
   -f approval_policy=all_external_contributors
 
 # 5. Remove broad org/repo copies of high-privilege secrets once rotated into the `production`
-#    environment (or replaced with OpenBao GitHub OIDC `auth/github/role/ci-main`):
+#    environment:
 #    CW_KUBECONFIG, CW_ACCESS_KEY_ID, CW_SECRET_ACCESS_KEY, CLAUDE_CODE_OAUTH_TOKEN,
 #    LOOM_TRIGGER_GH_TOKEN, OPENAI_API_KEY, HF_TOKEN, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
 ```
@@ -335,7 +335,7 @@ Iris Hub runs behind Cloudflare Access using native Rust RS256 JWT verification 
    IRIS_CF_AUD="$(pulumi -C infra/control-plane stack output irisAccessAud)"
    echo "Set auth.cf_access.audience in lib/iris/config/marin.yaml to: ${IRIS_CF_AUD}"
    ```
-   Also register the `iris-grafana`, `iris-loom`, and `iris-ci` service-token Client IDs from `pulumi -C infra/control-plane stack output --json serviceTokenClientIds` under `auth.cf_access.service_tokens` in `lib/iris/config/marin.yaml` with least-privilege roles.
+   Also register the `iris-grafana` service-token Client ID from `pulumi -C infra/control-plane stack output --json serviceTokenClientIds` under `auth.cf_access.service_tokens` in `lib/iris/config/marin.yaml` with a least-privilege role.
 2. **Rotate Ed25519 Iris signing keys across hub + all CoreWeave spokes:**
    ```bash
    for target in hub cw-us-east-02a cw-rno2a cw-us-east-08a cw-us-west-04a; do

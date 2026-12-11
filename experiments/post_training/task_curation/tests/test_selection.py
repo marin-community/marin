@@ -6,6 +6,7 @@ import json
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import date
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from click.testing import CliRunner
 from finestore.rl.source_identity import canonical_source_id
 from finestore.rl.strata import DifficultyBands, MembershipState, SelectionParent, TaskStrata, read_selection_manifest
 from fray.local_backend import LocalClient
+from marin.execution.artifact import RECORD_FILENAME, FingerprintMismatchError
 from marin.execution.lazy import ArtifactStep, run
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.image import DockerBuildContext
@@ -24,8 +26,10 @@ from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.grader import verifyit_package
-from taskcompendium.identity import canonical_sha256
+from taskcompendium.grading_result import Outcome
+from taskcompendium.identity import canonical_sha256, stored_task_digest
 from taskcompendium.models import (
+    AgentMachine,
     AnswerType,
     Boxed,
     ConversationInput,
@@ -54,7 +58,7 @@ from experiments.post_training.task_curation.campaign import error_chain
 from experiments.post_training.task_curation.datasets.nemo_tool_calls import sources as tool_call_sources
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
-from experiments.post_training.task_curation.driver import main
+from experiments.post_training.task_curation.driver import _write_corpus, main
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.selection import (
     AAII_CATEGORIES,
@@ -65,6 +69,7 @@ from experiments.post_training.task_curation.selection import (
     PASS_RATE_ATTEMPTS,
     STRUCTURAL_FAMILY,
     TASK_MANIFEST_FILENAME,
+    TASK_SPEC_COLUMN,
     TRAIN_FILENAME,
     VALIDATION_FILENAME,
     EvalLiteRecipe,
@@ -79,7 +84,11 @@ from experiments.post_training.task_curation.selection import (
     validation_task,
 )
 from experiments.post_training.task_curation.swe_verified_release import convert_release
+from experiments.post_training.task_curation.task_health import ATTEMPT_SCHEMA, SKIP_PREFIX, publish_skip_list
 from experiments.post_training.task_curation.tests.conversion import converted_task
+from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, TaskSetLock, read_lock
+from experiments.post_training.task_sets import lock as lock_command
+from experiments.post_training.task_sets.lock import lock_problems, lock_task_set
 
 FAMILIES = (*HELDOUT_FAMILIES.values(), STRUCTURAL_FAMILY)
 
@@ -171,12 +180,34 @@ def recipe(tmp_path: Path) -> SelectionRecipe:
     )
 
 
-def admitted_source(root: Path, tasks: list[TaskSpec], intended_use: str = "train", mode: str = "full") -> ArtifactStep:
+def schema_030_json(task: TaskSpec) -> str:
+    document = {**task.model_dump(mode="json"), "schema_version": "0.30"}
+    placement = document["grader"].pop("placement", None)
+    if placement is not None:
+        document["grader"].update({key: placement[key] for key in ("environment", "collect", "artifacts")})
+    return json.dumps(document)
+
+
+def released_agentic_json(task: TaskSpec) -> str:
+    document = json.loads(schema_030_json(task))
+    if "agentic" not in document["tags"]:
+        document["tags"].append("agentic")
+    return json.dumps(document)
+
+
+def admitted_source(
+    root: Path,
+    tasks: list[TaskSpec],
+    intended_use: str = "train",
+    mode: str = "full",
+    *,
+    task_json: Callable[[TaskSpec], str] = TaskSpec.model_dump_json,
+) -> ArtifactStep:
     (root / "final").mkdir(parents=True)
     (root / "normalize").mkdir()
     (root / "manifest.json").write_text(json.dumps({"intended_use": intended_use, "mode": mode}))
     pq.write_table(
-        pa.Table.from_pylist([{"task_json": task.model_dump_json()} for task in tasks]),
+        pa.Table.from_pylist([{"task_json": task_json(task)} for task in tasks]),
         root / "final/part-00000.parquet",
     )
     pq.write_table(
@@ -227,6 +258,7 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
         identifier: source_task(identifier).model_copy(update={"tags": ("agentic",)})
         for identifier in ("training-a", "training-b", "training-c")
     }
+    training["training-b"] = training["training-b"].model_copy(update={"labels": {"topic": "math", "difficulty": "low"}})
     original = training["training-a"]
     duplicate = original.model_copy(update={"id": "alias"})
     first = admitted_source(tmp_path / "first", [original, training["training-b"], *leaked], mode=mode)
@@ -237,7 +269,7 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
     output = Path(artifact.path)
     tasks = read_tasks(output / TRAIN_FILENAME)
     assert len(tasks) == 2
-    assert {task.id for task in tasks} <= {"training-a", "training-b", "training-c"}
+    assert {task.id for task in tasks} == {"training-b", "training-c"}
     for task in tasks:
         assert task == training[task.id]
     panel = read_selection_manifest(str(output))
@@ -246,11 +278,9 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
     assert {row["family"] for row in carried} == {"calendar"}
     assert {row["aai_category"] for row in carried} == {AAII_CATEGORIES["calendar"]}
     assert all(row["agentic"] is True for row in carried)
-    assert all(
-        row["source"] == ("fixture:second" if json.loads(row["task_spec"])["id"] == "training-c" else "fixture:first")
-        and row["topic"] == row["difficulty"] == "untagged"
-        for row in carried
-    )
+    for row, task in zip(carried, tasks, strict=True):
+        assert row["source"] == ("fixture:second" if task.id == "training-c" else "fixture:first")
+        assert (row["topic"], row["difficulty"]) == (("math", "low") if task.labels else ("untagged", "untagged"))
     assert all(
         TaskStrata.model_validate({key: row[key] for key in TaskStrata.model_fields})
         == panel.identity(json.loads(row["task_spec"])["id"]).strata
@@ -290,6 +320,7 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
             "duplicate": 0,
             "eligible": 2,
             "selected": sum(task.id != "training-c" for task in tasks),
+            "skipped": 0,
         },
         "fixture:second": {
             "input": 2,
@@ -298,6 +329,7 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
             "duplicate": 1,
             "eligible": 1,
             "selected": sum(task.id == "training-c" for task in tasks),
+            "skipped": 0,
         },
     }
     # A new artifact version and reversed dependency insertion preserve both seeded selections.
@@ -384,8 +416,10 @@ def test_selection_imports_image_graders_from_admitted_components(tmp_path):
     }
 
 
-def released_training(path: Path, *tasks: TaskSpec) -> ReleasedSource:
-    source = task_file(path, list(tasks))
+def released_training(
+    path: Path, *tasks: TaskSpec, task_json: Callable[[TaskSpec], str] = TaskSpec.model_dump_json
+) -> ReleasedSource:
+    source = task_file(path, list(tasks), task_json)
     return ReleasedSource(
         **source.model_dump(),
         family="agentic",
@@ -487,31 +521,36 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
     )
     skipped = source_task("skip-exact-task")
     tasks = (repaired, repeated, alias, skipped)
-    release = released_training(tmp_path / "release.parquet", *tasks)
-    skip_list = task_file(
-        tmp_path / "skip.parquet", [selection_module.with_agentic_tag(task) for task in (old_task, skipped)]
-    )
+    release = released_training(tmp_path / "release.parquet", *tasks, task_json=schema_030_json)
+    skip_list = task_file(tmp_path / "skip.parquet", [old_task, skipped], task_json=released_agentic_json)
+    skipped_admitted = source_task("skip-admitted-task")
+    admitted_skip = task_file(tmp_path / "admitted-skip.parquet", [skipped_admitted], task_json=schema_030_json)
     heldout = source_task("validation", dataset="structure-closure")
     one_turn = "fixture:first"
     settings = released_recipe(
         release,
         sources={one_turn: "nonagentic"},
-        family_limits={"nonagentic": 1, "agentic": 1},
-        source_limits={one_turn: 1, release.uri: 1},
+        family_limits={"nonagentic": 2, "agentic": 2},
+        source_limits={one_turn: 2, release.uri: 2},
         heldout=(task_file(tmp_path / "heldout.parquet", [heldout]),),
         exclusions=(
             task_file(tmp_path / "evallite.parquet", [repeated]),
             skip_list.model_copy(update={"format": PanelFormat.TASK_DIGEST}),
+            admitted_skip.model_copy(update={"format": PanelFormat.TASK_DIGEST}),
         ),
         admitted_graders=LOCAL_GRADERS | {GraderKind.HARNESS},
         family_mix={"agentic": Fraction(1, 4), "nonagentic": Fraction(3, 4)},
     )
-    curated = {one_turn: admitted_source(tmp_path / "curated", [one_turn_task])}
+    curated = {
+        one_turn: admitted_source(tmp_path / "curated", [one_turn_task, skipped_admitted], task_json=schema_030_json)
+    }
     step = task_selection_step(curated, settings)
     changed = settings.model_copy(update={"released": (release.model_copy(update={"sha256": "0" * 64}),)})
     assert step.fingerprint() != task_selection_step(curated, changed).fingerprint()
 
-    replacement = task_file(tmp_path / "replacement.parquet", [repeated, alias, skipped, source_task("replaced")])
+    replacement = task_file(
+        tmp_path / "replacement.parquet", [repeated, alias, skipped, source_task("replaced")], task_json=schema_030_json
+    )
     open_path = StoragePath.open
     release_read = False
 
@@ -526,18 +565,27 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
     monkeypatch.setattr(StoragePath, "open", open_release)
     root = Path(run(step)[0].path)
     summary = json.loads((root / "summary.json").read_text())
+    assert summary["source_counts"][one_turn]["skipped"] == 1
+    assert set(summary["skipped_task_ids"]) == {skipped.id, skipped_admitted.id}
     assert summary["harness_graded_datasets"] == ["long-loop-smartie-swesmith"]
     assert summary["training_family_shares"] == {"agentic": "1/4", "nonagentic": "3/4"}
     assert summary["grader_kind_counts"]["train"]["harness"] == 1
     assert summary["source_counts"][release.uri] == {
         "input": 4,
         "selected": 1,
-        "eligible": 1,
+        "eligible": 2,
         "heldout_overlap": 0,
-        "excluded": 2,
+        "excluded": 1,
+        "skipped": 1,
         "duplicate": 1,
     }
     rows = pq.read_table(root / TRAIN_FILENAME).to_pylist()
+    released_row = next(row[TASK_SPEC_COLUMN] for row in rows if row["agentic"])
+    released_document = json.loads(released_row)
+    original_document = json.loads(schema_030_json(repaired))
+    assert released_document.pop("tags") == ["harbor", "agentic"]
+    original_document.pop("tags")
+    assert released_document == original_document
     labels = {}
     for row in rows:
         task = TaskSpec.model_validate_json(row["task_spec"])
@@ -546,6 +594,267 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
         "agent-task": ("agentic", "coding", True, "unrated", ("harbor", "agentic")),
         "one-turn": ("nonagentic", "untagged", False, "untagged", ()),
     }
+
+
+@pytest.mark.parametrize("with_spare", [True, False])
+def test_selection_skip_preserves_sample_and_deduplication(tmp_path, with_spare):
+    first, second, kept, later = (source_task(name) for name in ("first", "second", "kept", "later"))
+    spare = [source_task("spare-3")] if with_spare else []
+    copy = first.model_copy(update={"id": "copy"})
+    heldout = source_task("validation", dataset="structure-closure")
+    recipe = SelectionRecipe(
+        name="skip-fixture",
+        version="2026.12.08.1",
+        sources={"first": "coding", "later": "coding"},
+        source_limits={"first": 3, "later": 1},
+        family_limits={"coding": 4},
+        heldout=(task_file(tmp_path / "heldout.parquet", [heldout]),),
+        validation_per_family=1,
+        seed=0,
+    )
+    inputs = {
+        "first": admitted_source(tmp_path / "first", [first, second, kept, *spare]),
+        "later": admitted_source(tmp_path / "later", [copy, later]),
+    }
+    exclusion = task_file(tmp_path / "skip.parquet", [second]).model_copy(update={"format": PanelFormat.TASK_DIGEST})
+    baseline = Path(run(task_selection_step(inputs, recipe))[0].path)
+    sampled = {task.id for task in read_tasks(baseline / TRAIN_FILENAME)}
+    assert {first.id, second.id, later.id} <= sampled
+
+    changed = recipe.model_copy(
+        update={
+            "version": "2026.12.08.2",
+            "skip": {first.id: "Setup fails"},
+            "exclusions": (exclusion,) if with_spare else (),
+        }
+    )
+    skipped_ids = {first.id, second.id} if with_spare else {first.id}
+    output = Path(run(task_selection_step(inputs, changed))[0].path)
+    assert {task.id for task in read_tasks(output / TRAIN_FILENAME)} == sampled - skipped_ids
+    for filename in (VALIDATION_FILENAME, FULL_VALIDATION_FILENAME):
+        assert pq.read_table(output / filename).equals(pq.read_table(baseline / filename))
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["training_rows"] == len(sampled - skipped_ids)
+    assert summary["training_family_counts"] == {"coding": len(sampled - skipped_ids)}
+    assert summary["source_counts"]["first"]["skipped"] == len(skipped_ids)
+    assert summary["source_counts"]["later"]["duplicate"] == 1
+    assert set(summary["skipped_task_ids"]) == skipped_ids
+
+
+@pytest.fixture
+def lock_fixture(tmp_path):
+    directory = tmp_path / "definitions"
+    directory.mkdir()
+    definition = directory / "fixture.json"
+    definition.write_text(
+        json.dumps(
+            {
+                "kind": "selection",
+                "sources": {"first": "coding", "second": "math"},
+                "family_limits": {"coding": 1, "math": 1},
+                "heldout": [],
+                "validation_per_family": 1,
+                "seed": 0,
+            }
+        )
+    )
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first_tasks = [source_task("first-a"), source_task("first-b")]
+    admitted_source(first, first_tasks)
+    admitted_source(second, [source_task("second-a")])
+    corpus = tmp_path / "corpus.json"
+    _write_corpus({"first": str(first), "second": str(second)}, [], str(tmp_path / "report.json"), "admitted")
+    return directory, definition, corpus, first_tasks
+
+
+def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
+    directory, definition, corpus, _ = lock_fixture
+    artifact_root = tmp_path / "artifacts"
+    options = {"directory": directory, "artifact_root": str(artifact_root), "day": date(2026, 12, 8)}
+    original = lock_task_set("fixture", (str(corpus),), **options)
+    root = artifact_root / selection_module.SELECTION_PREFIX / "fixture"
+    original_train = (root / original.version / TRAIN_FILENAME).read_bytes()
+    assert lock_task_set("fixture", (), **{**options, "day": date(2026, 12, 9)}) == original
+    assert sorted(path.name for path in root.iterdir()) == [original.version]
+
+    updated = json.loads(definition.read_text())
+    updated["family_limits"]["coding"] = 2
+    definition.write_text(json.dumps(updated))
+    assert any("Run `lock fixture`" in problem for problem in lock_problems(directory))
+    changed = lock_task_set("fixture", (), **options)
+    assert changed.version != original.version
+    assert len(read_tasks(root / changed.version / TRAIN_FILENAME)) == 3
+    assert (root / original.version / TRAIN_FILENAME).read_bytes() == original_train
+    assert lock_problems(directory) == []
+
+    target = tmp_path / "first-updated"
+    admitted_source(target, [source_task("updated"), source_task("other-updated")])
+    _write_corpus({"first": str(target)}, [], str(tmp_path / "report.json"), "admitted")
+    updated = lock_task_set("fixture", (str(corpus),), **options)
+    assert updated.version != changed.version
+    assert updated.sources["second"] == changed.sources["second"]
+    assert updated.sources["first"].root == str(target)
+    training = root / updated.version / TRAIN_FILENAME
+    assert {task.id for task in read_tasks(training)} == {"updated", "other-updated", "second-a"}
+
+
+def publish_failed_fixture_task(tmp_path, artifacts, baseline):
+    baseline_train = artifacts / selection_module.SELECTION_PREFIX / "fixture" / baseline.version / TRAIN_FILENAME
+    raw = next(
+        raw for raw in pq.read_table(baseline_train)[TASK_SPEC_COLUMN].to_pylist() if json.loads(raw)["id"] == "second-a"
+    )
+    attempts = tmp_path / "attempts.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "run": "fixture-run",
+                    "attempt_id": str(index),
+                    "selection": f"fixture@{baseline.version}",
+                    "task_id": "second-a",
+                    "task_digest": stored_task_digest(raw),
+                    "phase": "task_setup",
+                    "outcome": Outcome.INFRA_ERROR,
+                    "setup_completed": False,
+                    "setup_exit_code": 1,
+                }
+                for index in range(2)
+            ],
+            schema=ATTEMPT_SCHEMA,
+        ),
+        attempts,
+    )
+    return publish_skip_list(f"fixture@{baseline.version}", [StoragePath(str(attempts))], str(artifacts), "fixture")
+
+
+def write_lock_evaluation(directory: Path, definition: Path, artifacts: Path, task: TaskSpec) -> Path:
+    version = "2026.12.08.1"
+    panel = artifacts / selection_module.SELECTION_PREFIX / "eval-lite" / version
+    panel.mkdir(parents=True)
+    (directory / "eval-lite.lock.json").write_text(TaskSetLock(kind="eval_lite", version=version).model_dump_json())
+    task_file(panel / FULL_VALIDATION_FILENAME, [task])
+    (panel / "summary.json").write_text('{"full_validation_rows": 1}')
+    details = json.loads(definition.read_text())
+    details["held_out_sets"] = ["eval-lite"]
+    definition.write_text(json.dumps(details))
+    return panel
+
+
+def test_lock_pins_evaluation_and_applies_published_skip_list(tmp_path, lock_fixture):
+    directory, definition, corpus, first_tasks = lock_fixture
+    artifacts = tmp_path / "artifacts"
+    selection_root = artifacts / selection_module.SELECTION_PREFIX
+    evaluation = write_lock_evaluation(directory, definition, artifacts, first_tasks[0])
+    options = {"directory": directory, "artifact_root": str(artifacts), "day": date(2026, 12, 8)}
+    baseline = lock_task_set("fixture", (str(corpus),), **options)
+    baseline_train = selection_root / "fixture" / baseline.version / TRAIN_FILENAME
+    baseline_bytes = baseline_train.read_bytes()
+    skip = publish_failed_fixture_task(tmp_path, artifacts, baseline)
+    lock = lock_task_set("fixture", (), **options)
+    assert lock.version != baseline.version
+    assert {task.id for task in read_tasks(baseline_train)} == {first_tasks[1].id, "second-a"}
+    assert baseline_train.read_bytes() == baseline_bytes
+    assert lock.skip_lists == (skip.name,)
+    summary_path = evaluation / "summary.json"
+    moved_summary = summary_path.rename(evaluation / "displaced-summary.json")
+    assert lock_task_set("fixture", (), **options) == lock
+    moved_summary.rename(summary_path)
+    root = selection_root / "fixture" / lock.version
+    assert {task.id for task in read_tasks(root / TRAIN_FILENAME)} == {first_tasks[1].id}
+    summary = json.loads((root / "summary.json").read_text())
+    assert summary["training_family_counts"] == {"coding": 1, "math": 0}
+    pinned = summary["recipe"]["exclusions"][0]
+    assert pinned["uri"] == str(evaluation / FULL_VALIDATION_FILENAME)
+    assert pinned["version"] == "2026.12.08.1"
+    (directory / "eval-lite.lock.json").write_text('{"kind": "eval_lite", "version": "2026.12.08.2"}')
+    assert any("different version of eval-lite" in problem for problem in lock_problems(directory))
+    updated_eval = evaluation.with_name("2026.12.08.2")
+    updated_eval.mkdir()
+    task_file(updated_eval / FULL_VALIDATION_FILENAME, [first_tasks[1]])
+    (updated_eval / "summary.json").write_text('{"full_validation_rows": 1}')
+    successor = lock_task_set("fixture", (), **options)
+    assert successor.version != lock.version
+    training = selection_root / "fixture" / successor.version / TRAIN_FILENAME
+    assert {task.id for task in read_tasks(training)} == {first_tasks[0].id}
+
+
+def test_lock_refuses_existing_output_with_different_build(tmp_path, lock_fixture):
+    directory, _, corpus, _ = lock_fixture
+    artifacts = tmp_path / "artifacts"
+    options = {"directory": directory, "artifact_root": str(artifacts), "day": date(2026, 12, 8)}
+    lock = lock_task_set("fixture", (str(corpus),), **options)
+    (directory / "fixture.lock.json").unlink()
+    record = artifacts / selection_module.SELECTION_PREFIX / "fixture" / lock.version / RECORD_FILENAME
+    document = json.loads(record.read_text())
+    document["fingerprint"] = "00000000"
+    record.write_text(json.dumps(document))
+    with pytest.raises(FingerprintMismatchError, match="pinned to expected_fingerprint"):
+        lock_task_set("fixture", (str(corpus),), **options)
+    assert not (directory / "fixture.lock.json").exists()
+
+
+def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
+    assert read_lock("eval-lite").kind == "eval_lite"
+    assert lock_problems(TASK_SETS_DIRECTORY) == []
+    directory, definition, _, _ = lock_fixture
+    assert lock_problems(directory) == ["fixture: fixture has no lock in experiments/post_training/task_sets"]
+    lock = directory / "fixture.lock.json"
+    lock.write_text('{"kind": "selection", "version": "2026.12.08.1"}')
+    assert lock_problems(directory) == ["fixture: fixture definition differs from its lock. Run `lock fixture`."]
+    definition.write_text('{"kind": "selection"}')
+    digest = canonical_sha256({"kind": "selection"})
+    locked = TaskSetLock(kind="harbor_cohort", version="2026.12.08.1", definition_sha256=digest)
+    lock.write_text(locked.model_dump_json())
+    assert lock_problems(directory) == ["fixture lock has kind harbor_cohort"]
+    lock.write_text(locked.model_copy(update={"kind": "selection"}).model_dump_json())
+    assert any("family_limits" in problem for problem in lock_problems(directory))
+    definition.unlink()
+    assert lock_problems(directory) == ["fixture: fixture definition differs from its lock. Run `lock fixture`."]
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("missing_pin", "source first has no pin"),
+        ("changed_pin", "source first changed since it was pinned"),
+        ("held_out", "eval-lite has no lock"),
+        ("training", "held-out set snowball-2k has kind selection"),
+        ("unknown_skip", "skip names ids that no source holds: ['absent-task']"),
+        ("duplicate", "source first is in two corpora"),
+        ("manifest", "skip list 2026.12.08.1 has no manifest.json"),
+        ("population", "requires an admitted corpus"),
+    ],
+)
+def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fault, message):
+    directory, definition, corpus, _ = lock_fixture
+    monkeypatch.setattr(lock_command, "TASK_SETS_DIRECTORY", directory)
+    monkeypatch.setattr(lock_command, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
+    monkeypatch.setattr(lock_command, "configure_coreweave_s3", lambda: None)
+    args = ["fixture", "--corpus", str(corpus)]
+    if fault == "missing_pin":
+        args = ["fixture"]
+    elif fault == "changed_pin":
+        (tmp_path / "first" / "manifest.json").write_text("{}")
+    elif fault == "held_out":
+        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": ["eval-lite"]}))
+    elif fault == "training":
+        lock_name = "snowball-2k.lock.json"
+        (directory / lock_name).write_text('{"kind": "selection", "version": "2026.12.09"}')
+        definition.write_text(json.dumps({**json.loads(definition.read_text()), "held_out_sets": ["snowball-2k"]}))
+    elif fault == "unknown_skip":
+        definition.write_text(json.dumps({**json.loads(definition.read_text()), "skip": {"absent-task": "broken"}}))
+    elif fault == "duplicate":
+        args.extend(["--corpus", str(corpus)])
+    elif fault == "manifest":
+        (tmp_path / SKIP_PREFIX / "fixture" / "2026.12.08.1").mkdir(parents=True)
+    else:
+        corpus.write_text(json.dumps({**json.loads(corpus.read_text()), "population": "converted"}))
+    result = CliRunner().invoke(lock_command.main, args)
+    assert isinstance(result.exception, ValueError)
+    assert message in str(result.exception)
+    assert not (directory / "fixture.lock.json").exists()
+    assert not list((tmp_path / selection_module.SELECTION_PREFIX / "fixture").glob("*/*.parquet"))
 
 
 @pytest.mark.parametrize(
@@ -635,7 +944,7 @@ def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:
 
 
 def test_selection_reads_lowered_releases(tmp_path):
-    tasks = tuple(selection_module.with_agentic_tag(source_task(f"lowered-{index}")) for index in range(3))
+    tasks = tuple(source_task(f"lowered-{index}") for index in range(3))
     release = lowered_release(tmp_path / "lowered.parquet", *tasks)
     step = task_selection_step({}, released_recipe(release, family_limits={"agentic": 1}))
     root = Path(run(step)[0].path)
@@ -644,6 +953,57 @@ def test_selection_reads_lowered_releases(tmp_path):
     ]
     assert len(selected) == 1
     assert selected[0].id.startswith("lowered-")
+    assert "agentic" in selected[0].tags
+
+
+@pytest.mark.parametrize(
+    ("environment", "kind"),
+    [
+        ({"packages_lock": "numpy==2.3.5\n"}, "package"),
+        ({"docker_image": "python@sha256:" + "a" * 64}, "image"),
+        ({"command_semantics": CommandSemantics.SHELL_SIMULATOR}, "package"),
+    ],
+)
+def test_agent_machine_grader_takes_its_kind_from_the_task_environment(tmp_path, environment, kind):
+    task = source_task("agent-machine").model_copy(
+        update={
+            "environment_requirements": EnvironmentRequirements(
+                **{"command_semantics": CommandSemantics.LINUX_PROCESS, **environment}
+            ),
+            "grader": ScriptGrader(
+                argv=("python", "/tests/grade.py"), env={"MODE": "fixture"}, placement=AgentMachine()
+            ),
+        }
+    )
+    release = lowered_release(tmp_path / "lowered.parquet", task)
+    settings = released_recipe(release, family_limits={"agentic": 1})
+    if kind == "image":
+        with pytest.raises(RuntimeError) as error:
+            run(task_selection_step({}, settings))
+        assert "does not admit image graders" in error_chain(error.value)
+        settings = settings.model_copy(
+            update={"admitted_graders": LOCAL_GRADERS | {GraderKind.IMAGE}, "version": "2026.11.19.2"}
+        )
+    output = Path(run(task_selection_step({}, settings))[0].path)
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["grader_kind_counts"]["train"][kind] == 1
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [EnvironmentRequirements(), EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS)],
+)
+def test_agent_machine_grader_rejects_a_task_environment_without_a_machine_source(tmp_path, environment):
+    task = source_task("agent-machine").model_copy(
+        update={
+            "environment_requirements": environment,
+            "grader": ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine()),
+        }
+    )
+    release = lowered_release(tmp_path / "lowered.parquet", task)
+    with pytest.raises(RuntimeError) as error:
+        run(task_selection_step({}, released_recipe(release, family_limits={"agentic": 1})))
+    assert "Task has no runnable grader" in error_chain(error.value)
 
 
 def test_grader_admission_preserves_published_selection_fingerprints():
@@ -739,7 +1099,9 @@ def test_selection_does_not_publish_for_invalid_source_or_grader(tmp_path, failu
     with pytest.raises(RuntimeError) as error:
         run(step)
     assert cause in error_chain(error.value)
-    assert not (Path(step.path()) / TRAIN_FILENAME).exists()
+    output = Path(step.path(str(tmp_path / "artifacts")))
+    assert not (output / TRAIN_FILENAME).exists()
+    assert not (output / "summary.json").exists()
 
 
 def test_full_cli_appends_selection_and_saved_corpus_can_reselect(tmp_path, monkeypatch):
@@ -829,8 +1191,10 @@ def chat(*turns: tuple[str, str]) -> ConversationInput:
     return ConversationInput(events=tuple(TextMessage(role=role, content=content) for role, content in turns))
 
 
-def task_file(path: Path, tasks: list[TaskSpec]) -> HeldoutSource:
-    pq.write_table(pa.Table.from_pylist([{"task_spec": task.model_dump_json()} for task in tasks]), path)
+def task_file(
+    path: Path, tasks: list[TaskSpec], task_json: Callable[[TaskSpec], str] = TaskSpec.model_dump_json
+) -> HeldoutSource:
+    pq.write_table(pa.Table.from_pylist([{TASK_SPEC_COLUMN: task_json(task)} for task in tasks]), path)
     return HeldoutSource(uri=str(path), version="2026.11.04", rows=len(tasks), format="task_spec")
 
 

@@ -10,7 +10,6 @@ signing roles on `https://openbao.oa.dev`.
   - Static and per-cluster ACL policies (`policies/*.hcl`).
   - Primary-cluster Kubernetes auth roles (`auth/kubernetes/role/*`).
   - Remote spoke CKS stateless JWT auth backends and roles (`auth/k8s-<cluster>/*`).
-  - GitHub Actions JWT auth backend and branch/environment roles (`auth/github/*`).
   - Human OIDC login roles (`auth/oidc/role/{operator,human-s3}`).
   - OpenBao Identity OIDC config, `coreweave` signing key, and CoreWeave WIF roles.
   - Short-lived PKI signing roles (`pki_int/roles/*`, `pki_pg_client/roles/*`).

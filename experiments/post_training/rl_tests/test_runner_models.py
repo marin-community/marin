@@ -138,6 +138,16 @@ def test_batch_mix_refuses_invalid_counts(selection, shares, error):
         rl_compose.run_spec(replace(preset, batch_mix=BatchMix(shares)), name="mix-test", tasks=selection)
 
 
+def test_batch_mix_refuses_published_family_with_no_training_rows(selection):
+    path = Path(selection.path()) / "summary.json"
+    summary = json.loads(path.read_text())
+    summary["training_family_counts"]["agentic"] = 0
+    path.write_text(json.dumps(summary))
+    preset = SNOWBALL.by_name["train-medium-agentic"]
+    with pytest.raises(click.BadParameter, match="training selection has"):
+        rl_compose.run_spec(preset, name="mix-test", tasks=selection)
+
+
 @pytest.mark.parametrize(
     ("table", "name", "settings", "version", "error"),
     [

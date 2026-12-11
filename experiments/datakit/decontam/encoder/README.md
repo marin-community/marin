@@ -97,7 +97,7 @@ iris --cluster=cw-us-east-02a job run $GPU --job-name decon-score -- python -m e
 # project hai-gcp-models), and keep the pairs both judges agree on. Copy the batches to $T/labels/<set>.
 python -m experiments.datakit.decontam.encoder.labels sample --set label/<set> --scored $T/pairs/scored_<tag>.parquet \
   --exclude-items $EXCLUDE
-iris --cluster=cw-us-east-02a job run --extra=cpu -e GLM_BULK_TOKEN "$GLM_BULK_TOKEN" --job-name decon-judge -- \
+iris --cluster=cw-us-east-02a job run --extra=cpu --secret GLM_BULK_TOKEN file:/path/to/glm-key --job-name decon-judge -- \
   python -m experiments.datakit.decontam.encoder.judge --tasks $T/labels/<set> --output $T/labels/<set> \
   --relay /muchanem/glm53-relay-h
 python -m experiments.datakit.decontam.encoder.labels merge --set label/<set> --labels $T/labels/<set> \

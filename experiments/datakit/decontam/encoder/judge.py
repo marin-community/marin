@@ -7,13 +7,12 @@ Each task of ``--tasks`` (``batches/*.jsonl`` written by ``labels.py sample``) g
 with ``RUBRIC.md`` as the instructions. The reply must hold one JSON object with the task's uid, a
 label, an answer value and a note. The labels go to ``--output/<model>/<batch>.jsonl`` in the input
 order, ready for ``labels.py merge --judges <model> <model>``. The relay is reachable only from
-inside the cluster, so this runs as an Iris job with ``GLM_BULK_TOKEN`` set.
+inside the cluster, so this runs as an Iris job with the ``GLM_BULK_TOKEN`` secret.
 """
 
 import argparse
 import json
 import logging
-import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -21,6 +20,7 @@ from pathlib import Path
 from openai import OpenAI
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.log_setup import configure_logging
+from rigging.secrets import require_secret
 
 from experiments.datakit.decontam.encoder.labels import JUDGE_MODELS, LABELS
 from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, resolve_glm_base_url
@@ -79,7 +79,7 @@ def main() -> None:
     parser.add_argument("--relay", required=True, help="the Iris job of the GLM relay, e.g. /muchanem/glm53-relay-h")
     parser.add_argument("--workers", type=int, default=32, help="requests in flight per model")
     args = parser.parse_args()
-    client = OpenAI(base_url=resolve_glm_base_url(args.relay), api_key=os.environ[GLM_BULK_TOKEN_ENV], timeout=600)
+    client = OpenAI(base_url=resolve_glm_base_url(args.relay), api_key=require_secret(GLM_BULK_TOKEN_ENV), timeout=600)
     rubric = RUBRIC.read_text()
     batches = sorted(str(path) for path in StoragePath(prefix_join(args.tasks, "batches/*.jsonl")).glob())
     for batch in batches:

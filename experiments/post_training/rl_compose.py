@@ -592,7 +592,10 @@ def run_spec(
     if batch_mix is not None:
         assert isinstance(workload, presets.Training)
         try:
-            groups = batch_mix.groups(workload.plan.train_batch_size, set(summary.get("training_family_counts", {})))
+            groups = batch_mix.groups(
+                workload.plan.train_batch_size,
+                {family for family, rows in summary.get("training_family_counts", {}).items() if rows > 0},
+            )
         except ValueError as error:
             raise click.BadParameter(str(error)) from error
         config = config.merge(

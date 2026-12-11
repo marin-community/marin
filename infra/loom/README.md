@@ -425,6 +425,17 @@ Preview the messages locally with an authenticated `gh` CLI:
 uv run --no-project python scripts/ops/pr_review_reminders.py --as-of "$(date -u +%FT%TZ)"
 ```
 
+The [Request for Tokens watch](watches/request-for-tokens.md) posts a digest
+of the [board](../marina/apps/agent_jobs/README.md)'s open jobs to `#marin-eng`
+at 10:00 Pacific on Mondays and Thursdays. It shows up to five jobs, smallest
+first, and ends with a link to the rest. A long board keeps one place for its
+oldest small job and each run shows the next jobs of the oldest-first list in
+the other places, so every open job is shown in turn. The digest script reads
+the run days from the watch's `cron` line. It posts nothing when no job is
+open. The Loom VM account reads the board through
+Marina's IAP. The watch is declared disabled; set `enabled: true` and roll out
+Loom to start it.
+
 The `old-iris-jobs` watch runs the `ops-report` profile
 ([instructions](profiles/ops-report/AGENTS.md)) at 09:00 Pacific on weekdays
 ([prompt](watches/old-iris-jobs.md)). The profile runs Claude: the sandbox of a Codex
