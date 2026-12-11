@@ -91,7 +91,7 @@ from experiments.post_training.task_curation.swesmith_training import SWESMITH_D
 REPO_ROOT = find_project_root(Path(__file__))
 SELECTION_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX)
 # Version of the stored run artifact. Preset versions are composed configuration hashes.
-RUN_ARTIFACT_VERSION = "2026.12.09.4"
+RUN_ARTIFACT_VERSION = "2026.12.11.2"
 logger = logging.getLogger(__name__)
 
 
@@ -441,7 +441,11 @@ def _recipe_config_for_model(preset: presets.Preset, model: SkyRLModelSource | R
         model == preset.model
         or (isinstance(model, ResolvedModelLocator) and model.identity == artifact_identity(preset.model.step))
     ):
-        decoding = sections.SpeculativeDecoding(method="dspark", model=draft, num_speculative_tokens=_DSPARK_PROPOSALS)
+        decoding = preset.recipe.config.generator.speculative_decoding
+        if decoding is None:
+            decoding = sections.SpeculativeDecoding(
+                method="dspark", model=draft, num_speculative_tokens=_DSPARK_PROPOSALS
+            )
         return preset.recipe.config.merge(RecipePatch(generator=sections.Generator(speculative_decoding=decoding)))
     return preset.recipe.config
 

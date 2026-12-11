@@ -85,15 +85,45 @@ _COMBINED_MACHINES = RecipePatch(
     )
 )
 
+_DRAFT = MOCHI_LOOP_JUDGE_CONTROL.speculative_decoding_model
+assert _DRAFT is not None
+_COMBINED_SERVING = RecipePatch(
+    generator=sections.Generator(
+        vllm_attention_backend="FLASHINFER",
+        max_num_batched_tokens=2048,
+        gpu_memory_utilization=0.94,
+        engine_init_kwargs={
+            "moe_backend": "flashinfer_cutlass",
+            "all2all_backend": "flashinfer_nvlink_one_sided",
+        },
+        speculative_decoding=sections.SpeculativeDecoding(method="dspark", model=_DRAFT, num_speculative_tokens=2),
+    ),
+    extra_env={"VLLM_USE_NCCL_SYMM_MEM": "1"},
+)
+
 
 def _combined(preset: Preset, name: str, recipe) -> Preset:
+    workload = recipe.layout.workload
     return replace(
         preset,
         name=name,
         recipe=replace(
             recipe,
-            layout=replace(recipe.layout, coordinator_timeout_hours=0, job_timeout_seconds=0),
-            config=recipe.config.merge(_COMBINED_MACHINES),
+            layout=replace(
+                recipe.layout,
+                coordinator_timeout_hours=0,
+                job_timeout_seconds=0,
+                workload=replace(
+                    workload,
+                    plan=replace(
+                        workload.plan,
+                        num_inference_engines=12,
+                        inference_engine_data_parallel_size=8,
+                        inference_engine_expert_parallel_size=8,
+                    ),
+                ),
+            ),
+            config=recipe.config.merge(_COMBINED_MACHINES, _COMBINED_SERVING),
         ),
         tasks=SELECTION_NAME,
         batch_mix=COMBINED_BATCH_MIX,

@@ -8,11 +8,33 @@ import json
 import pytest
 from skyrlrecipe.documents import MISSING, get_path
 
+from experiments.post_training.mochi_combined_105_115 import MOCHI_COMBINED_105_115
 from experiments.post_training.mochi_loop_judge import MOCHI_LOOP_JUDGE
+from experiments.post_training.rl_compose import _training_config
 from experiments.post_training.skyrl_test_support import run_native_test
 
 SHAPING_PREFIX = "generate/reward_shaping"
 MARKER_PROBE_MODULE = "cloud.iris.tests.native_marker_charge_probe"
+
+
+def test_combined_composition_preserves_ep8_proposals_and_training_protocol():
+    baseline = MOCHI_LOOP_JUDGE.presets[0]
+    previous = _training_config(baseline, (), baseline.model).to_skyrl()
+    assert previous["generator"]["speculative_decoding"]["num_speculative_tokens"] == 4
+    for preset in MOCHI_COMBINED_105_115.presets:
+        composed = _training_config(preset, (), preset.model).to_skyrl()
+        generator = composed["generator"]
+        assert generator["speculative_decoding"]["num_speculative_tokens"] == 2
+        assert generator["speculative_decoding"]["model"] == previous["generator"]["speculative_decoding"]["model"]
+        assert preset.recipe.config.context_budget.max_new_tokens_per_turn == 24_576
+        assert (
+            generator["engine_init_kwargs"]["compilation_config"]
+            == previous["generator"]["engine_init_kwargs"]["compilation_config"]
+        )
+        assert composed["trainer"] == previous["trainer"]
+        plan = preset.recipe.layout.workload.plan
+        assert plan.num_inference_engines * plan.inference_engine_data_parallel_size == 96
+        assert plan.inference_engine_data_parallel_size == plan.inference_engine_expert_parallel_size == 8
 
 
 def _generator_config(preset_name: str) -> dict:
