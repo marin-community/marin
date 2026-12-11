@@ -57,6 +57,7 @@ from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
     GLOBAL_BATCH_SIZE,
     H100_LADDER_SIZES,
     LCE_PHASES,
+    LCE_SHARED_DECAY_PHASES,
     MAX_RETRIES_FAILURE,
     MAX_TASK_FAILURES,
     PROCESS_STALL_TIMEOUT,
@@ -103,7 +104,9 @@ SFT_TOKEN_SHARE = MOCHI_SFT_TOKENS / MOCHI_PRETRAINING_TOKENS
 SFT_REPLAY_FRACTION = 0.2035
 # Mochi's SFT rate, 3.2905e-5 for Muon and Adam, was 1% of its peak Muon rate.
 SFT_LR_RATIO = 0.01
-SFT_SEQ_LEN = LCE_PHASES[-1].seq_len
+# The SFT starts from the 65K phase.
+SFT_LCE_PHASE = LCE_SHARED_DECAY_PHASES
+SFT_SEQ_LEN = LCE_PHASES[SFT_LCE_PHASE - 1].seq_len
 
 
 @dataclasses.dataclass(frozen=True)
@@ -122,7 +125,7 @@ class LadderSftPlan:
 def ladder_sft_plan(schedule_steps: int, start_step: int) -> LadderSftPlan:
     """The SFT that follows a rung's 65K phase: Mochi's SFT share of the rung's pretraining tokens."""
     tokens_per_step = GLOBAL_BATCH_SIZE * SEQ_LEN
-    lce_end = lce_continuation(schedule_steps, len(LCE_PHASES)).stop_step
+    lce_end = lce_continuation(schedule_steps, SFT_LCE_PHASE).stop_step
     if start_step != lce_end:
         raise ValueError(f"SFT starts from the 65K phase's final step {lce_end}, got {start_step}")
     pretraining_tokens = lce_end * tokens_per_step
@@ -156,7 +159,7 @@ def build_h100_ladder_sft_run(
     plan = ladder_sft_plan(schedule_steps, checkpoint_step(initialize_from))
     if plan.batch_size % batch_shards:
         raise ValueError(f"batch {plan.batch_size} must divide {batch_shards} batch shards")
-    phase = LCE_PHASES[-1]
+    phase = LCE_PHASES[SFT_LCE_PHASE - 1]
     model = dataclasses.replace(
         base_model,
         max_seq_len=phase.seq_len,
