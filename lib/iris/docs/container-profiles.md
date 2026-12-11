@@ -137,6 +137,13 @@ run verbatim and default to none.
 
 ## User-namespace jobs
 
+**Operator prerequisite:** Kubernetes 1.33 or later (where `UserNamespacesSupport`
+is GA and `hostUsers: false` is enforced) with node runtime support for
+idmapped mounts (such as `containerd` 2.1+ on Linux 6.3+). Do not enable or
+route `USERNS` jobs to an older cluster that ignores or strips `hostUsers: false`:
+without user-namespace isolation, a non-admin `USERNS` pod would run as host
+root with `SYS_ADMIN`, unconfined seccomp, and unconfined AppArmor.
+
 `USERNS` runs a Kubernetes pod with `hostUsers: false`, mapping container UID 0
 to an unprivileged host UID range while keeping `allowPrivilegeEscalation: false`.
 Inside that user namespace, `procMount: Unmasked`, userns-scoped `SYS_ADMIN` and
