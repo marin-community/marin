@@ -126,6 +126,7 @@ def test_native_selection_keeps_membership_and_binds_the_package_verifier(task, 
     native = TaskSpec.model_validate_json(native_row[TASK_SPEC_COLUMN])
     assert native.id == task.id
     assert native.source == task.source
+    assert (native.tags, native.labels) == (task.tags, task.labels)
     assert native.context == task.context
     assert native.environment_requirements.setup_commands[1:] == (BOOTSTRAP,)
     assert native.environment_requirements.environment_variables["HOME"] == "/home/longloop-agent"

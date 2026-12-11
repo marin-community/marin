@@ -16,18 +16,17 @@ a task Marin runs and grades: the package's setup files go to the agent's machin
 # the 2026-12-07 release with each task's base image on cr.hf.co at the same digest.
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
 from taskcompendium.importers.harbor.config import parse_task_config
-from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
-from taskcompendium.models import NoGrader, TaskSpec
-from taskcompendium.runtime.resources import write_resources
+from taskcompendium.importers.harbor.package import JobSettings
+from taskcompendium.models import TaskSpec
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
+from experiments.post_training.task_curation.sealed_harbor import lower_sealed_wrapper
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261211-v1"
@@ -42,28 +41,18 @@ COUNT = 7207
 def sealed_task(document: str) -> TaskSpec:
     """A sealed row's Harbor package, lowered to a task with the package's own grader and machine size."""
     wrapper = TaskSpec.model_validate_json(document)
-    if not isinstance(wrapper.grader, NoGrader):
-        raise ValueError(f"A sealed row already has a grader: {wrapper.id}")
     resources = wrapper.resources
     if resources.worker or resources.all or any(not file.path.startswith("solution/") for file in resources.oracle):
         raise ValueError(f"A sealed row has files outside its Harbor package: {wrapper.id}")
-    with TemporaryDirectory(prefix="swe-rebench-package-") as directory:
-        package = Path(directory)
-        write_resources((*resources.verifier, *resources.oracle), package)
+
+    def job(package: Path) -> JobSettings:
         setup = parse_task_config(package).environment.setup
         if setup is None:
             raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
-        # Every sealed package pins its images by digest, and lowering raises on an unpinned image.
-        task = lower_package(
-            package,
-            task_id=wrapper.id,
-            source=wrapper.source,
-            rule=PackageTests(),
-            image_digests={},
-            job=JobSettings(setup_timeout=setup.timeout_sec),
-        ).task
-    # The wrapper's labels replace the lowered ones, which name the temporary package directory.
-    return task.model_copy(update={"tags": wrapper.tags, "labels": wrapper.labels})
+        return JobSettings(setup_timeout=setup.timeout_sec)
+
+    # Every sealed package pins its images by digest, and lowering raises on an unpinned image.
+    return lower_sealed_wrapper(wrapper, (*resources.verifier, *resources.oracle), image_digests={}, job=job)
 
 
 def import_sealed_release(
