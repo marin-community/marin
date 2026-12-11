@@ -19,6 +19,7 @@ from experiments.post_training import rl
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
 from experiments.post_training.rl_presets import (
     STOP_TOKEN_IDS,
+    Draft,
     Layout,
     ModelPresets,
     Preset,
@@ -227,7 +228,7 @@ def _arm(name: str, recipe: Recipe) -> Preset:
         checkpoints="none",
         tasks=_POOL_NAME,
         model=_INITIALIZER,
-        speculative_decoding_model=_DSPARK,
+        default_draft=Draft("dspark-two-layer", target=_INITIALIZER.step, model=_DSPARK),
         evaluations=(),
         seed=20261020,
         sample_namespace="datasets/mochi-rl",

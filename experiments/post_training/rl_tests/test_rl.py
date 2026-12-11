@@ -427,11 +427,19 @@ def test_published_init_binds_export_tokenizer(
 )
 def test_draft_opt_out_preserves_other_generator_settings_and_inputs(selection, tmp_path, table, preset_name):
     preset = table.by_name[preset_name]
-    settings = ("generator.speculative_decoding=null",)
     (draft_run,) = snowball.build_experiment(preset, table=table).runs
-    (plain_run,) = snowball.build_experiment(preset, table=table, settings=settings).runs
+    plain_experiment = snowball.build_experiment(preset, table=table, draft="none")
+    (plain_run,) = plain_experiment.runs
+    named = snowball.build_experiment(preset, table=table, draft=preset.default_draft.name)
+    assert (plain_experiment.inputs.draft, named.inputs.draft) == ("none", None)
+    assert named.runs[0].name == draft_run.name
+    (sweep_run,) = snowball.build_experiment(
+        preset, table=table, settings=("generator.speculative_decoding.num_speculative_tokens=2",)
+    ).runs
     draft = yaml.safe_load(materialized_config(draft_run, str(tmp_path)).launch_config_yaml)
     plain = yaml.safe_load(materialized_config(plain_run, str(tmp_path)).launch_config_yaml)
+    sweep = yaml.safe_load(materialized_config(sweep_run, str(tmp_path)).launch_config_yaml)
+    assert sweep["skyrl"]["generator"]["speculative_decoding"]["num_speculative_tokens"] == 2
 
     config = draft["skyrl"]["generator"]
     del config["speculative_decoding"]
@@ -455,6 +463,12 @@ def test_mochi_three_rack_launch_configures_evaluation_without_model_exports(sel
     callbacks = {row["type"] for row in config["skyrl"]["trainer"]["callbacks"]}
     assert "evaluation" in callbacks
     assert callbacks.isdisjoint({"checkpoint", "best_checkpoint", "hf_model_save"})
+    assert config["skyrl"]["generator"].get("speculative_decoding") is None
+
+    (drafted,) = snowball.build_experiment(preset, table=MOCHI, draft="dspark-two-layer").runs
+    path.write_text(materialized_config(drafted, str(tmp_path)).launch_config_yaml)
+    (drafted_config,) = gate.compose_configs([str(path)], validate_driver=True)
+    assert drafted_config["skyrl"]["generator"]["speculative_decoding"]["method"] == "dspark"
 
 
 def test_snowball_omits_default_draft_for_an_alternate_initializer(selection, tmp_path):
@@ -468,6 +482,23 @@ def test_snowball_omits_default_draft_for_an_alternate_initializer(selection, tm
     config = yaml.safe_load(materialized_config(alternate, str(tmp_path)).launch_config_yaml)
 
     assert config["skyrl"]["generator"].get("speculative_decoding") is None
+    assert snowball.build_experiment(preset, table=table, init=initializer, draft="none").runs[0].name == alternate.name
+    with pytest.raises(click.BadParameter, match="trained for"):
+        snowball.build_experiment(preset, table=table, init=initializer, draft="dspark-dr-doom")
+
+
+def test_colocated_layouts_serve_no_draft():
+    preset = snowball_model.SNOWBALL.by_name["learning-medium"]
+    layout = preset.recipe.layout
+    plan = replace(layout.workload.plan, colocate_all=True)
+    colocated = replace(
+        preset, recipe=replace(preset.recipe, layout=replace(layout, workload=replace(layout.workload, plan=plan)))
+    )
+
+    # With no draft served by default, --draft none changes nothing and is not recorded.
+    assert recipe.recorded_draft(colocated, colocated.model, "none") is None
+    with pytest.raises(click.BadParameter, match="colocated"):
+        recipe.recorded_draft(colocated, colocated.model, preset.default_draft.name)
 
 
 def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, tmp_path, recorded_runs):
@@ -479,6 +510,8 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
             settings=("trainer.policy.optimizer_config.lr=2e-6",),
             table=snowball_model.SNOWBALL,
         )
+    with pytest.raises(click.BadParameter, match="accepts no --draft"):
+        snowball.build_experiment(replace(learning, accepts_settings=False), draft="none", table=snowball_model.SNOWBALL)
 
     def run(preset=learning, *settings, **kwargs):
         return snowball.build_experiment(preset, settings=settings, **kwargs, table=snowball_model.SNOWBALL).runs[0]
@@ -837,6 +870,13 @@ def test_control_refuses_actual_untracked_source_before_execution(selection, tmp
         )
 
 
+_CUSTOM_DRAFT_BLOCK = {
+    "method": "dspark",
+    "model": snowball_model.SNOWBALL.by_name["speed-medium"].default_draft.model.model_dump(mode="json"),
+    "num_speculative_tokens": 4,
+}
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
@@ -848,6 +888,9 @@ def test_control_refuses_actual_untracked_source_before_execution(selection, tmp
         ("--set", 'trainer={"algorithm":{"off_policy_correction":"none"}}'),
         ("--set", "trainer.policy.optimizer_config.lr=wrong"),
         ("--require", "typo>=0"),
+        ("--set", "generator.speculative_decoding=null"),
+        ("--draft", "typo"),
+        ("--draft", "none", "--set", f"generator.speculative_decoding={json.dumps(_CUSTOM_DRAFT_BLOCK)}"),
     ],
 )
 def test_refusals_use_exit_four(selection, arguments, capsys, tmp_path, request):
