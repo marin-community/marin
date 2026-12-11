@@ -16,17 +16,18 @@ const formatters = { number: number.format, reward: reward.format, utc: utc.form
 const optionalColumns = ROLLOUT_COLUMNS.filter(({ optional }) => optional);
 const emptyCell = '—';
 
-function detailLink(search, row, match) {
+function detailLink(search, row, commitId, match) {
   const params = new URLSearchParams(search);
   params.set('attempt', row.attempt_id);
   params.set('rollout', row.rollout_id);
+  params.set('commit_id', commitId);
   if (match) params.set('field', JSON.stringify([match.conversation_index, ...match.path]));
   return '?' + params;
 }
 
 function listParams(search) {
   const params = new URLSearchParams(search);
-  for (const key of ['attempt', 'rollout', 'field']) params.delete(key);
+  for (const key of ['attempt', 'rollout', 'commit_id', 'field']) params.delete(key);
   return params;
 }
 
@@ -36,7 +37,7 @@ function Outcome({ value }) {
   </span>;
 }
 
-function tableColumns(urlSearch, followLink, term) {
+function tableColumns(urlSearch, followLink, term, commitId) {
   const columns = ROLLOUT_COLUMNS.map(({ id: key, label, format, optional }) => ({
     accessorKey: key,
     header: label,
@@ -45,7 +46,7 @@ function tableColumns(urlSearch, followLink, term) {
     cell: ({ row, getValue }) => {
       const value = getValue();
       if (key === 'task_id') {
-        return <a href={detailLink(urlSearch, row.original)} onClick={followLink}>{value}</a>;
+        return <a href={detailLink(urlSearch, row.original, commitId)} onClick={followLink}>{value}</a>;
       }
       if (key === 'outcome') return <Outcome value={value} />;
       if (key === 'step' && value != null) return (row.original.phase === 'eval' ? 'Eval ' : 'Policy ') + value;
@@ -54,19 +55,19 @@ function tableColumns(urlSearch, followLink, term) {
   }));
   if (term) columns.push({
     id: 'match', header: 'Text match', enableSorting: false, enableHiding: false,
-    cell: ({ row }) => <a className="rollout-match" href={detailLink(urlSearch, row.original, row.original.match)}
+    cell: ({ row }) => <a className="rollout-match" href={detailLink(urlSearch, row.original, commitId, row.original.match)}
       title="Open matching field" onClick={followLink}>{row.original.match.snippet}</a>,
   });
   return columns;
 }
 
-function RolloutTable({ rows, total, sort, descending, page, term, urlSearch, navigate, followLink, columnVisibility,
+function RolloutTable({ rows, total, commitId, sort, descending, page, term, urlSearch, navigate, followLink, columnVisibility,
   setColumnVisibility }) {
   const sorting = [{ id: sort, desc: descending }];
   const pagination = { pageIndex: page, pageSize };
   const table = useReactTable({
     data: rows,
-    columns: tableColumns(urlSearch, followLink, term),
+    columns: tableColumns(urlSearch, followLink, term, commitId),
     getCoreRowModel: getCoreRowModel(),
     getRowId: (row) => JSON.stringify([row.attempt_id, row.rollout_id]),
     manualPagination: true,
@@ -220,6 +221,8 @@ function rolloutRequest(run, date, search) {
   if (detail) {
     params.set('attempt', attempt);
     params.set('rollout', rollout);
+    const commitId = location.get('commit_id');
+    if (commitId !== null) params.set('commit_id', commitId);
   } else {
     params.set('sort', sort);
     params.set('order', descending ? 'desc' : 'asc');
@@ -278,7 +281,7 @@ export default function Rollouts({ run, date, urlSearch: search, read, navigate,
       : data.total === 0 ? <p className="rollout-state">{term ? 'No rollouts match this search.' : 'This archive has no saved rollouts.'}</p>
       : data.rows.length === 0 ? <p className="rollout-state">
         This page has no rollouts. <a href={'?' + firstPage} onClick={followLink}>First page</a>
-      </p> : <RolloutTable rows={data.rows} total={data.total} sort={sort} descending={descending}
+      </p> : <RolloutTable rows={data.rows} total={data.total} commitId={data.commit_id} sort={sort} descending={descending}
         page={page} term={term} urlSearch={urlSearch} navigate={navigate} followLink={followLink}
         columnVisibility={columnVisibility} setColumnVisibility={setColumnVisibility} />}
   </section>;
