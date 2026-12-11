@@ -85,7 +85,7 @@ def flash4_cute_kernel_config(
     if arch_family == 8:
         return Flash4CuteKernelConfig(
             forward_tile=(128, 64),
-            backward_tile=(128, 64),
+            backward_tile=(64, 64),
             num_threads=128,
             backward_arch=80,
         )
