@@ -9,7 +9,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Protocol, TypeVar
 
@@ -144,16 +144,23 @@ class IrisVllmLaunch:
 
 
 @contextlib.contextmanager
-def iris_vllm_launch(geometry: ServingGeometry) -> Iterator[IrisVllmLaunch]:
-    """Bootstrap native vLLM pipeline stages or a distributed data-parallel group."""
+def iris_vllm_launch(geometry: ServingGeometry, *, replicas: int = 1) -> Iterator[IrisVllmLaunch]:
+    """Bootstrap independent vLLM replicas from consecutive Iris task groups."""
     job_info = get_job_info()
     if job_info is None:
         raise RuntimeError("Iris vLLM launch must run inside an Iris job")
-    if job_info.num_tasks != geometry.task_count:
-        raise ValueError(f"vLLM geometry requires {geometry.task_count} Iris tasks, got {job_info.num_tasks}")
+    task_count = geometry.task_count
+    if replicas < 1 or job_info.num_tasks != replicas * task_count:
+        raise ValueError(
+            f"{replicas} vLLM replicas require {replicas * task_count} Iris tasks, got {job_info.num_tasks}"
+        )
 
     endpoint_namespace = str(job_info.job_id).strip("/").replace("/", "-")
     coordinator_name = f"{endpoint_namespace}-vllm-coordinator"
+    if replicas > 1:
+        replica, rank = divmod(job_info.task_index, task_count)
+        coordinator_name = f"{coordinator_name}-{replica}"
+        job_info = replace(job_info, task_id=job_info.job_id.task(rank), num_tasks=task_count)
     identity = IrisGangCoordinator(coordinator_name, job_info.task_index, job_info.num_tasks)
     with iris_gang_coordinator(identity, job_info.advertise_host, job_info.advertise_host) as master_addr:
         yield _build_task_launch(
