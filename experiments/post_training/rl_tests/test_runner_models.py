@@ -507,19 +507,25 @@ def test_mochi_plan_refuses_an_incomplete_default_export(
 
 @pytest.mark.usefixtures("source_provenance", "cache_native_compositions")
 @pytest.mark.parametrize(
-    ("model", "override"),
-    [("snowball", True), ("mochi", False), ("mochi", True)],
-    ids=("snowball", "mochi-ttl", "mochi-durable"),
+    ("model", "preset_name", "override"),
+    [
+        ("snowball", "train-long", True),
+        ("mochi", "train-long", False),
+        ("mochi", "train-long", True),
+        ("mochi", "big-mochi", True),
+    ],
+    ids=("snowball", "mochi-ttl", "mochi-durable", "big-mochi-prefix"),
 )
-def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, override, request):
+def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, preset_name, override, request):
     module = f"experiments.post_training.{model}_rl"
+    preset = (MOCHI if model == "mochi" else SNOWBALL).by_name[preset_name]
     if model == "snowball":
         sft = MIXTURE_262K_32NODE
     else:
         sft = request.getfixturevalue("mochi_sft_presets")["bounded" if override else "periodic"]
     argv = (
         "--preset",
-        "train-long",
+        preset_name,
         "--sft",
         sft.name,
         "--version",
@@ -546,7 +552,9 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
             return "f" * 40 if args == ["rev-parse", "HEAD"] else git_output(args, *other, **kwargs)
 
         monkeypatch.setattr(rl, "git_output", checkout_output)
-    if override:
+    if preset.output_prefix:
+        monkeypatch.setenv("MARIN_PREFIX", f"{durable}/launcher-default")
+    elif override:
         monkeypatch.setenv("MARIN_PREFIX", durable)
     else:
         monkeypatch.delenv("MARIN_PREFIX", raising=False)
@@ -572,7 +580,6 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         assert tags == JobTags() and description is None
         assert env["MARIN_PREFIX"] == prefix
         (run,) = handles
-        preset = (MOCHI if model == "mochi" else SNOWBALL).by_name["train-long"]
         execution = skyrl_execution(run)
         assert execution is not None
         layout = preset.recipe.layout
@@ -629,7 +636,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
             runpy.run_module(module, run_name="__main__", alter_sys=True)
         assert exit_.value.code == 0
     assert submitted == [(submitted[0][0], argv)] * 2
-    declared = (MOCHI if model == "mochi" else SNOWBALL).by_name["train-long"].recipe.layout
+    declared = preset.recipe.layout
     assert watch_deadlines == [(declared.coordinator_timeout_hours + (20 if model == "snowball" else 0)) * 3600] * 2
 
 

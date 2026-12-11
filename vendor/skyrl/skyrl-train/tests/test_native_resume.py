@@ -9,6 +9,7 @@ import ray
 import torch
 import torch.distributed as dist
 import yaml
+from omegaconf import OmegaConf
 
 from cloud.iris.launch_config import load_launch_config
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
@@ -103,6 +104,14 @@ def trainer_factory(tmp_path, monkeypatch):
             with patch.dict("os.environ"):
                 assert runner.run() == 0
             trainer.cfg = loaded.skyrl
+            # Jobs stage the same tokenizer at their own local paths.
+            trainer.cfg.trainer.policy.model.tokenizer_path = str(tmp_path / output.name / "tokenizer")
+            OmegaConf.update(
+                trainer.cfg,
+                "runtime.tokenizer_source",
+                {"uri": loaded.inputs.model.tokenizer_uri, "revision": loaded.inputs.model.tokenizer_revision},
+                force_add=True,
+            )
         trainer.cfg.trainer.ckpt_path = str(output)
         trainer.cfg.trainer.resume_path = str(seed) if seed else None
         trainer.cfg.trainer.ckpt_interval = 1
@@ -128,19 +137,22 @@ def next_prompt_index(trainer) -> int:
 
 
 @pytest.mark.parametrize(
-    ("reset", "source_data", "current_data", "different_prompt_limit", "next_imported_prompt"),
+    ("reset", "source_data", "current_data", "changed_setting", "next_imported_prompt"),
     [
-        (False, "selection@1", "selection@1", False, 1),
-        (False, "selection@1", "selection@1", True, 0),
-        (False, "selection@1", "selection@2", False, 0),
-        (True, "selection@1", "selection@1", False, 0),
-        (False, None, None, False, 0),
-        (True, None, None, False, 0),
+        (False, "selection@1", "selection@1", None, 1),
+        (False, "selection@1", "selection@1", "trainer.max_prompt_length", 0),
+        (False, "selection@1", "selection@1", "runtime.tokenizer_source.revision", 0),
+        (False, "selection@1", "selection@2", None, 0),
+        (True, "selection@1", "selection@1", None, 0),
+        (False, None, None, None, 0),
+        (True, None, None, None, 0),
     ],
-    ids=["same-set", "changed-filter", "relocked-set", "reset-same-set", "legacy", "reset-from-legacy"],
+    ids=[
+        "same-set", "changed-filter", "changed-tokenizer", "relocked-set", "reset-same-set", "legacy", "reset-from-legacy",
+    ],
 )
 def test_continuation_recovers_own_progress_and_next_update(
-    tmp_path, trainer_factory, reset, source_data, current_data, different_prompt_limit, next_imported_prompt
+    tmp_path, trainer_factory, reset, source_data, current_data, changed_setting, next_imported_prompt
 ):
     original = trainer_factory(tmp_path / "seed", selection=source_data)
     assert original.load_checkpoints() == (0, None)
@@ -150,8 +162,10 @@ def test_continuation_recovers_own_progress_and_next_update(
     output = tmp_path / "continuation"
 
     continuation = trainer_factory(output, seed, reset=reset, selection=current_data)
-    if different_prompt_limit:
+    if changed_setting == "trainer.max_prompt_length":
         continuation.cfg.trainer.max_prompt_length -= 1
+    elif changed_setting:
+        OmegaConf.update(continuation.cfg, changed_setting, "b" * 40)
     assert continuation.load_checkpoints() == (0 if reset else 2, str(seed))
     assert continuation.distillation_scored_tokens_total == (0 if reset else 34)
     assert next_prompt_index(continuation) == next_imported_prompt
