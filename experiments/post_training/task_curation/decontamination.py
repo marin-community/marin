@@ -5,16 +5,9 @@
 
 The evaluation side is the Data Kit eval item table (``experiments.datakit.decontam.items``), pinned by
 ``ITEMS_VERSION``, plus the recipe's heldout and exclusion panels and its decontamination ``targets``, such as
-the converted corpora of an eval policy. Each evaluation question and each training task is reduced to the
-shingles of its tokens after NFKC normalization, casefolding, dropping LaTeX layout commands and delimiters,
-and folding LaTeX synonyms, so a restatement with other LaTeX or spacing keeps its shingles.
-
-Template text does not count. A shingle that more than ``TEMPLATE_COUNT`` questions of one eval hold (that eval's
-prompt) is dropped from that eval's questions. A shingle that more than ``TEMPLATE_COUNT`` tasks, and more than
-``TEMPLATE_SHARE`` of the tasks, of one training source hold (a puzzle generator's instructions) is dropped from
-both sides. A training task poses a question when the two share at least ``MIN_OVERLAP`` of the smaller remaining
-shingle set, and both keep at least ``MIN_SHINGLES``. Dividing by the smaller set keeps the score high when
-either side adds text: answer options on the eval side, an answer-format sentence on the training side.
+the converted corpora of an eval policy. Each selection source is one training source of the Data Kit shingle
+matcher (:mod:`marin.datakit.decon_shingles`), which drops each source's generator templates and each eval's prompt
+before comparing; a task's text is its user messages.
 
 The step writes ``flagged.parquet`` (source, task ID, task digest, overlap, and the evals and item IDs it matched) and
 ``summary.json``; selection drops the flagged digests before sampling. Only the curation driver imports this
@@ -22,16 +15,23 @@ module, so RL launch code that imports :mod:`selection` does not load the Data K
 """
 
 import json
-import re
-import unicodedata
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
-import numpy as np
 import pyarrow as pa
-import pyarrow.parquet as pq
 from marin.datakit.decon import ITEMS_SUBDIR
+from marin.datakit.decon_shingles import (
+    MIN_OVERLAP,
+    MIN_SHINGLES,
+    SHINGLE_TOKENS,
+    TEMPLATE_COUNT,
+    TEMPLATE_SHARE,
+    Flag,
+    Question,
+    flag_records,
+    item_questions,
+)
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
 from rigging.filesystem.cluster_config import marin_prefix
@@ -61,32 +61,6 @@ from experiments.post_training.task_curation.selection import (
 DECONTAMINATION_PREFIX = "rl-data/decontamination"
 # Build date of the item table at ``ITEMS_VERSION``; the adopted step's name carries the table's identity.
 ITEMS_BUILT = "2026.11.24"
-SHINGLE_TOKENS = 8
-MIN_SHINGLES = 8
-MIN_OVERLAP = 0.5
-TEMPLATE_COUNT = 5
-TEMPLATE_SHARE = 0.005
-# Item-table questions longer than this (Uncheatable documents, reference files) are read up to it.
-MAX_QUESTION_CHARS = 20_000
-TOKEN = re.compile(r"\\[a-z]+|[^\W_]+|[=+*/<>^-]")
-"""A LaTeX command, a word or number, or an operator; delimiters such as ``$``, braces and ``\\[`` drop out."""
-LATEX_LAYOUT = re.compile(
-    r"\\(?:left|right|displaystyle|textstyle|quad|qquad|textbf|textit|mathrm|mathbf|textrm|text|operatorname|"
-    r"mbox|limits|nolimits|big|bigg)\b"
-)
-SYNONYMS = {
-    r"\dfrac": r"\frac",
-    r"\tfrac": r"\frac",
-    r"\le": r"\leq",
-    r"\ge": r"\geq",
-    r"\ne": r"\neq",
-    r"\ldots": r"\dots",
-    r"\cdots": r"\dots",
-    r"\cdot": "*",
-    r"\times": "*",
-    r"\lt": "<",
-    r"\gt": ">",
-}
 FLAGGED_SCHEMA = pa.schema(
     [
         pa.field("source_id", pa.string(), nullable=False),
@@ -100,30 +74,12 @@ FLAGGED_SCHEMA = pa.schema(
 
 
 @dataclass(frozen=True)
-class Question:
-    """One evaluation question: the eval whose template text is dropped from it, its ID and its text."""
-
-    eval: str
-    item_id: str
-    text: str
-
-
-@dataclass(frozen=True)
 class TrainingText:
     """One training task as decontamination sees it: the digest selection compares and its prompt text."""
 
     task_id: str
     task_digest: str
     text: str
-
-
-@dataclass(frozen=True)
-class Flag:
-    source_id: str
-    task: TrainingText
-    overlap: float
-    questions: tuple[tuple[str, str], ...]
-    """``(eval, item ID)`` of every question the task poses."""
 
 
 def task_text(task: TaskSpec) -> str:
@@ -133,109 +89,15 @@ def task_text(task: TaskSpec) -> str:
     )
 
 
-def shingles(text: str) -> np.ndarray:
-    """The sorted, distinct hashes of the normalized token shingles of *text*."""
-    folded = LATEX_LAYOUT.sub(" ", unicodedata.normalize("NFKC", text).casefold())
-    tokens = [SYNONYMS.get(token, token) for token in TOKEN.findall(folded)]
-    hashes = (hash(shingle) for shingle in zip(*(tokens[index:] for index in range(SHINGLE_TOKENS)), strict=False))
-    return np.unique(np.fromiter(hashes, dtype=np.int64))
-
-
-def _common(group: list[np.ndarray], limit: float) -> np.ndarray:
-    """The sorted shingles that more than *limit* members of *group* hold."""
-    values, counts = np.unique(np.concatenate(group), return_counts=True)
-    return values[counts > limit]
-
-
-def _without(values: np.ndarray, removed: np.ndarray) -> np.ndarray:
-    """*values* without the members of the sorted array *removed*."""
-    if not len(values) or not len(removed):
-        return values
-    slot = np.minimum(np.searchsorted(removed, values), len(removed) - 1)
-    return values[removed[slot] != values]
-
-
-def flag_tasks(questions: Iterable[Question], sources: Mapping[str, Iterable[TrainingText]]) -> list[Flag]:
-    """Flag the training tasks that pose an evaluation question (see the module docstring).
-
-    Args:
-        questions: Every evaluation question.
-        sources: Training tasks per selection source.
-    """
-    question_keys, question_shingles = [], []
-    by_eval: dict[str, list[int]] = {}
-    for question in questions:
-        by_eval.setdefault(question.eval, []).append(len(question_keys))
-        question_keys.append((question.eval, question.item_id))
-        question_shingles.append(shingles(question.text))
-    tasks = [(source_id, task) for source_id, rows in sources.items() for task in rows]
-    task_shingles = [shingles(task.text) for _, task in tasks]
-    by_source: dict[str, list[np.ndarray]] = {}
-    for (source_id, _), value in zip(tasks, task_shingles, strict=True):
-        by_source.setdefault(source_id, []).append(value)
-    generated = [
-        _common(group, max(TEMPLATE_COUNT, TEMPLATE_SHARE * len(group))) for group in by_source.values() if group
-    ]
-    template = np.unique(np.concatenate([np.empty(0, dtype=np.int64), *generated]))
-    question_shingles = [_without(value, template) for value in question_shingles]
-    task_shingles = [_without(value, template) for value in task_shingles]
-    for members in by_eval.values():
-        prompt = _common([question_shingles[index] for index in members], TEMPLATE_COUNT)
-        for index in members:
-            question_shingles[index] = _without(question_shingles[index], prompt)
-    task_sizes = np.array([len(value) for value in task_shingles], dtype=np.int64)
-    if not tasks:
-        return []
-    # Every task shingle with its task, sorted by hash, so that each question finds its holders by search.
-    hashes = np.concatenate(task_shingles)
-    owners = np.repeat(np.arange(len(tasks)), task_sizes)
-    order = np.argsort(hashes, kind="stable")
-    hashes, owners = hashes[order], owners[order]
-    matches: dict[int, list[tuple[float, tuple[str, str]]]] = {}
-    for question, value in zip(question_keys, question_shingles, strict=True):
-        if len(value) < MIN_SHINGLES:
-            continue
-        starts, ends = np.searchsorted(hashes, value, "left"), np.searchsorted(hashes, value, "right")
-        held = ends > starts
-        if not held.any():
-            continue
-        holders = np.concatenate([owners[start:end] for start, end in zip(starts[held], ends[held], strict=True)])
-        candidates, shared = np.unique(holders, return_counts=True)
-        overlap = shared / np.minimum(task_sizes[candidates], len(value))
-        posed = (task_sizes[candidates] >= MIN_SHINGLES) & (overlap >= MIN_OVERLAP)
-        for index, score in zip(candidates[posed], overlap[posed], strict=True):
-            matches.setdefault(int(index), []).append((float(score), question))
-    flags = []
-    for index in sorted(matches):
-        source_id, task = tasks[index]
-        found = sorted(matches[index], reverse=True)
-        flags.append(Flag(source_id, task, found[0][0], tuple(sorted({question for _, question in found}))))
-    return flags
-
-
-def item_questions(items_dir: str) -> Iterator[Question]:
-    """The question and choices of every item of the Data Kit eval item table under *items_dir*."""
-    paths = sorted((StoragePath(items_dir) / "*.parquet").glob(), key=str)
-    if not paths:
-        raise ValueError(f"Eval item table {items_dir} has no parquet shards")
-    for path in paths:
-        with path.open("rb") as stream:
-            table = pq.read_table(stream, columns=["id", "eval", "question", "choices", "reason"])
-        for item_id, eval_name, question, choices, reason in zip(
-            *(table[name].to_pylist() for name in table.column_names), strict=True
-        ):
-            if reason:
-                continue
-            yield Question(eval_name, item_id, "\n".join([question or "", *(choices or ())])[:MAX_QUESTION_CHARS])
-
-
-def write_flags(flags: list[Flag], sources: Mapping[str, int], panel_questions: int, output_path: str) -> dict:
+def write_flags(
+    flags: list[Flag[TrainingText]], sources: Mapping[str, int], panel_questions: int, output_path: str
+) -> dict:
     """Write ``flagged.parquet`` and ``summary.json`` under *output_path*; return the summary."""
     rows = (
         {
-            "source_id": flag.source_id,
-            "task_id": flag.task.task_id,
-            "task_digest": flag.task.task_digest,
+            "source_id": flag.source,
+            "task_id": flag.record.task_id,
+            "task_digest": flag.record.task_digest,
             "overlap": flag.overlap,
             "evals": sorted({eval_name for eval_name, _ in flag.questions}),
             "item_ids": [item_id for _, item_id in flag.questions],
@@ -255,7 +117,7 @@ def write_flags(flags: list[Flag], sources: Mapping[str, int], panel_questions: 
         },
         "panel_questions": panel_questions,
         "sources": {
-            source_id: {"tasks": count, "flagged": sum(flag.source_id == source_id for flag in flags)}
+            source_id: {"tasks": count, "flagged": sum(flag.source == source_id for flag in flags)}
             for source_id, count in sorted(sources.items())
         },
         "flagged_by_eval": dict(sorted(evals.items())),
@@ -292,7 +154,7 @@ def decontaminate(config: DecontaminationConfig) -> None:
     inputs = (*config.sources, *(SelectionInput(uri, source.family, uri) for uri, source in releases.items()))
     training = {source.source_id: list(_training_texts(source, releases)) for source in inputs}
     questions = (*item_questions(prefix_join(config.items, ITEMS_SUBDIR)), *panel)
-    flags = flag_tasks(questions, training)
+    flags = flag_records(questions, training)
     write_flags(flags, {source_id: len(rows) for source_id, rows in training.items()}, len(panel), config.output_path)
 
 
