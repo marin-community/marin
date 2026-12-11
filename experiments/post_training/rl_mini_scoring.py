@@ -38,14 +38,14 @@ def _cancel(job: Job) -> None:
     try:
         job.cancel()
     except Exception:
-        logger.exception("Could not cancel milestone evaluator %s", job.job_id)
+        logger.exception("Could not cancel checkpoint evaluator %s", job.job_id)
 
 
 @contextmanager
-def score_milestones(
+def score_checkpoints_during_run(
     runs: Sequence[ArtifactStep[SkyRLRun]], prefix: str, model_family: str, coordinator: str
 ) -> Iterator[None]:
-    """Run one milestone evaluator beside each training artifact."""
+    """Run one checkpoint evaluator beside each training artifact."""
     jobs: list[tuple[str, Job]] = []
     try:
         for step in runs:
@@ -55,7 +55,7 @@ def score_milestones(
                 (
                     output,
                     iris_ctx().client.submit(
-                        name=f"mini-milestones-{key}",
+                        name=f"mini-scoring-{key}",
                         entrypoint=Entrypoint.from_command("python", "-m", __name__, output, model_family, coordinator),
                         resources=ResourceSpec(cpu=4, memory="16GB", disk="64GB"),
                         priority_band=job_pb2.PRIORITY_BAND_BATCH,
@@ -76,7 +76,7 @@ def score_milestones(
                 continue
             result = job.wait(timeout=float("inf"), raise_on_failure=False)
             if result.state is not JobState.SUCCEEDED:
-                logger.warning("Milestone evaluator %s ended in %s", job.job_id, result.state.name)
+                logger.warning("Checkpoint evaluator %s ended in %s", job.job_id, result.state.name)
                 _repair_best(milestone_path(attempt.native.config["artifacts"]["export_root"], attempt.attempt_id))
     except BaseException:
         for _, job in jobs:
@@ -177,7 +177,7 @@ def _score_checkpoint(
     }
 
 
-def watch_milestones(output: str, model_family: str, coordinator: str) -> None:
+def watch_checkpoints(output: str, model_family: str, coordinator: str) -> None:
     """Score newer committed checkpoints until the native attempt ends."""
     state = None
     latest_attempted = 0
@@ -218,7 +218,7 @@ def watch_milestones(output: str, model_family: str, coordinator: str) -> None:
         try:
             result = _score_checkpoint(attempt, state, model_family, latest, terminal_export)
         except Exception:
-            logger.exception("Milestone evaluation failed at step %s", latest)
+            logger.exception("Checkpoint evaluation failed at step %s", latest)
             result = {"step": latest, "attempt_id": attempt.attempt_id, "status": "failed"}
         result = _write_round(state / f"{latest}.json", result)
         _publish_best(state.parent / "best.json", result)
@@ -234,7 +234,7 @@ def main() -> None:
     parser.add_argument("coordinator")
     args = parser.parse_args()
     configure_coreweave_s3()
-    watch_milestones(args.output, args.model_family, args.coordinator)
+    watch_checkpoints(args.output, args.model_family, args.coordinator)
 
 
 if __name__ == "__main__":

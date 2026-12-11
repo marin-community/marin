@@ -868,7 +868,7 @@ def _submit_from_launcher(
         description=description,
         required_secrets=(
             ("OPENROUTER_API_KEY", "DAYTONA_EVAL_API_KEY")
-            if context.params.get("mini") or context.params.get("score_milestones")
+            if context.params.get("mini") or context.params.get("score_during_run")
             else ()
         ),
     )
@@ -959,12 +959,14 @@ def _run_command(
             validate_coordinator_graph(handles)
             prefix = recipe.run_prefix(preset)
             with ExitStack() as stack:
-                if options.get("score_milestones"):
-                    from experiments.post_training.rl_milestones import score_milestones  # noqa: PLC0415
+                if options.get("score_during_run"):
+                    from experiments.post_training.rl_mini_scoring import score_checkpoints_during_run  # noqa: PLC0415
 
                     cached = _CACHED_ATTEMPTS.validate_json(os.environ.get(CACHED_ATTEMPTS_ENV, "{}"))
                     active = tuple(step for step in _from_handles(rl_handles).runs if step.path(prefix) not in cached)
-                    stack.enter_context(score_milestones(active, prefix, table.model, str(coordinator.job_id)))
+                    stack.enter_context(
+                        score_checkpoints_during_run(active, prefix, table.model, str(coordinator.job_id))
+                    )
                 _run_graph(rl_handles, max_concurrent, prefix, str(coordinator.job_id))
             if following := handles[count:]:
                 build_artifacts(*following, max_concurrent=max_concurrent)
@@ -1027,7 +1029,7 @@ def command(
     @click.option("--export", type=click.Choice(("none", "latest", "best")), help="Select the model export at the end.")
     @click.option("--mini", type=click.Choice(("full", "lite")), help="Score the terminal export with the mini.")
     @click.option(
-        "--score-milestones",
+        "--score-during-run",
         type=click.Choice(("mini-lite",)),
         help="Score checkpoints during RL and record the best mini-lite export.",
     )
@@ -1121,7 +1123,7 @@ def command(
         export: presets.CheckpointPolicy | None,
         priority: str | None,
         mini: Literal["full", "lite"] | None,
-        score_milestones: Literal["mini-lite"] | None,
+        score_during_run: Literal["mini-lite"] | None,
         sft_name: str | None = None,
     ) -> tuple[ArtifactStep, ...]:
         context = click.get_current_context()
@@ -1131,7 +1133,7 @@ def command(
         if control is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", control):
             raise click.BadParameter("use a 1-48 character control batch identifier", param_hint="--control")
         if control and any(
-            value is not None for value in (checkpoints, checkpoint_every, export, priority, mini, score_milestones)
+            value is not None for value in (checkpoints, checkpoint_every, export, priority, mini, score_during_run)
         ):
             raise click.BadParameter("controls use only the preset's default run options")
         preset = _with_run_options(
@@ -1141,14 +1143,16 @@ def command(
             export=export,
             priority=priority,
         )
-        if score_milestones:
+        if score_during_run:
             if preset.checkpoint_every is None or preset.export != "latest":
                 raise click.BadParameter(
-                    "Milestone scoring requires periodic checkpoints and --export latest.",
-                    param_hint="--score-milestones",
+                    "Scoring during the run requires periodic checkpoints and --export latest.",
+                    param_hint="--score-during-run",
                 )
             if mini is not None:
-                raise click.BadParameter("Choose either milestone or terminal scoring.", param_hint="--score-milestones")
+                raise click.BadParameter(
+                    "Choose either scoring during the run or terminal-only scoring.", param_hint="--score-during-run"
+                )
         if mini and preset.export == "none":
             raise click.BadParameter(
                 f"{preset.name} selects no export for the mini. Add --export latest or best.",

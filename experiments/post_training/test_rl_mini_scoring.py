@@ -13,13 +13,13 @@ from marin.execution.lazy import ArtifactStep, materialized_config
 from marin.rl.skyrl import SkyRLRun
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
 
-from experiments.post_training import rl_milestones
+from experiments.post_training import rl_mini_scoring
 from experiments.post_training.rl_mini import MiniEvaluationScore
 from vendor.skyrl.marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, policy_export_path
 
 
 @pytest.mark.parametrize("training", ["completed", "failed", "reused"])
-def test_milestone_child_drains_owned_attempts(tmp_path, monkeypatch, training):
+def test_scoring_job_drains_owned_attempts(tmp_path, monkeypatch, training):
     class RunningWatcher:
         job_id = "/fixture/coordinator/watcher"
         cancelled = False
@@ -40,18 +40,18 @@ def test_milestone_child_drains_owned_attempts(tmp_path, monkeypatch, training):
         submissions.append(job)
         return watcher
 
-    monkeypatch.setattr(rl_milestones, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(submit=submit)))
+    monkeypatch.setattr(rl_mini_scoring, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(submit=submit)))
     config = {"run": {"coordinator_iris_job_id": "/fixture/coordinator" if training == "completed" else "/fixture/old"}}
     outcome = LaunchResult(state=LaunchState.SUCCEEDED)
     monkeypatch.setattr(
-        rl_milestones,
+        rl_mini_scoring,
         "read_stored_skyrl_attempt",
         lambda _: SimpleNamespace(native=SimpleNamespace(config=config), result=outcome),
     )
     policy = ArtifactStep.adopt("checkpoints/mochi/run", "2026.12.11", str(tmp_path), kind=SkyRLRun)
 
     def train():
-        with rl_milestones.score_milestones((policy,), str(tmp_path), "mochi", "/fixture/coordinator"):
+        with rl_mini_scoring.score_checkpoints_during_run((policy,), str(tmp_path), "mochi", "/fixture/coordinator"):
             (submission,) = submissions
             assert submission["resources"].device is None
             assert not watcher.cancelled
@@ -67,7 +67,7 @@ def test_milestone_child_drains_owned_attempts(tmp_path, monkeypatch, training):
     assert watcher.waited is (training == "completed")
 
 
-def test_milestones_resume_progress_and_continue_after_failed_export(tmp_path, monkeypatch):
+def test_checkpoint_scoring_resumes_progress_and_continue_after_failed_export(tmp_path, monkeypatch):
     output = tmp_path / "run"
     checkpoints = tmp_path / "checkpoints"
     checkpoints.mkdir()
@@ -127,10 +127,10 @@ def test_milestones_resume_progress_and_continue_after_failed_export(tmp_path, m
         scored_trials = 3 if pooled is not None else 2
         return {"gpqa-diamond": MiniEvaluationScore("test", "accuracy", 0.8, scored_trials, 3, 3)}, pooled
 
-    monkeypatch.setattr(rl_milestones, "sleep", new_checkpoint)
-    monkeypatch.setattr(rl_milestones, "run_skyrl_cpu", export)
-    monkeypatch.setattr(rl_milestones, "run_mini_lite", evaluate)
-    rl_milestones.watch_milestones(str(output), "mochi", "/fixture/coordinator")
+    monkeypatch.setattr(rl_mini_scoring, "sleep", new_checkpoint)
+    monkeypatch.setattr(rl_mini_scoring, "run_skyrl_cpu", export)
+    monkeypatch.setattr(rl_mini_scoring, "run_mini_lite", evaluate)
+    rl_mini_scoring.watch_checkpoints(str(output), "mochi", "/fixture/coordinator")
 
     assert attempted == [10, 20, 25]
     assert [job.rl_attempt.step for job in scored] == [20, 20, 25, 25, 25, 25]

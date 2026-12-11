@@ -511,7 +511,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         ("snowball", "learning-medium", ("--sft", "unknown"), "uses default-model controls", None),
         ("snowball", "learning-medium", ("--control", "test-batch", "--mini", "full"), "controls use only", None),
         ("snowball", "train-long", ("--mini", "lite", "--export", "none"), "selects no export", None),
-        ("mochi", "train-long", ("--score-milestones", "mini-lite"), "requires periodic checkpoints", None),
+        ("mochi", "train-long", ("--score-during-run", "mini-lite"), "requires periodic checkpoints", None),
         ("snowball", "speed-short", ("--sft", "unknown"), "does not accept --sft", None),
         (
             "snowball",
@@ -561,7 +561,7 @@ def test_command_refusals(selection, table, name, options, error, mode, request,
     assert result.exit_code == 4 and error in result.output, (result.output, result.exception)
 
 
-@pytest.mark.parametrize("mini", ["full", "lite", "milestones"])
+@pytest.mark.parametrize("mini", ["full", "lite", "during-run"])
 def test_mochi_agentic_plan_collects_attempts_and_scores_the_export(selection, tmp_path, monkeypatch, mini):
     model = MOCHI.by_name["train-medium-agentic"].model
     marker = StoragePath(model.step.path()) / MODEL_MANIFEST_FILENAME
@@ -571,7 +571,7 @@ def test_mochi_agentic_plan_collects_attempts_and_scores_the_export(selection, t
     scratch = tmp_path / "temporary"
     monkeypatch.setattr(rl_compose, "marin_temp_bucket", lambda *_args, **_kwargs: str(scratch))
     scoring = (
-        ("--score-milestones", "mini-lite", "--checkpoint-every", "1") if mini == "milestones" else ("--mini", mini)
+        ("--score-during-run", "mini-lite", "--checkpoint-every", "1") if mini == "during-run" else ("--mini", mini)
     )
     result = plan(MOCHI, "train-medium-agentic", "--checkpoints", "latest", "--export", "latest", *scoring)
     assert result.exit_code == 0, (result.output, result.exception)
@@ -581,7 +581,7 @@ def test_mochi_agentic_plan_collects_attempts_and_scores_the_export(selection, t
     assert status["output"]["root"] == str(scratch)
     assert f"rl-data/task-health/attempts/by-run/{run['name']}@{run['version']}" in resolved
     evaluations = [target for target in resolved if target.startswith("evals/mochi-rl-")]
-    if mini == "milestones":
+    if mini == "during-run":
         assert evaluations == []
     else:
         chat, agent = evaluations
