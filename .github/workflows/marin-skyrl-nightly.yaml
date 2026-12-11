@@ -1,0 +1,194 @@
+name: Marin - SkyRL Nightly
+
+on:
+  workflow_dispatch:
+    inputs:
+      controls:
+        description: Run the RL controls
+        type: boolean
+        default: false
+      presets:
+        description: "Control selectors: space-separated models or model/preset pairs (blank for all)"
+        type: string
+        default: ""
+      grug_cutlass:
+        description: Include Grug CUTLASS alongside Triton
+        type: boolean
+        default: false
+      target_cluster:
+        description: "Iris cluster to federate the job to"
+        default: cw-rno2a
+      grug_tests:
+        description: "Optional pytest target for the Grug Megatron H100 lane"
+        type: string
+        default: ""
+
+concurrency:
+  group: marin-nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IRIS_USER: iris-github-nightly
+  IRIS_JOB_PREFIX: /iris-github-nightly
+
+jobs:
+  gpu-gate:
+    if: >-
+      github.repository == 'marin-community/marin' && github.ref == 'refs/heads/main' &&
+      !inputs.controls
+    name: ${{ matrix.lane }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: opd-sync-h100
+            gpu: H100x4
+            cpu: 32
+            memory: 192GB
+            iris_timeout: 3600
+            workflow_timeout_minutes: 100
+            task_script: vendor/skyrl/skyrl-train/ci/marin_nightly/run_opd_h100.sh
+            log: opd-nightly.log
+          - lane: grug-megatron-h100
+            gpu: H100x4
+            cpu: 32
+            memory: 256GB
+            iris_timeout: 7200
+            workflow_timeout_minutes: ${{ inputs.grug_cutlass && 140 || 100 }}
+            task_script: vendor/skyrl/skyrl-train/ci/marin_nightly/run_grug_megatron.sh
+            log: grug-megatron.log
+          - lane: cat-count-h100
+            workflow_timeout_minutes: 55
+            submit: runner
+            task_script: infra/ci/run_skyrl_cat_count.sh
+            log: cat-count-nightly.log
+    environment: ci-main
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.workflow_timeout_minutes }}
+    permissions:
+      contents: read
+    env:
+      JOB_NAME: skyrl-nightly-${{ matrix.lane }}-${{ github.run_id }}-${{ github.run_attempt }}
+      TARGET_CLUSTER: ${{ github.event.inputs.target_cluster || 'cw-rno2a' }}
+      GRUG_CUTLASS_WEEKLY: ${{ inputs.grug_cutlass && '1' || '0' }}
+      GRUG_MEGATRON_TESTS: ${{ github.event.inputs.grug_tests || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - name: Install Marin CPU launcher
+        run: uv sync --frozen --package marin-core --extra cpu --no-default-groups
+
+      - name: Run ${{ matrix.lane }}
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.IRIS_CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.IRIS_CF_ACCESS_CLIENT_SECRET }}
+          CW_KEY_ID: ${{ secrets.CW_ACCESS_KEY_ID }}
+          CW_KEY_SECRET: ${{ secrets.CW_SECRET_ACCESS_KEY }}
+        run: |
+          set -o pipefail
+          : "${CF_ACCESS_CLIENT_ID:?Missing Iris client ID}" "${CF_ACCESS_CLIENT_SECRET:?Missing Iris client secret}"
+          : "${CW_KEY_ID:?Missing CoreWeave access key}" "${CW_KEY_SECRET:?Missing CoreWeave secret key}"
+          if [[ "${{ matrix.submit }}" == "runner" ]]; then
+            bash "${{ matrix.task_script }}" 2>&1 | tee "${{ matrix.log }}"
+            exit
+          fi
+          iris_args=()
+          if [[ "${{ matrix.lane }}" == "grug-megatron-h100" ]]; then
+            # Iris excludes tests from workspace bundles unless requested.
+            iris_args+=(--include 'vendor/skyrl/skyrl-train/tests/**/*')
+          fi
+          uv run --frozen --package marin-core --extra cpu --no-default-groups iris --cluster marin job run \
+            --priority interactive --tracking-category ci-testing \
+            --target-cluster "$TARGET_CLUSTER" \
+            --job-name "$JOB_NAME" \
+            --gpu "${{ matrix.gpu }}" --enable-extra-resources \
+            --cpu "${{ matrix.cpu }}" --memory "${{ matrix.memory }}" --disk 200GB \
+            --no-sync \
+            --timeout "${{ matrix.iris_timeout }}" \
+            -e GRUG_CUTLASS_WEEKLY "$GRUG_CUTLASS_WEEKLY" \
+            -e GRUG_MEGATRON_TESTS "$GRUG_MEGATRON_TESTS" \
+            "${iris_args[@]}" \
+            -- env -u PYTHONPATH -u UV_PROJECT_ENVIRONMENT -u UV_WORKING_DIRECTORY -u VIRTUAL_ENV \
+            bash "${{ matrix.task_script }}" 2>&1 | tee "${{ matrix.log }}"
+
+      - name: Cancel any Iris job the run left behind
+        if: always()
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.IRIS_CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.IRIS_CF_ACCESS_CLIENT_SECRET }}
+          CW_KEY_ID: ${{ secrets.CW_ACCESS_KEY_ID }}
+          CW_KEY_SECRET: ${{ secrets.CW_SECRET_ACCESS_KEY }}
+        run: |
+          if [[ -z "$CF_ACCESS_CLIENT_ID" || -z "$CF_ACCESS_CLIENT_SECRET" ]]; then exit 0; fi
+          uv run --frozen --package marin-core --extra cpu --no-default-groups iris --cluster marin job cancel --prefix "/$IRIS_USER/$JOB_NAME" || true
+
+      # The report reaches the runner only through the streamed log, so a missing report means the
+      # lane never got that far.
+      - name: Summarize the run's dashboard
+        if: always() && matrix.lane == 'cat-count-h100'
+        env:
+          SMOKE_LOG: ${{ matrix.log }}
+        run: python3 scripts/ci/skyrl_nightly_summary.py "$SMOKE_LOG" "$TARGET_CLUSTER"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.lane }}-run-log
+          path: ${{ matrix.log }}
+          if-no-files-found: ignore
+
+  rl-controls:
+    if: >-
+      github.repository == 'marin-community/marin' && github.ref == 'refs/heads/main' &&
+      inputs.controls
+    environment: ci-main
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      CONTROL_BATCH: ${{ github.run_id }}-${{ github.run_attempt }}
+      CONTROL_PRESETS: ${{ inputs.presets }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - name: Validate control selectors
+        if: inputs.presets != ''
+        run: |
+          uv run --frozen --all-packages --extra cpu --no-default-groups \
+            python -m experiments.post_training.rl_nightly_controls --check-presets="$CONTROL_PRESETS"
+      - name: Install the CPU launcher
+        run: uv sync --frozen --all-packages --extra cpu --no-default-groups
+      - name: Submit and publish RL controls
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.IRIS_CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.IRIS_CF_ACCESS_CLIENT_SECRET }}
+          CW_KEY_ID: ${{ secrets.CW_ACCESS_KEY_ID }}
+          CW_KEY_SECRET: ${{ secrets.CW_SECRET_ACCESS_KEY }}
+          WANDB_API_KEY: ${{ secrets.WANDB_API_KEY }}
+          MARINA_IAP_TOKEN: ${{ secrets.MARINA_IAP_TOKEN }}
+        run: |
+          set -eo pipefail
+          : "${CF_ACCESS_CLIENT_ID:?Missing Iris client ID}" "${CF_ACCESS_CLIENT_SECRET:?Missing Iris client secret}"
+          : "${CW_KEY_ID:?Missing CoreWeave access key}" "${CW_KEY_SECRET:?Missing CoreWeave secret key}"
+          : "${MARINA_IAP_TOKEN:?Missing Marina IAP token}"
+          uv run --frozen --all-packages --extra cpu --no-default-groups \
+            python -m experiments.post_training.rl_nightly_controls --batch "$CONTROL_BATCH" \
+            --presets="$CONTROL_PRESETS" \
+            2>&1 | tee rl-controls.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rl-control-runs
+          path: rl-controls.log
+          if-no-files-found: ignore

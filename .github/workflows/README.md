@@ -213,6 +213,17 @@ tests run separately; see `docs/dev-guide/skyrl.md`.
 `Marin - SkyRL CPU Nightly` runs CatCount learning and checkpoint/resume gates
 at 06:00 UTC using the checked-out nested runtime and its independent lock.
 
+
+### CoreWeave SkyRL workflows
+
+The GPU smoke, control refresh and Marina release use manual dispatch from
+main. Every job uses the main-only `ci-main` environment. Before enabling
+these workflows, declare a CI identity in `infra/pulumi/github` with
+permission to submit to CoreWeave Iris and access its S3 inputs and handoff
+records. Publication and release need a Marina credential for unattended
+jobs. A stored IAP ID token expires. Qualify dispatch before adding a
+schedule.
+
 ## External dependency updates
 
 Harbor is maintained under `vendor/harbor`. The `harbor-unit` lane and local

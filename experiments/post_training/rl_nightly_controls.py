@@ -219,6 +219,7 @@ def main() -> int:
     source.add_argument(
         "--comment-event", nargs=2, metavar=("EVENT", "WORKFLOW_ID"), help="GitHub comment event path and workflow ID."
     )
+    source.add_argument("--check-presets", help="Validate a selector list before launch setup.")
     parser.add_argument("--presets", default="", help="Space-separated models or model/preset selectors.")
     parser.add_argument("--nightly", action="store_true", help="Launch one Mochi control for the current UTC date.")
     parser.add_argument(
@@ -231,6 +232,9 @@ def main() -> int:
         if args.comment_event is not None:
             event, workflow_id = args.comment_event
             dispatch_comment(Path(event), int(workflow_id))
+            return 0
+        if args.check_presets is not None:
+            select_presets(args.check_presets)
             return 0
         selected = select_presets(args.presets)
     except ValueError as error:
