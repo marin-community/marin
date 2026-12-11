@@ -259,6 +259,8 @@ def store_chunks(name: str, cache_path: str) -> list[Chunk]:
     ledger = CacheLedger.load(train)
     chunks = []
     for shard, rows in sorted(ledger.shard_rows.items()):
+        if rows == 0:
+            continue
         tokens = ledger.field_counts_by_shard[shard][TOKEN_FIELD]
         step = math.ceil(rows / max(1, math.ceil(tokens / CHUNK_TOKENS)))
         chunks += [
@@ -436,7 +438,7 @@ def is_verified_copy(share: float, shared: SharedText) -> bool:
     return long_run or whole_record
 
 
-def verified_pairs(pairs: pa.Table, reference: dict[str, str]) -> pa.Table:
+def verified_pairs(pairs: pa.Table, reference: dict[tuple[str, str], str]) -> pa.Table:
     """The strong pairs of a scan that are copies, with the shared-text measures of each."""
     rows = pairs.to_pylist()
     snippets = {(row["store"], row["shard"], row["row"]): row["snippet"] for row in rows if row["snippet"]}
@@ -447,7 +449,7 @@ def verified_pairs(pairs: pa.Table, reference: dict[str, str]) -> pa.Table:
         position = (row["store"], row["shard"], row["row"])
         if position not in snippets:
             raise ValueError(f"The scan kept no snippet of strong row {position}; scan it in smaller chunks")
-        shared = shared_text(snippets[position], reference[row["record"]])
+        shared = shared_text(snippets[position], reference[row["eval"], row["record"]])
         if is_verified_copy(row["share"], shared):
             verified.append(
                 {
@@ -483,10 +485,14 @@ def write_drop_list(
     with StoragePath(prefix_join(scan_dir, PAIRS_FILE)).open("rb") as stream:
         pairs = pq.read_table(stream)
     with StoragePath(reference_path).open("rb") as stream:
-        records = pq.read_table(stream, columns=["id", "text"])
-    reference = dict(zip(records["id"].to_pylist(), records["text"].to_pylist(), strict=True))
-    tables = [verified_pairs(pairs, reference)]
-    logger.info("%d verified pairs in %d scanned stores", len(tables[0]), len(counters["stores"]))
+        records = pq.read_table(stream, columns=["id", "eval", "text"]).to_pylist()
+    reference = {(record["eval"], record["id"]): record["text"] for record in records}
+    if len(reference) != len(records):
+        raise ValueError(f"{reference_path} repeats an (eval, id) pair")
+    # Pairs of scanned stores that the drop list does not take from this scan would duplicate earlier rows.
+    scanned = pairs.filter(pc.is_in(pairs["store"], value_set=pa.array(sorted(required), type=pa.string())))
+    tables = [verified_pairs(scanned, reference)]
+    logger.info("%d verified pairs in %d scanned stores", len(tables[0]), len(required))
     if earlier is not None:
         with StoragePath(earlier.drop_list).open("rb") as stream:
             earlier_pairs = pq.read_table(stream, columns=DROP_SCHEMA.names).cast(DROP_SCHEMA)

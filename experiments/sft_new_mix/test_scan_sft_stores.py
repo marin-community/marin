@@ -83,7 +83,7 @@ def test_drop_list_names_rows_that_copy_an_eval_item_and_not_rows_that_share_a_t
 
 
 def test_drop_list_keeps_earlier_rows_of_unchanged_stores_only(tmp_path):
-    kept = SftStore("kept-store", "tokenizer", max_length=8, packed_sequences=1)
+    kept = _write_store(tmp_path / "kept-build", [EVAL_ITEM])
     earlier_manifest = tmp_path / "earlier.json"
     old_build = replace(kept, cache_path="old-build")
     earlier_manifest.write_text(json.dumps({"stores": {"kept": asdict(kept), "rebuilt": asdict(old_build)}}))
@@ -92,13 +92,14 @@ def test_drop_list_keeps_earlier_rows_of_unchanged_stores_only(tmp_path):
     pq.write_table(pa.Table.from_pylist(earlier_pairs, schema=DROP_SCHEMA), tmp_path / "earlier.parquet")
     earlier = EarlierScan(str(earlier_manifest), str(tmp_path / "earlier.parquet"))
     rebuilt = _write_store(tmp_path / "new-build", [EVAL_ITEM])
-    scan = _scan(tmp_path, {"rebuilt": rebuilt})
+    # The scan also reads the unchanged store; its rows still come only from the earlier drop list.
+    scan = _scan(tmp_path, {"rebuilt": rebuilt, "kept": kept})
     reference = str(tmp_path / "reference.parquet")
 
     write_drop_list(scan, reference, {"kept": kept, "rebuilt": rebuilt}, earlier, str(tmp_path / "drop"))
 
     assert _drop_positions(tmp_path / "drop") == [("kept", 7), ("rebuilt", 0)]
 
-    also_rebuilt = {"kept": replace(kept, cache_path="another-build"), "rebuilt": rebuilt}
+    added = {"kept": kept, "rebuilt": rebuilt, "added": replace(kept, cache_path="added-build")}
     with pytest.raises(ValueError, match="not finished"):
-        write_drop_list(scan, reference, also_rebuilt, earlier, str(tmp_path / "drop"))
+        write_drop_list(scan, reference, added, earlier, str(tmp_path / "drop"))
