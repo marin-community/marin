@@ -187,6 +187,37 @@ def test_training_channels_require_compatible_weight_transport() -> None:
     validate_expert_block_transport(config)
 
 
+@pytest.mark.parametrize(
+    ("backend", "transport", "supported"),
+    [
+        ("triton", "expert_block", True),
+        ("flashinfer_cutlass", "expert_block", False),
+        ("flashinfer_cutlass", "broadcast", True),
+    ],
+)
+def test_disaggregated_launch_checks_expert_weight_layout_before_submission(
+    tmp_path: Path, backend: str, transport: str, supported: bool
+) -> None:
+    raw = raw_launch_config()
+    raw["iris"]["allocation"]["num_nodes"] = 2
+    raw["skyrl"]["trainer"]["placement"]["colocate_all"] = False
+    raw["skyrl"]["generator"].update(
+        num_inference_engines=1,
+        inference_engine_data_parallel_size=8,
+        inference_engine_expert_parallel_size=8,
+        weight_sync_transport=transport,
+        engine_init_kwargs={"kernel_config": {"moe_backend": backend}},
+    )
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    if supported:
+        load_launch_config(path)
+    else:
+        with pytest.raises(ValueError, match="TRITON MoE backend.*gate;up"):
+            load_launch_config(path)
+
+
 def test_colocated_expert_block_accepts_only_the_four_gpu_verified_layout() -> None:
     config = get_default_config()
     config.trainer.strategy = "megatron"

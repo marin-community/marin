@@ -301,6 +301,10 @@ The default `nccl_max_channels=null` preserves existing behavior. Broadcast
 publication keeps vLLM's channel limit on both ends; `expert_block` requires
 `null` or `1`. Leave `NCCL_MAX_CTAS` unset when using this option.
 
+Expert-block publication writes Grug expert matrices directly in `[gate;up]`
+order and requires the TRITON MoE backend. Launch validation rejects an explicit
+incompatible backend; receiver inventory also checks the resolved backend.
+
 Eight channels is a tested starting point for Hero on 192 H100s at 65K, not a
 universal setting. More channels consume GPU memory: automatic selection ran
 out on its second update, while eight completed eight updates. See the

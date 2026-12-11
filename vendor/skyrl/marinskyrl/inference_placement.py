@@ -48,6 +48,13 @@ def validate_expert_block_transport(config: Mapping[str, Any]) -> None:
             problems.append("expert-parallel sizes must be positive")
     if generator["weight_sync_backend"] != "nccl":
         problems.append("generator.weight_sync_backend must be nccl")
+    kernel_config = generator.get("engine_init_kwargs", {}).get("kernel_config") or {}
+    moe_backend = kernel_config.get("moe_backend")
+    if moe_backend not in (None, "triton"):
+        problems.append(
+            "expert_block requires the TRITON MoE backend with [gate;up] expert weights; "
+            f"got {moe_backend!r}"
+        )
     if generator["backend"] != "vllm" or not generator["run_engines_locally"]:
         problems.append("the engines must be local vLLM engines")
     if trainer["placement"]["colocate_all"]:
@@ -69,7 +76,6 @@ def validate_expert_block_transport(config: Mapping[str, Any]) -> None:
             problems.append("colocated expert_block does not support LoRA")
         if generator["enforce_eager"]:
             problems.append("colocated expert_block requires CUDA graphs")
-        kernel_config = generator.get("engine_init_kwargs", {}).get("kernel_config") or {}
         if kernel_config.get("moe_backend") != "triton":
             problems.append("colocated expert_block requires the TRITON MoE backend")
         if not generator["expert_block_sync"]["verify"]:

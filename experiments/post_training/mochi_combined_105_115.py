@@ -94,8 +94,8 @@ _COMBINED_SERVING = RecipePatch(
         max_num_batched_tokens=2048,
         gpu_memory_utilization=0.94,
         engine_init_kwargs={
-            "moe_backend": "flashinfer_cutlass",
-            "all2all_backend": "flashinfer_nvlink_one_sided",
+            "moe_backend": "triton",
+            "all2all_backend": "allgather_reducescatter",
         },
         speculative_decoding=sections.SpeculativeDecoding(method="dspark", model=_DRAFT, num_speculative_tokens=2),
     ),
