@@ -1382,12 +1382,11 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
             model.with_paged_attention("reference"), tokenizer=None, config=config
         ).generate(requests)
         actual = InferenceEngine.from_model_with_config(model, tokenizer=None, config=config).generate(requests)
-        if prefill_width == 64:
-            explicit = InferenceEngine.from_model_with_config(
-                model.with_paged_attention("tpu_rpa_v3"), tokenizer=None, config=config
-            ).generate(requests)
-            assert explicit.tokens == actual.tokens
-            np.testing.assert_array_equal(explicit.logprobs, actual.logprobs)
+        explicit = InferenceEngine.from_model_with_config(
+            model.with_paged_attention("tpu_rpa_v3"), tokenizer=None, config=config
+        ).generate(requests)
+        assert explicit.tokens == actual.tokens
+        np.testing.assert_array_equal(explicit.logprobs, actual.logprobs)
     assert actual.tokens == expected.tokens
     assert actual.total_generated == 8 * n_generations
     np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=2e-2, rtol=0)
