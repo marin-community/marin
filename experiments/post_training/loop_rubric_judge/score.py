@@ -30,6 +30,8 @@ from experiments.post_training.loop_rubric_judge.archive_signals import (
 )
 from experiments.post_training.loop_rubric_judge.judge import (
     BASE_RUBRIC_SHA256,
+    MODEL,
+    MODEL_REVISION,
     Scope,
     judge_spec,
     judge_trace,
@@ -107,6 +109,8 @@ def score_input(item: ScoringInput, connection: JudgeConnection, tokenizer: PreT
     }
     return {
         "schema_version": 1,
+        "judge_model": MODEL,
+        "judge_model_revision": MODEL_REVISION,
         "series_memberships": (
             ["105", "115"] if item.identity.run.startswith(SHARED_SERIES_RUN_PREFIXES) else [item.identity.series]
         ),
@@ -233,9 +237,7 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     decoder = AutoTokenizer.from_pretrained(MOCHI_TOKENIZER_URI, revision=MOCHI_TOKENIZER_REVISION)
-    tokenizer = AutoTokenizer.from_pretrained(
-        "zai-org/GLM-5.3-Flash", revision="46a050bec13002ad29ee795c16e61cf4fa3c4a9c"
-    )
+    tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=MODEL_REVISION)
     connection = endpoint_connection(args.endpoint)
     if args.source == "native":
         values = dotenv_values(secret_path("SOURCE_ENV"), interpolate=False)

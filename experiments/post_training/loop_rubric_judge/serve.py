@@ -23,9 +23,8 @@ from marin.inference.config import (
 from marin.inference.iris import IrisServiceConfig, run_iris_service
 from rigging.filesystem.buckets import filesystem_for
 
-from experiments.post_training.loop_rubric_judge.judge import MODEL
+from experiments.post_training.loop_rubric_judge.judge import MODEL, MODEL_REVISION
 
-MODEL_REVISION = "46a050bec13002ad29ee795c16e61cf4fa3c4a9c"
 MODEL_ROOT = "s3://marin-rno2a/marin/users/benfeuer/loop-rubric-judge/models/GLM-5.3-Flash/" + MODEL_REVISION
 ENDPOINT = "/serve/loop-rubric-judge-glm"
 

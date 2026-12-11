@@ -18,6 +18,7 @@ from verifyit.modes.grade_judge import JudgeConnection, judge_reply
 from verifyit.spec import EmptyOutputPolicy, JudgeSamplingParams, JudgeSpec
 
 MODEL = "zai-org/GLM-5.3-Flash"
+MODEL_REVISION = "46a050bec13002ad29ee795c16e61cf4fa3c4a9c"
 BASE_RUBRIC = Path(__file__).resolve().parents[3] / "vendor/skyrl/skyrl-train/skyrl_train/rollouts/loop_judge_rubric.md"
 BASE_RUBRIC_SHA256 = "23bdcf6ee4f715b9063bbfdcef1a9398147f79e68d8c0b3787be67100ceab59c"
 BASE_CATEGORIES = ("looping", "rambling", "off_policy")

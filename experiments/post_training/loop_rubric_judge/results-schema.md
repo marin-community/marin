@@ -7,6 +7,13 @@ distributions by series, run and arm, with length bins and coverage. Each run's
 #105/#115 controls are stored once and counted in both series through
 `series_memberships`; do not sum the series totals to count distinct records.
 
+The new judge is `zai-org/GLM-5.3-Flash` at revision
+`46a050bec13002ad29ee795c16e61cf4fa3c4a9c`, served by vLLM 0.34.0 with compilation
+and CUDA graphs enabled, FP8 weights/KV, tensor parallelism 8, and context 262144.
+The VerifyIt request uses low reasoning effort and an 8192-token completion
+budget. `judge_model` and `judge_model_revision` identify the new judgments;
+archived criteria retain their original per-row source provenance.
+
 ## Reward and missing scores
 
 The frozen #105 criteria are `looping`, `rambling` and `off_policy`. Added
