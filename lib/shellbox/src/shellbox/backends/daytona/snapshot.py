@@ -41,6 +41,11 @@ SNAPSHOT_PREFIX = "shellbox-"
 SNAPSHOT_STALE_AFTER = timedelta(hours=1)
 SNAPSHOT_PAGE_SIZE = 100
 FAILED_SNAPSHOT_STATES = frozenset({SnapshotState.ERROR, SnapshotState.BUILD_FAILED, SnapshotState.INACTIVE})
+# Terminal build failures that can never provision a sandbox, and so can never
+# earn last-use evidence. INACTIVE is deliberately excluded: Daytona deactivates
+# idle snapshots and reactivates them on demand, so an inactive snapshot is a
+# usable image, not a failed build.
+FAILED_BUILD_SNAPSHOT_STATES = frozenset({SnapshotState.ERROR, SnapshotState.BUILD_FAILED})
 
 
 @dataclass(frozen=True)
@@ -217,6 +222,7 @@ class SnapshotClassification(StrEnum):
     GENERAL = "general"
     STALE = "stale"
     FRESH = "fresh"
+    FAILED = "failed"
     UNCLASSIFIED = "unclassified"
 
 
@@ -230,10 +236,14 @@ def classify_snapshot(
 
     Provider-owned general snapshots are outside account cleanup scope, and a
     snapshot without usable last-use evidence stays unclassified rather than
-    being treated as fresh or stale.
+    being treated as fresh or stale. A snapshot whose build failed is deletable
+    regardless of last use: it can never provision a sandbox, so it can never
+    earn last-use evidence and would otherwise be kept forever.
     """
     if snapshot.general:
         return SnapshotClassification.GENERAL
+    if snapshot.state in FAILED_BUILD_SNAPSHOT_STATES:
+        return SnapshotClassification.FAILED
     used = snapshot_last_used(snapshot)
     if used is None:
         return SnapshotClassification.UNCLASSIFIED
@@ -270,11 +280,13 @@ async def purge_stale_snapshots(
     now: datetime | None = None,
     minimum_idle: timedelta = SNAPSHOT_STALE_AFTER,
 ) -> SnapshotPurgeReport:
-    """Delete every stale snapshot in the account after revalidating its last use.
+    """Delete every stale or failed-build snapshot in the account after revalidating it.
 
     Every non-general account snapshot is a candidate, including names Shellbox
     did not create; provider-owned general snapshots are outside cleanup scope.
-    Sandbox references are enumerated before any deletion, so reference evidence
+    Failed-build snapshots are deletable without last-use evidence, because a
+    build that failed can never provision a sandbox. Sandbox references are
+    enumerated before any deletion, so reference evidence
     that cannot be obtained aborts the purge entirely, and a stale snapshot that
     an existing sandbox still references is preserved and reported as
     ``referenced``. Revalidating each target preserves a snapshot that was used
@@ -287,8 +299,10 @@ async def purge_stale_snapshots(
     observed_at = now or datetime.now(UTC)
     referenced = await referenced_snapshots(client)
     inventory_classes = classify_inventory(await list_snapshots(client), now=observed_at, minimum_idle=minimum_idle)
-    stale = [
-        name for name, classification in inventory_classes.items() if classification is SnapshotClassification.STALE
+    deletable = [
+        name
+        for name, classification in inventory_classes.items()
+        if classification in (SnapshotClassification.STALE, SnapshotClassification.FAILED)
     ]
     unclassified = [
         name
@@ -298,7 +312,7 @@ async def purge_stale_snapshots(
     deleted: list[str] = []
     skipped: list[str] = []
     referenced_kept: list[str] = []
-    for name in stale:
+    for name in deletable:
         if name in referenced:
             referenced_kept.append(name)
             continue
@@ -307,7 +321,7 @@ async def purge_stale_snapshots(
         except DaytonaNotFoundError:
             continue
         current_class = classify_snapshot(current, now=observed_at, minimum_idle=minimum_idle)
-        if current_class is SnapshotClassification.STALE:
+        if current_class in (SnapshotClassification.STALE, SnapshotClassification.FAILED):
             await client.snapshot.delete(current)
             deleted.append(current.name)
         elif current_class is SnapshotClassification.UNCLASSIFIED:
