@@ -773,3 +773,41 @@ Submit it through the Marin Iris controller as with
 
 The experiment record is in [`.agents/logbooks/7279-moe-hero-ep.md`](../../../.agents/logbooks/7279-moe-hero-ep.md).
 Issue [#7279](https://github.com/marin-community/marin/issues/7279) is the coordination record.
+
+### SFT learning-rate sweep on the H100 ladder
+
+`sft_lr_sweep.py` chooses the hero's SFT learning rate for a data mix from small rungs. It SFTs each
+Mochiko rung from its 262K checkpoint at multiples of the Mochi rule (1% of the rung's peak Muon
+rate), one run per rung, multiplier and data seed. `--budget-fraction`, `--replay-fraction`,
+`--adam-muon-ratio` and `--stores-manifest` set the recipe and SFT stores shared by every run of an
+invocation. Print the plan for a tenth-budget sweep with 10% replay:
+
+```bash
+python -m experiments.grug.moe_hero_ep.sft_lr_sweep \
+  --size d512 --size d768 --size d1024 --size d1536 \
+  --lr-multiplier 1 --lr-multiplier 8 --lr-multiplier 16 --lr-multiplier 32 \
+  --data-seed 0 --data-seed 1 --data-seed 2 \
+  --budget-fraction 0.1 --replay-fraction 0.1 --version dev
+```
+
+A rung's Mochiko 262K stage trains first if it has not run; `--initialize-from d512=<run root>`
+starts a rung from a finished 262K run stored under another name.
+
+`score_held_out.py` scores one checkpoint on a JSONL of held-out documents with dropless experts
+and writes a per-document CSV. Score every SFT checkpoint and each rung's 262K checkpoint on the
+same documents, none of which any scored run trained on. List the CSVs in a table of `size`,
+`lr_multiplier` (0 for the 262K checkpoint), `data_seed` and `scores`, then forecast:
+
+```bash
+python -m experiments.grug.moe_hero_ep.sft_lr_forecast --scores sweep.csv \
+  --target-sft-loss 0.5951 --target-replay-loss 0.6199 --plot forecast.png
+```
+
+The forecast is of the ratio of loss after SFT to loss before it. The SFT-loss ratio follows a
+power law in width; the replay-loss ratio has no width trend and is averaged over rungs. Multiplying
+by the hero's measured loss before SFT, the two `--target-*-loss` values, gives a loss. A power law
+fitted to the rungs' losses directly was 27% low at the hero, because the ladder underestimates the
+hero's loss before SFT; the ratio forecast was 2% low for the tenth-budget recipe and 11% low for
+the full budget
+([marin-logbooks#119](https://github.com/marin-community/marin-logbooks/issues/119),
+[marin-logbooks#122](https://github.com/marin-community/marin-logbooks/issues/122)).
