@@ -54,13 +54,13 @@ Every finished evaluation attempt records a structured `Outcome` (`graded`, `sub
 | --- | --- | --- | --- | --- |
 | Normal completion (model stops or agent submits) | `GRADED` | Grader score (e.g., `0.0`–`1.0`) | No | Normal completed attempt evaluated by the task's verifier or judge. |
 | Single-turn reply hit `max_tokens` (`stop_reason="length"`) | `GRADED` | Grader score on truncated reply (`0.0` if `final_only` with unclosed reasoning) | No | Exhausting the reply cap is model behavior, not an infrastructure fault; excessive length stops trigger a compliance warning. |
-| Agent hit `total_turn_timeout`, `max_turns`, `max_total_tokens`, or ran out of context | `GRADED` | Grader score on work left in the workspace | No | Stops the agent and preserves completed edits so the verifier scores whatever the agent achieved; mirrors Harbor. |
-| Provider rejected a *later* agent turn's content (HTTP `400`, `413`, `422` after ≥1 completed turn) | `GRADED` | Grader score on completed turns / workspace so far | No | Avoids discarding partial work or retrying an overgrown/invalid conversation; mirrors Harbor. |
+| Agent hit `total_turn_timeout`, `max_turns`, `max_total_tokens`, or ran out of context | `GRADED` | Grader score on work left in the workspace | No | Stops the agent and preserves completed edits so the verifier scores whatever the agent achieved. |
+| Provider rejected a *later* agent turn's content (HTTP `400`, `413`, `422` after ≥1 completed turn) | `GRADED` | Grader score on completed turns / workspace so far | No | Avoids discarding partial work or retrying an overgrown/invalid conversation. |
 | Model killed its own Terminus tmux session (`ModelInitiatedTmuxFailure`) or sent unencodable keystrokes (`MalformedModelResponseError`) | `GRADED` | Grader score on work left in the workspace | No | Model-caused termination; the engine grades whatever state remains rather than retrying. |
-| Agent filled task machine disk (`MachineDiskFull`) or broke command capture (`CommandOutputLost`) after startup | `SUBMISSION_FAILURE` | `0.0` | No | The agent corrupted its own sandbox environment; scored as a failed submission (matches Harbor). |
+| Agent filled task machine disk (`MachineDiskFull`) or broke command capture (`CommandOutputLost`) after startup | `SUBMISSION_FAILURE` | `0.0` | No | The agent corrupted its own sandbox environment; scored as a failed submission. |
 | Output file rejected during capture (`DownloadRejected`, e.g., oversized output) | `SUBMISSION_FAILURE` | `0.0` | No | The model produced an invalid or oversized submission artifact. |
 | Malformed assistant message or duplicate tool-call ID in transcript | `SUBMISSION_FAILURE` | `0.0` | No | Invalid model output fails submission validation cleanly as a failed attempt. |
-| Agent verifier timed out (`GRADER_TIMEOUT` or `VERIFIER_DEADLINE`) | `SUBMISSION_FAILURE` | `0.0` | No | The verifier runs code or services the agent left behind (such as an infinite loop or hung server); scored `0.0` (matches Harbor). A grading-*step* timeout (e.g., unpacking the archive) stays `INFRA_ERROR`. |
+| Agent verifier timed out (`GRADER_TIMEOUT` or `VERIFIER_DEADLINE`) | `SUBMISSION_FAILURE` | `0.0` | No | The verifier runs code or services the agent left behind (such as an infinite loop or hung server), so a timeout is attributed to the agent. A grading-*step* timeout (e.g., unpacking the archive) stays `INFRA_ERROR`. |
 | Sandbox creation, image setup, or backend failure before harness starts (`RolloutOperation.START`) | `INFRA_ERROR` | `None` | Yes | Infrastructure failed before the model ran; never penalizes the model. |
 | Known post-start infra error (`RETRYABLE_ERRORS`: transient `APIError` `408`/`409`/`429`/`5xx`, `ModelResponseError`, `ConnectionError`, `TimeoutError` incl. `model_turn_timeout`/`tool_turn_timeout`, `MachineTerminated`, `AgentKilledBySignalError`, Tmux protocol/command/session errors, `ModelAuthenticationError`, or transient `MachineOperationFailed`) | `INFRA_ERROR` | `None` | Yes | Serving, transport, sandbox, or host failure outside the model's control. |
 | Outer `attempt_timeout` backstop expired | `INFRA_ERROR` | `None` | Yes | Validated to exceed `agent_timeout + verifier_timeout`, so hitting it indicates hung infrastructure rather than normal agent or verifier time. |
@@ -82,9 +82,9 @@ Every finished evaluation attempt records a structured `Outcome` (`graded`, `sub
 | Known retryable infrastructure errors | `APIError`, `ModelResponseError`, `ConnectionError`, `TimeoutError`, `MachineTerminated`, `AgentKilledBySignalError`, `TmuxBatchProtocolError`, `TmuxCommandError`, `TmuxSessionEndedError`, `ModelAuthenticationError` | [`evaluation.py#L157-L168`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L157-L168) |
 | Repeated unexpected-error stop threshold | `8` | [`evaluation.py#L173`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L173) |
 | Judge grading timeout margin | 30 s | [`evaluation.py#L126`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L126) |
-| Harbor default model-turn timeout | 600 s (10 min) | [`harbor.py#L73`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L73) |
-| Harbor default attempt backstop | 14,400 s (4 h) | [`harbor.py#L74`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L74) |
-| Harbor default reply cap (non-Pi / Pi) | 8,192 / 16,384 tokens | [`harbor.py#L76`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L76), [`harbor.py#L78`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L78) |
+| Agent episode default model-turn timeout | 600 s (10 min) | [`harbor.py#L73`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L73) |
+| Agent episode default attempt backstop | 14,400 s (4 h) | [`harbor.py#L74`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L74) |
+| Agent episode default reply cap (non-Pi / Pi) | 8,192 / 16,384 tokens | [`harbor.py#L76`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L76), [`harbor.py#L78`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L78) |
 <!-- END GENERATED: runtime:retries-and-errors -->
 
 - **Two-layer retries:** Individual model requests retry transient HTTP `429`, `5xx`, and connection errors inside the OpenAI client up to `MODEL_REQUEST_RETRIES` (`8`) times (bounded by `model_turn_timeout`). Any trial that still ends in `INFRA_ERROR` is resumed on a later worker pass against the same FineStore archive, up to `DEFAULT_MAX_ATTEMPTS` (`5`) passes. Between passes, the worker waits `RETRY_WAIT` (`60 s`) normally, or `OUTAGE_WAIT` (`15 min`) when more than half of the pass's attempts failed transiently (provider outage).
@@ -93,31 +93,33 @@ Every finished evaluation attempt records a structured `Outcome` (`graded`, `sub
 
 ## Judge Deadlines
 
-LLM-judged benchmarks send grading requests to an external judge endpoint and retry transient provider errors (HTTP `408`, `429`, `5xx`, or dropped connections). By default (`verifyit.spec.JudgeSpec`), a judge allows up to `3` transport attempts with capped exponential jitter and `Retry-After` delays, bounded by a `120 s` per-request timeout (`request_timeout`) and a `180 s` total transport budget (`transport_budget`).
+An LLM-judged evaluation runs under three nested timeouts: each individual call to the judge API, the judge's retry loop across transient network or rate-limit errors, and the evaluation runner's outer grading and attempt deadlines. If the outer grading deadline were shorter than the judge's retry loop, the runner would kill the grader mid-retry and drop the verdict.
 
-If the evaluation engine's outer `verifier_timeout` were shorter than that retry budget, the engine would kill the grader mid-retry and lose the verdict. Before running any judged task that has a `verifier_timeout`, `grading_limits` computes:
+| Clock | Default | What it covers |
+| --- | --- | --- |
+| **Single judge request** | `120 s` | One HTTP call to the external judge endpoint. |
+| **Judge retry budget** | `180 s` (up to 3 attempts) | All retries for transient provider errors (HTTP `408`, `429`, `5xx`, or dropped connections), including backoff and `Retry-After` waits. |
+| **Grading buffer** | `+30 s` | Overhead for local setup and parsing the judge's verdict. |
 
-> **Minimum verifier timeout** = `max(judge.transport_budget, judge.request_timeout) + JUDGE_GRADING_MARGIN` (30 s)
-
-Under default settings, this guarantees at least `max(180 s, 120 s) + 30 s = 210 s` for grading (the 30-second margin covers local setup and verdict parsing). Whenever `grading_limits` raises `verifier_timeout` by an extension `Δ`, it extends the outer `attempt_timeout` by the exact same `Δ` so judge retries never eat into the model's generation time or trip the attempt backstop.
+Before running any judged task, Marin checks that its grading timeout is at least the judge's full retry budget plus the 30-second buffer—**210 seconds** under defaults (`max(180 s, 120 s) + 30 s`). If the task's configured grading timeout is shorter, Marin raises it to that minimum and adds the exact same extra time to the overall attempt timeout. That way, judge retries get their full window without cutting into the model's generation time or triggering a spurious attempt timeout.
 
 ## Agent Harnesses
 
 <!-- BEGIN GENERATED: runtime:harnesses -->
-| Harness | Pinned revision | Implementation |
+| Harness | Marin harness revision | Implementation |
 | --- | --- | --- |
 | `shell` | `2026.12.04.4` | [`shell.py#L181-L241`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/harness/shell.py#L181-L241) |
 | `terminus-2` | `2026.12.04.2` | [`agent.py#L126-L135`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/terminus/agent.py#L126-L135) |
 | `pi` | `2026.12.04.2` | [`agent.py#L417-L427`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/pi/agent.py#L417-L427) |
 | `mini-swe-agent` | `2026.12.04.2` | [`agent.py#L121-L131`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/mini_swe/agent.py#L121-L131) |
 
-Harness revisions are declared in [`task_worker.py#L63-L65`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L63-L65). Pi episodes install `@earendil-works/pi-coding-agent` ([`harbor.py#L80`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L80)) on Node.js `22.23.5` ([`harbor.py#L81`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L81)).
+These are Marin's internal harness revision pins (declared in [`task_worker.py#L63-L65`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L63-L65), bumped when Marin's harness prompts, parsing, or options change to isolate run identities)—not upstream agent package versions. Pi episodes install `@earendil-works/pi-coding-agent` ([`harbor.py#L80`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L80)) on Node.js `22.23.5` ([`harbor.py#L81`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L81)), with the package version pinned per benchmark protocol.
 <!-- END GENERATED: runtime:harnesses -->
 
 | Methodological decision | `shell` | `terminus-2` | `pi` | `mini-swe-agent` |
 | --- | --- | --- | --- | --- |
 | **Execution interface** | Native function-calling shell tool on task machine plus registered host tools | Persistent tmux terminal; model emits JSON/XML keystroke batches | Installed `@earendil-works/pi-coding-agent` inside container via loopback model relay (`:8788`) + MCP extension | Single `bash` function tool; each command runs in a fresh `/bin/sh` subshell (30 s command timeout) |
-| **Sampling & extra request body** | Applies protocol sampling merged with model `agent_extra_body` (`episode_turn`) | Applies protocol sampling merged with model `agent_extra_body` (`episode_turn`) | Sends its own model requests and sampling parameters (matches Harbor) | Sends its own model requests and sampling parameters (matches Harbor) |
+| **Sampling & extra request body** | Applies protocol sampling merged with model `agent_extra_body` (`episode_turn`) | Applies protocol sampling merged with model `agent_extra_body` (`episode_turn`) | Sends its own model requests and sampling parameters | Sends its own model requests and sampling parameters |
 | **Per-reply token cap (`max_tokens`)** | Clamped to `min(harness_request, run_cap)` in `episode_turn` | Clamped to `min(harness_request, run_cap)` in `episode_turn` | Receives effective cap as `max_output_tokens`; context-budget extension shrinks it per turn to fit remaining context | Receives effective cap as `max_output_tokens`; shrinks per turn to `min(max_output_tokens, remaining_context)` |
 | **Prompt token counting** | None (relies on served model window) | Tracks server-reported token usage against `min(max_input_tokens, served_max_model_len - 8)` | Counts every prompt before sending via `/tokenize` through the model relay | Counts every prompt before sending via the served model's `/tokenize` endpoint |
 | **Context overflow & compaction** | No compaction (`ContextRecovery.NEVER`) | Proactively summarizes history via subagents when `< 8,000` tokens remain and reactively on overflow; grades work if recovery fails | Context-budget extension truncates largest tool outputs to fit; Pi auto-compacts when free room drops below `compaction_reserve_tokens` | Ends episode cleanly when `< 1` output token fits or server returns `ContextWindowExceeded`, then grades workspace |

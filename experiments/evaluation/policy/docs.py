@@ -284,17 +284,17 @@ def render_runtime_retries(root: Path, ref: str) -> str:
             symbol_link("marin.rollouts.evaluation:JUDGE_GRADING_MARGIN", root, ref),
         ),
         (
-            "Harbor default model-turn timeout",
+            "Agent episode default model-turn timeout",
             _fmt_seconds(MODEL_TURN_TIMEOUT),
             symbol_link("experiments.evaluation.benchmarks.harbor:MODEL_TURN_TIMEOUT", root, ref),
         ),
         (
-            "Harbor default attempt backstop",
+            "Agent episode default attempt backstop",
             _fmt_seconds(ATTEMPT_TIMEOUT),
             symbol_link("experiments.evaluation.benchmarks.harbor:ATTEMPT_TIMEOUT", root, ref),
         ),
         (
-            "Harbor default reply cap (non-Pi / Pi)",
+            "Agent episode default reply cap (non-Pi / Pi)",
             f"{_fmt_int(MAX_OUTPUT_TOKENS)} / {_fmt_int(PI_MAX_OUTPUT_TOKENS)} tokens",
             symbol_link("experiments.evaluation.benchmarks.harbor:MAX_OUTPUT_TOKENS", root, ref)
             + ", "
@@ -312,13 +312,15 @@ def render_runtime_harnesses(root: Path, ref: str) -> str:
         (f"`{kind}`", f"`{revision}`", symbol_link(_HARNESS_TARGETS[kind], root, ref))
         for kind, revision in EPISODE_HARNESS_REVISIONS.items()
     ]
-    table = _md_table(("Harness", "Pinned revision", "Implementation"), rows)
+    table = _md_table(("Harness", "Marin harness revision", "Implementation"), rows)
     pi_link = symbol_link("experiments.evaluation.benchmarks.harbor:PI_PACKAGE", root, ref)
     node_link = symbol_link("experiments.evaluation.benchmarks.harbor:NODE_VERSION", root, ref)
     rev_link = symbol_link("marin.evaluation.task_worker:EPISODE_HARNESS_REVISIONS", root, ref)
     footer = (
-        f"\n\nHarness revisions are declared in {rev_link}. "
-        f"Pi episodes install `{PI_PACKAGE}` ({pi_link}) on Node.js `{NODE_VERSION}` ({node_link})."
+        f"\n\nThese are Marin's internal harness revision pins (declared in {rev_link}, bumped when Marin's harness "
+        "prompts, parsing, or options change to isolate run identities)—not upstream agent package versions. "
+        f"Pi episodes install `{PI_PACKAGE}` ({pi_link}) on Node.js `{NODE_VERSION}` ({node_link}), with the package "
+        "version pinned per benchmark protocol."
     )
     return table + footer
 
