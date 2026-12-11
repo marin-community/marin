@@ -1,6 +1,7 @@
 # Understanding `MARIN_PREFIX`
 
-Marin uses a designated storage location, referred to as a "prefix," to save all outputs from experiments. This includes tokenized data, model checkpoints, experiment logs, and other artifacts. You specify this location with the `MARIN_PREFIX` environment variable.
+Marin uses a storage prefix as the default root for experiment artifacts. Set the
+`MARIN_PREFIX` variable in the experiment's environment to choose the root for a run.
 
 ## What is the Prefix Used For?
 
@@ -10,27 +11,30 @@ The prefix defines the root directory where Marin will store:
 -   **Experiment Configurations and Logs:** JSON files detailing experiment setups, along with other logs.
 -   **Evaluation Results:** Outputs from evaluation harnesses.
 
-Every artifact lands at `{prefix}/{name}/{version}`, so the prefix is the only part of an
-artifact's address that depends on where you are running.
+Produced lazy artifacts default to `{prefix}/{name}/{version}`. A step can specify
+an `output_path_prefix` for its own outputs. Adopted or pinned artifacts resolve to
+their existing locations. See [Lazy artifacts](lazy-artifacts.md).
 
 ## Specifying the Prefix
 
-Set `MARIN_PREFIX` in the environment the experiment runs in. There is no command-line
-override; scripts read the variable at run time.
+From the repository root, run the
+[two-step example](https://github.com/marin-community/marin/blob/main/experiments/tutorials/hello_world.py)
+to write artifacts under a local directory.
 
 ```bash
-export MARIN_PREFIX="/path/to/your/output_directory"
-python experiments/your_experiment.py --version dev --run
+export MARIN_PREFIX=./local_store
+uv run python -m experiments.tutorials.hello_world
 ```
 
 For a one-off run, set it inline:
 
 ```bash
-MARIN_PREFIX=local_store python experiments/your_experiment.py --version dev --run
+MARIN_PREFIX=./local_store uv run python -m experiments.tutorials.hello_world
 ```
 
-On a cluster, the task environment supplies `MARIN_PREFIX` — Iris sets it for GCP and
-CoreWeave tasks — so a job inherits the prefix for the region it lands in.
+CoreWeave Iris configurations supply `MARIN_PREFIX` in the task environment.
+With the variable unset, Marin uses the configured storage root, then the GCS
+root derived from VM region metadata, then `/tmp/marin` for a local run.
 
 ## Acceptable Storage Backends and Paths
 
@@ -42,11 +46,11 @@ Marin leverages the `fsspec` library, allowing you to use various storage backen
 
 *   **Amazon S3 / CoreWeave AI Object Storage:**
     *   `export MARIN_PREFIX=s3://your-s3-bucket/path/to/output`
-    (Requires appropriate credentials and the `s3fs` library installed: `uv pip install s3fs`)
+    (Requires credentials for the bucket.)
 
 *   **Google Cloud Storage (GCS):**
     *   `export MARIN_PREFIX=gs://your-gcs-bucket/path/to/output`
-    (Requires appropriate GCP credentials and `gcsfs` library installed: `uv pip install gcsfs`)
+    (Requires Google Cloud credentials for the bucket.)
 
 ## Important Considerations for Distributed Environments
 
