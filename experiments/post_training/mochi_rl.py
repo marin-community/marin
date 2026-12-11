@@ -343,11 +343,13 @@ _big_mochi_agentic = replace(
         _big_mochi_agentic.recipe,
         config=_big_mochi_agentic.recipe.config.merge(
             RecipePatch(
+                # Expert-block synchronization needs GPU memory outside the vLLM allocation.
+                generator=sections.Generator(gpu_memory_utilization=0.80),
                 trainer=sections.Trainer(
                     rollout_buffer=sections.RolloutBuffer(
                         masked_row_budget=MaskedRowBudget(max_fraction=0.5, window_steps=3)
                     )
-                )
+                ),
             )
         ),
     ),
@@ -356,7 +358,6 @@ _BIG_MOCHI = RackScaledPreset(
     **{field.name: getattr(_big_mochi_agentic, field.name) for field in fields(_big_mochi_agentic)},
     scaling=RackScaling(default=_BIG_MOCHI_DEFAULT_RACKS, allowed=range(3, 11), layout=_big_mochi_layout),
     storage_prefix=_BIG_MOCHI_PREFIX,
-    restore_data_position=True,
 )
 
 MOCHI = ModelPresets(

@@ -460,6 +460,7 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     source_launch = yaml.safe_load(source_config.launch_config_yaml)
     trainer = source_launch["skyrl"]["trainer"]
     assert trainer["eval_interval"] == -1
+    assert source_launch["skyrl"]["generator"]["gpu_memory_utilization"] == 0.80
     assert {callback["type"] for callback in trainer["callbacks"]} == {"checkpoint", "hf_model_save"}
     assert source_launch["inputs"]["validation_data"] == []
     assert source_launch["iris"]["timeout"] == 120 * 3600

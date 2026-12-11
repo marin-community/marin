@@ -406,6 +406,8 @@ class Preset:
     The runner enables ``skyrl_step``'s ``export_hf`` flag for ``latest`` and ``best``.
     """
 
+    require_default_holdout: ClassVar[bool] = False
+
     name: str
     recipe: Recipe
     updates: int
@@ -523,14 +525,15 @@ class RackScaling:
 
 @dataclass(frozen=True, kw_only=True)
 class RackScaledPreset(Preset):
+    require_default_holdout: ClassVar[bool] = True
+
     scaling: RackScaling
     storage_prefix: str
     racks: int | None = None
-    restore_data_position: bool = False
 
     @property
     def restore_matching_data_on_import(self) -> bool:
-        return self.restore_data_position
+        return True
 
     @property
     def output_prefix(self) -> str:
