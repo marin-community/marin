@@ -170,7 +170,7 @@ def test_a_lowered_spec_stages_fixtures_through_setup_commands():
             {"files/input.csv": b"a\n1\n"},
         )
     )
-    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    spec = lowered_task_spec("fixture", rebuilt.task_binary, rebuilt.dependency_commands)
     requirements = spec.task.environment_requirements
     assert requirements.setup_commands == ("sh /setup_files/calibforge-initialize.sh",)
     assert requirements.docker_image == rebuilt.base_ref
@@ -186,7 +186,8 @@ def test_a_lowered_spec_stages_fixtures_through_setup_commands():
 
 def lowered_fixture_spec():
     """A lowered spec for the standard fixture task."""
-    return lowered_task_spec("fixture", rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n")).task_binary)
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    return lowered_task_spec("fixture", rebuilt.task_binary, rebuilt.dependency_commands)
 
 
 def staged_fixture() -> dict[str, bytes]:
@@ -334,9 +335,8 @@ def test_a_lowered_task_advertises_shell_tool():
 
 def test_a_lowered_task_honors_archive_verifier_timeout_and_defers_nonnumeric():
     document = b'[task]\nid = "fixture"\n\n[verifier]\ntimeout_sec = 900.0\n\n[environment]\nworkdir = "/app"\n'
-    spec = lowered_task_spec(
-        "fixture", rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n", task_toml=document)).task_binary
-    )
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n", task_toml=document))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary, rebuilt.dependency_commands)
     assert isinstance(spec.task.grader, ScriptGrader)
     assert spec.task.grader.timeout == 900.0
     default_grader = lowered_fixture_spec().task.grader
@@ -346,7 +346,9 @@ def test_a_lowered_task_honors_archive_verifier_timeout_and_defers_nonnumeric():
     bad_doc = b'[task]\nid = "fixture"\n\n[verifier]\ntimeout_sec = "600"\n\n[environment]\nworkdir = "/app"\n'
     with pytest.raises(DeferredRebuild, match="requires_numeric_verifier_timeout"):
         lowered_task_spec(
-            "fixture", rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n", task_toml=bad_doc)).task_binary
+            "fixture",
+            rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n", task_toml=bad_doc)).task_binary,
+            (),
         )
 
 
@@ -404,13 +406,13 @@ def test_rebuild_cohort_excludes_defects_and_records_dep_repairs(tmp_path):
     assert manifest["deferred_count"] == 1
 
     rebuilt = rebuild_task(payload)
-    repaired_spec = lowered_task_spec(dep_repaired, rebuilt.task_binary)
+    repaired_spec = lowered_task_spec(dep_repaired, rebuilt.task_binary, rebuilt.dependency_commands)
     requirements = repaired_spec.task.environment_requirements
     build = requirements.docker_build
     assert build is not None and requirements.docker_image is None
     assert requirements.setup_commands == ("sh /setup_files/calibforge-initialize.sh",)
     baked = {file.path: file.data for file in resource_files(build.files, "")}
-    expected = bake_recipe_dockerfile(rebuilt.base_ref, VERIFIER_DEP_BUILD_RECIPES[dep_repaired])
+    expected = bake_recipe_dockerfile(rebuilt.base_ref, rebuilt.workdir, VERIFIER_DEP_BUILD_RECIPES[dep_repaired])
     assert baked["/Dockerfile"] == expected.encode()
     staged_repaired = {f.path: f.data for f in resource_files(repaired_spec.task.resources.verifier, "/tests")}
     assert staged_repaired[f"/tests/{TEST_SOURCE_PATH}"] == b"#!/bin/bash\necho 0 > /logs/verifier/reward.txt\n"
@@ -420,7 +422,9 @@ def test_every_verifier_dependency_bakes_into_an_image_build():
     """The eight dep tasks ship pinned packages in a Docker build, with no start-time install."""
     rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
     for task_id in sorted(VERIFIER_DEP_BUILD_RECIPES):
-        requirements = lowered_task_spec(task_id, rebuilt.task_binary).task.environment_requirements
+        requirements = lowered_task_spec(
+            task_id, rebuilt.task_binary, rebuilt.dependency_commands
+        ).task.environment_requirements
         assert requirements.docker_image is None and requirements.docker_build is not None
         recipe = {file.path: file.data for file in resource_files(requirements.docker_build.files, "")}
         lines = recipe["/Dockerfile"].decode().splitlines()
@@ -433,3 +437,30 @@ def test_every_verifier_dependency_bakes_into_an_image_build():
                 assert (not unpinned) or "==" in token, f"{task_id}: unpinned {token}"
         assert all("pip install" not in command for command in requirements.setup_commands)
         assert all("apt-get" not in command for command in requirements.setup_commands)
+
+
+def test_the_bake_also_carries_the_recipes_own_dependency_installs():
+    """A dep task whose native recipe installs at build time bakes those RUNs too, out of setup."""
+    recipe = "FROM ubuntu:24.04\nWORKDIR /app\nRUN apt-get update && apt-get install -y python3 python3-pip\n"
+    recipe += "RUN pip3 install pybind11 numpy\nCOPY files/ /app/files/\n"
+    rebuilt = rebuild_task(native_task(recipe, {"files/stage.py": b"print('hi')\n"}))
+    assert rebuilt.dependency_commands == (
+        "DEBIAN_FRONTEND=noninteractive apt-get update",
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip",
+        "pip3 install pybind11 numpy",
+    )
+    task_id = next(iter(VERIFIER_DEP_BUILD_RECIPES))
+    spec = lowered_task_spec(task_id, rebuilt.task_binary, rebuilt.dependency_commands)
+    requirements = spec.task.environment_requirements
+    recipe_dockerfile = {file.path: file.data for file in resource_files(requirements.docker_build.files, "")}
+    lines = recipe_dockerfile["/Dockerfile"].decode().splitlines()
+    assert lines[0] == f"FROM {rebuilt.base_ref}" and lines[1] == f"WORKDIR {rebuilt.workdir}"
+    assert "RUN DEBIAN_FRONTEND=noninteractive apt-get update" in lines
+    assert "RUN DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip" in lines
+    assert "RUN pip3 install pybind11 numpy" in lines
+    for install in VERIFIER_DEP_BUILD_RECIPES[task_id]:
+        assert f"RUN {install}" in lines
+    staged = {f.path.strip("/"): f.data for f in resource_files(spec.task.resources.all, "")}
+    initialize = staged["setup_files/calibforge-initialize.sh"].decode()
+    assert "apt-get" not in initialize and "pip3 install" not in initialize
+    assert "cp -a" in initialize
