@@ -101,7 +101,7 @@ vllm:late_histogram_created{{engine="0"}} 1
 def test_vllm_metric_overflow_rejects_whole_batch_and_recovers(monkeypatch: pytest.MonkeyPatch) -> None:
     telemetry.shutdown(0.01)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda token_provider: transport)
     telemetry.configure(endpoint="http://finelog/v1/telemetry", service="vllm", attributes={"job_id": "/serve"})
     scrapes = iter(
         (
