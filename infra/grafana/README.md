@@ -914,101 +914,49 @@ curl -s http://localhost:3000/api/dashboards/uid/marin-accel
 
 ## Deploy
 
-Pulumi owns the deploy: the runtime service account, Artifact Registry repo and image, the
-Cloud Run service, and the IAP settings. The `marin` infrastructure stack separately owns the
-runtime account's project and secret grants plus the Cloud Run and IAP grants. The service
-and its image build come from the reusable `iac.gcp.cloud_run.CloudRunService` component
-(`infra/pulumi`); this directory is its own Pulumi project. It runs on the shared repo venv
-and shares `infra/pulumi`'s state backend.
+Grafana (`https://grafana.oa.dev`) runs on CoreWeave `cw-us-east-02a` in
+namespace `grafana`, pinned to the tainted control-plane NodePool
+(`marin.oa.dev/control-plane=true:NoSchedule`), and declared in
+[`infra/grafana/k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml). Its
+namespace, NetworkPolicies, and Cloudflare Zero Trust Access application are
+owned by [`infra/control-plane`](../control-plane/README.md).
+
+Runtime secrets are synced from OpenBao via Vault Secrets Operator
+(`VaultStaticSecret`):
+
+- `secret/grafana/iris-cf-access` → `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` (for `https://iris.oa.dev`)
+- `secret/grafana/finelog` → `FINELOG_SIGNING_KEY`, `FINELOG_SIGNING_ISSUER` (for in-cluster `http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001`)
+
+To roll out a new image:
 
 ```bash
-gcloud auth configure-docker us-central1-docker.pkg.dev  # once: let buildx push to Artifact Registry
-uv run --all-packages --extra deploy marin-deploy grafana rollout
+# Build and push digest-pinned linux/amd64 image to GHCR
+docker buildx build --platform linux/amd64 --push \
+  -t ghcr.io/marin-community/grafana:<tag> -f infra/grafana/Dockerfile .
+
+# Update the digest-pinned image in infra/grafana/k8s/cw-us-east-02a.yaml, then apply:
+export KUBECONFIG="${HOME}/.kube/coreweave-iris"
+kubectl --context marin-gpu_US-EAST-02A apply -f infra/grafana/k8s/cw-us-east-02a.yaml
+kubectl --context marin-gpu_US-EAST-02A -n grafana rollout status deploy/grafana --timeout=180s
 ```
 
-The deploy command loads the Cloudflare provider token from Secret Manager and
-Pulumi previews the update before asking for confirmation.
+The Deployment uses `replicas: 1` and `strategy: Recreate` so alert evaluation
+never duplicates across parallel instances. Local SQLite state lives on an
+`emptyDir` mounted at `GF_PATHS_DATA` (`/var/lib/grafana-data`) rather than NFS.
 
-Add IAP viewers through `infra/pulumi/src/iac/gcp/grafana.py`, referencing encrypted principals
-from `iam_data.yaml`, and apply the `marin` stack. The Grafana stack does not own IAM grants.
+Cloudflare Access is the outer gate and supplies
+`Cf-Access-Authenticated-User-Email` as the Grafana auth-proxy identity header.
+The container grants authenticated accounts the `Editor` role so operators can
+create and expire alert silences.
 
-Production reads the `grafana-alerts` URL and profile from the `marin-loom`
-stack. Apply that stack before rolling a Grafana revision with
-`marin-grafana:loom_alerts` enabled. For the first deployment in a new project,
-disable Loom alerts to create the Grafana service account, apply Loom, then
-enable the integration and deploy Grafana again.
+The ferry, build, and nightly panels read the GitHub API through the "Marin Ops
+Agent" GitHub App (`src/github_app.py`), which mints short-lived read-only
+installation tokens scoped to the `marin-community` repositories the panels
+read. Store the app's private key in OpenBao alongside the other Grafana
+secrets.
 
-The stack uses the shared `marin-iac-key` KMS secrets provider. The operator needs
-`roles/cloudkms.cryptoKeyEncrypterDecrypter` on that key; no passphrase is used.
-
-The rollout builds the Dockerfile with buildx, pushes it digest-pinned to Artifact
-Registry, and rolls the service to that digest. `min` and `max` instances are both 1: one
-warm instance serves this internal dashboard, min 1 keeps alert evaluation warm and first
-paint off a cold start, and max 1 avoids duplicate alert notifications from parallel
-evaluators.
-
-Grafana's state is the `grafana` database on the shared `marin-metadata` Cloud SQL Postgres
-(`infra/cloudsql`). `__main__.py` reads the instance connection name from a
-`pulumi.StackReference` to the `marin-cloudsql` stack, mounts the Cloud SQL connector socket
-under `/cloudsql`, and hands the socket directory to `entrypoint.sh` as
-`DATABASE_SOCKET_DIR`, which composes `GF_DATABASE_URL` from it (Grafana's host:port
-settings reject the colons in a connection name). `GF_DATABASE_PASSWORD` comes from the
-`cloudsql-grafana-password` secret. Prerequisite: bring up the `marin-cloudsql` stack and
-create the `grafana` SQL user + its secret version (see `infra/cloudsql/README.md`) before
-the rollout, or Grafana fails to reach its database.
-
-Grafana's metadata pool is capped at 10 open and 2 idle connections so bursts
-leave capacity for Marina and the other databases on this instance.
-
-IAP is the outer gate. Its `X-Goog-Authenticated-User-Email` header becomes a Grafana
-auth-proxy account. The container's nginx listener adds a fixed `Editor` role for those
-accounts, which lets every admitted person create and expire alert silences. Grafana syncs
-the role on authenticated requests. Before Grafana starts, `python -m grafana_migrations`
-applies pending `src/grafana_migrations/migrations/mNNNN_*.py` files and records each version
-in `marin_schema_migrations`. Migration `m0001` changes memberships created as `Viewer` by
-older revisions to `Editor`; Grafana's normal role synchronization rejects that change when
-the organization has no `Admin`. Requests without IAP's identity header remain anonymous
-`Viewer`.
-
-Cloud Run grants `run.invoker` only to the IAP service agent, and direct Cloud Run IAP
-[routes every ingress path through IAP](https://cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run).
-IAP [strips client-provided `X-Goog-*` headers](https://cloud.google.com/iap/docs/signed-headers-howto)
-before forwarding a request, so the presence of `X-Goog-Authenticated-User-Email` safely
-distinguishes authenticated users in this deployment. To allow anonymous viewing later, grant
-IAP's `roles/iap.httpsResourceAccessor` role to `allUsers`. IAP then admits ordinary requests
-[without checking authentication credentials](https://cloud.google.com/iap/docs/force-login),
-so they have no identity claim and remain Grafana `Viewer`. A sign-in link to
-`?gcp-iap-mode=FORCE_LOGIN` lets a visitor authenticate through IAP; subsequent requests carry
-the email header and become `Editor`.
-
-The OAuth consent screen is project-level and shared across the project's IAP services. The
-central IAM config admits the OpenAthena Workspace domain, Loom VM service account, and
-service-specific viewers. The Cloud Run component registers the Marin desktop OAuth client as
-a programmatic audience. IAP admission is independent of the Grafana organization role.
-
-The ferry, build, and nightly panels read the GitHub API, which gates the GraphQL
-build query behind auth even for public repos. The bridge authenticates as the
-"Marin Ops Agent" GitHub App (`src/github_app.py`): it signs a JWT with the app's
-private key, looks up its installation, and mints a read-only token scoped to the
-repos the panels read (the main repo and every nightly lane repo, all under
-`marin-community`), refreshing it before expiry. A static token that expired is
-what blanked the build panel.
-
-The app's client id is committed as `github_app_client_id` (not secret); the
-private key is hand-placed. `__main__.py` wires the app only when both are present,
-so the merge-triggered deploy never blocks. The client id is already set, so
-enabling auth is one step (plus its permissions grant):
-
-```bash
-# Its grants are declared in infra/pulumi/src/iac/gcp/grafana.py, so:
-gcloud secrets create marin-grafana-github-app-private-key \
-  --project=hai-gcp-models --data-file=key.pem
-```
-
-Install the app on `marin-community` with access to the main repo and every
-nightly lane repo (`evalchemy`, `harbor`, `MarinSkyRL`, `vllm`, `tpu-inference`),
-read-only on Contents, Metadata, Commit statuses, Checks, and Actions. The minted
-token is attenuated to that subset even if the app holds broader grants.
+*(The legacy GCP Cloud Run Pulumi project in `infra/grafana/Pulumi.yaml` has
+its GCS state backend disabled.)*
 
 ## Adding a dashboard
 

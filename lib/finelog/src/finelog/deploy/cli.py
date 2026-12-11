@@ -21,7 +21,7 @@ from rigging.auth import CfAccessLoginRequired, IapLoginRequired
 from rigging.log_setup import configure_logging
 
 from finelog.client.log_client import LogClient, NamespaceInfo
-from finelog.deploy import _gcp, _k8s
+from finelog.deploy import _k8s
 from finelog.deploy.build import DEFAULT_PLATFORM
 from finelog.deploy.build import build_image as build_finelog_image
 from finelog.deploy.config import FinelogConfig, load_finelog_config
@@ -46,26 +46,9 @@ def _open_cli_client(name: str, tunnel_timeout: float, request_timeout: float) -
         raise click.ClickException(str(exc)) from exc
 
 
-def _require_gcp_mutation(cfg: FinelogConfig) -> None:
-    if cfg.deployment.gcp is None:
-        raise click.ClickException(
-            "Kubernetes workload resources are managed by the infra/finelog Pulumi project; "
-            "use `pulumi preview` and `pulumi up` from that directory"
-        )
-
-
-def _dispatch_status(cfg: FinelogConfig) -> None:
-    if cfg.deployment.gcp is not None:
-        _gcp.gcp_status(cfg)
-    else:
-        _k8s.k8s_status(cfg)
-
-
-def _dispatch_logs(cfg: FinelogConfig, *, tail: int, follow: bool) -> None:
-    if cfg.deployment.gcp is not None:
-        _gcp.gcp_logs(cfg, tail=tail, follow=follow)
-    else:
-        _k8s.k8s_logs(cfg, tail=tail, follow=follow)
+def _require_k8s(cfg: FinelogConfig, operation: str) -> None:
+    if cfg.deployment.k8s is None:
+        raise click.ClickException(f"{operation} requires a Kubernetes deployment config")
 
 
 @click.group()
@@ -96,65 +79,7 @@ def build_image_cmd(
 
 @cli.group("deploy")
 def deploy() -> None:
-    """Provision and manage a finelog deployment from a config file."""
-
-
-@deploy.command("up")
-@click.argument("name")
-@click.option(
-    "--build/--no-build",
-    "build",
-    default=True,
-    show_default=True,
-    help="Build and push the finelog image (using cfg.image as the tag) before provisioning.",
-)
-@click.option(
-    "--fast",
-    is_flag=True,
-    default=False,
-    help="Build with the Rust `fast` profile (no LTO, parallel codegen) for a quicker build.",
-)
-def up_cmd(name: str, build: bool, fast: bool) -> None:
-    """Provision the GCE deployment described by `<name>` (idempotent)."""
-    cfg = load_finelog_config(name)
-    _require_gcp_mutation(cfg)
-    if build:
-        build_finelog_image(image=cfg.image, cargo_profile="fast" if fast else "release")
-    _gcp.gcp_up(cfg)
-
-
-@deploy.command("down")
-@click.argument("name")
-@click.option("-y", "--yes", is_flag=True, help="Skip confirmation.")
-def down_cmd(name: str, yes: bool) -> None:
-    """Tear down the GCE deployment described by `<name>`."""
-    cfg = load_finelog_config(name)
-    _require_gcp_mutation(cfg)
-    _gcp.gcp_down(cfg, yes=yes)
-
-
-@deploy.command("restart")
-@click.argument("name")
-@click.option(
-    "--build/--no-build",
-    "build",
-    default=True,
-    show_default=True,
-    help="Build and push the finelog image (using cfg.image as the tag) before restarting.",
-)
-@click.option(
-    "--fast",
-    is_flag=True,
-    default=False,
-    help="Build with the Rust `fast` profile (no LTO, parallel codegen) for a quicker build.",
-)
-def restart_cmd(name: str, build: bool, fast: bool) -> None:
-    """Restart a GCE deployment in place (refresh the container/image)."""
-    cfg = load_finelog_config(name)
-    _require_gcp_mutation(cfg)
-    if build:
-        build_finelog_image(image=cfg.image, cargo_profile="fast" if fast else "release")
-    _gcp.gcp_restart(cfg)
+    """Inspect and verify a Kubernetes finelog deployment (use `marin-deploy finelog rollout` to deploy)."""
 
 
 @deploy.command("sync-secret")
@@ -162,8 +87,7 @@ def restart_cmd(name: str, build: bool, fast: bool) -> None:
 def sync_secret_cmd(name: str) -> None:
     """Create or rotate a Kubernetes deployment's environment Secret."""
     cfg = load_finelog_config(name)
-    if cfg.deployment.k8s is None:
-        raise click.ClickException("sync-secret requires a Kubernetes deployment config")
+    _require_k8s(cfg, "sync-secret")
     _k8s.k8s_sync_secret(cfg)
 
 
@@ -172,17 +96,17 @@ def sync_secret_cmd(name: str) -> None:
 def verify_cmd(name: str) -> None:
     """Verify that a Kubernetes deployment is accepting writes."""
     cfg = load_finelog_config(name)
-    if cfg.deployment.k8s is None:
-        raise click.ClickException("verify requires a Kubernetes deployment config")
+    _require_k8s(cfg, "verify")
     _k8s.k8s_verify_ingest_ready(cfg)
 
 
 @deploy.command("status")
 @click.argument("name")
 def status_cmd(name: str) -> None:
-    """Show status of the finelog deployment."""
+    """Show status of the Kubernetes finelog deployment."""
     cfg = load_finelog_config(name)
-    _dispatch_status(cfg)
+    _require_k8s(cfg, "status")
+    _k8s.k8s_status(cfg)
 
 
 class OutputFormat(StrEnum):
@@ -376,8 +300,8 @@ def query_cmd(
     """Run SQL against the deployed finelog `<name>`.
 
     Connects via the controller proxy when ``client_url`` is configured in
-    the finelog config, otherwise opens an SSH (GCP) or ``kubectl port-forward``
-    (k8s) tunnel to the configured finelog server. Runs ``<sql>`` through
+    the finelog config, otherwise opens a ``kubectl port-forward`` tunnel to
+    the configured Kubernetes finelog server. Runs ``<sql>`` through
     ``StatsService.Query`` and prints results in ``--format``. Omit ``<sql>``
     or pass ``-`` to read SQL from stdin, which is safest for multiline queries
     and quoted namespace names.
@@ -651,9 +575,10 @@ def gcs_query_cmd(
 @click.option("--tail", type=int, default=200, show_default=True)
 @click.option("-f", "--follow", is_flag=True, help="Stream logs")
 def logs_cmd(name: str, tail: int, follow: bool) -> None:
-    """Tail logs from the finelog deployment."""
+    """Tail logs from the Kubernetes finelog deployment."""
     cfg = load_finelog_config(name)
-    _dispatch_logs(cfg, tail=tail, follow=follow)
+    _require_k8s(cfg, "logs")
+    _k8s.k8s_logs(cfg, tail=tail, follow=follow)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,9 @@ from iris.cluster.config import (
     CoreweaveSyncedSecrets,
     GcpControllerConfig,
     IrisClusterConfig,
+    PeerConfig,
     PlatformConfig,
+    ScaleGroupConfig,
     StorageConfig,
 )
 from iris.rpc import controller_pb2
@@ -33,6 +35,8 @@ from scripts.iris.rollout_controllers import (
     check_requirements,
     compare,
     deploy_candidates,
+    is_coreweave_spoke,
+    is_federation_hub,
     parse_ahead_behind,
     parse_dirty_files,
     read_tree_state,
@@ -43,7 +47,12 @@ from scripts.iris.rollout_controllers import (
 )
 
 
-def coreweave_config(*, state_dir: str = "s3://bucket/state", signing_key: list[str] | None = None):
+def coreweave_config(
+    *,
+    state_dir: str = "s3://bucket/state",
+    signing_key: list[str] | None = None,
+    hub: bool = False,
+):
     return IrisClusterConfig(
         platform=PlatformConfig(
             coreweave=CoreweavePlatformConfig(
@@ -54,6 +63,8 @@ def coreweave_config(*, state_dir: str = "s3://bucket/state", signing_key: list[
         controller=ControllerVmConfig(coreweave=CoreweaveControllerConfig(port=10000)),
         storage=StorageConfig(remote_state_dir=state_dir),
         auth=AuthConfig(signing_key=signing_key) if signing_key else None,
+        peers={"cw-rno2a": PeerConfig(controller_address="https://iris-cw-rno2a.oa.dev")} if hub else {},
+        scale_groups={} if hub else {"cpu": ScaleGroupConfig(max_slices=2)},
     )
 
 
@@ -127,11 +138,19 @@ def test_backend_health_uses_worker_daemon_liveness():
     )
 
 
-def test_rollout_order_leads_with_dev_then_production_then_smallest_first():
+def test_rollout_order_sorts_spokes_smallest_first():
     # A bad deploy must land on the least hardware first.
-    order = rollout_order({"cw-big": 216, "marin": 20_000, "cw-small": 2, "cw-mid": 32, "marin-dev": 18_000})
-    assert order == ("marin-dev", "marin", "cw-small", "cw-mid", "cw-big")
-    assert rollout_order({"cw-b": 2, "cw-a": 2, "marin": 1}) == ("marin", "cw-a", "cw-b")
+    order = rollout_order({"cw-big": 216, "cw-small": 2, "cw-mid": 32})
+    assert order == ("cw-small", "cw-mid", "cw-big")
+    assert rollout_order({"cw-b": 2, "cw-a": 2}) == ("cw-a", "cw-b")
+
+
+def test_coreweave_spoke_classification_excludes_hub_and_gcp():
+    assert is_coreweave_spoke(coreweave_config())
+    assert not is_federation_hub(coreweave_config())
+    assert is_federation_hub(coreweave_config(hub=True))
+    assert not is_coreweave_spoke(coreweave_config(hub=True))
+    assert not is_coreweave_spoke(gcp_config())
 
 
 def test_deploy_candidates_drop_ci_owned_configs():
@@ -179,11 +198,10 @@ def test_gcs_backed_kubernetes_cluster_needs_no_s3_keys():
     assert not [n for n in needs if n.kind is Need.STORAGE_SECRET]
 
 
-def test_every_cluster_probes_a_working_docker_build_toolchain():
+def test_coreweave_cluster_probes_a_working_docker_build_toolchain():
     # `docker` on PATH passes while the daemon is down, failing after the gate.
-    for config in (coreweave_config(), gcp_config()):
-        probes = {n.target for n in requirements(config) if n.kind is Need.COMMAND_RUNS}
-        assert probes == {"docker info", "docker buildx version"}
+    probes = {n.target for n in requirements(coreweave_config()) if n.kind is Need.COMMAND_RUNS}
+    assert probes == {"docker info", "docker buildx version"}
 
 
 def test_probe_fails_on_a_nonzero_exit_and_reports_the_exit_code():
@@ -198,11 +216,11 @@ def test_probe_fails_when_the_command_is_absent():
     assert "not on PATH" in result.detail
 
 
-def test_gcp_cluster_needs_gcloud_without_application_credentials():
-    needs = requirements(gcp_config())
-    assert [n.target for n in needs if n.kind is Need.ENV] == []
-    assert "gcloud" in {n.target for n in needs if n.kind is Need.COMMAND}
-    assert "kubectl" not in {n.target for n in needs if n.kind is Need.COMMAND}
+def test_requirements_rejects_gcp_and_federation_hub_controllers():
+    with pytest.raises(ValueError, match="CoreWeave"):
+        requirements(gcp_config())
+    with pytest.raises(ValueError, match="Federation hub"):
+        requirements(coreweave_config(hub=True))
 
 
 def test_env_requirement_fails_when_unset_or_empty():

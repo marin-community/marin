@@ -1,57 +1,55 @@
 # Controller checkpoint recovery
 
-Use this procedure for a GCE controller whose local database causes repeated
-OOMs or startup failure. Restarting reuses that database; restoring an older
-checkpoint discards newer jobs and state. Obtain recovery authorization first.
-For a reachable controller, prefer the recorded
+Use this procedure for a CoreWeave Kubernetes controller whose database causes
+repeated OOMs or startup failure. Restoring an older checkpoint discards newer
+jobs and state. Obtain recovery authorization first. For a reachable spoke
+controller, prefer the recorded
 [deployment rollback](../OPS.md#rolling-back-a-controller-deploy-migration-aware).
 
-Read these values from the target cluster config:
+Read these values from the target cluster config (`lib/iris/config/<cluster>.yaml`):
 
-- `STATE_DIR` — controller local state dir, default `/var/cache/iris/controller` (override: `storage.local_state_dir`). The DB lives in `$STATE_DIR/db`.
-- `REMOTE` — `storage.remote_state_dir` (e.g. `gs://marin-us-central2/iris/state`). Checkpoints live at `$REMOTE/controller-state/<epoch_ms>/{controller.sqlite3.zst,auth.sqlite3.zst}`.
+- `KUBE_CONTEXT` — `platform.coreweave.kube_context` (e.g. `marin-gpu_US-EAST-02A`).
+- `NAMESPACE` — `platform.coreweave.namespace` (`iris-hub` for `marin`, `iris` for spokes).
+- `DEPLOYMENT` — `iris-hub-controller` for `marin`, `iris-controller` for spokes.
+- `REMOTE` — `storage.remote_state_dir` (e.g. `s3://marin-us-east-02a/iris/marin-hub/state`).
+  Checkpoints live at `$REMOTE/controller-state/<epoch_ms>/{controller.sqlite3.zst,auth.sqlite3.zst}`.
+
+Because CoreWeave controllers keep SQLite state on node-local ephemeral storage
+(`emptyDir`) and restore from the newest checkpoint in `storage.remote_state_dir`
+on startup (see [controller storage and placement](coreweave.md#controller-state)),
+recovery selects a known-good checkpoint in S3 before restarting the Deployment:
 
 ```bash
-# 0. SSH to the controller VM (the GCE instance labelled iris-<prefix>-controller=true),
-#    then set STATE_DIR/REMOTE from the cluster config so the commands below resolve.
-gcloud compute ssh iris-controller-marin --zone <zone> --tunnel-through-iap
-export STATE_DIR=/var/cache/iris/controller
-export REMOTE=gs://<bucket>/iris/state
+export KUBECONFIG="${HOME}/.kube/coreweave-iris"
+export KUBE_CONTEXT="<kube_context>"
+export NAMESPACE="<namespace>"
+export DEPLOYMENT="<deployment>"
+export REMOTE="s3://<bucket>/iris/<cluster>/state"
 
-# 1. Pick a pre-spike checkpoint. The DB size is a good proxy for backlog/health:
-#    a checkpoint much larger than its neighbours was already bloated — pick an
-#    earlier, smaller one. Each subdir is named with its epoch_ms.
-gcloud storage ls --long --readable-sizes "$REMOTE/controller-state/**/controller.sqlite3.zst"
+# 1. Inspect available checkpoints and sizes. A checkpoint much larger than its
+#    neighbors may already be bloated — pick an earlier, smaller `<epoch_ms>`.
+uv run fsutil ls -l "$REMOTE/controller-state/"
 
-# 2. Stop the controller (frees the RAM the bloated DB is consuming).
-sudo docker stop iris-controller
+# 2. Scale the controller down so it stops writing new checkpoints.
+kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale "deploy/$DEPLOYMENT" --replicas=0
+kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" wait --for=delete pod -l "app=$DEPLOYMENT" --timeout=120s
 
-# 3. Move the bloated DB ASIDE — never delete it. Startup reloads $STATE_DIR/db
-#    if present, so this is what forces a fresh restore; keeping it makes the
-#    rollback reversible.
-sudo mv "$STATE_DIR/db" "$STATE_DIR/db.bloated.bak.$(date +%s)"
+# 3. Preserve any bloated newer checkpoint prefixes by moving them aside in S3
+#    (never delete them so the recovery stays reversible) until `<epoch_ms>` is
+#    the newest entry under `$REMOTE/controller-state/`.
+uv run fsutil mv \
+  "$REMOTE/controller-state/<bloated_epoch_ms>" \
+  "$REMOTE/controller-state-quarantine/<bloated_epoch_ms>"
 
-# 4. Restore the chosen checkpoint into $STATE_DIR/db using the controller image's
-#    own download_checkpoint_to_local (handles the GCS pull, zstd decompress, and
-#    the paired auth DB). Run it in a one-shot container so it reuses the VM's
-#    ambient GCS credentials. Substitute <epoch_ms> from step 1.
-IMAGE="$(sudo docker inspect --format='{{.Config.Image}}' iris-controller)"
-sudo docker run --rm --network=host -v "$STATE_DIR:$STATE_DIR" "$IMAGE" \
-    .venv/bin/python -c "from pathlib import Path; \
-from iris.cluster.controller.checkpoint import download_checkpoint_to_local as restore; \
-ok = restore('$REMOTE', Path('$STATE_DIR/db'), checkpoint_dir='$REMOTE/controller-state/<epoch_ms>'); \
-raise SystemExit(0 if ok else 1)"
-
-# 5. Confirm the restore actually produced a DB BEFORE starting (if it didn't, the
-#    controller would reload the latest — often still-bloated — checkpoint on start).
-test -f "$STATE_DIR/db/controller.sqlite3" || { echo 'RESTORE FAILED; restore the backup before starting'; exit 1; }
-
-# 6. Start and verify it serves.
-sudo docker start iris-controller
-curl -sf http://localhost:10000/health && echo " controller healthy"
+# 4. Scale the controller back up so startup downloads `<epoch_ms>` into fresh
+#    local storage, then verify readiness.
+kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" scale "deploy/$DEPLOYMENT" --replicas=1
+kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" rollout status "deploy/$DEPLOYMENT" --timeout=180s
 ```
 
-**Rollback cost.** Jobs and state created *after* the chosen checkpoint are dropped. Workers on separate VMs and other infrastructure are unaffected — they re-register with the recovered controller.
+**Rollback cost.** Jobs and state created *after* the chosen checkpoint are
+dropped. Running task Pods on CoreWeave are reconciled when the controller
+restarts.
 
-If recovery fails, stop the controller, move the failed restored database aside,
-put the preserved database back at `$STATE_DIR/db`, and start the controller.
+If recovery fails, scale the Deployment back to `0`, move the quarantined
+checkpoint prefix back under `$REMOTE/controller-state/`, and scale back to `1`.
