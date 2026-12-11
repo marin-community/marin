@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Upload the dataset build to its private Hugging Face repository, or show what an upload would send.
+"""Upload the dataset build to its Hugging Face repository, or show what an upload would send.
 
 `uv run python -m experiments.domain_phase_mix.release.upload [--build release_build] [--repo Calvin-Xu/mariner-data]
 [--card DRAFT] [--sections DIR] [--registry CSV] [--dry-run | --confirm]`
@@ -15,9 +15,9 @@ differ from the manifest's tables in name, size or SHA-256, when the manifest re
 privacy scan of the files it would send finds anything. It then prints the file list, the build commit, the paper
 audit's summary line and the size.
 
-A dry run, the default, stops there without any network call. `--confirm` creates the repository as private, or finds
-it, refuses one that is not private, and sends the files in one commit, which also deletes the repository's data/
-files that the build no longer holds.
+A dry run, the default, stops there without any network call. `--confirm` requires the repository to exist (the dataset
+has been public since 2026-11-21, so an upload never creates one) and sends the files in one commit, which also deletes
+the repository's data/ files that the build no longer holds.
 """
 
 import argparse
@@ -162,13 +162,11 @@ def prepare(build: Path, card: Path, sections: Path, registry: Path) -> Upload:
 
 
 def publish(api: HfApi, repo: str, upload: Upload) -> None:
-    """Send the upload's files to the private dataset repository `repo` in one commit.
+    """Send the upload's files to the existing dataset repository `repo` in one commit.
 
     The commit also deletes the repository's data/ files that the upload does not send, so data/ mirrors the build.
     """
-    api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
-    if api.repo_info(repo, repo_type="dataset").private is not True:
-        raise ValueError(f"{repo} is not private; refusing to upload")
+    api.repo_info(repo, repo_type="dataset")  # raises when the repository does not exist; an upload never creates one
     stale = [
         f for f in api.list_repo_files(repo, repo_type="dataset") if f.startswith(f"{DATA}/") and f not in upload.files
     ]
@@ -189,7 +187,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--registry", type=Path, default=verify_paper_numbers.REGISTRY, help="the audit's registry")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="the default: check, scan and list, without network calls")
-    mode.add_argument("--confirm", action="store_true", help="send the files to the private repository")
+    mode.add_argument("--confirm", action="store_true", help="send the files to the repository")
     args = parser.parse_args(argv)
     upload = prepare(args.build, args.card, args.sections, args.registry)
     sizes = {name: (args.build / name).stat().st_size for name in upload.files}
@@ -203,7 +201,7 @@ def main(argv: list[str] | None = None) -> None:
     print(f"paper audit: {upload.audit}")
     summary = (
         f"{len(upload.files)} files ({len(manifest['tables'])} tables, {rows:,} rows), {sum(sizes.values()) / 1e6:.1f} "
-        f"MB, 0 privacy scan hits, for {args.repo} (private)"
+        f"MB, 0 privacy scan hits, for {args.repo}"
     )
     if not args.confirm:
         print(f"dry run, nothing sent: {summary}; --confirm uploads")
