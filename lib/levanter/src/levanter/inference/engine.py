@@ -443,7 +443,6 @@ def _prefill_kernel(
     #     pos=pos_ids.array,
     #     lens=decode_state.seq_lens.array,
     # )
-    batch_info = dataclasses.replace(batch_info, is_prefill=True)
     logits_at_samples, cache = model.decode(
         tokens, gen_state.cache, batch_info, pos_ids, logit_positions=sample_indices
     )
@@ -717,6 +716,7 @@ def _run_generation_loop(
         sample_indices = _compute_sample_indices(pos_ids, slot_ids, seq_lens, max_sample_indices)
 
         # Decode logits and sample new tokens
+        binfo = dataclasses.replace(binfo, is_decode=True)
         logits_at_samples, cache = model.decode(
             tokens, gen_state.cache, binfo, pos_ids, logit_positions=sample_indices
         )

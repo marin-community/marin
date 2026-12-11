@@ -1175,7 +1175,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             return (x, pages), None
 
         initial = (hidden, kv_cache.kv_pages.array)
-        if self._unroll_decode and not batch_info.is_prefill:
+        if self._unroll_decode and batch_info.is_decode:
             state = initial
             for layer_index, block in enumerate(self.transformer.blocks):
                 use_long = _is_long_attention_layer(layer_index, num_layers)
@@ -1190,16 +1190,16 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             )
             (hidden, cache_pages), _ = jax.lax.scan(layer_step, initial, layer_data)
         hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
-        caches = StackedKvPageCache(hax.named(cache_pages, kv_cache.kv_pages.axes))
+        updated_cache = StackedKvPageCache(hax.named(cache_pages, kv_cache.kv_pages.axes))
         if logit_positions is not None:
             rows = hidden[:, 0].at[logit_positions.array].get(out_sharding=P())
             logits = jnp.einsum("...d,dv->...v", rows, self.transformer.output_proj, out_sharding=P())
-            return hax.named(logits, (*logit_positions.axes, self.Vocab)), caches
+            return hax.named(logits, (*logit_positions.axes, self.Vocab)), updated_cache
 
         logits = jnp.einsum(
             "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
         )
-        return hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), caches
+        return hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), updated_cache
 
     def _inference_block(self, block: SnowballBlock) -> SnowballBlock:
         expert_size = _mesh_axis_size(_current_mesh(), "expert")

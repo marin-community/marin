@@ -78,7 +78,7 @@ class PageBatchInfo(eqx.Module):
     num_seqs: ht.i32[jnp.ndarray, ""]
     new_token_dests: ht.i32[NamedArray, "position"]  # type: ignore[name-defined]
     page_size: int = eqx.field(static=True)
-    is_prefill: bool = eqx.field(static=True, default=False)
+    is_decode: bool = eqx.field(static=True, default=False)
 
     @property
     def num_new_tokens(self) -> jnp.ndarray:
