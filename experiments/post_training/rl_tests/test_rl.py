@@ -422,8 +422,9 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
     summary_path = Path(selection.path()) / "summary.json"
     summary = json.loads(summary_path.read_text())
     original = deepcopy(summary["recipe"])
+    wrong_panel = [{"version": "other"}]
     for fault, message in (("heldout", "different development panel"), ("exclusions", "full held-out selection")):
-        summary["recipe"] = original | {fault: [{"version": "other"}] if fault == "heldout" else []}
+        summary["recipe"] = original | {fault: wrong_panel if fault == "heldout" else []}
         _json(summary_path, summary)
         with pytest.raises(click.BadParameter, match=message):
             name(data, tasks=selection)
@@ -431,7 +432,8 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
     default_panel = {"uri": str(Path(default.path()) / FULL_VALIDATION_FILENAME), "version": default.version}
     for task_format in ("task_digest", "task_spec"):
         summary["recipe"] = original | {
-            "exclusions": [*original["exclusions"], {**default_panel, "format": task_format}]
+            "heldout": wrong_panel,
+            "exclusions": [*original["exclusions"], {**default_panel, "format": task_format}],
         }
         _json(summary_path, summary)
         if task_format == "task_digest":
