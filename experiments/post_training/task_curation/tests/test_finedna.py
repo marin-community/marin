@@ -8,7 +8,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import TaskSpec, task_subset
 from taskcompendium.pipeline.conversion import row_source
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.pipeline.sources import conversion_shards, staged_file_rows
@@ -39,7 +39,7 @@ def test_select_and_grade_genomeqa(tmp_path: Path):
     assert selected["locator"] == f"{genomeqa.SHARD}:1"
     task = recipe.convert(RawRow("fixture", row_source(reader, selected["locator"]), selected["data"]), context)
     assert isinstance(task, TaskSpec)
-    assert "subtask:k562_chromatin" in task.tags
+    assert task_subset(task) == "genomeqa/k562_chromatin"
     assert [event.model_dump(include={"role", "content"}) for event in task.context.events] == prompt
     for resource in task.resources.verifier:
         (tmp_path / resource.path).write_bytes(resource_bytes(resource))
@@ -88,7 +88,7 @@ def test_genomeqa_holdout_follows_the_prompt_in_a_reordered_shard(monkeypatch):
 
 def test_motif_question_with_a_transcription_factor_and_distractors():
     prompt = "Answer the following question.\nWhich motif matches this transcription factor?\nA) K562\nB) Other"
-    assert genomeqa.subtask_tag(prompt) == "subtask:tf_motif"
+    assert genomeqa.subtask_id(prompt) == "genomeqa/tf_motif"
 
 
 def test_new_finedna_pin_requires_a_new_holdout_audit(monkeypatch):
