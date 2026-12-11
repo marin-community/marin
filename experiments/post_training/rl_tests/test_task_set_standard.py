@@ -15,13 +15,7 @@ from pydantic import ValidationError
 from experiments import post_training
 from experiments.post_training import task_sets
 from experiments.post_training.rl_presets import ModelPresets
-from experiments.post_training.task_curation.selection import (
-    FULL_VALIDATION_FILENAME,
-    SELECTION_PREFIX,
-    EvalLiteRecipe,
-    PanelFormat,
-    SelectionRecipe,
-)
+from experiments.post_training.task_curation import selection
 from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, read_lock
 
 POST_TRAINING = TASK_SETS_DIRECTORY.parent
@@ -83,7 +77,7 @@ def _declares_recipe(path: Path) -> bool:
     if kind not in (None, "selection", "eval_lite"):
         return False
     payload.pop("held_out_sets", None)
-    for recipe in (SelectionRecipe, EvalLiteRecipe):
+    for recipe in (selection.SelectionRecipe, selection.EvalLiteRecipe):
         try:
             recipe.model_validate(payload)
         except ValidationError:
@@ -118,7 +112,7 @@ def test_rl_task_set_definitions_match_locks_and_default_development_panel():
     default_definition = TASK_SETS_DIRECTORY / "snowball-100k.json"
     heldout = json.loads(default_definition.read_text())["heldout"]
     default_version = read_lock(default_definition.stem).version
-    panel_path = f"/{SELECTION_PREFIX}/{default_definition.stem}/{default_version}/{FULL_VALIDATION_FILENAME}"
+    panel_path = f"/{selection.SELECTION_PREFIX}/{default_definition.stem}/{default_version}/full_validation.parquet"
     for path in TASK_SETS_DIRECTORY.glob("*.json"):
         if path.name.endswith(".lock.json"):
             continue
@@ -127,7 +121,7 @@ def test_rl_task_set_definitions_match_locks_and_default_development_panel():
             assert definition["heldout"] == heldout or any(
                 row["uri"].endswith(panel_path)
                 and row["version"] == default_version
-                and row["format"] != PanelFormat.TASK_DIGEST
+                and row["format"] != selection.PanelFormat.TASK_DIGEST
                 for row in definition.get("exclusions", ())
             ), path.name
 
