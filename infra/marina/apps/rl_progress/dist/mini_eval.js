@@ -1,0 +1,74 @@
+import { svg } from './progress.js';
+
+const EVALDASH = '/a/04ce4ca4-6904-4de8-8a78-e7e86f8de615/api/runs';
+const MINI_VERSION = 'marin-2026-11-30-mini';
+
+function chart(rows, label) {
+  const ordered = [...rows].sort((a, b) => a.rl_step - b.rl_step);
+  const steps = ordered.map((row) => row.rl_step);
+  const values = ordered.map((row) => row.score);
+  const low = Math.min(...values), high = Math.max(...values);
+  const x = (step) => steps[0] === steps.at(-1) ? 260 : 55 + 410 * (step - steps[0]) / (steps.at(-1) - steps[0]);
+  const y = (value) => 123 - 93 * (value - low + .02) / (high - low + .04);
+  const plot = svg('svg', { viewBox: '0 0 520 165', role: 'img', 'aria-label': `${label} by training step`, class: 'progress-chart' });
+  plot.append(svg('polyline', { points: ordered.map((row) => `${x(row.rl_step)},${y(row.score)}`).join(' '), class: 'history-chain', fill: 'none', stroke: 'var(--series-color)' }));
+  for (const row of ordered) {
+    const point = svg('circle', { cx: x(row.rl_step), cy: y(row.score), r: 4, class: 'history-chain' });
+    point.append(svg('title', {}, `Step ${row.rl_step} · ${row.score.toFixed(4)}${row.count ? ` · ${row.count} evaluations` : ''}`));
+    plot.append(point);
+  }
+  for (const value of new Set([low, high])) {
+    plot.append(svg('text', { x: 50, y: y(value) + 4, 'text-anchor': 'end' }, value.toFixed(3)));
+  }
+  for (const step of new Set([steps[0], steps.at(-1)])) {
+    plot.append(svg('text', { x: x(step), y: 146, 'text-anchor': 'middle' }, `Step ${step}`));
+  }
+  return plot;
+}
+
+export async function loadMiniEval(runId, container, signal) {
+  const section = document.createElement('section'), heading = document.createElement('h3');
+  const status = document.createElement('p');
+  heading.textContent = 'Mini-eval checkpoints';
+  status.textContent = 'Loading mini-eval scores…';
+  section.append(heading, status);
+  container.append(section);
+  try {
+    const query = new URLSearchParams({ rl_run: runId, version: MINI_VERSION, status: 'succeeded', limit: '500' });
+    const response = await fetch(`${EVALDASH}?${query}`, { signal });
+    if (!response.ok) throw new Error(`EvalDash returned ${response.status}`);
+    const rows = (await response.json()).filter((row) => Number.isFinite(row.score));
+    const byEvaluation = new Map(), byStep = new Map();
+    const unknown = document.createElement('ul');
+    for (const row of rows) {
+      if (!Number.isInteger(row.rl_step)) {
+        const item = document.createElement('li');
+        item.textContent = `${row.eval_name} · Unknown step · ${row.score.toFixed(4)}`;
+        unknown.append(item);
+        continue;
+      }
+      if (!byEvaluation.has(row.eval_name)) byEvaluation.set(row.eval_name, new Map());
+      const series = byEvaluation.get(row.eval_name);
+      if (series.has(row.rl_step)) continue;
+      series.set(row.rl_step, row);
+      if (!byStep.has(row.rl_step)) byStep.set(row.rl_step, []);
+      byStep.get(row.rl_step).push(row.score);
+    }
+    status.textContent = rows.length ? '' : 'No mini-eval scores recorded.';
+    if (byStep.size) {
+      const pooled = [...byStep].map(([rl_step, scores]) => ({ rl_step, score: scores.reduce((a, b) => a + b, 0) / scores.length, count: scores.length }));
+      const picker = document.createElement('select'), figure = document.createElement('figure');
+      picker.setAttribute('aria-label', 'Mini-eval series');
+      picker.add(new Option('Pooled mean of scored evaluations', ''));
+      for (const evaluation of [...byEvaluation.keys()].sort()) picker.add(new Option(evaluation, evaluation));
+      picker.onchange = () => figure.replaceChildren(chart(
+        picker.value ? [...byEvaluation.get(picker.value).values()] : pooled, picker.selectedOptions[0].text,
+      ));
+      picker.onchange();
+      section.append(picker, figure);
+    }
+    if (unknown.childElementCount) section.append(unknown);
+  } catch (error) {
+    if (!signal.aborted) status.textContent = 'Mini-eval scores are unavailable.';
+  }
+}

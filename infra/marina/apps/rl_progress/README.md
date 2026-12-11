@@ -79,8 +79,9 @@ and the detail dialog's scrolling body, close control, Escape,
 and backdrop dismissal. Stop the local stack with Ctrl-C.
 
 The `Marin - Release RL Progress` workflow runs when dispatched on main and defaults to
-inspection. The `rl-progress` CI job runs
-the packaged API and `marina journey rl_progress` browser owner.
+inspection. It releases changed EvalDash source before the tracker. The
+`rl-progress` CI job runs the packaged API and the `marina journey rl_progress`
+browser tests.
 
 Release the shared runtime and history app together. The applet identity
 is declared in `applet.toml`. EvalDash uses its deployed URL for attempt

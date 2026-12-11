@@ -47,7 +47,9 @@ function comparable(previous, next) {
   return previous.comparability != null && previous.comparability === next.comparability;
 }
 
-function svg(tag, attributes, label) {
+const provenance = (run) => `${run.branch ?? 'unknown branch'} · commit ${run.commit ?? 'unknown'} · preset ${run.preset_version ?? 'unknown'}`;
+
+export function svg(tag, attributes, label) {
   const node = document.createElementNS(SVG, tag);
   for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
   if (label != null) node.textContent = label;
@@ -84,8 +86,10 @@ function plot(metric, controls, branches, route) {
       const marker = svg('line', { x1: x(point), y1: 20, x2: x(point), y2: 165,
         class: 'history-marker', 'aria-label': isTiming ? 'Timing comparability changed' : 'Evaluation comparability changed',
         'data-attempt': point.run.attempt_id });
-      marker.append(svg('title', {}, isTiming ? 'Preset version, timing scope or update count changed or unavailable'
-        : 'Evaluation tasks or scoring protocol changed or unavailable'));
+      const reason = isTiming ? 'Timing comparability' : 'Evaluation comparability';
+      marker.append(svg('title', {}, `${reason}: ${provenance(previous.run)} → ${provenance(point.run)}`));
+      const commit = point.run.commit?.slice(0, 8) ?? 'unknown';
+      chart.append(svg('text', { x: x(point), y: 13, 'text-anchor': 'middle' }, `${commit} · ${point.run.preset_version ?? 'unknown'}`));
       chart.append(marker);
     }
   }
@@ -94,7 +98,7 @@ function plot(metric, controls, branches, route) {
       const label = `${point.run.label} · ${format(point.value)}`;
       const link = svg('a', { href: route(point.run), 'aria-label': label });
       link.append(svg('circle', { cx: x(point), cy: y(point.value), r: 4.5, class: className }),
-        svg('title', {}, `${label} · ${new Date(point.time).toISOString()} · ${point.run.attempt_id}`));
+        svg('title', {}, `${label} · ${provenance(point.run)} · ${new Date(point.time).toISOString()} · ${point.run.attempt_id}`));
       chart.append(link);
     }
   }
@@ -129,11 +133,9 @@ export function showProgress(container, runs, controls, showBranches, route) {
   const initialOnly = runs.some((run) => run.planned_updates === 0)
     && runs.every((run) => run.planned_updates == null || run.planned_updates === 0);
   container.replaceChildren();
-  let hasControls = false;
   for (const metric of selected) {
     const controlPoints = points(controls, metric), branchPoints = points(branches, metric);
     if (!controlPoints.length && !branchPoints.length) continue;
-    hasControls ||= controlPoints.length > 0;
     const figure = document.createElement('figure');
     const label = document.createElement('figcaption');
     label.textContent = metric.replaceAll('/', ' · ').replaceAll('_', ' ');
@@ -141,5 +143,5 @@ export function showProgress(container, runs, controls, showBranches, route) {
     figure.append(label, plot(metric, controlPoints, branchPoints, route));
     container.append(figure);
   }
-  return hasControls;
+  return container.childElementCount > 0;
 }

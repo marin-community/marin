@@ -4,9 +4,10 @@
 """Serve RL progress records stored in Postgres."""
 
 import json
+from threading import Lock
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from finestore.rl.rl_progress import AttemptSummary, completed_controls
 from pydantic import ValidationError
 from sqlalchemy import text
@@ -50,6 +51,7 @@ _TRACKER_FIELDS = (
     "run_date",
     "started_at",
     "completed_at",
+    "planned_updates",
     "elapsed_excluding_eval_seconds",
     "optimizer_steps",
     "timing_scope",
@@ -69,11 +71,12 @@ _RUNS = text(
     COALESCE(record -> 'launch_config' <> 'null'::jsonb, false) AS has_launch_config
     FROM rl_runs ORDER BY run_id, attempt_id"""
 )
+_TRACKER_VERSION = text("SELECT count(*), max(imported_at) FROM rl_runs")
 _UPSERT = text(
-    """INSERT INTO rl_runs (run_id, attempt_id, record)
-    VALUES (:run_id, :attempt_id, CAST(:record AS jsonb))
+    """INSERT INTO rl_runs (run_id, attempt_id, record, imported_at)
+    VALUES (:run_id, :attempt_id, CAST(:record AS jsonb), clock_timestamp())
     ON CONFLICT (run_id, attempt_id) DO UPDATE
-      SET record = CASE
+      SET imported_at = EXCLUDED.imported_at, record = CASE
         WHEN EXCLUDED.record ->> 'status' = 'running'
           AND rl_runs.record ->> 'status' IN ('succeeded', 'failed') THEN rl_runs.record
         WHEN :older_publication
@@ -134,6 +137,17 @@ def _tracker_record(record: dict) -> dict:
 def create_api(services):
     api = FastAPI()
     engine = services.engine()
+    cache_lock = Lock()
+    cached: tuple[str, bytes] | None = None
+
+    def tracker_response() -> tuple[str, bytes]:
+        nonlocal cached
+        with cache_lock, engine.connect().execution_options(isolation_level="REPEATABLE READ") as connection:
+            count, imported_at = connection.execute(_TRACKER_VERSION).one()
+            etag = f'"{count}-{imported_at.isoformat() if imported_at else "empty"}"'
+            if cached is None or cached[0] != etag:
+                cached = (etag, json.dumps(collect_runs(connection, tracker=True), separators=(",", ":")).encode())
+            return cached
 
     @api.post("/runs")
     def publish(record: dict[str, Any]) -> dict:
@@ -150,6 +164,8 @@ def create_api(services):
             raise HTTPException(422, detail=str(error)) from error
         try:
             with engine.begin() as connection:
+                # Assign import times in commit order across publisher processes.
+                connection.execute(text("LOCK TABLE rl_runs IN SHARE ROW EXCLUSIVE MODE"))
                 incoming = summary.model_dump(mode="json")
                 if older_publication:
                     del incoming["commit"]
@@ -202,45 +218,56 @@ def create_api(services):
                     for group in groups:
                         for comparison in group:
                             comparison.pop("evaluation_score", None)
-                    return response
-                return normalized
+                else:
+                    response = normalized
         except ProgrammingError as error:
             details = error.orig.args[0]
             if not isinstance(details, dict) or details.get("C") not in {"22P02", "22P05"}:
                 raise
             raise HTTPException(422, detail="Record contains text PostgreSQL cannot store as JSON.") from error
+        tracker_response()
+        return response
 
-    @api.get("/runs")
-    def runs(tracker: bool = False):
+    def collect_runs(connection: Connection, *, tracker: bool) -> dict:
         records = []
         summaries = []
         skipped = []
-        with engine.connect() as connection:
-            rows = connection.execute(_RUNS, {"tracker": tracker}).mappings()
-            for row in rows:
-                try:
-                    record, summary = _validated_record(row)
-                except (ValidationError, ValueError) as error:
-                    reason = (
-                        "; ".join(
-                            f"{'.'.join(map(str, item['loc']))}: {item['type']}"
-                            for item in error.errors(include_input=False)
-                        )
-                        if isinstance(error, ValidationError)
-                        else str(error)
+        for row in connection.execute(_RUNS, {"tracker": tracker}).mappings():
+            try:
+                record, summary = _validated_record(row)
+            except (ValidationError, ValueError) as error:
+                reason = (
+                    "; ".join(
+                        f"{'.'.join(map(str, item['loc']))}: {item['type']}"
+                        for item in error.errors(include_input=False)
                     )
-                    skipped.append({"run_id": row["run_id"], "attempt_id": row["attempt_id"], "error": reason})
-                    continue
-                if tracker:
-                    record = _tracker_record(record)
-                record["has_grader_report"] = row["has_grader_report"]
-                record["has_launch_config"] = row["has_launch_config"]
-                records.append(record)
-                summaries.append(summary)
+                    if isinstance(error, ValidationError)
+                    else str(error)
+                )
+                skipped.append({"run_id": row["run_id"], "attempt_id": row["attempt_id"], "error": reason})
+                continue
+            if tracker:
+                record = _tracker_record(record)
+            record["has_grader_report"] = row["has_grader_report"]
+            record["has_launch_config"] = row["has_launch_config"]
+            records.append(record)
+            summaries.append(summary)
         controls = {(summary.run_id, summary.attempt_id) for summary in completed_controls(summaries)}
         for record in records:
             record["is_main_control"] = (record["run_id"], record["attempt_id"]) in controls
         return {"runs": records, "skipped_records": skipped}
+
+    @api.get("/runs")
+    def runs(request: Request, tracker: bool = False):
+        if not tracker:
+            with engine.connect() as connection:
+                return collect_runs(connection, tracker=False)
+        etag, body = tracker_response()
+        headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+        candidates = request.headers.get("if-none-match", "").split(",")
+        if any(value.strip().removeprefix("W/") in ("*", etag) for value in candidates):
+            return Response(status_code=304, headers=headers)
+        return Response(body, media_type="application/json", headers=headers)
 
     @api.get("/attempt")
     def attempt(run_id: str, attempt_id: str):
@@ -297,4 +324,5 @@ def create_api(services):
             raise HTTPException(404, detail="Unknown native attempt")
         return dict(row)
 
+    tracker_response()
     return api

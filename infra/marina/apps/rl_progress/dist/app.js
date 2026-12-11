@@ -1,4 +1,5 @@
 import { controlHistory, showProgress } from './progress.js';
+import { loadMiniEval } from './mini_eval.js';
 
 const $ = (id) => document.getElementById(id);
 const CONTROL_MODELS = 'control-models';
@@ -165,7 +166,10 @@ async function showDetails(run) {
     const response = await fetch(`./api/attempt?${params}`, { signal: request.signal });
     if (!response.ok) throw new Error(`Could not load details (${response.status}).`);
     const record = await response.json();
-    if (!request.signal.aborted) renderDetails(record, details);
+    if (!request.signal.aborted) {
+      renderDetails(record, details);
+      if (record.native_run_id) loadMiniEval(record.native_run_id, details, request.signal);
+    }
   } catch (error) {
     if (!request.signal.aborted) details.replaceChildren(element('p', error.message, { role: 'alert' }));
   }
@@ -204,7 +208,8 @@ function render() {
     && (!issue || String(run.issue) === issue) && (!age || Date.parse(run.started_at) >= earliest));
   const groups = groupedRuns(matching), selected = visibleRuns(groups);
   const preset = $('progress-preset'), previous = preset.value;
-  const choices = new Map(modelRuns.filter((run) => run.model && run.series && run.is_main_control)
+  const choices = new Map(modelRuns.filter((run) => run.model && run.series
+    && (run.is_main_control || runKind(run) === 'gated'))
     .map((run) => [JSON.stringify([run.model, run.series]), `${run.model} · ${run.series}`]));
   preset.replaceChildren(...[...choices].sort((a, b) => a[1].localeCompare(b[1]))
     .map(([value, label]) => element('option', label, { value })));
@@ -217,11 +222,11 @@ function render() {
   branch.replaceChildren(...availableBranches.map((value) => element('option', value, { value })));
   if (availableBranches.includes(selectedBranch)) branch.value = selectedBranch;
   $('control-branch-label').hidden = availableBranches.length === 1;
-  const hasControls = showProgress($('progress-charts'), history, controls.get(branch.value) ?? [],
+  const hasMeasurements = showProgress($('progress-charts'), history, controls.get(branch.value) ?? [],
     $('show-branches').checked, route);
   const empty = $('progress-empty');
-  empty.hidden = hasControls;
-  empty.textContent = `No completed controls with measurements for ${branch.value} on this preset.`;
+  empty.hidden = hasMeasurements;
+  empty.textContent = 'No measurements for the selected preset and branches.';
   const shown = selected.sort((a, b) => attemptTime(groups.get(b.run_id)[0]) - attemptTime(groups.get(a.run_id)[0]))
     .slice(0, visibleLimit);
   $('count').textContent = `${shown.length} of ${selected.length} runs · ${matching.length} recorded attempts`;

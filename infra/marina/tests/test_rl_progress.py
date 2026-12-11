@@ -250,10 +250,21 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         }
     )
     assert publish(rich)["evaluations"][0]["evaluation_score"] == rich["evaluations"][0]["evaluation_score"]
-    tracker = client.get(api_path, params={"tracker": "true"}).json()
+    params = {"tracker": "true"}
+    initial = client.get(api_path, params=params)
+    etag = initial.headers["etag"]
+    assert initial.headers["cache-control"] == "private, no-cache"
+    hit = client.get(api_path, params=params, headers={"If-None-Match": f'W/{etag}, "older"'})
+    assert hit.status_code == 304 and hit.headers["etag"] == etag and hit.content == b""
+    assert client.get(api_path, params=params).content == initial.content
+    assert publish(rich | {"label": "Tracker update"})["label"] == "Tracker update"
+    updated = client.get(api_path, params=params, headers={"If-None-Match": etag})
+    assert updated.status_code == 200 and updated.headers["etag"] != etag
+    tracker = updated.json()
     assert {row["run_id"] for row in tracker["skipped_records"]} == {row["run_id"] for row in payload["skipped_records"]}
     projected = next(row for row in tracker["runs"] if row["attempt_id"] == rich["attempt_id"])
     assert projected["evaluations"] == [{"run": 0.7, "evaluation_score": rich["evaluations"][0]["evaluation_score"]}]
+    assert projected["label"] == "Tracker update"
     assert "settings" not in projected and projected["has_launch_config"]
     attempt_path = f"/a/{APPLET_ID}/api/attempt"
     detail = client.get(attempt_path, params=config_query).json()

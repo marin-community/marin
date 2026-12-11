@@ -12,6 +12,8 @@ from playwright.sync_api import expect
 
 from infra.marina.tests.rl_progress_fixtures import APPLET_ID, grader_report, progress_record
 
+MINI_RUNS_ROUTE = "**/a/04ce4ca4-6904-4de8-8a78-e7e86f8de615/api/runs?*"
+
 
 def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> None:
     api = f"{journey.origin}/a/{APPLET_ID}/api/runs"
@@ -71,10 +73,33 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     }
     publish(control)
     publish(progress_record() | {"run_id": "journey/qwen", "label": "Qwen fixture", "model": "qwen"})
+
+    def mini_eval(route):
+        assert parse_qs(urlsplit(route.request.url).query) == {
+            "rl_run": [record["native_run_id"]],
+            "version": ["marin-2026-11-30-mini"],
+            "status": ["succeeded"],
+            "limit": ["500"],
+        }
+        route.fulfill(
+            json=[
+                {"eval_name": "math", "rl_step": 0, "score": 0.25},
+                {"eval_name": "math", "rl_step": 25, "score": 0.5},
+                {"eval_name": "code", "rl_step": 25, "score": 0.75},
+                {"eval_name": "legacy", "rl_step": None, "score": 0.4},
+            ]
+        )
+
+    journey.page.route(MINI_RUNS_ROUTE, mini_eval)
     route = urlencode({"run": record["run_id"], "attempt": record["attempt_id"]})
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/#{route}", wait_until="domcontentloaded")
     dialog = journey.page.get_by_role("dialog")
     expect(dialog).to_be_visible()
+    mini = dialog.get_by_role("combobox", name="Mini-eval series")
+    expect(dialog.locator("svg[aria-label^='Pooled mean'] title").last).to_have_text("Step 25 · 0.6250 · 2 evaluations")
+    mini.select_option("math")
+    expect(dialog.locator("svg[aria-label='math by training step'] title").last).to_have_text("Step 25 · 0.5000")
+    expect(dialog.get_by_text("legacy · Unknown step · 0.4000", exact=True)).to_be_visible()
     expect(dialog.get_by_role("link", name="Grafana")).to_have_attribute("href", record["grafana_url"])
     expect(dialog.get_by_role("link", name=f"Experiment #{record['issue']}")).to_have_attribute(
         "href", f"https://github.com/marin-community/marin/issues/{record['issue']}"
@@ -111,7 +136,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(model_filter).to_have_value("control-models")
     expect(journey.page.get_by_text("Qwen fixture", exact=True)).to_have_count(0)
     preset_filter = journey.page.get_by_role("combobox", name="Preset", exact=True)
-    expect(preset_filter.locator("option")).to_have_text(["snowball · learning-medium"])
+    expect(preset_filter.locator("option")).to_have_text(["snowball · ad-hoc-training", "snowball · learning-medium"])
     model_filter.select_option(label="All models")
     expect(journey.page.get_by_text("Qwen fixture", exact=True)).to_be_visible()
     model_filter.select_option(label="Main control models")
@@ -202,6 +227,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
 
 
 def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Journey) -> None:
+    journey.page.route(MINI_RUNS_ROUTE, lambda route: route.fulfill(json=[]))
     api = f"{journey.origin}/a/{APPLET_ID}/api/runs"
     metric = "eval_lite/family_mean"
 
@@ -322,6 +348,10 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(chart.locator("line.history-marker")).to_have_count(2)
     for attempt_id in ("control-2", "control-3"):
         expect(chart.locator(f'line.history-marker[data-attempt="{attempt_id}"]')).to_have_count(1)
+    toggle = journey.page.get_by_role("checkbox", name="Show branch runs")
+    expect(toggle).to_be_checked()
+    expect(chart.get_by_role("link")).to_have_count(5)
+    toggle.uncheck()
     expect(chart.get_by_role("link")).to_have_count(4)
     for name in ("superseded", "early-only", "unpushed-main", "main-without-control"):
         expect(chart.get_by_role("link", name=re.compile(f"^{name}"))).to_have_count(0)
@@ -333,9 +363,11 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     )
     journey.page.keyboard.press("Escape")
 
-    toggle = journey.page.get_by_role("checkbox", name="Show branch runs")
     toggle.check()
     expect(chart.get_by_role("link")).to_have_count(5)
+    expect(chart.locator("circle.history-branch + title")).to_contain_text(
+        f"{branch['branch']} · commit {branch['commit']} · preset {branch['preset_version']}"
+    )
     expect(chart.locator("line.history-global")).to_have_count(3)
     journey.shoot("preset-branch-runs")
     chart.get_by_role("link", name="branch-at-first-preset · 55.0%").click()
