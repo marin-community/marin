@@ -224,7 +224,8 @@ recipe ID `MarinSkyRL:eurus2_code`. Check source and family counts in
 
 Use `rl --preset data-short --tasks NAME@VERSION` before data-medium. The launcher
 reads the selection from the default CoreWeave artifact root. Data presets
-require the default selection's heldout input and use EvalLite for evaluation.
+require the default selection's heldout input, or its `full_validation.parquet`
+in `exclusions`, and use EvalLite for evaluation.
 See the [Snowball RL recipe](../recipes/rl-experiments.md#change-one-input).
 
 ## Dataset-owned invocation
