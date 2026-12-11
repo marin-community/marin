@@ -159,8 +159,9 @@ def _replace_command(text: str, command: str, n_args: int, keep: int | None) -> 
 
 
 def _plain(cell: str) -> str:
-    """A cell's text without layout: math mode, spacing, emphasis, multicolumns, daggers and exponents of ten."""
-    text = _replace_command(cell, "\\multicolumn", 3, keep=2)
+    """A cell's text without layout: colour, math mode, spacing, emphasis, multicolumns, daggers and exponents of ten."""
+    text = _replace_command(cell, "\\textcolor", 2, keep=1)  # local revision marks in the draft
+    text = _replace_command(text, "\\multicolumn", 3, keep=2)
     text = _replace_command(text, "\\rlap", 1, keep=None)
     text = re.sub(r"\^\{?\\dagger\}?|\\dagger", "", text)
     text = text.replace("\\pm", " \u00b1 ")
