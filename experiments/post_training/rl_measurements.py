@@ -28,7 +28,7 @@ from marin.rl.skyrl_records import (
     read_stored_skyrl_attempt,
     recorded_launch,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.grading_result import Outcome
@@ -216,6 +216,7 @@ class RunOptions(BaseModel, frozen=True):
     checkpoint_every: int | None
     export: presets.CheckpointPolicy
     priority: str
+    racks: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @classmethod
     def from_preset(cls, preset: presets.Preset) -> RunOptions:
@@ -224,6 +225,7 @@ class RunOptions(BaseModel, frozen=True):
             checkpoint_every=preset.checkpoint_every,
             export=preset.export,
             priority=preset.recipe.layout.priority,
+            racks=preset.racks if isinstance(preset, presets.RackScaledPreset) else None,
         )
 
 

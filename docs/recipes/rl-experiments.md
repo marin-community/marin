@@ -75,15 +75,16 @@ on the machine that submits the run.
 
 ### Task selection and native resume
 
-Pass `--tasks NAME` for a mixed preset. Both task families must be present,
-and training rows must be disjoint from the held-out evaluation. The
+Pass `--tasks NAME` to select a locked task set. Every family in the preset’s batch mix must be present.
+Training rows must be disjoint from the held-out evaluation. The
 [selection README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections)
 links to the mixed selection recipe and release record; the published manifest
 records its exact composition.
 
 Use `--resume NAME@VERSION` with checkpointing enabled to restore the newest retained recovery
-checkpoint and its original model identity from a run that has stopped. A running source's
-rolling cleanup can remove the checkpoint after you pin it. The source needs an immutable
+checkpoint and its original model identity from a run that has stopped. Use
+`--resume NAME@VERSION:STEP` to select a retained checkpoint at a specific step. A running
+source's rolling cleanup can remove the checkpoint after you pin it. The source needs an immutable
 version and a retained native checkpoint. `--init` starts from published weights and is mutually
 exclusive with `--resume`. Set `SOURCE_RUN` to the source run's artifact name and version from its plan,
 and `TASK_SELECTION` to a mixed selection with a checked-in lock.
@@ -93,6 +94,51 @@ uv run python -m experiments.post_training.mochi_rl \
   --preset train-medium-agentic --version 2026.11.19.1 --checkpoints latest \
   --tasks "$TASK_SELECTION" --resume "$SOURCE_RUN" --plan
 ```
+
+### Run Big Mochi
+
+Plan the pilot with three racks. Read the run output path in the plan before you submit.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot --plan
+```
+
+After approval, replace `--plan` with `--run`. Check that the first save at step 5 writes
+`checkpoints/global_step_5/trainer_state.pt` and updates `checkpoints/latest_ckpt_global_step.txt` under
+that run’s output. For the full run, omit `--tasks big-mochi-pilot`.
+
+After a crash or the five-day job limit, repeat the identical launch command from the same checkout with
+the same login. It resumes the run’s latest checkpoint and its saved rollout position. Use the source
+artifact name and immutable version from the plan for a new run segment.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl --preset big-mochi --resume "$SOURCE_RUN:$STEP" --plan
+uv run python -m experiments.post_training.mochi_rl --preset big-mochi --racks 10 --resume "$SOURCE_RUN" --plan
+```
+
+Keep `--tasks big-mochi-pilot` when continuing the pilot in a new segment. For a planned data refresh,
+re-lock `big-mochi`, use the updated checkout, and plan with `--resume "$SOURCE_RUN"`. The new segment
+starts the new task set at its beginning. When the source checkpoint has the same task set and loader settings, the
+new segment resumes the saved rollout position. Mini-lite scores determine checkpoint quality outside the trainer.
+
+The run output is under `s3://marin-us-east-08a/marin/users/<login>/checkpoints/mochi-rl/<run>/<version>/`.
+It contains the native `checkpoints/`, HF `exports/`, resolved launch, and terminal receipt. The attempt
+scratch is under `s3://marin-us-east-08a/tmp/ttl=7d/skyrl/`. To export a retained step for evaluation,
+save the `config` mapping from the run’s `resolved-launch.yaml` as the local file `LAUNCH_CONFIG`.
+Use its `inputs.model.uri` for `MODEL_PATH` and the run’s output path for `RUN_OUTPUT`. Check the
+command with `--dry-run`.
+
+```bash
+uv run --isolated --frozen --project vendor/skyrl --extra cpu --no-group dev \
+  python -m cloud.iris.export_hf_checkpoint --launch-config "$LAUNCH_CONFIG" \
+  --ckpt_path "$RUN_OUTPUT/checkpoints" --step "$STEP" --model_path "$MODEL_PATH" \
+  --cluster cw-us-east-08a --target-cluster cw-us-east-08a \
+  --parent-cluster-config lib/iris/config/marin.yaml \
+  --gpu-variant GB200 --num-nodes 16 --gpus-per-node 4 --dry-run
+```
+
+With GPU approval, omit `--dry-run` and share
+`$RUN_OUTPUT/exports/global_step_$STEP/policy` after the export completes.
 
 ### Compose SFT and RL
 
@@ -321,7 +367,8 @@ reproduce the previous one-rack serving budget. Three-rack presets use plain dec
 Set `TASK_SELECTION` to a locked task-set name. `NAME@VERSION` selects an explicit published version of that locked set.
 Custom selections must use the default development panel (`recipe.heldout`) or record the default selection's
 `full_validation.parquet` in their recipe's `exclusions`, and must record the complete frozen EvalLite in `exclusions`.
-The builder checks those recorded inputs. Create an immutable candidate through
+Use a key-based format such as `task_spec` for both exclusions. The builder checks those recorded inputs.
+Create an immutable candidate through
 [task curation](../references/task-curation.md#define-and-lock-a-task-set).
 Selections with AI-judged tasks are refused before submission.
 

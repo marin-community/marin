@@ -94,6 +94,7 @@ class RunConfig:
     submission: str = SubmissionMode.WAIT.value
     export_hf: bool = False
     model: str | None = None
+    restore_matching_data_on_import: bool = False
 
 
 @dataclass
@@ -235,6 +236,9 @@ def compose_launch_config(raw: Mapping[str, Any] | DictConfig) -> DictConfig:
             del composed.run.model
     elif not model or model != model.strip():
         raise ValueError("run.model must be a non-empty name without surrounding whitespace")
+    if not composed.run.restore_matching_data_on_import:
+        with open_dict(composed.run):
+            del composed.run.restore_matching_data_on_import
     return composed
 
 
