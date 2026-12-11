@@ -394,8 +394,9 @@ The relay moves request fields that are not OpenAI chat parameters, such as `cha
 `context_length_exceeded` errors. Context-length exits and ordinary errors after a completed turn end the agent
 normally so the engine can grade its work. An ordinary error before the first completed turn fails the attempt with
 Pi's diagnostic. If Pi reports a transport failure, the evaluation can retry the attempt. Signal kills and
-authentication errors fail the attempt. When the relay answered a `/tokenize` request with a 502 response because
-`tokenize` failed, Pi's error exit fails the attempt with the tokenizer's error, which an evaluation retries.
+authentication errors fail the attempt. When the host failed a `/tokenize` or chat request and no later chat request
+completed, Pi's error exit fails the attempt with the host's error, which an evaluation retries. A connection error
+that only Pi reports after a completed turn does not fail the attempt, because the model's own commands can cause it.
 The harness accepts the task's `mcp:v1` tool providers, the MCP servers that Harbor's
 importer lowers from `task.toml`, and configures Pi's MCP extension for them.
 

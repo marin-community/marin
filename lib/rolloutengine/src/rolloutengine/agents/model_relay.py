@@ -159,8 +159,9 @@ class ModelRelay:
 
     A context rejection answers with an OpenAI ``context_length_exceeded`` error, so the agent can compact and
     retry. A request after the end of the attempt waits for the cleanup, then gets a 503 response. An
-    authentication failure of ``tokenize`` answers as one; any other failure answers with a 502 response, and
-    ``upstream_failure`` keeps the first such failure.
+    authentication failure of ``tokenize`` answers as one. Any other failure of ``tokenize`` or ``complete``, such
+    as a chat request sent while another one runs, answers with a 502 response. ``upstream_failure`` keeps the first
+    such failure until a chat request that starts after it completes.
     """
 
     complete: AgentCompletion
@@ -182,12 +183,21 @@ class ModelRelay:
             return await self._tokenize(payload)
         if payload.get("n", 1) != 1:
             return HttpResponse(400, b'{"error":"one completion per request is required"}')
+        prompt = chat_prompt(payload)
+        earlier_failure = self.upstream_failure
         try:
-            turn = await self.complete(chat_prompt(payload))
+            turn = await self.complete(prompt)
         except ContextWindowExceeded:
             return CONTEXT_LENGTH_RESPONSE
         except RolloutEnded:
             return ENDED_RESPONSE
+        except Exception as error:
+            # The HTTP service logs the error and answers with a 502 response.
+            self._record_failure(error)
+            raise
+        if self.upstream_failure is earlier_failure:
+            # The agent recovered. A failure recorded while this request ran is of a later request, so keep it.
+            self.upstream_failure = None
         completion = chat_completion(turn, str(payload.get("model", "")))
         if payload.get("stream") is True:
             return HttpResponse(200, completion_events(completion), "text/event-stream")
