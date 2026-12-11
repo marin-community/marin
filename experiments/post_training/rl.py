@@ -21,7 +21,7 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import partial, wraps
@@ -866,6 +866,11 @@ def _submit_from_launcher(
         argv=argv,
         tags=tags,
         description=description,
+        required_secrets=(
+            ("OPENROUTER_API_KEY", "DAYTONA_EVAL_API_KEY")
+            if context.params.get("mini") or context.params.get("score_milestones")
+            else ()
+        ),
     )
     submitted = [
         {
@@ -952,7 +957,15 @@ def _run_command(
         rl_handles = handles[:count]
         if (coordinator := get_job_info()) is not None:
             validate_coordinator_graph(handles)
-            _run_graph(rl_handles, max_concurrent, recipe.run_prefix(preset), str(coordinator.job_id))
+            prefix = recipe.run_prefix(preset)
+            with ExitStack() as stack:
+                if options.get("score_milestones"):
+                    from experiments.post_training.rl_milestones import score_milestones  # noqa: PLC0415
+
+                    cached = _CACHED_ATTEMPTS.validate_json(os.environ.get(CACHED_ATTEMPTS_ENV, "{}"))
+                    active = tuple(step for step in _from_handles(rl_handles).runs if step.path(prefix) not in cached)
+                    stack.enter_context(score_milestones(active, prefix, table.model, str(coordinator.job_id)))
+                _run_graph(rl_handles, max_concurrent, prefix, str(coordinator.job_id))
             if following := handles[count:]:
                 build_artifacts(*following, max_concurrent=max_concurrent)
             return
@@ -1013,6 +1026,11 @@ def command(
     )
     @click.option("--export", type=click.Choice(("none", "latest", "best")), help="Select the model export at the end.")
     @click.option("--mini", type=click.Choice(("full", "lite")), help="Score the terminal export with the mini.")
+    @click.option(
+        "--score-milestones",
+        type=click.Choice(("mini-lite",)),
+        help="Score checkpoints during RL and run the full mini at the end.",
+    )
     @click.option(
         "--priority", type=click.Choice(("batch", "interactive", "production")), help="Request an Iris priority band."
     )
@@ -1103,6 +1121,7 @@ def command(
         export: presets.CheckpointPolicy | None,
         priority: str | None,
         mini: Literal["full", "lite"] | None,
+        score_milestones: Literal["mini-lite"] | None,
         sft_name: str | None = None,
     ) -> tuple[ArtifactStep, ...]:
         context = click.get_current_context()
@@ -1111,7 +1130,9 @@ def command(
             raise click.UsageError("Choose either --plan or --run")
         if control is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", control):
             raise click.BadParameter("use a 1-48 character control batch identifier", param_hint="--control")
-        if control and any(value is not None for value in (checkpoints, checkpoint_every, export, priority, mini)):
+        if control and any(
+            value is not None for value in (checkpoints, checkpoint_every, export, priority, mini, score_milestones)
+        ):
             raise click.BadParameter("controls use only the preset's default run options")
         preset = _with_run_options(
             table.by_name[preset_name],
@@ -1120,6 +1141,13 @@ def command(
             export=export,
             priority=priority,
         )
+        if score_milestones:
+            if preset.checkpoint_every is None or preset.export != "latest" or mini == "lite":
+                raise click.BadParameter(
+                    "Milestone scoring requires periodic checkpoints, --export latest and the full terminal mini.",
+                    param_hint="--score-milestones",
+                )
+            mini = "full"
         if mini and preset.export == "none":
             raise click.BadParameter(
                 f"{preset.name} selects no export for the mini. Add --export latest or best.",
@@ -1193,7 +1221,11 @@ def command(
 
             try:
                 scored = tuple(
-                    step for run_step in run.runs for step in mini_steps(SkyRLPolicyModel(run_step), table.model, mini)
+                    evaluation
+                    for run_step in run.runs
+                    for evaluation in mini_steps(
+                        SkyRLPolicyModel(run_step), table.model, mini, federated_cluster=preset.recipe.layout.cluster
+                    )
                 )
             except ValueError as error:
                 raise click.BadParameter(str(error), param_hint="--mini") from error

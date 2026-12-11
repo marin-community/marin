@@ -548,6 +548,10 @@ The coordinator scores the terminal export on separate chat and agent servers us
 Lite selects whole evaluations with their original rows and scoring settings. The mini uses
 the OpenRouter judge key and the Daytona evaluation key.
 
+With periodic checkpointing and `--export latest`, use `--score-milestones mini-lite`
+to score the newest available checkpoint whenever the evaluator is free. The full mini
+scores the final export. The run retains milestone exports and outcomes under `mini-milestones/`.
+
 Use `experiments.post_training.skyrl_evaluation.evaluate_model` to score a model in a separate evaluation
 job. Pass a `SkyRLPolicyModel` for an exported RL policy or an `ArtifactHfModel` for an SFT export,
 a serving `ModelConfig` with `location=""`, evaluation definitions, a version, and the accelerator

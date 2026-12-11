@@ -510,6 +510,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         ("snowball", "learning-medium", ("--sft", "unknown"), "uses default-model controls", None),
         ("snowball", "learning-medium", ("--control", "test-batch", "--mini", "full"), "controls use only", None),
         ("snowball", "train-long", ("--mini", "lite", "--export", "none"), "selects no export", None),
+        ("mochi", "train-long", ("--score-milestones", "mini-lite"), "requires periodic checkpoints", None),
         ("snowball", "speed-short", ("--sft", "unknown"), "does not accept --sft", None),
         (
             "snowball",
@@ -559,7 +560,8 @@ def test_command_refusals(selection, table, name, options, error, mode, request,
     assert result.exit_code == 4 and error in result.output, (result.output, result.exception)
 
 
-def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
+@pytest.mark.parametrize("mini", ["full", "lite", "milestones"])
+def test_mochi_agentic_plan_collects_attempts_and_scores_the_export(selection, tmp_path, monkeypatch, mini):
     model = MOCHI.by_name["train-medium-agentic"].model
     marker = StoragePath(model.step.path()) / MODEL_MANIFEST_FILENAME
     fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
@@ -567,7 +569,10 @@ def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
     monkeypatch.delenv("MARIN_TEMP_PREFIX", raising=False)
     scratch = tmp_path / "temporary"
     monkeypatch.setattr(rl_compose, "marin_temp_bucket", lambda *_args, **_kwargs: str(scratch))
-    result = plan(MOCHI, "train-medium-agentic", "--checkpoints", "latest", "--export", "latest", "--mini", "lite")
+    scoring = (
+        ("--score-milestones", "mini-lite", "--checkpoint-every", "1") if mini == "milestones" else ("--mini", mini)
+    )
+    result = plan(MOCHI, "train-medium-agentic", "--checkpoints", "latest", "--export", "latest", *scoring)
     assert result.exit_code == 0, (result.output, result.exception)
     status = printed_status(result.stdout)
     resolved = result.stdout.partition("\nResolved versions:\n")[2].split()
@@ -575,5 +580,6 @@ def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
     assert status["output"]["root"] == str(scratch)
     assert f"rl-data/task-health/attempts/by-run/{run['name']}@{run['version']}" in resolved
     (chat, agent) = [target for target in resolved if target.startswith("evals/mochi-rl-")]
-    assert "/gpqa-diamond-" in chat
-    assert "/tb2-" in agent
+    size = "full" if mini == "milestones" else mini
+    assert f"/mini-{size}-chat-" in chat
+    assert "/mini-agent-" in agent

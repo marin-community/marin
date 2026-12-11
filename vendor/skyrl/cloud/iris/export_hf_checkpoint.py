@@ -261,7 +261,9 @@ def argument_parser() -> argparse.ArgumentParser:
         required=True,
         help="the complete resolved launch document for the training run",
     )
-    ap.add_argument("--recover-best", action="store_true", help="export the best checkpoint using only --launch-config")
+    selection = ap.add_mutually_exclusive_group()
+    selection.add_argument("--recover-best", action="store_true", help="export the best checkpoint using --launch-config")
+    selection.add_argument("--milestone-step", type=int, help="export a retained checkpoint to a separate --export_path")
     ap.add_argument("--model_path", help="base model path, as at training time")
     ap.add_argument("--model-source-uri", help="object-store model source for a task-local --model_path")
     ap.add_argument("--model-source-identity", help="immutable identity for --model-source-uri")
@@ -574,6 +576,11 @@ def main() -> None:
     if args.recover_best:
         export_terminal_policy(Path(args.launch_config), recover_best=True, dry_run=args.dry_run)
         return
+    if args.milestone_step is not None:
+        if not args.export_path or args.milestone_step <= 0:
+            parser.error("--milestone-step requires a positive step and --export_path")
+        export_milestone_policy(Path(args.launch_config), args.milestone_step, args.export_path, dry_run=args.dry_run)
+        return
     if args.gpu_variant is None:
         parser.error("--gpu-variant is required")
     if args.timeout <= 0:
@@ -605,6 +612,25 @@ def main() -> None:
             _run_hub_upload(spec)
     else:
         submit_requested_export(spec, cmd)
+
+
+def export_milestone_policy(training_config_path: Path, step: int, output: str, *, dry_run: bool = False) -> None:
+    """Export a committed checkpoint using its saved training geometry."""
+    training = load_launch_config(training_config_path)
+    request = replace(_training_export_request(training, step), export_path=output, hf_hub_repo_id=None)
+    export = policy_export_path(output, step)
+    if not dry_run and _has_completed_hf_model_export(export):
+        return
+    if not (StoragePath(request.checkpoint_path) / TRAINER_STATE_FILENAME).exists():
+        raise ValueError(f"No committed checkpoint at {request.checkpoint_path}")
+    spec = replace(_export_job_spec(training, request), priority="batch")
+    resolved = _with_checkpoint_export_config(training_config_path, spec)
+    command = build_command(resolved)
+    if dry_run:
+        _print_export_command(resolved, command)
+        return
+    _run_export(resolved, command)
+    _verify_hf_model_export(export)
 
 
 if __name__ == "__main__":

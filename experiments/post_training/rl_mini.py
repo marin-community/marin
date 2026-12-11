@@ -3,18 +3,21 @@
 
 """Bind the shared mini to an exported RL policy."""
 
+import argparse
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
-from evalrecords.records import EvaluationSelection
+from evalrecords.records import EvaluationSelection, RLAttemptRef
 from marin.execution.fingerprint import fingerprint_hash
-from marin.execution.lazy import ArtifactStep, artifact_identity
-from marin.rl.skyrl import SkyRLPolicyModel
+from marin.execution.lazy import ArtifactStep, artifact_identity, run
+from marin.rl.skyrl import SkyRLModelSource, SkyRLPolicyModel, SkyRLRun
+from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.evaluation.curated import load_evaluations
+from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER
 from experiments.evaluation.models import models
-from experiments.evaluation.pipeline import EVALUATION_CONTROLLER_CLUSTER, EvaluationResult
+from experiments.evaluation.pipeline import EvaluationResult
 from experiments.post_training.skyrl_evaluation import evaluate_model
 
 MINI_VERSION = "2026.11.30"
@@ -62,7 +65,12 @@ def mini_evaluations(
 
 
 def mini_steps(
-    model: SkyRLPolicyModel, model_family: str, size: Literal["full", "lite"]
+    model: SkyRLModelSource,
+    model_family: str,
+    size: Literal["full", "lite"],
+    *,
+    rl_attempt: RLAttemptRef | None = None,
+    federated_cluster: str | None = None,
 ) -> tuple[ArtifactStep[EvaluationResult], ...]:
     """Build chat and agent mini evaluations for one exported policy."""
     if model_family not in _SERVING:
@@ -79,16 +87,33 @@ def mini_steps(
         tokenizer_revision=None,
     )
     chat, agent = mini_evaluations(size)
-    return tuple(
-        evaluate_model(
+    steps = []
+    for group, evaluations, lanes in ((f"{size}-chat", chat, chat_lanes or len(chat)), ("agent", agent, len(agent))):
+        step = evaluate_model(
             model,
             serving,
             evaluations,
             version=MINI_VERSION,
             accelerator=None,
             submission_cluster=EVALUATION_CONTROLLER_CLUSTER,
-            federated_cluster=None,
+            federated_cluster=federated_cluster,
             max_concurrent=lanes,
+            rl_attempt=rl_attempt,
         )
-        for evaluations, lanes in ((chat, chat_lanes or len(chat)), (agent, len(agent)))
-    )
+        steps.append(replace(step, name=f"evals/{serving.name}/mini-{group}-{step.fingerprint()[:12]}"))
+    return tuple(steps)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Score a completed RL artifact with the mini from an Iris task.")
+    parser.add_argument("run_output", help="RL artifact directory containing its result record")
+    parser.add_argument("--model-family", required=True, choices=_SERVING)
+    parser.add_argument("--mini", required=True, choices=("full", "lite"))
+    args = parser.parse_args()
+    configure_coreweave_s3()
+    policy = ArtifactStep.adopt("mini/rl-export", MINI_VERSION, args.run_output, kind=SkyRLRun, read_only=True)
+    run(*mini_steps(SkyRLPolicyModel(policy), args.model_family, args.mini))
+
+
+if __name__ == "__main__":
+    main()

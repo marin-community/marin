@@ -25,6 +25,7 @@ def evaluate_model(
     submission_cluster: str,
     federated_cluster: str | None,
     max_concurrent: int = DEFAULT_EVAL_CONCURRENCY,
+    rl_attempt: RLAttemptRef | None = None,
 ) -> ArtifactStep[EvaluationResult]:
     """Evaluate an artifact using a serving config with an empty location."""
     if serving.location or any(
@@ -45,7 +46,7 @@ def evaluate_model(
 
     def resolve_rl_attempt(ctx: StepContext) -> RLAttemptRef | None:
         if not isinstance(model, SkyRLPolicyModel):
-            return None
+            return rl_attempt
         run = ctx.resolved(model.step)
         if run.run_id is None or run.attempt_id is None:
             return None

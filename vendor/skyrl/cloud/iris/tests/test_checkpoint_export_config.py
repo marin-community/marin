@@ -268,7 +268,7 @@ def test_export_selection_requires_the_best_initializer_uri(tmp_path: Path) -> N
         selected_export_checkpoint(str(tmp_path), "best", 20)
 
 
-@pytest.mark.parametrize("mode", ["export", "dry-run", "missing", "initializer"])
+@pytest.mark.parametrize("mode", ["export", "dry-run", "missing", "initializer", "milestone"])
 def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_path, monkeypatch, capsys, mode):
     checkpoints, exports = tmp_path / "checkpoints", tmp_path / "exports"
     for step in (15, 20):
@@ -300,6 +300,9 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
 
     monkeypatch.setattr(export_hf_checkpoint.subprocess, "call", child_export)
     argv = ["export_hf_checkpoint", "--launch-config", str(path), "--recover-best"]
+    milestone_exports = tmp_path / "milestone-exports"
+    if mode == "milestone":
+        argv[-1:] = ["--milestone-step", "15", "--export_path", str(milestone_exports)]
     if mode == "dry-run":
         argv.append("--dry-run")
     monkeypatch.setattr("sys.argv", argv)
@@ -317,6 +320,10 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
         with pytest.raises(ValueError, match="completed request has no verified policy export"):
             export_hf_checkpoint.main()
         assert read_hf_export_request(str(checkpoints / "global_step_15")) == request
+    elif mode == "milestone":
+        assert Path(policy_export_path(str(milestone_exports), 15), "model.safetensors").is_file()
+        assert not exports.exists()
+        assert request is None
     else:
         assert not exports.exists()
         assert request is None

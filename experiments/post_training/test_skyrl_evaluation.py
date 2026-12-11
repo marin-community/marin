@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from evalrecords.records import EvalRunRecord, RunStatus, record_path
+from evalrecords.records import RunStatus, read_record, record_path
 from huggingface_hub import constants
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.runner import _record
@@ -21,8 +21,9 @@ from transformers import PreTrainedTokenizerFast
 
 import experiments.evaluation.launch as launch_module
 import experiments.evaluation.pipeline as pipeline_module
+from experiments.evaluation.curated import load_evaluations
 from experiments.evaluation.evals import resolve_evaluations
-from experiments.post_training.rl_mini import MINI_LITE_EVALUATIONS, mini_evaluations, mini_steps
+from experiments.post_training.rl_mini import MINI_CONFIG_DIR, MINI_LITE_EVALUATIONS, mini_steps
 from experiments.post_training.rl_tests.fixtures import write_skyrl_run_record
 from experiments.post_training.skyrl_evaluation import evaluate_model
 
@@ -133,22 +134,16 @@ def test_evaluate_preserves_model_and_attempt_metadata_on_read_and_reuse(tmp_pat
             assert config["tokenizer_revision"] == tokenizer_revision
         if source_kind == "rl":
             assert record_json["rl_attempt"] == {**ids, "step": 100}
-            legacy = path.read_text().replace(',\n    "step": 100', "", 1)
-            assert EvalRunRecord.model_validate_json(legacy).model_dump_json(indent=2, by_alias=True) == legacy
+            del record_json["rl_attempt"]["step"]
+            legacy = json.dumps(record_json, indent=2, ensure_ascii=False)
+            path.write_text(legacy)
+            assert read_record(str(path)).model_dump_json(indent=2, by_alias=True) == legacy
         else:
             assert "rl_attempt" not in record_json
 
     if source_kind == "rl":
         remove_attempt_ids(producer_receipt)
         assert evaluation.run(materialized_config(evaluation, str(tmp_path))).run_ids == result.run_ids
-
-
-def test_mini_lite_keeps_complete_evaluations_from_both_documents():
-    chat, agent = mini_evaluations("full")
-    lite_chat, lite_agent = mini_evaluations("lite")
-    assert {entry.name for entry in (*lite_chat, *lite_agent)} == set(MINI_LITE_EVALUATIONS)
-    assert lite_chat == tuple(entry for entry in chat if entry.name in MINI_LITE_EVALUATIONS)
-    assert lite_agent == agent
 
 
 @pytest.mark.parametrize(("family", "gpu", "chat_lanes"), [("mochi", "GB200", 10), ("snowball", "H100", 4)])
@@ -164,11 +159,23 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, gpu
         global_step=12,
         run_id="training-run",
         attempt_id="training-attempt",
+        tokenizer_uri="org/training-tokenizer",
+        tokenizer_revision="training-revision",
     )
     chat, agent = mini_steps(SkyRLPolicyModel(run), family, "lite")
     chat_launch = materialized_config(chat, str(tmp_path))
     agent_launch = materialized_config(agent, str(tmp_path))
+    full_chat, full_agent = mini_steps(SkyRLPolicyModel(run), family, "full")
+    chat_document = {entry.name: entry for entry in load_evaluations(MINI_CONFIG_DIR / "chat.yaml")}
+    assert all(entry == chat_document[entry.name] for entry in chat_launch.evals)
+    assert materialized_config(full_chat, str(tmp_path)).evals == tuple(chat_document.values())
+    assert agent_launch.evals == load_evaluations(MINI_CONFIG_DIR / "agent.yaml")
+    assert {entry.name for entry in (*chat_launch.evals, *agent_launch.evals)} == set(MINI_LITE_EVALUATIONS)
+    assert chat.path(str(tmp_path)) != full_chat.path(str(tmp_path))
+    assert agent.path(str(tmp_path)) == full_agent.path(str(tmp_path))
     assert chat_launch.model.location == agent_launch.model.location == str(export)
+    assert chat_launch.model.tokenizer == "org/training-tokenizer"
+    assert agent_launch.model.tokenizer_revision == "training-revision"
     assert dict(chat_launch.model.resource_hint.gpu) == {gpu: 4}
     assert chat_launch.model.serve.max_model_len == 131072
     assert chat_launch.max_concurrent == chat_lanes
