@@ -106,7 +106,7 @@ function attemptLinks(run, { detail = false, config } = {}) {
     if (Number.isFinite(started)) query.set('date', new Date(started).toISOString().slice(0, 10));
     external('Hublot', `/hublot/?${query}`);
   }
-  if (Number.isInteger(run.issue)) external(detail ? `Experiment #${run.issue}` : `Issue #${run.issue}`, `https://github.com/marin-community/marin/issues/${run.issue}`);
+  if (Number.isInteger(run.issue)) external(detail ? `Experiment #${run.issue}` : `Issue #${run.issue}`, `${REPOSITORY}/issues/${run.issue}`);
   if (irisJob) external('Iris', `https://iris.oa.dev/#/job/${encodeURIComponent(irisJob)}`);
   if (config) {
     const button = element('button', 'Config');
