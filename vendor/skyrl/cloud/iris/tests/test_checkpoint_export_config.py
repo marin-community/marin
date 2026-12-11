@@ -356,14 +356,10 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     policy = Path(policy_export_path(output, 17))
     if outcome == "terminal-export":
         _write_verified_policy(Path(policy_export_path(str(stock), 17)))
+    stock_request = export_hf_checkpoint._training_export_request(load_launch_config(training), 17)
     if outcome == "success":
-        abandoned = HFExportRequest.from_trainer(
-            load_launch_config(training).skyrl.trainer,
-            step=17,
-            checkpoint_root=str(checkpoints),
-            export_root=str(root.parent / "abandoned-attempt" / "exports"),
-        )
-        write_hf_export_request(abandoned.with_status(HFExportStatus.FAILED))
+        previous = str(root.parent / "abandoned-attempt" / "exports")
+        write_hf_export_request(replace(stock_request, export_path=previous, status=HFExportStatus.FAILED))
 
     def child_export(command, *, stdout):
         assert outcome != "terminal-export"
@@ -378,11 +374,9 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         if outcome == "failure":
             return 2
         if outcome == "terminal-request":
-            request = read_hf_export_request(checkpoint)
-            terminal = replace(request, export_path=str(stock), status=HFExportStatus.PENDING)
-            terminal_job = export_hf_checkpoint._export_job_spec(load_launch_config(training), terminal)
+            terminal_job = export_hf_checkpoint._export_job_spec(load_launch_config(training), stock_request)
             assert config.iris.job_name != terminal_job.job_name
-            write_hf_export_request(terminal)
+            write_hf_export_request(stock_request)
         _write_verified_policy(policy)
         return 0
 
@@ -395,7 +389,7 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     else:
         export_hf_checkpoint.main()
         expected = policy_export_path(str(stock), 17) if outcome == "terminal-export" else str(policy)
-        assert json.loads(capsys.readouterr().out) == {"export_path": expected}
+        assert capsys.readouterr().out.strip() == expected
     request = read_hf_export_request(checkpoint)
     if outcome == "terminal-export":
         assert request is None and not policy.exists()

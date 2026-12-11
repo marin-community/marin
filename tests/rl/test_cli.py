@@ -56,12 +56,10 @@ def _execution() -> IrisSkyRLExecution:
 
 
 def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
-    argv = ("--version", "2026.09.21", "--run", "--max-concurrent", "3")
     cluster_config, request = _coordinator_request(
         [_step(_execution())],
         "experiments.test_rl",
-        argv,
+        ("--version", "2026.09.21", "--run", "--max-concurrent", "3"),
         Path("/workspace/marin"),
         {"DAYTONA_API_KEY": "secret"},
         JobTags(),
@@ -77,7 +75,15 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
     assert request.timeout == Duration.from_hours(18)
     assert request.entrypoint.binary_entrypoint is not None
     assert request.entrypoint.binary_entrypoint.command == "python"
-    assert request.entrypoint.binary_entrypoint.args == ["-m", "experiments.test_rl", *argv]
+    assert request.entrypoint.binary_entrypoint.args == [
+        "-m",
+        "experiments.test_rl",
+        "--version",
+        "2026.09.21",
+        "--run",
+        "--max-concurrent",
+        "3",
+    ]
 
     def native(output):
         Path(output).mkdir(parents=True, exist_ok=True)

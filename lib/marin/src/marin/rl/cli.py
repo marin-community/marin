@@ -125,7 +125,7 @@ def _skyrl_executions(handles: list[ArtifactStep]) -> tuple[IrisSkyRLExecution, 
     return tuple(executions)
 
 
-def _submission_route(executions: tuple[IrisSkyRLExecution, ...]) -> _IrisSubmissionRoute:
+def submission_route(executions: tuple[IrisSkyRLExecution, ...]) -> _IrisSubmissionRoute:
     """Return the one Iris route and priority that every execution shares; raise ValueError otherwise."""
     routes = {
         (
@@ -175,7 +175,7 @@ def _coordinator_request(
         else:
             selected_env[name] = value
     selected_env[_COORDINATOR_GRAPH_ENV] = _COORDINATOR_GRAPH.dump_json(_coordinator_graph(handles)).decode()
-    route = _submission_route(executions)
+    route = submission_route(executions)
     terminal = graph_handles(handles)[-1]
     job_name = sanitize_job_name(f"{terminal.name}-{terminal.version}-coordinator-{uuid.uuid4().hex[:8]}")
     request = JobRequest(

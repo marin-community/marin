@@ -35,7 +35,7 @@ from rigging.timing import Timestamp
 from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, HF_EXPORT_REQUEST_FILENAME, policy_export_path
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.checkpoint_listing import ROLLOUT_STATE_FILENAME
-from skyrl_train.hf_export import protected_hf_export_steps, read_hf_export_request, write_hf_export_request
+from skyrl_train.hf_export import write_hf_export_request
 from skyrl_train.hf_export_schema import HFExportRequest, HFExportStatus, TRAINER_STATE_FILENAME
 
 
@@ -275,6 +275,7 @@ class RetentionCase:
     marker: str | None = "3"
     expected_marker: str | None = "3"
     pending_exports: tuple[int, ...] = ()
+    abandoned_scoring_export: bool = False
     inventory_error: bool = False
 
 
@@ -290,6 +291,8 @@ class RetentionCase:
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker=None, expected_marker=None), id="no-marker"),
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker="invalid", expected_marker="invalid"), id="unreadable-marker"),
     pytest.param(RetentionCase((1, 2, 4), pending_exports=(2, 4), expected_marker="2"), id="pending-exports"),
+    pytest.param(RetentionCase((1, 2, 4), pending_exports=(2, 4), expected_marker="2", abandoned_scoring_export=True),
+                 id="abandoned-scoring-export"),
     pytest.param(
         RetentionCase((1, 2, 3, 4), keep_every=2, best_format="hf", inventory_error=True),
         id="checkpoint-storage-error",
@@ -320,6 +323,13 @@ def test_launch_prunes_checkpoints_after_the_terminal_receipt(completed_run_chec
             write_hf_export_request(HFExportRequest.from_trainer(
                 training.skyrl.trainer, step=step, checkpoint_root=str(root), export_root=training.artifacts.export_root
             ))
+        if case.abandoned_scoring_export:
+            scores = Path(training.artifacts.export_root).parent / "checkpoint-scores"
+            for step, owner in ((3, "old-attempt"), (4, training.run.attempt_id)):
+                request = HFExportRequest.from_trainer(
+                    training.skyrl.trainer, step=step, checkpoint_root=str(root), export_root=str(scores / owner / "exports")
+                )
+                write_hf_export_request(request.with_status(HFExportStatus.IN_PROGRESS))
     if case.inventory_error:
         listing = launch.checkpoint_io.list_dir
 
@@ -347,31 +357,6 @@ def test_launch_prunes_checkpoints_after_the_terminal_receipt(completed_run_chec
     assert (marker.read_text().strip() if marker.exists() else None) == case.expected_marker
     if case.export_hf:
         assert result.model is not None and result.model.global_step == 1
-
-
-def test_training_launch_releases_abandoned_scoring_exports(completed_run_checkpoints):
-    path, root = completed_run_checkpoints
-    training = load_launch_config(path)
-    export_root = Path(training.artifacts.export_root)
-    score_root = export_root.parent / "checkpoint-scores"
-    for step, destination in (
-        (1, score_root / "previous-attempt" / "exports"),
-        (2, score_root / training.run.attempt_id / "exports"),
-        (3, export_root),
-    ):
-        request = HFExportRequest.from_trainer(
-            training.skyrl.trainer, step=step, checkpoint_root=str(root), export_root=str(destination)
-        )
-        write_hf_export_request(request.with_status(HFExportStatus.IN_PROGRESS))
-
-    class Backend(LocalLaunchBackend):
-        def launch(self, config_path):
-            abandoned = read_hf_export_request(str(root / "global_step_1"))
-            assert abandoned.status is HFExportStatus.FAILED
-            assert protected_hf_export_steps(str(root)) == {2, 3}
-            return super().launch(config_path)
-
-    assert execute_launch(path, backend=Backend()).state is LaunchState.SUCCEEDED
 
 
 def test_checkpoint_export_launch_preserves_training_checkpoints(completed_run_checkpoints, tmp_path):

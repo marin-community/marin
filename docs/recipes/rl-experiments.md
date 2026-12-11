@@ -542,18 +542,14 @@ names only. A layout's coordinator deadline can be changed with `dataclasses.rep
 
 ## Evaluate and publish a checkpoint
 
-Add `--mini full` or `--mini lite` to a Snowball or Mochi RL launch with export enabled.
-The coordinator scores the terminal export on separate chat and agent servers using the
+Add `--mini full` or `--mini lite` to score a Snowball or Mochi RL export using the
 [mini's evaluation documents](https://github.com/marin-community/marin/blob/main/experiments/evaluation/configs/mini_2026_11_30/README.md).
-Lite selects whole evaluations with their original rows and scoring settings. The mini uses
-the OpenRouter judge key and the Daytona evaluation key.
+Lite keeps the original rows and settings for its selected evaluations. Both use the OpenRouter and Daytona evaluation keys.
 
-With periodic checkpointing and `--export latest`, `--mini-during-run` runs mini-lite on the newest
-committed checkpoint during training and uses the completed export for the final checkpoint's
-lite score. A separate graph step runs the full mini on the completed export and retries on relaunch
-if it fails. The run writes scores to `checkpoint-scores/<attempt>/<step>.json`.
-`checkpoint-scores/best.json` names the export with the highest unweighted mean of the mini-lite
-evaluations' primary metrics.
+With periodic checkpointing and `--export latest`, `--mini-during-run` runs mini-lite during training
+and uses the completed export for the final checkpoint's lite score. The full mini runs on the completed
+export and retries on relaunch if it fails. Scores go to `checkpoint-scores/<attempt>/<step>.json`.
+`checkpoint-scores/best.json` names the export with the highest unweighted mean of the mini-lite primary metrics.
 
 Use `experiments.post_training.skyrl_evaluation.evaluate_model` to score a model in a separate evaluation
 job. Pass a `SkyRLPolicyModel` for an exported RL policy or an `ArtifactHfModel` for an SFT export,

@@ -562,8 +562,7 @@ def test_command_refusals(selection, table, name, options, error, mode, request,
     assert result.exit_code == 4 and error in result.output, (result.output, result.exception)
 
 
-@pytest.mark.parametrize("mini", [None, "full"])
-def test_mochi_agentic_plan_collects_attempts_and_scores_the_export(selection, tmp_path, monkeypatch, mini):
+def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
     model = MOCHI.by_name["train-medium-agentic"].model
     marker = StoragePath(model.step.path()) / MODEL_MANIFEST_FILENAME
     fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
@@ -571,100 +570,73 @@ def test_mochi_agentic_plan_collects_attempts_and_scores_the_export(selection, t
     monkeypatch.delenv("MARIN_TEMP_PREFIX", raising=False)
     scratch = tmp_path / "temporary"
     monkeypatch.setattr(rl_compose, "marin_temp_bucket", lambda *_args, **_kwargs: str(scratch))
-    options = ("--checkpoints", "latest", "--export", "latest", "--mini", "full") if mini else ()
-    result = plan(MOCHI, "train-medium-agentic", *options)
+    result = plan(MOCHI, "train-medium-agentic")
     assert result.exit_code == 0, (result.output, result.exception)
     status = printed_status(result.stdout)
     resolved = result.stdout.partition("\nResolved versions:\n")[2].split()
     (run,) = status["runs"]
     assert status["output"]["root"] == str(scratch)
     assert f"rl-data/task-health/attempts/by-run/{run['name']}@{run['version']}" in resolved
-    evaluations = [target for target in resolved if target.startswith("evals/mochi-sft-step400407-rl-")]
-    if mini is None:
-        assert evaluations == []
-    else:
-        chat, agent = evaluations
-        assert f"/mini-{mini}-chat-" in chat
-        assert "/mini-agent-" in agent
 
 
 @pytest.mark.usefixtures("source_provenance")
-@pytest.mark.parametrize("during_run", [False, True], ids=["terminal-lite", "checkpoint-scoring"])
-def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selection, tmp_path, monkeypatch, during_run):
-    model = MOCHI.by_name["train-medium-agentic"].model
-    marker = StoragePath(model.step.path()) / MODEL_MANIFEST_FILENAME
-    fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
+@pytest.mark.parametrize(
+    "scoring", [("--mini", "lite"), ("--mini", "full"), ("--mini-during-run", "--checkpoint-every", "1")]
+)
+def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selection, tmp_path, monkeypatch, scoring):
+    preset = "train-medium-agentic"
+    fake_s3(monkeypatch, f"{MOCHI.by_name[preset].model.step.path()}/{MODEL_MANIFEST_FILENAME}".removeprefix("s3://"))
     monkeypatch.delenv("IRIS_TASK_ID", raising=False)
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
-    (tmp_path / "OPENROUTER_API_KEY").write_text("fixture-judge")
-    (tmp_path / "DAYTONA_EVAL_API_KEY").write_text("fixture-daytona")
-    (tmp_path / "DAYTONA_RL_API_KEY").write_text("fixture-rollout")
-    (tmp_path / "WANDB_API_KEY").write_text("fixture-wandb")
     monkeypatch.delenv("WANDB_ENTITY", raising=False)
+    mini_secrets = {"OPENROUTER_API_KEY", "DAYTONA_EVAL_API_KEY"}
+    for name in mini_secrets | {"DAYTONA_RL_API_KEY", "WANDB_API_KEY"}:
+        (tmp_path / name).write_text(name.lower())
     client, job = fake_iris(monkeypatch, "mini-coordinator")
-    scoring = ("--mini-during-run", "--checkpoint-every", "1") if during_run else ("--mini", "lite")
-    argv = (
-        "--preset",
-        "train-medium-agentic",
-        "--version",
-        rl_compose.RUN_ARTIFACT_VERSION,
-        "--tasks",
-        SELECTION_IDENTITY,
-        "--checkpoints",
-        "latest",
-        "--export",
-        "latest",
-        "--run",
-        *scoring,
-    )
+    argv = ("--preset", preset, "--version", rl_compose.RUN_ARTIFACT_VERSION, "--tasks", SELECTION_IDENTITY)
+    argv += ("--checkpoints", "latest", "--export", "latest", "--run", *scoring)
     module = "experiments.post_training.mochi_rl"
     command = rl.command(MOCHI, argv=argv, entry_module=module)
-    launcher = CliRunner().invoke(command, argv)
-    assert launcher.exit_code == 0, (launcher.output, launcher.exception)
+    runner = CliRunner()
+    launched = runner.invoke(command, argv)
+    assert launched.exit_code == 0, launched.output
     submission = client.submit.call_args.kwargs
     assert submission["entrypoint"].command == ["python", "-m", module, *argv]
     environment = submission["environment"]
-    assert environment.secrets["OPENROUTER_API_KEY"] == "fixture-judge"
-    assert environment.secrets["DAYTONA_EVAL_API_KEY"] == "fixture-daytona"
-    assert not {"OPENROUTER_API_KEY", "DAYTONA_EVAL_API_KEY"} & environment.env_vars.keys()
+    assert {name: environment.secrets[name] for name in mini_secrets} == {name: name.lower() for name in mini_secrets}
+    assert not mini_secrets & environment.env_vars.keys()
+    for name, value in environment.env_vars.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(rl, "get_job_info", lambda: SimpleNamespace(job_id=job))
 
     events = []
 
     @contextmanager
-    def watch(outputs, serving, coordinator):
-        (output,) = outputs
-        assert (serving, coordinator) == ("mochi-sft-step400407", str(job))
-        events.append(("watch starts", output))
+    def watch(outputs, serving_key, coordinator):
+        assert (serving_key, coordinator) == ("mochi-sft-step400407", str(job))
+        events.append(("watch", outputs))
         yield
-        events.append("watch drains")
+        events.append("drain")
 
-    for name, value in environment.env_vars.items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.setattr(rl, "get_job_info", lambda: SimpleNamespace(job_id=job))
     monkeypatch.setattr(rl_mini_scoring, "score_checkpoints_during_run", watch)
 
     def build(*handles, **_kwargs):
-        evaluations = [handle for handle in handles if handle.name.startswith("evals/")]
-        if evaluations:
-            assert len(evaluations) == 2
-            events.append("evaluate terminal")
-            return []
-        runs = [handle for handle in handles if handle.artifact_type is SkyRLRun]
-        if runs:
-            (run,) = runs
-            events.append(("train", run.path(str(tmp_path))))
+        if handles[0].artifact_type is SkyRLRun:
+            events.append(("train", (handles[0].path(str(tmp_path)),)))
             return [SimpleNamespace(attempt_id=None)]
+        chat, agent = (handle for handle in handles if handle.name.startswith("evals/"))
+        size = scoring[1] if scoring[0] == "--mini" else "full"
+        assert f"/mini-{size}-chat-" in chat.name and "/mini-agent-" in agent.name
+        events.append("eval")
         return []
 
     monkeypatch.setattr(rl, "build_artifacts", build)
-    reentry = CliRunner().invoke(command, argv)
-    if reentry.exit_code:
-        pytest.fail(reentry.output, pytrace=False)
-    if during_run:
+    replay = runner.invoke(command, argv)
+    assert replay.exit_code == 0, replay.output
+    if scoring[0] == "--mini-during-run":
         (started, output), (trained, path), drained, terminal = events
-        assert (started, trained, drained, terminal) == ("watch starts", "train", "watch drains", "evaluate terminal")
-        assert path == output
+        assert (started, trained, drained, terminal, output) == ("watch", "train", "drain", "eval", path)
     else:
         (trained, _), terminal = events
-        assert (trained, terminal) == ("train", "evaluate terminal")
+        assert (trained, terminal) == ("train", "eval")

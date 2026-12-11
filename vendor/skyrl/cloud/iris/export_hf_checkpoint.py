@@ -33,7 +33,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -56,11 +56,7 @@ from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, IRIS_TASK_IMAGE
 from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_profile_for_strategy, task_setup_command
 from cloud.iris.submission import submission_client
-from marinskyrl.checkpoint_paths import (
-    GLOBAL_STEP_PREFIX,
-    policy_export_path,
-    selected_export_checkpoint,
-)
+from marinskyrl.checkpoint_paths import GLOBAL_STEP_PREFIX, policy_export_path, selected_export_checkpoint
 from marinskyrl.resource_locator import ModelLocatorError
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.model_files import MODEL_MANIFEST_FILENAME
@@ -590,7 +586,7 @@ def main() -> None:
         if not args.dry_run:
             with redirect_stdout(sys.stderr):
                 export = export_checkpoint_step(Path(args.launch_config), args.checkpoint_step, args.export_path)
-            print(json.dumps({"export_path": export}))
+            print(export)
         return
     if args.gpu_variant is None:
         parser.error("--gpu-variant is required")
@@ -641,12 +637,12 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
         return stock
     request = replace(_training_export_request(training, step), export_path=output, hf_hub_repo_id=None)
     export = policy_export_path(output, step)
-    checkpoint = StoragePath(request.checkpoint_path)
+    committed = StoragePath(request.checkpoint_path) / TRAINER_STATE_FILENAME
     completed = _has_completed_hf_model_export(export)
-    if not (checkpoint / TRAINER_STATE_FILENAME).exists():
-        if completed:
-            return export
-        raise ValueError(f"No committed checkpoint at {request.checkpoint_path}")
+    if not committed.exists():
+        if not completed:
+            raise ValueError(f"No committed checkpoint at {request.checkpoint_path}")
+        return export
     spec = replace(
         _export_job_spec(training, request),
         priority="batch",
@@ -663,7 +659,7 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
         if stored.export_path != output and not abandoned:
             if completed:
                 return export
-            raise ValueError(f"Checkpoint {checkpoint} already has an export request for another destination")
+            raise ExportFailed(f"Checkpoint export at step {step} already has another destination")
         if stored.status == HFExportStatus.IN_PROGRESS and not completed:
             raise ExportFailed(f"Checkpoint export for step {step} is already in progress")
     request = request.with_status(HFExportStatus.IN_PROGRESS, timeout=spec.timeout, increment_attempts=True)
@@ -671,17 +667,14 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
     result = request.with_status(HFExportStatus.FAILED, last_exit_code=1)
     try:
         if not completed:
-            if not (checkpoint / TRAINER_STATE_FILENAME).exists():
-                raise ValueError(f"Checkpoint {checkpoint} was pruned before export started")
+            if not committed.exists():
+                raise ValueError(f"Checkpoint {request.checkpoint_path} was pruned before export started")
             _run_export(resolved, command)
             _verify_hf_model_export(export)
         result = request.with_status(HFExportStatus.COMPLETE, last_exit_code=0)
     finally:
-        try:
+        with suppress(ConditionalWriteError):
             marker.write(encode_hf_export_request(result), expected_version=version)
-        except ConditionalWriteError:
-            # Training can queue its terminal export while this conversion is in flight.
-            print(f"[export-hf] retained the newer export request for global_step_{step}")
     return export
 
 

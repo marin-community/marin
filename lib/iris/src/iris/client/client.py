@@ -576,36 +576,35 @@ class Job:
         Raises:
             TimeoutError: Job didn't complete in time
             JobFailedError: Job ended in non-SUCCESS state and raise_on_failure=True
-            InterruptedError: The current scope cancelled its wait and the job.
         """
-
-        def wait_for_status(seconds: float) -> job_pb2.JobStatus:
-            if not stream_logs:
-                return self._client._cluster_client.wait_for_job(self._job_id, seconds, poll_interval)
-            return self._client._cluster_client.wait_for_job_with_streaming(
+        if not stream_logs:
+            context = cast(IrisContext | None, current_context())
+            cancelled = context.cancel_waits if context is not None else None
+            if cancelled is None:
+                response = self._client._cluster_client.wait_for_job(self._job_id, timeout, poll_interval)
+            else:
+                deadline = Deadline.from_seconds(timeout)
+                while not cancelled.is_set():
+                    try:
+                        response = self._client._cluster_client.wait_for_job(
+                            self._job_id, min(5, deadline.remaining_seconds()), poll_interval
+                        )
+                        break
+                    except TimeoutError:
+                        deadline.raise_if_expired(f"Job {self._job_id} did not complete in {timeout}s")
+                else:
+                    self.cancel()
+                    raise InterruptedError(f"Cancelled Iris job {self._job_id}")
+        else:
+            response = self._client._cluster_client.wait_for_job_with_streaming(
                 self._job_id,
-                timeout=seconds,
+                timeout=timeout,
                 poll_interval=poll_interval,
                 since_ms=since_ms,
                 min_level=min_level,
                 substring=substring,
             )
 
-        context = cast(IrisContext | None, current_context())
-        cancelled = context.cancel_waits if context is not None else None
-        if cancelled is None:
-            response = wait_for_status(timeout)
-        else:
-            deadline = Deadline.from_seconds(timeout)
-            while not cancelled.is_set():
-                try:
-                    response = wait_for_status(min(5, deadline.remaining_seconds()))
-                    break
-                except TimeoutError:
-                    deadline.raise_if_expired(f"Job {self._job_id} did not complete in {timeout}s")
-            else:
-                self.cancel()
-                raise InterruptedError(f"Cancelled Iris job {self._job_id}")
         status = job_status_from_proto(response)
 
         if raise_on_failure and status.state is not JobState.SUCCEEDED:
@@ -1437,7 +1436,7 @@ class IrisContext:
         worker_id: Identifier for the worker executing this job (may be None)
         client: IrisClient for job operations (submit, status, wait, etc.)
         ports: Allocated ports by name (e.g., {"actor": 50001})
-        cancel_waits: An event that cancels jobs being waited on in this scope.
+        cancel_waits: Cancel jobs during non-streaming waits when set.
     """
 
     job_id: JobName | None

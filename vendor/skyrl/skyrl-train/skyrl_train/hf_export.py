@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import suppress
 from dataclasses import asdict
 
 from loguru import logger
@@ -27,9 +28,7 @@ def hf_export_request_path(checkpoint_path: str) -> str:
 
 def encode_hf_export_request(request: HFExportRequest) -> bytes:
     """Encode a durable export request."""
-    payload = asdict(request)
-    payload["status"] = request.status.value
-    return json.dumps(payload, sort_keys=True).encode("utf-8")
+    return json.dumps(asdict(request), sort_keys=True).encode("utf-8")
 
 
 def write_hf_export_request(request: HFExportRequest) -> str:
@@ -71,9 +70,7 @@ def scoring_export_attempt(export_root: str, destination: str) -> str | None:
 
 def release_abandoned_checkpoint_exports(checkpoint_root: str, export_root: str, attempt_id: str) -> None:
     """Release scoring requests left in progress by earlier attempts."""
-    if not io.exists(checkpoint_root):
-        return
-    for directory in list_checkpoint_dirs(checkpoint_root, strict=True):
+    for directory in list_checkpoint_dirs(checkpoint_root):
         marker = conditional_object(hf_export_request_path(os.path.join(checkpoint_root, directory)))
         try:
             if (stored := marker.read()) is None:
@@ -82,9 +79,8 @@ def release_abandoned_checkpoint_exports(checkpoint_root: str, export_root: str,
             owner = scoring_export_attempt(export_root, request.export_path)
             if request.status == HFExportStatus.IN_PROGRESS and owner is not None and owner != attempt_id:
                 failed = request.with_status(HFExportStatus.FAILED, last_exit_code=1)
-                marker.write(encode_hf_export_request(failed), expected_version=stored.version)
-        except ConditionalWriteError:
-            continue
+                with suppress(ConditionalWriteError):
+                    marker.write(encode_hf_export_request(failed), expected_version=stored.version)
         except (OSError, KeyError, TypeError, ValueError):
             logger.exception("Could not reconcile export request at {}", marker.path)
 

@@ -280,6 +280,11 @@ def _record_prepared_attempt(config: DictConfig) -> None:
     record = read_attempt(export_root, attempt_id)
     if record is not None and record.config is not None:
         return
+    if config.run.mode == RunMode.TRAIN:
+        try:
+            release_abandoned_checkpoint_exports(str(config.artifacts.checkpoint_root), export_root, attempt_id)
+        except OSError:
+            logger.exception("Could not reconcile checkpoint exports for {}", config.run.id)
     write_attempt(
         export_root,
         AttemptRecord(
@@ -320,13 +325,6 @@ def execute_launch(
         if config.run.submission == SubmissionMode.PREPARE:
             active_backend.validate(resolved_path)
             return _result(config, LaunchState.PREPARED)
-        if config.run.mode == RunMode.TRAIN:
-            try:
-                release_abandoned_checkpoint_exports(
-                    str(config.artifacts.checkpoint_root), str(config.artifacts.export_root), str(config.run.attempt_id)
-                )
-            except OSError:
-                logger.exception("Could not reconcile checkpoint exports for {}", config.run.id)
         _record_prepared_attempt(config)
         _prepare_model_caches(config)
         OmegaConf.save(config, resolved_file.name, resolve=False)

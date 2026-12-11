@@ -1214,22 +1214,18 @@ def command(
         scored: tuple[ArtifactStep, ...] = ()
         mini_size = "full" if mini_during_run else mini
         if mini_size is not None:
-            from experiments.post_training.rl_mini import (  # noqa: PLC0415 - optional evaluation dependencies
-                _SERVING,
-                mini_secret_names,
-                mini_steps,
-            )
+            from experiments.post_training import rl_mini  # noqa: PLC0415 - optional evaluation dependencies
 
-            serving_key = _SERVING.get(table.model)
+            serving_key = rl_mini._SERVING.get(table.model)
             if serving_key is None:
                 raise click.BadParameter(f"No mini serving profile for {table.model}", param_hint="--mini")
-            context.meta["mini_secrets"] = mini_secret_names(mini_size)
+            context.meta["mini_secrets"] = rl_mini.mini_secret_names(mini_size)
             if mini_during_run:
                 context.meta["serving_key"] = serving_key
             scored = tuple(
                 evaluation
                 for run_step in run.runs
-                for evaluation in mini_steps(
+                for evaluation in rl_mini.mini_steps(
                     SkyRLPolicyModel(run_step), serving_key, mini_size, federated_cluster=preset.recipe.layout.cluster
                 )
             )

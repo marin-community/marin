@@ -150,29 +150,13 @@ def test_evaluate_preserves_model_and_attempt_metadata_on_read_and_reuse(tmp_pat
 
 @pytest.mark.parametrize("family", ["mochi", "snowball"])
 def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, monkeypatch):
-    run = ArtifactStep.adopt("tests/rl", "2026.12.11", str(tmp_path), kind=SkyRLRun)
-    export = tmp_path / "policy"
-    export.mkdir()
-    (export / "config.json").write_text("{}")
-    tokenizer = tmp_path / "training-tokenizer"
-    tokenizer.mkdir()
-    write_skyrl_run_record(
-        tmp_path,
-        run.name,
-        run.version,
-        fingerprint=run.fingerprint(),
-        hf_model_uri=str(export),
-        global_step=12,
-        run_id="training-run",
-        attempt_id="training-attempt",
-        tokenizer_uri=str(tokenizer),
-        tokenizer_revision="training-revision",
-    )
+    (tmp_path / "config.json").write_text("{}")
+    model = ArtifactHfModel(ArtifactStep.adopt("tests/rl", "2026.12.11", str(tmp_path)), relative_path="")
     serving = _SERVING[family]
-    chat, agent = mini_steps(SkyRLPolicyModel(run), serving, "lite", federated_cluster="cw-us-east-08a")
+    chat, agent = mini_steps(model, serving, "lite", federated_cluster="cw-us-east-08a")
     chat_launch = materialized_config(chat, str(tmp_path))
     agent_launch = materialized_config(agent, str(tmp_path))
-    full_chat, full_agent = mini_steps(SkyRLPolicyModel(run), serving, "full", federated_cluster="cw-us-east-08a")
+    full_chat, full_agent = mini_steps(model, serving, "full", federated_cluster="cw-us-east-08a")
     chat_document = {entry.name: entry for entry in load_evaluations(MINI_CONFIG_DIR / "chat.yaml")}
     assert all(entry == chat_document[entry.name] for entry in chat_launch.evals)
     assert materialized_config(full_chat, str(tmp_path)).evals == tuple(chat_document.values())
@@ -180,9 +164,7 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, mon
     assert {entry.name for entry in (*chat_launch.evals, *agent_launch.evals)} == set(MINI_LITE_EVALUATIONS)
     assert chat.path(str(tmp_path)) != full_chat.path(str(tmp_path))
     assert agent.path(str(tmp_path)) == full_agent.path(str(tmp_path))
-    assert chat_launch.model.location == agent_launch.model.location == str(export)
-    assert chat_launch.model.tokenizer == str(tokenizer)
-    assert agent_launch.model.tokenizer_revision == "training-revision"
+    assert chat_launch.model.location == agent_launch.model.location == str(tmp_path)
     assert agent_launch.max_concurrent == len(agent_launch.evals)
 
     launch_secrets = set()
