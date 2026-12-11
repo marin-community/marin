@@ -48,6 +48,7 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
+    excluded_ids: tuple[str, ...] = ()
 
     @property
     def dataset(self) -> SourceReference:
@@ -60,6 +61,14 @@ class PrebuiltCohort:
 
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
+
+
+def _validate_excluded_ids(config: PrebuiltCohort, seen: set[str]) -> None:
+    if len(set(config.excluded_ids)) != len(config.excluded_ids):
+        raise ValueError(f"{config.repo}@{config.revision} lists duplicate excluded task IDs")
+    missing = sorted(set(config.excluded_ids) - seen)
+    if missing:
+        raise ValueError(f"{config.repo}@{config.revision} is missing excluded task IDs: {missing}")
 
 
 def canonical_cohort(config: PrebuiltCohort) -> str:
@@ -86,6 +95,7 @@ def canonical_cohort(config: PrebuiltCohort) -> str:
                 raise ValueError(f"{task.id}: {reason}")
     if len(seen) != config.expected_rows:
         raise ValueError(f"{config.repo}@{config.revision} has {len(seen)} rows, expected {config.expected_rows}")
+    _validate_excluded_ids(config, seen)
     return str(local)
 
 
@@ -102,6 +112,7 @@ def import_cohort(config: PrebuiltCohort) -> str:
     rows = pq.read_table(local).to_pylist()
     if len(rows) != config.expected_rows:
         raise ValueError(f"{config.repo}@{config.revision} has {len(rows)} rows, expected {config.expected_rows}")
+    seen = set()
     for row in rows:
         # A lowered row is the rollout envelope: the task spec plus its machine shapes.
         envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
@@ -111,6 +122,8 @@ def import_cohort(config: PrebuiltCohort) -> str:
         reason = missing_environment(lowered.task)
         if reason is not None:
             raise ValueError(f"{row['path']}: {reason}")
+        seen.add(lowered.task.id)
+    _validate_excluded_ids(config, seen)
     return str(local)
 
 
@@ -172,11 +185,22 @@ def _prebuilt_artifact(
         local = Path(import_cohort_rows(invocation.cohort))
         destination = StoragePath(invocation.output_path)
         destination.mkdirs(exist_ok=True)
+        excluded = frozenset(invocation.cohort.excluded_ids)
+        all_rows = invocation.read_rows(local)
+        kept_rows = [(task, original_path) for task, original_path in all_rows if task.id not in excluded]
+        excluded_count = len(all_rows) - len(kept_rows)
         tasks_path = destination / TASKS_FILENAME
-        tasks_path.upload_from(str(local))
-        tasks = []
-        for task, original_path in invocation.read_rows(local):
-            tasks.append(normalization_columns(task.id, task.source, task, None, (), original_path))
+        if excluded:
+            keep_mask = pa.array([task.id not in excluded for task, _ in all_rows], type=pa.bool_())
+            filtered_table = pq.read_table(local).filter(keep_mask)
+            with tasks_path.open("wb") as handle:
+                pq.write_table(filtered_table, handle)
+        else:
+            tasks_path.upload_from(str(local))
+        tasks = [
+            normalization_columns(task.id, task.source, task, None, (), original_path)
+            for task, original_path in kept_rows
+        ]
         for view in ("normalize", "final"):
             folder = destination / view
             folder.mkdirs(exist_ok=True)
@@ -185,14 +209,14 @@ def _prebuilt_artifact(
         manifest = {
             "mode": invocation.mode.value,
             "intended_use": "train",
-            "input_rows": len(tasks),
+            "input_rows": len(all_rows),
             "converted_rows": len(tasks),
             "admitted_rows": len(tasks),
-            "rejections": {},
+            "rejections": {"excluded": excluded_count} if excluded_count else {},
             "status": "completed",
             "repo": config.repo,
             "revision": config.revision,
-            "row_count": config.expected_rows,
+            "row_count": len(tasks),
             "tasks_sha256": file_sha256(tasks_path),
         }
         (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

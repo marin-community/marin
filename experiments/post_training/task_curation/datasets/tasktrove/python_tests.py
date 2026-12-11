@@ -420,13 +420,23 @@ SOURCES = {
 PREBUILT_COHORTS: dict[str, PrebuiltCohort] = {
     "curriculum_easy": PrebuiltCohort(
         name="tasktrove-curriculum_easy",
-        version="2026.12.04.1",
+        version="2026.12.04.2",
         repo=(
             "open-athena/task-trove-dcagent-exp-rpt-curriculum-4940c584-"
             "retained-1614816729be6ecc3dc49e6e269d875ebbd5f628"
         ),
         revision="e8ca80f279b277e089a66ff274e2b927b8852bb8",
         expected_rows=457,
+        excluded_ids=(
+            # 0200 Click: test invokes the Click command object directly instead of via CliRunner.
+            "tasktrove-curriculum_easy-ca3fb09a44342b2776603fd6f6b1519c2d60be015276605b80c1f6d539e226e5",
+            # 0487 Typer: test invokes the Typer app without CliRunner.
+            "tasktrove-curriculum_easy-7199074a16bf58c188e3e482d776ebdd05ca6be1d98ea2ae5216922a40b57331",
+            # 0185 AnyIO: prebuilt cohort predates the -p no:anyio converter fix.
+            "tasktrove-curriculum_easy-01da837d0fc5bf0a939e482f8af08737cf2627d041749aa571510cb68721cdcc",
+            # 0113 Salesforce Timecard: missing offline fixtures and cassettes in prebuilt cohort.
+            "tasktrove-curriculum_easy-babf16c8e3be0a10ed46214c4073e234d2a5f964db59932f9804bea2fc47f863",
+        ),
     ),
 }
 

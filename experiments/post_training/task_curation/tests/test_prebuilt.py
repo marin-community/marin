@@ -98,8 +98,15 @@ def _write(tmp_path, rows: list[dict]):
     return path
 
 
-def _cohort(rows: int):
-    return prebuilt.PrebuiltCohort(name="c", version="2026.11.12.1", repo="org/repo", revision="rev", expected_rows=rows)
+def _cohort(rows: int, *, excluded_ids: tuple[str, ...] = ()):
+    return prebuilt.PrebuiltCohort(
+        name="c",
+        version="2026.11.12.1",
+        repo="org/repo",
+        revision="rev",
+        expected_rows=rows,
+        excluded_ids=excluded_ids,
+    )
 
 
 def test_a_published_cohort_is_downloaded_and_validated(tmp_path, monkeypatch):
@@ -192,3 +199,47 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     _write_corpus({"fixture": str(destination)}, [], str(tmp_path / "report.json"), "converted")
     corpus = json.loads((tmp_path / "corpus.json").read_text())
     assert corpus["sources"][0]["converted_rows"] == 2
+
+
+def test_import_canonical_prebuilt_drops_excluded_ids_and_enforces_cohort_membership(tmp_path, monkeypatch):
+    published = _write_canonical(tmp_path, [_canonical_row("a"), _canonical_row("b"), _canonical_row("c")])
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
+    monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
+
+    with pytest.raises(ValueError, match="missing excluded task IDs"):
+        prebuilt.canonical_cohort(_cohort(3, excluded_ids=("missing",)))
+
+    source = RlDataSource(
+        config=_cohort(3, excluded_ids=("b",)),
+        pipeline=prebuilt.import_canonical_prebuilt,
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="static",
+            upstream_name="static",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+        ),
+    )
+    artifact = run(
+        prebuilt.import_canonical_prebuilt(source, PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime()))
+    )[0]
+    destination = Path(artifact.path)
+    manifest = json.loads((destination / "manifest.json").read_text())
+    assert manifest["input_rows"] == 3
+    assert manifest["converted_rows"] == 2
+    assert manifest["admitted_rows"] == 2
+    assert manifest["row_count"] == 2
+    assert manifest["rejections"] == {"excluded": 1}
+
+    published_rows = pq.read_table(destination / "tasks.parquet").to_pylist()
+    assert [TaskSpec.model_validate_json(row["task_spec"]).id for row in published_rows] == ["a", "c"]
+    for view in ("normalize", "final"):
+        view_rows = pq.read_table(next((destination / view).glob("*.parquet"))).to_pylist()
+        assert [TaskSpec.model_validate_json(row["task_json"]).id for row in view_rows] == ["a", "c"]
+
+    _write_corpus({"fixture": str(destination)}, [], str(tmp_path / "report.json"), "converted")
+    corpus = json.loads((tmp_path / "corpus.json").read_text())
+    assert corpus["sources"][0]["input_rows"] == 3
+    assert corpus["sources"][0]["converted_rows"] == 2
+    assert corpus["sources"][0]["rejections"] == {"excluded": 1}

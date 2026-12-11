@@ -231,37 +231,26 @@ def test_python_archive_disables_only_the_anyio_plugin_for_a_shadowing_candidate
     assert (failing.status, failing.reward) == (Status.SCORED, 0.0)
 
 
-def test_python_archive_replays_salesforce_fixtures_in_converted_grader(tmp_path):
-    fixture_root = Path(__file__).resolve().parents[1] / "datasets/tasktrove/curriculum_easy_repairs/fixtures/0113/tests"
+def test_python_archive_preserves_fixtures_and_cassettes_for_converted_grader(tmp_path):
     files = {
-        INSTRUCTION: b"Implement TimecardEntry in /app/salesforce_timecard/core.py.",
+        INSTRUCTION: b"Implement load_record in /app/client.py.",
         "tests/test_solution.py": (
             b"""import json
 from pathlib import Path
 
-import requests
-import vcr
+from client import load_record
 
-def test_timecard_operations():
+
+def test_reads_staged_fixture_and_cassette():
     root = Path(__file__).parent
-    config = json.loads((root / "fixtures/cfg_user_password.json").read_text())
-    for operation in ("test_list_timecard", "test_add_time_entry"):
-        with vcr.use_cassette(str(root / "cassettes" / (operation + ".yaml")), record_mode="none",
-                              match_on=("method", "scheme", "host", "path")):
-            login = requests.post(config["login_url"] + "/services/oauth2/token")
-            api = login.json()["instance_url"] + "/services/data/v57.0"
-            if operation == "test_list_timecard":
-                records = requests.get(api + "/query/").json()["records"]
-                assert records[0]["pse__Project_Name__c"] == "Synthetic Project"
-            else:
-                created = requests.post(api + "/sobjects/pse__Timecard__c/").json()
-                assert created["id"] == "synthetic-timecard-001"
+    config = json.loads((root / "fixtures/config.json").read_text())
+    cassette = (root / "cassettes/record.txt").read_text().strip()
+    assert load_record(config["endpoint"], cassette) == "https://example.invalid/ok"
 """
         ),
+        "tests/fixtures/config.json": json.dumps({"endpoint": "https://example.invalid"}).encode(),
+        "tests/cassettes/record.txt": b"ok\n",
     }
-    for asset in fixture_root.rglob("*"):
-        if asset.is_file():
-            files[f"tests/{asset.relative_to(fixture_root)}"] = asset.read_bytes()
     row = RawRow(
         id="row", source=Source(dataset="d", revision="r", row="row", importer_revision="1"), data=archive_data(files)
     )
@@ -280,6 +269,7 @@ def test_timecard_operations():
     paths = tuple(str(tests / Path(path).relative_to("/tests")) for path in spec.paths)
     workspace = tmp_path / "app"
     workspace.mkdir()
+    (workspace / "client.py").write_text('def load_record(endpoint, status):\n    return f"{endpoint}/{status}"\n')
     result = grade_pytest.grade(replace(spec, paths=paths, python=sys.executable), tests, workspace)
     assert (result.status, result.reward) == (Status.SCORED, 1.0), result
 
