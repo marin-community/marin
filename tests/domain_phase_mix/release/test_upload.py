@@ -140,12 +140,9 @@ class Hub:
         self.private = private
         self.files = files
 
-    def create_repo(self, repo_id: str, *, repo_type: str, private: bool, exist_ok: bool) -> None:
-        assert repo_type == "dataset" and exist_ok
-        if self.private is None:  # an existing repository keeps its visibility
-            self.private = private
-
     def repo_info(self, repo_id: str, *, repo_type: str) -> SimpleNamespace:
+        if self.private is None:
+            raise LookupError(repo_id)
         return SimpleNamespace(private=self.private)
 
     def list_repo_files(self, repo_id: str, *, repo_type: str) -> list[str]:
@@ -291,24 +288,18 @@ def test_dry_run_is_the_default_and_stays_offline(tree, monkeypatch):
     upload.main([*tree.argv, "--dry-run"])
 
 
-def test_upload_mirrors_the_build_into_a_private_repository(tree, monkeypatch):
+def test_upload_mirrors_the_build_into_the_existing_repository(tree, monkeypatch):
     argv = [*tree.argv, "--repo", "someone/mariner-data-test", "--confirm"]
-    stale = {".gitattributes": b"*.parquet filter=lfs\n", "data/old/old.csv": b"a\n1\n"}
-    public = Hub(private=False, files=dict(stale))
-    monkeypatch.setattr(upload, "HfApi", lambda: public)
-    with pytest.raises(ValueError):
+    absent = Hub(private=None, files={})
+    monkeypatch.setattr(upload, "HfApi", lambda: absent)
+    with pytest.raises(LookupError):
         upload.main(argv)
-    assert public.files == stale  # a public repository receives nothing
+    assert absent.files == {}  # an upload never creates a repository
 
-    new = Hub(private=None, files={})
-    monkeypatch.setattr(upload, "HfApi", lambda: new)
-    upload.main(argv)
-    assert new.private is True
-    assert sorted(new.files) == sorted(FILES)
-    assert all(new.files[name] == (tree.build / name).read_bytes() for name in FILES)
-
-    # A later upload deletes the data files the build no longer holds and keeps the repository's other files.
-    existing = Hub(private=True, files=dict(stale))
+    # An upload deletes the data files the build no longer holds and keeps the repository's other files.
+    stale = {".gitattributes": b"*.parquet filter=lfs\n", "data/old/old.csv": b"a\n1\n"}
+    existing = Hub(private=False, files=dict(stale))
     monkeypatch.setattr(upload, "HfApi", lambda: existing)
     upload.main(argv)
     assert sorted(existing.files) == sorted([".gitattributes", *FILES])
+    assert all(existing.files[name] == (tree.build / name).read_bytes() for name in FILES)
