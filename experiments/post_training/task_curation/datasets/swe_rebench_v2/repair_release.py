@@ -39,7 +39,7 @@ def repaired_row(row: dict) -> dict:
     setup["command"] = repaired
     source["content_base64"] = base64.b64encode(config.as_string().encode()).decode()
     task["environment_requirements"]["setup_commands"] = [repaired]
-    encoded = json.dumps(task, ensure_ascii=False, separators=(",", ":"))
+    encoded = json.dumps(task, ensure_ascii=False)
     TaskSpec.model_validate_json(encoded)
     return {**row, "task_spec": encoded, "task_sha256": hashlib.sha256(encoded.encode()).hexdigest()}
 
