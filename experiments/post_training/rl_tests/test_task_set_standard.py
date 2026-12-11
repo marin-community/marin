@@ -15,7 +15,13 @@ from pydantic import ValidationError
 from experiments import post_training
 from experiments.post_training import task_sets
 from experiments.post_training.rl_presets import ModelPresets
-from experiments.post_training.task_curation.selection import EvalLiteRecipe, SelectionRecipe
+from experiments.post_training.task_curation.selection import (
+    FULL_VALIDATION_FILENAME,
+    SELECTION_PREFIX,
+    EvalLiteRecipe,
+    PanelFormat,
+    SelectionRecipe,
+)
 from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, read_lock
 
 POST_TRAINING = TASK_SETS_DIRECTORY.parent
@@ -111,12 +117,19 @@ def test_rl_task_set_definitions_match_locks_and_default_development_panel():
     assert version_only == VERSION_ONLY_LOCKS.keys()
     default_definition = TASK_SETS_DIRECTORY / "snowball-100k.json"
     heldout = json.loads(default_definition.read_text())["heldout"]
+    default_version = read_lock(default_definition.stem).version
+    panel_path = f"/{SELECTION_PREFIX}/{default_definition.stem}/{default_version}/{FULL_VALIDATION_FILENAME}"
     for path in TASK_SETS_DIRECTORY.glob("*.json"):
         if path.name.endswith(".lock.json"):
             continue
         definition = json.loads(path.read_text())
         if definition.get("kind") == "selection":
-            assert definition["heldout"] == heldout, path.name
+            assert definition["heldout"] == heldout or any(
+                row["uri"].endswith(panel_path)
+                and row["version"] == default_version
+                and row["format"] != PanelFormat.TASK_DIGEST
+                for row in definition.get("exclusions", ())
+            ), path.name
 
 
 def test_preset_launch_values_follow_the_lock_checkout(tmp_path, monkeypatch):
