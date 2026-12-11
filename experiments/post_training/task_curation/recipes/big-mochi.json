@@ -20,14 +20,8 @@
     {
       "format": "task_spec",
       "rows": 3981,
-      "uri": "s3://marin-us-east-02a/marin/users/amysartran/drops/2026.12.11.1/drops.parquet",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops/2026.12.11.1/drops.parquet",
       "version": "2026.12.11.1"
-    },
-    {
-      "format": "task_spec",
-      "rows": 275,
-      "uri": "s3://marin-us-east-02a/marin/users/amysartran/friday-mix/decontam-holdout/2026.12.10.1/decontam_holdout.parquet",
-      "version": "2026.12.10.1"
     },
     {
       "format": "task_spec",
@@ -96,5 +90,5 @@
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
   "validation_per_family": 1,
-  "version": "2026.12.11.3"
+  "version": "2026.12.11.4"
 }
