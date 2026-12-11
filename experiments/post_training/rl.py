@@ -254,6 +254,7 @@ def build_experiment(
     issue: int | None = None,
     forward_env: tuple[str, ...] = (),
     validate_plan: bool = False,
+    compose_timeout: int = rl_gate.DEFAULT_LAUNCH_COMPOSE_TIMEOUT,
     provenance: Provenance | None = None,
 ) -> RLExperiment:
     """Construct an RL experiment: one run step per replicate."""
@@ -347,7 +348,9 @@ def build_experiment(
         run = recipe.run_step(preset, replace(spec, name=name), wandb_entity=wandb_entity, forward_env=forward_env)
         runs.append(replace(run, run=partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env)))
     nominal_config = (
-        rl_gate.validated_preset_config(preset, replace(spec, name=runs[0].name), runs[0], inputs)
+        rl_gate.validated_preset_config(
+            preset, replace(spec, name=runs[0].name), runs[0], inputs, compose_timeout=compose_timeout
+        )
         if validate_plan
         else None
     )
@@ -1021,6 +1024,14 @@ def command(
     )
     @click.option("--plan", is_flag=True, help="Print the plan without submission (the default).")
     @click.option(
+        rl_gate.LAUNCH_COMPOSE_TIMEOUT_OPTION,
+        type=click.IntRange(min=1),
+        default=rl_gate.DEFAULT_LAUNCH_COMPOSE_TIMEOUT,
+        show_default=True,
+        metavar="SECONDS",
+        help="Time limit for native configuration composition and driver validation on the launcher.",
+    )
+    @click.option(
         "--checkpoints", type=click.Choice(("none", "latest", "best")), help="Select native checkpoint retention."
     )
     @click.option(
@@ -1113,6 +1124,7 @@ def command(
         requirements: tuple[str, ...],
         issue: int | None,
         plan: bool,
+        compose_timeout: int,
         checkpoints: presets.CheckpointPolicy | None,
         checkpoint_every: int | None,
         export: presets.CheckpointPolicy | None,
@@ -1201,6 +1213,7 @@ def command(
             requirements=requirements,
             issue=issue,
             validate_plan=from_launcher,
+            compose_timeout=compose_timeout,
             provenance=provenance,
         )
         assert run.inputs is not None

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, suppress
 from dataclasses import asdict, dataclass, fields, replace
 from enum import StrEnum
@@ -936,8 +936,12 @@ def run_skyrl_cpu(
     env_vars: Mapping[str, str] | None = None,
     timeout: float | None = None,
     stream_stderr: bool = False,
+    on_poll: Callable[[], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a SkyRL CPU process in its own group and preserve diagnostic output."""
+    """Run a SkyRL CPU process in its own group and preserve diagnostic output.
+
+    Call ``on_poll`` after each diagnostic poll while waiting for the subprocess.
+    """
     environment = skyrl_cpu_environment(env_vars)
     deadline = None if timeout is None else monotonic() + timeout
     with (
@@ -980,6 +984,8 @@ def run_skyrl_cpu(
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(command, timeout)
                 read_diagnostics(remaining)
+                if on_poll is not None:
+                    on_poll()
         except BaseException as error:
             try:
                 if stream_stderr and isinstance(error, KeyboardInterrupt):

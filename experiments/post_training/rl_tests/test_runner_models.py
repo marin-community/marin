@@ -3,6 +3,7 @@
 
 import json
 import runpy
+import subprocess
 import sys
 from copy import deepcopy
 from dataclasses import replace
@@ -17,7 +18,7 @@ from fray.types import ANY_REGION, JobTags
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, apply, artifact_identity, materialized_config
-from marin.rl.skyrl import IrisSkyRLExecution, skyrl_execution
+from marin.rl.skyrl import IrisSkyRLExecution, run_skyrl_cpu, skyrl_execution
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
 from rigging.filesystem.storage_path import StoragePath
 from skyrlrecipe import RecipePatch
@@ -157,6 +158,36 @@ def test_plan_print_rejects_invalid_native_config(table, name, settings, version
         assert error in issue["reason"]
 
 
+@pytest.mark.timeout(15)
+def test_plan_compose_timeout_reports_progress(selection, monkeypatch):
+    timed_out_after = None
+    worker = (
+        "import signal, sys\n"
+        "from pathlib import Path\n"
+        "Path(sys.argv[1]).write_text('Compose document 2/2')\n"
+        "signal.pause()\n"
+    )
+
+    def stall_composer(command, **kwargs):
+        nonlocal timed_out_after
+        progress = command[command.index("--progress-file") + 1]
+        try:
+            return run_skyrl_cpu([sys.executable, "-I", "-c", worker, progress], **kwargs)
+        except subprocess.TimeoutExpired as error:
+            timed_out_after = error.timeout
+            raise
+
+    monkeypatch.setattr(rl_gate, "prepare_skyrl_cpu_python", lambda *args, **kwargs: sys.executable)
+    monkeypatch.setattr(rl_gate, "run_skyrl_cpu", stall_composer)
+    result = plan(SNOWBALL, "speed-short", "--compose-timeout", "2")
+    assert result.exit_code == 4, (result.output, result.exception)
+    assert timed_out_after == 2
+    reason = json.loads(result.stdout)["reason"]
+    assert "Compose document 2/2" in reason
+    assert "--compose-timeout" in reason
+    assert "Compose document 2/2" in result.stderr
+
+
 @pytest.mark.parametrize(
     ("dataset", "settings", "error"),
     [
@@ -282,8 +313,8 @@ def test_resume_inherits_the_source_runs_initializer(
     if not explicit_init:
         validated_preset_config = rl_gate.validated_preset_config
 
-        def record_composition(*args):
-            config = validated_preset_config(*args)
+        def record_composition(*args, **kwargs):
+            config = validated_preset_config(*args, **kwargs)
             composed.append(config)
             return config
 
