@@ -13,6 +13,12 @@ CASES = [
         "First paragraph.\n\nSecond paragraph.",
     ),
     (
+        # RLVR-IFeval prompts say "You separate paragraphs using the markdown divider: * * *".
+        {"func_name": "verify_paragraph_count", "N": 3},
+        "First paragraph.\n\n* * *\n\nSecond paragraph.\n\n* * *\n\nThird paragraph.",
+        "First paragraph.\n\n* * *\n\nSecond paragraph.",
+    ),
+    (
         {"func_name": "verify_bullet_points", "N": 2},
         "**Key points:**\n* One\n* Two\n\n* * *\n\nNext paragraph.",
         "**Key points:**\n* One\n\n* * *\n\nNext paragraph.",
