@@ -23,6 +23,7 @@ from taskcompendium.evaluation.spec import (
 )
 from taskcompendium.importers.evalchemy.grader import scorer_revision
 from taskcompendium.importers.evalchemy.long_context import (
+    OFFICIAL_TOKENIZER_HOST,
     convert_graphwalks,
     convert_mrcr,
     graphwalks_item,
@@ -110,6 +111,7 @@ def mrcr_source(*, name: str, max_context: int) -> RlDataSource[EvaluationCorpus
                 intended_use=IntendedUse.EVAL,
                 resource_budget_bytes=LONG_CONTEXT_RESOURCE_BYTES,
                 grader=BASIC_GRADER,
+                web_hosts=(OFFICIAL_TOKENIZER_HOST,),
             ),
             EvaluationProtocol(
                 benchmark=name,
