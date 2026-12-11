@@ -27,9 +27,8 @@ from marinskyrl.model_manifest import (
 )
 from marinskyrl.resource_locator import join_resource_path
 from omegaconf import DictConfig, OmegaConf
-from rigging.filesystem.conditional_object import conditional_object
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
-from skyrl_train.hf_model_io import EXPORT_TIMINGS_FILENAME, HfExportOptions
+from skyrl_train.hf_model_io import EXPORT_TIMINGS_FILENAME, HfExportOptions, claim_export_output
 from skyrl_train.io import io
 
 _READ_BYTES = 8 * 1024 * 1024
@@ -147,7 +146,7 @@ def run_benchmark(
     if not io.exists(join_resource_path(request.checkpoint_path, TRAINER_STATE_FILENAME)):
         raise ValueError(f"Checkpoint is not committed: {request.checkpoint_path}")
     claim = join_resource_path(output_root, "benchmark-claim")
-    conditional_object(claim).write(request.checkpoint_path.encode(), expected_version=None)
+    claim_export_output(claim, request.checkpoint_path)
     reference = None
     variants = [
         ("baseline", HfExportOptions()),

@@ -10,14 +10,34 @@ from safetensors.torch import load_file
 
 from marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 from marinskyrl.model_manifest import HF_WEIGHT_INDEX_FILENAME, write_local_model_manifest
+from rigging.filesystem.conditional_object import ConditionalWriteError
 from skyrl_train.hf_model_io import (
     HfExportTiming,
+    claim_export_output,
     has_completed_hf_model_export,
     local_hf_model_dir,
     save_megatron_hf_model,
     verify_completed_hf_model_export,
     write_hf_weight_shards,
 )
+
+
+def test_export_claims_for_the_same_checkpoint_use_distinct_owners(monkeypatch):
+    owner = None
+
+    def write(data, *, expected_version):
+        nonlocal owner
+        assert expected_version is None
+        if owner is not None and owner != data:
+            raise ConditionalWriteError("Export prefix already claimed")
+        # S3 reconciliation permits equal bytes after a lost PUT response.
+        owner = data
+
+    monkeypatch.setattr("skyrl_train.hf_model_io.conditional_object", lambda _path: SimpleNamespace(write=write))
+    claim_export_output("s3://bucket/export/claim", "s3://bucket/checkpoints/global_step_7")
+
+    with pytest.raises(ConditionalWriteError, match="Export prefix already claimed"):
+        claim_export_output("s3://bucket/export/claim", "s3://bucket/checkpoints/global_step_7")
 
 
 def test_multipart_override_applies_to_weights_before_completion_markers(monkeypatch):

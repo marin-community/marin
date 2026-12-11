@@ -17,7 +17,6 @@ from transformers import PreTrainedTokenizerBase
 
 from marinskyrl.checkpoint_paths import POLICY_CHECKPOINT_SUBDIRECTORY, policy_export_path
 from marinskyrl.resource_locator import join_resource_path
-from rigging.filesystem.conditional_object import conditional_object
 from skyrl_train import hf_model_io
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
 from skyrl_train.tokenizer import tokenizer_from_config
@@ -150,7 +149,7 @@ class CheckpointExporter:
             options = self._plan.writer_options
             if options.parallel_writers or options.stream_weights:
                 claim = join_resource_path(step_root, "export-writer-claim")
-                conditional_object(claim).write(self._plan.checkpoint_path.encode(), expected_version=None)
+                hf_model_io.claim_export_output(claim, self._plan.checkpoint_path)
             started = monotonic()
             self._workers.initialize(self._plan.model_path)
             ready = monotonic()

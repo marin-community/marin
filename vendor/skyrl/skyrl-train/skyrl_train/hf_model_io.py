@@ -12,6 +12,7 @@ from functools import partial
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from loguru import logger
 from marinskyrl.hf_model import (
@@ -33,6 +34,7 @@ from marinskyrl.model_manifest import (
     write_local_model_manifest,
 )
 from marinskyrl.resource_locator import join_resource_path
+from rigging.filesystem.conditional_object import conditional_object
 from safetensors.torch import save, save_file
 from torch import Tensor, contiguous_format
 from transformers.utils import cached_file
@@ -72,6 +74,12 @@ class HfExportFragment:
     files: tuple[ModelManifestFile, ...]
     shards: dict[str, tuple[int, tuple[str, ...]]]
     timings: HfExportTiming
+
+
+def claim_export_output(claim_path: str, checkpoint_path: str) -> None:
+    """Reserve a fresh export path for this invocation."""
+    claim = json.dumps({"checkpoint_path": checkpoint_path, "owner": uuid4().hex}).encode()
+    conditional_object(claim_path).write(claim, expected_version=None)
 
 
 def _time_weight_conversion(
