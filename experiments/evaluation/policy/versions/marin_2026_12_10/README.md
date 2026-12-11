@@ -33,10 +33,12 @@ than a policy-wide window cap:
 - **Chat (17)**: GPQA Diamond (3 trials), ARC-AGI-2 (2 trials), SimpleQA Verified, FACTS Grounding v2, IMO-AnswerBench
   (4 trials), IMO-ProofBench (4 trials), GenomeQA, PHYSICS-Verified, PDBThink (3 trials), FrontierScience Olympiad,
   FrontierScience Research, IFBench, LiveCodeBench sample, MRCR, LongBench v2 (`thinking`), MultiChallenge,
-  SuperGPQA-2500. Chat benchmarks without a smaller protocol cap use `max_tokens: 65536`.
-- **Agent (6)**: Terminal-Bench 2.1 (`package-timeouts`, 3 trials), DS-1000 (`package-timeouts`), OT-TBLite
-  (`package-timeouts`, 3 trials), SWE-bench Multilingual (`terminus-2`), SWE-bench Pro HARD (`mini-swe-agent`),
-  SWE-bench Science (`pi-xhigh`).
-- **Judges**: Together `openai/gpt-oss-120b` for SimpleQA Verified, FACTS Grounding v2, IMO-AnswerBench,
-  FrontierScience (Olympiad & Research), and MultiChallenge; Together `zai-org/GLM-5.3-Flash` for IMO-ProofBench and
-  PHYSICS-Verified.
+  SuperGPQA-2500. Reasoning chat benchmarks without a smaller protocol cap use `max_tokens: 131072` (clamped per item to
+  the served context window); GenomeQA uses `max_tokens: 65536` because its protocol requires room for both prompt and
+  full output cap.
+- **Agent (6)**: Terminal-Bench 2.1 (3 trials), DS-1000, OT-TBLite (3 trials), SWE-bench Multilingual, SWE-bench Pro
+  HARD, and SWE-bench Science, all under `full-context` (full served context window, 32,768-token per-turn reply cap).
+- **Judges**: OpenRouter `meta/muse-spark-open` (pinned to Fireworks, `reasoning_effort: low`) for SimpleQA Verified,
+  FACTS Grounding v2, IMO-AnswerBench, FrontierScience (Olympiad & Research), and MultiChallenge; OpenRouter
+  `z-ai/glm-5.3-flash` (pinned to Together) for IMO-ProofBench and PHYSICS-Verified. All judges authenticate with
+  `secret:OPENROUTER_API_KEY`.

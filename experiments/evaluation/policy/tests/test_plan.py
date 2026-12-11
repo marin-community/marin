@@ -12,7 +12,7 @@ from types import MappingProxyType, SimpleNamespace
 
 import pytest
 from evalrecords.policy_runs import PolicyRunId, Verdict
-from evalrecords.records import RunStatus, ServingParams, read_record
+from evalrecords.records import EvaluationSelection, RunStatus, ServingParams, read_record
 from marin.evaluation import runner as evaluation_runner
 from marin.evaluation.runner import _record, run_evaluation_steps
 from marin.execution.step_status import StatusFile
@@ -63,12 +63,21 @@ def test_supplied_model_auto_excludes_incompatible_benchmarks(qwen):
     assert "mrcr-32k" in {evaluation.name for evaluation in selected.evaluations}
 
 
-def test_output_limit_exceeding_context_is_rejected_for_baseline(qwen):
-    target = EVALUATIONS["aime24"]
-    capped = with_run_overrides(target, max_tokens=80_000)
-    policy = replace(POLICY, evaluations=tuple(capped if e is target else e for e in POLICY.evaluations))
-    with pytest.raises(ValueError, match="aime24"):
-        select_evaluations(policy, qwen, baseline=True)
+def test_output_limit_compatibility_mirrors_output_fit(qwen):
+    # SHRINK benchmarks clamp per item to the served context window, so max_tokens >= context_window is valid.
+    shrink_target = EVALUATIONS["aime24"]
+    shrink_capped = with_run_overrides(shrink_target, max_tokens=qwen.serve.max_model_len)
+    shrink_policy = replace(
+        POLICY, evaluations=tuple(shrink_capped if e is shrink_target else e for e in POLICY.evaluations)
+    )
+    selected = select_evaluations(shrink_policy, qwen, baseline=True, names={"aime24"})
+    assert [e.name for e in selected.evaluations] == ["aime24"]
+
+    # REQUIRE benchmarks without a per-item output_budget reject max_tokens that leave no prompt room.
+    require_target = with_run_overrides(EvaluationSelection(benchmark="genomeqa"), max_tokens=qwen.serve.max_model_len)
+    require_policy = replace(POLICY, evaluations=(*POLICY.evaluations, require_target))
+    with pytest.raises(ValueError, match="genomeqa"):
+        select_evaluations(require_policy, qwen, baseline=True, names={"genomeqa"})
 
 
 def test_server_groups_split_only_on_distinct_judge_keys():

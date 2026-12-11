@@ -184,8 +184,6 @@ def curated_archive_problems(
     *,
     expected_model_window: int | None,
     protocol_context_window: int | None,
-    agent_max_input_tokens: int | None,
-    max_tokens: int | None,
     full_run: bool,
     expected_results_path: str | None = None,
     step_succeeded: bool | None = None,
@@ -217,16 +215,11 @@ def curated_archive_problems(
         problems.append(f"server window {served}, model config gives {expected_model_window}")
     if protocol_context_window is not None and served < protocol_context_window:
         problems.append(f"served at {served}, below benchmark window {protocol_context_window}")
-    effective = effective_context_window(
-        served,
-        protocol_window=protocol_context_window,
-        agent_max_input_tokens=agent_max_input_tokens,
-    )
-    if max_tokens is not None and effective is not None and max_tokens >= effective:
-        problems.append(f"output limit {max_tokens} does not fit in context {effective}")
     if not record.coverage:
         problems.append("no coverage in the run archive")
     for task, coverage in sorted(record.coverage.items()):
+        if coverage.n_attempted == 0:
+            problems.append(f"{task}: selection admitted no trials")
         if unfinished := coverage.errors.get("unfinished", 0):
             problems.append(f"{task}: {unfinished} selected trials never finished")
         if full_run and coverage.n_undecided > 0:

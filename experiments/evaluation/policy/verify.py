@@ -88,8 +88,6 @@ def _record_problems(
             record,
             expected_model_window=planned.model.serve.max_model_len,
             protocol_context_window=planned.protocol_context_window,
-            agent_max_input_tokens=planned.agent_max_input_tokens,
-            max_tokens=planned.selection.run.max_tokens,
             full_run=planned_curated.settings.source_limit is None,
             expected_results_path=prefix_join(planned.records_prefix, f"{record.run_id}/results"),
             step_succeeded=step_succeeded,

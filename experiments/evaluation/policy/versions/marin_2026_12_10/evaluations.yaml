@@ -3,95 +3,109 @@
 # Full evaluations for the marin-2026-12-10 policy: the same 23 benchmarks (17 chat, 6 agent) as
 # configs/mini_2026_11_30/, run on their complete item sets and full benchmark trial counts.
 
-together_judge: &together_judge
-  deployment: together
+# Muse Spark Open through OpenRouter, pinned to Fireworks at low reasoning effort.
+muse_judge: &muse_judge
+  deployment: openrouter
   models:
-    openai/gpt-oss-120b: provider-managed:openai/gpt-oss-120b
-  default_model: openai/gpt-oss-120b
+    meta/muse-spark-open: provider-managed:meta/muse-spark-open
+  default_model: meta/muse-spark-open
+  extra_body:
+    provider:
+      only: [fireworks]
+      allow_fallbacks: false
+    reasoning_effort: low
 
+# GLM-5.3-Flash through OpenRouter, pinned to Together, for IMO-ProofBench and PHYSICS-Verified.
 glm_judge: &glm_judge
-  deployment: together
+  deployment: openrouter
   models:
-    zai-org/GLM-5.3-Flash: provider-managed:zai-org/GLM-5.3-Flash
-  default_model: zai-org/GLM-5.3-Flash
+    z-ai/glm-5.3-flash: provider-managed:z-ai/glm-5.3-flash
+  default_model: z-ai/glm-5.3-flash
+  extra_body:
+    provider:
+      only: [together]
+      allow_fallbacks: false
 
-together_key: &together_key
-- env:TOGETHER_API_KEY
-- gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
+# Reasoning chat cap; OutputFit.SHRINK benchmarks clamp per item to the served context window.
+reply_cap: &reply_cap 131072
+openrouter_endpoint: &openrouter_endpoint https://openrouter.ai/api/v1
+openrouter_key: &openrouter_key
+- secret:OPENROUTER_API_KEY
 
 evaluations:
   # Chat evaluations (17).
   gpqa-diamond:
     benchmark: gpqa-diamond
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
   arc-agi-2:
     benchmark: arc-agi-2
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
   simpleqa-verified:
     benchmark: simpleqa-verified
     run:
-      judge: *together_judge
-      judge_endpoint: https://api.together.xyz/v1
-      judge_api_key: *together_key
+      judge: *muse_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
   facts-grounding-v2:
     benchmark: facts-grounding-v2
     run:
-      judge: *together_judge
-      judge_endpoint: https://api.together.xyz/v1
-      judge_api_key: *together_key
+      judge: *muse_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
   imo-answerbench:
     benchmark: imo-answerbench
     run:
-      max_tokens: 65536
-      judge: *together_judge
-      judge_endpoint: https://api.together.xyz/v1
-      judge_api_key: *together_key
+      max_tokens: *reply_cap
+      judge: *muse_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
   imo-proofbench:
     benchmark: imo-proofbench
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       judge: *glm_judge
-      judge_endpoint: https://api.together.xyz/v1
-      judge_api_key: *together_key
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
   genomeqa:
     benchmark: genomeqa
+    # GenomeQA uses OutputFit.REQUIRE, so 65536 leaves prompt room on 131k-window baselines.
     run:
       max_tokens: 65536
   physics-verified:
     benchmark: physics-verified
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       judge: *glm_judge
-      judge_endpoint: https://api.together.xyz/v1
-      judge_api_key: *together_key
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
   pdbthink:
     benchmark: pdbthink
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
   frontierscience-olympiad:
     benchmark: frontierscience-olympiad
     run:
-      max_tokens: 65536
-      judge: *together_judge
-      judge_endpoint: https://api.together.xyz/v1
-      judge_api_key: *together_key
+      max_tokens: *reply_cap
+      judge: *muse_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
   frontierscience-research:
     benchmark: frontierscience-research
     run:
-      max_tokens: 65536
-      judge: *together_judge
-      judge_endpoint: https://api.together.xyz/v1
-      judge_api_key: *together_key
+      max_tokens: *reply_cap
+      judge: *muse_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
   ifbench:
     benchmark: ifbench
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
   livecodebench-sample:
     benchmark: livecodebench-sample
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
   mrcr:
     benchmark: mrcr
   longbench-v2:
@@ -100,52 +114,52 @@ evaluations:
   multichallenge:
     benchmark: multichallenge
     run:
-      max_tokens: 65536
-      judge: *together_judge
-      judge_endpoint: https://api.together.xyz/v1
-      judge_api_key: *together_key
+      max_tokens: *reply_cap
+      judge: *muse_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
   supergpqa-2500:
     benchmark: supergpqa-2500
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
 
   # Agent evaluations (6).
   tb2:
     benchmark: terminal-bench-2.1
-    protocol: package-timeouts
+    protocol: full-context
     run:
       concurrency: 16
       task_machine:
         image_build: declarative
   ds-1000:
     benchmark: ds-1000
-    protocol: package-timeouts
+    protocol: full-context
     run:
       concurrency: 32
   ot-tblite:
     benchmark: ot-tblite
-    protocol: package-timeouts
+    protocol: full-context
     run:
       concurrency: 16
       task_machine:
         image_build: declarative
   swebench-multilingual:
     benchmark: swebench-multilingual-100
-    protocol: terminus-2
+    protocol: full-context
     run:
       concurrency: 32
       task_machine:
         image_build: declarative
   swebench-pro-hard:
     benchmark: swebench-pro-hard
-    protocol: mini-swe-agent
+    protocol: full-context
     run:
       concurrency: 10
       task_machine:
         image_build: declarative
   swebench-science:
     benchmark: swebench-science
-    protocol: pi-xhigh
+    protocol: full-context
     run:
       concurrency: 16
       task_machine:
