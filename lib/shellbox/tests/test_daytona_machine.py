@@ -93,6 +93,21 @@ from shellbox.machine import (
 from yarl import URL
 
 
+@pytest.fixture(autouse=True)
+def offline_probe_on_loopback(monkeypatch):
+    """Point the offline-sandbox egress probe at a closed loopback port, since the fakes run it on this host.
+
+    Nothing listens on the discard port, so the real probe script runs and reports CLOSED without the network.
+    """
+    monkeypatch.setattr(daytona_machine, "EGRESS_PROBE_TARGETS", (("127.0.0.1", 9),))
+    monkeypatch.setattr(daytona_machine, "CUTOFF_POLL", 0.0)
+
+
+def offline_answer(command: str) -> SimpleNamespace | None:
+    """A sandbox without egress answering the egress probe, for fakes that answer every other command alike."""
+    return SimpleNamespace(exit_code=0, result="CLOSED\n") if "/dev/tcp" in command else None
+
+
 def sandbox_json(sandbox_id: str, state: str, toolbox_url: str) -> dict:
     """A Daytona API sandbox record named ``fixture``."""
     return {
@@ -461,8 +476,8 @@ class FailedDeletion(LocalDaytona):
 def lifecycle_client():
     client = LocalDaytona()
 
-    async def prepared(_command, **_kwargs):
-        return SimpleNamespace(exit_code=0, result="/work\n")
+    async def prepared(command, **_kwargs):
+        return offline_answer(command) or SimpleNamespace(exit_code=0, result="/work\n")
 
     client.sandbox.process.exec = prepared
     return client
@@ -664,7 +679,7 @@ class SlowStart:
             raise self.error
         if "command -v setsid" in command:
             return SimpleNamespace(exit_code=self.setsid, result="" if self.setsid else "/usr/bin/setsid\n")
-        return SimpleNamespace(exit_code=0, result="/work\n")
+        return offline_answer(command) or SimpleNamespace(exit_code=0, result="/work\n")
 
     async def close(self):
         pass
@@ -691,7 +706,8 @@ def test_daytona_slow_starting_sandbox_answers_its_startup_checks(no_retry_wait,
             await machine.close()
 
     asyncio.run(scenario())
-    assert client.sandbox.process.requests == 7
+    # Five lost requests, the setsid and workdir checks, and the egress probe of an offline sandbox.
+    assert client.sandbox.process.requests == 8
 
 
 def test_daytona_unanswered_startup_checks_report_a_lost_connection_at_the_startup_deadline(no_retry_wait):
@@ -727,9 +743,11 @@ async def test_daytona_allowlist_respects_guest_network_policy(tmp_path: Path, n
     )
     async with ShellboxContext((factory,)) as context, context.allocate_machine(spec):
         if network is NetworkPolicy.DENY:
-            assert client.params.network_block_all is True
+            assert client.params.network_allow_list == daytona_machine.CUTOFF_ALLOW_LIST
+            assert client.params.network_block_all is None
             assert client.params.domain_allow_list is None
         else:
+            assert client.params.network_allow_list is None
             assert client.params.network_block_all is None
             assert client.params.domain_allow_list == "example.org"
 
@@ -746,6 +764,97 @@ async def test_daytona_block_all_refuses_required_network() -> None:
             context.check(spec)
     with pytest.raises(UnsupportedMachineSpec):
         await factory.create(spec)
+
+
+class EgressProbes(LocalProcess):
+    """A sandbox whose egress probe answers from ``answers`` in turn, repeating the last one."""
+
+    def __init__(self, *answers: str):
+        super().__init__()
+        self.answers = list(answers)
+        self.probes = 0
+
+    async def exec(self, command: str, **kwargs):
+        if "/dev/tcp" not in command:
+            return await super().exec(command, **kwargs)
+        self.probes += 1
+        return SimpleNamespace(exit_code=0, result=self.answers[min(self.probes, len(self.answers)) - 1])
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_offline_machine_waits_for_its_network_policy_to_apply() -> None:
+    async def scenario():
+        client = LocalDaytona()
+        client.sandbox.process = EgressProbes("OPEN\n", "OPEN\n", "CLOSED\n")
+        machine = await DaytonaMachineFactory(lambda: client).create(
+            MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
+        )
+        await machine.close()
+        return client.sandbox.process.probes
+
+    assert asyncio.run(scenario()) == 3
+
+
+@pytest.mark.parametrize("answer", ["OPEN\n", "NO_PROBE\n"])
+@pytest.mark.requires_host_setsid
+def test_daytona_offline_machine_with_egress_is_deleted_before_use(monkeypatch, answer: str) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+    client = LocalDaytona()
+    client.sandbox.process = EgressProbes(answer)
+    with pytest.raises(MachineOperationFailed, match=answer.strip()):
+        asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
+    assert client.deleted and client.closed
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_offline_probe_detects_a_reachable_address(monkeypatch) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+
+    async def scenario():
+        server = await asyncio.start_server(lambda _reader, writer: writer.close(), "127.0.0.1", 0)
+        monkeypatch.setattr(
+            daytona_machine, "EGRESS_PROBE_TARGETS", (("127.0.0.1", server.sockets[0].getsockname()[1]),)
+        )
+        offline, client = LocalDaytona(), LocalDaytona()
+        try:
+            with pytest.raises(MachineOperationFailed, match="OPEN"):
+                await DaytonaMachineFactory(lambda: offline).create(
+                    MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
+                )
+            online = await DaytonaMachineFactory(lambda: client).create(
+                MachineSpec(RegistryImage("ubuntu:24.04"), workdir="", network=NetworkPolicy.ALLOW)
+            )
+            await online.close()
+        finally:
+            server.close()
+        assert client.params.network_block_all is False
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_block_all_policy_creates_online_specs_offline() -> None:
+    async def scenario():
+        client = LocalDaytona()
+        client.sandbox.process = EgressProbes("CLOSED\n")
+        factory = DaytonaMachineFactory(
+            lambda: client, network_policy=DaytonaNetworkPolicy(DaytonaNetworkMode.BLOCK_ALL)
+        )
+        machine = await factory.create(
+            MachineSpec(RegistryImage("ubuntu:24.04"), workdir="", network=NetworkPolicy.ALLOW)
+        )
+        await machine.close()
+        return client.params.network_allow_list, client.sandbox.process.probes
+
+    assert asyncio.run(scenario()) == (daytona_machine.CUTOFF_ALLOW_LIST, 1)
+
+
+def test_daytona_offline_and_online_specs_share_a_snapshot() -> None:
+    spec = MachineSpec(RegistryImage("ubuntu:24.04"), cpus=2, memory_mb=4096)
+    assert (
+        snapshot_request_for_spec(spec).name
+        == snapshot_request_for_spec(replace(spec, network=NetworkPolicy.ALLOW)).name
+    )
 
 
 @pytest.mark.requires_host_setsid
@@ -1632,7 +1741,7 @@ def test_daytona_client_that_never_closes_cannot_outlast_a_deadline(monkeypatch,
         async def exec(self, command, **kwargs):
             if self.started:
                 await asyncio.Future()
-            return SimpleNamespace(exit_code=0, result="/")
+            return offline_answer(command) or SimpleNamespace(exit_code=0, result="/")
 
         async def close(self):
             pass
@@ -2386,7 +2495,9 @@ def test_purge_fails_closed_when_sandbox_references_cannot_be_enumerated() -> No
 
 
 def test_daytona_network_policy_parses_declarative_fields() -> None:
-    assert DaytonaNetworkPolicy.from_config({"mode": "block_all"}).parameters() == {"network_block_all": True}
+    assert DaytonaNetworkPolicy.from_config({"mode": "block_all"}).parameters() == {
+        "network_allow_list": daytona_machine.CUTOFF_ALLOW_LIST
+    }
     assert DaytonaNetworkPolicy.from_config({"mode": "domain_allow_list", "value": "example.org"}).parameters() == {
         "domain_allow_list": "example.org"
     }

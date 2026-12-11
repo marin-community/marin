@@ -372,8 +372,15 @@ labels contain only `owner=shellbox`; callers supply the lane and job labels.
 The factory accepts `DaytonaNetworkPolicy` with `block_all`, `unrestricted`,
 `network_allow_list`, or `domain_allow_list`. The two allow-list modes require a
 `value`. When `MachineSpec.network` allows access, the factory uses the configured
-policy or allows unrestricted access by default. A deny request blocks all guest
-access. A policy that blocks access cannot satisfy a required `NETWORK` bit.
+policy or allows unrestricted access by default. A deny request, or the `block_all`
+policy, blocks all guest access by creating the sandbox with
+`network_allow_list="192.0.2.0/24"`, an unroutable range: Daytona's own
+`network_block_all` setting was measured not to stop outbound connections. Before
+returning such a machine, the factory checks from inside the sandbox, as root and for
+up to a minute while the provider applies the policy, that IPv4 TCP connections to
+public addresses fail. If one connects, or the image lacks `bash` with `/dev/tcp` or
+`timeout` to run the check, it deletes the sandbox and raises. A policy that blocks
+access cannot satisfy a required `NETWORK` bit.
 `MachineSpec.startup_timeout` bounds image preparation and sandbox creation. Without
 this value, the factory uses its `create_timeout` setting.
 Daytona gives stdout and stderr collection a shared 60-second deadline after a
