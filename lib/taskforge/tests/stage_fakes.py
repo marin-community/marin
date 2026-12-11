@@ -37,7 +37,7 @@ class Environments(EnvFactory):
 
     @override
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
     ) -> FakeEnv:
         self.requested.append(requirements)
         self.installed.append(resources)

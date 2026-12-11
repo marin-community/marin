@@ -221,11 +221,12 @@ The keys in `defaults/policy.json`, by group. Override any of them in the overla
   reverting to the earlier submission if the hardening broke something. Repaired tasks skip hardening
   unless `repair.harden_too_easy` is set, and enforce `repair.min_prompt_token_jaccard`,
   `repair.max_prompt_length_ratio`, and `repair.max_prompt_length_slack` at `submit`/`validate`.
-- **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`, `budget.max_validate_calls` (`0` = unlimited executed Arm T `validate` calls per session), `arm_t.reuse_validation` (reuse a single complete tool validation on an unchanged Arm T submit; set `false` for unbiased S-vs-T arm comparisons).
+- **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`, `budget.max_validate_calls` (`0` = unlimited executed Arm T `validate` calls per session).
+- **Arm T transitions**: `arm_t.reuse_validation` (reuse a single complete tool validation on an unchanged Arm T submit; set `false` for unbiased S-vs-T arm comparisons).
 - **Adversary**: `adversary.roster` (names of adversary harnesses; empty by default),
   `adversary.image`. A finding is a demonstrated claim with a candidate and an expected grade;
-  the review counts only claims the grader confirms, re-graded on a fresh machine when the grader
-  uses a verifier machine. An adversary
+  the review counts only claims the grader confirms, re-graded on a fresh verifier when the grader
+  uses a verifier machine or an LLM judge. An adversary
   whose context window or output budget runs out before it reports is `exhausted`: the task can
   still be accepted, and the Accept's reasons say the search budget ran out, not that it validated the task.
 - **Sandboxes**: `author.image`, `author.workdir`, `sandbox.memory_mb`, `sandbox.source_images`, `grader.timeout`,
@@ -245,12 +246,16 @@ Lowering accepts three task environments: none (the solver answers in the conver
 ShellSim, and the one pinned python container (`GRADER_BASE_IMAGE`). Any other image is refused
 at the author's `validate`/`submit` with a message naming the fix. The author works in
 the pinned container, and the adversary in the task's own machine when it has one, with the task's
-resources hydrated. Within a workpiece, `EnvMachinePool` reuses clean `GRADER_BASE_IMAGE` containers
-per role (so author and adversary visits do not share containers). Between leases, `ResettableMachine.reset()` clears
-`/app`, `/workspace`, `/tests`, `/tmp`, the workdir, and new top-level entries. The pool discards
-machines after unexpected operation failures or file-tool writes outside the reset roots. Changes
-made by shell commands in existing directories outside those roots can survive into the next
-lease. Source-task containers are never pooled.
+resources hydrated. Within a workpiece, `EnvMachinePool` reuses `GRADER_BASE_IMAGE` containers per role (so author and
+adversary visits do not share containers) when the environment has a reset-safe workspace directory
+under `/app`, `/workspace`, `/tests`, or `/tmp` (excluding `/tmp/.shellbox*`) and no setup commands,
+packages, build context, custom execution user, or pre-setup resources. Between leases (on the next
+checkout), `ResettableMachine.reset()` clears `/app`, `/workspace`, `/tests`, `/tmp` (preserving
+`/tmp/.shellbox*`), the workdir, and new top-level entries. The pool discards machines after
+unexpected operation failures or file-tool writes targeting outside the reset roots (including
+symlink escapes and `/tmp/.shellbox*`). Changes made by shell commands in existing directories
+outside those roots can survive into the next lease. Custom source-task images and environments
+with setup commands or pre-setup resources are never pooled.
 
 A task from another source usually brings its own containers: a SWE-rebench task names the
 image that holds its repository and tests, and often a separate grader image. The driver admits

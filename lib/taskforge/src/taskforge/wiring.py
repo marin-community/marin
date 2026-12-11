@@ -155,7 +155,7 @@ class Environments(EnvFactory):
 
     @override
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
     ) -> Env:
         requirements = host_requirements(requirements)
         runtime = machine_runtime(self.settings.task_machine, requirements)

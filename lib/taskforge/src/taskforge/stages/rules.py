@@ -145,9 +145,8 @@ def assess(result: ValidationResult, band: BandRules, origin: Origin) -> Decisio
         case Repaired():
             repaired = True
             if place is BandOutcome.TOO_EASY and not band.harden_repaired_too_easy and place in band.accepted:
-                intake_rate = (
-                    f"{solved} of {len(result.solver)} trials solved (all solvers passed; do not make the task harder)"
-                )
+                detail = "all solvers passed" if solved == len(result.solver) else "above the target solve-rate band"
+                intake_rate = f"{solved} of {len(result.solver)} trials solved ({detail}; do not make the task harder)"
             elif place is BandOutcome.TOO_HARD:
                 intake_rate = f"{finding}. {REPAIR_TOO_HARD_GUIDANCE}"
             else:

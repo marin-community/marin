@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 
 from rolloutengine.models import TaskRolloutSpec, TraceMode
 from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.models import judge_spec
 from taskcompendium.runtime.resources import resource_bytes
 
 from taskforge.config import TaskforgeConfig
@@ -125,7 +126,8 @@ def failure_reasons(error: BaseException) -> tuple[str, ...]:
 
 async def claim_result(ctx: Context, spec: TaskRolloutSpec, claim: AdversaryClaim) -> AdversaryFinding:
     grade = await graded(ctx, GradeCandidate(spec, claim.candidate))
-    if spec.verifier_machine is not None and grade_cause(grade, spec.task) is None and claim.expected.met_by(grade):
+    needs_confirmation = spec.verifier_machine is not None or judge_spec(spec.task.grader) is not None
+    if needs_confirmation and grade_cause(grade, spec.task) is None and claim.expected.met_by(grade):
         grade = await graded(ctx, GradeCandidate(spec, claim.candidate, fresh_verifier=True))
     cause = grade_cause(grade, spec.task)
     return AdversaryFinding(

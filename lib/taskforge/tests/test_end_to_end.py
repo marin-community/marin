@@ -85,7 +85,7 @@ class Envs(EnvFactory):
 
     @override
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
     ) -> RecordingEnv:
         env = RecordingEnv(self.commands, self.fail)
         self.created.append(env)
@@ -631,7 +631,7 @@ class HelperlessMachine(Machine):
 class HelperlessEnvs(EnvFactory):
     @override
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
     ) -> ShellboxEnv:
         return ShellboxEnv(HelperlessMachine(), "image", lambda _: None, AsyncExitStack())
 
@@ -676,7 +676,7 @@ class LocalIrisEnvs(EnvFactory):
 
     @override
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
     ) -> ShellboxEnv:
         workdir = self.root / f"sandbox-{len(self.created)}"
         workdir.mkdir(parents=True)
@@ -1040,3 +1040,124 @@ async def test_arm_t_revalidates_on_submit_when_reuse_policy_is_disabled(proposa
     assert wp.terminal == Terminal.ACCEPTED
     stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
     assert stages == ["author", "validate", "author", "validate", "review"]
+
+
+async def test_arm_t_revalidates_on_submit_when_draft_changes_after_validate(proposal: TaskProposal) -> None:
+    edited_task = arithmetic_task(id="edited-after-validate")
+    log = EventLog()
+    responses = (
+        call("shell", {"command": "write-draft", "timeout": 5}, "write"),
+        call("validate", {}, "validate-1"),
+        call(
+            "write_file",
+            {"path": "/workspace/task.json", "content": edited_task.model_dump_json()},
+            "edit-task",
+        ),
+        call("submit", {"notes": "edited"}, "submit"),
+    )
+    wp = await run_workpiece(
+        Workpiece(proposal.header.id, Generated(proposal)),
+        config("T"),
+        resources(Envs(), responses),
+        log,
+        install=install,
+    )
+    assert wp.terminal == Terminal.ACCEPTED
+    stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
+    assert stages == ["author", "validate", "author", "validate", "review"]
+
+
+async def test_arm_t_resets_validate_budget_and_reuse_across_modify_rounds(proposal: TaskProposal) -> None:
+    policy = load_policy(DEFAULTS_DIR).overlaid(
+        {"solver.k": 2, "adversary.roster": [], "budget.max_modify_rounds": 1, "budget.max_validate_calls": 1}
+    )
+    cfg = build_config(policy, "T", {})
+
+    class RoundAwareSolverEngine:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, run_id: str | None = None) -> GradedRollout:
+            self.calls += 1
+            # First validation (2 trials): 0/2 solved -> Modify. Second validation (round 1): 1/2 -> Accept.
+            solved = self.calls == 3
+            reply = "12" if solved else "9"
+            grade = GradeResult(Outcome.GRADED, 1.0 if solved else 0.0, None, passed=solved)
+            return GradedRollout(Rollout(spec.task.id, (), reply, {}, {}), grade)
+
+    responses = (
+        # Round 0: spend the 1 validate call, verify a 2nd is blocked, then submit unchanged -> review -> Modify.
+        call("shell", {"command": "write-draft", "timeout": 5}, "write"),
+        call("validate", {}, "r0-validate-1"),
+        call("validate", {}, "r0-validate-blocked"),
+        call("submit", {"notes": "r0"}, "r0-submit"),
+        # Round 1: budget is reset so validate executes again; submit unchanged -> reused to review -> Accept.
+        call("validate", {}, "r1-validate-1"),
+        call("submit", {"notes": "r1"}, "r1-submit"),
+    )
+    bundle = replace(
+        resources(Envs(), responses),
+        rollouts=RolloutResource(RoundAwareSolverEngine(), solver_model, "solver"),
+    )
+    log = EventLog()
+    wp = await run_workpiece(
+        Workpiece(proposal.header.id, Generated(proposal)),
+        cfg,
+        bundle,
+        log,
+        install=install,
+    )
+    assert wp.terminal == Terminal.ACCEPTED
+    assert wp.round == 1
+    stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
+    assert stages == ["author", "validate", "author", "review", "author", "validate", "author", "review"]
+
+
+async def test_arm_t_resume_after_tool_validation_preserves_budget_and_submit_reuse(
+    proposal: TaskProposal, tmp_path: Path
+) -> None:
+    policy = load_policy(DEFAULTS_DIR).overlaid(
+        {"solver.k": 2, "adversary.roster": [], "budget.max_modify_rounds": 1, "budget.max_validate_calls": 1}
+    )
+    cfg = build_config(policy, "T", {})
+    sink = JsonlSink(str(tmp_path / "arm_t_resume.jsonl"))
+
+    first_responses = (
+        call("shell", {"command": "write-draft", "timeout": 5}, "write"),
+        call("validate", {}, "validate-1"),
+        *(Restart("interrupted after tool validation"),) * STAGE_REPLAY_ATTEMPTS,
+    )
+    first_log = EventLog(sink=sink)
+    first_bundle = replace(resources(Envs(), ()), inference=FakeInference(first_responses))
+    interrupted = await run_workpiece(
+        Workpiece(proposal.header.id, Generated(proposal)),
+        cfg,
+        first_bundle,
+        first_log,
+        install=install,
+    )
+    assert interrupted.terminal is Terminal.HELD
+
+    # Resume: the replayed session already spent its 1 validate call, so another validate is refused
+    # and submitting the unchanged draft routes directly to review without revalidating.
+    resumed_responses = (
+        call("validate", {}, "validate-2-refused"),
+        call("submit", {"notes": "done"}, "submit"),
+    )
+    resumed_log = EventLog(replay_from=await sink.read(), sink=sink)
+    resumed_bundle = resources(Envs(), resumed_responses)
+    resumed = await run_workpiece(
+        Workpiece(proposal.header.id, Generated(proposal)),
+        cfg,
+        resumed_bundle,
+        resumed_log,
+        install=install,
+    )
+    assert resumed.terminal is Terminal.ACCEPTED
+    assert len(resumed.evidence) == 1
+    assert len(resumed.session_tool_validations) == 1
+    assert isinstance(resumed_bundle.inference, FakeInference)
+    assert any(
+        msg.tool_call_id == "validate-2-refused" and "budget" in msg.content.lower()
+        for msg in resumed_bundle.inference.requests[-1].messages
+    )

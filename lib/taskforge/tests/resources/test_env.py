@@ -144,7 +144,7 @@ async def create_env(request: pytest.FixtureRequest) -> AsyncIterator[Callable[[
                 semantics = CommandSemantics.SHELL_SIMULATOR
                 requirements = EnvironmentRequirements(command_semantics=semantics, package_spec=PackageSpec())
                 env = await ShellboxEnvFactory(factory, machine_runtime(backend=request.param), 5, Notes()).create(
-                    requirements
+                    requirements, role="author"
                 )
         envs.append(env)
         return env
@@ -284,7 +284,7 @@ async def test_machine_startup_expected_failure_is_transient(
     monkeypatch.setattr(env_module, "prepare_machine", failed_start)
     factory = ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, Notes())
     with pytest.raises(Transient) as caught:
-        await factory.create(EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR))
+        await factory.create(EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR), role="author")
     assert caught.value.__cause__ is failure
 
 
@@ -299,9 +299,9 @@ async def test_setup_reads_installed_resources_and_a_failing_setup_is_the_tasks(
     factory = ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, Notes())
     if not installed:
         with pytest.raises(EnvironmentSetupFailed, match=r"setup\.sh"):
-            await factory.create(requirements)
+            await factory.create(requirements, role="author")
         return
-    env = await factory.create(requirements, (script,))
+    env = await factory.create(requirements, (script,), role="author")
     try:
         assert await env.read(PurePosixPath("setup.sh")) == b"echo ready\n"
     finally:

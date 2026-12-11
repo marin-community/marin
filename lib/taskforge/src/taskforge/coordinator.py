@@ -110,7 +110,7 @@ async def run_workpiece(
         try:
             await ctx.drain()
         finally:
-            await resources.close()
+            await resources.close_round()
     if interrupted:
         await log.record(StageCompleted(stage, config_digest, "Held", wp.round, Terminal.HELD))
     return wp

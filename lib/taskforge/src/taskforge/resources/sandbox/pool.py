@@ -10,7 +10,6 @@ from contextlib import AsyncExitStack
 from rolloutengine.machines import MachineSetupError, prepare_machine
 from rolloutengine.models import MachineRuntimeSpec
 from shellbox.machine import (
-    CommandOutcomeUnknown,
     ExecSetupFailed,
     GuestHelperFailed,
     Machine,
@@ -23,7 +22,7 @@ from taskcompendium.models import EnvironmentRequirements, TaskResource
 
 from taskforge.effects.events import Note, digest
 from taskforge.effects.issues import EnvironmentSetupFailed, Hold, Transient, describe_exception
-from taskforge.resources.env import ShellboxEnv, machine_issue
+from taskforge.resources.env import ShellboxEnv, is_reset_safe_workdir, machine_issue
 from taskforge.resources.execution import Notify, close_resource
 from taskforge.resources.sandbox.factories import DEFAULT_WORKDIR
 
@@ -31,15 +30,16 @@ from taskforge.resources.sandbox.factories import DEFAULT_WORKDIR
 class EnvMachinePool:
     """Workpiece-owned pool of idle resettable sandboxes for admitted base images.
 
-    Only pools environments using an explicitly admitted base image with no setup commands,
-    package specs, build contexts, custom execution user, or pre-setup resources, so source-task
-    containers with mutable repositories or setup side effects are never pooled.
+    Only pools environments using an explicitly admitted base image with a reset-safe workspace
+    directory under ``/app``, ``/workspace``, ``/tests``, or ``/tmp`` (excluding ``/tmp/.shellbox*``),
+    and no setup commands, package specs, build contexts, custom execution user, or pre-setup resources.
 
     Reuse relies on ``ResettableMachine.reset()``, which kills post-baseline processes and clears
-    task roots (``/app``, ``/workspace``, ``/tests``, ``/tmp``, the workdir, and new top-level
-    entries). ``ShellboxEnv`` marks the machine for disposal on writes through ``write`` or
-    ``write_many`` outside those roots and on unexpected operation failures. Shell commands
-    can leave changes in existing directories outside the reset roots.
+    task roots (``/app``, ``/workspace``, ``/tests``, ``/tmp`` except ``/tmp/.shellbox*``, the workdir,
+    and new top-level entries). ``ShellboxEnv`` marks the machine for disposal on writes through
+    ``write`` or ``write_many`` targeting outside those roots (including symlink escapes and
+    ``/tmp/.shellbox*``) and on unexpected operation failures. Shell commands can still leave changes
+    in existing directories outside the reset roots, and idle machines are reset on the next checkout.
     """
 
     def __init__(
@@ -48,13 +48,15 @@ class EnvMachinePool:
         poolable_images: frozenset[str],
         *,
         max_idle_per_key: int = 1,
+        max_idle_total: int = 4,
         notify: Notify = logging.warning,
     ) -> None:
-        if max_idle_per_key < 1:
-            raise ValueError("max_idle_per_key must be positive")
+        if max_idle_per_key < 1 or max_idle_total < 1:
+            raise ValueError("max_idle_per_key and max_idle_total must be positive")
         self.cleanup_timeout = cleanup_timeout
         self.poolable_images = poolable_images
         self.max_idle_per_key = max_idle_per_key
+        self.max_idle_total = max_idle_total
         self.notify = notify
         self._idle: dict[str, list[tuple[Machine, AsyncExitStack]]] = {}
         self._closed = False
@@ -62,10 +64,12 @@ class EnvMachinePool:
     def is_poolable(
         self, requirements: EnvironmentRequirements, runtime: MachineRuntimeSpec, resources: tuple[TaskResource, ...]
     ) -> bool:
+        workdir = requirements.working_directory or DEFAULT_WORKDIR
         return (
             not self._closed
             and runtime.user is None
             and requirements.docker_image in self.poolable_images
+            and is_reset_safe_workdir(workdir)
             and not requirements.setup_commands
             and requirements.package_spec is None
             and requirements.packages_lock is None
@@ -73,13 +77,25 @@ class EnvMachinePool:
             and not resources
         )
 
+    def _idle_count(self) -> int:
+        return sum(len(bucket) for bucket in self._idle.values())
+
+    def _pop_oldest_idle(self) -> AsyncExitStack | None:
+        for bucket_key, bucket in list(self._idle.items()):
+            if bucket:
+                _, owned = bucket.pop(0)
+                if not bucket:
+                    self._idle.pop(bucket_key, None)
+                return owned
+        return None
+
     async def acquire(
         self,
         factory: MachineFactory,
         runtime: MachineRuntimeSpec,
         requirements: EnvironmentRequirements,
         *,
-        role: str = "",
+        role: str,
     ) -> ShellboxEnv:
         workdir = requirements.working_directory or DEFAULT_WORKDIR
         key = digest((role, runtime, requirements))
@@ -93,9 +109,12 @@ class EnvMachinePool:
 
         async def release() -> None:
             idle = self._idle.get(key)
-            has_capacity = idle is None or len(idle) < self.max_idle_per_key
-            if not env.poisoned and not self._closed and has_capacity and isinstance(machine, ResettableMachine):
+            has_key_capacity = idle is None or len(idle) < self.max_idle_per_key
+            if not env.poisoned and not self._closed and has_key_capacity and isinstance(machine, ResettableMachine):
+                evicted = self._pop_oldest_idle() if self._idle_count() >= self.max_idle_total else None
                 self._idle.setdefault(key, []).append((machine, machine_owned))
+                if evicted is not None:
+                    await close_resource(evicted.aclose, self.notify, timeout=self.cleanup_timeout)
             else:
                 await close_resource(machine_owned.aclose, self.notify, timeout=self.cleanup_timeout)
 
@@ -103,7 +122,8 @@ class EnvMachinePool:
         return env
 
     async def _note(self, message: str) -> None:
-        logging.warning(message)
+        if self.notify is not logging.warning:
+            logging.warning(message)
         recorded = self.notify(Note(message))
         if inspect.isawaitable(recorded):
             await recorded
@@ -112,23 +132,20 @@ class EnvMachinePool:
         idle = self._idle.get(key)
         while idle:
             candidate, candidate_owned = idle.pop()
+            if not idle:
+                self._idle.pop(key, None)
             if not isinstance(candidate, ResettableMachine):
                 await close_resource(candidate_owned.aclose, self.notify, timeout=self.cleanup_timeout)
                 continue
             try:
                 await candidate.reset()
-            except (
-                MachineTerminated,
-                ExecSetupFailed,
-                MachineCancelled,
-                CommandOutcomeUnknown,
-                GuestHelperFailed,
-                TimeoutError,
-                ConnectionError,
-            ) as error:
+            except Exception as error:
                 await self._note(f"Discarding pooled sandbox after reset failed: {describe_exception(error)}")
                 await close_resource(candidate_owned.aclose, self.notify, timeout=self.cleanup_timeout)
                 continue
+            except BaseException:
+                await close_resource(candidate_owned.aclose, self.notify, timeout=self.cleanup_timeout)
+                raise
             return candidate, candidate_owned
         return None
 

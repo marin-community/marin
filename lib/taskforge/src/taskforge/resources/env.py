@@ -32,6 +32,7 @@ from shellbox.machine import (
     MachineOutputLimitExceeded,
     MachineResourceExhausted,
     MachineTerminated,
+    ResettableMachine,
 )
 from shellsim import SimulationError
 from taskcompendium.models import EnvironmentRequirements, TaskResource
@@ -96,7 +97,7 @@ class EnvFactory(Protocol):
     """Start an environment; ``resources`` are installed before its setup commands run, as RolloutEngine does."""
 
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
     ) -> Env: ...
 
 
@@ -165,15 +166,49 @@ def machine_issue(error: RuntimeError) -> Hold | Restart | Transient:
     return Transient(str(error))
 
 
-# Directories that ``IrisMachine.reset`` clears between leases.
-_RESET_ROOTS = frozenset({"app", "workspace", "tests", "tmp"})
+# Directories that ``IrisMachine.reset`` clears between leases (excluding ``/tmp/.shellbox*``).
+RESET_ROOTS = frozenset({"app", "workspace", "tests", "tmp"})
+
+# Resolves each target path's deepest existing ancestor physically so symlink escapes outside reset roots poison the env.
+_RESOLVE_TARGETS_SCRIPT = (
+    'for p in "$@"; do '
+    'if [ -L "$p" ]; then printf "SYMLINK\\n"; continue; fi; '
+    "a=$p; "
+    'while [ ! -e "$a" ] && [ ! -L "$a" ]; do '
+    "case $a in */*) a=${a%/*}; a=${a:-/};; *) a=.;; esac; "
+    "done; "
+    'if [ -L "$a" ] && [ ! -d "$a" ]; then printf "SYMLINK\\n"; continue; fi; '
+    'if [ -d "$a" ]; then (cd -P -- "$a" && pwd -P) || printf "ERR\\n"; '
+    'else d=${a%/*}; d=${d:-/}; (cd -P -- "$d" && printf "%s/%s\\n" "$(pwd -P)" "${a##*/}") || printf "ERR\\n"; fi; '
+    "done"
+)
+
+
+def _is_preserved_tmp_path(resolved: PurePosixPath) -> bool:
+    return len(resolved.parts) >= 3 and resolved.parts[:2] == ("/", "tmp") and resolved.parts[2].startswith(".shellbox")
+
+
+def is_reset_safe_workdir(workdir: str) -> bool:
+    """Whether ``workdir`` can be safely cleared by ``IrisMachine.reset``."""
+    if not workdir.startswith("/"):
+        return False
+    resolved = PurePosixPath(posixpath.normpath(workdir))
+    return (
+        len(resolved.parts) >= 2
+        and resolved.parts[0] == "/"
+        and resolved.parts[1] in RESET_ROOTS
+        and not _is_preserved_tmp_path(resolved)
+    )
 
 
 def _within_reset_roots(path: PurePosixPath, workdir: PurePosixPath) -> bool:
     resolved = PurePosixPath(posixpath.normpath(str(workdir / path)))
-    if resolved == workdir or resolved.is_relative_to(workdir):
-        return True
-    return len(resolved.parts) >= 2 and resolved.parts[0] == "/" and resolved.parts[1] in _RESET_ROOTS
+    return (
+        len(resolved.parts) >= 2
+        and resolved.parts[0] == "/"
+        and resolved.parts[1] in RESET_ROOTS
+        and not _is_preserved_tmp_path(resolved)
+    )
 
 
 class ShellboxEnv(_RecordedEnv):
@@ -185,7 +220,36 @@ class ShellboxEnv(_RecordedEnv):
         self.machine, self.owned = machine, owned
         self.workdir = PurePosixPath(workdir)
         self.poisoned = False
+        self._ran_command = False
         super().__init__(image, notify)
+
+    async def _check_write_targets_for_pool(self, paths: Sequence[PurePosixPath]) -> None:
+        if self.poisoned or not paths:
+            return
+        if any(not _within_reset_roots(path, self.workdir) for path in paths):
+            self.poisoned = True
+            return
+        if not self._ran_command or not isinstance(self.machine, ResettableMachine):
+            return
+        targets = tuple(posixpath.normpath(str(self.workdir / path)) for path in paths)
+        try:
+            result = await self.machine.run(
+                Command(("sh", "-c", _RESOLVE_TARGETS_SCRIPT, "forge-resolve", *targets), cwd="/", timeout=10.0)
+            )
+        except Exception:
+            self.poisoned = True
+            return
+        if result.exit_code != 0 or result.reason != ExitReason.EXITED:
+            self.poisoned = True
+            return
+        lines = [line.strip() for line in result.stdout.decode(errors="replace").splitlines() if line.strip()]
+        if len(lines) != len(targets):
+            self.poisoned = True
+            return
+        for line in lines:
+            if not line.startswith("/") or not _within_reset_roots(PurePosixPath(line), PurePosixPath("/")):
+                self.poisoned = True
+                return
 
     @asynccontextmanager
     async def _operation(self, path: PurePosixPath | None = None) -> AsyncIterator[None]:
@@ -232,6 +296,7 @@ class ShellboxEnv(_RecordedEnv):
 
     @override
     async def run(self, cmd: str, *, timeout: float) -> CommandResult:
+        self._ran_command = True
         started = time.monotonic()
         # Iris closes the sandbox when a command outlives its machine deadline, so bound the command
         # inside the container and keep the machine deadline as a backstop.
@@ -278,8 +343,7 @@ class ShellboxEnv(_RecordedEnv):
 
     @override
     async def write(self, path: PurePosixPath, data: bytes) -> None:
-        if not _within_reset_roots(path, self.workdir):
-            self.poisoned = True
+        await self._check_write_targets_for_pool((path,))
         try:
             async with self._operation(path):
                 with TemporaryDirectory() as directory:
@@ -296,8 +360,7 @@ class ShellboxEnv(_RecordedEnv):
 
     @override
     async def write_many(self, files: Sequence[tuple[PurePosixPath, bytes]]) -> None:
-        if any(not _within_reset_roots(path, self.workdir) for path, _ in files):
-            self.poisoned = True
+        await self._check_write_targets_for_pool([path for path, _ in files])
         # Small/native writes are cheaper individually. Iris pays two RPCs per small file.
         if len(files) < 4 or not isinstance(self.machine, IrisMachine):
             await super().write_many(files)
@@ -344,7 +407,7 @@ class ShellboxEnvFactory(EnvFactory):
 
     @override
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
     ) -> ShellboxEnv:
         owned = AsyncExitStack()
         try:
