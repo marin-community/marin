@@ -645,7 +645,7 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
     spec = replace(
         _export_job_spec(training, request),
         priority="batch",
-        job_name=f"{training.iris.job_name}-export-{step}",
+        job_name=f"{training.iris.job_name}-score-export-{step}",
         attempts_root=str(StoragePath(output).parent / "export-attempts"),
     )
     resolved = _with_checkpoint_export_config(training_config_path, spec)

@@ -371,7 +371,10 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, out
             return 2
         if outcome == "terminal-request":
             request = read_hf_export_request(checkpoint)
-            write_hf_export_request(replace(request, export_path=str(stock), status=HFExportStatus.PENDING))
+            terminal = replace(request, export_path=str(stock), status=HFExportStatus.PENDING)
+            terminal_job = export_hf_checkpoint._export_job_spec(load_launch_config(training), terminal)
+            assert config.iris.job_name != terminal_job.job_name
+            write_hf_export_request(terminal)
         _write_verified_policy(policy)
         return 0
 
