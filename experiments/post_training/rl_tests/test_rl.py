@@ -428,8 +428,11 @@ def test_published_init_binds_export_tokenizer(
 def test_draft_opt_out_preserves_other_generator_settings_and_inputs(selection, tmp_path, table, preset_name):
     preset = table.by_name[preset_name]
     (draft_run,) = snowball.build_experiment(preset, table=table).runs
-    (plain_run,) = snowball.build_experiment(preset, table=table, draft="none").runs
-    assert snowball.build_experiment(preset, table=table, draft=preset.default_draft.name).runs[0].name == draft_run.name
+    plain_experiment = snowball.build_experiment(preset, table=table, draft="none")
+    (plain_run,) = plain_experiment.runs
+    named = snowball.build_experiment(preset, table=table, draft=preset.default_draft.name)
+    assert (plain_experiment.inputs.draft, named.inputs.draft) == ("none", None)
+    assert named.runs[0].name == draft_run.name
     (sweep_run,) = snowball.build_experiment(
         preset, table=table, settings=("generator.speculative_decoding.num_speculative_tokens=2",)
     ).runs
@@ -484,6 +487,20 @@ def test_snowball_omits_default_draft_for_an_alternate_initializer(selection, tm
         snowball.build_experiment(preset, table=table, init=initializer, draft="dspark-dr-doom")
 
 
+def test_colocated_layouts_serve_no_draft():
+    preset = snowball_model.SNOWBALL.by_name["learning-medium"]
+    layout = preset.recipe.layout
+    plan = replace(layout.workload.plan, colocate_all=True)
+    colocated = replace(
+        preset, recipe=replace(preset.recipe, layout=replace(layout, workload=replace(layout.workload, plan=plan)))
+    )
+
+    # With no draft served by default, --draft none changes nothing and is not recorded.
+    assert recipe.recorded_draft(colocated, colocated.model, "none") is None
+    with pytest.raises(click.BadParameter, match="colocated"):
+        recipe.recorded_draft(colocated, colocated.model, preset.default_draft.name)
+
+
 def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, tmp_path, recorded_runs):
     learning = snowball_model.SNOWBALL.by_name["learning-medium"]
     data = snowball_model.SNOWBALL.by_name["data-short"]
@@ -493,6 +510,8 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
             settings=("trainer.policy.optimizer_config.lr=2e-6",),
             table=snowball_model.SNOWBALL,
         )
+    with pytest.raises(click.BadParameter, match="accepts no --draft"):
+        snowball.build_experiment(replace(learning, accepts_settings=False), draft="none", table=snowball_model.SNOWBALL)
 
     def run(preset=learning, *settings, **kwargs):
         return snowball.build_experiment(preset, settings=settings, **kwargs, table=snowball_model.SNOWBALL).runs[0]

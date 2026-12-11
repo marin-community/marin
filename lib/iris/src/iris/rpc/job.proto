@@ -691,6 +691,13 @@ enum ContainerProfile {
   // ALLOWLIST. The job must carry no workspace bundle. CPU-only (Iris rejects
   // accelerator requests for this profile). Not elevated.
   CONTAINER_PROFILE_SANDBOX = 6;
+  // Unprivileged pod user namespace on Kubernetes (hostUsers: false) with
+  // unmasked /proc, userns-scoped SYS_ADMIN/NET_ADMIN, and unconfined
+  // seccomp/AppArmor so trusted workers can run nested bubblewrap sandboxes
+  // with cgroup v2 delegation without host-root privileges. Keeps normal
+  // cluster resources, caches, and workspace bundles; drops hostNetwork.
+  // Kubernetes-only and CPU-only. Not elevated.
+  CONTAINER_PROFILE_USERNS = 7;
 }
 
 // What a task's network can reach. INTERNET and NONE both deny the controller,
