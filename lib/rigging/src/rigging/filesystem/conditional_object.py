@@ -16,7 +16,7 @@ import functools
 import hashlib
 import os
 from dataclasses import dataclass
-from typing import Protocol
+from typing import BinaryIO, Protocol
 
 import botocore.config
 import botocore.session
@@ -80,6 +80,12 @@ class ConditionalObject(Protocol):
     def write(self, data: bytes, *, expected_version: str | None) -> str: ...
 
 
+def read_locked_local_file(handle: BinaryIO) -> bytes:
+    """Read an open local file while holding a shared lock until it closes."""
+    fcntl.flock(handle.fileno(), fcntl.LOCK_SH)
+    return handle.read()
+
+
 def _local_version(data: bytes) -> str:
     return hashlib.blake2b(data, digest_size=16).hexdigest()
 
@@ -105,8 +111,7 @@ class LocalConditionalObject:
         local_path = self._local_path()
         try:
             with open(local_path, "rb") as handle:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_SH)
-                return _local_version(handle.read())
+                return _local_version(read_locked_local_file(handle))
         except FileNotFoundError:
             return None
 
@@ -114,8 +119,7 @@ class LocalConditionalObject:
         local_path = self._local_path()
         try:
             with open(local_path, "rb") as handle:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_SH)
-                data = handle.read()
+                data = read_locked_local_file(handle)
         except FileNotFoundError:
             return None
         return VersionedBytes(data=data, version=_local_version(data))

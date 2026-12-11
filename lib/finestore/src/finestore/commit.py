@@ -9,11 +9,18 @@ import hashlib
 import threading
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from typing import cast
 
+from fsspec.spec import AbstractFileSystem
 from rigging import telemetry
-from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
+from rigging.filesystem.conditional_object import (
+    ConditionalWriteError,
+    VersionedBytes,
+    conditional_object,
+    read_locked_local_file,
+)
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import ExponentialBackoff, retry_with_backoff
 
@@ -174,10 +181,29 @@ def initialize_archive(layout: FineStoreLayout) -> ArchiveMetadata:
     return found
 
 
-def validate_archive(layout: FineStoreLayout) -> ArchiveMetadata | None:
+def check_archive_path(layout: FineStoreLayout, uri: str) -> None:
+    """Require a reference to be a file beneath the archive root."""
+    path, root = StoragePath(uri), StoragePath(layout.root)
+    if path.is_remote and str(path) != uri:
+        raise ValueError(f"FineStore path {uri!r} must be a canonical storage URI.")
+    if path.is_local and root.is_local:
+        path, root = replace(path, scheme=None), replace(root, scheme=None)
+    if path == root or not path.is_relative_to(root) or {".", ".."}.intersection(path.segments):
+        raise ValueError(f"FineStore path {uri!r} must be inside the archive.")
+
+
+def read_archive_bytes(layout: FineStoreLayout, uri: str, *, filesystem: AbstractFileSystem | None) -> bytes:
+    """Read immutable archive metadata, scoped to the root with a supplied filesystem."""
+    if filesystem is None:
+        return StoragePath(uri).read_bytes()
+    check_archive_path(layout, uri)
+    return cast(bytes, filesystem.cat_file(uri))
+
+
+def validate_archive(layout: FineStoreLayout, *, filesystem: AbstractFileSystem | None = None) -> ArchiveMetadata | None:
     """Read and validate the archive marker, returning ``None`` when it is absent."""
     try:
-        data = StoragePath(layout.archive_path).read_bytes()
+        data = read_archive_bytes(layout, layout.archive_path, filesystem=filesystem)
     except FileNotFoundError:
         return None
     found = ArchiveMetadata.model_validate_json(data)
@@ -196,21 +222,37 @@ def write_schema(layout: FineStoreLayout, metadata: TableMetadata) -> str:
     return path
 
 
-def read_snapshot(layout: FineStoreLayout) -> ArchiveSnapshot:
+def _read_head(layout: FineStoreLayout, filesystem: AbstractFileSystem | None) -> VersionedBytes | None:
+    path = layout.head_path
+    if filesystem is None:
+        return conditional_object(path).read()
+    try:
+        if StoragePath(path).is_local:
+            check_archive_path(layout, path)
+            with filesystem.open(path, "rb") as handle:
+                data = read_locked_local_file(handle)
+        else:
+            data = read_archive_bytes(layout, path, filesystem=filesystem)
+    except FileNotFoundError:
+        return None
+    return VersionedBytes(data, HISTORICAL_VERSION)
+
+
+def read_snapshot(layout: FineStoreLayout, *, filesystem: AbstractFileSystem | None = None) -> ArchiveSnapshot:
     """Pin and return the manifest selected by one HEAD read.
 
     A populated archive is validated from HEAD alone. Only an absent HEAD reads the format
     marker, which distinguishes an empty root from a format-v1 archive that has no HEAD.
+    A supplied filesystem pins a read-only token without a conditional write version.
     """
-    head_object = conditional_object(layout.head_path)
-    versioned = head_object.read()
+    versioned = _read_head(layout, filesystem)
     if versioned is None:
-        validate_archive(layout)
+        validate_archive(layout, filesystem=filesystem)
         return ArchiveSnapshot(manifest=_empty_manifest(), token=None)
     head = HeadMetadata.model_validate_json(versioned.data)
     if head.format_version != FORMAT_VERSION:
         raise FormatVersionError(layout.root, found=head.format_version)
-    manifest = _read_manifest(head.manifest_path)
+    manifest = _read_manifest(layout, head.manifest_path, filesystem=filesystem)
     if (manifest.commit_id, manifest.sequence) != (head.commit_id, head.sequence):
         raise ValueError(f"HEAD at {layout.root} does not match manifest {head.manifest_path}")
     token = CommitToken(
@@ -222,7 +264,9 @@ def read_snapshot(layout: FineStoreLayout) -> ArchiveSnapshot:
     return ArchiveSnapshot(manifest=manifest, token=token)
 
 
-def read_snapshot_at(layout: FineStoreLayout, commit_id: str) -> ArchiveSnapshot:
+def read_snapshot_at(
+    layout: FineStoreLayout, commit_id: str, *, filesystem: AbstractFileSystem | None = None
+) -> ArchiveSnapshot:
     """Return the snapshot stored in the manifest named by ``commit_id``.
 
     FineStore itself never deletes data files, so a published commit stays readable unless a
@@ -230,7 +274,7 @@ def read_snapshot_at(layout: FineStoreLayout, commit_id: str) -> ArchiveSnapshot
     raises ``FileNotFoundError``.
     """
     manifest_path = layout.manifest_path(commit_id)
-    manifest = _read_manifest(manifest_path)
+    manifest = _read_manifest(layout, manifest_path, filesystem=filesystem)
     token = CommitToken(
         commit_id=manifest.commit_id,
         sequence=manifest.sequence,
@@ -240,8 +284,8 @@ def read_snapshot_at(layout: FineStoreLayout, commit_id: str) -> ArchiveSnapshot
     return ArchiveSnapshot(manifest=manifest, token=token)
 
 
-def _read_manifest(path: str) -> Manifest:
-    manifest = Manifest.model_validate_json(StoragePath(path).read_bytes())
+def _read_manifest(layout: FineStoreLayout, path: str, *, filesystem: AbstractFileSystem | None) -> Manifest:
+    manifest = Manifest.model_validate_json(read_archive_bytes(layout, path, filesystem=filesystem))
     if manifest.format_version != FORMAT_VERSION:
         raise ValueError(f"manifest {path} is FineStore format v{manifest.format_version}; expected v{FORMAT_VERSION}")
     unsupported = set(manifest.required_features) - SUPPORTED_MANIFEST_FEATURES

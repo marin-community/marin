@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import gc
 import hashlib
 import itertools
@@ -12,9 +13,10 @@ import json
 import random
 import threading
 import tracemalloc
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import closing
 from dataclasses import dataclass
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -39,6 +41,7 @@ from finestore.layout import (
     FormatVersionError,
     HeadMetadata,
     KeyRange,
+    Manifest,
     OnConflict,
     TableMetadata,
     TableNameConflict,
@@ -53,6 +56,7 @@ from finestore.store import (
     PrimaryKeyConflict,
     TransactionTooLarge,
 )
+from finestore.testing.simulated_s3 import simulated_s3
 from fsspec.core import OpenFile
 from fsspec.implementations.local import LocalFileSystem
 from fsspec.implementations.memory import MemoryFileSystem
@@ -151,6 +155,102 @@ def test_iter_rows_streams_latest_values_in_primary_key_order(archive_root):
         {"doc_id": "a", "score": 3},
         {"doc_id": "b", "score": 1},
     ]
+
+
+@pytest.mark.parametrize("cache_bytes", [0, 1024 * 1024])
+def test_read_view_uses_supplied_filesystem_for_metadata_and_rows(archive_root, monkeypatch, cache_bytes):
+    with DataStore.open(archive_root) as store:
+        store.table("samples", primary_key=("id",)).append({"id": "a", "score": 3})
+    filesystem, _ = factory.url_to_fs(archive_root)
+
+    def unavailable(url, *args, **kwargs):
+        raise PermissionError(f"No default filesystem access to {url}")
+
+    monkeypatch.setattr(factory, "open_url", unavailable)
+    monkeypatch.setattr(factory, "url_to_fs", unavailable)
+    view = ReadView(archive_root, cache_bytes=cache_bytes, filesystem=filesystem)
+    assert view.token is not None
+    historical = ReadView.at(archive_root, view.token.commit_id, cache_bytes=cache_bytes, filesystem=filesystem)
+    for snapshot in (view, historical):
+        row = snapshot.point("samples", id="a")
+        assert row is not None and row["score"] == 3
+
+
+def test_scoped_local_read_waits_for_head_publication(tmp_path, monkeypatch):
+    root = tmp_path / "archive"
+    with DataStore.open(str(root)) as store:
+        store.table("samples", primary_key=("id",)).append({"id": "a"})
+
+    head_path = Path(FineStoreLayout(str(root)).head_path)
+    shared_lock = Future()
+    flock = fcntl.flock
+
+    def notify_reader(fd, operation):
+        if operation == fcntl.LOCK_SH:
+            shared_lock.set_result(None)
+        flock(fd, operation)
+
+    monkeypatch.setattr(fcntl, "flock", notify_reader)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with head_path.open("r+b") as writer:
+            flock(writer.fileno(), fcntl.LOCK_EX)
+            head = writer.read()
+            # Pause the writer between truncating HEAD and publishing its full contents.
+            writer.truncate(1)
+            writer.flush()
+            read = executor.submit(ReadView, root.as_uri(), filesystem=LocalFileSystem())
+            try:
+                wait((shared_lock, read), return_when=FIRST_COMPLETED)
+            finally:
+                writer.seek(0)
+                writer.write(head)
+
+        row = read.result().point("samples", id="a")
+        assert row is not None and row["id"] == "a"
+
+
+@pytest.mark.parametrize("reference", ["manifest", "metadata"])
+def test_read_view_checks_scoped_archive_references(archive_root, reference):
+    with DataStore.open(archive_root) as store:
+        store.table("samples", primary_key=("id",)).append({"id": "a"})
+    head_path = StoragePath(FineStoreLayout(archive_root).head_path)
+    head = HeadMetadata.model_validate_json(head_path.read_bytes())
+    manifest_path = StoragePath(head.manifest_path)
+    outside = StoragePath(archive_root).parent / "outside.json"
+    if reference == "manifest":
+        outside.write_bytes(manifest_path.read_bytes())
+        head_path.write_text(head.model_copy(update={"manifest_path": str(outside)}).model_dump_json())
+    else:
+        manifest = Manifest.model_validate_json(manifest_path.read_bytes())
+        table = manifest.tables["samples"]
+        outside.write_bytes(StoragePath(table.metadata_path).read_bytes())
+        manifest_path.write_text(
+            manifest.model_copy(
+                update={"tables": {"samples": table.model_copy(update={"metadata_path": str(outside)})}}
+            ).model_dump_json()
+        )
+
+    filesystem, _ = factory.url_to_fs(archive_root)
+    with pytest.raises(ValueError):
+        ReadView(archive_root, filesystem=filesystem)
+
+
+def test_scoped_remote_read_rejects_noncanonical_manifest_key():
+    root = "s3://finestore-tests/run"
+    with simulated_s3(latency=0.0):
+        with DataStore.open(root) as store:
+            store.table("samples", primary_key=("id",)).append({"id": "a"})
+        head_path = StoragePath(FineStoreLayout(root).head_path)
+        head = HeadMetadata.model_validate_json(head_path.read_bytes())
+        manifest = StoragePath(head.manifest_path)
+        noncanonical_uri = f"s3://{manifest.bucket}//{manifest.key}"
+        filesystem, _ = factory.url_to_fs(root)
+        with filesystem.open(noncanonical_uri, "wb") as handle:
+            handle.write(manifest.read_bytes())
+        head_path.write_text(head.model_copy(update={"manifest_path": noncanonical_uri}).model_dump_json())
+
+        with pytest.raises(ValueError):
+            ReadView(root, filesystem=filesystem)
 
 
 def test_supersede_keeps_latest_seq(archive_root):

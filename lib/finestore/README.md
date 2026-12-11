@@ -148,6 +148,12 @@ than the budget bypass the cache. `ReadView(root, cache_bytes=...)` sets the bud
 zero disables it. Cached bytes remain compressed, and blob readers retain their
 row-batch limits.
 
+`ReadView(root, filesystem=...)` reads the archive through a supplied filesystem.
+The manifest, table metadata, and shards must use canonical paths inside the archive root.
+Pass the same option to `ReadView.at` to read a historical commit.
+For object storage, `rigging.filesystem.buckets.filesystem_for` selects the
+configured client and its transfer policy.
+
 `scan` supports column projection and `==`, `!=`, and `in` filters. FineStore unifies
 compatible Parquet schemas across active shards and keeps the row from the latest
 user commit for each primary key before applying filters on non-key columns. Compaction

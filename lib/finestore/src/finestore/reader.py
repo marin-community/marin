@@ -26,9 +26,8 @@ import rigging.filesystem.factory as factory
 from fsspec.spec import AbstractBufferedFile, AbstractFileSystem
 from pyarrow.fs import FileInfo, FileType, FSSpecHandler, PyFileSystem
 from rigging import telemetry
-from rigging.filesystem.storage_path import StoragePath
 
-from finestore.commit import ArchiveSnapshot, read_snapshot, read_snapshot_at
+from finestore.commit import ArchiveSnapshot, check_archive_path, read_archive_bytes, read_snapshot, read_snapshot_at
 from finestore.layout import (
     BlobColumns,
     BlobTables,
@@ -945,17 +944,32 @@ class _ReadOperations:
 
 
 class ReadView(_ReadOperations):
-    """A read-only archive view pinned to one commit token."""
+    """A read-only archive view pinned to one commit token.
+
+    A supplied filesystem reads the archive metadata and table shards.
+    Their paths must be inside the archive root.
+    """
 
     def __init__(
-        self, root: str, snapshot: ArchiveSnapshot | None = None, *, cache_bytes: int = _READ_CACHE_BYTES
+        self,
+        root: str,
+        snapshot: ArchiveSnapshot | None = None,
+        *,
+        cache_bytes: int = _READ_CACHE_BYTES,
+        filesystem: AbstractFileSystem | None = None,
     ) -> None:
         super().__init__()
         if cache_bytes < 0:
             raise ValueError("cache_bytes must be nonnegative")
         self.root = root
         self._layout = FineStoreLayout(self.root)
-        self._snapshot = snapshot or read_snapshot(self._layout)
+        self._source_filesystem = filesystem
+        self._snapshot = snapshot or read_snapshot(self._layout, filesystem=filesystem)
+        if filesystem is not None:
+            for state in self._snapshot.manifest.tables.values():
+                check_archive_path(self._layout, state.metadata_path)
+                for shard in state.shards:
+                    check_archive_path(self._layout, shard.path)
         self._meta_cache: dict[str, TableMetadata] = {}
         self._read_filesystem: PyFileSystem | None = None
         self._cache_bytes = cache_bytes
@@ -966,24 +980,35 @@ class ReadView(_ReadOperations):
 
     def _filesystem(self, table: str) -> PyFileSystem:
         if not self._cache_bytes:
-            return super()._filesystem(table)
+            if self._source_filesystem is None:
+                return super()._filesystem(table)
+            return PyFileSystem(_ShardHandler(self._source_filesystem, self._shard_sizes(table)))
         with self._filesystem_lock:
             if self._read_filesystem is None:
-                fs, _ = factory.url_to_fs(self.root)
+                fs = self._source_filesystem if self._source_filesystem is not None else factory.url_to_fs(self.root)[0]
                 shards = [shard for state in self._snapshot.manifest.tables.values() for shard in state.shards]
                 self._read_filesystem = PyFileSystem(_CachedReadHandler(fs, shards, self._cache_bytes))
             return self._read_filesystem
 
     @classmethod
-    def at(cls, root: str, commit_id: str, *, cache_bytes: int = _READ_CACHE_BYTES) -> ReadView:
+    def at(
+        cls,
+        root: str,
+        commit_id: str,
+        *,
+        cache_bytes: int = _READ_CACHE_BYTES,
+        filesystem: AbstractFileSystem | None = None,
+    ) -> ReadView:
         """Pin the snapshot stored in the manifest named by ``commit_id``."""
-        return cls(root, read_snapshot_at(FineStoreLayout(root), commit_id), cache_bytes=cache_bytes)
+        snapshot = read_snapshot_at(FineStoreLayout(root), commit_id, filesystem=filesystem)
+        return cls(root, snapshot, cache_bytes=cache_bytes, filesystem=filesystem)
 
     @property
     def token(self) -> CommitToken | None:
         """The commit this view reads, or ``None`` for an empty archive.
 
-        A view from ``ReadView.at`` carries ``HISTORICAL_VERSION`` in place of a HEAD version.
+        Historical views and views that read HEAD through a supplied filesystem
+        carry ``HISTORICAL_VERSION`` in place of a HEAD version.
         """
         return self._snapshot.token
 
@@ -1035,7 +1060,9 @@ class ReadView(_ReadOperations):
         state = self._snapshot.manifest.tables.get(table)
         if state is None:
             raise KeyError(f"table {table!r} is not present in commit {self._snapshot.manifest.commit_id}")
-        metadata = TableMetadata.model_validate_json(StoragePath(state.metadata_path).read_bytes())
+        metadata = TableMetadata.model_validate_json(
+            read_archive_bytes(self._layout, state.metadata_path, filesystem=self._source_filesystem)
+        )
         self._meta_cache[table] = metadata
         return metadata
 

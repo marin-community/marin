@@ -337,7 +337,11 @@ def iter_rollouts(
 
 def read_rollout(records_uri: str, *, attempt_id: str, rollout_id: str) -> RolloutRecord | None:
     """Read one physical rollout within a run attempt, or return None if absent."""
-    view = ReadView(records_uri)
+    return read_snapshot_rollout(ReadView(records_uri), attempt_id=attempt_id, rollout_id=rollout_id)
+
+
+def read_snapshot_rollout(view: ReadView, *, attempt_id: str, rollout_id: str) -> RolloutRecord | None:
+    """Read the rollout from a pinned snapshot, or return None if it is absent."""
     row = view.point(ROLLOUT_ATTEMPTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
     return None if row is None else _assemble_rollout(view, RolloutAttempt.model_validate(row))
 
