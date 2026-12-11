@@ -13,8 +13,6 @@ EVALUATION_CONFIG="$CANONICAL_CONFIG_ROOT/evaluations.yaml"
 CONFIG_SNAPSHOT_DIR="$MARIN_DIR/experiments/evaluation/campaigns/.launch-snapshots/eval-campaign-09-25-unlabeled"
 STAGING_ROOT="$MARIN_DIR/experiments/evaluation/campaigns/.launch-staging/eval-campaign-09-25-unlabeled"
 EVAL_CAMPAIGN_SECRETS_ENV="${EVAL_CAMPAIGN_SECRETS_ENV:-}"
-TOGETHER_SECRET_PROJECT="${TOGETHER_SECRET_PROJECT:-hai-gcp-models}"
-COREWEAVE_SECRET_PROJECT="${COREWEAVE_SECRET_PROJECT:-hai-gcp-models}"
 
 FEDERATED_CLUSTER="${FEDERATED_CLUSTER:-cw-rno2a}"
 PRIORITY="${PRIORITY:-interactive}"
@@ -52,6 +50,7 @@ validate_marin_checkout() {
 }
 
 resolve_together_api_key() {
+  [ -s "${RIGGING_SECRETS_DIR:-/run/rigging/secrets}/TOGETHER_API_KEY" ] && return
   [ -n "${TOGETHER_API_KEY:-}" ] && return
 
   local resolved=""
@@ -62,16 +61,15 @@ resolve_together_api_key() {
       printf '%s' "${TOGETHER_API_KEY:-}"
     )
   fi
-  if [ -z "$resolved" ] && command -v gcloud >/dev/null 2>&1; then
-    resolved=$(gcloud secrets versions access latest \
-      --secret=TOGETHER_API_KEY \
-      --project="$TOGETHER_SECRET_PROJECT" 2>/dev/null || true)
-  fi
-  [ -n "$resolved" ] || die "TOGETHER_API_KEY is unavailable"
+  [ -n "$resolved" ] || die "TOGETHER_API_KEY is unavailable; configure its Rigging file or export it before submission"
   export TOGETHER_API_KEY="$resolved"
 }
 
 resolve_hf_token() {
+  if [ -s "${RIGGING_SECRETS_DIR:-/run/rigging/secrets}/HF_TOKEN" ]; then
+    export HF_TOKEN_PATH="${RIGGING_SECRETS_DIR:-/run/rigging/secrets}/HF_TOKEN"
+    return
+  fi
   [ -n "${HF_TOKEN:-}" ] && return
 
   local resolved=""
@@ -94,29 +92,18 @@ PY
     resolved=$(<"$cached_token_file")
   fi
 
-  [ -n "$resolved" ] || die "HF_TOKEN is unavailable; export it or run hf auth login"
+  [ -n "$resolved" ] || die "HF_TOKEN is unavailable; configure its Rigging file or run hf auth login"
   export HF_TOKEN="$resolved"
 }
 
 resolve_coreweave_credentials() {
-  if [ -z "${CW_KEY_ID:-}" ] || [ -z "${CW_KEY_SECRET:-}" ]; then
-    command -v gcloud >/dev/null 2>&1 || die "gcloud is required to resolve CoreWeave object-storage credentials"
-    CW_KEY_ID=$(gcloud secrets versions access latest \
-      --secret=cw-object-storage-key-id \
-      --project="$COREWEAVE_SECRET_PROJECT")
-    CW_KEY_SECRET=$(gcloud secrets versions access latest \
-      --secret=cw-object-storage-key-secret \
-      --project="$COREWEAVE_SECRET_PROJECT")
+  if [ -z "${AWS_SHARED_CREDENTIALS_FILE:-}" ]; then
+    AWS_SHARED_CREDENTIALS_FILE=$(mktemp "${TMPDIR:-/tmp}/marin-campaign.XXXXXXXX")
+    export AWS_SHARED_CREDENTIALS_FILE AWS_PROFILE=coreweave
+    trap 'rm -f "$AWS_SHARED_CREDENTIALS_FILE"' EXIT
+    printf '[coreweave]\ncredential_process = uv run --project %q iris --cluster=marin auth cw-s3-creds\n' "$MARIN_DIR" \
+      > "$AWS_SHARED_CREDENTIALS_FILE"
   fi
-  [ -n "$CW_KEY_ID" ] && [ -n "$CW_KEY_SECRET" ] \
-    || die "CoreWeave object-storage credentials are unavailable"
-  export CW_KEY_ID CW_KEY_SECRET
-
-  # Local fsutil subprocesses use fsspec's generic S3 environment rather than
-  # Iris's namespaced task injection. Configure both forms so reads and writes
-  # reach CoreWeave's endpoint instead of AWS S3.
-  export AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-$CW_KEY_ID}"
-  export AWS_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-$CW_KEY_SECRET}"
   export CW_S3_ENDPOINT="${CW_S3_ENDPOINT:-https://cwobject.com}"
   export AWS_ENDPOINT_URL="${AWS_ENDPOINT_URL:-$CW_S3_ENDPOINT}"
   export AWS_REGION="${AWS_REGION:-auto}"

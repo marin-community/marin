@@ -1,0 +1,98 @@
+# The trial policy's evaluations: October's without BixBench, with GSM8K 0-shot and TriviaQA
+# pinned to their chat variants and DS-1000 to its terminus-2 protocol.
+
+together_judge: &together_judge
+  deployment: together
+  models:
+    openai/gpt-oss-120b: provider-managed:openai/gpt-oss-120b
+  default_model: openai/gpt-oss-120b
+
+evaluations:
+  boolq:
+    benchmark: boolq
+  cruxeval:
+    benchmark: cruxeval
+  gpqa-diamond:
+    benchmark: gpqa-diamond
+  humanevalplus:
+    benchmark: humanevalplus
+  ifbench:
+    benchmark: ifbench
+  math500:
+    benchmark: math500
+  mbppplus:
+    benchmark: mbppplus
+  mmlu-pro:
+    benchmark: mmlu-pro
+  mrcr:
+    benchmark: mrcr
+  mrcr-32k:
+    benchmark: mrcr
+    protocol: 32k
+  mrcr-65k:
+    benchmark: mrcr
+    protocol: 65k
+  nupa:
+    benchmark: nupa5k-loose
+  piqa:
+    benchmark: piqa
+  truthfulqa:
+    benchmark: truthfulqa
+  winogrande:
+    benchmark: winogrande
+  aime24:
+    benchmark: aime24
+    run:
+      seed: 42
+  olympiadbench:
+    benchmark: olympiadbench
+    run:
+      seed: 42
+      judge: *together_judge
+      judge_endpoint: https://api.together.xyz/v1
+      judge_api_key: &together_key
+      - secret:TOGETHER_API_KEY
+  financebench:
+    benchmark: financebench
+    run:
+      judge: *together_judge
+      judge_endpoint: https://api.together.xyz/v1
+      judge_api_key: *together_key
+  gsm8k-0shot:
+    benchmark: gsm8k
+    num_fewshot: 0
+    prompt_format: chat
+  triviaqa:
+    benchmark: triviaqa
+    prompt_format: chat
+  tb2-recovery:
+    benchmark: terminal-bench-2.1
+    protocol: campaign-2026-09-25
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative
+  ot-tblite-recovery:
+    benchmark: ot-tblite
+    protocol: campaign-2026-09-25
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative
+  swebench-verified:
+    benchmark: swebench-verified
+    protocol: mini-swe-agent
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative
+  ds-1000-local:
+    benchmark: ds-1000
+    protocol: terminus-2
+    run:
+      concurrency: 32
+  bfclparity-pi:
+    benchmark: bfcl-parity
+    protocol: pi
+    run:
+      concurrency: 32

@@ -25,7 +25,6 @@ from taskcompendium.importers.harbor.package import (
     INSTRUCTION,
     LOG_DIRECTORIES,
     TEST_SCRIPT,
-    harbor_shell,
 )
 from taskcompendium.importers.harbor.sources import LoweredSource, extend_source
 from taskcompendium.models import (
@@ -47,10 +46,13 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import IntendedUse, RawRow
+from taskcompendium.runtime.environment import task_shell
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.harbor import (
     EPISODE_LABEL,
+    FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+    FULL_CONTEXT_PROTOCOL,
     MODEL_TURN_TIMEOUT,
     PI_MAX_OUTPUT_TOKENS,
     harbor_item,
@@ -146,7 +148,7 @@ def lower_package(directory: Path, row: RawRow) -> TaskSpec:
                     working_directory=verifier_env["workdir"],
                     environment_variables={**verifier_env.get("env", {}), **verifier.get("env", {})},
                 ),
-                collect=(VerifierCommand(argv=harbor_shell(command), timeout=300),),
+                collect=(VerifierCommand(argv=task_shell(command), timeout=300),),
                 artifacts=(VerifierArtifact(source=PATCH, target=PATCH, kind=ArtifactKind.FILE),),
             ),
         ),
@@ -173,12 +175,16 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec:
         return lower_package(package, row)
 
 
-def benchmarks() -> list[EvaluationBenchmark]:
-    protocol_name = "pi-xhigh"
-    name = f"{BENCHMARK}-{protocol_name}"
+# Published recipe name shared across SWE-bench Science protocols so task IDs stay identical.
+_RECIPE_DATASET = f"{BENCHMARK}-pi-xhigh"
+
+
+def _source(
+    protocol_name: str, *, max_input_tokens: int | None, max_output_tokens: int
+) -> RlDataSource[EvaluationCorpusRecipe]:
     episode = AgentEpisode(
         harness=PI,
-        max_input_tokens=65536,
+        max_input_tokens=max_input_tokens,
         limits=EpisodeLimits(
             max_turns=None,
             max_total_tokens=None,
@@ -189,15 +195,15 @@ def benchmarks() -> list[EvaluationBenchmark]:
         ),
     )
     recipe = CurationRecipe(
-        name=f"harbor-{name}",
+        name=f"harbor-{_RECIPE_DATASET}",
         version=VERSION,
         intended_use=IntendedUse.EVAL,
         source=HarborRepoSource(DATASET, REVISION, read=benchmark_rows, root="tasks"),
         convert=convert,
     )
-    source = RlDataSource(
+    return RlDataSource(
         info=SourceInfo(
-            upstream_dataset=name,
+            upstream_dataset=_RECIPE_DATASET,
             upstream_name="SWE-bench Science",
             origin=SourceOrigin.HARBOR,
             build_path="Harbor",
@@ -211,7 +217,7 @@ def benchmarks() -> list[EvaluationBenchmark]:
             harbor_protocol(
                 BENCHMARK,
                 VERSION,
-                max_output_tokens=PI_MAX_OUTPUT_TOKENS,
+                max_output_tokens=max_output_tokens,
                 requires_judge=False,
                 trials=1,
             ),
@@ -222,4 +228,15 @@ def benchmarks() -> list[EvaluationBenchmark]:
         pipeline=prepare_evaluation,
     )
 
-    return fixed_benchmarks([source])
+
+def benchmarks() -> list[EvaluationBenchmark]:
+    return fixed_benchmarks(
+        [
+            _source("pi-xhigh", max_input_tokens=65536, max_output_tokens=PI_MAX_OUTPUT_TOKENS),
+            _source(
+                FULL_CONTEXT_PROTOCOL,
+                max_input_tokens=None,
+                max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+            ),
+        ]
+    )

@@ -38,8 +38,13 @@ def check_cgroup_parent(parent: Path) -> None:
         raise UnsupportedMachineSpec("Local process containment requires a delegated cgroup v2 directory")
     if parent.stat().st_dev != CGROUP_ROOT.stat().st_dev:
         raise UnsupportedMachineSpec("The delegated parent must be on the cgroup v2 filesystem")
-    if not os.access(parent / CGROUP_KILL_FILE, os.W_OK):
-        raise UnsupportedMachineSpec("Local cgroup cleanup requires writable kernel cgroup.kill support")
+    # User-namespaced containers (e.g. Kubernetes hostUsers: false) keep the
+    # container root's cgroup.kill owned by unmapped host root so the container
+    # cannot kill its own root group, while child groups created by mkdir get
+    # writable cgroup.kill. Check kernel support here and writability on each
+    # child group in LocalCgroupPool.acquire.
+    if not (parent / CGROUP_KILL_FILE).is_file():
+        raise UnsupportedMachineSpec("Local cgroup cleanup requires kernel cgroup.kill support")
     current = _current_cgroup()
     if not current.is_relative_to(CGROUP_ROOT):
         raise UnsupportedMachineSpec("The worker's cgroup is outside its mounted cgroup hierarchy")
@@ -219,8 +224,8 @@ class LocalCgroupPool:
             path = self.parent / f"shellbox-{uuid4().hex}"
             path.mkdir()
             try:
-                if not (path / CGROUP_KILL_FILE).is_file():
-                    raise UnsupportedMachineSpec("Local cgroup cleanup requires kernel cgroup.kill support")
+                if not os.access(path / CGROUP_KILL_FILE, os.W_OK):
+                    raise UnsupportedMachineSpec("Local cgroup cleanup requires writable kernel cgroup.kill support")
                 _apply_resource_limits(self.parent, path, cpus=cpus, memory_mb=memory_mb)
             except BaseException:
                 path.rmdir()

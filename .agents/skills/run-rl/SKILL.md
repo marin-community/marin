@@ -34,7 +34,7 @@ Map requests for a short loop, quick loop or long loop to the corresponding pres
    `--version dev` satisfies the launcher. The preset version fingerprints the composed configuration.
    Use the same plan and inputs to read status for a saved run.
 4. Before submission, tell the person the preset, estimated budget and replicate count. Submit
-   either train-long preset or multiple 40-H100 replicates only when the person asked. Set `WANDB_API_KEY`.
+   either train-long preset or multiple 40-H100 replicates only when the person asked. Provide a `WANDB_API_KEY` file in the submitter's Rigging secrets directory.
    `WANDB_ENTITY` chooses the team, defaulting to `marin-community`.
    For `train-long-checkpoint-eval`, check the recipe's [Daytona requirements](../../../docs/recipes/rl-experiments.md#agentic-checkpoint-evaluation).
 5. Pass `--issue ISSUE_NUMBER` if the experimenter supplied an issue number. It also tags the run's

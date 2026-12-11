@@ -48,6 +48,7 @@ from marin.inference.config import (
     VllmEngineConfig,
     VllmLauncherType,
     VllmSource,
+    normalize_vllm_option,
 )
 from marin.inference.dashboard_server import (
     DASHBOARD_HTML,
@@ -80,6 +81,7 @@ from marin.inference.vllm_release import (
     vllm_gpu_wheel_provenance,
 )
 from marin.inference.vllm_server import (
+    _VLLM_LOADER_EXTRA_CONFIG_OPTION,
     IsolatedCudaVllm,
     IsolatedTpuVllm,
     PreinstalledVllm,
@@ -360,6 +362,47 @@ def test_tokenizer_free_export_serves_with_the_tokenizer_named_on_the_command_li
     chat_template = launched["chat_template"]
     assert isinstance(chat_template, str)
     assert Template(chat_template).render(messages=[{"role": "user", "content": "hello"}]) == "TOOLS: hello"
+
+
+_NON_DISTRIBUTED_LOADER_CONFIG = '{"distributed":false}'
+
+
+@pytest.mark.parametrize(
+    ("loader_args", "expected_loader_configs"),
+    [
+        ((), [{"distributed": True}]),
+        (("--load-format", "runai_streamer"), []),
+        (("--load_format", "runai_streamer"), []),
+        (("--model-loader-extra-config", _NON_DISTRIBUTED_LOADER_CONFIG), [{"distributed": False}]),
+        (("--model_loader_extra_config", _NON_DISTRIBUTED_LOADER_CONFIG), [{"distributed": False}]),
+    ],
+    ids=(
+        "default",
+        "hyphen-load-format",
+        "underscore-load-format",
+        "hyphen-loader-config",
+        "underscore-loader-config",
+    ),
+)
+def test_injected_distributed_loader_config_yields_to_caller_loader_args(loader_args, expected_loader_configs):
+    spec = ModelSpec(
+        weights="s3://bucket/export",
+        api_model="export",
+        num_chips=None,
+        tensor_parallel_size=None,
+        dtype="bfloat16",
+        max_model_len=None,
+        chat_template_content=None,
+    )
+
+    args = VllmBackend(VllmEngineConfig())._serve_args(spec, (), loader_args)
+
+    loader_configs = [
+        json.loads(args[index + 1])
+        for index in range(len(args) - 1)
+        if normalize_vllm_option(args[index].partition("=")[0]) == _VLLM_LOADER_EXTRA_CONFIG_OPTION
+    ]
+    assert loader_configs == expected_loader_configs
 
 
 def test_vllm_backend_propagates_startup_timeout_to_engine_processes(tmp_path, monkeypatch):

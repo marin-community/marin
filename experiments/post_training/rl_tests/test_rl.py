@@ -37,6 +37,7 @@ from experiments.post_training import rl as snowball
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
 from experiments.post_training import snowball_rl as snowball_model
+from experiments.post_training import task_sets
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_tests.fixtures import (
     RL_TEST_MARKS,
@@ -97,6 +98,25 @@ def test_preset_config_composes_from_s3_with_only_coreweave_credentials(
     assert snowball.main(snowball_model.SNOWBALL, argv=["_preset-config", "speed-medium"]) == 0
     launch = json.loads(capsys.readouterr().out)
     assert launch["run"]["id"]
+
+
+def test_launch_resolves_bare_task_set_from_checked_in_lock(selection, tmp_path, monkeypatch):
+    name, version = SELECTION_IDENTITY.split("@")
+    locks = tmp_path / "locks"
+    _json(locks / f"{name}.lock.json", {"kind": "selection", "version": version})
+    monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", locks)
+
+    def plan(tasks: str):
+        args = ["--preset", "data-medium", "--version", recipe.RUN_ARTIFACT_VERSION, "--tasks", tasks, "--plan"]
+        return CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(args)), args)
+
+    result = plan(name)
+    assert result.exit_code == 0, (result.output, result.exception)
+    status = printed_status(result.stdout)
+    assert status["inputs"]["train_data"][0].partition(":")[0].endswith(f"/{SELECTION_IDENTITY}")
+    assert "unlocked has no lock in experiments/post_training/task_sets" in plan("unlocked").output
+    _json(locks / f"{name}.json", {"kind": "selection"})
+    assert f"Run `lock {name}`" in plan(name).output
 
 
 def test_snowball_plans_generation_and_training_launches(selection, tmp_path, monkeypatch):
@@ -570,6 +590,16 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
     summary_path.write_text(json.dumps(summary))
     with pytest.raises(click.BadParameter, match="different development panel"):
         snowball.build_experiment(data, tasks=selection, table=snowball_model.SNOWBALL)
+    default, _ = recipe.task_selections(data, selection)
+    default_panel = {"uri": str(Path(default.path()) / FULL_VALIDATION_FILENAME), "version": default.version}
+    summary["recipe"]["exclusions"] = [*original_exclusions, {**default_panel, "format": "task_digest"}]
+    summary_path.write_text(json.dumps(summary))
+    with pytest.raises(click.BadParameter, match="different development panel"):
+        snowball.build_experiment(data, tasks=selection, table=snowball_model.SNOWBALL)
+    summary["recipe"]["exclusions"] = [*original_exclusions, {**default_panel, "format": "task_spec"}]
+    summary_path.write_text(json.dumps(summary))
+    assert snowball.build_experiment(data, tasks=selection, table=snowball_model.SNOWBALL).runs
+    summary["recipe"]["exclusions"] = original_exclusions
     summary["recipe"]["heldout"] = heldout
     summary_path.write_text(json.dumps(summary))
     for current in (data, snowball_model.SNOWBALL.by_name["data-medium"]):

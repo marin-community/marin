@@ -5,7 +5,7 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from functools import partial
 
@@ -87,6 +87,7 @@ async def _prepare_machine(
     owned: AsyncExitStack,
     *,
     required_capabilities: MachineCapability = MachineCapability.NONE,
+    host_environment: Mapping[str, str] | None = None,
 ) -> Machine | None:
     """Prepare a task machine with its resources and setup commands."""
     if runtime is None:
@@ -95,7 +96,8 @@ async def _prepare_machine(
 
     async with asyncio.timeout(runtime.startup_timeout):
         spec = machine_spec(requirements, runtime, required_capabilities=required_capabilities, resources=resources)
-        spec = await asyncio.to_thread(resolve_host_environment, requirements, spec, dict(os.environ))
+        environment = dict(os.environ) if host_environment is None else host_environment
+        spec = await asyncio.to_thread(resolve_host_environment, requirements, spec, environment)
 
         machine = await owned.enter_async_context(_attempt_machine(machines, spec, runtime, cleanup))
         for resource in resources:

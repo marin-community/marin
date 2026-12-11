@@ -233,10 +233,13 @@ def _score_reply(dataset: str, entry: dict, reply: str, score_answer: Callable[[
 
 
 def score_reasoning_gym_answer(dataset: str, entry: dict, answer: str) -> float:
-    """Score one reply, returning zero for ambiguous or malformed answers."""
+    """Score one reply, returning zero for blank, ambiguous or malformed answers."""
     spec = ReasoningGymSpec(dataset=dataset)
     score_answer = _score_answer(dataset, None)
     _validate_entry(spec, entry)
+    if not answer.strip():
+        # Several upstream scorers give any reply, even a blank one, a small format reward.
+        return 0.0
     reward, _ = _score_reply(dataset, entry, answer, score_answer)
     return reward
 

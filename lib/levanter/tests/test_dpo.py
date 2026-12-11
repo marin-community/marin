@@ -75,17 +75,9 @@ from levanter.utils.jax_utils import local_cpu_mesh
 from levanter.utils.tree_utils import inference_mode
 
 
-MODEL_NAME = "marin-community/marin-tokenizer"
-
-
 @pytest.fixture(scope="module")
-def tokenizer_path() -> Path:
-    try:
-        tok = load_marin_tokenizer(MODEL_NAME)
-        return Path(tok.name_or_path)
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"Could not load tokenizer {MODEL_NAME}: {exc}", allow_module_level=True)
-        raise NotImplementedError("unreachable")
+def tokenizer_path(public_marin_tokenizer_path) -> Path:
+    return Path(public_marin_tokenizer_path)
 
 
 def _load_tokenizer(tokenizer_path: Path) -> MarinTokenizer:

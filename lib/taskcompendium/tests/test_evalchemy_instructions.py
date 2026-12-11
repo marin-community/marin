@@ -279,6 +279,38 @@ EMPTY_FIELD_TABLE = (
     '"StudentID"\t"Subject"\t"Grade"\t"Semester"\t"Score"\n"1"\t"Math"\t"A"\t"Fall"\t"95"\n'
     '"2"\t\t"B"\t"Fall"\t"85"\n"3"\t"Art"\t"C"\t"Fall"\t"75"'
 )
+ART_HISTORY_QUESTIONS = (
+    ("Who painted Guernica?", ("Picasso", "Dali", "Miro", "Gris", "Braque")),
+    ("Which movement did Marcel Duchamp help found?", ("Dada", "Pop Art", "Op Art", "Fauvism", "Cubism")),
+    (
+        "Which artist is best known for drip paintings made on the studio floor?",
+        ("Pollock", "Rothko", "Kline", "Still", "Newman"),
+    ),
+    (
+        "Which Bauhaus teacher wrote about the spiritual in art and painted early abstractions?",
+        ("Kandinsky", "Klee", "Itten", "Albers", "Moholy-Nagy"),
+    ),
+)
+
+
+# Question texts of 21, 22, 23 and 25 characters: a label number left in a text breaks the length order.
+CLOSE_LENGTH_QUESTIONS = (
+    ("Who painted Guernica?", ("Picasso", "Dali", "Miro", "Gris", "Braque")),
+    ("Who sculpted The Kiss?", ("Rodin", "Brancusi", "Claudel", "Maillol", "Bourdelle")),
+    ("Who painted The Scream?", ("Munch", "Ensor", "Klimt", "Schiele", "Kokoschka")),
+    ("Who painted Water Lilies?", ("Monet", "Renoir", "Degas", "Pissarro", "Sisley")),
+)
+
+
+def multiple_choice_reply(
+    labels: list[str], questions: tuple[tuple[str, tuple[str, ...]], ...] = ART_HISTORY_QUESTIONS
+) -> str:
+    return "\n\n".join(
+        f"{label} {stem}\n" + "\n".join(f"{letter}) {option}" for letter, option in zip("ABCDE", options, strict=True))
+        for label, (stem, options) in zip(labels, questions, strict=True)
+    )
+
+
 # Each case id starts with its finding id in the marin-community/marin#10060 audit,
 # https://github.com/XiaoyuanWang111/ifbench-audit/blob/a31c6841dae2632dafda740bd51496843d9e5f38/reports/AUDIT.md,
 # and each expected verdict follows the instruction text.
@@ -332,6 +364,47 @@ IFBENCH_CASES = {
         "Write a poem about rain.\n",
         False,
     ),
+    "F22-blank-line-between-sentences": (
+        "format:no_bullets_bullets",
+        {},
+        "One sentence.\n\nTwo sentences.\n* A bullet.\n* Another bullet.",
+        True,
+    ),
+    "F43-numbered-list": ("format:emoji", {}, "1. Plant a tree. \U0001f333\n2. Water it daily. \U0001f4a7", True),
+    "F39-unnumbered-labels": ("custom:mcq_count_length", {}, multiple_choice_reply(["Question:"] * 4), True),
+    "F39-leading-space": (
+        "custom:mcq_count_length",
+        {},
+        " " + multiple_choice_reply([f"Question {number}:" for number in range(1, 5)]),
+        True,
+    ),
+    "F22-one-sentence-before-bullets": (
+        "format:no_bullets_bullets",
+        {},
+        "One sentence.\n\n* A bullet.\n* Another bullet.\n",
+        False,
+    ),
+    "F43-numbered-item-without-emoji": (
+        "format:emoji",
+        {},
+        "1. Plant a tree. \U0001f333\n2. Water it daily.\n3. Rest in the shade. \U0001f331",
+        False,
+    ),
+    "F39-three-unnumbered-questions": (
+        "custom:mcq_count_length",
+        {},
+        multiple_choice_reply(["Question:"] * 4).rsplit("\n\n", 1)[0],
+        False,
+    ),
+    "F39-indented-numbered-label": (
+        "custom:mcq_count_length",
+        {},
+        multiple_choice_reply([f"Question {number}:" for number in range(1, 5)], CLOSE_LENGTH_QUESTIONS).replace(
+            "\n\nQuestion 2:", "\n\n  Question 2:"
+        ),
+        True,
+    ),
+    "F43-number-alone-on-a-line": ("format:emoji", {}, "42.\n", False),
 }
 
 

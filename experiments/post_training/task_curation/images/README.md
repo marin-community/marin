@@ -12,7 +12,7 @@ image, and the pipeline places each one:
   `task` stage of `lib/iris/Dockerfile`), runs in a sandbox of an image built
   for the environment;
 - every other environment runs in the Zephyr worker, in a uv environment built
-  from its lock ([`../environment_runtime.py`](../environment_runtime.py)).
+  from its lock ([local grader runtime](../../../../lib/taskcompendium/src/taskcompendium/runtime/local.py)).
 
 Agent environments name their image. Iris workers and training pull images
 anonymously, so new agent images use the public
@@ -98,8 +98,8 @@ declaration in the dataset's config. Prebuilt images need no registration.
 `--all` builds every registered environment; `--identity` selects
 registered environments by a prefix of their identity, as printed by
 `MissingEnvironmentArtifact`. Run the build with the `MARIN_PREFIX` the
-campaign uses; it writes the artifacts there. A CoreWeave prefix needs the
-`CW_KEY_ID` and `CW_KEY_SECRET` pair in the environment.
+campaign uses; it writes the artifacts there. For a local build with a CoreWeave prefix, use
+[temporary S3 access](../../../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
 
 An environment's identity is the SHA-256 of its `requirements`, `apt`, `files`
 (each path with its archive's URL, SHA-256 and member), `env`, the `dockerfile`
@@ -146,3 +146,16 @@ Existing digest references remain valid in their original packages. Iris workers
 pull anonymously, so any replacement repository must be public. Built images are
 separate from the Zephyr worker image, which carries the grading code that starts
 each grader machine.
+
+## Publishing digest-pinned grader images via CI
+
+Named recipes in `IMAGE_RECIPES` (`images/__main__.py`, such as
+`eval-mini-grader`) can be built, secret-scanned, and pushed to GHCR through
+GitHub Actions without writing `MARIN_PREFIX` artifacts:
+
+```bash
+gh workflow run ops-grader-images.yaml -f recipe=eval-mini-grader
+```
+
+The job summary prints the immutable digest reference to pin in
+`Environment(image=...)`.

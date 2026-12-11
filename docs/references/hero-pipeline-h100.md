@@ -11,31 +11,24 @@ completed successfully. These gates validate this two-layer H100 adapter;
 All-48-layer main-recipe execution remains unvalidated; the H100 adapter
 does not establish ragged transport parity.
 
-The current branch corrects stage-local MuonH normalization to use each layer's
+The merged implementation corrects stage-local MuonH normalization to use each layer's
 entire routed expert bank and adds `--qb-bias-mode frozen`. The measured pins
 below used the earlier per-expert normalization with adaptive QB. Their hardware
 results do not validate these review follow-ups.
 
-Publication targets `codex/hero-gb200-pipeline` in
-[PR #9662](https://github.com/marin-community/marin/pull/9662), with executable
-pin `0da04acccf7b0842319a8668d71ccc697a7b10ec`. The measured H100 runs used the
-older `a1e3ab278eeb05bb645db641dd3e7dabedf90dbb` source above. The later pin adds
-installer recovery, neutral run names and an argument parser that rejects
-AdamW with the main recipe; it preserves the valid MuonH configuration and
-runtime overlay. No H100 hardware run was repeated for these changes.
-Use the PR branch for the commands below; it includes later installer fixes
-and has not been rerun on GPUs:
+The integration source landed in [PR #9662](https://github.com/marin-community/marin/pull/9662).
+The measured H100 runs used `a1e3ab278eeb05bb645db641dd3e7dabedf90dbb`;
+they do not validate subsequent changes. Use a current checkout, record its commit
+and installed runtime versions, and repeat the hardware gates before relying on it:
 
 ```bash
-git clone --branch codex/hero-gb200-pipeline https://github.com/marin-community/marin.git
+git clone https://github.com/marin-community/marin.git
 cd marin
 git rev-parse HEAD
 ```
 
-The model and kernel base is main `89ac0d7705`. The synthetic pipeline foundation is on main via
-[PR #9279](https://github.com/marin-community/marin/pull/9279). The real-data
-extension and tracked runtime overlay are supplied by PR #9662. Record the executable pin separately from later
-documentation-only commits.
+The measured model and kernel base was main `89ac0d7705`. The synthetic
+pipeline foundation landed in [PR #9279](https://github.com/marin-community/marin/pull/9279).
 
 `--main-hero-recipe` uses `HERO_MODEL_CONFIG` and `MoeHeuristic` from
 `experiments/grug/moe_hero_ep`. H100 selects `gpu_fa4_cute` attention and
@@ -57,7 +50,7 @@ Its SHA256 is
 This JAXPP package declares JAX <=0.11.0; the 0.11.1 combination is an explicit
 validation gate. A stock JAXPP installation does not supply those overlays.
 
-Install from the integration checkout on each x86 Linux GPU worker. Ordinary
+Install from the recorded checkout on each x86 Linux GPU worker. Ordinary
 `uv sync` resets manual runtime overrides, so use `--no-sync` afterwards or
 reapply this sequence:
 

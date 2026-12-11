@@ -1,22 +1,20 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Open a :class:`LogClient` against a named deployment.
+"""Open a :class:`LogClient` against a named Kubernetes deployment.
 
-A config with ``client_url`` reaches the server through the Iris IAP proxy;
-without one, through an SSH or Kubernetes tunnel to its port.
-
-:func:`rigging.credentials.iap_provider_for` supplies the IAP token: the
-desktop token cached by ``iris --cluster <name> login``, or one minted from
-ambient service-account credentials when no login is cached.
+A config with ``client_url`` reaches the server through the Iris controller
+proxy (e.g. ``cf-access+https://``); without one, through a ``kubectl
+port-forward`` tunnel to its port. GCP/IAP deployments are rejected rather than
+contacting GCP.
 """
 
 import logging
 from collections.abc import Generator
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
-from rigging.connect import IapAuth, connect, disconnect
-from rigging.credentials import iap_provider_for
+from rigging.connect import IAP_HTTPS_SCHEME, NoAuth, connect, disconnect
 from rigging.tunnel import open_tunnel
 
 from finelog.client.log_client import LogClient
@@ -39,6 +37,13 @@ def open_client(
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
 ) -> Generator[LogClient, None, None]:
     """Yield a LogClient for ``cfg``, closing it and its transport on exit."""
+    if cfg.deployment.k8s is None:
+        raise ValueError(
+            f"finelog deployment {name!r} uses GCP, which is disabled; use a CoreWeave config (e.g. marin-cw)"
+        )
+    if cfg.client_url and urlsplit(cfg.client_url).scheme == IAP_HTTPS_SCHEME:
+        raise ValueError(f"finelog deployment {name!r} uses Google IAP ({cfg.client_url}), which is disabled")
+
     timeout_ms = int(request_timeout * 1000)
     if not cfg.client_url:
         target = tunnel_target_for(cfg)
@@ -54,7 +59,7 @@ def open_client(
     client = connect(
         cfg.client_url,
         lambda ep: LogClient.connect(ep.url, interceptors=ep.interceptors, timeout_ms=timeout_ms),
-        auth=IapAuth(iap_provider_for(name)),
+        auth=NoAuth(),
         connect_timeout=tunnel_timeout,
     )
     try:

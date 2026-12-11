@@ -16,14 +16,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import click
-from rigging.cluster_manifest import AuthProvider, ClusterAuth, IapAuth
+from rigging.cluster_manifest import AuthProvider, CfAccessAuth, ClusterAuth, IapAuth
 from rigging.config_discovery import resolve_cluster_config
 from rigging.credential_store import cluster_name_from_url
 from rigging.credentials import ClientCredentials, credentials_for
 
 from iris.client.client import IrisClient
 from iris.cluster.composer import provider_bundle
-from iris.cluster.config import AuthConfig, IapAuthConfig, IrisClusterConfig, load_config
+from iris.cluster.config import AuthConfig, CfAccessAuthConfig, IapAuthConfig, IrisClusterConfig, load_config
 from iris.cluster.local_cluster import LocalCluster
 from iris.cluster.platforms.factory import ProviderBundle
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
@@ -119,7 +119,7 @@ def resolve_cluster_name(
 def _cluster_auth_from_config(auth: AuthConfig) -> ClusterAuth:
     """Adapt iris's ``AuthConfig`` to rigging's shared credential vocabulary."""
     provider = auth.provider_kind()
-    if provider == "iap":
+    if provider == "iap" and auth.iap is not None:
         # `programmatic_audiences` are the service-account edge audiences the
         # client mints against. Empty is fine: rigging's edge resolver falls back
         # to the desktop client id, which IAP registers as a programmatic client.
@@ -131,6 +131,15 @@ def _cluster_auth_from_config(auth: AuthConfig) -> ClusterAuth:
                 desktop_oauth_client_secret=auth.iap.oauth_client_secret or None,
                 programmatic_audiences=tuple(auth.iap.programmatic_audiences),
                 signed_header_audience=auth.iap.signed_header_audience or None,
+            ),
+        )
+    if provider == "cf_access" and auth.cf_access is not None:
+        return ClusterAuth(
+            AuthProvider.CF_ACCESS,
+            cf_access=CfAccessAuth(
+                url=auth.cf_access.url,
+                team_domain=auth.cf_access.team_domain,
+                audience=auth.cf_access.audience,
             ),
         )
     return ClusterAuth(AuthProvider.NONE)
@@ -305,6 +314,15 @@ def iap_config(config: IrisClusterConfig | None) -> IapAuthConfig | None:
     return config.auth.iap
 
 
+def cf_access_config(config: IrisClusterConfig | None) -> CfAccessAuthConfig | None:
+    """Return the Cloudflare Access auth config if this cluster is CF Access-fronted, else None."""
+    if config is None or config.auth is None:
+        return None
+    if config.auth.provider_kind() != "cf_access":
+        return None
+    return config.auth.cf_access
+
+
 def _resolve_controller_url(
     config: IrisClusterConfig | None,
     controller_url: str | None,
@@ -317,18 +335,25 @@ def _resolve_controller_url(
     on *resources*, so it lives exactly as long as *resources* does — the caller
     picks the lifetime by choosing what it ties *resources* to. Returns the URL
     and the provider bundle built along the way, or ``None`` when none was needed
-    (direct URL or IAP ingress).
+    (direct URL or IAP/CF Access ingress).
     """
     if controller_url:
         return controller_url, None
 
-    # IAP-fronted clusters are reachable directly over HTTPS (gated by IAP at the
-    # ingress) — no SSH tunnel. The public URL comes from the auth config.
+    # IAP- and Cloudflare Access-fronted clusters are reachable directly over
+    # HTTPS (gated at the ingress) — no SSH tunnel. The public URL comes from
+    # the auth config.
     iap = iap_config(config)
     if iap is not None:
         if not iap.url:
             raise click.ClickException("IAP auth config is missing the ingress 'url'")
         return iap.url, None
+
+    cf_access = cf_access_config(config)
+    if cf_access is not None:
+        if not cf_access.url:
+            raise click.ClickException("CF Access auth config is missing the ingress 'url'")
+        return cf_access.url, None
 
     if config:
         bundle = provider_bundle(config)

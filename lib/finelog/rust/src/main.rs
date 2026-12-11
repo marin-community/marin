@@ -209,6 +209,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     store
         .configure_ack_durability(args.ack_durability)
         .map_err(|e| format!("invalid acknowledgement durability: {e}"))?;
+    let converted = store
+        .convert_unwritten_legacy_tables()
+        .map_err(|e| format!("failed to convert unwritten legacy tables: {e}"))?;
+    if !converted.is_empty() {
+        tracing::info!(namespaces = ?converted, "unwritten legacy tables are now object-backed");
+    }
     // Resolve the host role before maintenance starts. A forwarding deployment
     // is a relay: it keeps its schema contract but omits query-serving physical
     // work and retires only downstream-settled objects.
