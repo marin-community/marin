@@ -30,6 +30,13 @@ CASES = [
         "The first thing to know.\n\nThe second thing to know.",
     ),
     (
+        # IFEval prompts name the divider "***".
+        "length_constraints:number_paragraphs",
+        {"num_paragraphs": 2},
+        "The first thing to know.\n***\nThe second thing to know.",
+        "The first thing to know.\n* * *\nThe second thing to know.",
+    ),
+    (
         "length_constraints:number_words",
         {"relation": "at least", "num_words": 6},
         "One two three four five six seven",
