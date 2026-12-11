@@ -29,6 +29,7 @@ from levanter.data.text.datasets import (
 from levanter.data.text.formats import TextLmDatasetFormat
 from levanter.grug.grug_moe import ShadowExperts
 from levanter.tracker.wandb import WandbConfig
+from marin.execution.artifact import Artifact
 from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.experiment.cli import build_options
@@ -95,6 +96,22 @@ SFT_WANDB_PROJECT = "marin_moe_sft"
 SFT_STORES_MANIFEST = Path(__file__).with_name("hero_sft_stores_2026_09_29.json")
 # The 10.05 stores with the #12738 data fixes: built by `experiments/sft_new_mix/exp12738_mochi_sft_stores.py`.
 SFT_STORES_MANIFEST_2026_12_08 = Path(__file__).with_name("hero_sft_stores_2026_12_08.json")
+# The 12.08 stores with 38 of them decontaminated and `nemotron_sft_v3/science_v2/vendor` removed.
+SFT_STORES_MANIFEST_2026_12_10 = Path(__file__).with_name("hero_sft_stores_2026_12_10.json")
+# A slice of the Harrier cooldown cells without machine-generated text, and its document-length statistics. Both are
+# published artifacts, so a read-only handle leaves their records alone.
+HARRIER_REPLAY_FILTERED = ArtifactStep.adopt(
+    "grug/moe-hero/harrier-replay-filtered",
+    "2026.12.10",
+    source="s3://marin-us-east-02a/marin/grug/moe-hero/harrier-replay-filtered/2026.12.10",
+    read_only=True,
+)
+HARRIER_REPLAY_FILTERED_LENGTH_STATS = ArtifactStep.adopt(
+    "grug/moe-hero/harrier-replay-filtered-length-stats",
+    "2026.12.10",
+    source="s3://marin-us-east-02a/marin/grug/moe-hero/harrier-replay-filtered-length-stats/2026.12.10",
+    read_only=True,
+)
 SFT_TOKENIZER = SFT_MIX_TOKENIZER
 # The 10.05 run's 64,000-sequence mixture blocks, rounded up to whole training steps.
 SFT_TARGET_BLOCK_SIZE = 64_000
@@ -209,11 +226,20 @@ def _prepared_data_config(ctx: StepContext, prepared_data: PreparedData, start_s
     )
 
 
-def plan_sft_mixture(stores: Mapping[str, SftStore], *, batch_size: int, replay_fraction: float) -> SftMixturePlan:
-    """Choose the block count whose replay share is closest to ``replay_fraction``."""
+def plan_sft_mixture(
+    stores: Mapping[str, SftStore],
+    *,
+    batch_size: int,
+    replay_fraction: float,
+    target_block_size: int = SFT_TARGET_BLOCK_SIZE,
+) -> SftMixturePlan:
+    """Choose the block count whose replay share is closest to ``replay_fraction``.
+
+    ``target_block_size`` is rounded up to whole training steps.
+    """
     if not 0.0 < replay_fraction < 1.0:
         raise ValueError(f"replay_fraction must be in (0, 1), got {replay_fraction}")
-    block_size = batch_size * math.ceil(SFT_TARGET_BLOCK_SIZE / batch_size)
+    block_size = batch_size * math.ceil(target_block_size / batch_size)
     sft_sequences = sum(store.packed_sequences for store in stores.values())
     num_blocks = max(1, round(sft_sequences / ((1.0 - replay_fraction) * block_size)))
     if sft_sequences >= num_blocks * block_size:
@@ -399,6 +425,9 @@ def build_sft_run(
     updates: int | None = None,
     stores_manifest: Path = SFT_STORES_MANIFEST,
     expert_bank_lr_multiplier: float = 1.0,
+    target_block_size: int = SFT_TARGET_BLOCK_SIZE,
+    replay_store: ArtifactStep[Artifact] | None = None,
+    replay_length_stats: ArtifactStep[Artifact] | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
@@ -416,6 +445,10 @@ def build_sft_run(
     group's most-loaded experts out of that capacity. ``expert_placement`` renumbers the
     routed experts of ``initialize_from`` so each capacity block carries a similar load.
     ``expert_bank_lr_multiplier`` scales ``muon_lr`` for the scanned routed expert banks only.
+    ``target_block_size`` sets the sequences per mixture block. One epoch fills whole blocks, so it decides how
+    close the replay share gets to ``replay_fraction``.
+    ``replay_store`` and ``replay_length_stats`` replace the Harrier store and its length statistics as the
+    replay source; the store holds one cache per cooldown cell, at the Harrier store's cell paths.
     """
     allocation = sft_resources(dp_racks)
     if prepared_data is not None and updates is None:
@@ -424,6 +457,10 @@ def build_sft_run(
         raise ValueError("prepared_data carries its own mixture, so replay_fraction must be 0")
     if prepared_data is not None and prepared_data.tokenizer != SFT_TOKENIZER:
         raise ValueError("prepared_data.tokenizer must match the Mochi SFT tokenizer")
+    if (replay_store is None) != (replay_length_stats is None):
+        raise ValueError("replay_store and replay_length_stats describe the same caches, so set both or neither")
+    if prepared_data is not None and replay_store is not None:
+        raise ValueError("prepared_data carries its own mixture, so it takes no replay_store")
     if muon_lr <= 0 or adam_lr <= 0:
         raise ValueError("learning rates must be positive")
     if expert_placement is not None and not expert_placement.permutes(initialize_from):
@@ -441,7 +478,9 @@ def build_sft_run(
     batch_size = hero_rack_batch_size(model.max_seq_len) * dp_racks
     if prepared_data is None:
         stores = load_sft_stores(stores_manifest)
-        plan = plan_sft_mixture(stores, batch_size=batch_size, replay_fraction=replay_fraction)
+        plan = plan_sft_mixture(
+            stores, batch_size=batch_size, replay_fraction=replay_fraction, target_block_size=target_block_size
+        )
         if updates is None:
             updates = plan.steps
         elif not 0 < updates <= plan.steps:
@@ -499,8 +538,9 @@ def build_sft_run(
     version = resolve_version(name, version)
     if prepared_data is None:
         validation = validation_datasets() if eval_every > 0 else []
-        length_statistics = harrier_length_statistics()
-        data_deps = (HARRIER_MIX_2026_08_18_STORE, length_statistics, *validation)
+        harrier_store = replay_store or HARRIER_MIX_2026_08_18_STORE
+        length_statistics = replay_length_stats or harrier_length_statistics()
+        data_deps = (harrier_store, length_statistics, *validation)
     else:
         data_deps = (prepared_data.step,)
     logger.info(
@@ -586,6 +626,7 @@ def build_sft_run(
                 max_seq_len=model.max_seq_len,
                 validation=[],
                 stats_path=ctx.artifact_path(length_statistics),
+                store=ctx.artifact_path(harrier_store),
             )
             data = sft_data_config(
                 stores, plan, start_step=start_step, replay=replay, validation=validation_components(ctx, validation)

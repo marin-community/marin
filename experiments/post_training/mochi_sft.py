@@ -103,6 +103,27 @@ MIXTURE_1208_1500_262K_64NODE = replace(
     recipe=replace(MIXTURE_1208_262K_64NODE.recipe, run_id="mochi-sft-1208-4-rack-1500", updates=1500),
     name="mixture-1208-1500-262k-64node",
 )
+# The four-rack recipe on the 12.10 stores, with the filtered Harrier slice as replay. Fourteen 65,024-sequence blocks
+# put the replay at 13.07% over 14,224 updates; 64,000-sequence blocks would give 11.68%.
+MIXTURE_1210_262K_64NODE = replace(
+    MIXTURE_1208_262K_64NODE,
+    recipe=replace(
+        MIXTURE_1208_262K_64NODE.recipe,
+        run_id="mochi-sft-1210-4-rack",
+        stores_manifest=launch_hero_sft.SFT_STORES_MANIFEST_2026_12_10,
+        target_block_size=65_024,
+        replay_store=launch_hero_sft.HARRIER_REPLAY_FILTERED,
+        replay_length_stats=launch_hero_sft.HARRIER_REPLAY_FILTERED_LENGTH_STATS,
+        version="2026.12.10",
+    ),
+    name="mixture-1210-262k-64node",
+)
+# Its first 1,500 updates, with their own horizon and decay over the last 150 updates.
+MIXTURE_1210_1500_262K_64NODE = replace(
+    MIXTURE_1210_262K_64NODE,
+    recipe=replace(MIXTURE_1210_262K_64NODE.recipe, run_id="mochi-sft-1210-4-rack-1500", updates=1500),
+    name="mixture-1210-1500-262k-64node",
+)
 
 
 def _updates_for(recipe: MochiSFT, sequences: int) -> int:
@@ -133,6 +154,8 @@ MOCHI_SFT_PRESETS = (
     MIXTURE_262K_48NODE,
     MIXTURE_1208_262K_64NODE,
     MIXTURE_1208_1500_262K_64NODE,
+    MIXTURE_1210_262K_64NODE,
+    MIXTURE_1210_1500_262K_64NODE,
     V10_1_262K_176NODE,
 )
 _BY_NAME = {preset.name: preset for preset in MOCHI_SFT_PRESETS}

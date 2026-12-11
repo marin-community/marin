@@ -16,6 +16,8 @@ from experiments.post_training.mochi_sft import (
     MIXTURE_262K_176NODE,
     MIXTURE_1208_262K_64NODE,
     MIXTURE_1208_1500_262K_64NODE,
+    MIXTURE_1210_262K_64NODE,
+    MIXTURE_1210_1500_262K_64NODE,
     V10_1_262K_176NODE,
 )
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE, OPENTHOUGHTS_32K_4NODE, OPENTHOUGHTS_SPEC
@@ -139,6 +141,39 @@ def test_mochi_four_rack_1500_preset_decays_over_its_own_horizon(monkeypatch):
     assert config.stop_step == config.trainer.trainer.num_train_steps == 393491 + 1500
     assert "full-ab-2026.12.08" in config.trainer.trainer.tracker.tags
     assert (step.name, step.version, step.fingerprint()) == ("grug/mochi-sft-1208-4-rack-1500", "2026.12.09", "8d31dcc4")
+
+
+@pytest.mark.parametrize(
+    ("preset", "updates", "decay", "fingerprint"),
+    [(MIXTURE_1210_262K_64NODE, 14224, 1422, "dc1af1b9"), (MIXTURE_1210_1500_262K_64NODE, 1500, 150, "646a318a")],
+)
+def test_mochi_1210_presets_replay_the_filtered_harrier_slice(monkeypatch, preset, updates, decay, fingerprint):
+    _stub_mochi_initializer(monkeypatch)
+    step = preset.recipe.train_artifact(preset.resources)
+    config = step.build_config(StepContext.for_fingerprint(step.runtime_args.keys(), step.deps))
+    assert config.stop_step == config.trainer.trainer.num_train_steps == 393491 + updates
+    assert (config.optimizer.decay, config.optimizer.expert_bank_lr_multiplier) == (decay, 10.0)
+
+    assert "full-ab-2026.12.10" in config.trainer.trainer.tracker.tags
+    replay = {name: component for name, component in config.data.components.items() if name.startswith("replay/")}
+    assert len(replay) == 199
+    assert all(
+        component.child.cache_dir.startswith("grug/moe-hero/harrier-replay-filtered@2026.12.10/cluster=")
+        for component in replay.values()
+    )
+    assert {component.stats_path for component in replay.values()} == {
+        "grug/moe-hero/harrier-replay-filtered-length-stats@2026.12.10"
+    }
+    shares = [sum(weights[name] for name in replay) for _, weights in config.data.train_weights]
+    assert sum(shares) / len(shares) == pytest.approx(0.1307, abs=1e-4)
+    assert step.fingerprint() == fingerprint
+
+
+def test_replay_store_requires_its_length_stats(monkeypatch):
+    _stub_mochi_initializer(monkeypatch)
+    preset = MIXTURE_1210_262K_64NODE
+    with pytest.raises(ValueError, match="set both or neither"):
+        replace(preset.recipe, replay_length_stats=None).train_artifact(preset.resources)
 
 
 def test_store_plan_updates_must_fit_the_epoch(monkeypatch):

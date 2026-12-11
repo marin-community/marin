@@ -16,6 +16,7 @@ from fray.types import ResourceConfig
 from levanter.checkpoint import discover_checkpoint_candidates
 from levanter.grug.grug_moe import ShadowExperts
 from levanter.infra.cli_helpers import get_git_commit
+from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply
 from marin.execution.remote import remote
 from marin.experiment.namespacing import user_owned_name
@@ -28,6 +29,7 @@ from experiments.grug.moe_hero_ep.expert_placement import ExpertPlacement
 from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
 from experiments.grug.moe_hero_ep.launch_hero_sft import (
     SFT_STORES_MANIFEST,
+    SFT_TARGET_BLOCK_SIZE,
     build_sft_run,
     checkpoint_step,
     permanent_checkpoint_dir,
@@ -78,6 +80,12 @@ class MochiSFT:
     """The SFT stores of the Harrier store plan."""
     expert_bank_lr_multiplier: float = 1.0
     """Scales ``muon_lr`` for the scanned routed expert banks only."""
+    target_block_size: int = SFT_TARGET_BLOCK_SIZE
+    """Sequences per mixture block of the store plan; whole blocks limit how close replay gets to its target."""
+    replay_store: ArtifactStep[Artifact] | None = None
+    """Replaces the Harrier store as the replay source; requires ``replay_length_stats``."""
+    replay_length_stats: ArtifactStep[Artifact] | None = None
+    """The document-length statistics of ``replay_store``."""
 
     def trained(
         self,
@@ -146,6 +154,9 @@ class MochiSFT:
             updates=self.updates,
             stores_manifest=self.stores_manifest,
             expert_bank_lr_multiplier=self.expert_bank_lr_multiplier,
+            target_block_size=self.target_block_size,
+            replay_store=self.replay_store,
+            replay_length_stats=self.replay_length_stats,
         )
         if prefix is None:
             return step
