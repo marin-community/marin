@@ -39,6 +39,7 @@ from iris.cluster.constraints import (
     zone_constraint,
 )
 from iris.cluster.controller import ops, reads, writes
+from iris.cluster.controller.auth import finelog_token_provider
 from iris.cluster.controller.autoscaler import Autoscaler
 from iris.cluster.controller.autoscaler.models import DemandEntry
 from iris.cluster.controller.autoscaler.scaling_group import ScalingGroup
@@ -324,7 +325,11 @@ def controller_factory(tmp_path) -> Iterator[Callable[..., Controller]]:
             log_service_address="",
             local_log_dir=config.local_state_dir / "log-server",
             host=config.host,
-            worker_token_provider=config.auth.worker_token_provider if config.auth else None,
+            token_provider=(
+                finelog_token_provider(config.auth.jwt_manager, cluster_name=config.cluster_id)
+                if config.auth is not None and config.auth.jwt_manager is not None
+                else None
+            ),
         )
         backend = provider if provider is not None else FakeProvider()
         controller = Controller(
