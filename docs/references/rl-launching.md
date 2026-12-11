@@ -137,8 +137,10 @@ Marin calls SkyRL through the executable.
 
 Iris submits the Marin repository through its standard workspace bundle.
 Workers run SkyRL from `/app/vendor/skyrl` and install the project in editable
-mode with the frozen Megatron/vLLM profile. Marin artifacts and SkyRL run
-records use `rigging.provenance` for checkout and launch context alongside
+mode with the frozen Megatron/vLLM profile. On ARM64, this profile includes
+the matching FlashInfer prebuilt CUDA kernel cache so CUTLASS experts can load
+their SM100 kernels during engine initialization without a cold source build.
+Marin artifacts and SkyRL run records use `rigging.provenance` for checkout and launch context alongside
 the resolved configuration.
 Outside a Marin checkout, the launcher raises `RuntimeError` before submission.
 
