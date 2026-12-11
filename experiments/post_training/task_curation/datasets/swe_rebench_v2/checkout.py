@@ -16,7 +16,7 @@ CHECKOUT = re.compile(
 
 
 def base_only_setup(command: str) -> str:
-    """Fetch the base commit with its ancestry and tags for Git-derived package versions."""
+    """Rewrite setup to fetch the base commit and retain tags used for package versions."""
     matches = list(CHECKOUT.finditer(command))
     if len(matches) != 1:
         raise ValueError("Expected exactly one published SWE-rebench checkout block")
@@ -35,4 +35,5 @@ def repaired_bash_setup(command: str) -> str:
     args = shlex.split(command)
     if len(args) != 3 or args[:2] != ["bash", "-c"] or shlex.join(args) != command:
         raise ValueError("Expected the December 7 release's explicit bash -c setup")
-    return shlex.join(["bash", "-c", base_only_setup(args[2])])
+    args[2] = base_only_setup(args[2])
+    return shlex.join(args)
