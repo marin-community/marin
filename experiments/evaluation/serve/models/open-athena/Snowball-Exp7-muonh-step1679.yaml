@@ -1,0 +1,30 @@
+# Snowball Exp7 SFT (one epoch of V10.1 from the Exp7 initializer, 1,680 updates) on the 67B-A2B Grug MoE.
+# MuonH trains the routed expert banks (the Exp7 control). Served like Marin-Snowball-67B-A2B-v0.1. The exported template omits the reasoning header when
+# enable_thinking is unset, so the server default turns thinking on.
+name: snowball-exp7-muonh-step1679
+location: s3://marin-us-east-08a/marin/checkpoints/snowball/exp7-262k-32node/2026.12.04/hf/step-1679
+apply_chat_template: true
+resource_hint:
+  gpu:
+    H100: 4
+  memory: 256g
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 1
+  data_parallel_size: 4
+  max_model_len: 131072
+  max_num_batched_tokens: 7168
+  max_num_seqs: 32
+  tool_call_parser: hermes
+  reasoning_parser: grug
+  auto_overrides: false
+  vllm_extra_args:
+  - --enable-expert-parallel
+  - --model-loader-extra-config
+  - '{"distributed":true}'
+  - --default-chat-template-kwargs
+  - '{"enable_thinking": true}'
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    interleaved_thinking: true
