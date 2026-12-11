@@ -5,6 +5,7 @@
 
 import errno
 import os
+import posixpath
 import shlex
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -31,6 +32,7 @@ from shellbox.machine import (
     MachineOutputLimitExceeded,
     MachineResourceExhausted,
     MachineTerminated,
+    ResettableMachine,
 )
 from shellsim import SimulationError
 from taskcompendium.models import EnvironmentRequirements, TaskResource
@@ -94,7 +96,9 @@ class Env(Protocol):
 class EnvFactory(Protocol):
     """Start an environment; ``resources`` are installed before its setup commands run, as RolloutEngine does."""
 
-    async def create(self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()) -> Env: ...
+    async def create(
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
+    ) -> Env: ...
 
 
 def _stable(result: CommandResult) -> tuple[str, ...]:
@@ -153,13 +157,58 @@ SIMULATION_ERRNOS = {
 }
 
 
-def _machine_issue(error: RuntimeError) -> Hold | Restart | Transient:
+def machine_issue(error: RuntimeError) -> Hold | Restart | Transient:
     if isinstance(error, MachineOutputLimitExceeded):
         return OutputBudgetExhausted("output budget exhausted")
     if isinstance(error, MachineTerminated):
         kind = Hold if isinstance(error, MachineResourceExhausted) else Restart
         return kind(f"environment terminated: {error}")
     return Transient(str(error))
+
+
+# Directories that ``IrisMachine.reset`` clears between leases (excluding ``/tmp/.shellbox*``).
+RESET_ROOTS = frozenset({"app", "workspace", "tests", "tmp"})
+
+# Resolves each target path's deepest existing ancestor physically so symlink escapes outside reset roots poison the env.
+_RESOLVE_TARGETS_SCRIPT = (
+    'for p in "$@"; do '
+    'if [ -L "$p" ]; then printf "SYMLINK\\n"; continue; fi; '
+    "a=$p; "
+    'while [ ! -e "$a" ] && [ ! -L "$a" ]; do '
+    "case $a in */*) a=${a%/*}; a=${a:-/};; *) a=.;; esac; "
+    "done; "
+    'if [ -L "$a" ] && [ ! -d "$a" ]; then printf "SYMLINK\\n"; continue; fi; '
+    'if [ -d "$a" ]; then (cd -P -- "$a" && pwd -P) || printf "ERR\\n"; '
+    'else d=${a%/*}; d=${d:-/}; (cd -P -- "$d" && printf "%s/%s\\n" "$(pwd -P)" "${a##*/}") || printf "ERR\\n"; fi; '
+    "done"
+)
+
+
+def _is_preserved_tmp_path(resolved: PurePosixPath) -> bool:
+    return len(resolved.parts) >= 3 and resolved.parts[:2] == ("/", "tmp") and resolved.parts[2].startswith(".shellbox")
+
+
+def is_reset_safe_workdir(workdir: str) -> bool:
+    """Whether ``workdir`` can be safely cleared by ``IrisMachine.reset``."""
+    if not workdir.startswith("/"):
+        return False
+    resolved = PurePosixPath(posixpath.normpath(workdir))
+    return (
+        len(resolved.parts) >= 2
+        and resolved.parts[0] == "/"
+        and resolved.parts[1] in RESET_ROOTS
+        and not _is_preserved_tmp_path(resolved)
+    )
+
+
+def _within_reset_roots(path: PurePosixPath, workdir: PurePosixPath) -> bool:
+    resolved = PurePosixPath(posixpath.normpath(str(workdir / path)))
+    return (
+        len(resolved.parts) >= 2
+        and resolved.parts[0] == "/"
+        and resolved.parts[1] in RESET_ROOTS
+        and not _is_preserved_tmp_path(resolved)
+    )
 
 
 class ShellboxEnv(_RecordedEnv):
@@ -170,42 +219,84 @@ class ShellboxEnv(_RecordedEnv):
     ) -> None:
         self.machine, self.owned = machine, owned
         self.workdir = PurePosixPath(workdir)
+        self.poisoned = False
+        self._ran_command = False
         super().__init__(image, notify)
+
+    async def _check_write_targets_for_pool(self, paths: Sequence[PurePosixPath]) -> None:
+        if self.poisoned or not paths:
+            return
+        if any(not _within_reset_roots(path, self.workdir) for path in paths):
+            self.poisoned = True
+            return
+        if not self._ran_command or not isinstance(self.machine, ResettableMachine):
+            return
+        targets = tuple(posixpath.normpath(str(self.workdir / path)) for path in paths)
+        try:
+            result = await self.machine.run(
+                Command(("sh", "-c", _RESOLVE_TARGETS_SCRIPT, "forge-resolve", *targets), cwd="/", timeout=10.0)
+            )
+        except Exception:
+            self.poisoned = True
+            return
+        if result.exit_code != 0 or result.reason != ExitReason.EXITED:
+            self.poisoned = True
+            return
+        lines = [line.strip() for line in result.stdout.decode(errors="replace").splitlines() if line.strip()]
+        if len(lines) != len(targets):
+            self.poisoned = True
+            return
+        for line in lines:
+            if not line.startswith("/") or not _within_reset_roots(PurePosixPath(line), PurePosixPath("/")):
+                self.poisoned = True
+                return
 
     @asynccontextmanager
     async def _operation(self, path: PurePosixPath | None = None) -> AsyncIterator[None]:
         self._check_open()
         try:
             yield
-        except (MachineTerminated, ExecSetupFailed, MachineCancelled) as error:
-            raise _machine_issue(error) from error
-        except CommandOutcomeUnknown as error:
-            # Retrying in place could run the command twice; a stage replay issues it once on a fresh machine.
-            # That is safe only for roles without network: one that can mutate an external service needs a
-            # durable command identity, or a hold on an unknown outcome.
-            raise Restart(f"command outcome unknown: {error}") from error
-        except GuestHelperFailed as error:
-            raise Hold(f"environment helper failed: {describe_exception(error)}") from error
-        except (TimeoutError, ConnectionError) as error:
-            raise Transient("Environment operation did not resolve") from error
         except GuestPathError as error:
-            # Report the guest's errno against the path the caller asked for.
+            # Report the guest's errno against the path the caller asked for; valid path errors leave the machine clean.
             if error.errno is None:
+                self.poisoned = True
                 raise
             raise OSError(error.errno, os.strerror(error.errno), str(path or error.filename)) from error
-        except OSError as error:
-            # Any other OS error is the host's own I/O, such as staging a transfer, never the caller's path.
-            raise Hold(f"environment host I/O failed: {describe_exception(error)}") from error
         except SimulationError as error:
             # ShellSim reports path failures as "<strerror>: <path>" text only.
             message, _, name = str(error).partition(": ")
             code = SIMULATION_ERRNOS.get(message.lower())
             if code is None:
+                self.poisoned = True
                 raise
             raise OSError(code, os.strerror(code), str(path) if path is not None else name) from error
+        except (MachineTerminated, ExecSetupFailed, MachineCancelled) as error:
+            self.poisoned = True
+            raise machine_issue(error) from error
+        except CommandOutcomeUnknown as error:
+            # Retrying in place could run the command twice; a stage replay issues it once on a fresh machine.
+            # That is safe only for roles without network: one that can mutate an external service needs a
+            # durable command identity, or a hold on an unknown outcome.
+            self.poisoned = True
+            raise Restart(f"command outcome unknown: {error}") from error
+        except GuestHelperFailed as error:
+            self.poisoned = True
+            raise Hold(f"environment helper failed: {describe_exception(error)}") from error
+        except (TimeoutError, ConnectionError) as error:
+            self.poisoned = True
+            raise Transient("Environment operation did not resolve") from error
+        except OSError as error:
+            # Any other OS error is the host's own I/O, such as staging a transfer, never the caller's path.
+            self.poisoned = True
+            raise Hold(f"environment host I/O failed: {describe_exception(error)}") from error
+        except BaseException:
+            # Poison by default on cancellations or unexpected errors so in-flight helpers cannot contaminate reuse.
+            self.poisoned = True
+            raise
 
     @override
     async def run(self, cmd: str, *, timeout: float) -> CommandResult:
+        self._ran_command = True
         started = time.monotonic()
         # Iris closes the sandbox when a command outlives its machine deadline, so bound the command
         # inside the container and keep the machine deadline as a backstop.
@@ -222,6 +313,7 @@ class ShellboxEnv(_RecordedEnv):
         killed = contained and result.exit_code == 137 and elapsed >= timeout
         code = TIMEOUT_EXIT_CODE if result.reason == ExitReason.TIMED_OUT or killed else result.exit_code
         if code is None:
+            self.poisoned = True
             raise Hold("environment terminated: command ended without an exit status")
         value = CommandResult(
             code,
@@ -251,6 +343,7 @@ class ShellboxEnv(_RecordedEnv):
 
     @override
     async def write(self, path: PurePosixPath, data: bytes) -> None:
+        await self._check_write_targets_for_pool((path,))
         try:
             async with self._operation(path):
                 with TemporaryDirectory() as directory:
@@ -267,6 +360,7 @@ class ShellboxEnv(_RecordedEnv):
 
     @override
     async def write_many(self, files: Sequence[tuple[PurePosixPath, bytes]]) -> None:
+        await self._check_write_targets_for_pool([path for path, _ in files])
         # Small/native writes are cheaper individually. Iris pays two RPCs per small file.
         if len(files) < 4 or not isinstance(self.machine, IrisMachine):
             await super().write_many(files)
@@ -313,7 +407,7 @@ class ShellboxEnvFactory(EnvFactory):
 
     @override
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
     ) -> ShellboxEnv:
         owned = AsyncExitStack()
         try:
@@ -323,7 +417,7 @@ class ShellboxEnvFactory(EnvFactory):
                 )
             )
         except (MachineTerminated, ExecSetupFailed, MachineCancelled) as error:
-            raise _machine_issue(error) from error
+            raise machine_issue(error) from error
         except (TimeoutError, ConnectionError) as error:
             raise Transient("Environment startup did not resolve") from error
         except MachineSetupError as error:

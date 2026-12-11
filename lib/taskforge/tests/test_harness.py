@@ -66,7 +66,7 @@ from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.inference import FakeInference
 from taskforge.resources.rollouts import Engine
 from taskforge.resources.sandbox.factories import shellsim_factory
-from taskforge.resources.web import FakeWeb, ParallelWeb, WebFetch, WebSearch, fetch, search
+from taskforge.resources.web import FakeWeb, ParallelWeb, UnavailableWeb, WebFetch, WebSearch, fetch, search
 from taskforge.stages.author import install_env
 
 pytestmark = pytest.mark.asyncio
@@ -165,6 +165,18 @@ async def test_web_transport_and_replay_cache_http_results() -> None:
     ]
     assert json.loads(requests[0].content)["search_queries"] == ["query"]
     assert replay_web.requests == []
+
+
+async def test_unavailable_web_returns_message_without_holding() -> None:
+    web = UnavailableWeb()
+    ctx = Context(log=EventLog())
+    ctx.resource(web, web.fingerprint)
+    ctx.handle(WebSearch, partial(search, notify=ctx.emit), uses=(web,))
+    ctx.handle(WebFetch, partial(fetch, notify=ctx.emit), uses=(web,))
+    assert "unavailable" in (await ctx.emit(WebSearch("query"))).lower()
+    assert "unavailable" in (await ctx.emit(WebFetch("https://example.org"))).lower()
+    assert web.fingerprint() != UnavailableWeb("custom reason").fingerprint()
+    await ctx.drain()
 
 
 async def test_grade_uses_current_draft_and_report_snapshots_candidate_files() -> None:
@@ -560,7 +572,7 @@ async def test_reading_a_shellsim_symlink_loop_is_tool_feedback() -> None:
     ctx = Context(log=EventLog())
     requirements = EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR)
     env = await ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, ctx.emit).create(
-        requirements
+        requirements, role="author"
     )
     install_env(ctx, env)
     try:

@@ -36,7 +36,9 @@ class Environments(EnvFactory):
         self.installed: list[tuple[TaskResource, ...]] = []
 
     @override
-    async def create(self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()) -> FakeEnv:
+    async def create(
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
+    ) -> FakeEnv:
         self.requested.append(requirements)
         self.installed.append(resources)
         env = FakeEnv(requirements.model_dump_json(), {}, lambda event: None)

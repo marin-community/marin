@@ -10,11 +10,12 @@ from taskforge.config import Transitions, transition
 from taskforge.harness.protocol import Returned, Stopped, Submitted
 from taskforge.harness.tools.validate import ValidateRequest
 from taskforge.model.llm import Message, Role, ToolCall
-from taskforge.model.review import Abandon, Accept, BandOutcome, Budget, Incomplete, Modify, Reject, Retry
+from taskforge.model.review import Abandon, Accept, BandOutcome, BandRules, Budget, Incomplete, Modify, Reject, Retry
 from taskforge.model.stage import Stage
 from taskforge.model.workpiece import Conversation, Generated, Repaired, Terminal, Workpiece
 from taskforge.policy import Policy
 from taskforge.stages.exits import Decided, Validated
+from taskforge.stages.rules import assess
 from taskforge.stages.summary import validation_path, validation_summary
 
 
@@ -34,11 +35,27 @@ def pending_validate(session: Conversation) -> ToolCall | None:
 
 def validated(wp: Workpiece, result: Validated, *, tool: bool, workdir: str, output_chars: int) -> Workpiece:
     session = wp.session
+    tool_validations = wp.session_tool_validations
     if tool and session is not None and (call := pending_validate(session)) is not None:
         content = validation_summary(result.result, validation_path(workdir, len(wp.evidence)), output_chars)
         message = Message(Role.TOOL, content, tool_call_id=call.id)
         session = Conversation((*session.messages, message), session.tool_schemas)
-    return wp.with_(evidence=(*wp.evidence, result.result), session=session)
+        tool_validations = (*tool_validations, result.result.task_digest)
+    return wp.with_(evidence=(*wp.evidence, result.result), session=session, session_tool_validations=tool_validations)
+
+
+def after_submit(wp: Workpiece, *, band: BandRules) -> Stage:
+    """Reuse this session's Arm T tool validation when the draft is unchanged and evidence is complete."""
+    if wp.submission is None or not wp.evidence or not wp.session_tool_validations:
+        return Stage.VALIDATE
+    latest = wp.evidence[-1]
+    if latest.task_digest != wp.submission.digest or wp.session_tool_validations[-1] != wp.submission.digest:
+        return Stage.VALIDATE
+    if wp.session_tool_validations.count(wp.submission.digest) != 1:
+        return Stage.VALIDATE
+    if isinstance(assess(latest, band, wp.origin), Incomplete):
+        return Stage.VALIDATE
+    return Stage.REVIEW
 
 
 def after_validation(wp: Workpiece) -> Stage:
@@ -84,6 +101,7 @@ def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -
             return wp.with_(
                 round=wp.round + 1,
                 session=session,
+                session_tool_validations=(),
                 too_easy_baseline=(
                     wp.submission if decision.placement is BandOutcome.TOO_EASY else wp.too_easy_baseline
                 ),
@@ -105,12 +123,15 @@ def stopped(wp: Workpiece, result: Stopped) -> Workpiece:
     return wp.with_(session=result.session, terminal=Terminal.ABANDONED, decisions=(*wp.decisions, decision))
 
 
-def transitions(arm: str, budget: Budget, policy: Policy) -> Transitions:
+def transitions(arm: str, band: BandRules, budget: Budget, policy: Policy) -> Transitions:
     if arm not in ("S", "T"):
         raise ValueError(f"Unknown arm {arm!r}")
+    reuse = arm == "T" and policy.setting("arm_t.reuse_validation", bool)
     edges = dict(
         (
-            transition(Stage.AUTHOR, Submitted, Stage.VALIDATE, submitted),
+            transition(
+                Stage.AUTHOR, Submitted, partial(after_submit, band=band) if reuse else Stage.VALIDATE, submitted
+            ),
             transition(Stage.AUTHOR, Stopped, None, stopped),
             transition(
                 Stage.VALIDATE,

@@ -16,6 +16,7 @@ from taskforge.resources.ids import Ids
 from taskforge.resources.inference import InferenceClient
 from taskforge.resources.rollouts import RolloutResource
 from taskforge.resources.sandbox.metered import MachineMeter
+from taskforge.resources.sandbox.pool import EnvMachinePool
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import WebClient
 
@@ -34,10 +35,18 @@ class Resources:
 
     verifiers: RoundVerifier | None = None
     meter: MachineMeter | None = None
+    env_pool: EnvMachinePool | None = None
 
     async def close_round(self) -> None:
         if self.verifiers is not None:
             await self.verifiers.close()
+
+    async def close(self) -> None:
+        try:
+            await self.close_round()
+        finally:
+            if self.env_pool is not None:
+                await self.env_pool.close()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "factories", MappingProxyType(dict(self.factories)))

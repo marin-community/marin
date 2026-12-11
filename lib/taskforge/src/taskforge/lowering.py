@@ -5,6 +5,8 @@
 
 """Bind authored tasks to Taskforge's machine factories and RolloutEngine limits."""
 
+import difflib
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
@@ -15,13 +17,18 @@ from rolloutengine.validation import task_machine_reason
 from shellbox.machine import Backend, MachineFactory, NetworkPolicy, PackageSpec
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
+    AssistantToolCalls,
     CommandSemantics,
+    ConversationEvent,
     EnvironmentRequirements,
     Grader,
     GraderMachine,
+    NoGrader,
     ScriptGrader,
     TaskSpec,
+    TextMessage,
     VerifyitGrader,
+    format_conversation,
     judge_spec,
 )
 from taskcompendium.runtime.shell import resolve_shell_tool
@@ -344,3 +351,154 @@ def check_candidates(task: TaskSpec, candidates: Sequence[Candidate]) -> None:
         candidate.files for candidate in candidates
     ):
         raise ValueError("Candidate files require a task machine")
+
+
+# Unicode word tokens plus contiguous runs in unsegmented CJK scripts.
+_CJK_RUN_PATTERN = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+")
+_WORD_TOKEN_PATTERN = re.compile(r"\w+", re.UNICODE)
+MIN_JACCARD_TOKENS = 6
+"""Skip token-overlap gating on very short prompts where one surgical token edit swings Jaccard sharply."""
+
+
+def _prompt_text(task: TaskSpec) -> str:
+    """Extract all model-visible context text for preservation length and overlap checks."""
+    parts: list[str] = []
+    for event in task.context.events:
+        if isinstance(event, TextMessage):
+            parts.append(event.content.strip())
+        elif isinstance(event, AssistantToolCalls):
+            calls = "\n".join(f"{call.name}({call.arguments})" for call in event.calls)
+            content = event.content.strip() if event.content is not None else ""
+            parts.append(f"{content}\n{calls}".strip())
+        else:
+            parts.append(event.content.strip())
+    return "\n\n".join(parts) if parts else format_conversation(task.context.events)
+
+
+def _non_user_events(task: TaskSpec) -> tuple[ConversationEvent, ...]:
+    return tuple(event for event in task.context.events if not (isinstance(event, TextMessage) and event.role == "user"))
+
+
+def _prompt_tokens(text: str) -> frozenset[str]:
+    """Unicode-aware token set with character bigrams for unsegmented CJK scripts."""
+    tokens: set[str] = set()
+    for match in _WORD_TOKEN_PATTERN.finditer(text.lower()):
+        token = match.group(0)
+        if _CJK_RUN_PATTERN.fullmatch(token):
+            if len(token) == 1:
+                tokens.add(token)
+            else:
+                tokens.update(token[i : i + 2] for i in range(len(token) - 1))
+        else:
+            tokens.add(token)
+            for run in _CJK_RUN_PATTERN.findall(token):
+                if len(run) == 1:
+                    tokens.add(run)
+                else:
+                    tokens.update(run[i : i + 2] for i in range(len(run) - 1))
+    return frozenset(tokens)
+
+
+def prompt_token_jaccard(original: str, revised: str) -> float:
+    """Unicode-aware token Jaccard similarity between two task prompts."""
+    original_tokens = _prompt_tokens(original)
+    revised_tokens = _prompt_tokens(revised)
+    if not original_tokens and not revised_tokens:
+        return 1.0
+    if not original_tokens or not revised_tokens:
+        return 0.0
+    return len(original_tokens & revised_tokens) / len(original_tokens | revised_tokens)
+
+
+def _prompt_overlap(original: str, revised: str) -> float:
+    """Overlap score using Jaccard for normal prompts and recall/sequence similarity for very short prompts."""
+    original_tokens = _prompt_tokens(original)
+    if len(original_tokens) >= MIN_JACCARD_TOKENS:
+        return prompt_token_jaccard(original, revised)
+    if not original_tokens:
+        return 1.0 if not _prompt_tokens(revised) else 0.0
+    revised_tokens = _prompt_tokens(revised)
+    recall = len(original_tokens & revised_tokens) / len(original_tokens)
+    char_ratio = difflib.SequenceMatcher(None, original.lower(), revised.lower()).ratio()
+    return max(recall, char_ratio)
+
+
+def _non_user_preservation_findings(
+    original: TaskSpec, revised: TaskSpec, *, min_prompt_token_jaccard: float
+) -> list[str]:
+    orig_events = _non_user_events(original)
+    rev_events = _non_user_events(revised)
+    if orig_events == rev_events:
+        return []
+    orig_roles = tuple(e.role if isinstance(e, TextMessage) else type(e).__name__ for e in orig_events)
+    rev_roles = tuple(e.role if isinstance(e, TextMessage) else type(e).__name__ for e in rev_events)
+    if orig_roles != rev_roles:
+        return [
+            "Repair must not add, remove, or reorder system, assistant, or tool-history messages "
+            f"(original non-user structure {list(orig_roles)}; got {list(rev_roles)})."
+        ]
+    findings: list[str] = []
+    for orig_event, rev_event in zip(orig_events, rev_events, strict=True):
+        if isinstance(orig_event, TextMessage) and isinstance(rev_event, TextMessage):
+            if min_prompt_token_jaccard > 0:
+                overlap = _prompt_overlap(orig_event.content.strip(), rev_event.content.strip())
+                if overlap < min_prompt_token_jaccard:
+                    findings.append(
+                        f"Repair rewrote too much of the {orig_event.role} message "
+                        f"(overlap {overlap:.2f} < {min_prompt_token_jaccard:.2f}). "
+                        "Preserve the original instructions in original_task.json."
+                    )
+        elif orig_event != rev_event:
+            findings.append("Repair must not alter historical tool calls or tool results in task context.")
+    return findings
+
+
+def check_repair_preservation(
+    original: TaskSpec,
+    revised: TaskSpec,
+    *,
+    min_prompt_token_jaccard: float,
+    max_prompt_length_ratio: float,
+    max_prompt_length_slack: int,
+) -> tuple[str, ...]:
+    """Check structural and prompt preservation bounds for a repaired source task."""
+    findings: list[str] = []
+    if revised.answer_type != original.answer_type:
+        findings.append(f"Repair must preserve answer_type {original.answer_type!r}; got {revised.answer_type!r}.")
+    if set(revised.environment_requirements.capabilities) != set(original.environment_requirements.capabilities):
+        findings.append(
+            f"Repair must preserve environment_requirements.capabilities "
+            f"{list(original.environment_requirements.capabilities)}; "
+            f"got {list(revised.environment_requirements.capabilities)}."
+        )
+    if (
+        not isinstance(original.grader, NoGrader)
+        and judge_spec(original.grader) is None
+        and judge_spec(revised.grader) is not None
+    ):
+        findings.append(
+            "Repair must not replace a deterministic grader with an LLM judge grader; "
+            "fix the original deterministic grader or reference answer instead."
+        )
+    findings.extend(
+        _non_user_preservation_findings(original, revised, min_prompt_token_jaccard=min_prompt_token_jaccard)
+    )
+    original_text = _prompt_text(original)
+    revised_text = _prompt_text(revised)
+    if max_prompt_length_ratio > 0:
+        max_chars = max(int(len(original_text) * max_prompt_length_ratio), len(original_text) + max_prompt_length_slack)
+        if len(revised_text) > max_chars:
+            findings.append(
+                f"Repair expanded the prompt from {len(original_text)} to {len(revised_text)} characters "
+                f"(limit {max_chars}). Keep the original task from original_task.json instead of adding "
+                "passages, extra sub-questions, or rewriting the problem."
+            )
+    if min_prompt_token_jaccard > 0:
+        overlap = _prompt_overlap(original_text, revised_text)
+        if overlap < min_prompt_token_jaccard:
+            findings.append(
+                f"Repair rewrote too much of the prompt (token overlap {overlap:.2f} < {min_prompt_token_jaccard:.2f}). "
+                "Preserve the original question in original_task.json and make only the minimal surgical edit "
+                "needed to fix the defect."
+            )
+    return tuple(findings)

@@ -25,10 +25,14 @@ from taskforge.model.review import (
     TrialResult,
     ValidationResult,
 )
-from taskforge.model.workpiece import Workpiece
+from taskforge.model.workpiece import Generated, Origin, Repaired, Workpiece
 from taskforge.stages.classify import CAUSE_DECISIONS
 
 NO_CONTROLS = "The task has no controls: add controls that test its grader"
+REPAIR_TOO_HARD_GUIDANCE = (
+    "Check whether a defect in the prompt, reference answer, or grader prevents valid solutions; "
+    "do not simplify, add hints, or replace a valid hard task."
+)
 
 
 def passed(grade: GradeResult) -> bool:
@@ -61,7 +65,7 @@ def exhausted_notes(result: ValidationResult) -> tuple[str, ...]:
 
 def default_review(workpiece: Workpiece, band: BandRules, budget: Budget) -> Decision:
     result = workpiece.evidence[-1]
-    decision = assess(result, band)
+    decision = assess(result, band, workpiece.origin)
     if isinstance(decision, Incomplete):
         retryable = [
             t.cause or (Cause.NO_GRADE if t.grade is None else None) for t in (*result.solver, *result.controls)
@@ -85,7 +89,7 @@ def default_review(workpiece: Workpiece, band: BandRules, budget: Budget) -> Dec
     return decision
 
 
-def assess(result: ValidationResult, band: BandRules) -> Decision:
+def assess(result: ValidationResult, band: BandRules, origin: Origin) -> Decision:
     if result.lowering_error is not None:
         decision = Modify if result.lowering_cause is Cause.INVALID_TASK else Incomplete
         return decision((f"Lowering failed: {result.lowering_error}",))
@@ -134,6 +138,19 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     solved = solved_trials(result)
     place = band.place(solved / len(result.solver))
     finding = f"{solved} of {len(result.solver)} trials solved: {place}"
+    match origin:
+        case Generated():
+            repaired = False
+            intake_rate = finding
+        case Repaired():
+            repaired = True
+            if place is BandOutcome.TOO_EASY and not band.harden_repaired_too_easy and place in band.accepted:
+                detail = "all solvers passed" if solved == len(result.solver) else "above the target solve-rate band"
+                intake_rate = f"{solved} of {len(result.solver)} trials solved ({detail}; do not make the task harder)"
+            elif place is BandOutcome.TOO_HARD:
+                intake_rate = f"{finding}. {REPAIR_TOO_HARD_GUIDANCE}"
+            else:
+                intake_rate = finding
     unstarted = tuple(
         f"{trial.name}: {reason}"
         for trial in result.adversary
@@ -144,14 +161,23 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
         # A source task's first author also needs the solve rate its review measured, not only the missing
         # controls; trials that failed as task defects measured nothing, so then there is no rate to report.
         measured = not any(CAUSE_DECISIONS.get(trial.cause) is Modify for trial in result.solver)
-        return Modify((*findings, finding) if NO_CONTROLS in findings and measured else findings)
+        return Modify((*findings, intake_rate) if NO_CONTROLS in findings and measured else findings)
     if unstarted:
         # The setup failure that stopped an adversary normally fails the solver trials too; alone it is incomplete.
         return Incomplete(unstarted)
     if place is BandOutcome.IN_BAND and place in band.accepted:
         return Accept(place, exhausted_notes(result))
     if place is BandOutcome.TOO_EASY:
+        if repaired and not band.harden_repaired_too_easy:
+            if place in band.accepted:
+                return Accept(BandOutcome.TOO_EASY, ("accepted_with: too_easy", *exhausted_notes(result)))
+            return Reject(
+                RejectKind.TASK,
+                (f"{finding} (too-easy acceptance and repair hardening are both disabled)",),
+            )
         finding += (
             ". Make the task harder while preserving correct controls and grading. This is the one hardening attempt."
         )
+    elif repaired and place is BandOutcome.TOO_HARD:
+        finding += f". {REPAIR_TOO_HARD_GUIDANCE}"
     return Modify((finding,), placement=place)

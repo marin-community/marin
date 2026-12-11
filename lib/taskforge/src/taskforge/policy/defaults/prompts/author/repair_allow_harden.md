@@ -1,0 +1,1 @@
+- **Only harden when review explicitly requests it**: Do NOT fabricate passages or replace the original task; if review explicitly requests a hardening attempt, make only a minimal adjustment within the preservation bounds.

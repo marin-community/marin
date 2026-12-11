@@ -35,8 +35,10 @@ Both arms run the same stages; they differ in one transition table.
   conversation starts, seeded with the findings and the previous submission's files.
 - **T, validate as a tool.** The author's tool set gains `validate`. Calling it suspends the
   session, runs the validate stage, and returns a compact summary as the tool's reply; the full
-  result is written to `.validation/<n>.json` in the workspace. Submit then goes through review
-  as in S.
+  result is written to `.validation/<n>.json` in the workspace. When `arm_t.reuse_validation` is
+  enabled (the default) and the author submits the exact same draft unchanged after a single
+  complete `validate` call in the same session, submit reuses that validation and goes directly to
+  review; otherwise submit runs validation as in S.
 
 On every author entry, including revision rounds, the workspace holds the proposal (if there is one), the previous
 submission's `task.json`, `controls.json` and resources, and any validation results. A caller can add
@@ -51,12 +53,15 @@ from the source when it supplies them, and otherwise it has none. It starts at *
 than author, so its first round measures the task and any supplied controls as the source wrote them. A task whose
 controls meet their expected grades and whose solver pass rate is in the band is accepted without
 an author session. Review otherwise decides as for any task, and a source task without controls
-always gets *modify*, since controls are how review checks the grader. On *modify*, a new author session opens with the
-`author.repair` prompt and the review findings. The workspace is seeded with the task, its
-resources and the validation evidence; there is no `proposal.json`. Later rounds run as in the
-chosen arm, with the same band and solver trials as generation. The modify after the first
-review isn't charged against `budget.max_modify_rounds`, so a source task gets as many author
-sessions as a proposal, and when it asks for missing controls it also reports the measured solve rate.
+always gets *modify*, since controls are how review checks the grader. On *modify*, a new author session opens with
+`author.system` rendered with `author.repair_mode`, `author.repair`, and the review findings. The workspace is seeded with
+`original_task.json` (the unmodified source task), the current `task.json`, its resources, and the validation evidence;
+there is no `proposal.json`. Later rounds run in the chosen arm with the same solver trials as generation, except
+repaired tasks accept directly when all solvers pass (`repair.harden_too_easy: false`) rather than running a
+hardening round, and `submit`/`validate` enforce preservation checks (`answer_type`, `capabilities`,
+deterministic-to-judge swaps, prompt expansion, and token overlap) against `original_task.json`. The modify after
+the first review isn't charged against `budget.max_modify_rounds`, so a source task gets as many author sessions
+as a proposal, and when it asks for missing controls it also reports the measured solve rate.
 
 A workpiece's `origin` is `generated`, holding its `proposal`, or `repaired`, holding the task as
 its source delivered it in `source`; `workpiece.json` keeps it beside the latest `submission`. The
@@ -211,13 +216,17 @@ The keys in `defaults/policy.json`, by group. Override any of them in the overla
 
 - **Models**: `author.model` (DeepSeek V4.1 Flash), `solver.model` and `adversary.model` (GLM-5.3),
   each with `<role>.context_tokens`. There is no output cap; the prompt limit is the model's window.
-- **Review band**: `band.low`/`band.high` on the solver pass rate; `solver.k` trials. A task
+- **Review band**: `band.low`/`band.high` on the solver pass rate; `solver.k` trials. A generated task
   that is *too easy* gets one hardening round and is then accepted with `accepted_with: too_easy`,
-  reverting to the earlier submission if the hardening broke something.
-- **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`.
+  reverting to the earlier submission if the hardening broke something. Repaired tasks skip hardening
+  unless `repair.harden_too_easy` is set, and enforce `repair.min_prompt_token_jaccard`,
+  `repair.max_prompt_length_ratio`, and `repair.max_prompt_length_slack` at `submit`/`validate`.
+- **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`, `budget.max_validate_calls` (`0` = unlimited executed Arm T `validate` calls per session).
+- **Arm T transitions**: `arm_t.reuse_validation` (reuse a single complete tool validation on an unchanged Arm T submit; set `false` for unbiased S-vs-T arm comparisons).
 - **Adversary**: `adversary.roster` (names of adversary harnesses; empty by default),
   `adversary.image`. A finding is a demonstrated claim with a candidate and an expected grade;
-  the review counts only claims the grader confirms, re-graded on a fresh machine. An adversary
+  the review counts only claims the grader confirms, re-graded on a fresh verifier when the grader
+  uses a verifier machine or an LLM judge. An adversary
   whose context window or output budget runs out before it reports is `exhausted`: the task can
   still be accepted, and the Accept's reasons say the search budget ran out, not that it validated the task.
 - **Sandboxes**: `author.image`, `author.workdir`, `sandbox.memory_mb`, `sandbox.source_images`, `grader.timeout`,
@@ -237,7 +246,16 @@ Lowering accepts three task environments: none (the solver answers in the conver
 ShellSim, and the one pinned python container (`GRADER_BASE_IMAGE`). Any other image is refused
 at the author's `validate`/`submit` with a message naming the fix. The author works in
 the pinned container, and the adversary in the task's own machine when it has one, with the task's
-resources hydrated.
+resources hydrated. Within a workpiece, `EnvMachinePool` reuses `GRADER_BASE_IMAGE` containers per role (so author and
+adversary visits do not share containers) when the environment has a reset-safe workspace directory
+under `/app`, `/workspace`, `/tests`, or `/tmp` (excluding `/tmp/.shellbox*`) and no setup commands,
+packages, build context, custom execution user, or pre-setup resources. Between leases (on the next
+checkout), `ResettableMachine.reset()` clears `/app`, `/workspace`, `/tests`, `/tmp` (preserving
+`/tmp/.shellbox*`), the workdir, and new top-level entries. The pool discards machines after
+unexpected operation failures or file-tool writes targeting outside the reset roots (including
+symlink escapes and `/tmp/.shellbox*`). Changes made by shell commands in existing directories
+outside those roots can survive into the next lease. Custom source-task images and environments
+with setup commands or pre-setup resources are never pooled.
 
 A task from another source usually brings its own containers: a SWE-rebench task names the
 image that holds its repository and tests, and often a separate grader image. The driver admits

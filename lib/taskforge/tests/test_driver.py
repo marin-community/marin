@@ -25,6 +25,7 @@ from taskforge.policy import GRADER_BASE_IMAGE, load_policy
 from taskforge.policy.defaults import DEFAULTS_DIR
 from taskforge.resources.sandbox.factories import SANDBOX_SCHEDULING_TIMEOUT
 from taskforge.resources.sandbox.metered import MeteredFactory
+from taskforge.resources.web import UnavailableWeb
 
 
 @pytest.mark.parametrize("verification", list(Verification))
@@ -146,6 +147,8 @@ async def test_iris_runtime_on_linux_never_constructs_local_backend_or_probes_ho
         assert factory.controller_url == "http://controller"
         assert factory.cluster is None
         assert factory.scheduling_timeout == SANDBOX_SCHEDULING_TIMEOUT
+    async with wiring.runtime(policy, "S", source, "") as (_, resources):
+        assert isinstance(resources.web, UnavailableWeb)
 
 
 @pytest.mark.parametrize("pool", ["high", "bulk"])
