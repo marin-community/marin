@@ -24,7 +24,9 @@ from datetime import UTC, datetime
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from finestore.rl.run_records import LaunchState
+from finestore.reader import ReadView
+from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, GradeStatus
+from finestore.rl.run_records import LaunchState, read_attempt, run_records_root
 from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY, AttemptReceipt, Phase
 from marin.execution.artifact import CALVER_RE, validate_path_segment
 from marin.execution.lazy import OUT, ArtifactStep, apply
@@ -470,6 +472,45 @@ def task_health_step(run: ArtifactStep) -> ArtifactStep:
     )
 
 
+def rollout_family_counts(run_output: str, attempt_id: str, train_parquet: str, consumed_uids: str) -> dict:
+    """Count unique selection rows at each rollout stage for one attempt."""
+    export = str(StoragePath(run_output) / "exports")
+    if read_attempt(export, attempt_id) is None:
+        raise ValueError(f"Unknown run attempt {attempt_id}")
+    selection = StoragePath(train_parquet)
+    with selection.open("rb") as stream:
+        families = pq.read_table(stream, columns=["family"])["family"].to_pylist()
+    admitted = set(json.loads(StoragePath(consumed_uids).read_text()))
+    selected = Counter(families)
+    stages = ("started", "scored", "admitted", "valid_zero")
+    counts = {family: {stage: set() for stage in stages} for family in selected}
+    rows = ReadView(run_records_root(export)).iter_rows(
+        ROLLOUT_ATTEMPTS_TABLE, where=[("attempt_id", "==", attempt_id), ("phase", "==", "train")]
+    )
+    for row in rows:
+        source = row["input_row"]
+        if source is None or source["uri"] != str(selection) or not 0 <= source["index"] < len(families):
+            raise ValueError("A rollout input row does not match the pinned training parquet")
+        index = source["index"]
+        family = counts[families[index]]
+        family["started"].add(index)
+        if row["native_uid"] in admitted:
+            family["admitted"].add(index)
+        outcome, failure = row["outcome"], row["failure"]
+        scored = outcome["status"] in (GradeStatus.GRADED, GradeStatus.SUBMISSION_FAILURE)
+        if failure is None and scored and outcome["reward"] is not None:
+            family["scored"].add(index)
+            if outcome["reward"] == 0:
+                family["valid_zero"].add(index)
+        else:
+            operation = (failure or {}).get("operation") or outcome["status"]
+            family.setdefault(f"failure/{operation}", set()).add(index)
+    return {
+        name: {"selected": selected[name], **{stage: len(indices) for stage, indices in family.items()}}
+        for name, family in counts.items()
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -480,8 +521,17 @@ def main() -> None:
     skip.add_argument("--selection", required=True, help="task selection NAME or NAME@VERSION")
     skip.add_argument("--attempts", nargs="+", required=True, help="attempts.parquet files from completed run snapshots")
     skip.add_argument("--release", help="fixed task file; a listed task whose digest differs there leaves the list")
+    family = commands.add_parser("rollout-families", help="count the tasks reaching rollout stages by family")
+    family.add_argument("run_output")
+    family.add_argument("attempt_id")
+    family.add_argument("train_parquet")
+    family.add_argument("consumed_uids", help="JSON array of UIDs from the attempt's consumed-group telemetry")
     args = parser.parse_args()
     configure_coreweave_s3()
+    if args.command == "rollout-families":
+        counts = rollout_family_counts(args.run_output, args.attempt_id, args.train_parquet, args.consumed_uids)
+        print(json.dumps(counts))
+        return
     if args.command == "extract":
         name, version = _name_version(args.run)
         prefix = os.environ.get("MARIN_PREFIX") or artifact_prefix(args.cluster)
