@@ -840,6 +840,22 @@ def test_interval_comparison_keeps_a_relation_chain_whole():
     assert grade_math.grade_math_candidate(spec, "1<x<3").reward == 1
 
 
+# math-verify reads a reference inequality as a set when the reply is one, chained or not.
+@pytest.mark.parametrize(
+    ("expected", "text", "reward"),
+    [
+        (r"x > 2", r"\boxed{(2, \infty)}", 1.0),
+        (r"-2 \leq a \leq 6", r"\boxed{[-2, 6]}", 1.0),
+        (r"0 < b \leqslant 1", r"\boxed{(0, 1]}", 1.0),
+        (r"-2 \leq a \leq 6", r"\boxed{(-2, 6)}", 0.0),
+        (r"-2 \leq a \leq 6", r"\boxed{[-2, 5]}", 0.0),
+        (r"-2 \leq a \leq 6", r"\boxed{a \geq -2}", 0.0),
+    ],
+)
+def test_an_inequality_reference_accepts_the_same_interval(expected, text, reward):
+    assert grade_math.grade_math_text_candidate(MathSpec(expected=expected), text).reward == reward
+
+
 @pytest.mark.parametrize("profile", [MathProfile.ANCHORED, MathProfile.BOXED])
 def test_a_candidate_sympy_cannot_build_scores_zero(profile):
     huge = "8" * 70_000

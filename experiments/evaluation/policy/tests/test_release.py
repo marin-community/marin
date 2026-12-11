@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from evalrecords.policy_release import (
     PolicyRelease,
+    RecordOrigin,
     ReleaseAdmission,
     ReleasedRun,
     load_releases,
@@ -122,7 +123,6 @@ def test_patch_chains_carry_unchanged_runs_by_inputs_digest(qwen, tmp_path):
                 commit="a" * 40,
                 record_sha256="0" * 64,
                 archive_version="1",
-                scores={},
             )
             for name, item in v1_planned.items()
         ),
@@ -149,7 +149,6 @@ def test_patch_chains_carry_unchanged_runs_by_inputs_digest(qwen, tmp_path):
         commit="b" * 40,
         record_sha256="1" * 64,
         archive_version="1",
-        scores={},
     )
     v1_1_release = PolicyRelease(
         version="marin-v1.1",
@@ -342,7 +341,6 @@ def test_plan_launch_skips_carried_runs_and_only_submits_changed_evaluations(qwe
                 commit="a" * 40,
                 record_sha256="0" * 64,
                 archive_version="1",
-                scores={},
             )
             for name, item in v1_planned.items()
         ),
@@ -368,9 +366,7 @@ def test_plan_launch_skips_carried_runs_and_only_submits_changed_evaluations(qwe
     assert [e.identity.eval_ref.name for batch in launch_plan.batches for e in batch.evaluations] == ["gsm8k-0shot"]
 
 
-def test_release_admission_overlays_pinned_scores_and_release_violations_handles_carried_and_foreign(
-    qwen, repo, tmp_path
-):
+def test_release_admission_verifies_pin_origins_and_release_violations_handles_carried_and_foreign(qwen, repo, tmp_path):
     records = str(tmp_path / "records")
     checkout = current_checkout(repo)
     planned = plan_for(qwen, {"aime24"}, records_prefix=records, policy=TWO)["aime24"]
@@ -378,22 +374,30 @@ def test_release_admission_overlays_pinned_scores_and_release_violations_handles
     write_archive(record.results_path, EVALUATIONS["aime24"], context_window=qwen.serve.max_model_len)
     scored = score_curated_record(record).model_copy(update={"step_status": STATUS_SUCCESS})
 
-    # Policy-format runs of an unreleased version are rejected from cohort admission until published.
+    # Unreleased policy runs are not rejected as violations; they simply are not in verified_cohorts yet.
     empty_admission = ReleaseAdmission()
-    assert any("no published release" in reason for reason in empty_admission.violations(scored))
-    assert empty_admission.cohort_record(scored, TWO.version) is None
-    # Non-policy runs without a release fall back to legacy policy rules.
+    assert empty_admission.violations(scored) == ()
+    assert empty_admission.cohort_record(scored, TWO.version) == scored
     legacy = scored.model_copy(update={"run_id": "20261201-000000-qwen-aime24-abcd", "version": "adhoc"})
     assert empty_admission.violations(legacy) == ()
     assert empty_admission.cohort_record(legacy, "adhoc") == legacy
 
     candidate = release.release_candidate(TWO, repo, records_prefix=records)
-    pinned = candidate.release.runs[0].model_copy(update={"scores": {"aime24": {"accuracy": 0.75}}})
+    pinned = candidate.release.runs[0]
     pinned_release = candidate.release.model_copy(update={"runs": (pinned,)})
-    admission = ReleaseAdmission(releases={TWO.version: pinned_release})
+    matching_origin = RecordOrigin(records_prefix=records, record_sha256=pinned.record_sha256)
+    admission = ReleaseAdmission(releases={TWO.version: pinned_release}, origins={scored.run_id: matching_origin})
     view = admission.cohort_record(scored, TWO.version)
-    assert view is not None
-    assert view.metrics == {"aime24": {"accuracy": 0.75}}
+    assert view is scored
+    assert admission.violations(scored) == ()
+
+    # A pin does not admit a record from a different prefix or with altered bytes.
+    wrong_hash = ReleaseAdmission(
+        releases={TWO.version: pinned_release},
+        origins={scored.run_id: RecordOrigin(records_prefix=records, record_sha256="f" * 64)},
+    )
+    assert wrong_hash.pinned_runs(TWO.version) == {}
+    assert wrong_hash.cohort_record(scored, TWO.version) is None
 
     # Explicit release_violations admits carried pins (from a base version) and rejects foreign versions.
     patch_release = pinned_release.model_copy(
@@ -403,7 +407,12 @@ def test_release_admission_overlays_pinned_scores_and_release_violations_handles
             "runs": (pinned.model_copy(update={"carried_from": TWO.version}),),
         }
     )
-    assert release_violations(scored, patch_release) == ()
+    assert release_violations(scored, patch_release, origin=matching_origin) == ()
+    patch_admission = ReleaseAdmission(releases={"marin-patch": patch_release}, origins={scored.run_id: matching_origin})
+    carried_view = patch_admission.cohort_record(scored, "marin-patch")
+    assert carried_view is not None
+    assert carried_view.version == "marin-patch"
+    assert carried_view.metrics == scored.metrics
     foreign = scored.model_copy(update={"run_id": "other-run", "version": "unrelated"})
     assert any("release gives" in reason for reason in release_violations(foreign, patch_release))
 

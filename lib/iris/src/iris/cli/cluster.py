@@ -64,8 +64,7 @@ from iris.cluster.local_cluster import LocalCluster
 from iris.cluster.platforms.factory import ProviderBundle
 from iris.cluster.platforms.gcp.worker_bootstrap import build_worker_bootstrap_script
 from iris.cluster.platforms.gcp.workers import GcpWorkerProvider
-from iris.cluster.platforms.k8s.controller import PRINCIPAL_DIRECTORY_ENV_VAR, resolve_controller_secrets
-from iris.cluster.platforms.types import Labels
+from iris.cluster.platforms.types import InfraError, Labels
 from iris.cluster.provenance import is_same_image_provenance, provenance_from_proto
 from iris.rpc import controller_pb2, job_pb2, query_pb2, vm_pb2
 from iris.rpc.proto_display import format_accelerator_display, vm_state_name
@@ -119,20 +118,22 @@ def _fetch_worker_bootstrap_rows(client, worker_ids: list[str]) -> dict[str, Wor
 # =============================================================================
 
 
-def _preflight_principal_references(config: IrisClusterConfig) -> IrisClusterConfig:
+def _preflight_controller_secrets(config: IrisClusterConfig) -> IrisClusterConfig:
     try:
         if config.controller.controller_kind() != "local":
             assert_no_inlined_secrets(config)
+        if config.controller.controller_kind() == "coreweave":
+            # The provider reads the directory from the deploy's own source: the
+            # operator's shell, or the cluster's synced Secrets.
+            provider_bundle(config).controller.preflight_controller(config)
+            return config
         if config.auth and config.auth.principal_directory:
-            if config.controller.controller_kind() == "coreweave":
-                directory = resolve_controller_secrets(config)[PRINCIPAL_DIRECTORY_ENV_VAR]
-            else:
-                directory = resolve_secret_spec(as_secret_spec(config.auth.principal_directory)).value
+            directory = resolve_secret_spec(as_secret_spec(config.auth.principal_directory)).value
             auth = config.auth.model_copy(update={"principal_directory": directory})
             config = config.model_copy(update={"auth": auth})
         return resolve_principal_references(config)
-    except (ValueError, SecretResolutionError) as e:
-        raise click.ClickException(f"Principal directory preflight failed: {e}") from e
+    except (ValueError, SecretResolutionError, InfraError) as e:
+        raise click.ClickException(f"Controller secret preflight failed: {e}") from e
 
 
 def _format_timestamp(ms: int) -> str:
@@ -697,7 +698,7 @@ def cluster_start(ctx, local: bool, fresh: bool, task_image_platforms: str | Non
         raise click.ClickException("--config is required for cluster start")
     if local:
         config = make_local_config(config)
-    resolved_config = _preflight_principal_references(config)
+    resolved_config = _preflight_controller_secrets(config)
     is_local = config.controller.controller_kind() == "local"
     if is_local:
         config = resolved_config
@@ -788,7 +789,7 @@ def cluster_restart(ctx):
     config = ctx.obj.get("config")
     if not config:
         raise click.ClickException("--config is required for cluster restart")
-    _preflight_principal_references(config)
+    _preflight_controller_secrets(config)
     ctx.invoke(cluster_stop)
     click.echo("")
     ctx.invoke(cluster_start)
@@ -1310,7 +1311,7 @@ def controller_restart(
     if not config:
         raise click.ClickException("--config is required")
 
-    _preflight_principal_references(config)
+    _preflight_controller_secrets(config)
     is_local = config.controller.controller_kind() == "local"
     if is_local:
         raise click.ClickException(

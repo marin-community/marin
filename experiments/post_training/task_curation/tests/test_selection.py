@@ -25,6 +25,7 @@ from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.grader import verifyit_package
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
+    AgentMachine,
     AnswerType,
     Boxed,
     ConversationInput,
@@ -612,6 +613,56 @@ def test_selection_reads_lowered_releases(tmp_path):
     assert selected[0].id.startswith("lowered-")
 
 
+@pytest.mark.parametrize(
+    ("environment", "kind"),
+    [
+        ({"packages_lock": "numpy==2.3.5\n"}, "package"),
+        ({"docker_image": "python@sha256:" + "a" * 64}, "image"),
+        ({"command_semantics": CommandSemantics.SHELL_SIMULATOR}, "package"),
+    ],
+)
+def test_agent_machine_grader_takes_its_kind_from_the_task_environment(tmp_path, environment, kind):
+    task = source_task("agent-machine").model_copy(
+        update={
+            "environment_requirements": EnvironmentRequirements(
+                **{"command_semantics": CommandSemantics.LINUX_PROCESS, **environment}
+            ),
+            "grader": ScriptGrader(
+                argv=("python", "/tests/grade.py"), env={"MODE": "fixture"}, placement=AgentMachine()
+            ),
+        }
+    )
+    release = lowered_release(tmp_path / "lowered.parquet", task)
+    settings = released_recipe(release, family_limits={"agentic": 1})
+    if kind == "image":
+        with pytest.raises(RuntimeError) as error:
+            run(task_selection_step({}, settings))
+        assert "does not admit image graders" in error_chain(error.value)
+        settings = settings.model_copy(
+            update={"admitted_graders": LOCAL_GRADERS | {GraderKind.IMAGE}, "version": "2026.11.19.2"}
+        )
+    output = Path(run(task_selection_step({}, settings))[0].path)
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["grader_kind_counts"]["train"][kind] == 1
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [EnvironmentRequirements(), EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS)],
+)
+def test_agent_machine_grader_rejects_a_task_environment_without_a_machine_source(tmp_path, environment):
+    task = source_task("agent-machine").model_copy(
+        update={
+            "environment_requirements": environment,
+            "grader": ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine()),
+        }
+    )
+    release = lowered_release(tmp_path / "lowered.parquet", task)
+    with pytest.raises(RuntimeError) as error:
+        run(task_selection_step({}, released_recipe(release, family_limits={"agentic": 1})))
+    assert "Task has no runnable grader" in error_chain(error.value)
+
+
 def test_grader_admission_preserves_published_selection_fingerprints():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
@@ -1007,7 +1058,7 @@ def test_eval_lite_publication_preserves_untouched_strata_and_joins_initializer_
         prompt = task.context.events[0].content
         assert "EXAMPLE_SENTINEL" not in prompt
         if benchmark == "mmlu":
-            target = original.context.events[0].content.rsplit("Question:\n", 1)[1]
+            target = original.context.events[-1].content.rsplit("Question:\n", 1)[1]
             assert "Question:\n" + target in prompt
         else:
             evidence = source_evidence(original)

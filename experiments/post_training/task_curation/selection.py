@@ -35,6 +35,7 @@ from marin.execution.fingerprint import fingerprint_hash, register_fingerprint
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact_identity
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_cases
@@ -53,6 +54,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
     grader_environment,
+    grades_in_agent_machine,
     grades_in_process,
     grades_with_judge,
 )
@@ -514,10 +516,9 @@ def _grader_environments(sources: tuple[SelectionInput, ...]) -> dict[str, Envir
         if record is None:
             raise ValueError(f"No admitted grader environment for {source.source_id}")
         task, _ = record
-        if not isinstance(task.grader, ScriptGrader) or _grader_kind(task) != GraderKind.PACKAGE:
-            raise ValueError(f"Admitted component needs a local script grader: {source.source_id}")
         environment = grader_environment(task.grader)
-        assert environment is not None
+        if not isinstance(task.grader, ScriptGrader) or _grader_kind(task) != GraderKind.PACKAGE or environment is None:
+            raise ValueError(f"Admitted component needs a local script grader: {source.source_id}")
         environments[components[source.source_id]] = environment
     return environments
 
@@ -529,14 +530,21 @@ def _grader_kind(task: TaskSpec) -> GraderKind:
         return GraderKind.REMOTE_JUDGE
     if grades_in_process(task.grader):
         return GraderKind.IN_PROCESS
-    environment = grader_environment(task.grader)
+    # An agent-machine grader runs in the task's own environment.
+    environment = (
+        task.environment_requirements if grades_in_agent_machine(task.grader) else grader_environment(task.grader)
+    )
     if environment is None:
         raise ValueError(f"Task has no runnable grader: {task.id}")
-    return (
-        GraderKind.PACKAGE
-        if environment.packages_lock is not None or environment.package_spec is not None
-        else GraderKind.IMAGE
-    )
+    if (
+        environment.packages_lock is not None
+        or environment.package_spec is not None
+        or environment.command_semantics == CommandSemantics.SHELL_SIMULATOR
+    ):
+        return GraderKind.PACKAGE
+    if environment.docker_image is not None or environment.docker_build is not None:
+        return GraderKind.IMAGE
+    raise ValueError(f"Task has no runnable grader: {task.id}")
 
 
 def _manifest_records(tasks: tuple[TaskSpec, ...], active: set[str]) -> Iterator[dict[str, Any]]:

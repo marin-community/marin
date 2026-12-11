@@ -42,11 +42,10 @@ from botocore.credentials import ProcessProvider, SharedCredentialProvider
 
 from rigging.filesystem.cluster_config import StoreType, data_buckets, store_config
 from rigging.filesystem.listing_cache import DEFAULT_LISTINGS_EXPIRY_TIME, configured_listing_cache_options
-from rigging.secrets import AWS_SHARED_CREDENTIALS_FILE_ENV, get_secret
+from rigging.secrets import AWS_CONFIG_FILE_ENV, AWS_SHARED_CREDENTIALS_FILE_ENV, get_secret
 
 # Endpoint domains that reject path-style requests outright.
 VIRTUAL_HOST_ONLY_S3_DOMAINS = ("cwobject.com", "cwlota.com")
-_AWS_CONFIG_FILE_ENV = "AWS_CONFIG_FILE"
 _AWS_PROFILE_ENV = "AWS_PROFILE"
 _DEFAULT_AWS_PROFILE = "default"
 
@@ -252,7 +251,7 @@ def _resolve_profile_credentials() -> tuple[tuple[str, str], bool] | None:
             frozen = credentials.get_frozen_credentials()
             if frozen.access_key and frozen.secret_key:
                 return (frozen.access_key, frozen.secret_key), False
-    if shared_file or os.environ.get(_AWS_CONFIG_FILE_ENV):
+    if shared_file or os.environ.get(AWS_CONFIG_FILE_ENV):
         session = botocore.session.Session()
         full_config = session.full_config
         profile_cfg = full_config.get("profiles", {}).get(profile, {})

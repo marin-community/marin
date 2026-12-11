@@ -12,11 +12,12 @@ This module is import-light on purpose -- the filesystem layer plus Pydantic, wi
 marin/levanter/iris imports -- so it can be vendored into the dashboard image that reads records back.
 """
 
+import hashlib
 import json
 import logging
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -838,6 +839,7 @@ class RecordParseFailure:
 @dataclass(frozen=True)
 class _RecordRead:
     record: EvalRunRecord | None = None
+    sha256: str | None = None
     failure: RecordParseFailure | None = None
 
 
@@ -848,6 +850,7 @@ class RecordScan:
     records: tuple[EvalRunRecord, ...]
     failures: tuple[RecordParseFailure, ...]
     records_by_path: dict[str, EvalRunRecord]
+    sha256_by_path: dict[str, str] = field(default_factory=dict)
 
 
 def _directory_children(fs, path: str) -> list[str]:
@@ -909,12 +912,21 @@ def list_record_paths(prefix: str) -> list[str]:
     return [prefix_join(fs.unstrip_protocol(directory), RECORD_FILE) for directory in _directory_children(fs, root)]
 
 
-def _read_candidates(urls: list[str], cached: Mapping[str, EvalRunRecord]) -> list[_RecordRead]:
+def _read_candidates(
+    urls: list[str],
+    cached: Mapping[str, EvalRunRecord],
+    cached_sha256: Mapping[str, str] | None = None,
+) -> list[_RecordRead]:
     def parse(url: str) -> _RecordRead:
-        if url in cached:
-            return _RecordRead(record=cached[url])
+        if url in cached and (cached_sha256 is None or url in cached_sha256):
+            return _RecordRead(record=cached[url], sha256=cached_sha256[url] if cached_sha256 is not None else None)
         try:
-            return _RecordRead(record=read_record(url))
+            with open_url(url, "rb") as handle:
+                raw = handle.read()
+            return _RecordRead(
+                record=EvalRunRecord.model_validate_json(raw),
+                sha256=hashlib.sha256(raw).hexdigest(),
+            )
         except FileNotFoundError:
             return _RecordRead()
         except Exception as exc:
@@ -925,7 +937,11 @@ def _read_candidates(urls: list[str], cached: Mapping[str, EvalRunRecord]) -> li
         return list(executor.map(parse, urls))
 
 
-def scan_records(prefix: str, cached: Mapping[str, EvalRunRecord] | None = None) -> RecordScan:
+def scan_records(
+    prefix: str,
+    cached: Mapping[str, EvalRunRecord] | None = None,
+    cached_sha256: Mapping[str, str] | None = None,
+) -> RecordScan:
     """Return current records under ``prefix`` and a cache for the next scan.
 
     Records use the flat ``{prefix}/{run_id}/record.json`` layout.
@@ -937,16 +953,24 @@ def scan_records(prefix: str, cached: Mapping[str, EvalRunRecord] | None = None)
     records: list[EvalRunRecord] = []
     failures: list[RecordParseFailure] = []
     records_by_path: dict[str, EvalRunRecord] = {}
+    sha256_by_path: dict[str, str] = {}
 
     # Object-store globs recurse into result payloads. List only immediate run directories.
     flat_urls = list_record_paths(prefix)
-    for url, result in zip(flat_urls, _read_candidates(flat_urls, cached), strict=True):
+    for url, result in zip(flat_urls, _read_candidates(flat_urls, cached, cached_sha256), strict=True):
         if result.record is not None:
             records.append(result.record)
             records_by_path[url] = result.record
+            if result.sha256 is not None:
+                sha256_by_path[url] = result.sha256
         if result.failure is not None:
             failures.append(result.failure)
-    return RecordScan(records=tuple(records), failures=tuple(failures), records_by_path=records_by_path)
+    return RecordScan(
+        records=tuple(records),
+        failures=tuple(failures),
+        records_by_path=records_by_path,
+        sha256_by_path=sha256_by_path,
+    )
 
 
 def read_records(prefix: str) -> tuple[list[EvalRunRecord], list[RecordParseFailure]]:
