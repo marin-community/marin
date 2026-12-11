@@ -239,9 +239,13 @@ def apply_settings(config: RecipePatch, settings: tuple[str, ...], preset: Prese
             key.startswith("NCCL_") for key in values.get("extra_env", {})
         ),
         "evaluation requests are fixed by the preset": any(key.startswith("eval_") for key in (*trainer, *generator)),
-        "select a draft with --draft; --draft none decodes plain": (
-            config.generator.speculative_decoding is not None
-            and (not isinstance(decoding, dict) or bool(decoding.keys() - {"num_speculative_tokens"}))
+        "select a registered draft with --draft; --draft none decodes plain": (
+            has("generator.speculative_decoding")
+            and (
+                config.generator.speculative_decoding is None
+                or not isinstance(decoding, dict)
+                or bool(decoding.keys() - {"num_speculative_tokens"})
+            )
         ),
         "select curated data with --tasks": has("data") and bool(values["data"].keys() - preset.data_settings),
         "use the preset's permitted setting sections": (
@@ -422,20 +426,37 @@ def utc_millis(value: str) -> int:
     return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1000)
 
 
-def _recipe_config_for_model(
+def _served_draft(
     preset: presets.Preset, model: SkyRLModelSource | ResolvedModelLocator, requested: str | None
-) -> RecipePatch:
-    workload = preset.recipe.layout.workload
-    colocated = isinstance(workload, presets.Training) and workload.plan.colocate_all
+) -> presets.Draft | None:
     drafts = {draft.name: draft for draft in (preset.default_draft, *preset.optional_drafts) if draft}
     if requested not in (None, presets.NO_DRAFT, *drafts):
         raise click.BadParameter(f"choose from {[*drafts, presets.NO_DRAFT]}", param_hint="--draft")
-    draft = drafts.get(requested) if requested else (None if colocated else preset.default_draft)
     identity = model.identity if isinstance(model, ResolvedModelLocator) else artifact_identity(model.step)
-    if draft is None or (requested is None and identity != artifact_identity(draft.target)):
-        return preset.recipe.config
-    if identity != artifact_identity(draft.target):
+    if requested is None:
+        workload = preset.recipe.layout.workload
+        colocated = isinstance(workload, presets.Training) and workload.plan.colocate_all
+        draft = None if colocated else preset.default_draft
+        return draft if draft is not None and identity == artifact_identity(draft.target) else None
+    draft = drafts.get(requested)
+    if draft is not None and identity != artifact_identity(draft.target):
         raise click.BadParameter(f"draft {requested!r} was trained for other initial weights", param_hint="--draft")
+    return draft
+
+
+def recorded_draft(
+    preset: presets.Preset, model: SkyRLModelSource | ResolvedModelLocator, requested: str | None
+) -> str | None:
+    """Return ``--draft`` when it changes the served draft, so equal launches share one identity."""
+    return requested if _served_draft(preset, model, requested) != _served_draft(preset, model, None) else None
+
+
+def _recipe_config_for_model(
+    preset: presets.Preset, model: SkyRLModelSource | ResolvedModelLocator, requested: str | None
+) -> RecipePatch:
+    draft = _served_draft(preset, model, requested)
+    if draft is None:
+        return preset.recipe.config
     decoding = sections.SpeculativeDecoding(method="dspark", model=draft.model, num_speculative_tokens=_DSPARK_PROPOSALS)
     return preset.recipe.config.merge(RecipePatch(generator=sections.Generator(speculative_decoding=decoding)))
 
