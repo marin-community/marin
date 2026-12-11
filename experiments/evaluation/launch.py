@@ -17,7 +17,6 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
-from urllib.parse import urlsplit
 
 from evalrecords.eval_policy import RUNTIME_COMMITS, policy_violations, runtime_violations
 from evalrecords.records import (
@@ -68,7 +67,7 @@ from marin.evaluation.runner import (
     run_evaluation_steps,
 )
 from marin.evaluation.serving_config import resolved_serve_config
-from marin.evaluation.task_worker import JUDGE_API_KEY
+from marin.evaluation.task_worker import JUDGE_API_KEY, evaluation_worker_egress
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
 from marin.inference.config import uses_native_vllm_group
@@ -297,10 +296,7 @@ def _resolve_definitions(
                 **definition.run.task_secrets,
                 **({JUDGE_API_KEY: definition.run.judge_api_key} if definition.run.judge is not None else {}),
             }
-            egress_allow = (
-                (urlsplit(definition.run.judge_endpoint).hostname,) if definition.run.judge_endpoint is not None else ()
-            )
-            egress_allow += tuple(
+            source_hosts = tuple(
                 host
                 for source in selected_sources(protocol)
                 if source.config is not None
@@ -310,7 +306,6 @@ def _resolve_definitions(
             backend_secrets = {DAYTONA_EVAL_API_KEY_ENV: DAYTONA_EVAL_SECRET}
             for credential in deployment.credentials():
                 secret_env[credential] = backend_secrets.get(credential, (f"secret:{credential}",))
-            egress_allow += deployment.egress()
             resolved.append(
                 (
                     name,
@@ -323,7 +318,10 @@ def _resolve_definitions(
                         executor=None,
                         endpoint_route=EndpointRoute.DIRECT,
                         secret_env=secret_env,
-                        egress_allow=egress_allow,
+                        egress_allow=(
+                            *source_hosts,
+                            *evaluation_worker_egress(deployment, endpoints=(definition.run.judge_endpoint,)),
+                        ),
                     ),
                 )
             )
