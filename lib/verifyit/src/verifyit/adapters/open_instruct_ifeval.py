@@ -10,6 +10,13 @@ from typing import Any
 from verifyit.modes.grade_ifeval import grade_ifeval_candidate, resolve_checks
 from verifyit.spec import Constraint, IfevalSpec
 
+# The repeat-prompt instruction as open-instruct words it (`open_instruct/if_functions.py`). RLVR-IFeval descriptors
+# carry it in `original_prompt`, before or after the request, and it says the request to repeat does not include it.
+REPEAT_PROMPT_INSTRUCTION = (
+    "First, repeat the request without change, then give your answer (do not say anything before repeating the "
+    "request; the request you need to repeat does not include this sentence)"
+)
+
 # Each entry names the verifyit check and maps required source arguments to its parameters.
 # The source records also carry unrelated null fields; only the check's arguments are retained.
 OPEN_INSTRUCT_CHECKS: dict[str, tuple[str, dict[str, str], dict[str, Any]]] = {
@@ -47,7 +54,7 @@ OPEN_INSTRUCT_CHECKS: dict[str, tuple[str, dict[str, str], dict[str, Any]]] = {
         {},
     ),
     "validate_json_format": ("detectable_format:json_format", {}, {}),
-    "validate_repeat_prompt": ("open_instruct:repeat_prompt", {"original_prompt": "original_prompt"}, {}),
+    "validate_repeat_prompt": ("combination:repeat_prompt", {"original_prompt": "prompt_to_repeat"}, {}),
     "validate_two_responses": ("combination:two_responses", {}, {}),
     "validate_uppercase": ("change_case:english_capital", {}, {}),
     "validate_lowercase": ("change_case:english_lowercase", {}, {}),
@@ -111,6 +118,8 @@ def constraints_from_descriptors(ground_truth: Any) -> tuple[Constraint, ...]:
     for descriptor in normalized_descriptors(ground_truth):
         name, arguments, constants = OPEN_INSTRUCT_CHECKS[descriptor["func_name"]]
         params = {**constants, **{target: descriptor[source] for source, target in arguments.items()}}
+        if descriptor["func_name"] == "validate_repeat_prompt":
+            params["prompt_to_repeat"] = descriptor["original_prompt"].replace(REPEAT_PROMPT_INSTRUCTION, "").strip()
         constraints.append(Constraint(name, params))
     return tuple(constraints)
 
