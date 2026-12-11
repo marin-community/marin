@@ -74,6 +74,7 @@ def install_fake_build_tools(root: Path, monkeypatch) -> Path:
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     monkeypatch.setenv("DOCKER_CONFIG", str(config_dir))
     monkeypatch.setenv("FAKE_DOCKER_LOG", str(log))
+    monkeypatch.setattr(build, "scan_image_layout", lambda _layout: None)
     return log
 
 

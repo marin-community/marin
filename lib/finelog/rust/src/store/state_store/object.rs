@@ -52,7 +52,9 @@ pub(crate) struct StateGcPolicy {
 #[derive(Debug, Default)]
 pub(crate) struct StateGcResult {
     pub removed: usize,
-    pub deleted_releases: Vec<String>,
+    /// Released keys that no longer need tracking: objects deleted by this
+    /// collection, and version-0 archive keys, which the table never deletes.
+    pub pruned_releases: Vec<String>,
 }
 
 struct LoadedCatalogTree {
@@ -739,7 +741,12 @@ impl ObjectTableStateStore {
         let catalog_list_ms = list_started.elapsed().as_millis() as u64;
         let catalog_objects = state_objects.len();
         let mut referenced = referenced_object_keys(&selected.catalog);
-        let expired_releases = selected
+        // Retiring a version-0 import releases the flat archive keys its
+        // published catalog listed. The table never deletes the archive, so an
+        // expired archive key is pruned without a deletion.
+        let mut expired_objects = Vec::new();
+        let mut archive_releases = Vec::new();
+        for object_id in selected
             .pending_releases
             .iter()
             .filter(|released| released.delete_after_ms.unwrap_or(i64::MAX) <= now_ms)
@@ -750,20 +757,26 @@ impl ObjectTableStateStore {
                     .and_then(|object| object.object_id.clone())
             })
             .filter(|object_id| !referenced.contains(object_id))
-            .map(|object_id| ObjectId::parse(&object_id))
-            .collect::<Result<Vec<_>, _>>()?;
+        {
+            if ObjectId::is_table_key(&object_id) {
+                expired_objects.push(ObjectId::parse(&object_id)?);
+            } else {
+                archive_releases.push(object_id);
+            }
+        }
         let release_delete_started = std::time::Instant::now();
-        let released = self.storage.delete_many(expired_releases).await;
+        let released = self.storage.delete_many(expired_objects).await;
         let release_delete_ms = release_delete_started.elapsed().as_millis() as u64;
         if let Some(error) = released.error {
             tracing::warn!(table, %error, "released-object batch deletion was partial");
         }
-        let deleted_releases = released
+        let mut pruned_releases = released
             .deleted
             .iter()
             .map(|id| id.as_str().to_string())
             .collect::<Vec<_>>();
-        let deleted_release_set = deleted_releases.iter().cloned().collect::<HashSet<_>>();
+        pruned_releases.extend(archive_releases);
+        let pruned_release_set = pruned_releases.iter().cloned().collect::<HashSet<_>>();
         for release in &selected.pending_releases {
             let Some(object_id) = release
                 .object
@@ -772,7 +785,7 @@ impl ObjectTableStateStore {
             else {
                 continue;
             };
-            if !deleted_release_set.contains(object_id) {
+            if !pruned_release_set.contains(object_id) {
                 referenced.insert(object_id.to_string());
             }
         }
@@ -844,7 +857,7 @@ impl ObjectTableStateStore {
         }
         Ok(StateGcResult {
             removed,
-            deleted_releases,
+            pruned_releases,
         })
     }
 
@@ -1837,6 +1850,75 @@ mod tests {
             1
         );
         assert!(remote.read(&object_id).await.unwrap().is_none());
+        std::fs::remove_dir_all(remote_dir).ok();
+    }
+
+    #[tokio::test]
+    async fn garbage_collection_prunes_a_released_archive_key_without_deleting_it() {
+        let remote_dir = crate::test_support::unique_dir("object_state_archive_release_gc");
+        let remote = build_remote_object_store(remote_dir.to_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let states = ObjectTableStateStore::new(Arc::new(remote.clone()));
+        let fence = WriterFence::new(1);
+        let archive_key = "seg_L1_0000000000000000001.parquet";
+        let archive_file = remote_dir.join(TABLE).join(archive_key);
+        std::fs::create_dir_all(archive_file.parent().unwrap()).unwrap();
+        std::fs::write(&archive_file, b"archived").unwrap();
+        let released = segment(2);
+        let table_key = released
+            .source
+            .as_option()
+            .unwrap()
+            .object_id
+            .clone()
+            .unwrap();
+        let table_object = ObjectId::parse(&table_key).unwrap();
+        remote
+            .write(&table_object, Bytes::from_static(b"released"))
+            .await
+            .unwrap();
+        let first = states
+            .commit(TABLE, fence, None, state_with_segments(1, vec![released]))
+            .await
+            .unwrap();
+        states
+            .commit(TABLE, fence, Some(&first), state_with_segments(2, vec![]))
+            .await
+            .unwrap();
+        // A state published before retirement stopped releasing archive keys
+        // still holds them.
+        let mut published = states.load(TABLE).await.unwrap().unwrap();
+        published.pending_releases.push(ReleasedObject {
+            object: buffa::MessageField::some(ObjectRef {
+                object_id: Some(archive_key.to_string()),
+                byte_size: Some(100),
+                ..Default::default()
+            }),
+            delete_after_ms: Some(0),
+            ..Default::default()
+        });
+
+        let collected = states
+            .gc_selected(
+                TABLE,
+                i64::MAX,
+                StateGcPolicy {
+                    pin_retention_ms: 0,
+                    state_retention_ms: 0,
+                    orphan_grace_ms: 0,
+                    sweep_orphans: false,
+                },
+                &published,
+            )
+            .await
+            .unwrap();
+
+        let mut pruned = collected.pruned_releases;
+        pruned.sort();
+        assert_eq!(pruned, vec![table_key, archive_key.to_string()]);
+        assert!(remote.read(&table_object).await.unwrap().is_none());
+        assert!(archive_file.exists(), "collection deletes no archive file");
         std::fs::remove_dir_all(remote_dir).ok();
     }
 

@@ -259,6 +259,12 @@ def _security_flags(profile: int, is_tpu_run: bool) -> list[str]:
     """
     resolved = resolve_container_profile(profile)
 
+    if resolved == job_pb2.CONTAINER_PROFILE_USERNS:
+        raise ValueError(
+            "CONTAINER_PROFILE_USERNS is not supported on the Docker runtime; "
+            "use the Kubernetes backend or CONTAINER_PROFILE_PRIVILEGED."
+        )
+
     # gVisor runs the whole container under the runsc runtime: the host worker's
     # dockerd (root) builds the sandbox, and the intercepted guest kernel gives
     # in-container root the docker default capability set (so setuid/apt work)

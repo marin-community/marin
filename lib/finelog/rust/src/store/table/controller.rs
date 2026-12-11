@@ -112,7 +112,7 @@ enum ControllerCommand {
     Claim(oneshot::Sender<Result<(), StatsError>>),
     Tombstone(oneshot::Sender<Result<(), StatsError>>),
     PruneReleases {
-        deleted: Vec<String>,
+        pruned: Vec<String>,
         reply: oneshot::Sender<Result<(), StatsError>>,
     },
 }
@@ -627,9 +627,9 @@ impl TableController {
             .state_store
             .gc_selected(&self.table, now_ms, policy, &selected)
             .await?;
-        if !result.deleted_releases.is_empty() {
+        if !result.pruned_releases.is_empty() {
             self.dispatch(|reply| ControllerCommand::PruneReleases {
-                deleted: result.deleted_releases,
+                pruned: result.pruned_releases,
                 reply,
             })
             .await??;
@@ -1156,8 +1156,8 @@ impl TableController {
         Ok(())
     }
 
-    fn run_prune_releases(&self, deleted: Vec<String>) -> Result<(), StatsError> {
-        let deleted = deleted.into_iter().collect::<HashSet<_>>();
+    fn run_prune_releases(&self, pruned: Vec<String>) -> Result<(), StatsError> {
+        let pruned = pruned.into_iter().collect::<HashSet<_>>();
         let mut selected = self.selected.lock().unwrap();
         let Some(selected) = selected.as_mut() else {
             return Ok(());
@@ -1166,9 +1166,9 @@ impl TableController {
             .into_iter()
             .filter_map(|reference| reference.object_id)
             .collect::<HashSet<_>>();
-        if let Some(object_id) = deleted.intersection(&referenced).next() {
+        if let Some(object_id) = pruned.intersection(&referenced).next() {
             return Err(StatsError::Internal(format!(
-                "deleted released object {object_id:?} re-entered table {:?}",
+                "pruned released object {object_id:?} re-entered table {:?}",
                 self.table
             )));
         }
@@ -1177,7 +1177,7 @@ impl TableController {
                 .object
                 .as_option()
                 .and_then(|object| object.object_id.as_deref())
-                .is_none_or(|object_id| !deleted.contains(object_id))
+                .is_none_or(|object_id| !pruned.contains(object_id))
         });
         Ok(())
     }
@@ -1240,8 +1240,8 @@ async fn run_controller(
             ControllerCommand::Tombstone(reply) => {
                 let _ = reply.send(controller.run_tombstone().await);
             }
-            ControllerCommand::PruneReleases { deleted, reply } => {
-                let _ = reply.send(controller.run_prune_releases(deleted));
+            ControllerCommand::PruneReleases { pruned, reply } => {
+                let _ = reply.send(controller.run_prune_releases(pruned));
             }
         }
     }

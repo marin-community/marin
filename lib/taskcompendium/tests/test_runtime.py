@@ -285,7 +285,9 @@ class LocalGradingMachine(ShellboxProcessMachine):
         return self.root / path.lstrip("/")
 
     def local_arguments(self, arguments) -> list[str]:
-        return [str(self.local(value)) if value.startswith("/") else value for value in arguments]
+        # The program is the host's; absolute paths among its arguments are under the machine root.
+        program, *rest = arguments
+        return [program, *(str(self.local(value)) if value.startswith("/") else value for value in rest)]
 
     async def upload(self, source: Path, target: str):
         path = self.local(target)
@@ -343,7 +345,7 @@ class LocalGradingMachine(ShellboxProcessMachine):
                     spec_path.write_text(render_spec(replace(spec, workspace=str(self.local("/app")))))
                 argv.extend(("--logs-dir", str(self.local("/logs/verifier"))))
         else:
-            assert program in {"bash", "sh"}, command.argv
+            assert program in {"bash", "sh", "/bin/sh"}, command.argv
         process = await asyncio.create_subprocess_exec(
             *argv,
             cwd=self.local(command.cwd or self.workdir),

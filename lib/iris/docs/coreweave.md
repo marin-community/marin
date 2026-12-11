@@ -420,22 +420,12 @@ The cluster config carries two endpoints for the same S3-compatible store:
 
 Both domains require virtual-hosted bucket addressing. Let Iris, Rigging, or
 [`fsutil`](../../../docs/references/fsutil.md) derive it; do not build endpoint
-URLs by hand. Create a personal object-storage access key on the
-[CoreWeave console Access Keys page](https://console.coreweave.com/object-storage/access-keys)
-and export both values before submitting jobs:
-
-```bash
-export CW_KEY_ID=<key-id>
-export CW_KEY_SECRET=<key-secret>
-uv run fsutil buckets
-```
-
-The submitting client forwards these keys into the job's file-delivered secret
-bundle. Iris configures native AWS credential discovery for the task and mounts
-only its storage file into the output uploader. Missing or incomplete keys
-reject a normal CoreWeave submission before replacing an existing job.
-During deployment, the operator's keys go into `iris-storage-secrets` for the
-controller and node health agents alone. Sandboxes receive only explicit secrets.
+URLs by hand. For local access, use [temporary CoreWeave S3 credentials](../../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
+For jobs submitted through the Marin hub, the hub mints temporary keys for the submitting user. Iris configures native AWS credential discovery for the task and mounts
+only its storage file into the output uploader.
+The controller and node health agents read the cluster's own key pair from
+`iris-storage-secrets`, a volume that tasks do not mount. Sandboxes receive only
+explicit secrets.
 
 Task working directories and caches are node-local:
 
@@ -513,24 +503,34 @@ Credentials have separate owners and scopes:
 | --- | --- |
 | `~/.kube/coreweave-iris` | Operator access to CKS. It is not copied into Pods. |
 | Checkout-local `.marin.yaml` or explicit job environment | Nonsecret job configuration. |
-| `controller.coreweave.storage_credentials_ref` | Secret Manager version resolved by the deploy operator and projected into the infrastructure storage Secret. |
-| `iris-storage-secrets` Secret | Operator object-storage access for the controller and node health agents alone. |
-| Per-attempt Secret | Submitted and inherited application secrets, including personal CoreWeave keys. The output uploader mounts only the derived storage file. |
-| `iris-controller-secrets` Secret | Controller-only credentials such as the cluster signing key; task Pods do not mount it. |
+| `controller.coreweave.synced_secrets` | Names of the Secrets that VSO syncs from OpenBao: signing key, principal directory, and S3 key pair. The deploy mounts them and never writes or deletes them. |
+| `controller.coreweave.storage_credentials_ref` | Without `synced_secrets`: a reference the deploy operator resolves and writes into the `iris-storage-secrets` Secret. |
+| `iris-storage-secrets` volume | Object-storage access for the controller and node health agents alone. |
+| Per-attempt Secret | Submitted and inherited application secrets, plus hub-issued temporary CoreWeave keys. The output uploader mounts only the derived storage file. |
+| `iris-controller-secrets` volume | Controller-only credentials such as the cluster signing key; node agents and task Pods do not mount it. |
 | `defaults.task_env` | Non-secret cluster defaults written into task Pod environments. |
 
-Production CoreWeave controller deploys use Application Default Credentials to resolve
-the configured Secret Manager version. The payload is one JSON object with
-`CW_KEY_ID` and `CW_KEY_SECRET`. For a rotation, validate a new pair against the
-controller-state, bundle, and node-health paths, store both values in a new
-version, and update the pinned version before the next controller rollout.
+Production CoreWeave spokes set `synced_secrets`. OpenBao holds each spoke's
+signing key and S3 pair under `secret/iris/spokes/<cluster>/` and the shared
+principal directory under `secret/shared/principal-directory`. VSO refreshes
+the Secrets every five minutes. The deploy reads them with the operator's
+Kubernetes access; it needs no Secret Manager access.
+
+To rotate the S3 pair:
+
+1. Validate a new pair against the controller-state, bundle, and node-health
+   paths.
+2. Write both `CW_KEY_ID` and `CW_KEY_SECRET` to OpenBao and wait for the sync.
+3. Run `cluster controller restart`. The controller's bundle store keeps the
+   pair it read at startup, and the restart also rolls the node agents.
+4. Revoke the old pair only after the restart.
+
 Development configs can supply the pair through the operator's Rigging secret
-files or environment. The West 04a CI workflows supply the pair through their
-environment.
+files or environment.
 
 The Iris CLI loads `.marin.yaml` only when run from that checkout. SDK
 submissions and commands from another directory must pass checkout-local values
-explicitly; the SDK forwards exported CoreWeave credentials. The deploy path
+explicitly. The deploy path
 rejects literal secrets before writing
 `iris-cluster-config`: references remain in the ConfigMap, while resolved values
 go through the two Secrets above. See [secret delivery](secrets.md) for consumers,
@@ -615,10 +615,12 @@ For a new CoreWeave cluster, follow the ownership boundary in order:
 2. Add `lib/iris/config/<cluster>.yaml` from live cluster facts and the schema in
    [`config.py`](../src/iris/cluster/config.py). Do not copy fleet sizes from a
    document.
-3. Provision the controller signing key with `iris cluster init-keys` and
-   reference its private half from `auth.signing_key`. Add each parent
-   controller's public key under `auth.federation_peers` so the CoreWeave
-   controller can verify handoffs. Signing keys stay out of Pulumi state. See
+3. Generate the controller signing key with `iris cluster init-keys --out-file`
+   and store its private half, the principal directory, and the cluster's S3 key
+   pair in OpenBao. Sync them into the namespace with VSO and name the Secrets
+   under `controller.coreweave.synced_secrets`. Add each parent controller's
+   public key under `auth.federation_peers` so the CoreWeave controller can
+   verify handoffs. Signing keys stay out of Pulumi state. See
    [federation credentials](federation.md#credentials-do-not-travel).
 4. Follow the [Pulumi guide](../../../infra/pulumi/README.md) to create or adopt
    RBAC, NodePools, Kueue, Traefik, TLS, and DNS. Stop on any NodePool replacement
@@ -954,6 +956,24 @@ the node lifecycle state to `production`, and both the cordon and any
 `node.coreweave.cloud/reserved` taint are gone. Restore singleton controllers
 and original replica counts first, wait for them to become Ready, then remove
 temporary capacity or placement changes.
+
+### Default task egress
+
+On the CoreWeave spokes, eligible new root jobs default to
+`EGRESS_POLICY_ALLOWLIST`. Each spoke adds its CoreWeave Object Storage
+endpoints, including the node-local LOTA cache. See
+[container profiles](container-profiles.md#egress-policy) for the base
+allowlist, job overrides, and exceptions.
+
+The CoreWeave `infra/pulumi` stacks manage the controller's permission to
+create and patch Cilium policies. Iris installs the namespace policy at
+controller deploy and creates job-specific policies as needed. Before
+deploying, verify that Cilium enforces policy on task nodes and that the LOTA
+selector matches the running cache pods. For an in-place ConfigMap update,
+preserve the other live settings and install the namespace policy before
+rolling the controller. Verify package installs, LOTA reads and writes, and
+Finelog delivery from a new job. Use a controlled external endpoint to verify
+that unlisted DNS names and destination IPs are blocked.
 
 ### Rolling back the egress allowlist
 
