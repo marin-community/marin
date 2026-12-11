@@ -30,7 +30,12 @@ from experiments.post_training.loop_rubric_judge.judge import (
     behavior_reward,
     run_split,
 )
-from experiments.post_training.loop_rubric_judge.score import TraceIdentity, native_inputs, retained_inputs
+from experiments.post_training.loop_rubric_judge.score import (
+    SHARED_SERIES_RUN_PREFIXES,
+    TraceIdentity,
+    native_inputs,
+    retained_inputs,
+)
 from experiments.post_training.loop_rubric_judge.sources import NativeCoverage, NativeRun
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
 
@@ -258,6 +263,62 @@ def prepare_partition(manifest_uri: str, output: str, series: str, partition: in
         print(json.dumps({"prepared": frozen["name"], **counts}), flush=True)
 
 
+def training_catalog(manifest_uri: str, tokenized: str, output: str, selection: str) -> None:
+    """Freeze prepared whole runs for an initial fit or a complete-data refresh."""
+    fs, key = filesystem_for(manifest_uri)
+    raw = fs.cat(key)
+    manifest = json.loads(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    selected = []
+    pending = []
+    counts = Counter()
+    validation_series = Counter()
+    split_counts = Counter()
+    for run in manifest["runs"]:
+        rf, rk = filesystem_for(tokenized.rstrip("/") + "/" + run["series"] + "/" + run["name"] + "/PREPARED.json")
+        if not rf.exists(rk):
+            pending.append(run["name"])
+            continue
+        prepared = json.loads(rf.cat(rk))
+        assert prepared["manifest_sha256"] == digest and prepared["run"] == run["name"]
+        assert prepared["split"] == run_split(run["name"])
+        reconstructed = prepared["counts"].get("scored_inputs_reconstructed", 0)
+        eligible = prepared["counts"].get("eligible", 0)
+        assert reconstructed == run["coverage"]["results"].get("scored", 0)
+        assert eligible + prepared["counts"].get("excluded_long", 0) == reconstructed
+        assert sum(file["rows"] for file in prepared["files"]) == eligible
+        memberships = ("105", "115") if run["name"].startswith(SHARED_SERIES_RUN_PREFIXES) else (run["series"],)
+        if prepared["split"] == "validation":
+            validation_series.update({name: eligible for name in memberships})
+        split_counts[prepared["split"]] += eligible
+        counts.update(prepared["counts"])
+        selected.append({**run, "preparation": prepared})
+    if selection == "complete" and pending:
+        raise ValueError(f"{len(pending)} runs are still being prepared")
+    assert all(validation_series[name] > 0 for name in ("105", "115", "91"))
+    assert split_counts["train"] > 0 and split_counts["validation"] > 0
+    catalog = {
+        "preparation_manifest": manifest_uri,
+        "preparation_manifest_sha256": digest,
+        "model": manifest["model"],
+        "max_tokens": manifest["max_tokens"],
+        "selection": selection,
+        "runs": selected,
+        "unprepared_runs": pending,
+        "counts": dict(counts),
+        "split_counts": dict(split_counts),
+        "validation_series": dict(validation_series),
+    }
+    target, path = filesystem_for(output)
+    target.pipe_file(path, json.dumps(catalog, allow_nan=False).encode(), mode="create")
+    print(
+        json.dumps(
+            {"catalog": output, "runs": len(selected), "pending": len(pending), "split_counts": dict(split_counts)}
+        ),
+        flush=True,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
@@ -272,9 +333,17 @@ def main() -> None:
     prepare.add_argument("--series", choices=("105", "115", "91"), required=True)
     prepare.add_argument("--partition", type=int, required=True)
     prepare.add_argument("--partitions", type=int, required=True)
+    catalog = subcommands.add_parser("catalog")
+    catalog.add_argument("--manifest", required=True)
+    catalog.add_argument("--tokenized", required=True)
+    catalog.add_argument("--output", required=True)
+    catalog.add_argument("--selection", choices=("ready", "complete"), required=True)
     args = parser.parse_args()
     if args.command == "freeze":
         freeze_completed(args.source, args.output, args.model_manifest, args.max_tokens)
+        return
+    if args.command == "catalog":
+        training_catalog(args.manifest, args.tokenized, args.output, args.selection)
         return
     prepare_partition(args.manifest, args.output, args.series, args.partition, args.partitions)
 

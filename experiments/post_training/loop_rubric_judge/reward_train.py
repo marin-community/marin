@@ -62,9 +62,9 @@ class RegionalCheckpoints(TrainerCallback):
             publish_checkpoint(Path(args.output_dir) / name, self.destination + "/" + name)
 
 
-def stage_training_data(manifest_uri: str, tokenized: str, work: Path) -> dict:
+def stage_training_data(catalog_uri: str, work: Path) -> dict:
     """Verify completed preparation receipts and stage their regional Parquet files for Arrow."""
-    fs, key = filesystem_for(manifest_uri)
+    fs, key = filesystem_for(catalog_uri)
     raw = fs.cat(key)
     manifest = json.loads(raw)
     digest = hashlib.sha256(raw).hexdigest()
@@ -74,9 +74,8 @@ def stage_training_data(manifest_uri: str, tokenized: str, work: Path) -> dict:
     prepared_runs = []
     runs: dict[str, list[str]] = {"train": [], "validation": []}
     for run in manifest["runs"]:
-        rf, rk = filesystem_for(tokenized.rstrip("/") + "/" + run["series"] + "/" + run["name"] + "/PREPARED.json")
-        receipt = json.loads(rf.cat(rk))
-        assert receipt["manifest_sha256"] == digest and receipt["run"] == run["name"]
+        receipt = run["preparation"]
+        assert receipt["manifest_sha256"] == manifest["preparation_manifest_sha256"] and receipt["run"] == run["name"]
         split = receipt["split"]
         assert split in local_files
         runs[split].append(run["name"])
@@ -101,7 +100,11 @@ def stage_training_data(manifest_uri: str, tokenized: str, work: Path) -> dict:
     assert not set(runs["train"]) & set(runs["validation"])
     assert all(local_files.values())
     return {
-        "manifest_sha256": digest,
+        "catalog_sha256": digest,
+        "preparation_manifest": manifest["preparation_manifest"],
+        "preparation_manifest_sha256": manifest["preparation_manifest_sha256"],
+        "selection": manifest["selection"],
+        "unprepared_runs": manifest["unprepared_runs"],
         "local_files": local_files,
         "counts": dict(counts),
         "per_series_counts": {name: dict(value) for name, value in series_counts.items()},
@@ -149,8 +152,7 @@ def main() -> None:
         operation.add_argument("--output", required=True)
         operation.add_argument("--seed", type=int, required=True)
     probe.add_argument("--probe-tokens", type=int, required=True)
-    fit.add_argument("--manifest", required=True)
-    fit.add_argument("--tokenized", required=True)
+    fit.add_argument("--catalog", required=True)
     fit.add_argument("--epochs", type=float, required=True)
     fit.add_argument("--learning-rate", type=float, required=True)
     fit.add_argument("--accumulation", type=int, required=True)
@@ -205,10 +207,9 @@ def main() -> None:
             print(json.dumps(result), flush=True)
         dist.destroy_process_group()
         return
-    assert args.manifest and args.tokenized
     catalog_path = work / "catalog.json"
     if rank == 0:
-        catalog_path.write_text(json.dumps(stage_training_data(args.manifest, args.tokenized, work)))
+        catalog_path.write_text(json.dumps(stage_training_data(args.catalog, work)))
     dist.barrier()
     catalog = json.loads(catalog_path.read_text())
     data = load_dataset("parquet", data_files=catalog["local_files"], cache_dir=str(work / "arrow"))
