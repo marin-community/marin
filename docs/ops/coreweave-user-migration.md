@@ -96,7 +96,7 @@ This `403` is intentional. `finelog.oa.dev` accepts authenticated cluster forwar
 | `Unable to find token for provided application` or `cached Cloudflare Access token has expired` | Missing or expired `cloudflared` session | Run `uv run iris --cluster=marin login` (or `cloudflared access login https://iris.oa.dev`) |
 | `cloudflared CLI not found on PATH` | `cloudflared` binary is missing | Install `cloudflared` (`brew install cloudflared`) and re-run `iris --cluster=marin login` |
 | `IapCredentialsUnavailable` or Google OAuth prompt | Stale checkout or cached IAP credentials from before the cutover | Pull latest `main` (so `lib/iris/config/marin.yaml` uses Cloudflare Access) and remove stale `marin` entries from `~/.config/marin/credentials.json` |
-| Authenticated as a service token (`iris-ci`, `iris-loom`, or `iris-grafana`) instead of your email | `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are set in the shell and take precedence over `cloudflared` | `unset CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET` |
+| Authenticated as a service token (`iris-loom` or `iris-grafana`) instead of your email | `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are set in the shell and take precedence over `cloudflared` | `unset CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET` |
 | Local `fsutil` or boto3 fails to resolve `cwlota.com` | `AWS_ENDPOINT_URL=http://cwlota.com` carried over into a laptop shell | `unset AWS_ENDPOINT_URL FSSPEC_S3` (or set `AWS_ENDPOINT_URL=https://cwobject.com`) |
 
 For operator cutover procedures, see [CoreWeave Control-Plane Cutover & Containment Runbook](coreweave-cutover.md).

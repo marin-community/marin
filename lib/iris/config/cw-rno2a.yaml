@@ -102,7 +102,6 @@ auth:
     - percyliang@gmail.com
     - michaeljryan@stanford.edu
     # Cloudflare Access Service Tokens
-    - iris-ci
     - iris-loom
 
 kubernetes_provider:
