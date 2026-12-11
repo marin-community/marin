@@ -1,13 +1,50 @@
 name: "Ops - Docker Images"
 
 on:
-  # enable manual trigger 
+  # enable manual trigger
   workflow_dispatch:
+  # Build and push Marina on main pushes that touch its Docker image inputs.
+  # Application packages under infra/marina/apps/ are released separately via
+  # Postgres and are excluded here to match infra/marina/Dockerfile.dockerignore.
+  push:
+    branches:
+      - main
+    paths:
+      - 'infra/marina/Dockerfile'
+      - 'infra/marina/Dockerfile.dockerignore'
+      - 'infra/marina/pyproject.toml'
+      - 'infra/marina/runtime.toml'
+      - 'infra/marina/src/**'
+      - 'config/**'
+      - 'lib/iris/pyproject.toml'
+      - 'lib/iris/hatch_build.py'
+      - 'lib/iris/src/**'
+      - 'lib/iris/config/**'
+      - 'lib/rigging/pyproject.toml'
+      - 'lib/rigging/src/**'
+      - 'lib/finestore/pyproject.toml'
+      - 'lib/finestore/src/**'
+      - 'lib/finelog/pyproject.toml'
+      - 'lib/finelog/src/**'
+      - 'lib/finelog/config/**'
+      - 'lib/shellbox/pyproject.toml'
+      - 'lib/shellbox/README.md'
+      - 'lib/shellbox/src/**'
+      - 'lib/evalrecords/pyproject.toml'
+      - 'lib/evalrecords/src/**'
+      - 'lib/taskcompendium/pyproject.toml'
+      - 'lib/taskcompendium/src/**'
+      - 'lib/verifyit/pyproject.toml'
+      - 'lib/verifyit/README.md'
+      - 'lib/verifyit/src/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/ops-docker-images.yaml'
   # Scheduled builds
   # Do not trigger too often because it can cause images that are still in use
   # to get evicted due to the "last N most recent images" retention policy.
   schedule:
-    - cron: '0 2 * * 0'  # Weekly: Sundays at 2 AM UTC for Iris and finelog images
+    - cron: '0 2 * * 0'  # Weekly: Sundays at 2 AM UTC for Iris, finelog, and Marina images
 
 permissions:
   contents: write
@@ -183,3 +220,84 @@ jobs:
             --image ghcr.io/marin-community/finelog:${{ steps.set-tags.outputs.DATE_TAG }} \
             --image ghcr.io/marin-community/finelog:${{ steps.set-tags.outputs.HASH_TAG }} \
             --cache-image ghcr.io/marin-community/finelog-cache:latest
+
+  # Marina Image - Multi-app web kernel (infra/marina)
+  # Builds from the repository root context for CoreWeave amd64 control-plane nodes.
+  # Application packages under infra/marina/apps/ are released independently through
+  # Postgres and are excluded from both the image and the push path filter above.
+  marina-image:
+    if: |
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && github.event.schedule == '0 2 * * 0')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ops-docker-images-marina-${{ github.ref }}
+      cancel-in-progress: false
+    outputs:
+      digest: ${{ steps.build-push.outputs.digest }}
+      hash_tag: ${{ steps.set-tags.outputs.HASH_TAG }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Set tags
+        id: set-tags
+        run: |
+          echo "DATE_TAG=$(date -u +"%Y%m%d")" >> "$GITHUB_OUTPUT"
+          echo "HASH_TAG=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # GHCR images are public, so the image is built to a local OCI layout and
+      # secret-scanned first. The push rebuild reuses the builder's cached layers.
+      - name: Build, scan, and push marina (amd64)
+        id: build-push
+        env:
+          IMAGE: ghcr.io/marin-community/marina
+          CACHE_REF: ghcr.io/marin-community/marina-cache:amd64
+          DATE_TAG: ${{ steps.set-tags.outputs.DATE_TAG }}
+          HASH_TAG: ${{ steps.set-tags.outputs.HASH_TAG }}
+        run: |
+          build_args=(
+            --file infra/marina/Dockerfile
+            --platform linux/amd64
+            --cache-from "type=registry,ref=$CACHE_REF"
+            --provenance=false
+          )
+          docker buildx build "${build_args[@]}" \
+            --output "type=oci,tar=false,dest=$RUNNER_TEMP/image,compression=zstd,compression-level=3" \
+            .
+          uv run --frozen --package marin-rigging python -m rigging.image_scan "$RUNNER_TEMP/image"
+          rm -rf "$RUNNER_TEMP/image"
+          docker buildx build "${build_args[@]}" \
+            --cache-to "type=registry,ref=$CACHE_REF,mode=max,compression=zstd,compression-level=3,oci-mediatypes=true,image-manifest=true" \
+            --output type=image,compression=zstd,compression-level=3,push=true \
+            --metadata-file "$RUNNER_TEMP/marina-metadata.json" \
+            --tag "$IMAGE:latest" \
+            --tag "$IMAGE:$DATE_TAG" \
+            --tag "$IMAGE:$HASH_TAG" \
+            .
+          digest="$(jq -r '.["containerimage.digest"] // empty' "$RUNNER_TEMP/marina-metadata.json")"
+          if [[ -z "$digest" ]]; then
+            echo "::error::docker buildx did not write containerimage.digest" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Marina image pushed"
+            echo ""
+            echo "- Tags: \`$IMAGE:$HASH_TAG\`, \`$IMAGE:$DATE_TAG\`, \`$IMAGE:latest\`"
+            echo "- Pinned ref: \`$IMAGE:$HASH_TAG@$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
