@@ -99,6 +99,9 @@ attempts without generated content are not existing generated traces. Retained
 coverage uses the deduplicated canonical record inventory, including surviving
 ZIP members and standalone records. Empty runs have a null coverage fraction.
 Coverage is complete only after the entire frozen run has been scanned.
+The summary also reports score fractions against all conversation-bearing native
+rollouts and raw attempts. Original raw-attempt counts are unknown for the legacy
+retention population and remain null; its denominator is retained canonical records.
 
 `split` is assigned by run: first 16 hex digits of SHA256(run) modulo 5 equals
 zero for validation, otherwise train. All traces of a run share the split,

@@ -21,7 +21,8 @@ LENGTH_BINS = (512, 2048, 8192, 32768)
 @dataclass
 class SeriesCoverage:
     generated_traces: int = 0
-    raw_attempts: int = 0
+    rollouts_with_conversations: int = 0
+    raw_attempts: int | None = 0
     scored: int = 0
 
 
@@ -112,12 +113,22 @@ def main() -> None:
         for membership in memberships:
             aggregate = coverage_series[membership]
             aggregate.generated_traces += denominator
-            aggregate.raw_attempts += counts.get("raw_attempts", denominator)
+            aggregate.rollouts_with_conversations += counts.get("rollouts_with_conversations", denominator)
+            if "raw_attempts" in counts and aggregate.raw_attempts is not None:
+                aggregate.raw_attempts += counts["raw_attempts"]
+            else:
+                aggregate.raw_attempts = None
             aggregate.scored += scored
     coverage_summary = {
         name: (
             asdict(counts)
-            | {"scored_fraction": counts.scored / counts.generated_traces if counts.generated_traces else None}
+            | {
+                "scored_fraction": counts.scored / counts.generated_traces if counts.generated_traces else None,
+                "scored_fraction_of_conversations": (
+                    counts.scored / counts.rollouts_with_conversations if counts.rollouts_with_conversations else None
+                ),
+                "scored_fraction_of_attempts": counts.scored / counts.raw_attempts if counts.raw_attempts else None,
+            }
         )
         for name, counts in coverage_series.items()
     }
