@@ -181,9 +181,9 @@ def final_checkpoint_path(run_root: str, step: int) -> str:
 
 def adopted_run(run_id: str, run_root: str) -> ArtifactStep[HeroThroughputResult]:
     """A finished run at ``run_root`` (``.../<name>/<version>``) that ``run_id`` starts from."""
-    return ArtifactStep.adopt(
-        f"grug/{run_id}-init", "adopted", run_root.rstrip("/"), kind=HeroThroughputResult, read_only=True
-    )
+    run_root = run_root.rstrip("/")
+    version = run_root.rsplit("/", 1)[-1]
+    return ArtifactStep.adopt(f"grug/{run_id}-init", version, run_root, kind=HeroThroughputResult, read_only=True)
 
 
 def lce_continuation(schedule_steps: int, phase_number: int) -> LceContinuation:
