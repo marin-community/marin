@@ -54,7 +54,6 @@ auth:
   allowed_submitters:
     - "*@openathena.ai"
     # Cloudflare Access Service Tokens
-    - iris-ci
     - iris-loom
 
 platform:
