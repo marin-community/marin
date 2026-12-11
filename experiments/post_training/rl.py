@@ -316,8 +316,8 @@ def build_experiment(
         changes["resume"] = resume.model_dump(mode="json", exclude_none=True)
     if sft_preset is not None:
         changes["sft_preset"] = sft_preset
-    if draft not in (None, getattr(preset.default_draft, "name", presets.NO_DRAFT)):
-        changes["draft"] = draft
+    if (recorded := recipe.recorded_draft(preset, spec.model, draft)) is not None:
+        changes["draft"] = recorded
     options = RunOptions.from_preset(preset)
     if options != RunOptions.from_preset(table.by_name[preset.name]):
         changes["run_options"] = options.model_dump(mode="json")

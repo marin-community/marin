@@ -479,6 +479,7 @@ def test_snowball_omits_default_draft_for_an_alternate_initializer(selection, tm
     config = yaml.safe_load(materialized_config(alternate, str(tmp_path)).launch_config_yaml)
 
     assert config["skyrl"]["generator"].get("speculative_decoding") is None
+    assert snowball.build_experiment(preset, table=table, init=initializer, draft="none").runs[0].name == alternate.name
     with pytest.raises(click.BadParameter, match="trained for"):
         snowball.build_experiment(preset, table=table, init=initializer, draft="dspark-dr-doom")
 
@@ -850,6 +851,13 @@ def test_control_refuses_actual_untracked_source_before_execution(selection, tmp
         )
 
 
+_CUSTOM_DRAFT_BLOCK = {
+    "method": "dspark",
+    "model": snowball_model.SNOWBALL.by_name["speed-medium"].default_draft.model.model_dump(mode="json"),
+    "num_speculative_tokens": 4,
+}
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
@@ -863,6 +871,7 @@ def test_control_refuses_actual_untracked_source_before_execution(selection, tmp
         ("--require", "typo>=0"),
         ("--set", "generator.speculative_decoding=null"),
         ("--draft", "typo"),
+        ("--draft", "none", "--set", f"generator.speculative_decoding={json.dumps(_CUSTOM_DRAFT_BLOCK)}"),
     ],
 )
 def test_refusals_use_exit_four(selection, arguments, capsys, tmp_path, request):
