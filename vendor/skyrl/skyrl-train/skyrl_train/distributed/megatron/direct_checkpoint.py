@@ -1,7 +1,10 @@
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import replace
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlparse
 
+from loguru import logger
 from megatron.core.dist_checkpointing.dict_utils import nested_values
 from megatron.core.dist_checkpointing.mapping import ShardedStateDict, ShardedTensor
 from megatron.core.dist_checkpointing.strategies.torch import (
@@ -48,8 +51,36 @@ def _wait_for_staging(staging: Future[None], write: Future[Metadata]) -> None:
         finish_checkpoint_write(write)
 
 
-# MCore 0.18 does not expose a storage-writer hook. Keep the adapter narrow: it
-# preserves MCore's state translation and planner and replaces only the writer.
+def _normalize_prepended_axes(grouped: ShardedStateDict) -> int:
+    """Add regular prepended axes to local chunks and return the number of chunks changed."""
+    count = 0
+    for key, values in grouped.items():
+        if not all(
+            isinstance(value, ShardedTensor)
+            and value.prepend_axis_num > 0
+            and value.flattened_range is None
+            and value.has_regular_grid
+            for value in values
+        ):
+            continue
+        chunks = []
+        for value in cast(list[ShardedTensor], values):
+            # Keep global offsets and sizes. MCore can then emit DCP records directly from local chunks.
+            shape = (1,) * value.prepend_axis_num + value.local_shape
+            chunks.append(
+                replace(
+                    value,
+                    data=value.data.detach().contiguous().view(shape),
+                    local_shape=shape,
+                    prepend_axis_num=0,
+                )
+            )
+        grouped[key] = chunks
+        count += len(chunks)
+    return count
+
+
+# MCore 0.18 does not expose a storage-writer hook. This adapter uses its planner with the regional writer.
 class DirectS3TorchDistSaveShardedStrategy(TorchDistSaveShardedStrategy):
     """Save MCore torch-dist shards directly to S3 through PyTorch DCP."""
 
@@ -66,6 +97,9 @@ class DirectS3TorchDistSaveShardedStrategy(TorchDistSaveShardedStrategy):
         sharded_state_dict, _, _ = _replace_state_dict_keys_with_sharded_keys(
             sharded_state_dict, self.keep_only_main_replica
         )
+        local_chunks = _normalize_prepended_axes(sharded_state_dict)
+        if local_chunks:
+            logger.info("Checkpoint normalized {} prepended shards into local chunks", local_chunks)
         pytorch_state_dict = mcore_to_pyt_state_dict(sharded_state_dict, False)
         filesystem = create_s3_filesystem()
         planner = MCoreSavePlanner(
