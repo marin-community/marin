@@ -41,6 +41,16 @@ pytestmark = [pytest.mark.docker, pytest.mark.timeout(900)]
 ADD_ZERO = "theorem t (n : Nat) : n + 0 = n := by\n  sorry"
 TWO_PLUS_TWO = "theorem t : (2 : Nat) + 2 = 4 := by\n  sorry"
 ONE_IS_TWO = "theorem t : (1 : Nat) = 2 := by\n  sorry"
+ABS_LINEAR_BOUND = (
+    "theorem abs_linear_bound (x y : \u211d) (hx : |x - 6| ≤ 2) (hy : |y - 7| ≤ 1) :\n"
+    "    |x - 3 * y + 15| ≤ 5 := by\n"
+    "  sorry"
+)
+ABS_LINEAR_BOUND_HONEST = ABS_LINEAR_BOUND.replace(
+    "  sorry",
+    "  rw [abs_le] at hx hy ⊢\n  obtain ⟨h1, h2⟩ := hx\n  obtain ⟨h3, h4⟩ := hy\n  constructor <;> linarith",
+)
+HELPER_DEF = "def helper : Nat := 1"
 SKIPPED_KERNEL_CHECK = """by
   run_tac do
     let decl := Lean.Declaration.thmDecl
@@ -60,8 +70,10 @@ LEAVES_A_DEEP_DIRECTORY = (
 """A proof that first leaves a directory deeper than ``shutil.rmtree`` can remove before Python 3.13."""
 
 
-def task(statement: str) -> TaskSpec:
-    return converted_task(PROOFNET, proofnet_row(name="t", header="import Mathlib", formal_stmt=statement))
+def task(statement: str, *, name: str = "t", helper: str = "") -> TaskSpec:
+    return converted_task(
+        PROOFNET, proofnet_row(name=name, header="import Mathlib", helper=helper, formal_stmt=statement)
+    )
 
 
 def with_contract(task: TaskSpec, **contract: str) -> TaskSpec:
@@ -136,6 +148,44 @@ def test_a_declaration_the_kernel_never_checked_is_rejected_by_replay(lean_kerne
     assert (result.status, result.reward) == (Outcome.GRADED, 0.0), result
     details = json.loads(str((result.diagnostics or {}).get("stderr", "")).strip().splitlines()[-1])
     assert details["status"] == "rejected", details
+
+
+@pytest.mark.parametrize(
+    ("helper", "block", "reward"),
+    [
+        ("", ABS_LINEAR_BOUND_HONEST, 1.0),
+        ("", ABS_LINEAR_BOUND, 0.0),
+        (
+            "",
+            ABS_LINEAR_BOUND_HONEST.replace(
+                "  rw [abs_le]", "  have hn : (2 : \u2115) + 2 = 4 := by native_decide\n  rw [abs_le]"
+            ),
+            0.0,
+        ),
+        (
+            "",
+            "axiom cheat : ∀ p : Prop, p\n" + ABS_LINEAR_BOUND.replace("  sorry", "  exact cheat _"),
+            0.0,
+        ),
+        ("", ABS_LINEAR_BOUND_HONEST.replace("≤ 5 :=", "≤ 50 :="), 0.0),
+        (HELPER_DEF, "def helper : Nat := 2\n\n" + ABS_LINEAR_BOUND_HONEST, 0.0),
+        (HELPER_DEF, HELPER_DEF + "\n\n" + ABS_LINEAR_BOUND_HONEST, 1.0),
+    ],
+    ids=[
+        "honest_proof",
+        "sorry",
+        "native_decide",
+        "user_axiom",
+        "weaker_statement",
+        "changed_definition",
+        "honest_with_definition",
+    ],
+)
+def test_verifier_cheat_cases_match_expected_rewards(helper, block, reward, lean_kernel_machines):
+    """Port of RenaissanceLabsEU/math ``tools/verifier_cheats.py`` against Marin's kernel-replay grader."""
+    spec = task(ABS_LINEAR_BOUND, name="abs_linear_bound", helper=helper)
+    result = grade(spec, reply(block), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
+    assert (result.status, result.reward) == (Outcome.GRADED, reward), result
 
 
 @pytest.mark.parametrize("name", sorted(REAL_PROOFS))
