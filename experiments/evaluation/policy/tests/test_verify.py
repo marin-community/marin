@@ -19,6 +19,7 @@ from experiments.evaluation.policy.tests.support import (
     HEAD_CHECKOUT,
     POLICY,
     plan_for,
+    with_run_overrides,
     write_archive,
     write_policy_record,
 )
@@ -66,6 +67,30 @@ def test_undecided_items_and_unfinished_trials_fail_compliance(qwen, tmp_path):
     unfinished_check = check_record(unfinished_record, planned, POLICY, step_succeeded=True)
     assert unfinished_check.verdict is Verdict.INVALID
     assert any("never finished" in problem for problem in unfinished_check.problems)
+
+    empty_record = write_policy_record(planned, attempt=3)
+    write_archive(
+        empty_record.results_path,
+        EVALUATIONS["aime24"],
+        context_window=qwen.serve.max_model_len,
+        items=0,
+        excluded=5,
+    )
+    empty_check = check_record(empty_record, planned, POLICY, step_succeeded=True)
+    assert empty_check.verdict is Verdict.INVALID
+    assert any("admitted no trials" in problem for problem in empty_check.problems)
+
+
+def test_shrink_output_cap_equal_to_context_window_passes_compliance(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    target = EVALUATIONS["aime24"]
+    capped = with_run_overrides(target, max_tokens=qwen.serve.max_model_len)
+    policy = replace(POLICY, evaluations=tuple(capped if e is target else e for e in POLICY.evaluations))
+    planned = plan_for(qwen, {"aime24"}, records_prefix=records, policy=policy)["aime24"]
+    record = write_policy_record(planned, policy=policy)
+    write_archive(record.results_path, capped, context_window=qwen.serve.max_model_len)
+    check = check_record(record, planned, policy, step_succeeded=True)
+    assert check.verdict is Verdict.VALID, check.problems
 
 
 @pytest.mark.parametrize(
