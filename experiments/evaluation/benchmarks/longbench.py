@@ -19,6 +19,7 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.importers.evalchemy.grader import scorer_revision
+from taskcompendium.importers.evalchemy.long_context import OFFICIAL_TOKENIZER_HOST
 from taskcompendium.importers.longbench_v2 import (
     LONGBENCH_V2_LENGTH_LABEL,
     LONGBENCH_V2_LENGTHS,
@@ -93,6 +94,7 @@ def longbench_source(protocol_name: str, sampling: Sampling, seed: int | None) -
                 intended_use=IntendedUse.EVAL,
                 resource_budget_bytes=LONGBENCH_V2_RESOURCE_BYTES,
                 grader=BASIC_GRADER,
+                web_hosts=(OFFICIAL_TOKENIZER_HOST,),
             ),
             EvaluationProtocol(
                 benchmark="LongBenchV2",

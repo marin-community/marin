@@ -97,7 +97,36 @@ campaign publishes. Registry removal does not implicitly retire a production sou
 After publication, run the [Atlas loader](rl-data-atlas.md#updating-atlas) explicitly;
 Postgres refresh is independent of model execution and Marina rollout.
 
-## Final task selection
+## Define and lock a task set
+
+Save definitions in `experiments/post_training/task_sets/NAME.json`. The filename and lock supply the name and version.
+For `kind: "selection"`, declare `sources`, `family_limits`, `heldout`, `validation_per_family`, and `seed`.
+Use `held_out_sets` for named evaluation locks and `skip` for up to 50 failing task IDs with reasons.
+A task's `topic` and `difficulty` labels are copied into the set's columns.
+
+See the checked-in [Snowball 2K definition](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-2k.json).
+The Snowball development panel uses grader environments from all five `nemotron_ultra_rlvr1` sources.
+Use the schema 0.30 admitted corpus that supplies Snowball 100K,
+`s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/corpus.json`.
+Pass `--corpus` for each FULL campaign's `corpus.json` beside its `campaign.json`.
+
+```bash
+uv run python -m experiments.post_training.task_sets.lock NAME --corpus URI
+```
+
+Commit both files together. The flat lock records kind, version, definition hash,
+and any source pins, evaluation pins, skip lists, and row counts. Existing pins cover absent sources.
+Matching inputs keep the version. Skip lists apply after sampling. Launch with `--tasks NAME`.
+
+### Checkpoint evaluation cohorts
+
+A definition with `kind: "harbor_cohort"` pins 30 distinct Harbor package names.
+Run the lock command after editing the packages. The launcher builds the
+checkpoint evaluation artifact at the version in the lock. The lists are
+stratified by BFCL tag, SWE repository, and TBLite category. The selection salt
+is `rl-harbor-subcategories-20261117-v1`.
+
+### Final task selection
 
 `--selection RECIPE.json` appends a terminal `ArtifactStep` to a FULL campaign.
 The implementation is
@@ -138,7 +167,8 @@ must cover every source and sum to each family quota. Changing quotas, the seed,
 source artifacts, the source allowlist or the heldout input requires a new recipe version.
 Set a family's `family_limits` value to `null` to retain every eligible task after
 exclusions and deduplication. This mode does not combine with `source_limits`.
-The summary's `training_family_counts` records the actual written pool sizes.
+The summary's `training_family_counts` records every family in `family_limits` with the rows
+actually written for it; a family emptied by exclusions and skip lists appears with `0`.
 The output lives under the active artifact root at
 `rl-data/task-selection/<name>/<version>`; `--cache-dir` selects a local root.
 

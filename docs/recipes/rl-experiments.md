@@ -156,13 +156,18 @@ The agentic preset's graph writes an `attempts.json` receipt with the snapshot's
 The extractor snapshots the run's full attempt store, including trial records from earlier retries
 at that location. The key identifies the run location and the stopped native attempt.
 
-From a clean commit, run `skip --selection NAME@VERSION --attempts ADDRESS... --version YYYY.MM.DD.N`
-to publish a skip list. A task qualifies after two attempts with a failed setup command or verifier
-reward or result error with test output, provided the task has no graded attempt. When two distinct
-qualifying tasks share an image and setup, the list includes the other tasks in that environment.
-`--release FILE` clears entries for tasks whose content has changed.
-Pin the resulting `skip.parquet` under the selection recipe's `exclusions` with format `task_digest`.
-Selection matches the exact task revision and counts these exclusions separately from held-out overlap.
+Run `skip --selection NAME --attempts ADDRESS...` from a clean commit. Two attempts
+with a task-attributed setup failure or a recognized verifier error with test output
+qualify a task with no graded attempt. Two qualifying
+tasks with the same image and setup include the other tasks in that environment.
+Identical inputs reuse the published version.
+
+A bare name uses the version in base or native attempts. Curriculum holdouts use the
+checkout lock. Pass `NAME@VERSION` for an older holdout's parent. Lists store the
+matching base rows. `--release FILE` compares repaired content for the current list.
+Earlier lists still apply to their stored digests. Refresh the repaired source pin and
+[lock the task set](../references/task-curation.md#define-and-lock-a-task-set)
+to apply the lists after sampling and record the skipped IDs in the summary.
 Released inputs may optionally include an Atlas `source_id`; selection logs a non-blocking warning if that source is not `Available` in Atlas.
 
 ## The loop
