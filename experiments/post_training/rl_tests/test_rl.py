@@ -137,8 +137,10 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
         sources = configs[name]["inputs"][key]
         (source,) = sources["eval_lite"] if key == "evaluation_data" else sources
         assert (source["uri"], source["relative_path"]) == (held_out.path(), FULL_VALIDATION_FILENAME)
-    callbacks = [row["type"] for row in configs["learning-medium"]["skyrl"]["trainer"]["callbacks"]]
-    assert callbacks.index("evaluation") < callbacks.index("best_checkpoint") < callbacks.index("hf_model_save")
+    learning = configs["learning-medium"]
+    callbacks = {row["type"] for row in learning["skyrl"]["trainer"]["callbacks"]}
+    assert "evaluation" in callbacks and callbacks.isdisjoint({"checkpoint", "best_checkpoint", "hf_model_save"})
+    assert not learning["run"]["export_hf"]
 
     # Archived train-long controls retain legacy task data keys.
     planned = configs["train-long"]

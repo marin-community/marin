@@ -442,6 +442,8 @@ class Preset:
     def __post_init__(self) -> None:
         if not set(self.measured).issubset(self.recipe.layout.workload.planned_steps(self.updates)):
             raise ValueError("measured window must lie within the planned steps")
+        if self.gated and (self.checkpoints != "none" or self.export != "none"):
+            raise ValueError("gated presets cannot save checkpoints or export models")
         if self.held_out is not None and not self.held_out_tasks:
             raise ValueError("held-out evaluations require a held-out task selection")
         cadence = self.checkpoint_every

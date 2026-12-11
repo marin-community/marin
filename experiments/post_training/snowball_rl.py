@@ -290,8 +290,7 @@ _snowball = partial(
 
 _LEARNING_MEDIUM = _snowball(
     held_out_tasks=_DEFAULT_EVAL_LITE,
-    checkpoints="best",
-    export="best",
+    checkpoints="none",
     name="learning-medium",
     recipe=replace(
         _REPORTING_P40,
@@ -309,7 +308,6 @@ _LEARNING_MEDIUM = _snowball(
     owned_keys=_OWNED_KEYS,
     updates=25,
     measured=range(21, 26),
-    checkpoint_every=26,
     accepts_init=True,
     data_settings=frozenset({"shuffle", "sampling"}),
     evaluations=(replace(EVALUATIONS["eval_lite"], at_start=True),),

@@ -41,6 +41,13 @@ def table(request):
     return {"snowball": SNOWBALL, "mochi": MOCHI}[request.param]
 
 
+def test_gated_presets_refuse_checkpoint_and_export_policies():
+    with pytest.raises(ValueError, match="gated presets cannot save checkpoints or export models"):
+        replace(SNOWBALL.by_name["learning-medium"], checkpoints="latest", export="latest")
+    with pytest.raises(ValueError, match="gated presets cannot save checkpoints or export models"):
+        replace(MOCHI.by_name["learning-medium"], export="latest")
+
+
 def plan(table, name, *options, **kwargs):
     if table.by_name[name].tasks_input == "required":
         options = ("--tasks", SELECTION_IDENTITY, *options)
