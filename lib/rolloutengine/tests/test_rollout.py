@@ -64,6 +64,7 @@ from taskcompendium.models import (
     TextMessage,
     VerifierArtifact,
 )
+from taskcompendium.runtime.environment import TASK_SHELL_PREFIX, task_shell
 from taskcompendium.runtime.output_capture import MAX_OUTPUT_FILES
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.shell import ShellToolConfig
@@ -2563,7 +2564,7 @@ async def test_environment_setup_runs_as_root_before_agent_commands():
             self.learner_ready = False
 
         async def run(self, command):
-            if command.user == "0" and command.argv == ("sh", "-c", "mkdir -p /logs/agent"):
+            if command.user == "0" and command.argv == task_shell("mkdir -p /logs/agent"):
                 self.learner_ready = True
             if command.user != "0" and not self.learner_ready:
                 return Result(126, b"", b"User is not prepared", False, False, ExitReason.EXITED)
@@ -2715,7 +2716,7 @@ async def test_a_failed_setup_command_names_itself_and_keeps_its_output_tail():
 
     class ReadOnlyMachine:
         async def run(self, command):
-            if command.argv[:2] == ("sh", "-c"):
+            if command.argv[:-1] == TASK_SHELL_PREFIX:
                 return Result(1, b"made /workspace", stderr, False, False, ExitReason.EXITED)
             return Result(0, b"", b"", False, False, ExitReason.EXITED)
 

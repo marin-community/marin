@@ -32,6 +32,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
+from taskcompendium.runtime.environment import task_shell
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation import prebuilt
@@ -222,7 +223,7 @@ allow_internet = true
 workdir = "/testbed"
 
 [environment.setup]
-command = "bash -c 'set -euo pipefail; [[ -o posix ]] && exit 1; touch setup-ran'"
+command = "set -euo pipefail; [[ -o posix ]] && exit 1; touch setup-ran"
 timeout_sec = 3600.0
 """
     ),
@@ -274,6 +275,5 @@ def test_a_sealed_swe_rebench_package_is_admitted_with_its_own_grader_and_size(t
         assert [resource.path for resource in task.resources.worker] == ["setup_files/input.zlib"]
         assert [resource.path for resource in task.resources.oracle] == ["solution/solve.sh"]
         assert task.tags == ("harbor", "swe-rebench")
-    # Every sealed setup is a `bash -c` command, so the runtime's `sh -c` runs it under Bash.
-    subprocess.run(["sh", "-c", tasks[0].environment_requirements.setup_commands[-1]], cwd=tmp_path, check=True)
+    subprocess.run(task_shell(tasks[0].environment_requirements.setup_commands[-1]), cwd=tmp_path, check=True)
     assert (tmp_path / "setup-ran").exists()

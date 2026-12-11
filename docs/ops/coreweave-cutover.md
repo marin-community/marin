@@ -335,7 +335,7 @@ Iris Hub runs behind Cloudflare Access using native Rust RS256 JWT verification 
    IRIS_CF_AUD="$(pulumi -C infra/control-plane stack output irisAccessAud)"
    echo "Set auth.cf_access.audience in lib/iris/config/marin.yaml to: ${IRIS_CF_AUD}"
    ```
-   Also register the `iris-grafana` and `iris-loom` service-token Client IDs from `pulumi -C infra/control-plane stack output --json serviceTokenClientIds` under `auth.cf_access.service_tokens` in `lib/iris/config/marin.yaml` with least-privilege roles.
+   Also register the `iris-grafana` service-token Client ID from `pulumi -C infra/control-plane stack output --json serviceTokenClientIds` under `auth.cf_access.service_tokens` in `lib/iris/config/marin.yaml` with a least-privilege role.
 2. **Rotate Ed25519 Iris signing keys across hub + all CoreWeave spokes:**
    ```bash
    for target in hub cw-us-east-02a cw-rno2a cw-us-east-08a cw-us-west-04a; do
