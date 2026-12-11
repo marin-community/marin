@@ -30,6 +30,7 @@ from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
     FileReward,
+    FinalMathAnswer,
     GraderMachine,
     MissingArtifactPolicy,
     PlainText,
@@ -38,6 +39,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
     VerifyitGrader,
+    WholeTextAnswer,
     grader_environment,
     verifyit_answer_file,
     verifyit_spec,
@@ -253,7 +255,7 @@ def _validate_harbor_task(task: TaskSpec, environment_mode: VerifierEnvironmentM
         raise UnsupportedHarborTask("Only a single public text instruction is supported")
     if task.answer_type not in (AnswerType.TEXT, AnswerType.FILE, AnswerType.WORKSPACE_STATE):
         raise UnsupportedHarborTask(f"Unsupported answer type: {task.answer_type}")
-    if task.answer_type == AnswerType.TEXT and not isinstance(task.answer_format, PlainText):
+    if task.answer_type == AnswerType.TEXT and not isinstance(task.answer_format, WholeTextAnswer):
         raise UnsupportedHarborTask("Text extraction beyond plain text requires dedicated Harbor lowering")
     if task.final_tools:
         raise UnsupportedHarborTask("Final tool calls require dedicated Harbor lowering")
@@ -425,6 +427,8 @@ def harbor_payload(
             f"\n\nWrite your final answer to `{answer_path}`. "
             "The contents of this file are graded as your final response."
         )
+        if isinstance(task.answer_format, FinalMathAnswer):
+            prompt += f" {submission_instruction(task.answer_format)}"
     if isinstance(task.answer_format, PlainText) and task.answer_format.instruction is not None:
         prompt += f"\n\n{submission_instruction(task.answer_format)}"
     if leak := _reference_leak(prompt, verifier.spec):

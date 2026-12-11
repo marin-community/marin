@@ -739,15 +739,26 @@ class BaseAnswerFormat(BaseModel, ABC):
         """Read the agent's submission for its answer type without access to expected values."""
 
 
-class PlainText(BaseAnswerFormat):
-    """The whole final assistant message."""
+class WholeTextAnswer(BaseAnswerFormat):
+    """An answer format that passes the complete final assistant message to grading."""
 
-    kind: Literal["plain_text"] = "plain_text"
-    instruction: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
         return TextSubmission(_text_answer(attempt.conversation.events[-1]))
+
+
+class PlainText(WholeTextAnswer):
+    """The whole final assistant message."""
+
+    kind: Literal["plain_text"] = "plain_text"
+    instruction: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+
+
+class FinalMathAnswer(WholeTextAnswer):
+    """Keep the complete reply so the grader can detect competing final answers."""
+
+    kind: Literal["final_math_answer"] = "final_math_answer"
 
 
 class Boxed(BaseAnswerFormat):
@@ -834,7 +845,7 @@ class AnswerCall(BaseAnswerFormat):
 
 
 NormalAnswerFormat = Annotated[
-    PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
+    PlainText | FinalMathAnswer | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
 ]
 
 
@@ -883,7 +894,8 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction, Field(discriminator="kind")
+    PlainText | FinalMathAnswer | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction,
+    Field(discriminator="kind"),
 ]
 
 

@@ -34,6 +34,7 @@ from taskcompendium.models import (
     Boxed,
     ConversationEvent,
     FinalAction,
+    FinalMathAnswer,
     FunctionDefinition,
     GradingAttempt,
     JsonAnswer,
@@ -212,6 +213,8 @@ def submission_instruction(answer_format: BaseAnswerFormat) -> str:
     match visible_format(answer_format):
         case PlainText(instruction=instruction):
             return instruction or "Give your answer as plain text."
+        case FinalMathAnswer():
+            return r"Put a single final answer in \boxed{} on the last line. Use LaTeX for fractions and radicals."
         case Boxed():
             return "Put your final answer within \\boxed{}."
         case JsonAnswer():

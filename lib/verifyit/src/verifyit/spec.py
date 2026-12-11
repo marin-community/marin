@@ -64,6 +64,7 @@ class MathType(StrEnum):
 
 class MathProfile(StrEnum):
     ANCHORED = "anchored"
+    SINGLE_ANSWER = "single_answer"
     BOXED = "boxed"
     RAW = "raw"
 

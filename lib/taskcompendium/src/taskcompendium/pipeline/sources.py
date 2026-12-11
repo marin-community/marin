@@ -19,7 +19,14 @@ from zephyr.input_file import InputFileSpec
 from zephyr.readers import compute_parquet_splits, load_jsonl, load_parquet
 
 from taskcompendium.pipeline.fingerprints import callable_identity
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFileOverride, SourceFiles, SourceFormat, StagedInputs
+from taskcompendium.pipeline.inputs import (
+    AnnotatedSourceRow,
+    ConversionContext,
+    SourceFileOverride,
+    SourceFiles,
+    SourceFormat,
+    StagedInputs,
+)
 from taskcompendium.pipeline.models import SourceRecipe
 
 PARQUET_SHARD_BYTES = 128 * 1024 * 1024
@@ -156,17 +163,25 @@ def source_shards(
     )
 
 
+def read_json_rows(path: StoragePath) -> list[dict[str, Any]]:
+    """Read an array of source records in file order."""
+    with path.open("rt") as stream:
+        rows = json.load(stream)
+    if not isinstance(rows, list):
+        raise ValueError(f"Expected a JSON record array in {path}")
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"Expected an object at {path}:{index}")
+    return rows
+
+
 def _decoded_rows(path: StoragePath, source_format: SourceFormat) -> Iterator[dict[str, Any]]:
     if source_format == SourceFormat.PARQUET:
         yield from load_parquet(str(path))
     elif source_format == SourceFormat.JSONL:
         yield from load_jsonl(str(path))
     elif source_format == SourceFormat.JSON:
-        with path.open("rt") as stream:
-            payload = json.load(stream)
-        if not isinstance(payload, list):
-            raise ValueError(f"Expected a JSON record array in {path}")
-        yield from payload
+        yield from read_json_rows(path)
     elif source_format == SourceFormat.CSV:
         with path.open("rt", encoding="utf-8-sig") as stream:
             yield from csv.DictReader(stream)
@@ -176,7 +191,7 @@ def _decoded_rows(path: StoragePath, source_format: SourceFormat) -> Iterator[di
 
 def _indexed_rows(
     file: StoragePath, shard: SourceShard, spec: SourceFiles, context: ConversionContext
-) -> Iterator[tuple[int, dict[str, Any]]]:
+) -> Iterator[tuple[int, dict[str, Any] | AnnotatedSourceRow]]:
     if shard.prepared_path is not None:
         rows = load_parquet(
             InputFileSpec(
@@ -205,23 +220,29 @@ def staged_raw_file_rows(
     relative_file = shard.file
     if relative_file.startswith("/") or ".." in relative_file.split("/"):
         raise ValueError(f"Source file must be relative to its staged root: {relative_file}")
-    for index, row in _indexed_rows(
+    for index, raw in _indexed_rows(
         StoragePath(shard.read_path) if shard.read_path is not None else StoragePath(path) / relative_file,
         shard,
         spec,
         context,
     ):
+        row = raw.data if isinstance(raw, AnnotatedSourceRow) else raw
         if not isinstance(row, dict):
             raise ValueError(f"Expected an object at {relative_file}:{index}")
         if spec.select is not None and not spec.select(row, context):
             continue
-        yield {"index": index, "locator": row_locator(relative_file, index), "data": row}
+        record = {"index": index, "locator": row_locator(relative_file, index), "data": row}
+        if isinstance(raw, AnnotatedSourceRow):
+            record["annotations"] = raw.annotations
+        yield record
 
 
 def decode_staged_row(record: dict[str, Any], spec: SourceFiles, context: ConversionContext) -> dict[str, Any]:
     """Apply a source decoder to an already selected row without changing its locator."""
     original_path = record.get("original_path", record["data"].get("path"))
     data = spec.decode(record["data"], context) if spec.decode is not None else record["data"]
+    if "annotations" in record:
+        data = {**data, **record["annotations"]}
     return {**record, "original_path": original_path, "data": data}
 
 

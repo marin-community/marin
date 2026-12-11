@@ -13,7 +13,7 @@ for ``taskcompendium.pipeline.source_processing.run_source_pipeline``. SAMPLE/FU
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
@@ -42,7 +42,14 @@ from shellbox.machine import CommandSemantics
 from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.pipeline.controls import controls_identity
 from taskcompendium.pipeline.fingerprints import callable_identity, recipe_code_identity
-from taskcompendium.pipeline.inputs import ConversionContext, FileParts, SourceFileOverride, SourceFiles, SourceFormat
+from taskcompendium.pipeline.inputs import (
+    ConversionContext,
+    FileParts,
+    FileReader,
+    SourceFileOverride,
+    SourceFiles,
+    SourceFormat,
+)
 from taskcompendium.pipeline.models import (
     RESOURCE_BUDGET_BYTES,
     Controls,
@@ -101,7 +108,6 @@ INPUT_OVERRIDES_REVISION = "2"
 
 type RowSelector = Callable[[dict[str, Any], ConversionContext], bool]
 type RowDecoder = Callable[[dict[str, Any], ConversionContext], dict[str, Any]]
-type FileReader = Callable[[StoragePath, ConversionContext], Iterator[dict[str, Any]]]
 
 
 @dataclass(frozen=True)

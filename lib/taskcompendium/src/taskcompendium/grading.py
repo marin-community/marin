@@ -20,6 +20,8 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     ExactSpec,
     JudgeSpec,
+    MathProfile,
+    MathSpec,
     NumericSpec,
     PredictedActionSpec,
     ReasoningMarkupSpec,
@@ -37,7 +39,6 @@ from taskcompendium.models import (
     AssistantToolCalls,
     GradingAttempt,
     JsonSubmission,
-    PlainText,
     ScriptGrader,
     StateSubmission,
     Submission,
@@ -46,6 +47,7 @@ from taskcompendium.models import (
     TextMessage,
     TextSubmission,
     VerifyitGrader,
+    WholeTextAnswer,
     verifyit_spec,
 )
 from taskcompendium.runtime.resources import resource_bytes
@@ -76,7 +78,14 @@ def grade_result(verifier: Spec | None, verdict: Reward) -> GradeResult:
             if verdict.reward != 0:
                 raise ValueError("Invalid numeric submissions cannot receive a positive reward")
             return GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, verdict.detail.get("error"), verdict.detail)
-        return GradeResult(Outcome.GRADED, float(verdict.reward), verdict.detail.get("error"), verdict.detail)
+        diagnostics = (
+            verdict.detail.copy()
+            if isinstance(verifier, MathSpec) and verifier.profile is MathProfile.SINGLE_ANSWER
+            else {}
+        )
+        return GradeResult(
+            Outcome.GRADED, float(verdict.reward), verdict.detail.get("error"), verdict.detail, diagnostics=diagnostics
+        )
     status = Outcome.INVALID_TASK if verdict.status == Status.INVALID_TASK else Outcome.INFRA_ERROR
     return GradeResult(status, None, verdict.detail.get("error"), verdict.detail)
 
@@ -159,7 +168,7 @@ def _candidate(verifier: Spec, submission: Submission) -> Candidate:
 
 def gradeable_empty_text(task: TaskSpec, attempt: GradingAttempt, verifier: Spec | None) -> bool:
     """Whether a blank final text is a candidate under the verifier's explicit policy."""
-    if task.answer_type not in CONVERSATION_ANSWERS or not isinstance(task.answer_format, PlainText):
+    if task.answer_type not in CONVERSATION_ANSWERS or not isinstance(task.answer_format, WholeTextAnswer):
         return False
     if any(has_ejection(event) for event in attempt.conversation.events[len(task.context.events) :]):
         return False

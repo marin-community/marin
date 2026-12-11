@@ -80,6 +80,12 @@ An answer label inside the explanation makes the earlier claim ambiguous and yie
 it begins a separate claim at a supported boundary.
 An unparseable unboxed expression scores zero. Each member of a LIST answer parses separately.
 
+The opt-in math profile `single_answer` reads one final expression or a standalone display block.
+It parses boxed answers as whole expressions and rejects competing boxes, explicit claims, and
+adjacent answers. It normalizes Unicode square roots with numeric radicands and common English
+fractions such as “two and two-thirds”. Scored verdicts report `extracted_candidate`, `parsed_gold`,
+and `parse_ok`.
+
 For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
 the correct letter or an equivalent value. A reply that gives both must match both.
 A single uppercase letter from A through E is read as a label.

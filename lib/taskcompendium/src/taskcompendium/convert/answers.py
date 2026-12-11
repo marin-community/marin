@@ -19,9 +19,11 @@ from verifyit.modes.grade_math import grade_math_candidate, math_reference_choic
 from verifyit.numeric import numeric_literal
 from verifyit.spec import (
     Constraint,
+    EmptyOutputPolicy,
     ExactSpec,
     IfevalSpec,
     JsonSchemaSpec,
+    MathProfile,
     MathSpec,
     MathType,
     McqSpec,
@@ -35,6 +37,7 @@ from taskcompendium.models import (
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
+    FinalMathAnswer,
     PlainText,
     ResourceGroups,
     TaskSpec,
@@ -74,6 +77,7 @@ def answer_task(
     prompt: str,
     spec: Spec,
     answer_type: AnswerType = AnswerType.TEXT,
+    answer_format: PlainText | FinalMathAnswer = PlainText(),
     evidence: Mapping[str, Any] | None = None,
     resources: tuple[TaskResource, ...] = (),
 ) -> TaskSpec:
@@ -87,7 +91,7 @@ def answer_task(
         environment_requirements=EnvironmentRequirements(),
         resources=ResourceGroups(verifier=package.resources),
         answer_type=answer_type,
-        answer_format=PlainText(),
+        answer_format=answer_format,
         grader=package.grader,
     )
 
@@ -115,6 +119,7 @@ def math_answer_task(
     answer: Any,
     evidence: Mapping[str, Any] | None = None,
     positive_symbols: tuple[str, ...] = (),
+    profile: MathProfile = MathProfile.ANCHORED,
 ) -> TaskSpec | ImportRejection:
     """Grade a symbolic math answer; a boxed reference is unwrapped.
 
@@ -126,13 +131,20 @@ def math_answer_task(
     if reference is None:
         return source_defect("invalid_reference", "The reference answer must be a nonempty string")
     expected = extract_boxed(reference) or reference
-    spec = MathSpec(expected=expected, math_type=math_type(expected), positive_symbols=positive_symbols)
+    answer_format = FinalMathAnswer() if profile is MathProfile.SINGLE_ANSWER else PlainText()
+    spec = MathSpec(
+        expected=expected,
+        math_type=math_type(expected),
+        positive_symbols=positive_symbols,
+        profile=profile,
+        empty_output=EmptyOutputPolicy.GRADE if profile is MathProfile.SINGLE_ANSWER else EmptyOutputPolicy.ZERO,
+    )
     try:
         # Anchored grading validates the reference value before it inspects the reply.
         grade_math_candidate(spec, "")
     except InvalidTask as error:
         return source_defect("invalid_reference", str(error))
-    return answer_task(row, prompt=problem, spec=spec, evidence=evidence)
+    return answer_task(row, prompt=problem, spec=spec, evidence=evidence, answer_format=answer_format)
 
 
 def numeric_answer_task(
