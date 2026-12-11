@@ -46,7 +46,7 @@ SaaS projects:
 - `infra/pulumi/github` — GitHub repository policy and Actions secret inventory
 
 Grafana (`infra/grafana/k8s/cw-us-east-02a.yaml`) and Iris controllers follow
-[CoreWeave operations](../../docs/ops/coreweave-operations.md). Legacy
-GCP-backed Pulumi projects (`infra/ducky`, `infra/grafana`, `infra/loom`,
-`infra/marina`, `infra/xprof`, `infra/cloudsql`, `infra/shellsim`) have their
-GCS state backend disabled until migrated to CoreWeave S3.
+[CoreWeave operations](../../docs/ops/coreweave-operations.md). The inactive
+GCP Pulumi projects (`infra/ducky`, `infra/grafana`, `infra/loom`,
+`infra/marina`, `infra/xprof`, `infra/cloudsql`, `infra/shellsim`) keep their
+state backend disabled (`file:///dev/null/marin-iac-disabled`).

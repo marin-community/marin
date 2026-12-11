@@ -349,8 +349,23 @@ def read_tree_state(*, upstream: str = DEFAULT_UPSTREAM, fetch: bool = True) -> 
     )
 
 
+def validate_spoke_target(config: IrisClusterConfig, cluster: str = "") -> None:
+    """Reject federation hubs and non-CoreWeave controllers for spoke rollouts."""
+    label = f"{cluster!r}" if cluster else "Target cluster"
+    if is_federation_hub(config):
+        hint = f"never run `iris --cluster={cluster} cluster controller restart`. " if cluster else ""
+        raise ValueError(
+            f"{label} is a federation hub; {hint}Roll the hub via kubectl after spokes per "
+            "docs/ops/coreweave-operations.md#hub."
+        )
+    kind = config.controller.controller_kind()
+    if kind != "coreweave":
+        raise ValueError(f"{label} uses controller kind {kind!r}; controller rollouts only target CoreWeave spokes.")
+
+
 def requirements(config: IrisClusterConfig) -> tuple[Requirement, ...]:
     """List the operator-side prerequisites for a controller restart."""
+    validate_spoke_target(config)
     needs = [
         # `docker` on PATH is not enough: the deploy runs `docker buildx build --push`,
         # which fails without a reachable daemon or without the buildx plugin — and it
@@ -359,14 +374,6 @@ def requirements(config: IrisClusterConfig) -> tuple[Requirement, ...]:
         Requirement(Need.COMMAND_RUNS, "docker buildx version", "the image build and push runs through buildx"),
         Requirement(Need.COMMAND, "git", "the image tag is a hash of the working tree content"),
     ]
-    kind = config.controller.controller_kind()
-    if kind != "coreweave":
-        raise ValueError(f"Unsupported controller kind {kind!r}; controller rollouts target CoreWeave clusters only.")
-    if is_federation_hub(config):
-        raise ValueError(
-            "Federation hub controllers are managed by infra/control-plane and must not be rolled via "
-            "`iris cluster controller restart`. See docs/ops/coreweave-operations.md#hub."
-        )
     needs.append(Requirement(Need.COMMAND, "kubectl", "the controller Deployment is driven over the k8s API"))
     platform = config.platform.coreweave
     if platform and platform.kube_context:
@@ -672,16 +679,10 @@ def _selected_order(clusters: str | None) -> tuple[str, ...]:
 
 
 def _ensure_spoke_target(cluster: str, config: IrisClusterConfig) -> None:
-    if is_federation_hub(config):
-        raise click.ClickException(
-            f"{cluster!r} is the CoreWeave federation hub; never run `iris --cluster={cluster} "
-            "cluster controller restart`. Roll it via kubectl after spokes per docs/ops/coreweave-operations.md#hub."
-        )
-    kind = config.controller.controller_kind()
-    if kind != "coreweave":
-        raise click.ClickException(
-            f"{cluster!r} uses controller kind {kind!r}; controller rollouts only target CoreWeave spokes."
-        )
+    try:
+        validate_spoke_target(config, cluster=cluster)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @click.group()
@@ -738,9 +739,12 @@ def preflight(clusters: str | None, upstream: str, no_fetch: bool, accept_tree_s
     failures = 0
     for cluster in order:
         config = _resolve_config(cluster)
-        _ensure_spoke_target(cluster, config)
+        try:
+            needs = requirements(config)
+        except ValueError as exc:
+            raise click.ClickException(f"{cluster}: {exc}") from exc
         click.echo(f"\n{cluster}:")
-        for result in check_requirements(requirements(config), environ=os.environ):
+        for result in check_requirements(needs, environ=os.environ):
             mark = "PASS" if result.ok else "FAIL"
             click.echo(f"  [{mark}] {result.requirement} — {result.detail}")
             if not result.ok:

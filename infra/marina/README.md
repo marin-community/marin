@@ -436,10 +436,9 @@ Fresh databases without the production Filer app start with no bindings.
 
 ## Base runtime deployment
 
-The legacy GCP Cloud Run Pulumi stack in `infra/marina/Pulumi.yaml` has its GCS
-state backend disabled pending migration to CoreWeave (`docs/ops/coreweave-operations.md`),
-and `ops-pulumi-rollout.yaml` no longer runs GCP runtime rollouts. Application
-package releases continue to use `marina release` once the runtime is serving.
+The Pulumi stack in `infra/marina/Pulumi.yaml` has its state backend disabled
+(`file:///dev/null/marin-iac-disabled`). Application package releases use
+`marina release`.
 
 ## Verification
 

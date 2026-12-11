@@ -219,7 +219,7 @@ def test_probe_fails_when_the_command_is_absent():
 def test_requirements_rejects_gcp_and_federation_hub_controllers():
     with pytest.raises(ValueError, match="CoreWeave"):
         requirements(gcp_config())
-    with pytest.raises(ValueError, match="Federation hub"):
+    with pytest.raises(ValueError, match="federation hub"):
         requirements(coreweave_config(hub=True))
 
 

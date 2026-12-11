@@ -36,7 +36,6 @@ Levanter, including its asynchronous profile download.
 
 ## Deploy
 
-The `infra/xprof` Pulumi project currently has its legacy GCS state backend
-disabled (`Pulumi.yaml`) pending migration to the CoreWeave S3 backend. See
-[`infra/pulumi.md`](../pulumi.md) and
-[CoreWeave operations](../../docs/ops/coreweave-operations.md#2-running-pulumi-against-coreweave-s3).
+The Pulumi stack in `infra/xprof/Pulumi.yaml` has its state backend disabled
+(`file:///dev/null/marin-iac-disabled`). See [`infra/pulumi.md`](../pulumi.md)
+for active CoreWeave Pulumi projects.

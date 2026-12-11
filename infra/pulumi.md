@@ -57,10 +57,9 @@ has an independent image and rollout lifecycle:
 Small internal web apps under `infra/marina/apps/` release packages with
 `marina release` rather than adding a new Pulumi project.
 
-Legacy GCP-backed projects (`infra/cloudsql`, `infra/ducky`, `infra/grafana`,
-`infra/loom`, `infra/marina`, `infra/shellsim`, `infra/xprof`) have their old
-GCS backend disabled (`file:///dev/null/marin-iac-disabled`) until migrated to
-the CoreWeave S3 backend.
+The inactive GCP Pulumi projects (`infra/cloudsql`, `infra/ducky`,
+`infra/grafana`, `infra/loom`, `infra/marina`, `infra/shellsim`, `infra/xprof`)
+keep their state backend disabled (`file:///dev/null/marin-iac-disabled`).
 
 ### 3. SaaS resource declarations
 

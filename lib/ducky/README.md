@@ -156,10 +156,9 @@ explicit small columns, answer `count(*)` from parquet footers, and truncate tex
 
 ## Deploy
 
-The legacy GCP-backed Pulumi project in `infra/ducky/Pulumi.yaml` currently has
-its GCS state backend disabled pending migration to CoreWeave S3, and
-`ops-pulumi-rollout.yaml` no longer runs GCP deploys. Runtime config arrives as
-`DUCKY_*` env vars — see `config.py`.
+The Pulumi stack in `infra/ducky/Pulumi.yaml` has its state backend disabled
+(`file:///dev/null/marin-iac-disabled`). Runtime configuration is supplied
+through `DUCKY_*` environment variables (see `config.py`).
 
 ## Notes
 
