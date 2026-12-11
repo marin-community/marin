@@ -25,9 +25,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 import click
-import fsspec
 import matplotlib.pyplot as plt
 import numpy as np
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.grug.moe_hero_ep.hero_recipe import HERO_MODEL_CONFIG
 
@@ -129,11 +129,9 @@ def forecast_ratios(scores: Sequence[RungScore], target_width: int) -> list[LrFo
 def read_scores(table: str) -> list[RungScore]:
     """Read the sweep table and aggregate each row's per-document scores."""
     scores = []
-    with fsspec.open(table, "r") as handle:
-        rows = list(csv.DictReader(handle))
-    for row in rows:
-        with fsspec.open(row["scores"], "r") as handle:
-            sft_loss, replay_loss = held_out_losses(csv.DictReader(handle))
+    for row in csv.DictReader(StoragePath(table).read_text().splitlines()):
+        documents = csv.DictReader(StoragePath(row["scores"]).read_text().splitlines())
+        sft_loss, replay_loss = held_out_losses(documents)
         scores.append(
             RungScore(
                 width=int(row["size"].removeprefix("d")),

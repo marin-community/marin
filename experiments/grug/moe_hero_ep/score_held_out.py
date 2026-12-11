@@ -24,7 +24,6 @@ import logging
 import time
 
 import click
-import fsspec
 import jax
 import jmp
 import numpy as np
@@ -116,8 +115,7 @@ def main(size: str, checkpoint: str, documents: str, output: str, context_axis_s
     (end_of_turn,) = tokenizer.encode(END_OF_TURN_TEXT, add_special_tokens=False)
     bos = tokenizer.bos_token_id
 
-    with fsspec.open(documents, "r") as handle:
-        docs = [json.loads(line) for line in handle if line.strip()]
+    docs = [json.loads(line) for line in StoragePath(documents).read_text().splitlines() if line.strip()]
     ids = [list(doc["input_ids"]) for doc in docs]
     ids = [x if x[:1] == [bos] else [bos, *x] for x in ids]
 
@@ -179,8 +177,7 @@ def main(size: str, checkpoint: str, documents: str, output: str, context_axis_s
     writer.writerow(SCORE_COLUMNS)
     for doc, (nll, n, assistant_nll, n_assistant) in zip(docs, totals, strict=True):
         writer.writerow([doc["set"], doc["id"], int(n), nll, int(n_assistant), assistant_nll])
-    with fsspec.open(output, "w") as handle:
-        handle.write(buffer.getvalue())
+    StoragePath(output).write_text(buffer.getvalue())
     logger.info("wrote %s", output)
 
 
