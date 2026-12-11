@@ -225,7 +225,7 @@ class RunOptions(BaseModel, frozen=True):
             checkpoint_every=preset.checkpoint_every,
             export=preset.export,
             priority=preset.recipe.layout.priority,
-            racks=preset.racks if isinstance(preset, presets.RackScaledPreset) else None,
+            racks=preset.racks,
         )
 
 

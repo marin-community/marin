@@ -3,7 +3,7 @@
 
 """Run reinforcement learning from the production Mochi SFT export."""
 
-from dataclasses import fields, replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -31,8 +31,6 @@ from experiments.post_training.rl_presets import (
     Metric,
     ModelPresets,
     Preset,
-    RackScaledPreset,
-    RackSettings,
     Recipe,
     Training,
     WindowStatistic,
@@ -92,13 +90,14 @@ _BIG_MOCHI_JOB_HOURS = 120
 _BIG_MOCHI_COORDINATOR_HOURS = _BIG_MOCHI_JOB_HOURS + 24
 
 
-def _big_mochi_inference_engines(racks: int) -> int:
-    return 4 * (racks - 1)
+@dataclass(frozen=True)
+class RackSettings:
+    train_batch_size: int
 
 
-BIG_MOCHI_RACKS = {
-    3: RackSettings(train_batch_size=32, max_in_flight=16 * _big_mochi_inference_engines(3)),
-    10: RackSettings(train_batch_size=32, max_in_flight=16 * _big_mochi_inference_engines(10)),
+_BIG_MOCHI_RACKS = {
+    3: RackSettings(train_batch_size=32),
+    10: RackSettings(train_batch_size=128),
 }
 
 
@@ -106,14 +105,12 @@ def _big_mochi_layout(racks: int, train_batch_size: int = _ONE_RACK_PLAN.train_b
     return replace(
         ONE_RACK,
         name=f"big-mochi-{racks}-rack",
-        job_timeout_seconds=_BIG_MOCHI_JOB_HOURS * 3600,
-        coordinator_timeout_hours=_BIG_MOCHI_COORDINATOR_HOURS,
         megatron=replace(ONE_RACK.megatron, pipeline_model_parallel_size=16),
         workload=Training(
             replace(
                 _ONE_RACK_PLAN,
                 policy_num_nodes=16,
-                num_inference_engines=_big_mochi_inference_engines(racks),
+                num_inference_engines=4 * (racks - 1),
                 inference_engine_data_parallel_size=16,
                 inference_engine_expert_parallel_size=16,
                 train_batch_size=train_batch_size,
@@ -123,19 +120,7 @@ def _big_mochi_layout(racks: int, train_batch_size: int = _ONE_RACK_PLAN.train_b
     )
 
 
-def _big_mochi_recipe(recipe: Recipe, racks: int, settings: RackSettings) -> Recipe:
-    layout = _big_mochi_layout(racks, settings.train_batch_size)
-    buffer = sections.RolloutBuffer(max_in_flight=settings.max_in_flight)
-    config = recipe.config.merge(RecipePatch(trainer=sections.Trainer(rollout_buffer=buffer)))
-    return replace(recipe, layout=layout, config=config)
-
-
-THREE_RACK = replace(
-    _big_mochi_layout(_BIG_MOCHI_DEFAULT_RACKS),
-    name="mochi-three-rack",
-    job_timeout_seconds=ONE_RACK.job_timeout_seconds,
-    coordinator_timeout_hours=ONE_RACK.coordinator_timeout_hours,
-)
+THREE_RACK = replace(_big_mochi_layout(_BIG_MOCHI_DEFAULT_RACKS), name="mochi-three-rack")
 
 
 # FULL_AND_PIECEWISE replays one full graph for capturable uniform decode batches and runs prefill and mixed
@@ -208,7 +193,6 @@ _TRANSFORMER_KWARGS = {"bias_activation_fusion": True, "grug_checkpoint_cpu_offl
 _THREE_RACK_PATCH = RecipePatch(
     context_budget=ContextBudget(request_window_tokens=262_144, max_new_tokens_per_turn=16_384, max_turns=1),
     trainer=sections.Trainer(
-        rollout_buffer=sections.RolloutBuffer(max_in_flight=128),
         policy=sections.Policy(
             megatron_config=sections.PolicyMegatronConfig(transformer_config_kwargs=_TRANSFORMER_KWARGS)
         ),
@@ -261,11 +245,7 @@ _BIG_MOCHI_CHECKPOINT_EVERY = 5
 _BIG_MOCHI_PREFIX = "s3://marin-us-east-08a/marin"
 _BIG_MOCHI_CORE = Preset(
     name="big-mochi",
-    recipe=_big_mochi_recipe(
-        Recipe(layout=ONE_RACK, fixed_reply_tokens=None, config=_ONE_TURN.merge(_THREE_RACK_PATCH)),
-        _BIG_MOCHI_DEFAULT_RACKS,
-        BIG_MOCHI_RACKS[_BIG_MOCHI_DEFAULT_RACKS],
-    ),
+    recipe=Recipe(layout=THREE_RACK, fixed_reply_tokens=None, config=_ONE_TURN.merge(_THREE_RACK_PATCH)),
     updates=_BIG_MOCHI_UPDATES,
     measured=range(1, _BIG_MOCHI_UPDATES + 1),
     tasks_input="optional",
@@ -289,7 +269,12 @@ _BIG_MOCHI_CORE = Preset(
 _TRAIN_LONG_3RACK = replace(
     _BIG_MOCHI_CORE.with_updates(120),
     name="train-long-3rack",
-    recipe=replace(_BIG_MOCHI_CORE.recipe, layout=THREE_RACK),
+    recipe=replace(
+        _BIG_MOCHI_CORE.recipe,
+        config=_BIG_MOCHI_CORE.recipe.config.merge(
+            RecipePatch(trainer=sections.Trainer(rollout_buffer=sections.RolloutBuffer(max_in_flight=128)))
+        ),
+    ),
     tasks=task_set_ref("snowball-100k"),
     evaluations=(_EVALUATION,),
     checkpoints="none",
@@ -353,26 +338,34 @@ _BIG_MOCHI_ADMITTED_BATCH_MIX = BatchMix(
     {"if_calendar": Fraction(11, 32), "ifeval": Fraction(12, 32), "stem_mcqa_rima": Fraction(9, 32)}
 )
 
-_big_mochi_agentic = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
-_big_mochi_agentic = replace(
-    _big_mochi_agentic,
-    tasks_input="optional",
-    batch_mix=_BIG_MOCHI_ADMITTED_BATCH_MIX,
-    recipe=replace(
-        _big_mochi_agentic.recipe,
-        # Expert-block synchronization needs GPU memory outside the vLLM allocation.
-        config=_big_mochi_agentic.recipe.config.merge(
-            RecipePatch(generator=sections.Generator(gpu_memory_utilization=0.80))
-        ),
-    ),
-)
-_BIG_MOCHI = RackScaledPreset(
-    **{field.name: getattr(_big_mochi_agentic, field.name) for field in fields(_big_mochi_agentic)},
-    rack_settings=BIG_MOCHI_RACKS,
-    default_racks=_BIG_MOCHI_DEFAULT_RACKS,
-    build_rack_recipe=_big_mochi_recipe,
-    storage_prefix=_BIG_MOCHI_PREFIX,
-)
+
+def _big_mochi_preset() -> Preset:
+    base = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
+    # Expert-block synchronization needs GPU memory outside the vLLM allocation.
+    config = base.recipe.config.merge(RecipePatch(generator=sections.Generator(gpu_memory_utilization=0.80)))
+    recipes = {
+        racks: replace(
+            base.recipe,
+            config=config,
+            layout=replace(
+                _big_mochi_layout(racks, settings.train_batch_size),
+                job_timeout_seconds=_BIG_MOCHI_JOB_HOURS * 3600,
+                coordinator_timeout_hours=_BIG_MOCHI_COORDINATOR_HOURS,
+            ),
+        )
+        for racks, settings in _BIG_MOCHI_RACKS.items()
+    }
+    return replace(
+        base,
+        tasks_input="optional",
+        batch_mix=_BIG_MOCHI_ADMITTED_BATCH_MIX,
+        output_prefix=_BIG_MOCHI_PREFIX,
+        recipe=recipes[_BIG_MOCHI_DEFAULT_RACKS],
+        rack_recipes=recipes,
+    )
+
+
+_BIG_MOCHI = _big_mochi_preset()
 
 MOCHI = ModelPresets(
     model="mochi",

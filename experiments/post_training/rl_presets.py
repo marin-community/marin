@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from fractions import Fraction
 from pathlib import Path
@@ -406,8 +406,6 @@ class Preset:
     The runner enables ``skyrl_step``'s ``export_hf`` flag for ``latest`` and ``best``.
     """
 
-    require_default_holdout: ClassVar[bool] = False
-
     name: str
     recipe: Recipe
     updates: int
@@ -440,6 +438,9 @@ class Preset:
     budget: str = "hours to days"
     best_window: int = 1
     training_holdout: TrainingHoldout | None = None
+    output_prefix: str | None = None
+    rack_recipes: Mapping[int, Recipe] = field(default_factory=dict)
+    racks: int | None = None
 
     def __post_init__(self) -> None:
         if not set(self.measured).issubset(self.recipe.layout.workload.planned_steps(self.updates)):
@@ -489,14 +490,6 @@ class Preset:
         return bool(self.guards)
 
     @property
-    def restore_matching_data_on_import(self) -> bool:
-        return False
-
-    @property
-    def output_prefix(self) -> str | None:
-        return None
-
-    @property
     def output_ttl_days(self) -> int | None:
         return self.retention.temporary_storage_ttl_days if self.temporary_output else None
 
@@ -514,31 +507,6 @@ class Preset:
     @property
     def guarded(self) -> Evaluation | None:
         return (self.held_out or self.evaluations[0]) if self.gated and self.evaluations else None
-
-
-@dataclass(frozen=True)
-class RackSettings:
-    train_batch_size: int
-    max_in_flight: int
-
-
-@dataclass(frozen=True, kw_only=True)
-class RackScaledPreset(Preset):
-    require_default_holdout: ClassVar[bool] = True
-
-    rack_settings: Mapping[int, RackSettings]
-    default_racks: int
-    build_rack_recipe: Callable[[Recipe, int, RackSettings], Recipe]
-    storage_prefix: str
-    racks: int | None = None
-
-    @property
-    def restore_matching_data_on_import(self) -> bool:
-        return True
-
-    @property
-    def output_prefix(self) -> str:
-        return self.storage_prefix
 
 
 def curriculum_preset(preset: Preset, *, name: str, holdout: int, every: int, window: int) -> Preset:

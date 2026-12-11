@@ -97,11 +97,12 @@ uv run python -m experiments.post_training.mochi_rl \
 
 ### Run Big Mochi
 
-Plan the pilot with three racks. Set `RUN_VERSION` to an immutable version and read the run output path in the plan.
+Plan the pilot with three racks. Set `RUN_VERSION` to an immutable version and use at least five updates for `N`
+to check the first periodic save.
 
 ```bash
 uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot \
-  --version "$RUN_VERSION" --plan
+  --version "$RUN_VERSION" --set trainer.max_steps="$N" --plan
 ```
 
 After approval, replace `--plan` with `--run`. Check that the first save at step 5 writes
@@ -122,7 +123,8 @@ uv run python -m experiments.post_training.mochi_rl --preset big-mochi --racks 1
 Keep `--tasks big-mochi-pilot` when continuing the pilot in a new segment. For a planned data refresh,
 re-lock `big-mochi`, use the updated checkout, and plan with `--resume "$SOURCE_RUN"`. The new segment
 starts the new task set at its beginning. When the source checkpoint has the same task set and loader settings, the
-new segment resumes the saved rollout position. Mini-lite scores determine checkpoint quality outside the trainer.
+new segment resumes the saved rollout position. Switching from three racks to ten changes the batch size and
+starts a fresh rollout cursor. The trainer runs with evaluation disabled.
 
 The run output is under `s3://marin-us-east-08a/marin/users/<login>/checkpoints/mochi-rl/<run>/<version>/`.
 It contains the native `checkpoints/`, HF `exports/`, resolved launch, and terminal receipt. The attempt
@@ -142,6 +144,9 @@ uv run --isolated --frozen --project vendor/skyrl --extra cpu --no-group dev \
 
 With GPU approval, omit `--dry-run` and share
 `$RUN_OUTPUT/exports/global_step_$STEP/policy` after the export completes.
+
+For `task_health rollout-families RUN_OUTPUT ATTEMPT_ID CONSUMED_UIDS`, export a JSON array of `uid` values from
+that attempt's `rollout_group_disposition` events whose `disposition` is `consumed`.
 
 ### Compose SFT and RL
 

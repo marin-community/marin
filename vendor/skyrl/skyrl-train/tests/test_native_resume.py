@@ -2,13 +2,17 @@
 
 import pickle
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import ray
 import torch
 import torch.distributed as dist
-from omegaconf import open_dict
+import yaml
 
+from cloud.iris.launch_config import load_launch_config
+from cloud.iris.tests.launch_config_fixtures import raw_launch_config
+from cloud.iris.training_driver import LocalRLConfig, LocalRLRunner
 from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
@@ -61,9 +65,44 @@ def trainer_factory(tmp_path, monkeypatch):
     # Keep the RPC boundary local; checkpoint serialization and restoration are real.
     monkeypatch.setattr(ray, "get", lambda result: result)
 
-    def make(output: Path, seed: Path | None = None, mode: str = "latest", *, reset: bool = False):
+    def make(output: Path, seed: Path | None = None, mode: str = "latest", *, reset: bool = False, selection=None):
         trainer = RayPPOTrainer.__new__(RayPPOTrainer)
         trainer.cfg = get_default_config()
+        if selection is not None:
+            launch = raw_launch_config()
+            launch["skyrl"]["data"] = {"kind": "parquet"}
+            launch["inputs"].update(
+                data_kind="parquet",
+                train_data=[
+                    {
+                        "kind": "directory",
+                        "uri": "s3://fixture/selection",
+                        "identity": selection,
+                        "local_path": str(tmp_path / output.name / "staged"),
+                        "relative_path": "train.parquet",
+                    }
+                ],
+            )
+            if seed is not None:
+                launch["inputs"]["starting_checkpoint"] = {"uri": str(seed), "identity": "seed@1:step2"}
+            path = tmp_path / f"{output.name}-launch.yaml"
+            path.write_text(yaml.safe_dump(launch))
+            loaded = load_launch_config(path)
+            runner = LocalRLRunner(
+                LocalRLConfig(
+                    job_name=output.name,
+                    model_path=loaded.inputs.model.local_path,
+                    model_source_uri=loaded.inputs.model.uri,
+                    model_source_identity=loaded.inputs.model.identity,
+                    train_data=list(loaded.inputs.train_data),
+                    experiments_dir=str(tmp_path),
+                    launch_config=loaded,
+                )
+            )
+            monkeypatch.setattr(runner, "_run_skyrl", lambda _: 0)
+            with patch.dict("os.environ"):
+                assert runner.run() == 0
+            trainer.cfg = loaded.skyrl
         trainer.cfg.trainer.ckpt_path = str(output)
         trainer.cfg.trainer.resume_path = str(seed) if seed else None
         trainer.cfg.trainer.ckpt_interval = 1
@@ -103,23 +142,16 @@ def next_prompt_index(trainer) -> int:
 def test_continuation_recovers_own_progress_and_next_update(
     tmp_path, trainer_factory, reset, source_data, current_data, different_prompt_limit, next_imported_prompt
 ):
-    original = trainer_factory(tmp_path / "seed")
+    original = trainer_factory(tmp_path / "seed", selection=source_data)
     assert original.load_checkpoints() == (0, None)
     for _ in range(2):
         original.policy_model.update()
-    if source_data is not None:
-        with open_dict(original.cfg):
-            original.cfg.runtime = {"rollout_data_identity": {"sources": [source_data]}}
-    # A mismatching source may have a cursor beyond the continuation's smaller dataset.
-    seed = original.policy_model.save(tmp_path / "seed", 2, data_position=1 if next_imported_prompt else 3)
+    seed = original.policy_model.save(tmp_path / "seed", 2)
     output = tmp_path / "continuation"
 
-    continuation = trainer_factory(output, seed, reset=reset)
+    continuation = trainer_factory(output, seed, reset=reset, selection=current_data)
     if different_prompt_limit:
         continuation.cfg.trainer.max_prompt_length -= 1
-    if current_data is not None:
-        with open_dict(continuation.cfg):
-            continuation.cfg.runtime = {"rollout_data_identity": {"sources": [current_data]}}
     assert continuation.load_checkpoints() == (0 if reset else 2, str(seed))
     assert continuation.distillation_scored_tokens_total == (0 if reset else 34)
     assert next_prompt_index(continuation) == next_imported_prompt

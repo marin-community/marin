@@ -276,20 +276,18 @@ def artifact_prefix(cluster: str) -> str:
 
 def run_prefix(preset: Preset) -> str:
     cluster = preset.recipe.layout.cluster
-    prefix = artifact_prefix(cluster)
     if (explicit := preset.output_prefix) is not None:
-        configured, output = StoragePath(prefix), StoragePath(explicit)
+        config = yaml.safe_load((REPO_ROOT / cluster_config_path(cluster)).read_text())
+        configured = StoragePath(config["defaults"]["task_env"]["MARIN_PREFIX"])
+        output = StoragePath(explicit)
         if configured.scheme != output.scheme:
             raise click.BadParameter(f"run output for {cluster} must use {configured.scheme} storage")
-        config = yaml.safe_load((REPO_ROOT / cluster_config_path(cluster)).read_text())
-        region = config.get("platform", {}).get("coreweave", {}).get("region")
-        if region is not None:
-            bucket = s3_data_buckets().get(output.bucket)
-            if bucket is None or bucket.signing_region != region:
-                raise click.BadParameter(f"run output for {cluster} must use a bucket in {region}")
-        elif output.bucket != configured.bucket:
-            raise click.BadParameter(f"run output for {cluster} must use the configured bucket {configured.bucket}")
+        region = config["platform"]["coreweave"]["region"]
+        bucket = s3_data_buckets().get(output.bucket)
+        if bucket is None or bucket.signing_region != region:
+            raise click.BadParameter(f"run output for {cluster} must use a bucket in {region}")
         return explicit
+    prefix = artifact_prefix(cluster)
     if preset.output_ttl_days is None:
         return prefix
     output = os.environ.get("MARIN_PREFIX") or marin_temp_bucket(preset.output_ttl_days, source_prefix=prefix)
@@ -706,7 +704,6 @@ def run_spec(
         config_yaml=yaml.safe_dump(SkyRLRecipe.from_document(config.to_skyrl()).to_skyrl(), sort_keys=False),
         model=model,
         model_name=model_name,
-        restore_matching_data_on_import=preset.restore_matching_data_on_import,
         train_data=workload.training_data(training_selection),
         validation_data=validation_data,
         evaluation_data=tuple(evaluation_data),

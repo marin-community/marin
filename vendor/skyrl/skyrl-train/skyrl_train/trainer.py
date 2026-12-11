@@ -240,6 +240,40 @@ def batch_summary(plan: BatchPlan) -> BatchSummary:
 EVALUATION_TIMER_KEY = "eval"
 
 
+def _rollout_data_matches(current: DictConfig, saved: DictConfig) -> bool:
+    """Check the immutable inputs and settings that define a resumable rollout cursor."""
+    def sources(config: DictConfig) -> list:
+        artifacts = config.get("runtime", {}).get("input_artifacts", {})
+        paths = config.data.get("train_data") or ()
+        return [artifacts.get(path) if isinstance(path, str) else None for path in paths]
+
+    pinned = sources(current)
+    if not pinned or any(not source or not source[1] for source in pinned) or pinned != sources(saved):
+        return False
+    payload_root = "trainer.rollout_buffer.object_store_root"
+    if (OmegaConf.select(current, payload_root) is None) != (OmegaConf.select(saved, payload_root) is None):
+        return False
+    return all(
+        OmegaConf.select(current, key) == OmegaConf.select(saved, key)
+        for key in (
+            "trainer.seed",
+            "data.shuffle",
+            "data.sampling",
+            "trainer.train_batch_size",
+            "generator.n_samples_per_prompt",
+            "trainer.rollout_buffer.groups_per_family",
+            "trainer.step_wise_training",
+            "trainer.max_prompt_length",
+            "trainer.disable_fast_tokenizer",
+            "trainer.policy.model.tokenizer_path",
+            "trainer.policy.model.tokenizer_revision",
+            "generator.chat_template",
+            "generator.chat_template_kwargs",
+            "environment.task_sessions.task_spec",
+        )
+    )
+
+
 class RayPPOTrainer:
     """The rollout-buffer training loop.
 
@@ -3019,27 +3053,9 @@ class RayPPOTrainer:
 
         # 2. Load rollout state if requested and available
         reset_step = not recovering_own_checkpoint and self.cfg.trainer.get("reset_global_step_on_resume", False)
-        current_data = self.cfg.get("runtime", {}).get("rollout_data_identity")
-        source_data = saved_config.get("runtime", {}).get("rollout_data_identity")
-        # The same parquet can produce a different positional prompt list after filtering.
-        matching_data = (
-            not reset_step
-            and current_data is not None
-            and current_data == source_data
-            and all(
-                OmegaConf.select(self.cfg, key) == OmegaConf.select(saved_config, key)
-                for key in (
-                    "trainer.max_prompt_length",
-                    "trainer.disable_fast_tokenizer",
-                    "trainer.policy.model.tokenizer_path",
-                    "trainer.policy.model.tokenizer_revision",
-                    "generator.chat_template",
-                    "generator.chat_template_kwargs",
-                    "environment.task_sessions.task_spec",
-                )
-            )
-        )
-        if self.resume_mode == ResumeMode.LATEST and not recovering_own_checkpoint and not matching_data:
+        if self.resume_mode == ResumeMode.LATEST and not recovering_own_checkpoint and (
+            reset_step or not _rollout_data_matches(self.cfg, saved_config)
+        ):
             logger.info("Starting checkpoint imported; starting the configured dataset from the beginning")
         elif not self.cfg.trainer.restore_dataloader_state:
             logger.info("Rollout state restoration disabled; starting the configured dataset from the beginning")
