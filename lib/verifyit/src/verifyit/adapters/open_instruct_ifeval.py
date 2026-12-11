@@ -34,7 +34,7 @@ OPEN_INSTRUCT_CHECKS: dict[str, tuple[str, dict[str, str], dict[str, Any]]] = {
     ),
     "verify_letter_frequency": ("open_instruct:letter_frequency", {"letter": "letter", "N": "N"}, {}),
     "validate_response_language": ("language:response_language", {"language": "language"}, {}),
-    "verify_paragraph_count": ("length_constraints:number_paragraphs", {"N": "num_paragraphs"}, {}),
+    "verify_paragraph_count": ("open_instruct:paragraph_count", {"N": "N"}, {}),
     "validate_word_constraint": ("open_instruct:word_constraint", {"N": "N", "quantifier": "quantifier"}, {}),
     "verify_sentence_constraint": ("open_instruct:sentence_constraint", {"N": "N", "quantifier": "quantifier"}, {}),
     "validate_paragraphs": (

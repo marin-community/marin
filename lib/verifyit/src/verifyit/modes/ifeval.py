@@ -127,8 +127,8 @@ UNJOINED_SENTENCE_END = re.compile(
 # Exactly three asterisks; a longer run is not the divider.
 DIVIDER = r"(?<!\*)\*\*\*(?!\*)"
 DIVIDER_SPLIT = re.compile(rf"\s?{DIVIDER}\s?")
-# The counting_composition prompt writes the divider as "* * *", the same Markdown divider as "***".
-COMPOSITION_DIVIDER_SPLIT = re.compile(rf"\s?(?:{DIVIDER}|\* \* \*)\s?")
+# The counting_composition and open-instruct paragraph-count prompts write "* * *", the same Markdown divider as "***".
+EITHER_DIVIDER_SPLIT = re.compile(rf"\s?(?:{DIVIDER}|\* \* \*)\s?")
 # Bold italics, as in "a ***big*** one", divide nothing. They follow whitespace, an opening bracket or quote or a Han or
 # kana letter, or start the text; after a full stop, three asterisks are a divider, as in "One.***Two.".
 BOLD_ITALIC = re.compile(
@@ -930,7 +930,7 @@ def counting_composition(text: str, params: dict) -> tuple[bool, str]:
     expected_words = params.get("n_words")
     if not isinstance(expected_sentences, int) or not isinstance(expected_words, int):
         return False, "bad kwargs"
-    parts = between_dividers(text, COMPOSITION_DIVIDER_SPLIT)
+    parts = between_dividers(text, EITHER_DIVIDER_SPLIT)
     if len(parts) != COMPOSITION_PARAGRAPHS:
         return False, f"paragraphs={len(parts)} need={COMPOSITION_PARAGRAPHS}"
     for number, part in enumerate(parts):
@@ -1120,6 +1120,16 @@ def open_instruct_letter_frequency(text: str, params: dict) -> tuple[bool, str]:
         return False, "bad letter frequency arguments"
     actual = text.count(letter)
     return actual == expected, f"letter={letter!r} actual={actual} expected={expected}"
+
+
+@constraint("open_instruct:paragraph_count")
+def open_instruct_paragraph_count(text: str, params: dict) -> tuple[bool, str]:
+    """The prompt names the markdown divider ``* * *``, which ``***`` also spells."""
+    expected = params.get("N")
+    if type(expected) is not int:
+        return False, "bad paragraph count arguments"
+    parts = between_dividers(text, EITHER_DIVIDER_SPLIT)
+    return len(parts) == expected, f"paragraphs={len(parts)} expected={expected}"
 
 
 @constraint("open_instruct:word_constraint")
