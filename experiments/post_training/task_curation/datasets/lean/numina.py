@@ -384,7 +384,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     select=is_human_proof_row,
                 ),
                 convert=convert_numina,
-                version="5",
+                version="6",
                 intended_use=IntendedUse.TRAIN,
                 controls=NUMINA_CONTROLS,
                 inputs={**{name: prime_list_source(name) for name in PRIME_LISTS}, "replies": replies_source()},
