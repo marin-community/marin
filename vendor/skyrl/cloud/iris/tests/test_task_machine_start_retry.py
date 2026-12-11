@@ -120,7 +120,7 @@ async def rollout_evidence(
     machines = ShellboxContext(factories)
     worker = TaskRolloutWorker(
         worker_config,
-        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        WholeTaskProjection(worker_config),
         ScriptedClient(replies or [sampled_reply("Done")]),
         machines,
         retry_wait=wait,
@@ -358,7 +358,7 @@ async def test_unconfirmed_cleanup_keeps_a_transient_startup_failure_terminal(wo
     )
     worker = TaskRolloutWorker(
         worker_config,
-        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        WholeTaskProjection(worker_config),
         ScriptedClient([sampled_reply()]),
         ShellboxContext((factory,)),
         retry=RETRY_SETTINGS,

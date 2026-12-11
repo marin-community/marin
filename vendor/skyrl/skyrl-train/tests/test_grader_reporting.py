@@ -36,12 +36,6 @@ from skyrl_train.trajectory_runners.types import BatchFields, TaskRequestBatch, 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
 
-class ProjectionTokenizer:
-    """Minimal tokenizer for the projection, which runs with overlong filtering off."""
-
-    eos_token_id = 99
-
-
 def projected_failure_rollout(failure: ErrorIdentity, grade: GradeResult) -> TrajectoryBatch:
     """Project one interrupted attempt the way the task worker does, as a final whole-task row."""
     rollout = TrainingRollout(
@@ -56,8 +50,7 @@ def projected_failure_rollout(failure: ErrorIdentity, grade: GradeResult) -> Tra
         failure=failure,
     )
     projection = WholeTaskProjection(
-        OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False}),
-        ProjectionTokenizer(),
+        OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False})
     )
     batch = projection.project([rollout], TaskRequestBatch(rows=(task_input(lowered_task(text_task())),)))
     batch["is_last_step"] = [True]

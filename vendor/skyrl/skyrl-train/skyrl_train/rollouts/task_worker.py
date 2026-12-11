@@ -827,9 +827,9 @@ class TaskRolloutWorkerSpec:
         return TaskRolloutWorker(
             runner_config,
             (
-                StepTaskProjection(runner_config, tokenizer)
+                StepTaskProjection(runner_config)
                 if self.config.trainer.step_wise_training
-                else WholeTaskProjection(runner_config, tokenizer)
+                else WholeTaskProjection(runner_config)
             ),
             client,
             machines,

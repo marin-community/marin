@@ -92,8 +92,6 @@ def test_a_verifier_timeout_after_a_model_failure_names_the_attempt(failure, exc
 
 
 class EvidenceTokenizer:
-    eos_token_id = 99
-
     def decode(self, token_ids):
         return " ".join(str(token) for token in token_ids)
 
@@ -124,7 +122,7 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
     )
     config = OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False})
     tokenizer = EvidenceTokenizer()
-    projection = WholeTaskProjection(config, tokenizer)
+    projection = WholeTaskProjection(config)
     request = TaskRequestBatch(rows=(task_input(lowered_task(text_task())),))
     batches = [projection.project([rollout], request) for rollout in (succeeded, failed)]
     combined = normalize_trajectory_batches(
@@ -242,7 +240,7 @@ def _attached_project(
 
 
 def _project_decision(rollout: TrainingRollout, handling: ErrorHandlingConfig):
-    projection = WholeTaskProjection(_projection_config(), EvidenceTokenizer(), error_handling=handling)
+    projection = WholeTaskProjection(_projection_config(), error_handling=handling)
     request = TaskRequestBatch(rows=(task_input(lowered_task(text_task())),))
     return _attached_project(projection, [rollout], request)
 
@@ -255,9 +253,7 @@ def _masked_timeout_group_test_batch(
     ``masked`` picks the run's opt-in: MASK excludes the rows from training,
     ZERO classifies them but keeps them trainable.
     """
-    projection = WholeTaskProjection(
-        _projection_config(), EvidenceTokenizer(), error_handling=_opted_in_error_handling(masked)
-    )
+    projection = WholeTaskProjection(_projection_config(), error_handling=_opted_in_error_handling(masked))
     rows = tuple(task_input(lowered_task(text_task(f"task-{name}"))) for name in instance_ids)
     ids = tuple(TrajectoryID(name, 0) for name in instance_ids)
     return _attached_project(projection, rollouts, TaskRequestBatch(rows=rows, trajectory_ids=ids))
@@ -400,9 +396,7 @@ def _step_rewarded_timeout_rollout() -> TrainingRollout:
 
 
 def test_step_projection_masks_every_turn_of_a_failed_timeout():
-    projection = StepTaskProjection(
-        _projection_config(), EvidenceTokenizer(), error_handling=_opted_in_error_handling(masked=True)
-    )
+    projection = StepTaskProjection(_projection_config(), error_handling=_opted_in_error_handling(masked=True))
     rows = (task_input(lowered_task(text_task("fixture"))),)
     request = TaskRequestBatch(rows=rows, trajectory_ids=(TrajectoryID("fixture", 0),))
     batch = _attached_project(projection, [_multi_turn_timeout_rollout()], request)
