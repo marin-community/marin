@@ -1,0 +1,34 @@
+{
+  "definition_sha256": "bb9221b9702bc3eded0a1398265bac8aab791bdf41a3edfbaa2b8572b165b31e",
+  "held_out": {
+    "eval-lite": "2026.11.25.1"
+  },
+  "kind": "selection",
+  "rows": {
+    "skipped": 0,
+    "train": 2000
+  },
+  "sources": {
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_calendar_v2": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-7",
+      "source_key": "c82c9559135ceb9fc94244ae4b6d163c045d1df94a7f298015db78c6cce624c0"
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_comp_coding": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-8",
+      "source_key": "c85b5f31421d22db5583d1e076ac621105fb1781855b5b5fdd17f016a16cb33c"
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-9",
+      "source_key": "b6ec88f9ab2ef91030c932655e60303eae1b2ef9bc740096e74da52fd44e1aee"
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_stem_mcqa": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-10",
+      "source_key": "7884f0a21e19736913d718ab31a75cc519933f82caaca17b7ec50b23e71a2c98"
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_structured_outputs_v2": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-11",
+      "source_key": "007b03c37c1e53ac788167e953fc9ab5e268fee176203a6c995af1235b1cb735"
+    }
+  },
+  "version": "2026.12.09.14916943"
+}

@@ -1,6 +1,6 @@
 name: marin-iac
 backend:
-  url: gs://marin-iac-state/
+  url: s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2
 # Plain python runtime: uses whatever `python3` is on PATH, so run under the repo's uv
 # venv (which already has marin-iris + marin-rigging). See README.md. This avoids Pulumi
 # building an isolated venv that would re-pull the heavy marin-iris closure.

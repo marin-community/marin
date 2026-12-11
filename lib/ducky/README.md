@@ -80,42 +80,27 @@ one row per query with its SQL text and terminal outcome (`status`, `cached`, `e
 what runs through ducky, so the query mix can be reviewed later for hot paths and
 optimization opportunities. Writes are fire-and-forget (finelog buffers on a background
 thread and swallows transport failures), so logging never blocks or fails a user's query;
-if there's no in-cluster finelog endpoint it's disabled with a warning. The namespace is
-itself queryable via the pre-baked `finelog."ducky.query"` view (see the **ducky query
-history** example) — note the view only materializes once at least one segment exists and
-ducky has (re)started to bind it.
+if there's no in-cluster finelog endpoint it's disabled with a warning. Query the namespace
+through Finelog, like any other Finelog table.
 
 ## Pre-baked views & queries
 
-ducky ships a small catalog of named views over common Marin data sources, plus
+ducky ships a small catalog of named views over datakit normalized parquet, plus
 click-to-fill example queries surfaced in the dashboard (`GET /api/catalog`). The views
 are ordinary DuckDB views, so you can `SELECT` from them without spelling out a
-`read_parquet` glob:
+`read_parquet` glob. They cover a curated subset (`datakit.finetranslations`,
+`datakit.finepdfs`, `datakit.nemotron_cc_v2_high_quality`, …) over
+`DUCKY_DATAKIT_ROOT/<name>_<hash>/outputs/main/*.parquet`. The full ~100-source set lives
+in `lib/marin/src/marin/datakit/sources.py`; use the dashboard's **Browse normalized
+datasets** example query to list what's present. Query Finelog data through Finelog.
 
-- **finelog** (`finelog.log`, `finelog."iris.task"`, `finelog."iris.worker"`,
-  `finelog."iris.task_status"`, `finelog."iris.profile"`, `finelog."iris.provisioning"`,
-  `finelog."zephyr.stage"`, `finelog."zephyr.worker"`, `finelog."ducky.query"`) over
-  `DUCKY_FINELOG_ROOT/<namespace>/seg_L*.parquet`. The namespace directory names contain
-  dots, so quote them: `SELECT * FROM finelog."iris.task"`.
-- **datakit** normalized parquet — a curated subset (`datakit.finetranslations`,
-  `datakit.finepdfs`, `datakit.nemotron_cc_v2_high_quality`, …) over
-  `DUCKY_DATAKIT_ROOT/<name>_<hash>/outputs/main/*.parquet`. The full ~100-source set
-  lives in `lib/marin/src/marin/datakit/sources.py`; use the dashboard's **Browse
-  normalized datasets** example query to list what's present.
+The root is config (`DUCKY_DATAKIT_ROOT`); set it to empty to disable the views. It
+defaults to `<MARIN_PREFIX>/normalized` (the datakit corpus is canonical in eu-west4).
 
-Roots are config (`DUCKY_FINELOG_ROOT` / `DUCKY_DATAKIT_ROOT`); set either to empty to
-disable that source's views. The datakit root defaults to `<MARIN_PREFIX>/normalized` (the
-datakit corpus is canonical in eu-west4); finelog defaults to its marin deployment at
-`gs://marin-us-central2/finelog/marin`.
-
-Configuring a catalog root **declares that prefix readable**: the roots join
+Configuring the catalog root **declares that prefix readable**: the root joins
 `DUCKY_ALLOWED_BUCKETS` to form the effective read-allowlist, so a pre-baked view and a
 literal `read_parquet` of the same prefix behave identically (a view can't reach a bucket a
-literal URI couldn't). This is how finelog stays queryable even though it lives in
-us-central2, cross-region from a us-east5 ducky — the egress is a deliberate choice encoded
-in `finelog_root`, not a silent bypass. To avoid the finelog egress entirely, set
-`DUCKY_FINELOG_ROOT=` (empty) or point it at a same-region copy. (An empty
-`DUCKY_ALLOWED_BUCKETS` still means allow-all.)
+literal URI couldn't). (An empty `DUCKY_ALLOWED_BUCKETS` still means allow-all.)
 
 ### Cross-region reads are opt-in
 
@@ -141,8 +126,8 @@ Read access on the literal URIs in a query is enforced in two stages:
 
 **S3 reads (R2/CoreWeave) are never cross-region-gated** — rigging models GCS regions only, so
 any allowed `s3://` URI is read freely. Pre-baked catalog views bypass the opt-in (their URIs
-never appear literally in the SQL), and a literal `read_parquet` of a configured catalog root
-(`finelog_root`/`datakit_root`) is likewise exempt — that egress is a deliberate config choice,
+never appear literally in the SQL), and a literal `read_parquet` of the configured catalog
+root (`datakit_root`) is likewise exempt — that egress is a deliberate config choice,
 so the view and the literal read behave identically. An empty `DUCKY_ALLOWED_BUCKETS` disables
 enforcement entirely (allow-all), which also makes the cross-region gate inert. Because region
 is resolved from live metadata, no per-region tuning of the allowlist is needed when ducky is
@@ -165,9 +150,8 @@ footer round-trips.
 
 The example queries are written to be cost-aware: DuckDB reads parquet column-wise with
 projection and predicate pushdown, so the bytes fetched scale with the columns and row
-groups a query touches. The big `data`/`text` blob dominates size (≈80% of the finelog
-`log` table), so the examples project explicit small columns, prefer `count(*)`/`GROUP BY`
-over a small column (answered from footers / cheap columns), and truncate text with
+groups a query touches. The big `text` blob dominates size, so the examples project
+explicit small columns, answer `count(*)` from parquet footers, and truncate text with
 `left(...)` under a `LIMIT` — never a bulk `SELECT *` over a multi-GB dataset.
 
 ## Deploy

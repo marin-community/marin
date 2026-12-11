@@ -54,6 +54,21 @@ The inference server is built around a `GenerationService` that encapsulates:
 - Generation loop orchestration via `JitScheduler` and `DecodeState`
 - Sampling via `Sampler`
 
+### Paged KV attention
+
+Use `levanter.layers.paged_attention.ragged_paged_attention_append` to write new keys
+and values and attend to the updated cache. Omit the keys and values to attend
+to an already populated cache. The operation takes the scheduler's
+`PageBatchInfo` and returns attention output and the resulting cache.
+
+TPU v5p and v6e use RPA v3 by default for BF16 queries and cache pages with
+128-wide heads, 128-token pages, and a static attention scale. Select
+`tpu_rpa_v3` to request the same kernel explicitly.
+
+Set a maximum fused query width to enable fused writes. The new positions
+must form a contiguous suffix in private writable pages for each sequence.
+The separate write path uses the scheduler's explicit destinations.
+
 ### API Design
 - **OpenAI Compatibility**: Follows OpenAI API v1 specification for `/v1/completions` and `/v1/chat/completions`
 - **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, and `seed`. In chat requests, `max_completion_tokens` takes precedence over `max_tokens`.

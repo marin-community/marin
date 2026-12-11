@@ -34,6 +34,7 @@ from iris.cluster.controller.auth import ControllerAuth, create_controller_auth
 from iris.cluster.controller.federation_store import ControllerFederationStore, build_queued_candidates
 from iris.cluster.controller.jobs import WORKDIR_FILE_OFFLOAD_THRESHOLD, peer_status
 from iris.cluster.controller.projections.run_templates import RunTemplatesProjection
+from iris.cluster.controller.reconcile import dispatch
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.federation.manager import FederationManager
@@ -1522,3 +1523,33 @@ def test_full_resync_reports_the_whole_subtree_under_a_received_root(tmp_path, l
         mirrored = query_job(parent_state, child)
         assert mirrored is not None, "full resync dropped the child under a received root"
         assert mirrored.state == job_pb2.JOB_STATE_SUCCEEDED
+
+
+def test_direct_dispatch_promotion_mirrors_assigned_state_before_pod_poll(tmp_path, log_client):
+    """Promoting a federated task for direct Kubernetes dispatch records a
+    federation changelog entry so the hub mirrors ASSIGNED / attempt 0 on the
+    next incremental sync instead of staying on PENDING / attempt -1 until a
+    later pod poll commits."""
+    with ExitStack() as stack:
+        parent_service, parent_state = _make_service(stack, "parent", tmp_path, log_client)
+        peer_service, peer_state = _make_service(stack, "peer", tmp_path, log_client)
+        manager = _attach_federation(parent_service, _InProcessPeerConnection(peer_service))
+
+        response = parent_service.launch_job(_cluster_pinned_request("direct-promoted"), None)
+        job_id = JobName.from_wire(response.job_id)
+        promote_queued_federation(manager, parent_state)
+        manager.sync_once()
+
+        mirrored_before = query_task(parent_state, job_id.task(0))
+        assert mirrored_before.state == job_pb2.TASK_STATE_PENDING
+        assert mirrored_before.current_attempt_id == -1
+
+        with peer_state._db.transaction() as cur:
+            batch = dispatch.drain_for_dispatch(cur)
+        assert len(batch.tasks_to_run) == 1
+
+        manager.sync_once()
+
+        mirrored_after = query_task(parent_state, job_id.task(0))
+        assert mirrored_after.state == job_pb2.TASK_STATE_ASSIGNED
+        assert mirrored_after.current_attempt_id == 0

@@ -932,6 +932,7 @@ class DaytonaMachineFactory(MachineFactory):
             | MachineCapability.CUSTOM_USER
             | MachineCapability.ISOLATED_LOOPBACK,
             image_reference=reference,
+            backend=self.backend,
         )
 
     @machine_errors("create")

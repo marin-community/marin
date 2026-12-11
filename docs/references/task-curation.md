@@ -1,27 +1,13 @@
 # Task curation
 
-Task curation turns pinned training and evaluation datasets into TaskSpec parquet files. Each dataset
-is declared once as an `RlDataSource` under
-[`experiments/post_training/task_curation/datasets/`](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/README.md),
-and the catalog
-[`sources.py`](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/sources.py)
-lists every declaration:
+Task curation converts pinned datasets into TaskSpec Parquet. The
+[dataset declarations][datasets] define the inputs and conversion. The
+[source registry][sources] lists their stable Atlas IDs; loading it performs
+no downloads, inference or job submission.
 
-```python
-from experiments.post_training.task_curation.sources import all_sources
-
-sources = all_sources()  # stable Atlas ID -> RlDataSource
-```
-
-Building the catalog performs no downloads, inference or job submission.
-
-[Evaluation tasks](evaluation-tasks.md) use population-preserving publication and
-carry execution protocols beside canonical tasks. Name them explicitly with
-`--source` and `--mode quick`; the default selection contains training sources.
-`experiments.evaluation.preparation.EvaluationCorpusRecipe` binds the recipe,
-protocol, and item builder. Evaluation owns shot selection and prompt preparation;
-shared curation code supplies acquisition and catalog publication. TaskCompendium
-owns reusable source importers and the corpus publisher.
+The driver defaults to training sources. Select [evaluation tasks](evaluation-tasks.md)
+explicitly with `--source` and `--mode quick`. Evaluation prepares prompts and
+protocols and publishes the full benchmark population.
 
 ## Pipeline overview
 
@@ -55,23 +41,11 @@ flowchart TD
     grades -->|curation grades view| atlas
 ```
 
-Both embedding branches use the same model revision, embedding instruction
-(retrieval rubric), tokenization and normalization. Optional
-`--representation rewrite` replaces direct instruction
-text with a cached LLM description. Alignment reads vector Parquet, keeps the
-curriculum matrix in worker memory and scores batches exactly. A curriculum edit
-reuses task vectors. Atlas imports precomputed counts and samples; the full task
-release and vectors stay in object storage.
-
-| Part | Implementation and data models |
-|---|---|
-| Source selection and graph execution | [driver.py](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/driver.py), [pipeline.py](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/pipeline.py), [TaskSpec](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/models.py) |
-| Embedding, alignment and export graph | [embedding.py](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/embedding.py) |
-| Public input and text preparation | [semantics.py](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/semantics.py): `TaskSemanticInput`, `TaskDescription` |
-| Shared embedding pass and inference | [embedding.py](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/curriculum/embedding.py), [HarrierEmbedder](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/processing/embeddings/harrier.py) |
-| Curriculum anchors, ranking and task joins | [curriculum models](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curriculum/models.py), [alignment.py](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/curriculum/alignment.py): `CurriculumVectors`, `TaskMatches`; [task_alignment.py](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/curriculum/task_alignment.py): `TaskAlignment` |
-| Full release and compact coverage | [embedding.py](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/embedding.py): release publication; [coverage.py](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/curriculum/coverage.py); [EmbeddingSpec, AlignmentRelease, CurriculumCoverage](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/curriculum/models.py) |
-| Atlas import and serving | [curriculum loader](https://github.com/marin-community/marin/blob/main/infra/marina/apps/rl_data_catalog/load_curriculum.py), [grade loader](https://github.com/marin-community/marin/blob/main/infra/marina/apps/rl_data_catalog/load.py), [curriculum API](https://github.com/marin-community/marin/blob/main/infra/marina/apps/rl_data_catalog/server/curriculum.py), [Atlas reference](rl-data-atlas.md) |
+The [embedding graph][embedding] uses the same pinned embedding specification
+for tasks and curriculum anchors. `--representation rewrite` uses a cached
+description in place of direct instruction text. A curriculum edit reuses task
+vectors. [Atlas](rl-data-atlas.md) imports precomputed counts and bounded samples;
+the full release and vectors stay in object storage.
 
 ## Storage and publication
 
@@ -123,15 +97,36 @@ campaign publishes. Registry removal does not implicitly retire a production sou
 After publication, run the [Atlas loader](rl-data-atlas.md#updating-atlas) explicitly;
 Postgres refresh is independent of model execution and Marina rollout.
 
-When building grader environments outside the driver, set `MARIN_PREFIX` to the
-same artifact root:
+## Define and lock a task set
+
+Save definitions in `experiments/post_training/task_sets/NAME.json`. The filename and lock supply the name and version.
+For `kind: "selection"`, declare `sources`, `family_limits`, `heldout`, `validation_per_family`, and `seed`.
+Use `held_out_sets` for named evaluation locks and `skip` for up to 50 failing task IDs with reasons.
+A task's `topic` and `difficulty` labels are copied into the set's columns.
+
+See the checked-in [Snowball 2K definition](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-2k.json).
+The Snowball development panel uses grader environments from all five `nemotron_ultra_rlvr1` sources.
+Use the schema 0.30 admitted corpus that supplies Snowball 100K,
+`s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/corpus.json`.
+Pass `--corpus` for each FULL campaign's `corpus.json` beside its `campaign.json`.
 
 ```bash
-MARIN_PREFIX=s3://marin-us-east-02a/marin \
-  uv run python -m experiments.post_training.task_curation.images --all
+uv run python -m experiments.post_training.task_sets.lock NAME --corpus URI
 ```
 
-## Final task selection
+Commit both files together. The flat lock records kind, version, definition hash,
+and any source pins, evaluation pins, skip lists, and row counts. Existing pins cover absent sources.
+Matching inputs keep the version. Skip lists apply after sampling. Launch with `--tasks NAME`.
+
+### Checkpoint evaluation cohorts
+
+A definition with `kind: "harbor_cohort"` pins 30 distinct Harbor package names.
+Run the lock command after editing the packages. The launcher builds the
+checkpoint evaluation artifact at the version in the lock. The lists are
+stratified by BFCL tag, SWE repository, and TBLite category. The selection salt
+is `rl-harbor-subcategories-20261117-v1`.
+
+### Final task selection
 
 `--selection RECIPE.json` appends a terminal `ArtifactStep` to a FULL campaign.
 The implementation is
@@ -148,7 +143,7 @@ an evaluation sample size per family, and a seed. Each heldout input includes it
 URI, version, format, and expected row count. See the
 [checked-in selection recipes](https://github.com/marin-community/marin/tree/main/experiments/post_training/task_curation/recipes)
 for concrete declarations and the [curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md)
-for their dataset lineage.
+for selection-specific guidance.
 
 Use `--selection recipe.json` alongside the normal FULL campaign options, or
 select again from the campaign's saved admitted corpus:
@@ -201,8 +196,9 @@ development panel. It compares checkpoints of one model; it is not a headline be
 [`experiments/evaluation`](https://github.com/marin-community/marin/tree/main/experiments/evaluation) for that) and does not
 cover multi-turn agent work or long context.
 
-The [curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#evallite)
-records its source composition, task protocols, and pinned panel lineage.
+The tool-call tasks ask for the next function name and JSON arguments in a
+conversation; they measure tool-call accuracy, not complete agent behavior.
+The recipe and published manifest record the panel composition and measurements.
 
 To change the panel:
 
@@ -239,464 +235,114 @@ retired; missing reference evidence does not establish saturation.
 
 ### Rebuild a Snowball training selection
 
-Ungated Snowball and Mochi presets use versioned training and evaluation
-selections. Their manifests use catalog source IDs, and their summaries record
-parent versions. The [curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections)
-records the selection lineage.
+The [training recipes][recipes] declare quotas, heldout inputs and exclusions.
+See the [release records][experiment-readme] for published selections. Snowball
+selections require tasks that grade without a container or judge service.
 
-`recipes/snowball-100k.json` assigns source quotas and declares heldout and
-exclusion inputs. The selection builder excludes declared inputs by task ID,
-full conversation and whitespace-normalized final user statement, and refuses
-tasks that need a container image or a judge service.
-
-Published versions are frozen. Give the rebuilt recipe a new version.
-
-To rebuild a mixed selection, start with
-[`recipes/snowball-100k-agentic.json`](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/recipes/snowball-100k-agentic.json).
-Copy `recipe.heldout` from the default training selection's published
-`summary.json`. If the preset pins an EvalLite release in `held_out_tasks`,
-replace the historical EvalLite entry in `exclusions`. Use `format: task_spec`,
-the pinned release's version and `full_validation.parquet` URI, and its
-`summary.json` field `full_validation_rows` for `rows`.
-
-Run the driver with an admitted `--corpus`, `--selection RECIPE.json` and
-`--run` so the builder filters the training rows. Use a separate
-`--artifact-root` for an independent rebuild. Before launching, check the
-published `summary.json` for the expected `recipe.heldout` and
-`recipe.exclusions` entries.
+To rebuild a selection, use an admitted `--corpus`, `--selection RECIPE.json`
+and `--run` as shown above. Use a new recipe version when inputs change and
+a separate `--artifact-root` for an independent rebuild.
 
 ### Train on a Snowball selection
 
-To change the Snowball training tasks, copy `recipes/snowball-100k.json` under a new
-name or version and run a FULL [campaign](#run-a-campaign) with `--selection` set to
-that recipe. Repeat `--source` for each recipe source, using its invocation name from
-[`runnable_sources()`](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/sources.py):
-recipe ID `MarinSkyRL:eurus2_code` is `--source eurus2_code`. A recipe's historical
-source IDs resolve through the alias table, so older recipes select the renamed
-sources without edits. To select again from a
-finished campaign, pass its `corpus.json` with `--corpus` as shown in
-[Final task selection](#final-task-selection). Check the source and family counts in
+Build from a saved corpus or run a FULL [campaign](#run-a-campaign) with
+`--selection` and one `--source` per recipe source. Use the invocation names
+from [`runnable_sources()`][sources], for example `--source eurus2_code` for
+recipe ID `MarinSkyRL:eurus2_code`. Check source and family counts in
 `summary.json` before training.
 
-Train with `rl --preset data-short --tasks NAME@VERSION`, then data-medium
-(see [Snowball RL experiments](../recipes/rl-experiments.md#change-one-input)). The launcher
-reads `rl-data/task-selection/NAME/VERSION` under `s3://marin-us-east-02a/marin`, the
-driver's default `--artifact-root`. It refuses selections that contain AI-judged tasks,
-and data presets require the default selection's heldout input. Snowball presets do not
-evaluate the selection's `validation.parquet`; held-out comparisons use the
-[EvalLite](../recipes/rl-experiments.md#tasks-and-evaluation).
+Use `rl --preset data-short --tasks NAME@VERSION` before data-medium. The launcher
+reads the selection from the default CoreWeave artifact root. Data presets
+require the default selection's heldout input, or its `full_validation.parquet`
+in `exclusions`, and use EvalLite for evaluation.
+See the [Snowball RL recipe](../recipes/rl-experiments.md#change-one-input).
 
 ## Dataset-owned invocation
 
-`RlDataSource.pipeline` is one graph-building callable:
+An `RlDataSource` binds typed configuration to a callable that builds an
+`ArtifactStep[CampaignArtifact]` from [`PipelineOptions`][config]. Use
+[`process_rows`][pipeline] for recipe-based conversion. A dataset's own
+callable can choose other dependencies and stages. TaskCompendium owns the
+reusable stages. Experiment code constructs the artifact graph. The campaign
+records failed sources and keeps peer results.
 
-```python
-def curate(source: RlDataSource[MyConfig], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
-    ...
-```
-
-`PipelineOptions` contains an explicit QUICK, SAMPLE or FULL mode, the campaign
-runtime, input overrides and optional concrete recipe settings. The executor
-receives output/cache paths separately. Each dataset constructs its own dependencies and chooses its
-conversion, validation, review and control stages. Its run closure accesses the
-active Zephyr context through the runtime. A pipeline can generate inputs or
-read local files without reviewer credentials, grader builds or sandbox setup.
-
-Recipe pipelines honor `InputOverrides` in all three modes. A primary `root` or
-`files` mapping replaces the pinned download; `auxiliary` replaces named input
-downloads. Local file contents enter the artifact identity and provenance, so
-changing an input creates a new result. SAMPLE and FULL still run their normal
-checks and controls. Set the invocation's recipe `rubric=None` to skip model
-review while retaining those stages.
-Overrides are checked against the planned hashes before and after execution;
-changed inputs fail the artifact instead of publishing results under an old identity.
-
-Nemotron blend downloads include one shared Zephyr preparation pipeline per pinned
-file. `HfSource.prepare` loads JSONL, assigns original row indices, groups by
-component, and uses Zephyr's Parquet writer to produce one file per component.
-Component files have separate row groups; conversion uses Parquet footer filters
-and row ranges. Records retain their values and upstream row IDs, so task IDs and
-source locators remain stable. Declared selectors and decoders still run, including
-the SWE-Gym membership split. Local overrides read their supplied raw files directly;
-neighboring preparation files do not replace them. Acquisition preparation does not
-calculate another source hash.
-Prepared conversion ranges also cap each shard at 256 rows, so compact components
-with expensive decoders or reference checks can use multiple workers. These
-ranges may share a row group; each reader keeps the component predicate and the
-stored original row index.
-
-`CampaignArtifact.result` carries a `PipelineResult`: the existing `SourceStatus`,
-named output and evidence paths, and the stages that actually ran. It requires no
-`final` or admitted view. Exceptions enter the campaign's failure report while
-peer results remain available.
-
-`process_rows(source: RlDataSource[CurationRecipe], options)` is a reusable callable. It
-chooses pinned downloads and grader dependencies, then invokes the existing
-source processor. Review endpoints and credentials resolve only during its
-chosen review path; controller lookup occurs when its grader machine is used.
-QUICK executes the complete declared dependency graph through StepRunner. Its
-terminal uses the executor's mutable `dev` rerun policy at the explicit output
-root; ingestion dependencies retain their versions and caches. Recipe conversion
-refuses existing `normalize/` or `manifest.json` payloads, including partial
-outputs. Other datasets own their overwrite behavior.
-
-`RlDataSource` stores its typed dataset-owned `config` and one plain callable.
-Configurations expose catalog facts (`name`, `version`, `dataset`, `files`) without
-converter, rubric or service requirements. Pinned inputs expose their reference
-directly. Atlas reads these facts without invoking or inspecting the callable.
-
-## Package organization
-
-| Package | Responsibility |
-|---|---|
-| `experiments/post_training/task_curation/datasets/` | Dataset declarations, converters, rubrics, controls, `*_grade.py` grader scripts and vendored `scorers/` |
-| `experiments/post_training/task_curation/environment.py` | `Environment`, what a machine must provide, and `placement`, which decides where it runs |
-| `experiments/post_training/task_curation/images/` | `build.py`, which builds declared environments and records each as an artifact, and the build CLI |
-| `taskcompendium.runtime.local` | The uv environments that local graders run in on the Zephyr worker |
-| `experiments/post_training/task_curation/sources.py` | The source registry, `all_sources()` and `runnable_sources()` |
-| `experiments/post_training/task_curation/source.py` | Source declarations and inventory metadata |
-| `experiments/post_training/task_curation/catalog_snapshot.py` | Published curation inventory, grades and archived evidence |
-| `experiments/post_training/task_curation/config.py` | Invocation options and concrete recipe settings; service binding belongs to `process_rows` |
-| `experiments/post_training/task_curation/pipeline.py` | `CurationRecipe`, `process_rows` and its `data/rl/<name>-<hash>` artifact |
-| `experiments/post_training/task_curation/pipeline.py`, `local.py` | Source-level mode dispatch and local mechanical conversion |
-| `experiments/post_training/task_curation/driver.py`, `campaign.py` | Campaign options, shared pool and per-source results |
-| `taskcompendium.convert` | Conversion techniques shared by declarations |
-| `taskcompendium.pipeline` | Sampling, review, filtering, verification and outputs |
-| `taskcompendium.runtime` | Grading in fresh Shellbox machines |
-| `verifyit` | Stock grading modes, in process or in a grader machine |
-| `shellbox` | Isolated machines and their backends |
-
-TaskCompendium does not import experiments, name datasets, or construct
-ArtifactSteps.
+The recipe supports primary and auxiliary input overrides in every mode.
+Input hashes enter artifact identity and provenance. An override that changes
+during execution fails the artifact. For exact flags and examples, see the
+[local conversion loop][local-loop].
 
 ## Declarations
 
-An `RlDataSource` has `info`, a typed `config` and an optional `pipeline`.
-`SourceInfo` generates `id` and `title` from its upstream identity keys:
-`id` is `<origin>:<upstream_dataset>[/<subset>][@<variant>]` and `title` is
-`<upstream_name> · <subset> · <variant>`, omitting absent parts. `origin` is a
-`SourceOrigin` naming the upstream provider; internal campaigns and pipelines
-belong in `build_path`. Stored records written under historical IDs resolve
-through the alias table (`finestore.rl.source_identity`) where they are read -
-recipes, corpora and catalog joins canonicalize both sides, publication re-keys
-a matched prior row onto its generated identity, and the Atlas load compares a
-selected assessment's source through the same aliases, so historical keys
-select renamed sources. Every source states its `data_restriction` tier
-explicitly; `PRIVATE_ALWAYS` keeps the source's content in its private store
-whatever else changes, and the tier travels with the qualified declaration the
-source's ingestion publishes, not with this catalog row. `current_release`
-pins the exact release consumed for training, separately from the upstream
-provenance URL, and `license_receipt` references the stage-0 license resolution
-that ingest and admission rest on (`RlDataSource.require_license` fails closed
-on it). The `deprecated` tag marks a
-source `Deprecated` in the catalog (overriding `excluded`), and its notes carry
-the deprecation reason. A source without a `pipeline` is `Inventory`: it stays
-visible in the Atlas with its evidence, but it is never admitted to selection and
-its measured Daytona and oracle evidence remains visible even without a pipeline.
+Follow [adding a dataset][datasets] and use [`SourceInfo` and `RlDataSource`][source]
+for the fields. IDs come from upstream identity keys. Historical IDs resolve
+through the [alias table][source-identity]. Record provenance separately from
+the exact `current_release` and its `license_receipt`. Keep `PRIVATE_ALWAYS`
+data in its private store. An entry with no pipeline appears in Atlas as
+inventory and cannot supply admitted tasks.
 
-Every runnable agentic source declares its ingested `task_format`. New agentic
-sources must ingest TaskCompendium or Harbor task directories; selection rejects
-an agentic source that declares no format, and rejects MarinSkyRL's internal
-blend format unless the source appears in `GRANDFATHERED_MARINSKYRL_SOURCES`, the
-frozen list of Nemotron Ultra components admitted before the requirement. A new
-internal-format source therefore fails at selection instead of shipping.
-`independent_qc` records
-quality control a pinned release performed outside curation, so inventory-only
-pointers surface that evidence in the Atlas. The Daytona verdict is derived, never
-declared: `finestore.rl.curation.daytona_verdict` marks a non-agentic source safe,
-an agentic source with no measured count `unassessed`, and a measured source
-unsafe when its unique environment count exceeds `DAYTONA_SAFE_SNAPSHOT_LIMIT`
-(ten) or when the Daytona backend refuses any task's declared execution
-requirements. The inputs are measurements: `daytona_snapshot_count` holds the
-number of distinct environments the source's own task specs require through the
-production path, `daytona_count_basis` names the rule and payload source, and
-`daytona_execution_failures` counts refused tasks. An unsafe label does not
-remove a source from the catalog; it records that a run would exceed the org's
-limits. [Making a dataset Daytona-safe](https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#making-a-dataset-daytona-safe)
-covers the faithful ways to bring one inside the budget.
+New runnable agentic sources must ingest TaskCompendium or Harbor task
+directories. Selection accepts MarinSkyRL's internal blend format only for the
+grandfathered list in [`source.py`][source]. Follow the
+[offline Daytona snapshot procedure][daytona] to count distinct names from
+production machine requests. The [catalog][catalog] derives the verdict
+from that count and any execution failures. `oracle_validation` records
+[execution qualification](#sources-without-oracle-solutions) separately.
 
-**Publishing a conversion.** A curation step that converts data publishes the converted
-artifact to the `open-athena` Hugging Face org as a **private** repository: campaign
-datasets stay private until an explicit release, so a card says so and the verification
-reads the upload back through the same login and compares file hashes rather than
-fetching anonymously. The repository name is
-`open-athena/<family>-<format>-<YYYYMMDD>`. The card carries provenance (upstream
-repository and revision, decontamination list), the deferred and excluded counts with
-their reasons, the license, and the research-artifact warning. The Atlas entry for a
-converted dataset points at that repository and its pinned revision, with the upstream
-source recorded as provenance.
+Publish converted datasets under a private `open-athena` repository until
+explicit release. Include pinned upstream provenance, exclusions, license and
+research-artifact status in the card. Verify the uploaded files by hash with the
+same credentials and point Atlas at the resulting revision.
 
-For a quota measurement, construct each task's machine request using the execution
-path and count distinct names with the
-[offline Daytona snapshot procedure](https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#making-a-dataset-daytona-safe).
-`oracle_validation` records how
-execution was qualified; see
-[Sources without oracle solutions](#sources-without-oracle-solutions). A
-`SourceReference` groups a
-name, revision and URL for an inventory dataset. Runnable sources expose their
-pinned input through `config.dataset`. Current grades come from the executed
-assessment records in `finestore.rl.curation.CurationCatalog`.
-
-```python
-from finestore.rl.curation import CurationCatalog
-
-catalog = CurationCatalog("/path/to/cache/campaigns/catalog")
-for source in catalog.sources(catalog.current().snapshot_id):
-    if source.assessment_key:
-        assessment = catalog.assessment(source.assessment_key)
-        for item in catalog.items(source.assessment_key):
-            packet = catalog.packet(source.assessment_key, item.task_id)
-```
-
-Dataset links and **Input rows** describe the same pinned conversion input,
-before curation. Unknown counts remain unknown. Assessment keys follow their
-pipeline dependencies, rubric and model configuration. A failed assessment under
-a changed key has no current grade. Earlier evidence remains archived.
-See [RL Data Atlas](rl-data-atlas.md) for publishing and historical reviews, and the
-[experiment README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md)
-for offline count regeneration.
-
-The `CurationRecipe` configuration has these fields:
-
-| Field | Meaning |
-|---|---|
-| `name` | Catalog key and artifact name. |
-| `source` | `HfSource(repo, revision, files, format, select, decode, read)` or `UrlSource(url, sha256, filename, format, ...)` or `HarborHubSource(name, revision, read)`. |
-| `convert` | `(RawRow, ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection`; it fixes the task's grader. |
-| `version` | Converter revision; bump it when conversion or bundled grader code changes. |
-| `intended_use` | `train` or `eval`. |
-| `rubric` | Optional review rubric string, one criterion per paragraph. |
-| `controls` | Optional `Controls(golden, negative, memory_mb, negative_reward)` for grader verification. |
-| `inputs` | Auxiliary pinned sources, staged by name in `ConversionContext.inputs`. |
-| `grader` | The `Environment` that grade scripts need, such as `GRADER_PACKAGES` from `datasets/environments.py`. The pipeline builds it and decides where it runs (see [Environments](#environments)); the converter reads the result as `ConversionContext.grader_environment`. |
-| `resource_budget_bytes` | Decoded resource bytes admitted by reviewed modes, default 1,000,000; larger tasks are deferred as `resources_over_budget`. Quick mode skips this budget. |
-
-Families whose members differ only by data are tables: one module builds every
-declaration of the family in a loop.
-
-`convert`, `select`, `decode`, `read` and `parts` each receive a `ConversionContext` with
-two fields: `inputs`, the staged auxiliary sources, and `grader_environment`, the
-`EnvironmentRequirements` of the declared `grader` as the pipeline placed it, or
-`None` when the declaration names no `grader`.
-`required_grader_environment(context)` returns the environment or raises.
-
-`HarborHubSource(name, revision, read)` acquires a complete release pinned by
-`sha256:...`. It caches the original task archives as
-`tasks/<task-reference-hash>.tar.gz` and records task references in `release.json`.
-New downloads hash every regular archive member and compare the digest with the
-public Hub record. Cached archives are reused without rehashing. Archives with
-files outside Harbor's hashed task paths fail the check.
-The recipe's `read(StoragePath, ConversionContext)` yields rows from each archive,
-using the same custom-reader interface as HF sources. Acquisition does not
-convert task files or impose a package size cutoff. Dataset-level scoring files
-are not supported.
-
-The existing download cache, sampling, and local-input overrides apply. Retries
-reuse completed archives; use a fresh override directory for a different release
-or task selection. The cache identity includes the release digest. To acquire
-selected tasks locally, inspect the CLI:
-
-```bash
-uv run python -m experiments.post_training.task_curation.harbor_hub --help
-```
+[`CurationRecipe`][pipeline] binds a pinned Hugging Face, URL or Harbor Hub
+source to a converter, optional rubric, grader and verification controls. Bump
+the recipe version when conversion or bundled grader code changes. The
+[Harbor Hub importer][harbor] checks newly downloaded task archives against
+the pinned release and reuses completed archives. Run
+`uv run python -m experiments.post_training.task_curation.harbor_hub --help`
+for local acquisition.
 
 ## Environments
 
-An `Environment` declares grader build inputs. The converter records agent and
-grader requirements on each TaskSpec; execution selects suitable Shellbox machines.
+An [`Environment`][environment] declares pinned build inputs. The converter
+records agent and grader requirements independently.
 
-TaskTrove conversions that request only an assistant response and declare no agent
-environment retain the archived Dockerfile as private oracle evidence. They need
-no agent machine; their grader still uses its declared environment. Environment
-fidelity checks apply to conversions that require an agent machine.
-
-TaskTrove's Python-test sources lower each archived `environment/Dockerfile` onto
-its digest-pinned base. `RUN` steps become setup commands, `WORKDIR` sets the
-working directory, and `ENV` assignments remain in `environment_variables` for
-both setup and later agent commands. An unsupported recipe is refused. Agent
-snapshot counts exclude the separate package-lock grader, which requires the
-local runtime unless its lock is built into an image.
-
-| Field | Meaning |
+| Declaration | Placement |
 |---|---|
-| `requirements` | Direct Python requirements, each an exact `name==version` pin or a `name @ https://...` URL naming a commit, compiled at build time with `uv pip compile --generate-hashes` for Python 3.12 on `x86_64-unknown-linux-gnu`, with transitive packages limited to releases before the `EXCLUDE_NEWER` cutoff in `images/build.py` so every build of an identity resolves the same lock. |
-| `apt` | Debian package names. |
-| `files` | Absolute guest paths, each receiving a member (a file or directory) of an https archive pinned by URL and SHA-256. The path is the same in both placements and the worker binds it read-only, so it cannot lie under the host system directories such as `/usr` or inside another placed path. |
-| `env` | Environment variables for the grader in both placements. |
-| `image` | A digest-pinned image used as-is. It excludes every other field. |
-| `dockerfile` | A checked-in, self-contained Dockerfile fragment that installs a toolchain, such as Lean and Mathlib, using only `ARG`, `ENV` and `RUN`. The generated Dockerfile runs its lines after the apt and files steps and before the lock sync; its bytes enter the identity. It excludes `image`. |
+| Digest-pinned image | Sandbox of that image |
+| Dockerfile fragment or apt dependency outside `WORKER_IMAGE_APT` | Sandbox of a built image |
+| Package lock | Local bubblewrap on the Zephyr worker |
 
-| Declaration | Placement | Recorded `EnvironmentRequirements` |
-|---|---|---|
-| `image` set | A sandbox of that image | `command_semantics=LINUX_PROCESS`, `docker_image=image` |
-| `dockerfile` set, or `apt` names a package outside `WORKER_IMAGE_APT` | A sandbox of an image built for the environment | `command_semantics=LINUX_PROCESS`, `docker_image=<built digest>` |
-| Anything else | A bubblewrap sandbox on the Zephyr worker, with each `files` path mounted read-only and `env` set | `command_semantics=LINUX_PROCESS`, `packages_lock=<lock URL>` |
-
-`WORKER_IMAGE_APT` in `environment.py` lists the Debian packages the `task`
-stage of `lib/iris/Dockerfile` installs, such as `build-essential` and `git`.
-An environment that needs only those runs in the worker. `GRADER_PACKAGES`, the
-requirements every grade script in the catalog imports with the NLTK `punkt_tab`
-tokenizer placed under `/srv/nltk_data` and `NLTK_DATA` pointing there, runs in
-the worker. The TaskTrove competitive-programming
-sources declare `COMPILER_GRADER_PACKAGES`, which adds `build-essential` for
-C++ submissions; the worker image provides it, so they also run in the worker.
-`LEAN_GRADER_PACKAGES` adds the Lean 4 and Mathlib fragment
-`datasets/nemotron_ultra/lean.Dockerfile`, so it runs in a built image, and
-`LEAN_KERNEL_GRADER_PACKAGES` adds `datasets/lean/lean.Dockerfile`, which installs
-Lean, Mathlib and Prime Intellect's proof checker, built likewise.
-Converters declare agent requirements independently. A simulated shell requires
-explicit `SHELL_SIMULATOR` semantics; an absent image does not select simulation.
-Conversation-only tasks need no machine. Memory settings are advisory sizing hints.
-
-Built environments export gzip layers, including inherited base-image layers,
-for Docker and OCI consumers. Compression enters built-image cache
-identity; lock-backed worker environments retain their existing identities.
+Set `SHELL_SIMULATOR` explicitly for a simulated shell. Conversation-only
+tasks need no agent machine. See the [environment guide][environment-guide]
+for allowed build inputs, registration and the build command.
 
 ## Graders and controls
 
-A task's grader is one of three kinds:
+`VerifyitGrader` uses a stock grader in process, in a fresh grader machine or,
+for a judge, through a host-side service. `ScriptGrader` runs in its declared
+grader or agent machine. `NoGrader` preserves the source contract and excludes
+the row from `final/`. See the [dataset guide][datasets] for packaging scripts
+and dependencies. Preserve the source grading contract during conversion.
 
-- `VerifyitGrader` names a stock verifyit mode. Without a placement it grades
-  in process; with
-  `placement=GraderMachine(environment=required_grader_environment(context))` it
-  grades in a fresh machine of the grader's environment. A `judge` grades on the
-  host, through its judge service, also when it declares a placement.
-- `ScriptGrader` runs a command in the machine its placement selects: a fresh
-  machine of the grader's environment (`GraderMachine`), or the agent's machine
-  after the agent finishes (`AgentMachine`). Archived
-  TaskTrove graders keep the archive's `tests/test.sh`, which writes its reward
-  to a file (`FileReward`).
-- `NoGrader` records a source evaluator this repository cannot run, with the
-  source contract. Its rows never reach `final/`.
+Each verification trial grades one submission. A golden control must score 1.
+Otherwise the trial uses a declared negative or an empty submission and expects
+zero unless the recipe declares a different negative reward. An empty submission
+that earns reward can reject a defective task while counting as a successful
+grader check. Crashes and missing rewards are infrastructure errors. The
+[verification contract][verification] covers trial details and oracle placement.
+Graders that require the task machine (`AgentMachine` graders and
+collecting `GraderMachine` graders) instead prepare the task's agent
+environment with its worker resources and setup commands and score each
+control against that untouched machine: golden and negative controls
+upload any workspace files or run the oracle in it before grading.
 
-TaskTrove math uses verifyit's `math` mode in the grader sandbox. It compares the
-last boxed answer, falling back to the last nonempty line, with the archive's
-typed reference; tuples and lists use ordered member comparison. Archived
-scorer and runner code stays hidden as source evidence and is never executed on
-model answers. Parsing and unit handling follow verifyit; source scorer parity
-is not guaranteed. Archived oracle scripts still run in a sandbox to produce
-golden control answers when present.
-
-A source whose scorer is upstream code grades with a script. The script is a
-`<name>_grade.py` file next to the declaration, and the upstream scorer is
-vendored under `datasets/<family>/scorers/`. `taskcompendium.convert.script_grader` builds the
-package:
-
-- `grade_script` installs the script as `/tests/grade.py`, with the files it
-  imports; `shipped_files` places vendored scorer files at their package paths
-  under `/tests`, so the script imports them as upstream does;
-- `script_package` adds the row's hidden data as `/tests/config.json` (sorted
-  keys) and grades with `ScriptGrader(argv=("python3", "/tests/grade.py"),
-  cwd="/", reward=StdoutReward())` in the grader's environment.
-
-The script puts `/tests` on its import path, reads `config.json` and the reply
-at `/app/answer.txt` (or the conversation at `/tests/conversation.json`), and
-prints the reward, fractional when the scorer is, as its last nonempty stdout
-line. The runtime keeps the first 16 KiB of stdout, so the script keeps its
-output below that. It exits nonzero when it cannot import its scorer or a
-dependency, which the runtime reports as an infrastructure error, never a zero
-reward. The grader's environment supplies third-party dependencies only; scorer code
-always ships with the task.
-
-Conversion preserves the source's grading semantics. It does not repair
-comparators or rewrite tests to accept a reference.
-
-Controls check a grader before its tasks are admitted. For each sampled task the
-pipeline grades exactly one submission: `golden(task)`, which must score 1, or,
-when the declaration has no `golden` or it returns `None` because the task has no
-known answer, `negative(task)` when supplied, otherwise an empty submission.
-A negative must score zero unless `negative_reward(task)` declares its expected
-partial reward. MultiChallenge uses this to account for `NO` criteria that an
-empty reply satisfies. A grader that
-runs in a machine grades the empty submission in a fresh machine of its environment,
-staged as for a rollout whose agent replied with empty text and wrote nothing: an
-empty answer file where the grader reads one, a conversation ending in the empty
-reply, and an empty workspace. The empty control passes when the grader runs and
-scores 0 or rejects the submission. When the grader runs and gives the empty
-submission a positive reward, the task is defective: an empty reply satisfies it,
-as it satisfies an instruction-following constraint such as "use no commas". The
-control records `defect`, which rejects the row with reason `check:empty`; the
-trial still counts as checked and passed toward the source's pass fraction, and
-the verification report counts it under `defective`. A golden that does not score
-1 fails, which rejects the row and counts against the source. A grader that
-crashes or writes no reward is an infrastructure error. An in-process grader
-scores the empty reply directly. A golden is a `Reply`, `WorkspaceFiles`, or an
-`OracleCommand`, such as a TaskTrove `solution/solve.sh`,
-run with the task's worker and oracle files in a fresh machine of the task's agent
-image, whose tools and directories the oracle expects. A task without an agent
-image, such as a conversation task, runs its oracle in the grader's machine. The
-oracle's output is then graded like any other submission. In-process numeric,
-MCQ, exact and action graders are also checked per task during preparation.
-
-Judge controls require an explicit `JudgeConnection`. The recipe settings' API
-key and base URL configure it even when the recipe has no review rubric. A
-local constraint, exact-match gate or submission rejection cannot establish
-endpoint readiness: a judge control passes only after a remote verdict. For
-example, an instruction-following negative rejected by an IFEval constraint
-fails verification instead of certifying an untested endpoint. Sources without
-controls still record verification as skipped.
-
-Remote verdicts are not reused across verification runs because the connection
-does not identify an immutable model deployment. This affects cached evidence,
-not the runtime's ability to grade a submission.
-
-Nemotron Lean controls run with 8 GiB of memory. The grader first compiles a
-trusted Mathlib proof as uid 65534 inside the network-denied image. Failure of
-that probe, a compiler timeout or a failed compiler process without a diagnostic
-for the submitted proof is an infrastructure error. Invalid proofs and `sorry`
-score zero.
-
-Reasoning Gym's native VerifyIt mode and Nemotron grader share
-`verifyit.modes.extract.extract_markdown_answer`. It extracts the last `# Answer`
-heading (one to six `#` characters), stopping at the next heading, horizontal
-rule or code fence, and strips outer emphasis. It does not guess answers from
-prose sentences. Each
-grading mode chooses which answer wrappers its contract accepts.
-
-The tool-judge challenge set and its source provenance live under
-`experiments/post_training/task_curation/scripts/fixtures`. Cases pin the hashes
-of the normalized tasks they were labelled against. With `GLM_BULK_TOKEN` set,
-first enter an Iris job that can reach the relay, then run the command below.
-Replace `/OWNER/RELAY_JOB` with the Iris job ID of your relay deployment:
-
-```bash
-uv run --with-editable './lib/taskcompendium[pipeline]' python -m \
-  experiments.post_training.task_curation.scripts.calibrate_tool_judge \
-  --relay-job /OWNER/RELAY_JOB --repeats 3 --output calibration.json
-```
-
-Tool-action judges retry a truncated completion once with a 16,384-token
-budget. Malformed or contradictory labels remain unscored. Each request keeps
-its 120-second timeout; allow both attempts within the caller's verifier deadline.
-
-The report records each trial's status, failure reason and duration, per-category
-agreement, requested concurrency, verdict coverage and prompt hashes. Aggregate
-accuracy is withheld below 90% scored coverage. Require the same minimum
-coverage before comparing model validation scores. A load probe with known-invalid
-submissions measures judge availability; it is not a model validation score.
-This tool-call challenge set does not calibrate other tool-use
-sources or the GenRM, abstention, MultiChallenge, jailbreak and instruction
-families. Those sources keep the default recipe version 3 in
-`datasets/nemotron_ultra/components.py` until repeated labelled cases for each
-source establish their expected reward contracts across repeated verdicts.
-Results for this challenge set apply only to toolcall-schema rows. Calibration,
-load and replay reports are not checked in; the PR that relies on one links it
-from an artifact prefix, and the repository keeps only the labelled cases,
-normalized task snapshots and provenance the script reads.
-
-For model-output validation, check the message that TaskSpec actually grades.
-A serving endpoint can remove thinking markers from chat content while retaining
-them in exact response tokens. Recover the final text from those tokens before
-constructing the assistant message, and preserve parsed native tool calls.
-Changing a separate display-text field does not repair the grading boundary.
-Saved-token replay can diagnose this mismatch; it does not recover an API message
-that the original validation dump omitted.
-
-Lock-backed bubblewrap graders share content-addressed Python environments on
-each host. On Iris, they use the executable `/cache/task-curation` mount because
-`/tmp` is mounted with `noexec`. Hosts without the `/cache` mount use `/tmp`.
-Build locks and completion markers let concurrent workers reuse finished
-environments; uv retains its configured package cache.
+Judge controls require an explicit `JudgeConnection` and a remote verdict,
+even when a local check could reject the control input. Credentials stay on
+the host and out of task evidence. Verification does not reuse remote verdicts
+across runs because the endpoint can change. The
+[tool-judge calibration script][tool-calibration] uses labeled tool-call cases;
+it reports aggregate accuracy only at 90% scored coverage or higher. Keep
+calibration and replay results in a linked artifact.
 
 ## Sources without oracle solutions
 
@@ -818,27 +464,10 @@ and `.attempts`. The caller's sink owns serialization and output. Pipeline sinks
 write one evidence record per batch alongside audit rows in the same execution,
 without repeating provider calls.
 
-Verification telemetry records `select`, `trials`, and `row_gate` executions.
-The gate writes the complete audit and accepted rows together and returns
-manifest counts, avoiding separate export and count executions. Control trials
-remain parallel on workers. Review-cache telemetry separates descriptor lookup
-from payload reads; descriptor shards are read with at most four threads per
-lookup, with whole-fragment prefetch disabled.
-
-The campaign runs source procedures in threads over one Zephyr context and
-worker pool. `--concurrent-sources` limits whole-source admission and
-`--max-workers` the shared worker count. A failed source does not stop the
-others; the campaign report records it. Review requests are cached by the
-complete request and declared model revision, so rebuilt artifacts do not repeat
-identical inference.
-
-`--normalized-shards` caps the export shard count. The count is the source
-population divided by 1,000, rounded up and capped, with a minimum of one.
-This avoids many small files for small sources; filtering can reduce rows per shard.
-The source manifest records the resulting count in `normalized_shards` and the
-configured cap in `normalized_shard_limit`. Full preparation uses the same
-population rule with a cap of 64 deduplication partitions; persisted review files
-retain their independent record and byte limits.
+The campaign shares a Zephyr worker pool. `--concurrent-sources` limits
+concurrent source procedures, and `--max-workers` limits shared workers.
+The [pipeline contract][pipeline-contract] documents stage telemetry and
+verification evidence. The [driver][driver] defines export and resource flags.
 
 ## Run a campaign
 
@@ -857,60 +486,22 @@ uv run --with-editable './lib/taskcompendium[pipeline]' python -m \
   --report-path CAMPAIGN_PREFIX/sample.json
 ```
 
-Build the [registered environments](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/images/README.md#building)
-first, with `MARIN_PREFIX` set to the driver's artifact root:
+Build the [registered environments][environment-guide] using the same
+`MARIN_PREFIX` as the driver's artifact root. If planning reports
+`MissingEnvironmentArtifact`, follow its `--identity` command.
 
-```bash
-uv run python -m experiments.post_training.task_curation.images --all
-uv run python -m experiments.post_training.task_curation.images --identity IDENTITY_PREFIX
-```
+Control machines deny network access. Shellbox tries ShellSim, an optional
+image backend, and Local in that order. Use `--image-backend iris` or
+`--image-backend daytona` for image-backed graders. Iris uses the enclosing
+job's controller or an explicit `--controller-url`. Daytona needs its API credential.
+Package locks run in local bubblewrap. Iris workers default to
+`CONTAINER_PROFILE_PRIVILEGED` for in-pod grading. CPU and memory limits on
+Local depend on cgroup delegation.
 
-Each environment without an `image` becomes the artifact
-`images/env-<identity[:16]>`, which stores its hash lock as `requirements.lock`
-and, when it places files or sets variables, `files.tar` and `environment.json`.
-The identity hashes the `requirements`, `apt`, `files` with their archives'
-URLs, digests and members, `env`, the `dockerfile` fragment's bytes, Python 3.12, the platform, the digest-pinned
-base image, the files of `verifyit` (which every built environment puts on the
-grader's import path) and the placement, so a rerun with an unchanged
-declaration does nothing. An environment placed in a built image also gets a
-generated Dockerfile: the pinned `iris-task` base, `apt-get install` of `apt`,
-`COPY files/ /`, `ENV` lines for `env`, the `dockerfile` fragment's lines, `uv
-pip sync --require-hashes` of the lock and `verifyit`. The build pushes it
-as `ghcr.io/marin-community/rollout-images:task-curation-env-<identity[:16]>` and
-records the digest. An image build needs a `docker login` for ghcr.io; every
-build needs, for a CoreWeave `MARIN_PREFIX`, the `CW_KEY_ID` and
-`CW_KEY_SECRET` pair in the environment. Planning a source whose environment
-has no artifact raises `MissingEnvironmentArtifact` with the `--identity`
-command that builds it.
-
-Local graders run in bubblewrap sandboxes on the Zephyr worker, each over a
-private root, so the worker pods need Iris's privileged container profile
-(`--container-profile CONTAINER_PROFILE_PRIVILEGED`). On first use, each worker downloads the environment's lock from its artifact and builds a
-self-contained Python environment (a uv-managed CPython 3.12 and a venv) under
-`~/.cache/marin/task-runtime/task-curation-env-<identity>` on workstations, or
-`/cache/task-curation/task-curation-env-<identity>` when `/cache` is mounted, with `verifyit` and the placed files from
-`files.tar`; the sandbox mounts that directory, the system directories and each
-placed file at its declared path, runs graders with the declared `env`, and
-concurrent graders on one host build it once.
-Shellbox tries ShellSim, the configured image factory, and Local in that order.
-Set `--image-backend iris` or `--image-backend daytona` to add a remote image factory.
-The Iris backend uses the enclosing Iris job's controller, or
-`--controller-url` outside a job, to create sandbox jobs. Daytona creates remote
-sandboxes through its API.
-Neither remote backend requires a Docker daemon in the Zephyr worker.
-CPU and memory limits on Local depend on cgroup delegation.
-Package locks run in the local host environment.
-Programmatic callers pass grading machines through `RecipeSettings.machines`.
-Control machines run with network denied.
-Add `--run` to execute, with `GLM_BULK_TOKEN` in the driver environment;
-the review endpoint is resolved from the Iris GLM relay job (`--relay-job`) unless
-`--base-url` overrides it. `--mode sample` is a test run that
-converts and gates only each source's panel. `--mode full` runs each source on
-its own: it makes its own panel quality decision, converts every row of an
-accepted source, draws its control sample from all kept rows, and validates every
-kept task when the control sample does not permit skipping validation. A quality
-rejection ends the source `gated`; control failures reject individual tasks. Repeat
-`--source NAME` to run a subset.
+Add `--run` to execute. The GLM review client reads its API key from the
+`GLM_BULK_TOKEN` driver secret. Select the Iris relay with `--relay-job` or
+override its URL with `--base-url`. Repeat `--source NAME` for a subset. The
+[source procedure](#source-procedure) describes the SAMPLE and FULL gates.
 
 FULL runs append a post-curation assessment; SAMPLE can opt in with `--assess`.
 The shared stages prepare bounded evidence packets with Zephyr, request one GLM
@@ -970,36 +561,19 @@ describes each stage in detail.
 
 ## Run catalog
 
-Each terminal campaign appends a FineStore transaction to `catalog/` beside its
-campaign report. QUICK writes to `<output-root>/catalog`. The existing entry
-points create it automatically; no separate command is required.
+Each terminal invocation writes a FineStore transaction beside its report, or
+under `--output-root` for QUICK. Use [`CurationCatalog`][catalog] to read source
+declarations, assessment attempts, selected grades and archived evidence
+packets. Atlas imports selected records into Postgres explicitly. A failed
+curation can still produce a complete diagnostic assessment.
 
-The `runs` table records each invocation, its report snapshot, mode, status,
-timestamps and resources. `sources`, keyed by run ID and source artifact name,
-records the stable Atlas ID, input and recipe revisions, population and sample
-counts, admissions, control outcomes, phase evidence and output pointers.
-`phases` records wall times and Zephyr execution counters. Exact manifest,
-telemetry, identity and filter-count snapshots are named FineStore objects with
-SHA-256 digests. Failed sources remain visible; missing statistics are null.
-QUICK does not imply review, verification or admission.
+Cached artifacts keep their original attempt timestamps and durations. Use the
+campaign invocation time to measure throughput. Recipe populations can overlap,
+and converted counts differ from admitted counts.
 
-The typed `CurationCatalog` reader exposes source declarations, assessment
-attempts, selected assessments, cohort populations, items and archived packets.
-The terminal judgment artifact's ordinary pipeline key identifies an assessment.
-An incomplete curation run can have a complete diagnostic assessment. Assessment
-attempts publish complete, failed or skipped; live progress stays in the executor.
-Atlas's explicit loader copies selected records to Postgres after publication.
-
-A cached artifact retains its original attempt timestamp and timing. The
-containing invocation has a different run ID and start time; summing those
-artifact timings does not measure campaign throughput. Counts are per recipe
-and can include overlapping source populations. Completed conversion and
-passed verification are separate fields.
-
-The catalog inherits its output directory's retention policy. A seven-day
-temporary prefix must be promoted or imported before expiry for permanent
-Atlas history. Repeated writes cannot keep old immutable FineStore shards
-alive under object-age lifecycle deletion.
+The catalog inherits its storage prefix's retention policy. Use a retained
+prefix for permanent history. New transactions can still reference immutable
+shards from earlier writes.
 
 ## Curation modes and oversight levels
 
@@ -1025,3 +599,23 @@ grader as unsupported on Daytona, independently of the task machine's image.
 A mixed deployment may run the agent on Daytona and the grader locally, but
 that does not qualify both machine slots for Daytona. CalibForge declares an
 image for its grader.
+
+[catalog]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/curation.py
+[config]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/config.py
+[datasets]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/README.md
+[daytona]: https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#making-a-dataset-daytona-safe
+[driver]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/driver.py
+[embedding]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/embedding.py
+[environment-guide]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/images/README.md#building
+[environment]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/environment.py
+[experiment-readme]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections
+[harbor]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/harbor_hub.py
+[local-loop]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#local-conversion-loop
+[pipeline-contract]: https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/README.md
+[pipeline]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/pipeline.py
+[recipes]: https://github.com/marin-community/marin/tree/main/experiments/post_training/task_curation/recipes
+[source-identity]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/source_identity.py
+[source]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/source.py
+[sources]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/sources.py
+[tool-calibration]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/scripts/calibrate_tool_judge.py
+[verification]: https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/README.md#verification-trials

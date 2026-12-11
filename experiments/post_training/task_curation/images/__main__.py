@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build registered RL data environments and record each as an artifact under MARIN_PREFIX.
+"""Build registered environments into MARIN_PREFIX artifacts or publish named grader images to GHCR.
 
 Run with ``python -m experiments.post_training.task_curation.images``. The artifact types and build steps
 live in ``images.build``: an artifact recorded from ``__main__`` would name ``__main__`` as its result
@@ -9,14 +9,17 @@ type, which a driver could not load.
 """
 
 import logging
+from pathlib import Path
 
 import click
 from marin.execution.lazy import run
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from taskcompendium.runtime.local import IDENTITY_CHARS
 
 from experiments.evaluation.benchmarks.environments import (
     ALIAS_GRADER,
     BASIC_GRADER,
+    EVAL_MINI_GRADER_RECIPE,
     INSTRUCTION_ENVIRONMENTS,
     LIVECODEBENCH_GRADER,
     LIVECODEBENCH_PRO_GRADER,
@@ -30,7 +33,13 @@ from experiments.post_training.task_curation.images.build import (
     DEFAULT_REPOSITORY,
     environment_artifact,
     identity_digest,
+    publish_image,
 )
+
+IMAGE_RECIPES: dict[str, Environment] = {
+    "eval-mini-grader": EVAL_MINI_GRADER_RECIPE,
+}
+"""Named image recipes published directly to GHCR for digest-pinned Placement.IMAGE graders."""
 
 
 def declared_environments() -> dict[str, Environment]:
@@ -51,6 +60,29 @@ def declared_environments() -> dict[str, Environment]:
     }
 
 
+def _publish_recipe(recipe_name: str, repository: str, output_file: Path | None) -> None:
+    environment = IMAGE_RECIPES[recipe_name]
+    tag = f"{recipe_name}-{identity_digest(environment)[:IDENTITY_CHARS]}"
+    image_ref = publish_image(environment, tag=tag, repository=repository)
+    if output_file is not None:
+        output_file.write_text(f"{image_ref}\n")
+    click.echo(image_ref)
+
+
+def _build_artifacts(build_all: bool, identities: tuple[str, ...], repository: str) -> None:
+    declared = declared_environments()
+    selected = list(declared.values()) if build_all else []
+    for prefix in identities:
+        matches = [environment for identity, environment in declared.items() if identity.startswith(prefix)]
+        if len(matches) != 1:
+            raise click.UsageError(f"{len(matches)} registered environments have identity prefix {prefix}")
+        selected.extend(matches)
+    # A workstation reaches the CoreWeave artifact prefix through its ambient CW_KEY_* pair.
+    configure_coreweave_s3()
+    for built in run(*(environment_artifact(environment, repository) for environment in selected)):
+        click.echo(f"{built.path}: {built.image or built.lock_url}")
+
+
 @click.command(help=__doc__)
 @click.option("--all", "build_all", is_flag=True, help="Build every registered environment.")
 @click.option(
@@ -59,22 +91,36 @@ def declared_environments() -> dict[str, Environment]:
     multiple=True,
     help="Identity prefix of a registered environment, as in images/env-<identity>; repeat to select several.",
 )
+@click.option(
+    "--publish-image",
+    "recipe_name",
+    type=click.Choice(sorted(IMAGE_RECIPES)),
+    default=None,
+    help="Build, secret-scan, and push a named grader image recipe to the registry without MARIN_PREFIX artifacts.",
+)
+@click.option(
+    "--output-file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Write the published digest-pinned image reference to this file (requires --publish-image).",
+)
 @click.option("--repository", default=DEFAULT_REPOSITORY, show_default=True, help="Image repository a build pushes to.")
-def main(build_all: bool, identities: tuple[str, ...], repository: str) -> None:
-    if build_all == bool(identities):
-        raise click.UsageError("Pass --all or at least one --identity")
-    declared = declared_environments()
-    selected = list(declared.values()) if build_all else []
-    for prefix in identities:
-        matches = [environment for identity, environment in declared.items() if identity.startswith(prefix)]
-        if len(matches) != 1:
-            raise click.UsageError(f"{len(matches)} registered environments have identity prefix {prefix}")
-        selected.extend(matches)
+def main(
+    build_all: bool,
+    identities: tuple[str, ...],
+    recipe_name: str | None,
+    output_file: Path | None,
+    repository: str,
+) -> None:
+    if sum((build_all, bool(identities), recipe_name is not None)) != 1:
+        raise click.UsageError("Pass exactly one of --all, --identity, or --publish-image")
+    if output_file is not None and recipe_name is None:
+        raise click.UsageError("--output-file requires --publish-image")
     logging.basicConfig(level=logging.INFO)
-    # A workstation reaches the CoreWeave artifact prefix through its ambient CW_KEY_* pair.
-    configure_coreweave_s3()
-    for built in run(*(environment_artifact(environment, repository) for environment in selected)):
-        click.echo(f"{built.path}: {built.image or built.lock_url}")
+    if recipe_name is not None:
+        _publish_recipe(recipe_name, repository, output_file)
+    else:
+        _build_artifacts(build_all, identities, repository)
 
 
 if __name__ == "__main__":

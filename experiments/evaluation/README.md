@@ -135,10 +135,6 @@ Agent arguments in the Harbor file override the model's agent arguments. Marin s
 endpoint, served model name, output path, local dataset path, and explicit
 `--limit`. Those values cannot be overridden in the Harbor file.
 
-Daytona runs use the Daytona eval org only: `DAYTONA_EVAL_API_KEY` from the launch
-environment, then the `DAYTONA_EVAL_API_KEY` secret in the `hai-gcp-models` GCP project.
-An exported `DAYTONA_API_KEY`, such as an RL or data org key, is ignored.
-
 ## Results
 
 Each evaluation has its own generated `run_id` and writes:
@@ -224,10 +220,10 @@ a `ModelConfig`. The returned `EvaluationResult.results_paths` lists
 the FineStore archives. Downstream steps should consume that result instead of
 rebuilding paths.
 
-When a checkpoint pipeline itself runs on Iris, submit its parent with
-`--container-profile CONTAINER_PROFILE_PRIVILEGED`. Curated evaluation groups and
-their isolated grader workers inherit this profile; Iris forbids a default task
-from elevating a child to it.
+Bubblewrap evaluation workers run under Iris's non-elevated
+`CONTAINER_PROFILE_USERNS` profile, which requires a Kubernetes cluster (Docker
+workers reject `USERNS`). Parent checkpoint pipelines run under the default
+profile.
 
 Evaluation workers create their environment with the Iris task image's
 `/usr/local/bin/python3.12`. Shellbox requires its Linux namespace and pidfd APIs;
@@ -272,7 +268,8 @@ source files. Read each command's `--help` before writing to production storage.
 Micro210 uses a [Together serverless judge](judge_config.py) and a
 [content-pinned policy](micro210_policy.py). Scores are not directly comparable
 to the 2026.11.18 MiniMax policy; see [#11818](https://github.com/marin-community/marin/pull/11818)
-for the proposed paired re-score.
+for the proposed paired re-score. To launch a run, save `TOGETHER_API_KEY` in
+the submitter's [job secrets directory](../../docs/tutorials/installation.md#credentials-for-iris-jobs).
 
 To read a past run's policy, pass the `policy_reference` from its
 `canonical-evaluation.json` to `read_micro210_policy` in the policy module.
