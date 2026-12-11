@@ -132,7 +132,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(row.get_by_role("cell", name="snowball", exact=True)).to_be_visible()
     expect(journey.page.get_by_role("columnheader", name="Compute")).to_be_visible()
     expect(row.get_by_role("cell", name=re.compile(r"98 GB200-h \(245 H100-h\) training"))).to_contain_text(
-        "178 GB200-h (445 H100-h) reserved · 60×GB200"
+        "178 GB200-h (445 H100-h) reserved · 60\u00d7GB200"
     )
     for metric, value in (("family/small", "0.2500"), ("aai_category/coding", "0.3750"), ("difficulty/hard", "0.5000")):
         expect(dialog.get_by_text(f"eval_lite_100@25/{metric}/mean: {value}", exact=False)).to_be_visible()

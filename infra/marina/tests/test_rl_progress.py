@@ -372,6 +372,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         "test/huge-gate",
         "test/wrong-sql-key",
         "test/bad-status",
+        "test/bad-start",
     }
 
     for run_id in ("test/bad-result", "test/huge-gate"):
