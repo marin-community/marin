@@ -43,6 +43,7 @@ from zephyr.writers import write_parquet_file
 from experiments.datakit.decontam.items import ITEMS_RELATIVE, ITEMS_VERSION
 from experiments.post_training.task_curation.selection import (
     FLAGGED_FILENAME,
+    SUMMARY_FILENAME,
     HeldoutSource,
     PanelFormat,
     ReleasedSource,
@@ -58,7 +59,6 @@ from experiments.post_training.task_curation.selection import (
 )
 
 DECONTAMINATION_PREFIX = "rl-data/decontamination"
-SUMMARY_FILENAME = "summary.json"
 # Build date of the item table at ``ITEMS_VERSION``; the adopted step's name carries the table's identity.
 ITEMS_BUILT = "2026.11.24"
 SHINGLE_TOKENS = 8
@@ -162,11 +162,11 @@ def flag_tasks(questions: Iterable[Question], sources: Mapping[str, Iterable[Tra
         questions: Every evaluation question.
         sources: Training tasks per selection source.
     """
-    evals, question_shingles = [], []
+    question_keys, question_shingles = [], []
     by_eval: dict[str, list[int]] = {}
     for question in questions:
-        by_eval.setdefault(question.eval, []).append(len(evals))
-        evals.append((question.eval, question.item_id))
+        by_eval.setdefault(question.eval, []).append(len(question_keys))
+        question_keys.append((question.eval, question.item_id))
         question_shingles.append(shingles(question.text))
     tasks = [(source_id, task) for source_id, rows in sources.items() for task in rows]
     task_shingles = [shingles(task.text) for _, task in tasks]
@@ -192,7 +192,7 @@ def flag_tasks(questions: Iterable[Question], sources: Mapping[str, Iterable[Tra
     order = np.argsort(hashes, kind="stable")
     hashes, owners = hashes[order], owners[order]
     matches: dict[int, list[tuple[float, tuple[str, str]]]] = {}
-    for question, value in zip(evals, question_shingles, strict=True):
+    for question, value in zip(question_keys, question_shingles, strict=True):
         if len(value) < MIN_SHINGLES:
             continue
         starts, ends = np.searchsorted(hashes, value, "left"), np.searchsorted(hashes, value, "right")
