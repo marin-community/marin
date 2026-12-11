@@ -259,39 +259,40 @@ def _fatal_evaluation_error(error: BaseException | None) -> BaseException | None
     return None
 
 
-def _rollout_data_matches(current: DictConfig, saved: DictConfig) -> bool:
-    """Check the immutable inputs and settings that define a resumable rollout cursor."""
+def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None:
+    """Identify the first difference in the inputs and settings that define the rollout cursor."""
 
     def sources(config: DictConfig) -> list:
         artifacts = OmegaConf.select(config, "runtime.input_artifacts") or {}
         paths = OmegaConf.select(config, "data.train_data") or ()
         return [artifacts.get(path) if isinstance(path, str) else None for path in paths]
 
-    pinned = sources(current)
-    if not pinned or any(not source or not source[1] for source in pinned) or pinned != sources(saved):
-        return False
-    payload_root = "trainer.rollout_buffer.object_store_root"
-    if (OmegaConf.select(current, payload_root) is None) != (OmegaConf.select(saved, payload_root) is None):
-        return False
-    return all(
-        OmegaConf.select(current, key) == OmegaConf.select(saved, key)
-        for key in (
-            "trainer.seed",
-            "data.shuffle",
-            "data.sampling",
-            "trainer.train_batch_size",
-            "generator.n_samples_per_prompt",
-            "trainer.rollout_buffer.groups_per_family",
-            "trainer.step_wise_training",
-            "trainer.max_prompt_length",
-            "trainer.disable_fast_tokenizer",
-            "trainer.policy.model.tokenizer_path",
-            "trainer.policy.model.tokenizer_revision",
-            "generator.chat_template",
-            "generator.chat_template_kwargs",
-            "environment.task_sessions.task_spec",
-        )
-    )
+    pinned, previous = sources(current), sources(saved)
+    if any(not rows or any(not source or not source[1] for source in rows) for rows in (pinned, previous)):
+        return "no provenance"
+    if pinned != previous:
+        return "data.train_data"
+    for key in (
+        "trainer.seed",
+        "data.shuffle",
+        "data.sampling",
+        "trainer.train_batch_size",
+        "generator.n_samples_per_prompt",
+        "trainer.rollout_buffer.groups_per_family",
+        "trainer.step_wise_training",
+        "trainer.max_prompt_length",
+        "trainer.disable_fast_tokenizer",
+        "runtime.tokenizer_source",
+        "generator.chat_template",
+        "generator.chat_template_kwargs",
+        "environment.task_sessions.task_spec",
+    ):
+        value, earlier = OmegaConf.select(current, key), OmegaConf.select(saved, key)
+        if key == "runtime.tokenizer_source" and (not value or not earlier):
+            return "no provenance"
+        if value != earlier:
+            return key
+    return None
 
 
 class RayPPOTrainer:
@@ -3126,10 +3127,11 @@ class RayPPOTrainer:
 
         # 2. Load rollout state if requested and available
         reset_step = not recovering_own_checkpoint and self.cfg.trainer.get("reset_global_step_on_resume", False)
-        if self.resume_mode == ResumeMode.LATEST and not recovering_own_checkpoint and (
-            reset_step or not _rollout_data_matches(self.cfg, saved_config)
-        ):
-            logger.info("Starting checkpoint imported; starting the configured dataset from the beginning")
+        data_restart_reason = None
+        if self.resume_mode == ResumeMode.LATEST and not recovering_own_checkpoint:
+            data_restart_reason = "step reset" if reset_step else _rollout_data_mismatch(self.cfg, saved_config)
+        if data_restart_reason is not None:
+            logger.info("Starting the configured dataset from the beginning ({})", data_restart_reason)
         elif not self.cfg.trainer.restore_dataloader_state:
             logger.info("Rollout state restoration disabled; starting the configured dataset from the beginning")
         elif io.exists(rollout_state_path):

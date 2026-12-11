@@ -5,7 +5,7 @@ import json
 import runpy
 import sys
 from copy import deepcopy
-from dataclasses import astuple, replace
+from dataclasses import asdict, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -85,7 +85,13 @@ def test_big_mochi_compatibility_pins():
     assert set(preset.rack_recipes) == {3, 10}
     for racks, engines, batch in ((3, 8, 32), (10, 36, 128)):
         recipe = preset.rack_recipes[racks]
-        assert astuple(recipe.layout.megatron) == (1, 16, 4, 4, 1)
+        assert asdict(recipe.layout.megatron) == {
+            "tensor_model_parallel_size": 1,
+            "pipeline_model_parallel_size": 16,
+            "context_parallel_size": 4,
+            "expert_model_parallel_size": 4,
+            "expert_tensor_parallel_size": 1,
+        }
         plan = recipe.layout.workload.plan
         assert (plan.policy_num_nodes, plan.policy_num_gpus_per_node) == (16, 4)
         assert (plan.num_inference_engines, plan.inference_engine_data_parallel_size) == (engines, 16)
@@ -397,6 +403,25 @@ def test_resume_selects_a_committed_checkpoint_by_step(stored_checkpoint, tmp_pa
         rl_compose.recovery_checkpoint(f"{source}:2.5", preset=preset)
 
 
+def write_big_mochi_selections(preset, *bindings):
+    held_out = rl_compose.selection_artifact(preset.held_out_tasks)
+    counts = dict.fromkeys(preset.batch_mix.shares, 256)
+    for binding in bindings:
+        target = StoragePath(rl_compose.selection_artifact(binding).path())
+        target.mkdirs()
+        summary = selection_summary(sum(counts.values()))
+        summary["training_family_counts"] = counts
+        summary["recipe"]["exclusions"] = [
+            {
+                "uri": str(StoragePath(held_out.path()) / "full_validation.parquet"),
+                "version": held_out.version,
+                "format": "task_spec",
+            }
+        ]
+        (target / "summary.json").write_text(json.dumps(summary))
+        write_training_families(target, counts)
+
+
 def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, tmp_path, monkeypatch):
     preset = MOCHI.by_name["big-mochi"]
     # Exercise the real storage URIs against a local object store.
@@ -417,22 +442,7 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     monkeypatch.setattr("rigging.filesystem.buckets._s3_filesystem", lambda *_: objects)
     marker = StoragePath(preset.model.step.path()) / MODEL_MANIFEST_FILENAME
     objects.pipe_file(str(marker).removeprefix("s3://"), b"{}")
-    held_out = rl_compose.selection_artifact(preset.held_out_tasks)
-    counts = dict.fromkeys(preset.batch_mix.shares, 256)
-    for binding in (preset.tasks, "big-mochi-pilot@2026.12.11.15136373"):
-        target = StoragePath(rl_compose.selection_artifact(binding).path())
-        target.mkdirs()
-        summary = selection_summary(sum(counts.values()))
-        summary["training_family_counts"] = counts
-        summary["recipe"]["exclusions"] = [
-            {
-                "uri": str(StoragePath(held_out.path()) / "full_validation.parquet"),
-                "version": held_out.version,
-                "format": "task_spec",
-            }
-        ]
-        (target / "summary.json").write_text(json.dumps(summary))
-        write_training_families(target, counts)
+    write_big_mochi_selections(preset, preset.tasks, "big-mochi-pilot@2026.12.11.15136373")
 
     steps = []
     table = replace(MOCHI, presets=(replace(preset, then=lambda step: steps.append(step) or step),))
@@ -517,19 +527,25 @@ def test_mochi_plan_refuses_an_incomplete_default_export(
 
 @pytest.mark.usefixtures("source_provenance", "cache_native_compositions")
 @pytest.mark.parametrize(
-    ("model", "override"),
-    [("snowball", True), ("mochi", False), ("mochi", True)],
-    ids=("snowball", "mochi-ttl", "mochi-durable"),
+    ("model", "preset_name", "override"),
+    [
+        ("snowball", "train-long", True),
+        ("mochi", "train-long", False),
+        ("mochi", "train-long", True),
+        ("mochi", "big-mochi", True),
+    ],
+    ids=("snowball", "mochi-ttl", "mochi-durable", "big-mochi-prefix"),
 )
-def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, override, request):
+def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, preset_name, override, request):
     module = f"experiments.post_training.{model}_rl"
+    preset = (MOCHI if model == "mochi" else SNOWBALL).by_name[preset_name]
     if model == "snowball":
         sft = MIXTURE_262K_32NODE
     else:
         sft = request.getfixturevalue("mochi_sft_presets")["bounded" if override else "periodic"]
     argv = (
         "--preset",
-        "train-long",
+        preset_name,
         "--sft",
         sft.name,
         "--version",
@@ -556,7 +572,10 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
             return "f" * 40 if args == ["rev-parse", "HEAD"] else git_output(args, *other, **kwargs)
 
         monkeypatch.setattr(rl, "git_output", checkout_output)
-    if override:
+    if preset.output_prefix:
+        monkeypatch.setenv("MARIN_PREFIX", f"{durable}/launcher-default")
+        write_big_mochi_selections(preset, preset.tasks)
+    elif override:
         monkeypatch.setenv("MARIN_PREFIX", durable)
     else:
         monkeypatch.delenv("MARIN_PREFIX", raising=False)
@@ -581,8 +600,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         assert entry_module == module
         assert tags == JobTags() and description is None
         assert env["MARIN_PREFIX"] == prefix
-        (run,) = handles
-        preset = (MOCHI if model == "mochi" else SNOWBALL).by_name["train-long"]
+        (run,) = (handle for handle in handles if skyrl_execution(handle) is not None)
         execution = skyrl_execution(run)
         assert execution is not None
         layout = preset.recipe.layout
@@ -639,7 +657,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
             runpy.run_module(module, run_name="__main__", alter_sys=True)
         assert exit_.value.code == 0
     assert submitted == [(submitted[0][0], argv)] * 2
-    declared = (MOCHI if model == "mochi" else SNOWBALL).by_name["train-long"].recipe.layout
+    declared = preset.recipe.layout
     assert watch_deadlines == [(declared.coordinator_timeout_hours + (20 if model == "snowball" else 0)) * 3600] * 2
 
 
