@@ -57,6 +57,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     assert publish(record) == record
     second = record | {
         "attempt_id": "native-second",
+        "native_run_id": None,
         "status": "failed",
         "gate": None,
         "gate_result": None,
@@ -129,6 +130,14 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/#{native_route}", wait_until="domcontentloaded")
     expect(dialog.get_by_text("Learning fixture", exact=True)).to_be_visible()
     row = journey.page.get_by_role("row").filter(has_text="Learning fixture")
+    hublot_href = "/hublot/?" + urlencode({"run": record["native_run_id"], "date": "2026-11-02"})
+    for context in (row, dialog):
+        hublot = context.get_by_role("link", name="Hublot", exact=True)
+        expect(hublot).to_have_attribute("href", hublot_href)
+        expect(hublot).to_have_attribute("target", "_blank")
+    legacy = journey.page.get_by_role("row").filter(has_text="Earlier native attempt")
+    expect(legacy).to_be_visible()
+    expect(legacy.get_by_role("link", name="Hublot", exact=True)).to_have_count(0)
     expect(row.get_by_role("cell", name="snowball", exact=True)).to_be_visible()
     expect(journey.page.get_by_role("columnheader", name="Compute")).to_be_visible()
     expect(row.get_by_role("cell", name=re.compile(r"98 GB200-h \(245 H100-h\) training"))).to_contain_text(
@@ -175,6 +184,9 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     assert not urlsplit(journey.page.url).fragment
     picker.select_option("native-second")
     expect(dialog).to_contain_text("eval_lite_100@25/task_coverage")
+    expect(dialog.get_by_role("link", name="Hublot", exact=True)).to_have_attribute(
+        "href", "/hublot/?" + urlencode({"run": record["iris_job_id"], "date": "2026-11-03"})
+    )
     expect(row.locator("td[colspan='3']")).to_have_text("No gate report")
     expect(dialog.get_by_role("link", name="Experiment #")).to_have_count(0)
     journey.page.mouse.click(5, 5)

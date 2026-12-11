@@ -98,8 +98,16 @@ function attemptLinks(run, { detail = false, config } = {}) {
   }
   if (/^https:\/\/wandb\.ai\//.test(run.wandb_url ?? '')) external('W&B', run.wandb_url);
   if (/^https:\/\/grafana\.oa\.dev\//.test(run.grafana_url ?? '')) external('Grafana', run.grafana_url);
-  if (Number.isInteger(run.issue)) external(detail ? `Experiment #${run.issue}` : `Issue #${run.issue}`, `${REPOSITORY}/issues/${run.issue}`);
-  if (run.iris_job_id?.startsWith('/')) external('Iris', `https://iris.oa.dev/#/job/${encodeURIComponent(run.iris_job_id)}`);
+  const irisJob = run.iris_job_id?.startsWith('/') ? run.iris_job_id : null;
+  const hublotRun = run.native_run_id || irisJob;
+  if (hublotRun) {
+    const query = new URLSearchParams({ run: hublotRun });
+    const started = Date.parse(run.started_at ?? '');
+    if (Number.isFinite(started)) query.set('date', new Date(started).toISOString().slice(0, 10));
+    external('Hublot', `/hublot/?${query}`);
+  }
+  if (Number.isInteger(run.issue)) external(detail ? `Experiment #${run.issue}` : `Issue #${run.issue}`, `https://github.com/marin-community/marin/issues/${run.issue}`);
+  if (irisJob) external('Iris', `https://iris.oa.dev/#/job/${encodeURIComponent(irisJob)}`);
   if (config) {
     const button = element('button', 'Config');
     button.onclick = () => { config.open = true; config.scrollIntoView({ block: 'nearest' }); };
