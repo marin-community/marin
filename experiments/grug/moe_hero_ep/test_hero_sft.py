@@ -40,8 +40,11 @@ from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
 from experiments.grug.moe_hero_ep.train import (
     RouterBiasMode,
     SpecialTokenInit,
+    _expert_bank,
     _make_train_step,
     _place_restored_experts,
+    _tree_to_memory_kind,
+    _update_one_bank_at_a_time,
     initial_state,
     permute_experts,
     reseed_special_token_columns,
@@ -392,6 +395,40 @@ def test_expert_placement_moves_host_offloaded_optimizer_state():
             gate_moments += 1
             np.testing.assert_array_equal(np.asarray(leaf), host_leaves[key][layers, order])
     assert gate_moments >= 1
+
+
+def _momentum_clipped_across_leaves():
+    # The clip reads every leaf's new momentum, so each leaf's update depends on every leaf's state.
+    return optax.chain(optax.trace(0.9), optax.clip_by_global_norm(1.0))
+
+
+@pytest.mark.multidevice
+# Compiling the optimizer's update once per expert bank can exceed 60 seconds on CI workers.
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("make_optimizer", [_optimizer, _momentum_clipped_across_leaves], ids=["muonh", "coupled"])
+def test_offloaded_update_matches_the_update_of_device_state(make_optimizer):
+    # The offloaded update traces the optimizer once per expert bank and assembles the updates and the new state
+    # from those traces; every trace has to read the state the step started with.
+    config = _tiny_config()
+    optimizer = make_optimizer()
+    with use_test_devices(4) as devices:
+        mesh = _expert_sharded_mesh(devices)
+        with jax.set_mesh(mesh):
+            state = _trained_state(config, optimizer, mesh)
+            banks = {_expert_bank(path) for path, _ in jax.tree_util.tree_leaves_with_path(state.opt_state)}
+            assert banks == {None, 0, 1, 2}
+
+            # A jitted CPU function rejects pinned-host arguments, so the state moves to the host inside the call.
+            @jax.jit
+            def offloaded_update(grads, opt_state, params):
+                on_host = _tree_to_memory_kind(opt_state, "pinned_host")
+                updates, _, new_state = _update_one_bank_at_a_time(optimizer, grads, on_host, params)
+                return updates, _tree_to_memory_kind(new_state, "device")
+
+            # Any tree shaped like the parameters serves as gradients.
+            expected = jax.jit(optimizer.update)(state.params, state.opt_state, state.params)
+            actual = offloaded_update(state.params, state.opt_state, state.params)
+        _assert_trees_close(expected, actual)
 
 
 def _write_checkpoint_metadata(path, placement: ExpertPlacement | None) -> str:

@@ -80,7 +80,7 @@ from experiments.grug.moe_hero_ep.model import (
     Transformer,
     apply_qb_betas,
 )
-from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
+from experiments.grug.moe_hero_ep.optimizer import _EXPERT_BANK_SUFFIXES, GrugMoeMuonHConfig
 from experiments.grug.preemption import GracefulPreemption
 from experiments.grug.sharding_dump import dump_grug_state_sharding_run_artifact
 
@@ -1001,6 +1001,50 @@ def _tree_to_memory_kind(tree, memory_kind: str):
     return jax.tree.map(_move, tree)
 
 
+def _expert_bank(path) -> int | None:
+    """The expert bank a leaf belongs to, as an index into `_EXPERT_BANK_SUFFIXES`; None for any other leaf."""
+    name = jax.tree_util.keystr(path)
+    for bank, suffix in enumerate(_EXPERT_BANK_SUFFIXES):
+        if name.endswith(suffix):
+            return bank
+    return None
+
+
+def _update_one_bank_at_a_time(optimizer: optax.GradientTransformation, grads, opt_state, params):
+    """`optimizer.update` for a pinned-host state, with one expert bank's state on the device at a time.
+
+    Returns the updates, the state as it was moved to the device, and the new state on the host.
+
+    Moved in one go, the three banks' momenta wait on the device together: nothing makes the scheduler return a
+    bank's new momentum to the host before the end of the step, or hold back the next bank's copy to the device.
+    Here a bank's state moves to the device only once the new state of the bank before it is on the host.
+    The update is traced once per bank, and each trace supplies only its own bank's results (the first also every
+    other leaf's). An optimizer that updates each leaf from that leaf's own state, as the hero's do, leaves the
+    rest of each trace as dead code, so the step computes nothing twice.
+    """
+    state_leaves, state_def = jax.tree_util.tree_flatten_with_path(opt_state)
+    banks = [_expert_bank(path) for path, _ in state_leaves]
+    on_device = [_tree_to_memory_kind(leaf, "device") for _, leaf in state_leaves]
+    on_host: list = [None] * len(state_leaves)
+    update_leaves_by_bank = []
+    for bank in range(len(_EXPERT_BANK_SUFFIXES)):
+        if bank > 0:
+            previous = [leaf for leaf, leaf_bank in zip(on_host, banks, strict=True) if leaf_bank == bank - 1]
+            for i, (_, leaf) in enumerate(state_leaves):
+                if banks[i] == bank:
+                    _, leaf = jax.lax.optimization_barrier((previous, leaf))
+                    on_device[i] = _tree_to_memory_kind(leaf, "device")
+        updates, new_state = optimizer.update(grads, state_def.unflatten(on_device), params)
+        for i, leaf in enumerate(jax.tree.leaves(new_state)):
+            if banks[i] == bank or (banks[i] is None and bank == 0):
+                on_host[i] = _tree_to_memory_kind(leaf, "pinned_host")
+        update_leaves_by_bank.append(jax.tree.leaves(updates))
+    # Each bank's updates come from its own trace, every other leaf's from the first trace.
+    leaves_with_path, update_def = jax.tree_util.tree_flatten_with_path(updates)
+    merged = [update_leaves_by_bank[_expert_bank(path) or 0][i] for i, (path, _) in enumerate(leaves_with_path)]
+    return update_def.unflatten(merged), state_def.unflatten(on_device), state_def.unflatten(on_host)
+
+
 def initial_state(
     model_config: GrugModelConfig,
     *,
@@ -1259,20 +1303,27 @@ def _make_train_step(
             grads = clip.grads
             metrics[GRAD_NORM_METRIC] = clip.pre_clip_norm
             metrics[GRAD_CLIPPED_METRIC] = clip.clipped.astype(jnp.float32)
-        opt_state_in = _tree_to_memory_kind(state.opt_state, "device") if offload_opt_state else state.opt_state
+
+        def optimizer_update(grads, params):
+            """The updates, the optimizer state the update read, and the new state."""
+            if offload_opt_state:
+                return _update_one_bank_at_a_time(optimizer, grads, state.opt_state, params)
+            updates, opt_state = optimizer.update(grads, state.opt_state, params)
+            return updates, state.opt_state, opt_state
+
         if master_param_mode == MasterParamMode.FP32_PINNED_HOST:
             if state.master_params is None:
                 raise ValueError("master_params must be initialized for an FP32 pinned-host master.")
             master_params_in = _tree_to_memory_kind(state.master_params, "device")
             master_params_in = apply_qb_betas(master_params_in, state.pending_qb_betas)
             master_grads = _FP32_POLICY.cast_to_param(grads)
-            updates, opt_state = optimizer.update(master_grads, opt_state_in, master_params_in)
+            updates, opt_state_in, opt_state = optimizer_update(master_grads, master_params_in)
             updates = adjust_updates(updates)
             master_params = keep_router_bias(optax.apply_updates(master_params_in, updates), master_params_in)
             params = mp.cast_to_param(master_params)
             master_params = _tree_to_memory_kind(master_params, "pinned_host")
         else:
-            updates, opt_state = optimizer.update(grads, opt_state_in, qb_params)
+            updates, opt_state_in, opt_state = optimizer_update(grads, qb_params)
             updates = adjust_updates(updates)
             params = keep_router_bias(optax.apply_updates(qb_params, updates), qb_params)
             master_params = None
@@ -1302,9 +1353,6 @@ def _make_train_step(
                 opt_state=opt_state_in,
                 model_tree_type=type(state.params),
             )
-
-        if offload_opt_state:
-            opt_state = _tree_to_memory_kind(opt_state, "pinned_host")
 
         next_state = dataclasses.replace(
             state,
