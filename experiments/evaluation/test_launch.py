@@ -18,7 +18,6 @@ from click.testing import CliRunner
 from evalrecords.records import (
     CuratedAgentRef,
     EvaluationSelection,
-    RLAttemptRef,
     RunStatus,
     TaskEvidence,
     TaskMachineSettings,
@@ -663,9 +662,9 @@ def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluatio
 
 
 @pytest.mark.parametrize(
-    ("flags", "tags", "rl_attempt"),
+    ("flags", "tags"),
     [
-        (["--description", "Made-up sweep note."], JobTags(), None),
+        (["--description", "Made-up sweep note."], JobTags()),
         (
             [
                 "--description",
@@ -676,28 +675,16 @@ def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluatio
                 "Marin-Community/marin#7",
             ],
             JobTags(category="ci-testing", gh_issue=_ISSUE_7),
-            None,
-        ),
-        (
-            ["--description", "Made-up sweep note.", "--rl-attempt", "checkpoints/mochi/run/a123"],
-            JobTags(),
-            RLAttemptRef(run_id="checkpoints/mochi/run", attempt_id="a123"),
-        ),
-        (
-            ["--description", "Made-up sweep note.", "--rl-attempt", "checkpoints/mochi/run/a123@42"],
-            JobTags(),
-            RLAttemptRef(run_id="checkpoints/mochi/run", attempt_id="a123", step=42),
         ),
     ],
-    ids=["description-only", "tracking-flags", "rl-attempt", "rl-attempt-with-step"],
+    ids=["description-only", "tracking-flags"],
 )
-def test_launch_flags_reach_the_batch(tmp_path, submitted_batches, flags, tags, rl_attempt):
+def test_launch_flags_reach_the_batch(tmp_path, submitted_batches, flags, tags):
     result = CliRunner().invoke(cli, [*_command(tmp_path), *flags])
 
     assert result.exit_code == 0, result.output
     (batch,) = submitted_batches
     assert (batch.description, batch.tags) == ("Made-up sweep note.", tags)
-    assert batch.rl_attempt == rl_attempt
 
 
 def test_a_description_flag_longer_than_iris_holds_reaches_the_batch_whole(tmp_path, submitted_batches):

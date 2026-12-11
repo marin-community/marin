@@ -15,7 +15,7 @@ import logging
 from pathlib import Path
 
 import click
-from evalrecords.records import RECORD_FILE, RLAttemptRef, TaskEvidence, read_record
+from evalrecords.records import RECORD_FILE, TaskEvidence, read_record
 from fray.types import JobTags
 from iris.cli.connect import open_iris_client
 from iris.cli.tracking import tracking_options
@@ -45,14 +45,6 @@ from experiments.evaluation.models import models
 from experiments.evaluation.policy_finalization import load_policy_finalization
 
 logger = logging.getLogger(__name__)
-
-
-def _parse_rl_attempt(value: str) -> RLAttemptRef:
-    run, _, reference = value.rpartition("/")
-    attempt, separator, step = reference.partition("@")
-    if not run or not attempt or (separator and not step.isdecimal()):
-        raise ValueError("expected RUN/ATTEMPT[@STEP] with a nonnegative step")
-    return RLAttemptRef(run_id=run, attempt_id=attempt, step=int(step) if separator else None)
 
 
 def _resolve_evaluations(evals_arg: str) -> tuple[EvaluationDefinition, ...]:
@@ -279,9 +271,6 @@ def cli() -> None:
 @click.option(
     "--run-id", default=None, help="Stable launch ID; repeat the command with this ID to reuse completed evals."
 )
-@click.option(
-    "--rl-attempt", type=_parse_rl_attempt, metavar="RUN/ATTEMPT[@STEP]", help="RL export that produced MODEL."
-)
 @click.option("--no-wait", is_flag=True, help="Submit and return without waiting for results.")
 @click.option("--dry-run", is_flag=True, help="Print the resolved plan without submitting.")
 @click.option(
@@ -329,7 +318,6 @@ def launch(
     description: str | None,
     resume_results_path: str | None,
     run_id: str | None,
-    rl_attempt: RLAttemptRef | None,
     no_wait: bool,
     dry_run: bool,
     records_prefix: str | None,
@@ -386,7 +374,6 @@ def launch(
         tags=JobTags(category=tracking_category, gh_issue=tracking_gh_issue),
         resume_results_path=resume_results_path,
         run_id=run_id,
-        rl_attempt=rl_attempt,
         policy_finalization=load_policy_finalization(policy_finalization_config) if policy_finalization_config else None,
     )
     try:

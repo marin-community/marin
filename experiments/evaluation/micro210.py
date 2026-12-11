@@ -22,13 +22,11 @@ from marin.rl.skyrl import (
     IrisSkyRLExecution,
     SkyRLGenerationPlan,
     SkyRLModelSource,
-    SkyRLPolicyModel,
     SkyRLRetentionPolicy,
     SkyRLRun,
     SkyRLRunConfig,
     SkyRLSpec,
     SkyRLTopology,
-    resolve_skyrl_policy,
     run_skyrl,
     skyrl_step,
 )
@@ -129,19 +127,6 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
     )
     source = ArtifactHfModel(model_artifact, model.tokenizer_uri, model.tokenizer_revision, relative_path="")
     return _micro210_step(source, lambda _: model, name=name, version=version)
-
-
-def micro210_policy_step(run: ArtifactStep[SkyRLRun]) -> ArtifactStep[SkyRLRun]:
-    """Score the selected HF export of an RL run once the run completes."""
-
-    def exported(context: StepContext) -> Micro210Model:
-        if context.is_fingerprint:
-            return _PLACEHOLDER_MODEL
-        policy = resolve_skyrl_policy(context, run)
-        return Micro210Model(policy.uri, export_identity(policy.uri), policy.tokenizer_uri, policy.tokenizer_revision)
-
-    name = f"evaluation/micro210/{run.name}"
-    return _micro210_step(SkyRLPolicyModel(run), exported, name=name, version=run.version)
 
 
 def _micro210_step(
