@@ -173,32 +173,35 @@ def native_inputs(
 
 def retained_inputs(run: dict, decoder: Decoder, limit: int) -> Iterator[ScoringInput]:
     fs, key = filesystem_for(run["plan"])
-    count = 0
+    entries = []
     with fs.open(key, "rb") as source, gzip.GzipFile(fileobj=source) as zipped:
         for line in zipped:
             entry = json.loads(line)
-            if not limit and not entry["selected"]:
-                continue
-            # Each frozen pointer identifies one member, even if the ZIP contains several records.
-            record = retained_record(entry["uri"], entry["member"])
-            if record["record_id"] != entry["record_id"]:
-                raise ValueError("frozen trace pointer names a different record")
-            trace = retained_trace(record, decoder)
-            identity = TraceIdentity("91", run["run"], run["run"].split("/")[0], record["record_id"], record["run_id"])
-            yield ScoringInput(
-                identity,
-                trace,
-                {
-                    "kind": "retained-v7",
-                    "uri": entry["uri"],
-                    "member": entry["member"],
-                    "record_id": record["record_id"],
-                },
-                None,
-            )
-            count += 1
-            if limit and count >= limit:
-                return
+            if limit or entry["selected"]:
+                entries.append(entry)
+            if limit and len(entries) >= limit:
+                break
+    with ThreadPoolExecutor(max_workers=8) as readers:
+        for batch in batched(entries, 64):
+            records = readers.map(lambda entry: retained_record(entry["uri"], entry["member"]), batch)
+            for entry, record in zip(batch, records, strict=True):
+                if record["record_id"] != entry["record_id"]:
+                    raise ValueError("frozen trace pointer names a different record")
+                trace = retained_trace(record, decoder)
+                identity = TraceIdentity(
+                    "91", run["run"], run["run"].split("/")[0], record["record_id"], record["run_id"]
+                )
+                yield ScoringInput(
+                    identity,
+                    trace,
+                    {
+                        "kind": "retained-v7",
+                        "uri": entry["uri"],
+                        "member": entry["member"],
+                        "record_id": record["record_id"],
+                    },
+                    None,
+                )
 
 
 def score_run(inputs, output: str, connections: list[JudgeConnection], tokenizer, concurrency: int) -> dict:
