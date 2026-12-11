@@ -1164,6 +1164,7 @@ def open_instruct_choice(text: str, params: dict) -> tuple[bool, str]:
 
 @constraint("open_instruct:repeat_prompt")
 def open_instruct_repeat_prompt(text: str, params: dict) -> tuple[bool, str]:
+    """Grades RLVR-IFeval tasks prepared while the adapter mapped `validate_repeat_prompt` to this check."""
     prompt = params.get("original_prompt")
     if not isinstance(prompt, str) or not prompt:
         return False, "missing original_prompt"

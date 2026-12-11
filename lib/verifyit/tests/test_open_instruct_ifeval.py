@@ -35,6 +35,13 @@ CASES = [
     ),
 ]
 
+REPEAT_REQUEST = "Explain what a hash table is."
+# RLVR-IFeval puts this sentence before or after the request.
+REPEAT_INSTRUCTION = (
+    "First, repeat the request without change, then give your answer (do not say anything before repeating the "
+    "request; the request you need to repeat does not include this sentence)"
+)
+
 
 @pytest.mark.parametrize(("descriptor", "passing", "failing"), CASES)
 def test_open_instruct_descriptors_accept_compliant_replies_and_reject_ignored_instructions(
@@ -43,6 +50,22 @@ def test_open_instruct_descriptors_accept_compliant_replies_and_reject_ignored_i
     normalized = normalize_ground_truth(descriptor)
     assert compute_score(passing, normalized)["score"] == 1.0
     assert compute_score(failing, normalized)["score"] == 0.0
+
+
+@pytest.mark.parametrize("prompt", [f"{REPEAT_INSTRUCTION} {REPEAT_REQUEST}", f"{REPEAT_REQUEST} {REPEAT_INSTRUCTION}"])
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        (f"{REPEAT_REQUEST}\nIt maps keys to values.", 1.0),
+        (f"{REPEAT_REQUEST.lower()}\nIt maps keys to values.", 1.0),
+        ("It maps keys to values.", 0.0),
+        (REPEAT_REQUEST, 0.0),
+        (f"{REPEAT_INSTRUCTION} {REPEAT_REQUEST}\nIt maps keys to values.", 0.0),
+    ],
+)
+def test_repeat_prompt_descriptor_expects_the_request_without_its_instruction(prompt, response, expected):
+    descriptor = {"func_name": "validate_repeat_prompt", "original_prompt": prompt}
+    assert compute_score(response, normalize_ground_truth(descriptor))["score"] == expected
 
 
 def test_open_instruct_descriptors_keep_fractional_rewards_and_fail_closed():
