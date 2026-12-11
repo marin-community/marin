@@ -34,6 +34,7 @@ from experiments.post_training.rl_tests.fixtures import (
     SELECTION_IDENTITY,
     fake_s3,
     printed_status,
+    write_fixture_selection_manifest,
     write_published_artifact,
 )
 from experiments.post_training.skyrl_test_support import selection_summary, write_training_families
@@ -414,6 +415,7 @@ def write_big_mochi_selections(preset, *bindings):
         ]
         (target / "summary.json").write_text(json.dumps(summary))
         write_training_families(target, counts)
+        write_fixture_selection_manifest(binding.partition("@")[0], target)
 
 
 def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, tmp_path, monkeypatch):
