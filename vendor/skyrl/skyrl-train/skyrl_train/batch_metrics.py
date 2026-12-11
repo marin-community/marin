@@ -80,7 +80,6 @@ def _facts_shaping_metrics(facts: Sequence[RowFacts]) -> dict[str, float]:
         else None
     )
     incidence = [value for group in facts for value in group.loop_incidence]
-    family_hits = [value for group in facts for value in group.loop_family_hits]
     family_hits = (
         [hit for group in facts for hit in group.loop_family_hits]
         if "reward_shaping_loop_family_hits" in fields.first_group_list_fields

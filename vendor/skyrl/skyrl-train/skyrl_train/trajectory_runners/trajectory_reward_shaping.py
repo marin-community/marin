@@ -329,8 +329,12 @@ def reward_shaping_metrics(
 ) -> dict[str, float]:
     """Report trajectory shaping metrics and the pooled mean of charged tokens.
 
-    Family-hit rates use final-row detector evidence. The ``*_pass_fp`` rates
-    check the outcome gate when aggregating previously shaped components.
+    ``row_loop_family_hits`` carries detector hits separately from the penalties.
+    Family-hit rates use the final row of each trajectory. Pass ``None`` when
+    the batch has no detector evidence. The ``*_pass_fp`` rates are tripwires
+    for the outcome gate: they stay zero in the shaping path (which raises on
+    the same condition) but this aggregation also replays components built
+    elsewhere, where no raise protects the gate.
     """
     trajectory_components = [aggregate_reward_shaping_components(row_components, group) for group in groups]
     shaped_totals = [row_shaped_totals[group[-1]] for group in groups]
