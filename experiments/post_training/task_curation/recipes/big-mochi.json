@@ -32,6 +32,7 @@
   ],
   "family_limits": {
     "calibforge": 1283,
+    "curriculum_easy": 393,
     "goedel": 940,
     "if_calendar": 5582,
     "ifeval": 11143,
@@ -51,6 +52,16 @@
       "sha256": "66d65427ee699f449204539177ce6f3b84bb0792c335dfd0bbd28e807e2cfaa8",
       "uri": "hf://datasets/open-athena/calibforge-v3-agent-machine-repair-20261207-v1@473d244ce76980bdab0fedc5d467f411858bccc8/tasks.parquet",
       "version": "2026.12.07.1"
+    },
+    {
+      "agentic": true,
+      "family": "curriculum_easy",
+      "format": "task_spec",
+      "license": "apache-2.0",
+      "rows": 457,
+      "sha256": "aa68c5e7c05a7800d2caa1558927ab0c87bec1cae7f78cb618797cb74b59807b",
+      "uri": "hf://datasets/open-athena/task-trove-dcagent-exp-rpt-curriculum-4940c584-retained-1614816729be6ecc3dc49e6e269d875ebbd5f628@e8ca80f279b277e089a66ff274e2b927b8852bb8/tasks.parquet",
+      "version": "2026.12.04.1"
     },
     {
       "agentic": false,
@@ -84,11 +95,17 @@
     }
   ],
   "seed": 20261207,
+  "skip": {
+    "TaskTrove:DCAgent__exp_rpt_curriculum-easy-01da837d0fc5bf0a939e482f8af08737cf2627d041749aa571510cb68721cdcc": "0185 AnyIO: pytest plugin discovery collides with the required AnyIO submission.",
+    "TaskTrove:DCAgent__exp_rpt_curriculum-easy-7199074a16bf58c188e3e482d776ebdd05ca6be1d98ea2ae5216922a40b57331": "0487 Typer: the test calls the Typer app without CliRunner.",
+    "TaskTrove:DCAgent__exp_rpt_curriculum-easy-babf16c8e3be0a10ed46214c4073e234d2a5f964db59932f9804bea2fc47f863": "0113 Salesforce Timecard: the tests need offline fixtures and cassettes that the release does not have.",
+    "TaskTrove:DCAgent__exp_rpt_curriculum-easy-ca3fb09a44342b2776603fd6f6b1519c2d60be015276605b80c1f6d539e226e5": "0200 Click: the test calls the Click command object directly, not through CliRunner."
+  },
   "sources": {
     "AllenAI:rlvr_ifeval": "ifeval",
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new": "stem_mcqa_rima",
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
   "validation_per_family": 1,
-  "version": "2026.12.11.4"
+  "version": "2026.12.11.6"
 }
