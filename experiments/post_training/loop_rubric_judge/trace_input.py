@@ -5,7 +5,9 @@
 
 import hashlib
 import json
+from bisect import bisect_right
 from dataclasses import dataclass
+from itertools import groupby
 from typing import Protocol
 
 
@@ -74,12 +76,20 @@ def retained_trace(record: dict, decoder: Decoder) -> TraceInput:
     response = record["response"]
     prompt_ids = record["prompt"]["token_ids"]
     ids = response["token_ids"]
-    boundaries = response.get("step_boundaries") or []
+    mask = response["loss_mask"]
+    if len(mask) != len(ids) or any(value not in (0, 1) for value in mask):
+        return TraceInput("", 0, False, ())
     messages = response.get("messages") or []
     assistant_positions = [i for i, message in enumerate(messages) if message.get("role") == "assistant"]
-    texts = [decoder.decode(ids[b["token_start"] : b["token_end"]], skip_special_tokens=False) for b in boundaries]
-    if not texts and ids:
-        texts = [decoder.decode(ids, skip_special_tokens=False)]
+    starts = sorted(boundary["token_start"] for boundary in response["step_boundaries"])
+    # A retained training row can contain an entire episode, including masked tool observations.
+    texts = [
+        decoder.decode([ids[index] for index in indices], skip_special_tokens=False)
+        for (active, _), indices in groupby(
+            range(len(ids)), key=lambda index: (mask[index], bisect_right(starts, index))
+        )
+        if active
+    ]
     parts = ["=== INITIAL MODEL INPUT ===\n" + decoder.decode(prompt_ids, skip_special_tokens=False)]
     complete = bool(prompt_ids and ids)
     if messages:
@@ -94,9 +104,11 @@ def retained_trace(record: dict, decoder: Decoder) -> TraceInput:
             parts.append(
                 f"[{message.get('role', '?')}]\n" + (restored.get(i) or json.dumps(message, ensure_ascii=False))
             )
+            if message.get("tool_calls"):
+                parts.append("[tool-call metadata for preceding message]\n" + json.dumps(message["tool_calls"]))
     else:
         parts.extend("[assistant sampled tokens]\n" + text for text in texts)
         if len(texts) > 1:
             complete = False
     parts.append("=== EPISODE STOP ===\n" + str(response.get("stop_reason")))
-    return TraceInput("\n\n".join(parts), len(ids), complete, tuple(texts))
+    return TraceInput("\n\n".join(parts), sum(mask), complete and bool(texts), tuple(texts))

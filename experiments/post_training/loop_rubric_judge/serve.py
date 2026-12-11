@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from fray.types import GpuConfig, ResourceConfig, create_environment
+from iris.env_resources import TaskResources
 from marin.inference.config import (
     IrisConfig,
     ObjectStoreLoadMode,
@@ -43,6 +44,7 @@ def main() -> None:
         or len([row for row in receipt["files"] if row["path"].endswith(".safetensors")]) != 62
     ):
         raise ValueError("the regional GLM staging receipt is incomplete")
+    task_resources = TaskResources.from_environment()
     service = IrisServiceConfig(
         model=ServedModelConfig(
             weights=MODEL_ROOT,
@@ -78,14 +80,18 @@ def main() -> None:
         ),
         iris=IrisConfig(
             worker_resources=ResourceConfig(
-                cpu=32, ram="512GB", disk="1TB", device=GpuConfig(variant="H100", count=8), replicas=geometry.task_count
+                cpu=task_resources.cpu_cores,
+                ram=f"{task_resources.memory_bytes}B",
+                disk="1TB",
+                device=GpuConfig(variant="H100", count=8),
+                replicas=geometry.task_count,
             ),
             serving_geometry=geometry,
             worker_environment=create_environment(),
             cache_ttl_days=0,
         ),
         endpoint_name=ENDPOINT,
-        timeout_hours=24,
+        timeout_hours=48,
         port_name=None,
         controller_proxy_timeout_seconds=1800,
     )

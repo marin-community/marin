@@ -4,7 +4,6 @@
 """Enumerate immutable HF archives and native, region-local retained traces."""
 
 import gzip
-import io
 import json
 import zipfile
 from collections.abc import Iterator
@@ -14,6 +13,8 @@ from itertools import groupby
 from finestore.reader import ReadView
 from huggingface_hub import HfApi, hf_hub_download
 from rigging.filesystem.buckets import filesystem_for
+
+from experiments.post_training.loop_rubric_judge.trace_input import Decoder, TraceInput, native_trace, retained_trace
 
 REPOSITORIES = {
     "105": ("open-athena/mochi-rl-105-loop-judge-rollouts", "c01d9abedc241360f49b20b2b91b81fef6748c25"),
@@ -80,10 +81,17 @@ def native_runs(token: str) -> Iterator[NativeRun]:
         yield NativeRun(series, run, root, "", commit, "", 0, 0)
 
 
-def native_episodes(run: NativeRun) -> Iterator[tuple[dict, list[dict], str]]:
+@dataclass
+class NativeCoverage:
+    raw_attempts: int = 0
+    rollouts_with_conversations: int = 0
+    generated_rollouts: int = 0
+
+
+def native_episodes(run: NativeRun, coverage: NativeCoverage) -> Iterator[tuple[dict, list[dict], str]]:
     """Join native tables on both rollout_id and attempt_id at one FineStore commit."""
     view = ReadView.at(run.records_uri, run.source_commit) if run.source_commit else ReadView(run.records_uri)
-    if "rollout_conversations" not in view.table_names():
+    if "rollout_attempts" not in view.table_names():
         return
     columns = (
         "rollout_id",
@@ -99,22 +107,38 @@ def native_episodes(run: NativeRun) -> Iterator[tuple[dict, list[dict], str]]:
     attempts = {
         (row["rollout_id"], row["attempt_id"]): row for row in view.iter_rows("rollout_attempts", columns=columns)
     }
+    coverage.raw_attempts = len(attempts)
+    if "rollout_conversations" not in view.table_names():
+        return
     snapshot = view.token.commit_id if view.token else ""
     rows = view.iter_rows("rollout_conversations")
     for key, conversations in groupby(rows, key=lambda row: (row["rollout_id"], row["attempt_id"])):
         yield attempts[key], list(conversations), snapshot
 
 
-def retained_records(uri: str) -> Iterator[tuple[str, dict]]:
-    """Read the schema-v7 ZIP manifest and its gzipped JSON records."""
+def retained_record(uri: str, member: str) -> dict:
+    """Read exactly one frozen schema-v7 record using ZIP range reads."""
     fs, key = filesystem_for(uri)
     if uri.endswith(".json.gz"):
-        yield "", json.loads(gzip.decompress(fs.cat(key)))
-        return
-    with zipfile.ZipFile(io.BytesIO(fs.cat(key))) as archive:
-        manifest = json.loads(archive.read("manifest.json"))
-        for entry in manifest["records"]:
-            record = json.loads(gzip.decompress(archive.read(entry["entry"])))
-            if record["record_id"] != entry["record_id"]:
-                raise ValueError("retained archive record identity mismatch")
-            yield entry["entry"], record
+        return json.loads(gzip.decompress(fs.cat(key)))
+    with fs.open(key, "rb", cache_type="none") as stream, zipfile.ZipFile(stream) as archive:
+        return json.loads(gzip.decompress(archive.read(member)))
+
+
+def reconstruct_trace(row: dict, decoder: Decoder) -> TraceInput:
+    """Reconstruct and hash-check the exact input from a persisted judgment row."""
+    source = row["source"]
+    if source["kind"] == "native":
+        view = ReadView.at(source["records_uri"], source["commit"])
+        where = [("rollout_id", "==", row["rollout_id"]), ("attempt_id", "==", row["attempt_id"])]
+        attempt = next(view.iter_rows("rollout_attempts", where=where, columns=("stop_reason",)))
+        conversations = list(view.iter_rows("rollout_conversations", where=where))
+        trace = native_trace(conversations, decoder, stop_reason=attempt["stop_reason"])
+    else:
+        record = retained_record(source["uri"], source["member"])
+        if record["record_id"] != source["record_id"]:
+            raise ValueError("source pointer names a different retained record")
+        trace = retained_trace(record, decoder)
+    if trace.sha256 != row["input_sha256"]:
+        raise ValueError("reconstructed input differs from the judged input; use the recorded renderer revision")
+    return trace

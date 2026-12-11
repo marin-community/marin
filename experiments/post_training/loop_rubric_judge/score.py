@@ -35,7 +35,13 @@ from experiments.post_training.loop_rubric_judge.judge import (
     judge_trace,
     run_split,
 )
-from experiments.post_training.loop_rubric_judge.sources import NativeRun, native_episodes, native_runs, retained_records
+from experiments.post_training.loop_rubric_judge.sources import (
+    NativeCoverage,
+    NativeRun,
+    native_episodes,
+    native_runs,
+    retained_record,
+)
 from experiments.post_training.loop_rubric_judge.trace_input import Decoder, TraceInput, native_trace, retained_trace
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
 
@@ -123,14 +129,16 @@ def score_input(item: ScoringInput, connection: JudgeConnection, tokenizer: PreT
     }
 
 
-def native_inputs(run: NativeRun, decoder: Decoder, archive, limit: int, counts: Counter) -> Iterator[ScoringInput]:
+def native_inputs(
+    run: NativeRun, decoder: Decoder, archive, limit: int, counts: NativeCoverage
+) -> Iterator[ScoringInput]:
     count = 0
-    for attempt, conversations, commit in native_episodes(run):
-        counts["rollouts_with_conversations"] += 1
+    for attempt, conversations, commit in native_episodes(run, counts):
+        counts.rollouts_with_conversations += 1
         trace = native_trace(conversations, decoder, stop_reason=attempt["stop_reason"])
         if trace.generated_tokens == 0:
             continue
-        counts["generated_rollouts"] += 1
+        counts.generated_rollouts += 1
         identity = TraceIdentity(
             run.series,
             run.run,
@@ -168,7 +176,7 @@ def retained_inputs(run: dict, decoder: Decoder, limit: int) -> Iterator[Scoring
             if not limit and not entry["selected"]:
                 continue
             # Each frozen pointer identifies one member, even if the ZIP contains several records.
-            record = next(record for member, record in retained_records(entry["uri"]) if member == entry["member"])
+            record = retained_record(entry["uri"], entry["member"])
             if record["record_id"] != entry["record_id"]:
                 raise ValueError("frozen trace pointer names a different record")
             trace = retained_trace(record, decoder)
@@ -197,6 +205,10 @@ def score_run(inputs, output: str, connection: JudgeConnection, tokenizer, concu
             key = f"{base}/part-{index:06d}.jsonl.gz"
             if fs.exists(key):
                 rows = [json.loads(line) for line in gzip.decompress(fs.cat(key)).splitlines()]
+                if [(row["key"], row["input_sha256"]) for row in rows] != [
+                    (item.identity.key, item.trace.sha256) for item in batch
+                ]:
+                    raise ValueError("resume shard does not match the frozen source input")
             else:
                 rows = list(pool.map(lambda item: score_input(item, connection, tokenizer), batch))
                 content = "".join(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n" for row in rows).encode()
@@ -233,7 +245,7 @@ def main() -> None:
             if args.run_contains not in run.run:
                 continue
             output = f"{args.output}/{run.series}/{run.run}"
-            counts = Counter()
+            counts = NativeCoverage()
             result = score_run(
                 native_inputs(run, decoder, archive, args.smoke_per_run, counts),
                 output,
@@ -241,9 +253,14 @@ def main() -> None:
                 tokenizer,
                 args.concurrency,
             )
-            result.update(counts)
+            result.update(asdict(counts))
             fs, key = filesystem_for(output + "/coverage.json")
-            fs.pipe(key, json.dumps({"run": asdict(run), "results": result}).encode())
+            fs.pipe(
+                key,
+                json.dumps(
+                    {"run": asdict(run), "results": result, "coverage_complete": args.smoke_per_run == 0}
+                ).encode(),
+            )
             print(json.dumps({"run": asdict(run), "results": result}), flush=True)
     else:
         fs, key = filesystem_for("s3://marin-us-east-08a/marin/users/benfeuer/loop-rubric-judge/inventory/all91-80.json")
@@ -253,6 +270,11 @@ def main() -> None:
             output = f"{args.output}/91/{run['run']}"
             result = score_run(
                 retained_inputs(run, decoder, args.smoke_per_run), output, connection, tokenizer, args.concurrency
+            )
+            fs, key = filesystem_for(output + "/coverage.json")
+            fs.pipe(
+                key,
+                json.dumps({"run": run, "results": result, "coverage_complete": args.smoke_per_run == 0}).encode(),
             )
             print(json.dumps({"run": run, "results": result}), flush=True)
 

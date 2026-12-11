@@ -123,15 +123,21 @@ def test_native_trace_restores_each_reasoning_turn_and_preserves_observations():
     assert "stripped answer" not in trace.text
 
 
-def test_retained_trace_keeps_tool_feedback_between_distinct_sampled_turns():
+@pytest.mark.parametrize("embedded_tools", [False, True])
+def test_retained_trace_keeps_tool_feedback_between_distinct_sampled_turns(embedded_tools: bool):
     tokenizer = Tokenizer(WordLevel({"task": 0, "first_reasoning": 1, "second_reasoning": 2}))
     trace = retained_trace(
         {
             "prompt": {"token_ids": [0]},
             "response": {
-                "token_ids": [1, 2],
+                "token_ids": [1, 0, 2] if embedded_tools else [1, 2],
+                "loss_mask": [1, 0, 1] if embedded_tools else [1, 1],
                 "stop_reason": "stop",
-                "step_boundaries": [{"token_start": 0, "token_end": 1}, {"token_start": 1, "token_end": 2}],
+                "step_boundaries": (
+                    [{"token_start": 0, "token_end": 3}]
+                    if embedded_tools
+                    else [{"token_start": 0, "token_end": 1}, {"token_start": 1, "token_end": 2}]
+                ),
                 "messages": [
                     {"role": "assistant", "content": "stripped"},
                     {"role": "tool", "content": "new evidence"},
