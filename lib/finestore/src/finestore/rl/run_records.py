@@ -438,7 +438,7 @@ def read_evaluations(
     """Read one attempt's scores from rounds that were not skipped."""
     view = ReadView(run_records_root(export_root))
     where = _evaluation_filters(attempt_id, evaluation, step)
-    failure_filters = _evaluation_filters(attempt_id, None, step) + [("name", "==", EVALUATION_FAILURE_METRIC)]
+    failure_filters = [*_evaluation_filters(attempt_id, None, step), ("name", "==", EVALUATION_FAILURE_METRIC)]
     skipped = {row["step"] for row in view.iter_rows(METRICS_TABLE, where=failure_filters) if row["value"] > 0}
     return [
         EvaluationTaskRow.model_validate(row)
