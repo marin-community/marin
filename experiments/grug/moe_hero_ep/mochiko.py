@@ -11,10 +11,9 @@ Pretraining is the H100 scaling ladder (791 tokens per active parameter) with th
 mixture switch at 25% of training, as on the Mix25 ladder. The context phases are
 ``launch_h100_scaling_ladder.py --lce-phase`` and the SFT is ``launch_h100_ladder_sft.py``.
 
-The layouts are the ones each stage trained with on 8-H100 nodes. Some long-context layouts stall in their
-first update (marin-community/marin#11440), so the 262K stages split sequences over a context axis of 4 or 8.
-d1536 at 262K does not fit on 2 nodes and stalls on 4, where it needs the #11440 workaround: submit with
-``-e CUDA_LAUNCH_BLOCKING 1`` and ``--xla_gpu_disable_async_collectives=ALLCOLLECTIVES`` in ``XLA_FLAGS``.
+The layouts are the ones each stage trained with on 8-H100 nodes. The 262K stages split each sequence over a
+context axis. d1536 at 262K runs out of memory on 2 nodes with context axis 8 and stalls in its first update
+on 4 nodes with context axis 8, as in marin-community/marin#11440.
 
     python -m experiments.grug.moe_hero_ep.mochiko --size d512 --version 2026.12.11 --run
 """
@@ -55,7 +54,7 @@ MOCHIKO_LAYOUTS = {
     "d512": RungLayouts(Layout(1, 1), (Layout(1, 1), Layout(1, 1), Layout(1, 4)), Layout(1, 4)),
     "d768": RungLayouts(Layout(2, 1), (Layout(2, 1), Layout(1, 1), Layout(2, 8)), Layout(2, 8)),
     "d1024": RungLayouts(Layout(4, 1), (Layout(4, 1), Layout(1, 1), Layout(2, 8)), Layout(2, 8)),
-    "d1536": RungLayouts(Layout(8, 1), (Layout(8, 1), Layout(4, 4), Layout(4, 8)), Layout(4, 8)),
+    "d1536": RungLayouts(Layout(8, 1), (Layout(8, 1), Layout(4, 4), Layout(4, 4)), Layout(4, 4)),
 }
 
 
