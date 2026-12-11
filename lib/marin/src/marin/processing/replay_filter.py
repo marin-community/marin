@@ -139,7 +139,32 @@ def _text_label(tokenizer: ReplayTokenizer, ids: np.ndarray, **context: bool) ->
     return classify_replay_text(decoder.decode(raw.lstrip(_UTF8_CONTINUATION), final=False), **context)
 
 
-def _drop_file(tokenizer: ReplayTokenizer, ids: np.ndarray) -> bool:
+def _looks_like_notebook(tokenizer: ReplayTokenizer, ids: np.ndarray) -> bool:
+    # Notebook keys can follow a large metadata object. Scan JSON objects in bounded blocks.
+    tail = b""
+    seen_object = False
+    for start in range(0, len(ids), SEGMENT_TOKENS):
+        block = tokenizer.decode_bytes(ids[start : start + SEGMENT_TOKENS])
+        if not seen_object:
+            block = block.lstrip()
+            if not block:
+                continue
+            if not block.startswith(b"{"):
+                return False
+            seen_object = True
+        data = tail + block
+        if _NOTEBOOK.search(data):
+            return True
+        # A key and its colon may be separated by whitespace across block boundaries.
+        stripped = data.rstrip()
+        if stripped.endswith((b'"cell_type"', b'"nbformat"')):
+            tail = stripped[-len(b'"cell_type"') :]
+        else:
+            tail = data[-len(b'"cell_type"') :]
+    return False
+
+
+def _drop_file(tokenizer: ReplayTokenizer, ids: np.ndarray, *, notebook: bool = False) -> bool:
     # Large files get one excerpt per equal-width stratum. Small files are
     # scanned completely. A strict majority protects mixed or tied files.
     size = len(ids)
@@ -147,10 +172,9 @@ def _drop_file(tokenizer: ReplayTokenizer, ids: np.ndarray) -> bool:
         return False
     if size < _MIN_HEURISTIC_TOKENS:
         return _text_label(tokenizer, ids) in (ReplayLabel.BINARY, ReplayLabel.BASE64_HEX)
-    # A notebook names its format or its first cell at the top, whichever key order the writer used.
     context = {
         "json_dump": size > _MIN_JSON_DUMP_TOKENS,
-        "notebook": _NOTEBOOK.search(tokenizer.decode_bytes(ids[:SEGMENT_TOKENS])) is not None,
+        "notebook": notebook or _looks_like_notebook(tokenizer, ids),
     }
 
     def remove(start: int) -> bool:
@@ -164,8 +188,8 @@ def _drop_file(tokenizer: ReplayTokenizer, ids: np.ndarray) -> bool:
     return 2 * sum(map(remove, starts)) > _FILE_SAMPLE_LIMIT
 
 
-def _repository_files(tokenizer: ReplayTokenizer, ids: np.ndarray) -> Iterator[tuple[int, int, int]]:
-    """Yield file start, body start and end in original token coordinates."""
+def _repository_files(tokenizer: ReplayTokenizer, ids: np.ndarray) -> Iterator[tuple[int, int, int, bool]]:
+    """Yield file and body token boundaries and whether the header names a notebook."""
     blocks = range(0, len(ids), _DECODE_BLOCK)
     decoded = [tokenizer.decode_bytes(ids[start : start + _DECODE_BLOCK]) for start in blocks]
     boundaries = np.r_[0, np.cumsum(list(map(len, decoded)), dtype=np.int64)]
@@ -199,15 +223,15 @@ def _repository_files(tokenizer: ReplayTokenizer, ids: np.ndarray) -> Iterator[t
         start = token_at(previous.start(), "left")
         body = token_at(previous.end(), "left")
         end = token_at(following.start() if following else len(document), "right")
-        yield start, body, end
+        yield start, body, end, previous.group().rstrip(b"\r\n").lower().endswith(b".ipynb")
         previous = following
 
 
 def _repository_removals(tokenizer: ReplayTokenizer, ids: np.ndarray) -> Iterator[ReplayRemoval]:
     kept_files = 0
     pending: list[ReplayRemoval] = []
-    for start, body, end in _repository_files(tokenizer, ids):
-        if start < end and _drop_file(tokenizer, ids[body:end]):
+    for start, body, end, notebook in _repository_files(tokenizer, ids):
+        if start < end and _drop_file(tokenizer, ids[body:end], notebook=notebook):
             pending.append(ReplayRemoval(start, end))
         else:
             kept_files += 1
