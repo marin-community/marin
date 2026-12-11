@@ -40,7 +40,7 @@ from iris.resources.state import JobState
 from iris.rpc import controller_pb2, job_pb2
 from rigging.config_discovery import list_cluster_configs, resolve_cluster_config
 from rigging.provenance import Provenance
-from rigging.secrets import ENV_SCHEME, as_secret_spec, resolve_secret_spec
+from rigging.secrets import ENV_SCHEME, GCP_SECRET_SCHEME, as_secret_spec, resolve_secret_spec
 
 logger = logging.getLogger(__name__)
 
@@ -391,6 +391,8 @@ def requirements(config: IrisClusterConfig) -> tuple[Requirement, ...]:
     # checks them itself, so the operator's shell needs none of them.
     if needs_controller_storage_credentials(config) and coreweave.synced_secrets is None:
         reference = coreweave.storage_credentials_ref
+        if reference and any(ref.startswith(GCP_SECRET_SCHEME) for ref in as_secret_spec(reference)):
+            raise ValueError("GCP Secret Manager storage_credentials_ref is disabled; use synced_secrets or env/file")
         needs.append(Requirement(Need.STORAGE_SECRET, reference or "", "controller and node-agent S3 key pair"))
     # Without synced Secrets, the deploy resolves the signing key in the operator's
     # shell and projects it into the Secret. It resolves sources in their configured
@@ -398,6 +400,8 @@ def requirements(config: IrisClusterConfig) -> tuple[Requirement, ...]:
     if config.auth and config.auth.signing_key:
         refs = as_secret_spec(config.auth.signing_key)
         for ref in refs:
+            if ref.startswith(GCP_SECRET_SCHEME):
+                raise ValueError(f"GCP Secret Manager signing_key {ref!r} is disabled; use synced_secrets or env/file")
             req_kind = Need.ENV if ref.startswith(ENV_SCHEME) else Need.SECRET
             target = ref.removeprefix(ENV_SCHEME) if req_kind is Need.ENV else ref
             needs.append(Requirement(req_kind, target, "controller signing-key source"))
@@ -481,6 +485,8 @@ def check_requirement(requirement: Requirement, *, environ: Mapping[str, str]) -
     if requirement.kind is Need.STORAGE_SECRET:
         resolve_controller_storage_credentials(target or None)
         return CheckResult(requirement, True, "resolved controller S3 key pair")
+    if target.startswith(GCP_SECRET_SCHEME):
+        return CheckResult(requirement, False, "GCP Secret Manager is disabled")
     resolved = resolve_secret_spec((target,))
     return CheckResult(requirement, bool(resolved.value), f"resolved from {resolved.source}")
 

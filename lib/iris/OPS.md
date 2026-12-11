@@ -38,7 +38,7 @@ iris --cluster=marin login
 iris --cluster=marin cluster status
 ```
 
-Headless callers (CI, Grafana, automation) authenticate with Cloudflare Access
+Headless callers (CI, automation) authenticate with Cloudflare Access
 service-token environment variables (`CF_ACCESS_CLIENT_ID` and
 `CF_ACCESS_CLIENT_SECRET`); see
 [CoreWeave operations](../../docs/ops/coreweave-operations.md#6-managing-operators-and-service-tokens).

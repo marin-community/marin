@@ -1,26 +1,24 @@
 # grafana
 
-The Marin infra dashboard, as an IAP-gated Cloud Run service: Grafana plus a bridge
-that fronts five sources for its Infinity datasource — finelog SQL, the live Iris
-controller, the GitHub API, public W&B report data, and the CoreWeave k8s API servers. One instance serves
-both GCE clusters, reaching `finelog-marin` / `finelog-marin-dev` and each cluster's
-Iris controller on their internal IPs over Direct VPC egress, and polls the public
-CKS API servers of the CW clusters read-only. `marin` is the federation hub (the
-CoreWeave clusters forward their rows to it), so its finelog datasource sees the
-whole fleet; `marin-dev` sees only itself.
+> **Status:** Grafana is currently turned down. Its CoreWeave Kubernetes manifest
+> lives in [`infra/grafana/k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml) for
+> future bring-up.
 
-Dashboards and datasources are provisioned from the files in this directory. Grafana's
-state — users, stars, preferences, alert state, and UI-created dashboards — lives in the
-shared `marin-metadata` Postgres (`infra/cloudsql`), so UI edits persist across redeploys.
-The provisioned dashboards under `dashboards/` are still code: change the JSON and redeploy
-to update them.
+The Marin infra dashboard: Grafana plus a bridge that fronts five sources for its
+Infinity datasource — Finelog SQL (`finelog-marin-hub`), the Iris hub
+(`https://iris.oa.dev`), the GitHub API, public W&B report data, and the CoreWeave
+Kubernetes API servers.
 
-## Why Cloud Run and not an Iris job
+Dashboards and datasources are provisioned from the files in this directory.
+Provisioned dashboards under `dashboards/` are code: change the JSON and rebuild
+the image to update them.
 
-A service that monitors X should not run on X: Grafana on Iris would serve the
-dashboards you need *during* an Iris incident from the thing that is down. Cloud Run
-reaches the finelog and controller internal IPs over
-`--vpc-egress=private-ranges-only` without living on the cluster it watches.
+## Control-plane isolation
+
+A service that monitors workload clusters should not run on workload nodes:
+[`k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml) pins Grafana to the tainted
+control-plane NodePool (`marin.oa.dev/control-plane=true:NoSchedule`) in its own
+isolated `grafana` namespace.
 
 ## The bridge
 
@@ -808,83 +806,27 @@ the caller and verifier cannot drift through duplicated configuration.
 
 ## Secrets and rotation
 
-All secrets live in Secret Manager, hand-placed, and reach the container as env
-vars via the `CloudRunService` `secrets` field; the values never enter Pulumi or
-git. The deploy account is fail-closed on secret creation, so the program only
-references secrets — each must exist and be declared in
-`infra/pulumi/src/iac/gcp/grafana.py` before the `marin` stack grants access.
+Runtime secrets live in OpenBao under `secret/grafana/*` and are synced into
+Kubernetes Secrets via Vault Secrets Operator (`VaultStaticSecret` in
+[`k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml)); plaintext values never
+enter Pulumi or Git.
 
-Loom itself needs no secret: the bridge authenticates with the Cloud Run service
-account and short-lived Google/Loom tokens, and Pulumi owns the
-identity-to-profile binding. The Slack bot token is the one alerting credential.
-
-| Env var | Secret | Feeds |
+| Env var | OpenBao path | Feeds |
 |---|---|---|
-| `GITHUB_APP_PRIVATE_KEY` | `marin-grafana-github-app-private-key` | ferry/build/nightly panels |
-| `GF_DATABASE_PASSWORD` | `cloudsql-grafana-password` | Grafana's Postgres state (see Deploy) |
-| `CW_READ_TOKEN` | `marin-grafana-cw-read-token` | k8s source (all CW clusters) |
-| `SLACK_ALERTS_BOT_TOKEN` | `marin-grafana-slack-bot-token` | the bridge's alert announcements |
-| `GF_SMTP_PASSWORD` | `marin-grafana-smtp-credentials` | Grafana SMTP (email alerts, optional) |
+| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | `secret/grafana/iris-cf-access` | Iris hub (`https://iris.oa.dev`) |
+| `FINELOG_SIGNING_KEY`, `FINELOG_SIGNING_ISSUER` | `secret/grafana/finelog` | Finelog hub (`finelog-marin-hub`) |
+| `CW_READ_TOKEN` | `secret/grafana/cw-read-token` (when enabled) | CoreWeave k8s APIs |
+| `GITHUB_APP_PRIVATE_KEY` | `secret/grafana/github-app` (when enabled) | ferry/build/nightly panels |
+| `SLACK_ALERTS_BOT_TOKEN` | `secret/grafana/slack-alerts` (when enabled) | alert announcements |
 
-`GF_DATABASE_PASSWORD`, `CW_READ_TOKEN`, and `SLACK_ALERTS_BOT_TOKEN` must exist
-before a deploy — Cloud Run fails to start a revision that references a missing
-secret. `GF_SMTP_PASSWORD` and `GITHUB_APP_PRIVATE_KEY` are optional: `__main__.py`
-probes for each and wires it only when the secret exists (the GitHub App also
-needs its `github_app_client_id` config). Unset, the GitHub panels deploy
-unauthenticated and the build panel shows no data.
-
-`CW_READ_TOKEN` is an org-wide CoreWeave API token minted with only the `read` role
-(CKS binds it to the built-in `view` ClusterRole): read-only kubectl across every
-cluster in the org, no Secrets, no writes. The built-in role omits Nodes and the
-NodePool CRD, so the CoreWeave Pulumi stacks bind each exact Managed Auth username
-to the read-only `marin-grafana-node-reader` role for those resources. The usernames
-live under `provisioning.coreweave.grafana_observer_rbac` in each Grafana cluster
-config so both tokens can retain access during a rotation.
-
-Rotation is overlap-safe:
-
-1. Mint a second read-role token in the CoreWeave console. Save it as a single
-   line with no CR/LF; Secret Manager preserves trailing newlines.
-2. Use the token against one cluster's `SelfSubjectReview` to get its
-   `cwtoken-…` username. Append it to `grafana_observer_rbac.usernames` in
-   `cw-us-east-02a.yaml`, `cw-us-east-08a.yaml`, and `cw-rno2a.yaml`, retaining
-   the old username during the handoff.
-3. Preview and update the three CoreWeave Pulumi stacks. Verify both tokens can
-   list Nodes and NodePools, while pod creation, Secret reads, and impersonation
-   remain denied.
-4. Add the new token as a `marin-grafana-cw-read-token` version, deploy a fresh
-   Grafana revision, and verify every k8s bridge route.
-5. Remove the old username from the three configs and update the stacks again.
-   Then disable the old secret version and revoke the old CoreWeave token.
-
-The same Secret Manager overlap pattern applies to the Slack bot token and SMTP
-password: add a version, redeploy, then retire the old credential. Write the
-payload with `printf '%s'`, not `echo` — a trailing newline reaches the
-`Authorization` header, though the bridge strips it defensively.
-
-Creating the secrets:
-
-1. CoreWeave console → API access → new token (e.g. `grafana-observer`) with only the
-   `read` role, then
-   `echo -n "<token>" | gcloud secrets create marin-grafana-cw-read-token --project=hai-gcp-models --data-file=-`
-2. The `@russbot` bot-user token (`xoxb-…`) the bridge announces alerts with —
-   the same Slack app Loom posts as, so the announcement and Loom's replies come
-   from one identity. Reuse the token from Loom's `LOOM_DOTENV`
-   (`LOOM_SLACK_BOT_TOKEN`; see `infra/loom`), then
-   `printf '%s' "xoxb-..." | gcloud secrets create marin-grafana-slack-bot-token --project=hai-gcp-models --data-file=-`
-3. Apply the `marin` GCP stack, which grants the deploy account IAM management on
-   that secret and the runtime account access to it (declared in
-   `infra/pulumi/src/iac/gcp/grafana.py`). Without it the Grafana deploy fails
-   Cloud Run's secret-access validation, even once the value exists.
-4. Confirm `slack_alerts_channel` names the channel you want and that `@russbot`
-   is in it. It is `#marin-alerts` (`C0BN20081CH`); to move it, take the id from
-   the channel's Copy link and `/invite @russbot` there. `pulumi up` fails naming
-   the key if it is ever unset.
-5. (optional, enables email) Gmail app password for grafana@openathena.ai, then
-   `printf '%s' "<app-password>" | gcloud secrets create marin-grafana-smtp-credentials --project=hai-gcp-models --data-file=-`
-6. Send a test notification to `ops-critical` and confirm email arrives, one alert
-   message lands in the channel, and its thread gains a triage-session link. Test
-   `ops-slack` too: it should post one message with a session link in its thread.
+`CW_READ_TOKEN` is an org-wide CoreWeave API token minted with only the `read`
+role (CKS binds it to the built-in `view` ClusterRole). Because the built-in
+role omits Nodes and the NodePool CRD, the CoreWeave Pulumi stacks bind each
+Managed Auth username in `provisioning.coreweave.grafana_observer_rbac` to
+`marin-grafana-node-reader`. Keep both the old and new `cwtoken-…` usernames in
+`grafana_observer_rbac.usernames` across the CoreWeave cluster configs while
+rotating the token, update the stacks, update OpenBao, then drop the old
+username and revoke the old token.
 
 ## Develop
 
@@ -914,20 +856,14 @@ curl -s http://localhost:3000/api/dashboards/uid/marin-accel
 
 ## Deploy
 
-Grafana (`https://grafana.oa.dev`) runs on CoreWeave `cw-us-east-02a` in
-namespace `grafana`, pinned to the tainted control-plane NodePool
-(`marin.oa.dev/control-plane=true:NoSchedule`), and declared in
-[`infra/grafana/k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml). Its
+Grafana (`https://grafana.oa.dev`) is currently turned down. When brought back
+up on CoreWeave `cw-us-east-02a` (namespace `grafana`, pinned to the tainted
+control-plane NodePool `marin.oa.dev/control-plane=true:NoSchedule`), it deploys
+from [`infra/grafana/k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml). Its
 namespace, NetworkPolicies, and Cloudflare Zero Trust Access application are
 owned by [`infra/control-plane`](../control-plane/README.md).
 
-Runtime secrets are synced from OpenBao via Vault Secrets Operator
-(`VaultStaticSecret`):
-
-- `secret/grafana/iris-cf-access` → `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` (for `https://iris.oa.dev`)
-- `secret/grafana/finelog` → `FINELOG_SIGNING_KEY`, `FINELOG_SIGNING_ISSUER` (for in-cluster `http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001`)
-
-To roll out a new image:
+To build and apply when bringing Grafana back up:
 
 ```bash
 # Build and push digest-pinned linux/amd64 image to GHCR
@@ -955,8 +891,8 @@ installation tokens scoped to the `marin-community` repositories the panels
 read. Store the app's private key in OpenBao alongside the other Grafana
 secrets.
 
-*(The legacy GCP Cloud Run Pulumi project in `infra/grafana/Pulumi.yaml` has
-its GCS state backend disabled.)*
+*(The inactive GCP Cloud Run Pulumi project in `infra/grafana/Pulumi.yaml` keeps
+its state backend disabled.)*
 
 ## Adding a dashboard
 

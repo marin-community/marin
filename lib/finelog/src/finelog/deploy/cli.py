@@ -42,7 +42,15 @@ def _open_cli_client(name: str, tunnel_timeout: float, request_timeout: float) -
     try:
         with open_client(cfg, name, tunnel_timeout=tunnel_timeout, request_timeout=request_timeout) as client:
             yield client
-    except (CfAccessLoginRequired, IapLoginRequired, StatsError, ConnectionError, OSError, TimeoutError) as exc:
+    except (
+        CfAccessLoginRequired,
+        IapLoginRequired,
+        StatsError,
+        ConnectionError,
+        OSError,
+        TimeoutError,
+        ValueError,
+    ) as exc:
         raise click.ClickException(str(exc)) from exc
 
 
@@ -300,10 +308,11 @@ def query_cmd(
     """Run SQL against the deployed finelog `<name>`.
 
     Connects via the controller proxy when ``client_url`` is configured in
-    the finelog config, otherwise opens a tunnel to the configured finelog
-    server. Runs ``<sql>`` through ``StatsService.Query`` and prints results
-    in ``--format``. Omit ``<sql>`` or pass ``-`` to read SQL from stdin,
-    which is safest for multiline queries and quoted namespace names.
+    the finelog config, otherwise opens a ``kubectl port-forward`` tunnel to
+    the configured Kubernetes finelog server. Runs ``<sql>`` through
+    ``StatsService.Query`` and prints results in ``--format``. Omit ``<sql>``
+    or pass ``-`` to read SQL from stdin, which is safest for multiline queries
+    and quoted namespace names.
     """
     query = _read_sql_argument(sql)
     with _open_cli_client(name, tunnel_timeout, request_timeout) as client:

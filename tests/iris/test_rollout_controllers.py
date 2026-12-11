@@ -159,7 +159,9 @@ def test_deploy_candidates_drop_ci_owned_configs():
 
 
 def test_kubernetes_requirements_cover_s3_keys_kubeconfig_and_signing_key(tmp_path, monkeypatch):
-    config = coreweave_config(signing_key="gcp-secret://p/secrets/k/versions/1")
+    signing_file = tmp_path / "signing.pem"
+    signing_file.write_text("key-material")
+    config = coreweave_config(signing_key=[f"file:{signing_file}"])
     needs = requirements(config)
 
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
@@ -171,8 +173,13 @@ def test_kubernetes_requirements_cover_s3_keys_kubeconfig_and_signing_key(tmp_pa
     context_needs = [n for n in needs if n.kind is Need.KUBE_CONTEXT]
     assert [(n.target, n.source) for n in context_needs] == [("marin-gpu_US-EAST-02A", "~/.kube/coreweave-iris")]
     # The operator resolves the source; the rendered config points at its mounted file.
-    assert [n.target for n in needs if n.kind is Need.SECRET] == ["gcp-secret://p/secrets/k/versions/1"]
+    assert [n.target for n in needs if n.kind is Need.SECRET] == [f"file:{signing_file}"]
     assert "kubectl" in {n.target for n in needs if n.kind is Need.COMMAND}
+
+
+def test_requirements_rejects_gcp_secret_manager_references():
+    with pytest.raises(ValueError, match="GCP Secret Manager"):
+        requirements(coreweave_config(signing_key=["gcp-secret://p/secrets/k/versions/1"]))
 
 
 def test_env_only_signing_key_becomes_an_operator_env_requirement():
@@ -299,9 +306,17 @@ def test_a_context_without_a_pinned_path_resolves_against_the_default_kubeconfig
     assert check_requirement(kube_context_need("marin_US-WEST-04A", ""), environ={}).ok
 
 
-def test_unresolvable_secret_becomes_a_failed_check_not_an_exception():
-    results = check_requirements([Requirement(Need.SECRET, "gcp-secret://nope", "why")], environ={})
-    assert [r.ok for r in results] == [False]
+def test_unresolvable_secret_becomes_a_failed_check_not_an_exception(tmp_path):
+    missing = tmp_path / "does-not-exist.pem"
+    results = check_requirements(
+        [
+            Requirement(Need.SECRET, f"file:{missing}", "why"),
+            Requirement(Need.SECRET, "gcp-secret://nope", "why"),
+        ],
+        environ={},
+    )
+    assert [r.ok for r in results] == [False, False]
+    assert "disabled" in results[1].detail
 
 
 def test_verify_flags_a_controller_running_the_wrong_tree():
