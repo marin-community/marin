@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 import taskcompendium.runtime.grading as grading_runtime
+from rigging.task_errors import ErrorIdentity
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.backends.local.machine import matches_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -30,6 +31,7 @@ from shellbox.machine import (
     DockerImage,
     ExitReason,
     Machine,
+    MachineOperationFailed,
     MachineSpec,
     PackageSpec,
     Result,
@@ -119,7 +121,7 @@ from rolloutengine.models import (
     Transition,
     TransitionCompleted,
 )
-from rolloutengine.recorder import harness_rollout
+from rolloutengine.recorder import _failure_record, harness_rollout
 from rolloutengine.test_support import (
     SHELL,
     TWELVE,
@@ -4448,6 +4450,24 @@ async def test_a_grading_failure_after_a_model_failure_keeps_the_model_failure()
     assert failure_record.exception_type == "ConnectionError"
     assert failure_record.operation == "model"
     assert failure_record.diagnostics["notes"] == [note]
+
+
+def test_a_failure_record_keeps_the_producer_diagnostics_and_the_wrapped_provider_message():
+    provider = RuntimeError("Sandbox creation failed: provider message")
+    producer = ErrorIdentity(exception_type="MachineOperationFailed", diagnostics={"provider_sdk_call": "sdk.create"})
+    try:
+        try:
+            raise provider
+        except RuntimeError as error:
+            raise MachineOperationFailed("Machine provider operation failed", failure=producer) from error
+    except MachineOperationFailed as error:
+        record = _failure_record(RolloutOperation.GRADE, error)
+    assert record.diagnostics == {
+        "provider_sdk_call": "sdk.create",
+        "error": "Machine provider operation failed",
+        "cause_error": "Sandbox creation failed: provider message",
+    }
+    assert record.operation == "grade"
 
 
 @pytest.mark.parametrize("wrapped", [False, True], ids=["generation-limit", "transport-rejection"])
