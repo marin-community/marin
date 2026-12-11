@@ -1,5 +1,5 @@
 {
-  "definition_sha256": "e0383bd2ababdd9b43bbc7489f750546ed71806c2379b8c865a64cf36d9eeaea",
+  "definition_sha256": "2ebb37b8105771bc0e071628ea14b6a3ea099c00cce5afa4cc9590d16e3f2840",
   "held_out": {
     "eval-lite": "2026.11.25.1"
   },
@@ -22,5 +22,5 @@
       "source_key": "2a3d5e2c5a84815f8dee178c0127579c9c060b9e9428e98b327a462d7583c406"
     }
   },
-  "version": "2026.12.11.15136373"
+  "version": "2026.12.11.4432082"
 }

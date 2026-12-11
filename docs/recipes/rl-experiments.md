@@ -97,6 +97,10 @@ uv run python -m experiments.post_training.mochi_rl \
 
 ### Run Big Mochi
 
+The 2,000-task pilot selects 750 IFEval, 688 Calendar, and 562 STEM MCQA tasks. The 17,580-task full
+selection contains 9,937 IFEval, 5,582 Calendar, and 2,061 STEM MCQA tasks. Both selections exclude the
+version-3 IFEval paragraph-count and repeat-prompt tasks until an admitted version-4 conversion is available.
+
 Plan the pilot with three racks. Set `RUN_VERSION` to an immutable version and use at least five updates for `N`
 to check the first periodic save.
 
