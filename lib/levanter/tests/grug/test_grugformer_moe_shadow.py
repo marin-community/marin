@@ -230,7 +230,8 @@ def test_ragged_shadow_experts_keep_the_modelled_assignments_with_their_function
         assert _relative_error(got, want) < tolerance, name
 
 
-def test_shadow_routing_takes_the_tail_of_each_shadowed_group_and_inverts_it():
+@pytest.mark.parametrize("alignment", [1, 4])
+def test_shadow_routing_takes_the_tail_of_each_shadowed_group_and_inverts_it(alignment):
     num_experts, topk, rows = 6, 2, 5
     all_group_sizes = np.array(
         [
@@ -241,7 +242,11 @@ def test_shadow_routing_takes_the_tail_of_each_shadowed_group_and_inverts_it():
         dtype=np.int32,
     )  # totals [7, 3, 1, 6, 1, 12]: experts 5, 0, 3 are the three most loaded
     rng = np.random.default_rng(0)
-    routing = jax.jit(lambda sizes, order, shard: _shadow_routing(sizes, order, shard, count=3, rows=rows, topk=topk))
+    routing = jax.jit(
+        lambda sizes, order, shard: _shadow_routing(
+            sizes, order, shard, count=3, rows=rows, topk=topk, receiver_alignment=alignment
+        )
+    )
 
     for shard, shard_sizes in enumerate(all_group_sizes):
         selected = rng.permutation(np.repeat(np.arange(num_experts), shard_sizes)).astype(np.int32)
@@ -251,19 +256,21 @@ def test_shadow_routing_takes_the_tail_of_each_shadowed_group_and_inverts_it():
         )
         np.testing.assert_array_equal(shadow.experts, [5, 0, 3])
 
-        expected = []
+        buffer_rows = len(shadow.assignments)
+        expected = len(selected) + np.arange(buffer_rows)
+        want_positions = np.full(len(selected), buffer_rows)
+        start = 0
         left = rows
         for e in (5, 0, 3):
             group = sorted_indices[selected[sorted_indices] == e]
             taken = min(len(group), left)
             left -= taken
             assert np.asarray(shadowed_by_expert)[shard, e] == taken
-            expected.extend(group[len(group) - taken :])
-        active = len(expected)
-        # Inactive slots hold distinct out-of-range assignments.
-        np.testing.assert_array_equal(shadow.assignments, [*expected, *(len(selected) + np.arange(active, rows))])
-        want_positions = np.full(len(selected), rows)
-        want_positions[expected] = np.arange(active)
+            taken_assignments = group[len(group) - taken :]
+            expected[start : start + taken] = taken_assignments
+            want_positions[taken_assignments] = np.arange(start, start + taken)
+            start = -(-(start + taken) // alignment) * alignment
+        np.testing.assert_array_equal(shadow.assignments, expected)
         np.testing.assert_array_equal(np.asarray(shadow.positions).reshape(-1), want_positions)
 
 
