@@ -97,10 +97,11 @@ uv run python -m experiments.post_training.mochi_rl \
 
 ### Run Big Mochi
 
-Plan the pilot with three racks. Read the run output path in the plan before you submit.
+Plan the pilot with three racks. Set `RUN_VERSION` to an immutable version and read the run output path in the plan.
 
 ```bash
-uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot --plan
+uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot \
+  --version "$RUN_VERSION" --plan
 ```
 
 After approval, replace `--plan` with `--run`. Check that the first save at step 5 writes
@@ -112,8 +113,10 @@ the same login. It resumes the run’s latest checkpoint and its saved rollout p
 artifact name and immutable version from the plan for a new run segment.
 
 ```bash
-uv run python -m experiments.post_training.mochi_rl --preset big-mochi --resume "$SOURCE_RUN:$STEP" --plan
-uv run python -m experiments.post_training.mochi_rl --preset big-mochi --racks 10 --resume "$SOURCE_RUN" --plan
+uv run python -m experiments.post_training.mochi_rl --preset big-mochi --resume "$SOURCE_RUN:$STEP" \
+  --version "$RUN_VERSION" --plan
+uv run python -m experiments.post_training.mochi_rl --preset big-mochi --racks 10 --resume "$SOURCE_RUN" \
+  --version "$RUN_VERSION" --plan
 ```
 
 Keep `--tasks big-mochi-pilot` when continuing the pilot in a new segment. For a planned data refresh,

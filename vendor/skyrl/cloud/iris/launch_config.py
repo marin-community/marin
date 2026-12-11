@@ -303,6 +303,20 @@ def _compose_source_recipe(config: DictConfig) -> DictConfig:
     )
     resolved.runtime.training_type = None if training_type is None else training_type.value
     resolved.skyrl = compiled.config
+    if config.run.get("restore_matching_data_on_import") and config.inputs.train_data:
+        trainer = resolved.skyrl.trainer
+        identity = {
+            "sources": [[source.identity, source.get("relative_path")] for source in config.inputs.train_data],
+            "seed": trainer.seed,
+            "shuffle": resolved.skyrl.data.shuffle,
+            "sampling": resolved.skyrl.data.sampling,
+            "batch_size": trainer.train_batch_size,
+            "group_size": resolved.skyrl.generator.n_samples_per_prompt,
+            "groups_per_family": trainer.rollout_buffer.get("groups_per_family"),
+            "object_store_payloads": trainer.rollout_buffer.get("object_store_root") is not None,
+            "step_wise_training": trainer.step_wise_training,
+        }
+        resolved.skyrl.runtime = {**resolved.skyrl.get("runtime", {}), "rollout_data_identity": identity}
     data_kind = parsed.recipe.data.kind
     if resolved.inputs.data_kind != data_kind:
         raise ValueError(
