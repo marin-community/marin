@@ -1,173 +1,157 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Natural language to bash, compared against an oracle command's captured output.
+"""Build nl2bash tasks with captures regenerated against their public fixtures."""
 
-The agent runs a shell command of its own choosing and writes its combined stdout/stderr to
-``/output/command_capture.txt``; the old grader (``tests/verifier.py``) compared that against a
-pre-captured ``expected_output`` from ``tests/verifier_data.json`` as a normalized,
-order-insensitive multiset of "records" (one per output line): ANSI codes, a leading
-``/workspace/`` or ``./`` path prefix, and a trailing size unit are stripped, and every expected
-record must appear in the actual output. A self-contained :class:`ScriptSpec` checker preserves
-that comparison and its tolerance for harmless extra records. It rejects extra error records and
-contradictory integer counts for the same normalized filename, total, or standalone count.
+import hashlib
+import re
+from pathlib import Path
+from typing import Annotated
 
-Every task in this source also ships a root ``setup_files/`` directory instruction.md tells the
-agent to run (``bash /setup_files/setup_seeds.sh``) before starting, mirrored under
-``tests/setup_files/`` for the oracle. Both are forwarded unchanged.
-"""
-
-import json
-
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from taskcompendium.models import DOCKER_IMAGE_PATTERN, validate_output_paths
 from verifyit.spec import ScriptSpec
 
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
     DOCKERFILE,
     INSTRUCTION,
     SOLVE_SH,
-    VERIFIER_DATA,
     TaskFiles,
 )
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.nl2bash_check import DATA_NAME
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.result import (
     ConvertedTask,
     ConvertStatus,
     Rejected,
 )
 
-CHECKER_NAME = "nl2bash_check.py"
-DATA_NAME = "nl2bash_expected.json"
+CHECKER = Path(__file__).with_name("nl2bash_check.py")
+REFERENCE_COLUMN = "runtime_reference"
 OUTPUT_PATH = "/output/command_capture.txt"
 WORKSPACE = "/workspace"
-"""Every task's Dockerfile sets ``WORKDIR /workspace``; ``ScriptSpec.workspace`` must match it
-exactly (rather than the default ``/app``, which nothing creates in this image) so the checker
-process has a cwd that exists."""
+SEED_SCRIPT = "/setup_files/setup_seeds.sh"
+APPEND_TASK = "task_8548"
+APPEND_PATH = "/workspace/fake_unbind.txt"
+GREP_TASK = "task_5688"
 
-_BROKEN_SEED_CALL = "bash /tests/setup_seeds.sh"
-_FIXED_SEED_CALL = "bash /tests/setup_files/setup_seeds.sh"
-"""Every shipped oracle calls the seed script at the wrong path (it lives at
-``tests/setup_files/setup_seeds.sh``, not ``tests/setup_seeds.sh``); without this fix the oracle
-solution silently fails to seed the workspace before capturing its output."""
-
-_CHECKER_TEMPLATE = '''\
-#!/usr/bin/env python3
-"""Score a captured shell session's output against one task's oracle output.
-
-Reads the expected output from __DATA_NAME__ beside this script (under
-``$VERIFYIT_TESTS_DIR``), compares it against the capture file named by its one argument,
-and reports the reward through ``$VERIFYIT_LOGS_DIR/reward.json``. The comparison is a
-normalized, order-insensitive multiset of "records" (one per output line; ANSI codes, a leading
-``/workspace/`` or ``./`` prefix, a trailing size unit, and repeated whitespace are stripped):
-every expected record must appear in the actual output, and extra records may neither look like
-errors nor contradict expected counts for the same target. Self-contained: it does not import the
-original dataset's grader.
-"""
-
-import collections
-import json
-import os
-import re
-import sys
-from pathlib import Path
-
-OUTPUT = Path(sys.argv[1])
-ANSI = re.compile(r"\\x1b\\[[0-?]*[ -/]*[@-~]")
-ERROR = re.compile(r"(?i)\\b(?:error|failed|failure|no such file|not found|permission denied|traceback)\\b")
-UNIT = re.compile(r"(?i)\\s+(?:bytes?|kb|kib|mb|mib|gb|gib)\\s*$")
-COUNT = re.compile(r"^([+-]?\\d+)(?: (.+))?$")
+_ASSEMBLY_LINE = (
+    "- From `/workspace`, assemble any missing fixtures using standard shell utilities " "before running your command.\n"
+)
+_SEEDED_LINE = (
+    "- The workspace already contains pre-seeded fixtures copied to `/workspace`; "
+    "run the command from that directory.\n"
+)
+_SETUP_HEADER = "## Environment Setup (run before starting)\n\n```bash\nbash /setup_files/setup_seeds.sh\n```\n\n---\n\n"
+_FIXTURE_REQUEST = re.compile(
+    r"\bstage\b|\bsandboxes task\b|"
+    r"\b(?:creat\w*|generat\w*|prepar\w*|provid\w*|assembl\w*|invent\w*|includ\w*|ensur\w*)\b"
+    r"[^.!?\n]{0,60}\b(?:dummy|sample|fixture|example|synthetic)\b",
+    re.IGNORECASE,
+)
+_ARCHIVED_SEED_CALL = "bash /tests/setup_seeds.sh\n"
+_ARCHIVED_MARKER = (
+    "# Ensure seeded fixtures exist (copied during image build)\n"
+    'if [[ ! -e "$WORKDIR/.nl2bash_seeded" ]]; then\n'
+    '  touch "$WORKDIR/.nl2bash_seeded"\n'
+    "fi\n"
+)
+_ARCHIVED_NONEMPTY_CHECK = (
+    'if [[ ! -s "$RESULT_FILE" ]]; then\n' '    echo "Result file is empty" >&2\n' "    exit 1\n" "fi\n"
+)
+type Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
-def _record(line):
-    value = ANSI.sub("", line).strip()
-    value = re.sub(r"(?<!\\S)/workspace/", "", value)
-    value = re.sub(r"(?<!\\S)\\./", "", value)
-    value = UNIT.sub("", value)
-    return re.sub(r"\\s+", " ", value).strip()
+def validate_effect_paths(paths: tuple[str, ...]) -> None:
+    """Require normalized absolute paths to workspace files."""
+    validate_output_paths(paths)
+    if any(not path.startswith(f"{WORKSPACE}/") for path in paths):
+        raise ValueError("nl2bash side effects must be files under /workspace")
 
 
-def _records(text):
-    return [record for line in text.replace("\\0", "\\n").splitlines() if (record := _record(line))]
+class RuntimeReference(BaseModel):
+    """Private evidence generated from the task's checked runtime and public seed."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    archive_sha256: Sha256
+    oracle_sha256: Sha256
+    image: str = Field(pattern=DOCKER_IMAGE_PATTERN)
+    expected_output: str
+    file_sha256: dict[str, Sha256]
+
+    @model_validator(mode="after")
+    def validate_evidence(self) -> "RuntimeReference":
+        validate_effect_paths(tuple(self.file_sha256))
+        if not self.expected_output.strip(" \t\r\n\0") and not self.file_sha256:
+            raise ValueError("An empty capture requires a workspace file effect")
+        return self
 
 
-def _normalized_count(value):
-    digits = value.lstrip("+-").lstrip("0") or "0"
-    return ("-" if value.startswith("-") and digits != "0" else "") + digits
+def nl2bash_instruction(task: TaskFiles, path: str) -> str | Rejected:
+    """Remove obsolete staging boilerplate and reject goals requiring synthetic inputs."""
+    instruction = task.text(INSTRUCTION).removeprefix(_SETUP_HEADER)
+    instruction = instruction.replace(_ASSEMBLY_LINE, "").replace(_SEEDED_LINE, "")
+    if _FIXTURE_REQUEST.search(instruction):
+        return Rejected(
+            ConvertStatus.UNSUPPORTED_VARIANT, "The instruction still requires synthetic inputs or packaging"
+        )
+    if path == GREP_TASK:
+        instruction = instruction.replace(
+            "within files that have a .txt extension and capture",
+            "within files that have a .txt extension. Print each matching line with its filename and capture",
+        )
+    return f"From `{WORKSPACE}`, run `bash {SEED_SCRIPT}` to load the provided inputs.\n\n{instruction}"
 
 
-def _score(actual, expected):
-    expected_records = collections.Counter(_records(expected))
-    actual_records = collections.Counter(_records(actual))
-    if not expected_records:
-        return (1, []) if not actual_records else (0, ["expected empty output"])
-    missing = expected_records - actual_records
-    if missing:
-        return 0, [f"missing expected records: {dict(missing)}"]
-    extras = actual_records - expected_records
-    standalone_count = expected_records.total() == 1
-    expected_counts = collections.defaultdict(set)
-    for record in expected_records:
-        match = COUNT.fullmatch(record)
-        if match:
-            count, target = match.groups()
-            if target is None and not standalone_count:
-                continue
-            expected_counts[target].add(_normalized_count(count))
-    for record in extras:
-        if ERROR.search(record):
-            return 0, [f"unexpected error record: {record}"]
-        match = COUNT.fullmatch(record)
-        if match:
-            count, target = match.groups()
-            if target in expected_counts and _normalized_count(count) not in expected_counts[target]:
-                return 0, [f"contradictory count record: {record}"]
-    return 1, []
-
-
-def main():
-    tests_dir = Path(os.environ["VERIFYIT_TESTS_DIR"])
-    logs_dir = Path(os.environ["VERIFYIT_LOGS_DIR"])
-    data = json.loads((tests_dir / "__DATA_NAME__").read_text())
-    expected = data["expected_output"]
-
-    if not OUTPUT.exists():
-        reward, errors = 0, [f"missing output: {OUTPUT}"]
-    else:
-        reward, errors = _score(OUTPUT.read_text(errors="replace"), expected)
-
-    for error in errors:
-        print(error, file=sys.stderr)
-    logs_dir.mkdir(parents=True, exist_ok=True)
-    (logs_dir / "reward.json").write_text(json.dumps({"reward": reward}))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-'''
-
-CHECKER_PY = _CHECKER_TEMPLATE.replace("__DATA_NAME__", DATA_NAME)
-
-
-def convert_nl2bash(task: TaskFiles) -> ConvertedTask | Rejected:
-    """NL-to-bash: ``{"expected_output": "..."}`` captured from the oracle command's stdout+stderr."""
-    data = json.loads(task.text(VERIFIER_DATA))
-    expected = data.get("expected_output")
-    if not isinstance(expected, str):
-        return Rejected(ConvertStatus.NULL_GRADER, f"expected_output missing or not a string: {type(expected)}")
+def nl2bash_oracle(task: TaskFiles, path: str) -> str | Rejected:
+    """Use the public seed script for the oracle and permit a silent command."""
+    if SEED_SCRIPT.lstrip("/") not in task.files:
+        return Rejected(ConvertStatus.UNSUPPORTED_VARIANT, "The public seed script is missing")
+    if path == APPEND_TASK:
+        return (
+            "#!/usr/bin/env bash\nset -euo pipefail\n"
+            f"bash {SEED_SCRIPT}\n"
+            f"{{ printf '%s\\n' dev-3.2.4 >> {APPEND_PATH}; }} > {OUTPUT_PATH} 2>&1\n"
+        )
+    if path == GREP_TASK:
+        return (
+            "#!/usr/bin/env bash\nset -euo pipefail\n"
+            f"bash {SEED_SCRIPT}\n"
+            f"grep -rHw --include='*.txt' -- needle {WORKSPACE} > {OUTPUT_PATH} 2>&1\n"
+        )
     solve = task.get_text(SOLVE_SH)
+    if not solve or solve.count(_ARCHIVED_SEED_CALL) != 1:
+        return Rejected(ConvertStatus.UNSUPPORTED_VARIANT, "The archive has no supported oracle seed call")
+    return (
+        solve.replace(_ARCHIVED_SEED_CALL, f"bash {SEED_SCRIPT} || exit 1\n")
+        .replace(_ARCHIVED_MARKER, "")
+        .replace(_ARCHIVED_NONEMPTY_CHECK, "")
+    )
 
-    data_files: dict[str, bytes] = {
-        f"tests/{CHECKER_NAME}": CHECKER_PY.encode(),
-        f"tests/{DATA_NAME}": json.dumps({"expected_output": expected}).encode(),
-    }
-    data_files.update(task.under("setup_files/"))
-    data_files.update(task.under("tests/setup_files/"))
 
+def convert_nl2bash(task: TaskFiles, *, path: str, reference: RuntimeReference) -> ConvertedTask | Rejected:
+    """Package runtime evidence, the checker and the public seed script."""
+    instruction = nl2bash_instruction(task, path)
+    if isinstance(instruction, Rejected):
+        return instruction
+    solve = nl2bash_oracle(task, path)
+    if isinstance(solve, Rejected):
+        return solve
+    solution = solve.encode()
+    if hashlib.sha256(solution).hexdigest() != reference.oracle_sha256:
+        return Rejected(ConvertStatus.NULL_GRADER, "The oracle changed after the capture was generated")
+    if path == APPEND_TASK and (APPEND_PATH not in reference.file_sha256 or reference.expected_output != ""):
+        return Rejected(ConvertStatus.NULL_GRADER, "The append requires both its silent capture and its final file")
     return ConvertedTask(
-        instruction=task.text(INSTRUCTION),
-        spec=ScriptSpec(path=CHECKER_NAME, args=(OUTPUT_PATH,), workspace=WORKSPACE),
+        instruction=instruction,
+        spec=ScriptSpec(path=CHECKER.name, args=(OUTPUT_PATH,), workspace="/"),
         dockerfile=task.text(DOCKERFILE),
         tags=("shell", "bash", "nl2bash", "terminal", "dcagent2"),
         language="bash",
-        data_files=data_files,
-        solution_files={SOLVE_SH: solve.replace(_BROKEN_SEED_CALL, _FIXED_SEED_CALL).encode()} if solve else {},
+        data_files={
+            f"tests/{CHECKER.name}": CHECKER.read_bytes(),
+            f"tests/{DATA_NAME}": reference.model_dump_json(include={"expected_output", "file_sha256"}).encode(),
+            **task.under("setup_files/"),
+        },
+        solution_files={SOLVE_SH: solution},
     )

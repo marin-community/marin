@@ -214,9 +214,36 @@ conversion or bundled grader code changes, the affected pipeline stage revision
 for shared processing changes, and the export version for Harbor lowering or
 bundled verifier changes. Download identities still follow pinned source bytes.
 
-The nl2bash RL smoke is unsupported. Its export uses shared grading and Docker
-build recipes. The grader runs on the same machine as the agent.
-SkyRL Harbor tasks require prebuilt images and a separate verifier machine.
+### Rebuild nl2bash references
+
+Use the digest of the release's prepared actor image. It must already contain
+the archive's runtime packages and workspace. The qualification runner uses
+fresh, network-disabled Docker containers.
+
+Create a review JSON object keyed by the archive's source task paths. Each entry
+has a `command` that independently implements the goal and a `files` list of
+required changed regular files under `/workspace`. Use `[]` for capture-only
+tasks. Review the upstream oracle and prompt before including a task. Keep the
+review and generated files private.
+
+```bash
+uv run --with-editable './lib/taskcompendium[pipeline]' python \
+  -m experiments.post_training.task_curation.tasktrove.rebuild_nl2bash \
+  --source /path/to/pinned/tasks.parquet \
+  --review /path/to/reviewed-commands.json \
+  --image '<registry/actor>@sha256:<digest>' \
+  --output /path/to/new/qualification
+```
+
+Both commands run the same public seed script. The runner compares their
+captures and file effects and checks those effects against a freshly seeded
+workspace. `report.json` records the disposition of each reviewed row. Use the
+generated `tasks.parquet` as the `--input-file` override for
+`DCAgent2__nl2bash-tasks-cleaned-oracle-v2/tasks.parquet` in a local QUICK
+conversion. Rows without a qualified reference are rejected, and the converted
+tasks bind the image digest from the qualification run. Re-grade retained
+submissions with sufficient capture and file evidence before publishing a new
+immutable release.
 
 The [TaskSession validation recipe](../task_sessions/validation.py) uses tasks
 that count `cat` words and two-turn math tasks. It does not exercise Harbor tasks.
