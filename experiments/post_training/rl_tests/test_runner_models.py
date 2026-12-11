@@ -406,8 +406,8 @@ def write_big_mochi_selections(preset, *bindings):
         counts = definition["family_limits"]
         target = StoragePath(rl_compose.selection_artifact(binding).path())
         target.mkdirs()
-        summary = selection_summary(sum(counts.values()))
-        summary["training_family_counts"] = counts
+        summary = selection_summary(0)
+        summary.update(training_rows=sum(counts.values()), validation_rows=0, training_family_counts=counts)
         summary["recipe"]["exclusions"] = [
             {
                 "uri": str(StoragePath(held_out.path()) / "full_validation.parquet"),
@@ -420,6 +420,7 @@ def write_big_mochi_selections(preset, *bindings):
         write_fixture_selection_manifest(name, target)
 
 
+@pytest.mark.usefixtures("source_provenance")
 def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, tmp_path, monkeypatch):
     preset = MOCHI.by_name["big-mochi"]
     # Exercise the real storage URIs against a local object store.
