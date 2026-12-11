@@ -63,6 +63,7 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     ExactSpec,
     JudgeCompletionPolicy,
+    JudgePromptFormat,
     JudgeRuntimeSource,
     JudgeSpec,
     Spec,
@@ -431,7 +432,14 @@ def _judge_messages(spec: JudgeSpec, fields: dict[str, str]) -> list[ChatComplet
     messages: list[ChatCompletionMessageParam] = []
     if spec.system_prompt:
         messages.append({"role": spec.system_role, "content": spec.system_prompt.format(**fields)})
-    messages.append({"role": "user", "content": spec.prompt_template.format(**fields)})
+    if spec.prompt_format is JudgePromptFormat.JSON:
+        # A task without a context file has nothing to add, so its empty context stays out of the object.
+        content = json.dumps(
+            {name: value for name, value in fields.items() if value or name != "context"}, ensure_ascii=False
+        )
+    else:
+        content = spec.prompt_template.format(**fields)
+    messages.append({"role": "user", "content": content})
     return messages
 
 
