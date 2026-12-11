@@ -49,7 +49,7 @@ def test_mcq_candidate_scores_extracted_option(candidate, expected_reward, detai
         ("answer: C\n", 1.0),
         ("ANSWER: B\n", 0.0),
         ("answer: b\n", 0.0),
-        # The (?!Answer) lookahead skips a repeated label in any case.
+        # 'Answer: answer C' states no letter: the lookahead skips a repeated answer word.
         ("Answer: answer C\n", 0.0),
         # Half of the Nemotron prompts ask for a boxed letter; models also decorate the line.
         ("Answer: \\boxed{C}\n", 1.0),
