@@ -15,9 +15,8 @@ The harness records every request, including the summarization subagents', so ea
 
 import asyncio
 import itertools
-import json
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -50,7 +49,6 @@ from rolloutengine.agents.terminus.tmux_session import (
 from rolloutengine.harness.core import HarnessContext, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import RolloutEnded
-from rolloutengine.tool_stall import ToolBatch, is_wait_command
 
 logger = logging.getLogger(__name__)
 
@@ -134,11 +132,7 @@ def terminus_harness(options: TerminusOptions) -> AgentHarness:
     async def run(context: HarnessContext, complete: AgentCompletion) -> None:
         await run_terminus(options, context, complete)
 
-    return AgentHarness(
-        run,
-        length_stop=LengthStopPolicy.NEW_CONVERSATION,
-        reply_match=ReplyMatch.EXACT,
-    )
+    return AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.EXACT)
 
 
 async def run_terminus(options: TerminusOptions, context: HarnessContext, complete: AgentCompletion) -> None:
@@ -167,7 +161,7 @@ async def run_terminus(options: TerminusOptions, context: HarnessContext, comple
     # ends after grading, as in Harbor.
     context.cleanup.push_after_grading("terminus_tmux", session.close)
     try:
-        await Terminus2(options, complete, session, record_tool_batch=context.record_tool_batch).run(events[0].content)
+        await Terminus2(options, complete, session).run(events[0].content)
     except ContextLengthExceededError as error:
         # As in Harbor, an agent out of context ends its attempt, and the engine grades the work it left.
         logger.warning("Terminus ran out of context in attempt %s; grading its work: %s", context.rollout_id, error)
@@ -243,14 +237,7 @@ class TerminusResponseParser(Protocol):
 class Terminus2:
     """One attempt of Terminus-2: its chat, its terminal and its context recovery."""
 
-    def __init__(
-        self,
-        options: TerminusOptions,
-        complete: AgentCompletion,
-        session: TmuxSession,
-        *,
-        record_tool_batch: Callable[[ToolBatch], None] | None,
-    ):
+    def __init__(self, options: TerminusOptions, complete: AgentCompletion, session: TmuxSession):
         self._parser_name = options.parser
         self._llm = TerminusLLM(
             complete,
@@ -267,7 +254,6 @@ class Terminus2:
         self._pending_completion = False
         self._max_main_turns = options.max_main_turns
         self._batch_turn_execs = options.batch_turn_execs
-        self._record_tool_batch = record_tool_batch
         self._session_alive_hint: bool | None = None
         self._llm_call_kwargs: dict[str, Any] = {"max_tokens": options.max_output_tokens}
         if options.extra_body:
@@ -278,6 +264,7 @@ class Terminus2:
         self._chat = Chat(self._llm, interleaved_thinking=self._interleaved_thinking)
 
     def _get_parser(self) -> TerminusResponseParser:
+        """Return the appropriate parser instance for this format."""
         match self._parser_name:
             case TerminusParser.JSON:
                 return TerminusJSONPlainParser()
@@ -934,16 +921,16 @@ so ask everything you need to know."""
             response=llm_response,
         )
 
-    async def _execute_commands(self, commands: list[Command], session: TmuxSession) -> tuple[str, list[Command]]:
-        """Run the commands and return the output and the commands sent to the terminal."""
+    async def _execute_commands(self, commands: list[Command], session: TmuxSession) -> str:
+        """Execute a batch of commands in the terminal and return the terminal output."""
         if self._batch_turn_execs:
             terminal_output, session_alive = await session.send_keys_and_capture(
                 [TmuxKeystrokeBatch(command.keystrokes, command.duration_sec) for command in commands]
             )
             self._session_alive_hint = session_alive
-            return self._limit_output_length(terminal_output), commands
+            return self._limit_output_length(terminal_output)
 
-        for index, command in enumerate(commands):
+        for command in commands:
             try:
                 await session.send_keys(
                     command.keystrokes,
@@ -951,27 +938,13 @@ so ask everything you need to know."""
                     min_timeout_sec=command.duration_sec,
                 )
             except TimeoutError:
-                output = self._timeout_template.format(
+                return self._timeout_template.format(
                     timeout_sec=command.duration_sec,
                     command=command.keystrokes,
                     terminal_state=self._limit_output_length(await session.get_incremental_output()),
                 )
-                return output, commands[: index + 1]
 
-        return self._limit_output_length(await session.get_incremental_output()), commands
-
-    def _record_terminal_batch(self, commands: list[Command], observation: str) -> None:
-        if not commands or self._record_tool_batch is None:
-            return
-        self._record_tool_batch(
-            ToolBatch(
-                actions=tuple(
-                    ("keystrokes", json.dumps((command.keystrokes, command.duration_sec))) for command in commands
-                ),
-                observations=(observation,),
-                wait_only=all(is_wait_command(command.keystrokes) for command in commands),
-            )
-        )
+        return self._limit_output_length(await session.get_incremental_output())
 
     async def _run_agent_loop(self, initial_prompt: str, chat: Chat, original_instruction: str) -> None:
         prompt = initial_prompt
@@ -1011,7 +984,7 @@ so ask everything you need to know."""
                 )
                 continue
 
-            terminal_output, commands = await self._execute_commands(interaction.commands, self._session)
+            terminal_output = await self._execute_commands(interaction.commands, self._session)
 
             # Capture the pending completion state before potentially modifying it
             was_pending_completion = self._pending_completion
@@ -1031,7 +1004,6 @@ so ask everything you need to know."""
                     )
                 else:
                     observation = self._limit_output_length(terminal_output)
-                self._record_terminal_batch(commands, observation)
 
             if is_task_complete and was_pending_completion:
                 # Task is confirmed complete (this is the second time task_complete was True)

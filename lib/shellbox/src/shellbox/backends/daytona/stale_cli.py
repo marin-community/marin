@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TextIO
 
 from daytona import AsyncDaytona, AsyncSandbox, DaytonaError
+from rigging.secrets import get_secret
 
 from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, DaytonaConnection
 from shellbox.backends.daytona.inventory import inventory_sandboxes
@@ -126,7 +127,7 @@ async def _run(arguments: argparse.Namespace, ledger: TextIO | None) -> int:
     accounts = ACCOUNT_KEY_ENVS.items() if arguments.all else ((arguments.api_key_env, arguments.api_key_env),)
     errors = 0
     for account, name in accounts:
-        api_key = os.environ.get(name)
+        api_key = get_secret(name)
         if not api_key:
             print(f"{account}: error: missing {name}", flush=True)
             errors += 1

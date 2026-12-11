@@ -24,6 +24,7 @@ from taskcompendium.models import (
     AnswerCall,
     AnswerType,
     AssistantToolCalls,
+    ConversationToolCall,
     FinalAction,
     FunctionCall,
     FunctionDefinition,
@@ -49,7 +50,7 @@ from rolloutengine.models import (
     ToolCallCompleted,
     Transition,
 )
-from rolloutengine.tool_stall import ToolBatch, chat_tool_batch
+from rolloutengine.tool_stall import ToolAction, is_wait_command
 
 UNKNOWN_TOOL_ERROR = "Unknown tool"
 DEFAULT_SHELL_TOOL = ShellToolConfig()
@@ -214,13 +215,6 @@ class ShellHarness(Harness):
             if tool != provider_tools[tool.name].definition:
                 raise UnsupportedTask(f"Interaction tool {tool.name!r} differs from its provider's definition")
 
-    def tool_batch(self, task: TaskSpec, turn: ModelTurn, observations: tuple[dict[str, Any], ...]) -> ToolBatch | None:
-        if not turn.message.get("tool_calls") or not observations:
-            return None
-        shell = resolve_shell_tool(task, self.shell_tool)
-        arguments = {} if shell is None else {shell.definition.name: shell.command_parameter}
-        return chat_tool_batch(turn.message, observations, shell_arguments=arguments)
-
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
         task, machine = context.task, context.machine
         shell_tool = resolve_shell_tool(task, self.shell_tool)
@@ -242,11 +236,16 @@ class ShellHarness(Harness):
         definitions = tuple(tool.definition for tool in provider_tools.values())
         turn = await session.start(task_prompt(task, shell_tool, definitions))
         while True:
-            transition = await _call_tools(task, machine, tools, context.events, turn)
+            transition, calls = await _call_tools(task, machine, tools, context.events, turn)
             if transition.done:
                 session.record(observations=transition.observations, metrics=transition.metrics)
                 return
-            turn = await session.reply(transition.observations)
+            actions = (
+                tuple(_tool_action(call, shell_tool) for call in calls)
+                if context.limits.repeat_stall_copies is not None
+                else ()
+            )
+            turn = await session.reply(transition.observations, tool_actions=actions)
 
 
 class _ShellToolSession:
@@ -275,24 +274,24 @@ async def _call_tools(
     tools: Mapping[str, ToolProviderSession],
     events: EventSink,
     turn: ModelTurn,
-) -> Transition:
-    """Dispatch each tool call of ``turn`` to the shell or a provider session by name."""
+) -> tuple[Transition, tuple[ConversationToolCall, ...]]:
+    """Dispatch the model's calls and return the transition and any complete batch of continuing calls."""
     try:
         message = assistant_message(turn.message)
     except (TypeError, ValueError):
-        return Transition(done=True, metrics={"invalid_assistant_message": 1.0})
+        return Transition(done=True, metrics={"invalid_assistant_message": 1.0}), ()
     if (
         (machine is None and not tools)
         or not isinstance(message, AssistantToolCalls)
         or turn.stop_reason == LENGTH_STOP_REASON
     ):
-        return Transition(done=True)
+        return Transition(done=True), ()
     observations = []
     final_tools = {function.name for function in task.final_tools}
     for call in message.calls:
         answer_call = isinstance(task.answer_format, AnswerCall) and call.name == ANSWER_CALL_NAME
         if call.name in final_tools or answer_call:
-            return Transition(done=True, observations=tuple(observations))
+            return Transition(done=True, observations=tuple(observations)), ()
         started = time.monotonic()
         if not isinstance(call.arguments, dict):
             result = ToolCallResult(json.dumps({"error": TOOL_ARGUMENTS_OBJECT_ERROR}))
@@ -313,5 +312,18 @@ async def _call_tools(
             }
         )
         if result.done:
-            return Transition(done=True, observations=tuple(observations))
-    return Transition(done=False, observations=tuple(observations))
+            return Transition(done=True, observations=tuple(observations)), ()
+    return Transition(done=False, observations=tuple(observations)), message.calls
+
+
+def _tool_action(call: ConversationToolCall, shell: BoundShellTool | None) -> ToolAction:
+    command = (
+        call.arguments.get(shell.command_parameter)
+        if shell is not None and call.name == shell.definition.name and isinstance(call.arguments, dict)
+        else None
+    )
+    return ToolAction(
+        call.name,
+        json.dumps(call.arguments, sort_keys=True),
+        is_wait=isinstance(command, str) and is_wait_command(command),
+    )
