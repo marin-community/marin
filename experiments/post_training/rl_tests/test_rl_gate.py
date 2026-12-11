@@ -98,7 +98,9 @@ def test_compare_validates_staged_model_and_tokenizer_bindings(recorded_runs):
 def test_compare_rebuilds_a_draft_opt_out_against_drafted_controls(recorded_runs):
     preset = "speed-short"
     controls(recorded_runs, preset)
-    recorded_runs(preset, "users/test/plain-decoding", speed=102, inputs=RunInputs(preset_name=preset, draft="none"))
+    recorded_runs(
+        preset, "users/test/plain-decoding", speed=102, inputs=measurements.RunInputs(preset_name=preset, draft="none")
+    )
     report = compare(preset, "--candidate", "users/test/plain-decoding")
     assert report["verdict"] == "pass", report
     assert any(key.startswith("skyrl.generator.speculative_decoding") for key in report["run"]["config_changes"])
