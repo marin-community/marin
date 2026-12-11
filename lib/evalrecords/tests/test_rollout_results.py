@@ -141,3 +141,12 @@ def test_max_leaves_out_an_item_missing_a_trial(tmp_path):
     # Item "a" has only its passing first trial, so only "b" and "c" count.
     write_trials(root, BEST_OF_2, {"a": (1.0, [1.0]), "b": (1.0, [0.0, 1.0]), "c": (1.0, [0.0, 0.0])})
     assert benchmark_scores(ReadView(root))["puzzles"].metrics["accuracy"] == pytest.approx(0.5)
+
+
+def test_max_reports_no_score_until_an_item_has_every_trial(tmp_path):
+    root = str(tmp_path / "results")
+    # Both items have only their first trial, as when a run starts or stops before any second trial.
+    write_trials(root, BEST_OF_2, {"a": (1.0, [1.0]), "b": (1.0, [0.0])})
+    scores = benchmark_scores(ReadView(root))["puzzles"]
+    assert "accuracy" not in scores.metrics
+    assert scores.coverage.n_scored == 2
