@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from taskcompendium.importers.harbor.package import HARBOR_SHELL_PREFIX
+from taskcompendium.runtime.environment import TASK_SHELL_PREFIX
 
 from rolloutengine.agents.terminus.agent import TerminusOptions, TerminusParser, terminus_harness
 from rolloutengine.agents.terminus.terminus_json_plain_parser import TerminusJSONPlainParser
@@ -30,7 +30,7 @@ MARKER_PLACEHOLDER = "__HARBOR_TMUX_{marker}_"
 
 
 def replay_machine(exchanges: list[dict[str, Any]]) -> ReplayMachine:
-    return ReplayMachine(exchanges, HARBOR_SHELL_PREFIX, nonce=MARKER, placeholder=MARKER_PLACEHOLDER)
+    return ReplayMachine(exchanges, TASK_SHELL_PREFIX, nonce=MARKER, placeholder=MARKER_PLACEHOLDER)
 
 
 async def terminus_rollout(
