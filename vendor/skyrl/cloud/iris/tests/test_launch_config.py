@@ -195,8 +195,9 @@ def test_training_channels_require_compatible_weight_transport() -> None:
         ("flashinfer_cutlass", "broadcast", True),
     ],
 )
+@pytest.mark.parametrize("structured_kernel_config", [False, True])
 def test_disaggregated_launch_checks_expert_weight_layout_before_submission(
-    tmp_path: Path, backend: str, transport: str, supported: bool
+    tmp_path: Path, backend: str, transport: str, supported: bool, structured_kernel_config: bool
 ) -> None:
     raw = raw_launch_config()
     raw["iris"]["allocation"]["num_nodes"] = 2
@@ -206,7 +207,11 @@ def test_disaggregated_launch_checks_expert_weight_layout_before_submission(
         inference_engine_data_parallel_size=8,
         inference_engine_expert_parallel_size=8,
         weight_sync_transport=transport,
-        engine_init_kwargs={"kernel_config": {"moe_backend": backend}},
+        engine_init_kwargs=(
+            {"kernel_config": {"moe_backend": backend}}
+            if structured_kernel_config
+            else {"moe_backend": backend}
+        ),
     )
     path = tmp_path / "launch.yaml"
     path.write_text(yaml.safe_dump(raw))
