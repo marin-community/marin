@@ -132,9 +132,10 @@ Native receipts and numeric metrics use the [FineStore run-record contract](http
 See [RL launching](../references/rl-launching.md) for checkpoint continuation and retry procedures.
 
 Native task workers commit completed train and evaluation rollouts under
-`<export_path>/run-records` before buffer admission. Evaluation answers link
-to `rollout_attempts` by rollout ID. A retry has its own rollout ID and
-records the same group and repetition with a higher retry index.
+`<export_path>/run-records` before buffer admission. A worker batches concurrent
+groups into a single commit and waits for it before releasing each group.
+Evaluation answers link to `rollout_attempts` by rollout ID. A retry has its own
+rollout ID and records the same group and repetition with a higher retry index.
 
 `rollout_conversations` stores one transcript per row. Read it with
 `finestore.rl.rollouts.read_rollout_conversation` using the catalog's FineStore

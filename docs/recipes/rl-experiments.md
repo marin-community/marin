@@ -192,7 +192,8 @@ The command invokes the shared runner through the Snowball model entry. Track or
 under `experiments/`, `lib/` and `vendor/`. The full tracked working-tree hash forms part of the run
 name, so even a documentation edit can change it. `--version dev` satisfies the standard launcher
 interface. The preset version fingerprints the composed launch configuration used by the gate.
-The run's artifact version identifies its storage format.
+The gate checks the declared tokenizer and data inputs and excludes the archive provenance added
+by the worker. The run's artifact version identifies its storage format.
 
 - **Plan and status.** The default mode and `--plan` run the SkyRL driver's configuration checks on CPU
   before printing the graph and status, including the run name, allocation and output path. Repeat the

@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from finestore.rl.rollouts import (
     GradeStatus,
     GradeVerdict,
     GraderSource,
+    RolloutLog,
     TaskInputRow,
     iter_rollout_conversations,
     iter_rollouts,
@@ -383,7 +385,54 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
     assert (record.attempt.outcome.status, record.attempt.outcome.reward) == (GradeStatus.SUBMISSION_FAILURE, 0.0)
 
 
-def test_archive_round_trips_generations_and_captured_file(tmp_path):
+@pytest.mark.parametrize("cancel_waiters", [False, True], ids=["active", "cancelled"])
+@pytest.mark.asyncio
+async def test_archive_reports_commit_failure(tmp_path, monkeypatch, cancel_waiters):
+    failure = OSError("archive storage unavailable")
+
+    def fail_commit(self, records, artifacts):
+        raise failure
+
+    monkeypatch.setattr(RolloutLog, "write", fail_commit)
+    task = text_task()
+    task_row = task_input(lowered_task(task))
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    submitted = asyncio.Queue()
+
+    async def write(group_id):
+        rollout = TrainingRollout(
+            task_id=task.id,
+            messages=(),
+            prompt_token_ids=(1,),
+            response_token_ids=(2,),
+            loss_mask=(1,),
+            logprobs=None,
+            grade=GradeResult(Outcome.GRADED, 1.0),
+            stop_reason="stop",
+            rollout_id=group_id,
+        )
+        completed = CompletedRollout(rollout, task_row, TrajectoryID(group_id, 0), group_id, 0, 123)
+        submitted.put_nowait(group_id)
+        await archive.write_group((completed,), BatchMetadata(1, "train"), {})
+
+    waiters = [asyncio.create_task(write(group_id)) for group_id in ("first", "second")]
+    for _ in waiters:
+        await submitted.get()
+    if cancel_waiters:
+        for waiter in waiters:
+            waiter.cancel()
+        await asyncio.gather(*waiters, return_exceptions=True)
+        with pytest.raises(OSError, match="archive storage unavailable"):
+            await archive.close()
+    else:
+        try:
+            assert await asyncio.gather(*waiters, return_exceptions=True) == [failure, failure]
+        finally:
+            await archive.close()
+
+
+@pytest.mark.asyncio
+async def test_archive_round_trips_generations_and_captured_file(tmp_path):
     prompt = {"role": "system", "content": "Follow the instructions"}
     reply = {
         "role": "assistant",
@@ -470,11 +519,22 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         ),
         trajectory_id=TrajectoryID("group", 1),
     )
-    try:
-        archive.write_group((peer, completed), BatchMetadata(4, "train"), {})
-    finally:
-        archive.close()
+    next_group = replace(peer, rollout=replace(peer.rollout, rollout_id="next"), group_id="next-group")
     records_uri = run_records_root(str(tmp_path))
+    try:
+        initial = ReadView(records_uri).token
+        await asyncio.gather(
+            archive.write_group((peer, completed), BatchMetadata(4, "train"), {}),
+            archive.write_group((next_group,), BatchMetadata(5, "train"), {"temperature": 0.5}),
+        )
+        committed = ReadView(records_uri).token
+        assert committed is not None
+        assert committed.sequence == (0 if initial is None else initial.sequence) + 1
+        stored_next = read_rollout(records_uri, attempt_id="attempt", rollout_id="next")
+        assert stored_next is not None and stored_next.attempt.policy_step == 5
+        assert json.loads(stored_next.attempt.sampling_json) == {"temperature": 0.5}
+    finally:
+        await archive.close()
     stored = read_rollout(records_uri, attempt_id="attempt", rollout_id="rollout")
     assert stored is not None
     group = read_rollout_group(records_uri, attempt_id="attempt", group_id="group")
