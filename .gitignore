@@ -157,6 +157,12 @@ ENV/
 env.bak/
 venv.bak/
 
+# Editor backup, autosave, lock, undo and swap files
+*~
+\#*\#
+.\#*
+.*.sw[a-p]
+
 # Spyder project settings
 .spyderproject
 .spyproject

@@ -20,9 +20,16 @@ from openbao_config import (  # pyrefly: ignore[missing-import]
 def main() -> None:
     cfg = pulumi.Config("marin-openbao-config")
     openbao_public_url = cfg.get("openbaoAddress") or OPENBAO_PUBLIC_URL
-    # Allow VAULT_ADDR (e.g. a Day-0 local port-forward) to override the provider transport
-    # endpoint without altering the public OIDC issuer, redirect URIs, or CI audience.
-    provider_address = os.environ.get("VAULT_ADDR") or openbao_public_url
+    # Admin endpoints (`/v1/sys/*`, `/v1/auth/*/role/*`, `/v1/identity/oidc/key/*`) are
+    # blocked on `https://openbao.oa.dev`, so operators must port-forward `svc/openbao-active`
+    # and set VAULT_ADDR explicitly (keeping `openbaoAddress` for the public OIDC issuer).
+    provider_address = os.environ.get("VAULT_ADDR")
+    if not provider_address:
+        raise ValueError(
+            "marin-openbao-config requires VAULT_ADDR in the operator environment "
+            "(port-forward with `kubectl -n openbao port-forward svc/openbao-active 8200:8200` "
+            "and `export VAULT_ADDR=http://127.0.0.1:8200`)"
+        )
     primary_cluster = cfg.get("primaryCluster") or PRIMARY_CLUSTER
     human_allowed_email_domain = cfg.get("humanAllowedEmailDomain") or DEFAULT_HUMAN_EMAIL_DOMAIN
     operator_emails = tuple(str(email) for email in cfg.get_object("operatorEmails") or [])
@@ -32,7 +39,7 @@ def main() -> None:
     if not os.environ.get("VAULT_TOKEN"):
         raise ValueError(
             "marin-openbao-config requires VAULT_TOKEN in the operator environment "
-            "(run `BAO_ADDR=https://openbao.oa.dev bao login -method=oidc -role=operator` "
+            "(run `BAO_ADDR=http://127.0.0.1:8200 bao login -method=oidc -role=operator` "
             'and `export VAULT_TOKEN="$(bao print token)"`)'
         )
 

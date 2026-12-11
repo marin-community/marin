@@ -299,7 +299,7 @@ def build_tagged_evaluator(
             batch = grug_lm_example_from_named(batch)
         per_pos_loss = model.next_token_loss(
             batch.tokens,
-            batch.loss_weight,
+            loss_weight=None,
             mask=batch.attn_mask,
             reduction="none",
             logsumexp_weight=None,

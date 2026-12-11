@@ -23,13 +23,14 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from rigging.secrets import AWS_CREDENTIAL_PROCESS_FILENAME, render_aws_credential_process_ini
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_CW_OBJECT_ENDPOINT = "https://api.coreweave.com"
 DEFAULT_CW_ORG_ID = "208261"
 DEFAULT_CW_TTL_SECONDS = 3600
 DEFAULT_K8S_AUTH_MOUNT = "kubernetes"
-AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
 _REFRESH_RETRY_DELAY = 60
 CW_OIDC_EXCHANGE_PATH = "/v1/cwobject/temporary-credentials/oidc"
 DEFAULT_OPENBAO_ADDR = "https://openbao.oa.dev"
@@ -390,8 +391,7 @@ def write_aws_credentials_file(creds: TemporaryS3Credentials, path: Path, *, pro
     """
     cred_json_path = path.parent / AWS_CREDENTIAL_PROCESS_FILENAME
     _atomic_write_text(cred_json_path, json.dumps(creds.to_credential_process_dict()) + "\n")
-    credentials_ini = f"[{profile}]\ncredential_process = cat {shlex.quote(str(cred_json_path))}\n"
-    _atomic_write_text(path, credentials_ini)
+    _atomic_write_text(path, render_aws_credential_process_ini(cred_json_path, profile=profile))
     return cred_json_path
 
 

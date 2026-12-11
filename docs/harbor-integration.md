@@ -87,6 +87,8 @@ from the task image or Dockerfile and the task's resource request. Snapshot name
 automatic snapshots, forced rebuilds and policy-level target overrides are not
 policy settings. Inventory, preflight and reclamation use `shellbox-daytona-snapshots`; see the
 [Daytona operations runbook](https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#snapshot-preflight-and-reclamation).
+The [Daytona validation record](experiments/agentic-daytona-validation.md) captures
+an earlier Terminal-Bench integration smoke run.
 
 `image_build` selects how each sandbox gets its image. The default, `snapshot`, builds each
 distinct task environment once into a named Daytona snapshot and starts sandboxes from it.
@@ -259,10 +261,9 @@ require registry verification.
 
 ## Credentials
 
-Daytona catalog entries use the Daytona eval org: `DAYTONA_EVAL_API_KEY` from the launch
-environment, then the approved Google Secret Manager version. The launcher ignores an
-exported `DAYTONA_API_KEY`. The launcher resolves declared secret
-references before submission. The Harbor subprocess receives backend credentials, HF access
+Daytona catalog entries use the eval organization's `DAYTONA_EVAL_API_KEY` from the submitter's
+[job secrets directory](tutorials/installation.md#credentials-for-iris-jobs). The launcher resolves
+declared secret references before submission. The Harbor subprocess receives backend credentials, HF access
 and storage credentials for result uploads.
 
 Harbor is a trusted host process. `uv --isolated` isolates dependencies.

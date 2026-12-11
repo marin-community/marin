@@ -11,8 +11,8 @@ are the ``requires_cluster`` Iris smokes in ``lib/iris``).
 
 Authentication uses whatever credential is ambient: a cached desktop login,
 ``$MARIN_CLUSTER_TOKEN``, or a service account (GCE metadata, a key, or an
-impersonating ADC such as the CI ``IRIS_CI_GCP_SA_KEY``). When no credential can
-reach the cluster the fixtures skip rather than error:
+impersonating ADC). Operators run these tests from their own Iris environment.
+The fixtures skip when no credential can reach the cluster:
 
 - CoreWeave (kube-fronted): opening the client loads the kubeconfig and raises
   ``ConfigException`` when it is absent.
@@ -23,6 +23,7 @@ reach the cluster the fixtures skip rather than error:
 
 import contextlib
 import dataclasses
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -112,15 +113,22 @@ def open_cluster_client(cluster_name: str) -> Iterator[IrisClient]:
 
 
 @pytest.fixture
-def iris_client() -> Iterator[IrisClient]:
+def _standing_cluster_client() -> Iterator[IrisClient]:
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        pytest.skip("Standing-cluster qualification requires an operator's Iris environment")
+    with open_cluster_client(MARIN_TPU_CLUSTER) as client:
+        yield client
+
+
+@pytest.fixture
+def iris_client(_standing_cluster_client: IrisClient) -> Iterator[IrisClient]:
     """The standing ``marin`` TPU cluster, also installed as the current Fray client.
 
     ``StepRunner`` smokes (evalchemy, SFT) submit through Fray's ``current_client()``; binding it
     here routes their jobs to the ``marin`` controller.
     """
-    with open_cluster_client(MARIN_TPU_CLUSTER) as client:
-        with set_current_client(FrayIrisClient.from_iris_client(client)):
-            yield client
+    with set_current_client(FrayIrisClient.from_iris_client(_standing_cluster_client)):
+        yield _standing_cluster_client
 
 
 @pytest.fixture
@@ -140,7 +148,7 @@ def smoke_region() -> Iterator[str]:
 
 
 @pytest.fixture
-def marin_gpu_client() -> Iterator[IrisClient]:
+def marin_gpu_client(_standing_cluster_client: IrisClient) -> IrisClient:
     """The IAP-fronted marin hub for the GPU vLLM e2es.
 
     The H100s live on the CoreWeave peer, but its controller is only reachable by a kubectl
@@ -148,8 +156,7 @@ def marin_gpu_client() -> Iterator[IrisClient]:
     set ``target_cluster=MARIN_GPU_CLUSTER`` on each H100 job, so the marin controller federates the
     work to CoreWeave without a direct tunnel.
     """
-    with open_cluster_client(MARIN_TPU_CLUSTER) as client:
-        yield client
+    return _standing_cluster_client
 
 
 def _task_left_queue(client: IrisClient, task_id: JobName) -> bool:

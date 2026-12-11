@@ -9,7 +9,7 @@ import sqlite3
 import tempfile
 from collections.abc import Iterable, Iterator
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -22,7 +22,6 @@ from finestore.rl.curation import DeconReceiptStatus
 from finestore.sft import (
     REQUIRED_SFT_EVAL_FAMILIES,
     SFT_FILE_STAGES,
-    SFT_NGRAM_LENGTH,
     DatasetVariantInput,
     SftDecontaminationEvidence,
     SftEvalCoverage,
@@ -38,7 +37,7 @@ from levanter.tokenizers import load_tokenizer
 from openai_harmony import Message
 from pydantic import Field
 from rigging.filesystem.step_status import STATUS_SUCCESS
-from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from zephyr.readers import SUPPORTED_EXTENSIONS, load_file
 
 from marin.datakit.chat_normalize import (
@@ -47,31 +46,25 @@ from marin.datakit.chat_normalize import (
     validate_tool_definitions,
 )
 from marin.datakit.chat_render import to_template_messages
-from marin.datakit.decon import (
-    DeconAttributes,
-    EvalBloom,
-    NGramConfig,
-    _eval_record_id,
-    _validate_best_effort_eval_manifest,
-    _validate_required_eval_manifest,
-)
+from marin.datakit.decon import ITEMS_SUBDIR, DeconAttributes, DeconKeys, DeconScan, DeconScores
+from marin.datakit.eval_manifests import validate_best_effort_manifest, validate_required_manifest
 from marin.datakit.low_value.model import read_pinned_bytes
 from marin.datakit.normalize import NormalizedData
+from marin.datakit.source_key import datakit_source_key, datakit_source_path
 from marin.execution.artifact import ARTIFACT_LOAD_CONTEXT_KEY, RECORD_FILENAME, ArtifactRecord
 from marin.execution.step_status import StatusFile
 
-SFT_MIN_MATCHED_FEATURES = 2
 TRAINING_MANIFEST_FILENAME = "training-manifest.json"
 DOWNLOAD_SUFFIXES = SUPPORTED_EXTENSIONS
 _PARQUET_SHARDS = "*.parquet"
-_MATCHING_POLICY_FIELDS = (
-    "text_field",
-    "ngram_length",
-    "overlap_threshold",
-    "min_matched_features",
-    "paragraph_delimiter",
-    "feature_filter_version",
+_DECON_STAGES = (
+    SftStage.EVAL_ITEMS,
+    SftStage.DECON_KEYS,
+    SftStage.DECON_SCAN,
+    SftStage.DECON_SCORE,
+    SftStage.DECONTAM,
 )
+_COPIED_PREBUILT_STAGES = frozenset({SftStage.EVAL_ITEMS, SftStage.DECON_KEYS})
 
 
 class SftFileManifest(SftRecord):
@@ -135,8 +128,8 @@ class SftRegistrationPlan(SftRecord):
 class ValidatedSftEvals:
     coverage: SftEvalCoverage
     policy_sha256: str
-    index_uri: str
-    benchmark_artifacts: tuple[tuple[str, str], ...]
+    locators_uri: str
+    covered_benchmarks: frozenset[str]
 
 
 def qualification_implementation_sha256() -> str:
@@ -204,77 +197,174 @@ def _encode_chat(row: dict[str, Any], processor: ChatProcessor, template: str) -
     return EncodedChat(actual["input_ids"], actual["assistant_masks"], hashlib.sha256(pair).hexdigest())
 
 
-def _validate_bloom_config(
-    evals: dict[SftEvalFamily, SftEvalRequirement], config: dict[str, Any], mark_config: dict[str, Any]
-) -> NGramConfig:
-    if evals.keys() != REQUIRED_SFT_EVAL_FAMILIES:
-        raise ValueError("SFT qualification requires every mandatory eval family")
-    if config.get("exclude_eval_dirs"):
-        raise ValueError("SFT Bloom cannot exclude directories from the eval manifests")
-    if any(key not in config or mark_config.get(key) != config[key] for key in _MATCHING_POLICY_FIELDS):
-        raise ValueError("SFT decontamination marks and Bloom use different matching policies")
-    aa = evals[SftEvalFamily.AA]
-    uncheatable = evals[SftEvalFamily.UNCHEATABLE]
-    lmh = evals[SftEvalFamily.LM_EVAL]
-    required = sorted([sorted(aa.names), sorted(uncheatable.names)])
-    if config.get("ngram_length") != SFT_NGRAM_LENGTH or config.get("required_eval_suites") != required:
-        raise ValueError("SFT Bloom does not bind the required suites and thirteen-word policy")
-    if not config.get("required_eval_corpus_version") == aa.version == uncheatable.version == lmh.version:
-        raise ValueError("SFT Bloom uses another eval corpus")
-    if dict(config.get("best_effort_required_tasks", [])) != lmh.required_tasks or not lmh.required_tasks:
-        raise ValueError("SFT Bloom lacks required lm-eval leaf-task coverage")
-    supplement = evals[SftEvalFamily.ATLAS_REFERENCES]
-    expected = [supplement.manifest.uri, supplement.version, list(supplement.names), supplement.source_catalog_sha256]
+@dataclass(frozen=True)
+class _DeconPolicy:
+    items_version: str
+    keys_version: Any
+    key_width: int
+    shards_per_source: Any
+    seed: Any
+    scan_version: Any
+    scorer: str
+    cutoff: float
+    attribute_schema_version: Any
+
+
+def _stage_dir(plan: SftRegistrationPlan, stage: SftStage) -> str:
+    return str(StoragePath(plan.stages[stage].uri).parent)
+
+
+def _matches_stage_location(actual_dir: str, recorded_output_path: str, *, allow_copied: bool) -> bool:
+    if str(StoragePath(actual_dir)) == str(StoragePath(recorded_output_path)):
+        return True
+    if not allow_copied:
+        return False
+    try:
+        return datakit_source_key(actual_dir) == datakit_source_key(recorded_output_path)
+    except ValueError:
+        return False
+
+
+def _validate_decon_pipeline(
+    plan: SftRegistrationPlan,
+    records: dict[SftStage, ArtifactRecord],
+) -> tuple[DeconKeys, _DeconPolicy, str]:
+    normalize_dir = _stage_dir(plan, SftStage.NORMALIZE)
+    items_stage_dir = _stage_dir(plan, SftStage.EVAL_ITEMS)
+    keys_stage_dir = _stage_dir(plan, SftStage.DECON_KEYS)
+    scan_stage_dir = _stage_dir(plan, SftStage.DECON_SCAN)
+    score_stage_dir = _stage_dir(plan, SftStage.DECON_SCORE)
+    items_record = records[SftStage.EVAL_ITEMS]
+    keys_record = records[SftStage.DECON_KEYS]
+    scan_record = records[SftStage.DECON_SCAN]
+    score_record = records[SftStage.DECON_SCORE]
+    mark_record = records[SftStage.DECONTAM]
+
     if (
-        config.get("additional_required_eval_manifests") != [expected]
-        or config.get("best_effort_eval_corpus_version") != lmh.version
+        not any(_matches_stage_location(items_stage_dir, dep, allow_copied=True) for dep in keys_record.dep_paths)
+        or keys_stage_dir not in scan_record.dep_paths
+        or normalize_dir not in scan_record.dep_paths
+        or scan_stage_dir not in score_record.dep_paths
+        or keys_stage_dir not in score_record.dep_paths
+        or score_stage_dir not in mark_record.dep_paths
+        or normalize_dir not in mark_record.dep_paths
     ):
-        raise ValueError("SFT Bloom does not bind the pinned reference supplement and lm-eval version")
-    return NGramConfig(
-        ngram_length=config["ngram_length"],
-        overlap_threshold=float(config["overlap_threshold"]),
-        min_matched_features=int(config["min_matched_features"]),
-        paragraph_delimiter=str(config["paragraph_delimiter"]),
+        raise ValueError("SFT decontamination stages do not form one items->keys->scan->score->mark chain")
+
+    items_config = items_record.config or {}
+    items_version = items_config.get("version")
+    if not isinstance(items_version, str) or not items_version:
+        raise ValueError("SFT eval items stage lacks an item-table version")
+    expected_items_dir = prefix_join(items_stage_dir, ITEMS_SUBDIR)
+    if isinstance(items_record.result, dict) and (raw_items_dir := items_record.result.get("items_dir")) is not None:
+        resolved_items_dir = datakit_source_path(str(raw_items_dir))
+        if not _matches_stage_location(expected_items_dir, resolved_items_dir, allow_copied=True):
+            raise ValueError("SFT eval items record points to another item directory")
+
+    keys_evidence = DeconKeys.model_validate(keys_record.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
+    keys_config = keys_record.config or {}
+    if not _matches_stage_location(expected_items_dir, keys_evidence.items_dir, allow_copied=True):
+        raise ValueError("SFT decontamination keys use another eval item table")
+    if keys_evidence.width <= 0 or keys_config.get("width") != keys_evidence.width or "keys_version" not in keys_config:
+        raise ValueError("SFT decontamination keys lack a valid key configuration")
+    if keys_evidence.counters.get("items", 0) <= 0 or keys_evidence.counters.get("keyed_items", 0) <= 0:
+        raise ValueError("SFT decontamination keys have no keyed eval items")
+
+    DeconScan.model_validate(scan_record.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
+    scan_config = scan_record.config or {}
+    if "scan_version" not in scan_config:
+        raise ValueError("SFT decontamination scan lacks a scan version")
+
+    DeconScores.model_validate(score_record.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
+    score_config = score_record.config or {}
+    scorer_version = score_config.get("scorer")
+    if not isinstance(scorer_version, str) or not scorer_version:
+        raise ValueError("SFT decontamination score stage lacks a scorer version")
+
+    DeconAttributes.model_validate(mark_record.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
+    mark_config = mark_record.config or {}
+    cutoff = mark_config.get("cutoff")
+    if (
+        not isinstance(cutoff, int | float)
+        or isinstance(cutoff, bool)
+        or not (0.0 < float(cutoff) <= 1.0)
+        or "attribute_schema_version" not in mark_config
+    ):
+        raise ValueError("SFT decontamination marks lack a valid cutoff policy")
+
+    policy = _DeconPolicy(
+        items_version=items_version,
+        keys_version=keys_config["keys_version"],
+        key_width=keys_evidence.width,
+        shards_per_source=keys_config.get("shards_per_source"),
+        seed=keys_config.get("seed"),
+        scan_version=scan_config["scan_version"],
+        scorer=scorer_version,
+        cutoff=float(cutoff),
+        attribute_schema_version=mark_config["attribute_schema_version"],
     )
+    return keys_evidence, policy, expected_items_dir
 
 
-def _validate_evals(plan: SftRegistrationPlan, bloom: ArtifactRecord, marks: ArtifactRecord) -> ValidatedSftEvals:
+def _validate_evals(plan: SftRegistrationPlan, records: dict[SftStage, ArtifactRecord]) -> ValidatedSftEvals:
     """Return the validated corpus coverage and its evidence-and-policy digest."""
-    evidence = EvalBloom.model_validate(bloom.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
-    if evidence.n_eval_records <= 0:
-        raise ValueError("SFT Bloom has no measured eval records")
-    mark_evidence = DeconAttributes.model_validate(marks.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
-    if mark_evidence.eval_hash_index_path != evidence.eval_hash_index_path:
-        raise ValueError("SFT decontamination marks and Bloom use different eval hash indexes")
-    config = bloom.config or {}
-    ngram = _validate_bloom_config(plan.evals, config, marks.config or {})
+    if plan.evals.keys() != REQUIRED_SFT_EVAL_FAMILIES:
+        raise ValueError("SFT qualification requires every mandatory eval family")
+    keys_evidence, policy, items_dir = _validate_decon_pipeline(plan, records)
     aa = plan.evals[SftEvalFamily.AA]
     uncheatable = plan.evals[SftEvalFamily.UNCHEATABLE]
     lmh = plan.evals[SftEvalFamily.LM_EVAL]
     supplement = plan.evals[SftEvalFamily.ATLAS_REFERENCES]
-    benchmark_artifacts = []
+    if not (aa.version == uncheatable.version == lmh.version):
+        raise ValueError("SFT eval manifests use different corpus versions")
+    if not lmh.required_tasks:
+        raise ValueError("SFT eval requirements lack required lm-eval leaf-task coverage")
+
+    expected_item_counts: dict[str, int] = {}
     for requirement in (aa, uncheatable, supplement):
         manifest = json.loads(read_pinned(requirement.manifest))
-        paths = _validate_required_eval_manifest(
+        validate_required_manifest(
             requirement.manifest.uri,
-            manifest,
             requirement.version,
             requirement.names,
-            text_field=str(config["text_field"]),
-            ngram=ngram,
             expected_source_catalog_sha256=requirement.source_catalog_sha256,
+            manifest=manifest,
         )
-        benchmark_artifacts.extend(zip((entry["name"] for entry in manifest["benchmarks"]), paths, strict=True))
+        for entry in manifest["benchmarks"]:
+            expected_item_counts[entry["name"]] = entry["expected_records"]
+
     lmh_manifest = json.loads(read_pinned(lmh.manifest))
-    paths = _validate_best_effort_eval_manifest(lmh.manifest.uri, lmh_manifest, lmh.version, lmh.required_tasks)
-    benchmark_artifacts.extend(zip((entry["task"] for entry in lmh_manifest["artifacts"]), paths, strict=True))
+    validate_best_effort_manifest(
+        lmh.manifest.uri,
+        lmh.version,
+        lmh.required_tasks,
+        manifest=lmh_manifest,
+    )
+    lmh_records = {entry["task"]: entry["records"] for entry in lmh_manifest["artifacts"]}
+    lmh_leaves = sorted({leaf for leaves in lmh_manifest["required_tasks"].values() for leaf in leaves})
+    if not lmh_leaves:
+        raise ValueError("SFT lm-eval manifest has no required leaf tasks")
+    for leaf in lmh_leaves:
+        expected_item_counts[leaf] = lmh_records[leaf]
+
+    for benchmark, expected_count in sorted(expected_item_counts.items()):
+        item_path = StoragePath(prefix_join(items_dir, f"{benchmark}.parquet"))
+        if not item_path.exists():
+            raise ValueError(f"SFT eval item table is missing required benchmark: {benchmark}")
+        with item_path.open("rb") as stream:
+            actual_count = pq.ParquetFile(stream).metadata.num_rows
+        if actual_count != expected_count:
+            raise ValueError(f"SFT eval item table has {actual_count} rows for {benchmark}, expected {expected_count}")
+
     coverage = SftEvalCoverage(
         eval_corpus_version=aa.version,
-        ngram_length=ngram.ngram_length,
-        min_matched_features=ngram.min_matched_features,
-        eval_bloom_uri=evidence.bloom_path,
+        items_version=policy.items_version,
+        key_width=keys_evidence.width,
+        scorer_version=policy.scorer,
+        cutoff=policy.cutoff,
+        eval_keys_uri=keys_evidence.keys_path,
         aa=tuple(sorted(aa.names)),
-        lm_eval=tuple(sorted(lmh_manifest["included_leaf_tasks"])),
+        lm_eval=tuple(lmh_leaves),
         uncheatable=tuple(sorted(uncheatable.names)),
         atlas_references=tuple(sorted(supplement.names)),
     )
@@ -282,14 +372,14 @@ def _validate_evals(plan: SftRegistrationPlan, bloom: ArtifactRecord, marks: Art
         json.dumps(
             {
                 "evals": {k: v.model_dump(mode="json") for k, v in plan.evals.items()},
-                "matching_policy": {key: config[key] for key in _MATCHING_POLICY_FIELDS},
-                "bloom": plan.stages[SftStage.EVAL_BLOOM].model_dump(mode="json"),
-                "decontamination": plan.stages[SftStage.DECONTAM].model_dump(mode="json"),
+                "matching_policy": asdict(policy),
+                "stages": {stage.value: plan.stages[stage].model_dump(mode="json") for stage in _DECON_STAGES},
             },
             sort_keys=True,
         ).encode()
     ).hexdigest()
-    return ValidatedSftEvals(coverage, policy_sha256, evidence.eval_hash_index_path, tuple(benchmark_artifacts))
+    covered = frozenset(coverage.aa + coverage.lm_eval + coverage.uncheatable + coverage.atlas_references)
+    return ValidatedSftEvals(coverage, policy_sha256, keys_evidence.locators_path, covered)
 
 
 def count_download_rows(files: tuple[SftEvidenceReference, ...]) -> int:
@@ -315,10 +405,14 @@ def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, 
     if plan.stage_files.keys() != SFT_FILE_STAGES:
         raise ValueError("SFT preparation requires content-pinned stage manifests")
     records = {stage: ArtifactRecord.model_validate_json(read_pinned(ref)) for stage, ref in plan.stages.items()}
+    stage_dirs = {stage: _stage_dir(plan, stage) for stage in SftStage}
     for stage, record in records.items():
-        if plan.stages[stage].uri != str(StoragePath(record.output_path) / RECORD_FILENAME):
+        stage_dir = stage_dirs[stage]
+        if plan.stages[stage].uri != str(StoragePath(stage_dir) / RECORD_FILENAME) or not _matches_stage_location(
+            stage_dir, record.output_path, allow_copied=stage in _COPIED_PREBUILT_STAGES
+        ):
             raise ValueError("SFT stage record does not identify its pinned output")
-        if not record.name or StatusFile(record.output_path, worker_id="sft-registration").status != STATUS_SUCCESS:
+        if not record.name or StatusFile(stage_dir, worker_id="sft-registration").status != STATUS_SUCCESS:
             raise ValueError("SFT qualification refuses incomplete stage records")
     download = records[SftStage.DOWNLOAD]
     download_config = download.config or {}
@@ -335,21 +429,32 @@ def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, 
             raise ValueError("SFT input files are outside the pinned download")
     if dataset_digest(inputs, StoragePath(download.output_path)) != plan.input.data_sha256:
         raise ValueError("SFT input manifest does not match the dataset variant")
-    pending = [records[SftStage.TRAINING].output_path]
+    stage_by_dir = {directory: stage for stage, directory in stage_dirs.items()}
+    pending = [stage_dirs[SftStage.TRAINING]]
     ancestors = set()
     while pending:
         path = pending.pop()
         if path in ancestors:
             continue
         ancestors.add(path)
+        stage = stage_by_dir.get(path)
         artifact_path = StoragePath(path) / RECORD_FILENAME
-        pinned = next((ref for ref in plan.stages.values() if StoragePath(ref.uri) == artifact_path), None)
+        pinned = plan.stages[stage] if stage is not None else None
         raw = read_pinned(pinned) if pinned is not None else artifact_path.read_bytes()
         record = ArtifactRecord.model_validate_json(raw)
-        if record.output_path != path or StatusFile(path, worker_id="sft-registration").status != STATUS_SUCCESS:
+        if not _matches_stage_location(path, record.output_path, allow_copied=stage in _COPIED_PREBUILT_STAGES) or (
+            StatusFile(path, worker_id="sft-registration").status != STATUS_SUCCESS
+        ):
             raise ValueError("SFT lineage contains an incomplete upstream stage")
-        pending.extend(record.dep_paths)
-    if any(record.output_path not in ancestors for record in records.values()):
+        if stage is SftStage.DECON_KEYS:
+            # Key rarity counts draw from the PT reference corpus; only the eval item table enters
+            # this SFT variant's audit lineage.
+            items_stage_dir = stage_dirs[SftStage.EVAL_ITEMS]
+            if any(_matches_stage_location(items_stage_dir, dep, allow_copied=True) for dep in record.dep_paths):
+                pending.append(items_stage_dir)
+        else:
+            pending.extend(record.dep_paths)
+    if any(stage_dir not in ancestors for stage_dir in stage_dirs.values()):
         raise ValueError("SFT preparation does not descend from every required stage")
     return inputs, records
 
@@ -369,38 +474,29 @@ def _contamination_mark(row: dict[str, Any]) -> tuple[str, bool]:
     return row["id"], row["contaminated"]
 
 
-def _benchmarks_by_eval_id(artifacts: tuple[tuple[str, str], ...]) -> dict[str, set[str]]:
-    benchmarks: dict[str, set[str]] = {}
-    for name, path in artifacts:
-        with StoragePath(path).open("rb") as stream:
-            parquet = pq.ParquetFile(stream)
-            if "id" in parquet.schema_arrow.names:
-                ids = (value for batch in parquet.iter_batches(columns=["id"]) for value in batch["id"].to_pylist())
-            else:
-                ids = (None for _ in range(parquet.metadata.num_rows))
-            for index, value in enumerate(ids):
-                eval_id = _eval_record_id(value, path, index)
-                benchmarks.setdefault(eval_id, set()).add(name)
-    return benchmarks
-
-
 def _count_contaminated_by_eval(db: sqlite3.Connection, evals: ValidatedSftEvals) -> dict[str, int]:
-    hashes = {int.from_bytes(key, "big"): key for (key,) in db.execute("SELECT DISTINCT hash FROM hits")}
-    if not hashes:
+    item_ids = {item_id for (item_id,) in db.execute("SELECT DISTINCT item_id FROM hits")}
+    if not item_ids:
         return {}
-    benchmarks = _benchmarks_by_eval_id(evals.benchmark_artifacts)
-    db.execute("CREATE TABLE eval_matches (hash BLOB, benchmark TEXT, PRIMARY KEY (hash, benchmark))")
-    for row in _parquet_rows([StoragePath(evals.index_uri)]):
-        if (key := hashes.get(row["hash"])) is None:
-            continue
-        names = benchmarks.get(row["eval_id"], set())
+    matched_benchmarks: dict[str, set[str]] = {}
+    with StoragePath(evals.locators_uri).open("rb") as stream:
+        for batch in pq.ParquetFile(stream).iter_batches(batch_size=4096, columns=["item", "eval"]):
+            for item_id, eval_name in zip(batch["item"].to_pylist(), batch["eval"].to_pylist(), strict=True):
+                if item_id in item_ids:
+                    matched_benchmarks.setdefault(item_id, set()).add(eval_name)
+    db.execute("CREATE TABLE eval_matches (item_id TEXT, benchmark TEXT, PRIMARY KEY (item_id, benchmark))")
+    for item_id in item_ids:
+        names = matched_benchmarks.get(item_id, set())
         if len(names) != 1:
-            raise ValueError("SFT Bloom index match does not identify one covered benchmark")
-        db.execute("INSERT OR IGNORE INTO eval_matches VALUES (?, ?)", (key, next(iter(names))))
+            raise ValueError("SFT decontamination match does not identify one covered benchmark")
+        benchmark = next(iter(names))
+        if benchmark not in evals.covered_benchmarks:
+            raise ValueError(f"SFT decontamination matched an uncovered benchmark: {benchmark}")
+        db.execute("INSERT OR IGNORE INTO eval_matches VALUES (?, ?)", (item_id, benchmark))
     return dict(
         db.execute(
             "SELECT benchmark, COUNT(DISTINCT chat_id) FROM eval_matches "
-            "JOIN hits USING(hash) JOIN text ON text.id = hits.id JOIN chat ON chat.id = text.chat_id "
+            "JOIN hits USING(item_id) JOIN text ON text.id = hits.id JOIN chat ON chat.id = text.chat_id "
             "GROUP BY benchmark ORDER BY benchmark"
         )
     )
@@ -445,7 +541,7 @@ def _audit_training(
             db.execute("CREATE TABLE chat (id TEXT PRIMARY KEY, digest TEXT NOT NULL)")
             db.execute("CREATE TABLE text (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL UNIQUE)")
             db.execute("CREATE TABLE marks (id TEXT PRIMARY KEY, contaminated INTEGER NOT NULL)")
-            db.execute("CREATE TABLE hits (id TEXT, hash BLOB)")
+            db.execute("CREATE TABLE hits (id TEXT, item_id TEXT)")
             db.execute("CREATE TABLE selected (id TEXT PRIMARY KEY, encoding_sha TEXT UNIQUE NOT NULL)")
             for row in _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT], ChatSourceData):
                 db.execute("INSERT INTO chat VALUES (?,?)", (row["id"], _chat_digest(row)))
@@ -455,11 +551,15 @@ def _audit_training(
             for row in _stage_rows(plan, SftStage.DECONTAM, records[SftStage.DECONTAM], DeconAttributes):
                 row_id, contaminated = _contamination_mark(row)
                 db.execute("INSERT INTO marks VALUES (?,?)", (row_id, contaminated))
+                matched_items = row["matched_items"]
                 if contaminated:
+                    if not matched_items:
+                        raise ValueError("SFT decontamination marked a contaminated row without matched items")
                     db.executemany(
-                        "INSERT INTO hits VALUES (?,?)",
-                        ((row_id, feature.to_bytes(8, "big")) for feature in row["matched_hashes"]),
+                        "INSERT INTO hits VALUES (?,?)", ((row_id, str(item_id)) for item_id in matched_items)
                     )
+                elif matched_items:
+                    raise ValueError("SFT decontamination recorded matched items on a clean row")
             if db.execute("SELECT COUNT(*) FROM text LEFT JOIN marks USING(id) WHERE marks.id IS NULL").fetchone() != (
                 0,
             ) or db.execute("SELECT COUNT(*) FROM marks LEFT JOIN text USING(id) WHERE text.id IS NULL").fetchone() != (
@@ -514,7 +614,7 @@ def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPrepa
     not a sampled audit. No teacher calls, conversion or label backfill occur here.
     """
     inputs, records = _load_completed_stages(plan)
-    evals = _validate_evals(plan, records[SftStage.EVAL_BLOOM], records[SftStage.DECONTAM])
+    evals = _validate_evals(plan, records)
     filtering = PreparedSftData.model_validate(records[SftStage.FILTER].result)
     if filtering.input_manifest != plan.input_manifest or filtering.stage_files != plan.stage_files:
         raise ValueError("SFT measured selection differs from its pinned source manifests")

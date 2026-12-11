@@ -4,9 +4,8 @@
 """One required evaluation-corpus binding for Datakit PT and SFT preparation."""
 
 from dataclasses import dataclass
-from typing import TypedDict
 
-from marin.datakit.decon import BestEffortEvalSuite, RequiredEvalManifest, RequiredEvalSuite
+from marin.datakit.eval_manifests import BestEffortEvalSuite, CorpusGate, RequiredEvalManifest, RequiredEvalSuite
 from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.storage_path import prefix_join
 
@@ -29,22 +28,6 @@ from experiments.datakit.decontam.prepare_eval_corpus import (
 )
 
 
-class BloomBindingOptions(TypedDict):
-    required_eval_suites: tuple[RequiredEvalSuite, ...]
-    required_eval_corpus_version: str
-    best_effort_eval_suite: BestEffortEvalSuite
-    additional_required_eval_manifests: tuple[RequiredEvalManifest, ...]
-    estimated_doc_count: int
-    false_positive_rate: float
-
-
-# Bloom capacity -- unique ngram hashes the filter must hold: ~21.78M unique
-# hashes across the AA + LMH corpus, with 2.3x headroom. At FPR=1e-9 this is a
-# ~270 MB filter.
-BLOOM_ESTIMATED_DOC_COUNT = 50_000_000
-BLOOM_FALSE_POSITIVE_RATE = 1e-9
-
-
 @dataclass(frozen=True)
 class RequiredDatakitEvals:
     """One required-eval binding, named per family so callers need no positions."""
@@ -56,15 +39,13 @@ class RequiredDatakitEvals:
     lmh: BestEffortEvalSuite
     atlas: RequiredEvalManifest
 
-    def bloom_options(self) -> BloomBindingOptions:
-        return {
-            "required_eval_suites": (self.aa, self.uncheatable),
-            "required_eval_corpus_version": self.version,
-            "best_effort_eval_suite": self.lmh,
-            "additional_required_eval_manifests": (self.atlas,),
-            "estimated_doc_count": BLOOM_ESTIMATED_DOC_COUNT,
-            "false_positive_rate": BLOOM_FALSE_POSITIVE_RATE,
-        }
+    def corpus_gate(self) -> CorpusGate:
+        return CorpusGate(
+            corpus_version=self.version,
+            required_suites=(self.aa, self.uncheatable),
+            required_manifests=(self.atlas,),
+            best_effort_suite=self.lmh,
+        )
 
 
 def eval_corpus_root() -> str:

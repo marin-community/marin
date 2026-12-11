@@ -38,7 +38,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import resolve_secret_spec
 from transformers import AutoTokenizer
 
-from experiments.evaluation.judge_config import JudgeConfig
+from experiments.evaluation.judge_config import MICRO210_JUDGE, JudgeConfig
 from experiments.evaluation.micro210_policy import (
     MODEL_IDENTITY_PREFIX,
     PREPARED_COMMIT,
@@ -117,9 +117,8 @@ def run_micro210(config: Micro210Run) -> SkyRLRun:
     (StoragePath(config.evaluation.output_uri) / "canonical-evaluation.json").write_text(
         json.dumps(asdict(config.evaluation.record()), indent=2)
     )
-    evaluation_policy = config.evaluation.policy()["evaluation"]
-    judge = draccus.decode(JudgeConfig, evaluation_policy["judge"])
-    api_key = resolve_secret_spec((judge.credential,)).value
+    # Pinned policies record the historical credential source. Resolve the current launcher's key.
+    api_key = resolve_secret_spec(MICRO210_JUDGE.credential).value
     return run_skyrl(config.skyrl, env_vars={"JUDGE_API_KEY": api_key, "OPENAI_API_KEY": api_key})
 
 

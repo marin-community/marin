@@ -1176,6 +1176,44 @@ def test_privileged_profile_applied_to_pod_manifest():
     assert manifest["spec"]["containers"][0]["securityContext"]["privileged"] is True
 
 
+def test_userns_pod_uses_user_namespace_without_host_network():
+    """USERNS isolates the pod in a user namespace, drops hostNetwork, and keeps cluster resources."""
+    req = make_run_req("/my-job/task-0")
+    req.container_profile = job_pb2.CONTAINER_PROFILE_USERNS
+    req.environment.env_vars["TASK_VAR"] = "1"
+    config = pod_config(
+        controller_address="http://ctrl:8080",
+        task_env={"MARIN_PREFIX": "s3://bucket/prefix"},
+        task_outputs=TaskOutputPolicy(),
+        service_account="iris-task",
+        host_network=True,
+    )
+    manifest = _build_pod_manifest(req, config)
+    spec = manifest["spec"]
+    task = spec["containers"][0]
+    ctx = task["securityContext"]
+    env = {e["name"]: e.get("value") for e in task["env"]}
+
+    assert spec["hostUsers"] is False
+    assert "hostNetwork" not in spec
+    assert "dnsPolicy" not in spec
+    assert "runtimeClassName" not in spec
+    assert "privileged" not in ctx
+    assert ctx["procMount"] == "Unmasked"
+    assert ctx["allowPrivilegeEscalation"] is False
+    assert ctx["seccompProfile"] == {"type": "Unconfined"}
+    assert ctx["appArmorProfile"] == {"type": "Unconfined"}
+    assert {"SYS_PTRACE", "SYS_ADMIN", "NET_ADMIN"} <= set(ctx["capabilities"]["add"])
+    assert env["TASK_VAR"] == "1"
+    assert env["MARIN_PREFIX"] == "s3://bucket/prefix"
+    assert env["IRIS_CONTROLLER_ADDRESS"] == "http://ctrl:8080"
+    assert spec["serviceAccountName"] == "iris-task"
+    cache_mount = next(m for m in task["volumeMounts"] if m["mountPath"] == env["UV_CACHE_DIR"])
+    assert any(v["name"] == cache_mount["name"] and "hostPath" in v for v in spec["volumes"])
+    assert {c["name"] for c in spec["containers"]} == {"task", "output-uploader"}
+    assert any(c["name"] == "log-shipper" for c in spec["initContainers"])
+
+
 def test_legacy_gvisor_pod_preserves_runtime_and_cluster_resources():
     req = make_run_req("/my-job/task-0")
     req.container_profile = 5

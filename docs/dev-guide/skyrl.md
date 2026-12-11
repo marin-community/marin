@@ -482,18 +482,26 @@ generator:
       moe_backend: triton
 ```
 
-The four-GPU gate is
-`skyrl-train/tests/gpu/test_grug_megatron.py::test_grug_megatron_four_gpu_colocated_expert_block_matches_fresh_load_after_two_updates`.
-It runs an initial publication and two train/sleep/wake/publication/generation cycles.
+The four-GPU gate runs an initial publication and two train/sleep/wake/publication/generation cycles.
 After each update it exports the policy checkpoint, then compares the serving ranks'
 dense and expert tensors byte-for-byte with a fresh vLLM load of that export. Fixed-input
 prompt log-probabilities use a maximum absolute tolerance of `2e-3` for BF16 kernel-order
-variation; stale or swapped experts must still fail the exact tensor comparison. Run this
-gate on four H100s before relying on a new runtime revision for colocated training:
+variation. Stale or swapped experts must still fail the exact tensor comparison.
+
+Submit the test from the root of your local Marin checkout using your Iris login.
+The example requests four H100s on one node in `cw-rno2a`. Use your H100 cluster
+as the target if it differs.
 
 ```bash
-gh workflow run marin-skyrl-nightly.yaml --ref <branch> \
-  -f grug_tests='skyrl-train/tests/gpu/test_grug_megatron.py::test_grug_megatron_four_gpu_colocated_expert_block_matches_fresh_load_after_two_updates'
+test_file=skyrl-train/tests/gpu/test_grug_megatron.py
+test_name=test_grug_megatron_four_gpu_colocated_expert_block_matches_fresh_load_after_two_updates
+uv run iris --cluster=marin job run --target-cluster cw-rno2a \
+  --tracking-category ci-testing --description "Check SkyRL colocated expert-block weight sync" \
+  --enable-extra-resources --gpu H100x4 --cpu 32 --memory 256GB --disk 200GB --timeout 7200 \
+  --no-sync --include 'vendor/skyrl/skyrl-train/tests/**/*' \
+  -e GRUG_MEGATRON_TESTS "${test_file}::${test_name}" \
+  -- env -u PYTHONPATH -u UV_PROJECT_ENVIRONMENT -u UV_WORKING_DIRECTORY -u VIRTUAL_ENV \
+  bash vendor/skyrl/skyrl-train/ci/marin_nightly/run_grug_megatron.sh
 ```
 
 ## Train, resume, and evaluate through Marin

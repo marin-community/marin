@@ -311,6 +311,13 @@ def test_scorer_failure_clears_reward_files_and_records_infrastructure_error(tes
     assert not (logs_dir / "reward.txt").exists()
 
 
+@pytest.mark.parametrize("dataset", ["countdown", "advanced_geometry"])
+@pytest.mark.parametrize("text", ["", "   \n"])
+def test_blank_reply_scores_zero_where_the_scorer_credits_any_reply(dataset, text):
+    entry = reasoning_gym.create_dataset(dataset, size=1, seed=42)[0]
+    assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, text) == 0.0
+
+
 @pytest.mark.parametrize("text", [None, "", "   \n"])
 def test_absent_or_blank_output_scores_zero_with_no_output(tests_dir, workspace, text):
     if text is not None:

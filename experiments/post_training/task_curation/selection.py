@@ -30,17 +30,17 @@ from finestore.rl.strata import (
     read_selection_manifest,
 )
 from finestore.schema import arrow_schema
-from marin.execution.artifact import Artifact, is_mutable_version, validate_path_segment, validate_version
+from marin.execution.artifact import Artifact
 from marin.execution.fingerprint import fingerprint_hash, register_fingerprint
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact_identity
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_cases
 from taskcompendium.evaluation.spec import ChatGeneration, TextGeneration
 from taskcompendium.grader import grader_config
-from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.evalchemy.assets.code_protocol import mbpp_example
 from taskcompendium.models import (
@@ -54,6 +54,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
     grader_environment,
+    grades_in_agent_machine,
     grades_in_process,
     grades_with_judge,
 )
@@ -63,7 +64,6 @@ from taskcompendium.pipeline.sampling import seeded_order, seeded_sample
 from verifyit.json_objects import unique_object
 from zephyr.writers import write_parquet_file
 
-from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
 from experiments.post_training.task_curation.curation_catalog import MANIFEST_FILENAME
 from experiments.post_training.task_curation.lowered_envelope import LoweredSpec
 
@@ -74,8 +74,6 @@ STRUCTURAL_FAMILY = "structural"
 PARQUET_BATCH_ROWS = 256
 # Answers per task in the initializer run that measures panel pass rates.
 PASS_RATE_ATTEMPTS = 8
-MIN_PROBED_TASKS = 50
-MIN_GRADED_SHARE = 0.9
 TRAIN_FILENAME = "train.parquet"
 VALIDATION_FILENAME = "validation.parquet"
 SUMMARY_FILENAME = "summary.json"
@@ -150,20 +148,12 @@ class HeldoutSource(BaseModel):
     format: PanelFormat
 
 
-class ReleaseAdmission(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    uri: str
-    sha256: str
-
-
 class ReleasedSource(HeldoutSource):
     format: Literal[PanelFormat.TASK_SPEC] | Literal[PanelFormat.LOWERED]
     family: str
     sha256: str
     agentic: bool
     license: str
-    admission: ReleaseAdmission | None = Field(default=None, exclude_if=lambda admission: admission is None)
 
 
 class SelectionRecipe(BaseModel):
@@ -184,7 +174,7 @@ class SelectionRecipe(BaseModel):
     released: tuple[ReleasedSource, ...] = Field(default=(), exclude_if=lambda sources: not sources)
 
 
-def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, Any]:
+def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
     """Keep the serialized recipe shape of published local-grader selections."""
     fields = vars(recipe).copy()
     if recipe.admitted_graders == LOCAL_GRADERS:
@@ -469,52 +459,6 @@ def _admitted_records(source: SelectionInput) -> Iterator[tuple[TaskSpec, str]]:
             yield TaskSpec.model_validate_json(task_json), task_json
 
 
-def _release_admission_attempts(source: ReleasedSource) -> list[dict[str, Any]]:
-    admission = source.admission
-    if admission is None:
-        raise ValueError(f"Released source requires admission evidence: {source.uri}")
-    contents = StoragePath(admission.uri).read_bytes()
-    if hashlib.sha256(contents).hexdigest() != admission.sha256:
-        raise ValueError(f"Admission record SHA-256 mismatch: {admission.uri}")
-    attempts = pq.read_table(
-        io.BytesIO(contents), columns=["selection", "task_id", "task_digest", "outcome"]
-    ).to_pylist()
-    selections = {attempt["selection"] for attempt in attempts}
-    if len(selections) != 1 or None in selections:
-        raise ValueError("Admission attempts must name one versioned selection")
-    (identity,) = selections
-    name, _, version = identity.rpartition("@")
-    validate_path_segment("selection name", name)
-    validate_version(version)
-    if is_mutable_version(version):
-        raise ValueError("Admission requires an immutable probe selection")
-    summary = StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX / name / version / SUMMARY_FILENAME
-    recipe = json.loads(summary.read_text())["recipe"]
-    # The digest identifies the released Parquet independently of where it is stored.
-    if not any(pin.get("sha256") == source.sha256 for pin in recipe.get("released", ())):
-        raise ValueError(f"Probe selection {identity} does not pin released source {source.uri}")
-    return attempts
-
-
-def _check_release_admission(
-    source: ReleasedSource, released: set[tuple[str, str]], attempts: list[dict[str, Any]]
-) -> None:
-    observed = set()
-    graded = set()
-    for attempt in attempts:
-        key = (attempt["task_id"], attempt["task_digest"])
-        if key not in released:
-            continue
-        observed.add(key)
-        if attempt["outcome"] == Outcome.GRADED:
-            graded.add(key)
-    if len(observed) < MIN_PROBED_TASKS or len(graded) < MIN_GRADED_SHARE * len(observed):
-        raise ValueError(
-            f"Released source requires at least {MIN_PROBED_TASKS} probed tasks with "
-            f"{MIN_GRADED_SHARE:.0%} graded. Found {len(graded)} of {len(observed)} graded: {source.uri}"
-        )
-
-
 def with_agentic_tag(task: TaskSpec) -> TaskSpec:
     """Use the agentic tag that selection adds to published rows from an agentic source."""
     return task if "agentic" in task.tags else task.model_copy(update={"tags": (*task.tags, "agentic")})
@@ -542,19 +486,16 @@ def _release_column(source: ReleasedSource, columns: tuple[str, ...]) -> str:
     return TASK_SPEC_COLUMN
 
 
-def _release_tasks(source: ReleasedSource, attempts: list[dict[str, Any]]) -> Iterator[tuple[TaskSpec, str]]:
+def _release_tasks(source: ReleasedSource) -> Iterator[tuple[TaskSpec, str]]:
     parquet = _release_parquet(source)
     column = _release_column(source, tuple(parquet.schema_arrow.names))
-    released = set()
     for batch in parquet.iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[column]):
         for raw in batch.column(0).to_pylist():
             task = _parse_task_spec(raw, column)
             if "agentic" in task.tags and not source.agentic:
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
             published = with_agentic_tag(task) if source.agentic else task
-            released.add((published.id, canonical_sha256(published.model_dump(mode="json"))))
             yield task, published.model_dump_json()
-    _check_release_admission(source, released, attempts)
 
 
 def _heldout_catalog_ids() -> dict[str, str]:
@@ -575,10 +516,9 @@ def _grader_environments(sources: tuple[SelectionInput, ...]) -> dict[str, Envir
         if record is None:
             raise ValueError(f"No admitted grader environment for {source.source_id}")
         task, _ = record
-        if not isinstance(task.grader, ScriptGrader) or _grader_kind(task) != GraderKind.PACKAGE:
-            raise ValueError(f"Admitted component needs a local script grader: {source.source_id}")
         environment = grader_environment(task.grader)
-        assert environment is not None
+        if not isinstance(task.grader, ScriptGrader) or _grader_kind(task) != GraderKind.PACKAGE or environment is None:
+            raise ValueError(f"Admitted component needs a local script grader: {source.source_id}")
         environments[components[source.source_id]] = environment
     return environments
 
@@ -590,14 +530,21 @@ def _grader_kind(task: TaskSpec) -> GraderKind:
         return GraderKind.REMOTE_JUDGE
     if grades_in_process(task.grader):
         return GraderKind.IN_PROCESS
-    environment = grader_environment(task.grader)
+    # An agent-machine grader runs in the task's own environment.
+    environment = (
+        task.environment_requirements if grades_in_agent_machine(task.grader) else grader_environment(task.grader)
+    )
     if environment is None:
         raise ValueError(f"Task has no runnable grader: {task.id}")
-    return (
-        GraderKind.PACKAGE
-        if environment.packages_lock is not None or environment.package_spec is not None
-        else GraderKind.IMAGE
-    )
+    if (
+        environment.packages_lock is not None
+        or environment.package_spec is not None
+        or environment.command_semantics == CommandSemantics.SHELL_SIMULATOR
+    ):
+        return GraderKind.PACKAGE
+    if environment.docker_image is not None or environment.docker_build is not None:
+        return GraderKind.IMAGE
+    raise ValueError(f"Task has no runnable grader: {task.id}")
 
 
 def _manifest_records(tasks: tuple[TaskSpec, ...], active: set[str]) -> Iterator[dict[str, Any]]:
@@ -646,7 +593,6 @@ def write_training(
     selected_ids: set[str] = set()
     selected_contracts: set[str] = set()
     releases = {source.uri: source for source in config.recipe.released}
-    attempts = {uri: _release_admission_attempts(source) for uri, source in releases.items()}
     inputs = (*config.sources, *(SelectionInput(uri, source.family, uri) for uri, source in releases.items()))
     counts = {source.source_id: SourceCounts() for source in inputs}
     families = {source.source_id: source.family for source in inputs}
@@ -656,9 +602,7 @@ def write_training(
         seen_contracts: set[str] = set()
         for source in sources:
             release = releases.get(source.source_id)
-            rows = (
-                _release_tasks(release, attempts[source.source_id]) if release is not None else _admitted_records(source)
-            )
+            rows = _release_tasks(release) if release is not None else _admitted_records(source)
             for task, task_json in rows:
                 source_counts = counts[source.source_id]
                 source_counts.input += 1
@@ -752,7 +696,11 @@ def prepare(config: SelectionConfig) -> None:
             else:
                 excluded.extend(tasks)
         counts = write_training(
-            config, selection.full, tuple(excluded), directory / TRAIN_FILENAME, excluded_digests=frozenset(digests)
+            config,
+            selection.full,
+            tuple(excluded),
+            directory / TRAIN_FILENAME,
+            excluded_digests=frozenset(digests),
         )
         annotations = tuple(_manifest_records(selection.full, {task.id for task in selection.sample}))
         strata = {

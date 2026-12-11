@@ -378,14 +378,16 @@ def requirements(config: IrisClusterConfig) -> tuple[Requirement, ...]:
                     source=platform.kubeconfig_path,
                 )
             )
-        if needs_controller_storage_credentials(config):
-            assert config.controller.coreweave is not None
-            reference = config.controller.coreweave.storage_credentials_ref
+        coreweave = config.controller.coreweave
+        assert coreweave is not None
+        # With synced Secrets the deploy reads every credential from the cluster and
+        # checks them itself, so the operator's shell needs none of them.
+        if needs_controller_storage_credentials(config) and coreweave.synced_secrets is None:
+            reference = coreweave.storage_credentials_ref
             needs.append(Requirement(Need.STORAGE_SECRET, reference or "", "controller and node-agent S3 key pair"))
-        # A Kubernetes controller pod holds no cloud credentials, so the deploy resolves
-        # the signing key in the operator's shell and projects it into the Secret. It
-        # resolves sources in their configured order; projected file references are
-        # installed only in the rendered controller config.
+        # Without synced Secrets, the deploy resolves the signing key in the operator's
+        # shell and projects it into the Secret. It resolves sources in their configured
+        # order; projected file references are installed only in the rendered controller config.
         if config.auth and config.auth.signing_key:
             refs = as_secret_spec(config.auth.signing_key)
             for ref in refs:

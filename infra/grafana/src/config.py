@@ -295,6 +295,10 @@ class BridgeConfig:
         return BridgeConfig(
             max_rows=int(os.environ.get("GRAFANA_BRIDGE_MAX_ROWS", "200000")),
             cache_ttl=float(os.environ.get("GRAFANA_BRIDGE_CACHE_TTL", "20")),
+            # Keep the 20s Finelog deadline every other consumer shares: the RL
+            # board's entry paths open over at most one hour, whose engine
+            # queries measured 10.8-12.5s, and a longer limit would also delay
+            # every other dashboard and relay consumer.
             query_timeout_ms=int(os.environ.get("GRAFANA_BRIDGE_QUERY_TIMEOUT_MS", "20000")),
             iris_cache_ttl=float(os.environ.get("GRAFANA_BRIDGE_IRIS_CACHE_TTL", "15")),
             github_cache_ttl=float(os.environ.get("GRAFANA_BRIDGE_GITHUB_CACHE_TTL", "60")),

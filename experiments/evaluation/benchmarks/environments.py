@@ -3,6 +3,8 @@
 
 """Pinned grader dependencies and source data archives."""
 
+from taskcompendium.importers.pdbthink import PDBTHINK_REVISION
+
 from experiments.post_training.task_curation.datasets.environments import MATH_SCORERS, PUNKT_TAB
 from experiments.post_training.task_curation.environment import Archive, Environment
 
@@ -57,3 +59,24 @@ IFBENCH_GRADER = Environment(
     env={"NLTK_DATA": NLTK_DATA_ROOT},
 )
 INSTRUCTION_ENVIRONMENTS = (IFEVAL_GRADER, IFBENCH_GRADER)
+PDBTHINK_GRADER = Environment(
+    requirements=(
+        *BASIC_GRADER.requirements,
+        f"pdbthink @ https://github.com/Open-Athena/pdbthink/archive/{PDBTHINK_REVISION}.tar.gz",
+    )
+)
+EVAL_MINI_GRADER_RECIPE = Environment(
+    requirements=tuple(
+        dict.fromkeys(
+            (
+                *LIVECODEBENCH_GRADER.requirements,
+                *IFBENCH_GRADER.requirements,
+                *JUDGE_GRADER.requirements,
+                *PDBTHINK_GRADER.requirements,
+            )
+        )
+    ),
+    files=dict(IFBENCH_GRADER.files),
+    env=dict(IFBENCH_GRADER.env),
+)
+"""Combined sandbox image recipe for the five mini_2026_11_30 script and code graders."""

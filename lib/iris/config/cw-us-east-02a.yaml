@@ -11,11 +11,10 @@
 # whatever the NodePools hold. See lib/iris/docs/coreweave.md.
 #
 # Workflow:
-#   1. Authenticate to Google Cloud Secret Manager with Application Default Credentials.
-#   2. Install the kubeconfig (Console -> Tokens) at ~/.kube/coreweave-iris.
+#   1. Install the kubeconfig (Console -> Tokens) at ~/.kube/coreweave-iris.
 #      Operations are bound to kube_context below, so no KUBECONFIG export and no
 #      current-context switching is needed.
-#   3. Start / inspect the cluster:
+#   2. Start / inspect the cluster:
 #        uv run iris --cluster=cw-us-east-02a cluster start
 #        uv run iris --cluster=cw-us-east-02a cluster status
 
@@ -88,18 +87,7 @@ storage:
 # Off-cluster requests arrive through Traefik with X-Forwarded-For, never match a
 # CIDR, and must present a federation bearer behind the IP-restricted ingress
 # (scripts/install_cw_network.py).
-#
-# `signing_key` signs this controller's worker and /proxy tokens. VSO-mounted
-# secrets under `/run/rigging/secrets` take precedence over Secret Manager
-# references resolved in the operator's shell. Rotate with
-# `iris cluster init-keys --rotate`.
 auth:
-  principal_directory:
-    - file:/run/rigging/secrets/IRIS_PRINCIPAL_DIRECTORY
-    - gcp-secret://projects/hai-gcp-models/secrets/iris-principal-directory/versions/latest
-  signing_key:
-    - file:/run/rigging/secrets/IRIS_SIGNING_KEY
-    - gcp-secret://projects/748532799086/secrets/iris-cw-us-east-02a-signing-key/versions/1
   trusted_cidrs: [127.0.0.1/32, "::1/128"]
   federation_peers:
     marin: |
@@ -112,9 +100,6 @@ auth:
     - wg0420@princeton.edu
     - percyliang@gmail.com
     - michaeljryan@stanford.edu
-    # Cloudflare Access Service Tokens
-    - iris-ci
-    - iris-loom
 
 kubernetes_provider:
   namespace: iris
@@ -147,13 +132,22 @@ controller:
   image: ghcr.io/marin-community/iris-controller:latest
   checkpoint_interval_seconds: 600
   coreweave:
-    storage_credentials_ref:
-      - file:/run/rigging/secrets/IRIS_STORAGE_CREDENTIALS
-      - gcp-secret://projects/748532799086/secrets/iris-coreweave-storage-credentials/versions/1
+    # OpenBao syncs these Secrets into the namespace through VSO; the deploy only
+    # mounts them. They hold the signing key, principal directory, and S3 key pair.
+    synced_secrets:
+      signing_key: iris-cw-us-east-02a-signing-key
+      principal_directory: iris-cw-us-east-02a-principal-directory
+      storage_credentials: iris-cw-us-east-02a-storage-credentials
     port: 10000
     service_name: iris-controller-svc
-    scale_group: cpu-genoa
-    hostname: g530e1c
+    # Runs on the spoke's tainted control-plane NodePool, away from task capacity.
+    node_selector:
+      marin.oa.dev/control-plane: "true"
+    tolerations:
+      - key: marin.oa.dev/control-plane
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
     # Off-cluster reach is the operator-managed, IP-locked federation ingress
     # (docs/coreweave.md, scripts/install_cw_network.py).
 

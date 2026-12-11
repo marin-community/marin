@@ -10,7 +10,6 @@ snapshot specs and reclaims stale storage before submitting a campaign.
 import argparse
 import asyncio
 import json
-import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,6 +17,7 @@ from typing import Any
 
 from daytona import AsyncDaytona
 from daytona.common.snapshot import Snapshot
+from rigging.secrets import get_secret
 
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.snapshot import (
@@ -46,9 +46,9 @@ def _load_specs(source: str) -> list[SnapshotRequest]:
 
 
 def _connection(arguments: argparse.Namespace) -> DaytonaConnection:
-    api_key = os.environ.get(arguments.api_key_env)
+    api_key = get_secret(arguments.api_key_env)
     if not api_key:
-        raise SystemExit(f"Missing Daytona credential environment variable: {arguments.api_key_env}")
+        raise SystemExit(f"Missing Daytona credential: {arguments.api_key_env}")
     return DaytonaConnection(api_key=api_key)
 
 

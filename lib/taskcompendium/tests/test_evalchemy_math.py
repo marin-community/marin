@@ -79,6 +79,21 @@ def test_gsm8k_strict_match_uses_the_flexible_equivalence_rules(response, refere
     assert (metrics["exact_match,strict-match"], metrics["exact_match,flexible-extract"]) == (expected, expected)
 
 
+@pytest.mark.parametrize(
+    ("reference", "reply", "expected"),
+    [
+        ("Tyrus Raymond Cobb", "Tyrus Raymond  Cobb", 1),
+        ("Ferdinand %22Jelly Roll%22 Morton", 'Ferdinand "Jelly Roll" Morton', 1),
+        ("Dark Blood", 'Dark Blood"Answer: Dark Blood"', 1),
+        ("Dark Blood", 'Dark Blood"Answer: Other Movie"', 0),
+        ("Dark Blood", "Not Dark Blood", 0),
+    ],
+)
+def test_triviaqa_normalizes_formatting_while_comparing_complete_answers(reference, reply, expected):
+    verdict = grade_harness_generation_candidate("triviaqa", ((reference,),), f"Answer: {reply}", "What is the answer?")
+    assert verdict.detail["metrics"]["exact_match,extract_answer"] == expected
+
+
 # Under the antlr 4.11 pin, latex2sympy2_extended 1.11.0 from PyPI raises on every percent number, and
 # these scorers compared the raw text: \boxed{10\%} scored 0 against MATH500's reference 10.
 @pytest.mark.parametrize(

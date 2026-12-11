@@ -168,7 +168,13 @@ def registration(tmp_path, request):
     parquet(
         tmp_path / "decontam/outputs/main/part-000.parquet",
         [
-            {"id": row["id"], "contaminated": index == 1, "matched_hashes": [101, 102, 103, 104] if index == 1 else []}
+            {
+                "id": row["id"],
+                "partition_id": 0,
+                "contaminated": index == 1,
+                "max_score": 0.9 if index == 1 else 0.0,
+                "matched_items": ["aa-1", "core-1"] if index == 1 else [],
+            }
             for index, row in enumerate(normalized)
         ],
     )
@@ -182,18 +188,19 @@ def registration(tmp_path, request):
     paths[SftStage.NORMALIZE] = tmp_path / "normalize"
     paths[SftStage.DECONTAM] = tmp_path / "decontam"
     paths[SftStage.TRAINING] = tmp_path / "training"
-    eval_index = parquet(
-        paths[SftStage.EVAL_BLOOM] / "index.parquet",
-        [{"hash": 101, "eval_id": "aa-1"}, {"hash": 102, "eval_id": "aa-1"}, {"hash": 103, "eval_id": "optional"}],
+    items_dir = paths[SftStage.EVAL_ITEMS] / "items"
+    for benchmark in ("aa", "uncheatable", "atlas_references", "core"):
+        parquet(items_dir / f"{benchmark}.parquet", [{"id": f"{benchmark}-1", "eval": benchmark}])
+    keys_file = parquet(paths[SftStage.DECON_KEYS] / "keys.parquet", [{"id": "aa-1", "kind": "question"}])
+    locators_file = parquet(
+        paths[SftStage.DECON_KEYS] / "locators.parquet",
+        [
+            {"item": "aa-1", "eval": "aa"},
+            {"item": "core-1", "eval": "core"},
+            {"item": "uncheatable-1", "eval": "uncheatable"},
+            {"item": "atlas_references-1", "eval": "atlas_references"},
+        ],
     )
-    policy = {
-        "text_field": "text",
-        "ngram_length": 13,
-        "overlap_threshold": 0.5,
-        "min_matched_features": 2,
-        "paragraph_delimiter": "\n\n",
-        "feature_filter_version": "fixture-v1",
-    }
     stage_files = {
         stage: json_file(
             tmp_path / f"{stage.name}-files.json",
@@ -224,26 +231,50 @@ def registration(tmp_path, request):
             },
             [paths[SftStage.RENDER]],
         ),
-        SftStage.EVAL_BLOOM: artifact(
-            paths[SftStage.EVAL_BLOOM],
+        SftStage.EVAL_ITEMS: artifact(
+            paths[SftStage.EVAL_ITEMS],
             {
-                "bloom_dir": str(paths[SftStage.EVAL_BLOOM]),
-                "bloom_path": str(paths[SftStage.EVAL_BLOOM] / "filter.bin"),
-                "eval_hash_index_path": eval_index.uri,
-                "estimated_doc_count": 4,
-                "false_positive_rate": 0.000001,
-                "n_eval_records": 5,
+                "items_dir": str(items_dir),
+                "report_path": str(paths[SftStage.EVAL_ITEMS] / "report.json"),
+                "counters": {"evals": 4, "items": 4},
             },
-            config={
-                **policy,
-                "required_eval_suites": [["aa"], ["uncheatable"]],
-                "required_eval_corpus_version": "fixture-v1",
-                "best_effort_eval_corpus_version": "fixture-v1",
-                "best_effort_required_tasks": [["core", 1]],
-                "additional_required_eval_manifests": [
-                    [evals["atlas_references"].manifest.uri, "fixture-v1", ["atlas_references"], None]
-                ],
+            config={"version": "fixture-v1+r1"},
+        ),
+        SftStage.DECON_KEYS: artifact(
+            paths[SftStage.DECON_KEYS],
+            {
+                "keys_path": keys_file.uri,
+                "locators_path": locators_file.uri,
+                "items_dir": str(items_dir),
+                "width": 20,
+                "counters": {"items": 4, "streams": 4, "keyed_items": 4, "reference_shards": 1},
             },
+            [paths[SftStage.EVAL_ITEMS], paths[SftStage.NORMALIZE]],
+            config={"keys_version": 1, "shards_per_source": 2, "seed": 11, "width": 20},
+        ),
+        SftStage.DECON_SCAN: artifact(
+            paths[SftStage.DECON_SCAN],
+            {
+                "pairs_dir": str(paths[SftStage.DECON_SCAN] / "pairs"),
+                "pair_files": ["part-000.parquet"],
+                "counters": {
+                    "decon/records": 3,
+                    "decon/candidate_records": 1,
+                    "decon/pairs": 2,
+                    "decon/long_records": 0,
+                },
+            },
+            [paths[SftStage.NORMALIZE], paths[SftStage.DECON_KEYS]],
+            config={"scan_version": 1},
+        ),
+        SftStage.DECON_SCORE: artifact(
+            paths[SftStage.DECON_SCORE],
+            {
+                "scores_dir": str(paths[SftStage.DECON_SCORE] / "scores"),
+                "counters": {"decon/scored_pairs": 2},
+            },
+            [paths[SftStage.DECON_SCAN], paths[SftStage.DECON_KEYS]],
+            config={"scorer": "it16-s0-s1"},
         ),
         SftStage.DECONTAM: artifact(
             paths[SftStage.DECONTAM],
@@ -251,11 +282,10 @@ def registration(tmp_path, request):
                 "main_output_dir": str(tmp_path / "decontam/outputs/main"),
                 "flagged_output_dir": "",
                 "num_partitions": 1,
-                "eval_hash_index_path": eval_index.uri,
-                "counters": {},
+                "counters": {"decon/contaminated": 1, "decon/clean": 2},
             },
-            [paths[SftStage.NORMALIZE], paths[SftStage.EVAL_BLOOM]],
-            config=policy,
+            [paths[SftStage.NORMALIZE], paths[SftStage.DECON_SCORE]],
+            config={"cutoff": 0.6, "flagged_sample_size": 8, "attribute_schema_version": 6},
         ),
         SftStage.FILTER: artifact(
             paths[SftStage.FILTER],
@@ -297,14 +327,16 @@ def test_registration_writes_only_content_bound_complete_receipt(registration):
     assert loaded.status is DeconReceiptStatus.REMEDIATED
     assert loaded.decontaminated_against.model_dump(mode="json") == {
         "eval_corpus_version": "fixture-v1",
-        "ngram_length": 13,
-        "min_matched_features": 2,
-        "eval_bloom_uri": str(root / "eval_bloom/filter.bin"),
+        "items_version": "fixture-v1+r1",
+        "key_width": 20,
+        "scorer_version": "it16-s0-s1",
+        "cutoff": 0.6,
+        "eval_keys_uri": str(root / "decon_keys/keys.parquet"),
         "aa": ["aa"],
-        "lm_eval": ["core", "optional"],
+        "lm_eval": ["core"],
         "uncheatable": ["uncheatable"],
         "atlas_references": ["atlas_references"],
-        "matched_evals": {"aa": 1, "optional": 1},
+        "matched_evals": {"aa": 1, "core": 1},
     }
     assert (
         loaded.input_rows,
@@ -335,6 +367,7 @@ def test_registration_writes_only_content_bound_complete_receipt(registration):
         "overwritten_marks",
         "wrong_population",
         "wrong_eval_benchmarks",
+        "missing_item_benchmark",
     ],
 )
 def test_incomplete_or_changed_preparation_never_writes_receipt(registration, defect):
@@ -362,17 +395,22 @@ def test_incomplete_or_changed_preparation_never_writes_receipt(registration, de
         manifest["benchmarks"][0]["name"] = "other-eval"
         evals[SftEvalFamily.AA] = aa.model_copy(update={"manifest": json_file(path, manifest)})
         plan = plan.model_copy(update={"evals": evals})
+    elif defect == "missing_item_benchmark":
+        (root / "eval_items/items/core.parquet").unlink()
     elif defect in {"contaminated_row", "overwritten_marks"}:
         path = root / "decontam/outputs/main/part-000.parquet"
         rows = pq.read_table(path).to_pylist()
         for row in rows:
-            row["contaminated"] = defect == "contaminated_row"
+            contaminated = defect == "contaminated_row"
+            row["contaminated"] = contaminated
+            row["matched_items"] = ["aa-1"] if contaminated else []
         parquet(path, rows)
     elif defect == "dropped_clean":
         path = root / "decontam/outputs/main/part-000.parquet"
         rows = pq.read_table(path).to_pylist()
         for row in rows:
             row["contaminated"] = False
+            row["matched_items"] = []
         parquet(path, rows)
     else:
         if defect == "wrong_mask":
@@ -409,6 +447,7 @@ def test_incomplete_or_changed_preparation_never_writes_receipt(registration, de
         "contaminated_row": "unmeasured/contaminated text",
         "dropped_clean": "discarded a distinct clean conversation",
         "wrong_eval_benchmarks": "required eval manifest benchmarks",
+        "missing_item_benchmark": "missing required benchmark",
     }.get(defect)
     with pytest.raises(ValueError, match=expected):
         qualify_sft_variant(plan, str(root / "receipt.json"))
@@ -440,7 +479,7 @@ def test_preparation_produces_training_selection_and_qualifies_it(registration, 
     if status is DeconReceiptStatus.CLEAN:
         path = root / "decontam/outputs/main/part-000.parquet"
         rows = pq.read_table(path).to_pylist()
-        parquet(path, [{**row, "contaminated": False, "matched_hashes": []} for row in rows])
+        parquet(path, [{**row, "contaminated": False, "max_score": 0.0, "matched_items": []} for row in rows])
     configuration = SftPreparationInput(
         source_id=plan.input.source_id,
         variant_id=plan.input.variant_id,
@@ -493,7 +532,10 @@ def test_prepare_sft_training_preserves_wider_chat_schema_and_nullable_fields_ac
     parquet(tmp_path / "normalize/outputs/main/part-000.parquet", normalized)
     parquet(
         tmp_path / "decontam/outputs/main/part-000.parquet",
-        [{"id": row["id"], "contaminated": False, "matched_hashes": []} for row in normalized],
+        [
+            {"id": row["id"], "partition_id": 0, "contaminated": False, "max_score": 0.0, "matched_items": []}
+            for row in normalized
+        ],
     )
     tokenizer_manifest, template = _tokenizer_fixture(tmp_path)
     artifact(tmp_path / "download", None, config={"hf_dataset_id": "fixture/source", "revision": "a" * 40})
@@ -521,7 +563,6 @@ def test_prepare_sft_training_preserves_wider_chat_schema_and_nullable_fields_ac
             "main_output_dir": str(tmp_path / "decontam/outputs/main"),
             "flagged_output_dir": "",
             "num_partitions": 1,
-            "eval_hash_index_path": "",
             "counters": {},
         },
         [tmp_path / "normalize"],
@@ -549,3 +590,37 @@ def test_prepare_sft_training_preserves_wider_chat_schema_and_nullable_fields_ac
     assert table.column("reward")[259].as_py() == 259.0
     assert table.column("chat_template_kwargs")[0].as_py() is None
     assert table.column("chat_template_kwargs")[256].as_py() == '{"enable_thinking": false}'
+
+
+def test_registration_accepts_copied_relative_item_table_and_pt_key_deps(registration, monkeypatch):
+    """Real ItemTable artifacts serialize relative DatakitArtifactPaths and may be copied across regions,
+    and shared PT keys carry unrelated PT reference sources in their dep_paths."""
+    plan, root = registration.plan, registration.root
+    monkeypatch.setenv("MARIN_PREFIX", str(root))
+
+    stages = dict(plan.stages)
+    items_record = json.loads(Path(stages[SftStage.EVAL_ITEMS].uri).read_text())
+    items_record["output_path"] = "s3://marin-us-east-02a/marin/eval_items"
+    items_record["result"]["items_dir"] = "eval_items/items"
+    stages[SftStage.EVAL_ITEMS] = json_file(Path(stages[SftStage.EVAL_ITEMS].uri), items_record)
+
+    keys_record = json.loads(Path(stages[SftStage.DECON_KEYS].uri).read_text())
+    keys_record["output_path"] = "s3://marin-us-east-02a/marin/decon_keys"
+    keys_record["dep_paths"] = [
+        "s3://marin-us-east-02a/marin/eval_items",
+        "s3://marin-us-east-02a/marin/datakit/normalize/unrelated_pt_source",
+    ]
+    keys_record["result"]["items_dir"] = "eval_items/items"
+    keys_record["result"]["keys_path"] = "decon_keys/keys.parquet"
+    keys_record["result"]["locators_path"] = "decon_keys/locators.parquet"
+    stages[SftStage.DECON_KEYS] = json_file(Path(stages[SftStage.DECON_KEYS].uri), keys_record)
+
+    receipt = qualify_sft_variant(plan.model_copy(update={"stages": stages}), str(root / "copied-receipt.json"))
+    assert receipt.status is DeconReceiptStatus.REMEDIATED
+    assert receipt.decontaminated_against.matched_evals == {"aa": 1, "core": 1}
+
+    # Dropping the eval item table from DECON_KEYS lineage must still be refused.
+    keys_record["dep_paths"] = ["s3://marin-us-east-02a/marin/datakit/normalize/unrelated_pt_source"]
+    stages[SftStage.DECON_KEYS] = json_file(Path(stages[SftStage.DECON_KEYS].uri), keys_record)
+    with pytest.raises(ValueError, match="descend from every required stage"):
+        qualify_sft_variant(plan.model_copy(update={"stages": stages}), str(root / "bad-lineage.json"))
