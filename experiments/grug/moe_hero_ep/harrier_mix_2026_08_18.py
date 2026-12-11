@@ -153,7 +153,7 @@ def harrier_mix_2026_08_18_data_config(
     """Start on Harrier, switch to the selected September mixture at 108000/390251 of training.
 
     Both transitions align to mixture blocks; the selected cooldown still starts around 80%.
-    ``mixture_switch_fraction`` moves the switch, e.g. to 0.25 to reproduce the #9126 Mix25 ladder.
+    ``mixture_switch_fraction`` moves the switch; the Mix25 H100 ladder switches at 0.25 of training.
 
     ``enable_simulated_epoching`` shrinks each component to its share of the run's token budget.
     Disable it to retain the full component datasets.
