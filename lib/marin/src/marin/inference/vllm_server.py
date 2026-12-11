@@ -50,6 +50,7 @@ from marin.inference.config import (
     InferenceModelConfig,
     UpstreamVllmNightly,
     VllmCompilationCacheMode,
+    VllmLogForwarding,
     VllmRouterConfig,
     normalize_vllm_option,
     vllm_option_flags,
@@ -488,14 +489,12 @@ def _looks_like_error(line: str) -> bool:
 
 
 class _LogPump:
-    """Forward a vLLM subprocess's stdout/stderr to the parent's fds and to on-disk logs.
+    """Drain each vLLM subprocess pipe in its own reader thread.
 
-    One daemon reader thread per pipe drains the child and, per line, appends it to an
-    on-disk log (which backs placement proof, the failure tail, and ``diagnostics()``) and re-emits it to the
-    parent's stdout/stderr by severity. Forwarding goes to the fds directly, not through the
-    logger, so it does not depend on ``rigging.configure_logging`` having run — several callers of
-    this module never call it. A reader must never stall while the child lives: a full pipe blocks
-    the child.
+    While forwarding is enabled, each reader writes to its stream's log file and
+    to the parent's stdout or stderr by severity. The log files back placement
+    proof, failure tails, and diagnostics. Direct writes to the parent streams
+    work without logging configuration.
     """
 
     def __init__(self, process: subprocess.Popen[str], stdout_path: str, stderr_path: str) -> None:
@@ -505,6 +504,8 @@ class _LogPump:
         self._stderr_file = open(stderr_path, "w", buffering=1)  # noqa: SIM115
         # Both readers may write to the parent's stdout; serialize so lines don't interleave.
         self._sink_lock = threading.Lock()
+        self._forward_enabled = threading.Event()
+        self._forward_enabled.set()
         assert process.stdout is not None and process.stderr is not None
         self._threads = (
             threading.Thread(
@@ -519,11 +520,16 @@ class _LogPump:
         for thread in self._threads:
             thread.start()
 
+    def stop_forwarding(self) -> None:
+        """Drop subsequent child output from both parent fds and on-disk logs while draining pipes."""
+        self._forward_enabled.clear()
+
     def _pump(self, stream, log_file) -> None:
-        # A stalled reader deadlocks the child, so a failed write must not break the drain loop:
-        # guard the disk and parent-fd writes independently.
+        # Keep draining after either sink fails. A full pipe blocks the child.
         try:
             for line in iter(stream.readline, ""):
+                if not self._forward_enabled.is_set():
+                    continue
                 try:
                     log_file.write(line)
                 except Exception:
@@ -980,6 +986,7 @@ class VllmEnvironment:
         router_port: int | None = None,
         wait_for_ready: bool = True,
         on_compilation_cache_ready: CompilationCacheReadyHook | None = None,
+        log_forwarding: VllmLogForwarding = VllmLogForwarding.ALWAYS,
     ) -> None:
         validate_vllm_mode_env()
         self.model_name_or_path, self.model = resolve_model_name_or_path(model)
@@ -999,6 +1006,7 @@ class VllmEnvironment:
         self.router: RunningVllmRouter | None = None
         self._router_context = contextlib.ExitStack()
         self._ready_on_enter = wait_for_ready
+        self.log_forwarding = log_forwarding
 
         self.vllm_server: VllmServerHandle | None = None
         self.model_id: str | None = None
@@ -1036,6 +1044,11 @@ class VllmEnvironment:
                 self.vllm_server = None
         self.model_id = None
         self._command = None
+
+    def stop_log_forwarding(self) -> None:
+        """Stop recording and relaying native vLLM subprocess output."""
+        if self.vllm_server is not None and self.vllm_server.log_pump is not None:
+            self.vllm_server.log_pump.stop_forwarding()
 
     def wait_until_ready(
         self,
@@ -1089,6 +1102,8 @@ class VllmEnvironment:
                 "model_id": self.model_id,
             },
         )
+        if self.log_forwarding is VllmLogForwarding.STARTUP_ONLY:
+            self.stop_log_forwarding()
 
     def _start_process(self) -> None:
         self.vllm_server, self._command = _start_vllm_native_process(
