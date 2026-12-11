@@ -24,6 +24,17 @@ Select ten minutes or less for 10-second points and per-engine charts.
 Checkpoint and evaluation bands use the trainer's logged timer names and durations.
 White chart backgrounds mark gaps between recorded phases.
 
+## Rollouts
+
+Open **Rollouts** to browse the run's saved FineStore attempts, including
+failures, retries, and evaluations. Sort **Generated tokens** descending to
+find the longest rollout. **Longest response (tokens)** counts the largest
+single assistant response.
+
+Submit a search to check prompts, replies, and tool calls and results across the archive.
+Select a match to open its field in the read-only JSON tree. **Copy link**
+copies the rollout URL. **Back to rollouts** restores the search and sort.
+
 ## Finelog reads
 
 Marina authorizes access to the named app and proxies its read API. Hublot
@@ -67,17 +78,20 @@ changing a signal. The app build checks the generated Python contract.
 ```sh
 npm --prefix infra/marina/apps/hublot/web test
 uv run --package marin-marina --group test pytest infra/marina/apps/hublot/tests
-HUBLOT_FINELOG_URL=iap+https://iris.oa.dev/proxy/system.log-server \
+HUBLOT_FINELOG_URL=cf-access+https://iris.oa.dev/proxy/system.log-server \
   uv run marina release infra/marina/apps/hublot --local
 ```
 
-The loopback preview uses your cached Marin IAP login for Finelog. Open
-`/hublot/` at the printed origin. In production, the app uses the Marina
+The loopback preview uses your cached Iris login for Finelog. For S3 archives,
+mint and export temporary credentials before starting the preview. Follow the
+[CoreWeave login guide](../../../../docs/ops/coreweave-user-migration.md).
+Open `/hublot/` at the printed origin. In production, the app uses the Marina
 service identity and VPC path to the internal Finelog hub, as Zephyr does.
 
 A Marina operator can register the named app after merge using the normal
-application release from a clean current-main checkout. This uses the existing
-runtime and its Finelog access.
+application release from a clean current-main checkout. For Rollouts, first
+verify that the deployed Marina runtime includes FineStore's projected scan and
+that Marina's storage identity can read the archive prefixes users will browse.
 
 ```sh
 uv run marina release infra/marina/apps/hublot --base-version 0

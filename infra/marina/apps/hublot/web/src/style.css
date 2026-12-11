@@ -85,6 +85,23 @@ h1, h2, h3, p { margin: 0; }
 }
 
 .dashboard { padding: 0 clamp(12px, 2.2vw, 36px) var(--metrics-progress-height); }
+.run-banner { padding: 0 clamp(12px, 2.2vw, 36px); }
+.run-navigation {
+  display: flex;
+  gap: 20px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.run-navigation a {
+  padding: 7px 2px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: .87rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+.run-navigation a:hover, .run-navigation a[aria-current="page"] { color: var(--blue); }
+.run-navigation a[aria-current="page"] { border-color: var(--blue); }
 .run-heading {
   min-height: 64px;
   display: flex;

@@ -37,6 +37,11 @@ from .query_contract import (
 NAMESPACE = "telemetry_v1.marinskyrl"
 CHOICE_LIMIT = 8
 DRIVER_LIMIT = 4096
+ARCHIVE_MATCH_LIMIT = 16
+ROLLOUT_CATALOG = "marin.rollout_runs"
+ARCHIVE_LOG_MARKER = "[rl-iris] Run records: "
+ARCHIVE_JOB_MARKER = "[rl-iris] Job:"
+TASK_ZERO_SUFFIX = "/0:"
 SETTINGS_LIMIT = 64
 PAGE_ROWS = 24_000
 PHASES_VIEW = "phases"
@@ -449,6 +454,42 @@ def driver_sql(execution: Execution, search: Window) -> str:
 SELECT key, epoch_ms, seq, substr(data, 1, 360) AS line
 FROM "log"
 WHERE epoch_ms >= {search.start} AND epoch_ms <= {search.end} AND cluster = {_literal(execution.cluster)}
-  AND prefix(key, {_literal(execution.job + '/0:')})
+  AND prefix(key, {_literal(execution.job + TASK_ZERO_SUFFIX)})
   AND ({DRIVER_MARKERS})
 ORDER BY epoch_ms, seq LIMIT {DRIVER_LIMIT}"""
+
+
+def rollout_catalog_sql(execution: Execution, search: Window) -> str:
+    attempt_ids = f"{_literal(execution.uid)}, {_literal(execution.uid.removeprefix('iris:'))}"
+    uri = "CASE WHEN storage_format = 'finestore' THEN rollout_uri ELSE json_get(attributes, 'run_records_uri') END"
+    return f"""
+SELECT DISTINCT {uri} AS uri
+FROM "{ROLLOUT_CATALOG}"
+WHERE timestamp_ms >= {search.start} AND timestamp_ms < {search.end}
+  AND attempt_id IN ({attempt_ids})
+  AND ({uri}) IS NOT NULL
+LIMIT {ARCHIVE_MATCH_LIMIT}"""
+
+
+def rollout_submission_sql(execution: Execution, search: Window) -> str:
+    return f"""
+SELECT max(submitted_at_ms) AS submitted_ms
+FROM "{CONTROLLER_TASK_ATTEMPT_NAMESPACE}"
+WHERE attempt_uid = {_literal(execution.uid.removeprefix('iris:'))}
+  AND cluster = {_literal(execution.cluster)} AND job_id = {_literal(execution.job)}
+  AND ts >= to_timestamp_millis({search.start}) AND ts < to_timestamp_millis({search.end})"""
+
+
+def rollout_startup_sql(execution: Execution, search: Window) -> str:
+    markers = f"contains(data, {_literal(ARCHIVE_LOG_MARKER)})"
+    keys = f'prefix("key", {_literal(execution.job + TASK_ZERO_SUFFIX)})'
+    coordinator = execution.job.rsplit("/", 1)[0]
+    if coordinator.count("/") >= 2:
+        keys += f' OR prefix("key", {_literal(coordinator + TASK_ZERO_SUFFIX)})'
+        markers += f" OR contains(data, {_literal(ARCHIVE_JOB_MARKER)})"
+    return f"""
+SELECT "key" AS log_key, substr(data, 1, 4096) AS line
+FROM "log"
+WHERE epoch_ms >= {search.start} AND epoch_ms < {search.end}
+  AND cluster = {_literal(execution.cluster)} AND ({keys}) AND ({markers})
+ORDER BY epoch_ms, seq LIMIT {ARCHIVE_MATCH_LIMIT}"""

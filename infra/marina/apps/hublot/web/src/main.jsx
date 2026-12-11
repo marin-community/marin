@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Flow } from './Flow.jsx';
 import { InspectorCard, MetricsProgress } from './Inspector.jsx';
@@ -18,6 +18,7 @@ import './style.css';
 
 const minRange = MIN_WINDOW_MS;
 const appBase = import.meta.env.BASE_URL;
+const Rollouts = lazy(() => import('./Rollouts.jsx'));
 const metricSettleMs = 350;
 const busyRetryLimitMs = 30_000;
 const metricCacheSize = 3;
@@ -207,11 +208,20 @@ function OpeningRun() {
 }
 
 function runLocation() {
-  const params = new URLSearchParams(window.location.search);
+  const search = window.location.search;
+  const params = new URLSearchParams(search);
   return {
     id: params.get('run') ?? '',
     date: params.get('date') ?? '',
+    view: params.get('view') === 'rollouts' ? 'rollouts' : 'overview',
+    search,
   };
+}
+
+function runViewLink(run, date, view) {
+  const params = lookupParams(run, date);
+  if (view === 'rollouts') params.set('view', view);
+  return '?' + params;
 }
 
 function rulerWaits(waits, duration) {
@@ -320,10 +330,14 @@ function RunHeading({ model }) {
 
 function App() {
   const [navigation, setNavigation] = useState(runLocation);
+  const { id, date, view: runView } = navigation;
   const [runInput, setRunInput] = useState(navigation.id);
   const [dateHint, setDateHint] = useState(navigation.date);
   const [inputError, setInputError] = useState('');
+  const [runRequest, setRunRequest] = useState(0);
   const [overview, setOverview] = useState(null);
+  const [resolution, setResolution] = useState(null);
+  const resolved = resolution?.id === id && resolution.date === date ? resolution.result : null;
   const [load, setLoad] = useState(() => ({ state: navigation.id ? 'finding' : 'idle' }));
   const [metricCache, setMetricCache] = useState({});
   const [metricErrors, setMetricErrors] = useState({});
@@ -460,11 +474,11 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const { id, date } = navigation;
     setRunInput(id);
     setDateHint(date);
     setInputError('');
     setOverview(null);
+    setResolution(null);
     setMetricCache({});
     setMetricErrors({});
     setDetailRequests([]);
@@ -483,8 +497,6 @@ function App() {
       return;
     }
     const params = lookupParams(id, date);
-    const link = '?' + params;
-    if (window.location.search !== link) history.replaceState(null, '', link);
     setLoad({ state: 'finding' });
     const pending = new AbortController();
     (async () => {
@@ -496,6 +508,11 @@ function App() {
         if (pending.signal.aborted) return;
         locating = false;
         const execution = result.run;
+        setResolution({ id, date, result });
+        if (runView === 'rollouts') {
+          setLoad({ state: 'ready' });
+          return;
+        }
         const linkId = !date && id === execution.execution_uid ? id : execution.id;
         history.replaceState(null, '', '?' + lookupParams(linkId, date));
         setLoad({ state: 'overview' });
@@ -525,14 +542,14 @@ function App() {
       // Let Finelog finish the current page before resolving a different run.
       if (detailRequest.current) detailRequest.current.cancelled = true;
     };
-  }, [navigation]);
+  }, [id, date, runView, runRequest]);
 
   useEffect(() => {
     detailInterest.current = { range, cards: inspectorOpen ? chartOrder.map((id) => metricCard(id, inferenceUnit, range)) : [] };
   }, [chartOrder, inferenceUnit, inspectorOpen, range]);
 
   useEffect(() => {
-    if (!overview || !range || !nextRead || detailBusy) return;
+    if (runView !== 'overview' || !overview || !range || !nextRead || detailBusy) return;
     const sampled = nextRead.startsWith(sampledPrefix);
     const background = nextRead !== nextDetail;
     const card = sampled ? nextRead.slice(sampledPrefix.length) : nextRead;
@@ -600,7 +617,7 @@ function App() {
     }, delay);
     return () => clearTimeout(timer);
   }, [detailBusy, fleetSampleLimit, inferenceUnit, nextDetail, nextRead, overview, partialDetails, range,
-    sampledViews, samplePlan]);
+    sampledViews, samplePlan, runView]);
 
   useEffect(() => {
     if (!inspectorOpen || !selected) return;
@@ -614,9 +631,19 @@ function App() {
       setInputError('Enter a run ID.');
       return;
     }
-    const link = '?' + lookupParams(id, date);
+    navigate(runViewLink(id, date, runView));
+    setRunRequest((count) => count + 1);
+  }
+
+  function navigate(link) {
     if (window.location.search !== link) history.pushState(null, '', link);
-    setNavigation({ id, date });
+    setNavigation(runLocation());
+  }
+
+  function followLink(event) {
+    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    navigate(event.currentTarget.search);
   }
 
   function selectRange(next) {
@@ -749,7 +776,15 @@ function App() {
         </div>
       </header>
       {inputError && <div className="form-error" role="alert">{inputError}</div>}
-      {!model && <main className="empty">
+      {resolved && <div className="run-banner">
+        <RunHeading model={model ?? resolved} />
+        <nav className="run-navigation" aria-label="Run views">
+          {[['overview', 'Overview'], ['rollouts', 'Rollouts']].map(([key, label]) =>
+            <a key={key} href={runViewLink(resolved.run.id, date, key)} onClick={followLink}
+              aria-current={runView === key ? 'page' : undefined}>{label}</a>)}
+        </nav>
+      </div>}
+      {load.state !== 'ready' && <main className="empty">
         {load.state === 'idle' && <div className="empty-box">
           <h2>Open a run</h2>
           <p>Paste an exact run ID, Iris job path, or execution UID to inspect activity across the loop.</p>
@@ -775,8 +810,13 @@ function App() {
           </ul>}
         </div>}
       </main>}
-      {model && range && <main className="dashboard">
-        <RunHeading model={model} />
+      {runView === 'rollouts' && resolved && <main className="rollouts-page">
+        <Suspense fallback={<p role="status">Opening Rollouts…</p>}>
+          <Rollouts key={resolved.run.id} run={resolved.run.id} date={date} urlSearch={navigation.search}
+            read={readForeground} navigate={navigate} followLink={followLink} />
+        </Suspense>
+      </main>}
+      {runView === 'overview' && model && range && <main className="dashboard">
         <TimeBar loaded={model.window} range={range} setRange={selectRange} cursor={cursor}
           waits={waits} origin={origin} hasRunStart={model.run.start_ms != null}
           reset={() => selectRange(model.window)} />
@@ -850,7 +890,7 @@ function App() {
         </div>
         {infoNode && <NodeInfo id={infoNode} model={model} onClose={() => setInfoNode(null)} />}
       </main>}
-      {metricsProgress && <MetricsProgress {...metricsProgress} />}
+      {runView === 'overview' && metricsProgress && <MetricsProgress {...metricsProgress} />}
     </div>
   );
 }

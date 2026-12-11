@@ -7,26 +7,33 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import wait
 from contextlib import closing, contextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypedDict, cast
 
+from botocore.exceptions import BotoCoreError, ClientError
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from finelog.client import LogClient, StatsError
+from finelog.errors import NamespaceNotFoundError, SchemaValidationError
+from finestore.reader import ReadView
 from marina.apps import Services
 from marina.discovery import resolve_internal_ip
 from marina.process_cache import process_cache
-from rigging.connect import IapAuth
+from rigging.connect import IapAuth, parse_transport
 from rigging.credentials import iap_provider_for
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
 
-from . import queries
+from . import queries, rollouts
 from .project import driver_facts, run_facts, telemetry_rows
 from .queries import Execution, Window
 from .query_contract import (
@@ -44,9 +51,12 @@ from .query_contract import (
     MIN_WINDOW_MS,
     RAW_METRIC_WINDOW_MS,
     ROLLOUT_CARD,
+    ROLLOUT_PAGE_SIZE,
+    ROLLOUT_SEARCH_MAX_LENGTH,
     SAMPLE_BATCH_SIZE,
     SAMPLE_SLICE_MS,
     SPAN_LOOKAHEAD_MS,
+    RolloutSort,
 )
 
 logger = logging.getLogger(__name__)
@@ -56,6 +66,9 @@ DAY_MS = 24 * 60 * MINUTE_MS
 LOOKBACK_DAYS = 7
 ATTEMPT_HISTORY_START_MS = int(datetime(2026, 6, 1, tzinfo=UTC).timestamp() * 1000)
 ATTEMPT_MARGIN_MS = 5 * MINUTE_MS
+ARCHIVE_CATALOG_MARGIN_MS = 60 * MINUTE_MS
+ARCHIVE_STARTUP_WINDOW_MS = 20 * MINUTE_MS
+INDEX_WAIT = 20
 SUMMARY_SCAN_MS = 4 * 60 * MINUTE_MS
 BACKGROUND_SUMMARY_SCAN_MS = 60 * MINUTE_MS
 INFERENCE_TAB_FIRST_PAGE_MS = 20 * MINUTE_MS
@@ -83,6 +96,11 @@ class SummaryRow(TypedDict):
     value: float
     requests: float | None
     engines: int | None
+
+
+class StartupLogRow(TypedDict):
+    log_key: str
+    line: str
 
 
 class ReadPace(TypedDict):
@@ -132,12 +150,17 @@ class RunError(Exception):
 
 
 def _connect(url: str | None, timeout_ms: int = RPC_TIMEOUT * 1000) -> LogClient:
-    # Same hub and internal discovery as Zephyr. The override can use devbox's existing Marin IAP login.
     if url:
+        if url.startswith("cf-access+https://"):
+            parsed = parse_transport(url)
+            return LogClient.connect(
+                url.removeprefix("cf-access+"), timeout_ms=timeout_ms, interceptors=parsed.auth.interceptors()
+            )
         interceptors = IapAuth(iap_provider_for("marin")).interceptors() if url.startswith("iap+") else ()
         return LogClient.connect(url.removeprefix("iap+"), timeout_ms=timeout_ms, interceptors=interceptors)
 
     def resolve(_endpoint: str) -> str:
+        # Same hub and internal discovery as Zephyr.
         ip = resolve_internal_ip("hai-gcp-models", "us-central1-a", "name = finelog-marin", timeout=DISCOVERY_TIMEOUT)
         return f"http://{ip}:10001"
 
@@ -400,6 +423,107 @@ def _run_metadata(read: ReadRows, run: str, search: Window, date_hint: str | Non
     }
 
 
+def _optional_archive_rows(
+    read: ReadRows, sql: str, namespace: str, limit: int, *, reserve_seconds: int = 0
+) -> list[dict[str, Any]]:
+    try:
+        return read(sql, limit, reserve_seconds=reserve_seconds)
+    except NamespaceNotFoundError:
+        return []
+    except SchemaValidationError as error:
+        # A missing SQL table is reported as a planning error.
+        if f"table 'datafusion.public.{namespace}' not found" not in str(error):
+            raise
+        return []
+
+
+def _rollout_archive_path(read: ReadRows, match: RunMatch, now_ms: int) -> StoragePath | None:
+    execution = match.execution
+    start = match.start_ms if match.start_ms is not None else match.first_ms
+    stop = match.end_ms if match.end_ms is not None else now_ms
+    catalog_window = Window(start - ATTEMPT_MARGIN_MS, min(now_ms, stop + ARCHIVE_CATALOG_MARGIN_MS))
+    catalog = _optional_archive_rows(
+        read,
+        queries.rollout_catalog_sql(execution, catalog_window),
+        queries.ROLLOUT_CATALOG,
+        queries.ARCHIVE_MATCH_LIMIT,
+    )
+    if len(catalog) == 1 and (path := rollouts.archive_path(catalog[0]["uri"])):
+        return path
+
+    if execution.cluster == "local" or not execution.job.startswith("/"):
+        return None
+    startup_window = Window(start - ATTEMPT_MARGIN_MS, min(stop + 1, start + ARCHIVE_STARTUP_WINDOW_MS))
+    startup = _optional_archive_rows(
+        read,
+        queries.rollout_startup_sql(execution, startup_window),
+        "log",
+        queries.ARCHIVE_MATCH_LIMIT,
+        reserve_seconds=2,
+    )
+    if path := _startup_archive_path(cast("list[StartupLogRow]", startup), execution.job):
+        return path
+
+    # A queued controller can start well after its coordinator printed the archive URI.
+    attempts = _optional_archive_rows(
+        read,
+        queries.rollout_submission_sql(execution, catalog_window),
+        queries.CONTROLLER_TASK_ATTEMPT_NAMESPACE,
+        1,
+        reserve_seconds=10,
+    )
+    if not attempts or (submitted := attempts[0]["submitted_ms"]) is None or submitted <= 0:
+        return None
+    launch_window = Window(submitted - ARCHIVE_STARTUP_WINDOW_MS, min(stop + 1, submitted + ATTEMPT_MARGIN_MS))
+    if launch_window.start >= startup_window.start:
+        return None
+    launch = _optional_archive_rows(
+        read,
+        queries.rollout_startup_sql(execution, launch_window),
+        "log",
+        queries.ARCHIVE_MATCH_LIMIT,
+        reserve_seconds=1,
+    )
+    return _startup_archive_path(cast("list[StartupLogRow]", launch), execution.job)
+
+
+def _startup_archive_path(rows: list[StartupLogRow], job: str) -> StoragePath | None:
+    if len(rows) == queries.ARCHIVE_MATCH_LIMIT:
+        return None
+    child = job + queries.TASK_ZERO_SUFFIX
+    child_name = job.rsplit("/", 1)[1]
+    direct: set[StoragePath] = set()
+    launched: set[StoragePath] = set()
+    launch_names: dict[str, str] = {}
+    for row in rows:
+        key, line = row["log_key"], row["line"]
+        _, marker, label = line.partition(queries.ARCHIVE_JOB_MARKER)
+        if marker:
+            # The coordinator prints the leaf name with its local user prefix.
+            launch_names[key] = label.strip().rsplit("/", 1)[-1]
+            continue
+        if (root := rollouts.archive_path(line.partition(queries.ARCHIVE_LOG_MARKER)[2].strip())) is None:
+            continue
+        if key.startswith(child):
+            direct.add(root)
+        elif launch_names.get(key) == child_name:
+            launched.add(root)
+    roots = direct or launched
+    return next(iter(roots)) if len(roots) == 1 else None
+
+
+@contextmanager
+def _archive_errors() -> Iterator[None]:
+    try:
+        yield
+    except (PermissionError, BotoCoreError, ClientError) as error:
+        logger.warning("Hublot rollout archive access failed (%s)", type(error).__name__)
+        raise RunError(502, "Hublot could not access the rollout archive. Check its storage credentials.") from error
+    except (OSError, ValueError, sqlite3.Error) as error:
+        logger.warning("Hublot rollout read failed (%s)", type(error).__name__)
+        raise RunError(502, "Hublot could not read or index the rollout archive.") from error
+
+
 def _window_response(payload: dict[str, Any]) -> JSONResponse:
     response = JSONResponse(payload, headers=NO_STORE)
     if len(response.body) > MAX_RESPONSE_BYTES:
@@ -454,12 +578,14 @@ def _read_metrics(
 
 
 def create_api(_services: Services) -> FastAPI:
+    configure_coreweave_s3()
     api = FastAPI(openapi_url=None)
     url = os.environ.get("HUBLOT_FINELOG_URL")
     client = process_cache.get_or_create("hublot.finelog.v1", (url, RPC_TIMEOUT), lambda: _connect(url))
     slot = process_cache.get_or_create("hublot.read_slot", (), lambda: threading.BoundedSemaphore(1))
     # Keep a plain, typed record that all loaded app revisions can share.
     pace = process_cache.get_or_create("hublot.sample_pace", (url,), lambda: ReadPace(next_start=0.0))
+    indexes = process_cache.get_or_create("hublot.rollout_indexes.v2", (url,), rollouts.RolloutIndexes)
 
     @contextmanager
     def finelog_reader(*, background: bool = False) -> Iterator[ReadRows]:
@@ -515,6 +641,81 @@ def create_api(_services: Services) -> FastAPI:
         search = _search_window(date)
         with finelog_reader() as read:
             return JSONResponse(_run_metadata(read, run, search, date), headers=NO_STORE)
+
+    def resolve_archive_view(run: str, date: str | None) -> ReadView | None:
+        with finelog_reader() as read:
+            match = _resolve_execution(read, run, _search_window(date), date)
+        with finelog_reader() as read:
+            root = _rollout_archive_path(read, match, int(time.time() * 1000))
+        return rollouts.open_archive(root) if root is not None else None
+
+    @api.get("/rollouts")
+    def get_rollouts(
+        run: str = "",
+        date: str | None = None,
+        q: str = Query("", max_length=ROLLOUT_SEARCH_MAX_LENGTH),
+        sort: RolloutSort = RolloutSort.FINISHED_AT_MS,
+        order: Literal["asc", "desc"] = "desc",
+        offset: int = Query(0, ge=0, le=2**53 - 1),
+        limit: int = Query(ROLLOUT_PAGE_SIZE, ge=1, le=100),
+    ) -> JSONResponse:
+        lookup = (_validated_run_lookup(run), date)
+
+        def build() -> rollouts.RolloutSummary | None:
+            with _archive_errors():
+                view = resolve_archive_view(*lookup)
+                return rollouts.RolloutSummary(view) if view is not None else None
+
+        pending, selected = indexes.start(lookup, build)
+        # Keep CPU available to the index builder on request-billed Marina instances.
+        wait([pending], timeout=INDEX_WAIT)
+        if not selected or not pending.done():
+            return JSONResponse({"state": "loading"}, status_code=202, headers=NO_STORE)
+        if pending.exception() is not None:
+            indexes.forget(lookup, pending)
+        index = pending.result()
+        if index is None:
+            return JSONResponse({"state": "absent"}, headers=NO_STORE)
+        with _archive_errors():
+            matches = None
+            if term := q.casefold():
+                search, selected = index.start_search(term, indexes.search_executor)
+                wait([search], timeout=INDEX_WAIT)
+                if not selected or not search.done():
+                    return JSONResponse({"state": "loading", "stage": "search"}, status_code=202, headers=NO_STORE)
+                if search.exception() is not None:
+                    index.forget_search(term, search)
+                matches = search.result()
+            page = rollouts.rollout_page(index.path, matches=matches, sort=sort, order=order, offset=offset, limit=limit)
+            return JSONResponse(page, headers=NO_STORE)
+
+    @api.get("/rollout")
+    def get_rollout(
+        attempt: str = Query(min_length=1, max_length=1024),
+        rollout: str = Query(min_length=1, max_length=1024),
+        run: str = "",
+        date: str | None = None,
+    ) -> JSONResponse:
+        lookup = (_validated_run_lookup(run), date)
+        with _archive_errors():
+            view = indexes.prepared_view(lookup)
+            if view is None:
+                view = resolve_archive_view(*lookup)
+                if view is None:
+                    raise RunError(404, "No FineStore rollout archive was found for this run.")
+            record = rollouts.read_rollout(view, attempt_id=attempt, rollout_id=rollout)
+            if record is None:
+                raise RunError(404, "This rollout was not found in the selected archive.")
+            return JSONResponse(
+                {
+                    "record": {
+                        "attempt": record.attempt.model_dump(mode="json"),
+                        "conversations": [chat.model_dump(mode="json") for chat in record.conversations],
+                    },
+                    "counts": asdict(rollouts.rollout_counts(record.conversations)),
+                },
+                headers=NO_STORE,
+            )
 
     @api.get("/window")
     def get_window(
