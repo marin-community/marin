@@ -215,7 +215,10 @@ def flag_tasks(questions: Iterable[Question], sources: Mapping[str, Iterable[Tra
 
 def item_questions(items_dir: str) -> Iterator[Question]:
     """The question and choices of every item of the Data Kit eval item table under *items_dir*."""
-    for path in sorted((StoragePath(items_dir) / "*.parquet").glob(), key=str):
+    paths = sorted((StoragePath(items_dir) / "*.parquet").glob(), key=str)
+    if not paths:
+        raise ValueError(f"Eval item table {items_dir} has no parquet shards")
+    for path in paths:
         with path.open("rb") as stream:
             table = pq.read_table(stream, columns=["id", "eval", "question", "choices", "reason"])
         for item_id, eval_name, question, choices, reason in zip(
