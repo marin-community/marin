@@ -51,6 +51,14 @@ from levanter.kernels.pallas.short_conv import short_conv
 from levanter.tracker.histogram import SummaryStats
 from levanter.utils.activation import ActivationFunctionEnum
 
+from experiments.grug.fast_track.ark import (
+    ROUTER_THRESHOLD_LOGIT,
+    ArkAuxOptions,
+    ark_attention,
+    ark_router_aux,
+    inject_aux_grad,
+    sample_query_positions,
+)
 from experiments.grug.fast_track.attention_sink import attention_with_lse
 from experiments.grug.fast_track.key_offset import partial_key_offset
 from experiments.grug.fast_track.qb_balancing import qb_beta_hist
@@ -134,6 +142,16 @@ class LocalMixer(StrEnum):
     SLIDING_WINDOW = "sliding_window"
     KDA = "kda"
     """Kimi Delta Attention (``KimiDeltaAttention``); requires ``attn_res``."""
+
+
+class GlobalMixer(StrEnum):
+    """Token mixer of the global layers when the local layers are KDA."""
+
+    SOFTMAX = "softmax"
+    """Full causal softmax attention (GQA or MLA, ``CausalSelfAttention``)."""
+    ARK = "ark"
+    """Attention Routing Kernels (``ArkAttention``, arXiv 2612.06276): per-token routing between a softmax cache
+    and a decayed linear state."""
 
 
 class AttnResLayerBackward(StrEnum):
@@ -350,6 +368,23 @@ class GrugModelConfig:
     """d_v tile of the fused KDA state pass (same math)."""
     kda_extra_heads: int = 0
     """Heads the KDA layers add to ``num_heads`` (same head width); the softmax/MLA layers keep theirs."""
+    global_mixer: GlobalMixer = GlobalMixer.SOFTMAX
+    """Mixer of the global layers (needs ``local_mixer=kda``, so those are the only softmax-stack layers)."""
+    ark_kv_target: float = 0.1
+    """Ark: target fraction of entries routed to the softmax cache (the linear target is ``1 - ark_kv_target``)."""
+    ark_lora_rank: int = 32
+    """Ark: rank of the linear branch's q/k LoRA adapters on the shared q/k projections."""
+    ark_approx_weight: float = 0.01
+    """Ark: weight of the router's approximation KL (the repo's 400M ``alignment_weight``)."""
+    ark_num_aux_queries: int = 10
+    """Ark: query positions sampled per sequence for the approximation KL."""
+    ark_query_block: int = 512
+    """Ark: query rows per block of the dense reference (peak memory is one block's ``[B, H, block, S]`` scores)."""
+    ark_budget_lambda_init: float = 0.1
+    ark_budget_lambda_lr: float = 0.01
+    ark_budget_lambda_max: float = 1000.0
+    ark_budget_ema: float = 0.9
+    """Ark: the adaptive budget weight (``ark_budget_update``): init, step size, cap and deficit-EMA momentum."""
     # Block Attention Residuals (Kimi, arXiv 2603.15031): each sublayer's input is a learned per-sublayer
     # softmax over the RMS-normalized residual-block history (embedding, block sums, running partial).
     attn_res: bool = False
@@ -495,6 +530,15 @@ class GrugModelConfig:
     results as off, where the one train step chooses inside itself. Needs ``bigram_sparse_rows``."""
 
     def __post_init__(self) -> None:
+        if self.global_mixer == GlobalMixer.ARK:
+            if self.local_mixer != LocalMixer.KDA:
+                raise ValueError("global_mixer=ark needs local_mixer=kda (so only the global layers are Ark)")
+            if self.max_seq_len % self.ark_query_block:
+                raise ValueError(f"max_seq_len must be a multiple of ark_query_block ({self.ark_query_block})")
+            if not 0.0 < self.ark_kv_target < 1.0:
+                raise ValueError(f"ark_kv_target must be in (0, 1), got {self.ark_kv_target}")
+            if self.attn_res_kv_layers:
+                raise ValueError("global_mixer=ark does not read attn_res_kv_layers inputs")
         if self.attn_res_two_layer_blocks and self.attn_res_block_starts:
             raise ValueError("attn_res_two_layer_blocks excludes attn_res_block_starts")
         if self.bigram_sparse_rows and not self.attn_res:
@@ -1120,6 +1164,168 @@ class KimiDeltaAttention(eqx.Module):
         return out, stats
 
 
+# GLA-style per-head decay: log f_t = log_sigmoid(x w_f + b) / normalizer (the Ark repo's gate_logit_normalizer).
+ARK_GATE_LOGIT_NORMALIZER = 4.0
+# Prefix of the Ark layers' logging stats; ``Transformer._attn_res_layers`` files them under ``train/ark/``.
+ARK_STAT_PREFIX = "ark_"
+ARK_METRIC_PREFIX = "train/ark/"
+
+
+class ArkAttention(eqx.Module):
+    """Attention Routing Kernels (arXiv 2612.06276) as a global-layer mixer; the math is in ``ark.py``.
+
+    One KV group per head (``num_heads`` groups of ``inferred_head_dim``). Per head and token, a router on the
+    detached input keeps the key/value in the softmax cache (``sigmoid(x w_router) > 0.5``) or folds it into a
+    linear state with feature map ``1 + elu``; both read through one normalizer with a shared scalar decay
+    (no RoPE or relative-position bias). The two branches share the q/k projections; the linear branch adds
+    rank-``ark_lora_rank`` adapters. Per-branch QK-RMSNorm, then an output RMSNorm and SiLU gate (as the paper).
+    ``budget_lambda`` is the adaptive budget weight, set by the train step from ``GrugTrainState.ark_budget``
+    before each forward (it takes no gradient)."""
+
+    w_q: Float[Array, "D NH"]
+    w_k: Float[Array, "D NH"]
+    w_v: Float[Array, "D NH"]
+    w_o: Float[Array, "NH D"]
+    w_g: Float[Array, "D NH"]
+    lora_q_down: Float[Array, "D R"]
+    lora_q_up: Float[Array, "R NH"]
+    lora_k_down: Float[Array, "D R"]
+    lora_k_up: Float[Array, "R NH"]
+    w_router: Float[Array, "D N"]
+    w_decay: Float[Array, "D N"]
+    decay_bias: Float[Array, " N"]
+    budget_lambda: Float[Array, ""]
+    q_norm_exp: "RMSNorm"
+    k_norm_exp: "RMSNorm"
+    q_norm_lin: "RMSNorm"
+    k_norm_lin: "RMSNorm"
+    o_norm: "RMSNorm"
+    cfg: GrugModelConfig = eqx.field(static=True)
+
+    @staticmethod
+    def init(cfg: GrugModelConfig, *, key: PRNGKeyArray) -> "ArkAttention":
+        keys = random.split(key, 11)
+        d, n, h, r, std = cfg.hidden_dim, cfg.num_heads, cfg.inferred_head_dim, cfg.ark_lora_rank, cfg.initializer_std
+        col, row = P(_FSDP_AXES, "model"), P("model", _FSDP_AXES)
+        return ArkAttention(
+            w_q=reshard(_init_weight(keys[0], (d, n * h), std), col),
+            w_k=reshard(_init_weight(keys[1], (d, n * h), std), col),
+            w_v=reshard(_init_weight(keys[2], (d, n * h), std), col),
+            w_o=reshard(_init_weight(keys[3], (n * h, d), std), row),
+            w_g=reshard(_init_weight(keys[4], (d, n * h), std), col),
+            # The repo initializes both adapter matrices at the base std (no zero init).
+            lora_q_down=reshard(_init_weight(keys[5], (d, r), std), P(_FSDP_AXES, None)),
+            lora_q_up=reshard(_init_weight(keys[6], (r, n * h), std), P(None, "model")),
+            lora_k_down=reshard(_init_weight(keys[7], (d, r), std), P(_FSDP_AXES, None)),
+            lora_k_up=reshard(_init_weight(keys[8], (r, n * h), std), P(None, "model")),
+            # No router bias: at init sigmoid(x w_router) ~ 0.5, so about half the entries start in the cache.
+            w_router=reshard(_init_weight(keys[9], (d, n), std), P(None, None)),
+            w_decay=reshard(_init_weight(keys[10], (d, n), std), P(None, None)),
+            decay_bias=jnp.zeros((n,), jnp.float32),
+            budget_lambda=jnp.asarray(cfg.ark_budget_lambda_init, jnp.float32),
+            q_norm_exp=RMSNorm.init(h, 1e-6),
+            k_norm_exp=RMSNorm.init(h, 1e-6),
+            q_norm_lin=RMSNorm.init(h, 1e-6),
+            k_norm_lin=RMSNorm.init(h, 1e-6),
+            o_norm=RMSNorm.init(h, 1e-6),
+            cfg=cfg,
+        )
+
+    @named_call
+    def __call__(
+        self,
+        x: Float[Array, "B S D"],
+        segment_ids: Int[Array, "B S"] | None,
+        token_ids: Int[Array, "B S"],
+    ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
+        """Returns the branch output and its stats: ``outstat/head_gate_off`` plus the ``ARK_STAT_PREFIX`` stats
+        (layer means; ``*_head`` entries are per head)."""
+        cfg = self.cfg
+        if _mesh_axis_size(get_abstract_mesh(), "model") != 1:
+            raise ValueError("ArkAttention replicates heads inside its shard_map; it needs a model axis of size 1")
+        head_dim = cfg.inferred_head_dim
+        b, s, _ = x.shape
+
+        def heads(t: jax.Array) -> jax.Array:
+            return rearrange(t, "... (n d) -> ... n d", d=head_dim)
+
+        q = _proj(x, self.w_q)
+        k = _proj(x, self.w_k)
+        q_lin = q + _proj(_proj(x, self.lora_q_down), self.lora_q_up)
+        k_lin = k + _proj(_proj(x, self.lora_k_down), self.lora_k_up)
+        q_exp, k_exp = self.q_norm_exp(heads(q)), self.k_norm_exp(heads(k))
+        q_lin, k_lin = self.q_norm_lin(heads(q_lin)), self.k_norm_lin(heads(k_lin))
+        v = heads(_proj(x, self.w_v))
+        decay_logit = jnp.einsum("bsd,dn->bsn", x, self.w_decay).astype(jnp.float32) + self.decay_bias
+        log_decay = jax.nn.log_sigmoid(decay_logit) / ARK_GATE_LOGIT_NORMALIZER
+        router_logit = jnp.einsum("bsd,dn->bsn", jax.lax.stop_gradient(x), self.w_router).astype(jnp.float32)
+        if segment_ids is None:
+            segment_ids = jnp.zeros((b, s), jnp.int32)
+
+        spec4, spec3, spec2 = P(_BATCH_AXES, None, None, None), P(_BATCH_AXES, None, None), P(_BATCH_AXES, None)
+        args = (q_exp, k_exp, q_lin, k_lin, v, log_decay, router_logit, segment_ids, token_ids)
+        specs = (spec4,) * 5 + (spec3, spec3, spec2, spec2)
+        args = tuple(reshard(a, spec) for a, spec in zip(args, specs, strict=True))
+        options = ArkAuxOptions(
+            target_lin=1.0 - cfg.ark_kv_target,
+            approx_weight=cfg.ark_approx_weight,
+            num_queries=cfg.ark_num_aux_queries,
+        )
+        core = jax.shard_map(
+            functools.partial(_ark_core, options=options, query_block=cfg.ark_query_block),
+            mesh=get_abstract_mesh(),
+            in_specs=(*specs, P()),
+            out_specs=(spec4, P()),
+            check_vma=False,
+        )
+        o, ark_stats = core(*args, jax.lax.stop_gradient(self.budget_lambda))
+        o = self.o_norm(o.astype(x.dtype))
+        gate_logit = _proj(x, self.w_g)
+        stats: dict[str, jax.Array] = {}
+        _log_head_gate_off(jnp.mean(jax.nn.sigmoid(heads(gate_logit).astype(jnp.float32)), axis=-1), stats)
+        o = jnp.reshape(o * heads(jax.nn.silu(gate_logit)), (b, s, cfg.num_heads * head_dim))
+        o = reshard(o, P(_BATCH_AXES, None, "model"))
+        out = _proj(o, self.w_o, out_sharding=_batch_spec())
+        stats.update({f"{ARK_STAT_PREFIX}{name}": value for name, value in ark_stats.items()})
+        stats[f"{ARK_STAT_PREFIX}budget_lambda"] = jax.lax.stop_gradient(self.budget_lambda)
+        return out, stats
+
+
+def _ark_core(
+    q_exp,
+    k_exp,
+    q_lin,
+    k_lin,
+    v,
+    log_decay,
+    router_logit,
+    segment_ids,
+    token_ids,
+    budget_lambda,
+    *,
+    options: ArkAuxOptions,
+    query_block: int,
+):
+    """``ArkAttention``'s per-device body (inside ``shard_map`` over the batch): the mixing, and the router's
+    auxiliary loss injected into the output's backward. Takes ``[B, S, H, ...]``; returns ``[B, S, H, d]`` and
+    batch-mean stats."""
+    to_heads = functools.partial(jnp.moveaxis, source=2, destination=1)
+    q_exp, k_exp, q_lin, k_lin, v = (to_heads(t) for t in (q_exp, k_exp, q_lin, k_lin, v))
+    log_decay, router_logit = to_heads(log_decay), to_heads(router_logit)
+    keep = router_logit > ROUTER_THRESHOLD_LOGIT
+    o, kept_mass = ark_attention(q_exp, k_exp, q_lin, k_lin, v, log_decay, keep, segment_ids, query_block=query_block)
+    positions = sample_query_positions(token_ids, options.num_queries)
+    aux, stats = ark_router_aux(
+        q_exp, k_exp, q_lin, k_lin, log_decay, router_logit, segment_ids, positions, budget_lambda, options
+    )
+    # Each shard's aux is a mean over its own sequences; the global loss is their mean over shards.
+    num_shards = jax.lax.psum(1, _BATCH_AXES)
+    o = inject_aux_grad(o, aux / num_shards)
+    stats["kept_attention_mass"] = kept_mass
+    stats = {name: jax.lax.pmean(value, _BATCH_AXES) for name, value in stats.items()}
+    return jnp.moveaxis(o, 1, 2), stats
+
+
 class RMSNorm(eqx.Module):
     weight: jax.Array
     eps: float = eqx.field(static=True)
@@ -1394,7 +1600,7 @@ def _sconv_segment_ids(mask: AttentionMask | jax.Array) -> jax.Array | None:
 class Block(eqx.Module):
     rms_attn: RMSNorm
     attn_gated_norm: GatedNorm | None
-    attn: CausalSelfAttention | KimiDeltaAttention
+    attn: CausalSelfAttention | KimiDeltaAttention | ArkAttention
     rms_mlp: RMSNorm
     mlp_gated_norm: GatedNorm | None
     mlp: MoEMLP | DenseMLP
@@ -1415,13 +1621,14 @@ class Block(eqx.Module):
             kda_cfg = dataclasses.replace(
                 cfg, num_heads=cfg.num_heads + cfg.kda_extra_heads, head_dim=cfg.inferred_head_dim
             )
-        attn = (
-            KimiDeltaAttention.init(kda_cfg, key=attn_key)
-            if use_kda
-            else CausalSelfAttention.init(attn_cfg, key=attn_key)
-        )
+        if use_kda:
+            attn = KimiDeltaAttention.init(kda_cfg, key=attn_key)
+        elif cfg.global_mixer == GlobalMixer.ARK:
+            attn = ArkAttention.init(cfg, key=attn_key)
+        else:
+            attn = CausalSelfAttention.init(attn_cfg, key=attn_key)
         # KDA blocks have no branch-output SConv (K3 has only the q/k/v convs).
-        use_attn_sconv = cfg.sconv and "attn" in cfg.sconv_sites and not use_kda
+        use_attn_sconv = cfg.sconv and "attn" in cfg.sconv_sites and isinstance(attn, CausalSelfAttention)
         # Zero-init: every source scores 0, so each gate starts as a uniform average of its sources.
         attn_res_query = reshard(jnp.zeros((cfg.hidden_dim,), jnp.float32), P(None)) if cfg.attn_res else None
         shared = None
@@ -1485,6 +1692,11 @@ class Block(eqx.Module):
         if isinstance(self.attn, KimiDeltaAttention):
             # KDA has no positional encoding or window; it only needs the document boundaries.
             out, stats = self.attn(attn_in, _sconv_segment_ids(mask), kv_input=kv_input)
+        elif isinstance(self.attn, ArkAttention):
+            # Ark's decay is its only position signal; it needs the document boundaries and the tokens (to seed
+            # the router loss's sampled queries).
+            assert kv_input is None and token_ids is not None
+            out, stats = self.attn(attn_in, _sconv_segment_ids(mask), token_ids)
         else:
             out, stats = self.attn(
                 attn_in, mask, disable_rope=disable_rope, is_global=is_global, token_ids=token_ids, kv_input=kv_input
@@ -2273,6 +2485,9 @@ class Transformer(eqx.Module):
         weight_logs: dict[int, tuple[jax.Array, bool]] = {}
         stats_out: list[dict[str, jax.Array]] = []
         z_out: list[jax.Array] = []
+        # Ark layers' stats (``ARK_STAT_PREFIX``): per layer, and per stat the mean over the Ark layers.
+        ark_logs: dict[str, jax.Array] = {}
+        ark_layer_values: dict[str, list[jax.Array]] = {}
         extra_state: dict[str, jax.Array] = {}
         # Extra sources are completed blocks from the start, scored once against every gate.
         blocks: tuple[jax.Array, ...] = extra_sources
@@ -2319,6 +2534,14 @@ class Transformer(eqx.Module):
                 eps,
             )
             z_out.append(stats.pop(_ATTN_RES_Z))
+            for name in [n for n in stats if n.startswith(ARK_STAT_PREFIX)]:
+                value = stats.pop(name)
+                if name.endswith("_head"):
+                    for head in range(value.shape[0]):
+                        ark_logs[f"{name.removesuffix('_head')}_L{i}_h{head}"] = value[head]
+                else:
+                    ark_logs[f"{name}_L{i}"] = value
+                    ark_layer_values.setdefault(name, []).append(value)
             weight_logs[2 * i] = (stats.pop(_ATTN_RES_W_ATTN), partial_before is not None)
             weight_logs[2 * i + 1] = (stats.pop(_ATTN_RES_W_MLP), True)
             stats_out.append(stats)
@@ -2344,6 +2567,9 @@ class Transformer(eqx.Module):
             skipped = (~layer_skip.keep)[..., None].astype(mixed.dtype)
             mixed = mixed + skipped * adapted.astype(mixed.dtype)
         final_stats = {"attn_res_final_max_weight": max_weight, "attn_res_final_entropy": entropy}
+        final_stats.update(ark_logs)
+        # ``ark_lin_frac`` (the mean over Ark layers) drives the train step's adaptive budget weight.
+        final_stats.update({name: jnp.mean(jnp.stack(values)) for name, values in ark_layer_values.items()})
         if "pred" in extra_state:
             final_stats[_ENTROPY_PRED] = extra_state["pred"]
         if "router_frac" in extra_state:
@@ -2490,6 +2716,13 @@ class Transformer(eqx.Module):
             for name in list(router_metrics)
             if name.startswith("attn_res_")
         }
+        final_gate_metrics.update(
+            {
+                f"{ARK_METRIC_PREFIX}{name.removeprefix(ARK_STAT_PREFIX)}": router_metrics.pop(name)
+                for name in list(router_metrics)
+                if name.startswith(ARK_STAT_PREFIX)
+            }
+        )
         if not router_metrics:
             # Dense model: no router to summarize.
             return loss, {

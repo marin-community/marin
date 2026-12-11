@@ -66,10 +66,13 @@ from experiments.grug.checkpointing import (
     restore_grug_state_from_checkpoint,
 )
 from experiments.grug.dispatch import dispatch_grug_training_run
+from experiments.grug.fast_track.ark import ark_budget_update
 from experiments.grug.fast_track.host_stall import HostStallSampler
 from experiments.grug.fast_track.model import (
+    ARK_METRIC_PREFIX,
     FINAL_NORM_INPUT_RMS_KEY,
     DenseMLP,
+    GlobalMixer,
     GradProbeSite,
     GrugModelConfig,
     LayerSkip,
@@ -634,6 +637,30 @@ class GrugTrainState:
     pending_qb_betas: jax.Array
     sparse_bigram: SparseBigramState | None = None
     """``bigram_sparse_rows``: the bigram table's sparse optimizer state (``sparse_bigram``)."""
+    ark_budget: jax.Array | None = None
+    """``global_mixer=ark``: ``[budget_lambda, deficit_ema]`` of the router's adaptive budget weight."""
+
+
+def _apply_ark_budget_lambda(model: Transformer, ark_budget: jax.Array | None) -> Transformer:
+    """Set every Ark layer's ``budget_lambda`` from the train state (it is state, not a trained parameter)."""
+    if ark_budget is None:
+        return model
+    old = model.stacked_blocks.stacked.attn.budget_lambda
+    return eqx.tree_at(lambda m: m.stacked_blocks.stacked.attn.budget_lambda, model, jnp.full_like(old, ark_budget[0]))
+
+
+def _next_ark_budget(model_config: GrugModelConfig, ark_budget: jax.Array, lin_frac: jax.Array, step: jax.Array):
+    lam, ema = ark_budget_update(
+        ark_budget[0],
+        ark_budget[1],
+        lin_frac,
+        step == 0,
+        target_lin=1.0 - model_config.ark_kv_target,
+        lr=model_config.ark_budget_lambda_lr,
+        lam_max=model_config.ark_budget_lambda_max,
+        momentum=model_config.ark_budget_ema,
+    )
+    return jnp.stack([lam, ema])
 
 
 def _apply_qb_betas(model: Transformer, qb_betas: jax.Array) -> Transformer:
@@ -680,6 +707,11 @@ def initial_state(
         opt_state=opt_state,
         pending_qb_betas=jnp.zeros((model_config.num_layers, model_config.num_experts)),
         sparse_bigram=sparse_bigram,
+        ark_budget=(
+            jax.sharding.reshard(jnp.array([model_config.ark_budget_lambda_init, 0.0], jnp.float32), P())
+            if model_config.global_mixer == GlobalMixer.ARK
+            else None
+        ),
     )
 
 
@@ -1030,7 +1062,7 @@ def _make_train_step(
         # Apply pending QB betas to router biases inside JIT (avoids eager
         # host-side kernel launches that can cause SPMD sync issues).
         with jax.named_scope("qb_apply"):
-            qb_params = _apply_qb_betas(state.params, state.pending_qb_betas)
+            qb_params = _apply_ark_budget_lambda(_apply_qb_betas(state.params, state.pending_qb_betas), state.ark_budget)
         extra_active = state.step >= extra_mlp_start_step
 
         if grad_accum_microbatches > 1:
@@ -1099,9 +1131,17 @@ def _make_train_step(
                 model_tree_type=type(state.params),
             )
 
+        ark_budget = state.ark_budget
+        if ark_budget is not None:
+            ark_budget = _next_ark_budget(
+                state.params.config, ark_budget, metrics[f"{ARK_METRIC_PREFIX}lin_frac"], state.step
+            )
+            metrics[f"{ARK_METRIC_PREFIX}budget_lambda_next"] = ark_budget[0]
+            metrics[f"{ARK_METRIC_PREFIX}deficit_ema"] = ark_budget[1]
         next_state = dataclasses.replace(
             state,
             step=state.step + one,
+            ark_budget=ark_budget,
             params=params,
             opt_state=opt_state,
             # Dense blocks have no router, so the forward emits no qb_beta_per_layer; keep the

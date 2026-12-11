@@ -111,6 +111,11 @@ _KDA_ADAM_LEAVES = frozenset({"w_a_down", "w_a_up", "a_log", "dt_bias"})
 _KDA_BETA_LEAF = "w_beta"
 
 
+# Ark global-layer leaves trained by plain Adam without weight decay (the ``kda_decay`` group): the router (trained
+# only by its auxiliary loss), the decay gate, and the budget weight (reset by the train step each step; no gradient).
+_ARK_ADAM_LEAF = re.compile(r"stacked_blocks\.stacked\.attn\.(w_router|w_decay|decay_bias|budget_lambda)")
+
+
 def _kda_leaf(path_lower: str) -> str | None:
     match = _KDA_ATTN_LEAF.fullmatch(path_lower)
     return None if match is None else match.group(1)
@@ -659,7 +664,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             kda_leaf = _kda_leaf(path_lower)
             if kda_leaf == _KDA_BETA_LEAF:
                 return "kda_beta_adam" if self.kda_beta_group == "adam" else self.kda_beta_group
-            if kda_leaf in _KDA_ADAM_LEAVES:
+            if kda_leaf in _KDA_ADAM_LEAVES or _ARK_ADAM_LEAF.fullmatch(path_lower):
                 return "kda_decay"
             if re.search(r"entropy_head|skip_router", path_lower):
                 return "null_gain"
