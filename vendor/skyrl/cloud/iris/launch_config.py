@@ -94,7 +94,6 @@ class RunConfig:
     submission: str = SubmissionMode.WAIT.value
     export_hf: bool = False
     model: str | None = None
-    restore_matching_data_on_import: bool = False
 
 
 @dataclass
@@ -225,6 +224,10 @@ class SkyRLLaunchConfig:
 
 def compose_launch_config(raw: Mapping[str, Any] | DictConfig) -> DictConfig:
     """Compose a raw mapping into the strict structured launch schema."""
+    run = raw.get("run", {})
+    if "restore_matching_data_on_import" in run:
+        # Published launch documents may carry the field from the initial Big Mochi runs.
+        raw = {**raw, "run": {key: value for key, value in run.items() if key != "restore_matching_data_on_import"}}
     composed = OmegaConf.merge(OmegaConf.structured(SkyRLLaunchConfig), raw)
     OmegaConf.to_container(composed, resolve=True, throw_on_missing=True)
     if not composed.inputs.evaluation_data:
@@ -236,9 +239,6 @@ def compose_launch_config(raw: Mapping[str, Any] | DictConfig) -> DictConfig:
             del composed.run.model
     elif not model or model != model.strip():
         raise ValueError("run.model must be a non-empty name without surrounding whitespace")
-    if not composed.run.restore_matching_data_on_import:
-        with open_dict(composed.run):
-            del composed.run.restore_matching_data_on_import
     return composed
 
 
@@ -303,20 +303,6 @@ def _compose_source_recipe(config: DictConfig) -> DictConfig:
     )
     resolved.runtime.training_type = None if training_type is None else training_type.value
     resolved.skyrl = compiled.config
-    if config.run.get("restore_matching_data_on_import") and config.inputs.train_data:
-        trainer = resolved.skyrl.trainer
-        identity = {
-            "sources": [[source.identity, source.get("relative_path")] for source in config.inputs.train_data],
-            "seed": trainer.seed,
-            "shuffle": resolved.skyrl.data.shuffle,
-            "sampling": resolved.skyrl.data.sampling,
-            "batch_size": trainer.train_batch_size,
-            "group_size": resolved.skyrl.generator.n_samples_per_prompt,
-            "groups_per_family": trainer.rollout_buffer.get("groups_per_family"),
-            "object_store_payloads": trainer.rollout_buffer.get("object_store_root") is not None,
-            "step_wise_training": trainer.step_wise_training,
-        }
-        resolved.skyrl.runtime = {**resolved.skyrl.get("runtime", {}), "rollout_data_identity": identity}
     data_kind = parsed.recipe.data.kind
     if resolved.inputs.data_kind != data_kind:
         raise ValueError(

@@ -535,12 +535,10 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
     document = raw_launch_config()
     document["run"]["coordinator_iris_job_id"] = "/tests/coordinator"
     document["run"]["model"] = "test-policy"
-    restore_data_position = entrypoint == "standard" and not own_tokenizer
-    if restore_data_position:
-        document["run"]["restore_matching_data_on_import"] = True
     if own_tokenizer:
         document["inputs"]["model"].update(tokenizer_uri=None, tokenizer_revision=None)
     if resume:
+        document["run"]["restore_matching_data_on_import"] = True  # A published launch can carry this legacy field.
         document["inputs"]["starting_checkpoint"] = {
             "uri": "s3://seed/checkpoints/global_step_2",
             "identity": "checkpoints/seed/resume/step-2@2026.11.13:abc",
@@ -600,11 +598,6 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
     def workload(config):
         assert read_attempt(export_root, "attempt-1") is not None
         assert config.runtime.iris_job_id == "/tests/bootstrap-trainer"
-        if restore_data_position:
-            assert config.runtime.rollout_data_identity.sources == [[selection_identity, "train.parquet"]]
-            assert config.runtime.rollout_data_identity.object_store_payloads is False
-        else:
-            assert "rollout_data_identity" not in config.runtime
         if entrypoint == "standard":
             assert config.runtime.prepared_task_cache.identity == selection_identity
             assert config.runtime.prepared_task_cache.path == str(selection_path / "train.parquet")

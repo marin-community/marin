@@ -574,7 +574,6 @@ class SkyRLSpec:
     evaluation_data: tuple[tuple[str, tuple[ArtifactDataSource, ...]], ...] = ()
     starting_checkpoint: ArtifactStep[Artifact] | None = None
     model_name: str | None = None
-    restore_matching_data_on_import: bool = False
 
     def __post_init__(self) -> None:
         _validate_skyrl_recipe(self.config_yaml, self.topology)
@@ -1072,7 +1071,6 @@ def _launch_config_yaml(
             "submission": "wait",
             "export_hf": export_hf,
             **({"model": spec.model_name} if spec.model_name is not None else {}),
-            **({"restore_matching_data_on_import": True} if spec.restore_matching_data_on_import else {}),
             **({"coordinator_iris_job_id": coordinator_iris_job_id} if coordinator_iris_job_id is not None else {}),
         },
         "runtime": {

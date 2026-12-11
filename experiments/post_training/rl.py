@@ -221,15 +221,15 @@ def _with_run_options(
     cadence = preset.checkpoint_every if checkpoint_every is None else checkpoint_every or None
     recipe = preset.recipe
     if racks is not None:
-        if not isinstance(preset, presets.RackScaledPreset):
+        if not preset.rack_recipes:
             raise click.BadParameter(f"{preset.name} does not accept --racks")
-        settings = preset.rack_settings.get(racks)
-        if settings is None:
-            choices = ", ".join(map(str, sorted(preset.rack_settings)))
+        selected = preset.rack_recipes.get(racks)
+        if selected is None:
+            choices = ", ".join(map(str, sorted(preset.rack_recipes)))
             raise click.BadParameter(f"--racks for {preset.name} must be one of {choices}")
-        if racks != preset.default_racks:
+        if selected != recipe:
             preset = replace(preset, racks=racks)
-            recipe = preset.build_rack_recipe(recipe, racks, settings)
+            recipe = selected
     layout = recipe.layout
     try:
         return replace(
@@ -306,7 +306,7 @@ def build_experiment(
             "Curate against the default task selection or record its full validation file in recipe.exclusions "
             "with a key-based format such as task_spec."
         )
-    if preset.held_out_tasks is not None and (tasks is not None or preset.require_default_holdout):
+    if preset.held_out_tasks is not None and tasks is not None:
         if not _full_validation_exclusions(summary, recipe.selection_artifact(preset.held_out_tasks)):
             raise click.BadParameter(
                 "candidate tasks must record the full held-out selection in recipe.exclusions "
