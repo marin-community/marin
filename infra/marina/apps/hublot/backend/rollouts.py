@@ -161,22 +161,26 @@ def _require_archive_member(root: StoragePath, uri: str) -> None:
         raise ValueError("FineStore reference must be inside the selected archive.")
 
 
-def open_archive(root: StoragePath) -> ReadView | None:
+def open_archive(root: StoragePath, *, commit_id: str | None = None) -> ReadView | None:
     """Pin a snapshot and check that its files belong to the selected archive."""
     layout = FineStoreLayout(str(root))
-    try:
-        head = HeadMetadata.model_validate_json(StoragePath(layout.head_path).read_bytes())
-    except FileNotFoundError:
-        validate_archive(layout)
-        return None
-    if head.format_version != FORMAT_VERSION:
-        raise FormatVersionError(layout.root, found=head.format_version)
-    if head.manifest_path != layout.manifest_path(head.commit_id):
+    head = None
+    if commit_id is None:
+        try:
+            head = HeadMetadata.model_validate_json(StoragePath(layout.head_path).read_bytes())
+        except FileNotFoundError:
+            validate_archive(layout)
+            return None
+        if head.format_version != FORMAT_VERSION:
+            raise FormatVersionError(layout.root, found=head.format_version)
+        commit_id = head.commit_id
+    manifest_path = layout.manifest_path(commit_id)
+    if head is not None and head.manifest_path != manifest_path:
         raise ValueError("FineStore HEAD must reference the manifest for its commit.")
-    _require_archive_member(root, head.manifest_path)
-    snapshot = read_snapshot_at(layout, head.commit_id)
-    if (snapshot.manifest.commit_id, snapshot.manifest.sequence) != (head.commit_id, head.sequence):
-        raise ValueError("FineStore HEAD and manifest describe different commits.")
+    _require_archive_member(root, manifest_path)
+    snapshot = read_snapshot_at(layout, commit_id)
+    if snapshot.manifest.commit_id != commit_id or (head is not None and snapshot.manifest.sequence != head.sequence):
+        raise ValueError("FineStore manifest does not match the selected commit.")
     for table in snapshot.manifest.tables.values():
         _require_archive_member(root, table.metadata_path)
         for shard in table.shards:
@@ -185,7 +189,7 @@ def open_archive(root: StoragePath) -> ReadView | None:
 
 
 def read_rollout(view: ReadView, *, attempt_id: str, rollout_id: str) -> RolloutRecord | None:
-    """Read one rollout from the snapshot used by the list."""
+    """Read one rollout from the given snapshot."""
     attempt = view.point(ROLLOUT_ATTEMPTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
     if attempt is None:
         return None
@@ -430,7 +434,7 @@ def rollout_page(
     offset: int,
     limit: int,
 ) -> RolloutPage:
-    """Filter the full archive, then sort with a stable tie break before slicing."""
+    """Page the summary or its text matches in a stable sort order."""
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         joins = ""
@@ -471,7 +475,7 @@ class RolloutSummary:
             raise
 
     def start_search(self, term: str, executor: ThreadPoolExecutor) -> tuple[Future[tuple[SearchHit, ...]], bool]:
-        """Share a scan for the same term and serialize different searches."""
+        """Return the active search and whether it answers this term."""
         with self._search_lock:
             if term in self._searches:
                 self._searches.move_to_end(term)
@@ -523,15 +527,17 @@ class RolloutIndexes:
             self._recent[key] = future, now
             return future, True
 
-    def prepared_view(self, key: RunLookup) -> ReadView | None:
-        """Return the pinned view when the run has a fresh, completed index."""
+    def prepared_view(self, key: RunLookup, *, commit_id: str | None) -> ReadView | None:
+        """Return the requested view when the run has a fresh, completed index."""
         with self._lock:
             existing = self._recent.get(key)
             if existing is not None:
                 future, accessed = existing
                 if future.done() and future.exception() is None and time.monotonic() - accessed < INDEX_IDLE_TIMEOUT:
                     if index := future.result():
-                        return index.view
+                        token = index.view.token
+                        if commit_id is None or (token is not None and token.commit_id == commit_id):
+                            return index.view
         return None
 
     def forget(self, key: RunLookup, started: Future[RolloutSummary | None]) -> None:

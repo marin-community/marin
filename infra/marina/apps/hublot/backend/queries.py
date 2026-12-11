@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from finelog.client.log_client import LOG_NAMESPACE
 from iris.cluster.stats.tables import CONTROLLER_TASK_ATTEMPT_NAMESPACE
 
 from .query_contract import (
@@ -452,7 +453,7 @@ def sampled_summary_sql(execution: Execution, windows: list[Window], card: str, 
 def driver_sql(execution: Execution, search: Window) -> str:
     return f"""
 SELECT key, epoch_ms, seq, substr(data, 1, 360) AS line
-FROM "log"
+FROM "{LOG_NAMESPACE}"
 WHERE epoch_ms >= {search.start} AND epoch_ms <= {search.end} AND cluster = {_literal(execution.cluster)}
   AND prefix(key, {_literal(execution.job + TASK_ZERO_SUFFIX)})
   AND ({DRIVER_MARKERS})
@@ -489,7 +490,7 @@ def rollout_startup_sql(execution: Execution, search: Window) -> str:
         markers += f" OR contains(data, {_literal(ARCHIVE_JOB_MARKER)})"
     return f"""
 SELECT "key" AS log_key, substr(data, 1, 4096) AS line
-FROM "log"
+FROM "{LOG_NAMESPACE}"
 WHERE epoch_ms >= {search.start} AND epoch_ms < {search.end}
   AND cluster = {_literal(execution.cluster)} AND ({keys}) AND ({markers})
 ORDER BY epoch_ms, seq LIMIT {ARCHIVE_MATCH_LIMIT}"""

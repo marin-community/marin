@@ -23,6 +23,7 @@ from connectrpc.errors import ConnectError
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from finelog.client import LogClient, StatsError
+from finelog.client.log_client import LOG_NAMESPACE
 from finelog.errors import NamespaceNotFoundError, SchemaValidationError
 from finestore.reader import ReadView
 from marina.apps import Services
@@ -457,7 +458,7 @@ def _rollout_archive_path(read: ReadRows, match: RunMatch, now_ms: int) -> Stora
     startup = _optional_archive_rows(
         read,
         queries.rollout_startup_sql(execution, startup_window),
-        "log",
+        LOG_NAMESPACE,
         queries.ARCHIVE_MATCH_LIMIT,
         reserve_seconds=2,
     )
@@ -480,7 +481,7 @@ def _rollout_archive_path(read: ReadRows, match: RunMatch, now_ms: int) -> Stora
     launch = _optional_archive_rows(
         read,
         queries.rollout_startup_sql(execution, launch_window),
-        "log",
+        LOG_NAMESPACE,
         queries.ARCHIVE_MATCH_LIMIT,
         reserve_seconds=1,
     )
@@ -642,12 +643,12 @@ def create_api(_services: Services) -> FastAPI:
         with finelog_reader() as read:
             return JSONResponse(_run_metadata(read, run, search, date), headers=NO_STORE)
 
-    def resolve_archive_view(run: str, date: str | None) -> ReadView | None:
+    def resolve_archive_view(run: str, date: str | None, *, commit_id: str | None = None) -> ReadView | None:
         with finelog_reader() as read:
             match = _resolve_execution(read, run, _search_window(date), date)
         with finelog_reader() as read:
             root = _rollout_archive_path(read, match, int(time.time() * 1000))
-        return rollouts.open_archive(root) if root is not None else None
+        return rollouts.open_archive(root, commit_id=commit_id) if root is not None else None
 
     @api.get("/rollouts")
     def get_rollouts(
@@ -687,20 +688,23 @@ def create_api(_services: Services) -> FastAPI:
                     index.forget_search(term, search)
                 matches = search.result()
             page = rollouts.rollout_page(index.path, matches=matches, sort=sort, order=order, offset=offset, limit=limit)
-            return JSONResponse(page, headers=NO_STORE)
+            token = index.view.token
+            assert token is not None
+            return JSONResponse({**page, "commit_id": token.commit_id}, headers=NO_STORE)
 
     @api.get("/rollout")
     def get_rollout(
         attempt: str = Query(min_length=1, max_length=1024),
         rollout: str = Query(min_length=1, max_length=1024),
+        commit_id: str | None = Query(None, min_length=1, max_length=1024),
         run: str = "",
         date: str | None = None,
     ) -> JSONResponse:
         lookup = (_validated_run_lookup(run), date)
         with _archive_errors():
-            view = indexes.prepared_view(lookup)
+            view = indexes.prepared_view(lookup, commit_id=commit_id)
             if view is None:
-                view = resolve_archive_view(*lookup)
+                view = resolve_archive_view(*lookup, commit_id=commit_id)
                 if view is None:
                     raise RunError(404, "No FineStore rollout archive was found for this run.")
             record = rollouts.read_rollout(view, attempt_id=attempt, rollout_id=rollout)

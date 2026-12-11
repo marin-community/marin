@@ -338,13 +338,20 @@ def test_rollouts_without_catalog_or_startup_record_are_unavailable(api: TestCli
     assert rollout_page(api)["state"] == "absent"
 
 
-def test_rollout_detail_uses_the_snapshot_shown_in_the_table(api: TestClient, saved_archive: SimulatedS3) -> None:
-    first = rollout_page(api, sort="longest_response_tokens", order="desc")["rows"][0]
+def test_rollout_detail_uses_the_snapshot_shown_in_the_table(
+    api: TestClient, saved_archive: SimulatedS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = rollout_page(api, sort="longest_response_tokens", order="desc")
+    first = page["rows"][0]
     assert first["longest_response_tokens"] == 300
     with closing(RolloutLog(ARCHIVE)) as archive:
         archive.write([rollout_fixture("eval", "shared", size=350, task="Revised eval task", eval_step=50)], {})
 
-    response = api.get("/rollout", params={"run": "iris:fixture", "attempt": "eval", "rollout": "shared"})
+    monkeypatch.setattr(rollouts, "INDEX_IDLE_TIMEOUT", 0)
+    response = api.get(
+        "/rollout",
+        params={"run": "iris:fixture", "attempt": "eval", "rollout": "shared", "commit_id": page["commit_id"]},
+    )
     assert response.status_code == 200
     detail = response.json()
     assert detail["record"]["attempt"]["task_id"] == first["task_id"]
