@@ -372,8 +372,15 @@ def sft_resources(dp_racks: int) -> ResourceConfig:
     )
 
 
-def sft_model_config(capacity_factor: float, shadow_experts: ShadowExperts | None) -> GrugModelConfig:
-    model = dataclasses.replace(HERO_MODEL_CONFIG, capacity_factor=capacity_factor, shadow_experts=shadow_experts)
+def sft_model_config(
+    capacity_factor: float, shadow_experts: ShadowExperts | None, *, overflow_rounds: bool = False
+) -> GrugModelConfig:
+    model = dataclasses.replace(
+        HERO_MODEL_CONFIG,
+        capacity_factor=capacity_factor,
+        shadow_experts=shadow_experts,
+        overflow_rounds=overflow_rounds,
+    )
     return with_transport_remat_mode(model)
 
 
@@ -390,6 +397,7 @@ def build_sft_run(
     router_bias_mode: RouterBiasMode,
     capacity_factor: float,
     shadow_experts: ShadowExperts | None,
+    overflow_rounds: bool = False,
     stop_after_steps: int | None = None,
     eval_every: int = 0,
     checkpoint_root: str | None = None,
@@ -411,7 +419,8 @@ def build_sft_run(
     ``eval_every`` counts absolute steps, so the first eval lands on the first multiple after ``start_step``;
     the trainer's first-step eval never fires on a restored run. ``capacity_factor`` replaces the hero's routed
     expert capacity; with a frozen bias, SFT data overflows the hero's 1.5. ``shadow_experts`` takes each EP
-    group's most-loaded experts out of that capacity. ``expert_placement`` renumbers the
+    group's most-loaded experts out of that capacity. ``overflow_rounds`` carries
+    the remaining assignments in additional rounds. ``expert_placement`` renumbers the
     routed experts of ``initialize_from`` so each capacity block carries a similar load.
     """
     allocation = sft_resources(dp_racks)
@@ -427,7 +436,7 @@ def build_sft_run(
         raise ValueError(f"the expert placement permutes {expert_placement.source_checkpoint}, not {initialize_from}")
     if capacity_factor <= 0:
         raise ValueError(f"capacity_factor must be positive, got {capacity_factor}")
-    model = sft_model_config(capacity_factor, shadow_experts)
+    model = sft_model_config(capacity_factor, shadow_experts, overflow_rounds=overflow_rounds)
     context_axis_size = HERO_CONTEXT_AXIS_SIZE
     expert_axis_size = hero_expert_axis_size(context_axis_size)
     if expert_placement is not None:
@@ -693,6 +702,11 @@ def _grad_norm(value: str) -> float | None:
     f"{SFT_SHADOW_EXPERTS.rows_per_token:g} rows per token; 0 sends every assignment through the transport.",
 )
 @click.option(
+    "--overflow-rounds",
+    is_flag=True,
+    help="Carry assignments above ragged receiver capacity in extra rounds.",
+)
+@click.option(
     "--eval-every",
     type=click.IntRange(min=0),
     default=0,
@@ -724,6 +738,7 @@ def main(
     router_bias: str,
     capacity_factor: float,
     shadow_count: int,
+    overflow_rounds: bool,
     eval_every: int,
     checkpoint_root: str | None,
     expert_placement_path: Path | None,
@@ -740,6 +755,7 @@ def main(
         router_bias_mode=RouterBiasMode(router_bias),
         capacity_factor=capacity_factor,
         shadow_experts=(dataclasses.replace(SFT_SHADOW_EXPERTS, count=shadow_count) if shadow_count > 0 else None),
+        overflow_rounds=overflow_rounds,
         stop_after_steps=stop_after_steps,
         eval_every=eval_every,
         checkpoint_root=checkpoint_root,

@@ -50,6 +50,13 @@ def test_sft_recipe_identities(monkeypatch):
     assert config.trainer.save_checkpoints
     assert config.trainer.trainer.checkpointer.keep == [{"every": 500}]
 
+    shadowed = replace(production.recipe, shadow_experts=launch_hero_sft.SFT_SHADOW_EXPERTS)
+    shadowed_artifact = shadowed.train_artifact(production.resources, prefix="/tmp/mochi-production")
+    overflow = replace(shadowed, overflow_rounds=True).train_artifact(
+        production.resources, prefix="/tmp/mochi-production"
+    )
+    assert overflow.fingerprint() != shadowed_artifact.fingerprint()
+
     old_mesh = MeshConfig(
         axes={"data": 1, "replica": 1, "model": 1, "context": 4, "expert": -1},
         compute_mapping={"batch": ["replica_dcn", "data", "expert"], "position": "context"},

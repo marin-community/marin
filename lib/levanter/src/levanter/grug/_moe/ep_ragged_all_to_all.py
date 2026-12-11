@@ -13,8 +13,8 @@ Axis names used in the shape annotations:
     I2      gate and up projections fused, 2 * I
     E       experts in the model
     Elocal  experts held by this shard
-    Echunk  experts in one sequential chunk, Elocal / chunks
-    C       rows in one chunk's receiver buffer, the per-chunk capacity
+    Estep   experts in one capacity block or overflow round
+    C       rows in a receiver buffer, the chunk or overflow-round capacity
     S       shards on the expert axis
     U       expert-granular transfers on the expert axis
     R       shadowed experts, ShadowExperts.count
@@ -139,19 +139,19 @@ class _ExpertMlp(Protocol):
     def forward(
         self,
         x_dispatch: Float[Array, "C H"],
-        moe_w13_local: Float[Array, "Echunk H I2"],
-        moe_w2_local: Float[Array, "Echunk I H"],
-        physical_group_sizes: Int[Array, "Echunk"],
-        active_group_sizes: Int[Array, "Echunk"],
+        moe_w13_local: Float[Array, "Estep H I2"],
+        moe_w2_local: Float[Array, "Estep I H"],
+        physical_group_sizes: Int[Array, "Estep"],
+        active_group_sizes: Int[Array, "Estep"],
     ) -> tuple[Float[Array, "C H"], tuple[jax.Array, ...]]: ...
 
     def apply(
         self,
         x_dispatch: Float[Array, "C H"],
-        moe_w13_local: Float[Array, "Echunk H I2"],
-        moe_w2_local: Float[Array, "Echunk I H"],
-        physical_group_sizes: Int[Array, "Echunk"],
-        active_group_sizes: Int[Array, "Echunk"],
+        moe_w13_local: Float[Array, "Estep H I2"],
+        moe_w2_local: Float[Array, "Estep I H"],
+        physical_group_sizes: Int[Array, "Estep"],
+        active_group_sizes: Int[Array, "Estep"],
     ) -> tuple[Float[Array, "C H"], object]:
         """`forward`'s output without the residuals, for a forward pass whose backward recomputes.
 
@@ -162,7 +162,7 @@ class _ExpertMlp(Protocol):
 
     def backward(
         self, residuals: tuple[jax.Array, ...], cotangent: Float[Array, "C H"]
-    ) -> tuple[Float[Array, "C H"], Float[Array, "Echunk H I2"], Float[Array, "Echunk I H"], Float[Array, "C"]]: ...
+    ) -> tuple[Float[Array, "C H"], Float[Array, "Estep H I2"], Float[Array, "Estep I H"], Float[Array, "C"]]: ...
 
 
 @dataclasses.dataclass(frozen=True)
@@ -390,6 +390,11 @@ class _TransportBufferSite(IntEnum):
     DISPATCH_COTANGENT = auto()
     RETURN_COTANGENT = auto()
     OUTPUT_DOT_COTANGENT = auto()
+    OVERFLOW_DISPATCH_OUTPUT = auto()
+    OVERFLOW_RETURN_OUTPUT = auto()
+    OVERFLOW_RETURN_COTANGENT = auto()
+    OVERFLOW_DISPATCH_COTANGENT = auto()
+    OVERFLOW_OUTPUT_DOT_COTANGENT = auto()
 
 
 def _transport_buffer(
@@ -440,15 +445,24 @@ def _accepted_assignments(
     )
 
 
+class _OverflowSchedule(NamedTuple):
+    """Transport prefixes after shadow routing and the agreed number of extra rounds."""
+
+    transport_group_sizes: Int[Array, "S E"]  # excludes the shadowed tails
+    first_pass_sent: Int[Array, "S E"]
+    rounds: Int[Array, ""]
+
+
 class _ExpertRouting(NamedTuple):
     """This shard's routing, all integer or boolean, shared by the forward and the backward."""
 
     sorted_indices: Int[Array, "TK"]
-    accepted: Bool[Array, "Tlocal K"]
+    accepted: Bool[Array, "Tlocal K"]  # carried by the capacity blocks; overflow rounds carry the rest
     group_sizes: Int[Array, "E"]
     all_group_sizes: Int[Array, "S E"]
     chunk_clipped_group_sizes: tuple[Int[Array, "S E"], ...]
     shard_id: Int[Array, ""]
+    overflow: _OverflowSchedule | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -458,9 +472,9 @@ class _ExpertLayout:
     tokens_per_shard: int
     topk: int
     local_experts: int
-    ep_size: int
     chunk_experts: int
     chunk_capacity: int
+    overflow_capacity: int
     expert_mlp: _ExpertMlp
 
     @property
@@ -468,8 +482,8 @@ class _ExpertLayout:
         return self.local_experts // self.chunk_experts
 
 
-class _ChunkPlan(NamedTuple):
-    """One chunk's transfers and group sizes.
+class _TransportPlan(NamedTuple):
+    """One transport step's transfers and group sizes.
 
     ``_expert_granular_a2a_params`` builds the dispatch and return parameters as mirror
     transfers: each is the other's transpose (JAX's ragged_all_to_all transpose rule derives the
@@ -479,53 +493,307 @@ class _ChunkPlan(NamedTuple):
 
     dispatch_params: ExpertA2aParams
     return_params: ExpertA2aParams
-    physical_group_sizes: Int[Array, "Echunk"]
-    active_group_sizes: Int[Array, "Echunk"]
+    physical_group_sizes: Int[Array, "Estep"]
+    active_group_sizes: Int[Array, "Estep"]
 
 
 class _ChunkResiduals(NamedTuple):
-    plan: _ChunkPlan
+    plan: _TransportPlan
     expert_mlp: tuple[jax.Array, ...]
 
 
-def _chunk_plans(routing: _ExpertRouting, layout: _ExpertLayout) -> tuple[_ChunkPlan, ...]:
+def _transport_plan(
+    all_group_sizes: Int[Array, "S E"],
+    clipped_group_sizes: Int[Array, "S E"],
+    shard_id: Int[Array, ""],
+    *,
+    local_experts: int,
+    receiver_capacity: int,
+    experts: slice,
+) -> _TransportPlan:
+    """Build mirror transfers and expert group sizes for one receiver buffer."""
+    ep_size = all_group_sizes.shape[0]
+    dispatch_params, return_params = _expert_granular_a2a_params(
+        all_group_sizes,
+        clipped_group_sizes,
+        shard_id,
+        local_expert_size=local_experts,
+    )
+    active_group_sizes = jnp.sum(
+        clipped_group_sizes.reshape(ep_size, ep_size, local_experts)[:, shard_id, :],
+        axis=0,
+    )[experts]
+    total_valid = jnp.sum(active_group_sizes, dtype=jnp.int32)
+    physical_group_sizes = active_group_sizes.at[-1].add(receiver_capacity - total_valid)
+    return _TransportPlan(dispatch_params, return_params, physical_group_sizes, active_group_sizes)
+
+
+def _chunk_plans(routing: _ExpertRouting, layout: _ExpertLayout) -> tuple[_TransportPlan, ...]:
     plans = []
     for chunk_index, clipped_group_sizes in enumerate(routing.chunk_clipped_group_sizes):
         with jax.named_scope(f"moe_chunk_{chunk_index}"):
-            # Sender starts come from the full (unmasked) sizes, so each chunk reads its
-            # groups' accepted prefixes in place in the shared sorted buffer.
-            dispatch_params, return_params = _expert_granular_a2a_params(
-                routing.all_group_sizes,
-                clipped_group_sizes,
-                routing.shard_id,
-                local_expert_size=layout.local_experts,
-            )
-            active_all = jnp.sum(  # [Elocal]
-                clipped_group_sizes.reshape(layout.ep_size, layout.ep_size, layout.local_experts)[
-                    :, routing.shard_id, :
-                ],
-                axis=0,
-            )
             experts = slice(chunk_index * layout.chunk_experts, (chunk_index + 1) * layout.chunk_experts)
-            active_group_sizes = active_all[experts]  # [Echunk]
-            total_valid = jnp.sum(active_group_sizes, dtype=jnp.int32)
-            physical_group_sizes = active_group_sizes.at[-1].add(layout.chunk_capacity - total_valid)  # [Echunk]
-            plans.append(_ChunkPlan(dispatch_params, return_params, physical_group_sizes, active_group_sizes))
+            plans.append(
+                _transport_plan(
+                    routing.all_group_sizes,
+                    clipped_group_sizes,
+                    routing.shard_id,
+                    local_experts=layout.local_experts,
+                    receiver_capacity=layout.chunk_capacity,
+                    experts=experts,
+                )
+            )
     return tuple(plans)
 
 
-def _dispatch_chunk(sorted_x: Float[Array, "TK H"], plan: _ChunkPlan, layout: _ExpertLayout) -> Float[Array, "C H"]:
-    # Accepted rows are the prefix of each unclipped expert group and receiver offsets pack
-    # arrivals expert-major, so the received buffer feeds the grouped MLP directly: no sender
-    # compaction and no receiver-side permute.
+def _dispatch_rows(
+    source: Float[Array, "TK H"],
+    plan: _TransportPlan,
+    *,
+    capacity: int,
+    site: _TransportBufferSite,
+) -> Float[Array, "C H"]:
+    """Pack sorted rows into a fresh expert-major receiver buffer."""
     dispatch_init = _transport_buffer(  # [C, H]
-        layout.chunk_capacity,
-        sorted_x.shape[1],
-        sorted_x.dtype,
+        capacity,
+        source.shape[1],
+        source.dtype,
         plan.dispatch_params.send_sizes,
-        site=_TransportBufferSite.DISPATCH_OUTPUT,
+        site=site,
     )
-    return jax.lax.ragged_all_to_all(sorted_x, dispatch_init, *plan.dispatch_params, axis_name="expert")
+    return jax.lax.ragged_all_to_all(source, dispatch_init, *plan.dispatch_params, axis_name="expert")
+
+
+def _return_rows(
+    source: Float[Array, "C D"], plan: _TransportPlan, *, site: _TransportBufferSite
+) -> Float[Array, "C D"]:
+    """Send a receiver buffer's rows back to their slots in a fresh sender buffer of the same shape."""
+    return_init = _transport_buffer(
+        source.shape[0], source.shape[1], source.dtype, plan.return_params.send_sizes, site=site
+    )
+    return jax.lax.ragged_all_to_all(source, return_init, *plan.return_params, axis_name="expert")
+
+
+def _overflow_round_sizes(remaining: Int[Array, "S E"], *, local_experts: int, capacity: int) -> Int[Array, "S E"]:
+    """Rows each sender moves to each expert in one round, at most ``capacity`` per sender and per receiver.
+
+    A round with rows remaining moves at least one: some sender offers its first remaining group,
+    and that group's receiver takes the first group it is offered.
+    """
+    offered = _prefix_cap_counts(remaining, capacity=capacity)
+    return _clip_receiver_group_sizes(offered, local_expert_size=local_experts, receiver_capacity=capacity)
+
+
+def _overflow_schedule(
+    transport_group_sizes: Int[Array, "S E"],
+    chunk_clipped_group_sizes: tuple[Int[Array, "S E"], ...],
+    *,
+    local_experts: int,
+    capacity: int,
+    token_sharding_axes: tuple[str, ...],
+) -> _OverflowSchedule:
+    first_pass_sent = sum(chunk_clipped_group_sizes)
+
+    def count_round(carry):
+        sent, rounds = carry
+        sizes = _overflow_round_sizes(transport_group_sizes - sent, local_experts=local_experts, capacity=capacity)
+        return sent + sizes, rounds + 1
+
+    _, rounds = jax.lax.while_loop(
+        lambda carry: jnp.any(carry[0] < transport_group_sizes), count_round, (first_pass_sent, jnp.int32(0))
+    )
+    # Every EP group must issue the same number of collectives, even if one group has no overflow.
+    return _OverflowSchedule(transport_group_sizes, first_pass_sent, jax.lax.pmax(rounds, token_sharding_axes))
+
+
+class _OverflowRound(NamedTuple):
+    """One overflow round's transfers and the assignments this shard sends in it.
+
+    Slot ``j`` of the round's send buffer holds assignment ``assignments[j]``, a flat ``token * K + slot``
+    index, expert-major. An inactive slot ``j`` holds ``Tlocal * K + j``. ``positions`` is the inverse
+    map, with ``C`` for assignments the round does not carry.
+    """
+
+    plan: _TransportPlan
+    assignments: Int[Array, "C"]
+    positions: Int[Array, "Tlocal K"]
+    sent: Int[Array, "S E"]  # every pass's rows through this round
+
+
+def _overflow_round(
+    sent: Int[Array, "S E"],
+    routing: _ExpertRouting,
+    layout: _ExpertLayout,
+) -> _OverflowRound:
+    """Plan one round between compact buffers: each sender packs only the rows it sends this round."""
+    assert routing.overflow is not None
+    capacity = layout.overflow_capacity
+    sizes = _overflow_round_sizes(
+        routing.overflow.transport_group_sizes - sent, local_experts=layout.local_experts, capacity=capacity
+    )
+    # With the round's sizes as the senders' whole groups, the mirror transfers read and write
+    # compact send buffers.
+    plan = _transport_plan(
+        sizes,
+        sizes,
+        routing.shard_id,
+        local_experts=layout.local_experts,
+        receiver_capacity=capacity,
+        experts=slice(None),
+    )
+    assignments_per_shard = routing.sorted_indices.shape[0]
+    sending = sizes[routing.shard_id]  # [E]
+    buffer_ends = jnp.cumsum(sending)  # [E]
+    slot = jnp.arange(capacity, dtype=jnp.int32)  # [C]
+    expert_of_slot = jnp.minimum(jnp.searchsorted(buffer_ends, slot, side="right"), sending.shape[0] - 1)  # [C]
+    # An expert's rows continue its group in the sorted buffer after the rows earlier passes carried.
+    next_rows = jnp.cumsum(routing.group_sizes) - routing.group_sizes + sent[routing.shard_id]  # [E]
+    sorted_rows = next_rows[expert_of_slot] + slot - (buffer_ends - sending)[expert_of_slot]
+    active = slot < buffer_ends[-1]
+    assignments = jnp.where(
+        active, routing.sorted_indices[jnp.where(active, sorted_rows, 0)], assignments_per_shard + slot
+    )
+    positions = (
+        jnp.full((assignments_per_shard,), capacity, jnp.int32)
+        .at[assignments]
+        .set(slot, mode="drop", unique_indices=True)
+    )
+    return _OverflowRound(plan, assignments, positions.reshape(-1, layout.topk), sent + sizes)
+
+
+def _overflow_forward(
+    x_local: Float[Array, "Tlocal H"],
+    weights: Float[Array, "Tlocal K"],
+    w13: Float[Array, "Elocal H I2"],
+    w2: Float[Array, "Elocal I H"],
+    routing: _ExpertRouting,
+    layout: _ExpertLayout,
+) -> Float[Array, "Tlocal H"]:
+    """Each token's weighted sum of the expert outputs the overflow rounds carry for it.
+
+    A round gathers its rows from ``x_local`` into a ``[C, H]`` buffer and combines the returned
+    rows the same way, so its transport buffers do not grow with the assignment count.
+    """
+    schedule = routing.overflow
+    assert schedule is not None
+    capacity = layout.overflow_capacity
+
+    def body(carry):
+        rounds_left, sent, out = carry
+        rows = _overflow_round(sent, routing, layout)
+        plan = rows.plan
+        tokens = jnp.minimum(rows.assignments // layout.topk, layout.tokens_per_shard - 1)
+        x_dispatch = _dispatch_rows(
+            jnp.take(x_local, tokens, axis=0),
+            plan,
+            capacity=capacity,
+            site=_TransportBufferSite.OVERFLOW_DISPATCH_OUTPUT,
+        )
+        out_dispatch, _ = layout.expert_mlp.apply(
+            x_dispatch, w13, w2, plan.physical_group_sizes, plan.active_group_sizes
+        )
+        out_rows = _return_rows(out_dispatch, plan, site=_TransportBufferSite.OVERFLOW_RETURN_OUTPUT)
+        return rounds_left - 1, rows.sent, out + _shadow_combine(out_rows, rows.positions, weights).astype(out.dtype)
+
+    with jax.named_scope("moe_overflow"):
+        _, _, out = jax.lax.while_loop(
+            lambda carry: carry[0] > 0, body, (schedule.rounds, schedule.first_pass_sent, jnp.zeros_like(x_local))
+        )
+    return out
+
+
+def _overflow_backward(
+    x_local: Float[Array, "Tlocal H"],
+    weights: Float[Array, "Tlocal K"],
+    w13: Float[Array, "Elocal H I2"],
+    w2: Float[Array, "Elocal I H"],
+    routing: _ExpertRouting,
+    layout: _ExpertLayout,
+    out_cotangent: Float[Array, "Tlocal H"],
+) -> tuple[
+    Float[Array, "Tlocal H"], Float[Array, "Tlocal K"], Float[Array, "Elocal H I2"], Float[Array, "Elocal I H"]
+]:
+    """Replay each round and sum the cotangents of ``x_local``, the weights and the expert weights."""
+    schedule = routing.overflow
+    assert schedule is not None
+    capacity = layout.overflow_capacity
+    assignments_per_shard = routing.sorted_indices.shape[0]
+    expert_side = layout.expert_mlp.routing_weight_gradient == _RoutingWeightGradient.EXPERT_SIDE
+    weights_f32 = weights.astype(jnp.float32).reshape(-1)
+
+    def body(carry):
+        rounds_left, sent, x_cotangent, weights_cotangent, dw13, dw2 = carry
+        rows = _overflow_round(sent, routing, layout)
+        plan = rows.plan
+        active = rows.assignments < assignments_per_shard
+        assignment = jnp.where(active, rows.assignments, 0)
+        row_tokens = assignment // layout.topk
+        row_weights = jnp.where(active, weights_f32[assignment], 0)  # [C]
+        x_dispatch = _dispatch_rows(
+            jnp.take(x_local, row_tokens, axis=0),
+            plan,
+            capacity=capacity,
+            site=_TransportBufferSite.OVERFLOW_DISPATCH_OUTPUT,
+        )
+        out_dispatch, mlp_residuals = layout.expert_mlp.forward(
+            x_dispatch, w13, w2, plan.physical_group_sizes, plan.active_group_sizes
+        )
+        row_out_cotangent = out_cotangent[row_tokens].astype(jnp.float32)  # [C, H]
+        # Both receiver buffers are live together and require distinct allocation sites.
+        out_dispatch_cotangent = _dispatch_rows(
+            (row_out_cotangent * row_weights[:, None]).astype(out_cotangent.dtype),
+            plan,
+            capacity=capacity,
+            site=_TransportBufferSite.OVERFLOW_RETURN_COTANGENT,
+        )
+        x_dispatch_cotangent, round_dw13, round_dw2, row_output_dot = layout.expert_mlp.backward(
+            mlp_residuals, out_dispatch_cotangent
+        )
+        x_rows_cotangent = _return_rows(
+            x_dispatch_cotangent, plan, site=_TransportBufferSite.OVERFLOW_DISPATCH_COTANGENT
+        )
+        carried = (rows.positions < capacity).astype(jnp.float32)
+        x_cotangent = x_cotangent + _shadow_combine(x_rows_cotangent, rows.positions, carried).astype(
+            x_cotangent.dtype
+        )
+        if expert_side:
+            # <dout, y> = <dy, y> / w, as in the capacity blocks.
+            output_dot = _return_rows(
+                row_output_dot[:, None], plan, site=_TransportBufferSite.OVERFLOW_OUTPUT_DOT_COTANGENT
+            )[:, 0]
+            divisible = active & (row_weights != 0)
+            row_weight_cotangent = jnp.where(divisible, output_dot / jnp.where(divisible, row_weights, 1), 0)
+        else:
+            out_rows = _return_rows(out_dispatch, plan, site=_TransportBufferSite.OVERFLOW_RETURN_OUTPUT)
+            row_weight_cotangent = jnp.where(
+                active, jnp.sum(row_out_cotangent * out_rows.astype(jnp.float32), axis=-1), 0
+            )
+        weights_cotangent = weights_cotangent.at[rows.assignments].set(
+            row_weight_cotangent, mode="drop", unique_indices=True
+        )
+        return (
+            rounds_left - 1,
+            rows.sent,
+            x_cotangent,
+            weights_cotangent,
+            dw13 + round_dw13.astype(dw13.dtype),
+            dw2 + round_dw2.astype(dw2.dtype),
+        )
+
+    with jax.named_scope("moe_overflow"):
+        _, _, x_cotangent, weights_cotangent, dw13, dw2 = jax.lax.while_loop(
+            lambda carry: carry[0] > 0,
+            body,
+            (
+                schedule.rounds,
+                schedule.first_pass_sent,
+                jnp.zeros(x_local.shape, out_cotangent.dtype),
+                jnp.zeros((assignments_per_shard,), jnp.float32),
+                jnp.zeros_like(w13),
+                jnp.zeros_like(w2),
+            ),
+        )
+    return x_cotangent, weights_cotangent.reshape(weights.shape).astype(weights.dtype), dw13, dw2
 
 
 # One chunk's expert MLP: its output, its residuals, and the value the next chunk's dispatch waits on.
@@ -554,6 +822,8 @@ def _routed_experts_forward(
     moe_w13_local: Float[Array, "Elocal H I2"],
     moe_w2_local: Float[Array, "Elocal I H"],
     routing: _ExpertRouting,
+    x_local: Float[Array, "Tlocal H"],
+    overflow_weights: Float[Array, "Tlocal K"] | None,
     layout: _ExpertLayout,
     chunk_mlp: _ChunkMlpCall,
 ) -> tuple[Float[Array, "Tlocal H"], tuple[_ChunkResiduals, ...], Float[Array, "TK H"]]:
@@ -577,7 +847,9 @@ def _routed_experts_forward(
                 # drops it and must not be held to it. (Dispatching chunk c+1 during chunk c's MLP
                 # measured 3 ms per layer slower in a rematted four-GPU layer scan.)
                 source, _ = jax.lax.optimization_barrier((sorted_x, previous_ready))
-            x_dispatch = _dispatch_chunk(source, plan, layout)  # [C, H]
+            x_dispatch = _dispatch_rows(
+                source, plan, capacity=layout.chunk_capacity, site=_TransportBufferSite.DISPATCH_OUTPUT
+            )  # [C, H]
             experts = slice(chunk_index * layout.chunk_experts, (chunk_index + 1) * layout.chunk_experts)
             out_dispatch, expert_mlp_residuals, previous_ready = chunk_mlp(  # [C, H]
                 x_dispatch,
@@ -601,21 +873,29 @@ def _routed_experts_forward(
             tokens_per_shard=layout.tokens_per_shard,
             topk=layout.topk,
         ).astype(sorted_x.dtype)
+    if overflow_weights is not None:
+        # Start the rounds after the last capacity block's MLP, as each block starts after the previous one.
+        x_local, _ = jax.lax.optimization_barrier((x_local, previous_ready))
+        out = out + _overflow_forward(x_local, overflow_weights, moe_w13_local, moe_w2_local, routing, layout)
     return out, tuple(chunk_residuals), returned
 
 
-@functools.partial(jax.custom_vjp, nondiff_argnums=(5,))
+@functools.partial(jax.custom_vjp, nondiff_argnums=(7,))
 def _routed_experts(
     sorted_x: Float[Array, "TK H"],
     weights: Float[Array, "Tlocal K"],
     moe_w13_local: Float[Array, "Elocal H I2"],
     moe_w2_local: Float[Array, "Elocal I H"],
     routing: _ExpertRouting,
+    x_local: Float[Array, "Tlocal H"],
+    overflow_weights: Float[Array, "Tlocal K"] | None,
     layout: _ExpertLayout,
 ) -> Float[Array, "Tlocal H"]:
     """Dispatch the sorted rows to their experts, run the expert MLP, return and combine.
 
     ``weights`` must be zero for every assignment that ``routing.accepted`` marks as dropped.
+    With overflow rounds, ``overflow_weights`` holds the weights of the assignments the rounds
+    carry and is zero elsewhere, and the rounds read their rows from ``x_local``.
 
     ``layout.expert_mlp.routing_weight_gradient`` selects the routing-weight gradient. EXACT keeps
     the returned expert outputs ``y`` for the backward and differentiates the combine. With
@@ -636,29 +916,34 @@ def _routed_experts(
         moe_w13_local,
         moe_w2_local,
         routing,
+        x_local,
+        overflow_weights,
         layout,
         _forward_without_residuals(layout.expert_mlp),
     )
     return out
 
 
-def _routed_experts_fwd(sorted_x, weights, moe_w13_local, moe_w2_local, routing, layout):
+def _routed_experts_fwd(sorted_x, weights, moe_w13_local, moe_w2_local, routing, x_local, overflow_weights, layout):
     out, chunk_residuals, returned = _routed_experts_forward(
         sorted_x,
         weights,
         moe_w13_local,
         moe_w2_local,
         routing,
+        x_local,
+        overflow_weights,
         layout,
         _forward_with_residuals(layout.expert_mlp),
     )
     if layout.expert_mlp.routing_weight_gradient == _RoutingWeightGradient.EXPERT_SIDE:
         returned = None
-    return out, (weights, routing, chunk_residuals, returned)
+    replay_inputs = None if overflow_weights is None else (x_local, overflow_weights, moe_w13_local, moe_w2_local)
+    return out, (weights, routing, chunk_residuals, returned, replay_inputs)
 
 
 def _routed_experts_bwd(layout, residuals, out_cotangent):
-    weights, routing, chunk_residuals, returned = residuals
+    weights, routing, chunk_residuals, returned, replay_inputs = residuals
     expert_side = layout.expert_mlp.routing_weight_gradient == _RoutingWeightGradient.EXPERT_SIDE
     assignments = routing.sorted_indices.shape[0]
     hidden_dim = out_cotangent.shape[1]
@@ -688,25 +973,31 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
         routing.group_sizes,
         site=_TransportBufferSite.DISPATCH_COTANGENT,
     )  # [TK, H]
+    output_dot = None
     if expert_side:
         output_dot = _transport_buffer(
             assignments, 1, jnp.float32, routing.group_sizes, site=_TransportBufferSite.OUTPUT_DOT_COTANGENT
         )  # [TK, 1]
+    x_local_cotangent = None
+    overflow_weights_cotangent = None
+    if replay_inputs is not None:
+        x_local, overflow_weights, w13, w2 = replay_inputs
+        overflow_cotangents = _overflow_backward(x_local, overflow_weights, w13, w2, routing, layout, out_cotangent)
+        # Replay before computing the first-pass weight gradients to keep their
+        # buffers out of the replay. Sum overflow separately and add each first-pass gradient once.
+        returned_cotangent, overflow_cotangents = jax.lax.optimization_barrier(
+            (returned_cotangent, overflow_cotangents)
+        )
+        x_local_cotangent, overflow_weights_cotangent, overflow_dw13, overflow_dw2 = overflow_cotangents
+
     moe_w13_cotangents = []
     moe_w2_cotangents = []
     for chunk_index in reversed(range(layout.chunks)):
         plan, expert_mlp_residuals = chunk_residuals[chunk_index]
         with jax.named_scope(f"moe_chunk_{chunk_index}"):
-            out_dispatch_init = _transport_buffer(
-                layout.chunk_capacity,
-                hidden_dim,
-                out_cotangent.dtype,
-                plan.return_params.recv_sizes,
-                site=_TransportBufferSite.RETURN_COTANGENT,
-            )
             # Each transport's cotangent travels back along its mirror transfer.
-            out_dispatch_cotangent = jax.lax.ragged_all_to_all(
-                returned_cotangent, out_dispatch_init, *plan.dispatch_params, axis_name="expert"
+            out_dispatch_cotangent = _dispatch_rows(
+                returned_cotangent, plan, capacity=layout.chunk_capacity, site=_TransportBufferSite.RETURN_COTANGENT
             )
             x_dispatch_cotangent, w13_cotangent, w2_cotangent, row_output_dot = layout.expert_mlp.backward(
                 expert_mlp_residuals, out_dispatch_cotangent
@@ -725,7 +1016,7 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
             moe_w2_cotangents.append(w2_cotangent)
 
     with jax.named_scope("combine"):
-        if expert_side:
+        if output_dot is not None:
             assignment_output_dot = output_dot[:, 0][positions].reshape(weights.shape)
             # d/dw of w * <dout, y> is <dout, y> = <dy, y> / w. Dropped and padding assignments
             # carry no weight and get a zero gradient without the division.
@@ -747,12 +1038,20 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
             # Dropped rows were never written, and their gradient may have read anything.
             weights_cotangent = jnp.where(routing.accepted, weights_cotangent, 0)
         weights_cotangent = weights_cotangent.astype(weights.dtype)
+
+    dw13 = jnp.concatenate(moe_w13_cotangents[::-1], axis=0)
+    dw2 = jnp.concatenate(moe_w2_cotangents[::-1], axis=0)
+    if replay_inputs is not None:
+        dw13 = dw13 + overflow_dw13.astype(dw13.dtype)
+        dw2 = dw2 + overflow_dw2.astype(dw2.dtype)
     return (
         dispatch_cotangent,
         weights_cotangent,
-        jnp.concatenate(moe_w13_cotangents[::-1], axis=0),
-        jnp.concatenate(moe_w2_cotangents[::-1], axis=0),
+        dw13,
+        dw2,
         None,
+        x_local_cotangent,
+        overflow_weights_cotangent,
     )
 
 
@@ -963,6 +1262,7 @@ def _moe_mlp_ep_ragged_a2a_local(
     capacity_factor: float,
     token_sharding_axes: tuple[str, ...],
     shadow_experts: ShadowExperts | None = None,
+    overflow_rounds: bool = False,
 ) -> tuple[Float[Array, "Tlocal H"], CapacityDrops]:
     local_experts = moe_w13_local.shape[0]
     if num_experts % local_experts != 0:
@@ -986,6 +1286,7 @@ def _moe_mlp_ep_ragged_a2a_local(
     chunk_experts = capacity_block_experts(local_experts)
     chunks = local_experts // chunk_experts
     chunk_capacity = max(chunk_experts, int(math.ceil(physical_capacity / chunks)))
+    overflow_capacity = max(local_experts, tokens_per_shard)
 
     with jax.named_scope("dispatch"):
         assignment_valid = _assignment_validity(token_valid_local, tokens=tokens_per_shard, topk=topk)
@@ -1028,34 +1329,52 @@ def _moe_mlp_ep_ragged_a2a_local(
             )
             for chunk_index in range(chunks)
         )
-        # Every expert belongs to one chunk, so summing the chunks gives each expert's accepted
-        # prefix of this shard's group.
-        accepted_group_sizes = sum(clipped[shard_id] for clipped in chunk_clipped_group_sizes)  # [E]
+        # Each expert belongs to one chunk. Its accepted size is the clipped group size.
+        accepted_group_sizes = sum(clipped[shard_id] for clipped in chunk_clipped_group_sizes)
         accepted = _accepted_assignments(flat_selected, sorted_indices, group_sizes, accepted_group_sizes)  # [TK]
         accepted = accepted.reshape(tokens_per_shard, topk)
-        sorted_x = _gather_dispatch_rows(x_local, sorted_indices, accepted.astype(jnp.float32), topk)  # [TK, H]
+        overflow = None
+        overflow_weights = None
+        if overflow_rounds:
+            overflow = _overflow_schedule(
+                transport_group_sizes,
+                chunk_clipped_group_sizes,
+                local_experts=local_experts,
+                capacity=overflow_capacity,
+                token_sharding_axes=token_sharding_axes,
+            )
+            # The rounds carry the rest of each transported group.
+            accepted_group_sizes = transport_group_sizes[shard_id]
+            transported = _accepted_assignments(flat_selected, sorted_indices, group_sizes, accepted_group_sizes)
+            overflow_weights = jnp.where(
+                transported.reshape(tokens_per_shard, topk) & ~accepted, combine_weights_local, 0
+            )
+        routing = _ExpertRouting(
+            sorted_indices=sorted_indices,
+            accepted=accepted,
+            group_sizes=group_sizes,
+            all_group_sizes=all_group_sizes,
+            chunk_clipped_group_sizes=chunk_clipped_group_sizes,
+            shard_id=shard_id,
+            overflow=overflow,
+        )
+        sorted_x = _gather_dispatch_rows(x_local, sorted_indices, accepted.astype(jnp.float32), topk)
 
-    routing = _ExpertRouting(
-        sorted_indices=sorted_indices,
-        accepted=accepted,
-        group_sizes=group_sizes,
-        all_group_sizes=all_group_sizes,
-        chunk_clipped_group_sizes=chunk_clipped_group_sizes,
-        shard_id=shard_id,
-    )
     layout = _ExpertLayout(
         tokens_per_shard=tokens_per_shard,
         topk=topk,
         local_experts=local_experts,
-        ep_size=ep_size,
         chunk_experts=chunk_experts,
         chunk_capacity=chunk_capacity,
+        overflow_capacity=overflow_capacity,
         expert_mlp=_select_expert_mlp(activation_fn, x_local.dtype),
     )
     # A dropped or padding assignment gets weight zero, so the combine never reads its unwritten
     # row, and the `where` discards any gradient for it.
     weights = jnp.where(accepted, combine_weights_local, 0)
-    out_local = _routed_experts(sorted_x, weights, moe_w13_local, moe_w2_local, routing, layout)
+    out_local = _routed_experts(
+        sorted_x, weights, moe_w13_local, moe_w2_local, routing, x_local, overflow_weights, layout
+    )
     kept_local = jnp.sum(accepted_group_sizes, dtype=jnp.int32)
     if shadow is not None:
         with jax.named_scope("moe_shadow"):
@@ -1077,4 +1396,8 @@ def _moe_mlp_ep_ragged_a2a_local(
     with jax.named_scope("combine"):
         dropped_local = jnp.sum(group_sizes, dtype=jnp.int32) - kept_local
         dropped_total = jax.lax.psum(dropped_local, token_sharding_axes)
-    return out_local, CapacityDrops(sender_dropped=dropped_total, receiver_dropped=jnp.zeros_like(dropped_total))
+    return out_local, CapacityDrops(
+        sender_dropped=dropped_total,
+        receiver_dropped=jnp.zeros_like(dropped_total),
+        overflow_round_count=None if overflow is None else overflow.rounds,
+    )
