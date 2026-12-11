@@ -107,6 +107,10 @@ the other time columns are timestamps. An attempt is `attempt_uid`, and it
 carries the job key plus `(task_id, attempt_id)`. `node_name` (Kubernetes) or
 `worker_id` (worker VMs) places an attempt on a machine.
 
+`region` records the worker's region at assignment and survives worker removal.
+It is `NULL` for workers without a region attribute, direct-provider attempts,
+attempts mirrored from federation peers, and rows created before the migration.
+
 Joining `iris.task` or `iris.task_event`: `(task_id, attempt_id)` alone is
 ambiguous, because a job name that is reused after the job ends restarts its
 task and attempt ids. `iris.task_event` carries `attempt_uid`; join on it where

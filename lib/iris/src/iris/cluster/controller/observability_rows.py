@@ -470,6 +470,7 @@ def _snapshot_attempts(cur: RowCursor, tables: ObservabilityRowTables, marked: _
                     pod_uid=r.pod_uid,
                     backend_id=r.backend_id,
                     topology_json=json.dumps(r.topology_json, sort_keys=True),
+                    region=r.region,
                     ts=ts,
                 )
             )
