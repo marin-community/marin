@@ -63,8 +63,8 @@ from experiments.post_training.task_curation.driver import _write_corpus, main
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec, MachineShape
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.selection import (
-    AAII_CATEGORIES,
     ATLAS_DATABASE_URL_ENV_VARS,
+    FAMILY_CATEGORIES,
     FULL_VALIDATION_FILENAME,
     HELDOUT_BLEND,
     HELDOUT_FAMILIES,
@@ -282,7 +282,7 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
     assert panel is not None
     carried = pq.read_table(output / TRAIN_FILENAME).to_pylist()
     assert {row["family"] for row in carried} == {"calendar"}
-    assert {row["aai_category"] for row in carried} == {AAII_CATEGORIES["calendar"]}
+    assert {row["aai_category"] for row in carried} == {FAMILY_CATEGORIES["calendar"]}
     assert all(row["agentic"] is True for row in carried)
     for row, task in zip(carried, tasks, strict=True):
         assert row["source"] == ("fixture:second" if task.id == "training-c" else "fixture:first")
@@ -402,7 +402,7 @@ def test_selection_imports_image_graders_from_admitted_components(tmp_path):
         } == {
             "task_id": task.id,
             "family": family,
-            "aai_category": AAII_CATEGORIES[family],
+            "aai_category": FAMILY_CATEGORIES[family],
             "agentic": "agentic" in original["tags"],
             "grader_kind": "in_process" if family == STRUCTURAL_FAMILY else "package",
             "measured_difficulty": None if family == STRUCTURAL_FAMILY else 0.375,
