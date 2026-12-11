@@ -102,6 +102,7 @@ def test_build_task_stat_shape():
     stat = build_task_stat(
         task_id="/u/job/0",
         attempt_id=2,
+        attempt_uid="uid-0001",
         worker_id="w-1",
         ts=ts,
         usage=usage,
@@ -125,6 +126,7 @@ def test_build_task_stat_with_accelerator():
     stat = build_task_stat(
         task_id="t",
         attempt_id=0,
+        attempt_uid="",
         worker_id="w",
         ts=datetime(2026, 5, 1),
         usage=usage,

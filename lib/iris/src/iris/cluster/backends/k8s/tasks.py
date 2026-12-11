@@ -98,6 +98,7 @@ from iris.cluster.platforms.k8s.kueue_manifests import WorkloadPriorityKind, wor
 from iris.cluster.platforms.k8s.service import K8sService
 from iris.cluster.platforms.k8s.types import (
     IRIS_ATTEMPT_ID_LABEL,
+    IRIS_ATTEMPT_UID_LABEL,
     IRIS_KUBERNETES_RUNTIME,
     IRIS_MANAGED_LABEL,
     IRIS_PRIORITY_CLASS_BATCH,
@@ -224,8 +225,6 @@ _LABEL_ATTEMPT_ID = IRIS_ATTEMPT_ID_LABEL
 # Collision-resistant hash of the full (unsanitized) task_id; 16 hex chars (64 bits).
 _LABEL_TASK_HASH = "iris.task_hash"
 _LABEL_JOB_ID = "iris.job_id"
-# Unique per attempt, even when a resubmitted job reuses the task ID and attempt number.
-_LABEL_ATTEMPT_UID = "iris.attempt_uid"
 _SANDBOX_STORAGE_LIMIT_ANNOTATION = "iris.sandbox_storage_limit_bytes"
 
 # Runtime identifier for pods created by K8sTaskProvider.
@@ -1192,7 +1191,7 @@ def _build_pod_manifest(
         _LABEL_JOB_ID: job_id,
     }
     if run_req.attempt_uid:
-        labels[_LABEL_ATTEMPT_UID] = run_req.attempt_uid
+        labels[IRIS_ATTEMPT_UID_LABEL] = run_req.attempt_uid
     node_selector, node_affinity = _constraints_to_node_placement(run_req.constraints)
     if managed_label:
         labels[managed_label] = "true"
@@ -3103,7 +3102,7 @@ class K8sTaskProvider:
             task_policy = task_policy_manifest(
                 pod_name,
                 self.pods.namespace,
-                {_LABEL_ATTEMPT_UID: run_req.attempt_uid},
+                {IRIS_ATTEMPT_UID_LABEL: run_req.attempt_uid},
                 run_req.egress_allow,
             )
 

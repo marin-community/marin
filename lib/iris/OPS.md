@@ -409,7 +409,7 @@ schemas and bound the time window before querying; see [query-finelog](../../.ag
 | Namespace | Meaning |
 | --- | --- |
 | `iris.worker` | Host utilization per tick, keyed by `ts` |
-| `iris.task` | Per-attempt resource samples; Kubernetes CPU needs consecutive samples, memory peaks reset with the agent, and disk usage is unavailable |
+| `iris.task` | Per-attempt resource samples with a nullable `attempt_uid`. Kubernetes CPU needs consecutive samples, memory peaks reset with the agent, and disk usage is unavailable. |
 | `iris.task_event` | Backend verdicts and controller actions, retained up to 30 days; use `task events` first |
 | `iris.task_state` | Task counts and wait ages per root job every 30 seconds; empty `root_job_id` is the cluster rollup, emitted even when idle |
 | `iris.controller_db__jobs`, `__job_config`, `__tasks`, `__task_attempts` | Durable copies of the controller DB tables of the same names; keys, `cluster` values, which columns are copied, joins, their cost to the controller and how to turn them off (`finelog.controller_rows: false`) are in [observability rows](docs/observability-rows.md) |
