@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from evalrecords.records import RunStatus, record_path
+from evalrecords.records import EvalRunRecord, RunStatus, record_path
 from huggingface_hub import constants
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.runner import _record
@@ -22,6 +22,7 @@ from transformers import PreTrainedTokenizerFast
 import experiments.evaluation.launch as launch_module
 import experiments.evaluation.pipeline as pipeline_module
 from experiments.evaluation.evals import resolve_evaluations
+from experiments.post_training.rl_mini import MINI_LITE_EVALUATIONS, mini_evaluations, mini_steps
 from experiments.post_training.rl_tests.fixtures import write_skyrl_run_record
 from experiments.post_training.skyrl_evaluation import evaluate_model
 
@@ -131,10 +132,45 @@ def test_evaluate_preserves_model_and_attempt_metadata_on_read_and_reuse(tmp_pat
         if tokenizer_revision is not None:
             assert config["tokenizer_revision"] == tokenizer_revision
         if source_kind == "rl":
-            assert record_json["rl_attempt"] == ids
+            assert record_json["rl_attempt"] == {**ids, "step": 100}
+            legacy = path.read_text().replace(',\n    "step": 100', "", 1)
+            assert EvalRunRecord.model_validate_json(legacy).model_dump_json(indent=2, by_alias=True) == legacy
         else:
             assert "rl_attempt" not in record_json
 
     if source_kind == "rl":
         remove_attempt_ids(producer_receipt)
         assert evaluation.run(materialized_config(evaluation, str(tmp_path))).run_ids == result.run_ids
+
+
+def test_mini_lite_keeps_complete_evaluations_from_both_documents():
+    chat, agent = mini_evaluations("full")
+    lite_chat, lite_agent = mini_evaluations("lite")
+    assert {entry.name for entry in (*lite_chat, *lite_agent)} == set(MINI_LITE_EVALUATIONS)
+    assert lite_chat == tuple(entry for entry in chat if entry.name in MINI_LITE_EVALUATIONS)
+    assert lite_agent == agent
+
+
+@pytest.mark.parametrize(("family", "gpu", "chat_lanes"), [("mochi", "GB200", 10), ("snowball", "H100", 4)])
+def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, gpu, chat_lanes):
+    run = ArtifactStep.adopt("tests/rl", "2026.12.11", str(tmp_path), kind=SkyRLRun)
+    export = tmp_path / "policy"
+    write_skyrl_run_record(
+        tmp_path,
+        run.name,
+        run.version,
+        fingerprint=run.fingerprint(),
+        hf_model_uri=str(export),
+        global_step=12,
+        run_id="training-run",
+        attempt_id="training-attempt",
+    )
+    chat, agent = mini_steps(SkyRLPolicyModel(run), family, "lite")
+    chat_launch = materialized_config(chat, str(tmp_path))
+    agent_launch = materialized_config(agent, str(tmp_path))
+    assert chat_launch.model.location == agent_launch.model.location == str(export)
+    assert dict(chat_launch.model.resource_hint.gpu) == {gpu: 4}
+    assert chat_launch.model.serve.max_model_len == 131072
+    assert chat_launch.max_concurrent == chat_lanes
+    assert agent_launch.max_concurrent == len(agent_launch.evals)
+    assert chat_launch.rl_attempt.step == agent_launch.rl_attempt.step == 12

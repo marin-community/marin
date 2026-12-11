@@ -542,6 +542,12 @@ names only. A layout's coordinator deadline can be changed with `dataclasses.rep
 
 ## Evaluate and publish a checkpoint
 
+Add `--mini full` or `--mini lite` to a Snowball or Mochi RL launch with export enabled.
+The coordinator scores the terminal export on separate chat and agent servers using the
+[mini's evaluation documents](../../experiments/evaluation/configs/mini_2026_11_30/README.md).
+Lite selects whole evaluations with their original rows and scoring settings. The mini uses
+the OpenRouter judge key and the Daytona evaluation key.
+
 Use `experiments.post_training.skyrl_evaluation.evaluate_model` to score a model in a separate evaluation
 job. Pass a `SkyRLPolicyModel` for an exported RL policy or an `ArtifactHfModel` for an SFT export,
 a serving `ModelConfig` with `location=""`, evaluation definitions, a version, and the accelerator
@@ -552,7 +558,8 @@ and generation settings.
 `resolve_evaluations` accepts registered suites such as `standard-local` or comma-separated evaluation
 names such as `mmlu-smoke,gsm8k-smoke`. The result gives the evaluation group ID, per-evaluation run IDs,
 records prefix, and result paths. Each run writes a record and an archive with per-question results.
-An RL policy record includes `rl_attempt` when both the training run ID and attempt ID are available.
+An RL policy record includes the training run ID, attempt ID, and the export's global step when
+available. For a manual eval launch, supply them with `--rl-attempt RUN/ATTEMPT[@STEP]`.
 
 Use Snowball's `eval-short` to score published weights with the same EvalLite protocol as the
 trainer, in a generation-only job. Use trainer evaluation to track policy scores at the run's

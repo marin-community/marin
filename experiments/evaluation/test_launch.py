@@ -18,6 +18,7 @@ from click.testing import CliRunner
 from evalrecords.records import (
     CuratedAgentRef,
     EvaluationSelection,
+    RLAttemptRef,
     RunStatus,
     TaskEvidence,
     TaskMachineSettings,
@@ -685,6 +686,15 @@ def test_launch_flags_reach_the_batch(tmp_path, submitted_batches, flags, tags):
     assert result.exit_code == 0, result.output
     (batch,) = submitted_batches
     assert (batch.description, batch.tags) == ("Made-up sweep note.", tags)
+
+
+@pytest.mark.parametrize(("suffix", "step"), [("", None), ("@42", 42)])
+def test_launch_links_export_to_rl_attempt(tmp_path, submitted_batches, suffix, step):
+    result = CliRunner().invoke(cli, [*_command(tmp_path), "--rl-attempt", f"checkpoints/mochi/run/a123{suffix}"])
+
+    assert result.exit_code == 0, result.output
+    (batch,) = submitted_batches
+    assert batch.rl_attempt == RLAttemptRef(run_id="checkpoints/mochi/run", attempt_id="a123", step=step)
 
 
 def test_a_description_flag_longer_than_iris_holds_reaches_the_batch_whole(tmp_path, submitted_batches):

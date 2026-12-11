@@ -56,12 +56,14 @@ def _execution() -> IrisSkyRLExecution:
 
 
 def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "OPENROUTER_API_KEY").write_text("fixture-judge-key")
     cluster_config, request = _coordinator_request(
         [_step(_execution())],
         "experiments.test_rl",
         ("--version", "2026.09.21", "--run", "--max-concurrent", "3"),
         Path("/workspace/marin"),
-        {"DAYTONA_API_KEY": "secret"},
+        {"DAYTONA_API_KEY": "secret", "DAYTONA_EVAL_API_KEY": "fixture-eval-key"},
         JobTags(),
         None,
     )
@@ -72,6 +74,9 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
     assert request.resources.ram == "16GB"
     assert request.environment is not None
     assert request.environment.secrets["DAYTONA_API_KEY"] == "secret"
+    assert request.environment.secrets["DAYTONA_EVAL_API_KEY"] == "fixture-eval-key"
+    assert request.environment.secrets["OPENROUTER_API_KEY"] == "fixture-judge-key"
+    assert "OPENROUTER_API_KEY" not in request.environment.env_vars
     assert request.timeout == Duration.from_hours(18)
     assert request.entrypoint.binary_entrypoint is not None
     assert request.entrypoint.binary_entrypoint.command == "python"

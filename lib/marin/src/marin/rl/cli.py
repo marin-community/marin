@@ -52,6 +52,7 @@ _COORDINATOR_ENV_VARS = (
     "DAYTONA_API_KEY",
     "DAYTONA_RL_API_KEY",
     "DAYTONA_EVAL_API_KEY",
+    "OPENROUTER_API_KEY",
     "TOGETHER_API_KEY",
 )
 
@@ -160,10 +161,11 @@ def _coordinator_request(
     description: str | None,
 ) -> tuple[str, JobRequest]:
     executions = _skyrl_executions(handles)
-    names = set(_COORDINATOR_ENV_VARS).intersection(env_vars)
+    mounted_names = set(list_secret_names())
+    names = set(_COORDINATOR_ENV_VARS).intersection(env_vars.keys() | mounted_names)
     for execution in executions:
         names.update(execution.required_env_vars)
-    mounted = names.intersection(list_secret_names())
+    mounted = names.intersection(mounted_names)
     secrets = {name: require_secret(name) for name in mounted}
     selected_env = {}
     for name in sorted(names - mounted):
