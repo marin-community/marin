@@ -326,9 +326,6 @@ _BIG_MOCHI_GROUPS = {
 _BIG_MOCHI_BATCH_MIX = BatchMix(
     {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
 )
-_BIG_MOCHI_ADMITTED_BATCH_MIX = BatchMix(
-    {"if_calendar": Fraction(11, 32), "ifeval": Fraction(12, 32), "stem_mcqa_rima": Fraction(9, 32)}
-)
 
 
 def _big_mochi_preset() -> Preset:
@@ -350,7 +347,7 @@ def _big_mochi_preset() -> Preset:
     return replace(
         base,
         tasks_input="optional",
-        batch_mix=_BIG_MOCHI_ADMITTED_BATCH_MIX,
+        batch_mix=_BIG_MOCHI_BATCH_MIX,
         output_prefix=_BIG_MOCHI_PREFIX,
         recipe=recipes[_BIG_MOCHI_DEFAULT_RACKS],
         rack_recipes=recipes,

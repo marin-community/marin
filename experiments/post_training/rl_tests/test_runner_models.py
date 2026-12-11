@@ -102,7 +102,7 @@ def test_big_mochi_compatibility_pins():
         assert trainer["rollout_buffer"]["max_staleness_steps"] == 3
     assert preset.seed == 20261020
     assert preset.model.step.name == "models/mochi-sft/hero-sft-fullab-step393k-v2/step-400407"
-    assert preset.tasks == "big-mochi@2026.12.11.2329001"
+    assert preset.tasks == "big-mochi@2026.12.11.7157331"
     assert preset.held_out_tasks == "eval-lite@2026.11.25.1"
     assert (preset.checkpoints, preset.checkpoint_every, preset.retention.resume_checkpoint_count) == ("latest", 5, 2)
     assert preset.retention.checkpoints_in_run_output
@@ -436,7 +436,7 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     monkeypatch.setattr("rigging.filesystem.buckets._s3_filesystem", lambda *_: objects)
     marker = StoragePath(preset.model.step.path()) / MODEL_MANIFEST_FILENAME
     objects.pipe_file(str(marker).removeprefix("s3://"), b"{}")
-    write_big_mochi_selections(preset, preset.tasks, "big-mochi-pilot@2026.12.11.4432082")
+    write_big_mochi_selections(preset, preset.tasks, "big-mochi-pilot@2026.12.11.2854145")
 
     steps = []
     table = replace(MOCHI, presets=(replace(preset, then=lambda step: steps.append(step) or step),))
@@ -487,9 +487,21 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     source_trainer, scaled_trainer = (launch["skyrl"]["trainer"] for launch in (source_launch, scaled_launch))
     assert scaled_trainer["placement"] == source_trainer["placement"]
     assert scaled_trainer["policy"]["megatron_config"] == source_trainer["policy"]["megatron_config"]
+    groups = {
+        "calibforge": 6,
+        "goedel": 5,
+        "if_calendar": 4,
+        "ifeval": 4,
+        "polaris": 6,
+        "reasoning_gym": 4,
+        "stem_mcqa_rima": 3,
+    }
+    assert source_trainer["rollout_buffer"]["groups_per_family"] == groups
     buffer = scaled_trainer["rollout_buffer"]
     assert (source_trainer["rollout_buffer"]["max_in_flight"], buffer["max_in_flight"]) == (32, 128)
-    assert buffer["groups_per_family"] == {"if_calendar": 44, "ifeval": 48, "stem_mcqa_rima": 36}
+    assert buffer["groups_per_family"] == {family: 4 * count for family, count in groups.items()}
+    execution = next(value for value in pilot.runtime_args.values() if isinstance(value, IrisSkyRLExecution))
+    assert "DAYTONA_RL_API_KEY" in execution.required_env_vars
     assert scaled_launch["skyrl"]["generator"]["num_inference_engines"] == 36
 
 

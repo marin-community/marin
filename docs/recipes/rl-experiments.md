@@ -97,16 +97,25 @@ uv run python -m experiments.post_training.mochi_rl \
 
 ### Run Big Mochi
 
-The 2,000-task pilot selects 750 IFEval, 688 Calendar, and 562 STEM MCQA tasks. The 17,580-task full
-selection contains 9,937 IFEval, 5,582 Calendar, and 2,061 STEM MCQA tasks. Both selections exclude the
-version-3 IFEval paragraph-count and repeat-prompt tasks until an admitted version-4 conversion is available.
+The pilot has 2,000 training tasks and the full selection has 69,786. Both exclude the version-3 IFEval
+paragraph-count and repeat-prompt tasks until an admitted version-4 conversion is available.
 
-Plan the pilot with three racks. Set `RUN_VERSION` to an immutable version and use at least five updates for `N`
-to check the first periodic save.
+| Family | Pilot tasks | Full tasks |
+| --- | ---: | ---: |
+| CalibForge | 375 | 1,283 |
+| Goedel | 313 | 940 |
+| Calendar | 250 | 5,582 |
+| IFEval | 250 | 9,937 |
+| Polaris | 375 | 48,145 |
+| Reasoning Gym | 250 | 1,838 |
+| STEM MCQA | 187 | 2,061 |
+
+CalibForge tasks use `DAYTONA_RL_API_KEY`. Plan a fresh three-rack pilot for five updates and use an
+immutable `RUN_VERSION`.
 
 ```bash
 uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot \
-  --version "$RUN_VERSION" --set trainer.max_steps="$N" --plan
+  --version "$RUN_VERSION" --set trainer.max_steps=5 --plan
 ```
 
 After approval, replace `--plan` with `--run`. Check that the first save at step 5 writes
@@ -120,6 +129,8 @@ artifact name and immutable version from the plan for a new run segment.
 ```bash
 uv run python -m experiments.post_training.mochi_rl --preset big-mochi --resume "$SOURCE_RUN:$STEP" \
   --version "$RUN_VERSION" --plan
+uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot \
+  --resume "$SOURCE_RUN:5" --set trainer.max_steps=10 --plan
 uv run python -m experiments.post_training.mochi_rl --preset big-mochi --racks 10 --resume "$SOURCE_RUN" \
   --version "$RUN_VERSION" --plan
 ```
