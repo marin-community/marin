@@ -51,7 +51,7 @@ def reset_telemetry() -> Iterator[None]:
 
 def _transport(monkeypatch: pytest.MonkeyPatch) -> RecordingTelemetryTransport:
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda token_provider: transport)
     telemetry.configure(
         endpoint="http://finelog/v1/telemetry",
         service="iris-node-agent",

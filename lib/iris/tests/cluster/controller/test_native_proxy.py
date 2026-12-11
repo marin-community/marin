@@ -27,6 +27,7 @@ from iris.cluster.config import (
 )
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import (
+    FINELOG_AUDIENCE,
     VERIFIED_IDENTITY_HEADER,
     NativeProxyAuthConfig,
     NativeProxyAuthMode,
@@ -58,7 +59,7 @@ _IAP_KEYS_PATH = "/iap-keys"
 def telemetry_transport(monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda token_provider: transport)
     yield transport
     telemetry.shutdown(1)
 
@@ -292,6 +293,34 @@ def test_native_rpc_metrics_aggregate_controllers_in_one_process(make_controller
         == "cumulative_snapshot"
     )
     assert telemetry_transport.record("rpc_in_flight", labels)["attributes"]["source_temporality"] == "current_snapshot"
+
+
+def test_controller_telemetry_authenticates_with_finelog_jwt(make_controller, monkeypatch) -> None:
+    telemetry.shutdown(0)
+    token_providers = []
+
+    def transport_factory(token_provider):
+        token_providers.append(token_provider)
+        return RecordingTelemetryTransport()
+
+    monkeypatch.setattr(telemetry, "_RequestsTransport", transport_factory)
+    keypair = generate_ed25519_keypair()
+    auth = create_controller_auth(None, cluster_name="hub-test", signing_key_pem=keypair.private_pem)
+    controller = make_controller(host="127.0.0.1", port=0, auth=auth, cluster_id="hub-test")
+    try:
+        controller.start()
+
+        [token_provider] = token_providers
+        claims = jwt.decode(
+            token_provider.get_token(),
+            keypair.public_pem,
+            algorithms=["EdDSA"],
+            audience=FINELOG_AUDIENCE,
+            issuer="hub-test",
+        )
+        assert claims["sub"] == "hub-test"
+    finally:
+        telemetry.shutdown(1)
 
 
 def test_native_metrics_polling_recovers_after_initial_snapshot_failure(telemetry_transport) -> None:

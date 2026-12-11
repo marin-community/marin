@@ -62,7 +62,7 @@ def writer() -> _RecordingWriter:
 def exported(monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda token_provider: transport)
     telemetry.configure(
         endpoint="http://finelog/v1/telemetry",
         service="levanter",
