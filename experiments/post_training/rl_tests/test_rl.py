@@ -570,6 +570,16 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
     summary_path.write_text(json.dumps(summary))
     with pytest.raises(click.BadParameter, match="different development panel"):
         snowball.build_experiment(data, tasks=selection, table=snowball_model.SNOWBALL)
+    default, _ = recipe.task_selections(data, selection)
+    default_panel = {"uri": str(Path(default.path()) / FULL_VALIDATION_FILENAME), "version": default.version}
+    summary["recipe"]["exclusions"] = [*original_exclusions, {**default_panel, "format": "task_digest"}]
+    summary_path.write_text(json.dumps(summary))
+    with pytest.raises(click.BadParameter, match="different development panel"):
+        snowball.build_experiment(data, tasks=selection, table=snowball_model.SNOWBALL)
+    summary["recipe"]["exclusions"] = [*original_exclusions, {**default_panel, "format": "task_spec"}]
+    summary_path.write_text(json.dumps(summary))
+    assert snowball.build_experiment(data, tasks=selection, table=snowball_model.SNOWBALL).runs
+    summary["recipe"]["exclusions"] = original_exclusions
     summary["recipe"]["heldout"] = heldout
     summary_path.write_text(json.dumps(summary))
     for current in (data, snowball_model.SNOWBALL.by_name["data-medium"]):

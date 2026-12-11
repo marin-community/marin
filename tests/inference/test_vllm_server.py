@@ -42,7 +42,7 @@ from marin.testing.inference.fake_vllm_server import FakeVllmLauncher
 from prometheus_client.parser import text_string_to_metric_families
 from rigging import telemetry
 from rigging.telemetry.prometheus import PrometheusCollector, PrometheusScraper
-from rigging.testing import RecordingTelemetryTransport
+from rigging.testing import RecordingTelemetryTransport, use_telemetry_transport
 
 
 def test_engine_kwargs_forward_dtype_to_vllm_command() -> None:
@@ -102,7 +102,7 @@ vllm:late_histogram_created{{engine="0"}} 1
 def test_vllm_metric_overflow_rejects_whole_batch_and_recovers(monkeypatch: pytest.MonkeyPatch) -> None:
     telemetry.shutdown(0.01)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     telemetry.configure(endpoint="http://finelog/v1/telemetry", service="vllm", attributes={"job_id": "/serve"})
     scrapes = iter(
         (
