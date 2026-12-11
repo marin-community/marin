@@ -25,12 +25,18 @@ from typing import cast
 import pytest
 from shellbox.backends.local.launch import COMMAND_NICENESS
 from shellbox.backends.local.machine import (
+    CAP_NET_ADMIN,
+    CAP_SETPCAP,
+    CAP_SYS_ADMIN,
+    CAP_SYS_CHROOT,
     NPROC_HEADROOM,
     LocalMachine,
     LocalMachineFactory,
     SandboxUnavailable,
     SystemDirectories,
     _archive,
+    _effective_capabilities,
+    _image_sandbox_argv,
     _reap_orphaned_init,
     _submounts,
 )
@@ -1809,11 +1815,11 @@ def test_prepared_local_task_applies_startup_overrides_with_private_writable_roo
         try:
             await group.wait_ready()
             identity = await group.primary.run(
-                Command(("sh", "-c", 'pwd; printf "%s\\n" "$IMAGE_VALUE"; id -u; printf "%s" "$PATH"'))
+                Command(("sh", "-c", 'pwd; printf "%s\\n" "$IMAGE_VALUE"; id -u; id -g; printf "%s" "$PATH"'))
             )
             assert identity.exit_code == 0, identity.stderr
-            workdir, value, user, path = identity.stdout.decode().splitlines()
-            assert (workdir, value, user) == ("/app", "from-image", "0")
+            workdir, value, user, group_id, path = identity.stdout.decode().splitlines()
+            assert (workdir, value, user, group_id) == ("/app", "from-image", "0", "0")
             assert "/run/current-system" not in path
             written = await group.primary.run(Command(("sh", "-c", "printf actor >index.html")))
             assert written.exit_code == 0
@@ -1831,6 +1837,67 @@ def test_prepared_local_task_applies_startup_overrides_with_private_writable_roo
     assert {
         path.relative_to(image.layout): path.read_bytes() for path in image.layout.rglob("*") if path.is_file()
     } == original
+
+
+def test_effective_capabilities_parses_proc_status_capeff():
+    status = "\n".join(
+        [
+            "Name:\tpython3",
+            "CapInh:\t0000000000000000",
+            "CapPrm:\t0000000000241100",
+            "CapEff:\t0000000000241100",
+            "CapBnd:\t0000000000241100",
+        ]
+    )
+    assert _effective_capabilities(status) == (CAP_SYS_ADMIN | CAP_SYS_CHROOT | CAP_NET_ADMIN | CAP_SETPCAP)
+
+
+@pytest.mark.parametrize(
+    "identity,capabilities,network,expect_user_namespace",
+    [
+        ((0, 0, 0, 0), CAP_SYS_ADMIN | CAP_NET_ADMIN | CAP_SYS_CHROOT | CAP_SETPCAP, NetworkPolicy.DENY, False),
+        ((0, 0, 0, 0), CAP_NET_ADMIN | CAP_SYS_CHROOT | CAP_SETPCAP, NetworkPolicy.DENY, True),
+        ((0, 0, 0, 0), CAP_SYS_ADMIN | CAP_SYS_CHROOT | CAP_SETPCAP, NetworkPolicy.DENY, True),
+        ((0, 0, 0, 0), CAP_SYS_ADMIN | CAP_SYS_CHROOT | CAP_SETPCAP, NetworkPolicy.ALLOW, False),
+        ((0, 0, 0, 0), CAP_SYS_ADMIN | CAP_NET_ADMIN | CAP_SETPCAP, NetworkPolicy.DENY, True),
+        ((0, 0, 0, 0), CAP_SYS_ADMIN | CAP_NET_ADMIN | CAP_SYS_CHROOT, NetworkPolicy.DENY, True),
+        ((0, 0, 1000, 1000), CAP_SYS_ADMIN | CAP_NET_ADMIN | CAP_SYS_CHROOT | CAP_SETPCAP, NetworkPolicy.DENY, True),
+        ((0, 0, 0, 1000), CAP_SYS_ADMIN | CAP_NET_ADMIN | CAP_SYS_CHROOT | CAP_SETPCAP, NetworkPolicy.DENY, True),
+        ((1000, 1000, 1000, 1000), 0, NetworkPolicy.DENY, True),
+    ],
+    ids=[
+        "root-0-0-full-caps-deny",
+        "root-missing-sys-admin",
+        "root-missing-net-admin-deny",
+        "root-missing-net-admin-allow",
+        "root-missing-sys-chroot",
+        "root-missing-setpcap",
+        "root-nonzero-gid",
+        "root-nonzero-egid",
+        "non-root",
+    ],
+)
+def test_image_sandbox_argv_selects_user_namespace_from_identity_and_capabilities(
+    identity, capabilities, network, expect_user_namespace
+):
+    uid, euid, gid, egid = identity
+    argv = _image_sandbox_argv(
+        Path("/usr/bin/bwrap"),
+        root=Path("/tmp/rootfs"),
+        network=network,
+        uid=uid,
+        euid=euid,
+        gid=gid,
+        egid=egid,
+        effective_capabilities=capabilities,
+    )
+    if expect_user_namespace:
+        assert argv[1:6] == ["--unshare-user", "--uid", "0", "--gid", "0"]
+    else:
+        assert "--unshare-user" not in argv
+        assert "--uid" not in argv
+        assert "--gid" not in argv
+    assert ("--unshare-net" in argv) is (network is NetworkPolicy.DENY)
 
 
 def test_prepared_local_images_run_root_user_aliases_and_reject_nonroot(executable_oci_image):

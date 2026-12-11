@@ -129,6 +129,11 @@ RUNTIME_CONFIGURATION = (
     "/etc/ssl/certs",
 )
 MOUNTINFO = Path("/proc/self/mountinfo")
+PROC_SELF_STATUS = Path("/proc/self/status")
+CAP_SETPCAP = 1 << 8
+CAP_NET_ADMIN = 1 << 12
+CAP_SYS_CHROOT = 1 << 18
+CAP_SYS_ADMIN = 1 << 21
 # Transfers that reach an overlaid directory pass through the sandbox as a tar stream, so they see the machine's
 # layer. A file that is a symlink is archived as the file it leads to inside the sandbox, not as the link.
 EXTRACT_SCRIPT = 'mkdir -p -- "$1" && exec tar -xof - -C "$1"'
@@ -259,6 +264,73 @@ def _submounts(mountinfo: str, directories: Iterable[str]) -> tuple[str, ...]:
 def read_only_system_mounts() -> tuple[str, ...]:
     """The paths the host mounts inside overlaid directories; copy-on-write machines keep them read-only."""
     return _submounts(MOUNTINFO.read_text(), _overlaid_directories())
+
+
+def _effective_capabilities(status: str) -> int:
+    """Bitmask of effective Linux capabilities from ``/proc/self/status`` text."""
+    for line in status.splitlines():
+        if line.startswith("CapEff:"):
+            return int(line.split(":", 1)[1].strip(), 16)
+    raise RuntimeError(f"CapEff not found in {PROC_SELF_STATUS}")
+
+
+def _image_sandbox_argv(
+    bwrap: Path,
+    *,
+    root: Path,
+    network: NetworkPolicy,
+    uid: int,
+    euid: int,
+    gid: int,
+    egid: int,
+    effective_capabilities: int | None = None,
+) -> list[str]:
+    """The bwrap invocation that runs an OCI image guest's keeper program over ``root``.
+
+    As root (``0:0``) with the capabilities bwrap and the launcher need, a user namespace adds no
+    isolation (``0:0`` maps to ``0:0`` and capabilities are dropped) and forbids mounting a fresh
+    ``/proc`` where the runtime overmounts ``/proc`` paths (GPU pods bind
+    ``/proc/driver/nvidia``). Non-root callers, root callers with a nonzero primary GID (so
+    ``USER 0:0`` still maps to guest GID 0), and root callers lacking required capabilities keep
+    ``--unshare-user --uid 0 --gid 0``.
+    """
+    use_user_namespace = uid != 0 or euid != 0 or gid != 0 or egid != 0
+    if not use_user_namespace:
+        required = CAP_SYS_ADMIN | CAP_SYS_CHROOT | CAP_SETPCAP
+        if network is NetworkPolicy.DENY:
+            required |= CAP_NET_ADMIN
+        capabilities = (
+            _effective_capabilities(PROC_SELF_STATUS.read_text())
+            if effective_capabilities is None
+            else effective_capabilities
+        )
+        use_user_namespace = (capabilities & required) != required
+    argv = [str(bwrap)]
+    if use_user_namespace:
+        argv += ["--unshare-user", "--uid", "0", "--gid", "0"]
+    argv += [
+        "--unshare-ipc",
+        "--unshare-pid",
+        "--unshare-uts",
+        "--unshare-cgroup-try",
+        "--as-pid-1",
+        "--new-session",
+        "--die-with-parent",
+        "--cap-drop",
+        "ALL",
+        "--bind",
+        str(root),
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        SHARED_MEMORY,
+    ]
+    if network is NetworkPolicy.DENY:
+        argv.append("--unshare-net")
+    return argv
 
 
 def _sandbox_argv(
@@ -542,41 +614,20 @@ class LocalMachine(ProcessMachine):
                 mounts=self.mounts,
                 network=self.spec.network if peer is None else NetworkPolicy.ALLOW,
             )
+            # A new user namespace is needed for each independent mount namespace,
+            # including members that inherit a peer's network namespace.
+            if os.geteuid() != 0:
+                arguments[1:1] = ["--uid", str(os.geteuid()), "--gid", str(os.getegid()), "--unshare-user"]
         else:
-            arguments = [
-                str(self._bwrap),
-                "--unshare-user",
-                "--uid",
-                "0",
-                "--gid",
-                "0",
-                "--unshare-ipc",
-                "--unshare-pid",
-                "--unshare-uts",
-                "--unshare-cgroup-try",
-                "--as-pid-1",
-                "--new-session",
-                "--die-with-parent",
-                "--cap-drop",
-                "ALL",
-                "--bind",
-                str(self.root),
-                "/",
-                "--dev",
-                "/dev",
-                "--proc",
-                "/proc",
-                "--tmpfs",
-                "/dev/shm",
-            ]
-            if peer is None and self.spec.network is NetworkPolicy.DENY:
-                arguments.append("--unshare-net")
-        # A new user namespace is needed for each independent mount namespace,
-        # including members that inherit a peer's network namespace.
-        if os.geteuid() != 0 and "--unshare-user" not in arguments:
-            arguments.insert(1, "--unshare-user")
-        if self.image is None and os.geteuid() != 0:
-            arguments[1:1] = ["--uid", str(os.geteuid()), "--gid", str(os.getegid())]
+            arguments = _image_sandbox_argv(
+                self._bwrap,
+                root=self.root,
+                network=self.spec.network if peer is None else NetworkPolicy.ALLOW,
+                uid=os.getuid(),
+                euid=os.geteuid(),
+                gid=os.getgid(),
+                egid=os.getegid(),
+            )
         block_read, block_write = os.pipe()
         allocation = asyncio.create_task(self._allocate_keeper(arguments, peer, block_read, block_write))
         try:
