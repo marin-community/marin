@@ -26,11 +26,18 @@ with failure counts and grading latency by subset.
 The Preset menu lists presets with completed main controls. Preset progress plots
 those controls in time order. Evaluation score segments compare stored task digests
 and evaluation protocols. Timing segments compare preset version, timing scope and
-update count. The global line connects every control point.
+update count. The global line connects every control point in **Time** mode.
+The **Training H100-hours** axis places points by their recorded training compute
+and counts attempts with unknown training compute. The URL remembers the axis.
+The **Compute** column includes the configured accelerator count and reserved
+hours from the attempt's Iris window. Both views use 2.5 H100-hours per GB200-hour
+based on peak dense BF16 throughput. The trainer window excludes evaluation
+and spans its own setup and shutdown.
 Enable **Show branch runs** to plot branch scores. Select a point to open its
 exact native attempt. The Mini Eval chart pools scores over evaluations present
 at every scored checkpoint. Select an individual evaluation to view its own
-series.
+series. Recorded step compute adds cumulative trainer cycle GPU-hours beside
+the step label.
 
 Malformed records are skipped individually and named in a visible note.
 
@@ -53,6 +60,10 @@ The gate result contains the report's objectives, guards, invariants, verdict an
 train-long have no gate verdict. Update counts use stored metrics and checkpoint parents.
 Lineage duration sums those native jobs' stored windows. Missing lineage records leave both
 measurements unknown; a missing window leaves elapsed time unknown with a timing note.
+Terminal publications also store their own reserved and training GPU-hours and
+cumulative measured step compute in `compute`. The tracker uses those native
+values or derives historical values from an archived Iris allocation and time
+window. The compute display uses each attempt's own window.
 
 `POST /api/runs` validates each submitted record with the shared
 `finestore.rl.rl_progress.AttemptSummary`, upserts its index and attempt key and returns the stored

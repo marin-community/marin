@@ -66,7 +66,7 @@ pytestmark = pytest.mark.usefixtures("source_provenance")
         ("composed", 2, 3600, 40, []),
         ("control-archive-provenance", 2, 3600, 40, []),
         ("missing-evaluation", None, 3600, 40, ["evaluation_records_available"]),
-        ("lineage", 2, 7200, 80, []),
+        ("lineage", 3, 7200, 60, []),
         ("unknown-grandparent", None, None, None, []),
         ("unknown-allocation", 2, None, None, []),
         ("untracked", None, 3600, 40, ["eval_lite/grader_error_fraction", "eval_lite/initial/grader_error_fraction"]),
@@ -75,7 +75,8 @@ pytestmark = pytest.mark.usefixtures("source_provenance")
 def test_publish_cli_rebuilds_stored_measurements(
     preset_table, recorded_runs, monkeypatch, case, steps, elapsed, gpu_hours, failed
 ):
-    preset = replace(snowball_model.SNOWBALL.by_name["learning-medium"], updates=2, measured=range(1, 3))
+    updates = 3 if case == "lineage" else 2
+    preset = replace(snowball_model.SNOWBALL.by_name["learning-medium"], updates=updates, measured=range(1, updates + 1))
     table = preset_table(preset)
     untracked = case in {"missing-evaluation", "untracked"}
     control = case == "control-archive-provenance"
@@ -103,6 +104,8 @@ def test_publish_cli_rebuilds_stored_measurements(
     if case in {"lineage", "unknown-grandparent", "unknown-allocation"}:
         config = deepcopy(record.native.config)
         config["run"]["attempt_id"] = "ancestor"
+        if case == "lineage":
+            config["iris"]["allocation"]["gpus_per_node"] = 4
         if case == "unknown-allocation":
             config["iris"]["allocation"].pop("gpus_per_node")
         result = record.native.result.model_copy(
@@ -136,6 +139,9 @@ def test_publish_cli_rebuilds_stored_measurements(
         )
         metrics = read_skyrl_metrics(str(path))
         metrics[1]["attempt_id"] = ancestor.attempt_id
+        if case == "lineage":
+            for step, seconds in enumerate((1800, 360, 720), start=1):
+                metrics[step]["async/performance/cycle_seconds"] = seconds
         write_metrics(path, metrics)
     if untracked:
         write_metrics(path, {})
@@ -158,6 +164,11 @@ def test_publish_cli_rebuilds_stored_measurements(
         assert lineage_gpu_hours(attempt, recorded_launch(attempt)) == gpu_hours
     if case == "lineage":
         assert row.elapsed_excluding_eval_seconds == 444
+        assert row.compute is not None
+        assert (row.compute.accelerator, row.compute.devices) == ("H100", 40)
+        assert row.compute.reserved_gpu_hours == 40
+        assert row.compute.training_gpu_hours == pytest.approx(321 * 40 / 3600)
+        assert row.compute.step_gpu_hours == {2: 4, 3: 12}
     if case == "composed":
         assert (
             row.engine["vllm_version"] == "fixture-vllm" and row.grader_report.model_dump(mode="json") == grader_report()

@@ -1,4 +1,4 @@
-import { controlHistory, showProgress } from './progress.js';
+import { computeLabel, controlHistory, showProgress } from './progress.js';
 import { loadMiniEval } from './mini_eval.js';
 
 const $ = (id) => document.getElementById(id);
@@ -45,7 +45,7 @@ const hashParams = () => new URLSearchParams(location.hash.slice(1));
 const attemptParams = (run) => new URLSearchParams({ run: run.run_id, attempt: run.attempt_id });
 function route(run) {
   const params = attemptParams(run), current = hashParams();
-  for (const key of Object.keys(FILTERS)) if (current.has(key)) params.set(key, current.get(key));
+  for (const key of [...Object.keys(FILTERS), 'axis']) if (current.has(key)) params.set(key, current.get(key));
   return '#' + params;
 }
 function replaceHash(params) {
@@ -163,16 +163,18 @@ async function showDetails(run) {
   if (!dialog.open) dialog.showModal();
   dialog.querySelector('.dialog-scroll').scrollTop = 0;
   const miniEval = element('div');
-  if (run.native_run_id) loadMiniEval(run.native_run_id, miniEval, request.signal);
-  try {
-    const params = new URLSearchParams({ run_id: run.run_id, attempt_id: run.attempt_id });
-    const response = await fetch(`./api/attempt?${params}`, { signal: request.signal });
+  const params = new URLSearchParams({ run_id: run.run_id, attempt_id: run.attempt_id });
+  const attempt = fetch(`./api/attempt?${params}`, { signal: request.signal }).then((response) => {
     if (!response.ok) throw new Error(`Could not load details (${response.status}).`);
-    const record = await response.json();
+    return response.json();
+  });
+  if (run.native_run_id) loadMiniEval(run.native_run_id, miniEval, request.signal, attempt);
+  try {
+    const record = await attempt;
     if (!request.signal.aborted) {
       renderDetails(record, details);
       if (record.native_run_id && record.native_run_id === run.native_run_id) details.append(miniEval);
-      else if (record.native_run_id) loadMiniEval(record.native_run_id, details, request.signal);
+      else if (record.native_run_id) loadMiniEval(record.native_run_id, details, request.signal, attempt);
     }
   } catch (error) {
     if (!request.signal.aborted) details.replaceChildren(element('p', error.message, { role: 'alert' }));
@@ -180,6 +182,7 @@ async function showDetails(run) {
 }
 function followHash() {
   const params = hashParams();
+  $('progress-axis').value = params.get('axis') === 'compute' ? 'compute' : 'time';
   for (const [key, id] of Object.entries(FILTERS)) {
     const input = $(id), before = input.value;
     input.value = params.get(key) ?? (key === 'model' ? CONTROL_MODELS : '');
@@ -226,11 +229,16 @@ function render() {
   branch.replaceChildren(...availableBranches.map((value) => element('option', value, { value })));
   if (availableBranches.includes(selectedBranch)) branch.value = selectedBranch;
   $('control-branch-label').hidden = availableBranches.length === 1;
-  const hasMeasurements = showProgress($('progress-charts'), history, controls.get(branch.value) ?? [],
-    $('show-branches').checked, route);
+  const computeAxis = $('progress-axis').value === 'compute';
+  const { hasMeasurements, missing } = showProgress($('progress-charts'), history, controls.get(branch.value) ?? [],
+    $('show-branches').checked, route, computeAxis);
+  $('compute-caption').hidden = !computeAxis;
+  $('control-legend').textContent = computeAxis ? 'Controls' : 'Comparable controls';
+  $('global-legend').hidden = computeAxis;
   const empty = $('progress-empty');
-  empty.hidden = hasMeasurements;
-  empty.textContent = 'No measurements for the selected preset and branches.';
+  empty.hidden = hasMeasurements && !missing;
+  empty.textContent = missing ? `${missing} attempt${missing === 1 ? '' : 's'} without recorded training H100-hours.`
+    : 'No measurements for the selected preset and branches.';
   const shown = selected.sort((a, b) => attemptTime(groups.get(b.run_id)[0]) - attemptTime(groups.get(a.run_id)[0]))
     .slice(0, visibleLimit);
   $('count').textContent = `${shown.length} of ${selected.length} runs · ${matching.length} recorded attempts`;
@@ -254,7 +262,7 @@ function render() {
     const links = attemptLinks(run);
     if (links.childElementCount) name.append(links);
     const report = run.gate_result;
-    tr.append(name, element('td', run.model ?? 'Not recorded'));
+    tr.append(name, element('td', run.model ?? 'Not recorded'), element('td', computeLabel(run.compute), { class: 'attempt-compute' }));
     if (!report) {
       const qualifier = run.is_control ? ' (control)' : expectsGate(run) ? '' : ' (ungated)';
       tr.append(element('td', `No gate report${qualifier}`, { colspan: '3', class: 'note' }));
@@ -310,6 +318,13 @@ for (const [key, id] of Object.entries(FILTERS)) {
     render();
   });
 }
+$('progress-axis').onchange = () => {
+  const params = hashParams();
+  if ($('progress-axis').value === 'compute') params.set('axis', 'compute');
+  else params.delete('axis');
+  replaceHash(params);
+  render();
+};
 $('progress-preset').onchange = render;
 $('control-branch').onchange = render;
 $('show-branches').onchange = render;

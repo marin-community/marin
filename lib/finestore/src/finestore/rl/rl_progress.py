@@ -138,6 +138,44 @@ class GraderReport(BaseModel):
     evaluation_duration_seconds: dict[str, FiniteFloat] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
+def iris_window_seconds(started_at: str | None, completed_at: str | None) -> float | None:
+    """Return the elapsed time of one native Iris launch."""
+    if started_at is None or completed_at is None:
+        return None
+    seconds = (datetime.fromisoformat(completed_at) - datetime.fromisoformat(started_at)).total_seconds()
+    return seconds if seconds >= 0 else None
+
+
+class AttemptCompute(BaseModel):
+    """Compute consumed by one native attempt in its accelerator's units."""
+
+    accelerator: Identity
+    devices: Annotated[StrictInt, Field(gt=0)]
+    reserved_gpu_hours: Annotated[FiniteFloat, Field(ge=0)] | None = None
+    training_gpu_hours: Annotated[FiniteFloat, Field(ge=0)] | None = None
+    step_gpu_hours: dict[int, Annotated[FiniteFloat, Field(ge=0)]] = Field(default_factory=dict)
+
+    @classmethod
+    def from_allocation(
+        cls, allocation: object, *, reserved_seconds: float | None, training_seconds: float | None
+    ) -> "AttemptCompute | None":
+        if not isinstance(allocation, dict):
+            return None
+        accelerator = allocation.get("gpu_variant")
+        nodes, per_node = allocation.get("num_nodes"), allocation.get("gpus_per_node")
+        if not isinstance(accelerator, str) or not accelerator:
+            return None
+        if type(nodes) is not int or nodes <= 0 or type(per_node) is not int or per_node <= 0:
+            return None
+        devices = nodes * per_node
+        return cls(
+            accelerator=accelerator,
+            devices=devices,
+            reserved_gpu_hours=devices * reserved_seconds / 3600 if reserved_seconds is not None else None,
+            training_gpu_hours=devices * training_seconds / 3600 if training_seconds is not None else None,
+        )
+
+
 class AttemptSummary(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
     run_id: Identity
@@ -174,6 +212,7 @@ class AttemptSummary(BaseModel):
     completed_at: str | None
     elapsed_seconds: Annotated[FiniteFloat, Field(ge=0)] | None
     elapsed_excluding_eval_seconds: Annotated[FiniteFloat, Field(ge=0)] | None = None
+    compute: AttemptCompute | None = Field(default=None, exclude_if=lambda value: value is None)
     timing_scope: Identity
     status: Literal["running", "succeeded", "failed"]
     optimizer_steps: Count | None

@@ -30,6 +30,13 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
         "iris_job_id": "/runner/learning-fixture",
         "wandb_url": "https://wandb.ai/marin-community/marin-rl/runs/learning-fixture",
         "grader_report": grader_report(),
+        "compute": {
+            "accelerator": "GB200",
+            "devices": 60,
+            "reserved_gpu_hours": 178,
+            "training_gpu_hours": 98,
+            "step_gpu_hours": {"25": 98},
+        },
         "grafana_url": "https://grafana.oa.dev/d/marin-rl-runs/rl-post-training?from=1&to=now&var-run=journey%2Frun",
         "evaluations": [
             Comparison(metric=metric, role="slice", run=value, tasks=2, n_run=1, n_control=0).model_dump(mode="json")
@@ -97,10 +104,12 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(dialog).to_be_visible()
     mini = dialog.get_by_role("combobox", name="Mini-eval series")
     expect(dialog.locator("svg[aria-label^='Pooled mean'] title")).to_have_text(
-        ["Step 0 · 0.2500 · 1 evaluation", "Step 25 · 0.5000 · 1 evaluation"]
+        ["Step 0 · 0.2500 · 1 evaluation", "Step 25 · 245.0 H100-h · 0.5000 · 1 evaluation"]
     )
     mini.select_option("code")
-    expect(dialog.locator("svg[aria-label='code by training step'] title")).to_have_text(["Step 25 · 0.7500"])
+    expect(dialog.locator("svg[aria-label='code by training step'] title")).to_have_text(
+        ["Step 25 · 245.0 H100-h · 0.7500"]
+    )
     expect(dialog.get_by_text("legacy · Unknown step · 0.4000", exact=True)).to_be_visible()
     expect(dialog.get_by_role("link", name="Grafana")).to_have_attribute("href", record["grafana_url"])
     expect(dialog.get_by_role("link", name=f"Experiment #{record['issue']}")).to_have_attribute(
@@ -116,6 +125,10 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(dialog.get_by_text("Learning fixture", exact=True)).to_be_visible()
     row = journey.page.get_by_role("row").filter(has_text="Learning fixture")
     expect(row.get_by_role("cell", name="snowball", exact=True)).to_be_visible()
+    expect(journey.page.get_by_role("columnheader", name="Compute")).to_be_visible()
+    expect(row.get_by_role("cell", name=re.compile(r"98 GB200-h \(245 H100-h\) training"))).to_contain_text(
+        "178 GB200-h (445 H100-h) reserved"
+    )
     for metric, value in (("family/small", "0.2500"), ("aai_category/coding", "0.3750"), ("difficulty/hard", "0.5000")):
         expect(dialog.get_by_text(f"eval_lite_100@25/{metric}/mean: {value}", exact=False)).to_be_visible()
     for label, href in (
@@ -288,6 +301,13 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         "grafana_url": "https://grafana.oa.dev/d/marin-rl-runs/rl-post-training?var-run=fixture",
         "gate_result": progress_record()["gate_result"],
     }
+    for row, training in ((controls[0], 10), (branch, 30)):
+        row["compute"] = {
+            "accelerator": "H100",
+            "devices": 40,
+            "reserved_gpu_hours": 40,
+            "training_gpu_hours": training,
+        }
     superseded = attempt("superseded", 1, 0.15) | {
         "native_run_id": controls[0]["native_run_id"],
         "artifact_uri": controls[0]["artifact_uri"],
@@ -413,3 +433,19 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     control_branch.select_option("scored-proof")
     expect(chart.get_by_role("link", name="scored-control · 40.0%", exact=True)).to_be_visible()
     expect(timing.get_by_role("link", name="speed-candidate · 90.5 s", exact=True)).to_be_visible()
+
+    axis = journey.page.get_by_role("combobox", name="X axis")
+    expect(axis).to_have_value("time")
+    axis.select_option("compute")
+    assert parse_qs(urlsplit(journey.page.url).fragment)["axis"] == ["compute"]
+    journey.page.reload(wait_until="domcontentloaded")
+    expect(axis).to_have_value("compute")
+    journey.page.get_by_role("combobox", name="Preset", exact=True).select_option(label="snowball · learning-medium")
+    expect(chart.locator("text").filter(has_text="Training H100-hours")).to_be_visible()
+    expect(journey.page.get_by_text("1 GB200-hour = 2.5 H100-hours", exact=False)).to_be_visible()
+    expect(journey.page.get_by_text("3 attempts without recorded training H100-hours.", exact=True)).to_be_visible()
+    control_x = chart.get_by_role("link", name="control-0 · 50.0%").locator("circle").get_attribute("cx")
+    branch_x = chart.get_by_role("link", name="branch-at-first-preset · 55.0%").locator("circle").get_attribute("cx")
+    assert float(control_x) < float(branch_x)
+    axis.select_option("time")
+    expect(chart.locator("text").filter(has_text="Attempts by recorded time (UTC)")).to_be_visible()

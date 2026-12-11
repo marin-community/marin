@@ -25,12 +25,13 @@
       <label>Started within <select id="age-filter"><option value="">All time</option><option value="7">7 days</option><option value="30">30 days</option></select></label>
     </div>
     <section class="panel" id="progress-panel" hidden>
-      <div class="panel-heading"><h2>Preset progress</h2><label>Preset <select id="progress-preset"></select></label><label id="control-branch-label" hidden>Control branch <select id="control-branch"></select></label><label><input id="show-branches" type="checkbox" checked> Show branch runs</label></div>
-      <div class="progress-legend"><span class="history-chain">Comparable controls</span><span class="history-global">Global line</span><span class="history-branch">Branch run</span></div>
+      <div class="panel-heading"><h2>Preset progress</h2><label>Preset <select id="progress-preset"></select></label><label>X axis <select id="progress-axis"><option value="time">Time</option><option value="compute">Training H100-hours</option></select></label><label id="control-branch-label" hidden>Control branch <select id="control-branch"></select></label><label><input id="show-branches" type="checkbox" checked> Show branch runs</label></div>
+      <div class="progress-legend"><span class="history-chain" id="control-legend">Comparable controls</span><span class="history-global" id="global-legend">Global line</span><span class="history-branch">Branch run</span></div>
+      <p id="compute-caption" class="note" hidden>H100-equivalent hours; 1 GB200-hour = 2.5 H100-hours (peak BF16 ratio); training time excludes evaluation and the Iris startup and teardown outside the trainer.</p>
       <p id="progress-empty" class="note" hidden></p>
       <div id="progress-charts"></div>
     </section>
-    <section class="panel"><div class="panel-heading"><h2>Recorded runs</h2><span id="count"></span></div><div class="table-scroll"><table><thead><tr><th>Run / attempt</th><th>Model</th><th>Objectives · control → run</th><th>Guards</th><th>Verdict</th></tr></thead><tbody id="attempts"></tbody></table></div><button id="show-more" hidden>Show more</button></section>
+    <section class="panel"><div class="panel-heading"><h2>Recorded runs</h2><span id="count"></span></div><div class="table-scroll"><table><thead><tr><th>Run / attempt</th><th>Model</th><th>Compute</th><th>Objectives · control → run</th><th>Guards</th><th>Verdict</th></tr></thead><tbody id="attempts"></tbody></table></div><button id="show-more" hidden>Show more</button></section>
   </main>
   <dialog id="run-detail" aria-labelledby="detail-title"><div class="dialog-heading"><span class="eyebrow">RUN DETAILS</span><button id="close-detail" aria-label="Close run details">Close ×</button></div><div class="dialog-scroll"><h2 id="detail-title"></h2><div id="detail-body"></div></div></dialog>
 </body>

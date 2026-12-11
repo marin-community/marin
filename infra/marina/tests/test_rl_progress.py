@@ -117,7 +117,11 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         issue=456,
         label="corrected label",
         model="snowball",
-        launch_config={"skyrl": {"trainer": {"max_steps": 25}}},
+        launch_config={
+            "skyrl": {"trainer": {"max_steps": 25}},
+            "iris": {"allocation": {"num_nodes": 5, "gpus_per_node": 8, "gpu_variant": "H100"}},
+        },
+        elapsed_excluding_eval_seconds=1800,
         branch="main",
         dirty=False,
         is_control=True,
@@ -254,10 +258,25 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     assert publish(rich)["evaluations"][0]["evaluation_score"] == rich["evaluations"][0]["evaluation_score"]
     params = {"tracker": "true"}
     initial = client.get(api_path, params=params)
+    initial_rows = {row["attempt_id"]: row for row in initial.json()["runs"]}
+    assert initial_rows[rich["attempt_id"]]["compute"] == {
+        "accelerator": "H100",
+        "devices": 40,
+        "reserved_gpu_hours": 40,
+        "training_gpu_hours": 20,
+    }
+    assert initial_rows["native-second"]["compute"] is None
     etag = initial.headers["etag"]
     hit = client.get(api_path, params=params, headers={"If-None-Match": f'"older", {etag}'})
     assert hit.status_code == 304 and hit.headers["etag"] == etag and hit.content == b""
-    assert publish(rich | {"label": "Tracker update"})["label"] == "Tracker update"
+    measured_compute = {
+        "accelerator": "H100",
+        "devices": 40,
+        "reserved_gpu_hours": 40,
+        "training_gpu_hours": 10,
+        "step_gpu_hours": {"25": 10},
+    }
+    assert publish(rich | {"label": "Tracker update", "compute": measured_compute})["label"] == "Tracker update"
     updated = client.get(api_path, params=params, headers={"If-None-Match": etag})
     assert updated.status_code == 200 and updated.headers["etag"] != etag
     tracker = updated.json()
@@ -265,6 +284,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     projected = next(row for row in tracker["runs"] if row["attempt_id"] == rich["attempt_id"])
     assert projected["evaluations"] == [{"run": 0.7, "evaluation_score": rich["evaluations"][0]["evaluation_score"]}]
     assert projected["label"] == "Tracker update"
+    assert projected["compute"] == {key: value for key, value in measured_compute.items() if key != "step_gpu_hours"}
     assert "settings" not in projected and projected["has_launch_config"]
 
     plain = client.get(api_path, params=params, headers={"Accept-Encoding": "identity"})
@@ -304,6 +324,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     attempt_path = f"/a/{APPLET_ID}/api/attempt"
     detail = client.get(attempt_path, params=config_query).json()
     assert detail["settings"] == rich["settings"] and len(detail["evaluations"]) == 2
+    assert detail["compute"] == measured_compute
     assert client.get(attempt_path, params=config_query | {"attempt_id": "unknown"}).status_code == 404
     assert (
         client.get(attempt_path, params={"run_id": "test/bad-evaluation-items", "attempt_id": "bad"}).status_code == 422

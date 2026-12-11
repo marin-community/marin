@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import cast
@@ -17,13 +18,16 @@ from finestore.reader import ReadView
 from finestore.rl.rl_progress import (
     GRADER_REPORT_FILENAME,
     GRADER_REPORTS_DIR,
+    AttemptCompute,
     AttemptSummary,
     Comparison,
     ComparisonRole,
     GateResult,
     GraderReport,
+    iris_window_seconds,
 )
 from finestore.rl.run_records import (
+    METRIC_ATTEMPT_IDS,
     AttemptRecord,
     read_attempt,
     read_attempt_metrics,
@@ -98,6 +102,39 @@ class _TerminalMeasurements:
     optimizer_steps: int | None = None
     elapsed_seconds: float | None = None
     elapsed_excluding_eval_seconds: float | None = None
+    compute: AttemptCompute | None = None
+
+
+def _attempt_compute(attempt: AttemptRecord, metrics: Mapping[int, Mapping[str, object]]) -> AttemptCompute | None:
+    native = attempt.native
+    compute = AttemptCompute.from_allocation(
+        native.config["iris"]["allocation"],
+        reserved_seconds=iris_window_seconds(native.result.started_at, native.result.finished_at),
+        training_seconds=attempt.elapsed_excluding_eval_seconds,
+    )
+    if compute is None:
+        return None
+    metric = "async/performance/cycle_seconds"
+    next_step = (attempt.resumed_step or 0) + 1
+    seconds = 0.0
+    for step, values in metrics.items():
+        if step < next_step:
+            continue
+        sources = values.get(METRIC_ATTEMPT_IDS)
+        cycle = values.get(metric)
+        if (
+            step != next_step
+            or not isinstance(sources, dict)
+            or sources.get(metric) != attempt.attempt_id
+            or not isinstance(cycle, (int, float))
+            or not math.isfinite(cycle)
+            or cycle < 0
+        ):
+            break
+        seconds += cycle
+        compute.step_gpu_hours[step] = seconds * compute.devices / 3600
+        next_step += 1
+    return compute
 
 
 def _terminal_measurements(
@@ -161,7 +198,9 @@ def _terminal_measurements(
     )
     if elapsed_excluding_eval is None and isinstance(preset.recipe.layout.workload, presets.Training):
         evidence.append("Training time excluding evaluation is unknown for this checkpoint lineage.")
-    return _TerminalMeasurements(failed, evaluations, optimizer_steps, elapsed, elapsed_excluding_eval)
+    return _TerminalMeasurements(
+        failed, evaluations, optimizer_steps, elapsed, elapsed_excluding_eval, _attempt_compute(attempt, metrics)
+    )
 
 
 def _read_grader_report(launch: RecordedLaunch, attempt_id: str, evidence: list[str]) -> GraderReport | None:
@@ -304,6 +343,7 @@ def build_record(
         gate_result=_gate_result(report),
         elapsed_seconds=measured.elapsed_seconds,
         elapsed_excluding_eval_seconds=measured.elapsed_excluding_eval_seconds,
+        compute=measured.compute,
         optimizer_steps=measured.optimizer_steps,
         evaluations=measured.evaluations,
         grader_report=grader_report,

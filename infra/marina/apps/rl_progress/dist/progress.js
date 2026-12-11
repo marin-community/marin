@@ -5,6 +5,31 @@ const time = (run) => Date.parse(run.completed_at ?? run.started_at ?? run.run_d
 const isControl = (run) => run.is_control === true && run.dirty === false
   && run.status === 'succeeded' && Number.isFinite(time(run));
 
+// NVIDIA peak dense BF16 per GPU: 2,500 TFLOP/s on GB200 and 989 TFLOP/s on H100.
+const GB200_H100_EQUIVALENT = 2.5;
+
+export function h100Hours(compute, hours) {
+  if (!Number.isFinite(hours)) return null;
+  if (compute.accelerator === 'H100') return hours;
+  if (compute.accelerator === 'GB200') return hours * GB200_H100_EQUIVALENT;
+  return null;
+}
+
+const hoursLabel = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }).format;
+
+export function computeLabel(compute) {
+  if (!compute) return '—';
+  const format = (hours) => {
+    const native = `${hoursLabel(hours)} ${compute.accelerator}-h`;
+    return compute.accelerator === 'GB200' ? `${native} (${hoursLabel(h100Hours(compute, hours))} H100-h)` : native;
+  };
+  return [
+    Number.isFinite(compute.training_gpu_hours) && `${format(compute.training_gpu_hours)} training`,
+    Number.isFinite(compute.reserved_gpu_hours) && `${format(compute.reserved_gpu_hours)} reserved`,
+    `${compute.devices}×${compute.accelerator}`,
+  ].filter(Boolean).join(' · ');
+}
+
 export function controlHistory(runs) {
   const branches = new Map();
   for (const run of runs.filter(isControl).sort((a, b) => time(b) - time(a))) {
@@ -56,7 +81,7 @@ export function svg(tag, attributes, label) {
   return node;
 }
 
-function plot(metric, controls, branches, route) {
+function plot(metric, controls, branches, route, computeAxis) {
   const isTiming = metric === trainerTime;
   const chart = svg('svg', { viewBox: '0 0 680 200', role: 'group', 'aria-label': metric, class: 'progress-chart' });
   const points = [...controls, ...branches].sort((a, b) => a.time - b.time);
@@ -66,7 +91,10 @@ function plot(metric, controls, branches, route) {
   const format = isTiming ? (value) => `${value.toFixed(timingDigits)} s` : score;
   const y = (value) => 160 - 130 * (value - low + padding) / (high - low + 2 * padding);
   const positions = new Map(points.map((point, index) => [point, index]));
-  const x = (point) => points.length === 1 ? 346 : 68 + 555 * positions.get(point) / (points.length - 1);
+  const coordinates = points.map((point) => computeAxis ? point.hours : positions.get(point));
+  const start = Math.min(...coordinates), end = Math.max(...coordinates);
+  const xPosition = (value) => start === end ? 346 : 68 + 555 * (value - start) / (end - start);
+  const x = (point) => xPosition(computeAxis ? point.hours : positions.get(point));
   const line = (a, b, className) => chart.append(svg('line', {
     x1: x(a), y1: y(a.value), x2: x(b), y2: y(b.value), class: className,
     'data-from-attempt': a.run.attempt_id, 'data-to-attempt': b.run.attempt_id,
@@ -76,7 +104,7 @@ function plot(metric, controls, branches, route) {
     chart.append(svg('line', { x1: 55, x2: 650, y1: y(value), y2: y(value), class: 'history-grid' }),
       svg('text', { x: 50, y: y(value) + 3, 'text-anchor': 'end' }, format(value)));
   }
-  for (const [index, point] of controls.entries()) {
+  for (const [index, point] of (computeAxis ? [] : controls).entries()) {
     const previous = controls[index - 1];
     if (!previous) continue;
     line(previous, point, 'history-global');
@@ -98,9 +126,17 @@ function plot(metric, controls, branches, route) {
       const label = `${point.run.label} · ${format(point.value)}`;
       const link = svg('a', { href: route(point.run), 'aria-label': label });
       link.append(svg('circle', { cx: x(point), cy: y(point.value), r: 4.5, class: className }),
-        svg('title', {}, `${label} · ${provenance(point.run)} · ${new Date(point.time).toISOString()} · ${point.run.attempt_id}`));
+        svg('title', {}, `${label} · ${provenance(point.run)} · ${new Date(point.time).toISOString()} · ${point.run.attempt_id}`
+          + (point.run.compute ? ` · ${computeLabel(point.run.compute)}` : '')));
       chart.append(link);
     }
+  }
+  if (computeAxis) {
+    for (const value of new Set([start, (start + end) / 2, end])) {
+      chart.append(svg('text', { x: xPosition(value), y: 181, 'text-anchor': 'middle' }, hoursLabel(value)));
+    }
+    chart.append(svg('text', { x: 346, y: 198, 'text-anchor': 'middle' }, 'Training H100-hours'));
+    return chart;
   }
   const ticks = points.length <= 6 ? points : [points[0], points.at(-1)];
   const dates = new Map(ticks.map((point) => [point, new Date(point.time).toISOString()]));
@@ -118,17 +154,20 @@ function plot(metric, controls, branches, route) {
   return chart;
 }
 
-export function showProgress(container, runs, controls, showBranches, route) {
+export function showProgress(container, runs, controls, showBranches, route, computeAxis) {
   const branches = showBranches
     ? runs.filter((run) => run.branch && run.branch !== 'main' && run.is_control !== true && Number.isFinite(time(run))) : [];
   const rows = [...controls, ...branches];
+  const hours = new Map(rows.map((run) => [run, h100Hours(run.compute, run.compute?.training_gpu_hours)]));
   const evaluations = new Map(rows.map((run) => [run, scores(run)]));
   const selected = [...new Set(rows.flatMap((run) => [...evaluations.get(run).keys()]))]
     .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
   if (rows.some((run) => !evaluations.get(run).size && timing(run) != null)) selected.push(trainerTime);
   const points = (rows, metric) => rows.flatMap((run) => {
     const measurement = metric === trainerTime ? timing(run) : evaluations.get(run).get(metric);
-    return measurement ? [{ run, time: time(run), ...measurement }] : [];
+    const trainingHours = hours.get(run);
+    return measurement && (!computeAxis || trainingHours != null)
+      ? [{ run, time: time(run), hours: trainingHours, ...measurement }] : [];
   });
   const initialOnly = runs.some((run) => run.planned_updates === 0)
     && runs.every((run) => run.planned_updates == null || run.planned_updates === 0);
@@ -140,8 +179,11 @@ export function showProgress(container, runs, controls, showBranches, route) {
     const label = document.createElement('figcaption');
     label.textContent = metric.replaceAll('/', ' · ').replaceAll('_', ' ');
     if (initialOnly) label.textContent += ' · initializer inference';
-    figure.append(label, plot(metric, controlPoints, branchPoints, route));
+    figure.append(label, plot(metric, controlPoints, branchPoints, route, computeAxis));
     container.append(figure);
   }
-  return container.childElementCount > 0;
+  return {
+    hasMeasurements: container.childElementCount > 0,
+    missing: computeAxis ? rows.filter((run) => hours.get(run) == null && hasProgress(run)).length : 0,
+  };
 }

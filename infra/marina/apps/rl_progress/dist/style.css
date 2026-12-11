@@ -39,3 +39,5 @@
 .history-branch { --series-color: #7c3d69; stroke-width: 1.5; }
 .history-marker { --series-color: var(--warn); stroke-dasharray: 3 4; }
 .progress-chart a:hover circle, .progress-chart a:focus-visible circle { stroke: var(--ink); stroke-width: 2; }
+
+.attempt-compute { min-width: 11rem; }

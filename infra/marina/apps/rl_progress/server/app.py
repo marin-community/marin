@@ -5,13 +5,14 @@
 
 import gzip
 import json
+import math
 import re
 from collections.abc import Iterable, Iterator
 from threading import Lock
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from finestore.rl.rl_progress import AttemptSummary, completed_controls
+from finestore.rl.rl_progress import AttemptCompute, AttemptSummary, completed_controls, iris_window_seconds
 from marina.http_encoding import API_GZIP_MIN_BYTES, accepts_encoding
 from pydantic import ValidationError
 from sqlalchemy import text
@@ -30,6 +31,7 @@ _RETAINED_FIELDS = (
     "base_commit",
     "base_preset_version",
     "launch_config",
+    "compute",
 )
 _TRACKER_STATISTIC = re.compile(r"family_mean|mean|family/[^/]+/mean")
 _TRACKER_FIELDS = (
@@ -58,6 +60,7 @@ _TRACKER_FIELDS = (
     "started_at",
     "completed_at",
     "planned_updates",
+    "elapsed_seconds",
     "elapsed_excluding_eval_seconds",
     "optimizer_steps",
     "timing_scope",
@@ -68,6 +71,7 @@ _RUNS = text(
     CASE WHEN jsonb_typeof(record) = 'object' THEN record - 'grader_report' - 'launch_config'
          ELSE record END AS record,
     COALESCE(record -> 'grader_report' <> 'null'::jsonb, false) AS has_grader_report,
+    CASE WHEN :tracker THEN record #> '{launch_config,iris,allocation}' END AS allocation,
     COALESCE(record -> 'launch_config' <> 'null'::jsonb, false) AS has_launch_config
     FROM rl_runs WHERE NOT :tracker OR tracker_imported_at IS DISTINCT FROM imported_at
     ORDER BY run_id, attempt_id"""
@@ -124,7 +128,12 @@ def migrate(connection: Connection) -> None:
             "ADD COLUMN IF NOT EXISTS tracker_imported_at timestamptz"
         )
     )
-    # Projection format migrations clear the import watermark before backfill.
+    connection.execute(
+        text(
+            "UPDATE rl_runs SET tracker_imported_at = NULL "
+            "WHERE tracker_imported_at IS NOT NULL AND NOT (tracker ?| ARRAY['compute', 'error'])"
+        )
+    )
     projections = [
         {
             "run_id": record["run_id"],
@@ -148,8 +157,22 @@ def _validated_record(row) -> tuple[dict, AttemptSummary]:
     return record, summary
 
 
-def _tracker_record(record: dict) -> dict:
+def _tracker_record(record: dict, summary: AttemptSummary, allocation: object) -> dict:
     result = {field: record[field] for field in _TRACKER_FIELDS if field in record}
+    compute = summary.compute
+    if compute is None:
+        iris_seconds = iris_window_seconds(summary.started_at, summary.completed_at)
+        training_seconds = None
+        if (
+            iris_seconds is not None
+            and summary.elapsed_seconds is not None
+            and math.isclose(summary.elapsed_seconds, iris_seconds, rel_tol=0, abs_tol=0.001)
+        ):
+            training_seconds = summary.elapsed_excluding_eval_seconds
+        compute = AttemptCompute.from_allocation(
+            allocation, reserved_seconds=iris_seconds, training_seconds=training_seconds
+        )
+    result["compute"] = compute.model_dump(mode="json", exclude={"step_gpu_hours"}) if compute else None
     result["evaluations"] = [
         {"run": evaluation.get("run"), "evaluation_score": evaluation["evaluation_score"]}
         for evaluation in record.get("evaluations", ())
@@ -180,7 +203,7 @@ def _records(connection: Connection, *, tracker: bool) -> Iterator[tuple[dict, A
             yield {"run_id": row["run_id"], "attempt_id": row["attempt_id"], "error": reason}, None
             continue
         if tracker:
-            record = _tracker_record(record)
+            record = _tracker_record(record, summary, row["allocation"])
         record["has_grader_report"] = row["has_grader_report"]
         record["has_launch_config"] = row["has_launch_config"]
         yield record, summary
@@ -261,7 +284,9 @@ def create_api(services):
                 normalized = summary.model_dump(mode="json")
                 if "commit" not in stored:
                     del normalized["commit"]
-                tracker = _tracker_record(normalized)
+                iris = (summary.launch_config or {}).get("iris")
+                allocation = iris.get("allocation") if isinstance(iris, dict) else None
+                tracker = _tracker_record(normalized, summary, allocation)
                 tracker["has_grader_report"] = summary.grader_report is not None
                 tracker["has_launch_config"] = summary.launch_config is not None
                 connection.execute(
