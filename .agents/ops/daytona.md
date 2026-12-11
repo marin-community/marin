@@ -251,6 +251,27 @@ or enforce creation-rate limits. Snapshot quota is separate.
    images needs no extra step. Do not create trial snapshots in the eval
    account. If validation creates declarative snapshots there, purge that
    account with the same commands and `--api-key-env DAYTONA_EVAL_API_KEY`.
+
+   A snapshot whose build failed keeps its name, so `ensure` and every machine
+   start that needs it raise the recorded failure until the snapshot is deleted.
+   `plan` reports it as `error` or `build_failed`. Fix the cause first, for
+   example a base image the provider cannot pull or an image over the provider's
+   size limit; a rebuild before that fails the same way. Then rebuild it:
+
+   ```bash
+   uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-snapshots \
+     --api-key-env DAYTONA_RL_API_KEY ensure --rebuild-failed \
+     --specs /tmp/required-snapshots.json
+   ```
+
+   `--rebuild-failed` enumerates the account's sandboxes before deleting
+   anything and aborts if they cannot be enumerated. It deletes each required
+   snapshot in `error` or `build_failed` (`deleted <name> (<state>: <reason>)`),
+   waits until the provider has removed it, and then `ensure` builds it again.
+   If a sandbox references any of these snapshots, it deletes none of them.
+   A snapshot whose first build failed has no last use, so inventory reports it
+   as unclassified and the standing purge authorization below does not cover
+   this deletion. Run it when the operator asks for it.
 3. On every snapshot check, classify a snapshot as stale when its last use was
    more than one hour ago (`now_utc - last_used_utc > 3600 seconds`). Use actual
    last-use evidence, not creation time, snapshot state, or an unfamiliar name.

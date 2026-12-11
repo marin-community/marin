@@ -26,6 +26,7 @@ from shellbox.backends.daytona.snapshot import (
     SnapshotRequest,
     classify_inventory,
     classify_snapshot,
+    delete_failed_snapshots,
     ensure_snapshot,
     list_snapshots,
     purge_stale_snapshots,
@@ -154,6 +155,11 @@ async def _ensure(client: AsyncDaytona, requests: list[SnapshotRequest]) -> None
     _print_rows(("NAME", "STATE", "CPU", "MEMORY_GIB", "DISK_GIB"), rows)
 
 
+async def _delete_failed(client: AsyncDaytona, requests: list[SnapshotRequest]) -> None:
+    for snapshot in await delete_failed_snapshots(client, [request.name for request in requests]):
+        print(f"deleted {snapshot.name} ({snapshot.state.value}: {snapshot.error_reason})")
+
+
 async def _purge_dry_run(client: AsyncDaytona, *, now: datetime, minimum_idle: timedelta) -> None:
     referenced = await referenced_snapshots(client)
     classes = classify_inventory(await list_snapshots(client), now=now, minimum_idle=minimum_idle)
@@ -222,6 +228,11 @@ def _parser() -> argparse.ArgumentParser:
             required=True,
             help="Snapshot-spec JSON file; use - to read stdin.",
         )
+    commands.choices["ensure"].add_argument(
+        "--rebuild-failed",
+        action="store_true",
+        help="First delete required snapshots whose build failed, so they are built again.",
+    )
 
     purge = commands.add_parser("purge", help="Delete every stale account snapshot.")
     purge.add_argument(
@@ -249,6 +260,8 @@ async def _run(arguments: argparse.Namespace) -> None:
             if arguments.command == "plan":
                 await _plan(client, requests)
             else:
+                if arguments.rebuild_failed:
+                    await _delete_failed(client, requests)
                 await _ensure(client, requests)
         else:
             purge = _purge_apply if arguments.apply else _purge_dry_run

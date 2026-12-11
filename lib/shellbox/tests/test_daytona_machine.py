@@ -51,6 +51,8 @@ from daytona_toolbox_api_client_async.exceptions import ApiException as ToolboxA
 from multidict import CIMultiDict, CIMultiDictProxy
 from rigging.task_errors import RetryDisposition
 from shellbox.backends.daytona import machine as daytona_machine
+from shellbox.backends.daytona import snapshot as snapshot_module
+from shellbox.backends.daytona import snapshot_cli
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.errors import daytona_error_identity
 from shellbox.backends.daytona.machine import (
@@ -66,6 +68,7 @@ from shellbox.backends.daytona.machine import (
 )
 from shellbox.backends.daytona.snapshot import (
     SnapshotRequest,
+    delete_failed_snapshots,
     list_snapshots,
     purge_stale_snapshots,
     snapshot_name,
@@ -2194,18 +2197,25 @@ def test_daytona_failed_snapshot_closes_client_without_starting_sandbox() -> Non
     assert client.closed
 
 
-def _account_snapshot(name: str, *, last_used_at, general: bool = False) -> SimpleNamespace:
+def _account_snapshot(
+    name: str,
+    *,
+    last_used_at,
+    general: bool = False,
+    state: SnapshotState = SnapshotState.ACTIVE,
+    error_reason: str | None = None,
+) -> SimpleNamespace:
     return SimpleNamespace(
         name=name,
         general=general,
         last_used_at=last_used_at,
-        state=SnapshotState.ACTIVE,
+        state=state,
         cpu=2,
         mem=4,
         disk=10,
         gpu=0,
         organization_id="fixture",
-        error_reason=None,
+        error_reason=error_reason,
     )
 
 
@@ -2383,6 +2393,83 @@ def test_purge_fails_closed_when_sandbox_references_cannot_be_enumerated() -> No
         asyncio.run(purge_stale_snapshots(client, now=now))
 
     assert set(account.snapshots) == {"stale"}
+
+
+class RemovingSnapshotAccount(SnapshotAccount):
+    """Builds snapshots and, like Daytona, removes a deleted one only after it was seen as removing."""
+
+    async def create(self, params):
+        self.snapshots[params.name] = _account_snapshot(params.name, last_used_at=None)
+        return self.snapshots[params.name]
+
+    async def delete(self, snapshot):
+        snapshot.state = SnapshotState.REMOVING
+
+    async def get(self, name):
+        snapshot = await super().get(name)
+        if snapshot.state == SnapshotState.REMOVING:
+            del self.snapshots[name]
+        return snapshot
+
+
+def test_snapshot_ensure_rebuilds_failed_required_snapshots_only_when_asked(tmp_path, monkeypatch) -> None:
+    resources = snapshot_resources(cpus=2, memory_mb=4096, storage_mb=10240, gpus=0)
+    requests = [SnapshotRequest(RegistryImage(f"fixture-{index}:tag"), resources) for index in range(3)]
+    errored, build_failed, active = (request.name for request in requests)
+    unrelated = snapshot_name(RegistryImage("fixture-unrelated:tag"), resources)
+    account = RemovingSnapshotAccount(
+        [
+            _account_snapshot(errored, last_used_at=None, state=SnapshotState.ERROR, error_reason="pull returned 401"),
+            _account_snapshot(build_failed, last_used_at=None, state=SnapshotState.BUILD_FAILED),
+            _account_snapshot(active, last_used_at=None),
+            _account_snapshot(unrelated, last_used_at=None, state=SnapshotState.ERROR),
+        ]
+    )
+    kept = account.snapshots[active]
+    client = LocalDaytona()
+    client.snapshot = account
+    client.list = SandboxLister()
+    monkeypatch.setattr(snapshot_module, "SNAPSHOT_POLL_INITIAL", 0.001)
+    monkeypatch.setattr(snapshot_module, "SNAPSHOT_POLL_MAXIMUM", 0.001)
+    monkeypatch.setattr(DaytonaConnection, "client_factory", lambda self: lambda: client)
+    monkeypatch.setenv("TEST_DAYTONA_KEY", "test-key")
+    specs = tmp_path / "specs.json"
+    specs.write_text(json.dumps([request.as_dict() for request in requests]))
+    command = ["shellbox-daytona-snapshots", "--api-key-env", "TEST_DAYTONA_KEY", "ensure", "--specs", str(specs)]
+
+    monkeypatch.setattr(sys, "argv", command)
+    with pytest.raises(RuntimeError):
+        snapshot_cli.main()
+    assert account.snapshots[errored].state == SnapshotState.ERROR
+
+    monkeypatch.setattr(sys, "argv", [*command, "--rebuild-failed"])
+    snapshot_cli.main()
+
+    assert {name: snapshot.state for name, snapshot in account.snapshots.items()} == {
+        errored: SnapshotState.ACTIVE,
+        build_failed: SnapshotState.ACTIVE,
+        active: SnapshotState.ACTIVE,
+        unrelated: SnapshotState.ERROR,
+    }
+    assert account.snapshots[active] is kept
+
+
+def test_delete_failed_snapshots_deletes_nothing_when_a_sandbox_references_one() -> None:
+    account = RemovingSnapshotAccount(
+        [
+            _account_snapshot("failed", last_used_at=None, state=SnapshotState.ERROR),
+            _account_snapshot("referenced", last_used_at=None, state=SnapshotState.BUILD_FAILED),
+        ]
+    )
+    client = SimpleNamespace(snapshot=account, list=SandboxLister(snapshot_names=["referenced"]))
+
+    with pytest.raises(RuntimeError, match="referenced is build_failed but a sandbox references it"):
+        asyncio.run(delete_failed_snapshots(client, ["failed", "referenced"]))
+
+    assert {name: snapshot.state for name, snapshot in account.snapshots.items()} == {
+        "failed": SnapshotState.ERROR,
+        "referenced": SnapshotState.BUILD_FAILED,
+    }
 
 
 def test_daytona_network_policy_parses_declarative_fields() -> None:

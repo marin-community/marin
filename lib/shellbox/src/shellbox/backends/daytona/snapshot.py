@@ -13,7 +13,7 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -40,7 +40,10 @@ from shellbox.machine import MachineSpec, UnsupportedMachineSpec
 SNAPSHOT_PREFIX = "shellbox-"
 SNAPSHOT_STALE_AFTER = timedelta(hours=1)
 SNAPSHOT_PAGE_SIZE = 100
-FAILED_SNAPSHOT_STATES = frozenset({SnapshotState.ERROR, SnapshotState.BUILD_FAILED, SnapshotState.INACTIVE})
+SNAPSHOT_POLL_INITIAL = 1.0
+SNAPSHOT_POLL_MAXIMUM = 10.0
+BUILD_FAILURE_STATES = frozenset({SnapshotState.ERROR, SnapshotState.BUILD_FAILED})
+FAILED_SNAPSHOT_STATES = BUILD_FAILURE_STATES | {SnapshotState.INACTIVE}
 
 
 @dataclass(frozen=True)
@@ -182,7 +185,7 @@ async def ensure_snapshot(client: AsyncDaytona, request: SnapshotRequest) -> str
         except DaytonaConflictError:
             # Another rollout can create this image through a separate client.
             snapshot = await retry_transient(lambda: client.snapshot.get(name))
-    backoff = ExponentialBackoff(initial=1, maximum=10)
+    backoff = ExponentialBackoff(initial=SNAPSHOT_POLL_INITIAL, maximum=SNAPSHOT_POLL_MAXIMUM)
     while snapshot.state != SnapshotState.ACTIVE:
         if snapshot.state in FAILED_SNAPSHOT_STATES:
             raise RuntimeError(f"Daytona snapshot {name} is {snapshot.state}: {snapshot.error_reason}")
@@ -322,3 +325,41 @@ async def purge_stale_snapshots(
         remaining=tuple(name for name in deleted if name in present),
         referenced=tuple(referenced_kept),
     )
+
+
+async def delete_failed_snapshots(client: AsyncDaytona, names: Iterable[str]) -> tuple[Snapshot, ...]:
+    """Delete the named snapshots whose build failed, so ``ensure_snapshot`` can build them again.
+
+    Sandbox references are enumerated first, and if a sandbox references any
+    of the failed snapshots, nothing is deleted. Daytona removes a deleted
+    snapshot asynchronously, so each deletion waits until the name is free or
+    a new snapshot holds it.
+    """
+    referenced = await referenced_snapshots(client)
+    failed: list[Snapshot] = []
+    for name in names:
+        try:
+            snapshot = await retry_transient(partial(client.snapshot.get, name))
+        except DaytonaNotFoundError:
+            continue
+        if snapshot.state not in BUILD_FAILURE_STATES:
+            continue
+        if name in referenced:
+            raise RuntimeError(f"Daytona snapshot {name} is {snapshot.state.value} but a sandbox references it")
+        failed.append(snapshot)
+    for snapshot in failed:
+        await client.snapshot.delete(snapshot)
+        await _wait_for_removal(client, snapshot.name)
+    return tuple(failed)
+
+
+async def _wait_for_removal(client: AsyncDaytona, name: str) -> None:
+    backoff = ExponentialBackoff(initial=SNAPSHOT_POLL_INITIAL, maximum=SNAPSHOT_POLL_MAXIMUM)
+    while True:
+        try:
+            snapshot = await retry_transient(partial(client.snapshot.get, name))
+        except DaytonaNotFoundError:
+            return
+        if snapshot.state != SnapshotState.REMOVING:
+            return
+        await asyncio.sleep(backoff.next_interval())
