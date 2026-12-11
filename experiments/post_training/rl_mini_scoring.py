@@ -122,7 +122,7 @@ def _write_round(path: StoragePath, candidate: dict) -> dict:
         return candidate
 
 
-def _export_checkpoint(attempt: AttemptRecord, state: StoragePath, step: int) -> None:
+def _export_checkpoint(attempt: AttemptRecord, step: int) -> None:
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8") as training:
         json.dump(attempt.native.config, training)
         training.flush()
@@ -144,7 +144,7 @@ def _score_checkpoint(
     started = monotonic()
     config = attempt.native.config
     if terminal_export is None:
-        _export_checkpoint(attempt, state, step)
+        _export_checkpoint(attempt, step)
         model = config["inputs"]["model"]
         export_path = policy_export_path(str(state / "exports"), step)
         tokenizer_uri, tokenizer_revision = model.get("tokenizer_uri"), model.get("tokenizer_revision")

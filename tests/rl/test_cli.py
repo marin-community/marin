@@ -55,14 +55,11 @@ def _execution() -> IrisSkyRLExecution:
     )
 
 
-@pytest.mark.parametrize("mini", [False, True])
-def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch, mini) -> None:
+def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
     (tmp_path / "OPENROUTER_API_KEY").write_text("fixture-judge-key")
     (tmp_path / "DAYTONA_EVAL_API_KEY").write_text("fixture-eval-key")
     argv = ("--version", "2026.09.21", "--run", "--max-concurrent", "3")
-    if mini:
-        argv += ("--mini", "lite")
     cluster_config, request = _coordinator_request(
         [_step(_execution())],
         "experiments.test_rl",
@@ -71,7 +68,6 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch, 
         {"DAYTONA_API_KEY": "secret"},
         JobTags(),
         None,
-        required_secrets=("OPENROUTER_API_KEY", "DAYTONA_EVAL_API_KEY") if mini else (),
     )
 
     assert cluster_config == "lib/iris/config/marin.yaml"
@@ -80,8 +76,8 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch, 
     assert request.resources.ram == "16GB"
     assert request.environment is not None
     assert request.environment.secrets["DAYTONA_API_KEY"] == "secret"
-    assert request.environment.secrets.get("DAYTONA_EVAL_API_KEY") == ("fixture-eval-key" if mini else None)
-    assert request.environment.secrets.get("OPENROUTER_API_KEY") == ("fixture-judge-key" if mini else None)
+    assert "DAYTONA_EVAL_API_KEY" not in request.environment.secrets
+    assert "OPENROUTER_API_KEY" not in request.environment.secrets
     assert "OPENROUTER_API_KEY" not in request.environment.env_vars
     assert request.timeout == Duration.from_hours(18)
     assert request.entrypoint.binary_entrypoint is not None

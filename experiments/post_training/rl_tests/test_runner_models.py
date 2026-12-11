@@ -4,10 +4,12 @@
 import json
 import runpy
 import sys
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 
 import click
 import pytest
@@ -23,12 +25,13 @@ from rigging.filesystem.storage_path import StoragePath
 from skyrlrecipe import RecipePatch
 from skyrlrecipe.documents import set_path
 
-from experiments.post_training import rl, rl_compose, rl_gate
+from experiments.post_training import rl, rl_compose, rl_gate, rl_mini_scoring
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_measurements import read_run_inputs
 from experiments.post_training.rl_presets import BatchMix
 from experiments.post_training.rl_tests.fixtures import (
     SELECTION_IDENTITY,
+    fake_iris,
     fake_s3,
     printed_status,
     write_published_artifact,
@@ -587,3 +590,70 @@ def test_mochi_agentic_plan_collects_attempts_and_scores_the_export(selection, t
         chat, agent = evaluations
         assert f"/mini-{mini}-chat-" in chat
         assert "/mini-agent-" in agent
+
+
+@pytest.mark.usefixtures("source_provenance")
+@pytest.mark.parametrize("during_run", [False, True], ids=["terminal-lite", "checkpoint-scoring"])
+def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selection, tmp_path, monkeypatch, during_run):
+    model = MOCHI.by_name["train-medium-agentic"].model
+    marker = StoragePath(model.step.path()) / MODEL_MANIFEST_FILENAME
+    fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
+    monkeypatch.delenv("IRIS_TASK_ID", raising=False)
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "OPENROUTER_API_KEY").write_text("fixture-judge")
+    (tmp_path / "DAYTONA_EVAL_API_KEY").write_text("fixture-daytona")
+    client, job = fake_iris(monkeypatch, "mini-coordinator")
+    scoring = ("--score-during-run", "mini-lite", "--checkpoint-every", "1") if during_run else ("--mini", "lite")
+    argv = (
+        "--preset",
+        "train-medium-agentic",
+        "--version",
+        rl_compose.RUN_ARTIFACT_VERSION,
+        "--tasks",
+        SELECTION_IDENTITY,
+        "--checkpoints",
+        "latest",
+        "--export",
+        "latest",
+        "--run",
+        *scoring,
+    )
+    module = "experiments.post_training.mochi_rl"
+    command = rl.command(MOCHI, argv=argv, entry_module=module)
+    launcher = CliRunner().invoke(command, argv)
+    assert launcher.exit_code == 0, (launcher.output, launcher.exception)
+    submission = client.submit.call_args.kwargs
+    assert submission["entrypoint"].command == ["python", "-m", module, *argv]
+    environment = submission["environment"]
+    assert environment.secrets["OPENROUTER_API_KEY"] == "fixture-judge"
+    assert environment.secrets["DAYTONA_EVAL_API_KEY"] == "fixture-daytona"
+    assert not {"OPENROUTER_API_KEY", "DAYTONA_EVAL_API_KEY"} & environment.env_vars.keys()
+
+    events = []
+
+    @contextmanager
+    def watch(active, _prefix, family, coordinator):
+        assert len(active) == 1
+        assert (family, coordinator) == ("mochi", str(job))
+        events.append("watch starts")
+        yield
+        events.append("watch drains")
+
+    for name, value in environment.env_vars.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(rl, "get_job_info", lambda: SimpleNamespace(job_id=job))
+    monkeypatch.setattr(rl_mini_scoring, "score_checkpoints_during_run", watch)
+    monkeypatch.setattr(rl, "_run_graph", lambda *_args: events.append("train"))
+
+    def build_following(*handles, **_kwargs):
+        evaluations = [handle for handle in handles if handle.name.startswith("evals/")]
+        if evaluations:
+            assert len(evaluations) == 2
+            events.append("evaluate terminal")
+
+    monkeypatch.setattr(rl, "build_artifacts", build_following)
+    reentry = CliRunner().invoke(command, argv)
+    if reentry.exit_code:
+        pytest.fail(reentry.output, pytrace=False)
+    assert events == (["watch starts", "train", "watch drains"] if during_run else ["train", "evaluate terminal"])

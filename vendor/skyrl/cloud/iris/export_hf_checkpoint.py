@@ -176,6 +176,7 @@ def checkpoint_export_launch_config(
     config.artifacts.attempts_root = export_attempt_root
     config.artifacts.resolved_config_uri = join_resource_path(export_attempt_root, "resolved.yaml")
     config.artifacts.terminal_manifest_uri = join_resource_path(export_attempt_root, "terminal.json")
+    config.ray.rendezvous_dir = join_resource_path(export_attempt_root, "rendezvous")
 
     # Export is policy-only. Keep the role-plan inputs internally consistent so
     # launch validation derives exactly the saved policy gang, without reserving
@@ -225,10 +226,10 @@ def write_checkpoint_export_config(
     """Write one temporary config-only export document for the Iris CLI boundary."""
     training_config = load_launch_config(training_config_path)
     config = checkpoint_export_launch_config(training_config, request, spec)
-    digest = hashlib.sha256(training_config_path.read_bytes()).hexdigest()[:16]
+    content = OmegaConf.to_yaml(config, resolve=True).encode()
+    digest = hashlib.sha256(content).hexdigest()[:16]
     destination = Path(tempfile.gettempdir()) / "marinskyrl" / f"checkpoint-export-{request.step}-{digest}.yaml"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    OmegaConf.save(config, destination, resolve=True)
+    io.write_bytes_atomic(str(destination), content)
     return destination
 
 

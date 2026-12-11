@@ -44,6 +44,7 @@ def _training_config():
                 "job_name": "run",
                 "allocation": {"num_nodes": 2, "gpus_per_node": 8, "gpu_variant": "H100"},
             },
+            "ray": {"rendezvous_dir": "s3://run/training/rendezvous"},
             "artifacts": {
                 "checkpoint_root": "s3://run/checkpoints",
                 "export_root": "s3://run/exports",
@@ -133,6 +134,7 @@ def test_checkpoint_export_config_carries_request_fields_as_data(tmp_path: Path,
     assert config.runtime.profile == "megatron-export"
     assert config.iris.timeout == 7200
     assert config.iris.allocation.gpu_variant == "H100"
+    assert config.ray.rendezvous_dir == "s3://runs/smoke/attempts/export-7/rendezvous"
     assert config.skyrl.trainer.placement.policy_num_nodes == 1
     assert config.skyrl.trainer.placement.policy_num_gpus_per_node == 4
     assert (request.hf_hub_repo_id, request.hf_hub_private, request.hf_hub_revision) == ("org/model", private, "release")
@@ -141,6 +143,12 @@ def test_checkpoint_export_config_carries_request_fields_as_data(tmp_path: Path,
         "checkpoint_path": request.checkpoint_path,
         "export_root": request.export_path,
     }
+    alternate = export_hf_checkpoint.manual_spec(
+        parser.parse_args([*args, "--export_path", "s3://run/alternate-exports"]), parser
+    )
+    assert alternate.launch_config_path != spec.launch_config_path
+    assert load_launch_config(spec.launch_config_path).artifacts.export_root == request.export_path
+    assert load_launch_config(alternate.launch_config_path).artifacts.export_root == "s3://run/alternate-exports"
 
 
 def test_checkpoint_export_config_preserves_saved_policy_geometry_on_whole_nodes() -> None:
@@ -304,6 +312,7 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
         config = load_launch_config(args.config)
         if mode.startswith("milestone"):
             assert Path(config.artifacts.terminal_manifest_uri).is_relative_to(milestone_root / "export-attempts")
+            assert Path(config.ray.rendezvous_dir) == milestone_root / "export-attempts/export-17/rendezvous"
             assert config.skyrl.checkpoint_export.step == 17
             assert protected_hf_export_steps(str(checkpoints)) == {17}
         if mode == "milestone":
