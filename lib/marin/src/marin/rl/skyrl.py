@@ -32,7 +32,12 @@ from finestore.rl.run_records import (
 )
 from iris.cli.connect import connect_controller, rpc_client
 from iris.cluster.client.job_info import get_job_info
-from iris.cluster.platforms.k8s.coreweave_topology import NVL72_GPUS_PER_NODE, SCHEDULABLE_RACK_NODES, is_rack_based
+from iris.cluster.platforms.k8s.coreweave_topology import (
+    NVL72_GPUS_PER_NODE,
+    SCHEDULABLE_RACK_NODES,
+    gpu_gang_coscheduling_level,
+    is_rack_based,
+)
 from iris.cluster.types import JobName, is_job_finished
 from iris.rpc import controller_pb2, job_pb2
 from rigging.config_discovery import find_project_root
@@ -1325,6 +1330,12 @@ def skyrl_step(
             export_hf=export_hf,
             draft_checkpoint_root=draft_checkpoint_root,
         )
+
+    # Preflight the sliced-gang rack split against the real execution: the fingerprint pass always
+    # sees role_topology=None (_FINGERPRINT_EXECUTION), so validating inside _launch_config_yaml
+    # would reject valid NVLINK_DOMAIN layouts such as 12 policy nodes + 5 engines (17 nodes).
+    if execution.role_topology is None and spec.topology.num_nodes > 1:
+        gpu_gang_coscheduling_level(spec.topology.gpu_variant, spec.topology.gpus_per_node, spec.topology.num_nodes)
 
     step = ArtifactStep(
         name=step_name,
