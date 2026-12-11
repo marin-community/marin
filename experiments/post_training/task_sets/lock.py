@@ -46,7 +46,7 @@ from experiments.post_training.task_sets import (
     validate_task_set_name,
 )
 
-Resolved = tuple[dict, Callable[[str], tuple[dict[str, int], str | None]], dict]
+Resolved = tuple[dict, Callable[[str], dict], dict]  # Lock inputs, versioned output fields, and version salt.
 _FILES = (FULL_VALIDATION_FILENAME, VALIDATION_FILENAME, TASK_MANIFEST_FILENAME)
 
 
@@ -186,7 +186,7 @@ def _selection(request: LockRequest) -> Resolved:
             raise ValueError(f"Stored recipe lacks exclusions for {sorted(panels.values())}")
         skips = tuple(sorted(skips, key=lambda item: item.version))
 
-    def build(version: str) -> tuple[dict[str, int], str]:
+    def build(version: str) -> dict:
         evaluation = tuple(
             adopted_panels.get(str(panel.parent))
             or HeldoutSource(
@@ -209,7 +209,7 @@ def _selection(request: LockRequest) -> Resolved:
         for task_id in sorted(recipe.skip.keys() - set(skipped)):
             click.echo(f"Skip id was not sampled: {task_id}")
         rows = {"train": built["training_rows"], "skipped": len(skipped)}
-        return rows, content_sha256(root / SELECTION_PREFIX / name / version)
+        return {"rows": rows, "content_sha256": content_sha256(root / SELECTION_PREFIX / name / version)}
 
     return {"sources": pins, "held_out": held_out, "skip_lists": [skip.version for skip in skips]}, build, {}
 
@@ -232,20 +232,19 @@ def _eval_lite(request: LockRequest) -> Resolved:
         _same_recipe(recipe.model_copy(update={"version": adopt, "parent": stored.parent}), stored)
         pins, parent = {}, stored.parent
 
-    def build(version: str) -> tuple[dict[str, int], str]:
+    def build(version: str) -> dict:
         resolved = recipe.model_copy(update={"version": version, "parent": parent})
         built = summary if adopt else _build(eval_lite_step(_curated(name, version, pins), resolved), resolved, root)
         rows = {"full_validation": built["full_validation_rows"], "validation": built["validation_rows"]}
-        return rows, content_sha256(root / SELECTION_PREFIX / name / version)
+        return {"rows": rows, "content_sha256": content_sha256(root / SELECTION_PREFIX / name / version)}
 
-    salt = {"parent": parent.version} if parent else {}
-    return {"sources": pins, "held_out": {}, "skip_lists": []}, build, salt
+    return {"sources": pins, "held_out": {}, "skip_lists": []}, build, {"parent": parent.version} if parent else {}
 
 
 def _harbor_cohort(request: LockRequest) -> Resolved:
     if request.corpora or request.adopt:
         raise ValueError("Harbor cohorts are locked by their package lists")
-    return {}, lambda version: ({}, None), {}
+    return {}, lambda version: {}, {}
 
 
 _KINDS = {"selection": _selection, "eval_lite": _eval_lite, "harbor_cohort": _harbor_cohort}
@@ -297,8 +296,7 @@ def lock_task_set(
         click.echo(f"{name}@{previous.version} is up to date")
         return previous
     version = adopt or content_version({**identity, **salt}, day)
-    rows, content_hash = build(version)
-    lock = TaskSetLock(kind=kind, version=version, rows=rows, content_sha256=content_hash, **identity)
+    lock = TaskSetLock(kind=kind, version=version, **build(version), **identity)
     document = lock.model_dump(mode="json", exclude_defaults=True)
     destination.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
     click.echo(f"{name}@{version} {json.dumps(lock.rows)}")

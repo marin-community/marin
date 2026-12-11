@@ -148,7 +148,10 @@ def selection_summary(selection: ArtifactStep) -> dict:
     checked = context.meta.setdefault("verified_selection_content", set()) if context else set()
     key = (selection.name, selection.version, str(panel))
     if key not in checked:
-        check_content(selection.name.rsplit("/", 1)[-1], selection.version, panel)
+        try:
+            check_content(selection.name.rsplit("/", 1)[-1], selection.version, panel)
+        except ValueError as error:
+            raise click.BadParameter(str(error)) from error
         checked.add(key)
     return json.loads((panel / SUMMARY_FILENAME).read_text())
 

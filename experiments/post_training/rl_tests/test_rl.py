@@ -698,6 +698,7 @@ def test_detached_ungated_launch_indexes_prepared_then_terminal_attempt(
     if real_archive:
         entry_module = "experiments.post_training.rl_tests.archive_preset_fixture"
         monkeypatch.setenv("MARIN_RL_TEST_SELECTION_ROOT", recipe.SELECTION_ROOT)
+        monkeypatch.setenv("MARIN_RL_TEST_TASK_SETS", str(task_sets.TASK_SETS_DIRECTORY))
     if model == "mochi":
         table = MOCHI
         preset = nominal = table.by_name["train-medium"]
