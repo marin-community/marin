@@ -14,7 +14,7 @@ Canary mode tests the same path on a new scratch root and never writes to the so
 source's stored answers for --rows judge-failed rows while the judge answers HTTP 402, then resumes it.
 
 Usage: regrade_resume.py --root <results root> [--canary <scratch root> --rows N] [--receipt FILE]
-The judge key is read from OPENROUTER_API_KEY.
+The judge key is the secret OPENROUTER_API_KEY.
 """
 
 import argparse
@@ -22,7 +22,6 @@ import asyncio
 import collections
 import json
 import logging
-import os
 import secrets
 import threading
 import time
@@ -34,6 +33,7 @@ from finestore.reader import ReadView
 from marin.evaluation.task_worker import execute
 from marin.rollouts.evaluation import RUN_OBJECT, EvaluationInfrastructureError, EvaluationRunConfig, _latest_attempts
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.secrets import require_secret
 from verifyit.modes.grade_judge import JudgeConnection
 
 UPSTREAM = "https://openrouter.ai/api/v1/chat/completions"
@@ -224,7 +224,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     for name in ("httpx", "httpcore", "openai"):
         logging.getLogger(name).setLevel(logging.WARNING)
-    key = os.environ.pop("OPENROUTER_API_KEY")
+    key = require_secret("OPENROUTER_API_KEY")
     if args.canary:
         seed = seed_canary(args.root, args.canary, args.rows)
         result = {**regrade(args.canary, key), **seed}
