@@ -97,15 +97,21 @@ def _was_interrupted(client: IrisClient, state: str | None, job_id: str | None) 
     if state not in (JobState.WORKER_FAILED, JobState.KILLED) or job_id is None:
         return False
     name = JobName.from_wire(job_id)
-    job = client.job_status(name)
-    if job.task_state_counts.get(TaskState.FAILED):
+    try:
+        job = client.job_status(name)
+        if job.task_state_counts.get(TaskState.FAILED):
+            return False
+        return bool(job.task_state_counts.get(TaskState.PREEMPTED)) or any(
+            attempt.terminal_reason == POD_DELETED_TERMINAL_REASON
+            for task in client.list_tasks(name)
+            for attempt in task.attempts
+            if attempt.attempt_number == task.current_attempt_number
+        )
+    except ConnectError as error:
+        if error.code != Code.NOT_FOUND:
+            raise
+        # Iris can prune job history before publication recovers.
         return False
-    return bool(job.task_state_counts.get(TaskState.PREEMPTED)) or any(
-        attempt.terminal_reason == POD_DELETED_TERMINAL_REASON
-        for task in client.list_tasks(name)
-        for attempt in task.attempts
-        if attempt.attempt_number == task.current_attempt_number
-    )
 
 
 def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir: StoragePath, *, nightly: bool) -> int:
@@ -189,8 +195,13 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                 options += ["--control-handoff", str(path)]
                 result = subprocess.run(
                     [
-                        *module, *options, "--version", rl_compose.RUN_ARTIFACT_VERSION, "--run",
-                        "--tracking-category", JobCategory.CI_TESTING.value,
+                        *module,
+                        *options,
+                        "--version",
+                        rl_compose.RUN_ARTIFACT_VERSION,
+                        "--run",
+                        "--tracking-category",
+                        JobCategory.CI_TESTING.value,
                     ],
                     check=False,
                 )

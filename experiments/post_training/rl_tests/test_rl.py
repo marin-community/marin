@@ -430,7 +430,9 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
     default, _ = recipe.task_selections(data, selection)
     default_panel = {"uri": str(Path(default.path()) / FULL_VALIDATION_FILENAME), "version": default.version}
     for task_format in ("task_digest", "task_spec"):
-        summary["recipe"] = original | {"exclusions": [*original["exclusions"], {**default_panel, "format": task_format}]}
+        summary["recipe"] = original | {
+            "exclusions": [*original["exclusions"], {**default_panel, "format": task_format}]
+        }
         _json(summary_path, summary)
         if task_format == "task_digest":
             with pytest.raises(click.BadParameter, match="different development panel"):

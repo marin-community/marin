@@ -215,6 +215,24 @@ at 09:00 UTC. The Grug CUTLASS case runs weekly or by manual selection.
 `Marin - SkyRL CPU Nightly` runs CatCount learning and checkpoint/resume gates
 at 06:00 UTC. Both use the checked-out nested runtime and its independent lock.
 
+GPU smoke and RL controls submit through the CoreWeave Iris hub at
+`https://iris.oa.dev`. On main, a manual dispatch with `controls=true` refreshes
+the selected control cohorts. A scheduled run reconciles outstanding handoffs,
+refreshes Snowball controls and selects one Mochi cohort by UTC date. A manual
+dispatch from a repository branch with `controls=false` submits only a small
+CPU probe on `cw-rno2a`.
+
+GitHub Actions uses `IRIS_CF_ACCESS_CLIENT_ID` and `IRIS_CF_ACCESS_CLIENT_SECRET`
+for the `iris-github-nightly` principal with the Iris `user` role. The jobs
+receive their scoped storage credentials from `CW_ACCESS_KEY_ID` and
+`CW_SECRET_ACCESS_KEY`. They need read access to training inputs and access to
+read and write the shared control handoffs. Marina publication uses the
+main-only deployment identity.
+
+`marin-release-rl-progress.yaml` checks the recorded Git provenance and releases
+changed EvalDash and RL Progress packages from main in that order. Dispatch
+with the default `dry_run=true` to validate, or `dry_run=false` to publish.
+
 ## External dependency updates
 
 Harbor is maintained under `vendor/harbor`. The `harbor-unit` lane and local

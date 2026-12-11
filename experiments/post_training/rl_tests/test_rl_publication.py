@@ -27,6 +27,7 @@ from finestore.rl.run_records import (
 )
 from fsspec.core import url_to_fs
 from iris.cluster.backends.k8s.tasks import POD_DELETED_TERMINAL_REASON
+from iris.cluster.types import JobCategory
 from iris.resources.state import JobState, TaskState
 from marin.execution.artifact import RECORD_FILENAME
 from marin.rl.skyrl_records import read_stored_skyrl_attempts, recorded_launch
@@ -309,6 +310,8 @@ def test_nightly_retries_publication_and_refills_deficit(
             "--version",
             recipe.RUN_ARTIFACT_VERSION,
             "--run",
+            "--tracking-category",
+            JobCategory.CI_TESTING.value,
             "--description",
             description,
         ]
@@ -342,10 +345,9 @@ def test_nightly_retries_publication_and_refills_deficit(
     assert tick("publication-error") == 1
     assert publication.ControlSubmission.model_validate_json(pending.read_text()) == handoff
     assert marina.by_attempt("preempted").status == "failed" and len(launcher.requests) == 1
-    assert tick("iris-error") == 1
-    assert publication.ControlSubmission.model_validate_json(pending.read_text()) == handoff
-    iris.set_job(root + "/training", JobState.WORKER_FAILED, tasks={TaskState.PREEMPTED: 1})
-    assert tick("refill") == 1  # The failed coordinator never prepared the third output.
+    # Iris has pruned the child job. The terminal receipt still reconciles, and
+    # the unresolved failure makes the nightly red while the cohort refills.
+    assert tick("refill") == 1
     assert marina.by_attempt("accepted").status == "succeeded"
     assert launcher.requests == {(preset.name, "first"): 3, (preset.name, "refill"): 2}
     refill = publication.ControlSubmission.model_validate_json(pending.read_text())
