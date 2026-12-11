@@ -9,6 +9,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from evalrecords.policy_runs import reply_token_budget
 from evalrecords.records import CuratedAgentRef, CuratedSettings, RunStatus, TaskMachineSettings
 from iris.client.client import JobFailedError, iris_ctx
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
@@ -42,6 +43,7 @@ from marin.evaluation.task_worker import (
     WORKER_TIMEOUT,
     execution_config,
     run_worker,
+    worker_container_profile,
     worker_setup_script,
 )
 from marin.inference.iris import RemoteInferenceSession
@@ -62,7 +64,11 @@ AGENT_EXTRA_BODY = "extra_body"
 
 def run_max_tokens(context: int, settings: CuratedSettings, model: ModelConfig) -> int:
     """The run's reply budget under a served context window."""
-    return min(settings.max_tokens or context, model.generation.max_gen_toks or context, context - 1)
+    return reply_token_budget(
+        context,
+        settings_max_tokens=settings.max_tokens,
+        model_max_gen_tokens=model.generation.max_gen_toks,
+    )
 
 
 def pi_thinking_format(model: ModelConfig) -> PiThinkingFormat | None:
@@ -221,7 +227,7 @@ class DatasetEvaluator:
                 env_vars={key: value for key, value in env_vars.items() if key not in secrets},
             ),
             egress_allow=config.deployment.egress(),
-            container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
+            container_profile=worker_container_profile(config.deployment),
             timeout=Duration.from_seconds(WORKER_TIMEOUT),
             max_retries_failure=0,
             tags=job_pb2.JobTags(category=JobCategory.EVALUATION),

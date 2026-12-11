@@ -254,8 +254,8 @@ filterwarnings = [
     "ignore:Passing 'msg' argument to Future\\.cancel\\(\\) is deprecated since Python 3\\.11, and scheduled for removal in Python 3\\.14\\.:DeprecationWarning",
 ]
 markers = [
-    "tpu: include in TPU CI; also run on CPU when supported",
-    "multidevice: exercise multi-device code in TPU CI and CPU CI",
+    "tpu: exercises TPU code paths; also runs on CPU when supported",
+    "multidevice: exercises multi-device code; runs in CPU CI",
     "integration: tests that require cluster infrastructure",
     "data_integration: tests that require external data fixtures",
     "cluster: tests that submit a real job to a standing cluster",

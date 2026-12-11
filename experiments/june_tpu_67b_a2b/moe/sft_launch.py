@@ -215,6 +215,8 @@ class GrugModel:
             raise ValueError("GrugModel takes per_device_parallelism from the model source")
         if spec.timeout is not None:
             raise ValueError("GrugModel does not accept SFTSpec.timeout")
+        if spec.z_loss_weight != 0.0:
+            raise ValueError("GrugModel takes z_loss_weight from the model source")
         if isinstance(self.init_from, ArtifactStep):
             # A chained Grug stage: init from the prior stage's saved checkpoints.
             init_from_path = prefix_join(ctx.artifact_path(self.init_from), "checkpoints")

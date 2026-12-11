@@ -594,6 +594,7 @@ def test_reconciliation_refreshes_resumed_raw_results_without_rewriting_launch_r
         next_verify_at=schedule.checked_at,
         missing_since=None,
         error=None,
+        record_sha256=first.record_sha256,
     )
     assert _inspect_record(path, state, schedule).kind is ObservationKind.UNCHANGED
     write_observations(raw_run, observations=[(1, 0, "finished", "graded", {"accuracy": 1.0}, {})])

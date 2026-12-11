@@ -1,0 +1,180 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Compliance checks validate records and real FineStore archives against policy rules and thresholds."""
+
+from dataclasses import replace
+
+import pytest
+from evalrecords.policy_runs import Verdict, json_differences
+from evalrecords.records import PromptFormat, RunStatus, evaluation_identity
+from evalrecords.rollout_results import score_curated_record
+
+from experiments.evaluation.curated import selection_dataset
+from experiments.evaluation.policy.identity import CheckoutState
+from experiments.evaluation.policy.plan import record_model
+from experiments.evaluation.policy.schema import ComplianceThresholds
+from experiments.evaluation.policy.tests.support import (
+    EVALUATIONS,
+    HEAD_CHECKOUT,
+    POLICY,
+    plan_for,
+    write_archive,
+    write_policy_record,
+)
+from experiments.evaluation.policy.verify import check_record
+
+
+def test_compliant_full_run_and_protocol_exclusions_pass(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    planned = plan_for(qwen, {"mrcr-32k"}, records_prefix=records)["mrcr-32k"]
+    record = write_policy_record(planned)
+    write_archive(
+        record.results_path, EVALUATIONS["mrcr-32k"], context_window=qwen.serve.max_model_len, items=2, excluded=3
+    )
+    check = check_record(record, planned, POLICY, step_succeeded=True)
+    assert check.verdict is Verdict.VALID
+    assert check.problems == ()
+    assert check.warnings == ()
+
+
+def test_undecided_items_and_unfinished_trials_fail_compliance(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    planned = plan_for(qwen, {"aime24"}, records_prefix=records)["aime24"]
+    trials = selection_dataset(EVALUATIONS["aime24"], PromptFormat.CHAT).protocol.trials.count
+
+    undecided_record = write_policy_record(planned, attempt=1)
+    write_archive(
+        undecided_record.results_path,
+        EVALUATIONS["aime24"],
+        context_window=qwen.serve.max_model_len,
+        items=2,
+        total_rows=5,
+    )
+    undecided_check = check_record(undecided_record, planned, POLICY, step_succeeded=True)
+    assert undecided_check.verdict is Verdict.INVALID
+    assert any("undecided" in problem for problem in undecided_check.problems)
+
+    unfinished_record = write_policy_record(planned, attempt=2)
+    write_archive(
+        unfinished_record.results_path,
+        EVALUATIONS["aime24"],
+        context_window=qwen.serve.max_model_len,
+        items=2,
+        trials=trials - 1,
+    )
+    unfinished_check = check_record(unfinished_record, planned, POLICY, step_succeeded=True)
+    assert unfinished_check.verdict is Verdict.INVALID
+    assert any("never finished" in problem for problem in unfinished_check.problems)
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_fragment"),
+    [
+        pytest.param("failed_status", "infra_failed", id="failed-status"),
+        pytest.param("missing_step_marker", "step did not finish", id="missing-step-marker"),
+        pytest.param("missing_archive", "run descriptor", id="missing-archive"),
+        pytest.param("wrong_window", "server window", id="wrong-server-window"),
+        pytest.param("archive_window_mismatch", "archive window", id="archive-window-mismatch"),
+        pytest.param("wrong_results_path", "archive path", id="foreign-results-path"),
+        pytest.param("dirty_checkout", "uncommitted changes", id="dirty-checkout"),
+    ],
+)
+def test_noncompliant_runs_report_problems(qwen, tmp_path, case, expected_fragment):
+    records = str(tmp_path / "records")
+    planned = plan_for(qwen, {"math500"}, records_prefix=records)["math500"]
+    checkout = (
+        CheckoutState(commit=HEAD_CHECKOUT.commit, dirty_tree="0badf00d") if case == "dirty_checkout" else HEAD_CHECKOUT
+    )
+    status = RunStatus.INFRA_FAILED if case == "failed_status" else RunStatus.SUCCEEDED
+    foreign_path = str(tmp_path / "other" / "results") if case == "wrong_results_path" else None
+    record = write_policy_record(
+        planned,
+        checkout=checkout,
+        status=status,
+        step_succeeded=(case != "missing_step_marker"),
+        results_path=foreign_path,
+        served_window=32_768 if case == "wrong_window" else None,
+    )
+    if case not in {"failed_status", "missing_archive"}:
+        window = 32_768 if case in {"wrong_window", "archive_window_mismatch"} else qwen.serve.max_model_len
+        write_archive(record.results_path, EVALUATIONS["math500"], context_window=window)
+    check = check_record(record, planned, POLICY, step_succeeded=(case != "missing_step_marker"))
+    assert check.verdict is Verdict.INVALID
+    assert any(expected_fragment in problem for problem in check.problems)
+
+
+def test_policy_thresholds_control_length_stop_and_scored_warnings(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    planned = plan_for(qwen, {"math500"}, records_prefix=records)["math500"]
+    record = write_policy_record(planned)
+    # 1 of 4 length stops (25%), 3 of 4 scored (75%).
+    write_archive(
+        record.results_path,
+        EVALUATIONS["math500"],
+        context_window=qwen.serve.max_model_len,
+        items=4,
+        stop_reasons=("length", "stop", "stop", "stop"),
+        outcomes=("graded", "graded", "graded", "infra_error"),
+    )
+    strict = check_record(record, planned, POLICY, step_succeeded=True)
+    assert strict.verdict is Verdict.VALID
+    assert len(strict.warnings) == 2
+
+    relaxed_policy = replace(
+        POLICY, thresholds=ComplianceThresholds(max_length_stop_fraction=0.50, min_scored_fraction=0.70)
+    )
+    relaxed = check_record(record, planned, relaxed_policy, step_succeeded=True)
+    assert relaxed.verdict is Verdict.VALID
+    assert relaxed.warnings == ()
+
+
+def test_json_differences_distinguishes_booleans_from_ints_and_missing_from_none():
+    assert json_differences({"flag": True, "opt": None}, {"flag": 1}, "x") == [
+        "x.flag: ran 1, policy gives true",
+        "x.opt: missing, policy gives null",
+    ]
+    assert json_differences({"a": 1}, {"a": 1, "b": None}, "x") == ["x.b: unexpected null"]
+    assert json_differences({"a": 1, "b": [1, 2]}, {"a": 1, "b": [1, 2]}, "x") == []
+
+
+def test_record_model_rejects_baseline_name_spoofing_another_location(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    planned = plan_for(qwen, {"aime24"}, records_prefix=records)["aime24"]
+    record = write_policy_record(planned)
+    spoofed = record.model_copy(update={"model": record.model.model_copy(update={"location": "s3://elsewhere/qwen"})})
+    with pytest.raises(ValueError, match="declares at"):
+        record_model(POLICY, spoofed)
+
+
+def test_record_model_round_trips_supplied_non_baseline_model(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    supplied = replace(qwen, name="qwen-step-500")
+    planned = plan_for(supplied, {"aime24"}, records_prefix=records, baseline=False)["aime24"]
+    record = write_policy_record(planned)
+    target = record_model(POLICY, record)
+    assert not target.baseline
+    assert target.model == supplied
+
+
+def test_check_record_rejects_served_window_below_protocol_even_when_model_len_unset(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    native = replace(qwen, name="qwen-native", serve=replace(qwen.serve, max_model_len=None, auto_overrides=False))
+    planned = plan_for(native, {"mrcr-32k"}, records_prefix=records, baseline=False)["mrcr-32k"]
+    record = write_policy_record(planned, served_window=16_384)
+    write_archive(record.results_path, EVALUATIONS["mrcr-32k"], context_window=16_384)
+    check = check_record(record, planned, POLICY, step_succeeded=True)
+    assert check.verdict is Verdict.INVALID
+    assert any("below benchmark window" in problem for problem in check.problems)
+
+
+def test_curated_evaluation_identity_keeps_empty_tasks_key_before_and_after_scoring(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    planned = plan_for(qwen, {"math500"}, records_prefix=records)["math500"]
+    record = write_policy_record(planned)
+    write_archive(record.results_path, EVALUATIONS["math500"], context_window=qwen.serve.max_model_len)
+    scored = score_curated_record(record)
+    assert scored.evaluation.tasks
+    launch_identity = evaluation_identity(planned.eval_ref)
+    assert launch_identity["tasks"] == []
+    assert evaluation_identity(scored.evaluation) == launch_identity

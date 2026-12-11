@@ -151,6 +151,15 @@ def test_generated_row_whose_scorer_pays_the_recorded_wrong_answer_is_rejected()
     assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "wrong_answer_scores_full")
 
 
+def test_generated_row_whose_reference_is_blank_is_rejected():
+    # Every token of ab entry 660 cancels, so the reference answer is empty.
+    row = generated_row("ab", 660)
+    assert row["entry"]["answer"] == ""
+    result = convert_row(RECIPES["reasoning_gym_generated"], row)
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "invalid_entry")
+
+
 @pytest.mark.parametrize(
     "task_name",
     [

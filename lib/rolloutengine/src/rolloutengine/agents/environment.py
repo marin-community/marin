@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from shellbox.machine import Command, ExitReason, Machine
-from taskcompendium.importers.harbor.package import harbor_shell
+from taskcompendium.runtime.environment import task_shell
 
 EXEC_OUTPUT_LIMIT_BYTES = 128 * 1024 * 1024
 
@@ -48,7 +48,7 @@ class MachineEnvironment:
         """
         result = await self.machine.run(
             Command(
-                harbor_shell(command),
+                task_shell(command),
                 cwd=cwd,
                 env=dict(env or {}),
                 timeout=timeout_sec,

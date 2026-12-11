@@ -80,9 +80,10 @@ local directory or an object-store URI supported by `fsspec`.
 
 ```bash
 export MARIN_PREFIX=/path/to/pretraining-pool
-export HF_TOKEN=<token-for-sources-you-can-access>
+export HF_TOKEN_PATH="$RIGGING_SECRETS_DIR/HF_TOKEN"
 ```
 
+Use the [credential setup](../tutorials/installation.md#credentials-for-iris-jobs) for gated sources.
 List the source names at the checked-out revision:
 
 ```bash

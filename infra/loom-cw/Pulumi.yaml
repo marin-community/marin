@@ -1,0 +1,8 @@
+name: marin-loom-cw
+backend:
+  url: s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2
+runtime:
+  name: python
+  options:
+    virtualenv: ../../.venv
+description: Clean CoreWeave Kubernetes deployment for loom.oa.dev.

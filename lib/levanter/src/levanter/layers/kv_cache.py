@@ -34,6 +34,10 @@ class PageCache(eqx.Module):
         raise NotImplementedError
 
 
+_SEQUENTIAL_UPDATE_MAX_CAPACITY = 8
+_SHORT_SCATTER_CAPACITY = 256
+
+
 class KvPageCache(PageCache):
     """Concrete KV cache storing interleaved key/value pages for paged attention."""
 
@@ -158,12 +162,45 @@ def kv_update_unified_prefix(kv_pages, t_pages, t_slots, new_k, new_v, K):
     new_k, new_v: [T, H, D]
     K: int32 scalar = number of valid updates (num_new_tokens)
     """
-    kv_ev = _interleave_kv(new_k.astype(kv_pages.dtype), new_v.astype(kv_pages.dtype))  # [T, 2H, D]
+    if t_pages.shape[0] <= _SHORT_SCATTER_CAPACITY:
+        return _write_kv_prefix(kv_pages, t_pages, t_slots, new_k, new_v, K)
 
-    def body(i, buf):
-        p = t_pages[i]
-        s = t_slots[i]
-        ins = kv_ev[i][None, None, :, :]
-        return lax.dynamic_update_slice(buf, ins, (p, s, 0, 0))
+    def write_short_prefix(cache):
+        short = slice(0, _SHORT_SCATTER_CAPACITY)
+        return _write_kv_prefix(cache, t_pages[short], t_slots[short], new_k[short], new_v[short], K)
 
-    return lax.fori_loop(0, K, body, kv_pages)
+    def write_full_prefix(cache):
+        return _write_kv_prefix(cache, t_pages, t_slots, new_k, new_v, K)
+
+    # Prefill may pad a small number of live rows to a wide token buffer.
+    return lax.cond(K <= _SHORT_SCATTER_CAPACITY, write_short_prefix, write_full_prefix, kv_pages)
+
+
+@functools.partial(jax.jit, donate_argnums=(0,))
+def _write_kv_prefix(kv_pages, t_pages, t_slots, new_k, new_v, K):
+    interleaved_kv = _interleave_kv(new_k.astype(kv_pages.dtype), new_v.astype(kv_pages.dtype))  # [T, 2H, D]
+
+    cache_sharding = jax.typeof(kv_pages).sharding
+    if cache_sharding.mesh.explicit_axes:
+        # Restore explicit cache-head sharding that interleaving can erase.
+        update_spec = cache_sharding.spec.update(partitions=(None, *cache_sharding.spec[2:]))
+        interleaved_kv = jax.reshard(interleaved_kv, cache_sharding.update(spec=update_spec))
+
+    if t_pages.shape[0] <= _SEQUENTIAL_UPDATE_MAX_CAPACITY:
+        # Small decode updates avoid a whole-cache layout conversion on TPU.
+        def update_token(i, cache):
+            update = interleaved_kv[i][None, None, :, :]
+            return lax.dynamic_update_slice(cache, update, (t_pages[i], t_slots[i], 0, 0))
+
+        return lax.fori_loop(0, K, update_token, kv_pages)
+
+    rows = jnp.arange(t_pages.shape[0], dtype=jnp.int32)
+    active = rows < K
+    invalid_page = kv_pages.shape[0]
+    pages = jnp.where(active, t_pages, invalid_page)
+    slots = jnp.where(active, t_slots, 0)
+    # Keep only the last active input to each destination, as in the sequential path.
+    no_write = -1
+    last_write = jnp.full(kv_pages.shape[:2], no_write, dtype=jnp.int32).at[pages, slots].max(rows, mode="drop")
+    keep = active & (last_write.at[pages, slots].get(mode="fill", fill_value=no_write) == rows)
+    return kv_pages.at[jnp.where(keep, pages, invalid_page), slots].set(interleaved_kv, mode="drop")
