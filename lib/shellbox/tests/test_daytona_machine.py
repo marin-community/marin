@@ -2346,7 +2346,7 @@ def test_classification_keeps_a_failed_general_snapshot_out_of_cleanup_scope() -
     assert classify_snapshot(snapshot, now=datetime(2026, 1, 1, 12, tzinfo=UTC)) is SnapshotClassification.GENERAL
 
 
-def test_purge_deletes_failed_builds_and_keeps_inactive_snapshots() -> None:
+def test_purge_deletes_failed_builds_and_keeps_inactive_ones_without_last_use_evidence() -> None:
     now = datetime(2026, 1, 1, 12, tzinfo=UTC)
     account = SnapshotAccount(
         [

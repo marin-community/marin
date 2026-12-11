@@ -158,24 +158,22 @@ async def _ensure(client: AsyncDaytona, requests: list[SnapshotRequest]) -> None
 async def _purge_dry_run(client: AsyncDaytona, *, now: datetime, minimum_idle: timedelta) -> None:
     referenced = await referenced_snapshots(client)
     classes = classify_inventory(await list_snapshots(client), now=now, minimum_idle=minimum_idle)
-    stale = [name for name, classification in classes.items() if classification is SnapshotClassification.STALE]
-    failed = [name for name, classification in classes.items() if classification is SnapshotClassification.FAILED]
+    deletable = [
+        (name, "failed build")
+        for name, classification in classes.items()
+        if classification is SnapshotClassification.FAILED
+    ] + [(name, "idle") for name, classification in classes.items() if classification is SnapshotClassification.STALE]
     unclassified = [
         name for name, classification in classes.items() if classification is SnapshotClassification.UNCLASSIFIED
     ]
-    for name in failed:
+    for name, reason in deletable:
         if name in referenced:
             print(f"referenced {name} (live sandbox)")
         else:
-            print(f"would delete {name} (failed build)")
-    for name in stale:
-        if name in referenced:
-            print(f"referenced {name} (live sandbox)")
-        else:
-            print(f"would delete {name}")
+            print(f"would delete {name} ({reason})")
     for name in unclassified:
         print(f"unclassified {name} (missing last-use evidence)")
-    if not stale and not failed and not unclassified:
+    if not deletable and not unclassified:
         print("no deletable snapshots")
 
 
