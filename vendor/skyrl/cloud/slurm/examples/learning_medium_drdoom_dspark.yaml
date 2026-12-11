@@ -1,0 +1,225 @@
+# Snowball `learning-medium` (25 updates) with the frozen DSpark draft on Dr. Doom: 10 nodes, 4 GPUs each (8 policy, 2 engine).
+#
+# Target: open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21-dr-doom @ fd4a272b78d4c224851aaeae7f51987c5d19649c
+# Draft:  atutej/dspark_grug-layers6-taps5-grug-67b-a2b-datakit-sft-dr-doom_datakit-sft-mix_itw-20261108 @ 06501b01b28657f570229f387605c870df6a871a
+#         (Grug 6-layer, four draft proposals per decode step)
+#
+# Every path below starts with /shared: replace it with a directory that all nodes see (sed -e 's#/shared#/your/root#g'), and use a
+# new attempt_id for every launch. Run it with the Slurm settings in learning_medium_drdoom_dspark.slurm.yaml:
+#   python -m cloud.slurm.launch --config learning_medium_drdoom_dspark.yaml --slurm-config learning_medium_drdoom_dspark.slurm.yaml
+#
+#   /shared/envs/skyrl-runtime*       as for qwen_smoke.yaml, but the runtime must carry a vLLM with the Grug DSpark draft
+#                                     (GrugDSparkModel) and the dense-draft expert-parallel fix (vLLM 47a8e415bff1 overlay)
+#   /shared/models/...                the Dr. Doom and draft snapshots above
+#   /shared/data/standin-tasks        4,096 stand-in prompts (half OpenScience, half Reasoning Gym) in place of Marin's snowball-100k
+#                                     selection, which needs Marin object storage. Build it from the unpatched stand-in directory with
+#                                         python patch_standin_grader.py SRC_DIR /shared/data/standin-tasks
+#
+# Settings that matter for Reasoning Gym grading at this scale (all data or config, none in the source):
+#   - patch_standin_grader.py sets the BLAS thread variables to 1 in each Reasoning Gym task's grader env. The grading sandbox starts
+#     from a clean environment, so numpy otherwise starts one thread per core in every grader; a few hundred graders at once exhaust
+#     the per-user process limit and fail (exit 130, or "can't start new thread" in a rollout worker). It also raises the grader
+#     command limit from 60 s to 300 s.
+#   - trajectory_runner.max_concurrent_tasks is 256, not the preset's 1024: each grade runs in its own sandbox, and with every core busy
+#     on a training node, 512 simultaneous grades took 7 minutes and 182 of them timed out in a one-node test; 256 took 3.7 minutes.
+#   - environment.task_sessions.task_spec.session.verifier_timeout is 900 s (default 300 s), so a slow grade is not cut off.
+#
+# On TACC Horizon this ran 25 updates in 40 minutes, with no failed rollouts and every rollout graded; the draft's mean acceptance length
+# was 2.96 (48.9% of draft tokens accepted). The 256-task cap changes the load, so step times are not comparable to a 1024-task run.
+#
+# W&B logging is left out; add `wandb` to skyrl.trainer.logger and WANDB_API_KEY to `forward_env` in the settings file to use it.
+schema_version: 1
+run:
+  id: horizon-learning-medium-drdoom-dspark
+  attempt_id: attempt-001
+  seed: 20261019
+  mode: train
+  submission: wait
+  export_hf: false
+runtime:
+  profile: megatron
+  entrypoint: ''
+  experiments_dir: /shared/marin/experiments
+  task_env:
+    PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+iris:
+  job_name: horizon-learning-medium-drdoom-dspark
+  max_retries: 0
+  allocation:
+    num_nodes: 10
+    gpus_per_node: 4
+    gpu_variant: GB200
+    cpu: 1
+    memory: 1GB
+    disk: 1GB
+  cluster: slurm
+  cluster_config: unused
+ray:
+  spill_backend: local
+  spill_dir: /tmp/skyrl-ray-spill
+  rendezvous_dir: /shared/runs/learning-medium/run/attempt-001/rendezvous
+artifacts:
+  checkpoint_root: /shared/runs/learning-medium/artifacts/attempt-001/checkpoints
+  export_root: /shared/runs/learning-medium/artifacts/attempt-001/exports
+  attempts_root: /shared/runs/learning-medium/artifacts/attempt-001/attempts
+  resolved_config_uri: /shared/runs/learning-medium/artifacts/attempt-001/resolved.yaml
+  terminal_manifest_uri: /shared/runs/learning-medium/artifacts/attempt-001/terminal.json
+inputs:
+  model:
+    uri: /shared/models/Grug-67B-A2B-DrDoom
+    identity: fd4a272b78d4c224851aaeae7f51987c5d19649c
+    local_path: /shared/models/Grug-67B-A2B-DrDoom
+  data_kind: parquet
+  train_data:
+  - kind: directory
+    uri: /shared/data/standin-tasks
+    identity: snowball-standin-v1
+    local_path: /tmp/skyrl-data/standin-tasks
+    relative_path: train.parquet
+  validation_data: []
+skyrl:
+  data:
+    shuffle: true
+    kind: parquet
+  trainer:
+    training_metrics: true
+    policy_train_spans: true
+    rollout_spans: true
+    strategy: megatron
+    policy:
+      optimizer_config:
+        optimizer: AdamW
+        lr: 1.0e-06
+        adam_betas:
+        - 0.9
+        - 0.999
+        weight_decay: 0.0
+        max_grad_norm: 0.5
+        num_warmup_steps: 0
+        scheduler: constant_with_warmup
+      megatron_config:
+        tensor_model_parallel_size: 1
+        pipeline_model_parallel_size: 2
+        context_parallel_size: 1
+        expert_model_parallel_size: 8
+        expert_tensor_parallel_size: 1
+    ref:
+      megatron_config:
+        tensor_model_parallel_size: 1
+        pipeline_model_parallel_size: 2
+        context_parallel_size: 1
+        expert_model_parallel_size: 8
+        expert_tensor_parallel_size: 1
+    algorithm:
+      advantage_estimator: rloo_n
+      group_advantage_min_size: 2
+      kl_estimator_type: k3_unbiased_gradient
+      use_kl_loss: false
+      use_entropy_loss: false
+      advantage_batch_normalize: false
+      policy_loss_type: regular
+      loss_reduction: token_mean
+      rloo_n_filter_zero_reward_groups: true
+      eps_clip_low: 0.2
+      eps_clip_high: 0.2
+      off_policy_correction: tis
+    rollout_buffer:
+      max_staleness_steps: 2
+      batch_policy: full_batch
+      max_in_flight: 128
+      object_store_root: null
+    gradient_checkpointing: true
+    resume_mode: none
+    callbacks: []
+    ckpt_interval: 0
+    hf_save_interval: -1
+    epochs: 50
+    max_steps: 25
+    update_epochs_per_batch: 1
+    micro_forward_batch_size_per_gpu: 1
+    use_sample_packing: false
+    offload_optimizer_during_rollouts: false
+    eval_batch_size: 256
+    eval_before_train: false
+    eval_interval: -1
+    flash_attn: false
+    project_name: marin_rl_new
+    logger:
+    - console
+    - records
+    tracker_commit_each_step: true
+    placement:
+      colocate_all: false
+      colocate_policy_ref: true
+      policy_num_nodes: 8
+      policy_num_gpus_per_node: 4
+      ref_num_nodes: 8
+      ref_num_gpus_per_node: 4
+    train_batch_size: 128
+    policy_mini_batch_size: 128
+    micro_train_batch_size_per_gpu: 1
+    distributed:
+      placement_group_timeout_seconds: 7200
+      worker_collective_timeout_seconds: 7200
+  generator:
+    run_engines_locally: true
+    backend: vllm
+    vllm_attention_backend: FLASHINFER
+    weight_sync_backend: nccl
+    weight_sync_pause:
+      mode: keep
+      clear_cache: true
+    weight_sync_transport: expert_block
+    expert_block_sync:
+      timeout_seconds: 600
+      verify: false
+    enable_prefix_caching: true
+    enable_chunked_prefill: true
+    max_num_batched_tokens: 8192
+    enforce_eager: false
+    gpu_memory_utilization: 0.75
+    max_num_seqs: 1024
+    chat_template: null
+    engine_init_kwargs:
+      moe_backend: triton
+      enable_auto_tools: true
+      tool_parser: hermes
+    speculative_decoding:
+      method: dspark
+      model:
+        source_uri: /shared/models/dspark_grug-layers6-taps5-grug-67b-a2b-datakit-sft-dr-doom_datakit-sft-mix_itw-20261108-06501b01
+        source_identity: 06501b01b28657f570229f387605c870df6a871a
+      num_speculative_tokens: 4
+    sampling_params:
+      ignore_eos: false
+      temperature: 1.0
+      top_p: 1.0
+      logprobs: 0
+    trajectory_reward_shaping:
+      enabled: true
+      overlong:
+        penalty_scale: 0.0
+      reasoning_span:
+        penalty: 0.1
+        target: marker
+    apply_overlong_filtering: false
+    num_inference_engines: 1
+    inference_engine_tensor_parallel_size: 1
+    inference_engine_pipeline_parallel_size: 1
+    inference_engine_data_parallel_size: 8
+    inference_engine_expert_parallel_size: 8
+    n_samples_per_prompt: 4
+    engine_init_timeout_seconds: 7200
+  environment:
+    task_sessions:
+      local: {}
+      task_spec:
+        session:
+          verifier_timeout: 900
+  trajectory_runner:
+    max_concurrent_tasks: 256
+  context_budget:
+    request_window_tokens: 24576
+    max_new_tokens_per_turn: 8192
+    max_turns: 1
+  entrypoint: standard

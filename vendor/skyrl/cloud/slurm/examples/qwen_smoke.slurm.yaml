@@ -1,0 +1,23 @@
+# Slurm settings for qwen_smoke.yaml (SlurmConfig). Pass with: python -m cloud.slurm.launch --config qwen_smoke.yaml --slurm-config qwen_smoke.slurm.yaml
+run_dir: /shared/runs/smoke/slurm
+time_limit: 01:00:00
+runtime_env: /shared/envs/skyrl-runtime
+activation_file: /shared/envs/skyrl-runtime.runtime.env
+runtime_archive: /shared/envs/skyrl-runtime-site-packages.tar
+node_local_dir: /tmp
+partition: gpu
+poll_interval: 15
+env:
+  NCCL_DEBUG: INFO
+  NCCL_DEBUG_SUBSYS: INIT
+  OMP_NUM_THREADS: '8'
+  MKL_NUM_THREADS: '8'
+  OPENBLAS_NUM_THREADS: '8'
+  NUMEXPR_NUM_THREADS: '8'
+  TOKENIZERS_PARALLELISM: 'false'
+  XDG_CACHE_HOME: /shared/cache
+  TRITON_CACHE_DIR: /tmp/skyrl-cache/triton
+  TORCHINDUCTOR_CACHE_DIR: /tmp/skyrl-cache/inductor
+  FLASHINFER_WORKSPACE_BASE: /shared/cache/flashinfer
+preflight_files:
+- /shared/models/Qwen3-0.6B/model.safetensors
