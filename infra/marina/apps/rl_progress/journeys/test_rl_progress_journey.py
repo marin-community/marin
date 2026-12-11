@@ -96,9 +96,11 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     dialog = journey.page.get_by_role("dialog")
     expect(dialog).to_be_visible()
     mini = dialog.get_by_role("combobox", name="Mini-eval series")
-    expect(dialog.locator("svg[aria-label^='Pooled mean'] title").last).to_have_text("Step 25 · 0.6250 · 2 evaluations")
-    mini.select_option("math")
-    expect(dialog.locator("svg[aria-label='math by training step'] title").last).to_have_text("Step 25 · 0.5000")
+    expect(dialog.locator("svg[aria-label^='Pooled mean'] title")).to_have_text(
+        ["Step 0 · 0.2500 · 1 evaluation", "Step 25 · 0.5000 · 1 evaluation"]
+    )
+    mini.select_option("code")
+    expect(dialog.locator("svg[aria-label='code by training step'] title")).to_have_text(["Step 25 · 0.7500"])
     expect(dialog.get_by_text("legacy · Unknown step · 0.4000", exact=True)).to_be_visible()
     expect(dialog.get_by_role("link", name="Grafana")).to_have_attribute("href", record["grafana_url"])
     expect(dialog.get_by_role("link", name=f"Experiment #{record['issue']}")).to_have_attribute(

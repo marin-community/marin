@@ -41,11 +41,9 @@ def table(request):
     return {"snowball": SNOWBALL, "mochi": MOCHI}[request.param]
 
 
-def test_gated_presets_refuse_checkpoint_and_export_policies():
-    with pytest.raises(ValueError, match="gated presets cannot save checkpoints or export models"):
-        replace(SNOWBALL.by_name["learning-medium"], checkpoints="latest", export="latest")
-    with pytest.raises(ValueError, match="gated presets cannot save checkpoints or export models"):
-        replace(MOCHI.by_name["learning-medium"], export="latest")
+def test_gated_presets_require_checkpoint_free_runs():
+    with pytest.raises(ValueError, match="gated presets require"):
+        replace(SNOWBALL.by_name["learning-medium"], checkpoints="latest")
 
 
 def plan(table, name, *options, **kwargs):

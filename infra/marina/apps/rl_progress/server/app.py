@@ -144,7 +144,7 @@ def create_api(services):
         nonlocal cached
         with cache_lock, engine.connect().execution_options(isolation_level="REPEATABLE READ") as connection:
             count, imported_at = connection.execute(_TRACKER_VERSION).one()
-            etag = f'"{count}-{imported_at.isoformat() if imported_at else "empty"}"'
+            etag = f'"{services.version}-{count}-{imported_at.isoformat() if imported_at else "empty"}"'
             if cached is None or cached[0] != etag:
                 cached = (etag, json.dumps(collect_runs(connection, tracker=True), separators=(",", ":")).encode())
             return cached

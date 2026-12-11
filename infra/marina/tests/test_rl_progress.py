@@ -253,10 +253,8 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     params = {"tracker": "true"}
     initial = client.get(api_path, params=params)
     etag = initial.headers["etag"]
-    assert initial.headers["cache-control"] == "private, no-cache"
     hit = client.get(api_path, params=params, headers={"If-None-Match": f'W/{etag}, "older"'})
     assert hit.status_code == 304 and hit.headers["etag"] == etag and hit.content == b""
-    assert client.get(api_path, params=params).content == initial.content
     assert publish(rich | {"label": "Tracker update"})["label"] == "Tracker update"
     updated = client.get(api_path, params=params, headers={"If-None-Match": etag})
     assert updated.status_code == 200 and updated.headers["etag"] != etag

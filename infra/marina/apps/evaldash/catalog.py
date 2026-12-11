@@ -103,7 +103,6 @@ class CatalogFilters:
     accelerator: str | None = None
     group: str | None = None
     rl_run: str | None = None
-    rl_step: str | None = None
 
     @classmethod
     def from_query(cls, params: Mapping[str, str]) -> CatalogFilters:
@@ -117,12 +116,13 @@ class CatalogFilters:
             accelerator=params.get("accelerator") or None,
             group=params.get("group") or None,
             rl_run=params.get("rl_run") or None,
-            rl_step=params.get("rl_step") or None,
         )
 
-    def matches_model_and_user(self, record: EvalRunRecord) -> bool:
-        return (self.model is None or self.model == record.model.name) and (
-            self.user is None or self.user == record.user
+    def matches_identity(self, record: EvalRunRecord) -> bool:
+        return (
+            (self.model is None or self.model == record.model.name)
+            and (self.user is None or self.user == record.user)
+            and (self.rl_run is None or (record.rl_attempt is not None and self.rl_run == record.rl_attempt.run_id))
         )
 
 
@@ -135,7 +135,7 @@ class _Run:
     @property
     def rl_step(self) -> int | None:
         step = getattr(self.record.rl_attempt, "step", None)
-        return step if type(step) is int and step >= 0 else None
+        return step if type(step) is int else None
 
     def summary(self) -> RunSummary:
         record = self.record
@@ -172,15 +172,11 @@ class _Run:
     def matches(self, filters: CatalogFilters) -> bool:
         record = self.record
         return (
-            filters.matches_model_and_user(record)
+            filters.matches_identity(record)
             and (filters.eval_name is None or filters.eval_name == record.evaluation.name)
             and (filters.status is None or filters.status == self.status)
             and (filters.version is None or filters.version == record.version)
             and (filters.accelerator is None or filters.accelerator == record.hardware.accelerator)
-            and (
-                filters.rl_run is None or (record.rl_attempt is not None and filters.rl_run == record.rl_attempt.run_id)
-            )
-            and (filters.rl_step is None or (self.rl_step is not None and filters.rl_step == str(self.rl_step)))
             and (not filters.query or filters.query in self.search_text)
         )
 
@@ -221,12 +217,12 @@ class Launch:
         )
 
     def scope(self, filters: CatalogFilters) -> Launch | None:
-        """Restrict the launch to the selected model and user, or return None if no member matches."""
-        if filters.model is None and filters.user is None:
+        """Restrict the launch to matching member identities."""
+        if filters.model is None and filters.user is None and filters.rl_run is None:
             return self
-        if self._shared_model_and_user:
-            return self if filters.matches_model_and_user(self.newest) else None
-        members = [run for run in self.members if filters.matches_model_and_user(run.record)]
+        if self._shared_model_and_user and filters.rl_run is None:
+            return self if filters.matches_identity(self.newest) else None
+        members = [run for run in self.members if filters.matches_identity(run.record)]
         if len(members) == len(self.members):
             return self
         return Launch(members) if members else None
@@ -325,7 +321,7 @@ class RunCatalog:
             for candidate in candidates
             if (launch := candidate.scope(filters)) is not None and launch.matches(filters)
         ]
-        if filters.model is not None or filters.user is not None:
+        if filters.model is not None or filters.user is not None or filters.rl_run is not None:
             # Older heterogeneous groups can move when their newest member is outside the scope.
             matches.sort(key=_launch_order, reverse=True)
         return matches

@@ -28,7 +28,9 @@ those controls in time order. Evaluation score segments compare stored task dige
 and evaluation protocols. Timing segments compare preset version, timing scope and
 update count. The global line connects every control point.
 Enable **Show branch runs** to plot branch scores. Select a point to open its
-exact native attempt.
+exact native attempt. The Mini Eval chart pools scores over evaluations present
+at every scored checkpoint. Select an individual evaluation to view its own
+series.
 
 Malformed records are skipped individually and named in a visible note.
 
@@ -78,9 +80,7 @@ Check cold-loaded run and attempt hash links, refresh after repeat publication,
 and the detail dialog's scrolling body, close control, Escape,
 and backdrop dismissal. Stop the local stack with Ctrl-C.
 
-The `Marin - Release RL Progress` workflow runs when dispatched on main and defaults to
-inspection. It releases changed EvalDash source before the tracker. The
-`rl-progress` CI job runs the packaged API and the `marina journey rl_progress`
+The `rl-progress` CI job runs the packaged API and `marina journey rl_progress`
 browser tests.
 
 Release the shared runtime and history app together. The applet identity

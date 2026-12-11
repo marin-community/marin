@@ -520,12 +520,13 @@ def test_catalog_filters_find_older_models_before_limiting(client, view):
     assert client.get("/catalog", params={**base, "eval": "not-present"}).json()["rows"] == []
 
 
-def test_rl_checkpoint_scores_filter_by_native_run_and_step(client, store):
+def test_rl_checkpoint_scores_filter_by_native_run(client, store):
     native_id = "checkpoints/mochi-rl/learning-medium"
     reference = RLAttemptRef(run_id=native_id, attempt_id="attempt")
     record = EvalRunRecord.model_validate(store.get_record("snowball-2026.07.20-mmlu"))
     store.refresh(
         [
+            # PR #13194 adds step to RLAttemptRef.
             record.model_copy(update={"rl_attempt": reference.model_copy(update={"step": 0})}),
             record.model_copy(update={"run_id": "legacy", "rl_attempt": reference}),
             record.model_copy(
@@ -539,8 +540,8 @@ def test_rl_checkpoint_scores_filter_by_native_run_and_step(client, store):
     assert runs[record.run_id]["rl_step"] == 0 and runs["legacy"]["rl_step"] is None
     headline = metrics.record_headline(record)
     assert headline is not None and runs[record.run_id]["score"] == headline["value"]
-    assert client.get("/runs", params=params | {"rl_step": "0"}).json() == [runs[record.run_id]]
-    assert client.get("/runs", params=params | {"rl_step": "1"}).json() == []
+    [launch] = client.get("/groups", params=params).json()
+    assert {member["run_id"] for member in launch["evals"]} == runs.keys()
 
 
 def test_legacy_group_listing_preserves_siblings_and_rollup(client):

@@ -14,7 +14,7 @@ function chart(rows, label) {
   plot.append(svg('polyline', { points: ordered.map((row) => `${x(row.rl_step)},${y(row.score)}`).join(' '), class: 'history-chain', fill: 'none', stroke: 'var(--series-color)' }));
   for (const row of ordered) {
     const point = svg('circle', { cx: x(row.rl_step), cy: y(row.score), r: 4, class: 'history-chain' });
-    point.append(svg('title', {}, `Step ${row.rl_step} · ${row.score.toFixed(4)}${row.count ? ` · ${row.count} evaluations` : ''}`));
+    point.append(svg('title', {}, `Step ${row.rl_step} · ${row.score.toFixed(4)}${row.count ? ` · ${row.count} evaluation${row.count === 1 ? '' : 's'}` : ''}`));
     plot.append(point);
   }
   for (const value of new Set([low, high])) {
@@ -38,7 +38,7 @@ export async function loadMiniEval(runId, container, signal) {
     const response = await fetch(`${EVALDASH}?${query}`, { signal });
     if (!response.ok) throw new Error(`EvalDash returned ${response.status}`);
     const rows = (await response.json()).filter((row) => Number.isFinite(row.score));
-    const byEvaluation = new Map(), byStep = new Map();
+    const byEvaluation = new Map(), steps = new Set();
     const unknown = document.createElement('ul');
     for (const row of rows) {
       if (!Number.isInteger(row.rl_step)) {
@@ -51,15 +51,20 @@ export async function loadMiniEval(runId, container, signal) {
       const series = byEvaluation.get(row.eval_name);
       if (series.has(row.rl_step)) continue;
       series.set(row.rl_step, row);
-      if (!byStep.has(row.rl_step)) byStep.set(row.rl_step, []);
-      byStep.get(row.rl_step).push(row.score);
+      steps.add(row.rl_step);
     }
     status.textContent = rows.length ? '' : 'No mini-eval scores recorded.';
-    if (byStep.size) {
-      const pooled = [...byStep].map(([rl_step, scores]) => ({ rl_step, score: scores.reduce((a, b) => a + b, 0) / scores.length, count: scores.length }));
+    if (steps.size) {
+      const shared = [...byEvaluation.values()].filter((series) => series.size === steps.size);
+      const pooled = shared.length ? [...steps].map((rl_step) => ({
+        rl_step,
+        score: shared.reduce((sum, series) => sum + series.get(rl_step).score, 0) / shared.length,
+        count: shared.length,
+      })) : [];
       const picker = document.createElement('select'), figure = document.createElement('figure');
       picker.setAttribute('aria-label', 'Mini-eval series');
-      picker.add(new Option('Pooled mean of scored evaluations', ''));
+      if (pooled.length) picker.add(new Option('Pooled mean of shared evaluations', ''));
+      else status.textContent = 'No evaluation covers every recorded step.';
       for (const evaluation of [...byEvaluation.keys()].sort()) picker.add(new Option(evaluation, evaluation));
       picker.onchange = () => figure.replaceChildren(chart(
         picker.value ? [...byEvaluation.get(picker.value).values()] : pooled, picker.selectedOptions[0].text,
