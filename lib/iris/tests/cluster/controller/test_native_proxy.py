@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 from urllib.parse import unquote
 
@@ -295,24 +296,40 @@ def test_native_rpc_metrics_aggregate_controllers_in_one_process(make_controller
     assert telemetry_transport.record("rpc_in_flight", labels)["attributes"]["source_temporality"] == "current_snapshot"
 
 
-def test_controller_telemetry_authenticates_with_finelog_jwt(make_controller, monkeypatch) -> None:
+class _RecordingTelemetrySession:
+    """Accept telemetry POSTs at the HTTP client boundary and keep their headers."""
+
+    def __init__(self) -> None:
+        self.headers: list[dict[str, str]] = []
+        self.received = threading.Event()
+
+    def post(self, endpoint: str, *, data: bytes, headers: dict[str, str], timeout: object) -> httpx.Response:
+        del endpoint, data, timeout
+        self.headers.append(headers)
+        self.received.set()
+        return httpx.Response(200, json={"batch_id": headers["Idempotency-Key"], "status": "accepted"})
+
+    def close(self) -> None:
+        pass
+
+
+def test_controller_telemetry_sends_its_finelog_jwt(make_controller, monkeypatch) -> None:
     telemetry.shutdown(0)
-    token_providers = []
-
-    def transport_factory(token_provider):
-        token_providers.append(token_provider)
-        return RecordingTelemetryTransport()
-
-    monkeypatch.setattr(telemetry, "_RequestsTransport", transport_factory)
+    session = _RecordingTelemetrySession()
+    monkeypatch.setattr(telemetry, "requests", SimpleNamespace(Session=lambda: session))
     keypair = generate_ed25519_keypair()
     auth = create_controller_auth(None, cluster_name="hub-test", signing_key_pem=keypair.private_pem)
     controller = make_controller(host="127.0.0.1", port=0, auth=auth, cluster_id="hub-test")
     try:
         controller.start()
+        assert httpx.post(f"{controller.url}/iris.cluster.ControllerService/ListJobs", json={}).status_code == 200
+        flush_native_proxy_metrics()
 
-        [token_provider] = token_providers
+        assert session.received.wait(5)
+        scheme, _, token = session.headers[0]["Authorization"].partition(" ")
+        assert scheme == "Bearer"
         claims = jwt.decode(
-            token_provider.get_token(),
+            token,
             keypair.public_pem,
             algorithms=["EdDSA"],
             audience=FINELOG_AUDIENCE,
