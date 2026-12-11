@@ -65,10 +65,11 @@ To push images to GHCR, log in with a **classic** personal access token (PAT) th
 `write:packages` scope:
 
 ```bash
-echo $GH_TOKEN | docker login ghcr.io -u USERNAME --password-stdin
+docker login ghcr.io -u USERNAME --password-stdin < /path/to/registry-token
 ```
 
-Fine-grained tokens do not support the Container Registry; use a classic token.
+Keep this workstation registry token outside `RIGGING_SECRETS_DIR`. Iris rejects classic
+tokens in job submissions.
 
 In CI (GitHub Actions), use the automatic `GITHUB_TOKEN` secret instead — see
 `.github/workflows/marin-canary-ferry-coreweave.yaml` for an example. The workflow needs

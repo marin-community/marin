@@ -330,10 +330,14 @@ def _verify(expected: Any, candidate: Any, allow_set_relation_comp: bool = False
 
 def _verify_pair(gold: Any, target: Any, allow_set_relation_comp: bool) -> bool:
     from math_verify import verify  # noqa: PLC0415
-    from sympy import Eq, Ne  # noqa: PLC0415
+    from sympy import Eq, Ne, Set  # noqa: PLC0415
 
-    if (_is_relation_chain(gold) or _is_relation_chain(target)) and (
-        not allow_set_relation_comp or _is_relation_chain(gold) == _is_relation_chain(target)
+    # A set reply is compared with the whole chain: math-verify turns a reference relation
+    # into a set when the reply is a set, so [1, 2] matches 1 <= x <= 2.
+    if (
+        (_is_relation_chain(gold) or _is_relation_chain(target))
+        and not isinstance(target, Set)
+        and (not allow_set_relation_comp or _is_relation_chain(gold) == _is_relation_chain(target))
     ):
         # A chain a < b < c parses as a conjunction of relations, which SymPy
         # deduplicates (m < -n < n < -m keeps two: n < -m is m < -n) and orders.

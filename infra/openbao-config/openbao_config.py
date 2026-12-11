@@ -56,6 +56,10 @@ PKI_LEAF_TTL = "259200"
 PKI_LEAF_MAX_TTL = "604800"
 
 OIDC_LOCAL_CALLBACK_URI = "http://localhost:8250/oidc/callback"
+OIDC_LOCAL_UI_CALLBACK_URIS: tuple[str, ...] = (
+    "http://127.0.0.1:8200/ui/vault/auth/oidc/oidc/callback",
+    "http://localhost:8200/ui/vault/auth/oidc/oidc/callback",
+)
 OIDC_SCOPES: tuple[str, ...] = ("openid", "email", "profile")
 
 
@@ -247,6 +251,7 @@ def build_pg_client_pki_role_args(spec: PgClientPkiRoleSpec) -> vault.pkisecret.
         allow_bare_domains=True,
         allow_subdomains=False,
         allow_glob_domains=False,
+        allow_wildcard_certificates=False,
         allow_ip_sans=False,
         allow_localhost=False,
         enforce_hostnames=False,
@@ -420,17 +425,14 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
         return backend, roles
 
     def _create_human_oidc_roles(self, args: OpenBaoConfigStackArgs) -> dict[str, vault.jwt.AuthBackendRole]:
-        redirect_uris = [
-            f"{args.openbao_public_url}/ui/vault/auth/oidc/oidc/callback",
-            OIDC_LOCAL_CALLBACK_URI,
-        ]
+        operator_redirect_uris = [OIDC_LOCAL_CALLBACK_URI, *OIDC_LOCAL_UI_CALLBACK_URIS]
         operator_role = vault.jwt.AuthBackendRole(
             "oidc-role-operator",
             backend=OIDC_AUTH_BACKEND,
             role_name="operator",
             role_type="oidc",
             user_claim="email",
-            allowed_redirect_uris=redirect_uris,
+            allowed_redirect_uris=operator_redirect_uris,
             oidc_scopes=list(OIDC_SCOPES),
             bound_claims_type=BOUND_CLAIMS_TYPE_STRING,
             # pulumi-vault encodes multi-value string claims as comma-separated entries.
@@ -446,7 +448,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             role_name="human-s3",
             role_type="oidc",
             user_claim="email",
-            allowed_redirect_uris=redirect_uris,
+            allowed_redirect_uris=[OIDC_LOCAL_CALLBACK_URI],
             oidc_scopes=list(OIDC_SCOPES),
             bound_claims_type=BOUND_CLAIMS_TYPE_GLOB,
             bound_claims={"email": f"*@{args.human_allowed_email_domain}"},
@@ -469,7 +471,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             algorithm="RS256",
             rotation_period=CW_OIDC_ROTATION_SECONDS,
             verification_ttl=CW_OIDC_ROTATION_SECONDS,
-            allowed_client_ids=["*"],
+            allowed_client_ids=[spec.client_id for spec in CW_OIDC_ROLES],
             opts=self._child_opts(depends_on=[identity_oidc]),
         )
         roles: dict[str, vault.identity.OidcRole] = {}

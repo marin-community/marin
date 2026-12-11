@@ -3,8 +3,13 @@ import posixpath
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 import ray
 import torch
+
+if not torch.cuda.is_available():
+    pytest.skip("Megatron qualification requires CUDA", allow_module_level=True)
+
 from safetensors.torch import load_file, save_file
 from skyrl_train.io import io
 from skyrl_train.models.grug_moe import GrugMoeConfig

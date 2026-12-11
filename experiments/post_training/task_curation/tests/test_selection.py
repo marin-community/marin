@@ -23,9 +23,9 @@ from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
+    AgentMachine,
     AnswerType,
     Boxed,
     ConversationInput,
@@ -71,7 +71,6 @@ from experiments.post_training.task_curation.selection import (
     GraderKind,
     HeldoutSource,
     PanelFormat,
-    ReleaseAdmission,
     ReleasedSource,
     SelectionRecipe,
     eval_lite_step,
@@ -395,30 +394,6 @@ def released_training(path: Path, *tasks: TaskSpec) -> ReleasedSource:
     )
 
 
-def released_probe(root, release, tasks, *, graded, pin=True):
-    name, version = "probe", "2026.11.18.1"
-    selection = root / selection_module.SELECTION_PREFIX / name / version
-    selection.mkdir(parents=True)
-    (selection / "summary.json").write_text(
-        json.dumps({"recipe": {"released": [{"sha256": release.sha256}] if pin else []}})
-    )
-    rows = []
-    for index, task in enumerate(tasks):
-        tags = task.tags if "agentic" in task.tags else (*task.tags, "agentic")
-        task = task.model_copy(update={"tags": tags})
-        rows.append(
-            {
-                "selection": f"{name}@{version}",
-                "task_id": task.id,
-                "task_digest": canonical_sha256(task.model_dump(mode="json")),
-                "outcome": Outcome.GRADED if index < graded else Outcome.INFRA_ERROR,
-            }
-        )
-    attempts = root / "attempts.parquet"
-    pq.write_table(pa.Table.from_pylist(rows), attempts)
-    return ReleaseAdmission(uri=str(attempts), sha256=hashlib.sha256(attempts.read_bytes()).hexdigest())
-
-
 def harness_task(tags=("harbor",)) -> TaskSpec:
     return source_task("agent-task", dataset="long-loop-smartie-swesmith").model_copy(
         update={"grader": NoGrader(reason="The harness grades the completed trial"), "tags": tags}
@@ -502,8 +477,6 @@ def test_sealed_swe_conversion_preserves_rows_and_records_hashes(tmp_path, setup
 
 
 def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
-    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
-    monkeypatch.setattr(selection_module, "MIN_PROBED_TASKS", 3)
     repeated = source_task("evaluation-overlap")
     one_turn_task = source_task("one-turn")
     alias = one_turn_task.model_copy(update={"id": "cross-source-alias"})
@@ -514,7 +487,6 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
     skipped = source_task("skip-exact-task")
     tasks = (repaired, repeated, alias, skipped)
     release = released_training(tmp_path / "release.parquet", *tasks)
-    release = release.model_copy(update={"admission": released_probe(tmp_path, release, tasks, graded=len(tasks))})
     skip_list = task_file(
         tmp_path / "skip.parquet", [selection_module.with_agentic_tag(task) for task in (old_task, skipped)]
     )
@@ -584,8 +556,7 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
         ("harness-without-tag", "harness grader requires the harbor tag"),
     ],
 )
-def test_selection_refuses_invalid_released_tasks(tmp_path, monkeypatch, fault, message):
-    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
+def test_selection_refuses_invalid_released_tasks(tmp_path, fault, message):
     task = source_task("agent-task")
     if fault == "schema":
         task = task.model_copy(update={"schema_version": "0.27"})
@@ -596,7 +567,6 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, monkeypatch, fault, 
     release = released_training(tmp_path / "release.parquet", task)
     update = {"digest": {"sha256": "0" * 64}, "count": {"rows": 2}, "tag": {"agentic": False}}
     release = release.model_copy(update=update.get(fault, {}))
-    release = release.model_copy(update={"admission": released_probe(tmp_path, release, (task,), graded=1)})
     settings = released_recipe(
         release,
         admitted_graders=LOCAL_GRADERS | {GraderKind.HARNESS} if fault == "harness-without-tag" else LOCAL_GRADERS,
@@ -605,40 +575,6 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, monkeypatch, fault, 
     with pytest.raises(RuntimeError) as error:
         run(step)
     assert message in error_chain(error.value)
-    assert not (Path(step.path()) / TRAIN_FILENAME).exists()
-
-
-@pytest.mark.parametrize(
-    ("fault", "error"),
-    [
-        ("missing", "requires admission evidence"),
-        ("hash", "Admission record SHA-256 mismatch"),
-        ("pin", "does not pin released source"),
-        ("size", "Found 49 of 49 graded"),
-        ("coverage", "Found 44 of 50 graded"),
-        ("repeated-task", "Found 1 of 1 graded"),
-        ("different-content", "Found 0 of 0 graded"),
-    ],
-)
-def test_selection_requires_matching_released_task_admission(tmp_path, monkeypatch, fault, error):
-    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
-    tasks = tuple(source_task(f"probed-{index}") for index in range(50))
-    release = released_training(tmp_path / "release.parquet", *tasks)
-    if fault != "missing":
-        admitted = tasks[:49] if fault == "size" else tasks
-        if fault == "repeated-task":
-            admitted = (tasks[0],) * 50
-        if fault == "different-content":
-            admitted = tuple(task.model_copy(update={"tags": ("different",)}) for task in tasks)
-        graded = 44 if fault == "coverage" else len(admitted)
-        probe = released_probe(tmp_path, release, admitted, graded=graded, pin=fault != "pin")
-        if fault == "hash":
-            probe = probe.model_copy(update={"sha256": "0" * 64})
-        release = release.model_copy(update={"admission": probe})
-    step = task_selection_step({}, released_recipe(release))
-    with pytest.raises(RuntimeError) as raised:
-        run(step)
-    assert error in error_chain(raised.value)
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
@@ -665,12 +601,9 @@ def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:
     )
 
 
-def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
-    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
-    monkeypatch.setattr(selection_module, "MIN_PROBED_TASKS", 3)
+def test_selection_reads_lowered_releases(tmp_path):
     tasks = tuple(selection_module.with_agentic_tag(source_task(f"lowered-{index}")) for index in range(3))
     release = lowered_release(tmp_path / "lowered.parquet", *tasks)
-    release = release.model_copy(update={"admission": released_probe(tmp_path, release, tasks, graded=len(tasks))})
     step = task_selection_step({}, released_recipe(release, family_limits={"agentic": 1}))
     root = Path(run(step)[0].path)
     selected = [
@@ -680,14 +613,61 @@ def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
     assert selected[0].id.startswith("lowered-")
 
 
+@pytest.mark.parametrize(
+    ("environment", "kind"),
+    [
+        ({"packages_lock": "numpy==2.3.5\n"}, "package"),
+        ({"docker_image": "python@sha256:" + "a" * 64}, "image"),
+        ({"command_semantics": CommandSemantics.SHELL_SIMULATOR}, "package"),
+    ],
+)
+def test_agent_machine_grader_takes_its_kind_from_the_task_environment(tmp_path, environment, kind):
+    task = source_task("agent-machine").model_copy(
+        update={
+            "environment_requirements": EnvironmentRequirements(
+                **{"command_semantics": CommandSemantics.LINUX_PROCESS, **environment}
+            ),
+            "grader": ScriptGrader(
+                argv=("python", "/tests/grade.py"), env={"MODE": "fixture"}, placement=AgentMachine()
+            ),
+        }
+    )
+    release = lowered_release(tmp_path / "lowered.parquet", task)
+    settings = released_recipe(release, family_limits={"agentic": 1})
+    if kind == "image":
+        with pytest.raises(RuntimeError) as error:
+            run(task_selection_step({}, settings))
+        assert "does not admit image graders" in error_chain(error.value)
+        settings = settings.model_copy(
+            update={"admitted_graders": LOCAL_GRADERS | {GraderKind.IMAGE}, "version": "2026.11.19.2"}
+        )
+    output = Path(run(task_selection_step({}, settings))[0].path)
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["grader_kind_counts"]["train"][kind] == 1
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [EnvironmentRequirements(), EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS)],
+)
+def test_agent_machine_grader_rejects_a_task_environment_without_a_machine_source(tmp_path, environment):
+    task = source_task("agent-machine").model_copy(
+        update={
+            "environment_requirements": environment,
+            "grader": ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine()),
+        }
+    )
+    release = lowered_release(tmp_path / "lowered.parquet", task)
+    with pytest.raises(RuntimeError) as error:
+        run(task_selection_step({}, released_recipe(release, family_limits={"agentic": 1})))
+    assert "Task has no runnable grader" in error_chain(error.value)
+
+
 def test_grader_admission_preserves_published_selection_fingerprints():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
     agentic = SelectionRecipe.model_validate_json((recipes / "snowball-100k-agentic.json").read_text())
     evaluation = EvalLiteRecipe.model_validate_json((recipes / "eval-lite.json").read_text())
-    for recipe in recipes.glob("*.json"):
-        for source in json.loads(recipe.read_text()).get("released", ()):
-            assert ReleasedSource.model_validate(source).admission is not None, recipe.name
 
     def curated(sources):
         return {
@@ -1078,7 +1058,7 @@ def test_eval_lite_publication_preserves_untouched_strata_and_joins_initializer_
         prompt = task.context.events[0].content
         assert "EXAMPLE_SENTINEL" not in prompt
         if benchmark == "mmlu":
-            target = original.context.events[0].content.rsplit("Question:\n", 1)[1]
+            target = original.context.events[-1].content.rsplit("Question:\n", 1)[1]
             assert "Question:\n" + target in prompt
         else:
             evidence = source_evidence(original)
