@@ -11,6 +11,7 @@ tokenizes its ``val`` split straight from that location into a fresh explicit ca
 from marin.execution.lazy import ArtifactStep
 from marin.experiment.data import dataset_main, tokenized
 from marin.processing.tokenize.tokenize import TokenizedCache
+from rigging.filesystem.storage_path import prefix_join
 
 from experiments.llama import llama3_tokenizer
 
@@ -75,7 +76,7 @@ def paloma_dataset(
         version=version,
         paths=[f"{raw_prefix}/{_PALOMA_SUBSETS[subset]}/val/val*.jsonl.gz"],
         validation=True,
-        pin=None if pin_prefix is None else f"{pin_prefix}/{name}/{version}",
+        pin=None if pin_prefix is None else prefix_join(pin_prefix, f"{name}/{version}"),
     )
 
 

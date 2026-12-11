@@ -10,7 +10,7 @@ stores rather than a full epoch. Everything else follows Mochi's run:
 
 - learning rate 1% of the rung's peak Muon rate for both Muon and Adam, constant, then a linear decay to
   0.1x over the final tenth, no warmup, no weight decay;
-- global gradient-norm clip 1.0, frozen router bias, routed capacity factor 1.625;
+- global gradient-norm clip 1.0, frozen router bias, routed capacity factor 1.5;
 - the seven chat special-token LM-head columns reseeded from their anchors, at sqrt(32)x learning rate;
 - replay from the first stage of the Harrier long-context mix;
 - the SFT tokenizer.
@@ -65,10 +65,12 @@ from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
     STEP_TIMEOUT,
     WATCH_INTERVAL,
     _h100_ladder_model,
-    _h100_ladder_rung,
     adopted_run,
     final_checkpoint_path,
+    ladder_layout,
     lce_continuation,
+    lce_model,
+    schedule_steps,
 )
 from experiments.grug.moe_hero_ep.launch_hero_sft import (
     REPLAY_COMPONENT_PREFIX,
@@ -82,8 +84,7 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
     load_sft_stores,
     special_token_init,
 )
-from experiments.grug.moe_hero_ep.launch_scaling_ladder import TOKENS_PER_ACTIVE_PARAM
-from experiments.grug.moe_hero_ep.small_scale_abl_launch import SEQ_LEN, _active_params
+from experiments.grug.moe_hero_ep.small_scale_abl_launch import SEQ_LEN
 from experiments.grug.moe_hero_ep.train import (
     GrugRunConfig,
     GrugTrainerConfig,
@@ -98,10 +99,10 @@ logger = logging.getLogger(__name__)
 
 # Mochi's SFT: 968,596 packed 262K-token sequences over 0.7965 of each block, against 18,005,144,633,344 tokens
 # of pretraining through its 65K phase (step 390250). Its 262K extension adds under 1%.
-MOCHI_SFT_TOKENS = 968_596 * 262_144 / (1 - 0.2035)
+SFT_REPLAY_FRACTION = 0.2035
+MOCHI_SFT_TOKENS = 968_596 * 262_144 / (1 - SFT_REPLAY_FRACTION)
 MOCHI_PRETRAINING_TOKENS = 18_005_144_633_344
 SFT_TOKEN_SHARE = MOCHI_SFT_TOKENS / MOCHI_PRETRAINING_TOKENS
-SFT_REPLAY_FRACTION = 0.2035
 # Mochi's SFT rate, 3.2905e-5 for Muon and Adam, was 1% of its peak Muon rate.
 SFT_LR_RATIO = 0.01
 SFT_SEQ_LEN = LCE_PHASES[-1].seq_len
@@ -109,8 +110,6 @@ SFT_SEQ_LEN = LCE_PHASES[-1].seq_len
 
 @dataclasses.dataclass(frozen=True)
 class LadderSftPlan:
-    schedule_steps: int
-    """The rung's 4K schedule length."""
     start_step: int
     steps: int
     batch_size: int
@@ -120,12 +119,12 @@ class LadderSftPlan:
         return max(2, round(self.steps * SFT_DECAY_FRACTION))
 
 
-def ladder_sft_plan(schedule_steps: int) -> LadderSftPlan:
+def ladder_sft_plan(rung_schedule_steps: int) -> LadderSftPlan:
     """The SFT that follows a rung's 262K phase: Mochi's SFT share of the rung's pretraining tokens."""
     tokens_per_step = GLOBAL_BATCH_SIZE * SEQ_LEN
-    lce_end = lce_continuation(schedule_steps, len(LCE_PHASES)).stop_step
+    lce_end = lce_continuation(rung_schedule_steps, len(LCE_PHASES)).stop_step
     steps = max(1, round(SFT_TOKEN_SHARE * lce_end))
-    return LadderSftPlan(schedule_steps, lce_end, steps, tokens_per_step // SFT_SEQ_LEN)
+    return LadderSftPlan(lce_end, steps, tokens_per_step // SFT_SEQ_LEN)
 
 
 def build_h100_ladder_sft_run(
@@ -142,29 +141,21 @@ def build_h100_ladder_sft_run(
     ``nodes`` overrides the rung's 8-GPU node count; the global batch is unchanged. ``context_axis_size``
     splits each sequence over that many GPUs of a node, leaving the rest of the node to the expert axis.
     """
-    rung = _h100_ladder_rung(size)
-    if nodes is not None:
-        rung = dataclasses.replace(rung, task_count=nodes)
-    if context_axis_size <= 0 or rung.gpus_per_task % context_axis_size:
-        raise ValueError(f"context_axis_size must divide {rung.gpus_per_task} GPUs per node, got {context_axis_size}")
-    expert_axis_size = rung.gpus_per_task // context_axis_size
-    batch_shards = rung.global_device_count // context_axis_size
+    layout = ladder_layout(size, nodes=nodes, context_axis_size=context_axis_size)
+    rung, expert_axis_size, batch_shards = layout.rung, layout.expert_axis_size, layout.batch_shards
     base_model = _h100_ladder_model(rung)
-    schedule_steps = max(1, round(TOKENS_PER_ACTIVE_PARAM * _active_params(base_model) / (GLOBAL_BATCH_SIZE * SEQ_LEN)))
-    plan = ladder_sft_plan(schedule_steps)
+    rung_schedule_steps = schedule_steps(base_model)
+    plan = ladder_sft_plan(rung_schedule_steps)
     if plan.batch_size % batch_shards:
         raise ValueError(f"batch {plan.batch_size} must divide {batch_shards} batch shards")
-    phase = LCE_PHASES[-1]
     model = dataclasses.replace(
-        base_model,
-        max_seq_len=phase.seq_len,
-        qk_mult=phase.qk_mult,
+        lce_model(base_model, LCE_PHASES[-1]),
         capacity_factor=SFT_CAPACITY_FACTOR,
         pooled_transport_capacity_factor=SFT_CAPACITY_FACTOR,
     )
     validate_model_split(model, context_axis_size=context_axis_size, expert_axis_size=expert_axis_size)
     pretrain_optimizer = MoeHeuristic().build_optimizer_config(
-        num_train_steps=schedule_steps,
+        num_train_steps=rung_schedule_steps,
         batch_size=GLOBAL_BATCH_SIZE,
         hidden_dim=model.hidden_dim,
         seq_len=SEQ_LEN,

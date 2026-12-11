@@ -78,6 +78,7 @@ from experiments.grug.moe_hero_ep.hero_recipe import (
 )
 from experiments.grug.moe_hero_ep.heuristic import MoeHeuristic
 from experiments.grug.moe_hero_ep.launch_scaling_ladder import TOKENS_PER_ACTIVE_PARAM
+from experiments.grug.moe_hero_ep.model import GrugModelConfig
 from experiments.grug.moe_hero_ep.optimizer import ScheduleExtension
 from experiments.grug.moe_hero_ep.small_scale_abl_launch import (
     _EP_CAPACITY_FACTOR,
@@ -241,6 +242,47 @@ def _h100_ladder_model(rung: H100LadderRung):
     )
 
 
+@dataclasses.dataclass(frozen=True)
+class LadderLayout:
+    rung: H100LadderRung
+    expert_axis_size: int
+    batch_shards: int
+    """Shards of the batch: every GPU outside the context axis."""
+
+
+def ladder_layout(size: str, *, nodes: int | None, context_axis_size: int) -> LadderLayout:
+    """``size`` on ``nodes`` 8-GPU nodes (default: the rung's own count), each sequence split over
+    ``context_axis_size`` GPUs of a node and the rest of the node on the expert axis."""
+    rung = _h100_ladder_rung(size)
+    if nodes is not None:
+        rung = dataclasses.replace(rung, task_count=nodes)
+    if context_axis_size <= 0 or rung.gpus_per_task % context_axis_size:
+        raise ValueError(f"context_axis_size must divide {rung.gpus_per_task} GPUs per node, got {context_axis_size}")
+    return LadderLayout(
+        rung=rung,
+        expert_axis_size=rung.gpus_per_task // context_axis_size,
+        batch_shards=rung.global_device_count // context_axis_size,
+    )
+
+
+def schedule_steps(model: GrugModelConfig, batch_size: int = GLOBAL_BATCH_SIZE) -> int:
+    """Steps of a rung's 4K schedule: ``TOKENS_PER_ACTIVE_PARAM`` tokens per active parameter."""
+    return max(1, round(TOKENS_PER_ACTIVE_PARAM * _active_params(model) / (batch_size * SEQ_LEN)))
+
+
+def lce_model(model: GrugModelConfig, phase: LcePhase) -> GrugModelConfig:
+    """``model`` at ``phase``'s context length and attention scaling."""
+    model = dataclasses.replace(model, max_seq_len=phase.seq_len, qk_mult=phase.qk_mult)
+    if phase.log_scaling is None:
+        return model
+    return dataclasses.replace(
+        model,
+        log_scaling_n_floor=phase.log_scaling.n_floor,
+        log_scaling_alpha=phase.log_scaling.alpha,
+        log_scaling_power=phase.log_scaling.power,
+    )
+
+
 def build_h100_ladder_run(
     *,
     run_id: str,
@@ -281,21 +323,15 @@ def build_h100_ladder_run(
     if checkpoint_every is not None and checkpoint_every <= 0:
         raise ValueError(f"checkpoint_every must be positive, got {checkpoint_every}")
 
-    rung = _h100_ladder_rung(size)
-    if nodes is not None:
-        rung = dataclasses.replace(rung, task_count=nodes)
-    if context_axis_size <= 0 or rung.gpus_per_task % context_axis_size:
-        raise ValueError(f"context_axis_size must divide {rung.gpus_per_task} GPUs per node, got {context_axis_size}")
-    expert_axis_size = rung.gpus_per_task // context_axis_size
-    batch_shards = rung.global_device_count // context_axis_size
+    layout = ladder_layout(size, nodes=nodes, context_axis_size=context_axis_size)
+    rung, expert_axis_size, batch_shards = layout.rung, layout.expert_axis_size, layout.batch_shards
     model = _h100_ladder_model(rung)
-    training_tokens = TOKENS_PER_ACTIVE_PARAM * _active_params(model)
     if batch_size <= 0 or batch_size % batch_shards != 0:
         raise ValueError(f"batch_size must be positive and divisible by {batch_shards} batch shards, got {batch_size}")
 
     global_tokens_per_step = batch_size * SEQ_LEN
     if num_steps is None:
-        num_steps = max(1, round(training_tokens / global_tokens_per_step))
+        num_steps = schedule_steps(model, batch_size)
     elif num_steps <= 0:
         raise ValueError(f"num_steps must be positive, got {num_steps}")
 
@@ -324,14 +360,7 @@ def build_h100_ladder_run(
         continuation = lce_continuation(num_steps, lce_phase)
         initialize_from_step = continuation.start_step
         phase = continuation.phase
-        model = dataclasses.replace(model, max_seq_len=phase.seq_len, qk_mult=phase.qk_mult)
-        if phase.log_scaling is not None:
-            model = dataclasses.replace(
-                model,
-                log_scaling_n_floor=phase.log_scaling.n_floor,
-                log_scaling_alpha=phase.log_scaling.alpha,
-                log_scaling_power=phase.log_scaling.power,
-            )
+        model = lce_model(model, phase)
         if phase.seq_len > LONG_CONTEXT_THRESHOLD:
             length_statistics = harrier_length_statistics()
             long_context_start_step = continuation.start_step
