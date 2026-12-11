@@ -158,7 +158,7 @@ _ONE_TURN = RL_TRAINING_BASE.merge(
                 },
             },
         ),
-        environment=sections.Environment(task_sessions={"task_spec": {"session": {"repeat_stall_batches": 8}}}),
+        environment=sections.Environment(task_sessions={"task_spec": {"session": {"repeat_stall_copies": 8}}}),
         trajectory_runner=sections.TrajectoryRunner(
             rollout_workers=sections.RolloutWorkers(num_workers=32, cpus_per_worker=2, start_interval_seconds=0)
         ),
