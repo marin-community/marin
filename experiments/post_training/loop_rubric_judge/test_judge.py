@@ -1,7 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import gzip
+import hashlib
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -12,11 +15,18 @@ from verifyit.modes.grade_judge import JudgeConnection
 from experiments.post_training.loop_rubric_judge.judge import (
     ADDED_CATEGORIES,
     BASE_CATEGORIES,
+    BASE_RUBRIC_SHA256,
+    MODEL,
+    MODEL_REVISION,
     Category,
     SignalSource,
     judge_trace,
+    run_split,
 )
+from experiments.post_training.loop_rubric_judge.reward_data import freeze_completed
+from experiments.post_training.loop_rubric_judge.score import TraceIdentity
 from experiments.post_training.loop_rubric_judge.trace_input import native_trace, retained_trace
+from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION
 
 
 def connection(verdict: dict, finish_reason: str = "stop") -> JudgeConnection:
@@ -175,3 +185,67 @@ def test_training_ineligible_response_keeps_its_observed_reasoning_and_length():
     record["response"]["step_boundaries"][0]["token_end"] = 1
     missing = retained_trace(record, tokenizer)
     assert not missing.complete and missing.generated_tokens == 0
+
+
+def test_reward_snapshot_freezes_completed_runs_and_rejects_corrupt_labels(tmp_path: Path):
+    prefix = tmp_path / "results" / "105" / "completed"
+    prefix.mkdir(parents=True)
+    rows = []
+    for attempt, reward in enumerate((1.0, -1.0, None)):
+        identity = TraceIdentity("105", "completed", "control", "rollout", str(attempt))
+        rows.append(
+            {
+                "schema_version": 1,
+                "series": identity.series,
+                "run": identity.run,
+                "arm": identity.arm,
+                "rollout_id": identity.rollout_id,
+                "attempt_id": identity.attempt_id,
+                "key": identity.key,
+                "split": run_split(identity.run),
+                "input_sha256": "a" * 64,
+                "judge_model": MODEL,
+                "judge_model_revision": MODEL_REVISION,
+                "base_rubric_sha256": BASE_RUBRIC_SHA256,
+                "decoder_revision": MOCHI_TOKENIZER_REVISION,
+                "input_complete": reward is not None,
+                "judge_input_tokens": 40000,
+                "generated_tokens": 32768,
+                "reward": reward,
+                "error": "missing verdict" if reward is None else None,
+                "archived_105_source": None,
+                "source": {"commit": "frozen", "records_uri": "retained-source"},
+                "categories": {
+                    name: {"flag": name == "looping" and reward == -1, "confidence": 0.9, "source": "new_judge"}
+                    for name in BASE_CATEGORIES + ADDED_CATEGORIES
+                },
+            }
+        )
+    data = gzip.compress("\n".join(json.dumps(row) for row in rows).encode(), mtime=0)
+    shard = prefix / "part-000000.jsonl.gz"
+    shard.write_bytes(data)
+    (prefix / "coverage.json").write_text(
+        json.dumps(
+            {
+                "coverage_complete": True,
+                "run": {"run": "completed", "source_commit": "frozen", "records_uri": "retained-source"},
+                "results": {"attempted": 3, "scored": 2, "negative": 1},
+            }
+        )
+    )
+    partial = tmp_path / "results" / "105" / "in-progress"
+    partial.mkdir()
+    (partial / "part-000000.jsonl.gz").write_bytes(b"not a complete published run")
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps({"model": "public-model", "revision": "b" * 40}))
+    output = tmp_path / "snapshot.json"
+    freeze_completed(str(tmp_path / "results"), str(output), str(model), 65536)
+    manifest = json.loads(output.read_text())
+    assert [run["name"] for run in manifest["runs"]] == ["completed"]
+    assert manifest["counts"] == {"attempted": 3, "scored": 2, "negative": 1, "archived_105": 0}
+    assert manifest["runs"][0]["shards"] == [{"uri": str(shard), "sha256": hashlib.sha256(data).hexdigest()}]
+
+    rows[0]["reward"] = -1.0
+    shard.write_bytes(gzip.compress("\n".join(json.dumps(row) for row in rows).encode(), mtime=0))
+    with pytest.raises(AssertionError):
+        freeze_completed(str(tmp_path / "results"), str(tmp_path / "corrupt.json"), str(model), 65536)
