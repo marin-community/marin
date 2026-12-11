@@ -77,18 +77,26 @@ def grade_predicted_action_candidate(spec: PredictedActionSpec, actual: tuple[Fu
     return scored(float(len(matching) == len(spec.expected_calls)))
 
 
-def grade(spec: PredictedActionSpec, _tests_dir: Path, workspace: Path) -> Reward:
-    validate_predicted_action(spec)
-    candidate = read_output(spec, workspace)
-    if candidate is None:
-        return scored(0.0, reason="no_output")
+def decode_function_calls(text: str) -> tuple[FunctionCall, ...] | None:
+    """The function calls an answer file holds as a JSON list, or ``None`` when it holds none."""
     try:
         calls = spec_from_table(
-            {"mode": "predicted_action", "expected_calls": json.loads(candidate, object_pairs_hook=unique_object)}
+            {"mode": "predicted_action", "expected_calls": json.loads(text, object_pairs_hook=unique_object)}
         )
         assert isinstance(calls, PredictedActionSpec)
         validate_predicted_action(calls)
     except (ValueError, InvalidTask, RecursionError):
         # Decoding or validating arguments nested deeper than the interpreter's limit raises RecursionError.
+        return None
+    return calls.expected_calls
+
+
+def grade(spec: PredictedActionSpec, _tests_dir: Path, workspace: Path) -> Reward:
+    validate_predicted_action(spec)
+    candidate = read_output(spec, workspace)
+    if candidate is None:
+        return scored(0.0, reason="no_output")
+    calls = decode_function_calls(candidate)
+    if calls is None:
         return scored(0.0, reason="invalid_function_calls")
-    return grade_predicted_action_candidate(spec, calls.expected_calls)
+    return grade_predicted_action_candidate(spec, calls)
