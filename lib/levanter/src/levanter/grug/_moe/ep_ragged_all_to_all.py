@@ -694,7 +694,8 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
         )  # [TK, 1]
     moe_w13_cotangents = []
     moe_w2_cotangents = []
-    for chunk_index in reversed(range(layout.chunks)):
+    previous_cotangents = None
+    for chunk_index in range(layout.chunks):
         plan, expert_mlp_residuals = chunk_residuals[chunk_index]
         with jax.named_scope(f"moe_chunk_{chunk_index}"):
             out_dispatch_init = _transport_buffer(
@@ -704,23 +705,38 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
                 plan.return_params.recv_sizes,
                 site=_TransportBufferSite.RETURN_COTANGENT,
             )
+            source = returned_cotangent
+            if previous_cotangents is not None:
+                # Serialize the chunks in the order the forward's barrier makes their residuals, so
+                # a recompute for the backward need not hold both chunks' gate/up outputs at once.
+                # The wait covers the previous chunk's whole expert backward, whose weight gradients
+                # are the last readers of its residuals. Waiting before the dispatch, as the forward
+                # does, keeps the chunks' cotangent transport buffers from being live at once.
+                source, _ = jax.lax.optimization_barrier((returned_cotangent, previous_cotangents))
             # Each transport's cotangent travels back along its mirror transfer.
             out_dispatch_cotangent = jax.lax.ragged_all_to_all(
-                returned_cotangent, out_dispatch_init, *plan.dispatch_params, axis_name="expert"
+                source, out_dispatch_init, *plan.dispatch_params, axis_name="expert"
             )
             x_dispatch_cotangent, w13_cotangent, w2_cotangent, row_output_dot = layout.expert_mlp.backward(
                 expert_mlp_residuals, out_dispatch_cotangent
-            )
-            # Chunks read disjoint rows of the sorted buffer, so each writes its rows of one
-            # shared cotangent buffer, and the rows no chunk writes are the dropped assignments.
-            dispatch_cotangent = jax.lax.ragged_all_to_all(
-                x_dispatch_cotangent, dispatch_cotangent, *plan.return_params, axis_name="expert"
             )
             if expert_side:
                 # Each row's <y, dy> travels back to its assignment's sorted position like y did.
                 output_dot = jax.lax.ragged_all_to_all(
                     row_output_dot[:, None], output_dot, *plan.return_params, axis_name="expert"
                 )
+                # The cotangent return and the next chunk's dispatch wait for this small return, so it
+                # goes right after the kernel that makes it. XLA's latency-hiding scheduler gives every
+                # collective the same latency to hide, whatever it moves, and the ragged transport runs
+                # with one collective in flight: left free, this return is in flight during a chunk's
+                # kernels, and a large transport is left with none.
+                x_dispatch_cotangent, _ = jax.lax.optimization_barrier((x_dispatch_cotangent, output_dot))
+            previous_cotangents = (x_dispatch_cotangent, w13_cotangent, w2_cotangent)
+            # Chunks read disjoint rows of the sorted buffer, so each writes its rows of one
+            # shared cotangent buffer, and the rows no chunk writes are the dropped assignments.
+            dispatch_cotangent = jax.lax.ragged_all_to_all(
+                x_dispatch_cotangent, dispatch_cotangent, *plan.return_params, axis_name="expert"
+            )
             moe_w13_cotangents.append(w13_cotangent)
             moe_w2_cotangents.append(w2_cotangent)
 
@@ -750,8 +766,8 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
     return (
         dispatch_cotangent,
         weights_cotangent,
-        jnp.concatenate(moe_w13_cotangents[::-1], axis=0),
-        jnp.concatenate(moe_w2_cotangents[::-1], axis=0),
+        jnp.concatenate(moe_w13_cotangents, axis=0),
+        jnp.concatenate(moe_w2_cotangents, axis=0),
         None,
     )
 
@@ -1055,14 +1071,21 @@ def _moe_mlp_ep_ragged_a2a_local(
     # A dropped or padding assignment gets weight zero, so the combine never reads its unwritten
     # row, and the `where` discards any gradient for it.
     weights = jnp.where(accepted, combine_weights_local, 0)
+    if shadow is not None:
+        with jax.named_scope("moe_shadow"):
+            w13_shadow, w2_shadow = _shadow_weights(
+                moe_w13_local.shape[0], moe_w13_local, moe_w2_local, shadow.experts, shard_id
+            )
+            # The first dispatch waits for the shadowed experts' weights, so their two all-reduces
+            # finish before the chunks start rather than in flight during a chunk's kernels (see the
+            # row-dot return in `_routed_experts_bwd`). `stop_gradient` keeps the weights' gradient
+            # out of the barrier.
+            sorted_x, _ = jax.lax.optimization_barrier((sorted_x, jax.lax.stop_gradient((w13_shadow, w2_shadow))))
     out_local = _routed_experts(sorted_x, weights, moe_w13_local, moe_w2_local, routing, layout)
     kept_local = jnp.sum(accepted_group_sizes, dtype=jnp.int32)
     if shadow is not None:
         with jax.named_scope("moe_shadow"):
             shadowed = shadow.positions < shadow.assignments.shape[0]
-            w13_shadow, w2_shadow = _shadow_weights(
-                moe_w13_local.shape[0], moe_w13_local, moe_w2_local, shadow.experts, shard_id
-            )
             shadow_out = _shadow_experts(
                 x_local,
                 jnp.where(shadowed, combine_weights_local, 0),
