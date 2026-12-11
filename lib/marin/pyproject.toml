@@ -77,6 +77,7 @@ test = [
     "plotly",
     # SOTOPIA length-control regression tests fit a logistic model.
     "scikit-learn",
+    "vcrpy==8.3.0",
 ]
 lint = [
     "ruff==0.14.3",

@@ -11,9 +11,10 @@ from pathlib import Path
 
 import pytest
 from shellbox.machine import CommandSemantics
-from taskcompendium.models import EnvironmentRequirements, Source
+from taskcompendium.models import EnvironmentRequirements, Source, VerifyitGrader, verifyit_spec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow
+from taskcompendium.runtime.resources import resource_bytes
 from verifyit.grade import Status
 from verifyit.modes import grade_pytest
 from verifyit.spec import PytestSpec
@@ -33,6 +34,8 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.struc
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.taco import convert_taco
 from experiments.post_training.task_curation.datasets.tasktrove.nl2bash import convert_nl2bash_task
+from experiments.post_training.task_curation.datasets.tasktrove.python_tests import convert_python_tests
+from experiments.post_training.task_curation.tests.conversion import FIXTURE_GRADER_ENVIRONMENT
 
 DOCKERFILE = b"FROM python:3.12-slim\n"
 SUM_PROMPT = b"Read two integers and print their sum to stdout in /app/solution.py."
@@ -228,31 +231,57 @@ def test_python_archive_disables_only_the_anyio_plugin_for_a_shadowing_candidate
     assert (failing.status, failing.reward) == (Status.SCORED, 0.0)
 
 
-def test_python_archive_preserves_salesforce_fixture_and_cassettes():
+def test_python_archive_replays_salesforce_fixtures_in_converted_grader(tmp_path):
     fixture_root = Path(__file__).resolve().parents[1] / "datasets/tasktrove/curriculum_easy_repairs/fixtures/0113/tests"
     files = {
         INSTRUCTION: b"Implement TimecardEntry in /app/salesforce_timecard/core.py.",
         "tests/test_solution.py": (
-            b"def test_reads_configuration():\n    from pathlib import Path\n"
-            b"    assert (Path(__file__).parent / 'fixtures/cfg_user_password.json').is_file()\n"
+            b"""import json
+from pathlib import Path
+
+import requests
+import vcr
+
+def test_timecard_operations():
+    root = Path(__file__).parent
+    config = json.loads((root / "fixtures/cfg_user_password.json").read_text())
+    for operation in ("test_list_timecard", "test_add_time_entry"):
+        with vcr.use_cassette(str(root / "cassettes" / (operation + ".yaml")), record_mode="none",
+                              match_on=("method", "scheme", "host", "path")):
+            login = requests.post(config["login_url"] + "/services/oauth2/token")
+            api = login.json()["instance_url"] + "/services/data/v57.0"
+            if operation == "test_list_timecard":
+                records = requests.get(api + "/query/").json()["records"]
+                assert records[0]["pse__Project_Name__c"] == "Synthetic Project"
+            else:
+                created = requests.post(api + "/sobjects/pse__Timecard__c/").json()
+                assert created["id"] == "synthetic-timecard-001"
+"""
         ),
-        "tests/fixtures/cfg_user_password.json": (fixture_root / "fixtures/cfg_user_password.json").read_bytes(),
-        "tests/cassettes/test_list_timecard.yaml": (fixture_root / "cassettes/test_list_timecard.yaml").read_bytes(),
-        "tests/cassettes/test_add_time_entry.yaml": (fixture_root / "cassettes/test_add_time_entry.yaml").read_bytes(),
     }
-    converted = archive_conversion(archive_data(files), convert_python)
-    assert isinstance(converted, ConvertedTask)
-    assert (
-        converted.data_files["tests/fixtures/cfg_user_password.json"] == files["tests/fixtures/cfg_user_password.json"]
+    for asset in fixture_root.rglob("*"):
+        if asset.is_file():
+            files[f"tests/{asset.relative_to(fixture_root)}"] = asset.read_bytes()
+    row = RawRow(
+        id="row", source=Source(dataset="d", revision="r", row="row", importer_revision="1"), data=archive_data(files)
     )
-    assert (
-        converted.data_files["tests/cassettes/test_list_timecard.yaml"]
-        == files["tests/cassettes/test_list_timecard.yaml"]
-    )
-    assert (
-        converted.data_files["tests/cassettes/test_add_time_entry.yaml"]
-        == files["tests/cassettes/test_add_time_entry.yaml"]
-    )
+    converted = convert_python_tests(row, ConversionContext(inputs={}, grader_environment=FIXTURE_GRADER_ENVIRONMENT))
+    assert isinstance(converted, NormalizedTask)
+    grader = converted.task.grader
+    assert isinstance(grader, VerifyitGrader)
+    spec = verifyit_spec(grader)
+    assert isinstance(spec, PytestSpec)
+
+    tests = tmp_path / "tests"
+    for resource in converted.task.resources.verifier:
+        target = tests / resource.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(resource_bytes(resource))
+    paths = tuple(str(tests / Path(path).relative_to("/tests")) for path in spec.paths)
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    result = grade_pytest.grade(replace(spec, paths=paths, python=sys.executable), tests, workspace)
+    assert (result.status, result.reward) == (Status.SCORED, 1.0), result
 
 
 def test_a_conversion_lowers_the_archive_environment():
