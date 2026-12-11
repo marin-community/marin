@@ -377,8 +377,17 @@ class IsolatedCudaVllm:
 
 def _write_virtual_hosted_s3_config() -> str:
     path = os.path.join(tempfile.gettempdir(), "marin-vllm-virtual-hosted-s3.conf")
+    # The loader's AWS C++ SDK reads credential_process only from the config file, so carry over the
+    # profile Iris mounts for CoreWeave storage.
+    profile = "[default]\n"
+    credentials_file = os.environ.get("AWS_SHARED_CREDENTIALS_FILE")
+    if credentials_file and os.path.exists(credentials_file):
+        with open(credentials_file) as handle:
+            profile = handle.read().rstrip("\n") + "\n"
+    if "addressing_style" not in profile:
+        profile += "s3 =\n    addressing_style = virtual\n"
     with open(path, "w") as handle:
-        handle.write("[default]\ns3 =\n    addressing_style = virtual\n")
+        handle.write(profile)
     return path
 
 
