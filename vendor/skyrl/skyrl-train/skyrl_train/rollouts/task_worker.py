@@ -18,6 +18,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from rigging.redaction import redact_string
 from rigging.secrets import require_secret
+from rigging.timing import ExponentialBackoff
 from rigging.task_errors import (
     AGENT_SETUP_TIMEOUT_ERROR,
     AGENT_TIMEOUT_ERROR,
@@ -218,6 +219,7 @@ async def _model_turn(
 
 
 _ERROR_STOP_REASON = "error"
+_ARCHIVE_OPERATION = "archive"
 
 
 def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupted) -> tuple[str, dict[str, object]]:
@@ -396,6 +398,7 @@ def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> Training
 
 
 async def _write_with_backoff(write: Callable, *args: object) -> None:
+    backoff = ExponentialBackoff(initial=1, maximum=2, factor=2, jitter=0)
     for attempt in range(3):
         try:
             await asyncio.to_thread(write, *args)
@@ -403,7 +406,7 @@ async def _write_with_backoff(write: Callable, *args: object) -> None:
         except Exception:
             if attempt == 2:
                 raise
-            await asyncio.sleep(2**attempt)
+            await asyncio.sleep(backoff.next_interval())
 
 
 @dataclass
@@ -420,7 +423,7 @@ class _CompletedGroup:
     def mask_archive_failure(self, outputs: list[TrainingRollout]) -> None:
         if self.archive_failure is not None:
             for index in self.rollouts:
-                outputs[index] = mask_rollout_error(outputs[index], self.archive_failure, operation="archive")
+                outputs[index] = mask_rollout_error(outputs[index], self.archive_failure, operation=_ARCHIVE_OPERATION)
 
     def rollout_ids(self, batch: TrajectoryBatch) -> list[str | None]:
         """Return the archive IDs in the batch's row order."""
@@ -667,7 +670,7 @@ class TaskRolloutWorker:
                     try:
                         await _write_with_backoff(self.archive.write_group, (finished,), group.metadata, sampling)
                     except Exception as error:
-                        return mask_rollout_error(result, error, operation="archive")
+                        return mask_rollout_error(result, error, operation=_ARCHIVE_OPERATION)
                 logger.info("Retrying task {} after an infrastructure failure", task.id)
                 with rollout_wait("retry_backoff"):
                     await self.retry_wait(delay)
