@@ -125,3 +125,26 @@ def test_ep_padded_newton_schulz_context_split_stack_avoids_gather(spec):
         assert out.sharding == sharding
         np.testing.assert_array_equal(np.asarray(out), np.asarray(reference))
         assert "all-gather" not in hlo, "the padded stack was gathered whole"
+
+
+@pytest.mark.multidevice
+def test_embedding_gradient_sums_repeated_tokens_over_all_devices():
+    # Each device scatters its own tokens' cotangents into a table of zeros, and the replicated table's
+    # gradient is the sum of those tables over every device. Tokens repeat within and across devices.
+    with use_test_devices(4) as devices:
+        mesh = _mesh(devices, context=2, expert=2)
+        rng = np.random.default_rng(0)
+        table = rng.normal(size=(16, 8)).astype(np.float32)
+        token_ids = rng.integers(0, 16, size=(4, 32))
+        # Integer cotangents keep the float32 sums exact in any order.
+        cotangent = rng.integers(-4, 5, size=(*token_ids.shape, 8)).astype(np.float32)
+        expected_grad = np.zeros_like(table)
+        np.add.at(expected_grad, token_ids, cotangent)
+        with jax.set_mesh(mesh):
+            replicated = jax.device_put(table, NamedSharding(mesh, P(None, None)))
+            hidden, pullback = jax.vjp(lambda t: model._embedding_gather(t, jnp.asarray(token_ids)), replicated)
+            (grad,) = pullback(jax.device_put(cotangent, hidden.sharding))
+        hidden, grad = np.asarray(hidden), np.asarray(grad)
+
+    np.testing.assert_array_equal(hidden, table[token_ids])
+    np.testing.assert_array_equal(grad, expected_grad)

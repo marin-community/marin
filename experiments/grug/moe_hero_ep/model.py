@@ -11,6 +11,7 @@ import dataclasses
 import math
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from typing import Any, Literal
 
 import equinox as eqx
@@ -214,11 +215,42 @@ def _router_top_k(logits: Float[Array, "T E"], k: int) -> Int[Array, "T K"]:
     )(reshard(logits, P(*token_spec, None)))
 
 
+@partial(jax.custom_vjp, nondiff_argnums=(0,))
+def _lookup_rows(vocab_size: int, table: Float[Array, "V D"], ids: Int[Array, "B S"]) -> Float[Array, "B S D"]:
+    """``table[ids]`` whose gradient allocates its table of zeros only once the cotangent exists."""
+    return table[ids]
+
+
+def _lookup_rows_fwd(
+    vocab_size: int, table: Float[Array, "V D"], ids: Int[Array, "B S"]
+) -> tuple[Float[Array, "B S D"], Int[Array, "B S"]]:
+    return table[ids], ids
+
+
+def _lookup_rows_bwd(
+    vocab_size: int, ids: Int[Array, "B S"], cotangent: Float[Array, "B S D"]
+) -> tuple[Float[Array, "V D"], None]:
+    # Zeros of the table's size have no operands, so XLA can allocate them before the layer loops and hold them
+    # through the step's memory peak. A zero that passes the barrier with the cotangent can only be broadcast
+    # once the cotangent exists, after the backward loop.
+    zero, cotangent = jax.lax.optimization_barrier((jnp.zeros((), cotangent.dtype), cotangent))
+    zeros = jnp.broadcast_to(zero, (vocab_size, cotangent.shape[-1]))
+    return zeros.at[ids].add(cotangent), None
+
+
+_lookup_rows.defvjp(_lookup_rows_fwd, _lookup_rows_bwd)
+
+
 def _embedding_gather(token_embed: jax.Array, token_ids: Int[Array, "B S"]) -> Float[Array, "B S D"]:
     """Look up tokens locally and establish the context-sharded residual layout."""
 
+    token_axes = _token_axes(get_abstract_mesh())
+
     def _local(table: jax.Array, ids: jax.Array) -> jax.Array:
-        return table[ids]
+        # ``table[ids]`` casts the replicated table to vary over the token axes implicitly. A custom VJP's
+        # gradient has its input's variance, so the cast is explicit here; its transpose is the same sum of
+        # the per-device gradients.
+        return _lookup_rows(table.shape[0], jax.lax.pcast(table, token_axes, to="varying"), ids)
 
     seq_axis = _seq_axis(get_abstract_mesh())
     token_ids = reshard(token_ids, P(_BATCH_AXES, seq_axis))
