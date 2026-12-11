@@ -1,8 +1,12 @@
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+import ray
+import torch
+from rigging.task_errors import ErrorIdentity
 from skyrl_gym.verification import VerificationResult
 from skyrl_train.dynamic_sampling import GroupSelectionPolicy, GroupSelectionResult
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
@@ -16,10 +20,12 @@ from skyrl_train.rollouts.buffer import (
     RolloutGroup,
     RolloutVerdict,
 )
-from skyrl_train.rollouts.context import TrainingContext
+from skyrl_train.rollouts.context import RolloutRequestSpec, TrainingContext, TrainingContextState
+from skyrl_train.rollouts.loader import PromptLoader, SeededPasses
 from skyrl_train.rollouts.payloads import MemoryPayloads, ObjectStorePayloads
 from skyrl_train.telemetry import GeneratedWork
 from skyrl_train.trajectory_runners.types import TrajectoryBatch
+from skyrlrecipe.declared import MaskedRowBudget
 from taskcompendium.grading_result import Outcome
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
@@ -65,6 +71,7 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     fully_masked = rejection == AdmissionRejection.FULLY_MASKED.value
     # Non-ASCII verifier output exercises the exporter's byte limit, not a character limit.
     grade_reason = "Grader did not write a reward file: " + "\u6f22" * 2000
+    exceptions = ["VerifierRuntimeError", "EnvironmentStartTimeout" if fully_masked else None]
     batch = TrajectoryBatch(
         prompt_token_ids=[[1], [1]],
         response_ids=[[2], [3]],
@@ -73,7 +80,8 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
         exclude_from_baseline=[True, fully_masked],
         is_last_step=[True, True],
         task_ids=["contrastive-task", "contrastive-task"],
-        exception_types=["VerifierRuntimeError", "EnvironmentStartTimeout" if fully_masked else None],
+        error_identities=[ErrorIdentity(exception_type=kind) if kind else None for kind in exceptions],
+        exception_types=exceptions,
         verification_results=[
             VerificationResult.error(grade_reason),
             (
@@ -105,6 +113,7 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     )
     metadata = await context.next_batch_metadata(stall_timeout=1)
     assert [group.uid for group in metadata.groups] == ["accepted-uid"]
+    assert sum(delivered_telemetry.values("task_rollout_errors", role="trainer", error_type="VerifierRuntimeError")) == 1
     if not record_diagnostics:
         assert committed_verdicts[0].trajectory_summaries == ()
         assert not delivered_telemetry.select("rollout_group_disposition")
@@ -144,6 +153,126 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     assert bodies[1]["baseline_eligible"] is (not fully_masked)
     assert bodies[1]["stop_reason"] == ("error" if fully_masked else "total_turn_timeout")
     assert all(body["batch_id"] == assigned_batch and body["primary_rejection"] == rejection for body in bodies)
+
+
+class _PromptRows(list[dict]):
+    def uid(self, index: int) -> str:
+        return self[index]["uid"]
+
+    label = uid
+
+    def collate_fn(self, items: list[dict]) -> list[dict]:
+        return items
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_checkpoint", [False, True], ids=["current", "legacy"])
+async def test_masked_row_budget_resumes_with_pending_generated_work(
+    tmp_path, monkeypatch, delivered_telemetry, legacy_checkpoint
+):
+    config = RolloutBufferConfig(1, 3, 2, BatchPolicy.ROLLING, None, None)
+    policy = RolloutContentPolicy(
+        GroupAdmissionPolicy(
+            GroupAdvantageInvariant.minimum_baseline_eligible(physical_group_size=4, minimum_group_size=2),
+            rollout_logprobs_required=False,
+        ),
+        GroupSelectionPolicy(None),
+    )
+    prompts = _PromptRows({"uid": uid} for uid in ("first", "reported", "pending", "rejected"))
+    payloads = ObjectStorePayloads(str(tmp_path / "rollouts"))
+    # Local callables stand in for the Ray transport.
+    monkeypatch.setattr(ray, "kill", lambda actor: None)
+
+    @asynccontextmanager
+    async def open_context(state: TrainingContextState | None = None):
+        buffer = RolloutBuffer(config)
+
+        async def snapshot():
+            return buffer.snapshot()
+
+        actor = SimpleNamespace(
+            admit=SimpleNamespace(remote=buffer.admit),
+            commit=SimpleNamespace(remote=buffer.commit),
+            publish=SimpleNamespace(remote=buffer.publish),
+            snapshot=SimpleNamespace(remote=snapshot),
+            restore=SimpleNamespace(remote=buffer.restore),
+        )
+        loader = PromptLoader(
+            prompts,
+            SeededPasses(len(prompts), seed=0, shuffle=False),
+            batch_size=config.batch_size,
+            minimum_pool_size=config.max_untrained_groups + 1,
+            max_stale_retries=0,
+            max_unusable_groups=2,
+        )
+        context = TrainingContext(
+            loader,
+            config,
+            actor,
+            policy,
+            RolloutRequestSpec(4, {}),
+            None,
+            payloads,
+            rollout_spans=False,
+            masked_row_budget=MaskedRowBudget(max_fraction=0.5, window_steps=3),
+        )
+        if state is not None:
+            await context.load_state_dict(state)
+        await context.pause_and_drain()
+        context.start()
+        try:
+            yield context, buffer, payloads.writer(actor, policy)
+        finally:
+            await context.close()
+
+    async with asyncio.timeout(10), open_context() as (context, buffer, writer):
+        await context.publish(1)
+
+        async def write_group(prompt: dict, loss_masks: list[list[int]]) -> None:
+            lease = await buffer.acquire_lease()
+            batch = TrajectoryBatch(
+                prompt_token_ids=[[1]] * 4,
+                response_ids=[[2]] * 4,
+                loss_masks=loss_masks,
+                rewards=[0.0] * 4,
+                exclude_from_baseline=[not any(mask) for mask in loss_masks],
+            )
+            await writer.write_rollout(lease, RolloutGroup(batch, prompt["uid"], lease.policy_step, prompt))
+
+        first, reported, pending, rejected = prompts
+        partial_masks = [[0], [0], [1], [1]]
+        await write_group(first, partial_masks)
+        await write_group(reported, partial_masks)
+        metadata = await context.next_batch_metadata(stall_timeout=1)
+        assert [group.uid for group in metadata.groups] == ["first"]
+
+        # The next batch is already counted. Only these later commits await reporting.
+        await write_group(rejected, [[0]] * 4)
+        await write_group(pending, partial_masks)
+        state = await context.state_dict()
+
+    if legacy_checkpoint:
+        # Dataclass instances from older pickles omit these fields from their instance state.
+        del vars(state)["masked_row_counts"]
+        del vars(state)["pending_generated_work"]
+    checkpoint = tmp_path / "data.pt"
+    torch.save(state, checkpoint)
+    saved_state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+
+    async with asyncio.timeout(10), open_context(saved_state) as (context, _, _):
+        await context.publish(2)
+        metadata = await context.next_batch_metadata(stall_timeout=1)
+        assert [group.uid for group in metadata.groups] == ["reported"]
+        await context.publish(3)
+        if legacy_checkpoint:
+            metadata = await context.next_batch_metadata(stall_timeout=1)
+            assert [group.uid for group in metadata.groups] == ["pending"]
+        else:
+            with pytest.raises(RuntimeError, match=r"step 3: 10/16 rows"):
+                await context.next_batch_metadata(stall_timeout=1)
+
+    samples = delivered_telemetry.values("work_completed", role="trainer", work_kind="sample", weights_step="1")
+    assert sum(samples) == (8 if legacy_checkpoint else 16)
 
 
 @pytest.mark.asyncio

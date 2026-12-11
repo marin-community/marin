@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from jaxtyping import Float
 import ray
 from ray import ObjectRef
-from finestore.rl.run_records import CheckpointReference
+from finestore.rl.run_records import CheckpointReference, EVALUATION_FAILURE_METRIC, record_evaluation_failure
 import torch
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
@@ -93,6 +93,7 @@ from skyrl_train.draft_trainer import (
 )
 from skyrl_train.group_admission import (
     GroupAdvantageInvariant,
+    TrainingGroupInvariantError,
     admission_stall_timeout,
     assert_training_groups_eligible,
 )
@@ -130,10 +131,12 @@ from skyrl_train.evaluation_profiles import (
     evaluation_profile_config,
 )
 from skyrl_train.evaluate import evaluate, evaluate_step_wise, evaluation_session
+from skyrl_train.inference_engines.inference_engine_client import InferenceFleetUnavailable
 from skyrl_train.grader_reporting import write_grader_report
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.callbacks.base import TrainerCallback, TrainerState, TrainerControl, CallbackHandler
-from skyrl_train.callbacks.builtin import DefaultCallbackHandler, RefModelUpdateCallback
+from skyrl_train.callbacks.builtin import DefaultCallbackHandler, EvaluationMetricError, RefModelUpdateCallback
+from skyrl_train.rollouts.group_grading import GroupGradingInvariantError
 from skyrl_train.telemetry import (
     TRAINER_ROLE,
     ConsumedWork,
@@ -238,6 +241,22 @@ def batch_summary(plan: BatchPlan) -> BatchSummary:
 
 
 EVALUATION_TIMER_KEY = "eval"
+FATAL_EVALUATION_ERRORS = (
+    asyncio.CancelledError,
+    InferenceFleetUnavailable,
+    GroupGradingInvariantError,
+    TrainingGroupInvariantError,
+)
+
+
+def _fatal_evaluation_error(error: BaseException | None) -> BaseException | None:
+    while error is not None:
+        if isinstance(error, FATAL_EVALUATION_ERRORS) or (
+            isinstance(error, BaseExceptionGroup) and error.subgroup(FATAL_EVALUATION_ERRORS) is not None
+        ):
+            return error
+        error = error.__context__
+    return None
 
 
 def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None:
@@ -479,6 +498,8 @@ class RayPPOTrainer:
         evaluator = evaluate_step_wise if cfg.trainer.step_wise_training else evaluate
         session = nullcontext(evaluation_pool) if evaluation_pool is not None else self._evaluation_session()
         async with session as pool:
+            if evaluation_pool is None:
+                await self._sync_evaluation_policy_if_stale()
             return await evaluator(
                 eval_dataloader=dataloader,
                 trajectory_runner=self.eval_trajectory_runner,
@@ -1695,8 +1716,6 @@ class RayPPOTrainer:
             with Timer("eval_drain", self.all_timings if self.global_step else None):
                 await self.context.pause_and_drain()
             async with evaluation_session(self.eval_trajectory_runner, self.cfg, self.global_step) as pool:
-                if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
-                    await self._sync_policy_for_rollouts(reason="evaluation")
                 yield pool
         finally:
             self.context.resume()
@@ -1707,25 +1726,78 @@ class RayPPOTrainer:
                 {"evaluation_duration_seconds": time.perf_counter() - started},
             )
 
+    async def _sync_evaluation_policy_if_stale(self) -> None:
+        if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
+            await self._sync_policy_for_rollouts(reason="evaluation")
+
+    async def _collect_evaluation_metrics(self, state: TrainerState, pool: EvaluationPool) -> Dict[str, float]:
+        async with asyncio.TaskGroup() as tasks:
+            native = tasks.create_task(self.eval(evaluation_pool=pool))
+            additional = [
+                tasks.create_task(
+                    self.callback_handler.collect_evaluation(
+                        callback,
+                        state,
+                        trainer=self,
+                        pool=pool,
+                        is_fatal=lambda error: _fatal_evaluation_error(error) is not None,
+                    )
+                )
+                for callback in self.callback_handler.callbacks
+            ]
+        metrics = native.result()
+        skipped_sources = 0
+        for task in additional:
+            if (result := task.result()) is None:
+                skipped_sources += 1
+            else:
+                metrics.update(result)
+        if skipped_sources:
+            metrics["eval/optional_source_failures"] = float(skipped_sources)
+        return metrics
+
     async def _evaluate_and_log(self, state: TrainerState, timer: Timer, *, commit: bool) -> None:
         with timer:
-            async with self._evaluation_session() as pool:
-                async with asyncio.TaskGroup() as tasks:
-                    native = tasks.create_task(self.eval(evaluation_pool=pool))
-                    additional = [
-                        tasks.create_task(
-                            self.callback_handler.collect_evaluation(callback, state, trainer=self, pool=pool)
+            failure = sync_error = None
+            try:
+                async with self._evaluation_session() as pool:
+                    # A partial broadcast can leave the engines serving different policy versions.
+                    try:
+                        await self._sync_evaluation_policy_if_stale()
+                    except Exception as error:
+                        sync_error = error
+                        raise
+                    eval_metrics = await self._collect_evaluation_metrics(state, pool)
+            except Exception as error:
+                if fatal := sync_error or _fatal_evaluation_error(error):
+                    raise fatal from None
+                failure = error
+            else:
+                try:
+                    self._control = await self.callback_handler.call_event_async(
+                        "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
+                    )
+                except EvaluationMetricError as error:
+                    failure = error
+            if failure is not None:
+                logger.opt(exception=failure).warning("Skipping evaluation at step {}", self.global_step)
+                attempt_id = self.cfg.get("runtime", {}).get("attempt_id")
+                export_root = self.cfg.trainer.get("export_path")
+                if attempt_id and export_root:
+                    try:
+                        await asyncio.to_thread(record_evaluation_failure, export_root, attempt_id, self.global_step)
+                    except Exception as error:
+                        logger.opt(exception=error).warning(
+                            "Could not record the skipped evaluation at step {}", self.global_step
                         )
-                        for callback in self.callback_handler.callbacks
-                    ]
-                eval_metrics = native.result()
-                for task in additional:
-                    eval_metrics.update(task.result())
-            self._control = await self.callback_handler.call_event_async(
-                "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
-            )
+                eval_metrics = {EVALUATION_FAILURE_METRIC: 1.0}
             self._log_metrics_stdout(eval_metrics, step=self.global_step, kind="eval")
-            self.tracker.log(eval_metrics, step=self.global_step, commit=commit)
+            try:
+                self.tracker.log(eval_metrics, step=self.global_step, commit=commit)
+            except Exception as error:
+                if failure is None:
+                    raise
+                logger.opt(exception=error).warning("Could not track the skipped evaluation at step {}", self.global_step)
             self._last_evaluated_step = self.global_step
         self.evaluation_wall_time += timer.duration
 

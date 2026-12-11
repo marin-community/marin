@@ -47,6 +47,10 @@ import numpy as np
 ABORT_FINISH_REASON = "abort"
 
 
+class InferenceFleetUnavailable(RuntimeError):
+    """The run cannot generate rollouts after its last live inference engine dies."""
+
+
 def _route_rows(rows: Any, response_length: int) -> np.ndarray:
     """Keep prediction-position routes aligned with the response token they produced."""
     try:
@@ -139,16 +143,18 @@ class InferenceEngineClient(InferenceEngineInterface):
         logger.info(f"InferenceEngineClient initialized with {len(engines)} engines.")
 
     def _mark_engine_dead(self, engine_idx: int, error: Exception) -> None:
-        """Mark an engine as dead and log a warning."""
-        if engine_idx not in self._dead_engines:
+        """Record an actor death and raise if the fleet is exhausted."""
+        with self._routing_lock:
+            newly_dead = engine_idx not in self._dead_engines
             self._dead_engines.add(engine_idx)
             remaining = len(self.engines) - len(self._dead_engines)
+        if newly_dead:
             logger.warning(
                 f"Inference engine {engine_idx} died ({type(error).__name__}). "
                 f"{remaining}/{len(self.engines)} engines remaining."
             )
-            if remaining == 0:
-                logger.error("All inference engines have died!")
+        if remaining == 0:
+            raise InferenceFleetUnavailable("All inference engines have died") from error
 
     def _pick_fallback_engine(self, exclude_idx: int) -> int | None:
         """Pick a random live engine, excluding the given index."""
@@ -161,23 +167,44 @@ class InferenceEngineClient(InferenceEngineInterface):
             return engine_idx
         fallback = self._pick_fallback_engine(engine_idx)
         if fallback is None:
-            raise RuntimeError("All inference engines have died")
+            raise InferenceFleetUnavailable("All inference engines have died")
         return fallback
 
-    async def _call_engine_with_fallback(self, engine_idx: int, method_name: str, *args: Any) -> tuple[Any, int]:
+    async def _call_engine(self, engine_idx: int, method_name: str, payload: Any) -> Any:
+        try:
+            return await getattr(self.engines[engine_idx], method_name)(payload)
+        except ray.exceptions.RayActorError as error:
+            self._mark_engine_dead(engine_idx, error)
+            raise
+
+    async def _call_engine_with_fallback(self, engine_idx: int, method_name: str, payload: Any) -> tuple[Any, int]:
         """Call an actor, returning its response and index, with one actor-death retry.
 
         A fallback waits for generation to resume before entering another engine.
         """
         try:
-            return await getattr(self.engines[engine_idx], method_name)(*args), engine_idx
-        except (ray.exceptions.ActorDiedError, ray.exceptions.RayActorError) as e:
-            self._mark_engine_dead(engine_idx, e)
-            fallback = self._pick_fallback_engine(engine_idx)
-            if fallback is None:
-                raise RuntimeError("All inference engines have died") from e
+            return await self._call_engine(engine_idx, method_name, payload), engine_idx
+        except ray.exceptions.RayActorError:
             await self._wait_for_generation_to_resume()
-            return await getattr(self.engines[fallback], method_name)(*args), fallback
+            fallback = self._resolve_engine_idx(engine_idx)
+            return await self._call_engine(fallback, method_name, payload), fallback
+
+    async def _call_batched_engines(self, method_name: str, requests: list[tuple[int, Any]]) -> list[Any]:
+        results = await asyncio.gather(
+            *(self._call_engine(index, method_name, payload) for index, payload in requests),
+            return_exceptions=True,
+        )
+        # All dispatched calls report actor deaths before a batch can return another error.
+        for result in results:
+            if isinstance(result, InferenceFleetUnavailable):
+                raise result
+        for i, (result, (index, payload)) in enumerate(zip(results, requests, strict=True)):
+            if isinstance(result, ray.exceptions.RayActorError):
+                fallback = self._resolve_engine_idx(index)
+                results[i] = await self._call_engine(fallback, method_name, payload)
+            elif isinstance(result, BaseException):
+                raise result
+        return results
 
     # ----------------------------
     # Load-aware session routing
@@ -254,7 +281,7 @@ class InferenceEngineClient(InferenceEngineInterface):
             return []
         live_engines = [engine for i, engine in enumerate(self.engines) if i not in self._dead_engines]
         if not live_engines:
-            raise RuntimeError("All inference engines have died")
+            raise InferenceFleetUnavailable("All inference engines have died")
 
         awaitables = [getattr(engine, method_name)(*args, **kwargs) for engine in live_engines]
         return await asyncio.gather(*awaitables)
@@ -332,9 +359,8 @@ class InferenceEngineClient(InferenceEngineInterface):
             raise RuntimeError("pause_generation is unsupported for batched InferenceEngineClient.generate().")
 
         # 2. Generate responses concurrently (with failover for dead engines)
-        tasks: list[asyncio.Task] = []
+        requests: list[tuple[int, InferenceEngineInput]] = []
         indices_list: list[list[int]] = []
-        task_engine_idxs: list[int] = []
 
         # Reroute prompts away from known-dead engines
         rerouted_mapping: dict[int, list[int]] = {}
@@ -351,32 +377,9 @@ class InferenceEngineClient(InferenceEngineInterface):
             )
             if per_prompt_sampling_params is not None:
                 engine_input["sampling_params_per_prompt"] = [per_prompt_sampling_params[i] for i in prompt_ids]
-            tasks.append(asyncio.create_task(self.engines[engine_idx].generate(engine_input)))
+            requests.append((engine_idx, engine_input))
             indices_list.append(prompt_ids)
-            task_engine_idxs.append(engine_idx)
-
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        # Retry tasks whose engine died on an available fallback.
-        for i, result in enumerate(results):
-            if isinstance(result, (ray.exceptions.ActorDiedError, ray.exceptions.RayActorError)):
-                self._mark_engine_dead(task_engine_idxs[i], result)
-                fallback = self._pick_fallback_engine(task_engine_idxs[i])
-                if fallback is None:
-                    raise RuntimeError("All inference engines have died") from result
-                cur_prompt_token_ids = [prompt_token_ids[j] for j in indices_list[i]]
-                engine_input = InferenceEngineInput(
-                    prompt_token_ids=cur_prompt_token_ids,
-                    sampling_params=sampling_params,
-                    session_ids=[session_ids[j] for j in indices_list[i]] if session_ids is not None else None,
-                )
-                if per_prompt_sampling_params is not None:
-                    engine_input["sampling_params_per_prompt"] = [
-                        per_prompt_sampling_params[j] for j in indices_list[i]
-                    ]
-                results[i] = await self.engines[fallback].generate(engine_input)
-            elif isinstance(result, BaseException):
-                raise result
+        results = await self._call_batched_engines("generate", requests)
 
         # 3. Reconstruct output in original order
         n = len(prompt_token_ids)
@@ -558,13 +561,9 @@ class InferenceEngineClient(InferenceEngineInterface):
             # 3.2. Send the request.
             logger.debug("generate() request sent (including potential retries): {}", engine_input)
             try:
-                partial_response: InferenceEngineOutput = await self.engines[engine_idx].generate(engine_input)
-            except (ray.exceptions.ActorDiedError, ray.exceptions.RayActorError) as e:
-                self._mark_engine_dead(engine_idx, e)
-                fallback = self._pick_fallback_engine(engine_idx)
-                if fallback is None:
-                    raise RuntimeError("All inference engines have died") from e
-                engine_idx = fallback
+                partial_response: InferenceEngineOutput = await self._call_engine(engine_idx, "generate", engine_input)
+            except ray.exceptions.RayActorError:
+                engine_idx = self._resolve_engine_idx(engine_idx)
                 # Reset accumulation — new engine has no prior context
                 accum_response_ids = []
                 accum_response_logprobs = []
@@ -720,15 +719,11 @@ class InferenceEngineClient(InferenceEngineInterface):
             # 1.2. Send the request.
             logger.debug("/chat/completions request sent (including potential retries): {}", cur_request_json)
             try:
-                partial_response = await self.engines[engine_idx].chat_completion(
-                    {"json": cur_request_json, "headers": headers}
+                partial_response = await self._call_engine(
+                    engine_idx, "chat_completion", {"json": cur_request_json, "headers": headers}
                 )
-            except (ray.exceptions.ActorDiedError, ray.exceptions.RayActorError) as e:
-                self._mark_engine_dead(engine_idx, e)
-                fallback = self._pick_fallback_engine(engine_idx)
-                if fallback is None:
-                    raise RuntimeError("All inference engines have died") from e
-                engine_idx = fallback
+            except ray.exceptions.RayActorError:
+                engine_idx = self._resolve_engine_idx(engine_idx)
                 # Reset accumulator — new engine has no prior context
                 accum = AccumulatedResponse()
                 base_response = None
@@ -849,6 +844,8 @@ class InferenceEngineClient(InferenceEngineInterface):
         engine_idx = self._resolve_engine_idx(random.randint(0, len(self.engines) - 1))
         try:
             response, _ = await self._call_engine_with_fallback(engine_idx, "tokenize", request_payload)
+        except InferenceFleetUnavailable:
+            raise
         except Exception as error:
             template_error = template_error_from_exception(error)
             if template_error is not None:
@@ -876,8 +873,8 @@ class InferenceEngineClient(InferenceEngineInterface):
         try:
             async for chunk in self.engines[engine_idx].chat_completion_stream(request_payload):
                 yield chunk
-        except (ray.exceptions.ActorDiedError, ray.exceptions.RayActorError) as e:
-            self._mark_engine_dead(engine_idx, e)
+        except ray.exceptions.RayActorError as error:
+            self._mark_engine_dead(engine_idx, error)
             raise
         finally:
             self._dec_inflight(engine_idx)
@@ -976,33 +973,15 @@ class InferenceEngineClient(InferenceEngineInterface):
         if self.generation_paused_event.is_set():
             raise RuntimeError("pause_generation is unsupported for batched /completions requests.")
 
-        tasks: list[asyncio.Task] = []
+        requests: list[tuple[int, Any]] = []
         indices_list: list[list[int]] = []
-        task_engine_idxs: list[int] = []
         for engine_idx, prompt_ids in engine_idx_to_prompt_ids.items():
             cur_prompt = [prompt[i] for i in prompt_ids]
             cur_json = dict(body)
             cur_json["prompt"] = cur_prompt
-            coro = self.engines[engine_idx].completion({"json": cur_json, "headers": headers})
-            tasks.append(asyncio.create_task(coro))
+            requests.append((engine_idx, {"json": cur_json, "headers": headers}))
             indices_list.append(prompt_ids)
-            task_engine_idxs.append(engine_idx)
-
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        # Retry tasks whose engine died on an available fallback.
-        for i, result in enumerate(results):
-            if isinstance(result, (ray.exceptions.ActorDiedError, ray.exceptions.RayActorError)):
-                self._mark_engine_dead(task_engine_idxs[i], result)
-                fallback = self._pick_fallback_engine(task_engine_idxs[i])
-                if fallback is None:
-                    raise RuntimeError("All inference engines have died") from result
-                cur_prompt = [prompt[j] for j in indices_list[i]]
-                cur_json = dict(body)
-                cur_json["prompt"] = cur_prompt
-                results[i] = await self.engines[fallback].completion({"json": cur_json, "headers": headers})
-            elif isinstance(result, BaseException):
-                raise result
+        results = await self._call_batched_engines("completion", requests)
 
         error_response = _completion_engine_error_response(results)
         if error_response is not None:

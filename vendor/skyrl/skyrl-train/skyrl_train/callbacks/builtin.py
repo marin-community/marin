@@ -387,6 +387,10 @@ def pool_checkpoint_scores(metrics: Dict[str, float], policy: PooledCheckpointEv
         metrics.pop(POOLED_VERIFIER_SCORE_METRIC, None)
 
 
+class EvaluationMetricError(ValueError):
+    """Evaluation metrics could not be aggregated for this step."""
+
+
 @register_callback("evaluation")
 class EvaluationCallback(TrainerCallback):
     """Schedule evaluations and stop when configured score requirements are met.
@@ -456,6 +460,14 @@ class EvaluationCallback(TrainerCallback):
 
     async def on_evaluate_async(
         self, state: TrainerState, control: TrainerControl, *, metrics: Dict[str, float], trainer, **kwargs
+    ) -> TrainerControl:
+        try:
+            return self._apply_metrics(state, control, metrics)
+        except (ArithmeticError, KeyError, TypeError, ValueError) as error:
+            raise EvaluationMetricError(str(error)) from error
+
+    def _apply_metrics(
+        self, state: TrainerState, control: TrainerControl, metrics: Dict[str, float]
     ) -> TrainerControl:
         if self.checkpoint_scores is not None:
             pool_checkpoint_scores(metrics, self.checkpoint_scores)

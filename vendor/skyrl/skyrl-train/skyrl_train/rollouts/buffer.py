@@ -296,11 +296,12 @@ class RolloutContentPolicy:
         """Judge one group, raising when it violates the run's structural contract."""
         decision = self.admission.evaluate(group)
         if decision.fatal:
+            # A malformed group cannot align samples with the batch that consumes them.
             raise TrainingGroupInvariantError.from_generated_group(
                 uid=group.uid, group=group, decision=decision, invariant=self.admission.invariant
             )
         batch = group.trajectory_batch
-        work = GeneratedWork.from_batch(batch["response_ids"], batch.get("is_last_step"))
+        work = GeneratedWork.from_batch(batch)
         summaries = (
             summarize_trajectories(batch, uid=group.uid, source=prompt_data_source(group.prompt))
             if self.record_diagnostics
@@ -384,11 +385,12 @@ class ReadyRollout:
 
 @dataclass(frozen=True)
 class BufferSnapshot:
-    """Committed groups, prompts awaiting regeneration, and leases not yet committed, for a checkpoint."""
+    """Ready groups, retries, open leases, and generated work awaiting admission reporting."""
 
     ready: list[ReadyRollout]
     retries: list[dict]
     leases: frozenset[str]
+    pending_generated_work: tuple[tuple[int, GeneratedWork], ...]
 
 
 @dataclass(frozen=True)
@@ -770,7 +772,7 @@ class RolloutBuffer:
         return self._grader_stats.summary()
 
     def snapshot(self) -> BufferSnapshot:
-        """Copy committed groups not yet in a taken batch, and prompts awaiting regeneration."""
+        """Copy the ready groups and pending work together for a checkpoint."""
         admitted = [
             rollout
             for batch_id, groups in sorted(self._admitted.items())
@@ -778,13 +780,23 @@ class RolloutBuffer:
             for rollout in groups
         ]
         return BufferSnapshot(
-            ready=[*admitted, *self._ready], retries=list(self._retries), leases=frozenset(self._leases)
+            ready=[*admitted, *self._ready],
+            retries=list(self._retries),
+            leases=frozenset(self._leases),
+            pending_generated_work=tuple(self._generated),
         )
 
     async def restore(self, snapshot: BufferSnapshot) -> None:
-        """Load a checkpoint's groups into an unpublished, empty buffer."""
+        """Load a checkpoint's groups and pending work into an unpublished, empty buffer."""
         async with self._changed:
-            if self._policy_step or self._leases or self._ready or self._retries or any(self._admitted.values()):
+            if (
+                self._policy_step
+                or self._leases
+                or self._ready
+                or self._retries
+                or self._generated
+                or any(self._admitted.values())
+            ):
                 raise RuntimeError("a rollout buffer can only be restored before training starts")
             if self.config.groups_per_family:
                 occupied = collections.Counter((row.batch_id, row.prompt.get(FAMILY_COLUMN)) for row in snapshot.ready)
@@ -795,6 +807,7 @@ class RolloutBuffer:
                     raise ValueError(f"Checkpoint rollout groups do not fit {GROUPS_PER_FAMILY_KEY}")
             self._ready.extend(snapshot.ready)
             self._retries.extend(snapshot.retries)
+            self._generated.extend(snapshot.pending_generated_work)
 
     def _reject(
         self, stats: _SelectionStats, rollout: ReadyRollout, rejection: AdmissionRejection, *, batch_id: int

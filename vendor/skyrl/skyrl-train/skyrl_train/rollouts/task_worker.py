@@ -18,6 +18,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from rigging.redaction import redact_string
 from rigging.secrets import require_secret
+from rigging.timing import ExponentialBackoff
 from rigging.task_errors import (
     AGENT_SETUP_TIMEOUT_ERROR,
     AGENT_TIMEOUT_ERROR,
@@ -89,17 +90,21 @@ from skyrl_train.rollouts.task_projections import (
     StepTaskProjection,
     WholeTaskProjection,
     logprobs_requested,
+    projected_attempt_indices,
     with_timeout_failure,
+    projected_row_failures,
 )
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
     reject_malformed_reasoning,
     rollout_with_verifier_failure,
+    mask_rollout_error,
     training_rollout,
+    with_masked_row_failure,
 )
 from skyrl_train.error_treatment import ErrorTreatment
-from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
+from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure, maskable_row_error
 from skyrl_train.task_errors import (
     ERROR_CATEGORIES,
     TASK_MACHINE_ERROR,
@@ -217,6 +222,7 @@ async def _model_turn(
 
 
 _ERROR_STOP_REASON = "error"
+_ARCHIVE_OPERATION = "archive"
 
 
 def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupted) -> tuple[str, dict[str, object]]:
@@ -268,12 +274,6 @@ def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupte
 def _interruption_identity(interruption: GradedRolloutInterrupted) -> ErrorIdentity:
     error = interruption.__cause__
     assert isinstance(error, Exception)
-    if isinstance(error, (TypeError, AttributeError, AssertionError, ImportError)):
-        raise error
-    if interruption.operation == RolloutOperation.MODEL and not isinstance(
-        error, (ModelServerError, TimeoutError, ConnectionError, TemplateError)
-    ):
-        raise error
     operation = interruption.operation.value
     provider_failure = error.failure if isinstance(error, MachineOperationFailed) else None
     failure = (
@@ -305,6 +305,9 @@ def _failed_rollout(
     """Retain verified turns and safe diagnostics for the training policy."""
     task = lowered.task
     error = interruption.__cause__
+    assert isinstance(error, Exception)
+    if maskable_row_error(error, interruption.operation):
+        return mask_rollout_error(rollout, error, operation=interruption.operation.value)
     failure = _interruption_identity(interruption)
     exception_type = failure.exception_type
     if (
@@ -392,24 +395,40 @@ def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> Training
     )
 
 
+async def _write_with_backoff(write: Callable, *args: object) -> None:
+    backoff = ExponentialBackoff(initial=1, maximum=2, factor=2, jitter=0)
+    for attempt in range(3):
+        try:
+            await asyncio.to_thread(write, *args)
+            return
+        except Exception:
+            if attempt == 2:
+                raise
+            await asyncio.sleep(backoff.next_interval())
+
+
 @dataclass
 class _CompletedGroup:
     metadata: BatchMetadata
     sampling: dict[str, Any]
     group_id: str | None
     rollouts: dict[int, CompletedRollout] = field(default_factory=dict)
+    archive_failure: Exception | None = None
 
     def finished(self) -> tuple[CompletedRollout, ...]:
         return tuple(self.rollouts[index] for index in sorted(self.rollouts))
 
+    def mask_archive_failure(self, outputs: list[TrainingRollout]) -> None:
+        if self.archive_failure is not None:
+            for index in self.rollouts:
+                outputs[index] = mask_rollout_error(outputs[index], self.archive_failure, operation=_ARCHIVE_OPERATION)
+
     def rollout_ids(self, batch: TrajectoryBatch) -> list[str | None]:
         """Return the archive IDs in the batch's row order."""
-        completed = self.finished()
-        row_ids = batch.get("trajectory_ids")
-        if row_ids is None:
-            return [item.rollout.rollout_id for item in completed]
-        by_trajectory = {item.trajectory_id.to_string(): item.rollout.rollout_id for item in completed}
-        return [by_trajectory[item.to_string()] for item in row_ids]
+        if self.archive_failure is not None:
+            return [None] * len(batch["response_ids"])
+        ids = {index: item.rollout.rollout_id for index, item in self.rollouts.items()}
+        return [ids.get(index) for index in projected_attempt_indices(batch)]
 
 
 def _unkeyed_trajectory_ids(task_ids: Sequence[str]) -> tuple[TrajectoryID, ...]:
@@ -532,11 +551,8 @@ class TaskRolloutWorker:
         max_context_length = generation_context_limit(self.trajectory_runner_cfg)
         agents = {} if self.agents is None else self.agents.bind(max_context_length, int(sampling["max_tokens"]))
         machines = self.training_machines if phase == "train" else self.evaluation_machines
-        engines = [RolloutEngine(machines, self._harnesses(spec, agents)) for spec in lowered_tasks]
-        for engine, lowered in zip(engines, lowered_tasks, strict=True):
-            engine.check(lowered)
         tasks = [item.task for item in lowered_tasks]
-        evidence: list[AttemptReceipt] = []
+        evidence: list[tuple[int, AttemptReceipt]] = []
 
         async def run(index, lowered):
             task = lowered.task
@@ -564,7 +580,6 @@ class TaskRolloutWorker:
                         "Compact the conversation and retry.",
                     ) from error
 
-            engine = engines[index]
             retries = 0
             machine_slots = (
                 self.training_machine_slots if phase == "train" and lowered.task_machine is not None else nullcontext()
@@ -575,13 +590,8 @@ class TaskRolloutWorker:
                 try:
                     async with machine_slots, self.task_slots:
                         try:
+                            engine = RolloutEngine(machines, self._harnesses(lowered, agents))
                             graded = await engine.run_task(lowered, model, rollout_id=rollout_id)
-                        except RolloutContractError as error:
-                            if error.partial_rollout is not None:
-                                result = replace(
-                                    training_rollout(error.partial_rollout, lowered), stop_reason=_ERROR_STOP_REASON
-                                )
-                            raise
                         except GradedRolloutInterrupted as interruption:
                             graded = GradedRollout(
                                 interruption.rollout, interruption.grade, interruption.grade_source
@@ -589,6 +599,17 @@ class TaskRolloutWorker:
                             # Preserve the partial attempt if failure classification raises.
                             result = replace(training_rollout(graded, lowered), stop_reason=_ERROR_STOP_REASON)
                             result = _failed_rollout(interruption, lowered, result)
+                        except Exception as error:
+                            if not maskable_row_error(error, RolloutOperation.PREPARE):
+                                raise
+                            partial = error.partial_rollout if isinstance(error, RolloutContractError) else None
+                            if partial is None:
+                                result = _failed_attempt(task.id, rollout_id, error)
+                                operation = RolloutOperation.PREPARE
+                            else:
+                                result = training_rollout(partial, lowered)
+                                operation = result.failure.operation if result.failure else RolloutOperation.MODEL
+                            result = mask_rollout_error(result, error, operation=operation)
                         else:
                             result = training_rollout(graded, lowered)
                     result = _finish_task_attempt(result, lowered)
@@ -617,7 +638,7 @@ class TaskRolloutWorker:
                     if receipt := attempt_receipt(
                         attempt_id, lowered, result, task_digest=None if identity is None else identity.task_digest
                     ):
-                        evidence.append(receipt)
+                        evidence.append((index, receipt))
                 replayable = not result.steps
                 cleanup_confirmed = not result.grade.diagnostics.get(CLEANUP_ERRORS_DIAGNOSTIC)
                 delay = retry_delay(result.failure, self.retry, retries) if replayable and cleanup_confirmed else None
@@ -631,9 +652,10 @@ class TaskRolloutWorker:
                 if self.archive is not None:
                     # The write can complete after cancellation, so transfer ownership before awaiting it.
                     finished = completed.pop(index)
-                    await asyncio.to_thread(
-                        self.archive.write_group, (finished,), group.metadata, sampling
-                    )
+                    try:
+                        await _write_with_backoff(self.archive.write_group, (finished,), group.metadata, sampling)
+                    except Exception as error:
+                        return mask_rollout_error(result, error, operation=_ARCHIVE_OPERATION)
                 logger.info("Retrying task {} after an infrastructure failure", task.id)
                 with rollout_wait("retry_backoff"):
                     await self.retry_wait(delay)
@@ -643,15 +665,22 @@ class TaskRolloutWorker:
         with rollout_phase("collect"):
             async with asyncio.TaskGroup() as tasks_in_flight:
                 pending = [tasks_in_flight.create_task(run(index, item)) for index, item in enumerate(lowered_tasks)]
+            results = [task.result() for task in pending]
             if evidence:
                 assert self.task_health_export is not None
-                await asyncio.to_thread(write_attempt_receipts, self.task_health_export, evidence)
+                try:
+                    await _write_with_backoff(
+                        write_attempt_receipts, self.task_health_export, [receipt for _, receipt in evidence]
+                    )
+                except Exception as error:
+                    for index in {index for index, _ in evidence}:
+                        results[index] = mask_rollout_error(results[index], error, operation="task_health")
             rollouts = await grade_groups(
                 tasks,
                 group_graders,
                 # Attach the timeout identity before grading so group graders see
                 # the same loss eligibility the training decision will make.
-                [with_timeout_failure(task.result(), self.error_handling) for task in pending],
+                [with_timeout_failure(result, self.error_handling) for result in results],
                 [item.instance_id for item in trajectory_ids],
                 self.group_graders,
                 phase,
@@ -674,7 +703,9 @@ class TaskRolloutWorker:
     async def generate(self, request: TaskRequestBatch) -> list[TrainingRollout]:
         with self._active_request():
             async with self._record_group(request, None) as group:
-                return await self._generate(request, group)
+                rollouts = await self._generate(request, group)
+            group.mask_archive_failure(rollouts)
+            return rollouts
 
     @asynccontextmanager
     async def _record_group(self, request: TaskRequestBatch, group_id: str | None) -> AsyncIterator[_CompletedGroup]:
@@ -684,21 +715,24 @@ class TaskRolloutWorker:
         )
         sampling.update(request.sampling_params or {})
         group = _CompletedGroup(metadata, sampling, group_id or metadata.rollout_group_id)
+        execution_error = None
         try:
             yield group
         except BaseException as error:
+            execution_error = error
+            raise
+        finally:
             try:
                 await self._write_group(group)
-            except Exception as archive_error:
-                logger.exception("Could not archive completed rollouts during failure handling")
-                error.add_note(f"Archiving completed rollouts failed: {type(archive_error).__name__}")
-            raise
-        else:
-            await self._write_group(group)
+            except Exception as error:
+                group.archive_failure = error
+                if execution_error is not None:
+                    logger.exception("Could not archive completed rollouts during failure handling")
+                    execution_error.add_note(f"Archiving completed rollouts failed: {type(error).__name__}")
 
     async def _write_group(self, group: _CompletedGroup) -> None:
-        if self.archive is not None:
-            await asyncio.to_thread(
+        if self.archive is not None and group.rollouts:
+            await _write_with_backoff(
                 self.archive.write_group,
                 group.finished(),
                 group.metadata,
@@ -708,7 +742,18 @@ class TaskRolloutWorker:
     async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
         async with self._record_group(request, group_id) as group:
             outputs = await self._generate(request, group)
-            batch = await self.training_batch(request, outputs)
+            with rollout_phase("assemble"):
+                batch = self.projection.project(outputs, request)
+            for index, failure in projected_row_failures(batch).items():
+                outputs[index] = with_masked_row_failure(outputs[index], failure)
+                if failure.operation == "projection" and "is_last_step" not in batch:
+                    outputs[index] = outputs[index].without_training_response()
+                if item := group.rollouts.get(index):
+                    group.rollouts[index] = replace(item, rollout=outputs[index])
+        if group.archive_failure is not None:
+            group.mask_archive_failure(outputs)
+            batch = self.projection.project(outputs, request)
+        batch = await self._finalize_training_batch(request, batch)
         if self.archive is not None:
             batch["rollout_ids"] = group.rollout_ids(batch)
         return batch
@@ -716,6 +761,10 @@ class TaskRolloutWorker:
     async def training_batch(self, request: TaskRequestBatch, outputs: Sequence[TrainingRollout]) -> TrajectoryBatch:
         with rollout_phase("assemble"):
             batch = self.projection.project(outputs, request)
+        return await self._finalize_training_batch(request, batch)
+
+    async def _finalize_training_batch(self, request: TaskRequestBatch, batch: TrajectoryBatch) -> TrajectoryBatch:
+        with rollout_phase("assemble"):
             propagate_data_sources(request, batch)
         batch = finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg)
         if self.loop_judge is not None:

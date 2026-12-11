@@ -10,7 +10,7 @@ from pathlib import Path
 from marin.execution.lazy import ArtifactStep
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
 from skyrlrecipe import ContextBudget, RecipePatch, sections
-from skyrlrecipe.declared import EvaluationProfile
+from skyrlrecipe.declared import EvaluationProfile, MaskedRowBudget
 from skyrlrecipe.locality import RoleTopologyMode
 from skyrlrecipe.sampling import EvalSamplingParams
 
@@ -334,7 +334,16 @@ _BIG_MOCHI_ADMITTED_BATCH_MIX = BatchMix(
 def _big_mochi_preset() -> Preset:
     base = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
     # Expert-block synchronization needs GPU memory outside the vLLM allocation.
-    config = base.recipe.config.merge(RecipePatch(generator=sections.Generator(gpu_memory_utilization=0.80)))
+    config = base.recipe.config.merge(
+        RecipePatch(
+            generator=sections.Generator(gpu_memory_utilization=0.80),
+            trainer=sections.Trainer(
+                rollout_buffer=sections.RolloutBuffer(
+                    masked_row_budget=MaskedRowBudget(max_fraction=0.5, window_steps=3)
+                )
+            ),
+        )
+    )
     recipes = {
         racks: replace(
             base.recipe,

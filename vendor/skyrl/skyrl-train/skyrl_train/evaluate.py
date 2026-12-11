@@ -29,6 +29,7 @@ from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.evaluation_profiles import evaluation_metric_prefix
 from skyrl_train.grader_reporting import GraderStats, write_grader_report
 from skyrl_train.metric_names import EVAL_OUTCOME_METRIC_PREFIX, GENERATE_OUTCOME_METRIC_PREFIX
+from skyrl_train.task_error_handling import is_masked_row_failure
 
 from skyrl_train.trajectory_runners.trajectory_processing import (
     concatenate_trajectory_batches,
@@ -169,6 +170,11 @@ async def _collect_evaluation_rollouts(
             )
             source = "native" if val_set_name is None else f"native/{val_set_name}"
             batch = await pool.run(source, lambda: trajectory_runner.run(request))
+            for failure in batch.get(ERROR_IDENTITIES_KEY, ()):
+                if is_masked_row_failure(failure):
+                    raise RuntimeError(
+                        f"Evaluation source {source} had a masked rollout failure ({failure.exception_type})"
+                    )
             trajectory_batches.append(batch)
             last_request, last_batch = request, batch
 

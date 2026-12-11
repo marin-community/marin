@@ -32,6 +32,13 @@ def shellbox_options(settings: Mapping[str, Any]) -> tuple[_DeploymentOptions, _
     return {"order": order, "options": training}, {"order": order, "options": evaluation}
 
 
+class MaskedRowBudget(Section):
+    """Maximum masked fraction across the completed training steps in the window."""
+
+    max_fraction: Annotated[float, Field(ge=0, le=1)]
+    window_steps: PositiveInt
+
+
 class TeacherModel(Section):
     path: str
     revision: str

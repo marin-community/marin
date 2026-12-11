@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -20,14 +21,16 @@ from finestore.rl.rollouts import (
     read_rollout_group,
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, read_evaluations, run_records_root
+from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY
 from omegaconf import OmegaConf
 from rigging.task_errors import RetrySettings
+from rolloutengine import engine as rollout_engine
+from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import (
     ConversationRecord,
     ModelRequest,
     ModelTurn,
     Prompt,
-    RolloutContractError,
     RolloutStep,
     TaskGradeSource,
     Transition,
@@ -40,14 +43,17 @@ from skyrl_train.config.utils import get_default_config
 from skyrl_train.evaluate import _WholeTrajectoryAccumulator, _collect_evaluation_rollouts, _persist_evaluation
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
+from skyrl_train.rollouts import task_worker
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
-from skyrl_train.rollouts.task_projections import WholeTaskProjection
+from skyrl_train.rollouts.task_projections import MASKED_TOKEN_ID, StepTaskProjection, WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
 from skyrl_train.rollouts.training_record import TrainingRollout
+from skyrl_train.telemetry import GeneratedWork
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient, REASONING_VIOLATIONS_KEY
 from skyrl_train.trajectory_runners.types import (
     BatchMetadata,
+    ERROR_IDENTITIES_KEY,
     RESPONSE_POLICY_STEPS_KEY,
     TaskRequestBatch,
     TokenProvenance,
@@ -74,6 +80,38 @@ class Model:
             "response_logprobs": [[-0.5]],
             "stop_reasons": ["stop"],
         }
+
+
+@asynccontextmanager
+async def rollout_worker(model=None, projection=WholeTaskProjection, *, config=None, retry_settings=None, **kwargs):
+    cfg = get_default_config().generator if config is None else config
+    worker = TaskRolloutWorker(
+        cfg,
+        projection(cfg, SimpleNamespace(eos_token_id=99)),
+        Model() if model is None else model,
+        ShellboxContext(),
+        retry_settings or RetrySettings(),
+        shutdown_timeout=5,
+        **kwargs,
+    )
+    try:
+        yield worker
+    finally:
+        await worker.shutdown()
+
+
+def graded_text_task(name="task", *, expected="sample response", **kwargs):
+    grader = verifyit_package(ExactSpec(expected=(expected,))).grader
+    return text_task(name, **kwargs).model_copy(update={"grader": grader})
+
+
+class MalformedTopKModel(Model):
+    async def generate(self, request):
+        output = await super().generate(request)
+        if any(message["role"] == "user" and "Wrong answer" in message["content"] for message in request["prompts"][0]):
+            # Two top-K records for a one-token reply pass through the model client to projection.
+            output.update(student_topk_indices=[[[2], [2]]], behavior_topk_logprobs=[[[-0.5], [-0.5]]])
+        return output
 
 
 @pytest.mark.parametrize("phase", ["train", "eval"])
@@ -184,7 +222,7 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pinned_prompt", [(1, 2, 3), (7, 8, 9)])
-async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_model_error(tmp_path, pinned_prompt):
+async def test_worker_masks_model_and_contract_errors_and_archives_partial_rollout(tmp_path, pinned_prompt):
     model_error = RuntimeError("missing response")
     model_error.add_note("The second model request produced no response.")
 
@@ -209,24 +247,17 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
                 raise model_error
             return await super().generate(request)
 
-    cfg = get_default_config().generator
-    worker = TaskRolloutWorker(
-        cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
-        FailingModel(),
-        ShellboxContext(),
-        RetrySettings(),
-        sessions={"cat_count": Episode},
-        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
-        shutdown_timeout=5,
-    )
     row = task_input(lowered_task(text_task(), "cat_count"))
-    try:
-        with pytest.raises(ExceptionGroup) as caught:
-            await worker.run(TaskRequestBatch(rows=(row,)))
-    finally:
-        await worker.shutdown()
-    [error] = caught.value.exceptions
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    async with rollout_worker(FailingModel(), sessions={"cat_count": Episode}, archive=archive) as worker:
+        batch = await worker.run(TaskRequestBatch(rows=(row,)))
+    assert batch["exclude_from_baseline"] == [True]
+    assert not any(batch["loss_masks"][0])
+    (failure,) = batch[ERROR_IDENTITIES_KEY]
+    assert failure.exception_type == ("RuntimeError" if pinned_prompt == (1, 2, 3) else "RolloutContractError")
+    ((kind, (count, trace)),) = GeneratedWork.from_batch(batch).errors.items()
+    assert (kind, count) == (failure.exception_type, 1)
+    assert trace
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     assert record.attempt.stop_reason == "error"
     assert record.attempt.failure.operation == "model"
@@ -235,15 +266,180 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
         "Question", "sample response", "Follow-up"
     ]
     if pinned_prompt == (1, 2, 3):
-        assert error is model_error
         assert chat.unanswered_request.prompt_token_ids == [1, 2, 3]
-        assert json.loads(record.attempt.failure.diagnostics_json) == {
-            "error": "missing response",
-            "notes": ["The second model request produced no response."],
-        }
+        diagnostics = json.loads(record.attempt.failure.diagnostics_json)
+        assert diagnostics["error"] == "missing response"
+        assert "The second model request produced no response." in trace
     else:
-        assert isinstance(error, RolloutContractError)
         assert chat.unanswered_request is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "exception_type"),
+    [("preflight", TypeError), ("prepare", TypeError), ("advance", AttributeError), ("grade", AssertionError)],
+)
+async def test_worker_masks_harness_and_grader_exceptions(monkeypatch, operation, exception_type):
+    class Episode:
+        def __init__(self, _spec, _machine):
+            pass
+
+        async def prepare(self):
+            if operation == "prepare":
+                raise exception_type("fixture harness error")
+            return Prompt(({"role": "user", "content": "Question"},), {}, (1,))
+
+        async def advance(self, _turn):
+            if operation == "advance":
+                raise exception_type("fixture harness error")
+            return TaskTransition(True)
+
+        async def close(self):
+            pass
+
+    if operation == "grade":
+        grade_rollout = rollout_engine._grade_rollout
+
+        async def fail_grader(spec, *args, **kwargs):
+            if spec.task.id != "healthy":
+                raise exception_type("fixture grader error")
+            return await grade_rollout(spec, *args, **kwargs)
+
+        monkeypatch.setattr(rollout_engine, "_grade_rollout", fail_grader)
+    elif operation == "preflight":
+        check = RolloutEngine.check
+
+        def fail_preflight(engine, spec):
+            if spec.task.id != "healthy":
+                raise exception_type("fixture harness preflight error")
+            check(engine, spec)
+
+        monkeypatch.setattr(RolloutEngine, "check", fail_preflight)
+
+    if operation == "grade":
+        row = task_input(lowered_task(graded_text_task()))
+    else:
+        row = task_input(lowered_task(text_task(), "cat_count"))
+    healthy = task_input(lowered_task(graded_text_task("healthy")))
+    async with rollout_worker(sessions={"cat_count": Episode}) as worker:
+        batch = await worker.run(TaskRequestBatch(rows=(row, healthy)))
+    failure = batch[ERROR_IDENTITIES_KEY][0]
+    expected = "prepare" if operation == "preflight" else operation
+    assert (failure.exception_type, failure.operation) == (exception_type.__name__, expected)
+    assert batch["exclude_from_baseline"] == [True, False]
+    assert batch["loss_masks"] == [[0], [1]]
+    assert _generated_error_counts(batch) == {exception_type.__name__: 1}
+
+
+def _generated_error_counts(batch):
+    return {kind: count for kind, (count, _) in GeneratedWork.from_batch(batch).errors.items()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("location", ["archive", "task_health"])
+@pytest.mark.parametrize("permanent", [False, True])
+async def test_evidence_write_retries_preserve_or_mask_the_affected_row(tmp_path, monkeypatch, location, permanent):
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    owner, method = (archive, "write_group") if location == "archive" else (task_worker, "write_attempt_receipts")
+    write = getattr(owner, method)
+    attempts = 0
+
+    def fail_write(*args):
+        nonlocal attempts
+        attempts += 1
+        if permanent or attempts < 3:
+            raise OSError("fixture write failure")
+        return write(*args)
+
+    monkeypatch.setattr(owner, method, fail_write)
+    task = graded_text_task(prompt="Wrong answer").model_copy(update={"tags": ("agentic",)})
+    rows = (task_input(lowered_task(task)),)
+    if location == "task_health":
+        rows += (task_input(lowered_task(graded_text_task("untagged"))),)
+    overlap = location == "archive" and permanent
+    model = MalformedTopKModel() if overlap else Model()
+    async with rollout_worker(model, archive=archive, task_health_export=str(tmp_path)) as worker:
+        batch = await worker.run(TaskRequestBatch(rows=rows))
+
+    assert attempts == 3
+    assert batch["exclude_from_baseline"] == [permanent] + [False] * (len(rows) - 1)
+    if permanent:
+        failure = batch[ERROR_IDENTITIES_KEY][0]
+        assert (failure.exception_type, failure.operation) == ("OSError", location)
+        assert batch["loss_masks"][0] == [0]
+        expected = {"OSError": 1}
+        if overlap:
+            assert batch["rollout_ids"] == [None]
+            assert batch["response_ids"] == [[MASKED_TOKEN_ID]]
+            expected["RolloutContractError"] = 1
+        assert _generated_error_counts(batch) == expected
+    else:
+        assert not batch.get(ERROR_IDENTITIES_KEY)
+        if location == "archive":
+            assert len(list(iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt"))) == 1
+        else:
+            assert len(list((tmp_path / ATTEMPT_RECEIPTS_DIRECTORY).glob("*.jsonl"))) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("projection", "keyed"),
+    [
+        pytest.param(WholeTaskProjection, False, id="unkeyed"),
+        pytest.param(StepTaskProjection, True, id="per-step"),
+    ],
+)
+async def test_retry_archive_failure_keeps_rollout_ids_aligned(tmp_path, projection, keyed):
+    disconnected_prompt = "Disconnected"
+
+    class UnreliableModel(MalformedTopKModel):
+        async def generate(self, request):
+            if any(
+                message["role"] == "user" and message["content"] == disconnected_prompt
+                for message in request["prompts"][0]
+            ):
+                raise ConnectionError("Serving connection closed")
+            return await super().generate(request)
+
+    class UnreliableArchive(RolloutArchive):
+        def write_group(self, completed, metadata, sampling):
+            if any(item.rollout.task_id == "disconnected" for item in completed):
+                raise OSError("Archive write failed after disconnect")
+            super().write_group(completed, metadata, sampling)
+
+    rows = tuple(
+        task_input(lowered_task(graded_text_task(name, prompt=prompt, expected=expected)))
+        for name, prompt, expected in (
+            ("first", "First", "sample response"),
+            ("disconnected", disconnected_prompt, "sample response"),
+            ("masked", "Wrong answer", "other response"),
+            ("last", "Last", "sample response"),
+        )
+    )
+    ids = tuple(TrajectoryID(row.spec.task.id, 0) for row in rows) if keyed else None
+    archive = UnreliableArchive(str(tmp_path), "attempt", "run")
+    async with rollout_worker(UnreliableModel(), projection, retry_settings=RetrySettings(max_retries=1), archive=archive) as worker:
+        batch = await worker.run(TaskRequestBatch(rows=rows, trajectory_ids=ids))
+
+    records = {
+        row.attempt.task_id: row.attempt
+        for row in iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
+    }
+    assert set(records) == {"first", "masked", "last"}
+    assert batch["rollout_ids"] == [
+        records["first"].rollout_id,
+        None,
+        records["masked"].rollout_id,
+        records["last"].rollout_id,
+    ]
+    assert batch["loss_masks"] == [[1], [0], [0], [1]]
+    assert batch["exclude_from_baseline"] == [False, True, True, False]
+    assert batch[ERROR_IDENTITIES_KEY][1].operation == "archive"
+    assert records["masked"].failure.operation == "projection"
+    assert records["masked"].outcome.status == GradeStatus.INFRA_ERROR
+    assert records["masked"].outcome.reward is None
+    assert any(grade.score == 0.0 for grade in records["masked"].grades)
+    assert _generated_error_counts(batch) == {"ConnectionError": 1, "OSError": 1, "RolloutContractError": 1}
 
 
 @pytest.mark.asyncio
@@ -260,20 +456,11 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path, tran
                 raise ConnectionError("Connection reset")
             return {"error": {"code": 503}, "error_category": "server_error"}
 
-    cfg = get_default_config().generator
-    worker = TaskRolloutWorker(
-        cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
-        DirectModelClient(UnavailableEngine()),
-        ShellboxContext(),
-        RetrySettings(max_retries=0),
-        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
-        shutdown_timeout=5,
-    )
-    try:
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    async with rollout_worker(
+        DirectModelClient(UnavailableEngine()), retry_settings=RetrySettings(max_retries=0), archive=archive
+    ) as worker:
         await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(text_task())),)))
-    finally:
-        await worker.shutdown()
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     assert (record.attempt.failure.exception_type, record.attempt.failure.provider_status_code) == (
         ("ConnectionError", None) if transport_failure else ("ModelServerError", 503)
@@ -290,22 +477,9 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
             output["assistant_messages"] = [{"content": "sample response\ud800"}]
             return output
 
-    cfg = get_default_config().generator
-    worker = TaskRolloutWorker(
-        cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
-        MalformedModel(),
-        ShellboxContext(),
-        RetrySettings(),
-        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
-        shutdown_timeout=5,
-    )
-    verifier = verifyit_package(ExactSpec(expected=("sample response",)))
-    task = text_task().model_copy(update={"grader": verifier.grader})
-    try:
-        await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
-    finally:
-        await worker.shutdown()
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    async with rollout_worker(MalformedModel(), archive=archive) as worker:
+        await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(graded_text_task())),)))
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     [chat] = record.conversations
     message = chat.messages[-1]
@@ -331,21 +505,9 @@ async def test_worker_masks_a_failed_wall_clock_timeout_under_the_opt_in(tmp_pat
     OmegaConf.update(
         cfg, "error_handling", {"mask_exceptions": ["AgentTimeoutError"], "enable_error_classification": True}
     )
-    worker = TaskRolloutWorker(
-        cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
-        TimedOutModel(),
-        ShellboxContext(),
-        RetrySettings(),
-        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
-        shutdown_timeout=5,
-    )
-    verifier = verifyit_package(ExactSpec(expected=("sample response",)))
-    task = text_task().model_copy(update={"grader": verifier.grader})
-    try:
-        batch = await worker.run(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
-    finally:
-        await worker.shutdown()
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    async with rollout_worker(TimedOutModel(), config=cfg, archive=archive) as worker:
+        batch = await worker.run(TaskRequestBatch(rows=(task_input(lowered_task(graded_text_task())),)))
     # The worker attaches the timeout identity before projecting, so a run
     # that lists AgentTimeoutError masks the failed timeout end to end.
     assert batch["error_treatments"] == ["mask"]
@@ -361,22 +523,10 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
             output[REASONING_VIOLATIONS_KEY] = [ReasoningViolation.STRAY_END]
             return output
 
-    verifier = verifyit_package(ExactSpec(expected=("sample response",)))
-    task = text_task().model_copy(update={"grader": verifier.grader, "reasoning_markup": ReasoningMarkupPolicy.REJECT})
-    cfg = get_default_config().generator
-    worker = TaskRolloutWorker(
-        cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
-        InvalidReasoningModel(),
-        ShellboxContext(),
-        RetrySettings(),
-        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
-        shutdown_timeout=5,
-    )
-    try:
+    task = graded_text_task().model_copy(update={"reasoning_markup": ReasoningMarkupPolicy.REJECT})
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    async with rollout_worker(InvalidReasoningModel(), archive=archive) as worker:
         await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
-    finally:
-        await worker.shutdown()
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     [grade] = record.attempt.grades
     assert (grade.source, grade.score) == (GraderSource.TASK_GRADING, 1.0)

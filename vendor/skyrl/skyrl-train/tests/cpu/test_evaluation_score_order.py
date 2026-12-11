@@ -1,9 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import json
 import hashlib
 from itertools import permutations
+from pathlib import Path
 from types import SimpleNamespace
 from dataclasses import replace
 
@@ -13,7 +15,7 @@ import pytest
 from finestore.rl.run_records import iter_evaluation_traces, read_evaluations
 from finestore.rl.strata import TaskEvaluationIdentity, TaskStrata
 from omegaconf import OmegaConf
-from skyrlrecipe.declared import EvaluationProfile
+from skyrlrecipe.declared import EvaluationCoverage, EvaluationProfile, PooledCheckpointEvaluation
 from torchdata.stateful_dataloader import StatefulDataLoader
 from transformers import AutoTokenizer
 from rolloutengine.models import ModelTurn
@@ -22,22 +24,227 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
 
 from skyrl_train.batch_sampling import filter_trajectory_batch
+from skyrl_train.callbacks.base import TrainerCallback, TrainerState
+from skyrl_train.callbacks.builtin import BestCheckpointCallback, EvaluationCallback
+from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient, InferenceFleetUnavailable
+from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.dataset.tasks import write_tasks
 from skyrl_train.entrypoints.main_base import BasePPOExp
 from skyrl_train.evaluate import evaluate
 from skyrl_train.evaluation_pool import EvaluationPool
-from skyrl_train.evaluation_profiles import evaluation_profile_config, resolve_evaluation_profiles
+from skyrl_train.evaluation_profiles import (
+    evaluation_metric_prefix,
+    evaluation_profile_config,
+    resolve_evaluation_profiles,
+)
+from skyrl_train.rollouts.group_grader import GENRM_GROUP_GRADER, GroupGraderSpec
+from skyrl_train.rollouts.group_grading import GroupGradingInvariantError, grade_groups
 from skyrl_train.rollouts.task_projections import StepTaskProjection, WholeTaskProjection
-from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
+from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition, mask_rollout_error
 from skyrl_train.trajectory_runners.trajectory_processing import (
     concatenate_trajectory_batches,
     get_metrics_from_trajectory_batch,
 )
 from skyrl_train.trajectory_runners.types import TaskRequestBatch, TrajectoryID
+from skyrl_train.task_error_handling import DEFAULT_ERROR_HANDLING_CONFIG
 from skyrl_train.utils.trainer_utils import evaluation_response_metrics
 from tests.cpu.task_specs import NATIVE_ENVIRONMENT, lowered_task, task_input, text_task, write_selection_panel
 from tests.cpu.tiny_training.tiny_model import build_tiny_policy
+
+
+@pytest.fixture
+def evaluation_response():
+    task = text_task("validation-task")
+    row = task_input(lowered_task(task), metric_class="script", data_source="validation")
+    tokenizer = SimpleNamespace(eos_token_id=2, decode=lambda _tokens: "answer")
+    rollout = TrainingRollout(
+        task_id=task.id,
+        messages=({"role": "assistant", "content": "answer"},),
+        prompt_token_ids=(1,),
+        response_token_ids=(2,),
+        loss_mask=(1,),
+        logprobs=(-0.1,),
+        grade=GradeResult(Outcome.GRADED, 1.0),
+        stop_reason="stop",
+    )
+    return row, tokenizer, rollout
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "drain", "setup", "native", "cohort", "optional", "aggregation",
+        "teardown", "cancel", "masked", "fleet", "group", "sync", "checkpoint",
+    ],
+)
+async def test_step_end_evaluation_failure_policy(tmp_path, evaluation_response, failure):
+    cfg = get_default_config()
+    cfg.trainer.epochs = 3
+    cfg.trainer.train_batch_size = 1
+    cfg.trainer.placement.colocate_all = False
+    cfg.trainer.training_metrics = False
+    cfg.trainer.dump_eval_results = False
+    cfg.trainer.export_path = str(tmp_path / "exports")
+    cfg.trainer.ckpt_path = str(tmp_path / "checkpoints")
+    cfg.trajectory_runner.max_concurrent_tasks = 2
+    OmegaConf.update(cfg, "runtime", {"attempt_id": "eval-attempt", "model": "test-policy"}, force_add=True)
+    row, tokenizer, rollout = evaluation_response
+    task = row.spec.task
+    projection = WholeTaskProjection(cfg.generator, tokenizer)
+
+    def scores(step):
+        return read_evaluations(cfg.trainer.export_path, attempt_id="eval-attempt", evaluation="eval/", step=step)
+
+    scores_before_teardown = []
+    step_task = asyncio.current_task()
+
+    class Dataset(list):
+        collate_fn = staticmethod(list)
+
+    class Scheduler:
+        dispatch_open = True
+
+        async def pause_and_drain(self):
+            assert self.dispatch_open
+            self.dispatch_open = False
+            if failure == "drain" and trainer.global_step == 1:
+                raise OSError("rollout drain failed")
+
+        def resume(self):
+            self.dispatch_open = True
+
+    class Runner:
+        active = False
+        step = 0
+
+        async def start_eval_session(self, *, eval_step, **_):
+            assert not scheduler.dispatch_open and not self.active
+            if failure == "setup" and eval_step == 1:
+                raise OSError("evaluation worker setup failed")
+            self.active = True
+            self.step = eval_step
+
+        async def stop_eval_session(self):
+            self.active = False
+            if failure in {"teardown", "cancel", "group"} and self.step == 1:
+                if failure == "teardown":
+                    scores_before_teardown.extend(score.score for score in scores(1))
+                raise OSError("evaluation worker cleanup failed")
+
+        async def run(self, request):
+            assert self.active and not scheduler.dispatch_open
+            evaluation_key = request.batch_metadata.evaluation
+            result = rollout
+            if self.step == 1:
+                if failure == "cancel":
+                    step_task.cancel()
+                    await asyncio.Future()
+                if failure == "native":
+                    raise OSError("evaluation worker request failed")
+                if failure == "cohort" and evaluation_key == evaluation_metric_prefix("cohort"):
+                    await asyncio.Event().wait()
+                if failure == "group":
+                    await grade_groups(
+                        [task],
+                        [GroupGraderSpec(name=GENRM_GROUP_GRADER, parameters_json="{}")],
+                        [rollout],
+                        [task.id],
+                        {GENRM_GROUP_GRADER: lambda *_: []},
+                        "eval",
+                        DEFAULT_ERROR_HANDLING_CONFIG,
+                        logprobs_required=True,
+                    )
+                if failure == "masked":
+                    result = mask_rollout_error(rollout, OSError("model unavailable"), operation="model")
+            elif failure == "masked":
+                result = replace(rollout, grade=GradeResult(Outcome.GRADED, 0.0))
+            return projection.project([result], request)
+
+    class Engine:
+        async def pause_generation(self):
+            raise OSError("failed to pause for weight sync")
+
+    class OptionalEvaluation(TrainerCallback):
+        async def collect_evaluation(self, state, *, trainer, pool):
+            if failure == "fleet":
+                raise InferenceFleetUnavailable("generation engines stopped")
+            if state.global_step == 1:
+                raise OSError("optional evaluation request failed")
+            return {}
+
+    cohorts = {"cohort": EvaluationProfile(n_samples_per_prompt=1)} if failure == "cohort" else {}
+    coverage = EvaluationCoverage(expected_tasks=1, minimum_scored_tasks=1)
+    evaluation = EvaluationCallback(
+        eval_steps=1,
+        metric_groups={"eval/aggregate": ["eval/missing"]} if failure == "aggregation" else None,
+        additional_evaluations=cohorts,
+        checkpoint_scores=PooledCheckpointEvaluation(
+            primary=coverage, cohorts=dict.fromkeys(cohorts, coverage), timeout=1
+        ),
+    )
+    callbacks: list[TrainerCallback] = [evaluation]
+    if failure in {"fleet", "optional"}:
+        callbacks.append(OptionalEvaluation())
+    if failure == "checkpoint":
+        Path(cfg.trainer.ckpt_path).touch()
+        callbacks.append(
+            BestCheckpointCallback(
+                initial_model_uri="base-model",
+                expected_tasks=2,
+                minimum_scored_tasks=2,
+                selection_window=2,
+                selection_interval=1,
+            )
+        )
+    scheduler, runner = Scheduler(), Runner()
+    observations = []
+
+    dataset = Dataset([{"input": row}])
+    trainer = RayPPOTrainer(
+        cfg=cfg,
+        tracker=SimpleNamespace(log=lambda metrics, **_: observations.append(metrics)),
+        tokenizer=tokenizer,
+        train_dataset=dataset,
+        eval_dataset=dataset,
+        inference_engine_client=InferenceEngineClient([Engine()] if failure == "sync" else [], tokenizer, cfg),
+        trajectory_runner=runner,
+        context=scheduler,
+        callbacks=callbacks,
+    )
+    trainer.global_step = 1
+    first = TrainerState(global_step=1, epoch=0, total_steps=3, num_steps_per_epoch=3)
+
+    fatal = {
+        "cancel": pytest.raises(asyncio.CancelledError),
+        "fleet": pytest.RaisesGroup(InferenceFleetUnavailable, flatten_subgroups=True),
+        "group": pytest.RaisesGroup(GroupGradingInvariantError, flatten_subgroups=True),
+        "sync": pytest.raises(OSError, match="failed to pause for weight sync"),
+        "checkpoint": pytest.raises(FileExistsError),
+    }
+    if failure in fatal:
+        with fatal[failure]:
+            await trainer._run_step_end_callbacks(first)
+        assert observations == []
+        assert scheduler.dispatch_open and not runner.active
+        return
+
+    await trainer._run_step_end_callbacks(first)
+    if failure == "optional":
+        assert observations[-1]["eval/selection_eligible"] == 1.0
+        assert observations[-1]["eval/optional_source_failures"] == 1.0
+    else:
+        assert observations == [{"eval/failures": 1.0}]
+        assert scores(1) == []
+    if failure == "teardown":
+        assert scores_before_teardown == [1.0]
+    assert scheduler.dispatch_open and not runner.active
+    evaluation.metric_groups.clear()
+    trainer.global_step = 2
+    await trainer._run_step_end_callbacks(replace(first, global_step=2))
+    assert [score.score for score in scores(2)] == [0.0 if failure == "masked" else 1.0]
+    assert scheduler.dispatch_open and not runner.active
 
 
 def test_final_profiles_build_primary_and_additional_datasets_without_periodic_evaluation(tmp_path):
@@ -181,32 +388,21 @@ def test_evaluation_mean_survives_cancellation_and_completion_order(per_token):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dump_eval_results", [False, True], ids=["scores-only", "full-traces"])
-async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path, dump_eval_results):
+async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path, dump_eval_results, evaluation_response):
     config = get_default_config()
     config.trainer.export_path = str(tmp_path)
     config.trainer.dump_eval_results = dump_eval_results
     config.trainer.dump_grader_report = True
     config.generator.eval_n_samples_per_prompt = 1
     OmegaConf.update(config, "runtime", {"attempt_id": "eval-attempt", "model": "test-policy"}, force_add=True)
-    task = text_task("validation-task")
-    row = task_input(lowered_task(task), metric_class="script", data_source="validation")
+    row, tokenizer, response = evaluation_response
+    task = row.spec.task
     identity = TaskEvaluationIdentity(strata=TaskStrata(family="math", source="fixture"))
     row = replace(
         row, metadata=replace(row.metadata, evaluation_identity=identity, task_id=task.id, subset_id="math")
     )
     loader = StatefulDataLoader([{"input": row}], collate_fn=list)
-    tokenizer = SimpleNamespace(eos_token_id=2, decode=lambda _tokens: "answer")
     projection = WholeTaskProjection(config.generator, tokenizer)
-    response = TrainingRollout(
-        task_id="validation-task",
-        messages=({"role": "assistant", "content": "answer"},),
-        prompt_token_ids=(1,),
-        response_token_ids=(2,),
-        loss_mask=(1,),
-        logprobs=(-0.1,),
-        grade=GradeResult(Outcome.GRADED, 1.0),
-        stop_reason="stop",
-    )
 
     async def run(request):
         return projection.project([response], request)

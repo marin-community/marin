@@ -13,14 +13,19 @@ from omegaconf import OmegaConf
 from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, RetryDisposition
 from rolloutengine.models import GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
-from skyrl_train.metric_names import MASKED_TIMEOUT_FRACTION_METRIC
+from skyrl_train.error_treatment import ErrorTreatment
+from skyrl_train.metric_names import (
+    GENERATE_OUTCOME_METRIC_PREFIX,
+    MASKED_TIMEOUT_FRACTION_METRIC,
+    TASK_ROLLOUT_METRIC_PREFIX,
+)
 from skyrl_train.rollouts.task_projections import (
     StepTaskProjection,
     WholeTaskProjection,
     with_timeout_failure,
 )
 from skyrl_train.rollouts.task_worker import _failed_rollout, _interruption_identity
-from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
+from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition, mask_rollout_error
 from skyrl_train.task_error_handling import ErrorHandlingConfig
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.trajectory_runners.model_clients import ContextLengthExceededError
@@ -154,6 +159,90 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
     assert succeeded_row.failure is None
     assert failed_row.failure is not None
     assert failed_row.failure.model_dump() == failure.model_dump(exclude={"diagnostics"})
+
+
+def _topk_rollout() -> TrainingRollout:
+    turn = ModelTurn(
+        message={"role": "assistant", "content": "Answer"},
+        prompt_token_ids=(1,),
+        response_token_ids=(2, 3),
+        logprobs=(-0.1, -0.2),
+        stop_reason="stop",
+        metadata={"student_topk_indices": [[2, 4], [3, 5]], "behavior_topk_logprobs": [[-0.1, -4.0], [-0.2, -3.0]]},
+    )
+    return TrainingRollout(
+        task_id="valid",
+        messages=(turn.message,),
+        prompt_token_ids=turn.prompt_token_ids,
+        response_token_ids=turn.response_token_ids,
+        loss_mask=(1, 1),
+        logprobs=turn.logprobs,
+        grade=GradeResult(Outcome.GRADED, 1.0),
+        stop_reason=turn.stop_reason,
+        steps=(TrainingStep(turn, TrainingTransition(done=True), response_end=1, message_index=0),),
+    )
+
+
+@pytest.mark.parametrize("projection", [WholeTaskProjection, StepTaskProjection])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("logprobs", (-0.1,), id="logprobs"),
+        pytest.param("student_topk_indices", [[2, 4]], id="topk-token-count"),
+        pytest.param("behavior_topk_logprobs", [[-0.1, -4.0], [-0.2]], id="topk-token-width"),
+    ],
+)
+def test_projection_masks_only_the_row_with_invalid_evidence(projection, field, value):
+    valid = _topk_rollout()
+    (step,) = valid.steps
+    if field == "logprobs":
+        turn = replace(step.turn, logprobs=value)
+    else:
+        turn = replace(step.turn, metadata={**step.turn.metadata, field: value})
+    malformed = replace(valid, task_id="malformed", logprobs=turn.logprobs, steps=(replace(step, turn=turn),))
+    config = OmegaConf.create({"sampling_params": {"logprobs": 0}, "apply_overlong_filtering": False})
+    request = TaskRequestBatch(
+        rows=tuple(task_input(lowered_task(text_task(row.task_id))) for row in (valid, malformed)),
+        trajectory_ids=(TrajectoryID("valid", 0), TrajectoryID("malformed", 0)),
+    )
+    batch = projection(config, EvidenceTokenizer()).project([valid, malformed], request)
+
+    assert batch["loss_masks"] == [[1, 1], [0]]
+    assert batch["exclude_from_baseline"] == [False, True]
+    assert batch["student_topk_indices"][0].tolist() == [[2, 4], [3, 5]]
+    assert batch[ERROR_IDENTITIES_KEY][0] is None
+    assert batch[ERROR_IDENTITIES_KEY][1].exception_type == "RolloutContractError"
+    assert batch[ERROR_IDENTITIES_KEY][1].operation == "projection"
+    assert batch["rollout_metrics"][f"{GENERATE_OUTCOME_METRIC_PREFIX}{Outcome.INFRA_ERROR.value}"] == 1
+    assert batch["rollout_metrics"]["generate/num_failed_trajectories"] == 1
+    assert batch["rollout_metrics"][f"{TASK_ROLLOUT_METRIC_PREFIX}generated_tokens"] == 2
+
+
+def test_projection_rejects_incompatible_topk_widths_across_rows():
+    valid = _topk_rollout()
+    (step,) = valid.steps
+    narrow_turn = replace(
+        step.turn, metadata={"student_topk_indices": [[2], [3]], "behavior_topk_logprobs": [[-0.1], [-0.2]]}
+    )
+    narrow = replace(valid, task_id="narrow", steps=(replace(step, turn=narrow_turn),))
+    request = TaskRequestBatch(rows=tuple(task_input(lowered_task(text_task(row.task_id))) for row in (valid, narrow)))
+    with pytest.raises(ValueError, match="widths must agree across rollouts"):
+        WholeTaskProjection(_projection_config(), EvidenceTokenizer()).project([valid, narrow], request)
+
+
+def test_projection_honors_explicit_mask_with_diagnostics_omitted():
+    valid = _topk_rollout()
+    masked = mask_rollout_error(replace(valid, task_id="masked"), OSError("Archive write failed"), operation="archive")
+    assert masked.failure is not None
+    masked = replace(masked, failure=masked.failure.model_copy(update={"diagnostics": {}}))
+    handling = ErrorHandlingConfig(enable_error_classification=True, zero_exceptions=frozenset({"OSError"}))
+    request = TaskRequestBatch(rows=tuple(task_input(lowered_task(text_task(row.task_id))) for row in (valid, masked)))
+    batch = WholeTaskProjection(_projection_config(), EvidenceTokenizer(), handling).project([valid, masked], request)
+
+    assert batch["rewards"] == [1.0, 0.0]
+    assert batch["loss_masks"] == [[1, 1], [0, 0]]
+    assert batch["error_treatments"] == [None, ErrorTreatment.MASK.value]
+    assert batch["exclude_from_baseline"] == [False, True]
 
 
 def test_failed_rollout_truncates_incomplete_advance_turn():
