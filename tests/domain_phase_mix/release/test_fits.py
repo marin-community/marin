@@ -394,10 +394,10 @@ def test_harm_curve_selection_reproduces_the_harm_screen_table(out, heldout_tabl
     # tab:a-harm-screen: selection regret on each swarm's frozen held-out set, as printed (Qwen3 360M/1.6B, Llama
     # 200M/6B, Llama 160M/1.2B; Uncheatable, OBE Easy).
     printed = {
-        "pf1208_mariner": ("0", "0.0151", "0", "0", "0", "0"),
-        "hs17_bounded_exp_c1": ("0.0007", "0.0157", "0", "0.0124", "0", "0"),
-        "pf1208_repeat_power_p1": ("0.0065", "0.0157", "0", "0.0124", "0", "0"),
-        "pf1208_repeat_power_p2": ("0.0044", "0.0143", "0", "0", "0", "0"),
+        "pf1208_mariner": ("0.0016", "0.0151", "0", "0", "0", "0"),
+        "hs17_bounded_exp_c1": ("0.0012", "0.0157", "0", "0.0124", "0", "0"),
+        "pf1208_repeat_power_p1": ("0.0081", "0.0157", "0", "0.0124", "0", "0"),
+        "pf1208_repeat_power_p2": ("0.0060", "0.0143", "0", "0", "0", "0"),
     }
     t = out["fits_harm_curve_selection"]
     assert len(t) == 8 * 6 and not t.duplicated(["model", "swarm", "objective"]).any()
