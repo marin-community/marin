@@ -430,19 +430,15 @@ def build_h100_ladder_run(
     version: str | None = None,
     seed: int = 0,
     mixture_switch_fraction: float | None = None,
-    nodes: int | None = None,
-    context_axis_size: int = 1,
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build one H100 scaling-ladder rung's 4K pretraining run.
 
     The default step budget trains for ``TOKENS_PER_ACTIVE_PARAM`` tokens per active parameter.
-    Narrow-rung evaluation runs every 5% of training.
-    ``nodes`` overrides the rung's 8-GPU node count (its replica axis); the global batch is unchanged.
-    ``context_axis_size`` splits each sequence over that many GPUs of a node, leaving the rest of the node
-    to the expert axis, so each batch shard holds that many times more sequences.
-    See ``build_ladder_stage_run`` for the other options.
+    Narrow-rung evaluation runs every 5% of training. The rung trains on its own node count with every GPU
+    of a node on the expert axis. See ``build_ladder_stage_run`` for the other options.
     """
-    layout = ladder_layout(size, nodes=nodes, context_axis_size=context_axis_size)
+    context_axis_size = 1
+    layout = ladder_layout(size, nodes=None, context_axis_size=context_axis_size)
     schedule = ladder_schedule(layout.rung, batch_size=batch_size, num_steps=num_steps)
     stage = LadderStage(
         model=schedule.model,
@@ -498,26 +494,6 @@ def build_h100_ladder_run(
     show_default=True,
     help="W&B project for the run.",
 )
-@click.option("--seed", type=int, default=0, show_default=True, help="Trainer seed.")
-@click.option(
-    "--nodes",
-    type=click.IntRange(min=1),
-    default=None,
-    help="8-GPU nodes (replica axis). Default: the rung's own count. The global batch is unchanged.",
-)
-@click.option(
-    "--context-axis-size",
-    type=click.IntRange(min=1),
-    default=1,
-    show_default=True,
-    help="GPUs per node each sequence is split over; the rest of the node is the expert axis.",
-)
-@click.option(
-    "--mixture-switch-fraction",
-    type=click.FloatRange(min=0.0, max=1.0, min_open=True, max_open=True),
-    default=None,
-    help="Fraction of training at which Harrier switches to the main mixture. Default: the hero's 108000/390251.",
-)
 @build_options
 def main(
     run_id: str,
@@ -526,10 +502,6 @@ def main(
     batch_size: int,
     checkpoint_every: int | None,
     wandb_project: str,
-    seed: int,
-    mixture_switch_fraction: float | None,
-    nodes: int | None,
-    context_axis_size: int,
 ) -> ArtifactStep[HeroThroughputResult]:
     return build_h100_ladder_run(
         run_id=run_id,
@@ -538,10 +510,6 @@ def main(
         batch_size=batch_size,
         checkpoint_every=checkpoint_every,
         wandb_project=wandb_project,
-        seed=seed,
-        mixture_switch_fraction=mixture_switch_fraction,
-        nodes=nodes,
-        context_axis_size=context_axis_size,
     )
 
 

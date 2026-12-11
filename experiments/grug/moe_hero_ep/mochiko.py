@@ -53,17 +53,16 @@ class Layout:
 
 @dataclasses.dataclass(frozen=True)
 class RungLayouts:
-    pretrain: Layout
     lce: tuple[Layout, ...]
     """One layout per LCE phase."""
     sft: Layout
 
 
 MOCHIKO_LAYOUTS = {
-    "d512": RungLayouts(Layout(1, 1), (Layout(1, 1), Layout(1, 1), Layout(1, 4)), Layout(1, 4)),
-    "d768": RungLayouts(Layout(2, 1), (Layout(2, 1), Layout(1, 1), Layout(2, 8)), Layout(2, 8)),
-    "d1024": RungLayouts(Layout(4, 1), (Layout(4, 1), Layout(1, 1), Layout(2, 8)), Layout(2, 8)),
-    "d1536": RungLayouts(Layout(8, 1), (Layout(8, 1), Layout(4, 4), Layout(4, 4)), Layout(4, 4)),
+    "d512": RungLayouts((Layout(1, 1), Layout(1, 1), Layout(1, 4)), Layout(1, 4)),
+    "d768": RungLayouts((Layout(2, 1), Layout(1, 1), Layout(2, 8)), Layout(2, 8)),
+    "d1024": RungLayouts((Layout(4, 1), Layout(1, 1), Layout(2, 8)), Layout(2, 8)),
+    "d1536": RungLayouts((Layout(8, 1), Layout(4, 4), Layout(4, 4)), Layout(4, 4)),
 }
 
 
@@ -86,8 +85,6 @@ def _context_stages(size: str, seed: int) -> list[ArtifactStep[HeroThroughputRes
         size=size,
         seed=seed,
         mixture_switch_fraction=MOCHIKO_MIXTURE_SWITCH_FRACTION,
-        nodes=layouts.pretrain.nodes,
-        context_axis_size=layouts.pretrain.context_axis_size,
         version=CONTEXT_STAGE_VERSION,
     )
     stages = [stage]
