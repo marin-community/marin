@@ -1268,9 +1268,9 @@ def pipeline_name(blend: str, path: str) -> str:
 PREBUILT_COHORTS: dict[tuple[str, str], PrebuiltCohort] = {
     ("rlvr1", "ultra_sft_step3200_reasoning_gym"): PrebuiltCohort(
         name=pipeline_name("rlvr1", "ultra_sft_step3200_reasoning_gym"),
-        version="2026.12.04.1",
-        repo="open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261204-v1",
-        revision="6642249ad2ed0a92cb9c328ee9091361624148d7",
+        version="2026.12.09.1",
+        repo="open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261209-v1",
+        revision="e30b2811d1e6f0a3a1a83bce45476d485f802612",
         expected_rows=2064,
     ),
 }

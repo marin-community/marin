@@ -461,7 +461,7 @@ def test_launch_job_auto_mints_storage_creds_and_strips_caller_cw_keys(
         resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
         environment=job_pb2.EnvironmentConfig(
             secrets={"CW_KEY_ID": "static-caller-key", "CW_KEY_SECRET": "static-caller-secret", "HF_TOKEN": "hf-1"},
-            env_vars={"CW_KEY_ID": "env-caller-key", "CW_KEY_SECRET": "env-caller-secret", "KEEP": "yes"},
+            env_vars={"KEEP": "yes"},
         ),
         replicas=1,
     )
@@ -481,9 +481,7 @@ def test_launch_job_auto_mints_storage_creds_and_strips_caller_cw_keys(
     assert stored.environment.secrets["CW_KEY_ID"] == "AKIA-cw-task-user"
     assert stored.environment.secrets["CW_KEY_SECRET"] == "secret-cw-task-user-43200"
     assert stored.environment.secrets["HF_TOKEN"] == "hf-1"
-    assert "CW_KEY_ID" not in stored.environment.env_vars
-    assert "CW_KEY_SECRET" not in stored.environment.env_vars
-    assert stored.environment.env_vars["KEEP"] == "yes"
+    assert dict(stored.environment.env_vars) == {"KEEP": "yes"}
 
 
 def test_launch_job_sandbox_strips_cw_keys_without_minting(

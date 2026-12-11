@@ -10,7 +10,21 @@ CLI `-e` values and cluster `defaults.task_env` retain environment delivery.
 
 ## Submit and read secrets
 
-Use the default HF/W&B forwarding, or pass other credentials explicitly:
+Keep one file per credential in `/run/rigging/secrets` on the submitting machine,
+or set `RIGGING_SECRETS_DIR` to another dedicated directory. Iris uses each
+filename as the secret name and forwards every named file there to ordinary jobs.
+You can replace one key at a time and use it without exporting its value in
+your shell.
+
+To give a job a single application credential, keep its file outside the shared
+directory and pass its path at submission. The job receives it as
+`/run/rigging/secrets/SERVICE_KEY`.
+
+```bash
+iris job run --secret-behavior isolate --secret SERVICE_KEY file:/path/to/service-key -- python app.py
+```
+
+In Python, pass explicit credentials through `EnvironmentSpec.secrets`.
 
 ```python
 from iris.cluster.types import EnvironmentSpec
@@ -33,9 +47,14 @@ reading its value. `list_secret_names()` lists mounted names without reading
 values; it excludes Kubernetes projection metadata and does not guess which
 environment variables contain secrets.
 If only an environment value exists, `secret_path` still returns the prospective
-file path; it does not create a file. The CLI also supports source references without putting values in argv:
-`iris job run --secret SERVICE_KEY env:SERVICE_KEY -- python app.py`.
-Repeat `--secret NAME SOURCE` for other credentials; `-e` supplies environment values.
+file path; it does not create a file.
+
+The submitting client checks the job's environment and secrets before sending them.
+The controller repeats the check before storing the job.
+Both reject classic GitHub PATs in secrets and environment variables.
+Use a fine-grained token or a GitHub App instead.
+Credential env names such as `*_API_KEY` and recognizable token values are rejected in
+job env vars and cluster task env. File locations such as `HF_TOKEN_PATH` belong in env vars.
 
 Fray exposes the same explicit `secrets` map through `create_environment` and
 `EnvironmentConfig` for its Iris backend. Fray's in-process `LocalClient` runs
@@ -70,24 +89,15 @@ its own explicit secrets, even with `INHERIT`, and no cluster credentials. See
 
 ## Source references
 
-Rigging also resolves explicit source references:
+In a configuration file, `secret:NAME` looks for the named file in the Rigging
+secrets directory, then the local environment. `file:/path` reads a specific
+file. `env:NAME` reads only the local environment.
 
-```python
-from rigging.secrets import resolve_secret_spec
-
-credential = resolve_secret_spec((
-    "file:/private/service-key",
-    "env:SERVICE_KEY",
-    "gcp-secret://projects/example/secrets/service-key/versions/1",
-)).value
-```
-
-Lists select the first present source. Missing env variables, missing files and
-cloud NOT_FOUND responses advance to the next reference. Denied, unreachable,
-unreadable or malformed sources fail immediately. An empty source is present.
+Lists select the first present source. Missing environment variables and files
+advance to the next reference. Unreadable or malformed sources fail immediately.
+An empty source is present.
 The result's `.source` identifies the selected reference; `.value` contains the
-credential and is excluded from its representation. Cloud sources require
-`marin-rigging[secrets]` and access to the referenced version.
+credential and is excluded from its representation.
 If every reference is absent, resolution raises `SecretResolutionError`.
 
 Kubernetes Secrets and CSI providers can supply files using the same named
@@ -108,23 +118,25 @@ native W&B login remain available.
 Rigging's S3 clients read named AWS credentials or an explicitly configured
 fsspec credential set. Credentials remain together as one provider's key,
 secret and optional token. Custom consumers must read rigging or receive a
-credential explicitly. Supplying a value in `env_vars` keeps it in the process
-environment even if its name looks sensitive.
+credential explicitly.
 The named AWS credentials are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 the optional `AWS_SESSION_TOKEN`.
 On CoreWeave, `iris-hub` strips any caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET`
 and automatically mints short-lived temporary WIF credentials via OpenBao OIDC
-for non-sandbox jobs. Rigging prepares a native AWS credentials file alongside
-the named files; Iris sets `AWS_SHARED_CREDENTIALS_FILE` so boto3, TensorStore
-and other native clients use the minted pair. The output uploader receives only
-that storage file, through a separate projection of the attempt Secret. Tasks
-never mount the operator's storage Secret.
+for non-sandbox jobs. Rigging prepares a native AWS `credential_process` profile
+(`.aws-credentials` reading `.aws-credential-process.json`) alongside the named
+files; Iris sets both `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` to it
+so boto3, `s3fs`, TensorStore, and the AWS C++ SDK under pyarrow all
+authenticate through `credential_process`. The profile also sets
+`s3.addressing_style = virtual`, because CoreWeave rejects path-style requests. The
+output uploader receives only that storage profile and payload, through a
+separate projection of the attempt Secret. Tasks never mount the operator's
+storage Secret.
 
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;
 native boto3 clients continue using `AWS_SHARED_CREDENTIALS_FILE` unless the
-application configures them explicitly. AWS values in `env_vars` override the
-native file for both clients.
+application configures them explicitly.
 
 ## Runtime and persistence
 
@@ -165,13 +177,10 @@ keep their original environment. No HF/W&B cloud resources or grants are needed
 unless an application chooses a cloud reference.
 
 Remove `defaults.inject_env` and any former `defaults.secrets` or worker secret
-source configuration. HF/W&B/CoreWeave credentials are forwarded from the user's client;
-pass other application credentials in the root submission. Each submitting
-client forwards its current bundle unless isolated. Operator object-storage
+source configuration. The client forwards its current application secret files unless isolated. Operator object-storage
 credentials remain in an infrastructure-only read-only mount for the controller
-and storage health agents. Tasks and their output uploaders use the submitter's
-credentials. Resume legacy jobs with personal CoreWeave keys and resubmit queued
-jobs lacking them before rollout; existing submitted values are not refreshed.
+and storage health agents. On the Marin hub, tasks and their uploaders receive temporary storage credentials
+issued for the submitting user.
 Controller auth source references remain in
 `auth.signing_key` and `auth.principal_directory`; Kubernetes deployment resolves
 them into a controller-only Secret and renders file references.

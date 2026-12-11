@@ -3,10 +3,13 @@
 
 """Behavior tests for rigging.secrets: ordered resolution + absent-vs-failed."""
 
+import os
 import subprocess
 import sys
 import types
+from urllib.parse import urlsplit
 
+import botocore.session
 import pytest
 from rigging.secrets import (
     ResolvedSecret,
@@ -17,6 +20,7 @@ from rigging.secrets import (
     list_secret_names,
     require_secret,
     resolve_secret_spec,
+    secret_file_contents,
     secret_file_environment,
     secret_path,
 )
@@ -98,6 +102,7 @@ def test_empty_env_name_raises():
 @pytest.mark.parametrize(
     "value,expected",
     [
+        ("secret:X", True),
         ("env:X", True),
         ("file:/etc/x", True),
         ("gcp-secret://projects/p/secrets/s/versions/1", True),
@@ -125,6 +130,7 @@ def test_named_secret_file_overrides_environment_and_reads_rotation(tmp_path, mo
     replacement.write_text("rotated-value")
     replacement.replace(path)
     assert require_secret("API_KEY") == "rotated-value"
+    assert resolve_secret_spec("secret:API_KEY").value == "rotated-value"
     assert "rotated-value" not in repr(resolve_secret_spec(f"file:{path}"))
     explicit = tmp_path / "explicit"
     explicit.mkdir()
@@ -182,6 +188,25 @@ assert len(requests) >= 2
 """
     result = subprocess.run([sys.executable, "-c", script], env=environment, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_bare_s3_client_uses_virtual_hosted_addressing_from_the_coreweave_bundle(tmp_path, monkeypatch):
+    # Ray object spill builds a bare boto3 client, and CoreWeave rejects path-style requests.
+    bundle = {"CW_KEY_ID": "AKIA_BUNDLE", "CW_KEY_SECRET": "bundle-secret"}
+    for name, content in secret_file_contents(bundle, directory=tmp_path).items():
+        (tmp_path / name).write_text(content)
+    for name in [name for name in os.environ if name.startswith("AWS_")]:
+        monkeypatch.delenv(name)
+    for name, value in secret_file_environment(bundle, directory=tmp_path).items():
+        monkeypatch.setenv(name, value)
+
+    client = botocore.session.Session().create_client(
+        "s3", endpoint_url="https://cwobject.com", region_name="US-EAST-02A"
+    )
+    url = client.generate_presigned_url("get_object", Params={"Bucket": "marin-us-east-02a", "Key": "shard.bin"})
+
+    assert urlsplit(url).netloc == "marin-us-east-02a.cwobject.com"
+    assert "AKIA_BUNDLE" in url
 
 
 @pytest.mark.parametrize("name", ["../API_KEY", "/etc/passwd"])

@@ -347,9 +347,10 @@ Daytona records process-group leader PIDs as root in a root-only directory befor
 Daytona images require `setsid`. Non-root commands require an account in the task machine and util-linux `su --session-command`.
 Model commands that run as root can stop other root-owned processes.
 
-For Daytona, set `DAYTONA_API_KEY`. The API URL and target region are constants
-(`https://app.daytona.io/api` and `us`).
-Alternatively, supply a function that creates a configured `AsyncDaytona` client to `DaytonaMachineFactory`.
+For Daytona, store the account key in a [named credential file](../../docs/tutorials/installation.md#credentials-for-iris-jobs)
+and set `options.daytona.api_key_env` to its filename. The deployment uses
+`https://app.daytona.io/api` and the `us` region. If you construct
+`DaytonaMachineFactory` directly, pass a function that creates your configured `AsyncDaytona` client.
 Each machine owns and closes its client. In the default build mode, the factory
 creates sandboxes from shared snapshots. Snapshot names derive from the registry
 reference or build-context contents and the requested resources. Use immutable
@@ -404,6 +405,13 @@ driver that supports `--storage-opt size`, and GPU allocation requires a GPU
 runtime. Daytona applies CPU, memory, storage, and GPU settings through its SDK.
 It rounds memory and storage up to whole GiB. Iris applies CPU, memory, and storage settings. QEMU applies CPU and
 memory settings. Backends reject resource overrides that they cannot apply.
+
+Inside container backends, `nproc`, `os.cpu_count()` and `/proc/meminfo` report the host, not
+the machine's `cpus` and `memory_mb` limits. `ShellboxContext` starts a machine that has a CPU
+limit with each variable in `shellbox.context.CPU_LIMIT_ENV_VARS`, such as `OMP_THREAD_LIMIT`,
+`PYTEST_XDIST_AUTO_NUM_WORKERS` and `PYTHON_CPU_COUNT`, set to the limit. `nproc`,
+`pytest -n auto` and common thread pools then follow the limit, and `os.cpu_count()` follows it
+from Python 3.13. The machine's `env` and each command's `env` override these values.
 
 `Command.user` selects the execution user for one command. Docker accepts a
 username or UID string. An omitted user retains the image's user. ShellSim and

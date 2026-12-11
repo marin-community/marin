@@ -226,8 +226,8 @@ exit 137 and the word `ephemeral-storage` alone do not establish a task limit.
   `--reserve` constrains placement to obtained capacity; it does not attach devices.
 - A `uv sync` failure in BUILDING is setup failure. Use `--sync-package` to scope
   setup or `--no-sync` for a prepared image; see [Task Setup](AGENTS.md#task-setup).
-- Supply credentials through [secret delivery](docs/secrets.md). CoreWeave tasks
-  need the submitter's storage keys; operator keys stay on infrastructure Pods.
+- Supply credentials through [secret delivery](docs/secrets.md). The Marin hub issues
+  temporary CoreWeave S3 keys to normal jobs.
 - `executor_main` coordinators must remain CPU-only so they do not hold the
   accelerator capacity their children need. Memory at or above 4 GB needs
   `--enable-extra-resources`.

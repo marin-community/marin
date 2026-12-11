@@ -50,20 +50,10 @@ GCS uses application default credentials:
 gcloud auth application-default login
 ```
 
-CoreWeave object storage uses an access key pair from the
-[CoreWeave console](https://console.coreweave.com/object-storage/access-keys):
+For local CoreWeave access, use [short-lived S3 credentials from Iris](../ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
 
-```bash
-export CW_KEY_ID=<key-id>
-export CW_KEY_SECRET=<key-secret>
-```
-
-CoreWeave also accepts the generic `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` pair.
-
-Hugging Face uses `HF_TOKEN` or a token saved by `hf auth login`. For `cp` and `mv`
-with `--remote`, fsutil forwards that token to the Iris job through its environment;
-the token does not appear in the job command. The remote Iris worker uses its
-configured CoreWeave S3 credentials. A new Hugging Face bucket or repository written by
+For Hugging Face, follow the [token file setup](../tutorials/installation.md#credentials-for-iris-jobs)
+or use `hf auth login`. A remote `cp` or `mv` makes the token available to the Iris job as a file. A new Hugging Face bucket or repository written by
 fsutil is created private. Existing storage keeps its current visibility.
 Creating storage requires permission in the owning user or organization;
 uploading requires write access to the destination.
@@ -121,11 +111,11 @@ between two object stores. Quoted glob sources are expanded by the source filesy
 finishes all copies before removing any source. Local-to-local `cp -r` and `mv -r` preserve
 empty directories.
 
-`--remote` submits one small CPU job to the `cw-us-east-02a` Iris cluster, waits for
+`--remote` submits one small CPU job through the Marin hub to `cw-us-east-02a`, waits for
 completion, and streams the job logs to the local terminal. Both source and
 destination must be storage URLs because local paths on the submitting machine
 are unavailable to the worker. The Iris job ID is printed when submitted; if
-the connection drops, reconnect with `uv run iris --cluster=cw-us-east-02a job logs -f JOB_ID`.
+the connection drops, reconnect with `uv run iris --cluster=marin job logs -f JOB_ID`.
 
 `rsync` compares size and modification time first. For equal-sized local files with different
 times it compares MD5; object stores use provider MD5 metadata when both sides supply it. When

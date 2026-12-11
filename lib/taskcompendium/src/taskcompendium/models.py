@@ -628,6 +628,18 @@ def grader_environment(grader: Grader) -> EnvironmentRequirements | None:
     return None
 
 
+def grades_in_agent_machine(grader: Grader) -> bool:
+    """Whether the grader runs in the agent's machine after its harness ends."""
+    return not isinstance(grader, NoGrader) and isinstance(grader.placement, AgentMachine)
+
+
+def grader_collects_task_machine(grader: Grader) -> bool:
+    """Whether a fresh-machine grader collects commands or artifacts from the task machine."""
+    if not isinstance(grader, VerifyitGrader | ScriptGrader) or not isinstance(grader.placement, GraderMachine):
+        return False
+    return bool(grader.placement.collect or grader.placement.artifacts)
+
+
 def grades_with_judge(grader: Grader) -> bool:
     """Whether grading requires a judge service."""
     return judge_spec(grader) is not None

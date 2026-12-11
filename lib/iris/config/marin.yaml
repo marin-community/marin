@@ -33,16 +33,22 @@ auth:
     - file:/run/rigging/secrets/IRIS_PRINCIPAL_DIRECTORY
   signing_key:
     - file:/run/rigging/secrets/IRIS_SIGNING_KEY
+  # A `user` runs jobs under their login email and cannot submit PRODUCTION or
+  # elevated container profiles, so their user_budgets cap holds. Admins pick
+  # their own job user and skip it.
+  user_roles:
+    "principal:human-080": user
+    "principal:human-079": user
   cf_access:
     url: https://iris.oa.dev
     team_domain: openathena-ai-pages.cloudflareaccess.com
     audience: c66b005cee2c1916bd78b0cf0576c552beb3b6f4eb53ab401c4d6e88bdfcd91c
     allowed_domains: [openathena.ai]
-    domain_role: user
+    # Cloudflare Access already restricts who reaches the hub, so any admitted
+    # openathena.ai login acts as admin.
+    domain_role: admin
     service_tokens:
-      "b0e517057fc3832af4f804ee2c1e0c2f.access": { user_id: iris-ci, role: user }
       "852955793d8c6ddb3704dde1aff513eb.access": { user_id: iris-grafana, role: dashboard }
-      "548b213e2ae61e866b9af6707e16539f.access": { user_id: iris-loom, role: user }
   storage_credentials_broker:
     openbao_addr: http://openbao-active.openbao.svc.cluster.local:8200
     k8s_auth_mount: kubernetes
@@ -50,10 +56,6 @@ auth:
     cw_object_endpoint: https://api.coreweave.com
     cw_org_id: "208261"
     default_oidc_role: cw-task-user
-    user_oidc_roles:
-      belay: cw-task-belay
-      loom: cw-task-belay
-      iris-loom: cw-task-belay
     ttl_seconds: 43200
   trusted_cidrs: [127.0.0.1/32, "::1/128"]
 

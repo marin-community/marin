@@ -12,6 +12,7 @@ or missing fields; ``render_spec`` writes it back. Paths in a spec (``schema``, 
 
 import dataclasses
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any, Literal, get_origin
 
@@ -758,3 +759,40 @@ def render_spec(spec: Spec) -> str:
     import tomli_w  # noqa: PLC0415
 
     return tomli_w.dumps(table)
+
+
+JUDGE_EXTRA_BODY_KEYS = frozenset({"provider"})
+JUDGE_PROVIDER_KEYS = frozenset({"only", "allow_fallbacks"})
+
+
+def validate_judge_extra_body(extra_body: Mapping[str, Any]) -> dict[str, Any]:
+    """Allow only recognized judge request-body overrides (currently OpenRouter ``provider`` routing)."""
+    if not isinstance(extra_body, Mapping):
+        raise ValueError("judge extra_body must be a JSON object")
+    unknown = sorted(set(extra_body) - JUDGE_EXTRA_BODY_KEYS)
+    if unknown:
+        raise ValueError(f"unsupported judge extra_body fields: {unknown}")
+    if "provider" not in extra_body:
+        return {}
+    provider = extra_body["provider"]
+    if not isinstance(provider, Mapping):
+        raise ValueError("judge extra_body.provider must be a JSON object")
+    unknown_provider = sorted(set(provider) - JUDGE_PROVIDER_KEYS)
+    if unknown_provider:
+        raise ValueError(f"unsupported judge extra_body.provider fields: {unknown_provider}")
+    normalized_provider: dict[str, Any] = {}
+    if "only" in provider:
+        only = provider["only"]
+        if (
+            not isinstance(only, list | tuple)
+            or not only
+            or any(not isinstance(item, str) or not item.strip() for item in only)
+        ):
+            raise ValueError("judge extra_body.provider.only must be a nonempty list of strings")
+        normalized_provider["only"] = list(only)
+    if "allow_fallbacks" in provider:
+        allow_fallbacks = provider["allow_fallbacks"]
+        if not isinstance(allow_fallbacks, bool):
+            raise ValueError("judge extra_body.provider.allow_fallbacks must be a boolean")
+        normalized_provider["allow_fallbacks"] = allow_fallbacks
+    return {"provider": normalized_provider} if normalized_provider else {}

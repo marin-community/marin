@@ -1171,6 +1171,7 @@ def matches_local_environment(spec: MachineSpec) -> bool:
             spec,
             capabilities=capabilities,
             image_reference=reference,
+            backend=Backend.LOCAL,
         )
     except UnsupportedMachineSpec:
         return False
@@ -1213,7 +1214,7 @@ class LocalMachineFactory(MachineFactory):
     and any bwrap on ``PATH`` that starts the requested sandbox.
 
     Prepared images use private rootless umoci bundles, without host program mounts. Registry inputs
-    must be digest pinned. Only numeric root image users are supported. ``ttl`` bounds the lifetime of
+    must be digest pinned. Only root image users are supported. ``ttl`` bounds the lifetime of
     a task. With delegated cgroups, command interruption preserves the task;
     without delegation it closes every container in the task.
     """

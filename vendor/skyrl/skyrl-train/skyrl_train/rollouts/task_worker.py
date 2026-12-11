@@ -2,7 +2,6 @@
 
 import asyncio
 import math
-import os
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -18,6 +17,7 @@ from finestore.rl.task_health import AttemptReceipt
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from rigging.redaction import redact_string
+from rigging.secrets import require_secret
 from rigging.task_errors import (
     AGENT_SETUP_TIMEOUT_ERROR,
     AGENT_TIMEOUT_ERROR,
@@ -802,7 +802,7 @@ class TaskRolloutWorkerSpec:
         judge = None
         if judge_config is not None:
             settings = RemoteJudgeSettings(**dict(judge_config))
-            judge = JudgeConnection(settings.base_url, os.environ[settings.api_key_env])
+            judge = JudgeConnection(settings.base_url, require_secret(settings.api_key_env))
         runner_config = self.config.generator
         if bool(runner_config.get("loop_judge", {}).get("enabled", False)) and judge is None:
             raise ValueError(

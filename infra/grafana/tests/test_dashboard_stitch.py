@@ -7,6 +7,7 @@ import json
 
 import pytest
 from dashboard_stitch import load_panel_fragments, stitch_all, stitch_dashboard
+from rl_producer_policy import RL_PRODUCER_ROW_NAMES_SQL
 
 FRAGMENT = {"type": "table", "title": "Shared panel", "targets": [{"refId": "A"}]}
 
@@ -133,3 +134,26 @@ def test_stitch_all_processes_every_dashboard_in_a_directory(tmp_path):
     assert set(dashboards) == {"a.json", "b.json"}
     assert dashboards["a.json"]["panels"][0]["title"] == "Shared panel"
     assert dashboards["b.json"]["panels"] == []
+
+
+def test_stitch_dashboard_expands_shared_sql_tokens_and_leaves_grafana_macros():
+    source = {
+        "panels": [],
+        "templating": {
+            "list": [
+                {"name": "run", "query": {"sql": "name IN ({{rl_producer_row_names}}) AND t >= {{from}} AND t < {{to}}"}}
+            ]
+        },
+    }
+
+    sql = stitch_dashboard(source, {})["templating"]["list"][0]["query"]["sql"]
+
+    assert f"name IN ({RL_PRODUCER_ROW_NAMES_SQL})" in sql
+    assert "{{from}}" in sql and "{{to}}" in sql
+
+
+def test_stitch_dashboard_rejects_an_unresolved_sql_token():
+    source = {"panels": [], "templating": {"list": [{"name": "run", "query": {"sql": "name IN ({{typo_names}})"}}]}}
+
+    with pytest.raises(ValueError, match="typo_names"):
+        stitch_dashboard(source, {})

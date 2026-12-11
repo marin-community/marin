@@ -1,12 +1,12 @@
 # Finelog federation hub hosted on CoreWeave (US-EAST-02A control-plane node).
-# Archives to CoreWeave AI Object Storage (s3://marin-us-east-02a/finelog/marin-hub)
+# Archives to CoreWeave AI Object Storage (s3://marin-us-east-02a/finelog/marin-hub-v2)
 # via LOTA and uses bounded node-local NVMe for hot query/index caches so VAST
 # availability never blocks ingestion or queries. See infra/finelog/README.md.
 name: finelog-marin-hub
 port: 10001
 image: ghcr.io/marin-community/finelog:latest
-remote_log_dir: s3://marin-us-east-02a/finelog/marin-hub
-client_url: https://iris.oa.dev/proxy/system.log-server
+remote_log_dir: s3://marin-us-east-02a/finelog/marin-hub-v2
+client_url: cf-access+https://iris.oa.dev/proxy/system.log-server
 query_metadata_cache_mb: 3072
 query_index_cache_mb: 3072
 object_cache_gb: 250

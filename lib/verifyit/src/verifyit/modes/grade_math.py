@@ -330,10 +330,14 @@ def _verify(expected: Any, candidate: Any, allow_set_relation_comp: bool = False
 
 def _verify_pair(gold: Any, target: Any, allow_set_relation_comp: bool) -> bool:
     from math_verify import verify  # noqa: PLC0415
-    from sympy import Eq, Ne  # noqa: PLC0415
+    from sympy import Eq, Ne, Set  # noqa: PLC0415
 
-    if (_is_relation_chain(gold) or _is_relation_chain(target)) and (
-        not allow_set_relation_comp or _is_relation_chain(gold) == _is_relation_chain(target)
+    # A set reply is compared with the whole chain: math-verify turns a reference relation
+    # into a set when the reply is a set, so [1, 2] matches 1 <= x <= 2.
+    if (
+        (_is_relation_chain(gold) or _is_relation_chain(target))
+        and not isinstance(target, Set)
+        and (not allow_set_relation_comp or _is_relation_chain(gold) == _is_relation_chain(target))
     ):
         # A chain a < b < c parses as a conjunction of relations, which SymPy
         # deduplicates (m < -n < n < -m keeps two: n < -m is m < -n) and orders.
@@ -528,8 +532,14 @@ def _additive_constant_match(expected: list, candidate: list) -> bool:
 def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tuple[str, ...]) -> bool:
     """Prove scalar equality after applying only the contract's positive assumptions."""
     from math_verify.utils import timeout  # noqa: PLC0415
-    from sympy import Expr, Symbol, simplify  # noqa: PLC0415
+    from sympy import Eq, Expr, Symbol, simplify  # noqa: PLC0415
     from sympy.matrices.expressions import MatrixExpr  # noqa: PLC0415
+
+    def value_of(target, gold):
+        # A single equation can label the scalar result with a symbol absent from the reference.
+        if isinstance(target, Eq) and isinstance(target.lhs, Symbol) and target.lhs not in gold.free_symbols:
+            return target.rhs
+        return target
 
     @timeout(_timeout())
     def equal_under_assumptions(gold, target) -> bool:
@@ -543,14 +553,14 @@ def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tu
     return any(
         equal_under_assumptions(gold, target)
         for gold in expected
-        for target in candidate
         if isinstance(gold, Expr)
-        and isinstance(target, Expr)
         and not isinstance(gold, MatrixExpr)
-        and not isinstance(target, MatrixExpr)
         and gold.is_commutative
-        and target.is_commutative
         and not _is_undefined(gold)
+        for target in (value_of(reply, gold) for reply in candidate)
+        if isinstance(target, Expr)
+        and not isinstance(target, MatrixExpr)
+        and target.is_commutative
         and not _is_undefined(target)
     )
 

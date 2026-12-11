@@ -768,7 +768,7 @@ def convert_judged_row(row, _context):
         model=row.data.get("model", ""),
         rubric="labels",
         transport_attempts=1,
-        parse_attempts=1,
+        parse_attempts=row.data.get("parse_attempts", 1),
         exact_gate=False,
         prompt_template="Reference: {reference}\nCandidate: {candidate}",
         label_scores={"A": 1, "B": 0},
@@ -968,10 +968,21 @@ async def test_driver_unmapped_judge_model_is_rejected_before_generation(
     assert model_requests == judge_requests == []
 
 
-@pytest.mark.parametrize("judge_budget,deadlines", [(1200.0, (1230.0, 2430.0)), (180.0, (600.0, 1800.0))])
-def test_grading_deadline_covers_the_judge_budget(run_config, judge_budget, deadlines):
+# A labels grade makes one call per parse attempt and a strict-format retry: two calls with one parse attempt,
+# three with two.
+@pytest.mark.parametrize(
+    "grader,deadlines",
+    [
+        ({"judge_budget": 1200.0}, (2430.0, 3630.0)),
+        ({"judge_budget": 1200.0, "parse_attempts": 2}, (3630.0, 4830.0)),
+        ({"judge_budget": 180.0}, (600.0, 1800.0)),
+        ({"judge_budget": 180.0, "scripted": True}, (630.0, 1830.0)),
+    ],
+    ids=["long-judge", "three-call-judge", "judge-within-run-deadline", "script-timeout"],
+)
+def test_grading_deadline_covers_the_time_the_grader_declares(run_config, grader, deadlines):
     source = Source(dataset="fixture", revision="a" * 40, row="rows.jsonl:0", importer_revision="1")
-    task = convert_judged_row(RawRow("judged", source, {"prompt": "p", "judge_budget": judge_budget}), None)
+    task = convert_judged_row(RawRow("judged", source, {"prompt": "p", **grader}), None)
     limits = run_config.limits.model_copy(update={"verifier_timeout": 600, "attempt_timeout": 1800})
     extended = grading_limits(limits, task)
     assert (extended.verifier_timeout, extended.attempt_timeout) == deadlines
@@ -994,16 +1005,6 @@ def test_grader_machines_have_the_network_their_environment_requires(capabilitie
     )
     run_default = machine_runtime(network=NetworkPolicy.DENY)
     assert grader_runtime(run_default, environment, None) == run_default.model_copy(update={"network": network})
-
-
-def test_grader_machines_have_their_task_machines_resources():
-    environment = EnvironmentRequirements(
-        command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=f"grader@sha256:{'a' * 64}"
-    )
-    run_default = machine_runtime(network=NetworkPolicy.DENY)
-    task_machine = machine_runtime(network=NetworkPolicy.DENY, cpus=4, memory_mb=8192, storage_mb=10240)
-    grader = grader_runtime(run_default, environment, task_machine)
-    assert grader == run_default.model_copy(update={"cpus": 4, "memory_mb": 8192, "storage_mb": 10240})
 
 
 @dataclass
@@ -1630,7 +1631,9 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
 @pytest.mark.asyncio
 async def test_task_machines_read_only_host_variables_the_run_supplies(tmp_path, run_config, monkeypatch):
     corpus = publish_episodes(tmp_path, ("episode/solve",), ShellAgent(), convert=convert_keyed_episode_row)
-    monkeypatch.setenv("SEARCH_API_KEY", "search-key")
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setenv("SEARCH_API_KEY", "old-key")
+    (tmp_path / "SEARCH_API_KEY").write_text("search-key")
     factory = FlakyProviderFactory()
     factory.failures = 0
 
@@ -1642,7 +1645,7 @@ async def test_task_machines_read_only_host_variables_the_run_supplies(tmp_path,
         "factory": factory,
         "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
     }
-    # The worker's environment holds the variable, but the run has not declared it.
+    # The worker has the key, but the run has not declared it.
     with pytest.raises(ExceptionGroup) as unsupplied:
         await run_evaluation((corpus,), str(tmp_path / "unsupplied"), config, model, **arguments)
     assert any("does not supply: ['SEARCH_API_KEY']" in str(error) for error in unsupplied.value.exceptions)

@@ -11,11 +11,14 @@ resource_hint:
   gpu:
     H100: 4
   memory: 256g
+# Long reasoning at 131,072 tokens outlasts the default 30-minute request deadline on a loaded server; the reply cap,
+# not the clock, should end a reply. Not part of the launch identity.
+evaluation_request_timeout: 7200
 serve:
   hf_hub_disable_xet: true
   tensor_parallel_size: 1
   data_parallel_size: 4
-  max_model_len: 73728
+  max_model_len: 131072
   max_num_batched_tokens: 7168
   max_num_seqs: 32
   tool_call_parser: hermes

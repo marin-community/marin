@@ -8,11 +8,17 @@ from dataclasses import dataclass
 
 import pulumi
 import pulumi_kubernetes as k8s
+from cert_issuers import (  # pyrefly: ignore[missing-import]
+    LETSENCRYPT_DNS01_PROD_ISSUER,
+    CertIssuersStack,
+    CertIssuersStackArgs,
+)
 from cloudflare_access import (  # pyrefly: ignore[missing-import]
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
 )
 from iris_hub import (  # pyrefly: ignore[missing-import]
+    DEFAULT_CLUSTER_ISSUER,
     DEFAULT_IRIS_HUB_IMAGE,
     IrisHubStack,
     IrisHubStackArgs,
@@ -21,6 +27,7 @@ from openbao import (  # pyrefly: ignore[missing-import]
     OPENBAO_ACTIVE_SERVICE_URL,
     OPENBAO_CHART_VERSION,
     VSO_CHART_VERSION,
+    OpenBaoPublicRoutes,
     OpenBaoStack,
     OpenBaoStackArgs,
 )
@@ -57,13 +64,11 @@ class ControlPlaneConfig:
     iris_hub_image: str
     iris_allowed_email_domain: str
     iris_allowed_emails: tuple[str, ...]
-    openbao_operator_emails: tuple[str, ...]
 
     @classmethod
     def from_pulumi(cls) -> "ControlPlaneConfig":
         cfg = pulumi.Config("marin-control-plane")
         iris_emails = cfg.get_object("irisAllowedEmails") or []
-        operator_emails = cfg.get_object("openbaoOperatorEmails") or []
         return cls(
             cluster=cfg.require("cluster"),
             kube_context=cfg.require("kubeContext"),
@@ -74,7 +79,7 @@ class ControlPlaneConfig:
             min_nodes=cfg.get_int("minNodes") or 3,
             max_nodes=cfg.get_int("maxNodes") or 3,
             ingress_class=cfg.get("ingressClass") or "traefik",
-            cluster_issuer=cfg.get("clusterIssuer") or "letsencrypt-http01-prod",
+            cluster_issuer=cfg.get("clusterIssuer") or DEFAULT_CLUSTER_ISSUER,
             traefik_target=cfg.require("traefikTarget"),
             r2_endpoint=cfg.require("r2Endpoint"),
             r2_snapshot_bucket=cfg.require("r2SnapshotBucket"),
@@ -84,7 +89,6 @@ class ControlPlaneConfig:
             iris_hub_image=cfg.get("irisHubImage") or DEFAULT_IRIS_HUB_IMAGE,
             iris_allowed_email_domain=cfg.get("irisAllowedEmailDomain") or "openathena.ai",
             iris_allowed_emails=tuple(str(e) for e in iris_emails),
-            openbao_operator_emails=tuple(str(e) for e in operator_emails),
         )
 
 
@@ -104,8 +108,6 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
     )
 
     openbao_args = OpenBaoStackArgs(
-        ingress_class=config.ingress_class,
-        cluster_issuer=config.cluster_issuer,
         r2_endpoint=config.r2_endpoint,
         r2_snapshot_bucket=config.r2_snapshot_bucket,
         r2_snapshot_prefix=config.r2_snapshot_prefix,
@@ -132,6 +134,23 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
         k8s_provider=k8s_provider,
     )
 
+    cert_issuers = CertIssuersStack(
+        "cert-issuers",
+        CertIssuersStackArgs(
+            vso_dependency=openbao.default_vault_connection,
+            grafana_namespace_dependency=substrate.namespaces["grafana"],
+        ),
+        k8s_provider=k8s_provider,
+    )
+
+    OpenBaoPublicRoutes(
+        "openbao-public-routes",
+        k8s_provider=k8s_provider,
+        cluster_issuer=LETSENCRYPT_DNS01_PROD_ISSUER,
+        ingress_class=config.ingress_class,
+        depends_on=[openbao.openbao_release, cert_issuers.letsencrypt_dns01_prod],
+    )
+
     cf_access = CloudflareControlPlaneAccess(
         "cloudflare-access",
         CloudflareAccessArgs(
@@ -140,7 +159,6 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
             traefik_target=config.traefik_target,
             iris_allowed_email_domain=config.iris_allowed_email_domain,
             iris_allowed_emails=config.iris_allowed_emails,
-            openbao_operator_emails=config.openbao_operator_emails,
             enable_dns_cutover=config.enable_dns_cutover,
             enable_grafana_cutover=config.enable_grafana_cutover,
         ),
@@ -158,12 +176,13 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
     pulumi.export("irisHubImage", iris_hub_args.image)
     pulumi.export("irisAccessAud", cf_access.iris_aud)
     pulumi.export("grafanaAccessAud", cf_access.grafana_aud)
-    pulumi.export("openbaoAccessAud", cf_access.openbao_aud)
     pulumi.export("serviceTokenClientIds", cf_access.service_token_client_ids)
     pulumi.export("serviceTokenClientSecrets", cf_access.service_token_client_secrets)
     pulumi.export("dnsCutoverEnabled", config.enable_dns_cutover)
     pulumi.export("grafanaCutoverEnabled", config.enable_grafana_cutover)
     pulumi.export("dnsRecords", sorted(cf_access.dns_records.keys()))
+    pulumi.export("certClusterIssuers", list(cert_issuers.cluster_issuer_names))
+    pulumi.export("certNamespacedIssuers", list(cert_issuers.namespaced_issuer_names))
 
 
 def main() -> None:

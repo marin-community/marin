@@ -28,6 +28,8 @@ from tests.gpu.grug_gpu_gates import require_hoppers
 from tests.softmax_reference import assert_softmax_numerics, numerical_rows
 
 
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="Megatron workers require CUDA")
+
 MODEL_NAME = "Qwen/Qwen3-0.6B"
 # TODO (erictang000): we would prefer to use this smaller MoE model for testing, but seeing incorrect logprobs when using EP > 1
 # this might be a model specific mbridge issue - see if this persists when we transition to Megatron-Bridge

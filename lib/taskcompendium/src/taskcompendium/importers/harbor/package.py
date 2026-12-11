@@ -76,6 +76,7 @@ from taskcompendium.models import (
     VerifyitGrader,
     validate_output_paths,
 )
+from taskcompendium.runtime.environment import task_shell
 
 INSTRUCTION = "instruction.md"
 ENVIRONMENT_DIR = "environment"
@@ -95,19 +96,6 @@ PACKAGE_REWARD = FileReward(
 )
 """Harbor's reward files: ``reward.json`` first, with its other numeric keys as detail, then ``reward.txt``."""
 METADATA_LABELS = ("category", "difficulty")
-# Minimal task images may provide only sh. The script is passed once, as "$1", so that a long script does not
-# appear twice in the remote argv.
-HARBOR_SHELL_PREFIX = (
-    "/bin/sh",
-    "-c",
-    'if [ -x /bin/bash ]; then exec /bin/bash -c "$1"; else exec /bin/sh -c "$1"; fi',
-    "harbor-command",
-)
-"""The argv before a command that Harbor runs through Bash when the image has it, else ``sh``."""
-
-
-def harbor_shell(command: str) -> tuple[str, ...]:
-    return (*HARBOR_SHELL_PREFIX, command)
 
 
 @dataclass(frozen=True)
@@ -224,7 +212,7 @@ def _readiness(healthcheck: Healthcheck | None) -> ReadinessRequirement | None:
     if healthcheck is None:
         return None
     return ReadinessRequirement(
-        argv=harbor_shell(healthcheck.command),
+        argv=task_shell(healthcheck.command),
         command_timeout=healthcheck.timeout_sec,
         timeout=healthcheck.start_period_sec
         + healthcheck.retries * (healthcheck.timeout_sec + healthcheck.interval_sec),
@@ -352,7 +340,7 @@ def package_grader(
         placement = GraderMachine(
             environment=verifier,
             collect=tuple(
-                VerifierCommand(argv=harbor_shell(hook.command), timeout=hook.timeout_sec)
+                VerifierCommand(argv=task_shell(hook.command), timeout=hook.timeout_sec)
                 for hook in config.verifier.collect
             ),
             artifacts=_artifacts(config),

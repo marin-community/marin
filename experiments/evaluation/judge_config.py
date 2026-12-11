@@ -20,7 +20,7 @@ class ReasoningEffort(StrEnum):
 
 @dataclass(frozen=True)
 class JudgeConfig:
-    """Judge transport, sampling, deadlines and versioned credential binding."""
+    """Judge transport, sampling, deadlines and credential source."""
 
     provider: JudgeProvider
     model: str
@@ -66,5 +66,5 @@ MICRO210_JUDGE = JudgeConfig(
     bixbench_max_tokens=1024,
     bixbench_request_timeout=600.0,
     bixbench_transport_attempts=3,
-    credential="gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/1",
+    credential="secret:TOGETHER_API_KEY",
 )

@@ -55,6 +55,7 @@ from iris.cluster.federation.router import RoutingRequest, SubmitDisposition, Su
 from iris.cluster.federation.store import HandoffState
 from iris.cluster.redaction import redact_request_env_vars
 from iris.cluster.runtime.sandbox import resolve_egress_policy
+from iris.cluster.secrets import validate_task_credentials
 from iris.cluster.types import (
     GH_ISSUE_URL,
     LOCAL_ADMIN_SUBMITTER,
@@ -497,6 +498,9 @@ def _validate_launch_request(request: controller_pb2.Controller.LaunchJobRequest
     if TERMINATION_GRACE_ENV in request.environment.env_vars:
         raise ConnectError(Code.INVALID_ARGUMENT, f"{TERMINATION_GRACE_ENV} is reserved for Iris runtime metadata")
     try:
+        validate_task_credentials(request.environment.env_vars, request.environment.secrets)
+        for name in request.environment.secrets:
+            validate_secret_name(name)
         requested_grace = (
             Duration.from_ms(request.termination_grace.milliseconds) if request.HasField("termination_grace") else None
         )
@@ -504,11 +508,6 @@ def _validate_launch_request(request: controller_pb2.Controller.LaunchJobRequest
     except ValueError as error:
         raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
     request.termination_grace.milliseconds = grace.to_ms()
-    for name in request.environment.secrets:
-        try:
-            validate_secret_name(name)
-        except ValueError as error:
-            raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
     if not request.name:
         raise ConnectError(Code.INVALID_ARGUMENT, "Job name is required")
     if request.tags.category and request.tags.category not in JobCategory:
@@ -682,13 +681,15 @@ def _validate_launch_profile(
             "host docker socket); this cluster's backend does not support it. Use a privileged "
             "profile with an in-pod runtime, or submit to a docker-worker cluster.",
         )
-    if request.container_profile in (job_pb2.CONTAINER_PROFILE_GVISOR, job_pb2.CONTAINER_PROFILE_SANDBOX) and (
-        request.resources.device.WhichOneof("device") in ("gpu", "tpu")
-    ):
+    if request.container_profile in (
+        job_pb2.CONTAINER_PROFILE_GVISOR,
+        job_pb2.CONTAINER_PROFILE_SANDBOX,
+        job_pb2.CONTAINER_PROFILE_USERNS,
+    ) and (request.resources.device.WhichOneof("device") in ("gpu", "tpu")):
         raise ConnectError(
             Code.INVALID_ARGUMENT,
-            "SANDBOX and legacy GVISOR container profiles are CPU-only: Iris does not pass a GPU "
-            "or TPU into the sandbox runtime. Use the default or privileged profile for accelerator tasks.",
+            "SANDBOX, USERNS, and legacy GVISOR container profiles are CPU-only: Iris does not pass a GPU "
+            "or TPU into those profiles. Use the default or privileged profile for accelerator tasks.",
         )
     if request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX and (request.bundle_blob or request.bundle_id):
         raise ConnectError(

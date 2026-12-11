@@ -24,6 +24,10 @@ import numpy as np
 import pytest
 import ray
 import torch
+
+if not torch.cuda.is_available():
+    pytest.skip("Megatron qualification requires CUDA", allow_module_level=True)
+
 from megatron.bridge import AutoBridge
 from megatron.core import parallel_state, tensor_parallel
 from megatron.core.transformer.module import Float16Module
