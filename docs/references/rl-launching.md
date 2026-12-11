@@ -80,13 +80,10 @@ the resolved initializer matches step 400407. Selecting a different task mix wit
 measurements with their 262k context and FlashInfer serving configuration.
 
 Mochi looks for an exactly repeating suffix of 1,024 or more sampled tokens
-with at least six complete copies of its pattern. Shell sessions also stop
-after eight identical copies of a completed tool cycle. Both cutoffs go through
-final grading.
-An attempt with a loop cutoff and a failing final grade receives a 0.2
-optimization penalty, subject to the shared cap with the non-termination penalty.
-The cutoff penalty uses the recorded stop reason. The existing loop detector
-metrics remain available for comparison with earlier runs.
+with at least six complete copies of its pattern. Shell sessions stop after
+16 identical copies of a completed cycle of tool calls and results. A cycle
+that spans two tool turns reaches the cutoff after 32 turns. Both cutoffs go
+through final task grading.
 
 Disable decode repetition stops with
 `--set generator.engine_init_kwargs.scheduler_cls=null`. Disable tool cycle

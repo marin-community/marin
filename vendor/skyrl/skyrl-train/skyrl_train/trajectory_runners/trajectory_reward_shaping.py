@@ -4,14 +4,11 @@ import re
 from typing import Any
 
 import numpy as np
-from rolloutengine.models import REPEAT_STALL_STOP_REASON, REPETITION_STOP_REASON
 
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyConfig, ReasoningSpanPenaltyTarget
 from skyrl_train.config.reward_shaping import (
     LoopCreditConfig,
-    LoopPenaltySource,
     OverlongPenaltyConfig,
-    TrajectoryRewardShapingConfig,
     parse_trajectory_reward_shaping_config,
 )
 from skyrl_train.error_treatment import ErrorTreatment
@@ -34,7 +31,6 @@ from skyrl_train.trajectory_runners.types import (
 
 
 SHAPING_METRIC_PREFIX = "generate/reward_shaping"
-LOOP_CUTOFF_REASONS = frozenset({REPETITION_STOP_REASON, REPEAT_STALL_STOP_REASON})
 REWARD_SHAPING_ROW_KEYS = (
     "reward_shaping_components",
     "reward_shaping_loop_spans",
@@ -117,13 +113,13 @@ def _build_loop_credit(
     excluded: Sequence[bool],
     config: LoopCreditConfig,
 ) -> tuple[list[list[RewardShapingLoopSpan]], list[list[float]]]:
-    advantages = [[0.0] * len(response) for response in response_ids]
     final_indices = {group[-1] for group in groups}
     detected_spans = [
         _tail_loop_span(response, loss_mask, config) if index in final_indices else None
         for index, (response, loss_mask) in enumerate(zip(response_ids, loss_masks))
     ]
     spans = [[span] if span is not None else [] for span in detected_spans]
+    advantages = [[0.0] * len(response) for response in response_ids]
     for group in groups:
         final_index = group[-1]
         span = detected_spans[final_index]
@@ -185,30 +181,16 @@ def _loop_family_hits(
     loss_masks: Sequence[Sequence[int]],
     groups: Sequence[Sequence[int]],
     excluded: Sequence[bool],
-    evidence_messages: Sequence[Sequence[dict[str, Any]] | None] | None,
+    identities: Sequence[Sequence[str] | None],
     config: LoopCreditConfig,
 ) -> list[bool]:
-    """Record family detections on eligible final rows."""
-    batch_size = len(response_ids)
-    if evidence_messages is not None and len(evidence_messages) != batch_size:
-        raise ValueError("evidence_messages must have one entry per generated row")
-    hits = [False] * batch_size
-    if (
-        config.penalty_source is LoopPenaltySource.FAMILY
-        and config.penalty > 0
-        and (evidence_messages is None or any(messages is None for messages in evidence_messages))
-    ):
-        raise ValueError(
-            "loop.penalty requires evidence_messages with one message list per generated row; "
-            "the shaping path derives each row's acting assistant turns from them"
-        )
+    """Detect the family on each eligible final row, regardless of outcome or penalty magnitude."""
+    hits = [False] * len(response_ids)
     for group in groups:
         index = group[-1]
         if excluded[index]:
             continue
-        messages = None if evidence_messages is None else evidence_messages[index]
-        identities = None if messages is None else action_identities(messages)
-        hits[index] = _loop_family_hit(response_ids[index], loss_masks[index], identities, config)
+        hits[index] = _loop_family_hit(response_ids[index], loss_masks[index], identities[index], config)
     return hits
 
 
@@ -226,18 +208,6 @@ def _soft_overlong_penalty(response_length: int, config: OverlongPenaltyConfig) 
         return 0.0
     penalty_fraction = min((response_length - penalty_start) / config.l_cache, 1.0)
     return -penalty_fraction * config.penalty_scale
-
-
-def _failed_overrun_penalties(
-    stop_reason: str | None, *, confirmed_loop: bool, config: TrajectoryRewardShapingConfig
-) -> tuple[float, float]:
-    """Return the non-termination and loop charges under their shared cap."""
-    non_termination = (
-        0.0 if stop_reason in config.non_termination.accepted_stop_reasons else config.non_termination.penalty
-    )
-    loop = config.loop.penalty if confirmed_loop and config.loop.penalty > 0 else 0.0
-    cap = max(config.non_termination.penalty, config.loop.penalty)
-    return -non_termination, -min(loop, cap - non_termination)
 
 
 def shaping_groups(is_last_step: Sequence[bool] | None, batch_size: int) -> list[list[int]]:
@@ -539,14 +509,39 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
 
     reasoning_violations, violation_tokens, _ = _reasoning_span_evidence(output, batch_size)
 
+    evidence_messages = output.get("evidence_messages")
+    if evidence_messages is not None and len(evidence_messages) != batch_size:
+        raise ValueError("evidence_messages must have one entry per generated row")
+    if config.loop.penalty > 0 and (
+        evidence_messages is None or any(messages is None for messages in evidence_messages)
+    ):
+        raise ValueError(
+            "loop.penalty requires evidence_messages with one message list per generated row; "
+            "the shaping path derives each row's acting assistant turns from them"
+        )
+    identities = (
+        [None] * batch_size
+        if evidence_messages is None
+        else [None if messages is None else action_identities(messages) for messages in evidence_messages]
+    )
+
     token_penalties = [0.0] * batch_size
     components = [_empty_components() for _ in range(batch_size)]
     shaped_rewards = [reward.to_output() for reward in normalized_rewards]
     response_lengths = [sum(bool(value) for value in loss_mask) for loss_mask in loss_masks]
+    accepted_stops = set(config.non_termination.accepted_stop_reasons)
     groups = shaping_groups(output.get("is_last_step"), batch_size)
-    all_loop_spans, loop_advantages = _build_loop_credit(response_ids, loss_masks, groups, excluded, config.loop)
+    all_loop_spans, loop_advantages = _build_loop_credit(
+        response_ids,
+        loss_masks,
+        groups,
+        excluded,
+        config.loop,
+    )
+
+    # Record hits for eligible final rows regardless of outcome or penalty magnitude.
     loop_family_hits = _loop_family_hits(
-        response_ids, loss_masks, groups, excluded, output.get("evidence_messages"), config.loop
+        response_ids, loss_masks, groups, excluded, identities, config.loop
     )
 
     for group in groups:
@@ -564,16 +559,19 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
             normalized_stop = (
                 None if stop_reasons[final_index] is None else str(stop_reasons[final_index]).strip().lower()
             )
-            if outcomes[final_index] <= 0:
-                confirmed_loop = (
-                    normalized_stop in LOOP_CUTOFF_REASONS
-                    if config.loop.penalty_source is LoopPenaltySource.CUTOFF
-                    else loop_family_hits[final_index]
-                )
-                final_components["non_termination"], final_components["loop"] = _failed_overrun_penalties(
-                    normalized_stop, confirmed_loop=confirmed_loop, config=config
-                )
-            elif outcomes[final_index] > 0:
+            # Non-termination and loop charges never touch passing trajectories: a
+            # timeout- or stall-stopped episode can still pass final-state grading.
+            if normalized_stop not in accepted_stops and outcomes[final_index] <= 0:
+                final_components["non_termination"] = -config.non_termination.penalty
+            if config.loop.penalty > 0 and outcomes[final_index] <= 0 and loop_family_hits[final_index]:
+                final_components["loop"] = -config.loop.penalty
+            # The overrun signals cap jointly: a timeout that also fired the loop
+            # family charges once, at the larger configured magnitude.
+            cap = max(config.non_termination.penalty, config.loop.penalty)
+            charged = -(final_components["non_termination"] + final_components["loop"])
+            if charged > cap:
+                final_components["loop"] = -(cap + final_components["non_termination"])
+            if outcomes[final_index] > 0:
                 charged_tokens = max(0, trajectory_length - config.successful_length.free_tokens)
                 final_components["successful_length"] = -min(
                     config.successful_length.max_penalty,

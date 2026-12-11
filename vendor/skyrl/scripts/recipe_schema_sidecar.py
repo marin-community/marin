@@ -8,7 +8,6 @@ from skyrl_train.config.ftpo import FTPOBoundary
 from skyrl_train.config.objective_spec import KLEstimator, LossReduction
 from skyrl_train.config.query_bias import GrugQueryBiasUpdateMode
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyTarget
-from skyrl_train.config.reward_shaping import LoopPenaltySource
 from skyrl_train.config.rollout_validation import BatchPolicy
 from skyrl_train.config.trajectory_selection import TrajectorySelectorKind
 from skyrl_train.config.weight_sync_pause import WeightSyncPauseMode
@@ -53,7 +52,6 @@ TYPES = MappingProxyType(
         "trainer.policy.optimizer_config.lr_decay_steps": "int | None",
         "trainer.policy.megatron_config.nccl_max_channels": "int | None",
         "trainer.ref.megatron_config.nccl_max_channels": "int | None",
-        "generator.trajectory_reward_shaping.loop.penalty_source": _literal(LoopPenaltySource),
         "generator.trajectory_reward_shaping.reasoning_span.target": _literal(ReasoningSpanPenaltyTarget),
         "trainer.resume_mode": _literal(ResumeMode),
         "trainer.progress.mode": 'Literal["auto", "tqdm", "logging"]',
