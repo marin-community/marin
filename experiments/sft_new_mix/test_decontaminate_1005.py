@@ -74,11 +74,14 @@ def test_run_drops_listed_conversations_and_keeps_clean_stores(tmp_path, monkeyp
     assert _conversations(stores["dirty"]["cache_path"]) == [c for shard in SHARDS.values() for c in shard]
 
 
-def test_drop_rows_for_a_rebuilt_store_are_refused():
+def test_stores_the_scan_did_not_read_are_refused():
     scanned = {"leaf": SftStore("s3://bucket/leaf_aaaa", "tokenizer", MAX_LENGTH, 3)}
     rebuilt = {"leaf": SftStore("s3://bucket/leaf_bbbb", "tokenizer", MAX_LENGTH, 3)}
+    added = {**scanned, "new": SftStore("s3://bucket/new_cccc", "tokenizer", MAX_LENGTH, 3)}
     drop_rows = {"leaf": {"part-00000-of-00001": frozenset({0})}}
 
     assert store_drop_rows(scanned, scanned, drop_rows) == drop_rows
-    with pytest.raises(ValueError, match="Scan them again"):
-        store_drop_rows(rebuilt, scanned, drop_rows)
+    # A rebuilt store is refused with or without drop rows, and so is a store the scan never read.
+    for stores, rows in ((rebuilt, drop_rows), (rebuilt, {}), (added, drop_rows)):
+        with pytest.raises(ValueError, match="Scan them first"):
+            store_drop_rows(stores, scanned, rows)

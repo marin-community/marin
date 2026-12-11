@@ -8,9 +8,10 @@ evaluation record) pair, where ``row`` is the position of a conversation in that
 This script copies every store that has drop rows into a new store without those conversations and
 writes a manifest in the layout of the 10/05 manifest. A store with no drop rows keeps its record.
 
-A drop row is a position in the scanned store, so a store whose ``cache_path`` differs from the
-scanned manifest must be scanned again first. Drop rows for stores outside the input manifest are
-ignored. ``--dry-run`` prints the plan without reading or writing a store.
+A drop row is a position in the scanned store, and a store the scan did not read has no drop rows, so
+every store of the input manifest must have the same ``cache_path`` in the scanned manifest. Drop rows
+for stores outside the input manifest are ignored. ``--dry-run`` prints the plan without reading or
+writing a store.
 """
 
 import argparse
@@ -73,14 +74,17 @@ def read_stores(manifest: str) -> tuple[dict, dict[str, SftStore]]:
 def store_drop_rows(
     stores: Mapping[str, SftStore], scanned: Mapping[str, SftStore], drop_rows: DropRows
 ) -> dict[str, Mapping[str, frozenset[int]]]:
-    """The drop rows of every manifest store that has them; each such store must match the scanned manifest."""
-    contaminated = {name: drop_rows[name] for name in stores if name in drop_rows}
+    """The drop rows of every manifest store that has them.
+
+    Every manifest store must match the scanned manifest: a store the scan did not read has no drop rows
+    even when it holds evaluation items.
+    """
     unscanned = sorted(
-        name for name in contaminated if name not in scanned or stores[name].cache_path != scanned[name].cache_path
+        name for name, store in stores.items() if name not in scanned or store.cache_path != scanned[name].cache_path
     )
     if unscanned:
-        raise ValueError(f"Cache paths differ from the scanned manifest: {unscanned}. Scan them again.")
-    return contaminated
+        raise ValueError(f"The scan did not read these stores at their cache paths: {unscanned}. Scan them first.")
+    return {name: drop_rows[name] for name in stores if name in drop_rows}
 
 
 def _drop_rows_digest(shards: Mapping[str, frozenset[int]]) -> str:

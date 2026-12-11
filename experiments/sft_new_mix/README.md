@@ -46,8 +46,9 @@ comparison using the Snowball SFT launcher.
 `decontaminate_1005.py` copies each store of a 10/05-format manifest that has rows
 in the drop list of the store scan
 ([#12820](https://github.com/marin-community/marin/issues/12820)) into a new store
-without those conversations, and writes a manifest with the same layout. A store
-rebuilt since the scan has a new `cache_path`; scan it again first.
+without those conversations, and writes a manifest with the same layout. Every
+store must have the same `cache_path` as in the scanned manifest; scan a rebuilt
+or added store first.
 
 Print the plan; this reads only the two manifests and the drop list:
 
