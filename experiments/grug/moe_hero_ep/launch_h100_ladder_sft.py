@@ -1,22 +1,22 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""SFT an H100 ladder rung after its 262K LCE phase, scaled down from Mochi's production SFT.
+"""SFT an H100 ladder rung after its 262K LCE phase, on a Mochi SFT recipe scaled down to the rung.
 
-Mochi's SFT (``hero-sft-fullab-step393k-v2``) trained one epoch of the 10.05 SFT mix (the stores built
-2026.09.29) with 20.35% long-context replay: 318.8B tokens, 1.77% of its 18.0T pretraining tokens. A rung
-trains the same share of its own pretraining tokens (4K schedule plus all three LCE phases), so it sees a
-uniform sample of the SFT stores rather than a full epoch. Everything else follows Mochi's run:
+The recipe is a ``MochiSFT``, such as the production ``MOCHI_SFT``. The rung keeps the recipe's replay share,
+gradient clip, router bias mode and capacity factor, and scales the rest:
 
-- learning rate 1% of the rung's peak Muon rate for both Muon and Adam, constant, then a linear decay to
-  0.1x over the final tenth, no warmup, no weight decay;
-- global gradient-norm clip 1.0, frozen router bias, routed capacity factor 1.625;
-- the seven chat special-token LM-head columns reseeded from their anchors, at sqrt(32)x learning rate;
-- replay from the first stage of the Harrier long-context mix;
-- the SFT tokenizer.
+- Steps: the recipe's share of Mochi's pretraining tokens, applied to the rung's own pretraining tokens (4K
+  schedule plus all three LCE phases). The rung therefore sees a uniform sample of the SFT stores rather than
+  a full epoch.
+- Learning rates: the recipe's Muon and Adam rates, each as a ratio of Mochi's peak Muon rate, applied to the
+  rung's peak Muon rate. Constant, then a linear decay to 0.1x over the final tenth, with no warmup or weight
+  decay.
 
-The rung trains at 262K context with the LCE batch: 16 sequences, 4M tokens per step, the tokens per step
-of one Mochi rack.
+As in Mochi's SFT, the seven chat special-token LM-head columns are reseeded from their anchors at sqrt(32)x
+learning rate, replay comes from the first stage of the Harrier long-context mix, and the run uses the SFT
+tokenizer. The rung trains at 262K context with the LCE batch: 16 sequences, 4M tokens per step, the tokens
+per step of one Mochi rack.
 """
 
 import dataclasses
@@ -44,12 +44,14 @@ from experiments.grug.moe_hero_ep.harrier_long_context_mix import harrier_long_c
 from experiments.grug.moe_hero_ep.harrier_mix_2026_08_18 import HARRIER_MIX_2026_08_18_STORE
 from experiments.grug.moe_hero_ep.hero_recipe import (
     HERO_MASTER_PARAM_MODE,
-    HERO_MAX_GRAD_NORM,
     HERO_MIXED_PRECISION_BY_MASTER_PARAM_MODE,
+    HERO_SCHEDULE_STEPS,
     HERO_TENSORSTORE_CACHE_BYTES,
     HeroThroughputResult,
+    hero_rack_batch_size,
     validate_model_split,
 )
+from experiments.grug.moe_hero_ep.heuristic import build_hero_configs
 from experiments.grug.moe_hero_ep.launch_h100_ladder_lce import LCE_262K, lce_continuation, lce_model
 from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
     MAX_RETRIES_FAILURE,
@@ -73,12 +75,14 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
     SFT_WANDB_PROJECT,
     _store_component,
     load_sft_stores,
+    plan_sft_mixture,
     special_token_init,
 )
+from experiments.grug.moe_hero_ep.launch_scaling_ladder import LADDER_RACKS
+from experiments.grug.moe_hero_ep.sft_recipe import MochiSFT
 from experiments.grug.moe_hero_ep.train import (
     GrugRunConfig,
     GrugTrainerConfig,
-    RouterBiasMode,
     TrainingDataMode,
     WatchMode,
     grug_trainer_mesh_config,
@@ -87,17 +91,8 @@ from experiments.grug.moe_hero_ep.train import (
 
 logger = logging.getLogger(__name__)
 
-# Mochi's SFT: 968,596 packed 262K-token sequences over 0.7965 of each block, against 18,005,144,633,344 tokens
-# of pretraining through its 65K phase (step 390250). Its 262K extension adds under 1%.
-SFT_REPLAY_FRACTION = 0.2035
-MOCHI_SFT_TOKENS = 968_596 * 262_144 / (1 - SFT_REPLAY_FRACTION)
+# Mochi's pretraining tokens through its 65K phase (step 390250). Its 262K extension adds under 1%.
 MOCHI_PRETRAINING_TOKENS = 18_005_144_633_344
-SFT_TOKEN_SHARE = MOCHI_SFT_TOKENS / MOCHI_PRETRAINING_TOKENS
-# Mochi's SFT ran at capacity factor 1.625 without shadow experts. ``launch_hero_sft.SFT_CAPACITY_FACTOR`` is
-# the lower factor that later runs pair with shadow experts.
-MOCHI_SFT_CAPACITY_FACTOR = 1.625
-# Mochi's SFT rate, 3.2905e-5 for Muon and Adam, was 1% of its peak Muon rate.
-SFT_LR_RATIO = 0.01
 SFT_SEQ_LEN = LCE_262K.seq_len
 
 
@@ -106,29 +101,49 @@ class LadderSftPlan:
     start_step: int
     steps: int
     batch_size: int
+    replay_fraction: float
+    muon_lr: float
+    adam_lr: float
 
     @property
     def decay_steps(self) -> int:
         return max(2, round(self.steps * SFT_DECAY_FRACTION))
 
 
-def ladder_sft_plan(schedule: LadderSchedule) -> LadderSftPlan:
-    """The SFT that follows a rung's 262K phase: Mochi's SFT share of the rung's pretraining tokens."""
+def ladder_sft_plan(schedule: LadderSchedule, recipe: MochiSFT) -> LadderSftPlan:
+    """``recipe`` scaled to the rung whose 4K schedule is ``schedule``, starting after its 262K phase."""
+    if recipe.prepared_data is not None or recipe.shadow_experts is not None:
+        raise ValueError("The ladder SFT scales a store-epoch recipe without shadow experts")
+    mochi_batch = hero_rack_batch_size(SFT_SEQ_LEN) * recipe.dp_racks
+    mochi_plan = plan_sft_mixture(load_sft_stores(), batch_size=mochi_batch, replay_fraction=recipe.replay_fraction)
+    token_share = mochi_plan.run_sequences * SFT_SEQ_LEN / MOCHI_PRETRAINING_TOKENS
+    _, mochi_pretrain_optimizer = build_hero_configs(
+        num_train_steps=HERO_SCHEDULE_STEPS,
+        batch_size=hero_rack_batch_size(SFT_SEQ_LEN) * LADDER_RACKS["d6144"],
+    )
+    lr_scale = schedule.optimizer.learning_rate / mochi_pretrain_optimizer.learning_rate
     lce_end = lce_continuation(schedule.steps, LCE_262K).stop_step
-    steps = max(1, round(SFT_TOKEN_SHARE * lce_end))
-    return LadderSftPlan(lce_end, steps, schedule.tokens_per_step // SFT_SEQ_LEN)
+    return LadderSftPlan(
+        start_step=lce_end,
+        steps=max(1, round(token_share * lce_end)),
+        batch_size=schedule.tokens_per_step // SFT_SEQ_LEN,
+        replay_fraction=mochi_plan.replay_fraction,
+        muon_lr=recipe.muon_lr * lr_scale,
+        adam_lr=recipe.adam_lr * lr_scale,
+    )
 
 
 def build_h100_ladder_sft_run(
     *,
     run_id: str,
     size: str,
+    recipe: MochiSFT,
     initialize_from: ArtifactStep[HeroThroughputResult],
     version: str | None = None,
     nodes: int | None = None,
     context_axis_size: int = 1,
 ) -> ArtifactStep[HeroThroughputResult]:
-    """SFT ``size`` from the final checkpoint of ``initialize_from``, its 262K phase's run.
+    """SFT ``size`` on ``recipe`` from the final checkpoint of ``initialize_from``, its 262K phase's run.
 
     ``nodes`` overrides the rung's 8-GPU node count; the global batch is unchanged. ``context_axis_size``
     splits each sequence over that many GPUs of a node, leaving the rest of the node to the expert axis.
@@ -136,20 +151,19 @@ def build_h100_ladder_sft_run(
     layout = ladder_layout(size, nodes=nodes, context_axis_size=context_axis_size)
     rung, expert_axis_size, batch_shards = layout.rung, layout.expert_axis_size, layout.batch_shards
     schedule = ladder_schedule(rung)
-    plan = ladder_sft_plan(schedule)
+    plan = ladder_sft_plan(schedule, recipe)
     if plan.batch_size % batch_shards:
         raise ValueError(f"batch {plan.batch_size} must divide {batch_shards} batch shards")
     model = dataclasses.replace(
         lce_model(schedule.model, LCE_262K),
-        capacity_factor=MOCHI_SFT_CAPACITY_FACTOR,
-        pooled_transport_capacity_factor=MOCHI_SFT_CAPACITY_FACTOR,
+        capacity_factor=recipe.capacity_factor,
+        pooled_transport_capacity_factor=recipe.capacity_factor,
     )
     validate_model_split(model, context_axis_size=context_axis_size, expert_axis_size=expert_axis_size)
-    sft_lr = SFT_LR_RATIO * schedule.optimizer.learning_rate
     optimizer = dataclasses.replace(
         schedule.optimizer,
-        learning_rate=sft_lr,
-        adam_lr=sft_lr,
+        learning_rate=plan.muon_lr,
+        adam_lr=plan.adam_lr,
         warmup=0,
         decay=plan.decay_steps,
         min_lr_ratio=SFT_MIN_LR_RATIO,
@@ -172,8 +186,8 @@ def build_h100_ladder_sft_run(
         expert_axis_size=expert_axis_size,
         context_axis_size=context_axis_size,
         replica_axis_size=rung.task_count,
-        max_grad_norm=HERO_MAX_GRAD_NORM,
-        router_bias_mode=RouterBiasMode.FROZEN,
+        max_grad_norm=recipe.max_grad_norm,
+        router_bias_mode=recipe.router_bias_mode,
         special_tokens=special_token_init(plan.start_step),
         sharding_dump_path=None,
     )
@@ -184,13 +198,14 @@ def build_h100_ladder_sft_run(
     version = resolve_version(name, version)
     length_statistics = harrier_length_statistics()
     logger.info(
-        "Ladder SFT %s: %d updates of %d x %d tokens from step %d, lr %.3g, decay over the last %d",
+        "Ladder SFT %s: %d updates of %d x %d tokens from step %d, Muon lr %.3g, Adam lr %.3g, decay over the last %d",
         run_id,
         plan.steps,
         plan.batch_size,
         SFT_SEQ_LEN,
         plan.start_step,
-        sft_lr,
+        plan.muon_lr,
+        plan.adam_lr,
         plan.decay_steps,
     )
 
@@ -253,12 +268,12 @@ def build_h100_ladder_sft_run(
                 children={n: _store_component(s) for n, s in sorted(stores.items())}
             )
         }
-        weights = {SFT_POOLED_COMPONENT: 1.0 - SFT_REPLAY_FRACTION}
+        weights = {SFT_POOLED_COMPONENT: 1.0 - plan.replay_fraction}
         for name_, weight in replay_stage.items():
             if weight <= 0:
                 continue
             components[REPLAY_COMPONENT_PREFIX + name_] = replay.components[name_]
-            weights[REPLAY_COMPONENT_PREFIX + name_] = SFT_REPLAY_FRACTION * weight / replay_total
+            weights[REPLAY_COMPONENT_PREFIX + name_] = plan.replay_fraction * weight / replay_total
         data = LmDataConfig(
             tokenizer=SFT_TOKENIZER,
             cache_dir=None,

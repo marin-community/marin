@@ -43,6 +43,7 @@ from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
     H100_LADDER_SIZES,
     build_h100_ladder_run,
 )
+from experiments.post_training.mochi_sft import MOCHI_SFT
 
 # The Mix25 ladder's Harrier-to-September switch.
 MOCHIKO_MIXTURE_SWITCH_FRACTION = 0.25
@@ -110,6 +111,7 @@ def mochiko_stages(size: str, *, seed: int = 0, stop_after: str = "sft") -> list
     sft = build_h100_ladder_sft_run(
         run_id=f"{tag}-sft",
         size=size,
+        recipe=MOCHI_SFT,
         initialize_from=ctx262k,
         nodes=layouts.sft.nodes,
         context_axis_size=layouts.sft.context_axis_size,
