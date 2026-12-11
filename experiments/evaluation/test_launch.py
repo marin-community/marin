@@ -614,7 +614,7 @@ def test_curated_group_submission_declares_resources_and_source_egress(
         launch_module.launch_group(batch, client)
 
     (request,) = requests
-    assert request.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
+    assert request.container_profile == job_pb2.CONTAINER_PROFILE_UNSPECIFIED
     assert request.constraints[0].value.string_value == "cw-rno2a"
     assert {rule.domain for rule in request.egress_allow} == expected_hosts
 
