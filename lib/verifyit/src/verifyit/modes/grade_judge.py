@@ -723,6 +723,28 @@ def _retry_after(error: openai.APIStatusError) -> float:
             return 0.0
 
 
+def judge_call_window(spec: JudgeSpec) -> float:
+    """Seconds one judge call may take: the full first-request timeout, with retries sharing the rest."""
+    return max(spec.transport_budget, spec.request_timeout)
+
+
+def judge_grading_time(spec: JudgeSpec) -> float:
+    """Seconds a judge grade may take when every call its rubric allows uses its full call window."""
+    budgets = len(_completion_budgets(spec))
+    if spec.rubric == RUBRIC_LABELS:
+        # Every parse attempt may retry a truncated reply; the corrective request after them uses one budget.
+        calls = spec.parse_attempts * budgets + 1
+    elif spec.rubric == RUBRIC_PAIRWISE:
+        calls = 2 * budgets
+    elif spec.rubric == RUBRIC_ANSWERS:
+        calls = budgets
+    elif spec.rubric == RUBRIC_REFERENCE:
+        calls = spec.parse_attempts * budgets
+    else:
+        calls = len(spec.criteria) * spec.parse_attempts * budgets
+    return calls * judge_call_window(spec)
+
+
 def _judge_transport(
     spec: JudgeSpec,
     call: Callable[[float], _TransportResult],
@@ -734,7 +756,7 @@ def _judge_transport(
     The total budget allows the full first-request timeout; retries share what remains.
     Only response bodies, statuses and retry reasons enter evidence, never headers.
     """
-    deadline = time.monotonic() + max(spec.transport_budget, spec.request_timeout)
+    deadline = time.monotonic() + judge_call_window(spec)
     attempts: list[_TransportAttempt] = []
     for index in range(spec.transport_attempts):
         remaining = deadline - time.monotonic()

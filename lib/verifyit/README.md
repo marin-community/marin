@@ -253,6 +253,8 @@ counted within an attempt. If every label parse attempt fails, VerifyIT makes on
 request with the budget that produced the last complete reply and records `strict_format_retry`
 in the verdict detail.
 A malformed corrective reply is an infrastructure error.
+`verifyit.modes.grade_judge.judge_grading_time(spec)` gives the longest a judge grade can take: every call its
+rubric allows, each using its full window of `max(transport_budget, request_timeout)` seconds.
 
 ## Install and use
 
