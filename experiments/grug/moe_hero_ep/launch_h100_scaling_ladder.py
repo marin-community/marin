@@ -84,9 +84,6 @@ from experiments.grug.moe_hero_ep.train import (
 from experiments.marin_tokenizer import marin_tokenizer
 
 H100_LADDER_SIZES = ("d512", "d768", "d1024", "d1536")
-# The Paloma validation caches these rungs evaluated on. Reno's region bucket has only failed stubs of them and
-# no raw Paloma, so pin the built caches (about 450 MB) rather than tokenizing under the run prefix.
-PALOMA_CACHE_PREFIX = "s3://marin-us-east-02a/marin"
 GLOBAL_BATCH_SIZE = 1024
 QB_HIST_BINS = 10_000
 WATCH_INTERVAL = 10
@@ -296,7 +293,7 @@ def build_ladder_stage_run(
     name = f"grug/{run_id}"
     version = resolve_version(name, version)
     validation = [
-        *paloma_datasets(tokenizer=marin_tokenizer, pin_prefix=PALOMA_CACHE_PREFIX).values(),
+        *paloma_datasets(tokenizer=marin_tokenizer).values(),
         *uncheatable_datasets(tokenizer=marin_tokenizer).values(),
     ]
     switch = {} if mixture_switch_fraction is None else {"mixture_switch_fraction": mixture_switch_fraction}

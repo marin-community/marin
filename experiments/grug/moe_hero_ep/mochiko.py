@@ -19,6 +19,9 @@ The Mix25 ladder already trained the seed-0 pretraining and context stages. For 
 matching Mix25 run's final checkpoint into the Mochiko artifact, so only the SFT trains. Other seeds train
 every stage. ``--stop-after ctx262k`` builds the stages before the SFT.
 
+Run with ``MARIN_PREFIX=s3://marin-us-east-02a/marin`` on every cluster: the copied stages and the built
+validation caches live under that prefix.
+
     python -m experiments.grug.moe_hero_ep.mochiko --size d512 --version 2026.12.11 --run
 """
 
