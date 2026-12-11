@@ -158,6 +158,7 @@ CW_OIDC_ROLES: tuple[CwOidcRoleSpec, ...] = (
         '{"service":"openbao-backup","cw_role":"cw-openbao-backup"}',
     ),
     CwOidcRoleSpec("cw-task-user", "cwobject-task-user", '{"service":"task-user","cw_role":"cw-task-user"}'),
+    CwOidcRoleSpec("cw-ood-evals", "cwobject-ood-evals", '{"service":"ood-evals","cw_role":"cw-ood-evals"}'),
 )
 
 PG_CLIENT_PKI_ROLES: tuple[PgClientPkiRoleSpec, ...] = (PgClientPkiRoleSpec("grafana", ("grafana",)),)

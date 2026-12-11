@@ -16,3 +16,7 @@ path "identity/oidc/token/cw-iris-hub" {
 path "identity/oidc/token/cw-task-user" {
   capabilities = ["read"]
 }
+
+path "identity/oidc/token/cw-ood-evals" {
+  capabilities = ["read"]
+}
