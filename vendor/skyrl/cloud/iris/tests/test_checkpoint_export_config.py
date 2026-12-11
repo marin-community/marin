@@ -1,6 +1,7 @@
 """Behavior tests for config-native checkpoint export derivation."""
 
 import json
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -26,7 +27,7 @@ from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, Runtime
 from skyrl_train.callbacks.base import CallbackHandler, TrainerControl, TrainerState
 from skyrl_train.callbacks.builtin import HFModelSaveCallback
 from skyrl_train.config.utils import get_default_config
-from skyrl_train.hf_export import read_hf_export_request, write_hf_export_request
+from skyrl_train.hf_export import protected_hf_export_steps, read_hf_export_request, write_hf_export_request
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.hf_export_schema import HFExportRequest, HFExportStatus
 from marinskyrl.checkpoint_paths import policy_export_path, selected_export_checkpoint
@@ -268,14 +269,18 @@ def test_export_selection_requires_the_best_initializer_uri(tmp_path: Path) -> N
         selected_export_checkpoint(str(tmp_path), "best", 20)
 
 
-@pytest.mark.parametrize("mode", ["export", "dry-run", "missing", "initializer", "milestone"])
+@pytest.mark.parametrize(
+    "mode", ["export", "dry-run", "missing", "initializer", "milestone", "milestone-failed", "milestone-race",
+             "milestone-obsolete"],
+)
 def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_path, monkeypatch, capsys, mode):
     checkpoints, exports = tmp_path / "checkpoints", tmp_path / "exports"
     for step in (15, 17, 20):
         checkpoint = checkpoints / f"global_step_{step}"
         checkpoint.mkdir(parents=True)
         (checkpoint / "trainer_state.pt").write_bytes(b"complete")
-    (checkpoints / CHECKPOINT_MARKER_FILENAME).write_text("20")
+    latest = 17 if mode.startswith("milestone") and mode != "milestone-obsolete" else 20
+    (checkpoints / CHECKPOINT_MARKER_FILENAME).write_text(str(latest))
     initial_model = "s3://models/sft/policy"
     if mode != "missing":
         selection = {"step": 15, "model_format": "native"}
@@ -288,13 +293,27 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
     OmegaConf.save(OmegaConf.create(document), path)
 
     milestone_root = tmp_path / "mini-milestones" / document["run"]["attempt_id"]
+    milestone_checkpoint = str(checkpoints / "global_step_17")
+    child_calls = 0
 
     def child_export(command, *, stdout):
+        nonlocal child_calls
+        child_calls += 1
+        assert child_calls == 1
         args = launch.create_parser().parse_args(command[3:])
         config = load_launch_config(args.config)
-        if mode == "milestone":
+        if mode.startswith("milestone"):
             assert Path(config.artifacts.terminal_manifest_uri).is_relative_to(milestone_root / "export-attempts")
             assert config.skyrl.checkpoint_export.step == 17
+            assert protected_hf_export_steps(str(checkpoints)) == {17}
+        if mode == "milestone":
+            with pytest.raises(export_hf_checkpoint.ExportFailed, match="already in progress"):
+                export_hf_checkpoint.export_milestone_policy(path, 17)
+        elif mode == "milestone-failed":
+            return 2
+        elif mode == "milestone-race":
+            marker = read_hf_export_request(milestone_checkpoint)
+            write_hf_export_request(replace(marker, export_path=str(exports), status=HFExportStatus.PENDING))
         policy = Path(policy_export_path(config.artifacts.export_root, config.skyrl.checkpoint_export.step))
         policy.mkdir(parents=True)
         (policy / "model.safetensors").write_bytes(save({"weight": np.ones(1, dtype=np.float32)}))
@@ -305,7 +324,7 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
 
     monkeypatch.setattr(export_hf_checkpoint.subprocess, "call", child_export)
     argv = ["export_hf_checkpoint", "--launch-config", str(path), "--recover-best"]
-    if mode == "milestone":
+    if mode.startswith("milestone"):
         argv[-1:] = ["--milestone-step", "17"]
         monkeypatch.setattr("sys.argv", [*argv, "--export_path", str(exports)])
         with pytest.raises(SystemExit) as error:
@@ -317,6 +336,13 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
     if mode == "missing":
         with pytest.raises(ValueError, match="No best checkpoint record"):
             export_hf_checkpoint.main()
+    elif mode == "milestone-failed":
+        with pytest.raises(subprocess.CalledProcessError):
+            export_hf_checkpoint.main()
+    elif mode == "milestone-obsolete":
+        with pytest.raises(ValueError, match="no longer the newest committed checkpoint"):
+            export_hf_checkpoint.main()
+        assert child_calls == 0
     else:
         export_hf_checkpoint.main()
     request = read_hf_export_request(str(checkpoints / "global_step_15"))
@@ -328,10 +354,19 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
         with pytest.raises(ValueError, match="completed request has no verified policy export"):
             export_hf_checkpoint.main()
         assert read_hf_export_request(str(checkpoints / "global_step_15")) == request
-    elif mode == "milestone":
+    elif mode.startswith("milestone"):
+        marker = read_hf_export_request(milestone_checkpoint)
+        assert request is None and not exports.exists()
+        if mode in ("milestone-failed", "milestone-obsolete"):
+            assert marker.status is HFExportStatus.FAILED
+            assert not protected_hf_export_steps(str(checkpoints))
+            return
         assert (milestone_root / "exports/global_step_17/policy/model.safetensors").is_file()
-        assert not exports.exists()
-        assert request is None
+        if mode == "milestone-race":
+            assert marker.export_path == str(exports) and marker.status is HFExportStatus.PENDING
+        else:
+            assert marker.status is HFExportStatus.COMPLETE
+            assert not protected_hf_export_steps(str(checkpoints))
     else:
         assert not exports.exists()
         assert request is None
@@ -364,12 +399,18 @@ def test_trainer_records_export_request_for_selected_checkpoint(tmp_path: Path, 
     trainer.cfg = config
     trainer.global_step = 20
     trainer.all_timings = {}
-    trainer.handle_hf_export()
     selected = root / f"global_step_{expected_step}"
+    if selection == "latest":
+        write_hf_export_request(HFExportRequest.from_trainer(
+            config.trainer, step=expected_step, checkpoint_root=str(root), export_root=str(tmp_path / "milestones")
+        ).with_status(HFExportStatus.COMPLETE))
+    trainer.handle_hf_export()
     request = read_hf_export_request(str(selected))
     assert request is not None
     assert request.step == expected_step
     assert request.checkpoint_path == str(selected)
+    assert request.export_path == config.trainer.export_path
+    assert request.status is HFExportStatus.PENDING
     assert request.model_path == "org/policy"
     assert request.hf_hub_repo_id == "org/model"
     assert request.hf_hub_private is private

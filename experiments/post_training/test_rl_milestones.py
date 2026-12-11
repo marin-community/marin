@@ -6,23 +6,29 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
 
-from finestore.rl.run_records import AttemptRecord, write_attempt
+import pytest
+from finestore.rl.run_records import AttemptRecord, ExportedPolicy, LaunchResult, LaunchState, write_attempt
+from iris.resources.state import JobState
 from marin.execution.lazy import ArtifactStep, materialized_config
 from marin.rl.skyrl import SkyRLRun
-from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME, TERMINAL_RECEIPT_FILENAME
+from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
 
 from experiments.post_training import rl_milestones
+from experiments.post_training.rl_mini import MiniEvaluationScore
 from vendor.skyrl.marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, policy_export_path
 
 
-def test_milestone_child_is_cancelled_before_terminal_scoring_if_still_running(tmp_path, monkeypatch):
+@pytest.mark.parametrize("training", ["completed", "failed", "reused"])
+def test_milestone_child_drains_owned_attempts(tmp_path, monkeypatch, training):
     class RunningWatcher:
         job_id = "/fixture/coordinator/watcher"
         cancelled = False
+        waited = False
 
-        def wait(self, *, timeout):
-            assert 0 < timeout < float("inf")
-            raise TimeoutError
+        def wait(self, *, timeout, raise_on_failure):
+            assert timeout == float("inf")
+            self.waited = True
+            return SimpleNamespace(state=JobState.SUCCEEDED)
 
         def cancel(self):
             self.cancelled = True
@@ -35,12 +41,30 @@ def test_milestone_child_is_cancelled_before_terminal_scoring_if_still_running(t
         return watcher
 
     monkeypatch.setattr(rl_milestones, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(submit=submit)))
-    training = ArtifactStep.adopt("checkpoints/mochi/run", "2026.12.11", str(tmp_path), kind=SkyRLRun)
-    with rl_milestones.score_milestones((training,), str(tmp_path), "mochi", "/fixture/coordinator"):
-        (submission,) = submissions
-        assert submission["resources"].device is None
-        assert not watcher.cancelled
-    assert watcher.cancelled
+    config = {"run": {"coordinator_iris_job_id": "/fixture/coordinator" if training == "completed" else "/fixture/old"}}
+    outcome = LaunchResult(state=LaunchState.SUCCEEDED)
+    monkeypatch.setattr(
+        rl_milestones,
+        "read_stored_skyrl_attempt",
+        lambda _: SimpleNamespace(native=SimpleNamespace(config=config), result=outcome),
+    )
+    policy = ArtifactStep.adopt("checkpoints/mochi/run", "2026.12.11", str(tmp_path), kind=SkyRLRun)
+
+    def train():
+        with rl_milestones.score_milestones((policy,), str(tmp_path), "mochi", "/fixture/coordinator"):
+            (submission,) = submissions
+            assert submission["resources"].device is None
+            assert not watcher.cancelled
+            if training == "failed":
+                raise RuntimeError("training failure")
+
+    if training == "failed":
+        with pytest.raises(RuntimeError, match="training failure"):
+            train()
+    else:
+        train()
+    assert watcher.cancelled is (training != "completed")
+    assert watcher.waited is (training == "completed")
 
 
 def test_milestones_resume_progress_and_continue_after_failed_export(tmp_path, monkeypatch):
@@ -61,14 +85,24 @@ def test_milestones_resume_progress_and_continue_after_failed_export(tmp_path, m
         "skyrl": {"trainer": {"max_steps": 30}},
     }
     (output / RESOLVED_LAUNCH_FILENAME).write_text(json.dumps({"config": config}))
-    write_attempt(export_root, AttemptRecord(run_id="training", attempt_id="a123", config=config))
+    attempt = AttemptRecord(run_id="training", attempt_id="a123", config=config)
+    write_attempt(export_root, attempt)
 
     attempted = []
-    elapsed = iter((10, 20, None))
+    elapsed = iter((10, 20, 25, None))
 
     def new_checkpoint(_seconds):
         if (step := next(elapsed)) is None:
-            (output / TERMINAL_RECEIPT_FILENAME).write_text("{}")
+            model = ExportedPolicy(
+                policy_export_uri=policy_export_path(export_root, 25),
+                global_step=25,
+                tokenizer_uri="org/training-tokenizer",
+                tokenizer_revision="terminal-pin",
+                checkpoint_root=str(checkpoints),
+                terminal_manifest_uri=str(output / "terminal.json"),
+            )
+            outcome = LaunchResult(state=LaunchState.SUCCEEDED, model=model)
+            write_attempt(export_root, attempt.model_copy(update={"result": outcome}))
         else:
             marker.write_text(str(step))
 
@@ -80,24 +114,46 @@ def test_milestones_resume_progress_and_continue_after_failed_export(tmp_path, m
 
     scored = []
 
-    def evaluate(*steps):
-        scored.extend(materialized_config(step, str(tmp_path)) for step in steps)
-        marker.write_text("30")
+    def evaluate(steps):
+        configs = tuple(materialized_config(step, str(tmp_path)) for step in steps)
+        scored.extend(configs)
+        job = configs[0]
+        if job.rl_attempt.step == 20:
+            pooled = 0.8
+        elif job.model.tokenizer_revision == "terminal-pin":
+            pooled = 0.5
+        else:
+            pooled = None
+        scored_trials = 3 if pooled is not None else 2
+        return {"gpqa-diamond": MiniEvaluationScore("test", "accuracy", 0.8, scored_trials, 3, 3)}, pooled
 
     monkeypatch.setattr(rl_milestones, "sleep", new_checkpoint)
     monkeypatch.setattr(rl_milestones, "run_skyrl_cpu", export)
-    monkeypatch.setattr(rl_milestones, "run", evaluate)
+    monkeypatch.setattr(rl_milestones, "run_mini_lite", evaluate)
     rl_milestones.watch_milestones(str(output), "mochi", "/fixture/coordinator")
 
-    assert attempted == [10, 20]
-    assert len(scored) == 2
-    for job in scored:
-        assert job.model.location == policy_export_path(str(state / "exports"), 20)
-        assert job.model.tokenizer_revision == "train-pin"
+    assert attempted == [10, 20, 25]
+    assert [job.rl_attempt.step for job in scored] == [20, 20, 25, 25, 25, 25]
+    for index, job in enumerate(scored):
+        step = job.rl_attempt.step
+        expected_root = export_root if index >= 4 else str(state / "exports")
+        assert job.model.location == policy_export_path(expected_root, step)
+        assert job.model.tokenizer_revision == ("terminal-pin" if index >= 4 else "train-pin")
         assert job.federated_cluster == "cw-us-east-08a"
-        assert job.rl_attempt.model_dump() == {"run_id": "training", "attempt_id": "a123", "step": 20}
+        assert job.rl_attempt.model_dump() == {"run_id": "training", "attempt_id": "a123", "step": step}
     assert {p.name: json.loads(p.read_text())["status"] for p in state.glob("*.json")} == {
         "4.json": "succeeded",
         "10.json": "failed",
         "20.json": "succeeded",
+        "25.json": "succeeded",
+    }
+    result = json.loads((state / "25.json").read_text())
+    assert result["export_path"] == policy_export_path(export_root, 25)
+    assert result["scores"]["gpqa-diamond"]["n_scored"] == 3
+    assert result["pooled_score"] == 0.5
+    assert json.loads((state.parent / "best.json").read_text()) == {
+        "step": 20,
+        "attempt_id": "a123",
+        "pooled_score": 0.8,
+        "export_path": str(state / "exports/global_step_20/policy"),
     }

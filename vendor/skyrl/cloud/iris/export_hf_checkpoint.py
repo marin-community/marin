@@ -33,7 +33,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -47,6 +47,7 @@ from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from rigging.config_discovery import find_project_root, resolve_cluster_config
 from rigging.filesystem.cluster_config import get_bucket_location
+from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
 from rigging.timing import Duration
 
 from cloud.iris.launch_config import RunMode, SubmissionMode, load_launch_config, validate_launch_config
@@ -54,7 +55,13 @@ from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, IRIS_TASK_IMAGE
 from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_profile_for_strategy, task_setup_command
 from cloud.iris.submission import submission_client
-from marinskyrl.checkpoint_paths import GLOBAL_STEP_PREFIX, milestone_path, policy_export_path, selected_export_checkpoint
+from marinskyrl.checkpoint_paths import (
+    GLOBAL_STEP_PREFIX,
+    HF_EXPORT_REQUEST_FILENAME,
+    milestone_path,
+    policy_export_path,
+    selected_export_checkpoint,
+)
 from marinskyrl.resource_locator import ModelLocatorError
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.model_files import MODEL_MANIFEST_FILENAME
@@ -618,15 +625,19 @@ def main() -> None:
 
 
 def export_milestone_policy(training_config_path: Path, step: int, *, dry_run: bool = False) -> None:
-    """Export a committed checkpoint using its saved training geometry."""
+    """Export the newest committed checkpoint using its saved training geometry."""
+    from cloud.iris.artifacts import terminal_checkpoint_step  # noqa: PLC0415 - artifact IO belongs to execution
+
     training = load_launch_config(training_config_path)
     root = milestone_path(str(training.artifacts.export_root), str(training.run.attempt_id))
     output = str(root / "exports")
     request = replace(_training_export_request(training, step), export_path=output, hf_hub_repo_id=None)
     export = policy_export_path(output, step)
-    if not dry_run and _has_completed_hf_model_export(export):
-        return
-    if not (StoragePath(request.checkpoint_path) / TRAINER_STATE_FILENAME).exists():
+    checkpoint = StoragePath(request.checkpoint_path)
+    completed = not dry_run and _has_completed_hf_model_export(export)
+    if not (checkpoint / TRAINER_STATE_FILENAME).exists():
+        if completed:
+            return
         raise ValueError(f"No committed checkpoint at {request.checkpoint_path}")
     spec = replace(
         _export_job_spec(training, request),
@@ -639,8 +650,41 @@ def export_milestone_policy(training_config_path: Path, step: int, *, dry_run: b
     if dry_run:
         _print_export_command(resolved, command)
         return
-    _run_export(resolved, command)
-    _verify_hf_model_export(export)
+
+    marker = conditional_object(str(checkpoint / HF_EXPORT_REQUEST_FILENAME))
+    previous = marker.read()
+    if previous is not None:
+        stored = json.loads(previous.data)
+        if stored["export_path"] != output:
+            if completed:
+                return
+            raise ValueError(f"Checkpoint {checkpoint} already has an export request for another destination")
+        if stored["status"] == HFExportStatus.IN_PROGRESS and not completed:
+            raise ExportFailed(f"Milestone export for step {step} is already in progress")
+    request = request.with_status(HFExportStatus.IN_PROGRESS, timeout=spec.timeout, increment_attempts=True)
+    version = marker.write(
+        json.dumps(asdict(request), sort_keys=True).encode(), expected_version=previous.version if previous else None
+    )
+    try:
+        if not completed:
+            # A cleanup that started before the claim still keeps the newest checkpoint.
+            if terminal_checkpoint_step(request.checkpoint_base_path) != step:
+                raise ValueError(f"Step {step} is no longer the newest committed checkpoint")
+            if not (checkpoint / TRAINER_STATE_FILENAME).exists():
+                raise ValueError(f"Checkpoint {checkpoint} was pruned before export started")
+            _run_export(resolved, command)
+            _verify_hf_model_export(export)
+    except BaseException:
+        result = request.with_status(HFExportStatus.FAILED, last_exit_code=1)
+        raise
+    else:
+        result = request.with_status(HFExportStatus.COMPLETE, last_exit_code=0)
+    finally:
+        try:
+            marker.write(json.dumps(asdict(result), sort_keys=True).encode(), expected_version=version)
+        except ConditionalWriteError:
+            # Training can queue its terminal export while this conversion is in flight.
+            print(f"[export-hf] retained the newer export request for global_step_{step}")
 
 
 if __name__ == "__main__":

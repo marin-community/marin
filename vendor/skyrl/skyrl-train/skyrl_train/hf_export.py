@@ -51,7 +51,7 @@ def read_hf_export_request(checkpoint_path: str) -> HFExportRequest | None:
 
 
 def protected_hf_export_steps(checkpoint_base_path: str, *, strict: bool = False) -> set[int]:
-    """Return steps whose incomplete or unreadable requests prevent cleanup."""
+    """Return steps whose pending, active, or unreadable requests prevent cleanup."""
     protected: set[int] = set()
     for directory in list_checkpoint_dirs(checkpoint_base_path, strict=strict):
         checkpoint_path = os.path.join(checkpoint_base_path, directory)
@@ -63,6 +63,6 @@ def protected_hf_export_steps(checkpoint_base_path: str, *, strict: bool = False
                 protected.add(step)
             logger.warning(f"Protecting checkpoint with unreadable HF export request at {checkpoint_path}: {error}")
             continue
-        if request is not None and request.status is not HFExportStatus.COMPLETE:
+        if request is not None and request.status in (HFExportStatus.PENDING, HFExportStatus.IN_PROGRESS):
             protected.add(request.step)
     return protected

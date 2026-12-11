@@ -4,11 +4,18 @@
 """Bind the shared mini to an exported RL policy."""
 
 import argparse
-from dataclasses import replace
+import json
+import logging
+import math
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from time import monotonic
 from typing import Literal
 
-from evalrecords.records import EvaluationSelection, RLAttemptRef
+from evalrecords.records import EvaluationSelection, RLAttemptRef, RunStatus, read_record, record_path
+from evalrecords.rollout_results import benchmark_scores
+from finestore.reader import ReadView
 from marin.execution.fingerprint import fingerprint_hash
 from marin.execution.lazy import ArtifactStep, artifact_identity, run
 from marin.rl.skyrl import SkyRLModelSource, SkyRLPolicyModel, SkyRLRun
@@ -45,6 +52,65 @@ _SERVING = {
     "mochi": ("mochi-sft-step400407", None),
     "snowball": ("marin-snowball-67b-a2b-v0.1", 4),
 }
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class MiniEvaluationScore:
+    run_id: str
+    metric: str
+    value: float
+    n_scored: int
+    n_attempted: int | None
+    n_expected: int
+
+
+def mini_lite_scores(results: Sequence[EvaluationResult]) -> tuple[dict[str, MiniEvaluationScore], float | None]:
+    """Read the mini's primary metrics and pool complete rounds by graded trial count."""
+    scores = {}
+    for result in results:
+        for run_id in result.run_ids:
+            record = read_record(record_path(result.records_prefix, run_id))
+            curated = record.evaluation.curated
+            if record.status is not RunStatus.SUCCEEDED or curated is None:
+                continue
+            name = record.evaluation.name
+            (benchmark,) = benchmark_scores(ReadView(record.results_path)).values()
+            metric = benchmark.protocol.primary_metric
+            value = benchmark.metrics.get(metric)
+            if value is None or not math.isfinite(value):
+                continue
+            if name in scores:
+                raise ValueError(f"Duplicate mini-lite evaluation {name}")
+            scores[name] = MiniEvaluationScore(
+                run_id,
+                metric,
+                value,
+                benchmark.coverage.n_scored,
+                benchmark.coverage.n_attempted,
+                len(curated.settings.source_rows) * benchmark.protocol.trials.count,
+            )
+    if set(scores) != set(MINI_LITE_EVALUATIONS) or any(
+        score.n_expected <= 0 or score.n_scored != score.n_expected or score.n_attempted != score.n_expected
+        for score in scores.values()
+    ):
+        return scores, None
+    return scores, sum(score.value * score.n_scored for score in scores.values()) / sum(
+        score.n_scored for score in scores.values()
+    )
+
+
+def run_mini_lite(
+    steps: Sequence[ArtifactStep[EvaluationResult]],
+) -> tuple[dict[str, MiniEvaluationScore], float | None]:
+    """Run chat and agent groups in sequence and keep the scores each one produced."""
+    results = []
+    for step in steps:
+        try:
+            results.extend(run(step))
+        except Exception:
+            logger.exception("Mini-lite group %s failed", step.name)
+    return mini_lite_scores(results)
 
 
 def mini_evaluations(
@@ -112,7 +178,23 @@ def main() -> None:
     args = parser.parse_args()
     configure_coreweave_s3()
     policy = ArtifactStep.adopt("mini/rl-export", MINI_VERSION, args.run_output, kind=SkyRLRun, read_only=True)
-    run(*mini_steps(SkyRLPolicyModel(policy), args.model_family, args.mini))
+    started = monotonic()
+    steps = mini_steps(SkyRLPolicyModel(policy), args.model_family, args.mini)
+    if args.mini == "lite":
+        scores, pooled = run_mini_lite(steps)
+        print(
+            json.dumps(
+                {
+                    "seconds": monotonic() - started,
+                    "scores": {k: asdict(v) for k, v in scores.items()},
+                    "pooled_score": pooled,
+                }
+            )
+        )
+        if pooled is None:
+            raise SystemExit("Mini-lite did not score every declared trial")
+    else:
+        run(*steps)
 
 
 if __name__ == "__main__":

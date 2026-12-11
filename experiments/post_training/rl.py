@@ -1029,7 +1029,7 @@ def command(
     @click.option(
         "--score-milestones",
         type=click.Choice(("mini-lite",)),
-        help="Score checkpoints during RL and run the full mini at the end.",
+        help="Score checkpoints during RL and record the best mini-lite export.",
     )
     @click.option(
         "--priority", type=click.Choice(("batch", "interactive", "production")), help="Request an Iris priority band."
@@ -1142,12 +1142,13 @@ def command(
             priority=priority,
         )
         if score_milestones:
-            if preset.checkpoint_every is None or preset.export != "latest" or mini == "lite":
+            if preset.checkpoint_every is None or preset.export != "latest":
                 raise click.BadParameter(
-                    "Milestone scoring requires periodic checkpoints, --export latest and the full terminal mini.",
+                    "Milestone scoring requires periodic checkpoints and --export latest.",
                     param_hint="--score-milestones",
                 )
-            mini = "full"
+            if mini is not None:
+                raise click.BadParameter("Choose either milestone or terminal scoring.", param_hint="--score-milestones")
         if mini and preset.export == "none":
             raise click.BadParameter(
                 f"{preset.name} selects no export for the mini. Add --export latest or best.",

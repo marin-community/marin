@@ -580,7 +580,10 @@ def test_mochi_agentic_plan_collects_attempts_and_scores_the_export(selection, t
     (run,) = status["runs"]
     assert status["output"]["root"] == str(scratch)
     assert f"rl-data/task-health/attempts/by-run/{run['name']}@{run['version']}" in resolved
-    (chat, agent) = [target for target in resolved if target.startswith("evals/mochi-rl-")]
-    size = "full" if mini == "milestones" else mini
-    assert f"/mini-{size}-chat-" in chat
-    assert "/mini-agent-" in agent
+    evaluations = [target for target in resolved if target.startswith("evals/mochi-rl-")]
+    if mini == "milestones":
+        assert evaluations == []
+    else:
+        chat, agent = evaluations
+        assert f"/mini-{mini}-chat-" in chat
+        assert "/mini-agent-" in agent
