@@ -13,7 +13,8 @@ every table is built:
 - the development campaigns that `heldout.proposal_method` and `fits_learning_curves.stratum` name by their archive
   folders (`archive::<folder>`) to the names in CAMPAIGNS;
 - launches and reliability sources named after an old paper table or the internal name of the Qwen3 360M/1.6B
-  setting ("table9" is OlmoBaseEval Easy, "Delphi" the setting, "table5" an earlier draft's baseline table).
+  setting ("table9" is OlmoBaseEval Easy, "Delphi" the setting, "table5" an earlier draft's baseline table);
+- the model ids of the harm-curve and mixing-law screens, which carry their screen's date (MODELS).
 
 Every run keeps its observation id, its W&B run id. `publish` returns the renamed tables and the aliases, one row per
 renamed value: the table, column, observation id (run labels only), legacy value and public value. The export writes
@@ -27,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from experiments.domain_phase_mix.release import paths
+from experiments.domain_phase_mix.release.configs.fits import MARINER_SURROGATE as MARINER
 
 ALIASES = paths.REPO / "experiments/domain_phase_mix/release/public_name_aliases.csv"
 SWARMS = ("swarm_qwen3_360m_1p6b", "swarm_llama_160m_1p2b", "swarm_llama_200m_6b")
@@ -74,6 +76,27 @@ SOURCES = {
     "snr_fit_tasks_delphi": "snr_fit_tasks",
     "snr_fit_uncheatable_delphi": "snr_fit_uncheatable",
 }
+# The harm-curve and mixing-law screens' model ids (`fits.SCREENS`, `fits.HARM_SELECTION`). MARINER with another harm
+# curve adds a suffix to MARINER's benchmark name; the screens' MARINER control is MARINER; each published mixing law,
+# reduced to one model size and token budget, takes its paper's name.
+MODEL_COLUMNS = (("fits_surrogate_benchmark", "model"), ("fits_harm_curve_selection", "model"))
+MODELS = {
+    "pf1208_mariner": MARINER,
+    "hs17_log1": f"{MARINER}_log_harm",
+    "hs17_bounded_exp_c1": f"{MARINER}_bounded_exp_harm",
+    "hs17_bounded_rat_c1": f"{MARINER}_bounded_rational_harm",
+    "hs17_coupled_c4": f"{MARINER}_tied_inflection",
+    "pf1208_log_quadratic": f"{MARINER}_no_threshold_harm",
+    "pf1208_repeat_power_p1": f"{MARINER}_repeat_power_1",
+    "pf1208_repeat_power_p15": f"{MARINER}_repeat_power_1p5",
+    "pf1208_repeat_power_p2": f"{MARINER}_repeat_power_2",
+    "pf1208_repeat_power_p2_unscaled": f"{MARINER}_repeat_power_2_unscaled",
+    "rw1210_shukor_additive": "shukor_additive",
+    "rw1210_sedova_multibucket": "sedova",
+    "rw1210_infolaw_free_density": "infolaw",
+    "rw1210_camel_k3": "camel",
+    "rw1210_autoscale_amplitudes": "autoscale",
+}
 
 
 def publish(tables: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
@@ -87,6 +110,7 @@ def publish(tables: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame], p
         (CAMPAIGN_COLUMNS, CAMPAIGNS, True),
         (LAUNCH_COLUMNS, LAUNCHES, False),
         (SOURCE_COLUMNS, SOURCES, False),
+        (MODEL_COLUMNS, MODELS, False),
     ):
         for table, column in columns:
             out[table], renamed = _values(table, column, tables[table], mapping, strict)
