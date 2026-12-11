@@ -16,7 +16,7 @@ from evalrecords.policy_release import (
     release_tag,
     release_violations,
 )
-from evalrecords.records import PromptFormat, RunStatus
+from evalrecords.records import EvaluationSelection, PromptFormat, RunStatus
 from evalrecords.rollout_results import score_curated_record
 from rigging.filesystem.step_status import STATUS_SUCCESS
 
@@ -493,3 +493,28 @@ def test_evaluation_code_changes_reports_absent_commit_without_crashing(repo):
     head = _git("rev-parse", "HEAD", cwd=repo)
     output = release.evaluation_code_changes("f" * 40, head, repo)
     assert "not in this clone" in output
+
+
+def test_release_admission_rejects_zero_trial_archive_and_admits_model_capped_require_benchmark(qwen, repo, tmp_path):
+    records = str(tmp_path / "records")
+    checkout = current_checkout(repo)
+    genome = with_run_overrides(EvaluationSelection(benchmark="genomeqa"), max_tokens=65_536)
+    policy = replace(TWO, evaluations=(genome,))
+    candidate = release.release_candidate(policy, repo, records_prefix=records)
+    admission = ReleaseAdmission(releases={policy.version: candidate.release})
+
+    supplied = replace(
+        model_with_window(qwen, 65_536),
+        name="qwen-8k-gen",
+        generation=replace(qwen.generation, max_gen_toks=8_192),
+    )
+    planned = plan_for(supplied, {"genomeqa"}, records_prefix=records, policy=policy, baseline=False)["genomeqa"]
+    valid_rec = write_policy_record(planned, policy=policy, checkout=checkout, attempt=1)
+    write_archive(valid_rec.results_path, genome, context_window=65_536, items=2)
+    scored_valid = score_curated_record(valid_rec).model_copy(update={"step_status": STATUS_SUCCESS})
+    assert admission.violations(scored_valid) == ()
+
+    empty_rec = write_policy_record(planned, policy=policy, checkout=checkout, attempt=2)
+    write_archive(empty_rec.results_path, genome, context_window=65_536, items=0, excluded=5)
+    scored_empty = score_curated_record(empty_rec).model_copy(update={"step_status": STATUS_SUCCESS})
+    assert any("admitted no trials" in reason for reason in admission.violations(scored_empty))

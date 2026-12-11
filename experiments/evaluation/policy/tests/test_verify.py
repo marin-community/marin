@@ -9,6 +9,14 @@ import pytest
 from evalrecords.policy_runs import Verdict, json_differences
 from evalrecords.records import PromptFormat, RunStatus, evaluation_identity, read_record
 from evalrecords.rollout_results import score_curated_record
+from marin.evaluation.dataset_evaluator import run_max_tokens
+from taskcompendium.convert.tasks import conversation_task
+from taskcompendium.evaluation.corpus import EvaluationCase, chat_item
+from taskcompendium.evaluation.selection import SelectionStatus, _context_decision
+from taskcompendium.grader import verifyit_package
+from taskcompendium.models import Source, TextMessage
+from taskcompendium.pipeline.models import RawRow
+from verifyit.spec import ExactSpec
 
 from experiments.evaluation.curated import selection_dataset
 from experiments.evaluation.policy.identity import CheckoutState
@@ -81,14 +89,46 @@ def test_undecided_items_and_unfinished_trials_fail_compliance(qwen, tmp_path):
     assert any("admitted no trials" in problem for problem in empty_check.problems)
 
 
-def test_shrink_output_cap_equal_to_context_window_passes_compliance(qwen, tmp_path):
+def test_shrink_output_cap_equal_to_context_window_passes_selection_and_compliance(qwen, tmp_path):
     records = str(tmp_path / "records")
+    window = qwen.serve.max_model_len
+    assert window is not None
     target = EVALUATIONS["aime24"]
-    capped = with_run_overrides(target, max_tokens=qwen.serve.max_model_len)
+    capped = with_run_overrides(target, max_tokens=window)
     policy = replace(POLICY, evaluations=tuple(capped if e is target else e for e in POLICY.evaluations))
     planned = plan_for(qwen, {"aime24"}, records_prefix=records, policy=policy)["aime24"]
+
+    # Verify the worker-resolved budget shrinks per item under SHRINK instead of excluding it.
+    assert planned.eval_ref.curated is not None
+    worker_budget = run_max_tokens(window, planned.eval_ref.curated.settings, qwen)
+    protocol = selection_dataset(capped, PromptFormat.CHAT).protocol
+    row = RawRow(
+        id="t0",
+        source=Source(dataset="test", revision="rev1", row="rows.jsonl:0", importer_revision="1"),
+        data={},
+    )
+    task = conversation_task(
+        row,
+        events=(TextMessage(role="user", content="1234567890"),),
+        package=verifyit_package(ExactSpec(expected=("1",))),
+    )
+    case = EvaluationCase(item=chat_item(task, response_selection="final_only"), task=task)
+
+    class _CharTokenizer:
+        def encode(self, text: str, *, add_special_tokens: bool = False) -> list[int]:
+            return list(range(len(text)))
+
+        def apply_chat_template(
+            self, conversation: list[dict], *, tokenize: bool, add_generation_prompt: bool, **kwargs
+        ):
+            return self.encode("".join(message["content"] for message in conversation))
+
+    decision = _context_decision(case, protocol, "d", window, worker_budget, _CharTokenizer(), 0)
+    assert decision.record.status is SelectionStatus.SELECTED
+    assert decision.record.max_tokens == window - 10 - 64
+
     record = write_policy_record(planned, policy=policy)
-    write_archive(record.results_path, capped, context_window=qwen.serve.max_model_len)
+    write_archive(record.results_path, capped, context_window=window)
     check = check_record(record, planned, policy, step_succeeded=True)
     assert check.verdict is Verdict.VALID, check.problems
 
@@ -205,7 +245,10 @@ def test_curated_evaluation_identity_keeps_empty_tasks_key_before_and_after_scor
     assert evaluation_identity(scored.evaluation) == launch_identity
 
 
-def test_find_record_checks_later_prefixes_after_permission_error_and_propagates_if_missing(qwen, tmp_path, monkeypatch):
+def test_find_record_checks_later_prefixes_after_storage_error_and_fails_on_corrupt_json(qwen, tmp_path, monkeypatch):
+    class _FakeHttpError(Exception):
+        pass
+
     records = str(tmp_path / "records")
     planned = plan_for(qwen, {"aime24"}, records_prefix=records)["aime24"]
     record = write_policy_record(planned)
@@ -213,11 +256,17 @@ def test_find_record_checks_later_prefixes_after_permission_error_and_propagates
     def flaky_read(path: str):
         if path.startswith("gs://forbidden/"):
             raise PermissionError("Forbidden")
+        if path.startswith("gs://expired/"):
+            raise _FakeHttpError("401 Invalid Credentials")
+        if path.startswith("gs://corrupt/"):
+            raise ValueError("Invalid JSON")
         return read_record(path)
 
     monkeypatch.setattr("experiments.evaluation.policy.verify.read_record", flaky_read)
-    found, prefix = find_record(record.run_id, ("gs://forbidden/evals", records))
+    found, prefix = find_record(record.run_id, ("gs://forbidden/evals", "gs://expired/evals", records))
     assert found.run_id == record.run_id
     assert prefix == records
-    with pytest.raises(PermissionError, match="Forbidden"):
-        find_record("missing-run", ("gs://forbidden/evals", records))
+    with pytest.raises(FileNotFoundError, match="unreadable: gs://forbidden/evals"):
+        find_record("missing-run", ("gs://forbidden/evals", "gs://expired/evals", records))
+    with pytest.raises(ValueError, match="Invalid JSON"):
+        find_record(record.run_id, ("gs://corrupt/evals", records))

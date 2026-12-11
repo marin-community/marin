@@ -214,7 +214,7 @@ def write_archive(
                                     doc_id=f"t{index}",
                                     kind=SampleKind.GENERATION,
                                     metrics={protocol.primary_metric: 1.0},
-                                    grading=Grading(method="test", score=1.0, detail="{}"),
+                                    grading=Grading(method="test", score=1.0, detail='{"detail": {}}'),
                                 ),
                                 trial_id=f"d/{trial}/0",
                             )
