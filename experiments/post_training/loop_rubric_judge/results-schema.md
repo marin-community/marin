@@ -65,6 +65,28 @@ and reference; scope is supplement when `archived_105_source` is present.
 Original source objects must remain available: the judgments do not duplicate
 the traces. No new traces were uploaded to Hugging Face.
 
+Training eligibility can erase a legacy loss mask even when the complete sampled
+output survives. A single assistant turn with a matching full prompt/response
+boundary is reconstructed from its exact response tokens; a synthetic empty
+response placeholder remains incomplete. Fully masked multi-turn traces without
+recoverable assistant boundaries remain unscored. `recover_filtered` can replace
+previously withheld zero-token rows after a run's source scan completes. It
+preserves scored judgments and backs up every superseded shard outside the
+canonical result root. The replacement records its actual input and renderer
+hashes; the run's coverage receipt is recomputed from the canonical shards.
+
+Run recovery inside the serving cluster after the targeted source scan finishes:
+
+```bash
+python -m experiments.post_training.loop_rubric_judge.recover_filtered \
+  --input RESULTS --backup AUDIT-ROOT --endpoint ENDPOINT-NAMES \
+  --concurrency 64 --run-contains RUN-NAME
+```
+
+Keep `AUDIT-ROOT` outside `RESULTS` so canonical readers never ingest the
+superseded rows. Repeating recovery skips rows whose sampled tokens have
+already been restored.
+
 ## Selection, coverage and RM split
 
 Native selection uses the first 16 hex digits of `key` modulo 10, accepting

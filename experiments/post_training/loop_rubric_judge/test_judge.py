@@ -151,3 +151,27 @@ def test_retained_trace_keeps_tool_feedback_between_distinct_sampled_turns(embed
     assert trace.generated_tokens == 2
     assert trace.text.index("first_reasoning") < trace.text.index("new evidence") < trace.text.index("second_reasoning")
     assert trace.text.count("first_reasoning") == trace.text.count("second_reasoning") == 1
+
+
+def test_training_ineligible_response_keeps_its_observed_reasoning_and_length():
+    tokenizer = Tokenizer(WordLevel({"task": 10, "reasoning": 11, "answer": 12}))
+    record = {
+        "prompt": {"token_ids": [10]},
+        "response": {
+            "token_ids": [11, 12],
+            "loss_mask": [0, 0],
+            "step_boundaries": [{"token_start": 0, "token_end": 2, "prompt_token_ids": [10]}],
+            "messages": [{"role": "user", "content": "task"}, {"role": "assistant", "content": "answer"}],
+            "stop_reason": "stop",
+        },
+        "disposition": {"exception_type": "VerifierRuntimeError"},
+    }
+    trace = retained_trace(record, tokenizer)
+    assert trace.complete and trace.generated_tokens == 2
+    assert "reasoning" in trace.text
+
+    record["response"]["token_ids"] = [0]
+    record["response"]["loss_mask"] = [0]
+    record["response"]["step_boundaries"][0]["token_end"] = 1
+    missing = retained_trace(record, tokenizer)
+    assert not missing.complete and missing.generated_tokens == 0
