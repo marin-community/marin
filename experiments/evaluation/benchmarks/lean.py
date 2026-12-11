@@ -261,7 +261,7 @@ def convert_putnam(row: RawRow, context: ConversionContext) -> TaskSpec | Import
     if isinstance(contract, ImportRejection):
         return contract
     text = row.data["text"]
-    parts = putnam_parts(contract.target, text)
+    parts = putnam_parts(row.data["name"], text)
     docstring = PUTNAMBENCH_DOCSTRING.search(parts[0]) if parts else None
     informal = docstring["informal"].strip() if docstring else ""
     setting = "answer given" if PUTNAMBENCH_ANSWER_SLOT.search(text) else "proof only"

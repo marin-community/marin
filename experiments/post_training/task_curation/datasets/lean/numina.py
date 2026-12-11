@@ -7,10 +7,11 @@ NuminaMath-LEAN (Project Numina, Apache-2.0) pairs competition problems with Lea
 them autoformalized. This source keeps the 9,475 rows with a human statement and a complete human proof
 (``author == "human"``, ``ground_truth_type == "complete"``). Each task asks for a proof of the frozen
 statement and is graded like ProofNet-Verified (``proofs.py``). The row's own proof, kept in the task's
-evidence and never shown to the solver, is the golden control. At the pinned revision 6,834 rows have a
-statement the grader can freeze, and the human proofs of 4,035 of them compile without ``sorry`` with
-the grader's toolchain (``PASSING_PROOFS``); only those 4,035 become tasks, so every task has a working
-golden control whether or not the pipeline samples it.
+evidence and never shown to the solver, is the golden control. At the pinned revision 6,862 rows have a
+statement the grader can freeze, and ``PASSING_PROOFS`` lists 4,035 of them, rows whose human proof
+``check_statements.py --write-proofs`` compiled without ``sorry`` with the grader's toolchain. Only listed rows
+become tasks, 4,033 of them since two restate eval problems, so every task has a working golden control
+whether or not the pipeline samples it.
 
 A row is rejected before it reaches the grader when it comes from MATH's test split, which holds
 MATH-500, when Prime Intellect's Lean environments (Apache-2.0), which pin the same toolchain, record
@@ -239,7 +240,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     select=is_human_proof_row,
                 ),
                 convert=convert_numina,
-                version="2",
+                version="4",
                 intended_use=IntendedUse.TRAIN,
                 controls=NUMINA_CONTROLS,
                 inputs={name: prime_list_source(name) for name in PRIME_LISTS},

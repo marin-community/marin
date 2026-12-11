@@ -8,11 +8,19 @@ Each task freezes a theorem statement. The solver sees the statement file with t
 the result and accepts it only if Prime Intellect's checker replays, in the kernel, a proof of the
 frozen statement that uses no axiom beyond ``propext``, ``Classical.choice`` and ``Quot.sound``.
 
+The target may sit inside the prefix's ``namespace`` and ``section`` blocks; the contract records its
+fully qualified name, which every grader step uses. A file with a ``module`` header is frozen as the plain
+file it reads as without one: its imports become plain imports, and its visibility modifiers, which a plain
+file accepts and ignores, stay. The grader needs the plain file, since a module's compiled object file keeps
+its theorems without their proofs, which leaves nothing to replay.
+
 The converter rejects, as source defects, the statements the grader could not freeze: no single
 ``sorry`` proof to replace, any declaration in the statement besides the target, a ``private`` target,
-a prefix that opens a ``namespace``, imports outside Mathlib, or helpers that use ``sorry``, ``admit``
-or ``axiom``. These are text checks on the comment-free source; the grader's own reference check, run
-by Lean, is what establishes the contract on every grade.
+a target name that differs from the one declared, an ``end`` that does not close the innermost scope by
+name, a scope command the converter does not read, imports outside Mathlib, of another module's private part,
+after the header or on a line with other text, no imports at all, or helpers that use ``sorry``, ``admit`` or
+``axiom``. These are text checks on the comment-free source; the grader's own reference check, run by
+Lean, is what establishes the contract on every grade.
 
 ProofNet-Verified is the audited ProofNet: undergraduate textbook exercises whose statements target Lean
 and Mathlib v4.34.0. At the pinned revision every contract validates with the grader's toolchain
@@ -44,6 +52,8 @@ from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     LEAN_VERSION,
     TARGET_NAME,
     Contract,
+    FileHeader,
+    file_header,
     without_comments,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
@@ -68,11 +78,15 @@ DECLARATION = re.compile(
     r"namespace|notation|macro|syntax|elab|attribute|run_cmd)(?![\w'])"
 )
 """Keywords of the declarations and commands a frozen statement may hold only one of: the target."""
-TARGET = re.compile(rf"(?P<keyword>theorem|lemma)\s+(?P<name>{TARGET_NAME.pattern})(?![\w'.!?])")
-"""The target's declaration, with a name the grader accepts; any other name is not a target."""
+TARGET = re.compile(rf"(?:protected\s+)?(?P<keyword>theorem|lemma)\s+(?P<name>{TARGET_NAME.pattern})(?![\w'.!?])")
+"""The target's declaration, with a name the grader accepts; any other name is not a target. ``protected``
+changes only how the name resolves, not what it is."""
 PREFIX_DEFECT = re.compile(r"(?<![\w.'])(?:sorry|admit|axiom)(?![\w'])")
-NAMESPACE = re.compile(r"(?<![\w.'])namespace(?![\w'])")
-IMPORT = re.compile(r"^\s*import\s+(?P<modules>[^\n]+)$", re.MULTILINE)
+SCOPE = re.compile(r"(?<![\w.'«])(?P<keyword>namespace|section|end|mutual)(?![\w'.!?»])(?:[ \t]+(?P<name>\S+))?")
+"""A command that opens or closes a scope, with the name on its line; ``noncomputable section`` and the
+module system's ``public section`` open a section like ``section``."""
+LATE_IMPORT = re.compile(r"^[ \t]*+import\s", re.MULTILINE)
+"""An import after the header, which Lean refuses."""
 SORRY = re.compile(r"(?<![\w.'])sorry(?![\w'])")
 
 INSTRUCTIONS = """Prove the theorem below in Lean 4, with Lean v{version} and Mathlib v{version}.
@@ -102,26 +116,92 @@ REPEATED_EXERCISES = {351: 168}
 """ProofNet-Verified rows that state an exercise an earlier row states, mapped to that row."""
 
 
-def statement_contract(prefix: str, formal_statement: str, target: str) -> Contract | ImportRejection:
-    """The grader's frozen contract for ``target``, or why the statement cannot be frozen."""
-    prefix, formal_statement = without_comments(prefix).strip(), without_comments(formal_statement).strip()
-    modules = [module for line in IMPORT.findall(prefix) for module in line.split()]
-    if any(module != "Mathlib" and not module.startswith("Mathlib.") for module in modules):
+def plain_file(prefix: str, header: FileHeader) -> str:
+    """``prefix`` read as a plain file: unchanged if its header is plain, else with its ``module`` header
+    rewritten as one plain import line for each module it imports."""
+    if header.plain:
+        return prefix
+    imports = "\n".join(f"import {name}" for name in header.imports)
+    return f"{imports}\n\n{prefix[header.end :].strip()}".strip()
+
+
+UNSUPPORTED_SCOPE = "The converter reads `namespace`, `section` and `end` only with a plain name on the keyword's line"
+
+
+def enter_scope(scopes: list[tuple[str, str]], keyword: str, name: str) -> ImportRejection | None:
+    """Apply one scope command to the open ``scopes``, innermost last, or say why the prefix cannot be frozen.
+    As in Lean, each component of a ``namespace`` or ``section`` name opens a scope, and ``end`` closes as many
+    as its name has components, matching them by name."""
+    if keyword == "mutual":
+        scopes.append((keyword, ""))
+        return None
+    if (keyword == "namespace" and not name) or (name and TARGET_NAME.fullmatch(name) is None):
+        return source_defect("unsupported_scope", UNSUPPORTED_SCOPE)
+    parts = name.split(".") if name else [""]
+    if "_root_" in parts:
+        return source_defect("unsupported_scope", UNSUPPORTED_SCOPE)
+    if keyword != "end":
+        scopes.extend((keyword, part) for part in parts)
+        return None
+    if scopes and scopes[-1][0] == "mutual" and not name:
+        scopes.pop()
+        return None
+    if len(parts) > len(scopes) or [part for _, part in scopes[-len(parts) :]] != parts:
+        return source_defect("unbalanced_scopes", "Each `end` must close the innermost open scope by name")
+    del scopes[-len(parts) :]
+    return None
+
+
+def current_namespace(prefix: str) -> list[str] | ImportRejection:
+    """The namespace a declaration after ``prefix`` is declared in, by component, as Lean's current namespace
+    there, or why the prefix's scopes cannot be read."""
+    scopes: list[tuple[str, str]] = []
+    for match in SCOPE.finditer(without_comments(prefix, keep_strings=False)):
+        if (problem := enter_scope(scopes, match["keyword"], match["name"] or "")) is not None:
+            return problem
+    if any(keyword == "mutual" for keyword, _ in scopes):
+        return source_defect("unbalanced_scopes", "A `mutual` block in the prefix has no `end`")
+    return [part for keyword, part in scopes if keyword == "namespace"]
+
+
+def header_defect(prefix: str, header: FileHeader) -> ImportRejection | None:
+    """Why the comment-free ``prefix``, whose header is ``header``, cannot be frozen, if its header is the reason."""
+    if header.private_imports:
+        return source_defect("imports_private_part", "A plain file cannot import another module's private part")
+    if not header.imports:
+        return source_defect("no_imports", "The reference check needs Lean, which only the prefix's imports bring")
+    if not header.alone or LATE_IMPORT.search(without_comments(prefix[header.end :], keep_strings=False)):
+        return source_defect("malformed_header", "Lean takes one module per import, all of them before any command")
+    if any(module != "Mathlib" and not module.startswith("Mathlib.") for module in header.imports):
         return source_defect("non_mathlib_import", "The grader image provides Mathlib only")
+    return None
+
+
+def statement_contract(prefix: str, formal_statement: str, target: str) -> Contract | ImportRejection:
+    """The grader's frozen contract for ``target``, or why the statement cannot be frozen. ``target`` is the
+    theorem's fully qualified name, or a dotted suffix of it; the contract records the full name."""
+    prefix, formal_statement = without_comments(prefix).strip(), without_comments(formal_statement).strip()
+    if (defect := header_defect(prefix, header := file_header(prefix))) is not None:
+        return defect
+    prefix = plain_file(prefix, header)
     if PREFIX_DEFECT.search(prefix):
         return source_defect("unproved_helper", "Helpers must be proved and add no axioms")
-    if NAMESPACE.search(prefix):
-        return source_defect("opens_namespace", "The prefix must not open a namespace, which renames the target")
+    if isinstance(namespace := current_namespace(prefix), ImportRejection):
+        return namespace
     match = SORRY_PROOF.match(formal_statement)
     if match is None or len(SORRY.findall(formal_statement)) != 1:
         return source_defect("no_sorry_proof", "The statement must end in a single sorry proof to replace")
     statement = match["statement"].strip()
     declaration = statement[LEADING.match(statement).end() :]
     found = TARGET.match(declaration)
-    if found is None or found["name"] != target or len(DECLARATION.findall(declaration)) != 1:
+    if found is None or len(DECLARATION.findall(declaration)) != 1:
         names = [name for _, name in TARGET.findall(statement)]
         return source_defect("ambiguous_target", f"Expected only the public theorem {target}, found {names}")
-    return Contract(prefix=prefix, statement=statement, target=target)
+    declared = found["name"].split(".")
+    qualified = ".".join(declared[1:] if declared[0] == "_root_" else [*namespace, *declared])
+    if "_root_" in qualified.split(".") or (qualified != target and not qualified.endswith(f".{target}")):
+        return source_defect("ambiguous_target", f"Expected the public theorem {target}, found {qualified}")
+    return Contract(prefix=prefix, statement=statement, target=qualified)
 
 
 def proof_task(
@@ -198,7 +278,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.JSONL,
                 ),
                 convert=convert_proofnet_verified,
-                version="2",
+                version="4",
                 intended_use=IntendedUse.EVAL,
                 controls=LEAN_PROOF_CONTROLS,
                 grader=LEAN_KERNEL_GRADER_PACKAGES,

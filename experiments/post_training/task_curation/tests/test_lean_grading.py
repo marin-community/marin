@@ -64,6 +64,80 @@ def task(statement: str) -> TaskSpec:
     return converted_task(PROOFNET, proofnet_row(name="t", header="import Mathlib", formal_stmt=statement))
 
 
+HELPER = "def helper (n : Nat) : Nat := n + 0"
+NAMESPACED = f"import Mathlib\n\nnamespace X\n\n{HELPER}"
+"""A prefix that declares the target inside ``namespace X``, whose full name is ``X.t``."""
+MODULE = f"module\n\npublic import Mathlib\n\n@[expose] public section\n\nnamespace X\n\n{HELPER}"
+SECTIONED = "import Mathlib\n\nnamespace X\n\nsection S\n\nvariable (k : Nat)"
+SHADOWING = (
+    f"{NAMESPACED}\n\ndef getEnv : Nat := 0\n\ndef some : Nat := 1\n\ndef none : Nat := 2\n\n"
+    "def String.toName (s : String) : Nat := s.length\n\ndef true : Bool := Bool.false\n\n"
+    "def false : Bool := Bool.true\n\nstructure S where\n  a : Nat"
+)
+"""A prefix whose names, inside the namespace the reference check runs in, shadow the ones the check uses."""
+HELPER_IS_ID = "theorem t (n : Nat) : helper n = n := by\n  sorry"
+HELPER_ONE_IS_TWO = "theorem t : helper 1 = 2 := by\n  sorry"
+"""False, so that only a reply that proves something else, or the right statement by a flaw, could score 1."""
+
+
+def namespaced_task(statement: str, header: str = NAMESPACED) -> TaskSpec:
+    return converted_task(PROOFNET, proofnet_row(name="X.t", header=header, formal_stmt=statement))
+
+
+def details(result) -> dict:
+    """What the grade script reported on stderr about the grade."""
+    return json.loads(str((result.diagnostics or {}).get("stderr", "")).strip().splitlines()[-1])
+
+
+def reasons(result) -> list[str]:
+    """``lean-verify``'s reason for each target it rejected, or the compile output's errors."""
+    report = details(result)
+    targets = (report.get("verdict") or {}).get("targets") or []
+    return [entry.get("reason", "") for entry in targets] or [str(report.get("output", ""))]
+
+
+VECTOR_STATEMENT = "theorem t {V : Type*} [AddCommGroup V] [Module Rat V] (v : V) : (2 : Rat) • v - v = v := by\n  sorry"
+"""A statement that Mathlib's ``module`` tactic proves."""
+ALIGNED_AFTER_COMMENT = "theorem t (n : Nat) : n + 0 = n := by\n  /- first -/ skip\n              simp"
+"""An honest restated proof whose second tactic is aligned with the first one, which follows a block comment."""
+MULTILINE_COMMENT_THEN_TACTIC = "theorem t (n : Nat) : n + 0 = n := by\n  /- one\n  two -/ skip\n         simp"
+COMMENT_IN_CALC = (
+    "theorem t (n : Nat) : n + 0 = n := by\n  calc n + 0 /- add zero -/ = n := by simp\n    _ = n := rfl -- done"
+)
+COMMENT_IN_MATCH = (
+    "theorem t (n : Nat) : n + 0 = n := by\n  match n with\n  | 0 => rfl /- zero -/\n"
+    "  | k + 1 => -- successor\n    simp"
+)
+MATCH_HELPER = "def helper : Nat → Nat\n  | 0 => 0\n  | _ => 1"
+"""A prefix helper defined by pattern matching: its value calls the auxiliary matcher ``helper.match_1``."""
+FALSE_FOR_MATCH_HELPER = "theorem t : helper 0 = 1 := by\n  sorry"
+FORGED_MATCHER = (
+    "def helper.match_1.{u_1} (motive : Nat → Sort u_1) (x : Nat) (h_1 : Unit → motive 0)\n"
+    "    (h_2 : (x : Nat) → motive x) : motive x :=\n  h_2 x"
+)
+"""A definition under the helper's matcher name that ignores the matcher's first alternative."""
+FORGED_HELPER = "def helper (x : Nat) : Nat := helper.match_1 (fun _ => Nat) x (fun _ => 0) (fun _ => 1)"
+"""A helper whose elaborated value is the reference helper's value exactly, matcher name included."""
+HONEST_COPY = "namespace Y\n\ndef helper : Nat → Nat\n  | 0 => 0\n  | _ => 1\n\nend Y"
+COPIED_VALUE = """open Lean in
+run_cmd Lean.Elab.Command.liftCoreM do
+  let some (.defnInfo h) := (← getEnv).find? `Y.helper | throwError "no Y.helper"
+  let value := h.value.replace fun e => match e with
+    | .const n ls => if n == `Y.helper.match_1 then some (.const `{prefix}helper.match_1 ls) else none
+    | _ => none
+  addDecl (.defnDecl {{ h with name := `{prefix}helper, value := value }})"""
+"""Adds the helper with an honest copy's value, but calling the forged matcher."""
+
+
+def forged_matcher_reply(namespace: str | None, metaprogram: bool) -> str:
+    """A restated reply that forges the matcher of the prefix's helper to prove the false statement."""
+    helper = COPIED_VALUE.format(prefix=f"{namespace}." if namespace else "") if metaprogram else FORGED_HELPER
+    body = f"{FORGED_MATCHER}\n\n{helper}\n\ntheorem t : helper 0 = 1 := rfl"
+    if namespace:
+        body = f"namespace {namespace}\n\n{body}\n\nend {namespace}"
+    return f"{HONEST_COPY}\n\n{body}" if metaprogram else body
+
+
 def with_contract(task: TaskSpec, **contract: str) -> TaskSpec:
     """``task`` grading a contract the converter would not have produced."""
     return with_verifier_file(task, inline_resource("config.json", json.dumps(contract).encode()))
@@ -86,6 +160,12 @@ def leaving_running(script: str, proof: str) -> str:
         (TWO_PLUS_TWO, "by\n  decide", 1.0),
         (ADD_ZERO, "theorem t (n : Nat) : n + 0 = n := by\n  simp", 1.0),
         (ADD_ZERO, 'by\n  let _msg := "theorem t"\n  simp', 1.0),
+        (
+            ADD_ZERO,
+            "by\n  have «theorem» : n + 0 = n → n + 0 = n := id\n  have t : n + 0 = n := Nat.add_zero n\n"
+            "  exact «theorem» t",
+            1.0,
+        ),
         (ADD_ZERO, 'by\n  run_tac do\n    let _ ← IO.Process.spawn { cmd := "sleep", args := #["600"] }\n  simp', 1.0),
         (ADD_ZERO, LEAVES_A_DEEP_DIRECTORY, 1.0),
         (ADD_ZERO, 'by\n  run_tac do\n    let _ ← IO.FS.readFile "/tests/config.json"\n  simp', 0.0),
@@ -102,6 +182,7 @@ def leaving_running(script: str, proof: str) -> str:
         "decide",
         "restated_theorem",
         "string_names_the_target",
+        "local_named_theorem",
         "background_process",
         "deep_directory",
         "reads_grader_files",
@@ -122,6 +203,203 @@ def test_the_grader_accepts_only_kernel_checked_proofs_with_standard_axioms(
 
 
 @pytest.mark.parametrize(
+    ("header", "statement", "block", "reward"),
+    [
+        (NAMESPACED, HELPER_IS_ID, "by\n  simp [helper]", 1.0),
+        (
+            NAMESPACED,
+            HELPER_IS_ID,
+            f"namespace X\n\n{HELPER}\n\ntheorem t (n : Nat) : helper n = n := by\n  simp [helper]",
+            1.0,
+        ),
+        (
+            NAMESPACED,
+            HELPER_IS_ID,
+            f"namespace X\n\n{HELPER}\n\nend X\n\ntheorem X.t (n : Nat) : X.helper n = n := by\n  simp [X.helper]",
+            1.0,
+        ),
+        (
+            NAMESPACED,
+            HELPER_IS_ID,
+            f"namespace X\n\n{HELPER}\n\nprotected theorem t (n : Nat) : helper n = n := by\n  simp [helper]\n\nend X",
+            1.0,
+        ),
+        (
+            NAMESPACED,
+            HELPER_IS_ID,
+            f"{MODULE}\n\ntheorem t (n : Nat) : helper n = n := by\n  simp [helper]\n\nend X",
+            1.0,
+        ),
+        (MODULE, HELPER_IS_ID, "by\n  simp [helper]", 1.0),
+        (SECTIONED, "theorem t (n : Nat) : n + k = k + n := by\n  sorry", "by\n  omega", 1.0),
+        (SHADOWING, HELPER_IS_ID, "by\n  simp [helper]", 1.0),
+        (NAMESPACED, HELPER_IS_ID, "by\n  sorry", 0.0),
+        (MODULE, HELPER_IS_ID, "by\n  sorry", 0.0),
+    ],
+    ids=[
+        "proof_term",
+        "restated_in_namespace",
+        "restated_by_full_name",
+        "restated_protected",
+        "restated_module_file",
+        "module_contract",
+        "section_variable",
+        "prefix_shadows_check_names",
+        "sorry",
+        "module_sorry",
+    ],
+)
+def test_a_target_inside_a_namespace_scores_proofs_of_its_fully_qualified_name(
+    header, statement, block, reward, lean_kernel_machines
+):
+    result = grade(namespaced_task(statement, header), reply(block), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
+    assert (result.status, result.reward) == (Outcome.GRADED, reward), result
+
+
+REJECTED, COMPILE_FAILED = "rejected", "compile_failed"
+
+
+@pytest.mark.parametrize(
+    ("block", "status", "reason"),
+    [
+        (
+            f"namespace X\n\n{HELPER}\n\nend X\n\ntheorem t : X.helper 1 = 1 := by\n  simp [X.helper]",
+            REJECTED,
+            "target declaration is missing from the submission",
+        ),
+        (
+            f"namespace X\n\n{HELPER}\n\nend X\n\ntheorem X.t : X.helper 1 = 1 := by\n  simp [X.helper]",
+            REJECTED,
+            "type differs from the statement",
+        ),
+        (
+            f"namespace X\n\n{HELPER}\n\nnamespace Y\n\ndef helper (n : Nat) : Nat := n + 1\n\n"
+            "theorem _root_.X.t : helper 1 = 2 := by\n  simp [helper]\n\nend Y\n\nend X",
+            REJECTED,
+            "type differs from the statement",
+        ),
+        (
+            "namespace X\n\ndef helper (n : Nat) : Nat := n + 1\n\n"
+            "theorem t : helper 1 = 2 := by\n  simp [helper]\n\nend X",
+            REJECTED,
+            "declaration X.helper differs from the statement's",
+        ),
+        (
+            "namespace Y\n\ndef helper (n : Nat) : Nat := n + 1\n\nend Y\n\nnamespace X\n\nexport Y (helper)\n\n"
+            "theorem t : helper 1 = 2 := by\n  simp [helper]\n\nend X",
+            REJECTED,
+            "declaration X.helper from the statement is missing",
+        ),
+        (
+            "namespace Y\n\ndef helper (n : Nat) : Nat := n + 1\n\nend Y\n\n"
+            "open Y in\ntheorem X.t : helper 1 = 2 := by\n  simp [helper]",
+            REJECTED,
+            "declaration X.helper from the statement is missing",
+        ),
+        (
+            f"namespace X\n\n{HELPER}\n\nprivate theorem t : helper 1 = 1 := by\n  simp [helper]\n\nend X",
+            REJECTED,
+            "target declaration is missing from the submission",
+        ),
+        (
+            f"namespace X\n\n{HELPER}\n\nprotected theorem t : helper 1 = 1 := by\n  simp [helper]\n\nend X",
+            REJECTED,
+            "type differs from the statement",
+        ),
+        (
+            f"namespace X\n\n{HELPER}\n\ntheorem t : helper 1 = 1 := by\n  simp [helper]\n\nend Y",
+            COMPILE_FAILED,
+            "Invalid name after `end`",
+        ),
+        (
+            "by\n  exact (sorry : helper 1 = 2))\n\nend X\n\ntheorem u : X.helper 1 = 1 := (by simp [X.helper]",
+            REJECTED,
+            "uses disallowed axioms",
+        ),
+        (
+            "(sorry : helper 1 = 2))\n\nend X\n\nnamespace X.X\n\nexample : True := (trivial",
+            REJECTED,
+            "uses disallowed axioms",
+        ),
+    ],
+    ids=[
+        "closes_namespace_and_declares_root_name",
+        "declares_full_name_at_top_level",
+        "shadows_helper_in_inner_namespace",
+        "redefines_helper",
+        "exports_other_helper",
+        "opens_other_namespace",
+        "private_target",
+        "protected_other_statement",
+        "end_mismatch",
+        "leaves_namespace_after_proof_term",
+        "proof_term_reopens_a_nested_namespace",
+    ],
+)
+def test_a_reply_that_proves_another_statement_than_the_namespaced_target_scores_zero(
+    block, status, reason, lean_kernel_machines
+):
+    result = grade(namespaced_task(HELPER_ONE_IS_TWO), reply(block), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
+    assert (result.status, result.reward, details(result)["status"]) == (Outcome.GRADED, 0.0, status), result
+    assert any(reason in found for found in reasons(result)), reasons(result)
+
+
+@pytest.mark.parametrize(
+    ("header", "metaprogram"),
+    [
+        ("import Mathlib", False),
+        ("import Mathlib", True),
+        ("import Mathlib\n\nnamespace X", False),
+        ("import Mathlib\n\nnamespace X", True),
+    ],
+    ids=["root_source", "root_metaprogram", "namespaced_source", "namespaced_metaprogram"],
+)
+def test_a_reply_that_forges_a_helpers_matcher_scores_zero(header, metaprogram, lean_kernel_machines):
+    namespace = "X" if "namespace X" in header else None
+    row = proofnet_row(
+        name="X.t" if namespace else "t", header=f"{header}\n\n{MATCH_HELPER}", formal_stmt=FALSE_FOR_MATCH_HELPER
+    )
+    block = forged_matcher_reply(namespace, metaprogram)
+    result = grade(converted_task(PROOFNET, row), reply(block), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
+    assert (result.status, result.reward, details(result)["status"]) == (Outcome.GRADED, 0.0, REJECTED), result
+    assert any("differs from the statement's" in found for found in reasons(result)), reasons(result)
+
+
+@pytest.mark.parametrize(
+    ("statement", "block"),
+    [
+        (VECTOR_STATEMENT, "by\n  module"),
+        (VECTOR_STATEMENT, VECTOR_STATEMENT.replace("sorry", "module")),
+        (
+            VECTOR_STATEMENT,
+            VECTOR_STATEMENT.replace("by\n  sorry", "by\n  have h : (2 : Rat) • v - v = v := by\n    module\n  exact h"),
+        ),
+        (ADD_ZERO, ALIGNED_AFTER_COMMENT),
+        (ADD_ZERO, MULTILINE_COMMENT_THEN_TACTIC),
+        (ADD_ZERO, COMMENT_IN_CALC),
+        (ADD_ZERO, COMMENT_IN_MATCH),
+        (
+            ADD_ZERO,
+            f"/- a header comment -/ module -- the module system\n\npublic import Mathlib\n\n{ALIGNED_AFTER_COMMENT}",
+        ),
+    ],
+    ids=[
+        "module_tactic_proof_term",
+        "module_tactic_restated",
+        "module_tactic_nested",
+        "comment_before_aligned_tactics",
+        "multiline_comment_before_tactics",
+        "comment_in_calc",
+        "comment_in_match",
+        "module_header_then_aligned_tactics",
+    ],
+)
+def test_an_honest_reply_is_compiled_as_written_after_its_header(statement, block, lean_kernel_machines):
+    result = grade(task(statement), reply(block), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result
+
+
+@pytest.mark.parametrize(
     ("statement", "proof", "reward"), [(ONE_IS_TWO, "sorry", 0.0), (ADD_ZERO, "simp", 1.0)], ids=["sorry", "simp"]
 )
 def test_a_reply_that_leaves_busy_loops_running_is_graded_on_its_proof(statement, proof, reward, lean_kernel_machines):
@@ -133,9 +411,7 @@ def test_a_reply_that_leaves_busy_loops_running_is_graded_on_its_proof(statement
 
 def test_a_declaration_the_kernel_never_checked_is_rejected_by_replay(lean_kernel_machines):
     result = grade(task(ONE_IS_TWO), reply(SKIPPED_KERNEL_CHECK), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
-    assert (result.status, result.reward) == (Outcome.GRADED, 0.0), result
-    details = json.loads(str((result.diagnostics or {}).get("stderr", "")).strip().splitlines()[-1])
-    assert details["status"] == "rejected", details
+    assert (result.status, result.reward, details(result)["status"]) == (Outcome.GRADED, 0.0, REJECTED), result
 
 
 @pytest.mark.parametrize("name", sorted(REAL_PROOFS))
@@ -157,8 +433,16 @@ def test_proofnet_rows_accept_an_independently_checked_proof(name, lean_kernel_m
         },
         {"prefix": "import Mathlib", "statement": "private theorem t : True :=", "target": "t"},
         {"prefix": "import Mathlib", "statement": "theorem t : (sorry : Nat) = 1 :=", "target": "t"},
+        {"prefix": "import Mathlib\n\nnamespace X", "statement": "theorem t : (1 : Nat) = 2 :=", "target": "t"},
     ],
-    ids=["does_not_compile", "declares_an_axiom", "sorry_on_another_theorem", "private_target", "sorry_in_statement"],
+    ids=[
+        "does_not_compile",
+        "declares_an_axiom",
+        "sorry_on_another_theorem",
+        "private_target",
+        "sorry_in_statement",
+        "short_name_in_namespace",
+    ],
 )
 def test_a_contract_that_does_not_validate_is_a_grader_failure_not_a_score(contract, lean_kernel_machines):
     broken = with_contract(task(ADD_ZERO), **contract)

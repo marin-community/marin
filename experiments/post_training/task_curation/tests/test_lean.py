@@ -18,9 +18,11 @@ from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     Contract,
     GraderFailure,
     accepted,
+    blank_comments,
     candidate_source,
     copy_untrusted,
     declares_target,
+    file_header,
     proof_block,
     verdict_line,
     without_comments,
@@ -104,9 +106,20 @@ def test_leading_options_attributes_and_comments_keep_the_target(statement):
         ({"helper": "lemma helper : True := by\n  sorry"}, "unproved_helper"),
         ({"helper": "lemma helper : True := by\n  admit"}, "unproved_helper"),
         ({"helper": "/-- given -/ axiom helper : False"}, "unproved_helper"),
-        ({"helper": "namespace Foo"}, "opens_namespace"),
+        ({"helper": "namespace Foo\nend Bar"}, "unbalanced_scopes"),
+        ({"helper": "namespace Foo\nsection\nend Foo"}, "unbalanced_scopes"),
+        ({"helper": "section Foo\nend"}, "unbalanced_scopes"),
+        ({"helper": "namespace _root_.Foo"}, "unsupported_scope"),
+        ({"helper": "namespace\n  Foo"}, "unsupported_scope"),
+        ({"helper": "mutual\ndef a : Nat := 0\ndef b : Nat := 0"}, "unbalanced_scopes"),
+        ({"helper": "namespace Foo", "name": "Bar.Artin_exercise_2_2_9"}, "ambiguous_target"),
+        ({"helper": "namespace Foo", "name": "Foo.other"}, "ambiguous_target"),
+        ({"header": "module\n\npublic import Mathlib\npublic import SomethingElse"}, "non_mathlib_import"),
+        ({"header": "module\n\npublic import Mathlib\nimport all Mathlib.Logic.Basic"}, "imports_private_part"),
+        ({"header": "open Nat"}, "no_imports"),
         ({"header": "import Mathlib\nimport SomethingElse"}, "non_mathlib_import"),
-        ({"header": "import Mathlib Lean"}, "non_mathlib_import"),
+        ({"header": "import Mathlib Lean"}, "malformed_header"),
+        ({"helper": "def x : Nat := 1\nimport Mathlib.Tactic"}, "malformed_header"),
         ({"formal_stmt": ""}, "missing_input"),
     ],
 )
@@ -114,6 +127,73 @@ def test_a_statement_the_grader_cannot_freeze_is_a_source_defect(fields, reason)
     result = convert_row(PROOFNET, proofnet_row(**fields))
     assert isinstance(result, ImportRejection)
     assert result.reason == reason
+
+
+@pytest.mark.parametrize(
+    ("helper", "formal_stmt", "name", "target"),
+    [
+        ("namespace Foo", "theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
+        ("namespace Foo.Bar", "theorem t : True := by\n  sorry", "Foo.Bar.t", "Foo.Bar.t"),
+        ("namespace Foo\nnamespace Bar\nend Bar", "theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
+        ("namespace Foo.Bar\nend Bar", "theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
+        ("namespace Foo\nsection S\nvariable (n : Nat)", "theorem t : n = n := by\n  sorry", "Foo.t", "Foo.t"),
+        ("namespace Foo\nnoncomputable section", "theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
+        ("namespace Foo\nend Foo", "theorem t : True := by\n  sorry", "t", "t"),
+        ("namespace Foo\nmutual\ndef a : Nat := 0\nend", "theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
+        ("namespace Foo", "theorem Bar.t : True := by\n  sorry", "Foo.Bar.t", "Foo.Bar.t"),
+        ("namespace Foo", "theorem _root_.t : True := by\n  sorry", "t", "t"),
+        ("namespace Foo", "protected theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
+        ("namespace Foo", "theorem t : True := by\n  sorry", "t", "Foo.t"),
+        ('namespace Foo\n/- end -/\ndef s : String := "end"', "theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
+        ('def q : Char := \'"\'\nnamespace Foo\ndef s := "x"', "theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
+        ("def «x namespace B y» : Nat := 1", "theorem t : True := by\n  sorry", "t", "t"),
+        ("def h' : Nat := 1\nnamespace Foo\ndef h'' : Char := 'a'", "theorem t : True := by\n  sorry", "Foo.t", "Foo.t"),
+    ],
+    ids=[
+        "namespace",
+        "dotted_namespace",
+        "closed_inner_namespace",
+        "closed_last_component",
+        "section_with_variable",
+        "noncomputable_section",
+        "closed_namespace",
+        "mutual_block",
+        "dotted_declaration",
+        "root_declaration",
+        "protected",
+        "short_name_given",
+        "end_in_comment_and_string",
+        "quote_in_character_literal",
+        "keyword_in_guillemet_name",
+        "primes_and_character_literal",
+    ],
+)
+def test_a_target_inside_namespaces_is_frozen_by_its_fully_qualified_name(helper, formal_stmt, name, target):
+    row = proofnet_row(header="import Mathlib", helper=helper, formal_stmt=formal_stmt, name=name)
+    frozen = contract(converted_task(PROOFNET, row))
+    assert frozen["target"] == target
+    expected = 'namespace Foo\n \ndef s : String := "end"' if helper.startswith("namespace Foo\n/- end -/") else helper
+    assert frozen["prefix"] == f"import Mathlib\n\n{expected}"
+
+
+@pytest.mark.parametrize(
+    ("header", "prefix"),
+    [
+        (
+            "/- Copyright. -/\nmodule\n\npublic import Mathlib.Tactic\n\n@[expose] public section",
+            "import Mathlib.Tactic\n\n@[expose] public section",
+        ),
+        (
+            "module\n\npublic meta import Mathlib.Tactic\nmeta import Mathlib.Logic.Basic",
+            "import Mathlib.Tactic\nimport Mathlib.Logic.Basic",
+        ),
+        ("module public import Mathlib.Tactic\npublic\nmeta import Mathlib", "import Mathlib.Tactic\nimport Mathlib"),
+    ],
+    ids=["public_import", "meta_import", "one_line_and_split_modifiers"],
+)
+def test_a_module_file_is_frozen_as_the_plain_file_it_reads_as(header, prefix):
+    frozen = contract(converted_task(PROOFNET, proofnet_row(header=header)))
+    assert frozen["prefix"] == prefix
 
 
 def test_the_graded_block_is_the_last_lean_block_then_the_last_block_then_the_reply():
@@ -143,10 +223,138 @@ def test_a_restated_theorem_replaces_everything_after_the_imports():
         ("by\n  simp -- theorem t", False),
         ('by\n  let _msg := "theorem t"\n  simp', False),
         ("by\n  exact other_t", False),
+        ("by\n  have «theorem» : True → True := id\n  have t : True := trivial\n  exact «theorem» t", False),
+        ("by\n  have «lemma» : True → True := id\n  exact «lemma» trivial", False),
     ],
 )
 def test_a_reply_restates_the_target_only_with_a_declaration_outside_comments_and_strings(block, restated):
     assert declares_target(block, "t") is restated
+
+
+@pytest.mark.parametrize(
+    ("block", "restated"),
+    [
+        ("theorem t : True := trivial", True),
+        ("theorem B.t : True := trivial", True),
+        ("theorem A.B.t : True := trivial", True),
+        ("theorem _root_.A.B.t : True := trivial", True),
+        ("protected theorem t : True := trivial", True),
+        ("theorem «t» : True := trivial", True),
+        ("theorem A.«B».t : True := trivial", True),
+        ("theorem t.{u} : True := trivial", True),
+        ("theorem _root_.t : True := trivial", False),
+        ("theorem _root_.B.t : True := trivial", False),
+        ("theorem «t u» : True := trivial", False),
+        ("theorem C.t : True := trivial", False),
+        ("theorem t.u : True := trivial", False),
+        ("theorem tt : True := trivial", False),
+        ("by\n  exact A.B.t", False),
+    ],
+)
+def test_a_reply_restates_a_namespaced_target_by_its_full_name_or_a_dotted_suffix(block, restated):
+    assert declares_target(block, "A.B.t") is restated
+
+
+NAMESPACED = Contract(prefix="import Mathlib\n\nnamespace A", statement="theorem t : True :=", target="A.t")
+
+
+def test_a_restated_module_file_compiles_as_a_plain_file_after_the_prefixs_imports():
+    block = "module\n\npublic import Mathlib.Tactic\nmeta import Mathlib\n\n@[expose] public section\n\nnamespace A"
+    block += "\n\ntheorem t : True := trivial\n\nend A"
+    expected = "import Mathlib\n\n@[expose] public section\n\nnamespace A\n\ntheorem t : True := trivial\n\nend A\n"
+    assert candidate_source(NAMESPACED, block) == expected
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "module -- the module system",
+        "/- a header comment -/ module",
+        "/- one\n  two -/\nmodule",
+        "module public import Mathlib.Tactic",
+        "module\npublic\nmeta\nimport Mathlib.Tactic",
+    ],
+    ids=["line_comment", "leading_block_comment", "multiline_comment", "one_line_header", "split_modifiers"],
+)
+def test_a_restated_module_line_is_dropped_whatever_comments_surround_it(header):
+    block = f"{header}\n\npublic import Mathlib\n\nnamespace A\n\ntheorem t : True := trivial\n\nend A"
+    expected = "import Mathlib\n\nnamespace A\n\ntheorem t : True := trivial\n\nend A\n"
+    assert candidate_source(NAMESPACED, block) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "compiled"),
+    [
+        ("theorem A.t : True := by\n  module", None),
+        ("theorem A.t : True := by\n  have : True := by\n    module\n  trivial", None),
+        ('theorem A.t : True := by\n  let s := "\nimport Foo\nmodule\n"\n  trivial', None),
+        ("theorem A.t : True := by\n  /- first -/ skip\n              trivial", None),
+        (
+            "/- one\n  two -/ theorem A.t : True := by\n  -- a step\n  trivial",
+            "         theorem A.t : True := by\n  -- a step\n  trivial",
+        ),
+    ],
+    ids=["module_tactic", "nested_module_tactic", "header_words_in_a_string", "comment_before_tactic", "comments"],
+)
+def test_a_restated_file_is_compiled_as_written_after_its_header(body, compiled):
+    candidate = candidate_source(NAMESPACED, f"module\npublic import Mathlib\n\n{body}")
+    assert candidate == f"import Mathlib\n\n{compiled or body}\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "module", "imports", "plain", "first_command"),
+    [
+        ("import Mathlib\ntheorem t : True := trivial", False, ("Mathlib",), True, "theorem"),
+        ("module public import Mathlib.Tactic\n@[expose] public section", True, ("Mathlib.Tactic",), False, "@[expose]"),
+        (
+            "module\npublic\nimport Mathlib\npublic meta import Mathlib.Tactic\npublic section",
+            True,
+            ("Mathlib", "Mathlib.Tactic"),
+            False,
+            "public",
+        ),
+        ("/- c -/ import Mathlib -- c\n/-- doc -/ def x := 1", False, ("Mathlib",), True, "def"),
+        ("import Mathlib\nimport all Mathlib.Tactic\ndef x := 1", False, ("Mathlib", "Mathlib.Tactic"), False, "def"),
+        ("theorem t : True := trivial", False, (), True, "theorem"),
+    ],
+    ids=["plain", "one_line_module", "split_modifiers", "comments", "import_all", "no_header"],
+)
+def test_the_file_header_is_read_as_lean_reads_it(source, module, imports, plain, first_command):
+    header = file_header(source)
+    assert (header.module, header.imports, header.plain) == (module, imports, plain)
+    assert source[header.end :].startswith(first_command)
+
+
+def test_a_restated_module_file_with_crlf_line_ends_loses_its_header():
+    block = "module\r\npublic import Mathlib\r\n\r\ntheorem A.t : True := trivial\r\n"
+    candidate = candidate_source(NAMESPACED, block)
+    assert candidate.startswith("import Mathlib\n\n")
+    assert "module" not in candidate and "public" not in candidate
+
+
+def test_comments_end_at_character_literals_and_guillemet_names():
+    assert without_comments("def q : Char := '\"' -- c\n", keep_strings=False) == "def q : Char := ' '  \n"
+    assert without_comments("λ'\"' -- c", keep_strings=False) == "λ' '  "
+    assert without_comments("h℘'\"' -- c", keep_strings=False) == 'h℘\'""'
+    assert without_comments("def «a -- b» := h' -- c") == "def «a -- b» := h'  "
+    assert without_comments("x := '\\'' /- c -/ 1") == "x := '\\''   1"
+
+
+def test_comments_can_be_blanked_in_place():
+    assert blank_comments('a /- b\n c -/ d -- e\n"f -- g"') == 'a     \n      d     \n"f -- g"'
+
+
+def test_a_proof_term_stays_inside_the_prefixs_namespace():
+    assert (
+        candidate_source(NAMESPACED, "trivial")
+        == "import Mathlib\n\nnamespace A\n\ntheorem t : True :=\n  (\n    trivial\n  )\n"
+    )
+
+
+def test_a_contract_with_a_module_header_is_a_grader_failure():
+    config = {"prefix": "/- c -/\nmodule\n\npublic import Mathlib", "statement": "theorem t : True :=", "target": "t"}
+    with pytest.raises(GraderFailure):
+        Contract.from_config(config)
 
 
 def test_a_repeated_exercise_is_left_out():
@@ -171,6 +379,16 @@ SLOW_BLOCKS = {
     "open_block_comments": "/-" * (PROOF_BYTES // 2),
     "line_comments": "--\n" * (PROOF_BYTES // 3),
     "theorem_keywords": "theorem " * (PROOF_BYTES // 8),
+    "qualified_theorems": "theorem A.B." * (PROOF_BYTES // 12),
+    "public_modifiers": "public " * (PROOF_BYTES // 7),
+    "public_meta_lines": "public meta \n" * (PROOF_BYTES // 13),
+    "module_lines": "module \n" * (PROOF_BYTES // 8),
+    "character_quotes": "'\"" * (PROOF_BYTES // 2),
+    "open_guillemets": "«" * (PROOF_BYTES // 2),
+    "primes": "h'" * (PROOF_BYTES // 2),
+    "imports": "import " * (PROOF_BYTES // 7),
+    "modifiers": "public meta " * (PROOF_BYTES // 12),
+    "guillemet_names": "theorem «t» " * (PROOF_BYTES // 12),
 }
 """Proof blocks of the largest graded size shaped to make a backtracking pattern slow."""
 
@@ -180,7 +398,11 @@ def test_a_proof_block_is_read_in_linear_time_before_any_step(block):
     start = time.monotonic()
     without_comments(block)
     declares_target(block, "t")
+    declares_target(block, "A.B.t")
     candidate_source(ADD_ZERO, block)
+    candidate_source(NAMESPACED, block)
+    file_header(block)
+    blank_comments(block)
     assert time.monotonic() - start < 2
 
 
