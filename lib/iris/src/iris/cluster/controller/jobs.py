@@ -681,13 +681,15 @@ def _validate_launch_profile(
             "host docker socket); this cluster's backend does not support it. Use a privileged "
             "profile with an in-pod runtime, or submit to a docker-worker cluster.",
         )
-    if request.container_profile in (job_pb2.CONTAINER_PROFILE_GVISOR, job_pb2.CONTAINER_PROFILE_SANDBOX) and (
-        request.resources.device.WhichOneof("device") in ("gpu", "tpu")
-    ):
+    if request.container_profile in (
+        job_pb2.CONTAINER_PROFILE_GVISOR,
+        job_pb2.CONTAINER_PROFILE_SANDBOX,
+        job_pb2.CONTAINER_PROFILE_USERNS,
+    ) and (request.resources.device.WhichOneof("device") in ("gpu", "tpu")):
         raise ConnectError(
             Code.INVALID_ARGUMENT,
-            "SANDBOX and legacy GVISOR container profiles are CPU-only: Iris does not pass a GPU "
-            "or TPU into the sandbox runtime. Use the default or privileged profile for accelerator tasks.",
+            "SANDBOX, USERNS, and legacy GVISOR container profiles are CPU-only: Iris does not pass a GPU "
+            "or TPU into those profiles. Use the default or privileged profile for accelerator tasks.",
         )
     if request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX and (request.bundle_blob or request.bundle_id):
         raise ConnectError(
