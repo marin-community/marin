@@ -170,6 +170,18 @@ def _ubuntu_verifier_install(*packages: str) -> str:
 _BAKE_NUMPY = "numpy==2.2.6"
 _UBUNTU_PYTEST_NUMPY = _ubuntu_verifier_install("pytest==8.4.1", "pytest-json-ctrf==0.3.5", _BAKE_NUMPY)
 
+
+def _tb2_torch_install() -> str:
+    # The PyPI 2.5.1 wheel drags in the CUDA stack (9.1 GB with the base), past the
+    # provider's 5 GB snapshot cap; these are 2-CPU machines, so the bake pins the
+    # same version's CPU wheel from the project's own index instead.
+    return (
+        "uv pip install --python "
+        + TB2_VERIFIER_PYTHON
+        + " --extra-index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu"
+    )
+
+
 # Builds for tasks whose archived test.sh declares these installs at grade time (failing
 # silently when pip is absent in tb2-verifier-base-v1 or when grading runs offline). The
 # producer bakes each task's packages into its image build (VERIFIER_DEP_BUILD_RECIPES,
@@ -185,7 +197,7 @@ VERIFIER_DEP_BUILD_RECIPES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "contrastive_solver/model-training_20260605_015435_004": (
             _tb2_verifier_install("pandas==2.2.3", "scikit-learn==1.6.1", "joblib==1.4.2"),
         ),
-        "contrastive_solver/model-training_20260611_205750_001": (_tb2_verifier_install("torch==2.5.1"),),
+        "contrastive_solver/model-training_20260611_205750_001": (_tb2_torch_install(),),
         "contrastive_solver/machine-learning_20260601_053159_002": (_tb2_verifier_install(_BAKE_NUMPY),),
         "contrastive_solver/data-querying_20260604_194036_001": (
             _tb2_verifier_install("duckdb==1.2.1", "pyarrow==19.0.1"),

@@ -51,9 +51,37 @@ from experiments.post_training.task_curation.calibforge_rebuild import (
 from experiments.post_training.task_curation.tests.task_tar_fixtures import pack_tar as native_task_bytes
 
 _INSTALL_TOOLING = frozenset(
-    {"pip3", "pip", "uv", "install", "--python", TB2_VERIFIER_PYTHON, "apt-get", "apt", "update", "&&"}
+    {
+        "pip3",
+        "pip",
+        "uv",
+        "install",
+        "--python",
+        TB2_VERIFIER_PYTHON,
+        "apt-get",
+        "apt",
+        "update",
+        "&&",
+        "--index-url",
+        "--extra-index-url",
+    }
 )
-"""Tokens of a verifier-dependency install that are tooling or apt plumbing, not a pinned package."""
+"""Tokens of a verifier-dependency install that are tooling, index flags or their arguments."""
+
+
+def _install_tokens(install: str) -> list[str]:
+    """The meaningful tokens of one install line, with flag arguments and tooling dropped."""
+    tokens = []
+    skip_next = False
+    for token in install.split():
+        if skip_next:
+            skip_next = False
+            continue
+        if token in ("--index-url", "--extra-index-url"):
+            skip_next = True
+            continue
+        tokens.append(token)
+    return tokens
 
 
 def native_task(dockerfile: str, files: dict[str, bytes] | None = None, task_toml: bytes | None = None) -> bytes:
@@ -400,7 +428,7 @@ def test_every_verifier_dependency_bakes_into_an_image_build():
         assert re.fullmatch(r"FROM \S+@sha256:[0-9a-f]{64}", lines[0])
         for install in VERIFIER_DEP_BUILD_RECIPES[task_id]:
             assert f"RUN {install}" in lines
-            for token in install.split():
+            for token in _install_tokens(install):
                 unpinned = token not in _INSTALL_TOOLING and token != "python3-pip" and not token.startswith("-")
                 assert (not unpinned) or "==" in token, f"{task_id}: unpinned {token}"
         assert all("pip install" not in command for command in requirements.setup_commands)
