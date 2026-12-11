@@ -40,6 +40,7 @@ from urllib.parse import urlparse
 import httpx
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from rigging.auth import TokenProvider
 from rigging.credentials import ClientCredentials
 from rigging.server_auth import (
     PolicyAuthInterceptor,
@@ -201,6 +202,7 @@ class ControllerDashboard:
         jwt_manager: JwtTokenManager | None = None,
         federated_handoff: FederatedEndpointHandoff | None = None,
         federation_owner_check: FederationOwnerCheck | None = None,
+        log_server_token_provider: TokenProvider | None = None,
         proxy_decision_secret: str | None = None,
     ):
         self._service = service
@@ -220,6 +222,7 @@ class ControllerDashboard:
         # Authorizes an inbound federation-peer's /proxy by job ownership; set on a
         # cluster that receives federation, None otherwise.
         self._federation_owner_check = federation_owner_check
+        self._log_server_token_provider = log_server_token_provider
         self._proxy_decision_secret = proxy_decision_secret
         self._draining = threading.Event()
         self._exec_executor = BoundedThreadExecutor(
@@ -316,6 +319,14 @@ class ControllerDashboard:
                 if decision.query:
                     upstream = f"{upstream}?{decision.query}"
                 headers[UPSTREAM_URL_HEADER] = upstream
+                return Response(status_code=204, headers=headers)
+
+            if decision.direction == "log_server":
+                if decision.local_upstream is None:
+                    return JSONResponse({"error": "log server upstream unavailable"}, status_code=502)
+                headers[UPSTREAM_URL_HEADER] = decision.local_upstream
+                if self._log_server_token_provider is not None:
+                    headers[UPSTREAM_AUTHORIZATION_HEADER] = f"Bearer {self._log_server_token_provider.get_token()}"
                 return Response(status_code=204, headers=headers)
 
             if decision.direction != "outbound" or self._federated_handoff is None:

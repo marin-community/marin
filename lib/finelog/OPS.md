@@ -1,41 +1,37 @@
 # Finelog Operations
 
-## Access through the Iris IAP endpoint
+## Access through the Iris controller endpoint
 
 The Iris controller exposes its finelog server as the `/system/log-server`
 endpoint. For `iris.oa.dev`, the public path prefix is
-`https://iris.oa.dev/proxy/system.log-server/`.
+`https://iris.oa.dev/proxy/system.log-server/`, fronted by Cloudflare Access.
 
-Authenticate once with the built-in Marin desktop OAuth client (it is
-registered as an IAP programmatic client):
+Authenticate once with `cloudflared` through the Iris CLI:
 
 ```bash
-uv run iris --cluster marin login
+uv run iris --cluster=marin login
 ```
 
-The command caches a refresh token in `~/.config/marin/credentials/marin.json`.
-That refresh token mints a short-lived ID token without opening the browser
-again:
+`iris login` runs `cloudflared access login https://iris.oa.dev` and caches an
+Access JWT under `~/.cloudflared/` (or supply `CF_ACCESS_CLIENT_ID` and
+`CF_ACCESS_CLIENT_SECRET` for unattended callers):
 
 ```bash
-IAP_TOKEN="$(uv run python -c 'from rigging.credentials import iap_edge_provider; print(iap_edge_provider("marin").get_token())')"
+CF_TOKEN="$(cloudflared access token -app=https://iris.oa.dev)"
 curl --fail-with-body \
-  --header "Proxy-Authorization: Bearer ${IAP_TOKEN}" \
+  --header "cf-access-token: ${CF_TOKEN}" \
   https://iris.oa.dev/proxy/system.log-server/health
 ```
-
-IAP consumes `Proxy-Authorization`. Use `Authorization` separately if the
-target Iris route also requires an Iris JWT.
 
 The endpoint proxy replaces `/` in endpoint names with `.`. Use
 `system.log-server` for `/system/log-server`; `/proxy/system/finelog` addresses
 a different endpoint and does not reach finelog.
 
-The finelog CLI uses the same cached credentials when its deployment config
-sets `client_url`:
+The finelog CLI uses the same cached Cloudflare Access credentials when its
+deployment config sets a `cf-access+https://` `client_url`:
 
 ```bash
-uv run finelog query marin 'SELECT * FROM "iris.profile" LIMIT 10'
+uv run finelog query marin-cw 'SELECT * FROM "iris.profile" LIMIT 10'
 ```
 
 `query` prints JSONL by default. Pass a short query as one shell-quoted
@@ -73,12 +69,12 @@ gives scheduling preference without a hard CPU reservation; non-Linux platforms
 use separate pools without changing priority.
 
 Start with the server's stage timings when unrelated log and SQL requests slow
-down together. For the GCE hub:
+down together. For the CoreWeave hub (`marin-cw`):
 
 ```bash
-gcloud compute ssh finelog-marin --project hai-gcp-models --zone us-central1-a \
-  --tunnel-through-iap \
-  --command='sudo docker logs --since 5m finelog 2>&1 | grep -E "read execution report|slow FetchLogs RPC stage|slow Query RPC stage|object cache activity|object cache sweep"'
+kubectl --kubeconfig ~/.kube/coreweave-iris --context marin-gpu_US-EAST-02A \
+  -n finelog-hub logs deploy/finelog-marin-hub --since=5m | \
+  grep -E "read execution report|slow FetchLogs RPC stage|slow Query RPC stage|object cache activity|object cache sweep"
 ```
 
 Large `visibility_wait_ms` means the request waited for a structural storage
@@ -390,8 +386,8 @@ rows at or below this fence, including when compaction puts pre- and post-fence
 rows in one Parquet. Rows above the fence already have a semantic copy and must
 not be migrated again.
 
-The migrator rejects stores with forwarding cursors, so run it on the `marin`
-or `marin-dev` hub, not a `cw-*` sender. Preparation may run while Finelog is
+The migrator rejects stores with forwarding cursors, so run it on the `marin-cw`
+hub, not a `cw-*` sender. Preparation may run while Finelog is
 serving. It takes a consistent SQLite snapshot and hard-links exactly the local
 root Parquets named by that catalog under
 `.finelog-telemetry-v1-migration/source`. If compaction removes one during the
@@ -563,10 +559,11 @@ from the remote archive.
 
 ## Onboarding a cluster onto the forwarding hub
 
-`marin` is the hub: every other cluster's finelog forwards its rows there, so a
-job federated to CoreWeave reads back from `iris.oa.dev`. A sender authenticates
-with its own Ed25519 keypair — private half in Secret Manager, public half inline
-in the hub's `jwt` auth layer.
+`marin-cw` is the hub: every regional CoreWeave cluster's finelog forwards its
+rows there, so a job federated to CoreWeave reads back from `iris.oa.dev`. A
+sender authenticates with its own Ed25519 keypair — private half in OpenBao
+(synced into Kubernetes via VSO at `/run/rigging/secrets/FINELOG_SIGNING_KEY`),
+public half inline in the hub's `jwt` auth layer (`lib/finelog/config/marin-cw.yaml`).
 
 Mint the keypair. The private half never touches the repo; the public half is not
 secret and belongs in version control.
@@ -574,28 +571,28 @@ secret and belongs in version control.
 ```bash
 CLUSTER=cw-rno2a
 openssl genpkey -algorithm ed25519 -out "/tmp/$CLUSTER.pem"
-openssl pkey -in "/tmp/$CLUSTER.pem" -pubout          # -> paste into marin.yaml
+openssl pkey -in "/tmp/$CLUSTER.pem" -pubout          # -> paste into marin-cw.yaml
 
-gcloud secrets create "finelog-$CLUSTER-signing-key" \
-  --project=hai-gcp-models --replication-policy=automatic \
-  --labels=component=finelog,purpose=forwarding
-gcloud secrets versions add "finelog-$CLUSTER-signing-key" \
-  --project=hai-gcp-models --data-file="/tmp/$CLUSTER.pem"
+# Store the private half in OpenBao under the spoke's authorized policy path
+# (infra/openbao-config/policies/finelog-spoke.hcl, over port-forward to svc/openbao-active)
+bao kv put "secret/finelog/spokes/$CLUSTER/signing" FINELOG_SIGNING_KEY=@"/tmp/$CLUSTER.pem"
 shred -u "/tmp/$CLUSTER.pem"
 ```
 
-Then wire both ends. In `config/marin.yaml`, add a `jwt` key entry naming the
-cluster and its public key. In `config/$CLUSTER.yaml`, add `forwarding:` with the
-hub, the cluster name, and the pinned secret version:
+Then wire both ends. In `lib/finelog/config/marin-cw.yaml`, add a `jwt` key
+entry naming the cluster and its public key. In `lib/finelog/config/$CLUSTER.yaml`,
+add `forwarding:` with the hub, the cluster name, and the VSO-mounted signing
+key file:
 
 ```yaml
 forwarding:
   target: https://finelog.oa.dev
   cluster: cw-rno2a
-  signing_key: gcp-secret://projects/748532799086/secrets/finelog-cw-rno2a-signing-key/versions/1
+  signing_key:
+    - file:/run/rigging/secrets/FINELOG_SIGNING_KEY
 ```
 
-The public key in `marin.yaml` must be the public half of `forwarding.signing_key` —
+The public key in `marin-cw.yaml` must be the public half of `forwarding.signing_key` —
 that pairing is what authenticates the sender, and a wrong key is a 401 on every
 push. `forwarding.cluster` is the origin name the sender stamps on every forwarded
 row; keep it equal to the hub key entry's `cluster` label so reads line up. A sender
@@ -603,16 +600,13 @@ forwards rows whose `cluster` is empty or already its own `forwarding.cluster`, 
 skips rows naming any other cluster.
 
 Roll the **hub first** (a sender whose key the hub does not yet trust gets 401),
-then the sender. `deploy sync-secret` resolves `signing_key` from Secret Manager
-on the operator's machine and updates the pod's `<name>-env` Secret, so whoever
-runs it needs `roles/secretmanager.secretAccessor` on that secret. The Pulumi
-stack references that existing Kubernetes Secret without reading its values.
+then the sender. Export the CoreWeave S3 Pulumi backend environment and
+`PULUMI_CONFIG_PASSPHRASE` per
+[CoreWeave operations](../../docs/ops/coreweave-operations.md#2-running-pulumi-against-coreweave-s3):
 
 ```bash
-uv run finelog deploy restart marin              # hub: gcp backend, in-place
 export KUBECONFIG=~/.kube/coreweave-iris
-export R2_KEY_ID=... R2_KEY_SECRET=...
-uv run finelog deploy sync-secret "$CLUSTER"
+uv run marin-deploy finelog rollout marin-cw
 uv run marin-deploy finelog rollout "$CLUSTER"
 ```
 
@@ -637,7 +631,7 @@ the whole `log` namespace will time out. An empty `cluster` is the hub's own row
 a sender missing from this list is a sender whose rows are not arriving.
 
 ```bash
-uv run finelog query marin --format table \
+uv run finelog query marin-cw --format table \
   'SELECT cluster, count(*) AS rows FROM "log"
    WHERE epoch_ms > CAST(EXTRACT(EPOCH FROM now() - INTERVAL '\''10 minutes'\'') * 1000 AS BIGINT)
    GROUP BY cluster'
@@ -664,7 +658,7 @@ NoData and bridge/RPC errors alert rather than appearing healthy. On the
 regional Finelog UI, the table's Forwarding card shows the same visible,
 published, and settled boundaries for local diagnosis.
 
-The regional Finelog is the record; the `marin` hub is an asynchronous copy. If
+The regional Finelog is the record; the `marin-cw` hub is an asynchronous copy. If
 logs for a federated Iris task are absent from the hub, query the exact task key
 on both stores before diagnosing the pod-side shipper. Iris task keys include the
 attempt suffix, such as `:0`:
@@ -673,7 +667,7 @@ attempt suffix, such as `:0`:
 CLUSTER=cw-us-east-08a
 KEY=/user/job/task:0
 
-uv run finelog query marin --format table \
+uv run finelog query marin-cw --format table \
   "SELECT seq, epoch_ms, source, data, cluster FROM \"log\"
    WHERE key = '$KEY' AND cluster = '$CLUSTER' ORDER BY seq"
 uv run finelog query "$CLUSTER" --format table \
@@ -807,7 +801,7 @@ same forwarder copies them to the hub on a later successful sweep. Query dropped
 positions across the fleet for the last hour with:
 
 ```bash
-uv run finelog query marin --format table \
+uv run finelog query marin-cw --format table \
   'SELECT date_bin(INTERVAL '\''5 minutes'\'', to_timestamp_millis(timestamp_ms)) AS bucket,
           cluster,
           json_get(attributes_json, '\''namespace'\'') AS namespace,
@@ -828,11 +822,12 @@ Check `max(timestamp_ms)` for the sender before interpreting an empty hub result
 a hub or network failure the diagnostic telemetry is also delayed; run the same query
 against the regional target without a `cluster` predicate to inspect its local copy.
 
-To rotate a key, add the new Secret Manager version, add its public key alongside
-the old one under the same `keys[].cluster` (the hub accepts either), roll the
-hub, re-pin the sender's `signing_key` to the new version, run `deploy
-sync-secret`, update the sender's Pulumi stack, then drop the old public key and
-roll the hub again.
+To rotate a key, add its public key alongside the old one under the same
+`keys[].cluster` in `lib/finelog/config/marin-cw.yaml` (the hub accepts either),
+roll `marin-cw`, write the new private key to
+`secret/finelog/spokes/$CLUSTER/signing` in OpenBao (`FINELOG_SIGNING_KEY`) so
+VSO refreshes the sender's mounted secret, restart the sender pod (or roll its
+stack), then drop the old public key and roll `marin-cw` again.
 
 ## Checking that a server is ingesting
 
@@ -854,10 +849,9 @@ curl -sf http://<host>:<port>/api/server | jq .ingest
 
 `/api/server`'s `ingest` block names each namespace, its state, the error, when
 it first failed, and how many attempts have been made since. The dashboard's
-System page shows the same under **Ingest**. The GCE `deploy up`, `deploy
-restart`, and `safe_deploy` paths gate on the body; `safe_deploy` rolls back a
-failed GCE rollout. Kubernetes `marin-deploy finelog rollout` restores the captured
-ReplicaSet when Pulumi's post-Deployment `finelog deploy verify` fails.
+System page shows the same under **Ingest**. `marin-deploy finelog rollout`
+restores the captured ReplicaSet when Pulumi's post-Deployment
+`finelog deploy verify` fails.
 
 A disk-backed namespace rejects writes that would take its raw Arrow buffer
 above 200 MiB. Connect clients receive `resource_exhausted`; HTTP telemetry

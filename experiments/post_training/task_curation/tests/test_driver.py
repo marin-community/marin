@@ -28,7 +28,7 @@ from zephyr.readers import load_parquet
 from experiments.post_training.glm import GLM_BULK_TOKEN_ENV
 from experiments.post_training.task_curation import pipeline as processor
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
-from experiments.post_training.task_curation.driver import main
+from experiments.post_training.task_curation.driver import corpus_sources, main
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.images.build import environment_artifact
 from experiments.post_training.task_curation.pipeline import (
@@ -249,7 +249,7 @@ def test_dataset_cli_runs_own_ingestion_without_review_controller_or_build_setti
     runner = CliRunner()
     planned = runner.invoke(main, options)
     assert planned.exit_code == 0, planned.output
-    assert len(json.loads(planned.output)["sources"]) == 1
+    assert len(json.loads(planned.stdout)["sources"]) == 1
     assert not report.exists()
     assert not (tmp_path / "downloads").exists()
     assert not (tmp_path / "artifacts").exists()
@@ -258,6 +258,7 @@ def test_dataset_cli_runs_own_ingestion_without_review_controller_or_build_setti
         with set_current_client(client):
             executed = runner.invoke(main, [*options, "--run"])
         assert executed.exit_code == 0, executed.output
+        assert not (report.parent / "corpus.json").exists()
         outcome = json.loads(report.read_text())["sources"][0]
         result = outcome["result"]
         assert json.loads(StoragePath(result["outputs"]["numbers"]).read_text()) == expected
@@ -517,3 +518,8 @@ def test_full_campaign_grades_incomplete_curation_before_reporting_failure(tmp_p
     recovered = json.loads((cache / "campaigns/campaign.json").read_text())
     assert recovered["sources"][0]["status"] == "completed"
     assert recovered["sources"][0]["path"] != outcome["path"]
+
+    corpus = corpus_sources(str(cache / "campaigns/corpus.json"))
+    assert corpus.population == "admitted"
+    assert corpus.roots.keys() == {source.info.id}
+    assert list((Path(corpus.roots[source.info.id]) / "final").glob("*.parquet"))

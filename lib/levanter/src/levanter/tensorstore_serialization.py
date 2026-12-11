@@ -161,11 +161,11 @@ def build_kvstore_spec(path: str) -> dict:
         # a readable config path, even if that config is empty.
         if os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
             spec["aws_credentials"] = {"type": "environment"}
-        elif credentials_file := os.environ.get("AWS_SHARED_CREDENTIALS_FILE"):
+        elif (credentials_file := os.environ.get("AWS_SHARED_CREDENTIALS_FILE")) or os.environ.get("AWS_CONFIG_FILE"):
             spec["aws_credentials"] = {
                 "type": "profile",
                 "profile": os.environ.get("AWS_PROFILE") or "default",
-                "credentials_file": credentials_file,
+                "credentials_file": credentials_file or os.devnull,
                 "config_file": os.environ.get("AWS_CONFIG_FILE") or os.devnull,
             }
 

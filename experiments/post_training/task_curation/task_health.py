@@ -18,13 +18,15 @@ import os
 import re
 import tomllib
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from finestore.rl.run_records import LaunchState
 from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY, AttemptReceipt, Phase
-from marin.execution.artifact import validate_path_segment
+from marin.execution.artifact import CALVER_RE, validate_path_segment
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from marin.rl.skyrl import read_skyrl_attempt
 from marin.rl.skyrl_records import read_skyrl_launch_config
@@ -33,25 +35,28 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance
 from rigging.task_errors import setup_exit_is_task_failure
 from taskcompendium.grading_result import GradingFailure, Outcome
-from taskcompendium.identity import canonical_sha256
+from taskcompendium.identity import canonical_sha256, stored_task_digest
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.environment import environment_identity
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.post_training.rl_compose import SELECTION_ROOT, artifact_prefix
-from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT, publish_once
+from experiments.post_training.rl_compose import artifact_prefix
+from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT, content_version, publish_once
 from experiments.post_training.task_curation.selection import (
     SELECTION_PREFIX,
     TASK_SPEC_COLUMN,
     TRAIN_FILENAME,
     with_agentic_tag,
 )
+from experiments.post_training.task_sets import read_lock, validate_task_set_name
 
 MIN_FAILED_ATTEMPTS = 2
 MIN_FAILED_TASKS_PER_ENVIRONMENT = 2
 
-TASK_HEALTH_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / "rl-data/task-health")
+TASK_HEALTH_PREFIX = "rl-data/task-health"
+TASK_HEALTH_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / TASK_HEALTH_PREFIX)
 ATTEMPTS_FILENAME = "attempts.parquet"
+SKIP_PREFIX = f"{TASK_HEALTH_PREFIX}/skip"
 SKIP_FILENAME = "skip.parquet"
 MANIFEST_FILENAME = "manifest.json"
 # The installed-agent runtime grades this reward key unless the launch names another.
@@ -132,7 +137,7 @@ def _tasks(data: bytes) -> dict[str, tuple[TaskSpec, str]]:
     tasks = {}
     for raw in pq.read_table(io.BytesIO(data), columns=[TASK_SPEC_COLUMN])[TASK_SPEC_COLUMN].to_pylist():
         task = TaskSpec.model_validate_json(raw)
-        tasks[canonical_sha256(task.model_dump(mode="json"))] = task, raw
+        tasks[stored_task_digest(raw)] = task, raw
     return tasks
 
 
@@ -258,27 +263,98 @@ def _extract_attempts(config: dict, run: str, output: StoragePath) -> StoragePat
     return output / ATTEMPTS_FILENAME
 
 
+def published_skip_lists(root: StoragePath, *, require_manifest: bool = True) -> Iterator[tuple[StoragePath, dict]]:
+    """Return each list published under ``root`` with its manifest, oldest first."""
+    try:
+        children = sorted(root.ls(), key=lambda path: path.name)
+    except FileNotFoundError:
+        return
+    for child in children:
+        if require_manifest and not CALVER_RE.fullmatch(child.name):
+            raise ValueError(f"Invalid skip list version: {child.name}")
+        try:
+            manifest = json.loads((child / MANIFEST_FILENAME).read_text())
+        except FileNotFoundError as error:
+            if require_manifest:
+                raise ValueError(f"skip list {child.name} has no manifest.json") from error
+            continue
+        yield child, manifest
+
+
 def publish_skip_list(
-    selection: StoragePath,
+    selection_ref: str,
     attempts: list[StoragePath],
-    output: StoragePath,
+    artifact_root: str,
     code_commit: str,
     release: StoragePath | None = None,
-) -> dict:
-    """Publish the selection's training rows whose tasks or environments fail setup or verification."""
-    training = selection / TRAIN_FILENAME
-    data = {str(path): path.read_bytes() for path in (training, *attempts, *([release] if release else []))}
-    tasks = _tasks(data[str(training)])
-    # An attempt of a task outside its run's training selection has no digest.
+) -> StoragePath:
+    """Publish the base rows that failed in one training selection."""
+    name, explicit, _ = selection_ref.partition("@")
+    validate_task_set_name(name)
+    root = StoragePath(artifact_root)
+    selection_root = root / SELECTION_PREFIX
+    output = root / SKIP_PREFIX / name
+    inputs: dict[str, str] = {}
+
+    def read(path: StoragePath) -> bytes:
+        raw = path.read_bytes()
+        inputs[str(path)] = hashlib.sha256(raw).hexdigest()
+        return raw
+
+    snapshots = {path: pq.read_table(io.BytesIO(read(path))).to_pylist() for path in sorted(set(attempts), key=str)}
+    references = {row["selection"] for rows in snapshots.values() for row in rows}
+    if len(references) != 1 or None in references:
+        raise ValueError("Attempts must name one training selection")
+    reference = references.pop()
+    trained_name, trained_version = _name_version(reference)
+    copy, holdout, _ = trained_name.removeprefix(name).partition("-holdout-")
+    hint = "" if explicit else f". Pass {name}@VERSION for the training version"
+    if not trained_name.startswith(name) or copy not in ("", "-pi-native"):
+        raise ValueError(f"Attempts name a different training selection: {reference}{hint}")
+    version = _name_version(selection_ref)[1] if explicit else read_lock(name).version if holdout else trained_version
+    if not holdout and trained_version != version:
+        raise ValueError(f"Attempts name a different training selection: {reference}{hint}")
+    parent = selection_root / name / version / TRAIN_FILENAME
+    training = selection_root / f"{name}{copy}" / version / TRAIN_FILENAME
+
+    try:
+        tasks = _tasks(read(training))
+        base_tasks = tasks if training == parent else _tasks(read(parent))
+    except FileNotFoundError as error:
+        raise FileNotFoundError(f"Training selection file is missing: {error}{hint}") from error
+    released = {task.id: raw for task, raw in _tasks(read(release)).values()} if release else {}
+    parent_tasks = {task.id: (digest, task, raw) for digest, (task, raw) in base_tasks.items()}
+    parent_digests = {digest for digest, _, _ in parent_tasks.values()}
     unique = {}
-    for path in dict.fromkeys(attempts):
-        for row in pq.read_table(io.BytesIO(data[str(path)])).to_pylist():
+    for path, rows in snapshots.items():
+        unknown = [
+            row["task_id"]
+            for row in rows
+            if row["task_digest"] is not None
+            and row["task_digest"] not in tasks
+            and row["task_digest"] not in parent_digests
+        ]
+        if unknown:
+            raise ValueError(
+                f"Attempts file {path} has {len(unknown)} unmatched digests, first task: {unknown[0]}{hint}"
+            )
+        if not any(row["task_digest"] in tasks for row in rows):
+            raise ValueError(f"Attempts file {path} matches no task in {reference}{hint}")
+        for row in rows:
             if row["task_digest"] is None:
                 continue
             key = (row["run"], row["attempt_id"])
             row.setdefault("setup_exit_code", None)
             if unique.setdefault(key, row) != row:
                 raise ValueError(f"Conflicting records for attempt {key}")
+    identity = {
+        "inputs": dict(sorted(inputs.items())),
+        "min_failed_attempts": MIN_FAILED_ATTEMPTS,
+        "min_failed_tasks_per_environment": MIN_FAILED_TASKS_PER_ENVIRONMENT,
+    }
+    for child, manifest in published_skip_lists(output, require_manifest=False):
+        if all(manifest.get(key) == value for key, value in identity.items()):
+            return child
     rows = unique.values()
     graded = {row["task_digest"] for row in rows if row["outcome"] == Outcome.GRADED}
     attempted = Counter(row["task_digest"] for row in rows)
@@ -314,23 +390,25 @@ def publish_skip_list(
         for environment, count in environments.items()
         if environment[0] is not None and count >= MIN_FAILED_TASKS_PER_ENVIRONMENT
     }
-    released = {task.id: task for task, _ in _tasks(data[str(release)]).values()} if release else {}
     listed = []
-    for digest, (task, raw) in tasks.items():
+    for digest, (task, _) in tasks.items():
         unit = "task" if digest in broken else "environment" if _environment(task) in broken_environments else None
         if unit is None:
             continue
-        replacement = released.get(task.id)
-        if replacement is not None:
-            if "agentic" in task.tags:
-                replacement = with_agentic_tag(replacement)
-            if canonical_sha256(replacement.model_dump(mode="json")) != digest:
+        if task.id not in parent_tasks:
+            raise ValueError(f"Task {task.id} is missing from parent selection {parent}")
+        parent_digest, parent_task, parent_raw = parent_tasks[task.id]
+        replacement_json = released.get(task.id)
+        if replacement_json is not None:
+            if "agentic" in parent_task.tags:
+                replacement_json = with_agentic_tag(replacement_json)
+            if stored_task_digest(replacement_json) != parent_digest:
                 continue
         failed = failures.get(digest, [])
         lines = Counter(row["error"].partition("\n")[0] for row in failed if row["error"])
         listed.append(
             {
-                TASK_SPEC_COLUMN: raw,
+                TASK_SPEC_COLUMN: parent_raw,
                 "task_id": task.id,
                 "unit": unit,
                 "attempts": attempted[digest],
@@ -342,12 +420,11 @@ def publish_skip_list(
     if not listed:
         raise ValueError("No tasks meet the skip criteria")
     manifest = {
-        "inputs": {uri: hashlib.sha256(contents).hexdigest() for uri, contents in data.items()},
-        "min_failed_attempts": MIN_FAILED_ATTEMPTS,
-        "min_failed_tasks_per_environment": MIN_FAILED_TASKS_PER_ENVIRONMENT,
+        **identity,
         "code_commit": code_commit,
         "rows": len(listed),
     }
+    output = output / content_version(identity, datetime.now(UTC).date())
     publish_once(
         output,
         {
@@ -355,7 +432,7 @@ def publish_skip_list(
             MANIFEST_FILENAME: (json.dumps(manifest, indent=2) + "\n").encode(),
         },
     )
-    return manifest
+    return output
 
 
 def _name_version(value: str) -> tuple[str, str]:
@@ -400,13 +477,11 @@ def main() -> None:
     extract.add_argument("--cluster", required=True, help="Iris cluster whose storage prefix holds the run")
     extract.add_argument("--run", required=True, help="run artifact NAME@VERSION")
     skip = commands.add_parser("skip", help="publish a versioned skip list for a task selection")
-    skip.add_argument("--selection", required=True, help="task selection NAME@VERSION")
+    skip.add_argument("--selection", required=True, help="task selection NAME or NAME@VERSION")
     skip.add_argument("--attempts", nargs="+", required=True, help="attempts.parquet files from completed run snapshots")
-    skip.add_argument("--version", required=True, help="skip list version, YYYY.MM.DD.N")
     skip.add_argument("--release", help="fixed task file; a listed task whose digest differs there leaves the list")
     args = parser.parse_args()
     configure_coreweave_s3()
-    root = StoragePath(TASK_HEALTH_ROOT)
     if args.command == "extract":
         name, version = _name_version(args.run)
         prefix = os.environ.get("MARIN_PREFIX") or artifact_prefix(args.cluster)
@@ -416,15 +491,14 @@ def main() -> None:
     provenance = Provenance.capture()
     if provenance.dirty or not provenance.base_commit:
         raise SystemExit("Publish from a clean commit so the manifest identifies the code")
-    name, version = _name_version(args.selection)
-    manifest = publish_skip_list(
-        StoragePath(SELECTION_ROOT) / name / version,
+    published = publish_skip_list(
+        args.selection,
         [StoragePath(address) for address in args.attempts],
-        root / "skip" / name / args.version,
+        CANONICAL_ARTIFACT_ROOT,
         provenance.base_commit,
         StoragePath(args.release) if args.release else None,
     )
-    print(json.dumps(manifest))
+    print(published.name)
 
 
 if __name__ == "__main__":

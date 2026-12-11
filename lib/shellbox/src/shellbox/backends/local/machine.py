@@ -648,6 +648,8 @@ class LocalMachine(ProcessMachine):
                     start_new_session=True,
                 )
                 self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
+            expected = self.root.stat()
+            expected_uid = 0 if self.image is not None else os.geteuid()
             async with asyncio.timeout(KEEPER_STARTUP_TIMEOUT):
                 while True:
                     # The inherited file description shares bwrap's write
@@ -656,21 +658,24 @@ class LocalMachine(ProcessMachine):
                     if payload:
                         try:
                             status = json.loads(payload)
-                            pid = status["child-pid"]
-                            if self._init_pidfd is None:
-                                self._init_pidfd = _pin_init(pid, status["pid-namespace"])
-                            # info-fd is written before bwrap finishes mounting
-                            # and pivoting. Pinning root earlier would capture
-                            # the host root rather than the guest root.
-                            expected = self.root.stat()
-                            actual = os.stat(f"/proc/{pid}/root")
-                            expected_uid = 0 if self.image is not None else os.geteuid()
-                            mapped = Path(f"/proc/{pid}/uid_map").read_text().splitlines()
-                            final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
-                            if final_user and (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino):
-                                break
                         except json.JSONDecodeError:
                             pass  # bwrap may still be writing its single status document.
+                        else:
+                            pid = status["child-pid"]
+                            try:
+                                if self._init_pidfd is None:
+                                    self._init_pidfd = _pin_init(pid, status["pid-namespace"])
+                                # info-fd is written before bwrap finishes mounting
+                                # and pivoting. Pinning root earlier would capture
+                                # the host root rather than the guest root.
+                                actual = os.stat(f"/proc/{pid}/root")
+                                mapped = Path(f"/proc/{pid}/uid_map").read_text().splitlines()
+                            except (FileNotFoundError, ProcessLookupError):
+                                pass  # The child already exited; the keeper's exit below reports why.
+                            else:
+                                final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
+                                if final_user and (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino):
+                                    break
                     if self._keeper.returncode is not None:
                         assert self._keeper.stderr is not None
                         error = (await self._keeper.stderr.read()).decode(errors="replace")
@@ -1166,6 +1171,7 @@ def matches_local_environment(spec: MachineSpec) -> bool:
             spec,
             capabilities=capabilities,
             image_reference=reference,
+            backend=Backend.LOCAL,
         )
     except UnsupportedMachineSpec:
         return False
@@ -1208,7 +1214,7 @@ class LocalMachineFactory(MachineFactory):
     and any bwrap on ``PATH`` that starts the requested sandbox.
 
     Prepared images use private rootless umoci bundles, without host program mounts. Registry inputs
-    must be digest pinned. Only numeric root image users are supported. ``ttl`` bounds the lifetime of
+    must be digest pinned. Only root image users are supported. ``ttl`` bounds the lifetime of
     a task. With delegated cgroups, command interruption preserves the task;
     without delegation it closes every container in the task.
     """

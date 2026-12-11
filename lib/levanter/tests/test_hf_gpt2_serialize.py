@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import dataclasses
+import shutil
 import tempfile
 from typing import Optional, cast
 
@@ -9,11 +10,12 @@ import equinox
 import haliax as hax
 import jax
 import numpy as np
+import pytest
 from fsspec import AbstractFileSystem
 from jax.random import PRNGKey
 from numpy.testing import assert_allclose
 from rigging.filesystem.factory import filesystem
-from levanter.testing.helpers import arrays_only, skip_if_hf_model_not_accessible, skip_if_no_torch
+from levanter.testing.helpers import arrays_only, skip_if_no_torch
 from transformers import AutoModelForCausalLM
 from transformers import GPT2Config as HfGpt2Config
 from transformers import GPT2LMHeadModel as HfGpt2LMHeadModel
@@ -26,31 +28,48 @@ from levanter.optim.config import AdamConfig
 from levanter.utils.tree_utils import inference_mode
 from levanter.testing.helpers import use_test_mesh
 
-TEST_GPT2_MODEL_ID = "sshleifer/tiny-gpt2"
+
+@pytest.fixture(scope="module")
+def tiny_gpt2_checkpoint(tmp_path_factory, local_gpt2_tokenizer_path, local_gpt2_tokenizer):
+    import torch  # noqa: PLC0415  # optional dep: torch
+
+    path = tmp_path_factory.mktemp("tiny_gpt2")
+    shutil.copytree(local_gpt2_tokenizer_path, path, dirs_exist_ok=True)
+    config = HfGpt2Config(
+        vocab_size=len(local_gpt2_tokenizer),
+        n_positions=256,
+        n_embd=8,
+        n_layer=2,
+        n_head=2,
+        bos_token_id=local_gpt2_tokenizer.bos_token_id,
+        eos_token_id=local_gpt2_tokenizer.eos_token_id,
+    )
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(0)
+        HfGpt2LMHeadModel(config).save_pretrained(path)
+    return str(path)
 
 
 @skip_if_no_torch
-@skip_if_hf_model_not_accessible(TEST_GPT2_MODEL_ID)
-def test_hf_gpt2_roundtrip():
-    _roundtrip_compare_gpt2_checkpoint(TEST_GPT2_MODEL_ID, None)
+def test_hf_gpt2_roundtrip(tiny_gpt2_checkpoint):
+    _roundtrip_compare_gpt2_checkpoint(tiny_gpt2_checkpoint, None)
 
 
 @skip_if_no_torch
-@skip_if_hf_model_not_accessible(TEST_GPT2_MODEL_ID)
-def test_hf_gpt2_roundtrip_fa():
-    hf_config = HfGpt2Config.from_pretrained(TEST_GPT2_MODEL_ID)
+def test_hf_gpt2_roundtrip_fa(tiny_gpt2_checkpoint):
+    hf_config = HfGpt2Config.from_pretrained(tiny_gpt2_checkpoint)
     config = Gpt2Config.from_hf_config(hf_config)
     config = dataclasses.replace(config, use_flash_attention=True, flash_attention_block_size=128)
-    _roundtrip_compare_gpt2_checkpoint(TEST_GPT2_MODEL_ID, None, config=config)
+    _roundtrip_compare_gpt2_checkpoint(tiny_gpt2_checkpoint, None, config=config)
 
 
 def _roundtrip_compare_gpt2_checkpoint(model_id, revision, config: Optional[Gpt2Config] = None):
     import torch  # noqa: PLC0415  # optional dep: torch
 
     if config is None:
-        converter = Gpt2Config(use_flash_attention=False).hf_checkpoint_converter()
+        converter = Gpt2Config(use_flash_attention=False).hf_checkpoint_converter(ref_checkpoint=model_id)
     else:
-        converter = config.hf_checkpoint_converter()
+        converter = config.hf_checkpoint_converter(ref_checkpoint=model_id)
 
     torch_model: HfGpt2LMHeadModel = AutoModelForCausalLM.from_pretrained(model_id, revision=revision)
     torch_model.eval()
@@ -102,19 +121,17 @@ def _roundtrip_compare_gpt2_checkpoint(model_id, revision, config: Optional[Gpt2
 
 
 @skip_if_no_torch
-@skip_if_hf_model_not_accessible(TEST_GPT2_MODEL_ID)
-def test_hf_gradient():
-    _compare_gpt2_checkpoint_gradients(TEST_GPT2_MODEL_ID, None)
+def test_hf_gradient(tiny_gpt2_checkpoint):
+    _compare_gpt2_checkpoint_gradients(tiny_gpt2_checkpoint, None)
 
 
 @skip_if_no_torch
-@skip_if_hf_model_not_accessible(TEST_GPT2_MODEL_ID)
-def test_hf_gradient_fa():
-    hf_config = HfGpt2Config.from_pretrained(TEST_GPT2_MODEL_ID)
+def test_hf_gradient_fa(tiny_gpt2_checkpoint):
+    hf_config = HfGpt2Config.from_pretrained(tiny_gpt2_checkpoint)
     config = Gpt2Config.from_hf_config(hf_config)
     # keep block size small to make sure we test the tiling behavior
     config = dataclasses.replace(config, use_flash_attention=True, flash_attention_block_size=128)
-    _compare_gpt2_checkpoint_gradients(TEST_GPT2_MODEL_ID, None, config=config)
+    _compare_gpt2_checkpoint_gradients(tiny_gpt2_checkpoint, None, config=config)
 
 
 def _compare_gpt2_checkpoint_gradients(model_id, revision, config: Optional[Gpt2Config] = None):
@@ -123,7 +140,7 @@ def _compare_gpt2_checkpoint_gradients(model_id, revision, config: Optional[Gpt2
     if config is None:
         hf_config = HfGpt2Config.from_pretrained(model_id, revision=revision)
         config = Gpt2Config.from_hf_config(hf_config)
-    converter = config.hf_checkpoint_converter()
+    converter = config.hf_checkpoint_converter(ref_checkpoint=model_id)
     torch_model: HfGpt2LMHeadModel = AutoModelForCausalLM.from_pretrained(model_id, revision=revision)
     torch_model.eval()
 
@@ -197,9 +214,11 @@ def _compare_gpt2_checkpoint_gradients(model_id, revision, config: Optional[Gpt2
         ).all(), f"{key}: {np.linalg.norm(jax_p - torch_p.detach().cpu().numpy(), ord=np.inf)}"
 
 
-def test_hf_save_to_fs_spec():
+def test_hf_save_to_fs_spec(local_gpt2_tokenizer_path):
     config = Gpt2Config(hidden_dim=16, num_heads=1, num_layers=1)
-    converter = HfLmCheckpointConverter(Gpt2Config, "gpt2", HfGpt2Config, ignore_prefix="transformer")
+    converter = HfLmCheckpointConverter(
+        Gpt2Config, local_gpt2_tokenizer_path, HfGpt2Config, ignore_prefix="transformer"
+    )
 
     with use_test_mesh():
         simple_model = Gpt2LMHeadModel.init(converter.Vocab, config, key=PRNGKey(0))

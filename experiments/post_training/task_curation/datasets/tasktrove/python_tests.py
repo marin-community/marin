@@ -3,21 +3,29 @@
 
 """TaskTrove Python implementation tasks graded by one hidden pytest file.
 
-Each source ships one pytest file and, usually, a ``solution/solution.py`` oracle. The agent writes
-files under ``/app``; unitsyn's agent writes the fixed solution file instead. The hidden tests run
-with the grader packages (``GRADER_PACKAGES``). The sources differ only by
-configuration and rubric. Each agent environment replays its archived Dockerfile on its pinned base;
-the grader runs separately with ``GRADER_PACKAGES``.
+Each source ships one pytest file and, usually, a ``solution/solution.py`` oracle. Agents write
+files under ``/app``. Unitsyn's agent writes the fixed solution file. Each agent environment
+replays its archived Dockerfile on its pinned base. Hidden tests run in the source's ``grader``
+environment.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
+from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, NormalizedTask, RawRow
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
-from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
+from experiments.post_training.task_curation.datasets.environments import (
+    CURRICULUM_EASY_GRADER_PACKAGES,
+    GRADER_PACKAGES,
+)
+from experiments.post_training.task_curation.datasets.tasktrove.archives import (
+    TASKTROVE_REPO,
+    TASKTROVE_REVISION,
+    TaskTroveConverter,
+    tasktrove_source,
+)
 from experiments.post_training.task_curation.datasets.tasktrove.code import ANSWERABILITY_CRITERIA
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
     archive_requirements,
@@ -30,7 +38,9 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.execu
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.python_unit_tests import (
     convert as convert_unit_tests,
 )
+from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 PYTHON_TESTS_CONTROLS = Controls(golden=solve_script)
@@ -194,6 +204,7 @@ class PythonTestsSource:
     rubric: str
     info: SourceInfo = field(kw_only=True)
     version: str = "5"
+    grader: Environment = GRADER_PACKAGES
 
 
 SOURCES = {
@@ -201,6 +212,7 @@ SOURCES = {
         "DCAgent__exp_rpt_curriculum-easy",
         convert_python_tests,
         CURRICULUM_EASY_RUBRIC,
+        grader=CURRICULUM_EASY_GRADER_PACKAGES,
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="DCAgent__exp_rpt_curriculum-easy",
@@ -212,7 +224,10 @@ SOURCES = {
             tags=("agentic", "multi-turn", "language:python"),
             notes=(
                 "Self-contained pytest tasks. In a 10-task sample, empty and trivial submissions "
-                "failed every task. Kept with the kata tag."
+                "failed every task. Kept with the kata tag. The 2026-12-04 canonical release is "
+                "minted by experiments/post_training/task_curation/scripts/release_mint.py @ "
+                "71f91c2cd0a184350d1686f5ef4efd130ad60a5f on the atlas-env-audit branch from this "
+                "module's converter."
             ),
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),
@@ -402,21 +417,47 @@ SOURCES = {
 }
 
 
-def sources() -> list[RlDataSource[CurationRecipe]]:
-    return [
-        RlDataSource(
-            pipeline=process_rows,
-            info=source.info,
-            config=CurationRecipe(
-                name=f"tasktrove-{name}",
-                source=tasktrove_source(source.config),
-                convert=TaskTroveConverter(source.config, source.convert),
-                version=source.version,
-                intended_use=IntendedUse.TRAIN,
-                rubric=source.rubric,
-                controls=PYTHON_TESTS_CONTROLS,
-                grader=GRADER_PACKAGES,
+PREBUILT_COHORTS: dict[str, PrebuiltCohort] = {
+    "curriculum_easy": PrebuiltCohort(
+        name="tasktrove-curriculum_easy",
+        version="2026.12.04.1",
+        repo=(
+            "open-athena/task-trove-dcagent-exp-rpt-curriculum-4940c584-"
+            "retained-1614816729be6ecc3dc49e6e269d875ebbd5f628"
+        ),
+        revision="e8ca80f279b277e089a66ff274e2b927b8852bb8",
+        expected_rows=457,
+    ),
+}
+
+
+def _source(name: str, source: PythonTestsSource) -> RlDataSource:
+    cohort = PREBUILT_COHORTS.get(name)
+    if cohort is not None:
+        return RlDataSource(
+            pipeline=import_canonical_prebuilt,
+            info=replace(
+                source.info,
+                upstream_url=huggingface_dataset_url(TASKTROVE_REPO, TASKTROVE_REVISION),
+                dataset=cohort.dataset,
             ),
+            config=cohort,
         )
-        for name, source in SOURCES.items()
-    ]
+    return RlDataSource(
+        pipeline=process_rows,
+        info=source.info,
+        config=CurationRecipe(
+            name=f"tasktrove-{name}",
+            source=tasktrove_source(source.config),
+            convert=TaskTroveConverter(source.config, source.convert),
+            version=source.version,
+            intended_use=IntendedUse.TRAIN,
+            rubric=source.rubric,
+            controls=PYTHON_TESTS_CONTROLS,
+            grader=source.grader,
+        ),
+    )
+
+
+def sources() -> list[RlDataSource]:
+    return [_source(name, source) for name, source in SOURCES.items()]

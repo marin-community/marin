@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from verifyit.compat import StrEnum
+from verifyit.execution.fork_server import DeadlineExceeded, ForkFailure, call_forked
 from verifyit.grade import (
     GradingInfraError,
     InvalidTask,
@@ -61,7 +62,13 @@ MATH_DEADLINE_COMPARISON = "comparison"
 candidate parse and the comparison follow the reply."""
 TIMEOUT = 5
 """Seconds math-verify may spend parsing or comparing one expression. Its timeout arms
-``signal.alarm``, which only the main thread may do, so a worker thread runs without it."""
+``signal.alarm``, which only the main thread may do, so a worker thread grades math answers
+in a child process."""
+GRADE_PROCESS_TIMEOUT = 30.0
+"""Wall time for one math grade requested from a worker thread. The grade runs in a child
+process whose math-verify timeouts bound each parse and comparison; this deadline also
+covers SymPy work those timeouts cannot interrupt, such as one huge integer power. A kill
+at this deadline does not say which step ran long, so it is an infrastructure error."""
 
 
 def _timeout() -> int:
@@ -330,10 +337,14 @@ def _verify(expected: Any, candidate: Any, allow_set_relation_comp: bool = False
 
 def _verify_pair(gold: Any, target: Any, allow_set_relation_comp: bool) -> bool:
     from math_verify import verify  # noqa: PLC0415
-    from sympy import Eq, Ne  # noqa: PLC0415
+    from sympy import Eq, Ne, Set  # noqa: PLC0415
 
-    if (_is_relation_chain(gold) or _is_relation_chain(target)) and (
-        not allow_set_relation_comp or _is_relation_chain(gold) == _is_relation_chain(target)
+    # A set reply is compared with the whole chain: math-verify turns a reference relation
+    # into a set when the reply is a set, so [1, 2] matches 1 <= x <= 2.
+    if (
+        (_is_relation_chain(gold) or _is_relation_chain(target))
+        and not isinstance(target, Set)
+        and (not allow_set_relation_comp or _is_relation_chain(gold) == _is_relation_chain(target))
     ):
         # A chain a < b < c parses as a conjunction of relations, which SymPy
         # deduplicates (m < -n < n < -m keeps two: n < -m is m < -n) and orders.
@@ -528,8 +539,14 @@ def _additive_constant_match(expected: list, candidate: list) -> bool:
 def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tuple[str, ...]) -> bool:
     """Prove scalar equality after applying only the contract's positive assumptions."""
     from math_verify.utils import timeout  # noqa: PLC0415
-    from sympy import Expr, Symbol, simplify  # noqa: PLC0415
+    from sympy import Eq, Expr, Symbol, simplify  # noqa: PLC0415
     from sympy.matrices.expressions import MatrixExpr  # noqa: PLC0415
+
+    def value_of(target, gold):
+        # A single equation can label the scalar result with a symbol absent from the reference.
+        if isinstance(target, Eq) and isinstance(target.lhs, Symbol) and target.lhs not in gold.free_symbols:
+            return target.rhs
+        return target
 
     @timeout(_timeout())
     def equal_under_assumptions(gold, target) -> bool:
@@ -543,14 +560,14 @@ def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tu
     return any(
         equal_under_assumptions(gold, target)
         for gold in expected
-        for target in candidate
         if isinstance(gold, Expr)
-        and isinstance(target, Expr)
         and not isinstance(gold, MatrixExpr)
-        and not isinstance(target, MatrixExpr)
         and gold.is_commutative
-        and target.is_commutative
         and not _is_undefined(gold)
+        for target in (value_of(reply, gold) for reply in candidate)
+        if isinstance(target, Expr)
+        and not isinstance(target, MatrixExpr)
+        and target.is_commutative
         and not _is_undefined(target)
     )
 
@@ -582,10 +599,25 @@ def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
 
 def _grade_extracted_math(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
     validate_math(spec)
+    if threading.current_thread() is threading.main_thread():
+        return _grade_with_deadlines(spec, candidate, parse_candidate)
+    return _grade_in_child(spec, candidate, parse_candidate)
+
+
+def _grade_with_deadlines(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
         return _grade_math_candidate(spec, candidate, parse_candidate)
+    except _ComparisonDeadline:
+        # A reply SymPy cannot compare in time is not shown equal to the reference.
+        return scored(
+            0.0,
+            reason=MATH_VERIFIER_DEADLINE,
+            phase=MATH_DEADLINE_COMPARISON,
+            extracted=candidate,
+            expected=spec.expected,
+        )
     except TimeoutException as error:
         # This backend exception inherits BaseException, unlike Python's TimeoutError.
         # Phase-tagged deadlines are raised by _deadline_phase below; this catch is the
@@ -593,22 +625,51 @@ def _grade_extracted_math(spec: MathSpec, candidate: str, parse_candidate: Calla
         raise GradingInfraError("math verifier deadline exhausted", code=MATH_VERIFIER_DEADLINE) from error
 
 
+def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
+    """Grade in a forked child, whose main thread arms math-verify's timeouts.
+
+    A thread running SymPy cannot be stopped, so a child that misses
+    ``GRADE_PROCESS_TIMEOUT`` is killed. The kill does not say whether the reference,
+    the reply or the host ran long, so it raises ``GradingInfraError``.
+    """
+    try:
+        return call_forked(
+            _grade_with_deadlines,
+            spec,
+            candidate,
+            parse_candidate,
+            timeout=GRADE_PROCESS_TIMEOUT,
+            preload=(__name__, "math_verify"),
+        )
+    except DeadlineExceeded as error:
+        raise GradingInfraError("math grading process missed its deadline", code=MATH_VERIFIER_DEADLINE) from error
+    except ForkFailure as error:
+        raise GradingInfraError("math grading process ended without a result") from error
+
+
+class _ComparisonDeadline(Exception):
+    """math-verify ran out of time comparing a parsed reply with the reference."""
+
+
 @contextmanager
 def _deadline_phase(phase: str):
     """Re-raise a math-verify deadline from one grading step with its phase tagged.
 
     The reference parse is a property of the task; the candidate parse and the
-    comparison follow the reply.
+    comparison follow the reply. A comparison deadline scores the reply 0.
     """
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
         yield
     except TimeoutException as error:
+        if phase == MATH_DEADLINE_COMPARISON:
+            raise _ComparisonDeadline from error
         raise GradingInfraError("math verifier deadline exhausted", code=MATH_VERIFIER_DEADLINE, phase=phase) from error
 
 
 def _grade_raw_math(spec: MathSpec, candidate: str) -> Reward:
+    from math_verify.errors import TimeoutException  # noqa: PLC0415
     from math_verify.parser import ExprExtractionConfig, LatexExtractionConfig  # noqa: PLC0415
     from math_verify.utils import timeout  # noqa: PLC0415
 
@@ -641,12 +702,16 @@ def _grade_raw_math(spec: MathSpec, candidate: str) -> Reward:
             match = _positive_symbol_match(expected, parsed, spec.positive_symbols)
         chosen = None
         if parsed:
-            gold_strings = strings_of(expected)
-            prediction_strings = strings_of(parsed)
-            chosen = next(
-                (value for value in prediction_strings if any(_verify(gold, value) for gold in gold_strings)),
-                prediction_strings[0],
-            )
+            try:
+                gold_strings = strings_of(expected)
+                prediction_strings = strings_of(parsed)
+                chosen = next(
+                    (value for value in prediction_strings if any(_verify(gold, value) for gold in gold_strings)),
+                    prediction_strings[0],
+                )
+            except TimeoutException:
+                # parsed_candidate is a diagnostic; running out of time on it leaves the verdict as is.
+                chosen = None
         if not match and spec.allow_additive_constant:
             latex_prediction = _math_verify_parse(
                 candidate, extraction_config=[LatexExtractionConfig()], parsing_timeout=_timeout(), raise_on_error=True

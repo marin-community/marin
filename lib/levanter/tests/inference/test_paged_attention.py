@@ -11,6 +11,7 @@ import jax.random as jrandom
 import numpy as np
 import pytest
 from chex import assert_trees_all_close
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
 import haliax as hax
 from haliax import NamedArray, Axis
@@ -545,3 +546,47 @@ def test_attention_paged_decode_ragged_fill_in_chunks():
 
     decoded_arr = hax.stack("batch", [outputs0_cat, outputs1_cat])
     assert_trees_all_close(full_out.array, decoded_arr.array, atol=tol, rtol=tol)
+
+
+@pytest.mark.tpu
+@pytest.mark.parametrize("axis_type", [AxisType.Auto, AxisType.Explicit])
+@pytest.mark.parametrize(("capacity", "active"), [(8, 3), (16, 3), (512, 3), (512, 257)])
+def test_kv_cache_updates_sharded_heads_in_order(capacity, active, axis_type):
+    devices = jax.local_devices()[:2]
+    heads = len(devices)
+    page_size = SLOT.size
+    cache_shape = (3, page_size, 2 * heads, 2)
+    initial_value = 7.0
+    mesh = Mesh(np.asarray(devices), ("head",), (axis_type,))
+    with jax.set_mesh(mesh):
+        cache_sharding = NamedSharding(mesh, P(None, None, "head", None))
+        pages = jax.device_put(jnp.full(cache_shape, initial_value), cache_sharding)
+        cache = KvPageCache(hax.named(pages, ("page", "slot", "kv_head", "head_size")))
+
+        # Writes revisit two active destinations, while padding must leave
+        # the otherwise valid location (0, 0) untouched.
+        repeated = page_size + 1
+        destinations = np.zeros(capacity, dtype=np.int32)
+        destinations[:active] = np.resize([repeated, 2 * page_size + 1, repeated], active)
+        batch = PageBatchInfo(
+            slot_ids=hax.named(jnp.array([0]), "seq"),
+            page_indices=hax.named(jnp.array([[1, 2]]), ("seq", "page")),
+            seq_lens=hax.named(jnp.array([active]), "seq"),
+            cu_q_lens=hax.named(jnp.array([0, active]), "seq"),
+            num_seqs=jnp.array(1),
+            new_token_dests=hax.named(jnp.asarray(destinations), "position"),
+            page_size=page_size,
+        )
+        keys = np.arange(capacity * heads * 2, dtype=np.float32).reshape(capacity, heads, 2) + 1
+        values = -keys
+        layout = NamedSharding(mesh, P(None, "head", None))
+        axes = ("position", "kv_head", "head_size")
+        updated = cache.update(
+            batch, hax.named(jax.device_put(keys, layout), axes), hax.named(jax.device_put(values, layout), axes)
+        )
+
+    interleaved = np.stack((keys, values), axis=2).reshape(capacity, 2 * heads, 2)
+    expected = np.full(cache_shape, initial_value, dtype=np.float32)
+    for dest, update in zip(destinations[:active], interleaved[:active], strict=True):
+        expected[dest // page_size, dest % page_size] = update
+    np.testing.assert_array_equal(updated.kv_pages.array, expected)

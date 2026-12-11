@@ -223,12 +223,31 @@ def test_delegation_refuses_an_unwritable_hierarchy(tmp_path, monkeypatch):
     """Without a writable delegated unit there is no containment parent, and nothing moves."""
     root = _cgroup_fs(tmp_path, monkeypatch)
     unit = _group(root, "system.slice/marin-worker.service", procs="1234")
-    (unit / "cgroup.kill").chmod(0o444)
+    (unit / "cgroup.procs").chmod(0o444)
     monkeypatch.setattr(cgroup_module, "_current_cgroup", lambda: unit)
 
     assert delegated_cgroup_parent() is None
     assert (unit / "cgroup.procs").read_text().split() == ["1234"]
     assert _child_groups(unit) == []
+
+
+@pytest.mark.asyncio
+async def test_userns_root_cgroup_with_unwritable_root_kill_delegates_to_children(tmp_path, monkeypatch):
+    """A user-namespaced container root leaves root cgroup.kill unwritable while child groups remain writable."""
+    root = _cgroup_fs(tmp_path, monkeypatch)
+    (root / "cgroup.procs").write_text("1234")
+    (root / "cgroup.kill").chmod(0o000)
+    monkeypatch.setattr(cgroup_module, "_current_cgroup", lambda: root)
+    try:
+        assert delegated_cgroup_parent() == root
+        assert (root / "worker" / "cgroup.procs").read_text().split() == ["1234"]
+        cgroup = LocalCgroupPool(root, max_idle=0).acquire(cpus=1, memory_mb=256)
+        assert cgroup_limits_applied(cgroup.path, cpus=1, memory_mb=256)
+        (cgroup.path / "cgroup.procs").write_text("5678")
+        await cgroup.close()
+        assert _child_groups(root) == ["worker"]
+    finally:
+        (root / "cgroup.kill").chmod(0o600)
 
 
 def test_cgroup_limits_applied_reads_back_written_files(tmp_path: Path):

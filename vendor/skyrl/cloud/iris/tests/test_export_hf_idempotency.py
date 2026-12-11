@@ -237,7 +237,7 @@ def test_cpu_submission_transport_failure_leaves_a_retryable_request(export_run,
 def test_cpu_upload_pins_the_gcs_bucket_region(export_run, monkeypatch):
     run = export_run
     spec = replace(
-        run.spec, cluster="marin", target_cluster=None,
+        run.spec, cluster="marin-dev", target_cluster=None,
         request=replace(run.spec.request, export_path="gs://fixture/exports"),
     )
     monkeypatch.setattr(export_hf_checkpoint, "get_bucket_location", lambda _path: "us-central2")

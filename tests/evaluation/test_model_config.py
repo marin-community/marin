@@ -16,12 +16,13 @@ from marin.evaluation.model_config import (
     ServeBackend,
     ServeConfig,
     load_model_config,
-    scan_model_configs,
+    scan_model_config_entries,
     serve_config_vllm_args,
 )
 from marin.evaluation.serving_config import _serve_host_memory, inference_config_for_model
 from marin.inference.config import BrokerConfig, LevanterEngineConfig, VllmEngineConfig, VllmSource
 from marin.inference.vllm_backend import vllm_launcher
+from transformers.utils.chat_template_utils import render_jinja_template
 
 from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
 from experiments.evaluation.models import models
@@ -418,19 +419,20 @@ def test_explicit_memory_hint_wins_without_measuring_the_checkpoint():
     assert lowered.iris.worker_resources.ram == "512g"
 
 
-def test_scan_model_configs_keys_by_name_and_skips_underscored(tmp_path):
+def test_scan_model_config_entries_keys_by_name_and_skips_underscored(tmp_path):
     _write(tmp_path, "Qwen/Qwen3-8B.yaml", "name: qwen3-8b\nlocation: Qwen/Qwen3-8B\n")
     _write(tmp_path, "org/other.yaml", "name: other\nlocation: org/other\n")
     _write(tmp_path, "_patterns.yaml", "name: ignored\nlocation: x\n")
-    configs = scan_model_configs(tmp_path)
-    assert set(configs) == {"qwen3-8b", "other"}
+    entries = scan_model_config_entries(tmp_path)
+    assert set(entries) == {"qwen3-8b", "other"}
+    assert entries["qwen3-8b"][0].name == "Qwen3-8B.yaml"
 
 
-def test_scan_model_configs_rejects_duplicate_names(tmp_path):
+def test_scan_model_config_entries_rejects_duplicate_names(tmp_path):
     _write(tmp_path, "a/dup.yaml", "name: dup\nlocation: a/x\n")
     _write(tmp_path, "b/dup.yaml", "name: dup\nlocation: b/x\n")
     with pytest.raises(ValueError, match="duplicate model name"):
-        scan_model_configs(tmp_path)
+        scan_model_config_entries(tmp_path)
 
 
 def test_model_registry_callers_cannot_mutate_the_cached_catalog():
@@ -439,6 +441,21 @@ def test_model_registry_callers_cannot_mutate_the_cached_catalog():
     del registry[removed_name]
 
     assert removed_name in models()
+
+
+def test_k2_horizon_template_renders_history_without_thinking_as_empty_thinking():
+    template = models()["k2-horizon-375b-a23b"].serve.chat_template
+    history = {"role": "assistant", "content": "Prior answer"}
+    # vLLM passes a request's reasoning to the template as both reasoning and reasoning_content.
+    empty_thinking = {**history, "reasoning": "", "reasoning_content": ""}
+
+    def render(assistant: dict[str, str]) -> str:
+        conversation = [{"role": "user", "content": "Hi"}, assistant, {"role": "user", "content": "Next"}]
+        return render_jinja_template([conversation], chat_template=template, add_generation_prompt=True)[0][0]
+
+    rendered = render(history)
+    assert rendered == render(empty_thinking)
+    assert "<|ifm|im_start|>assistant\n<ifm|think>\n</ifm|think>Prior answer<|ifm|im_end|>" in rendered
 
 
 def test_gpu_required_model_rejects_tpu_override():

@@ -224,19 +224,19 @@ Harness names resolve through
 `marin.evaluation.task_worker.episode_harnesses`; library callers pass their own
 `harnesses` mapping to `run_evaluation`.
 
-A task machine's variables may read host values through whole-value `${NAME}` or
-`${NAME:-default}` templates. The worker resolves them from its own environment when it creates the machine, so the
-run declares each name it supplies in `task_secrets`; `run_evaluation` rejects a task
-that reads any other name before its first attempt. A curated launch sets
-`run.task_secrets` to ordered secret references for each name, as `judge_api_key`
-does for the judge, and the worker receives the values as Iris secrets.
-`task_driver` reads each declared name with `require_secret` for an Iris worker;
-with `--local`, the names must be set in its environment. The run descriptor records
-the names, never the values.
+Task machine variables can read a credential with `${NAME}` or `${NAME:-default}`.
+Declare each name in `task_secrets`. The worker rejects tasks that request an
+undeclared name. For a curated launch, set `run.task_secrets` to the ordered
+secret references for each name, as you would for `judge_api_key`.
+For `task_driver`, put each credential in a [named file](../tutorials/installation.md#credentials-for-iris-jobs)
+on the submitting machine. Local runs read these files directly. For remote runs,
+Iris delivers them to the worker. The run descriptor records only the names.
 
-Omit `--local` to submit a disposable privileged Iris CPU worker. Shellbox's
-bubblewrap backend needs permission to create namespaces; local execution needs
-a host with the same support. Grader machines deny network access unless the
+Omit `--local` to submit a disposable Iris CPU worker (non-privileged;
+deployments that include the local bubblewrap backend run in a Kubernetes user
+namespace, which Docker-worker clusters reject). Shellbox's bubblewrap backend
+needs permission to create namespaces; local execution needs a host with the
+same support. Grader machines deny network access unless the
 grader's environment declares the `network` capability, and take the CPU, memory
 and disk of the task's own machine; a Harbor package whose separate verifier asks for more
 than its agent is not published. Choose a cluster near the corpora, results,

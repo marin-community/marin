@@ -28,20 +28,25 @@ HF_STORAGE_ROOTS = (
 )
 
 
-def test_remote_transfer_forwards_saved_hf_token_without_putting_it_in_command(tmp_path, monkeypatch):
+@pytest.mark.parametrize("has_token_file", [False, True], ids=["saved-login", "secret-file"])
+def test_remote_transfer_forwards_hf_token(tmp_path, monkeypatch, has_token_file):
     capture = tmp_path / "submission.json"
     iris = tmp_path / "iris"
     iris.write_text(
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
+        "from rigging.secrets import get_secret\n"
         "with open(os.environ['FSUTIL_CAPTURE_PATH'], 'w') as output:\n"
-        "    json.dump({'args': sys.argv[1:], 'token': os.environ.get('HF_TOKEN')}, output)\n"
+        "    json.dump([sys.argv[1:], os.environ.get('HF_TOKEN'), get_secret('HF_TOKEN')], output)\n"
     )
     iris.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     monkeypatch.setenv("FSUTIL_CAPTURE_PATH", str(capture))
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.setattr(remote_module, "get_token", lambda: "saved-token")
+    if has_token_file:
+        (tmp_path / "HF_TOKEN").write_text("file-token")
 
     result = CliRunner().invoke(
         cli,
@@ -49,9 +54,10 @@ def test_remote_transfer_forwards_saved_hf_token_without_putting_it_in_command(t
     )
 
     assert result.exit_code == 0, result.output
-    submission = json.loads(capture.read_text())
-    assert submission["token"] == "saved-token"
-    assert all("saved-token" not in argument for argument in submission["args"])
+    args, exported_token, resolved_token = json.loads(capture.read_text())
+    assert resolved_token == ("file-token" if has_token_file else "saved-token")
+    assert exported_token == (None if has_token_file else "saved-token")
+    assert all("saved-token" not in arg and "file-token" not in arg for arg in args)
 
 
 @dataclass
