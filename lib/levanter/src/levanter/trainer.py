@@ -66,11 +66,14 @@ from levanter.callbacks.profiler import ProfilerConfig, XlaDumpUploadConfig
 from levanter.callbacks.progress_watchdog import ProgressWatchdogConfig
 from levanter.callbacks.watch import WatchConfig
 from levanter.checkpoint import (
+    CheckpointCandidate,
     Checkpointer,
     CheckpointerConfig,
     CheckpointMetadataProvider,
     CheckpointRetention,
+    discover_checkpoint_candidates,
     is_checkpoint_path,
+    latest_checkpoint_candidate,
     load_checkpoint_or_initialize,
 )
 from levanter.config import JsonAtom
@@ -472,8 +475,7 @@ class Trainer:
         model_init = _unify_model_and_model_init(model, model_init)
         assert model_init is not None
 
-        # first try to load a full trainer state checkpoint
-        checkpoint_search_paths, load_checkpoint = self.checkpoint_load_plan()
+        checkpoint = self.checkpoint_to_load
 
         def init_state_and_model(model_init, training_key):
             model = model_init()
@@ -490,7 +492,7 @@ class Trainer:
             )
             return state
 
-        if model is not None and not load_checkpoint:
+        if model is not None and checkpoint is None:
             # The concrete model is on its target mesh. Avoid a compiled init/merge with
             # another live copy of its parameters.
             return init_state_and_model(model_init, training_key)
@@ -500,18 +502,63 @@ class Trainer:
 
         state = load_checkpoint_or_initialize(
             init_state_and_model,
-            checkpoint_search_paths,
+            self.checkpoint_search_paths if checkpoint is None else [checkpoint],
+            discover_latest=False,
             axis_mapping=self.parameter_axis_mapping,
             mesh=self.device_mesh,
             is_checkpointed=saveable_train_state,
-            do_load=load_checkpoint,
+            do_load=checkpoint is not None,
             allow_partial=self.config.allow_partial_checkpoint,
         )(model_init, training_key)
 
         return state
 
-    def checkpoint_load_plan(self) -> tuple[list[str], bool]:
-        """Resolve whether to restore a trainer checkpoint and where to find it."""
+    def _check_checkpoint_override(self, search_paths: list[str], source: CheckpointCandidate | None) -> None:
+        # Removing the override can make a retry select a checkpoint from an omitted output root.
+        searched_roots = {StoragePath(path) for path in search_paths}
+        omitted_roots = [
+            root
+            for root in self.config.checkpoint_output_paths(self.run_id)
+            if StoragePath(root) not in searched_roots
+        ]
+        if not omitted_roots:
+            return
+
+        output_candidates = discover_checkpoint_candidates(omitted_roots[0], *omitted_roots[1:])
+        if not output_candidates:
+            return
+
+        latest = output_candidates[-1]
+        if source is None:
+            raise FileNotFoundError(
+                f"No complete checkpoint found in {search_paths}, while this run's checkpoint output contains "
+                f"{latest.path}. Use the default checkpoint search to resume this run."
+            )
+
+        if latest.step > source.step:
+            raise ValueError(
+                f"Cannot restore {source.path} while this run's checkpoint output contains the newer checkpoint "
+                f"{latest.path}. To roll back, configure fresh checkpoint destinations and use "
+                "trainer.initialize_from with the default checkpoint search."
+            )
+
+    @cached_property
+    def checkpoint_to_load(self) -> str | None:
+        """Resolve which checkpoint to restore at startup, if any."""
+        checkpoint_search_paths, load_checkpoint = self._checkpoint_search_plan()
+        source = None
+        if load_checkpoint:
+            source = latest_checkpoint_candidate(checkpoint_search_paths[0], *checkpoint_search_paths[1:])
+        if (
+            self._checkpointer is not None
+            and self.config.load_checkpoint_path is not None
+            and self.config.load_checkpoint is not False
+        ):
+            self._check_checkpoint_override(checkpoint_search_paths, source)
+
+        return source.path if source is not None else None
+
+    def _checkpoint_search_plan(self) -> tuple[list[str], bool]:
         checkpoint_search_paths = self.checkpoint_search_paths
         load_checkpoint = self.config.load_checkpoint
         if load_checkpoint is True and not any(StoragePath(path).exists() for path in checkpoint_search_paths):
@@ -955,9 +1002,14 @@ class TrainerConfig:
     load_checkpoint: Optional[bool] = None
     """if None (default), we'll load a checkpoint if it exists. If true, we must load a checkpoint"""
     load_checkpoint_path: Optional[str | list[str]] = None
-    """One checkpoint root/path, or ordered roots searched for the newest checkpoint.
+    """Checkpoint path or ordered search roots for the newest complete checkpoint.
 
-    If None, search the checkpointer's permanent and temporary roots.
+    If unset, search the checkpointer's permanent and temporary roots.
+    With an active checkpointer and automatic or required loading, Trainer refuses an override
+    when an omitted output holds a complete checkpoint and the override selects an earlier step
+    or finds no checkpoint.
+    Use initialize_from with default search and load settings to start from another run's
+    checkpoint and resume from this run's own checkpoints on retry.
     """
 
     def checkpoint_search_paths(self, run_id: str) -> list[str]:
@@ -966,6 +1018,10 @@ class TrainerConfig:
         if self.load_checkpoint_path is not None:
             return list(self.load_checkpoint_path)
 
+        return self.checkpoint_output_paths(run_id)
+
+    def checkpoint_output_paths(self, run_id: str) -> list[str]:
+        """Return the configured permanent and temporary checkpoint destinations."""
         paths = [self.checkpointer.expanded_path(run_id)]
         temp_path = self.checkpointer.expanded_temporary_path(run_id)
         if temp_path is not None:

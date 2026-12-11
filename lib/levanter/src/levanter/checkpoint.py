@@ -1266,30 +1266,53 @@ def _is_path_under_any(path: str, roots: Sequence[PathLike]) -> bool:
     return False
 
 
-def discover_latest_checkpoint(
+def _discover_latest_checkpoint_candidate(
     checkpoint_path: PathLike,
     *additional_paths: PathLike,
     exclude_paths: Sequence[PathLike] = (),
     max_step: int | None = None,
-) -> Optional[str]:
-    """
-    Discover the latest checkpoint across one or more root paths.
-
-    When additional_paths are provided, all roots are searched and the highest
-    numeric-step complete checkpoint across all roots is returned.
-    """
+) -> CheckpointCandidate | None:
     all_paths = [str(checkpoint_path)] + [str(p) for p in additional_paths]
     candidates = discover_checkpoint_candidates(
         checkpoint_path, *additional_paths, exclude_paths=exclude_paths, max_step=max_step
     )
 
     if candidates:
-        latest = candidates[-1].path
-        logger.info("Discovered latest checkpoint at %s", latest)
+        latest = candidates[-1]
+        logger.info("Discovered latest checkpoint at %s", latest.path)
         return latest
     else:
         logger.warning(f"No checkpoints found in {all_paths}")
         return None
+
+
+def discover_latest_checkpoint(
+    checkpoint_path: PathLike,
+    *additional_paths: PathLike,
+    exclude_paths: Sequence[PathLike] = (),
+    max_step: int | None = None,
+) -> Optional[str]:
+    """Discover the latest complete checkpoint path across one or more search roots."""
+    candidate = _discover_latest_checkpoint_candidate(
+        checkpoint_path, *additional_paths, exclude_paths=exclude_paths, max_step=max_step
+    )
+    return candidate.path if candidate is not None else None
+
+
+def latest_checkpoint_candidate(
+    checkpoint_path: PathLike,
+    *additional_paths: PathLike,
+    exclude_paths: Sequence[PathLike] = (),
+    max_step: int | None = None,
+) -> CheckpointCandidate:
+    """Return the latest complete checkpoint and metadata across the search roots."""
+    latest = _discover_latest_checkpoint_candidate(
+        checkpoint_path, *additional_paths, exclude_paths=exclude_paths, max_step=max_step
+    )
+    if latest is None:
+        search_paths = [str(checkpoint_path)] + [str(path) for path in additional_paths]
+        raise FileNotFoundError(f"Could not discover checkpoint under any of: {search_paths}")
+    return latest
 
 
 def latest_checkpoint_path(
@@ -1299,13 +1322,9 @@ def latest_checkpoint_path(
     max_step: int | None = None,
 ) -> str:
     """Return the latest concrete checkpoint path across one or more search roots."""
-    latest = discover_latest_checkpoint(
+    return latest_checkpoint_candidate(
         checkpoint_path, *additional_paths, exclude_paths=exclude_paths, max_step=max_step
-    )
-    if latest is None:
-        search_paths = [str(checkpoint_path)] + [str(path) for path in additional_paths]
-        raise FileNotFoundError(f"Could not discover checkpoint under any of: {search_paths}")
-    return latest
+    ).path
 
 
 def _discover_checkpoint_candidates_single(

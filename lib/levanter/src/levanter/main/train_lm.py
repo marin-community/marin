@@ -310,7 +310,7 @@ def main(config: TrainLmConfig):
             parameter_axis_mapping=parameter_axis_mapping,
             trainer=trainer,
         )
-        _, resuming = trainer.checkpoint_load_plan()
+        resuming = trainer.checkpoint_to_load is not None
         weight_source = config.initialize_from_hf or config.initialize_model_from_checkpoint_path is not None
         if weight_source and not resuming:
             logger.info("Initializing trainer state directly from pretrained weights")

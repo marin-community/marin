@@ -1,6 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
 from typing import Any
 
 import jax
@@ -16,6 +17,68 @@ from levanter.checkpoint import CheckpointerConfig, latest_checkpoint_path, load
 from rigging.filesystem.storage_path import StoragePath
 from levanter.tracker import NoopConfig
 from levanter.trainer import Trainer, TrainerConfig
+
+
+def test_trainer_protects_existing_checkpoints_during_recovery(tmp_path):
+    batch = hax.Axis("batch", jax.device_count())
+    checkpoint_root = tmp_path / "original"
+    config = TrainerConfig(
+        id="rollback",
+        tracker=NoopConfig(),
+        train_batch_size=batch.size,
+        per_device_parallelism=1,
+        num_train_steps=5,
+        require_accelerator=False,
+        checkpointer=CheckpointerConfig(
+            base_path=str(checkpoint_root), save_interval=None, keep=[{"every": 2}], append_run_id_to_base_path=False
+        ),
+    )
+    key = jax.random.PRNGKey(0)
+    optimizer = optax.sgd(0.25, momentum=0.9)
+
+    def loss_fn(model, examples, *, key):
+        return jnp.mean((model - examples.array) ** 2)
+
+    def make_trainer(config):
+        return Trainer(config, optimizer, loss_fn)
+
+    with make_trainer(config) as trainer:
+        state = trainer.initial_state(key, model=jnp.array(0.0))
+        original = trainer.train(state, [hax.ones(batch)] * config.num_train_steps).state
+
+    source = str(checkpoint_root / "step-2")
+    with (
+        pytest.raises(ValueError),
+        make_trainer(replace(config, load_checkpoint_path=source)) as trainer,
+    ):
+        trainer.initial_state(key, model=jnp.array(0.0))
+
+    missing_source = str(tmp_path / "missing")
+    with (
+        pytest.raises(FileNotFoundError),
+        make_trainer(replace(config, load_checkpoint_path=missing_source)) as trainer,
+    ):
+        trainer.initial_state(key, model=jnp.array(0.0))
+
+    fresh_config = replace(
+        config,
+        checkpointer=replace(config.checkpointer, base_path=str(tmp_path / "recovery")),
+    )
+    with make_trainer(replace(fresh_config, load_checkpoint_path=missing_source)) as trainer:
+        assert int(trainer.initial_state(key, model=jnp.array(0.0)).step) == 0
+
+    recovery = replace(fresh_config, initialize_from=source)
+    with make_trainer(recovery) as trainer:
+        state = trainer.initial_state(key, model=jnp.array(0.0))
+        assert int(state.step) == 3
+        retrained = trainer.train(state, [hax.zeros(batch)] * recovery.num_train_steps).state
+
+    with make_trainer(recovery) as trainer:
+        restored = trainer.initial_state(key, model=jnp.array(0.0))
+        assert_trees_all_equal(restored.saveable_state, retrained.saveable_state)
+    with make_trainer(config) as trainer:
+        restored = trainer.initial_state(key, model=jnp.array(0.0))
+        assert_trees_all_equal(restored.saveable_state, original.saveable_state)
 
 
 def test_lambda_callback_passes_force_when_supported():
