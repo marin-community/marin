@@ -29,7 +29,6 @@ from finestore.rl.curation import (
     OversightEvidence,
     OversightLevel,
     Verdict,
-    huggingface_dataset_url,
 )
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
@@ -182,11 +181,7 @@ def sources() -> list[RlDataSource]:
     swesmith = _public_release("smartie-continuation-20261016/swesmith", "0e8137a6a1eca1e2c8c12eeb90a16c5d7f1f750c")
     staged_v1 = _public_release("smartie-swesmith-staged-v1", PUBLIC_STAGED_REVISION)
     staged_v2 = _public_release("smartie-swesmith-staged-v2", PUBLIC_STAGED_REVISION)
-    mathtir_dedup = SourceReference(
-        MATHTIR_DEDUP_REPO,
-        MATHTIR_DEDUP_REVISION,
-        huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
-    )
+    mathtir_slim = replace(MATHTIR_SLIM_COHORT, name="nemotron-ultra-math-tir-boxed-v11-dedup")
     return [
         RlDataSource(
             info=SourceInfo(
@@ -919,7 +914,7 @@ def sources() -> list[RlDataSource]:
             )
         ),
         _canonical_cohort(
-            config=replace(MATHTIR_SLIM_COHORT, name="nemotron-ultra-math-tir-boxed-v11-dedup"),
+            config=mathtir_slim,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="nemotron-ultra-math-tir-boxed-v11-dedup",
@@ -946,7 +941,7 @@ def sources() -> list[RlDataSource]:
                     "no independent model review of the task text",
                     reviewed=MATHTIR_DEDUP_ROWS,
                     admitted=MATHTIR_DEDUP_ROWS,
-                    evidence_url=_pinned_blob(mathtir_dedup, "manifest.json"),
+                    evidence_url=_pinned_blob(mathtir_slim.dataset, "manifest.json"),
                 ),
             ),
         ),
