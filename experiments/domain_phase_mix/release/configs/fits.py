@@ -79,13 +79,11 @@ same runs; tasks by the paper's task ids (`naming.task_public`); objectives as `
 - `fits_harm_curve_selection`: the paper's tab:a-harm-screen, the selections of MARINER's and seven harm curves'
   full-swarm fits on each swarm's frozen held-out set (HARM_SELECTION): each fit picks the candidate mixture with the
   lowest predicted objective, and `regret_bpb` is its measured BPB minus the candidates' lowest. A candidate is a frozen
-  held-out mixture with every component of the objective in the registry that the screen read; `selected_exposure_id`
+  held-out mixture that `heldout` holds complete for every component of the objective; `selected_exposure_id`
   is the selected mixture's exposure id in `heldout`. Measured BPB is a mixture's mean over its runs of the objective
   computed from components with the swarm's panel weights: the Llama swarms' panels weight the Uncheatable corpora by
   the archived swarms' legacy byte shares, so their Uncheatable values differ from `heldout`'s fixed-share means by up to
-  LEGACY_SHARE_GAP; every other value equals `heldout`'s mean. The registry lacks the components that this release took
-  from W&B summaries and final evaluation files (`heldout`), so the candidates leave out four Qwen3, 17 Llama 200M and
-  one Llama 160M frozen mixtures that `heldout` holds complete for Uncheatable.
+  LEGACY_SHARE_GAP; every other value equals `heldout`'s mean.
 - `fits_model_predictions`: the predicted and measured objective of figures fig:fit-quality and fig:a-fit-insample and
   table tab:a-fit-quality (`plot_fit_quality_scatter_20261209.py`) on the Qwen3 swarm, for MARINER, Olmix, tuned and
   released RegMix and the natural cubic spline (PREDICTION_MODELS, under their benchmark names): in-sample predictions
@@ -310,15 +308,12 @@ CONTROL_AGREEMENT = 1e-12  # a screen's MARINER control against the benchmark's 
 FOLD = ["panel", "target", "repeat", "fold"]
 
 # tab:a-harm-screen: the selections of MARINER's and seven harm curves' full-swarm fits on each swarm's frozen held-out
-# set, by `summarize_harm_curve_frozen_selection_20261208.py`. Measured values use each panel's weights; the Llama
-# panels' legacy Uncheatable byte shares move a mixture's Uncheatable value by up to 9.3e-5 from the fixed shares.
-HARM_SELECTION = paths.RO / "mariner_published_harm_forms_20261208/frozen_selection.csv"
+# set, by `summarize_harm_curve_complete_selection_20261211.py` over every frozen mixture that `heldout` holds complete
+# (the 2026-12-08 screen had left out 22 mixtures scored later). Measured values use each panel's weights; the Llama
+# panels' legacy Uncheatable byte shares move a mixture's Uncheatable value by up to 1.2e-4 from the fixed shares.
+HARM_SELECTION = paths.RO / "harm_curve_complete_selection_20261211/frozen_selection.csv"
 LEGACY_SHARE_PANELS = ("60m_39bucket", "300m_39bucket")
-LEGACY_SHARE_GAP = 1e-4
-# Frozen held-out mixtures that `heldout` holds complete for Uncheatable but the screen's registry does not: the four
-# Qwen3 runs scored from their final evaluation files, the 17 Llama 200M runs scored from their W&B summaries, and the
-# archived Llama 160M run whose components come from its W&B summary.
-UNCHEATABLE_COMPLETED = {"delphi_3e18_39bucket": 4, "300m_39bucket": 17, "60m_39bucket": 1}
+LEGACY_SHARE_GAP = 1.25e-4
 
 # fig:fit-quality, fig:a-fit-insample and tab:a-fit-quality (`plot_fit_quality_scatter_20261209.py`). Each model's
 # observatory run with its out-of-fold predictions (`component_predictions.csv`), and the folder of the shards of its
@@ -613,7 +608,7 @@ def _harm_curve_selection(runs: pd.DataFrame, heldout_table: pd.DataFrame) -> pd
     Raises unless each regret is the selected mixture's measured BPB minus the best candidate's, each selected mixture is
     a frozen held-out mixture of its swarm whose runs' mean objective in `heldout` is the measured value (within
     LEGACY_SHARE_GAP for the Llama panels' Uncheatable aggregate), and the candidates are the frozen mixtures of the
-    swarm that `heldout` holds complete for the objective, less UNCHEATABLE_COMPLETED for Uncheatable.
+    swarm that `heldout` holds complete for the objective.
     """
     selection = _csv(HARM_SELECTION)
     if not (selection.regret == selection.selected_measured - selection.best_measured).all():
@@ -629,11 +624,8 @@ def _harm_curve_selection(runs: pd.DataFrame, heldout_table: pd.DataFrame) -> pd
         swarm_runs = frozen[frozen.panel == panel]
         complete = swarm_runs[[f"bpb__{t}" for t in naming.task_weights()[objective]]].notna().all(axis=1)
         means = swarm_runs[complete].groupby("exposure_id")[f"bpb__{objective}"].mean()
-        completed = UNCHEATABLE_COMPLETED[panel] if objective == "uncheatable" else 0
-        if not (rows.n == len(means) - completed).all():
-            raise ValueError(
-                f"{panel} {target}: {rows.n.iloc[0]} candidates, not heldout's {len(means)} less {completed}"
-            )
+        if not (rows.n == len(means)).all():
+            raise ValueError(f"{panel} {target}: {rows.n.iloc[0]} candidates, not heldout's {len(means)}")
         tolerance = LEGACY_SHARE_GAP if panel in LEGACY_SHARE_PANELS and objective == "uncheatable" else 1e-12
         gap = (rows.selected_measured - rows.selected_id.map(exposures.exposure_id).map(means)).abs()
         if not (gap <= tolerance).all():
