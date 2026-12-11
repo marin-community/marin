@@ -296,7 +296,8 @@ class _Recorder:
             raise RolloutEnded("The pinned prompt broke the token contract") from self.model_error
         tool_batch = None
         if self.tool_stall is not None and tool_actions:
-            tool_batch = ToolBatch(tool_actions, tuple(observation["content"] for observation in observations))
+            results = (observation["content"] for observation in observations)
+            tool_batch = tuple(zip(tool_actions, results, strict=True))
             if self.tool_stall.stalls_with(tool_batch):
                 self._stop_at_limit(observations, token_ids, reason=REPEAT_STALL_STOP_REASON)
         request = _Request(observations, token_ids, None, self._waited(), tool_batch)

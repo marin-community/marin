@@ -106,8 +106,8 @@ class ModelSession(Protocol):
         ``token_ids`` pins the exact tokens of the next prompt. They must start with the tokens served so far:
         under ``TraceMode.EXACT_TOKENS``, other tokens break the token contract before the request is sent.
         ``options`` supplies the full options for the request. Only the output limits may change.
-        ``tool_actions`` identifies the completed tool calls in the same order as their results in
-        ``observations``. The optional stall limit compares these calls and result contents.
+        Supply one ``tool_actions`` entry per tool result in ``observations``, in the same order,
+        to apply the optional stall limit to the calls and result contents.
         """
         ...
 

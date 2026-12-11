@@ -89,6 +89,7 @@ from rolloutengine.harness.step import StepHarness
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
+    REPEAT_STALL_STOP_REASON,
     AttemptEnded,
     AttemptStarted,
     ContextRecovery,
@@ -1387,15 +1388,15 @@ async def test_shell_calls_keep_private_files_hidden_and_mask_tool_observations(
 @pytest.mark.parametrize(
     "commands,copies,reason,turns",
     [
-        (["cat /workspace/answer"] * 8, 4, "repeat_stall", 5),
-        (["echo a", "echo b"] * 5, 4, "repeat_stall", 9),
+        (["cat /workspace/answer"] * 8, 4, REPEAT_STALL_STOP_REASON, 5),
+        (["echo a", "echo b"] * 5, 4, REPEAT_STALL_STOP_REASON, 9),
         (["echo a", "echo b"] * 5, None, "stop", 12),
         (["ps"] * 8, 4, "stop", 10),
         (["jobs -p"] * 8, 4, "stop", 10),
-        (["jobs -x printf done"] * 8, 4, "repeat_stall", 5),
+        (["jobs -x printf done"] * 8, 4, REPEAT_STALL_STOP_REASON, 5),
         (['sleep "$POLL_SECONDS"', 'sleep "${POLL_SECONDS}"'] * 5, 4, "stop", 12),
-        (['sleep "$(printf 0)"'] * 8, 4, "repeat_stall", 5),
-        (['sleep "$POLL_SECONDS"; printf done'] * 8, 4, "repeat_stall", 5),
+        (['sleep "$(printf 0)"'] * 8, 4, REPEAT_STALL_STOP_REASON, 5),
+        (['sleep "$POLL_SECONDS"; printf done'] * 8, 4, REPEAT_STALL_STOP_REASON, 5),
         (["echo a >> /workspace/progress; cat /workspace/progress"] * 8, 4, "stop", 10),
     ],
 )
@@ -1421,7 +1422,7 @@ async def test_shell_stalls_stop_only_repeated_completed_tool_cycles(commands, c
     conversation = result.rollout.conversations[-1]
     assert len(conversation.steps) == len(model.requests) == turns
     assert conversation.loss_mask == (1,) + (0, 0, 1) * (turns - 1)
-    if reason == "repeat_stall":
+    if reason == REPEAT_STALL_STOP_REASON:
         [last_result] = conversation.steps[-1].transition.observations
         assert last_result["tool_call_id"] == str(turns - 1)
         first_run = commands.index(commands[turns - 2]) + 1
@@ -1432,7 +1433,7 @@ async def test_shell_stalls_stop_only_repeated_completed_tool_cycles(commands, c
 @pytest.mark.parametrize(
     "limits,reason",
     [
-        ({}, "repeat_stall"),
+        ({}, REPEAT_STALL_STOP_REASON),
         ({"max_total_tokens": 8}, "budget_reached"),
         ({"total_turn_timeout": 1}, "total_turn_timeout"),
     ],
