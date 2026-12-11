@@ -1197,7 +1197,7 @@ def _check_task(spec: TaskSpec) -> None:
 
 
 async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> None:
-    """Write the files that a container runtime supplies at start, then create the image workdir."""
+    """Write the task aliases, the host resolver and the APT sandbox user into the guest, then create its workdir."""
     root = PurePosixPath("/")
     steps: list[tuple[str, str, PurePosixPath, bytes]] = []
     if aliases is not None:
