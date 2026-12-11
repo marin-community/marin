@@ -17,6 +17,7 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 from finestore.rl.rl_progress import AttemptSummary, Verdict
+from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE
 from finestore.rl.run_records import (
     AttemptRecord,
     CheckpointReference,
@@ -61,10 +62,41 @@ from experiments.post_training.rl_tests.fixtures import (
 )
 from experiments.post_training.rl_tests.fixtures import controls as write_controls
 from experiments.post_training.skyrl_test_support import read_skyrl_metrics, selection_summary
+from experiments.post_training.task_curation.task_health import main as task_health_main
 from experiments.post_training.task_sets import task_set_ref
 from infra.marina.tests.rl_progress_fixtures import grader_report
 
 pytestmark = pytest.mark.usefixtures("source_provenance")
+
+
+def test_rollout_family_report_joins_archive_rows(tmp_path, monkeypatch, capsys):
+    train, consumed = tmp_path / "train.parquet", tmp_path / "consumed.json"
+    pq.write_table(pa.table({"family": ["calendar", "calendar", "ifeval"]}), train)
+    consumed.write_text(json.dumps(["graded"]))
+    export = str(tmp_path / "exports")
+    write_attempt(export, AttemptRecord(run_id="run", attempt_id="pilot"))
+
+    def rollout(index, uid, status, reward, failure):
+        return {
+            "attempt_id": "pilot",
+            "phase": "train",
+            "native_uid": uid,
+            "input_row": {"uri": str(train), "index": index},
+            "outcome": {"status": status, "reward": reward},
+            "failure": failure,
+        }
+
+    graded = rollout(0, "graded", "graded", 0.0, None)
+    failed = rollout(1, "failed", "infra_error", None, {"operation": "grade"})
+    with DataStore.open(run_records_root(export)) as archive:
+        archive.table(ROLLOUT_ATTEMPTS_TABLE, primary_key=("native_uid",)).extend([graded, failed])
+    command = ["task_health", "rollout-families", str(tmp_path), "pilot", str(train), str(consumed)]
+    monkeypatch.setattr("sys.argv", command)
+    task_health_main()
+    assert json.loads(capsys.readouterr().out) == {
+        "calendar": {"selected": 2, "started": 2, "scored": 1, "admitted": 1, "valid_zero": 1, "failure/grade": 1},
+        "ifeval": {"selected": 1, "started": 0, "scored": 0, "admitted": 0, "valid_zero": 0},
+    }
 
 
 @pytest.mark.parametrize(
