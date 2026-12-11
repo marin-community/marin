@@ -35,7 +35,7 @@ REFERENCE = (
 BOXED_RESPONSE = f"The victim state may act only in the narrow case described.\n\\boxed{{{REFERENCE}}}"
 SPACED_RESPONSE = REFERENCE.lower().replace("attack and", "attack   and").rstrip(".")
 QUESTION = "Under the narrow interpretation of Article 51 of the UN Charter, when may force be used?"
-ENV_VARS = ("VERIFYIT_JUDGE_BASE_URL", "VERIFYIT_JUDGE_API_KEY", "VERIFYIT_JUDGE_MODEL")
+ENV_VARS = ("VERIFYIT_JUDGE_BASE_URL", "VERIFYIT_JUDGE_API_KEY", "VERIFYIT_JUDGE_MODEL", "VERIFYIT_JUDGE_EXTRA_BODY")
 
 
 class FakeJudgeServer(ThreadingHTTPServer):
@@ -550,6 +550,30 @@ def test_configured_judge_labels_on_real_http_boundary(tmp_path, fake_judge, rep
     ]
 
 
+@pytest.mark.parametrize(("api", "parse_attempts"), [("chat_completions", 2), ("responses", 1)])
+@pytest.mark.parametrize(
+    ("retry_reply", "expected_status"),
+    [("[[A=B]]", Status.SCORED), ("[[A!=B]]\n[[A=B]]", Status.INFRA_ERROR)],
+)
+def test_malformed_label_judge_gets_one_corrective_request(
+    tmp_path, fake_judge, api, parse_attempts, retry_reply, expected_status
+):
+    fake_judge.replies = ["The answers look equivalent."] * parse_attempts + [retry_reply]
+    spec = _label_spec(api=api, parse_attempts=parse_attempts, system_prompt="")
+    path = tmp_path / "verifier.toml"
+    path.write_text(render_spec(spec))
+    result = run(path, _workspace(tmp_path, "candidate"))
+
+    prompt = "A: reference answer\nB: candidate"
+    assert fake_judge.prompts[:-1] == [prompt] * parse_attempts
+    assert fake_judge.prompts[-1].startswith(prompt)
+    correction = fake_judge.prompts[-1][len(prompt) :]
+    assert "[[A=B]]" in correction and "[[A!=B]]" in correction
+    assert result.status is expected_status
+    assert result.reward == (1.0 if expected_status is Status.SCORED else 0.0)
+    assert result.detail["strict_format_retry"] is True
+
+
 @pytest.mark.parametrize("finish_reason", ["stop", "length"])
 def test_label_parse_retry_preserves_context_and_attempt_diagnostics(fake_judge, finish_reason):
     fake_judge.replies = ["unclear", "[[A=B]]"]
@@ -607,16 +631,24 @@ def test_configured_judge_incomplete_score_cannot_pass(tmp_path, fake_judge, rea
     assert result.reward == 0.0
 
 
-def test_configured_judge_only_retries_incomplete_completion_budget(tmp_path, fake_judge):
-    fake_judge.replies = ["[[A=B]]", "[[A!=B]]"]
-    fake_judge.finish_reasons = ["length", "stop"]
+@pytest.mark.parametrize(
+    ("completed_reply", "expected_budgets"),
+    [
+        ("[[A!=B]]", [8192, 16384]),
+        ("The answers look different.", [8192, 16384, 16384]),
+    ],
+)
+def test_label_judge_reuses_completed_reply_budget_on_format_retry(
+    tmp_path, fake_judge, completed_reply, expected_budgets
+):
+    fake_judge.replies = ["[[A=B]]", completed_reply, "[[A!=B]]"]
+    fake_judge.finish_reasons = ["length", "stop", "stop"]
     _workspace(tmp_path, "candidate")
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(_label_spec(incomplete_retry_tokens=16384)))
     result = run(spec_path, tmp_path)
-    assert result.status is Status.SCORED
-    assert result.reward == 0.0
-    assert [request["max_completion_tokens"] for request in fake_judge.requests] == [8192, 16384]
+    assert (result.status, result.reward) == (Status.SCORED, 0.0)
+    assert [request["max_completion_tokens"] for request in fake_judge.requests] == expected_budgets
 
 
 @pytest.mark.parametrize(
@@ -821,6 +853,44 @@ def test_direct_candidate_uses_explicit_connection_and_preserves_text(fake_judge
     assert "private-test-key" not in repr(connection)
 
 
+ROUTING = {"provider": {"only": ["together"], "allow_fallbacks": False}}
+
+
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+def test_connection_extra_body_reaches_the_judge_request(fake_judge, api):
+    fake_judge.replies = ["CORRECT"]
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1", "test-key", extra_body=ROUTING
+    )
+    spec = _label_spec(model="explicit-model", api=api, label_scan="whole", label_scores={"CORRECT": 1.0})
+    assert grade_judge.grade_judge_candidate(spec, "candidate", connection=connection).reward == 1.0
+    assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
+
+
+def test_environment_extra_body_reaches_the_judge_request(tmp_path, fake_judge, monkeypatch):
+    monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(ROUTING))
+    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False)
+    assert grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "an answer")).reward == 1.0
+    assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
+
+
+@pytest.mark.parametrize(
+    "bad_extra_body",
+    [
+        {"model": "override"},
+        {"provider": {"only": ["together"], "order": ["together"]}},
+        {"provider": {"only": []}},
+        {"provider": {"allow_fallbacks": "false"}},
+    ],
+)
+def test_unrecognized_or_malformed_extra_body_is_rejected(bad_extra_body, monkeypatch):
+    with pytest.raises(ValueError):
+        grade_judge.JudgeConnection("http://127.0.0.1:1/v1", "test-key", extra_body=bad_extra_body)
+    monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(bad_extra_body))
+    with pytest.raises(InvalidTask):
+        grade_judge.env_extra_body()
+
+
 @pytest.mark.parametrize(
     "statuses,retry_after,budget,expected_status,expected_requests",
     [
@@ -915,14 +985,12 @@ def test_responses_whole_labels_preserve_source_request_and_reject_prose(tmp_pat
     path.write_text(render_spec(spec))
     result = run(path, _workspace(tmp_path, "candidate text"))
     assert (result.reward, result.status) == (reward, status)
-    assert fake_judge.requests == [
-        {
-            "model": "fake/judge-9b",
-            "input": "A: reference answer\nB: candidate text",
-            "max_output_tokens": 1024,
-            "reasoning": {"effort": "low"},
-        }
-    ]
+    assert fake_judge.requests[0] == {
+        "model": "fake/judge-9b",
+        "input": "A: reference answer\nB: candidate text",
+        "max_output_tokens": 1024,
+        "reasoning": {"effort": "low"},
+    }
 
 
 @pytest.mark.parametrize(
@@ -1450,12 +1518,14 @@ def test_label_verdict_patterns_read_the_last_match(fake_judge, reply, reward, s
 
 def test_judge_reply_sends_the_conversation_and_retries_transient_failures(fake_judge, monkeypatch):
     fake_judge.http_statuses = [503, 200]
+    fake_judge.message_fields = {"reasoning_content": "Check the trace."}
     fake_judge.replies = ['{"sentence": "A.", "label": "supported"}\nAnything after the verdict.']
     monkeypatch.setattr(grade_judge.random, "uniform", lambda *_: 0)
     monkeypatch.setattr(grade_judge.time, "sleep", lambda _: None)
     spec = JudgeSpec(references=("document",), exact_gate=False, transport_attempts=3, max_completion_tokens=64)
     messages = [{"role": "system", "content": "Be strict."}, {"role": "user", "content": "Check this."}]
     reply = grade_judge.judge_reply(spec, messages)
+    assert reply.detail["response_message"]["reasoning_content"] == "Check the trace."
     assert reply.text == '{"sentence": "A.", "label": "supported"}\nAnything after the verdict.'
     assert [request["messages"] for request in fake_judge.requests] == [messages, messages]
     assert fake_judge.requests[-1]["max_completion_tokens"] == 64
@@ -1484,5 +1554,10 @@ def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fa
     fake_judge.finish_reason = fault.get("finish_reason", "stop")
     fake_judge.message_fields = {key: value for key, value in fault.items() if key == "refusal"}
     spec = JudgeSpec(references=("document",), exact_gate=False)
-    with pytest.raises(GradingInfraError):
+    with pytest.raises(GradingInfraError) as caught:
         grade_judge.judge_reply(spec, [{"role": "user", "content": "Check this."}])
+    detail = caught.value.detail
+    if "refusal" in fault:
+        assert detail["judge_response"]["choices"][0]["message"]["refusal"] == "Cannot judge"
+    else:
+        assert detail["response_message"]["content"]

@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
+from evalrecords.policy_runs import agent_token_budgets
 from evalrecords.records import (
     DEFAULT_EVALUATION_CONCURRENCY,
     CuratedAgentRef,
@@ -18,17 +19,17 @@ from evalrecords.records import (
     PromptFormat,
     ResolvedEvaluationSelection,
     TaskEvidence,
-    TaskImageBuild,
-    TaskMachineBackend,
     TaskMachineSettings,
     scoring_settings,
 )
 from huggingface_hub import HfApi
-from marin.evaluation.dataset_evaluator import pi_thinking_format, run_max_tokens
+from marin.evaluation.dataset_evaluator import pi_thinking_format
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.task_worker import EPISODE_HARNESS_REVISIONS
 from marin.execution.lazy import ArtifactStep
+from marin.rollouts.evaluation import EVALUATION_EXECUTION_REVISION
 from rigging.secrets import is_secret_reference
+from shellbox.machine import Backend
 from taskcompendium.evaluation.spec import OperationKind, PiAgent
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
@@ -41,6 +42,7 @@ from experiments.post_training.task_curation.source import RlDataSource
 
 # The standard flow seeds every run alike, so runs of different models draw the same samples.
 DEFAULT_RUN_SEED = 0
+CURATED_EVAL_RUNTIME = "taskspec:" + EVALUATION_EXECUTION_REVISION
 
 
 def pinned_model(model: ModelConfig) -> ModelConfig:
@@ -61,8 +63,25 @@ def pinned_model(model: ModelConfig) -> ModelConfig:
     return replace(model, revision=revision, tokenizer=tokenizer, tokenizer_revision=tokenizer_revision)
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """Safe YAML loader that rejects duplicate mapping keys."""
+
+    def construct_mapping(self, node, deep=False):
+        seen: set[object] = set()
+        duplicates: set[str] = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in seen:
+                duplicates.add(str(key))
+            seen.add(key)
+        if duplicates:
+            raise ValueError(f"{node.start_mark}: repeated keys {sorted(duplicates)}")
+        return super().construct_mapping(node, deep=deep)
+
+
 def load_evaluations(path: Path) -> tuple[EvaluationSelection, ...]:
-    document = yaml.safe_load(path.read_text())
+    """Load named evaluations from a YAML file, labelling each with its mapping key."""
+    document = yaml.load(path.read_text(), Loader=_UniqueKeyLoader)
     entries = document["evaluations"]
     return tuple(EvaluationSelection.model_validate({"label": name, **entry}) for name, entry in entries.items())
 
@@ -73,7 +92,11 @@ def selection_dataset(selection: EvaluationSelection, model_format: PromptFormat
     if selection.benchmark not in catalog:
         raise ValueError(f"Unknown evaluation benchmark: {selection.benchmark}")
     sources = catalog[selection.benchmark].resolve(
-        selection.protocol, selection.num_fewshot, selection.prompt_format, model_format=model_format
+        selection.protocol,
+        selection.num_fewshot,
+        selection.prompt_format,
+        trials=selection.trials,
+        model_format=model_format,
     )
     dataset = sources[0].config
     assert dataset is not None
@@ -81,7 +104,12 @@ def selection_dataset(selection: EvaluationSelection, model_format: PromptFormat
 
 
 def resolve_selection(selection: EvaluationSelection, model_format: PromptFormat | None) -> ResolvedEvaluationSelection:
+    """The selection as it runs; a trial count is kept only when it is not the benchmark's default."""
     dataset = selection_dataset(selection, model_format)
+    trials = selection.trials
+    if trials is not None:
+        default = selection_dataset(selection.model_copy(update={"trials": None}), model_format)
+        trials = None if default.protocol.trials.count == trials else trials
     form = {"chat_generation": PromptFormat.CHAT, "text_generation": PromptFormat.COMPLETION}.get(
         dataset.protocol.operation
     )
@@ -89,6 +117,7 @@ def resolve_selection(selection: EvaluationSelection, model_format: PromptFormat
         benchmark=selection.benchmark,
         protocol=dataset.protocol_name,
         num_fewshot=dataset.protocol.num_fewshot,
+        trials=trials,
         prompt_format=form,
         partitions=selection.partitions,
     )
@@ -100,6 +129,7 @@ def selected_sources(selection: ResolvedEvaluationSelection) -> tuple[RlDataSour
         selection.protocol,
         selection.num_fewshot,
         PromptFormat(selection.prompt_format) if selection.prompt_format is not None else None,
+        trials=selection.trials,
     )
     if selection.partitions:
         available = {source.config.partition for source in sources if source.config is not None}
@@ -120,7 +150,9 @@ def corpus_steps(selection: ResolvedEvaluationSelection, runtime: CampaignRuntim
 def requires_judge(selection: EvaluationSelection) -> bool:
     return any(
         source.config is not None and source.config.protocol.requires_judge
-        for source in evaluation_benchmarks()[selection.benchmark].resolve(selection.protocol, selection.num_fewshot)
+        for source in evaluation_benchmarks()[selection.benchmark].resolve(
+            selection.protocol, selection.num_fewshot, trials=selection.trials
+        )
     )
 
 
@@ -141,15 +173,8 @@ def runs_agent(selection: ResolvedEvaluationSelection) -> bool:
     )
 
 
-def agent_ref_for(
-    selection: ResolvedEvaluationSelection, model: ModelConfig, settings: CuratedSettings
-) -> CuratedAgentRef | None:
-    """The harness and token budgets each attempt receives, resolved as the worker resolves them.
-
-    The agent context limit is the served window, capped by the protocol; each reply is capped by the
-    run budget and the protocol's sampling limit. Agent selections therefore require an explicit
-    ``serve.max_model_len``, which the worker checks against the running server.
-    """
+def agent_harness_for(selection: ResolvedEvaluationSelection) -> tuple[str, str, int | None, int | None] | None:
+    """Return ``(harness_kind, revision, input_limit, reply_limit)`` for an agent selection, or None."""
     plans = set()
     for source in selected_sources(selection):
         dataset = source.config
@@ -165,17 +190,39 @@ def agent_ref_for(
     ((harness, input_limit, reply_limit),) = plans
     if harness.kind not in EPISODE_HARNESS_REVISIONS:
         raise ValueError(f"No evaluation harness is registered for {harness.kind!r}: {selection.benchmark}")
-    if isinstance(harness, PiAgent) and pi_thinking_format(model) is None:
+    return harness.kind, EPISODE_HARNESS_REVISIONS[harness.kind], input_limit, reply_limit
+
+
+def agent_ref_for(
+    selection: ResolvedEvaluationSelection, model: ModelConfig, settings: CuratedSettings
+) -> CuratedAgentRef | None:
+    """The harness and token budgets each attempt receives, resolved as the worker resolves them.
+
+    The agent context limit is the served window, capped by the protocol; each reply is capped by the
+    run budget and the protocol's sampling limit. Agent selections therefore require an explicit
+    ``serve.max_model_len``, which the worker checks against the running server.
+    """
+    resolved = agent_harness_for(selection)
+    if resolved is None:
+        return None
+    harness_kind, revision, input_limit, reply_limit = resolved
+    if harness_kind == PiAgent().kind and pi_thinking_format(model) is None:
         raise ValueError(f"{selection.benchmark} runs Pi; set agent.agent_kwargs.thinking_format for {model.name}")
     window = model.serve.max_model_len
     if window is None:
         raise ValueError(f"{selection.benchmark} runs an agent; set serve.max_model_len, its context window")
-    run = run_max_tokens(window, settings, model)
+    max_input, max_output = agent_token_budgets(
+        window,
+        protocol_max_input_tokens=input_limit,
+        protocol_max_output_tokens=reply_limit,
+        settings_max_tokens=settings.max_tokens,
+        model_max_gen_tokens=model.generation.max_gen_toks,
+    )
     return CuratedAgentRef(
-        harness=harness.kind,
-        revision=EPISODE_HARNESS_REVISIONS[harness.kind],
-        max_input_tokens=min(input_limit or window, window),
-        max_output_tokens=min(run, reply_limit or run),
+        harness=harness_kind,
+        revision=revision,
+        max_input_tokens=max_input,
+        max_output_tokens=max_output,
     )
 
 
@@ -187,11 +234,11 @@ def corpus_key(step: ArtifactStep) -> str:
 def settings_for(
     selection: EvaluationSelection,
     protocol: ResolvedEvaluationSelection,
-    model: ModelConfig,
+    model: ModelConfig | None,
     limit: int | None,
     seed: int | None,
     default_seed: int | None,
-    task_machine_backend: TaskMachineBackend | None,
+    task_machine_backend: Backend | None,
     task_evidence: TaskEvidence | None,
 ) -> CuratedSettings:
     """Resolve run settings.
@@ -201,7 +248,7 @@ def settings_for(
     task machines, else the default :class:`TaskMachineSettings`; a launch backend replaces either backend.
     Task evidence is the launch's choice, else the one the selection's corpora declare.
     """
-    if model.effective_tokenizer_revision is None:
+    if model is not None and model.effective_tokenizer_revision is None:
         raise ValueError("Curated evaluation requires an explicit tokenizer revision")
     run = selection.run
     explicit_seed = seed if seed is not None else run.seed
@@ -225,16 +272,15 @@ def settings_for(
     if task_machine is None and runs_agent(protocol):
         task_machine = TaskMachineSettings()
     if task_machine is not None and task_machine_backend is not None:
-        update: dict[str, object] = {"backend": task_machine_backend}
-        # How images are built is a Daytona setting; another backend builds each image its own way.
-        if task_machine_backend is not TaskMachineBackend.DAYTONA:
-            update["image_build"] = TaskImageBuild.SNAPSHOT
-        task_machine = TaskMachineSettings.model_validate({**task_machine.model_dump(), **update})
-    concurrency_bounds = [bound for bound in (model.evaluation_num_concurrent, run.concurrency) if bound is not None]
+        if task_machine_backend != task_machine.backend:
+            task_machine = task_machine.model_copy(update={"backend": task_machine_backend.value, "image_build": None})
+    model_concurrency = model.evaluation_num_concurrent if model is not None else None
+    concurrency_bounds = [bound for bound in (model_concurrency, run.concurrency) if bound is not None]
     return CuratedSettings(
         concurrency=min(concurrency_bounds, default=DEFAULT_EVALUATION_CONCURRENCY),
         max_tokens=run.max_tokens,
         source_limit=limit if limit is not None else run.limit,
+        source_rows=run.source_rows,
         seed=explicit_seed if explicit_seed is not None else default_seed,
         judge=run.judge,
         task_machine=task_machine,

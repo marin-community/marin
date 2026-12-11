@@ -135,7 +135,9 @@ def maybe_reduce_loss(
                 numerator = hax.sum(weighted_arr, axis=reduction_axis)
                 denom = hax.sum(effective_weight, axis=reduction_axis)
                 zeros = hax.zeros_like(numerator)
-                arr = hax.where(denom != 0, numerator / denom, zeros)
+                # Divide by a safe denominator so all-zero weights also give finite gradients.
+                safe_denom = hax.where(denom != 0, denom, hax.ones_like(denom))
+                arr = hax.where(denom != 0, numerator / safe_denom, zeros)
             else:
                 arr = reduction(weighted_arr, axis=reduction_axis)
         else:

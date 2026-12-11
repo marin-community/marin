@@ -19,7 +19,7 @@ publishing. Reuse passing checks while their inputs remain unchanged.
 | Skill | Owns | Boundary |
 |---|---|---|
 | `manage-pr` | Author-side validation, commit checkpoints, PR publication, feedback, and monitoring | Domain skills own implementation; an assigned issue uses its issue-fixes reference |
-| `review-pr` | Independent correctness and design assessment | Read-only except requested comments; correctness and holistic automation keep separate reporting contracts |
+| `review-pr` | Independent correctness and design assessment | Read-only except requested comments. Holistic review runs automatically. Standalone correctness review is available on request. |
 | `simplify-code` | Explicitly requested cleanup of a branch or diff | Review findings alone do not authorize edits; publication belongs to `manage-pr` |
 | `file-issue` | Deduplicating and filing an issue | Implementing an assigned issue belongs to `manage-pr` |
 | `use-echo` | Searching prior work and maintaining shared knowledge or incident records | Repository procedures belong in `OPS.md` or `docs/`; search alone does not require a write |
@@ -36,7 +36,7 @@ publishing. Reuse passing checks while their inputs remain unchanged.
 | `query-finelog` | Log and telemetry queries, schemas, counter semantics, and forwarding diagnosis | Iris remains the source of job liveness and execution operations |
 | `use-fsutil` | Object-storage operations through Marin bucket routing | Accessing storage does not require launching compute |
 | `manage-hero-run` | Production run identity, retention, recovery, monitoring, cutovers, and closure | Domain skills own recipes; code-cutover trial gates override ordinary recovery |
-| `run-ferries` | Canary and daily ferry recipes, interpretation, and closure | Uses Iris for execution; CI failure diagnosis follows its diagnosis-only procedure |
+| `run-ferries` | Canary ferry operation and interpretation | Uses Iris for execution; CI failure diagnosis follows its diagnosis-only procedure |
 | `ab-test-zephyr` | Controlled Zephyr comparisons with equivalent workloads | Measures stage efficiency and latency; monitoring belongs to Iris |
 | `profile-training` | Training-profile capture and interpretation | Measures bottlenecks; implementation changes use the relevant domain workflow |
 | `audit-grader` | Audits of programmatic checkers, LLM judges, RL rewards, and agent-task verifiers against their task text, with score effects and a blinded error-rate estimate | Recommends admitting the grader, fixing it, or replacing the benchmark; the fix is ordinary implementation, and routine grader changes need no audit |

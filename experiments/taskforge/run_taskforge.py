@@ -12,8 +12,10 @@ import argparse
 import os
 import subprocess
 
-SECRETS = ("CW_KEY_ID", "CW_KEY_SECRET", "GLM_API_KEY", "PARALLEL_API_KEY")
-"""Read by the driver with rigging.secrets.get_secret; PARALLEL_API_KEY is optional."""
+from rigging.secrets import get_secret, require_secret
+
+# Iris tracking category of the drivers: they produce synthetic task data.
+TRACKING_CATEGORY = "data-processing"
 
 
 def main() -> None:
@@ -29,6 +31,10 @@ def main() -> None:
     parser.add_argument("--target-cluster", default="cw-rno2a")
     parser.add_argument("--ranks")
     parser.add_argument("--resume-held", action="store_true", help="Resume published held workpieces")
+    parser.add_argument(
+        "--tracking-gh-issue",
+        help="GitHub issue the drivers are for, as its URL or <owner>/<repo>#<n>. Copied to Finelog.",
+    )
     args = parser.parse_args()
     start, end = args.driver_range or (0, args.drivers)
     if min(args.concurrency, args.cpu) < 1 or not 0 <= start < end <= args.drivers <= 4096:
@@ -36,10 +42,10 @@ def main() -> None:
     endpoint = tuple(key for key in ("GLM_RELAY_JOB", "GLM_BASE_URL") if os.environ.get(key))
     if len(endpoint) != 1:
         raise ValueError("Set exactly one of GLM_RELAY_JOB and GLM_BASE_URL")
-    if missing := [key for key in SECRETS[:3] if not os.environ.get(key)]:
-        raise ValueError(f"Export {', '.join(missing)}")
-    # By reference only: Iris delivers them as secret files and records this argv in MARIN_PROVENANCE.
-    credentials = [item for key in SECRETS if os.environ.get(key) for item in ("--secret", key, f"env:{key}")]
+    require_secret("GLM_API_KEY")
+    credentials = ["--secret", "GLM_API_KEY", "secret:GLM_API_KEY"]
+    if get_secret("PARALLEL_API_KEY"):
+        credentials.extend(["--secret", "PARALLEL_API_KEY", "secret:PARALLEL_API_KEY"])
     credentials += ["-e", endpoint[0], os.environ[endpoint[0]]]
     options = {
         "target-cluster": args.target_cluster,
@@ -48,7 +54,10 @@ def main() -> None:
         "disk": args.disk,
         "max-retries": "3",
         "sync-package": "marin-taskforge",
+        "tracking-category": TRACKING_CATEGORY,
     }
+    if args.tracking_gh_issue:
+        options["tracking-gh-issue"] = args.tracking_gh_issue
     driver = {name: str(getattr(args, name)) for name in ("inputs", "output", "policy", "arm", "concurrency")}
     driver["buckets"] = "4096"
     if args.ranks:

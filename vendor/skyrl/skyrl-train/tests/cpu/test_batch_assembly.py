@@ -198,20 +198,21 @@ def assert_batch_exact(actual, expected):
 def test_row_facts_match_payload_shaping_with_repeated_marker_penalties(worker_config):
     config = {
         "enabled": True,
-        "loop": {"advantage_penalty_per_token": 0.025},
+        "loop": {"advantage_penalty_per_token": 0.025, "penalty": 0.2},
         "reasoning_span": {"target": "marker", "penalty": 0.1},
     }
     batches = []
-    for counts, tokens, responses, excluded, last in (
-        ([1, 3, 6], [[0], [0, 1, 2], list(range(6))], [list(range(8))] * 3, [False] * 3, [True, False, True]),
-        ([1, 0], [[], []], [[8] * 8, [9] * 8], [False, True], [True, True]),
-        ([0], [[]], [list(range(8))], [False], [True]),
+    for counts, tokens, responses, rewards, excluded, last in (
+        ([1, 3, 6], [[0], [0, 1, 2], list(range(6))], [list(range(8))] * 3, [1.0] * 3, [False] * 3, [True, False, True]),
+        ([1, 0], [[], []], [[8] * 8, [9] * 8], [0.0, 1.0], [False, True], [True, True]),
+        ([0], [[]], [list(range(8))], [1.0], [False], [True]),
     ):
         batch = {
             "prompt_token_ids": [[10]] * len(counts),
             "response_ids": responses,
             "loss_masks": [[1] * 8 for _ in counts],
-            "rewards": [1.0] * len(counts),
+            "rewards": rewards,
+            "evidence_messages": [[] for _ in counts],
             "reasoning_span_violations": counts,
             "reasoning_span_violation_tokens": tokens,
             "exclude_from_baseline": excluded,
@@ -242,6 +243,9 @@ def test_row_facts_match_payload_shaping_with_repeated_marker_penalties(worker_c
     }
     # The diagnostic counts six marker subtraction residuals as well as five loop charges.
     assert actual[shaping + "loop_charged_tokens_mean"] == 11 / 5
+    assert actual[shaping + "loop_family_incidence"] == 1 / 5
+    assert actual[shaping + "loop_family_incidence_failed"] == 1 / 5
+    assert actual[shaping + "loop_penalty_mean"] == -0.2 / 5
 
 
 @pytest.mark.parametrize("dp_size", [1, 3, 8])
@@ -368,6 +372,30 @@ def test_dp_slices_with_fields_and_longest_rows_on_other_ranks_match_driver(dp_s
             reduction=SimpleNamespace(combine=lambda values, operation: values + other_scores),
         )
         assert_batch_exact(apply_loop_advantages(actual), expected)
+
+
+@pytest.mark.parametrize(
+    ("estimator", "shaping_enabled", "judge_enabled", "message"),
+    [
+        ("rloo", True, False, "requires the rloo_n or rloo_n_pbs"),
+        ("grpo", True, False, "requires the rloo_n or rloo_n_pbs"),
+        ("rloo_n", True, False, None),
+        ("rloo_n", False, True, None),
+        ("rloo_n", False, False, "does nothing without"),
+    ],
+)
+def test_validate_rloo_clamp(worker_config, estimator, shaping_enabled, judge_enabled, message):
+    cfg = worker_config
+    cfg.trainer.algorithm.advantage_estimator = estimator
+    cfg.trainer.algorithm.group_advantage_min_size = 2 if estimator == "rloo_n" else None
+    cfg.trainer.algorithm.rloo_clamp_all_fail_positive_advantage = True
+    cfg.generator.trajectory_reward_shaping.enabled = shaping_enabled
+    cfg.generator.loop_judge.enabled = judge_enabled
+    if message is None:
+        validate_cfg(cfg, check_runtime_resources=False)
+    else:
+        with pytest.raises(ValueError, match=message):
+            validate_cfg(cfg, check_runtime_resources=False)
 
 
 @pytest.fixture

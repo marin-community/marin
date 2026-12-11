@@ -20,6 +20,7 @@ from skyrl_gym.envs.nemotron_ultra.answer_extraction import (
     final_answer_text,
     last_boxed_answer,
 )
+from skyrl_gym.envs.nemotron_ultra.judge import OpenAIJudge
 from skyrl_gym.envs.nemotron_ultra.math_references import reference_kind
 from skyrl_gym.envs.nemotron_ultra.math_with_judge import (
     _JUDGE_PROMPT,
@@ -196,9 +197,7 @@ def _evaluate(data: dict[str, Any], root: Path) -> dict[str, Any]:
         }
     os.environ["VERIFYIT_JUDGE_BASE_URL"] = judge["base_url"]
     os.environ["VERIFYIT_JUDGE_MODEL"] = judge["model"]
-    os.environ["VERIFYIT_JUDGE_API_KEY"] = os.environ.get(
-        judge.get("api_key_env") or "", judge.get("api_key", "dummy_key")
-    )
+    os.environ["VERIFYIT_JUDGE_API_KEY"] = OpenAIJudge(**judge).resolved_api_key()
     diagnostics["judge_outputs"] = []
     template = _JUDGE_PROMPT.replace("{first}", "{reference}").replace("{second}", "{candidate}")
     for reference, candidate in (

@@ -18,7 +18,9 @@ from finestore.reader import ReadView
 from fray.local_backend import LocalClient
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, run_evaluation
 from rolloutengine.models import ModelRequest, ModelTurn, RolloutLimits, TokenUsage
-from shellbox.machine import PackageSpec
+from shellbox.context import ShellboxContext
+from shellbox.machine import CommandSemantics, PackageSpec
+from taskcompendium.evaluation.corpus import EvaluationCorpus
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, select_cases
 from taskcompendium.evaluation.spec import (
     ContextPolicy,
@@ -38,7 +40,7 @@ from taskcompendium.importers.evalchemy.long_context import (
     mrcr_item,
     read_mrcr,
 )
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, SourceRecipe
@@ -155,7 +157,6 @@ def publish_fixture(tmp_path: Path, benchmark: str, rows: list[dict], *, context
         metrics=(Metric(name=metric_name, kind=MetricKind.CONTINUOUS, higher_is_better=True),),
         primary_metric=metric_name,
         summary=SummaryKind.MEAN,
-        expected_population=len(rows),
         context_window=context_window,
         cohort=cohort,
         context_policy=context_policy,
@@ -230,7 +231,7 @@ def test_mrcr_selects_interleaved_cohort_and_preserves_history_and_safe_output_c
     tokenizer = WordTokenizer()
     decisions = list(
         select_cases(
-            root,
+            EvaluationCorpus(root),
             protocol,
             dataset_id="mrcr-fixture",
             context_window=16384,
@@ -270,7 +271,7 @@ def test_mrcr_records_every_exclusion_when_no_official_bin_fits(interleaved_mrcr
     root, protocol, filename, rows = interleaved_mrcr
     decisions = list(
         select_cases(
-            root,
+            EvaluationCorpus(root),
             protocol,
             dataset_id="too-small",
             context_window=4096,
@@ -287,7 +288,7 @@ def test_mrcr_refills_cohort_after_served_context_exclusion(refill_mrcr):
     root, protocol, filename, _rows = refill_mrcr
     decisions = list(
         select_cases(
-            root,
+            EvaluationCorpus(root),
             protocol,
             dataset_id="mrcr-refill",
             context_window=8192,
@@ -324,7 +325,7 @@ def test_protocol_context_cap_precedes_bin_selection_and_per_prompt_budget(
     root, protocol, filename = publish_fixture(tmp_path, "MRCR", rows, context_window=10000)
     decisions = list(
         select_cases(
-            root,
+            EvaluationCorpus(root),
             protocol,
             dataset_id="capped",
             context_window=served_window,
@@ -349,7 +350,7 @@ def test_graphwalks_filters_before_limit_and_retains_reference_dependent_budgets
     tokenizer = WordTokenizer()
     decisions = list(
         select_cases(
-            root,
+            EvaluationCorpus(root),
             protocol,
             dataset_id="graphs",
             context_window=10000,
@@ -391,7 +392,7 @@ def test_graphwalks_counts_huggingface_chat_tokens_before_admitting_a_prompt(gra
     root, protocol, _, _ = graph_corpus
     decisions = list(
         select_cases(
-            root,
+            EvaluationCorpus(root),
             protocol,
             dataset_id="huggingface-graphs",
             context_window=10000,
@@ -427,6 +428,8 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
             stop_reason="stop",
             text=answer,
             usage=TokenUsage(10, 2),
+            # Graders see only the final answer, so separate reasoning cannot displace MRCR's nonce.
+            metadata={"reasoning": "Let me find the requested message."},
         )
 
     config = EvaluationRunConfig(
@@ -453,7 +456,9 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
         ),
     )
     output = str(tmp_path / "results")
-    await run_evaluation((mrcr_root, graph_root), output, config, model, machine_factories={}, tokenizer=WordTokenizer())
+    await run_evaluation(
+        (mrcr_root, graph_root), output, config, model, machines=ShellboxContext(), tokenizer=WordTokenizer()
+    )
     reader = ReadView(output)
     ledger = list(reader.iter_rows(SELECTIONS_TABLE))
     assert len(ledger) == len(mrcr_rows) + len(graph_rows)

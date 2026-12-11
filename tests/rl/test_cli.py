@@ -10,14 +10,17 @@ import sys
 import textwrap
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import click
 import pytest
 from click.testing import CliRunner
+from fray.types import JobTags
 from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.types import JobName
+from iris.rpc import job_pb2
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from marin.rl.cli import _coordinator_request, rl_build_options
@@ -59,6 +62,8 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
         ("--version", "2026.09.21", "--run", "--max-concurrent", "3"),
         Path("/workspace/marin"),
         {"DAYTONA_API_KEY": "secret"},
+        JobTags(),
+        None,
     )
 
     assert cluster_config == "lib/iris/config/marin.yaml"
@@ -66,7 +71,7 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
     assert request.resources.cpu == 4
     assert request.resources.ram == "16GB"
     assert request.environment is not None
-    assert request.environment.env_vars["DAYTONA_API_KEY"] == "secret"
+    assert request.environment.secrets["DAYTONA_API_KEY"] == "secret"
     assert request.timeout == Duration.from_hours(18)
     assert request.entrypoint.binary_entrypoint is not None
     assert request.entrypoint.binary_entrypoint.command == "python"
@@ -102,11 +107,108 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
     set_job_info(info)
     try:
         with iris_ctx_scope(IrisContext.from_job_info(info)):
+            refused = CliRunner().invoke(direct, ["--version", "2026.09.21", "--run", "--description", "Made-up note."])
+            assert refused.exit_code == 2, (refused.output, refused.exception)
+            assert "Inside an Iris job it runs the graph in place and they would be ignored" in refused.output
+            assert not Path(step.path(str(tmp_path)), "result.txt").exists()
             result = CliRunner().invoke(direct, ["--version", "2026.09.21", "--run"])
         assert result.exit_code == 0, (result.output, result.exception)
         assert Path(step.path(str(tmp_path)), "result.txt").read_text() == "completed"
     finally:
         set_job_info(None)
+
+
+class _RecordingIris:
+    """Stands in for the Iris client a launcher submits its coordinator through; records each submission."""
+
+    def __init__(self) -> None:
+        self.submissions: list[dict] = []
+
+    def submit(self, **kwargs):
+        self.submissions.append(kwargs)
+        return SimpleNamespace(job_id=JobName.from_wire("/fixture/rl-coordinator"))
+
+
+@pytest.mark.parametrize(
+    ("decorator", "flags", "expected_tags", "expected_description"),
+    [
+        (rl_build_options, [], job_pb2.JobTags(category="rl"), None),
+        (
+            rl_build_options(tracking_category="evaluation"),
+            [],
+            job_pb2.JobTags(category="evaluation"),
+            None,
+        ),
+        (
+            rl_build_options(tracking_category="evaluation"),
+            [
+                "--tracking-category",
+                "ci-testing",
+                "--tracking-gh-issue",
+                "Marin-Community/marin#7",
+                "--description",
+                "Canary run",
+            ],
+            job_pb2.JobTags(
+                category="ci-testing",
+                gh_issue="https://github.com/marin-community/marin/issues/7",
+            ),
+            "Canary run",
+        ),
+    ],
+    ids=["default", "launcher-category", "flags-win"],
+)
+def test_the_coordinator_is_tagged_and_replays_the_launch_in_place(
+    tmp_path, monkeypatch, decorator, flags, expected_tags, expected_description
+) -> None:
+    def native(output):
+        Path(output).mkdir(parents=True, exist_ok=True)
+        Path(output, "result.txt").write_text("completed")
+        return Artifact(path=output)
+
+    step = dataclasses.replace(
+        apply("tests/tagged-coordinator", native, version="2026.09.21", output=OUT),
+        runtime_args={"skyrl_execution": _execution()},
+    )
+    iris = _RecordingIris()
+    monkeypatch.setattr("marin.rl.cli.open_iris_client", lambda **_kwargs: nullcontext(iris))
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    monkeypatch.delenv("IRIS_TASK_ID", raising=False)
+    monkeypatch.delenv("IRIS_NSYS_TASKS", raising=False)
+    monkeypatch.delenv("MARIN_RL_COORDINATOR_GRAPH", raising=False)
+
+    @click.command()
+    @decorator
+    def launch():
+        return [step]
+
+    argv = ["--version", "2026.09.21", "--run", *flags]
+    monkeypatch.setattr(sys, "argv", ["launch", *argv])
+    launched = CliRunner().invoke(launch, argv)
+
+    assert launched.exit_code == 0, (launched.output, launched.exception)
+    (coordinator,) = iris.submissions
+    assert coordinator["tags"] == expected_tags
+    assert coordinator["description"] == expected_description
+    command = coordinator["entrypoint"].command
+    assert command[:2] == ["python", "-m"] and command[3:] == argv
+    assert not Path(step.path(str(tmp_path)), "result.txt").exists()
+
+    # The coordinator re-enters the launcher with the arguments it was submitted with.
+    replayed = command[3:]
+    monkeypatch.setattr(sys, "argv", ["launch", *replayed])
+    monkeypatch.setenv("MARIN_RL_COORDINATOR_GRAPH", coordinator["environment"].env_vars["MARIN_RL_COORDINATOR_GRAPH"])
+    info = JobInfo(task_id=JobName.from_wire("/fixture/rl-coordinator/0"))
+    set_job_info(info)
+    try:
+        with iris_ctx_scope(IrisContext.from_job_info(info)):
+            in_place = CliRunner().invoke(launch, replayed)
+    finally:
+        set_job_info(None)
+
+    assert in_place.exit_code == 0, (in_place.output, in_place.exception)
+    assert len(iris.submissions) == 1
+    assert Path(step.path(str(tmp_path)), "result.txt").read_text() == "completed"
 
 
 def test_coordinator_request_requires_a_skyrl_step() -> None:
@@ -117,12 +219,14 @@ def test_coordinator_request_requires_a_skyrl_step() -> None:
             ("--run",),
             Path("/workspace/marin"),
             {},
+            JobTags(),
+            None,
         )
 
 
 @pytest.mark.parametrize("missing_name", [None, "JUDGE_KEY", "EVAL_KEY"])
 def test_rl_launch_requires_and_forwards_credentials_before_submission(
-    monkeypatch: pytest.MonkeyPatch, missing_name: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing_name: str | None
 ) -> None:
     client = MagicMock(spec=IrisClient)
     client.submit.return_value.job_id = JobName.from_wire("/atqamar/submitted-coordinator")
@@ -138,8 +242,12 @@ def test_rl_launch_requires_and_forwards_credentials_before_submission(
     }
     for name, value in expected_env.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "WANDB_API_KEY").write_text("file-only-wandb")
+    (tmp_path / "DAYTONA_RL_API_KEY").write_text("mounted-daytona")
+    expected_env["DAYTONA_RL_API_KEY"] = "mounted-daytona"
     monkeypatch.setenv("HF_TOKEN", "test-hf-token")
-    monkeypatch.setenv("WANDB_API_KEY", "test-wandb-key")
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
     if missing_name is not None:
         monkeypatch.delenv(missing_name)
     monkeypatch.setenv("UNRELATED_SECRET", "must-not-forward")
@@ -147,7 +255,7 @@ def test_rl_launch_requires_and_forwards_credentials_before_submission(
     @click.command()
     @rl_build_options
     def main() -> list[ArtifactStep[Artifact]]:
-        train = _step(dataclasses.replace(_execution(), required_env_vars=("JUDGE_KEY",)))
+        train = _step(dataclasses.replace(_execution(), required_env_vars=("WANDB_API_KEY", "JUDGE_KEY")))
         evaluate = dataclasses.replace(
             _step(dataclasses.replace(_execution(), required_env_vars=("EVAL_KEY",))),
             name="checkpoints/test-eval",
@@ -165,7 +273,9 @@ def test_rl_launch_requires_and_forwards_credentials_before_submission(
 
     assert result.exit_code == 0, result.output
     environment = client.submit.call_args.kwargs["environment"]
-    assert expected_env.items() <= environment.env_vars.items()
+    assert expected_env.items() <= (environment.env_vars | environment.secrets).items()
+    assert set(environment.secrets).isdisjoint(environment.env_vars)
+    assert environment.secrets["WANDB_API_KEY"] == "file-only-wandb"
     assert {"HF_TOKEN", "WANDB_API_KEY", "UNRELATED_SECRET"}.isdisjoint(environment.env_vars)
 
 

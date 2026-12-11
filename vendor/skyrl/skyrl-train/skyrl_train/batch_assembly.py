@@ -271,6 +271,11 @@ def assemble_slice(
         training_input.metadata["exclude_from_baseline"] = np.concatenate(
             [facts.exclude_from_baseline for facts in plan.facts]
         )
+    if "unshaped_rewards" in plan.fields.present:
+        # One entry per row, in plan order: the grader's outcome before shaping.
+        training_input.metadata["unshaped_outcomes"] = [
+            outcome for facts in plan.facts for outcome in facts.rewards.outcome
+        ]
     return training_input
 
 
@@ -328,6 +333,11 @@ def install_plan_advantages(
     scores[rows.start : rows.stop] = batch["rewards"].sum(-1)
     scores = reduction.combine(scores, "sum").cpu()
     invariant = GroupAdvantageInvariant.from_config(algorithm.resolved_group_advantage)
+    if bool(algorithm.rloo_clamp_all_fail_positive_advantage):
+        # One entry per plan row, in plan order: the grader's outcome before shaping.
+        unshaped_outcomes = [outcome for facts in plan.facts for outcome in facts.rewards.outcome]
+    else:
+        unshaped_outcomes = None
     if algorithm.advantage_estimator in OUTCOME_ADVANTAGE_ESTIMATORS:
         advantages, _ = compute_advantages_and_returns(
             token_level_rewards=scores.clone()[:, None],
@@ -339,6 +349,7 @@ def install_plan_advantages(
             grpo_norm_by_std=algorithm.grpo_norm_by_std,
             exclude_from_baseline=np.concatenate([facts.exclude_from_baseline for facts in plan.facts]),
             group_advantage_invariant=invariant,
+            unshaped_outcomes=unshaped_outcomes,
         )
         batch["advantages"] = advantages[rows.start : rows.stop] * batch["response_mask"]
     else:

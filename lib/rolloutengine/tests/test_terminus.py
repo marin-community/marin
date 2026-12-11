@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from taskcompendium.importers.harbor.package import HARBOR_SHELL_PREFIX
+from taskcompendium.runtime.environment import TASK_SHELL_PREFIX
 
 from rolloutengine.agents.terminus.agent import TerminusOptions, TerminusParser, terminus_harness
 from rolloutengine.agents.terminus.terminus_json_plain_parser import TerminusJSONPlainParser
@@ -30,7 +30,7 @@ MARKER_PLACEHOLDER = "__HARBOR_TMUX_{marker}_"
 
 
 def replay_machine(exchanges: list[dict[str, Any]]) -> ReplayMachine:
-    return ReplayMachine(exchanges, HARBOR_SHELL_PREFIX, nonce=MARKER, placeholder=MARKER_PLACEHOLDER)
+    return ReplayMachine(exchanges, TASK_SHELL_PREFIX, nonce=MARKER, placeholder=MARKER_PLACEHOLDER)
 
 
 async def terminus_rollout(
@@ -153,3 +153,17 @@ def test_xml_parser_keeps_keystrokes_verbatim_and_salvages_a_complete_response()
     assert result.is_task_complete
     assert parser.salvage_truncated_response(response.removesuffix("</response>")) is None
     assert parser.salvage_truncated_response(response + "\ntrailing text") == response
+
+
+def test_xml_parser_skips_nameless_tags():
+    response = (
+        "<response><analysis>a</analysis><  ></ ><plan>p</plan>"
+        '<commands><keystrokes duration="0.5">ls\n</keystrokes></commands>'
+        "<unexpected/><task_complete>true</task_complete></response>"
+    )
+
+    result = TerminusXMLPlainParser().parse_response(response)
+
+    assert [(command.keystrokes, command.duration) for command in result.commands] == [("ls\n", 0.5)]
+    assert result.is_task_complete
+    assert "<unexpected>" in result.warning

@@ -14,7 +14,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import equinox as eqx
 import jax
@@ -41,7 +41,7 @@ from levanter.data.loader import DataLoader
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
 from levanter.data.text.examples import GrugLmExample, grug_lm_example_from_named
-from levanter.eval import TaggedEvaluator, cb_tagged_evaluate, eval_model
+from levanter.eval import TaggedEvaluator, eval_model
 from levanter.grug._moe.ep_ragged_all_to_all import RAGGED_REQUIRED_XLA_FLAGS
 from levanter.grug.attention import AttentionMask, fa4_cute_segment_bounds
 from levanter.grug.grug_moe import (
@@ -63,6 +63,8 @@ from levanter.utils.flop_utils import lm_flops_per_token
 from levanter.utils.jax_utils import parameter_count
 from levanter.utils.logging import LoadingTimeTrackerIterator
 from levanter.utils.mesh import MeshConfig
+from rigging.filesystem.storage_path import StoragePath
+from rigging.timing import Duration
 
 from experiments.grug.checkpointing import (
     checkpoint_stores_master,
@@ -87,6 +89,9 @@ from experiments.grug.sharding_dump import dump_grug_state_sharding_run_artifact
 # `.agents/skills/change-grug/`.
 
 logger = logging.getLogger(__name__)
+
+HERO_TERMINATION_GRACE_SECONDS = 600
+
 
 HERO_EP_RUNTIME_ENV = {
     "LD_PRELOAD": "libjemalloc.so.2",
@@ -412,11 +417,14 @@ def grug_trainer_mesh_config(context_axis_size: int) -> MeshConfig:
 class GrugEvalConfig:
     """Perplexity eval settings for grug training."""
 
+    # Batch at the training length; multi-length evals use this token budget as a ceiling.
     eval_batch_size: int = 512
     steps_per_eval: int | None = 1000
     max_eval_batches: int | None = None
-    # Keep packing fixed when comparing checkpoints trained at different context lengths.
+    # Pin single-length eval packing across checkpoints trained at different context lengths.
     max_seq_len: int | None = None
+    # The default keeps the single-length recipe and its existing artifact fingerprint.
+    seq_lens: tuple[int, ...] | None = field(default=None, metadata={"fingerprint_omit_value": None})
     prefix: str = "eval"
     # Evaluate with the training MoE backend (capacity-limited, with drops): `eval_current` scores
     # the live parameters and `eval_ema` the EMA parameters; either one schedules the
@@ -433,6 +441,10 @@ class GrugEvalConfig:
     # Run the evals once after the first optimization step, for a baseline at the start of the loss
     # curve. The periodic cadence first fires at `steps_per_eval`, thus it leaves that start bare.
     eval_at_first_step: bool = False
+
+    def __post_init__(self):
+        if self.seq_lens is not None and self.max_seq_len is not None:
+            raise ValueError("Specify either max_seq_len or seq_lens for evaluation")
 
 
 @dataclass(frozen=True)
@@ -473,6 +485,8 @@ class GrugRunConfig:
     # GPU processes per task: > 1 runs one JAX process per GPU (multi-controller)
     # via the iris.jax.multigpu_main supervisor instead of one process per node.
     processes_per_task: int = 1
+    # Launchers omit the dispatch grace from recipe fingerprints.
+    termination_grace_seconds: int | None = field(default=None, metadata={"fingerprint_omit_value": None})
     # Retry budgets for the training job. The two are separate gates and the job fails when either
     # one trips, thus raise them together. The defaults make a failure terminal, which is what a run
     # that cannot resume wants: a retry would repeat it from step 0. Only a run that both saves and
@@ -640,7 +654,7 @@ def _to_dropless_local(
     mesh: the local backend raises when the mesh expert axis is larger than one.
     """
     expert_mlp = model.stacked_blocks.stacked.mlp.expert_mlp
-    dropless = dataclasses.replace(expert_mlp, implementation=implementation, expert_chunks=1)
+    dropless = dataclasses.replace(expert_mlp, implementation=implementation, expert_chunks=1, shadow_experts=None)
     return eqx.tree_at(lambda m: m.stacked_blocks.stacked.mlp.expert_mlp, model, dropless)
 
 
@@ -714,7 +728,7 @@ def build_tagged_evaluator(
             batch = grug_lm_example_from_named(batch)
         per_pos_loss = model.next_token_loss(
             batch.tokens,
-            batch.loss_weight,
+            loss_weight=None,
             mask=batch.attn_mask,
             reduction="none",
             logsumexp_weight=None,
@@ -733,6 +747,138 @@ def build_tagged_evaluator(
         axis_mapping=eval_axis_mapping,
         max_examples_per_dataset=max_examples_per_dataset,
     )
+
+
+def _eval_batch_size(mesh: Mesh, *, seq_len: int, token_budget: int) -> int:
+    batch_shards = math.prod(mesh.shape[axis] for axis in _BATCH_AXES)
+    batch_size = token_budget // seq_len // batch_shards * batch_shards
+    if batch_size == 0:
+        raise ValueError(
+            f"Eval length {seq_len} cannot fit one sequence per batch shard in the {token_budget}-token budget"
+        )
+    return batch_size
+
+
+def _mesh_eval_hook(
+    evaluator: TaggedEvaluator,
+    *,
+    train_mesh: Mesh,
+    mesh: Mesh,
+    prefix: str,
+    training_length_prefix: str | None,
+    model_fields: tuple[Literal["model", "eval_model"], ...],
+) -> Callable[..., None]:
+    last_step: int | None = None
+
+    def evaluate(step):
+        nonlocal last_step
+        step_count = int(step.step)
+        if step_count < 0 or step_count == last_step:
+            return
+        with (
+            callbacks.progress_event_scope(
+                step.emit_event,
+                callbacks.ProgressEvent.EVALUATION_STARTED,
+                callbacks.ProgressEvent.EVALUATION_FINISHED,
+            ),
+            set_mesh(mesh),
+            jax_config.enable_pgle(False),
+        ):
+            for field_name in model_fields:
+                source = getattr(step, field_name)
+                suffix = "/ema" if field_name == "eval_model" else ""
+                # Release the resharded copy before the next evaluator or training step.
+                model = source if mesh == train_mesh else _move_tree_to_eval_mesh(source, train_mesh)
+                metrics = eval_model(evaluator, model, prefix=prefix + suffix)
+                del model
+                if training_length_prefix is not None:
+                    metrics.update(
+                        {
+                            training_length_prefix + suffix + key.removeprefix(prefix + suffix): value
+                            for key, value in list(metrics.items())
+                        }
+                    )
+                levanter.tracker.log(metrics, step=step_count)
+        last_step = step_count
+
+    return evaluate
+
+
+def build_eval_hooks(
+    *,
+    data_config: LmDataConfig,
+    train_seq_len: int,
+    mesh: Mesh,
+    eval_cfg: GrugEvalConfig,
+    mp: jmp.Policy,
+    eval_ema: bool,
+) -> list[Callable[..., None]]:
+    """Build one evaluator per length and backend, with independent step deduplication."""
+    single_seq_len = train_seq_len if eval_cfg.max_seq_len is None else eval_cfg.max_seq_len
+    seq_lens = (single_seq_len,) if eval_cfg.seq_lens is None else tuple(dict.fromkeys(eval_cfg.seq_lens))
+    if not seq_lens or any(length < 2 for length in seq_lens):
+        raise ValueError("Evaluation sequence lengths must contain at least two tokens")
+    token_budget = eval_cfg.eval_batch_size * train_seq_len
+    dropless_mesh = expert_collapsed_eval_mesh(mesh) if eval_cfg.dropless_eval and mesh.shape["expert"] > 1 else None
+    model_fields: tuple[Literal["model", "eval_model"], ...] = ("model",) if eval_cfg.eval_current else ()
+    if eval_ema:
+        model_fields += ("eval_model",)
+    if not model_fields and dropless_mesh is None:
+        return []
+
+    hooks = []
+    for seq_len in seq_lens:
+        if seq_len % mesh.shape["context"]:
+            raise ValueError(f"Eval length {seq_len} must divide evenly over the context axis")
+        length_cfg = eval_cfg
+        if eval_cfg.seq_lens is not None and seq_len != train_seq_len:
+            length_cfg = replace(
+                eval_cfg, eval_batch_size=_eval_batch_size(mesh, seq_len=seq_len, token_budget=token_budget)
+            )
+        length_key = f"seq_len_{seq_len}"
+        log_unqualified = eval_cfg.seq_lens is None or seq_len == train_seq_len
+        if model_fields:
+            with set_mesh(mesh):
+                evaluator = build_tagged_evaluator(
+                    data_config=data_config, max_seq_len=seq_len, mesh=mesh, eval_cfg=length_cfg, mp=mp
+                )
+            if evaluator is not None:
+                hooks.append(
+                    _mesh_eval_hook(
+                        evaluator,
+                        train_mesh=mesh,
+                        mesh=mesh,
+                        prefix=f"{eval_cfg.prefix}/{length_key}",
+                        training_length_prefix=eval_cfg.prefix if log_unqualified else None,
+                        model_fields=model_fields,
+                    )
+                )
+        if dropless_mesh is not None:
+            # Constants captured by the eval jit must be constructed under its explicit mesh.
+            with set_mesh(dropless_mesh):
+                evaluator = build_tagged_evaluator(
+                    data_config=data_config,
+                    max_seq_len=seq_len,
+                    mesh=dropless_mesh,
+                    eval_cfg=length_cfg,
+                    mp=mp,
+                    model_transform=functools.partial(
+                        _to_dropless_local, implementation=eval_cfg.dropless_eval_moe_implementation
+                    ),
+                )
+            if evaluator is not None:
+                prefix = f"{eval_cfg.prefix}_dropless"
+                hooks.append(
+                    _mesh_eval_hook(
+                        evaluator,
+                        train_mesh=mesh,
+                        mesh=dropless_mesh,
+                        prefix=f"{prefix}/{length_key}",
+                        training_length_prefix=prefix if log_unqualified else None,
+                        model_fields=("model",),
+                    )
+                )
+    return hooks
 
 
 def _compute_flops(
@@ -1364,6 +1510,13 @@ def _count_expert_leaves(tree, num_experts: int) -> int:
     )
 
 
+def _has_recoverable_temporary_root(trainer: TrainerConfig, run_id: str) -> bool:
+    root = trainer.checkpointer.expanded_temporary_path(run_id)
+    if trainer.load_checkpoint is False or root is None:
+        return False
+    return StoragePath(root) in {StoragePath(search_path) for search_path in trainer.checkpoint_search_paths(run_id)}
+
+
 def _final_checkpoint_committed(checkpointer: Checkpointer, step: int) -> bool:
     """Whether a complete permanent checkpoint of ``step`` exists under the checkpointer's permanent root."""
     # Every process must take the same branch around the collective save, so process 0 decides for all.
@@ -1441,6 +1594,9 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         if config.trainer.save_checkpoints
         else None
     )
+    recovery_enabled = checkpointer is not None and _has_recoverable_temporary_root(trainer, run_id)
+    if checkpointer is not None and not recovery_enabled and jax.process_index() == 0:
+        logger.info("Preemption recovery requires checkpoint loading and a rolling root in the resume search paths.")
     dashboard = (
         TrainingDashboard(config, checkpointer.request_checkpoint, run_id) if checkpointer is not None else nullcontext()
     )
@@ -1527,43 +1683,16 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         )
 
         eval_cfg = config.eval
-        evaluator = None
-        dropless_evaluator = None
-        dropless_eval_mesh = None
-        eval_ema = False
+        eval_hooks = []
         if eval_cfg is not None:
-            eval_ema = eval_cfg.eval_ema and config.trainer.ema_beta is not None
-            train_mesh_eval = eval_cfg.eval_current or eval_ema
-            dropless = eval_cfg.dropless_eval and mesh.shape["expert"] > 1
-            if train_mesh_eval:
-                evaluator = build_tagged_evaluator(
-                    data_config=config.data,
-                    max_seq_len=config.model.max_seq_len,
-                    mesh=mesh,
-                    eval_cfg=eval_cfg,
-                    mp=trainer.mp,
-                )
-            # Expert-parallel runs drop tokens over capacity; a second evaluator scores the same
-            # weights dropless under the local backend on an expert-collapsed mesh (expert folded
-            # into `data`), which the local backend requires. FSDP runs already have expert=1.
-            if dropless:
-                dropless_eval_mesh = expert_collapsed_eval_mesh(mesh)
-                # Build under the eval mesh so every constant the evaluator captures at construction
-                # (e.g. `log2e`, the byte-per-token table, output shardings) is bound to the eval mesh
-                # rather than the ambient train mesh; otherwise those leak a train-mesh aval into the
-                # eval jit and fail the explicit-mesh check.
-                with set_mesh(dropless_eval_mesh):
-                    dropless_evaluator = build_tagged_evaluator(
-                        data_config=config.data,
-                        max_seq_len=config.model.max_seq_len,
-                        mesh=dropless_eval_mesh,
-                        eval_cfg=eval_cfg,
-                        mp=trainer.mp,
-                        model_transform=functools.partial(
-                            _to_dropless_local,
-                            implementation=eval_cfg.dropless_eval_moe_implementation,
-                        ),
-                    )
+            eval_hooks = build_eval_hooks(
+                data_config=config.data,
+                train_seq_len=config.model.max_seq_len,
+                mesh=mesh,
+                eval_cfg=eval_cfg,
+                mp=trainer.mp,
+                eval_ema=eval_cfg.eval_ema and config.trainer.ema_beta is not None,
+            )
 
         # `trainer.num_train_steps` sizes the schedule; this bounds the run. Progress and the loop
         # both use it so a run reports against the steps it will actually take.
@@ -1622,54 +1751,6 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         state_callbacks.add_hook(log_device_memory, every=1)
         if eval_cfg is not None:
             interval = eval_cfg.steps_per_eval
-            eval_hooks: list[Callable[..., None]] = []
-            if evaluator is not None:
-                eval_hooks.append(
-                    cb_tagged_evaluate(
-                        evaluator,
-                        prefix=eval_cfg.prefix,
-                        eval_current=eval_cfg.eval_current,
-                        eval_ema=eval_ema,
-                    )
-                )
-            if dropless_evaluator is not None and dropless_eval_mesh is not None:
-                # The training loop runs under `set_mesh(mesh)` (expert-parallel). The dropless
-                # evaluator runs under the expert-collapsed mesh, so the model params -- sharded on
-                # the train mesh -- must be resharded onto the eval mesh before its eval jit (JAX
-                # does not auto-reshard across explicit meshes), then the local backend sees
-                # expert=1. PGLE is disabled for the eval module as in `cb_tagged_evaluate`.
-                dropless_prefix = f"{eval_cfg.prefix}_dropless"
-                # The forced end-of-run callback pass revisits the last step; skip it when the
-                # periodic cadence already scored that step, as `cb_tagged_evaluate` does.
-                last_dropless_eval_step: int | None = None
-
-                def dropless_eval_hook(
-                    step, *args, _mesh=dropless_eval_mesh, _ev=dropless_evaluator, _prefix=dropless_prefix, **kwargs
-                ):
-                    nonlocal last_dropless_eval_step
-                    step_count = int(step.step)
-                    if step_count < 0 or step_count == last_dropless_eval_step:
-                        return
-                    # `model` must stay a local. In a multi-process run the move copies each leaf,
-                    # also when the leaf stays on its devices. The copy adds to the train-mesh
-                    # params, and the train step needs almost the whole device budget for its
-                    # temporary buffer, thus this copy must die before the next step.
-                    with (
-                        callbacks.progress_event_scope(
-                            step.emit_event,
-                            callbacks.ProgressEvent.EVALUATION_STARTED,
-                            callbacks.ProgressEvent.EVALUATION_FINISHED,
-                        ),
-                        set_mesh(_mesh),
-                    ):
-                        model = _move_tree_to_eval_mesh(step.model, mesh)
-                        with jax_config.enable_pgle(False):
-                            log_dict = eval_model(_ev, model, prefix=_prefix)
-                        levanter.tracker.log(log_dict, step=step_count)
-                    last_dropless_eval_step = step_count
-
-                eval_hooks.append(dropless_eval_hook)
-
             if config.trainer.gc_interval is not None:
                 eval_hooks = [_collect_after_eval(hook) for hook in eval_hooks]
 
@@ -1772,8 +1853,9 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     if watch_stats is not None:
                         levanter.tracker.log(watch_stats, step=step)
 
+                preempted = preemption.should_stop(current_step)
                 checkpoint_start = time.perf_counter()
-                if checkpointer is not None:
+                if checkpointer is not None and not preempted:
                     with callbacks.progress_event_scope(
                         state_callbacks.emit_event,
                         callbacks.ProgressEvent.CHECKPOINT_STARTED,
@@ -1790,7 +1872,6 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     step=step,
                 )
 
-                preempted = preemption.should_stop(int(state.step))
                 if preempted:
                     break
         except BaseException:
@@ -1799,7 +1880,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
             )
             raise
         else:
-            # The final checkpoint comes before the forced hooks, whose evals can fail, so a failure there cannot
+            # On normal completion, save before the forced hooks so a failing eval cannot
             # lose it. A retry that restores that checkpoint has nothing left to protect, and it must not repeat a
             # failing eval on every rack or write a second copy of every array into the checkpoint's OCDBT store.
             # It succeeds with no final eval, which can run offline.
@@ -1820,7 +1901,11 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                         callbacks.ProgressEvent.CHECKPOINT_STARTED,
                         callbacks.ProgressEvent.CHECKPOINT_FINISHED,
                     ):
-                        checkpointer.save_final_checkpoint(tree=state, step=int(state.step))
+                        if preempted:
+                            if recovery_enabled:
+                                checkpointer.save_preemption_checkpoint(tree=state, step=current_step)
+                        else:
+                            checkpointer.save_final_checkpoint(tree=state, step=current_step)
                 if not preempted:
                     state_callbacks.run(state, loss=last_loss, step_duration=last_step_duration, force=True)
         finally:
@@ -1853,6 +1938,9 @@ def run_grug(config: GrugRunConfig) -> None:
         processes_per_task=config.processes_per_task,
         max_retries_failure=config.max_retries_failure,
         max_task_failures=config.max_task_failures,
+        termination_grace=(
+            None if config.termination_grace_seconds is None else Duration.from_seconds(config.termination_grace_seconds)
+        ),
     )
 
 

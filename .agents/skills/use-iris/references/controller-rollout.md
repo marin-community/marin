@@ -21,7 +21,13 @@ uv run python scripts/iris/rollout_controllers.py verify --cluster <name> --base
 uv run python scripts/iris/rollout_controllers.py smoke --cluster <name>
 ```
 
-`preflight` checks the tree, credentials, Docker, SSH, Kubernetes context, and injected secrets. Stop on every failure. A dirty/ahead/behind tree requires approval for that exact tree before this rerun; never add the flag automatically:
+`preflight` checks the tree, credentials, Docker, SSH, Kubernetes context, and injected secrets.
+Production CoreWeave spokes set `controller.coreweave.synced_secrets`: the
+deploy mounts the Secrets that VSO syncs from OpenBao and reads them through the
+operator's kubeconfig. Restart preflight stops before any change when a Secret or
+key is missing. Never run Iris cluster commands with `--cluster=marin`; see
+[CoreWeave operations](../../../../docs/ops/coreweave-operations.md#hub) for the
+hub. Stop on every failure. A dirty/ahead/behind tree requires approval for that exact tree before this rerun; never add the flag automatically:
 
 ```bash
 uv run python scripts/iris/rollout_controllers.py preflight \

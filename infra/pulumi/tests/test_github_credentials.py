@@ -57,11 +57,7 @@ def test_committed_stack_covers_workflow_references_and_isolates_removal_candida
 
     assert report.errors == ()
     assert set(report.removal_candidates) == EXPECTED_REMOVAL_CANDIDATES
-    assert set(report.referenced_missing) == {
-        "repository:marin-community/marin:ANTHROPIC_ADMIN_KEY",
-        "repository:marin-community/marin:COREWEAVE_API_TOKEN",
-        "repository:marin-community/marin:OPENAI_ADMIN_KEY",
-    }
+    assert set(report.referenced_missing) == set()
     assert set(report.shadowed) == {"organization:GCP_PROJECT_ID"}
 
 
