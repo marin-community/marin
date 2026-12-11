@@ -506,7 +506,7 @@ Credentials have separate owners and scopes:
 | `controller.coreweave.synced_secrets` | Names of the Secrets that VSO syncs from OpenBao: signing key, principal directory, and S3 key pair. The deploy mounts them and never writes or deletes them. |
 | `controller.coreweave.storage_credentials_ref` | Without `synced_secrets`: a reference the deploy operator resolves and writes into the `iris-storage-secrets` Secret. |
 | `iris-storage-secrets` volume | Object-storage access for the controller and node health agents alone. |
-| Per-attempt Secret | Submitted and inherited application secrets, plus hub-issued temporary CoreWeave keys. The output uploader mounts only the derived storage file. |
+| Per-attempt Secret | Submitted and inherited application secrets, plus controller-issued temporary CoreWeave keys. The output uploader mounts only the derived storage file. |
 | `iris-controller-secrets` volume | Controller-only credentials such as the cluster signing key; node agents and task Pods do not mount it. |
 | `defaults.task_env` | Non-secret cluster defaults written into task Pod environments. |
 

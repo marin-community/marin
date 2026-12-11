@@ -101,6 +101,17 @@ auth:
     - wg0420@princeton.edu
     - percyliang@gmail.com
     - michaeljryan@stanford.edu
+  # The spoke makes the CoreWeave S3 keys for the jobs it accepts and for their
+  # child jobs. It logs in to OpenBao with its own CKS OIDC identity (`jwt` auth).
+  storage_credentials_broker:
+    openbao_addr: https://openbao.oa.dev
+    k8s_auth_mount: k8s-cw-rno2a
+    k8s_auth_role: iris-spoke-cw-rno2a
+    k8s_auth_audience: vault
+    cw_object_endpoint: https://api.coreweave.com
+    cw_org_id: "208261"
+    default_oidc_role: cw-task-user
+    ttl_seconds: 43200
 
 kubernetes_provider:
   namespace: iris

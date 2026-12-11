@@ -277,6 +277,7 @@ def _resolve_openbao_token(
     bao_token: str | None,
     k8s_role: str | None,
     k8s_mount: str,
+    sa_token_path: Path,
 ) -> str:
     if bao_token is not None and bao_token.strip():
         return bao_token.strip()
@@ -286,7 +287,7 @@ def _resolve_openbao_token(
             k8s_role,
             bao_addr=bao_addr,
             mount=k8s_mount,
-            sa_token_path=DEFAULT_K8S_SA_TOKEN_PATH,
+            sa_token_path=sa_token_path,
         )
 
     env_token = os.environ.get("BAO_TOKEN", "").strip()
@@ -321,6 +322,7 @@ def mint_cw_s3_via_openbao(
     cw_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT,
     cw_org_id: str = DEFAULT_CW_ORG_ID,
     duration_seconds: int = DEFAULT_CW_TTL_SECONDS,
+    sa_token_path: Path = DEFAULT_K8S_SA_TOKEN_PATH,
 ) -> TemporaryS3Credentials:
     """Mint temporary CoreWeave S3 credentials through OpenBao OIDC.
 
@@ -337,6 +339,7 @@ def mint_cw_s3_via_openbao(
         cw_endpoint: CoreWeave API base URL.
         cw_org_id: CoreWeave organization ID.
         duration_seconds: Requested credential lifetime in seconds.
+        sa_token_path: Service account JWT that ``k8s_role`` logs in with.
 
     Returns:
         Temporary S3 credentials minted for the role.
@@ -346,6 +349,7 @@ def mint_cw_s3_via_openbao(
         bao_token=bao_token,
         k8s_role=k8s_role,
         k8s_mount=k8s_mount,
+        sa_token_path=sa_token_path,
     )
     oidc_token = fetch_openbao_oidc_token(oidc_role, bao_addr=bao_addr, bao_token=resolved_token)
     return exchange_oidc_for_cw_s3(
