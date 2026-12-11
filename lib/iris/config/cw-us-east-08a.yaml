@@ -107,9 +107,6 @@ auth:
     - wg0420@princeton.edu
     - percyliang@gmail.com
     - michaeljryan@stanford.edu
-    # Cloudflare Access Service Tokens
-    - iris-ci
-    - iris-loom
 
 kubernetes_provider:
   namespace: iris

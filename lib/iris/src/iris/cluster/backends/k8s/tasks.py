@@ -916,6 +916,19 @@ def _security_context(profile: int, has_tpu: bool) -> dict:
             "seccompProfile": {"type": "RuntimeDefault"},
         }
 
+    if resolved == job_pb2.CONTAINER_PROFILE_USERNS:
+        # All capabilities stay confined to the pod's unprivileged user
+        # namespace (spec.hostUsers=False). Unconfined seccomp and AppArmor are
+        # needed on CoreWeave nodes so bubblewrap can call pivot_root and write
+        # uid_map inside nested sandboxes.
+        return {
+            "procMount": "Unmasked",
+            "allowPrivilegeEscalation": False,
+            "capabilities": {"add": ["SYS_PTRACE", "SYS_ADMIN", "NET_ADMIN"]},
+            "seccompProfile": {"type": "Unconfined"},
+            "appArmorProfile": {"type": "Unconfined"},
+        }
+
     # DEFAULT and PRIVILEGED keep the profiling cap; TPU adds the memlock cap.
     capabilities = ["SYS_PTRACE"]
     if has_tpu:
@@ -985,10 +998,13 @@ def _validate_locality_groups(
 def _uses_host_network(config: PodConfig, run_req: job_pb2.RunTaskRequest, network: TaskNetwork) -> bool:
     """Whether the task pod joins its node's network, when the cluster enables host networking.
 
-    CLUSTER pods do. Legacy GVISOR pods need the CNI-created interface and routes
-    for cluster egress.
+    CLUSTER pods do, except legacy GVISOR (which needs CNI routes) and USERNS
+    (Kubernetes rejects hostUsers: false with hostNetwork: true).
     """
-    if not config.host_network or run_req.container_profile == job_pb2.CONTAINER_PROFILE_GVISOR:
+    if not config.host_network or run_req.container_profile in (
+        job_pb2.CONTAINER_PROFILE_GVISOR,
+        job_pb2.CONTAINER_PROFILE_USERNS,
+    ):
         return False
     return network is TaskNetwork.CLUSTER
 
@@ -1326,6 +1342,8 @@ def _build_pod_manifest(
     # securityContext (see _security_context).
     if run_req.container_profile in (job_pb2.CONTAINER_PROFILE_GVISOR, job_pb2.CONTAINER_PROFILE_SANDBOX):
         spec["runtimeClassName"] = config.sandbox_runtime_class
+    if run_req.container_profile == job_pb2.CONTAINER_PROFILE_USERNS:
+        spec["hostUsers"] = False
     if not isolation.include_service_account:
         spec["automountServiceAccountToken"] = False
         spec["enableServiceLinks"] = False

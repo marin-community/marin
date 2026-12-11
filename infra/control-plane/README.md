@@ -37,7 +37,7 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      ServiceAccount (`snapshot-backup` policy) to take Raft snapshots and upload them to
      S3 (`s3://marin-us-east-02a/openbao-snapshots/` via `https://cwobject.com` in
      `Pulumi.cw-us-east-02a.yaml`, or Cloudflare R2).
-   - Remote CKS spoke clusters (`cw-rno2a`, `cw-us-east-08a`, `cw-us-west-04a`) authenticate to
+   - Remote CKS spoke clusters (`cw-rno2a`, `cw-us-east-08a`) authenticate to
      OpenBao via stateless `jwt` auth against each cluster's public CKS OIDC issuer
      (`https://oidc.cks.coreweave.com/id/<uuid>`) rather than Kubernetes TokenReview.
    - OpenBao Identity OIDC (`https://openbao.oa.dev/v1/identity/oidc`) mints RS256 JWTs
@@ -62,7 +62,7 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      from `secret/shared/internal-ca`.
 5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
    - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
-     explicit allowlist) and Service Token policy (`iris-grafana`, `iris-loom`, `iris-ci`).
+     explicit allowlist) and Service Token policy (`iris-grafana`).
      Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)
      behind a Traefik Cloudflare IP allowlist (no Cloudflare Tunnel).
    - `grafana.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +

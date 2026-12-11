@@ -53,9 +53,6 @@ auth:
       -----END PUBLIC KEY-----
   allowed_submitters:
     - "*@openathena.ai"
-    # Cloudflare Access Service Tokens
-    - iris-ci
-    - iris-loom
 
 platform:
   label_prefix: iris-ci
@@ -102,7 +99,14 @@ controller:
       storage_credentials: iris-cw-us-west-04a-storage-credentials
     port: 10000
     service_name: iris-ci-controller-svc
-    scale_group: cpu-erapids
+    # Runs on the spoke's tainted control-plane NodePool, away from task capacity.
+    node_selector:
+      marin.oa.dev/control-plane: "true"
+    tolerations:
+      - key: marin.oa.dev/control-plane
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
 
 defaults:
   autoscaler:

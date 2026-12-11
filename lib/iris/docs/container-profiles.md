@@ -9,6 +9,7 @@ in [`job.proto`](../src/iris/rpc/job.proto):
 | `CONTAINER_PROFILE_RESTRICTED` | `--container-profile CONTAINER_PROFILE_RESTRICTED` | Hardened: drops all Linux capabilities, blocks privilege escalation, keeps the default seccomp profile. No profiling cap. For untrusted/sandboxed workloads. |
 | `CONTAINER_PROFILE_DEFAULT` | default (or `--container-profile CONTAINER_PROFILE_DEFAULT`) | `SYS_PTRACE` for profiling (plus `SYS_RESOURCE` on TPU). The everyday training/eval pod. |
 | `CONTAINER_PROFILE_SANDBOX` | `--container-profile CONTAINER_PROFILE_SANDBOX` | For model-controlled workloads. Runs the whole container under the cluster's sandbox runtime: gVisor `runsc` on Docker workers; on Kubernetes, the RuntimeClass named by `kubernetes_provider.sandbox_runtime_class` (default `gvisor`). The task receives its explicit `env_vars`, explicit secret files, and Iris task identity: no cluster `task_env`, inherited application secrets, or automatic storage keys; no controller address or task token; no node-shared caches; no Kubernetes service account token. Its [egress policy](#egress-policy) defaults to `INTERNET` and cannot be `CLUSTER` or `ALLOWLIST`. The submitting client sends no workspace bundle and copies nothing from its own environment or a parent job's. **Not elevated.** CPU-only: accelerator requests are rejected. See [Sandbox jobs](#sandbox-jobs). |
+| `CONTAINER_PROFILE_USERNS` | `--container-profile CONTAINER_PROFILE_USERNS` | For trusted CPU workers that run nested bubblewrap sandboxes (such as Shellbox `LocalMachine` graders) on Kubernetes without host-root privileges. Runs the pod in an unprivileged user namespace (`hostUsers: false`) with unmasked `/proc`, userns-scoped `SYS_ADMIN`/`NET_ADMIN`/`SYS_PTRACE`, unconfined seccomp/AppArmor, and CNI pod networking (`hostNetwork` disabled). Keeps cluster `task_env`, caches, sidecars, and workspace bundles. **Not elevated.** CPU-only and Kubernetes-only. See [User-namespace jobs](#user-namespace-jobs). |
 | `CONTAINER_PROFILE_DOCKER_ACCESS` | `--container-profile CONTAINER_PROFILE_DOCKER_ACCESS` | DEFAULT **plus** the host docker socket (`/var/run/docker.sock`) — lets the container drive the host Docker daemon to build images or run sibling containers. **Elevated.** |
 | `CONTAINER_PROFILE_PRIVILEGED` | `--container-profile CONTAINER_PROFILE_PRIVILEGED` | Full `--privileged` / `securityContext.privileged` with broad capabilities. Needed to run nested runtimes inside the container (e.g. a gVisor `runsc` sandbox). **Elevated.** |
 
@@ -49,7 +50,7 @@ at submission:
   already opted into an untrusted cluster. This mirrors how the `PRODUCTION`
   priority band behaves in null-auth.
 
-`RESTRICTED` and `DEFAULT` are unprivileged and need no authorization — anyone
+`RESTRICTED`, `DEFAULT`, `SANDBOX`, and `USERNS` are unprivileged and need no authorization — anyone
 may use them. `RESTRICTED` is strictly safer than the default.
 
 The numeric ordering is used only to decide whether a profile is *elevated*; it
@@ -69,6 +70,7 @@ whichever backend runs the task.
 | `RESTRICTED` | `--cap-drop ALL --security-opt no-new-privileges` (default seccomp applies; no `SYS_PTRACE`) |
 | `DEFAULT` | `--cap-drop ALL --cap-add SYS_PTRACE --security-opt no-new-privileges` |
 | `SANDBOX` | `--runtime runsc`; the worker's `task_env` and controller address are withheld and cache bind mounts are omitted |
+| `USERNS` | **rejected** — Docker workers do not remap user namespaces; use Kubernetes or `PRIVILEGED` |
 | `DOCKER_ACCESS` | DEFAULT **+** `-v /var/run/docker.sock:/var/run/docker.sock` |
 | `PRIVILEGED` | `--privileged --cap-add SYS_PTRACE` |
 
@@ -84,6 +86,7 @@ container is created.
 | `RESTRICTED` | `capabilities.drop:[ALL]`, `allowPrivilegeEscalation:false`, `seccompProfile.type:RuntimeDefault` (not full PSS Restricted — `runAsNonRoot` is not forced) |
 | `DEFAULT` | `capabilities.add:[SYS_PTRACE (+SYS_RESOURCE on TPU)]` |
 | `SANDBOX` | DEFAULT `securityContext` (no privilege) plus `spec.runtimeClassName` set to the configured sandbox RuntimeClass (default `gvisor`) — the node RuntimeClass provides isolation, not the container context — and `automountServiceAccountToken: false`, no `serviceAccountName`, no ambient task credential volume, no cluster `task_env`, and no node cache `hostPath` mounts (cache paths stay in the container layer) |
+| `USERNS` | Pod `hostUsers: false` (no `hostNetwork`) plus `procMount: Unmasked`, `allowPrivilegeEscalation: false`, `capabilities.add: [SYS_PTRACE, SYS_ADMIN, NET_ADMIN]`, `seccompProfile.type: Unconfined`, and `appArmorProfile.type: Unconfined`. Keeps cluster `task_env`, service account, sidecars, and `idmapped` caches. |
 | `DOCKER_ACCESS` | **rejected** — k8s nodes run containerd, not dockerd, so there is no host docker socket. Use the docker worker backend, or `PRIVILEGED` with an in-pod runtime. |
 | `PRIVILEGED` | `privileged:true`, `allowPrivilegeEscalation:true`, plus the DEFAULT caps |
 
@@ -131,6 +134,31 @@ The profile still supports `ExecInContainer`, which reaches the task through
 the worker or `kubectl exec`. The job cannot carry a workspace bundle, and
 the client rejects `extras`, `pip_packages` and `sync_packages`; setup scripts
 run verbatim and default to none.
+
+## User-namespace jobs
+
+**Operator prerequisite:** Kubernetes 1.33 or later (where `UserNamespacesSupport`
+is enabled by default — GA in 1.36 — and `hostUsers: false` is enforced) with
+node runtime support for idmapped mounts (such as `containerd` 2.1+ on Linux
+6.3+). Do not enable or route `USERNS` jobs to an older cluster that ignores or
+strips `hostUsers: false`: without user-namespace isolation, a non-admin
+`USERNS` pod would run as host root with `SYS_ADMIN`, unconfined seccomp, and
+unconfined AppArmor.
+
+`USERNS` runs a Kubernetes pod with `hostUsers: false`, mapping container UID 0
+to an unprivileged host UID range while keeping `allowPrivilegeEscalation: false`.
+Inside that user namespace, `procMount: Unmasked`, userns-scoped `SYS_ADMIN` and
+`NET_ADMIN`, and unconfined seccomp and AppArmor let Shellbox `LocalMachine`
+start bubblewrap sandboxes (`HostImage`, OCI, and copy-on-write overlays) and
+delegate cgroup v2 limits without granting host-root privileges.
+
+Because `hostUsers: false` cannot be combined with `hostNetwork: true`, `USERNS`
+pods always use CNI pod networking and cannot attach InfiniBand devices. Iris
+rejects accelerator requests and local Docker-worker submissions for `USERNS`.
+Containers still share the host Linux kernel with unconfined seccomp and
+AppArmor, so use `USERNS` for trusted workers (such as evaluation and grading
+jobs), not as a VM boundary against hostile model code; use `SANDBOX` for
+model-controlled workloads.
 
 ## Egress policy
 
