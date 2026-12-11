@@ -31,3 +31,4 @@ serve:
 agent:
   agent_kwargs:
     thinking_format: chat-template
+    interleaved_thinking: true

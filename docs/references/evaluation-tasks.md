@@ -232,9 +232,11 @@ For `task_driver`, put each credential in a [named file](../tutorials/installati
 on the submitting machine. Local runs read these files directly. For remote runs,
 Iris delivers them to the worker. The run descriptor records only the names.
 
-Omit `--local` to submit a disposable privileged Iris CPU worker. Shellbox's
-bubblewrap backend needs permission to create namespaces; local execution needs
-a host with the same support. Grader machines deny network access unless the
+Omit `--local` to submit a disposable Iris CPU worker (non-privileged;
+deployments that include the local bubblewrap backend run in a Kubernetes user
+namespace, which Docker-worker clusters reject). Shellbox's bubblewrap backend
+needs permission to create namespaces; local execution needs a host with the
+same support. Grader machines deny network access unless the
 grader's environment declares the `network` capability, and take the CPU, memory
 and disk of the task's own machine; a Harbor package whose separate verifier asks for more
 than its agent is not published. Choose a cluster near the corpora, results,
