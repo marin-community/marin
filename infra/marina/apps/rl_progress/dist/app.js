@@ -10,6 +10,7 @@ const FILTERS = {
   q: 'search-filter', issue: 'issue-filter', within: 'age-filter',
 };
 let runs = [];
+let trackerEtag;
 let controlModels = new Set();
 let visibleLimit = PAGE_SIZE;
 let detailRequest;
@@ -161,6 +162,8 @@ async function showDetails(run) {
   dialog.dataset.runId = run.run_id;
   if (!dialog.open) dialog.showModal();
   dialog.querySelector('.dialog-scroll').scrollTop = 0;
+  const miniEval = element('div');
+  if (run.native_run_id) loadMiniEval(run.native_run_id, miniEval, request.signal);
   try {
     const params = new URLSearchParams({ run_id: run.run_id, attempt_id: run.attempt_id });
     const response = await fetch(`./api/attempt?${params}`, { signal: request.signal });
@@ -168,7 +171,8 @@ async function showDetails(run) {
     const record = await response.json();
     if (!request.signal.aborted) {
       renderDetails(record, details);
-      if (record.native_run_id) loadMiniEval(record.native_run_id, details, request.signal);
+      if (!run.native_run_id && record.native_run_id) loadMiniEval(record.native_run_id, miniEval, request.signal);
+      details.append(miniEval);
     }
   } catch (error) {
     if (!request.signal.aborted) details.replaceChildren(element('p', error.message, { role: 'alert' }));
@@ -272,9 +276,15 @@ function render() {
 async function refresh() {
   $('refresh').disabled = true; $('error').hidden = true;
   try {
-    const response = await fetch('./api/runs?tracker=true');
+    const response = await fetch('./api/runs?tracker=true', trackerEtag
+      ? { cache: 'no-store', headers: { 'If-None-Match': trackerEtag } }
+      : { mode: 'cors', credentials: 'same-origin' });
+    if (response.status === 304) return;
     if (!response.ok) throw new Error(`Could not load runs (${response.status}).`);
+    const etag = response.headers.get('ETag');
+    if (etag && etag === trackerEtag) return;
     const data = await response.json(); runs = data.runs;
+    trackerEtag = etag;
     controlModels = new Set(runs.filter((run) => run.model && run.is_main_control).map((run) => run.model));
     $('model-filter').replaceChildren(element('option', 'Main control models', { value: CONTROL_MODELS }),
       element('option', 'All models', { value: '' }), ...[...controlModels].sort().map((model) => element('option', model, { value: model })));

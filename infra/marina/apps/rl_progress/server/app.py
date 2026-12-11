@@ -3,12 +3,15 @@
 
 """Serve RL progress records stored in Postgres."""
 
+import gzip
 import json
+import re
 from threading import Lock
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from finestore.rl.rl_progress import AttemptSummary, completed_controls
+from marina.http_encoding import API_GZIP_MIN_BYTES, accepts_encoding
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -27,6 +30,7 @@ _RETAINED_FIELDS = (
     "base_preset_version",
     "launch_config",
 )
+_TRACKER_STATISTIC = re.compile(r"family_mean|mean|family/[^/]+/mean")
 _TRACKER_FIELDS = (
     "run_id",
     "native_run_id",
@@ -37,6 +41,7 @@ _TRACKER_FIELDS = (
     "user",
     "branch",
     "commit",
+    "base_commit",
     "pr_number",
     "dirty",
     "preset_version",
@@ -69,9 +74,19 @@ _RUNS = text(
          ELSE record - 'grader_report' - 'launch_config' END AS record,
     COALESCE(record -> 'grader_report' <> 'null'::jsonb, false) AS has_grader_report,
     COALESCE(record -> 'launch_config' <> 'null'::jsonb, false) AS has_launch_config
-    FROM rl_runs ORDER BY run_id, attempt_id"""
+    FROM rl_runs WHERE NOT :tracker OR :backfill OR tracker_imported_at IS DISTINCT FROM imported_at
+    ORDER BY run_id, attempt_id"""
 )
 _TRACKER_VERSION = text("SELECT count(*), max(imported_at) FROM rl_runs")
+_TRACKER_ROWS = text(
+    """SELECT string_agg(tracker::text, ',' ORDER BY run_id, attempt_id)
+    FROM rl_runs WHERE tracker_imported_at = imported_at"""
+)
+_STORE_TRACKER = text(
+    """UPDATE rl_runs SET record = COALESCE(CAST(:record AS jsonb), record),
+    tracker = CAST(:tracker AS jsonb), tracker_imported_at = imported_at
+    WHERE run_id = :run_id AND attempt_id = :attempt_id"""
+)
 _UPSERT = text(
     """INSERT INTO rl_runs (run_id, attempt_id, record, imported_at)
     VALUES (:run_id, :attempt_id, CAST(:record AS jsonb), clock_timestamp())
@@ -108,6 +123,23 @@ def migrate(connection: Connection) -> None:
     """
         )
     )
+    connection.execute(
+        text(
+            "ALTER TABLE rl_runs ADD COLUMN IF NOT EXISTS tracker jsonb, "
+            "ADD COLUMN IF NOT EXISTS tracker_imported_at timestamptz"
+        )
+    )
+    projections = [
+        {
+            "run_id": record["run_id"],
+            "attempt_id": record["attempt_id"],
+            "record": None,
+            "tracker": json.dumps(record, allow_nan=False),
+        }
+        for record, _ in _records(connection, tracker=True, backfill=True)
+    ]
+    if projections:
+        connection.execute(_STORE_TRACKER, projections)
 
 
 def _validated_record(row) -> tuple[dict, AttemptSummary]:
@@ -125,6 +157,9 @@ def _tracker_record(record: dict) -> dict:
     result["evaluations"] = [
         {"run": evaluation.get("run"), "evaluation_score": evaluation["evaluation_score"]}
         for evaluation in record["evaluations"]
+        if (score := evaluation.get("evaluation_score"))
+        and score["final"]
+        and _TRACKER_STATISTIC.fullmatch(score["statistic"])
     ]
     if report := record.get("gate_result"):
         result["gate_result"] = {
@@ -134,20 +169,53 @@ def _tracker_record(record: dict) -> dict:
     return result
 
 
+def _records(connection: Connection, *, tracker: bool, backfill: bool = False):
+    for row in connection.execute(_RUNS, {"tracker": tracker, "backfill": backfill}).mappings():
+        try:
+            record, summary = _validated_record(row)
+        except (ValidationError, ValueError) as error:
+            reason = (
+                "; ".join(
+                    f"{'.'.join(map(str, item['loc']))}: {item['type']}" for item in error.errors(include_input=False)
+                )
+                if isinstance(error, ValidationError)
+                else str(error)
+            )
+            yield {"run_id": row["run_id"], "attempt_id": row["attempt_id"], "error": reason}, None
+            continue
+        if tracker:
+            record = _tracker_record(record)
+        record["has_grader_report"] = row["has_grader_report"]
+        record["has_launch_config"] = row["has_launch_config"]
+        yield record, summary
+
+
+def _listing(entries, *, tracker: bool) -> dict:
+    records = []
+    summaries = []
+    skipped = []
+    for record, summary in entries:
+        if "error" in record and summary is None:
+            skipped.append(record)
+            continue
+        if summary is not None:
+            summaries.append(summary)
+        elif record.get("is_control"):
+            summaries.append(AttemptSummary.model_construct(**record))
+        if tracker:
+            record.pop("base_commit", None)
+        records.append(record)
+    controls = {(summary.run_id, summary.attempt_id) for summary in completed_controls(summaries)}
+    for record in records:
+        record["is_main_control"] = (record["run_id"], record["attempt_id"]) in controls
+    return {"runs": records, "skipped_records": skipped}
+
+
 def create_api(services):
     api = FastAPI()
     engine = services.engine()
     cache_lock = Lock()
-    cached: tuple[str, bytes] | None = None
-
-    def tracker_response() -> tuple[str, bytes]:
-        nonlocal cached
-        with cache_lock, engine.connect().execution_options(isolation_level="REPEATABLE READ") as connection:
-            count, imported_at = connection.execute(_TRACKER_VERSION).one()
-            etag = f'"{services.version}-{count}-{imported_at.isoformat() if imported_at else "empty"}"'
-            if cached is None or cached[0] != etag:
-                cached = (etag, json.dumps(collect_runs(connection, tracker=True), separators=(",", ":")).encode())
-            return cached
+    cached: tuple[str, bytes, bytes | None] | None = None
 
     @api.post("/runs")
     def publish(record: dict[str, Any]) -> dict:
@@ -197,18 +265,18 @@ def create_api(services):
                 normalized = summary.model_dump(mode="json")
                 if "commit" not in stored:
                     del normalized["commit"]
-                if normalized != stored:
-                    connection.execute(
-                        text(
-                            "UPDATE rl_runs SET record = CAST(:record AS jsonb) "
-                            "WHERE run_id = :run_id AND attempt_id = :attempt_id"
-                        ),
-                        {
-                            "run_id": summary.run_id,
-                            "attempt_id": summary.attempt_id,
-                            "record": json.dumps(normalized, allow_nan=False),
-                        },
-                    )
+                tracker = _tracker_record(normalized)
+                tracker["has_grader_report"] = summary.grader_report is not None
+                tracker["has_launch_config"] = summary.launch_config is not None
+                connection.execute(
+                    _STORE_TRACKER,
+                    {
+                        "run_id": summary.run_id,
+                        "attempt_id": summary.attempt_id,
+                        "record": json.dumps(normalized, allow_nan=False) if normalized != stored else None,
+                        "tracker": json.dumps(tracker, allow_nan=False),
+                    },
+                )
                 if older_publication:
                     response = {key: normalized.get(key, incoming.get(key)) for key in record}
                     groups = (
@@ -225,48 +293,35 @@ def create_api(services):
             if not isinstance(details, dict) or details.get("C") not in {"22P02", "22P05"}:
                 raise
             raise HTTPException(422, detail="Record contains text PostgreSQL cannot store as JSON.") from error
-        tracker_response()
         return response
-
-    def collect_runs(connection: Connection, *, tracker: bool) -> dict:
-        records = []
-        summaries = []
-        skipped = []
-        for row in connection.execute(_RUNS, {"tracker": tracker}).mappings():
-            try:
-                record, summary = _validated_record(row)
-            except (ValidationError, ValueError) as error:
-                reason = (
-                    "; ".join(
-                        f"{'.'.join(map(str, item['loc']))}: {item['type']}"
-                        for item in error.errors(include_input=False)
-                    )
-                    if isinstance(error, ValidationError)
-                    else str(error)
-                )
-                skipped.append({"run_id": row["run_id"], "attempt_id": row["attempt_id"], "error": reason})
-                continue
-            if tracker:
-                record = _tracker_record(record)
-            record["has_grader_report"] = row["has_grader_report"]
-            record["has_launch_config"] = row["has_launch_config"]
-            records.append(record)
-            summaries.append(summary)
-        controls = {(summary.run_id, summary.attempt_id) for summary in completed_controls(summaries)}
-        for record in records:
-            record["is_main_control"] = (record["run_id"], record["attempt_id"]) in controls
-        return {"runs": records, "skipped_records": skipped}
 
     @api.get("/runs")
     def runs(request: Request, tracker: bool = False):
         if not tracker:
             with engine.connect() as connection:
-                return collect_runs(connection, tracker=False)
-        etag, body = tracker_response()
-        headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
-        candidates = request.headers.get("if-none-match", "").split(",")
-        if any(value.strip().removeprefix("W/") in ("*", etag) for value in candidates):
-            return Response(status_code=304, headers=headers)
+                return _listing(_records(connection, tracker=False), tracker=False)
+        nonlocal cached
+        with cache_lock, engine.connect().execution_options(isolation_level="REPEATABLE READ") as connection:
+            count, imported_at = connection.execute(_TRACKER_VERSION).one()
+            tag = f'"{services.version}-{count}-{imported_at.isoformat() if imported_at else "empty"}"'
+            headers = {"ETag": f"W/{tag}", "Cache-Control": "private, no-cache", "Vary": "Accept-Encoding"}
+            candidates = request.headers.get("if-none-match", "").split(",")
+            if any(value.strip().removeprefix("W/") in ("*", tag) for value in candidates):
+                return Response(status_code=304, headers=headers)
+            if cached is None or cached[0] != tag:
+                aggregate = connection.execute(_TRACKER_ROWS).scalar_one()
+                stored = [(record, None) for record in json.loads(f"[{aggregate or ''}]")]
+                if len(stored) != count:
+                    stored.extend(_records(connection, tracker=True))
+                    stored.sort(key=lambda entry: (entry[0]["run_id"], entry[0]["attempt_id"]))
+                listing = _listing(stored, tracker=True)
+                body = json.dumps(listing, separators=(",", ":")).encode()
+                zipped = gzip.compress(body, compresslevel=6, mtime=0) if len(body) > API_GZIP_MIN_BYTES else None
+                cached = (tag, body, zipped)
+            _, body, zipped = cached
+        if zipped is not None and accepts_encoding(request.headers.get("accept-encoding", ""), "gzip"):
+            body = zipped
+            headers["Content-Encoding"] = "gzip"
         return Response(body, media_type="application/json", headers=headers)
 
     @api.get("/attempt")
@@ -324,5 +379,4 @@ def create_api(services):
             raise HTTPException(404, detail="Unknown native attempt")
         return dict(row)
 
-    tracker_response()
     return api

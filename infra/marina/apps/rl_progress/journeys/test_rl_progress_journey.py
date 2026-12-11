@@ -172,6 +172,13 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(dialog).to_be_visible()
     journey.page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
+    current_row = row.element_handle()
+    refresh = journey.page.get_by_role("button", name="Refresh")
+    with journey.page.expect_response("**/api/runs?tracker=true") as refresh_response:
+        refresh.click()
+    assert refresh_response.value.status == 304
+    expect(refresh).to_be_enabled()
+    assert current_row.evaluate("node => node.isConnected")
     changed = deepcopy(record)
     changed["label"] = "Updated learning fixture"
     changed["evaluations"][0]["run"] = 0.625

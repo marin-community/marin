@@ -3,8 +3,10 @@
 
 import copy
 import json
+from pathlib import Path
 
 import pytest
+from marina.applets import package_applet
 
 from infra.marina.tests.rl_progress_fixtures import APPLET_ID, grader_report, progress_record
 
@@ -253,7 +255,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     params = {"tracker": "true"}
     initial = client.get(api_path, params=params)
     etag = initial.headers["etag"]
-    hit = client.get(api_path, params=params, headers={"If-None-Match": f'W/{etag}, "older"'})
+    hit = client.get(api_path, params=params, headers={"If-None-Match": f'"older", {etag}'})
     assert hit.status_code == 304 and hit.headers["etag"] == etag and hit.content == b""
     assert publish(rich | {"label": "Tracker update"})["label"] == "Tracker update"
     updated = client.get(api_path, params=params, headers={"If-None-Match": etag})
@@ -264,6 +266,29 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     assert projected["evaluations"] == [{"run": 0.7, "evaluation_score": rich["evaluations"][0]["evaluation_score"]}]
     assert projected["label"] == "Tracker update"
     assert "settings" not in projected and projected["has_launch_config"]
+
+    def projected_count():
+        result = request(
+            "http://localhost",
+            "POST",
+            query_path,
+            json_body={
+                "sql": (
+                    "SELECT count(*) AS projected FROM rl_runs "
+                    "WHERE tracker_imported_at = imported_at AND tracker IS NOT NULL"
+                )
+            },
+        )
+        return result["rows"][0]["projected"]
+
+    assert projected_count() == 2
+    source = Path(__file__).parents[1] / "apps/rl_progress"
+    release = client.post(f"/api/marina/applets/{APPLET_ID}", params={"base_version": 1}, content=package_applet(source))
+    assert release.status_code == 201, release.text
+    assert projected_count() == len(tracker["runs"]) + len(tracker["skipped_records"])
+    migrated = client.get(api_path, params=params, headers={"If-None-Match": updated.headers["etag"]})
+    assert migrated.status_code == 200 and migrated.headers["etag"] != updated.headers["etag"]
+    assert migrated.json() == tracker
     attempt_path = f"/a/{APPLET_ID}/api/attempt"
     detail = client.get(attempt_path, params=config_query).json()
     assert detail["settings"] == rich["settings"] and len(detail["evaluations"]) == 2

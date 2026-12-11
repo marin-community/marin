@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from fastapi import FastAPI, Request, Response
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from marina.applet_mcp import ReleasedApplications
@@ -36,6 +37,7 @@ from marina.server import (
     AgentPanelService,
     MarinaConfig,
     MarinaSurface,
+    call_applet_api,
     create_app,
 )
 from marina.sources import discover_apps, load_manifest
@@ -354,6 +356,44 @@ def test_static_file_and_spa_fallback(client: TestClient) -> None:
     assert route.status_code == 200 and "<title>TaskTrove</title>" in route.text
     assert "https://huggingface.co" in route.headers["content-security-policy"]
     assert client.get("/tasktrove", follow_redirects=False).headers["location"] == "/tasktrove/"
+
+
+@pytest.mark.parametrize(
+    ("accept_encoding", "size", "status", "upstream_encoding", "encoding"),
+    [
+        ("gzip", 1025, 200, None, "gzip"),
+        ("br, *;q=1, gzip;q=0", 1025, 200, None, None),
+        ("gzip", 1024, 200, None, None),
+        ("gzip", 1025, 206, None, None),
+        ("gzip", 1025, 200, "gzip", "gzip"),
+    ],
+)
+def test_applet_api_content_encoding(accept_encoding, size, status, upstream_encoding, encoding):
+    body = b"x" * size
+    upstream = FastAPI()
+
+    @upstream.get("/payload")
+    async def payload():
+        headers = {"Vary": "Accept-Language"}
+        if upstream_encoding:
+            headers.update({"Content-Encoding": upstream_encoding, "Vary": "Accept-Language, Accept-Encoding"})
+            return Response(gzip.compress(body, compresslevel=1, mtime=0), status_code=status, headers=headers)
+        return Response(body, status_code=status, headers=headers)
+
+    kernel = FastAPI()
+
+    @kernel.get("/api/payload")
+    async def api(request: Request):
+        return await call_applet_api(upstream, request, "payload")
+
+    with TestClient(kernel) as client:
+        response = client.get("/api/payload", headers={"Accept-Encoding": accept_encoding})
+    assert response.status_code == status
+    assert response.content == body
+    assert response.headers.get("Content-Encoding") == encoding
+    assert ("Accept-Encoding" in response.headers["Vary"]) is (size > 1024 and status == 200)
+    if upstream_encoding:
+        assert int(response.headers["Content-Length"]) == len(gzip.compress(body, compresslevel=1, mtime=0))
 
 
 def test_precompressed_file_served_with_encoding(client: TestClient) -> None:
