@@ -126,7 +126,8 @@ checkpoint evaluation artifact at the version in the lock. The lists are
 stratified by BFCL tag, SWE repository, and TBLite category. The selection salt
 is `rl-harbor-subcategories-20261117-v1`.
 
-Use FULL admitted sources and match the Snowball development panel in `heldout`.
+Use FULL admitted sources and match the Snowball development panel in `heldout` or record the
+default selection's `full_validation.parquet` in `exclusions`.
 [Snowball 100K](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k.json) pins the development panel.
 [Snowball 100K agentic](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k-agentic.json) pins EvalLite.
 Optional `source_limits` must cover the sources and sum to the family quotas.

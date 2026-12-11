@@ -331,6 +331,12 @@ class RpcTaskBackend:
     def validate_job(self, request: controller_pb2.Controller.LaunchJobRequest) -> str | None:
         if request.termination_grace.milliseconds > MAX_RPC_TERMINATION_GRACE.to_ms():
             return f"termination_grace above {MAX_RPC_TERMINATION_GRACE.to_seconds():g} seconds requires Kubernetes"
+        if request.container_profile == job_pb2.CONTAINER_PROFILE_USERNS:
+            return (
+                "Container profile userns requires the Kubernetes backend (Docker workers do not "
+                "remap user namespaces); use a privileged profile on Docker workers, or submit to a "
+                "Kubernetes cluster."
+            )
         return None
 
     def egress_allowlist_mode(self, request: controller_pb2.Controller.LaunchJobRequest) -> EgressAllowlistMode:

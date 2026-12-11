@@ -318,9 +318,11 @@ about 119,400 KV tokens per inference GPU in the five-update trial. Use `--set g
 to run plain decoding. Also set `--set generator.gpu_memory_utilization=0.75` to
 reproduce the previous one-rack serving budget. Three-rack presets use plain decoding.
 
-Set `TASK_SELECTION` to a locked task-set name. `NAME@VERSION` selects an explicit published version of that locked set. Custom selections must use the default development panel (`recipe.heldout`)
-and record the complete frozen EvalLite in their recipe's `exclusions`. The builder checks those recorded inputs.
-Create an immutable candidate through [task curation](../references/task-curation.md#define-and-lock-a-task-set).
+Set `TASK_SELECTION` to a locked task-set name. `NAME@VERSION` selects an explicit published version of that locked set.
+Custom selections must use the default development panel (`recipe.heldout`) or record the default selection's
+`full_validation.parquet` in their recipe's `exclusions`, and must record the complete frozen EvalLite in `exclusions`.
+The builder checks those recorded inputs. Create an immutable candidate through
+[task curation](../references/task-curation.md#define-and-lock-a-task-set).
 Selections with AI-judged tasks are refused before submission.
 
 `--init NAME@VERSION` on `learning-medium` or either train-long preset starts from a published initializer

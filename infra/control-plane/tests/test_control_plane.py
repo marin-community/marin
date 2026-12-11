@@ -23,7 +23,6 @@ from cert_issuers import (  # pyrefly: ignore[missing-import]
 from cloudflare_access import (  # pyrefly: ignore[missing-import]
     GRAFANA_PUBLIC_HOST,
     IRIS_PUBLIC_HOST,
-    IRIS_SERVICE_TOKENS,
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
 )
@@ -413,8 +412,6 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     for method, path in (
         ("GET", "/v1/identity/oidc/.well-known/openid-configuration"),
         ("GET", "/v1/identity/oidc/.well-known/keys"),
-        ("POST", "/v1/auth/github/login"),
-        ("PUT", "/v1/auth/github/login"),
         ("POST", "/v1/auth/oidc/oidc/auth_url"),
         ("GET", "/v1/auth/oidc/oidc/callback"),
         ("GET", "/v1/auth/token/lookup-self"),
@@ -422,7 +419,6 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
         ("PUT", "/v1/auth/token/renew-self"),
         ("POST", "/v1/auth/token/revoke-self"),
         ("GET", "/v1/identity/oidc/token/cw-human"),
-        ("GET", "/v1/secret/data/ci/main/deploy-token"),
     ):
         assert _eval_ingress_route(
             api_route, host="openbao.oa.dev", method=method, path=path, from_cw_spoke=False
@@ -457,6 +453,8 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
         ("GET", "/v1/sys/policies/acl/operator-admin"),
         ("POST", "/v1/pki_pg_client/sign/grafana"),
         ("POST", "/v1/auth/kubernetes/login"),
+        ("POST", "/v1/auth/github/login"),
+        ("PUT", "/v1/auth/github/login"),
         ("POST", "/v1/auth/oidc/login"),
         ("POST", "/v1/auth/oidc/config"),
         ("GET", "/v1/auth/oidc/role/operator"),
@@ -474,6 +472,7 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
         ("GET", "/v1/secret/data/finelog/spokes/cw-us-east-02a/env"),
         ("POST", "/v1/secret/data/iris/spokes/cw-rno2a/signing-key"),
         ("DELETE", "/v1/secret/data/shared/principal-directory"),
+        ("GET", "/v1/secret/data/ci/main/deploy-token"),
         ("POST", "/v1/secret/data/ci/main/deploy-token"),
         ("GET", "/v1/secret/data/cert-manager/cloudflare-dns"),
     ):
@@ -567,7 +566,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
             for r in mocks.resources
             if r.typ == "cloudflare:index/zeroTrustAccessServiceToken:ZeroTrustAccessServiceToken"
         ]
-        assert {r.inputs["name"] for r in token_resources} == set(IRIS_SERVICE_TOKENS)
+        assert {r.inputs["name"] for r in token_resources} == {"iris-grafana"}
 
         apps = {
             r.inputs["domain"]: r.inputs
@@ -576,11 +575,11 @@ def test_cloudflare_access_gating_and_policy_isolation(
         }
         assert set(apps.keys()) == {IRIS_PUBLIC_HOST, GRAFANA_PUBLIC_HOST}
 
-        # Iris permits openathena.ai + explicit email + 3 non-identity service tokens.
+        # Iris permits openathena.ai + explicit email + 1 non-identity service token (iris-grafana).
         assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "8h"
         iris_policies = {p["name"]: p for p in apps[IRIS_PUBLIC_HOST]["policies"]}
         assert iris_policies["Iris Service Tokens"]["decision"] == "non_identity"
-        assert len(iris_policies["Iris Service Tokens"]["includes"]) == len(IRIS_SERVICE_TOKENS)
+        assert len(iris_policies["Iris Service Tokens"]["includes"]) == 1
 
         # Grafana permits openathena.ai + explicit email with human SSO only.
         assert apps[GRAFANA_PUBLIC_HOST]["sessionDuration"] == "8h"

@@ -54,8 +54,8 @@ OPENBAO_BACKUP_ROLE = "snapshot-backup"
 OPENBAO_BACKUP_SCHEDULE = "0 */6 * * *"
 OPENBAO_REPLICAS = 3
 
-# CoreWeave remote-spoke public egress CIDRs (`cw-rno2a`, `cw-us-east-08a`,
-# `cw-us-west-04a`). Intentionally excludes `10.0.0.0/8` (hub workloads use
+# CoreWeave remote-spoke public egress CIDRs (`cw-rno2a`, `cw-us-east-08a`).
+# Intentionally excludes `10.0.0.0/8` (hub workloads use cluster-internal
 # cluster-internal `openbao-active:8200`, avoiding a fail-open SNAT trap if
 # Traefik's `externalTrafficPolicy` ever changed) and never sets `ipStrategy`
 # so Traefik checks TCP RemoteAddr directly rather than spoofable XFF headers.
@@ -73,7 +73,7 @@ HUB_COLOCATED_SPOKE_KV_EXCLUDED_PREFIXES: tuple[str, ...] = (
 
 # Strict HTTPS-only, method-pinned machine/CLI API routes on `openbao.oa.dev`.
 # Split into CoreWeave-spoke-only routes (gated by `openbao-cw-spokes-ipallowlist`)
-# and global routes (CoreWeave WIF discovery, human CLI OIDC + S3, GitHub CI).
+# and global routes (CoreWeave WIF discovery, human CLI OIDC + S3).
 # Blocks `/ui/*`, `/v1/sys/*` (outside spoke-only `GET /v1/sys/seal-status`),
 # `/v1/pki*`, `/v1/auth/kubernetes/*`, auth/identity `/config` & `/role/*` & `/key/*`,
 # hub-only OIDC roles (`cw-iris-hub`, `cw-finelog-hub`, `cw-openbao-backup`), and
@@ -99,10 +99,8 @@ OPENBAO_PUBLIC_GET_EXACT_PATHS: tuple[str, ...] = (
     "/v1/auth/token/lookup-self",
     "/v1/identity/oidc/token/cw-human",
 )
-OPENBAO_PUBLIC_GET_PATH_PREFIXES: tuple[str, ...] = ("/v1/secret/data/ci/main/",)
 OPENBAO_PUBLIC_WRITE_EXACT_PATHS: tuple[str, ...] = (
     "/v1/auth/oidc/oidc/auth_url",
-    "/v1/auth/github/login",
     "/v1/auth/token/renew-self",
     "/v1/auth/token/revoke-self",
 )
@@ -341,10 +339,7 @@ def build_openbao_api_routes(*, host: str = OPENBAO_PUBLIC_HOST) -> list[dict[st
     # Vault/OpenBao Go SDK Logical().Write sends PUT; CLI/urllib clients send POST.
     spoke_write_rule = f"Host(`{host}`) && (Method(`POST`) || Method(`PUT`)) && ({spoke_write_paths})"
 
-    public_get_paths = _join_path_matchers(
-        exact=OPENBAO_PUBLIC_GET_EXACT_PATHS,
-        prefixes=OPENBAO_PUBLIC_GET_PATH_PREFIXES,
-    )
+    public_get_paths = _join_path_matchers(exact=OPENBAO_PUBLIC_GET_EXACT_PATHS)
     public_get_rule = f"Host(`{host}`) && Method(`GET`) && ({public_get_paths})"
 
     public_write_paths = _join_path_matchers(exact=OPENBAO_PUBLIC_WRITE_EXACT_PATHS)
