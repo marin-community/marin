@@ -13,6 +13,7 @@ import pytest
 import requests
 import zstandard
 from rigging import telemetry
+from rigging.testing import use_telemetry_transport
 
 
 @dataclass
@@ -121,7 +122,7 @@ def reset_telemetry():
 
 
 def configure(monkeypatch: pytest.MonkeyPatch, transport: RecordingTransport, **overrides: object) -> None:
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda token_provider: transport)
+    use_telemetry_transport(monkeypatch, transport)
     options = {
         "endpoint": "http://finelog.test/v1/telemetry",
         "service": "test-service",

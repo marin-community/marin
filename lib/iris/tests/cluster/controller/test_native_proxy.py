@@ -43,7 +43,7 @@ from iris.cluster.types import JobName
 from iris.managed_thread import ThreadContainer
 from iris.rpc import job_pb2
 from rigging import telemetry
-from rigging.testing import RecordingTelemetryTransport
+from rigging.testing import RecordingTelemetryTransport, use_telemetry_transport
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from rigging.token_authority import generate_ed25519_keypair
 from starlette.applications import Starlette
@@ -60,7 +60,7 @@ _IAP_KEYS_PATH = "/iap-keys"
 def telemetry_transport(monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda token_provider: transport)
+    use_telemetry_transport(monkeypatch, transport)
     yield transport
     telemetry.shutdown(1)
 
