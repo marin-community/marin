@@ -100,12 +100,11 @@ from skyrl_train.rollouts.training_record import (
     reject_malformed_reasoning,
     rollout_with_verifier_failure,
     mask_rollout_error,
-    maskable_row_error,
     training_rollout,
     with_masked_row_failure,
 )
 from skyrl_train.error_treatment import ErrorTreatment
-from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
+from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure, maskable_row_error
 from skyrl_train.task_errors import (
     ERROR_CATEGORIES,
     TASK_MACHINE_ERROR,

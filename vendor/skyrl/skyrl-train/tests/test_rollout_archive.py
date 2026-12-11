@@ -83,8 +83,8 @@ class Model:
 
 
 @asynccontextmanager
-async def rollout_worker(model=None, projection=WholeTaskProjection, *, retry_settings=None, **kwargs):
-    cfg = get_default_config().generator
+async def rollout_worker(model=None, projection=WholeTaskProjection, *, config=None, retry_settings=None, **kwargs):
+    cfg = get_default_config().generator if config is None else config
     worker = TaskRolloutWorker(
         cfg,
         projection(cfg, SimpleNamespace(eos_token_id=99)),
@@ -456,20 +456,11 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path, tran
                 raise ConnectionError("Connection reset")
             return {"error": {"code": 503}, "error_category": "server_error"}
 
-    cfg = get_default_config().generator
-    worker = TaskRolloutWorker(
-        cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
-        DirectModelClient(UnavailableEngine()),
-        ShellboxContext(),
-        RetrySettings(max_retries=0),
-        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
-        shutdown_timeout=5,
-    )
-    try:
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    async with rollout_worker(
+        DirectModelClient(UnavailableEngine()), retry_settings=RetrySettings(max_retries=0), archive=archive
+    ) as worker:
         await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(text_task())),)))
-    finally:
-        await worker.shutdown()
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     assert (record.attempt.failure.exception_type, record.attempt.failure.provider_status_code) == (
         ("ConnectionError", None) if transport_failure else ("ModelServerError", 503)
@@ -486,22 +477,9 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
             output["assistant_messages"] = [{"content": "sample response\ud800"}]
             return output
 
-    cfg = get_default_config().generator
-    worker = TaskRolloutWorker(
-        cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
-        MalformedModel(),
-        ShellboxContext(),
-        RetrySettings(),
-        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
-        shutdown_timeout=5,
-    )
-    verifier = verifyit_package(ExactSpec(expected=("sample response",)))
-    task = text_task().model_copy(update={"grader": verifier.grader})
-    try:
-        await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
-    finally:
-        await worker.shutdown()
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    async with rollout_worker(MalformedModel(), archive=archive) as worker:
+        await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(graded_text_task())),)))
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     [chat] = record.conversations
     message = chat.messages[-1]
@@ -527,21 +505,9 @@ async def test_worker_masks_a_failed_wall_clock_timeout_under_the_opt_in(tmp_pat
     OmegaConf.update(
         cfg, "error_handling", {"mask_exceptions": ["AgentTimeoutError"], "enable_error_classification": True}
     )
-    worker = TaskRolloutWorker(
-        cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
-        TimedOutModel(),
-        ShellboxContext(),
-        RetrySettings(),
-        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
-        shutdown_timeout=5,
-    )
-    verifier = verifyit_package(ExactSpec(expected=("sample response",)))
-    task = text_task().model_copy(update={"grader": verifier.grader})
-    try:
-        batch = await worker.run(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
-    finally:
-        await worker.shutdown()
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    async with rollout_worker(TimedOutModel(), config=cfg, archive=archive) as worker:
+        batch = await worker.run(TaskRequestBatch(rows=(task_input(lowered_task(graded_text_task())),)))
     # The worker attaches the timeout identity before projecting, so a run
     # that lists AgentTimeoutError masks the failed timeout end to end.
     assert batch["error_treatments"] == ["mask"]
@@ -557,22 +523,10 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
             output[REASONING_VIOLATIONS_KEY] = [ReasoningViolation.STRAY_END]
             return output
 
-    verifier = verifyit_package(ExactSpec(expected=("sample response",)))
-    task = text_task().model_copy(update={"grader": verifier.grader, "reasoning_markup": ReasoningMarkupPolicy.REJECT})
-    cfg = get_default_config().generator
-    worker = TaskRolloutWorker(
-        cfg,
-        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
-        InvalidReasoningModel(),
-        ShellboxContext(),
-        RetrySettings(),
-        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
-        shutdown_timeout=5,
-    )
-    try:
+    task = graded_text_task().model_copy(update={"reasoning_markup": ReasoningMarkupPolicy.REJECT})
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    async with rollout_worker(InvalidReasoningModel(), archive=archive) as worker:
         await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
-    finally:
-        await worker.shutdown()
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     [grade] = record.attempt.grades
     assert (grade.source, grade.score) == (GraderSource.TASK_GRADING, 1.0)

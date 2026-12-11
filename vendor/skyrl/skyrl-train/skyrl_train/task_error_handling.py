@@ -1,18 +1,74 @@
 """Training treatment for terminal task failures."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from traceback import format_exception
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Mapping, TypeGuard
 
+from jinja2 import TemplateError
 from loguru import logger
-from rigging.task_errors import ErrorCategory, ErrorIdentity
+from rigging.redaction import redact_string
+from rigging.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition, exception_identity
+from rolloutengine.models import RolloutContractError, RolloutOperation
 
 from skyrl_train.error_treatment import ErrorTreatment
 
 PASSTHROUGH_WITHOUT_LOGPROBS_ERROR = "PassthroughWithoutLogprobs"
+_MASKED_ROW_ERRORS = "masked_row_errors"
 
 
 DEFAULT_ERROR_TREATMENT = ErrorTreatment.ZERO
+
+
+def maskable_row_error(error: Exception, operation: RolloutOperation) -> bool:
+    """Identify task errors that should make the affected row ineligible for training."""
+    # The serving modules use rollout telemetry, which imports this policy.
+    from skyrl_train.inference_engines.inference_engine_client import InferenceFleetUnavailable
+    from skyrl_train.trajectory_runners.model_clients import ModelServerError
+
+    if isinstance(error, (ImportError, InferenceFleetUnavailable)):
+        raise error
+    return isinstance(error, (RolloutContractError, TypeError, AttributeError, AssertionError)) or (
+        operation == RolloutOperation.MODEL
+        and not isinstance(error, (ModelServerError, TimeoutError, ConnectionError, TemplateError))
+    )
+
+
+def is_masked_row_failure(failure: ErrorIdentity | None) -> TypeGuard[ErrorIdentity]:
+    return failure is not None and _MASKED_ROW_ERRORS in failure.diagnostics
+
+
+def _row_errors(failure: ErrorIdentity | None) -> dict[str, str | None]:
+    if failure is None:
+        return {}
+    return failure.diagnostics.get(_MASKED_ROW_ERRORS, {failure.exception_type: None})
+
+
+def masked_row_failure(previous: ErrorIdentity | None, error: Exception, *, operation: str) -> ErrorIdentity:
+    failure = exception_identity(error, operation=operation)
+    trace = redact_string("".join(format_exception(error)))[-4096:]
+    return failure.model_copy(
+        update={
+            "category": ErrorCategory.INFRASTRUCTURE,
+            "retry_disposition": RetryDisposition.PERMANENT,
+            "diagnostics": {
+                **failure.diagnostics,
+                "error": redact_string(str(error))[-1024:],
+                _MASKED_ROW_ERRORS: {**_row_errors(previous), failure.exception_type: trace},
+            },
+        }
+    )
+
+
+def count_row_errors(failures: Iterable[ErrorIdentity | None]) -> dict[str, tuple[int, str | None]]:
+    """Tally each error type once per row and retain its first redacted trace."""
+    counts: dict[str, tuple[int, str | None]] = {}
+    for failure in failures:
+        for kind, trace in _row_errors(failure).items():
+            count, first_trace = counts.get(kind, (0, None))
+            counts[kind] = (count + 1, first_trace or trace)
+    return counts
 
 
 @dataclass(frozen=True)

@@ -12,7 +12,7 @@ from loguru import logger
 
 from marinskyrl.environment_contract import RUN_MODEL_ENV, TRAINING_TYPE_ENV, TrainingType
 from skyrl_train.metric_names import ENVIRONMENT_METRIC_PREFIX
-from skyrl_train.rollouts.training_record import count_row_errors
+from skyrl_train.task_error_handling import count_row_errors
 from skyrl_train.trajectory_runners.types import ERROR_IDENTITIES_KEY, TrajectoryBatch
 
 from rigging import telemetry

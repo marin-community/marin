@@ -22,7 +22,6 @@ from rolloutengine.models import RolloutContractError, TOTAL_TURN_TIMEOUT_STOP_R
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
-    is_masked_row_failure,
     mask_rollout_error,
     with_masked_row_failure,
 )
@@ -58,6 +57,7 @@ from skyrl_train.task_error_handling import (
     DEFAULT_ERROR_HANDLING_CONFIG,
     ErrorHandlingConfig,
     classify_failure,
+    is_masked_row_failure,
     passthrough_logprob_error_type,
     treatment_excludes_from_baseline,
 )
@@ -324,7 +324,7 @@ def projected_row_failures(batch: TrajectoryBatch) -> dict[int, ErrorIdentity]:
     return {
         index: failure
         for index, failure in zip(projected_attempt_indices(batch), failures, strict=True)
-        if failure is not None and is_masked_row_failure(failure)
+        if is_masked_row_failure(failure)
     }
 
 

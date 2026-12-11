@@ -1,20 +1,14 @@
 """SkyRL training signals projected from Marin's graded attempt records."""
 
-from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
-from traceback import format_exception
 from typing import Any
 
-from jinja2 import TemplateError
-from rigging.redaction import redact_string
-from rigging.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition, exception_identity
+from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import (
     ConversationRecord,
     GradedRollout,
     ModelRequest,
     ModelTurn,
-    RolloutContractError,
-    RolloutOperation,
     TaskGradeSource,
     TaskRolloutSpec,
 )
@@ -23,26 +17,10 @@ from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, 
 from taskcompendium.models import NoGrader
 from verifyit.reasoning_markup import ReasoningViolation
 
-from skyrl_train.inference_engines.inference_engine_client import InferenceFleetUnavailable
+from skyrl_train.task_error_handling import masked_row_failure
 
 REASONING_VIOLATIONS_DIAGNOSTIC = "reasoning_violations"
 REASONING_VIOLATION_TOKEN_METADATA_KEY = "reasoning_violation_token"
-_MASKED_ROW_ERRORS = "masked_row_errors"
-
-
-def maskable_row_error(error: Exception, operation: RolloutOperation) -> bool:
-    """Identify task errors that should make the affected row ineligible for training."""
-    if isinstance(error, (ImportError, InferenceFleetUnavailable)):
-        raise error
-    if isinstance(error, (RolloutContractError, TypeError, AttributeError, AssertionError)):
-        return True
-    if operation != RolloutOperation.MODEL:
-        return False
-
-    # The serving transport imports generated-work telemetry.
-    from skyrl_train.trajectory_runners.model_clients import ModelServerError
-
-    return not isinstance(error, (ModelServerError, TimeoutError, ConnectionError, TemplateError))
 
 
 @dataclass(frozen=True)
@@ -102,26 +80,6 @@ class TrainingRollout:
         return replace(self, steps=(), response_token_ids=(), loss_mask=(), logprobs=None)
 
 
-def is_masked_row_failure(failure: ErrorIdentity | None) -> bool:
-    return failure is not None and _MASKED_ROW_ERRORS in failure.diagnostics
-
-
-def _row_errors(failure: ErrorIdentity | None) -> dict[str, str | None]:
-    if failure is None:
-        return {}
-    return failure.diagnostics.get(_MASKED_ROW_ERRORS, {failure.exception_type: None})
-
-
-def count_row_errors(failures: Iterable[ErrorIdentity | None]) -> dict[str, tuple[int, str | None]]:
-    """Tally each error type once per row and retain its first redacted trace."""
-    counts: dict[str, tuple[int, str | None]] = {}
-    for failure in failures:
-        for kind, trace in _row_errors(failure).items():
-            count, first_trace = counts.get(kind, (0, None))
-            counts[kind] = (count + 1, first_trace or trace)
-    return counts
-
-
 def with_masked_row_failure(rollout: TrainingRollout, failure: ErrorIdentity) -> TrainingRollout:
     grade = replace(
         rollout.grade, status=Outcome.INFRA_ERROR, reward=None, passed=None, failure=GradingFailure.EXECUTION
@@ -131,21 +89,7 @@ def with_masked_row_failure(rollout: TrainingRollout, failure: ErrorIdentity) ->
 
 def mask_rollout_error(rollout: TrainingRollout, error: Exception, *, operation: str) -> TrainingRollout:
     """Record an execution failure that is ineligible for loss and the baseline."""
-    failure = exception_identity(error, operation=operation)
-    traceback = redact_string("".join(format_exception(error)))[-4096:]
-    diagnostics = {
-        **failure.diagnostics,
-        "error": redact_string(str(error))[-1024:],
-        _MASKED_ROW_ERRORS: {**_row_errors(rollout.failure), failure.exception_type: traceback},
-    }
-    failure = failure.model_copy(
-        update={
-            "category": ErrorCategory.INFRASTRUCTURE,
-            "retry_disposition": RetryDisposition.PERMANENT,
-            "diagnostics": diagnostics,
-        }
-    )
-    return with_masked_row_failure(rollout, failure)
+    return with_masked_row_failure(rollout, masked_row_failure(rollout.failure, error, operation=operation))
 
 
 def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRollout:
