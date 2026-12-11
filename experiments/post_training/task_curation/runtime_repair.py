@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import shlex
+from collections.abc import Mapping
 
 import tomlkit
 from taskcompendium.models import TaskResource, TaskSpec
@@ -23,6 +24,43 @@ REASONING_GYM_LOCK = (
     "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/"
     "images/env-e5891dc7192e1b35/2026.10.08/requirements.lock"
 )
+
+
+def relocate_registry_images(task_json: str, images: Mapping[str, str]) -> str:
+    """Relocate pinned images and Dockerfile bases, preserving the task's execution contract."""
+    task = json.loads(task_json)
+
+    def replace_images(value):
+        if isinstance(value, list):
+            for item in value:
+                replace_images(item)
+            return
+        if not isinstance(value, dict):
+            return
+        if value.get("docker_image") in images:
+            value["docker_image"] = images[value["docker_image"]]
+        source = value.get("source")
+        if value.get("path", "").rsplit("/", 1)[-1] == "Dockerfile" and isinstance(source, dict):
+            original = base64.b64decode(source["content_base64"]).decode()
+            migrated = original
+            for before, after in images.items():
+                migrated = migrated.replace(before, after)
+            if migrated != original:
+                source["content_base64"] = base64.b64encode(migrated.encode()).decode()
+        for item in value.values():
+            replace_images(item)
+
+    original_resources = task["resources"]["verifier"]
+    before_resources = json.dumps(original_resources, sort_keys=True)
+    replace_images(task)
+    if json.dumps(task["resources"]["verifier"], sort_keys=True) != before_resources:
+        resources = task["resources"]["verifier"]
+        files = {resource["path"]: resource_bytes(TaskResource.model_validate(resource)) for resource in resources}
+        modes = {resource["path"]: resource["mode"] for resource in resources if resource.get("mode")}
+        if "native_archive_sha256" in task["labels"]:
+            task["labels"]["native_archive_sha256"] = hashlib.sha256(archive_bytes(files, modes)).hexdigest()
+    TaskSpec.model_validate(task)
+    return json.dumps(task, separators=(",", ":"), ensure_ascii=False)
 
 
 def reasoning_gym_daytona(task_json: str, image: str) -> str:
