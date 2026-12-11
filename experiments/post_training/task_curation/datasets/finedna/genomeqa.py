@@ -4,29 +4,22 @@
 """Convert the GenomeQA group of the pinned FineDNA RL release."""
 
 import string
-from collections.abc import Mapping
 from pathlib import Path
 
-from finestore.rl.curation import SourceOrigin
-from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect, unsupported
-from taskcompendium.convert.script_grader import grade_script, script_package
-from taskcompendium.convert.tasks import conversation_task
+from taskcompendium.convert.script_grader import grade_script
 from taskcompendium.grader import grader_config
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import answer_reply
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
-from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
+from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.models import Controls, ImportRejection, RawRow, Reply
 from taskcompendium.pipeline.sources import raw_input_sha256
-from verifyit.spec import DEFAULT_OUTPUT
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
-from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.datasets.finedna.release import graded_conversation, group_source
+from experiments.post_training.task_curation.pipeline import CurationRecipe
+from experiments.post_training.task_curation.source import RlDataSource
 
 SCORER = grade_script(Path(__file__).with_name("mcq_grade.py"))
-RELEASE = "e918c3649ffc614684d10e46e1eb5ba41170e7f9"
-SHARD = "rl/mix/train-00000-of-00001.parquet"
 EVAL_REVISION = "e655e415fa30681dddbaf4acc182bcbd8ac41943"
 # Bind the audit to its own revision so updating the source pin requires a new overlap check.
 HOLDOUT_REVISION = "e918c3649ffc614684d10e46e1eb5ba41170e7f9"
@@ -40,10 +33,6 @@ BINARY_EVAL_ROWS_BY_PROMPT = {
 }
 
 
-def is_genomeqa(data: Mapping[str, object], _context: ConversionContext) -> bool:
-    return data["task_group"] == "genomeqa"
-
-
 def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     if row.source.revision != HOLDOUT_REVISION:
         raise ValueError("Review GenomeQA holdouts for the new FineDNA revision")
@@ -54,15 +43,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     expected = row.data["answer_text"]
     if not isinstance(expected, str) or len(expected.strip()) != 1 or expected.strip() not in string.ascii_letters:
         return source_defect("invalid_reference", "FineDNA MCQ answer_text must name a single letter")
-    events = tuple(TextMessage.model_validate(turn) for turn in row.data["prompt"])
-    package = script_package(
-        SCORER,
-        {"answer_text": expected},
-        environment=required_grader_environment(context),
-        timeout=10.0,
-        answer_path=DEFAULT_OUTPUT,
-    )
-    return conversation_task(row, events=events, package=package)
+    return graded_conversation(row, context, SCORER, {"answer_text": expected})
 
 
 def golden(task: TaskSpec) -> Reply:
@@ -70,27 +51,4 @@ def golden(task: TaskSpec) -> Reply:
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
-    return [
-        RlDataSource(
-            info=SourceInfo(
-                origin=SourceOrigin.HUGGINGFACEBIO,
-                upstream_dataset="FineDNA",
-                upstream_name="FineDNA",
-                subset="genomeqa",
-                build_path="FineDNA RL mix",
-                family="qa-multiple-choice",
-                tags=("rlvr", "single-turn", "genomics"),
-                data_restriction=DataRestriction.OPEN,
-            ),
-            config=CurationRecipe(
-                name="finedna-genomeqa",
-                source=HfSource("HuggingFaceBio/FineDNA", RELEASE, (SHARD,), SourceFormat.PARQUET, select=is_genomeqa),
-                convert=convert,
-                version="1",
-                intended_use=IntendedUse.TRAIN,
-                controls=Controls(golden=golden),
-                grader=GRADER_PACKAGES,
-            ),
-            pipeline=process_rows,
-        )
-    ]
+    return [group_source("genomeqa", "qa-multiple-choice", convert, Controls(golden=golden), version="1")]
