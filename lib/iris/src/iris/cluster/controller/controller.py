@@ -550,7 +550,7 @@ class Controller:
         proxy_decision_secret = secrets.token_urlsafe(32)
         self._auth_policy = native_proxy_auth_policy(external_auth_policy)
         self._external_auth_allows_anonymous = external_auth_policy.allows_anonymous
-        log_server_token_provider = (
+        self._log_server_token_provider = (
             finelog_token_provider(config.auth.jwt_manager, cluster_name=config.cluster_id)
             if config.auth is not None and config.auth.jwt_manager is not None and config.cluster_id
             else None
@@ -564,7 +564,7 @@ class Controller:
             jwt_manager=config.auth.jwt_manager if config.auth else None,
             federated_handoff=federated_handoff,
             federation_owner_check=_federation_owner_check,
-            log_server_token_provider=log_server_token_provider,
+            log_server_token_provider=self._log_server_token_provider,
             proxy_decision_secret=proxy_decision_secret,
         )
 
@@ -812,6 +812,7 @@ class Controller:
             endpoint=self._log_service_address.rstrip("/") + TELEMETRY_ENDPOINT_PATH,
             service="iris-controller",
             attributes={"role": "controller"},
+            token_provider=self._log_server_token_provider,
         )
         self._native_proxy_metrics = install_native_proxy_metrics(self._native_proxy)
         self._replace_native_proxy_registry()
