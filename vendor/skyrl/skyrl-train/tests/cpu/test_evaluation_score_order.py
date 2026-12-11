@@ -76,7 +76,7 @@ def evaluation_response():
     "failure",
     [
         "drain", "setup", "native", "cohort", "optional", "aggregation",
-        "teardown", "masked", "fleet", "group", "sync", "checkpoint",
+        "teardown", "cancel", "masked", "fleet", "group", "sync", "checkpoint",
     ],
 )
 async def test_step_end_evaluation_failure_policy(tmp_path, evaluation_response, failure):
@@ -98,6 +98,7 @@ async def test_step_end_evaluation_failure_policy(tmp_path, evaluation_response,
         return read_evaluations(cfg.trainer.export_path, attempt_id="eval-attempt", evaluation="eval/", step=step)
 
     scores_before_teardown = []
+    step_task = asyncio.current_task()
 
     class Dataset(list):
         collate_fn = staticmethod(list)
@@ -127,7 +128,7 @@ async def test_step_end_evaluation_failure_policy(tmp_path, evaluation_response,
 
         async def stop_eval_session(self):
             self.active = False
-            if failure in {"teardown", "group"} and self.step == 1:
+            if failure in {"teardown", "cancel", "group"} and self.step == 1:
                 if failure == "teardown":
                     scores_before_teardown.extend(score.score for score in scores(1))
                 raise OSError("evaluation worker cleanup failed")
@@ -137,6 +138,9 @@ async def test_step_end_evaluation_failure_policy(tmp_path, evaluation_response,
             evaluation_key = request.batch_metadata.evaluation
             result = rollout
             if self.step == 1:
+                if failure == "cancel":
+                    step_task.cancel()
+                    await asyncio.Future()
                 if failure == "native":
                     raise OSError("evaluation worker request failed")
                 if failure == "cohort" and evaluation_key == evaluation_metric_prefix("cohort"):
@@ -213,6 +217,7 @@ async def test_step_end_evaluation_failure_policy(tmp_path, evaluation_response,
     first = TrainerState(global_step=1, epoch=0, total_steps=3, num_steps_per_epoch=3)
 
     fatal = {
+        "cancel": pytest.raises(asyncio.CancelledError),
         "fleet": pytest.RaisesGroup(InferenceFleetUnavailable, flatten_subgroups=True),
         "group": pytest.RaisesGroup(GroupGradingInvariantError, flatten_subgroups=True),
         "sync": pytest.raises(OSError, match="failed to pause for weight sync"),

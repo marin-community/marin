@@ -241,7 +241,12 @@ def batch_summary(plan: BatchPlan) -> BatchSummary:
 
 
 EVALUATION_TIMER_KEY = "eval"
-FATAL_EVALUATION_ERRORS = (InferenceFleetUnavailable, GroupGradingInvariantError, TrainingGroupInvariantError)
+FATAL_EVALUATION_ERRORS = (
+    asyncio.CancelledError,
+    InferenceFleetUnavailable,
+    GroupGradingInvariantError,
+    TrainingGroupInvariantError,
+)
 
 
 def _fatal_evaluation_error(error: BaseException | None) -> BaseException | None:

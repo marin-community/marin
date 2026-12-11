@@ -755,6 +755,8 @@ class TaskRolloutWorker:
                 batch = self.projection.project(outputs, request)
             for index, failure in projected_row_failures(batch).items():
                 outputs[index] = with_masked_row_failure(outputs[index], failure)
+                if failure.operation == "projection" and "is_last_step" not in batch:
+                    outputs[index] = outputs[index].without_training_response()
                 if item := group.rollouts.get(index):
                     group.rollouts[index] = replace(item, rollout=outputs[index])
         if group.archive_failure is not None:

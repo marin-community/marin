@@ -79,6 +79,10 @@ class TrainingRollout:
     rejected_request: ModelRequest | None = None
     masking_disposition: TrainingDisposition | None = None
 
+    def without_training_response(self) -> "TrainingRollout":
+        """Discard malformed training tokens while retaining the archived conversations."""
+        return replace(self, steps=(), response_token_ids=(), loss_mask=(), logprobs=None)
+
 
 def is_masked_row_failure(failure: ErrorIdentity | None) -> bool:
     return failure is not None and _MASKED_ROW_ERRORS in failure.diagnostics

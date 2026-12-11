@@ -46,7 +46,7 @@ from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.rollouts import task_worker
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
-from skyrl_train.rollouts.task_projections import StepTaskProjection, WholeTaskProjection
+from skyrl_train.rollouts.task_projections import MASKED_TOKEN_ID, StepTaskProjection, WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
 from skyrl_train.rollouts.training_record import TrainingRollout, row_errors
 from skyrl_train.telemetry import GeneratedWork
@@ -364,6 +364,7 @@ async def test_evidence_write_retries_preserve_or_mask_the_affected_row(tmp_path
         expected = {"OSError": 1}
         if overlap:
             assert batch["rollout_ids"] == [None]
+            assert batch["response_ids"] == [[MASKED_TOKEN_ID]]
             expected["RolloutContractError"] = 1
         assert dict(GeneratedWork.from_batch(batch).errors) == expected
     else:

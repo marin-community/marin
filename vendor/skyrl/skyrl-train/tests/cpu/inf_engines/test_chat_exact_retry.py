@@ -103,8 +103,12 @@ async def test_chat_completion_retry_keeps_exact_ids_and_optional_routes(capture
     [
         pytest.param("completion", {"json": {"prompt": [1]}}, id="single-completion"),
         pytest.param("completion", {"json": {"prompt": [[1], [2]]}}, id="batched-completion"),
+        pytest.param("completion", {"json": {"prompt": [[1], [2], [3]]}}, id="batched-completion-all-dead"),
         pytest.param("generate", {"prompt_token_ids": [[1]], "sampling_params": {}}, id="single-generate"),
         pytest.param("generate", {"prompt_token_ids": [[1], [2]], "sampling_params": {}}, id="batched-generate"),
+        pytest.param(
+            "generate", {"prompt_token_ids": [[1], [2], [3]], "sampling_params": {}}, id="batched-generate-all-dead"
+        ),
         pytest.param("chat_completion", {"json": {"messages": []}}, id="chat"),
         pytest.param("tokenize", {"json": {"messages": []}}, id="tokenize"),
         pytest.param("chat_completion_stream", {"json": {"messages": []}}, id="stream"),
@@ -112,6 +116,8 @@ async def test_chat_completion_retry_keeps_exact_ids_and_optional_routes(capture
 )
 async def test_inference_request_reports_last_actor_death(method, body):
     assert Path(getfile(InferenceEngineClient)).resolve().is_relative_to(Path(__file__).resolve().parents[3])
+    prompts = body.get("prompt_token_ids", body.get("json", {}).get("prompt", []))
+    fleet_size = 1 if method == "chat_completion_stream" else max(2, len(prompts))
 
     class Engine:
         async def tokenize(self, _request):
@@ -121,12 +127,12 @@ async def test_inference_request_reports_last_actor_death(method, body):
 
         async def generate(self, request):
             # In a two-prompt batch, this actor answers its own prompt and dies during failover.
-            if request["prompt_token_ids"] == [[2]]:
+            if fleet_size == 2 and request["prompt_token_ids"] == [[2]]:
                 return {"response_ids": [[20]], "responses": ["ok"], "stop_reasons": ["stop"]}
             raise ActorDiedError()
 
         async def completion(self, request):
-            if request["json"]["prompt"] == [[2]]:
+            if fleet_size == 2 and request["json"]["prompt"] == [[2]]:
                 return {"choices": [{"index": 0, "text": "ok", "finish_reason": "stop"}]}
             raise ActorDiedError()
 
@@ -134,8 +140,7 @@ async def test_inference_request_reports_last_actor_death(method, body):
             yield "data: partial"
             raise ActorDiedError()
 
-    engines = [Engine()] if method == "chat_completion_stream" else [Engine(), Engine()]
-    client = InferenceEngineClient(engines, object(), _make_min_cfg())
+    client = InferenceEngineClient([Engine() for _ in range(fleet_size)], object(), _make_min_cfg())
     request = getattr(client, method)(deepcopy(body))
     with pytest.raises(InferenceFleetUnavailable) as failure:
         if method == "chat_completion_stream":

@@ -429,7 +429,7 @@ def _training_batch(
             evidence = _student_topk(rollout) if rollout.masking_disposition is None else None
         except RolloutContractError as error:
             masked = mask_rollout_error(rollout, error, operation="projection")
-            rollouts[index] = replace(masked, steps=(), response_token_ids=(), loss_mask=())
+            rollouts[index] = masked.without_training_response()
             decisions[index] = _masked_decision(masked)
             row_logprobs, evidence = np.zeros(1, dtype=np.float32), None
         logprobs.append(row_logprobs)
