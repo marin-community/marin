@@ -8,6 +8,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from marin.execution.lazy import ArtifactStep
+from marin.inference.generation_config import MARIN_GENERATION_CONFIG_DEFAULTS
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
 from skyrlrecipe import ContextBudget, RecipePatch, sections
 from skyrlrecipe.declared import EvaluationProfile
@@ -200,8 +201,12 @@ _EVALUATION = Evaluation(
     file=Path(VALIDATION_FILENAME).stem,
     source="held_out",
     profile=EvaluationProfile(
+        # The model's exported generation config, which the evaluation team's mini uses.
         sampling_params=EvalSamplingParams(
-            temperature=0.7, top_p=1.0, stop_token_ids=STOP_TOKEN_IDS, skip_special_tokens=False
+            temperature=MARIN_GENERATION_CONFIG_DEFAULTS["temperature"],
+            top_p=MARIN_GENERATION_CONFIG_DEFAULTS["top_p"],
+            stop_token_ids=STOP_TOKEN_IDS,
+            skip_special_tokens=False,
         ),
         n_samples_per_prompt=1,
     ),
