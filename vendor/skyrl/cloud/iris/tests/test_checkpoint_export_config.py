@@ -29,7 +29,7 @@ from skyrl_train.config.utils import get_default_config
 from skyrl_train.hf_export import read_hf_export_request, write_hf_export_request
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.hf_export_schema import HFExportRequest, HFExportStatus
-from marinskyrl.checkpoint_paths import policy_export_path, selected_export_checkpoint
+from marinskyrl.checkpoint_paths import milestone_path, policy_export_path, selected_export_checkpoint
 from skyrlrecipe import RecipePatch
 from skyrlrecipe.sections import Trainer
 
@@ -271,7 +271,7 @@ def test_export_selection_requires_the_best_initializer_uri(tmp_path: Path) -> N
 @pytest.mark.parametrize("mode", ["export", "dry-run", "missing", "initializer", "milestone"])
 def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_path, monkeypatch, capsys, mode):
     checkpoints, exports = tmp_path / "checkpoints", tmp_path / "exports"
-    for step in (15, 20):
+    for step in (15, 17, 20):
         checkpoint = checkpoints / f"global_step_{step}"
         checkpoint.mkdir(parents=True)
         (checkpoint / "trainer_state.pt").write_bytes(b"complete")
@@ -300,9 +300,9 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
 
     monkeypatch.setattr(export_hf_checkpoint.subprocess, "call", child_export)
     argv = ["export_hf_checkpoint", "--launch-config", str(path), "--recover-best"]
-    milestone_exports = tmp_path / "milestone-exports"
+    milestone_exports = milestone_path(str(exports), document["run"]["attempt_id"]) / "exports"
     if mode == "milestone":
-        argv[-1:] = ["--milestone-step", "15", "--export_path", str(milestone_exports)]
+        argv[-1:] = ["--milestone-step", "17"]
     if mode == "dry-run":
         argv.append("--dry-run")
     monkeypatch.setattr("sys.argv", argv)
@@ -321,7 +321,7 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
             export_hf_checkpoint.main()
         assert read_hf_export_request(str(checkpoints / "global_step_15")) == request
     elif mode == "milestone":
-        assert Path(policy_export_path(str(milestone_exports), 15), "model.safetensors").is_file()
+        assert Path(policy_export_path(str(milestone_exports), 17), "model.safetensors").is_file()
         assert not exports.exists()
         assert request is None
     else:

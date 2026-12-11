@@ -663,9 +663,9 @@ def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluatio
 
 
 @pytest.mark.parametrize(
-    ("flags", "tags"),
+    ("flags", "tags", "rl_attempt"),
     [
-        (["--description", "Made-up sweep note."], JobTags()),
+        (["--description", "Made-up sweep note."], JobTags(), None),
         (
             [
                 "--description",
@@ -676,25 +676,28 @@ def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluatio
                 "Marin-Community/marin#7",
             ],
             JobTags(category="ci-testing", gh_issue=_ISSUE_7),
+            None,
+        ),
+        (
+            ["--description", "Made-up sweep note.", "--rl-attempt", "checkpoints/mochi/run/a123"],
+            JobTags(),
+            RLAttemptRef(run_id="checkpoints/mochi/run", attempt_id="a123"),
+        ),
+        (
+            ["--description", "Made-up sweep note.", "--rl-attempt", "checkpoints/mochi/run/a123@42"],
+            JobTags(),
+            RLAttemptRef(run_id="checkpoints/mochi/run", attempt_id="a123", step=42),
         ),
     ],
-    ids=["description-only", "tracking-flags"],
+    ids=["description-only", "tracking-flags", "rl-attempt", "rl-attempt-with-step"],
 )
-def test_launch_flags_reach_the_batch(tmp_path, submitted_batches, flags, tags):
+def test_launch_flags_reach_the_batch(tmp_path, submitted_batches, flags, tags, rl_attempt):
     result = CliRunner().invoke(cli, [*_command(tmp_path), *flags])
 
     assert result.exit_code == 0, result.output
     (batch,) = submitted_batches
     assert (batch.description, batch.tags) == ("Made-up sweep note.", tags)
-
-
-@pytest.mark.parametrize(("suffix", "step"), [("", None), ("@42", 42)])
-def test_launch_links_export_to_rl_attempt(tmp_path, submitted_batches, suffix, step):
-    result = CliRunner().invoke(cli, [*_command(tmp_path), "--rl-attempt", f"checkpoints/mochi/run/a123{suffix}"])
-
-    assert result.exit_code == 0, result.output
-    (batch,) = submitted_batches
-    assert batch.rl_attempt == RLAttemptRef(run_id="checkpoints/mochi/run", attempt_id="a123", step=step)
+    assert batch.rl_attempt == rl_attempt
 
 
 def test_a_description_flag_longer_than_iris_holds_reaches_the_batch_whole(tmp_path, submitted_batches):

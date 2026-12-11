@@ -544,7 +544,7 @@ names only. A layout's coordinator deadline can be changed with `dataclasses.rep
 
 Add `--mini full` or `--mini lite` to a Snowball or Mochi RL launch with export enabled.
 The coordinator scores the terminal export on separate chat and agent servers using the
-[mini's evaluation documents](../../experiments/evaluation/configs/mini_2026_11_30/README.md).
+[mini's evaluation documents](https://github.com/marin-community/marin/blob/main/experiments/evaluation/configs/mini_2026_11_30/README.md).
 Lite selects whole evaluations with their original rows and scoring settings. The mini uses
 the OpenRouter judge key and the Daytona evaluation key.
 

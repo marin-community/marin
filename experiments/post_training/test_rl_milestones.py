@@ -4,13 +4,43 @@
 import json
 from pathlib import Path
 from subprocess import CompletedProcess
+from types import SimpleNamespace
 
 from finestore.rl.run_records import AttemptRecord, write_attempt
-from marin.execution.lazy import materialized_config
+from marin.execution.lazy import ArtifactStep, materialized_config
+from marin.rl.skyrl import SkyRLRun
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME, TERMINAL_RECEIPT_FILENAME
 
 from experiments.post_training import rl_milestones
 from vendor.skyrl.marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, policy_export_path
+
+
+def test_milestone_child_is_cancelled_before_terminal_scoring_if_still_running(tmp_path, monkeypatch):
+    class RunningWatcher:
+        job_id = "/fixture/coordinator/watcher"
+        cancelled = False
+
+        def wait(self, *, timeout):
+            assert 0 < timeout < float("inf")
+            raise TimeoutError
+
+        def cancel(self):
+            self.cancelled = True
+
+    watcher = RunningWatcher()
+    submissions = []
+
+    def submit(**job):
+        submissions.append(job)
+        return watcher
+
+    monkeypatch.setattr(rl_milestones, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(submit=submit)))
+    training = ArtifactStep.adopt("checkpoints/mochi/run", "2026.12.11", str(tmp_path), kind=SkyRLRun)
+    with rl_milestones.score_milestones((training,), str(tmp_path), "mochi", "/fixture/coordinator"):
+        (submission,) = submissions
+        assert submission["resources"].device is None
+        assert not watcher.cancelled
+    assert watcher.cancelled
 
 
 def test_milestones_resume_progress_and_continue_after_failed_export(tmp_path, monkeypatch):
@@ -34,15 +64,18 @@ def test_milestones_resume_progress_and_continue_after_failed_export(tmp_path, m
     write_attempt(export_root, AttemptRecord(run_id="training", attempt_id="a123", config=config))
 
     attempted = []
-    elapsed = iter((10, 20))
+    elapsed = iter((10, 20, None))
 
     def new_checkpoint(_seconds):
-        marker.write_text(str(next(elapsed)))
+        if (step := next(elapsed)) is None:
+            (output / TERMINAL_RECEIPT_FILENAME).write_text("{}")
+        else:
+            marker.write_text(str(step))
 
     def export(command, **_kwargs):
         stage = int(command[command.index("--milestone-step") + 1])
         attempted.append(stage)
-        assert Path(command[command.index("--launch-config") + 1]).is_file()
+        assert json.loads(Path(command[command.index("--launch-config") + 1]).read_text()) == config
         return CompletedProcess(command, 2 if stage == 10 else 0)
 
     scored = []
@@ -50,7 +83,6 @@ def test_milestones_resume_progress_and_continue_after_failed_export(tmp_path, m
     def evaluate(*steps):
         scored.extend(materialized_config(step, str(tmp_path)) for step in steps)
         marker.write_text("30")
-        (output / TERMINAL_RECEIPT_FILENAME).write_text("{}")
 
     monkeypatch.setattr(rl_milestones, "sleep", new_checkpoint)
     monkeypatch.setattr(rl_milestones, "run_skyrl_cpu", export)

@@ -25,12 +25,19 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.rl_mini import MINI_VERSION, mini_steps
-from vendor.skyrl.marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, policy_export_path
+from vendor.skyrl.marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, milestone_path, policy_export_path
 
 _POLL_SECONDS = 60
-_STATE_DIRECTORY = "mini-milestones"
+_SHUTDOWN_SECONDS = 2 * _POLL_SECONDS
 _TERMINAL_STATES = (LaunchState.SUCCEEDED, LaunchState.FAILED)
 logger = logging.getLogger(__name__)
+
+
+def _cancel(job: Job) -> None:
+    try:
+        job.cancel()
+    except Exception:
+        logger.exception("Could not cancel milestone evaluator %s", job.job_id)
 
 
 @contextmanager
@@ -55,14 +62,14 @@ def score_milestones(
         yield
     except BaseException:
         for job in jobs:
-            try:
-                job.cancel()
-            except Exception:
-                logger.exception("Could not cancel milestone evaluator %s", job.job_id)
+            _cancel(job)
         raise
     for job in jobs:
         try:
-            job.wait(timeout=float("inf"))
+            job.wait(timeout=_SHUTDOWN_SECONDS)
+        except TimeoutError:
+            logger.warning("Milestone evaluator %s reached its shutdown deadline", job.job_id)
+            _cancel(job)
         except Exception:
             logger.exception("Milestone evaluator %s failed", job.job_id)
 
@@ -70,12 +77,6 @@ def score_milestones(
 def _score_checkpoint(attempt: AttemptRecord, state: StoragePath, model_family: str, step: int) -> None:
     config = attempt.native.config
     export_root = str(state / "exports")
-    # Give conversion jobs their own artifacts even when training ends at the same step.
-    config = {
-        **config,
-        "artifacts": {**config["artifacts"], "attempts_root": str(state / "export-attempts")},
-        "iris": {**config["iris"], "job_name": f"{config['iris']['job_name']}-mini"},
-    }
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8") as training:
         json.dump(config, training)
         training.flush()
@@ -87,8 +88,6 @@ def _score_checkpoint(attempt: AttemptRecord, state: StoragePath, model_family: 
             training.name,
             "--milestone-step",
             str(step),
-            "--export_path",
-            export_root,
         )
         run_skyrl_cpu(command, stream_stderr=True).check_returncode()
     model = config["inputs"]["model"]
@@ -124,7 +123,7 @@ def watch_milestones(output: str, model_family: str, coordinator: str) -> None:
         if attempt.result is not None and attempt.result.state in _TERMINAL_STATES:
             return
         if state is None or state.name != attempt.attempt_id:
-            state = output_path / _STATE_DIRECTORY / attempt.attempt_id
+            state = milestone_path(attempt.native.config["artifacts"]["export_root"], attempt.attempt_id)
             state.mkdirs()
             latest_attempted = max(
                 (int(path.name.removesuffix(".json")) for path in (state / "[0-9]*.json").glob()), default=0

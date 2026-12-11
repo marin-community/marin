@@ -14,6 +14,11 @@ BEST_CHECKPOINT_FILENAME = "best_checkpoint.json"
 POLICY_CHECKPOINT_SUBDIRECTORY = "policy"
 
 
+def milestone_path(export_root: str, attempt_id: str) -> StoragePath:
+    """Locate milestone artifacts for a native training attempt."""
+    return StoragePath(export_root).parent / "mini-milestones" / attempt_id
+
+
 def policy_export_path(export_root: str, global_step: int) -> str:
     """Return the durable policy export path for one trainer step."""
     return join_resource_path(export_root, f"{GLOBAL_STEP_PREFIX}{global_step}", POLICY_CHECKPOINT_SUBDIRECTORY)
