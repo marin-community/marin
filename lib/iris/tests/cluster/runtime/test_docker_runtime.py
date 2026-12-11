@@ -250,6 +250,11 @@ def test_security_flags_gvisor_profiles_use_runsc_runtime_and_default_caps(profi
     assert "no-new-privileges" not in flags
 
 
+def test_security_flags_userns_rejected_on_docker():
+    with pytest.raises(ValueError, match="CONTAINER_PROFILE_USERNS"):
+        _security_flags(job_pb2.CONTAINER_PROFILE_USERNS, is_tpu_run=False)
+
+
 @pytest.mark.parametrize("legacy_container", [False, True])
 def test_docker_discovery_restores_submitted_termination_grace(monkeypatch, runtime, tmp_path, legacy_container):
     labels = {}
