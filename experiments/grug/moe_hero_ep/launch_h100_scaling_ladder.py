@@ -126,7 +126,7 @@ class LogScaling:
 
 
 @dataclasses.dataclass(frozen=True)
-class LcePhase:
+class LCEPhase:
     seq_len: int
     qk_mult: float
     schedule_share: float
@@ -139,19 +139,19 @@ class LcePhase:
 MOCHI_SCHEDULE_STEPS = 390_251
 MOCHI_262K_EXTENSION_STEPS = 3_240
 LCE_PHASES = (
-    LcePhase(
+    LCEPhase(
         seq_len=16_384,
         qk_mult=1.48,
         schedule_share=(372_000 - 257_553) / MOCHI_SCHEDULE_STEPS,
         log_scaling=None,
     ),
-    LcePhase(
+    LCEPhase(
         seq_len=65_536,
         qk_mult=1.66,
         schedule_share=(MOCHI_SCHEDULE_STEPS - 372_000) / MOCHI_SCHEDULE_STEPS,
         log_scaling=None,
     ),
-    LcePhase(
+    LCEPhase(
         seq_len=262_144,
         qk_mult=1.66,
         schedule_share=MOCHI_262K_EXTENSION_STEPS / MOCHI_SCHEDULE_STEPS,
@@ -165,10 +165,10 @@ LCE_FINAL_LR_RATIO = 0.01
 
 
 @dataclasses.dataclass(frozen=True)
-class LceContinuation:
+class LCEContinuation:
     """Where an LCE phase sits past a rung's 4K schedule."""
 
-    phase: LcePhase
+    phase: LCEPhase
     start_step: int
     stop_step: int
     schedule_extension: ScheduleExtension
@@ -186,13 +186,13 @@ def adopted_run(run_id: str, run_root: str) -> ArtifactStep[HeroThroughputResult
     return ArtifactStep.adopt(f"grug/{run_id}-init", version, run_root, kind=HeroThroughputResult, read_only=True)
 
 
-def lce_continuation(schedule_steps: int, phase_number: int) -> LceContinuation:
+def lce_continuation(schedule_steps: int, phase_number: int) -> LCEContinuation:
     """The ``phase_number``-th (1-based) LCE phase of a rung whose 4K schedule ran ``schedule_steps`` steps."""
     if not 1 <= phase_number <= len(LCE_PHASES):
         raise ValueError(f"phase_number must be in 1..{len(LCE_PHASES)}, got {phase_number}")
     phase_steps = [max(1, round(phase.schedule_share * schedule_steps)) for phase in LCE_PHASES]
     decay_steps = sum(phase_steps[: max(phase_number, LCE_SHARED_DECAY_PHASES)])
-    return LceContinuation(
+    return LCEContinuation(
         phase=LCE_PHASES[phase_number - 1],
         start_step=schedule_steps + sum(phase_steps[: phase_number - 1]),
         stop_step=schedule_steps + sum(phase_steps[:phase_number]),
@@ -270,7 +270,7 @@ def schedule_steps(model: GrugModelConfig, batch_size: int = GLOBAL_BATCH_SIZE) 
     return max(1, round(TOKENS_PER_ACTIVE_PARAM * _active_params(model) / (batch_size * SEQ_LEN)))
 
 
-def lce_model(model: GrugModelConfig, phase: LcePhase) -> GrugModelConfig:
+def lce_model(model: GrugModelConfig, phase: LCEPhase) -> GrugModelConfig:
     """``model`` at ``phase``'s context length and attention scaling."""
     model = dataclasses.replace(model, max_seq_len=phase.seq_len, qk_mult=phase.qk_mult)
     if phase.log_scaling is None:
