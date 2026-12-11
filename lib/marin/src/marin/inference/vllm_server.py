@@ -1212,6 +1212,10 @@ _VLLM_ENV_DEFAULTS: tuple[tuple[str, str], ...] = (
     # RunAI otherwise writes no internal logs. WARNING is its default level, so this exposes the
     # final S3 exception without enabling per-request debug output.
     ("RUNAI_STREAMER_LOG_TO_STDERR", "1"),
+    # Iris delivers CoreWeave S3 credentials through an AWS credential_process profile.
+    # RunAI's default native C++ credential chain does not execute credential_process, while
+    # its boto3 session path resolves the mounted profile cleanly.
+    ("RUNAI_STREAMER_NO_BOTO3_SESSION", "0"),
     # Large object-store checkpoints can legitimately take longer than vLLM's 600-second default
     # to stream on a busy cluster. Keep the frontend alive through load and initialization; Marin's
     # outer inference readiness timeout remains the whole-server failure boundary.
