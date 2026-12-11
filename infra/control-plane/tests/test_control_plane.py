@@ -566,7 +566,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
             for r in mocks.resources
             if r.typ == "cloudflare:index/zeroTrustAccessServiceToken:ZeroTrustAccessServiceToken"
         ]
-        assert {r.inputs["name"] for r in token_resources} == {"iris-grafana", "iris-loom"}
+        assert {r.inputs["name"] for r in token_resources} == {"iris-grafana"}
 
         apps = {
             r.inputs["domain"]: r.inputs
@@ -575,11 +575,11 @@ def test_cloudflare_access_gating_and_policy_isolation(
         }
         assert set(apps.keys()) == {IRIS_PUBLIC_HOST, GRAFANA_PUBLIC_HOST}
 
-        # Iris permits openathena.ai + explicit email + 2 non-identity service tokens.
+        # Iris permits openathena.ai + explicit email + 1 non-identity service token (iris-grafana).
         assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "8h"
         iris_policies = {p["name"]: p for p in apps[IRIS_PUBLIC_HOST]["policies"]}
         assert iris_policies["Iris Service Tokens"]["decision"] == "non_identity"
-        assert len(iris_policies["Iris Service Tokens"]["includes"]) == 2
+        assert len(iris_policies["Iris Service Tokens"]["includes"]) == 1
 
         # Grafana permits openathena.ai + explicit email with human SSO only.
         assert apps[GRAFANA_PUBLIC_HOST]["sessionDuration"] == "8h"

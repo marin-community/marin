@@ -49,7 +49,6 @@ auth:
     domain_role: admin
     service_tokens:
       "852955793d8c6ddb3704dde1aff513eb.access": { user_id: iris-grafana, role: dashboard }
-      "548b213e2ae61e866b9af6707e16539f.access": { user_id: iris-loom, role: user }
   storage_credentials_broker:
     openbao_addr: http://openbao-active.openbao.svc.cluster.local:8200
     k8s_auth_mount: kubernetes
@@ -57,10 +56,6 @@ auth:
     cw_object_endpoint: https://api.coreweave.com
     cw_org_id: "208261"
     default_oidc_role: cw-task-user
-    user_oidc_roles:
-      belay: cw-task-belay
-      loom: cw-task-belay
-      iris-loom: cw-task-belay
     ttl_seconds: 43200
   trusted_cidrs: [127.0.0.1/32, "::1/128"]
 

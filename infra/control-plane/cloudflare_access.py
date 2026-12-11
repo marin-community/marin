@@ -3,7 +3,7 @@
 
 """Cloudflare Zero Trust Access applications, service tokens, and cutover DNS.
 
-Protects `iris.oa.dev` (human SSO + service tokens for Grafana and Loom) and
+Protects `iris.oa.dev` (human SSO + service token for Grafana) and
 `grafana.oa.dev` (human SSO). `openbao.oa.dev` is DNS-only (`proxied=False`) and
 serves an allowlisted machine/CLI API directly over Traefik TLS, while operators
 access the OpenBao UI and admin APIs over `kubectl port-forward`. DNS CNAME
@@ -27,10 +27,7 @@ IRIS_SESSION_DURATION = "8h"
 GRAFANA_SESSION_DURATION = "8h"
 SERVICE_TOKEN_DURATION = "8760h"
 
-IRIS_SERVICE_TOKENS: tuple[str, ...] = (
-    "iris-grafana",
-    "iris-loom",
-)
+IRIS_SERVICE_TOKENS: tuple[str, ...] = ("iris-grafana",)
 
 
 @dataclass(frozen=True)
