@@ -40,7 +40,8 @@ from shellbox.machine import CommandOutputLost, MachineCancelled, MachineOperati
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import NoGrader, ReasoningMarkupPolicy
 from verifyit.modes.grade_judge import JudgeConnection
-from rolloutengine.agents.model_relay import PromptTokenizationError
+from rolloutengine.agents.model_relay import CHAT_PARAMETERS, PromptTokenizer, PromptTokenizationError, VllmTokenizer
+from rolloutengine.chat import ChatModel
 from rolloutengine.harness.core import Harness
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
@@ -55,6 +56,7 @@ from rolloutengine.models import (
     CLEANUP_ERRORS_DIAGNOSTIC,
     RolloutOperation,
     TaskRolloutSpec,
+    TraceMode,
 )
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, AssistantPrefixHarness
@@ -214,6 +216,28 @@ async def _model_turn(
         },
         reasoning_violation=(output.get(REASONING_VIOLATIONS_KEY) or [None])[0],
     )
+
+
+async def _chat_model_turn(
+    model: ChatModel,
+    request: ModelRequest,
+    sampling: Mapping[str, Any],
+    template_kwargs: Mapping[str, Any],
+) -> ModelTurn:
+    """Apply the worker's sampling settings without inventing served token evidence."""
+    if sampling.get("stop_token_ids"):
+        raise ValueError("A chat endpoint cannot use another policy's stop token IDs")
+    options = {key: value for key, value in sampling.items() if key in CHAT_PARAMETERS}
+    extra = {key: value for key, value in sampling.items() if key not in CHAT_PARAMETERS}
+    if template_kwargs:
+        extra["chat_template_kwargs"] = dict(template_kwargs)
+    options.update(request.options)
+    extra.update(options.pop("extra_body", {}))
+    if extra:
+        options["extra_body"] = extra
+    started = time.monotonic()
+    turn = await model(replace(request, options=options))
+    return replace(turn, metadata={**turn.metadata, "model_call_seconds": time.monotonic() - started})
 
 
 _ERROR_STOP_REASON = "error"
@@ -429,7 +453,7 @@ class TaskRolloutWorker:
         self,
         trajectory_runner_cfg: DictConfig,
         projection: WholeTaskProjection | StepTaskProjection,
-        model_client: ModelClient,
+        model_client: ModelClient | None,
         machines: ShellboxContext,
         retry: RetrySettings,
         max_verifier_workers: int = 0,
@@ -445,7 +469,11 @@ class TaskRolloutWorker:
         judge_connection: JudgeConnection | None = None,
         task_health_export: str | None = None,
         archive: RolloutArchive | None = None,
+        message_model: ChatModel | None = None,
     ):
+        if (model_client is None) == (message_model is None):
+            raise ValueError("Provide exactly one exact-token client or message-only model")
+        self.message_model = message_model
         self.trajectory_runner_cfg = trajectory_runner_cfg
         self.model_client = model_client
         self.judge_connection = judge_connection
@@ -528,6 +556,13 @@ class TaskRolloutWorker:
             instance: group.group_id or uuid4().hex for instance in dict.fromkeys(row.instance_id for row in trajectory_ids)
         }
         require_logprobs = logprobs_requested(request, self.trajectory_runner_cfg)
+        if self.message_model is not None:
+            if phase != "eval":
+                raise ValueError("Message-only task checks cannot run in the training phase")
+            if require_logprobs:
+                raise ValueError("Message-only task checks cannot request behavior logprobs")
+            if any(spec.trace != TraceMode.MESSAGES for spec in lowered_tasks):
+                raise ValueError("Message-only task checks require TraceMode.MESSAGES")
         max_input_length = int(self.trajectory_runner_cfg.max_input_length)
         max_context_length = generation_context_limit(self.trajectory_runner_cfg)
         agents = {} if self.agents is None else self.agents.bind(max_context_length, int(sampling["max_tokens"]))
@@ -548,6 +583,11 @@ class TaskRolloutWorker:
 
             async def model(request):
                 try:
+                    if self.message_model is not None:
+                        return await _chat_model_turn(
+                            self.message_model, request, sampling, self.chat_template_kwargs
+                        )
+                    assert self.model_client is not None
                     return await _model_turn(
                         self.model_client,
                         request,
@@ -706,6 +746,8 @@ class TaskRolloutWorker:
             )
 
     async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
+        if self.message_model is not None:
+            raise ValueError("Message-only task checks support generate(), not training batch projection")
         async with self._record_group(request, group_id) as group:
             outputs = await self._generate(request, group)
             batch = await self.training_batch(request, outputs)
@@ -714,6 +756,10 @@ class TaskRolloutWorker:
         return batch
 
     async def training_batch(self, request: TaskRequestBatch, outputs: Sequence[TrainingRollout]) -> TrajectoryBatch:
+        if self.message_model is not None or any(
+            rollout.metrics.get("trace") == TraceMode.MESSAGES for rollout in outputs
+        ):
+            raise ValueError("Message-only task checks cannot produce training batches")
         with rollout_phase("assemble"):
             batch = self.projection.project(outputs, request)
             propagate_data_sources(request, batch)
@@ -796,7 +842,15 @@ class TaskRolloutWorkerSpec:
             {} if sessions is None else dict(sessions),
         )
 
-    def build(self, tokenizer, shard: WorkerShard) -> TaskRolloutWorker:
+    def build(
+        self,
+        tokenizer,
+        shard: WorkerShard,
+        *,
+        message_model: ChatModel | None = None,
+        prompt_tokenizer: PromptTokenizer | None = None,
+    ) -> TaskRolloutWorker:
+        """Build the standard worker; a hosted model permits evaluation-only checks via generate()."""
         task_sessions = self.config.environment.task_sessions
         judge_config = task_sessions.get("remote_judge")
         judge = None
@@ -810,15 +864,25 @@ class TaskRolloutWorkerSpec:
                 "with base_url and api_key_env; the judge endpoint must not be discovered only at "
                 "the first judged failure"
             )
-        client_config = OmegaConf.merge(self.config, {"generator": {"enable_http_endpoint": False}})
-        inference = InferenceEngineClient(self.engines, tokenizer, client_config)
-        client = DirectModelClient(inference)
+        client: ModelClient | None = None
+        tokenize: PromptTokenizer
+        if message_model is None:
+            client_config = OmegaConf.merge(self.config, {"generator": {"enable_http_endpoint": False}})
+            inference = InferenceEngineClient(self.engines, tokenizer, client_config)
+            client = DirectModelClient(inference)
+            model_name = inference.model_name
+            tokenize = partial(_tokenize, inference, dict(runner_config.get("chat_template_kwargs", {})))
+        else:
+            if self.engines:
+                raise ValueError("Message-only task checks must not allocate inference engines")
+            model_name = message_model.model
+            tokenize = prompt_tokenizer or VllmTokenizer(message_model.client, model_name)
         agents = None
         if configured_agents := task_sessions.get("agent_harnesses"):
             agents = TaskAgentHarnesses(
                 AgentHarnessSettings.model_validate(OmegaConf.to_container(configured_agents, resolve=True)),
-                inference.model_name,
-                partial(_tokenize, inference, dict(runner_config.get("chat_template_kwargs", {}))),
+                model_name,
+                tokenize,
             )
         machines, evaluation_machines = machine_contexts(task_sessions)
         machine_task_limit = self.config.trajectory_runner.get("max_concurrent_training_machine_tasks")
@@ -846,4 +910,5 @@ class TaskRolloutWorkerSpec:
             judge_connection=judge,
             task_health_export=export_path if agents is not None else None,
             archive=RolloutArchive(export_path, str(runtime.attempt_id), runtime.get("run_id")),
+            message_model=message_model,
         )

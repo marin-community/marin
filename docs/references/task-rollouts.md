@@ -885,6 +885,101 @@ Every `MESSAGES` record, including an empty or interrupted one, carries `metrics
 Messages, steps, stop reasons, and grades are unchanged.
 Do not train on `MESSAGES` rollouts; reject records that carry the `trace` metric.
 
+## Check tasks through the production worker
+
+`cloud.iris.check_tasks` runs a bounded TaskSpec cohort through the actual SkyRL
+`SourceTaskDataset`, `TaskRolloutWorkerSpec.build`, and `TaskRolloutWorker.generate`.
+It preserves the worker's harness binding, machine factories, retries, grading,
+FineStore archive and shutdown. A hosted OpenAI-compatible policy replaces the
+inference-engine client; no vLLM server, policy weights or trainer is started.
+The worker rejects training requests and training-batch projection in this mode.
+
+Run inside an Iris CPU job that can reach the endpoint, with its credentials and
+the configured Daytona credentials supplied as named secrets:
+
+```bash
+uv run --frozen --project vendor/skyrl --extra cpu python -m cloud.iris.check_tasks \
+  --tasks ./cohort.parquet --limit 1 \
+  --output s3://REGIONAL_BUCKET/checks/FRESH_CHECK_ID \
+  --endpoint-job /OWNER/RELAY_JOB --model SERVED_MODEL \
+  --api-key-env MODEL_API_KEY \
+  --tokenizer-revision PINNED_POLICY_TOKENIZER_REVISION
+```
+
+Alternatively, pass `--base-url https://provider.example/v1`. Use bounded input
+files: `--limit` selects rows after the production loader prepares and filters
+its input, not before acquisition. The loading tokenizer comes from the policy
+configuration; its counts are not evidence of the hosted model's served tokens.
+
+Pass `--launch-config resolved-launch.yaml` to preserve a particular deployment's
+agent and machine settings. Without a launch document, the checker uses SkyRL's
+configuration defaults, enables ShellSim, Daytona and local factories in that
+order, fills Linux task allocations from the standard image-verifier resource
+budget, and selects the dedicated RL Daytona account. This default
+check is not a reproduction of every production preset. `resolved_config.json`
+and `inputs.json` record the settings, selected harness, task image and grader.
+The checker does not add shell capability, select Pi by inference, repair an
+image or remove unsupported TaskSpec fields. Requirements that the production
+loader or selected agent cannot satisfy remain failures. A configured agent that
+needs `/tokenize` must have that service at its model endpoint; tokenization
+failure does not trigger a harness fallback.
+
+Check identity and output paths are fresh, the trace is `messages`, and behavior
+logprobs are disabled. `--max-output-tokens` explicitly changes the hosted reply
+budget; otherwise the recipe's budget applies. A separate `--http-timeout` is
+optional: task deadlines apply when it is omitted. Nonstandard sampling options
+are forwarded to the endpoint; rejected options remain failures rather than
+triggering a different model or harness.
+
+Outputs include native FineStore rollout records, raw results, timing CSV,
+resolved settings and exact owned Daytona IDs. Cleanup checks use the evaluation
+deployment's account, including `evaluation_backend_options` overrides, and the
+worker's context shutdown must complete successfully. The timing CSV records completed
+HTTP model-call wall-time, not server GPU time; unknown serving metadata stays
+null. A graded zero is not proof that the verifier ran correctly or that the task
+is usable. Inspect the conversation, execution failures and grader evidence, and
+independently check cleanup of the recorded sandbox IDs before scaling.
+
+### Diagnose and test a repair hypothesis
+
+The checker writes structured `diagnostics.json` and `summary.json`, not just
+rewards. Findings separate missing workspace actions under the resolved shell
+harness, invalid TaskSpecs, runtime bindings, machine/agent/model failures,
+grader failures, cleanup failures and exhausted budgets. A graded non-pass with
+no explanatory evidence is `unresolved_non_pass`, not a proven task defect.
+The missing-action rule does not apply to Pi or other agents that supply their
+own tools. Attribution to task author, converter or deployment remains unresolved
+until there is evidence to distinguish them.
+
+Add `--remediate` to permit one allowlisted repair hypothesis per task. The first
+rule, `declare-shell-action-v1`, adds an explicit shell capability to a separate
+Linux workspace-task candidate only when the configured shell harness offers no
+actions. It never changes instructions, images, resources, grading programs or
+runtime limits. Provider, grader and cleanup failures are not repaired by guessing
+at task changes. Unknown failures have no automatic patch.
+
+The original spec, digest, native attempt and findings are retained. Each proposed
+candidate has its own Parquet artifact, digest and normalization-change ledger.
+It is reloaded through the same production loader, then, if admitted, rerun through
+the same worker and configuration. A loader exclusion is `input_budget_exceeded`:
+the pipeline reports the remediation as blocked instead of truncating the prompt
+or widening its limit. A temporary local copy points back to the durable candidate
+artifact in the native archive's input provenance.
+
+Repair statuses are `not_attempted`, `blocked`, `not_fixed`, `inconclusive`, or
+`verified_for_probe`. Verification requires the original interface gap to be gone,
+a successful native shell observation (not merely a requested tool call), a full
+positive verdict from the unchanged grader and confirmed cleanup. Native teardown
+errors remain blockers even if a later provider query shows the container absent.
+A non-passing rerun alone does not establish that a patch was wrong.
+
+Completed reports use `assessment_completed: true` independently of task success.
+`original_gate` is `findings_require_review` or `no_error_observed`. Add
+`--require-healthy` to exit 2 when original-task findings need review; pipeline
+failures remain nonzero and retain a classified `failure.json`. No repair changes
+the original artifact, admits a source or clears held-out grader controls:
+`qualification` remains `not_admitted`, and `grader_controls` is `not_run`.
+
 ## Run an agent
 
 A managed agent is one `run_task` call. A registered harness is the agent program, the model is its endpoint, and

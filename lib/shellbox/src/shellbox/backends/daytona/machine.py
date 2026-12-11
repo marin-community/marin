@@ -975,6 +975,7 @@ class DaytonaMachineFactory(MachineFactory):
                         if failure.retry_disposition is RetryDisposition.TRANSIENT:
                             raise MachineStartupRefused("Daytona sandbox creation failed", failure=failure) from error
                     raise
+                logger.info("Created Daytona sandbox %s", sandbox.id, extra={"daytona_sandbox_id": sandbox.id})
             if self.auto_stop_interval:
                 keepalive = asyncio.create_task(_keep_active(sandbox, self.auto_stop_interval * 60 / 3))
                 lifetime.push_async_callback(_stop_keepalive, keepalive)
