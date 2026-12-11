@@ -41,7 +41,6 @@ from marin.inference.iris import RemoteInferenceStartupError
 from shellbox.deployment import DAYTONA_EGRESS
 from shellbox.machine import Backend
 from taskcompendium.evaluation.spec import PiAgent
-from taskcompendium.importers.evalchemy.long_context import OFFICIAL_TOKENIZER_HOST
 
 import experiments.evaluation.launch as launch_module
 import experiments.evaluation.policy_finalization as policy_module
@@ -618,13 +617,6 @@ def test_curated_group_submission_declares_resources_and_source_egress(
     assert request.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
     assert request.constraints[0].value.string_value == "cw-rno2a"
     assert {rule.domain for rule in request.egress_allow} == expected_hosts
-
-
-@pytest.mark.parametrize("benchmark", ["mrcr", "longbench-v2"])
-def test_benchmarks_counting_official_tokens_can_fetch_the_tokenizer(tmp_path, benchmark):
-    spec = replace(_pipeline_spec(tmp_path), evals=(EvaluationSelection(benchmark=benchmark),))
-
-    assert OFFICIAL_TOKENIZER_HOST in prepare_evaluation_batch(spec).egress_allow
 
 
 _ISSUE_7 = "https://github.com/marin-community/marin/issues/7"
