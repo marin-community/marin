@@ -38,6 +38,7 @@ serve:                          # ServeConfig -> model-server behavior
   tensor_parallel_size: 2
   data_parallel_size: null
   pipeline_parallel_size: 1
+  pipeline_layer_partition: []  # VLLM_PP_LAYER_PARTITION; layers per pipeline stage, e.g. [35, 37]
   gpu_memory_utilization: null
   max_model_len: 32768
   max_num_batched_tokens: null  # vLLM prefill-token budget
@@ -50,7 +51,8 @@ serve:                          # ServeConfig -> model-server behavior
   vllm_use_flashinfer_sampler: null # VLLM_USE_FLASHINFER_SAMPLER; false uses the built-in sampler
   vllm_use_nccl_symm_mem: null  # VLLM_USE_NCCL_SYMM_MEM; all-reduce, all-gather and reduce-scatter
   vllm_source: null             # GPU default is marin_fork; upstream requires vllm_version
-  vllm_version: null            # exact upstream PyPI version, e.g. "0.29.0"
+  vllm_version: null            # exact upstream version, e.g. "0.29.0"
+  vllm_nightly: null            # {commit, torch_backend, cuda_toolchain_version} for an unreleased vllm_version
   vllm_plugin_requirements: []  # pinned packages installed with GPU vLLM in its isolated environment
   vllm_extra_args: ["--enable-prefix-caching"]   # escape hatch for flags without a typed field
   chat_template: null           # jinja served in place of the tokenizer's own
@@ -66,6 +68,7 @@ generation:                     # per-model generation behavior
 agent:                          # AgentConfig -> the Harbor/agentic agent
   agent_kwargs:                 # forwarded to the agent's request against the served endpoint
     extra_body: '{"chat_template_kwargs":{"enable_thinking":true}}'
+    interleaved_thinking: "true"  # Terminus resends each reply's reasoning; "false" when absent
 ```
 
 `auto_serve_overrides` fills unset serve fields from the model's `config.json` and may clamp
@@ -76,6 +79,24 @@ For a GPU model whose architecture is supplied by a vLLM plugin, set `vllm_sourc
 an exact `vllm_version`, and a plugin requirement pinned to a release or commit. These fields are
 part of the model catalog and the recorded effective serving configuration. The plugin is installed
 in the same isolated environment as vLLM; TPU serving does not accept these GPU-specific settings.
+
+Workspace tool-call parsers live in `experiments/evaluation/serve/vllm_plugins/`. Pass the parser's
+repository-relative path with `--tool-parser-plugin` in `vllm_extra_args` and select its registered
+name with `tool_call_parser`. Iris starts vLLM at the workspace root. vLLM fails to start if the file
+is missing or the parser name is unregistered.
+
+The configuration digest hashes the parser path and name, leaving the file contents outside the
+digest. Give behavior changes a new file path and registered parser name so evaluations record a
+new configuration digest.
+
+A GPU model that needs upstream support not yet in a vLLM release can pin a nightly build. Set
+`vllm_source: upstream`, `vllm_nightly.commit` to the full upstream `main` commit,
+`vllm_nightly.torch_backend` to the CUDA build its wheels target (for example `cu132`),
+`vllm_nightly.cuda_toolchain_version` to the CUDA toolkit that PyTorch build pins (for example
+`13.2.78` for `torch==2.14.0+cu132`), and
+`vllm_version` to the exact version that commit's index at `https://wheels.vllm.ai/<commit>/vllm/`
+publishes, for example `0.34.1rc1.dev13+g12eb1d4ee`. Not every `main` commit has published wheels;
+pick one whose index exists. Replace the pin with a release once one includes the support.
 
 ## vLLM eager execution
 
@@ -110,14 +131,23 @@ fails to build. For Hero BF16 on 16 GB200 GPUs with full decode graphs, it raise
 
 ## Hero serving settings
 
-Hero BF16 was measured on 16 GB200 GPUs at TP1/DP16/EP16; see
-[issue #11430](https://github.com/marin-community/marin/issues/11430) for the results. ShortConv
-models need `cudagraph_mode: PIECEWISE` with `vllm::unified_attention_with_output`,
-`vllm::unified_kv_cache_update` and `vllm::grug_moe_short_conv` in
-`compilation_config.splitting_ops`. On the pinned wheel, any other graph mode or a missing split op
-runs without CUDA graphs. Use `max_num_seqs: 128` for 1K outputs and about 96 for 4K outputs, which
-avoids KV-cache waiting. The catalog cannot launch this topology yet: it needs data parallelism
-across hosts.
+Hero BF16 was measured on 16 GB200 GPUs at TP1/DP16/EP16
+([issue #11430](https://github.com/marin-community/marin/issues/11430)). The
+[Mochi SFT catalog entry](open-athena/Mochi-SFT-step400407.yaml) uses this topology with
+`resource_hint.gpu: {GB200: 4}`, `tensor_parallel_size: 1`, and `data_parallel_size: 16`,
+running one server across four tasks.
+
+For ShortConv on the pinned vLLM wheel, set `cudagraph_mode: FULL_AND_PIECEWISE` with
+`vllm::unified_attention_with_output`, `vllm::unified_kv_cache_update`, and
+`vllm::grug_moe_short_conv` in `compilation_config.splitting_ops`. Uniform decode batches use full
+CUDA graphs. Prefill and mixed batches use piecewise graphs. `FULL` alone is unsupported, and
+omitting the ShortConv split op disables CUDA graphs
+([vLLM PR #130](https://github.com/marin-community/vllm/pull/130)).
+
+The short-output benchmarks used `max_num_seqs: 128` for 1K outputs and about 96 for 4K outputs to
+avoid KV-cache waiting. The Mochi entry caps each DP engine at 64 sequences for evaluations with up
+to 131K tokens of context. Longer sequences consume more of the roughly 1M KV tokens per engine,
+so KV-cache capacity limits full-length concurrency below that cap.
 
 ## Multi-node GPU serving
 
@@ -132,10 +162,21 @@ Each task runs one pipeline stage. For example, `resource_hint.gpu: {H100: 8}` w
 `tensor_parallel_size: 8`, `pipeline_parallel_size: 2`, and `data_parallel_size: 1`
 requests 16 GPUs across two tasks and exposes one endpoint.
 
-Multi-node serving requires the vLLM backend, an explicit GPU resource hint, and an explicit
-tensor parallel size. Tensor parallel size times data parallel size must equal GPUs per task.
-Set `serve.backend: vllm` (the default); an unset `data_parallel_size` means 1.
-Pipeline parallelism requires `serve.instances: 1`; the inference API also requires `broker=None`.
+vLLM splits layers evenly across pipeline stages by default. A model whose layers share KV caches across
+a stage boundary fails at startup and needs an explicit split: set `serve.pipeline_layer_partition` to
+one layer count per stage, which Marin passes to vLLM as `VLLM_PP_LAYER_PARTITION`.
+
+When tensor parallel size times data parallel size exceeds the GPUs per task, one server spans that
+many tasks of the same GPU shape. For example, `resource_hint.gpu: {GB200: 4}` with
+`tensor_parallel_size: 1` and `data_parallel_size: 16` runs one DP16 server on four GB200x4 tasks.
+Tensor parallelism stays within a task, so it must divide the GPUs per task, and the ranks must fill
+whole tasks; the launcher rejects other shapes before submission.
+
+Multi-node serving requires the vLLM backend and an explicit tensor parallel size. Pipeline
+parallelism also requires an explicit GPU resource hint and all data-parallel ranks on each stage's
+task. Set `serve.backend: vllm` (the default); an unset `data_parallel_size` means 1.
+A server that spans several tasks requires `serve.instances: 1`; the inference API also requires
+`broker=None`.
 Host memory and CPU hints apply to each task; automatic host memory sizing budgets the full
 checkpoint on each task.
 
@@ -172,6 +213,29 @@ uv run marin-serve iris Qwen/Qwen3-0.6B --cluster cw-us-east-08a --gpu GB200x4 \
   --vllm-arg=--enable-prefix-caching
 ```
 
+Four replicas on one single-host TPU slice (`v6e-4`, TP1/DP4):
+
+```bash
+uv run marin-serve iris Qwen/Qwen3-0.6B --cluster marin --tpu v6e-4 \
+  --tensor-parallel-size 1 --data-parallel-size 4 \
+  --session-router --vllm-arg=--enable-prefix-caching
+```
+
+TPU data parallelism:
+
+- Single-host slices only. Each DP rank runs as its own process on its own chips, behind the same
+  `vllm-router` as on GPU.
+- Large models (such as Snowball 67B on `v5p-8`) need `--memory 400g` and `--wait-timeout 3600`.
+  With the `64g` default, the ranks can run out of memory while they load weights at the same time.
+- Pass an HF repo ID, not a `gs://` or `s3://` URI. With a URI, the ranks race to rewrite the same
+  `tokenizer.json`. If you need a URI, also pass
+  `--vllm-arg=--tokenizer=<HF repo>` and `--vllm-arg=--tokenizer-revision=<sha>`.
+- `LMCache` does not work on TPU. Use `TPUOffloadConnector` for host-RAM prefix caching.
+
+Capability URLs (`https://iris.oa.dev/proxy/t/<token>/serve.<name>/...`) pass `X-Session-ID`
+through, so session routing also works for clients outside the cluster. On CoreWeave clusters with
+an egress allowlist, launch the client job with `iris job run --egress-allow iris.oa.dev:443`.
+
 `--vllm-release` reads `marin-vllm-gpu-manifest.json` from a [published release](https://github.com/marin-community/vllm/releases).
 Omitting it uses the normal runtime.
 The isolated `vllm-router==0.1.16` process uses vLLM's global internal DP frontend;
@@ -187,7 +251,7 @@ Streaming disconnects are detected on the next upstream chunk; stalled streams w
 Rank failures can remap sessions and lose cached prefixes. If a worker or router exits, cancel
 with `iris --cluster CLUSTER job cancel JOB`, wait for tasks to stop, then resubmit.
 
-In Python, set `VllmEngineConfig(router=VllmRouterConfig())` and `IrisConfig.serving_geometry`:
+On GPU in Python, set `VllmEngineConfig(router=VllmRouterConfig())` and `IrisConfig.serving_geometry`:
 
 ```python
 ServingGeometry(
@@ -200,5 +264,10 @@ ServingGeometry(
 
 This gives four tasks, four local ranks per task and 16 router targets. Omitted model TP uses
 geometry; explicit TP must match. Multi-task or routed geometry requires `instances=1`, `broker=None`.
-`ServedModelConfig.object_store_load_mode` defaults to `STREAM`, which multi-task GPU serving requires.
-Single-task serving also supports local weight staging.
+`ServedModelConfig.object_store_load_mode` defaults to `STREAM`. With `STAGE_LOCAL`, every task stages its
+own local copy of the weights before vLLM starts, on the worker's host disk (`resource_hint.disk`, default
+`100g`); a larger checkpoint needs an explicit `resource_hint.disk`.
+
+`ServingGeometry` is GPU only: a TPU config with it fails validation. On TPU, leave
+`serving_geometry` unset and put `--data-parallel-size N` in `VllmEngineConfig.extra_args`, as
+`marin-serve iris --tpu` does.

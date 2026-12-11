@@ -1,0 +1,817 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Contract tests for the CoreWeave control-plane, OpenBao, and Cloudflare Access stack."""
+
+import json
+import re
+from typing import Any
+
+import pulumi
+import pulumi_kubernetes as k8s
+import pytest
+from cert_issuers import (  # pyrefly: ignore[missing-import]
+    CERT_MANAGER_CONTROLLER_SA,
+    CERT_MANAGER_DNS01_SA,
+    CLOUDFLARE_DNS01_SECRET_NAME,
+    GRAFANA_PKI_SERVICE_ACCOUNT,
+    LETSENCRYPT_DNS01_PROD_ISSUER,
+    OPENBAO_POSTGRES_CLIENT_ISSUER,
+    CertIssuersStack,
+    CertIssuersStackArgs,
+)
+from cloudflare_access import (  # pyrefly: ignore[missing-import]
+    GRAFANA_PUBLIC_HOST,
+    IRIS_PUBLIC_HOST,
+    CloudflareAccessArgs,
+    CloudflareControlPlaneAccess,
+)
+from iris_hub import (  # pyrefly: ignore[missing-import]
+    IRIS_HUB_CLOUDFLARE_MIDDLEWARE_NAME,
+    IRIS_HUB_CONFIGMAP_NAME,
+    IRIS_HUB_DEPLOYMENT_NAME,
+    IRIS_HUB_INGRESS_NAME,
+    IRIS_HUB_SERVICE_ACCOUNT,
+    IRIS_HUB_SERVICE_NAME,
+    IRIS_HUB_STATE_PVC_NAME,
+    IRIS_HUB_STATIC_SECRETS,
+    IRIS_HUB_TLS_SECRET_NAME,
+    IRIS_HUB_VAULT_AUTH_NAME,
+    IRIS_HUB_VAULT_ROLE,
+    IrisHubStack,
+    IrisHubStackArgs,
+    serialize_iris_hub_config,
+)
+from openbao import (  # pyrefly: ignore[missing-import]
+    COREWEAVE_SPOKE_IP_RANGES,
+    OPENBAO_ACTIVE_SERVICE_URL,
+    OPENBAO_API_TLS_CERTIFICATE_NAME,
+    OPENBAO_API_TLS_SECRET_NAME,
+    OPENBAO_BACKUP_R2_SECRET_NAME,
+    OPENBAO_BACKUP_SERVICE_ACCOUNT,
+    OPENBAO_CW_SPOKES_MIDDLEWARE_NAME,
+    OpenBaoPublicRoutes,
+    build_default_vault_connection_manifest,
+    build_openbao_api_ingress_route_manifest,
+    build_openbao_helm_values,
+    build_openbao_spokes_ipallowlist_middleware_manifest,
+    build_raft_backup_cronjob_manifest,
+    build_vso_helm_values,
+)
+from pulumi.runtime import MockCallArgs, MockResourceArgs, Mocks
+from substrate import (  # pyrefly: ignore[missing-import]
+    ACME_HTTP01_SOLVER_PORT,
+    CERT_MANAGER_NAMESPACE,
+    CONTROL_PLANE_LABEL_KEY,
+    CONTROL_PLANE_LABEL_VALUE,
+    CONTROL_PLANE_NAMESPACES,
+    DNS_PORT,
+    FINELOG_HUB_NAMESPACE,
+    FINELOG_HUB_PORT,
+    GRAFANA_NAMESPACE,
+    GRAFANA_PORT,
+    HTTPS_PORT,
+    IRIS_HUB_NAMESPACE,
+    IRIS_HUB_PORT,
+    K8S_NAMESPACE_NAME_LABEL,
+    KUEUE_NODE_LABEL_KEY,
+    LOOM_NAMESPACE,
+    LOOM_PORT,
+    OPENBAO_API_PORT,
+    OPENBAO_NAMESPACE,
+    OPENBAO_RAFT_PORT,
+    SYSTEM_CRITICAL_LABEL_KEY,
+    ControlPlaneNodePoolSpec,
+    build_control_plane_namespace_manifest,
+    build_control_plane_network_policies,
+    build_control_plane_nodepool_manifest,
+)
+
+
+def _allowed_ingress_sources_by_port(policies: list[dict[str, Any]]) -> dict[int, set[str]]:
+    by_port: dict[int, set[str]] = {}
+    for policy in policies:
+        for rule in policy["spec"].get("ingress", []):
+            namespaces = {
+                peer["namespaceSelector"]["matchLabels"][K8S_NAMESPACE_NAME_LABEL]
+                for peer in rule.get("from", [])
+                if "namespaceSelector" in peer
+            }
+            for port_entry in rule.get("ports", []):
+                by_port.setdefault(port_entry["port"], set()).update(namespaces)
+    return by_port
+
+
+class _RecordingMocks(Mocks):
+    def __init__(self) -> None:
+        self.resources: list[MockResourceArgs] = []
+
+    def new_resource(self, args: MockResourceArgs) -> tuple[str | None, dict[Any, Any]]:
+        self.resources.append(args)
+        outputs = dict(args.inputs)
+        if args.typ == "cloudflare:index/zeroTrustAccessServiceToken:ZeroTrustAccessServiceToken":
+            outputs["clientId"] = f"cid-{args.name}"
+            outputs["client_id"] = f"cid-{args.name}"
+            outputs["clientSecret"] = f"csec-{args.name}"
+            outputs["client_secret"] = f"csec-{args.name}"
+        if args.typ == "cloudflare:index/zeroTrustAccessApplication:ZeroTrustAccessApplication":
+            outputs["aud"] = f"aud-{args.name}"
+        return f"{args.name}-id", outputs
+
+    def call(self, args: MockCallArgs) -> tuple[dict[Any, Any], list[tuple[str, str]] | None]:
+        return dict(args.args), []
+
+
+def test_control_plane_nodepool_taints_and_excludes_kueue_label() -> None:
+    manifest = build_control_plane_nodepool_manifest(
+        ControlPlaneNodePoolSpec(
+            name="cw-use02a-control-plane",
+            instance_type="cd-gp-a192-genoa",
+            min_nodes=3,
+            max_nodes=3,
+        )
+    )
+    spec = manifest["spec"]
+
+    assert manifest["apiVersion"] == "compute.coreweave.com/v1alpha1"
+    assert manifest["kind"] == "NodePool"
+    assert spec["nodeLabels"][CONTROL_PLANE_LABEL_KEY] == CONTROL_PLANE_LABEL_VALUE
+    assert spec["nodeLabels"][SYSTEM_CRITICAL_LABEL_KEY] == "true"
+    assert KUEUE_NODE_LABEL_KEY not in spec["nodeLabels"]
+    assert spec["nodeTaints"] == [
+        {
+            "key": CONTROL_PLANE_LABEL_KEY,
+            "value": CONTROL_PLANE_LABEL_VALUE,
+            "effect": "NoSchedule",
+        }
+    ]
+    assert spec["autoscaling"] is False
+    assert (spec["minNodes"], spec["maxNodes"], spec["targetNodes"]) == (3, 3, 3)
+
+
+def test_control_plane_namespaces_labeled_and_default_denied() -> None:
+    policies = build_control_plane_network_policies()
+    assert set(policies.keys()) == set(CONTROL_PLANE_NAMESPACES)
+
+    for ns in CONTROL_PLANE_NAMESPACES:
+        ns_manifest = build_control_plane_namespace_manifest(ns)
+        assert ns_manifest["metadata"]["labels"]["marin.oa.dev/plane"] == "control-plane"
+
+        deny_policies = [p for p in policies[ns] if p["metadata"]["name"] == f"{ns}-default-deny"]
+        assert len(deny_policies) == 1
+        deny_spec = deny_policies[0]["spec"]
+        assert deny_spec["podSelector"] == {}
+        assert "Ingress" in deny_spec["policyTypes"]
+        assert deny_spec["ingress"] == []
+
+
+def test_openbao_network_policy_blocks_iris_task_namespace() -> None:
+    policies = build_control_plane_network_policies()[OPENBAO_NAMESPACE]
+    by_port = _allowed_ingress_sources_by_port(policies)
+
+    assert by_port[OPENBAO_API_PORT] == {
+        "iris-hub",
+        "finelog-hub",
+        "loom",
+        "grafana",
+        "cert-manager",
+        "traefik",
+        "openbao",
+    }
+    assert by_port[OPENBAO_RAFT_PORT] == {"openbao"}
+    assert by_port[ACME_HTTP01_SOLVER_PORT] == {"traefik"}
+    assert "iris" not in by_port[OPENBAO_API_PORT]
+    assert "iris" not in by_port[OPENBAO_RAFT_PORT]
+
+
+def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
+    policies = build_control_plane_network_policies()
+
+    iris_hub_sources = _allowed_ingress_sources_by_port(policies[IRIS_HUB_NAMESPACE])
+    assert iris_hub_sources == {
+        IRIS_HUB_PORT: {"traefik", "loom", "iris-hub", "grafana"},
+        ACME_HTTP01_SOLVER_PORT: {"traefik"},
+    }
+    assert "iris" not in iris_hub_sources[IRIS_HUB_PORT]
+
+    finelog_hub_sources = _allowed_ingress_sources_by_port(policies[FINELOG_HUB_NAMESPACE])
+    assert finelog_hub_sources == {
+        FINELOG_HUB_PORT: {"traefik", "iris-hub", "finelog-hub", "grafana"},
+        ACME_HTTP01_SOLVER_PORT: {"traefik"},
+    }
+    assert "iris" not in finelog_hub_sources[FINELOG_HUB_PORT]
+
+    grafana_policies = policies[GRAFANA_NAMESPACE]
+    grafana_deny = next(p for p in grafana_policies if p["metadata"]["name"] == "grafana-default-deny")
+    assert set(grafana_deny["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+    assert grafana_deny["spec"]["egress"] == []
+
+    grafana_sources = _allowed_ingress_sources_by_port(grafana_policies)
+    assert grafana_sources == {
+        GRAFANA_PORT: {"traefik"},
+        ACME_HTTP01_SOLVER_PORT: {"traefik"},
+    }
+    assert "iris" not in grafana_sources[GRAFANA_PORT]
+
+    grafana_egress = next(p for p in grafana_policies if p["metadata"]["name"] == "grafana-allow-egress")
+    egress_rules = grafana_egress["spec"]["egress"]
+    ns_egress_ports: dict[str, set[tuple[str, int]]] = {}
+    for rule in egress_rules:
+        for peer in rule.get("to", []):
+            if "namespaceSelector" in peer:
+                target_ns = peer["namespaceSelector"]["matchLabels"][K8S_NAMESPACE_NAME_LABEL]
+                for port in rule.get("ports", []):
+                    ns_egress_ports.setdefault(target_ns, set()).add((port["protocol"], port["port"]))
+
+    assert ns_egress_ports["kube-system"] == {("UDP", DNS_PORT), ("TCP", DNS_PORT)}
+    assert ns_egress_ports[OPENBAO_NAMESPACE] == {("TCP", OPENBAO_API_PORT)}
+    assert ns_egress_ports[IRIS_HUB_NAMESPACE] == {("TCP", IRIS_HUB_PORT)}
+    assert ns_egress_ports[FINELOG_HUB_NAMESPACE] == {("TCP", FINELOG_HUB_PORT)}
+    assert "iris" not in ns_egress_ports
+
+    https_rules = [rule for rule in egress_rules if any("ipBlock" in peer for peer in rule.get("to", []))]
+    assert len(https_rules) == 1
+    assert https_rules[0]["ports"] == [{"protocol": "TCP", "port": HTTPS_PORT}]
+    https_block = https_rules[0]["to"][0]["ipBlock"]
+    assert https_block["cidr"] == "0.0.0.0/0"
+    for rfc1918 in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
+        assert rfc1918 in https_block["except"]
+
+
+def test_loom_network_policy_restricts_ingress_and_blocks_rfc1918_and_iris_egress() -> None:
+    loom_policies = build_control_plane_network_policies()[LOOM_NAMESPACE]
+
+    deny_policy = next(p for p in loom_policies if p["metadata"]["name"] == "loom-default-deny")
+    assert set(deny_policy["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+    assert deny_policy["spec"]["egress"] == []
+
+    ingress_sources = _allowed_ingress_sources_by_port(loom_policies)
+    assert ingress_sources == {
+        LOOM_PORT: {"traefik"},
+        ACME_HTTP01_SOLVER_PORT: {"traefik"},
+    }
+
+    for ns, ns_policies in build_control_plane_network_policies().items():
+        acme_policy = next(p for p in ns_policies if p["metadata"]["name"] == f"{ns}-allow-acme-http01-solver")
+        assert acme_policy["spec"]["podSelector"] == {"matchLabels": {"acme.cert-manager.io/http01-solver": "true"}}
+
+    allow_policy = next(p for p in loom_policies if p["metadata"]["name"] == "loom-allow-ingress-egress")
+    egress_rules = allow_policy["spec"]["egress"]
+
+    ip_blocks = [peer["ipBlock"] for rule in egress_rules for peer in rule.get("to", []) if "ipBlock" in peer]
+    assert len(ip_blocks) == 1
+    assert ip_blocks[0]["cidr"] == "0.0.0.0/0"
+    for rfc1918 in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
+        assert rfc1918 in ip_blocks[0]["except"]
+
+    ns_egress_ports: dict[str, set[tuple[str, int]]] = {}
+    for rule in egress_rules:
+        for peer in rule.get("to", []):
+            if "namespaceSelector" in peer:
+                target_ns = peer["namespaceSelector"]["matchLabels"][K8S_NAMESPACE_NAME_LABEL]
+                for port in rule.get("ports", []):
+                    ns_egress_ports.setdefault(target_ns, set()).add((port["protocol"], port["port"]))
+
+    assert ns_egress_ports["kube-system"] == {("UDP", DNS_PORT), ("TCP", DNS_PORT)}
+    assert ns_egress_ports[OPENBAO_NAMESPACE] == {("TCP", OPENBAO_API_PORT)}
+    assert "iris" not in ns_egress_ports
+
+
+def test_openbao_helm_values_configure_ha_raft_on_control_plane_nodes() -> None:
+    values = build_openbao_helm_values(replicas=3, storage_size="20Gi")
+    server = values["server"]
+
+    assert values["ui"]["enabled"] is True
+    assert values["injector"]["enabled"] is False
+    assert server["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
+    assert server["tolerations"] == [
+        {
+            "key": CONTROL_PLANE_LABEL_KEY,
+            "operator": "Equal",
+            "value": CONTROL_PLANE_LABEL_VALUE,
+            "effect": "NoSchedule",
+        }
+    ]
+    anti_affinity = server["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+    assert anti_affinity[0]["topologyKey"] == "kubernetes.io/hostname"
+
+    ha = server["ha"]
+    assert ha["enabled"] is True
+    assert ha["replicas"] == 3
+    assert ha["raft"]["enabled"] is True
+    hcl = ha["raft"]["config"]
+    assert "disable_mlock = true" in hcl
+    assert "ui = true" in hcl
+    for idx in range(3):
+        assert f"http://openbao-{idx}.openbao-internal:8200" in hcl
+
+
+_TRAEFIK_TOKEN_RE = re.compile(r"\s*(?:(\|\||&&|[()!])|([A-Za-z]+)\(`([^`]*)`\))")
+
+
+def _eval_traefik_rule(rule: str, *, host: str, method: str, path: str) -> bool:
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(rule):
+        if rule[pos].isspace():
+            pos += 1
+            continue
+        m = _TRAEFIK_TOKEN_RE.match(rule, pos)
+        assert m is not None, f"failed to tokenize Traefik rule at {pos}: {rule[pos:]!r}"
+        pos = m.end()
+        if m.group(1) is not None:
+            tokens.append(("OP", m.group(1)))
+        else:
+            tokens.append((m.group(2), m.group(3)))
+
+    idx = 0
+
+    def parse_or() -> bool:
+        nonlocal idx
+        val = parse_and()
+        while idx < len(tokens) and tokens[idx] == ("OP", "||"):
+            idx += 1
+            rhs = parse_and()
+            val = val or rhs
+        return val
+
+    def parse_and() -> bool:
+        nonlocal idx
+        val = parse_not()
+        while idx < len(tokens) and tokens[idx] == ("OP", "&&"):
+            idx += 1
+            rhs = parse_not()
+            val = val and rhs
+        return val
+
+    def parse_not() -> bool:
+        nonlocal idx
+        if idx < len(tokens) and tokens[idx] == ("OP", "!"):
+            idx += 1
+            return not parse_not()
+        return parse_atom()
+
+    def parse_atom() -> bool:
+        nonlocal idx
+        kind, value = tokens[idx]
+        idx += 1
+        if kind == "OP" and value == "(":
+            val = parse_or()
+            assert tokens[idx] == ("OP", ")"), f"expected ')' at token {idx}"
+            idx += 1
+            return val
+        if kind == "Host":
+            return host == value
+        if kind == "Method":
+            return method == value
+        if kind == "Path":
+            return path == value
+        if kind == "PathPrefix":
+            return path.startswith(value)
+        if kind == "PathRegexp":
+            return re.search(value, path) is not None
+        raise AssertionError(f"unsupported Traefik matcher {kind!r}")
+
+    result = parse_or()
+    assert idx == len(tokens), f"unconsumed Traefik rule tokens: {tokens[idx:]}"
+    return result
+
+
+def _eval_ingress_route(
+    manifest: dict[str, Any],
+    *,
+    host: str,
+    method: str,
+    path: str,
+    from_cw_spoke: bool,
+) -> bool:
+    for route in manifest["spec"]["routes"]:
+        if not _eval_traefik_rule(route["match"], host=host, method=method, path=path):
+            continue
+        mw_names = {m["name"] for m in route.get("middlewares", ())}
+        if OPENBAO_CW_SPOKES_MIDDLEWARE_NAME in mw_names and not from_cw_spoke:
+            continue
+        return True
+    return False
+
+
+def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
+    spokes_mw = build_openbao_spokes_ipallowlist_middleware_manifest()
+    assert spokes_mw["metadata"]["name"] == OPENBAO_CW_SPOKES_MIDDLEWARE_NAME
+    ip_cfg = spokes_mw["spec"]["ipAllowList"]
+    assert ip_cfg["sourceRange"] == list(COREWEAVE_SPOKE_IP_RANGES)
+    assert "10.0.0.0/8" not in ip_cfg["sourceRange"]
+    assert "ipStrategy" not in ip_cfg
+
+    api_route = build_openbao_api_ingress_route_manifest(ingress_class="traefik")
+    assert api_route["spec"]["ingressClassName"] == "traefik"
+    assert api_route["spec"]["entryPoints"] == ["websecure"]
+    assert api_route["spec"]["tls"] == {"secretName": OPENBAO_API_TLS_SECRET_NAME}
+
+    # Globally reachable, method-pinned machine/CLI endpoints.
+    for method, path in (
+        ("GET", "/v1/identity/oidc/.well-known/openid-configuration"),
+        ("GET", "/v1/identity/oidc/.well-known/keys"),
+        ("POST", "/v1/auth/oidc/oidc/auth_url"),
+        ("GET", "/v1/auth/oidc/oidc/callback"),
+        ("GET", "/v1/auth/token/lookup-self"),
+        ("POST", "/v1/auth/token/renew-self"),
+        ("PUT", "/v1/auth/token/renew-self"),
+        ("POST", "/v1/auth/token/revoke-self"),
+        ("GET", "/v1/identity/oidc/token/cw-human"),
+    ):
+        assert _eval_ingress_route(
+            api_route, host="openbao.oa.dev", method=method, path=path, from_cw_spoke=False
+        ), f"expected global {method} {path} allowed"
+
+    # Spoke-only endpoints: allowed from CoreWeave spoke CIDRs, rejected from public internet.
+    for method, path in (
+        ("GET", "/v1/sys/seal-status"),
+        ("POST", "/v1/auth/k8s-cw-rno2a/login"),
+        ("PUT", "/v1/auth/k8s-cw-us-east-08a/login"),
+        ("GET", "/v1/identity/oidc/token/cw-iris-spoke"),
+        ("GET", "/v1/identity/oidc/token/cw-finelog-spoke"),
+        ("GET", "/v1/identity/oidc/token/cw-task-user"),
+        ("GET", "/v1/secret/data/iris/spokes/cw-rno2a/signing-key"),
+        ("GET", "/v1/secret/data/finelog/spokes/cw-rno2a/env"),
+        ("GET", "/v1/secret/data/shared/principal-directory"),
+    ):
+        assert _eval_ingress_route(
+            api_route, host="openbao.oa.dev", method=method, path=path, from_cw_spoke=True
+        ), f"expected spoke {method} {path} allowed"
+        assert not _eval_ingress_route(
+            api_route, host="openbao.oa.dev", method=method, path=path, from_cw_spoke=False
+        ), f"expected spoke-only {method} {path} blocked from public internet"
+
+    # Blocked everywhere (even from CoreWeave spoke IPs): admin/UI/PKI/hub-only paths and wrong HTTP methods.
+    for method, path in (
+        ("GET", "/"),
+        ("GET", "/ui/"),
+        ("GET", "/ui/vault/auth"),
+        ("GET", "/v1/sys/health"),
+        ("POST", "/v1/sys/seal-status"),
+        ("GET", "/v1/sys/policies/acl/operator-admin"),
+        ("POST", "/v1/pki_pg_client/sign/grafana"),
+        ("POST", "/v1/auth/kubernetes/login"),
+        ("POST", "/v1/auth/github/login"),
+        ("PUT", "/v1/auth/github/login"),
+        ("POST", "/v1/auth/oidc/login"),
+        ("POST", "/v1/auth/oidc/config"),
+        ("GET", "/v1/auth/oidc/role/operator"),
+        ("POST", "/v1/auth/k8s-cw-rno2a/config"),
+        ("GET", "/v1/auth/k8s-cw-rno2a/login"),
+        ("POST", "/v1/auth/token/create"),
+        ("GET", "/v1/identity/oidc/key/coreweave"),
+        ("GET", "/v1/identity/oidc/token/cw-iris-hub"),
+        ("GET", "/v1/identity/oidc/token/cw-finelog-hub"),
+        ("GET", "/v1/identity/oidc/token/cw-openbao-backup"),
+        ("POST", "/v1/identity/oidc/token/cw-human"),
+        ("GET", "/v1/secret/data/marin/pulumi"),
+        ("GET", "/v1/secret/data/iris/hub/signing-key"),
+        ("GET", "/v1/secret/data/iris/spokes/cw-us-east-02a/signing-key"),
+        ("GET", "/v1/secret/data/finelog/spokes/cw-us-east-02a/env"),
+        ("POST", "/v1/secret/data/iris/spokes/cw-rno2a/signing-key"),
+        ("DELETE", "/v1/secret/data/shared/principal-directory"),
+        ("GET", "/v1/secret/data/ci/main/deploy-token"),
+        ("POST", "/v1/secret/data/ci/main/deploy-token"),
+        ("GET", "/v1/secret/data/cert-manager/cloudflare-dns"),
+    ):
+        assert not _eval_ingress_route(
+            api_route, host="openbao.oa.dev", method=method, path=path, from_cw_spoke=True
+        ), f"expected {method} {path} blocked"
+
+    vso_values = build_vso_helm_values()
+    assert vso_values["controller"]["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
+    assert vso_values["defaultVaultConnection"]["enabled"] is False
+    assert GRAFANA_NAMESPACE in vso_values["defaultAuthMethod"]["allowedNamespaces"]
+    assert CERT_MANAGER_NAMESPACE in vso_values["defaultAuthMethod"]["allowedNamespaces"]
+
+    vault_conn = build_default_vault_connection_manifest()
+    assert vault_conn["apiVersion"] == "secrets.hashicorp.com/v1beta1"
+    assert vault_conn["kind"] == "VaultConnection"
+    assert vault_conn["spec"]["address"] == OPENBAO_ACTIVE_SERVICE_URL
+
+    cronjob = build_raft_backup_cronjob_manifest(
+        r2_endpoint="https://example.r2.cloudflarestorage.com",
+        snapshot_s3_uri="s3://marin-na/openbao-snapshots/",
+    )
+    assert cronjob["spec"]["schedule"] == "0 */6 * * *"
+    pod_spec = cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    assert pod_spec["serviceAccountName"] == OPENBAO_BACKUP_SERVICE_ACCOUNT
+    assert pod_spec["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
+
+    # Init container captures Raft snapshot and never receives R2 upload secrets.
+    init_env = {e["name"]: e for e in pod_spec["initContainers"][0]["env"]}
+    assert "AWS_ACCESS_KEY_ID" not in init_env
+    assert "AWS_SECRET_ACCESS_KEY" not in init_env
+    assert "bao operator raft snapshot save" in pod_spec["initContainers"][0]["command"][2]
+
+    # Upload container holds only R2 secret references and uploads to the R2 bucket path.
+    upload_container = pod_spec["containers"][0]
+    upload_env = {e["name"]: e for e in upload_container["env"]}
+    assert upload_env["AWS_ACCESS_KEY_ID"]["valueFrom"]["secretKeyRef"]["name"] == OPENBAO_BACKUP_R2_SECRET_NAME
+    assert upload_env["AWS_SECRET_ACCESS_KEY"]["valueFrom"]["secretKeyRef"]["name"] == OPENBAO_BACKUP_R2_SECRET_NAME
+    assert "s3://marin-na/openbao-snapshots/" in upload_container["command"][2]
+
+
+@pytest.mark.parametrize(
+    ("enable_dns_cutover", "enable_grafana_cutover"),
+    [
+        (False, False),
+        (True, False),
+        (False, True),
+        (True, True),
+    ],
+)
+@pulumi.runtime.test
+def test_cloudflare_access_gating_and_policy_isolation(
+    enable_dns_cutover: bool,
+    enable_grafana_cutover: bool,
+) -> pulumi.Output[None]:
+    mocks = _RecordingMocks()
+    pulumi.runtime.set_mocks(mocks, preview=False)
+
+    component = CloudflareControlPlaneAccess(
+        "cf",
+        CloudflareAccessArgs(
+            zone_id="zone-123",
+            account_id="acct-456",
+            traefik_target="control-plane.208261-marin-gpu.coreweave.app",
+            iris_allowed_email_domain="openathena.ai",
+            iris_allowed_emails=("contractor@example.org",),
+            enable_dns_cutover=enable_dns_cutover,
+            enable_grafana_cutover=enable_grafana_cutover,
+        ),
+    )
+
+    def _assert_graph(_: Any) -> None:
+        dns_resources = [r for r in mocks.resources if r.typ == "cloudflare:index/dnsRecord:DnsRecord"]
+        by_host = {r.inputs["name"]: r.inputs for r in dns_resources}
+        expected_hosts: set[str] = set()
+        if enable_dns_cutover:
+            expected_hosts.update({"openbao.oa.dev", "iris.oa.dev", "finelog.oa.dev", "loom.oa.dev"})
+        if enable_grafana_cutover:
+            expected_hosts.add(GRAFANA_PUBLIC_HOST)
+        assert set(by_host.keys()) == expected_hosts
+        if enable_dns_cutover:
+            assert by_host["openbao.oa.dev"]["proxied"] is False
+            assert by_host["iris.oa.dev"]["proxied"] is True
+            assert by_host["finelog.oa.dev"]["proxied"] is False
+            assert by_host["loom.oa.dev"]["proxied"] is False
+        if enable_grafana_cutover:
+            assert by_host[GRAFANA_PUBLIC_HOST]["proxied"] is True
+
+        token_resources = [
+            r
+            for r in mocks.resources
+            if r.typ == "cloudflare:index/zeroTrustAccessServiceToken:ZeroTrustAccessServiceToken"
+        ]
+        assert {r.inputs["name"] for r in token_resources} == {"iris-grafana"}
+
+        apps = {
+            r.inputs["domain"]: r.inputs
+            for r in mocks.resources
+            if r.typ == "cloudflare:index/zeroTrustAccessApplication:ZeroTrustAccessApplication"
+        }
+        assert set(apps.keys()) == {IRIS_PUBLIC_HOST, GRAFANA_PUBLIC_HOST}
+
+        # Iris permits openathena.ai + explicit email + 1 non-identity service token (iris-grafana).
+        assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "8h"
+        iris_policies = {p["name"]: p for p in apps[IRIS_PUBLIC_HOST]["policies"]}
+        assert iris_policies["Iris Service Tokens"]["decision"] == "non_identity"
+        assert len(iris_policies["Iris Service Tokens"]["includes"]) == 1
+
+        # Grafana permits openathena.ai + explicit email with human SSO only.
+        assert apps[GRAFANA_PUBLIC_HOST]["sessionDuration"] == "8h"
+        grafana_policies = apps[GRAFANA_PUBLIC_HOST]["policies"]
+        assert len(grafana_policies) == 1
+        assert grafana_policies[0]["decision"] == "allow"
+        grafana_includes = grafana_policies[0]["includes"]
+        assert any(
+            inc.get("emailDomain", inc.get("email_domain", {})).get("domain") == "openathena.ai"
+            for inc in grafana_includes
+        )
+        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in grafana_includes)
+
+    all_secrets_flagged = pulumi.Output.all(
+        *[secret_out.is_secret() for secret_out in component.service_token_client_secrets.values()]
+    )
+
+    def _assert_secrets(flags: list[bool]) -> None:
+        assert all(flags), "All Cloudflare service token client_secret outputs must be Pulumi secrets"
+
+    return pulumi.Output.all(
+        component.iris_aud,
+        component.grafana_aud,
+        all_secrets_flagged.apply(_assert_secrets),
+    ).apply(_assert_graph)
+
+
+@pulumi.runtime.test
+def test_iris_hub_stack_codifies_live_resources_and_protects_state_pvc() -> pulumi.Output[None]:
+    mocks = _RecordingMocks()
+    pulumi.runtime.set_mocks(mocks, preview=False)
+
+    protected_resources: dict[str, bool | None] = {}
+
+    def _record_protection(
+        args: pulumi.ResourceTransformationArgs,
+    ) -> pulumi.ResourceTransformationResult | None:
+        protected_resources[args.name] = args.opts.protect
+        return None
+
+    k8s_provider = k8s.Provider("k8s-test", kubeconfig="", context="test")
+    stack = IrisHubStack(
+        "iris-hub",
+        IrisHubStackArgs(
+            ingress_class="traefik",
+            cluster_issuer="letsencrypt-http01-prod",
+        ),
+        k8s_provider=k8s_provider,
+        opts=pulumi.ResourceOptions(transformations=[_record_protection]),
+    )
+
+    def _assert_graph(_: Any) -> None:
+        by_kind_and_name: dict[tuple[str, str], dict[str, Any]] = {}
+        for resource in mocks.resources:
+            metadata = resource.inputs.get("metadata") or {}
+            kind = resource.inputs.get("kind") or resource.typ.rsplit(":", 1)[-1]
+            if metadata.get("name"):
+                by_kind_and_name[(kind, metadata["name"])] = resource.inputs
+
+        assert ("ServiceAccount", IRIS_HUB_SERVICE_ACCOUNT) in by_kind_and_name
+        assert (
+            by_kind_and_name[("ServiceAccount", IRIS_HUB_SERVICE_ACCOUNT)]["metadata"]["namespace"] == IRIS_HUB_NAMESPACE
+        )
+
+        vault_auth = by_kind_and_name[("VaultAuth", IRIS_HUB_VAULT_AUTH_NAME)]
+        assert vault_auth["spec"]["vaultConnectionRef"] == "openbao/default"
+        assert vault_auth["spec"]["kubernetes"]["role"] == IRIS_HUB_VAULT_ROLE
+        assert vault_auth["spec"]["kubernetes"]["serviceAccount"] == IRIS_HUB_SERVICE_ACCOUNT
+
+        for spec in IRIS_HUB_STATIC_SECRETS:
+            vss = by_kind_and_name[("VaultStaticSecret", spec.name)]
+            assert vss["spec"]["vaultAuthRef"] == IRIS_HUB_VAULT_AUTH_NAME
+            assert vss["spec"]["path"] == spec.path
+            assert vss["spec"]["destination"] == {"create": True, "name": spec.name}
+
+        pvc = by_kind_and_name[("PersistentVolumeClaim", IRIS_HUB_STATE_PVC_NAME)]
+        assert pvc["spec"]["resources"]["requests"]["storage"] == "20Gi"
+        assert pvc["spec"]["storageClassName"] == "shared-vast"
+        assert protected_resources["iris-hub-state-pvc"] is True
+
+        cm = by_kind_and_name[("ConfigMap", IRIS_HUB_CONFIGMAP_NAME)]
+        parsed_config = json.loads(cm["data"]["config.json"])
+        assert parsed_config["name"] == "marin"
+        assert parsed_config["platform"]["coreweave"]["namespace"] == IRIS_HUB_NAMESPACE
+        assert parsed_config["controller"]["coreweave"]["service_name"] == IRIS_HUB_SERVICE_NAME
+        assert parsed_config["auth"]["signing_key"] == ["file:/run/rigging/secrets/IRIS_SIGNING_KEY"]
+        assert cm["data"]["config.json"] == serialize_iris_hub_config()
+
+        middleware = by_kind_and_name[("Middleware", IRIS_HUB_CLOUDFLARE_MIDDLEWARE_NAME)]
+        assert len(middleware["spec"]["ipAllowList"]["sourceRange"]) > 0
+
+        deploy = by_kind_and_name[("Deployment", IRIS_HUB_DEPLOYMENT_NAME)]
+        pod_spec = deploy["spec"]["template"]["spec"]
+        assert pod_spec["serviceAccountName"] == IRIS_HUB_SERVICE_ACCOUNT
+        assert pod_spec["nodeSelector"][CONTROL_PLANE_LABEL_KEY] == CONTROL_PLANE_LABEL_VALUE
+        assert pod_spec["tolerations"] == [
+            {
+                "key": CONTROL_PLANE_LABEL_KEY,
+                "operator": "Equal",
+                "value": CONTROL_PLANE_LABEL_VALUE,
+                "effect": "NoSchedule",
+            }
+        ]
+        volumes = {v["name"]: v for v in pod_spec["volumes"]}
+        assert "emptyDir" in volumes["local-state"]
+        projected_secret_names = {s["secret"]["name"] for s in volumes["rigging-secrets"]["projected"]["sources"]}
+        assert projected_secret_names == {spec.name for spec in IRIS_HUB_STATIC_SECRETS}
+
+        svc = by_kind_and_name[("Service", IRIS_HUB_SERVICE_NAME)]
+        assert svc["spec"]["ports"][0]["port"] == IRIS_HUB_PORT
+
+        ingress = by_kind_and_name[("Ingress", IRIS_HUB_INGRESS_NAME)]
+        annotations = ingress["metadata"]["annotations"]
+        assert annotations["cert-manager.io/cluster-issuer"] == "letsencrypt-http01-prod"
+        assert (
+            annotations["traefik.ingress.kubernetes.io/router.middlewares"]
+            == f"{IRIS_HUB_NAMESPACE}-{IRIS_HUB_CLOUDFLARE_MIDDLEWARE_NAME}@kubernetescrd"
+        )
+        assert ingress["spec"]["tls"] == [{"hosts": [IRIS_PUBLIC_HOST], "secretName": IRIS_HUB_TLS_SECRET_NAME}]
+        backend = ingress["spec"]["rules"][0]["http"]["paths"][0]["backend"]["service"]
+        assert backend == {"name": IRIS_HUB_SERVICE_NAME, "port": {"number": IRIS_HUB_PORT}}
+
+    return pulumi.Output.all(
+        stack.service_account.id,
+        stack.state_pvc.id,
+        stack.deployment.id,
+        stack.ingress.id,
+    ).apply(_assert_graph)
+
+
+def _recorded_resources_by_kind_and_name(mocks: _RecordingMocks) -> dict[tuple[str, str], dict[str, Any]]:
+    by_kind_and_name: dict[tuple[str, str], dict[str, Any]] = {}
+    for resource in mocks.resources:
+        metadata = resource.inputs.get("metadata") or {}
+        kind = resource.inputs.get("kind") or resource.typ.rsplit(":", 1)[-1]
+        if metadata.get("name"):
+            by_kind_and_name[(kind, metadata["name"])] = resource.inputs
+    return by_kind_and_name
+
+
+@pulumi.runtime.test
+def test_cert_issuers_stack_enforces_namespace_scoped_pki_and_token_isolation() -> pulumi.Output[None]:
+    mocks = _RecordingMocks()
+    pulumi.runtime.set_mocks(mocks, preview=False)
+
+    k8s_provider = k8s.Provider("k8s-test", kubeconfig="", context="test")
+    stack = CertIssuersStack(
+        "cert-issuers",
+        CertIssuersStackArgs(),
+        k8s_provider=k8s_provider,
+    )
+
+    def _assert_security_boundaries(_ids: list[str]) -> None:
+        by_kind_and_name = _recorded_resources_by_kind_and_name(mocks)
+
+        # No cluster-wide OpenBao PKI ClusterIssuers may exist; only ACME DNS-01 uses ClusterIssuer.
+        for (kind, _name), doc in by_kind_and_name.items():
+            if kind == "ClusterIssuer":
+                assert "vault" not in doc["spec"]
+
+        # Dedicated SAs never automount default tokens, and TokenRequest RBAC is restricted
+        # to grafana's cert-manager-pg-client SA (never wildcard resourceNames).
+        for sa_name in (CERT_MANAGER_DNS01_SA, GRAFANA_PKI_SERVICE_ACCOUNT):
+            assert by_kind_and_name[("ServiceAccount", sa_name)]["automountServiceAccountToken"] is False
+
+        token_role = by_kind_and_name[("Role", "cert-manager-pki-token-request")]
+        assert token_role["metadata"]["namespace"] == GRAFANA_NAMESPACE
+        assert token_role["rules"] == [
+            {
+                "apiGroups": [""],
+                "resources": ["serviceaccounts/token"],
+                "resourceNames": [GRAFANA_PKI_SERVICE_ACCOUNT],
+                "verbs": ["create"],
+            }
+        ]
+        token_role_binding = by_kind_and_name[("RoleBinding", "cert-manager-pki-token-request")]
+        assert token_role_binding["subjects"] == [
+            {
+                "kind": "ServiceAccount",
+                "name": CERT_MANAGER_CONTROLLER_SA,
+                "namespace": CERT_MANAGER_NAMESPACE,
+            }
+        ]
+
+        vss = by_kind_and_name[("VaultStaticSecret", CLOUDFLARE_DNS01_SECRET_NAME)]
+        assert not vss["spec"]["path"].startswith("marin/")
+
+        # Grafana's Issuer is namespace-scoped, uses TokenRequest auth (no secretRef),
+        # and targets the independent Postgres client CA rather than the server CA.
+        issuer = by_kind_and_name[("Issuer", OPENBAO_POSTGRES_CLIENT_ISSUER)]
+        assert issuer["metadata"]["namespace"] == GRAFANA_NAMESPACE
+        vault = issuer["spec"]["vault"]
+        assert vault["path"] == "pki_pg_client/sign/grafana"
+        k8s_auth = vault["auth"]["kubernetes"]
+        assert "secretRef" not in k8s_auth
+        assert k8s_auth["serviceAccountRef"]["name"] == GRAFANA_PKI_SERVICE_ACCOUNT
+
+    return pulumi.Output.all(
+        stack.cloudflare_dns01_secret.id,
+        stack.letsencrypt_dns01_prod.id,
+        stack.grafana_postgres_issuer.issuer.id,
+    ).apply(_assert_security_boundaries)
+
+
+@pulumi.runtime.test
+def test_openbao_public_routes_issues_distinct_dns01_certificate() -> pulumi.Output[None]:
+    mocks = _RecordingMocks()
+    pulumi.runtime.set_mocks(mocks, preview=False)
+    k8s_provider = k8s.Provider("k8s-test", kubeconfig="", context="test")
+    routes = OpenBaoPublicRoutes(
+        "openbao-public-routes",
+        k8s_provider=k8s_provider,
+        cluster_issuer=LETSENCRYPT_DNS01_PROD_ISSUER,
+        ingress_class="traefik",
+    )
+
+    def _assert_cert(_ids: list[str]) -> None:
+        by_kind_and_name = _recorded_resources_by_kind_and_name(mocks)
+        cert = by_kind_and_name[("Certificate", OPENBAO_API_TLS_CERTIFICATE_NAME)]
+        assert OPENBAO_API_TLS_CERTIFICATE_NAME != "openbao-tls"
+        assert cert["spec"]["secretName"] == OPENBAO_API_TLS_SECRET_NAME
+        assert cert["spec"]["dnsNames"] == ["openbao.oa.dev"]
+        assert cert["spec"]["issuerRef"] == {
+            "name": LETSENCRYPT_DNS01_PROD_ISSUER,
+            "kind": "ClusterIssuer",
+        }
+        mw = by_kind_and_name[("Middleware", OPENBAO_CW_SPOKES_MIDDLEWARE_NAME)]
+        assert mw["spec"]["ipAllowList"]["sourceRange"] == list(COREWEAVE_SPOKE_IP_RANGES)
+        route = by_kind_and_name[("IngressRoute", "openbao-api")]
+        assert route["spec"]["ingressClassName"] == "traefik"
+
+    return pulumi.Output.all(
+        routes.spokes_ipallowlist_middleware.id,
+        routes.api_ingress_route.id,
+    ).apply(_assert_cert)

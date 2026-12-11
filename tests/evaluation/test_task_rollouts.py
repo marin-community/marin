@@ -3,25 +3,41 @@
 
 import asyncio
 import json
+import os
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import openai
 import pytest
-from evalrecords.records import JudgeIdentity, TaskEvidence
+from evalrecords.records import (
+    CuratedRef,
+    CuratedSettings,
+    EvalRef,
+    EvalRunRecord,
+    EvalTaskRef,
+    HardwareRef,
+    JudgeIdentity,
+    ModelRef,
+    Provenance,
+    RunStatus,
+    TaskEvidence,
+)
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
-from evalrecords.rollout_results import terminal_attempts
+from evalrecords.rollout_results import score_curated_record, terminal_attempts
 from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
+from finestore.layout import RESERVED_COLUMNS
 from finestore.reader import ReadView
 from finestore.store import DataStore
 from fray.local_backend import LocalClient
+from marin.evaluation import task_worker
 from marin.rollouts import evaluation
 from marin.rollouts.evaluation import (
     RESPONSE_SOURCES,
@@ -29,10 +45,11 @@ from marin.rollouts.evaluation import (
     EvaluationInfrastructureError,
     EvaluationRunConfig,
     ModelIdentity,
+    RepeatedAttemptError,
     episode_turn,
     generation_turn,
+    grader_runtime,
     grading_limits,
-    run_evaluation,
     run_identity,
 )
 from rolloutengine.agents.environment import ExecResult
@@ -40,13 +57,28 @@ from rolloutengine.agents.pi.agent import AgentKilledBySignalError
 from rolloutengine.agents.terminus.tmux_session import TmuxCommandError
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
+from rolloutengine.harness.core import UnsupportedTask
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
 from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import MachineDiskFull, MachineSpec, NetworkPolicy, PackageSpec
+from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import (
+    Backend,
+    Command,
+    CommandOutputLost,
+    CommandSemantics,
+    ExitReason,
+    MachineDiskFull,
+    MachineSpec,
+    MachineTerminated,
+    NetworkPolicy,
+    PackageSpec,
+    Result,
+)
 from taskcompendium.convert.answers import answer_task, exact_answer_task, source_evidence
 from taskcompendium.evaluation.corpus import chat_item, evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
@@ -74,7 +106,8 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.models import (
-    CommandSemantics,
+    AgentMachine,
+    AnswerType,
     ConversationInput,
     EnvironmentRequirements,
     ExitCodeReward,
@@ -181,14 +214,28 @@ def published_corpora(tmp_path):
                     metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
                     primary_metric="accuracy",
                     summary=SummaryKind.MEAN,
-                    expected_population=3,
                 )
                 output = tmp_path / (benchmark + "-published")
-                publish_evaluation_corpus(recipe, protocol, chat_item, context, str(source), str(output))
+                publish_evaluation_corpus(
+                    recipe,
+                    protocol,
+                    partial(chat_item, response_selection="final_only"),
+                    context,
+                    str(source),
+                    str(output),
+                )
                 roots.append(str(output))
         return tuple(roots)
     finally:
         client.shutdown()
+
+
+async def run_evaluation(datasets, output, config, model, *, factory=None, **kwargs):
+    if factory is not None:
+        config = config.model_copy(update={"deployment": ShellboxConfig(order=(factory.backend,))})
+    machines = ShellboxContext(() if factory is None else (factory,))
+    async with machines:
+        return await evaluation.run_evaluation(datasets, output, config, model, machines=machines, **kwargs)
 
 
 @pytest.fixture
@@ -221,20 +268,22 @@ def run_config():
 @pytest.mark.asyncio
 async def test_unexpected_model_error_is_saved_and_propagates(tmp_path, published_corpora, run_config):
     async def model(_request):
-        raise RuntimeError("model adapter bug")
+        raise RuntimeError("model adapter bug") from ConnectionError("connection reset")
 
     output = str(tmp_path / "unexpected-error")
     with pytest.raises(ExceptionGroup) as failure:
-        await run_evaluation(published_corpora, output, run_config, model, machine_factories={})
+        await run_evaluation(published_corpora, output, run_config, model)
     assert failure.value.subgroup(RuntimeError) is not None
     assert failure.value.subgroup(EvaluationInfrastructureError) is None
     reader = ReadView(output)
     failed = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
     assert failed
     assert all((row["retry"], row["outcome"]) == (0, "infra_error") for row in failed)
-    assert all(
-        json.loads(reader.read_blob(row["result_blob"]))["failure"]["exception_type"] == "RuntimeError" for row in failed
-    )
+    failures = [json.loads(reader.read_blob(row["result_blob"]))["failure"] for row in failed]
+    assert all(record["exception_type"] == "RuntimeError" for record in failures)
+    assert all(record["cause_type"] == "ConnectionError" for record in failures)
+    assert all(record["operation"] == "model" for record in failures)
+    assert all(record["retry_disposition"] == "transient" for record in failures)
 
 
 @pytest.mark.asyncio
@@ -258,7 +307,7 @@ async def test_malformed_model_tool_arguments_score_zero_without_cancelling_othe
         return ModelTurn(message, (), (), None, "stop", usage=TokenUsage(3, 1))
 
     output = str(tmp_path / "results")
-    await run_evaluation((published_corpora[0],), output, run_config, model, machine_factories={})
+    await run_evaluation((published_corpora[0],), output, run_config, model)
 
     reader = ReadView(output)
     finished = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
@@ -287,7 +336,7 @@ async def test_attempts_larger_than_the_store_s_batch_limit_are_saved(
         return ModelTurn({"role": "assistant", "content": reply}, (), (), None, "stop", usage=TokenUsage(3, 1))
 
     output = str(tmp_path / "results")
-    await run_evaluation(published_corpora, output, run_config, model, machine_factories={})
+    await run_evaluation(published_corpora, output, run_config, model)
     reader = ReadView(output)
     finished = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
     assert finished
@@ -296,7 +345,7 @@ async def test_attempts_larger_than_the_store_s_batch_limit_are_saved(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("changed_setting", ["selection", "backend", "turn_budget", "token_budget"])
+@pytest.mark.parametrize("changed_setting", ["selection", "deployment", "turn_budget", "token_budget"])
 async def test_driver_resume_rejects_different_scoring_settings(
     tmp_path, published_corpora, run_config, changed_setting
 ):
@@ -304,10 +353,10 @@ async def test_driver_resume_rejects_different_scoring_settings(
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
 
     output = str(tmp_path / "results")
-    await run_evaluation(published_corpora, output, run_config, model, machine_factories={})
+    await run_evaluation(published_corpora, output, run_config, model)
     updates = {
         "selection": {"source_limit": 1},
-        "backend": {"task_machine": machine_runtime(backend="shellsim")},
+        "deployment": {"deployment": ShellboxConfig(order=(Backend.DOCKER,))},
         "turn_budget": {"limits": run_config.limits.model_copy(update={"max_turns": 2})},
         "token_budget": {"limits": run_config.limits.model_copy(update={"max_total_tokens": 128})},
     }
@@ -317,7 +366,6 @@ async def test_driver_resume_rejects_different_scoring_settings(
             output,
             run_config.model_copy(update=updates[changed_setting]),
             model,
-            machine_factories={},
         )
 
 
@@ -334,10 +382,8 @@ async def test_driver_resumes_partial_archive_after_operational_settings_change(
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
 
     output = str(tmp_path / "results")
-    with pytest.raises(ExceptionGroup):
-        await run_evaluation(
-            published_corpora, output, run_config.model_copy(update={"concurrency": 1}), model, machine_factories={}
-        )
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation(published_corpora, output, run_config.model_copy(update={"concurrency": 1}), model)
     saved = list(ReadView(output).iter_rows(ARCHIVE_SAMPLES_TABLE))
     successful = [row for row in saved if row["grading"]["score"] == 1]
     assert len(successful) == 1
@@ -356,12 +402,11 @@ async def test_driver_resumes_partial_archive_after_operational_settings_change(
             }
         ),
         model,
-        machine_factories={},
     )
     samples = list(ReadView(output).iter_rows(ARCHIVE_SAMPLES_TABLE))
     assert sum(row["grading"]["score"] == 1 for row in samples) == 8
     assert sum((row["doc_id"], row["trial_id"]) == (completed["doc_id"], completed["trial_id"]) for row in samples) == 1
-    assert calls == 9
+    assert calls == 15
 
 
 def convert_mixed_row(row: RawRow, _context: ConversionContext):
@@ -548,7 +593,6 @@ def mixed_corpora(tmp_path):
                     ),
                     primary_metric=names[0],
                     summary=SummaryKind.MEAN,
-                    expected_population=len(documents),
                     likelihood_metrics=likelihoods,
                 )
                 output = tmp_path / (benchmark + "-mixed-corpus")
@@ -571,9 +615,10 @@ class CharacterTokenizer:
 
 def policy_item(task):
     source = source_evidence(task)
-    operation = ChatGeneration()
+    operation = ChatGeneration(response_selection="final_only")
     if "zero_shot" in source:
         operation = ChatGeneration(
+            response_selection="final_only",
             variants=(
                 ChatPromptVariant(
                     context=ConversationInput(events=(TextMessage(role="user", content=source["zero_shot"]),)),
@@ -609,7 +654,6 @@ def publish_policy_corpus(tmp_path, rows, converter=convert_mixed_row):
         metrics=tuple(Metric(name=name, kind=MetricKind.BINARY, higher_is_better=True) for name in names),
         primary_metric=names[0],
         summary=SummaryKind.MEAN,
-        expected_population=len(rows),
     )
     output = str(tmp_path / "corpus")
     client = LocalClient()
@@ -643,7 +687,7 @@ async def test_driver_zero_shot_fallback_reduces_output_cap_and_records_oversize
             "model": run_config.model.model_copy(update={"context_window": 1000}),
             "max_tokens": 800,
             "source_limit": None,
-            "verifier_machine": machine_runtime(backend="shellsim"),
+            "verifier_machine": machine_runtime(),
         }
     )
     output = str(tmp_path / "results")
@@ -652,7 +696,7 @@ async def test_driver_zero_shot_fallback_reduces_output_cap_and_records_oversize
         output,
         config,
         model,
-        machine_factories={"shellsim": ShellSimMachineFactory()},
+        factory=ShellSimMachineFactory(),
         tokenizer=CharacterTokenizer(),
     )
     # Source MMLU-Pro stops at zero shots, then endpoint preflight reserves 64 tokens.
@@ -692,11 +736,9 @@ async def test_driver_multimetric_submission_failure_saves_raw_response_without_
         return ModelTurn(raw_message, (), (), None, "tool_calls", usage=TokenUsage(10, 1))
 
     output = str(tmp_path / "results")
-    config = run_config.model_copy(
-        update={"verifier_machine": machine_runtime(backend="shellsim"), "task_evidence": task_evidence}
-    )
-    machines = {"shellsim": ShellSimMachineFactory()}
-    await run_evaluation((corpus,), output, config, model, machine_factories=machines)
+    config = run_config.model_copy(update={"verifier_machine": machine_runtime(), "task_evidence": task_evidence})
+    factory = ShellSimMachineFactory()
+    await run_evaluation((corpus,), output, config, model, factory=factory)
     reader = ReadView(output)
     terminal = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
     assert len(terminal) == 1
@@ -716,7 +758,7 @@ async def test_driver_multimetric_submission_failure_saves_raw_response_without_
     assert samples[0].metrics == {}
     assert samples[0].grading.score == 0
     assert samples[0].output == "Paris"
-    await run_evaluation((corpus,), output, config, model, machine_factories=machines)
+    await run_evaluation((corpus,), output, config, model, factory=factory)
     assert len(requests) == 1
 
 
@@ -773,8 +815,11 @@ def judge_endpoint(monkeypatch, request):
                 "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "A"}}],
             }
             status = 200
-            if len(requests) == 1:
-                if request.param == "http-503":
+            if request.param in ("always-400", "always-408"):
+                body = {"error": {"message": "fixture rejects the request"}}
+                status = int(request.param.removeprefix("always-"))
+            elif len(requests) == 1 or request.param == "always-503":
+                if request.param in ("http-503", "always-503"):
                     body = {"error": {"message": "fixture unavailable"}}
                     status = 503
                 else:
@@ -835,12 +880,10 @@ async def test_driver_judge_identity_pins_explicit_and_default_models_across_fai
     output = str(tmp_path / "results")
     for unpaired_config, unpaired_connection in ((run_config, connection), (config, None)):
         with pytest.raises(ValueError, match="both an explicit connection"):
-            await run_evaluation(
-                (corpus,), output, unpaired_config, model, machine_factories={}, judge_connection=unpaired_connection
-            )
+            await run_evaluation((corpus,), output, unpaired_config, model, judge_connection=unpaired_connection)
     assert model_requests == judge_requests == []
     with pytest.raises(EvaluationInfrastructureError, match="raw evidence is saved"):
-        await run_evaluation((corpus,), output, config, model, machine_factories={}, judge_connection=connection)
+        await run_evaluation((corpus,), output, config, model, judge_connection=connection)
     reader = ReadView(output)
     failed = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["outcome"] == "infra_error"]
     assert len(failed) == 1
@@ -855,7 +898,7 @@ async def test_driver_judge_identity_pins_explicit_and_default_models_across_fai
         assert "fixture unavailable" in json.dumps(detail)
     assert connection.api_key not in json.dumps(failed_raw)
     assert [request["model"] for request in judge_requests] == ["source-judge", "run-default"]
-    await run_evaluation((corpus,), output, config, model, machine_factories={}, judge_connection=connection)
+    await run_evaluation((corpus,), output, config, model, judge_connection=connection)
     assert [request["model"] for request in judge_requests] == [
         "source-judge",
         "run-default",
@@ -866,7 +909,8 @@ async def test_driver_judge_identity_pins_explicit_and_default_models_across_fai
     graded = [row for row in final_reader.iter_rows(ATTEMPTS_TABLE) if row["outcome"] == "graded"]
     assert len(graded) == 2
     retry = next(row for row in graded if row["retry"] == 1)
-    assert retry["prompt_tokens"] == retry["completion_tokens"] == 0
+    # The retry grades the response its first attempt saved, so it records that response's usage and stop reason.
+    assert (retry["prompt_tokens"], retry["completion_tokens"], retry["stop_reason"]) == (10, 1, "stop")
     assert json.loads(final_reader.read_blob(retry["result_blob"]))["reused_response_from_retry"] == 0
     grade_details = [json.loads(final_reader.read_blob(row["result_blob"]))["grade"]["detail"] for row in graded]
     assert {detail["requested_model"] for detail in grade_details} == {"source-judge", "run-default"}
@@ -889,7 +933,7 @@ async def test_driver_judge_identity_pins_explicit_and_default_models_across_fai
         }
     )
     with pytest.raises(ValueError, match="Resume requires"):
-        await run_evaluation((corpus,), output, changed, model, machine_factories={}, judge_connection=connection)
+        await run_evaluation((corpus,), output, changed, model, judge_connection=connection)
     assert len(model_requests) == 2
 
 
@@ -916,12 +960,10 @@ async def test_driver_unmapped_judge_model_is_rejected_before_generation(
         return ModelTurn({"role": "assistant", "content": "answer"}, (), (), None, "stop", usage=TokenUsage(10, 1))
 
     with pytest.raises(ExceptionGroup) as missing:
-        await run_evaluation((corpus,), str(tmp_path / "missing"), run_config, model, machine_factories={})
+        await run_evaluation((corpus,), str(tmp_path / "missing"), run_config, model)
     assert any("requires an explicit judge identity" in str(error) for error in missing.value.exceptions)
     with pytest.raises(ExceptionGroup, match="TaskGroup") as failure:
-        await run_evaluation(
-            (corpus,), str(tmp_path / "results"), config, model, machine_factories={}, judge_connection=connection
-        )
+        await run_evaluation((corpus,), str(tmp_path / "results"), config, model, judge_connection=connection)
     assert any("no recorded immutable revision" in str(error) for error in failure.value.exceptions)
     assert model_requests == judge_requests == []
 
@@ -933,6 +975,25 @@ def test_grading_deadline_covers_the_judge_budget(run_config, judge_budget, dead
     limits = run_config.limits.model_copy(update={"verifier_timeout": 600, "attempt_timeout": 1800})
     extended = grading_limits(limits, task)
     assert (extended.verifier_timeout, extended.attempt_timeout) == deadlines
+
+
+@pytest.mark.parametrize(
+    "capabilities,authored_network,network",
+    [
+        (("network",), None, NetworkPolicy.ALLOW),
+        ((), NetworkPolicy.ALLOW, NetworkPolicy.ALLOW),
+        ((), None, NetworkPolicy.DENY),
+    ],
+)
+def test_grader_machines_have_the_network_their_environment_requires(capabilities, authored_network, network):
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image=f"grader@sha256:{'a' * 64}",
+        capabilities=capabilities,
+        network=authored_network,
+    )
+    run_default = machine_runtime(network=NetworkPolicy.DENY)
+    assert grader_runtime(run_default, environment, None) == run_default.model_copy(update={"network": network})
 
 
 @dataclass
@@ -1030,7 +1091,7 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
         update={
             "source_limit": None,
             "concurrency": 3,
-            "verifier_machine": machine_runtime(backend="shellsim"),
+            "verifier_machine": machine_runtime(),
             "generation_extra_body": {"skip_special_tokens": False},
         }
     )
@@ -1042,10 +1103,10 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(endpoint.handle)),
     ) as client:
         arguments = dict(
-            machine_factories={"shellsim": ShellSimMachineFactory()},
+            factory=ShellSimMachineFactory(),
             tokenizer=tokenizer,
             completion_model=CompletionModel(client, "fixture"),
-            likelihood=VllmLikelihood(client, "fixture", tokenizer, 64, 0),
+            likelihood=VllmLikelihood(client, "fixture", tokenizer, 64, 0, None),
         )
         model = ChatModel(client, "fixture", 16, extra_body={"skip_special_tokens": True})
         with pytest.raises(EvaluationInfrastructureError, match="raw evidence is saved"):
@@ -1092,6 +1153,16 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
     assert json.loads(reader.read_blob(RUN_OBJECT))["config"]["generation_extra_body"] == {"skip_special_tokens": False}
     samples = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
     assert len([row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["outcome"] == "graded"]) == 13
+    # Both trials of chat/truncated end at the output limit; likelihood scoring has no stop reason.
+    assert Counter(
+        (row["outcome"], row["stop_reason"]) for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"
+    ) == {
+        ("graded", "stop"): 9,
+        ("graded", "length"): 2,
+        ("graded", None): 2,
+        ("infra_error", None): 1,
+        ("invalid_task", None): 1,
+    }
     invalid = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["outcome"] == "invalid_task"]
     assert len(invalid) == 1
     assert invalid[0]["retry"] == 0
@@ -1120,7 +1191,13 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
         "acc,none": 1,
         "perplexity,none": -0.5,
     }
-    wire = next(body for path, body in endpoint.requests if path.endswith("/chat/completions") and body.get("seed") == 7)
+    wire = next(
+        body
+        for path, body in endpoint.requests
+        if path.endswith("/chat/completions")
+        and body.get("seed") == 7
+        and body["messages"][-1]["content"] == "chat/final"
+    )
     assert wire == {
         "model": "fixture",
         "messages": [
@@ -1197,7 +1274,7 @@ async def test_generation_failure_archives_provider_body_and_resumes_only_failed
     ) as client:
         model = ChatModel(client, "fixture", 16)
         with pytest.raises(EvaluationInfrastructureError, match="raw evidence is saved"):
-            await run_evaluation(published_corpora, output, run_config, model, machine_factories={})
+            await run_evaluation(published_corpora, output, run_config, model)
         reader = ReadView(output)
         failed = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["outcome"] == "infra_error"]
         assert len(failed) == 1
@@ -1213,11 +1290,101 @@ async def test_generation_failure_archives_provider_body_and_resumes_only_failed
                 assert evidence["response"]["choices"][0]["message"]["content"] == "red"
                 assert evidence["response"]["usage"] is None
         assert len(requests) == 8
-        await run_evaluation(published_corpora, output, run_config, model, machine_factories={})
+        await run_evaluation(published_corpora, output, run_config, model)
         assert len(requests) == 9
         assert requests[-1] == requests[0]
-        await run_evaluation(published_corpora, output, run_config, model, machine_factories={})
+        await run_evaluation(published_corpora, output, run_config, model)
         assert len(requests) == 9
+
+
+def save_before_stop_reasons(source: str, output: str) -> None:
+    """Copy the run descriptor, attempts and evidence of a result root as they were saved before stop reasons."""
+    reader = ReadView(source)
+    attempts = reader.scan(ATTEMPTS_TABLE)
+    assert attempts is not None
+    attempts = attempts.select(
+        [name for name in attempts.column_names if name not in RESERVED_COLUMNS and name != "stop_reason"]
+    )
+    with DataStore.open(output) as store:
+        store.table(
+            ATTEMPTS_TABLE,
+            schema=attempts.schema,
+            primary_key=("dataset", "source_row", "trial", "retry", "phase"),
+            schema_version=1,
+        )
+        with store.transaction() as transaction:
+            transaction.write_object(RUN_OBJECT, reader.read_blob(RUN_OBJECT))
+            for row in attempts.to_pylist():
+                transaction.table(ATTEMPTS_TABLE).add(row)
+                if row["result_blob"] is not None:
+                    transaction.write_object(row["result_blob"], reader.read_blob(row["result_blob"]))
+
+
+@pytest.mark.asyncio
+async def test_resume_retries_attempts_saved_before_stop_reasons_were_recorded(tmp_path, published_corpora, run_config):
+    prompts = []
+
+    async def model(request):
+        prompts.append(request.messages[-1]["content"])
+        if len(prompts) == 1:
+            raise ConnectionError("the endpoint closed the connection")
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    current = str(tmp_path / "current")
+    with pytest.raises(EvaluationInfrastructureError, match="raw evidence is saved"):
+        await run_evaluation(published_corpora, current, run_config, model)
+    earlier = str(tmp_path / "earlier")
+    save_before_stop_reasons(current, earlier)
+    await run_evaluation(published_corpora, earlier, run_config, model)
+    assert len(prompts) == 9
+    assert prompts[-1] == prompts[0]
+    finished = [row for row in ReadView(earlier).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert Counter((row["retry"], row["outcome"], row["stop_reason"]) for row in finished) == {
+        (0, "graded", None): 7,
+        (0, "infra_error", None): 1,
+        (1, "graded", "stop"): 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_scoring_upgrades_a_schema_3_run_descriptor(tmp_path, published_corpora, run_config):
+    async def model(_request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    output = str(tmp_path / "schema-3")
+    await run_evaluation(published_corpora, output, run_config, model)
+
+    # Rewind the run descriptor to its pre-measured shape: schema 3 with a hand-written population.
+    descriptor = json.loads(ReadView(output).read_blob(RUN_OBJECT))
+    for entry in descriptor["datasets"]:
+        entry["protocol"] = {**entry["protocol"], "schema_version": 3, "expected_population": 3}
+    with DataStore.open(output) as store:
+        store.write_object(RUN_OBJECT, json.dumps(descriptor, allow_nan=False).encode())
+
+    record = EvalRunRecord(
+        run_id="20261125-schema3-rollout",
+        group_id="20261125-schema3-rollout",
+        created_at="2026-11-25T18:00:00+00:00",
+        user="fixture",
+        model=ModelRef(name="fixture", location="memory://fixture-model", backend="fixture"),
+        evaluation=EvalRef(
+            name="colors",
+            mechanism="curated",
+            tasks=(EvalTaskRef(name="colors", num_fewshot=0),),
+            curated=CuratedRef(datasets=("colors", "paints"), settings=CuratedSettings()),
+        ),
+        hardware=HardwareRef(platform="cpu", accelerator="cpu", region_or_cluster="local"),
+        status=RunStatus.SUCCEEDED,
+        error=None,
+        results_path=output,
+        metrics={},
+        jobs={},
+        log_tails={},
+        provenance=Provenance(git_sha="abc123", launch_host="dev-box"),
+    )
+    scored = score_curated_record(record)
+    assert set(scored.metrics) == {"colors", "paints"}
+    assert scored.evaluation.curated.datasets == ("colors", "paints")
 
 
 @pytest.mark.asyncio
@@ -1243,7 +1410,7 @@ async def test_model_rendering_overrides_preserve_published_corpus_identity(tmp_
         }
     )
     output = str(tmp_path / "rendering")
-    await run_evaluation((corpus,), output, config, model, machine_factories={}, tokenizer=Tokenizer())
+    await run_evaluation((corpus,), output, config, model, tokenizer=Tokenizer())
     assert requests
     assert all(
         request.options["extra_body"]["chat_template_kwargs"] == {"reasoning_effort": "none"} for request in requests
@@ -1265,7 +1432,7 @@ def convert_episode_row(row: RawRow, _context: ConversionContext):
     return task.model_copy(update={"tags": ("eval",), "environment_requirements": environment})
 
 
-def episode_item(task, agent=ShellAgent()):
+def episode_item(task, agent=ShellAgent(), verifier_timeout=None):
     limits = EpisodeLimits(
         max_turns=4,
         max_total_tokens=None,
@@ -1279,7 +1446,12 @@ def episode_item(task, agent=ShellAgent()):
         task_id=task.id,
         source_row=task.source.row,
         operation=AgentEpisode(harness=agent, limits=limits),
-        episode=EpisodeInputs(agent_timeout=0.5 if stalls else None, memory_mb=512, network=NetworkPolicy.DENY),
+        episode=EpisodeInputs(
+            agent_timeout=0.5 if stalls else None,
+            verifier_timeout=verifier_timeout,
+            memory_mb=512,
+            network=NetworkPolicy.DENY,
+        ),
     )
 
 
@@ -1291,7 +1463,7 @@ def convert_keyed_episode_row(row: RawRow, context: ConversionContext):
     return task.model_copy(update={"environment_requirements": environment})
 
 
-def publish_episodes(tmp_path, questions, agent, convert=convert_episode_row):
+def publish_episodes(tmp_path, questions, agent, convert=convert_episode_row, verifier_timeout=None):
     source = tmp_path / "episodes"
     source.mkdir()
     (source / "rows.jsonl").write_text("".join(json.dumps({"question": question}) + "\n" for question in questions))
@@ -1313,13 +1485,12 @@ def publish_episodes(tmp_path, questions, agent, convert=convert_episode_row):
         metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
         primary_metric="accuracy",
         summary=SummaryKind.MEAN,
-        expected_population=len(questions),
     )
     output = tmp_path / "episodes-published"
     client = LocalClient()
     try:
         with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
-            item = partial(episode_item, agent=agent)
+            item = partial(episode_item, agent=agent, verifier_timeout=verifier_timeout)
             publish_evaluation_corpus(recipe, protocol, item, context, str(source), str(output))
     finally:
         client.shutdown()
@@ -1344,14 +1515,14 @@ async def test_reused_model_tool_call_id_scores_zero_without_cancelling_other_at
             message = {"role": "assistant", "content": "red"}
         return ModelTurn(message, (), (), None, "stop", usage=TokenUsage(5, 2))
 
-    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime(backend="shellsim")})
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
     output = str(tmp_path / "results")
     await run_evaluation(
         (corpus,),
         output,
         config,
         model,
-        machine_factories={"shellsim": ShellSimMachineFactory()},
+        factory=ShellSimMachineFactory(),
         harnesses={"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
     )
 
@@ -1407,12 +1578,12 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
         update={
             "concurrency": 1,
             "source_limit": None,
-            "task_machine": machine_runtime(backend="shellsim"),
+            "task_machine": machine_runtime(),
             "agent_extra_body": {"chat_template_kwargs": {"enable_thinking": True}},
         }
     )
     arguments = {
-        "machine_factories": {"shellsim": factory},
+        "factory": factory,
         "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
     }
     output = str(tmp_path / "results")
@@ -1433,7 +1604,7 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
         ("rows.jsonl:1", 0): "submission_failure",
         ("rows.jsonl:2", 0): "graded",
     }
-    assert finished["rows.jsonl:0", 0][1]["failure"]["diagnostics"]["operation"] == "start"
+    assert finished["rows.jsonl:0", 0][1]["failure"]["operation"] == "start"
     stalled = finished["rows.jsonl:1", 0][1]
     assert (stalled["stop_reason"], stalled["limits"]["total_turn_timeout"]) == ("total_turn_timeout", 0.5)
     samples = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
@@ -1449,19 +1620,21 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
 @pytest.mark.asyncio
 async def test_task_machines_read_only_host_variables_the_run_supplies(tmp_path, run_config, monkeypatch):
     corpus = publish_episodes(tmp_path, ("episode/solve",), ShellAgent(), convert=convert_keyed_episode_row)
-    monkeypatch.setenv("SEARCH_API_KEY", "search-key")
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setenv("SEARCH_API_KEY", "old-key")
+    (tmp_path / "SEARCH_API_KEY").write_text("search-key")
     factory = FlakyProviderFactory()
     factory.failures = 0
 
     async def model(_request):
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 1))
 
-    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime(backend="shellsim")})
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
     arguments = {
-        "machine_factories": {"shellsim": factory},
+        "factory": factory,
         "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
     }
-    # The worker's environment holds the variable, but the run has not declared it.
+    # The worker has the key, but the run has not declared it.
     with pytest.raises(ExceptionGroup) as unsupplied:
         await run_evaluation((corpus,), str(tmp_path / "unsupplied"), config, model, **arguments)
     assert any("does not supply: ['SEARCH_API_KEY']" in str(error) for error in unsupplied.value.exceptions)
@@ -1485,15 +1658,13 @@ async def test_agents_that_send_their_own_request_options_reach_the_model_withou
         requests.append(request)
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
 
-    config = run_config.model_copy(
-        update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
-    )
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
     await run_evaluation(
         (corpus,),
         str(tmp_path / "results"),
         config,
         model,
-        machine_factories={"shellsim": ShellSimMachineFactory()},
+        factory=ShellSimMachineFactory(),
         # The shell harness stands in for the agent: its requests carry only its tools.
         harnesses={agent.kind: lambda _agent, _budget: ShellHarness(command_timeout=None)},
     )
@@ -1525,11 +1696,9 @@ async def test_harness_infrastructure_failures_are_retried_on_resume_instead_of_
     async def model(request):
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
 
-    config = run_config.model_copy(
-        update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
-    )
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
     arguments = {
-        "machine_factories": {"shellsim": ShellSimMachineFactory()},
+        "factory": ShellSimMachineFactory(),
         "harnesses": {"pi": lambda _agent, _budget: AgentHarness(run_pi)},
     }
     output = str(tmp_path / "results")
@@ -1539,6 +1708,296 @@ async def test_harness_infrastructure_failures_are_retried_on_resume_instead_of_
 
     outcomes = [row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
     assert outcomes == ["infra_error", "graded"]
+
+
+def pi_run(run_pi):
+    """A model that answers "red", and the run arguments that run each episode's agent with ``run_pi``."""
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    return model, {
+        "factory": ShellSimMachineFactory(),
+        "harnesses": {"pi": lambda _agent, _budget: AgentHarness(run_pi)},
+    }
+
+
+def finished_outcomes(output):
+    return sorted(row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("Failed to start tmux session"), json.JSONDecodeError("Expecting value", "", 0)],
+    ids=["runtime-error", "json-decode-error"],
+)
+async def test_one_episodes_unexpected_error_leaves_the_others_running_and_is_retried(tmp_path, run_config, failure):
+    corpus = publish_episodes(tmp_path, ("episode/a", "episode/b", "episode/c"), PiAgent())
+    failures = [failure]
+
+    async def run_pi(context, complete):
+        if failures:
+            raise failures.pop()
+        await asyncio.sleep(0.05)
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    model, arguments = pi_run(run_pi)
+    config = run_config.model_copy(update={"concurrency": 3, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError) as first:
+        await run_evaluation((corpus,), output, config, model, **arguments)
+    first_outcomes = finished_outcomes(output)
+    await run_evaluation((corpus,), output, config, model, **arguments)
+
+    assert first_outcomes == ["graded", "graded", "infra_error"]
+    assert finished_outcomes(output) == ["graded", "graded", "graded", "infra_error"]
+    assert task_worker.pass_wait(first.value) == task_worker.RETRY_WAIT
+
+
+class CheckedHarness(AgentHarness):
+    """An agent harness whose check rejects every task."""
+
+    def check(self, task, limits):
+        raise UnsupportedTask("The task has more than one user instruction")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["check", "run"])
+async def test_a_task_the_harness_cannot_run_is_invalid_without_stopping_the_run(tmp_path, run_config, where):
+    corpus = publish_episodes(tmp_path, ("episode/a", "episode/b"), PiAgent())
+    failures = [UnsupportedTask("The task has more than one user instruction")]
+
+    async def run_pi(context, complete):
+        if failures:
+            raise failures.pop()
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    model, arguments = pi_run(run_pi)
+    if where == "check":
+        arguments["harnesses"] = {"pi": lambda _agent, _budget: CheckedHarness(run_pi)}
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    await run_evaluation((corpus,), output, config, model, **arguments)
+    await run_evaluation((corpus,), output, config, model, **arguments)
+
+    expected = ["invalid_task", "invalid_task"] if where == "check" else ["graded", "invalid_task"]
+    assert finished_outcomes(output) == expected
+
+
+@pytest.mark.asyncio
+async def test_an_error_in_every_attempt_stops_the_run_after_the_first_repeated_attempts(tmp_path, run_config):
+    count = evaluation.REPEATED_ERROR_ATTEMPTS + 4
+    corpus = publish_episodes(tmp_path, tuple(f"episode/{index}" for index in range(count)), PiAgent())
+
+    async def run_pi(context, complete):
+        raise TypeError("run_pi() got an unexpected keyword argument")
+
+    model, arguments = pi_run(run_pi)
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    with pytest.raises(ExceptionGroup) as stopped:
+        await run_evaluation((corpus,), output, config, model, **arguments)
+
+    [error] = stopped.value.subgroup(RepeatedAttemptError).exceptions
+    assert isinstance(error.__cause__, TypeError)
+    assert finished_outcomes(output) == ["infra_error"] * evaluation.REPEATED_ERROR_ATTEMPTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("judge_endpoint", "transient", "wait"),
+    [("always-503", 3, "OUTAGE_WAIT"), ("always-400", 0, "RETRY_WAIT"), ("always-408", 0, "RETRY_WAIT")],
+    indirect=["judge_endpoint"],
+    ids=["judge-down", "judge-rejects", "judge-times-out"],
+)
+async def test_only_a_pass_whose_judge_was_down_waits_for_the_outage(
+    tmp_path, run_config, judge_endpoint, transient, wait
+):
+    corpus = publish_policy_corpus(
+        tmp_path, [{"prompt": "first"}, {"prompt": "second"}, {"prompt": "third"}], converter=convert_judged_row
+    )
+    _requests, connection, _kind = judge_endpoint
+    config = run_config.model_copy(
+        update={
+            "source_limit": None,
+            "judge": JudgeIdentity(deployment="fixture", models={"judge": "judge-revision"}, default_model="judge"),
+        }
+    )
+
+    async def model(_request):
+        return ModelTurn({"role": "assistant", "content": r"\boxed{2}"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    with pytest.raises(EvaluationInfrastructureError) as failed:
+        await run_evaluation((corpus,), str(tmp_path / "results"), config, model, judge_connection=connection)
+
+    assert (failed.value.attempts, failed.value.transient_failures) == (3, transient)
+    assert task_worker.pass_wait(failed.value) == getattr(task_worker, wait)
+
+
+@pytest.mark.asyncio
+async def test_a_pass_that_mostly_failed_transiently_waits_for_the_outage(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, ("episode/a", "episode/b", "episode/c"), PiAgent())
+
+    async def run_pi(context, complete):
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    async def unreachable(request):
+        raise openai.APIConnectionError(request=httpx.Request("POST", "http://solver.test/v1/chat/completions"))
+
+    _model, arguments = pi_run(run_pi)
+    config = run_config.model_copy(update={"concurrency": 3, "source_limit": None, "task_machine": machine_runtime()})
+    with pytest.raises(EvaluationInfrastructureError) as failed:
+        await run_evaluation((corpus,), str(tmp_path / "results"), config, unreachable, **arguments)
+
+    assert (failed.value.attempts, failed.value.transient_failures) == (3, 3)
+    assert task_worker.pass_wait(failed.value) == task_worker.OUTAGE_WAIT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_type", "message", "status_code"),
+    [
+        ("DaytonaError", "Failed to execute command: <!doctype html><title>Example Domain</title>", 405),
+        ("DaytonaAuthenticationError", "Failed to execute command: ", 401),
+    ],
+    ids=["web-page", "unauthenticated"],
+)
+async def test_a_daytona_toolbox_lost_during_an_episode_fails_only_that_attempt(
+    tmp_path, run_config, error_type, message, status_code
+):
+    daytona = pytest.importorskip("daytona")
+    daytona_machine = pytest.importorskip("shellbox.backends.daytona.machine")
+    corpus = publish_episodes(tmp_path, ("episode/solve",), PiAgent())
+    toolbox_error = getattr(daytona, error_type)(message, status_code=status_code)
+
+    class Toolbox:
+        async def exec(self, command, **kwargs):
+            raise toolbox_error
+
+    async def refresh_data(request_timeout=None):
+        pass
+
+    class DaytonaFactory(ShellSimMachineFactory):
+        async def create(self, spec):
+            sandbox = SimpleNamespace(
+                id="sandbox", state=daytona.SandboxState.STARTED, process=Toolbox(), refresh_data=refresh_data
+            )
+            return daytona_machine.DaytonaMachine(sandbox, spec, AsyncExitStack())
+
+    episodes = []
+
+    async def run_pi(context, complete):
+        episodes.append(context.rollout_id)
+        if len(episodes) == 1:
+            # Like a terminal session, the agent's cleanup runs a command on the machine after the failure.
+            context.cleanup.push("agent_session", lambda: context.machine.run(Command(("tmux", "kill-server"))))
+            await context.machine.run(Command(("tmux", "send-keys", "ls")))
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    arguments = {
+        "factory": DaytonaFactory(),
+        "harnesses": {"pi": lambda _agent, _budget: AgentHarness(run_pi)},
+    }
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+    await run_evaluation((corpus,), output, config, model, **arguments)
+
+    outcomes = [row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert outcomes == ["infra_error", "graded"]
+
+
+@pytest.mark.asyncio
+async def test_a_fixed_item_subset_spans_corpora_and_rejects_rows_no_corpus_has(tmp_path, published_corpora, run_config):
+    requests = []
+
+    async def model(request):
+        requests.append(request)
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    colors, paints = published_corpora
+    config = run_config.model_copy(update={"source_limit": None, "source_rows": ("rows.jsonl:1",)})
+    output = str(tmp_path / "subset")
+    await run_evaluation((colors, paints), output, config, model)
+    rows = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert {row["source_row"] for row in rows} == {"rows.jsonl:1"}
+    assert len({row["dataset"] for row in rows}) == 2
+
+    # A listed row that no corpus holds stops the run before any of the listed rows that exist is sent.
+    requests.clear()
+    unknown = config.model_copy(update={"source_rows": ("rows.jsonl:1", "rows.jsonl:9")})
+    with pytest.raises(ExceptionGroup) as failure:
+        await run_evaluation((colors, paints), str(tmp_path / "unknown"), unknown, model)
+    assert failure.group_contains(KeyError, match="rows.jsonl:9")
+    assert requests == []
+    assert not os.path.exists(tmp_path / "unknown") or not list(
+        ReadView(str(tmp_path / "unknown")).iter_rows(SELECTIONS_TABLE)
+    )
+
+
+class RecordingFactory(ShellSimMachineFactory):
+    """ShellSim machines that record the spec each was created with."""
+
+    def __init__(self):
+        super().__init__()
+        self.created: list[MachineSpec] = []
+
+    async def create(self, spec):
+        self.created.append(spec)
+        return await super().create(spec)
+
+
+def convert_separately_graded_episode_row(row: RawRow, context: ConversionContext):
+    task = convert_episode_row(row, context)
+    grader = ScriptGrader(
+        argv=("sh", "-c", "true"),
+        reward=ExitCodeReward(),
+        placement=GraderMachine(
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.SHELL_SIMULATOR, package_spec=PackageSpec()
+            )
+        ),
+    )
+    return task.model_copy(update={"grader": grader})
+
+
+@pytest.mark.asyncio
+async def test_a_separate_grader_gets_the_task_s_resources(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, ("episode/solve",), ShellAgent(), convert=convert_separately_graded_episode_row)
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    factory = RecordingFactory()
+    config = run_config.model_copy(
+        update={
+            "source_limit": None,
+            "task_machine": machine_runtime(),
+            "verifier_machine": machine_runtime(),
+        }
+    )
+    output = str(tmp_path / "results")
+    await run_evaluation(
+        (corpus,),
+        output,
+        config,
+        model,
+        factory=factory,
+        harnesses={"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
+    )
+
+    finished = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert [row["outcome"] for row in finished] == ["graded"]
+    # The episode sets 512 MB; the agent's machine denies network as the task does, the grader as the run does.
+    assert [(spec.memory_mb, spec.network) for spec in factory.created] == [
+        (512, NetworkPolicy.DENY),
+        (512, config.verifier_machine.network),
+    ]
 
 
 class FullDiskFactory(ShellSimMachineFactory):
@@ -1557,38 +2016,193 @@ class FullDiskFactory(ShellSimMachineFactory):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("filled_by_agent", "outcomes"),
-    [(False, ["infra_error", "graded"]), (True, ["submission_failure"])],
-    ids=["before-the-agent", "by-the-agent"],
+    ("agent_failure", "outcomes"),
+    [
+        (None, ["infra_error", "graded"]),
+        (MachineDiskFull("The sandbox is full"), ["submission_failure"]),
+        (CommandOutputLost("Failed to measure command output: cannot open /tmp/out"), ["submission_failure"]),
+    ],
+    ids=["disk-full-before-the-agent", "disk-filled-by-the-agent", "output-lost-during-the-episode"],
 )
-async def test_a_full_disk_is_retried_only_when_the_agent_did_not_fill_it(
-    tmp_path, run_config, filled_by_agent, outcomes
+async def test_a_broken_machine_is_retried_only_when_it_broke_before_the_agent_ran(
+    tmp_path, run_config, agent_failure, outcomes
 ):
     corpus = publish_episodes(tmp_path, ("episode/solve",), PiAgent())
 
     async def run_pi(context, complete):
-        if filled_by_agent:
-            raise MachineDiskFull("The sandbox is full")
+        if agent_failure is not None:
+            raise agent_failure
         await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
 
     async def model(request):
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
 
-    config = run_config.model_copy(
-        update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
-    )
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
     arguments = {
-        "machine_factories": {"shellsim": ShellSimMachineFactory() if filled_by_agent else FullDiskFactory()},
+        "factory": FullDiskFactory() if agent_failure is None else ShellSimMachineFactory(),
         "harnesses": {"pi": lambda _agent, _budget: AgentHarness(run_pi)},
     }
     output = str(tmp_path / "results")
-    if not filled_by_agent:
+    if agent_failure is None:
         with pytest.raises(EvaluationInfrastructureError):
             await run_evaluation((corpus,), output, config, model, **arguments)
     await run_evaluation((corpus,), output, config, model, **arguments)
 
     finished = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
     assert [row["outcome"] for row in finished] == outcomes
+
+
+def rejecting_model(rejected_request, status, command="echo", calls=None):
+    """Answer each episode with a call that runs ``command`` and then a reply; reject the ``rejected_request``-th
+    request, counting from 0, with ``status``. Also return the provider's error body."""
+    provider_error = {"message": "Assistant message must have a string or a list of tool calls", "code": status}
+
+    async def model(request):
+        observations = sum(message["role"] == "tool" for message in request.messages)
+        if calls is not None:
+            calls.append(observations)
+        if observations == rejected_request:
+            response = httpx.Response(status, request=httpx.Request("POST", "http://fixture.test/v1/chat/completions"))
+            raise openai.APIStatusError("rejected", response=response, body=provider_error)
+        if observations:
+            return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+        arguments = json.dumps({"command": command})
+        call = {"id": "write", "type": "function", "function": {"name": "shell", "arguments": arguments}}
+        message = {"role": "assistant", "content": "", "tool_calls": [call]}
+        return ModelTurn(message, (), (), None, "tool_calls", usage=TokenUsage(5, 2))
+
+    return model, provider_error
+
+
+SHELL_EPISODE_ARGUMENTS = {"harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)}}
+SCORE_PATH = "/tmp/score"
+
+
+def convert_score_file_episode_row(row: RawRow, context: ConversionContext):
+    task = convert_episode_row(row, context)
+    grader = ScriptGrader(argv=("cat", SCORE_PATH), cwd=None, placement=AgentMachine(), answer_path=None)
+    return task.model_copy(update={"grader": grader, "answer_type": AnswerType.WORKSPACE_STATE})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "score"), [(400, 1.0), (413, 0.0), (422, 1.0)])
+async def test_an_episode_whose_later_request_is_rejected_ends_and_is_graded(tmp_path, run_config, status, score):
+    corpus = publish_episodes(tmp_path, ("episode/rejected",), ShellAgent(), convert=convert_score_file_episode_row)
+    calls = []
+    model, provider_error = rejecting_model(1, status, f"echo {score:g} > {SCORE_PATH}", calls)
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    await run_evaluation((corpus,), output, config, model, factory=ShellSimMachineFactory(), **SHELL_EPISODE_ARGUMENTS)
+
+    assert calls == [0, 1]
+    reader = ReadView(output)
+    (finished,) = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    result = json.loads(reader.read_blob(finished["result_blob"]))
+    assert (finished["outcome"], result["grade"]["reward"]) == ("graded", score)
+    assert result["failure_evidence"] == {"provider_error": provider_error}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rejected_request", "status"),
+    [(0, 400), (1, 401), (1, 404)],
+    ids=["first-request", "authentication-after-an-answer", "not-found-after-an-answer"],
+)
+async def test_a_rejected_first_request_or_a_provider_error_stops_the_run(
+    tmp_path, run_config, rejected_request, status
+):
+    corpus = publish_episodes(tmp_path, ("episode/rejected",), ShellAgent())
+    model, _ = rejecting_model(rejected_request, status)
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    with pytest.raises(ExceptionGroup) as stopped:
+        await run_evaluation(
+            (corpus,),
+            output,
+            config,
+            model,
+            factory=ShellSimMachineFactory(),
+            **SHELL_EPISODE_ARGUMENTS,
+        )
+    assert stopped.value.subgroup(openai.APIStatusError) is not None
+    terminal = [row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert terminal == ["infra_error"]
+
+
+GRADER_ARGV = ("sh", "-c", "echo 1")
+
+
+def convert_machine_graded_episode_row(row: RawRow, context: ConversionContext):
+    task = convert_episode_row(row, context)
+    grader = ScriptGrader(argv=GRADER_ARGV, cwd=None, placement=AgentMachine(), answer_path=None)
+    return task.model_copy(update={"grader": grader, "answer_type": AnswerType.WORKSPACE_STATE})
+
+
+class StuckGraderFactory(ShellSimMachineFactory):
+    """ShellSim machines whose first grader command hangs, outlasts its timeout or loses its machine, or whose
+    grading setup times out."""
+
+    def __init__(self, failure):
+        super().__init__()
+        self.failure = failure
+
+    async def create(self, spec):
+        machine = await super().create(spec)
+        run = machine.run
+
+        async def grade(command):
+            if self.failure == "setup-timeout" and command.argv[0] == "tar":
+                self.failure = None
+                return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+            if command.argv != GRADER_ARGV or self.failure is None or self.failure == "setup-timeout":
+                return await run(command)
+            failure, self.failure = self.failure, None
+            if failure == "hang":
+                await asyncio.Future()
+            if failure == "command-timeout":
+                return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+            raise MachineTerminated("The sandbox was deleted")
+
+        machine.run = grade
+        return machine
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected", [False, True], ids=["answered", "rejected-after-an-answer"])
+@pytest.mark.parametrize(
+    ("failure", "outcomes", "grading_failures"),
+    [
+        ("hang", ["submission_failure"], ["verifier_deadline"]),
+        ("command-timeout", ["submission_failure"], ["grader_timeout"]),
+        ("machine-lost", ["infra_error", "graded"], [None, None]),
+        ("setup-timeout", ["infra_error", "graded"], ["timeout", None]),
+    ],
+)
+async def test_a_verifier_timeout_fails_the_episode_unlike_a_lost_verifier(
+    tmp_path, run_config, failure, outcomes, grading_failures, rejected
+):
+    corpus = publish_episodes(
+        tmp_path, ("episode/solve",), ShellAgent(), convert=convert_machine_graded_episode_row, verifier_timeout=0.5
+    )
+
+    async def answer(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    model = rejecting_model(1, 400)[0] if rejected else answer
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
+    arguments = {"factory": StuckGraderFactory(failure), **SHELL_EPISODE_ARGUMENTS}
+    output = str(tmp_path / "results")
+    if failure in ("machine-lost", "setup-timeout"):
+        with pytest.raises(EvaluationInfrastructureError):
+            await run_evaluation((corpus,), output, config, model, **arguments)
+    await run_evaluation((corpus,), output, config, model, **arguments)
+
+    reader = ReadView(output)
+    finished = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert [row["outcome"] for row in finished] == outcomes
+    grades = [json.loads(reader.read_blob(row["result_blob"]))["grade"] for row in finished]
+    assert grades[-1]["reward"] == (1.0 if failure in ("machine-lost", "setup-timeout") else 0.0)
+    assert [grade["failure"] for grade in grades] == grading_failures
 
 
 @pytest.mark.asyncio
@@ -1614,7 +2228,15 @@ def convert_ignoring_case(row: RawRow, _context: ConversionContext):
 COLORS = ("colors/0", "colors/1", "colors/2")
 
 
-def publish_colors_corpus(tmp_path, name, *, converter=convert, questions=COLORS, trials=None, item=chat_item):
+def publish_colors_corpus(
+    tmp_path,
+    name,
+    *,
+    converter=convert,
+    questions=COLORS,
+    trials=None,
+    item=partial(chat_item, response_selection="combine"),
+):
     """A colors corpus; trials default to three unseeded greedy trials, which send identical requests."""
     source = tmp_path / (name + "-source")
     source.mkdir()
@@ -1637,7 +2259,6 @@ def publish_colors_corpus(tmp_path, name, *, converter=convert, questions=COLORS
         metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
         primary_metric="accuracy",
         summary=SummaryKind.MEAN,
-        expected_population=len(questions),
     )
     output = tmp_path / (name + "-corpus")
     client = LocalClient()
@@ -1695,10 +2316,10 @@ async def test_reuse_answers_identical_requests_with_each_trial_s_own_stored_res
     lenient = publish_colors_corpus(tmp_path, "lenient", converter=convert_ignoring_case)
     source, output = str(tmp_path / "stored"), str(tmp_path / "regraded")
     replies = ScriptedModel({question: ["red", "Red", "blue"] for question in COLORS})
-    await run_evaluation((strict,), source, config, replies, machine_factories={})
+    await run_evaluation((strict,), source, config, replies)
     refusing = ScriptedModel({})
 
-    await run_evaluation((lenient,), output, config, refusing, machine_factories={}, reuse_from=source)
+    await run_evaluation((lenient,), output, config, refusing, reuse_from=source)
 
     assert not refusing.asked
     stored = {(row, trial): evidence for (_, row, trial), evidence in terminal_evidence(source).items()}
@@ -1712,7 +2333,9 @@ async def test_reuse_answers_identical_requests_with_each_trial_s_own_stored_res
         }
         assert stored_text(raw) == stored_text(stored_raw)
         assert raw["grade"]["reward"] == float(stored_text(raw).lower() == "red")
-        assert (attempt["outcome"], attempt["prompt_tokens"], attempt["completion_tokens"]) == ("graded", 0, 0)
+        assert attempt["outcome"] == "graded"
+        recorded = ("prompt_tokens", "completion_tokens", "stop_reason")
+        assert [attempt[name] for name in recorded] == [stored_attempt[name] for name in recorded] == [3, 1, "stop"]
 
 
 @pytest.mark.asyncio
@@ -1723,10 +2346,10 @@ async def test_reuse_asks_the_model_for_a_row_whose_prompt_changed(tmp_path, run
         tmp_path, "reworded", converter=convert_ignoring_case, questions=("colors/0", "colors/1?", "colors/2")
     )
     source, output = str(tmp_path / "stored"), str(tmp_path / "regraded")
-    await run_evaluation((strict,), source, config, ScriptedModel(dict.fromkeys(COLORS, "red")), machine_factories={})
+    await run_evaluation((strict,), source, config, ScriptedModel(dict.fromkeys(COLORS, "red")))
     model = ScriptedModel({"colors/1?": "red"})
 
-    await run_evaluation((reworded,), output, config, model, machine_factories={}, reuse_from=source)
+    await run_evaluation((reworded,), output, config, model, reuse_from=source)
 
     assert model.asked == {"colors/1?": 3}
     evidence = terminal_evidence(output).values()
@@ -1750,7 +2373,7 @@ async def test_reuse_reads_source_responses_concurrently_and_asks_the_model_wher
         return await replies(request)
 
     with pytest.raises(EvaluationInfrastructureError):
-        await run_evaluation((strict,), source, config, unreachable_for_one_row, machine_factories={})
+        await run_evaluation((strict,), source, config, unreachable_for_one_row)
     model = ScriptedModel({"colors/1": "Red"})
     # Each of the 9 attempts reads one source result blob, and a read returns only once 3 reads are in flight.
     # Reads made one at a time, as on the event loop, break the barrier at its timeout and fail the run.
@@ -1764,14 +2387,14 @@ async def test_reuse_reads_source_responses_concurrently_and_asks_the_model_wher
 
     with monkeypatch.context() as patch:
         patch.setattr(ReadView, "read_blob", read_blob_with_source_latency)
-        await run_evaluation((lenient,), output, config, model, machine_factories={}, reuse_from=source)
+        await run_evaluation((lenient,), output, config, model, reuse_from=source)
 
     assert model.asked == {"colors/1": 3}
     evidence = terminal_evidence(output).values()
     assert {attempt["outcome"] for attempt, _ in evidence} == {"graded"}
     assert Counter(
         (stored_text(raw), raw[REUSED_FROM_RUN] is not None, attempt["completion_tokens"]) for attempt, raw in evidence
-    ) == {("red", True, 0): 6, ("Red", False, 1): 3}
+    ) == {("red", True, 1): 6, ("Red", False, 1): 3}
 
 
 @pytest.mark.asyncio
@@ -1780,11 +2403,11 @@ async def test_reuse_asks_the_model_when_a_sampling_option_changed(tmp_path, run
     strict = publish_colors_corpus(tmp_path, "strict")
     lenient = publish_colors_corpus(tmp_path, "lenient", converter=convert_ignoring_case)
     source, output = str(tmp_path / "stored"), str(tmp_path / "regraded")
-    await run_evaluation((strict,), source, config, ScriptedModel(dict.fromkeys(COLORS, "red")), machine_factories={})
+    await run_evaluation((strict,), source, config, ScriptedModel(dict.fromkeys(COLORS, "red")))
     seeded = config.model_copy(update={"seed": 7})
     model = ScriptedModel(dict.fromkeys(COLORS, "Red"))
 
-    await run_evaluation((lenient,), output, seeded, model, machine_factories={}, reuse_from=source)
+    await run_evaluation((lenient,), output, seeded, model, reuse_from=source)
 
     assert model.asked == dict.fromkeys(COLORS, 3)
     for attempt, raw in terminal_evidence(output).values():
@@ -1793,25 +2416,24 @@ async def test_reuse_asks_the_model_when_a_sampling_option_changed(tmp_path, run
 
 
 @pytest.mark.asyncio
-async def test_reuse_records_the_source_run_and_its_driver_revision_outside_the_run_identity(
-    tmp_path, run_config, monkeypatch
-):
+async def test_reuse_records_the_source_run_outside_the_run_identity(tmp_path, run_config):
     strict = publish_colors_corpus(tmp_path, "strict")
     lenient = publish_colors_corpus(tmp_path, "lenient", converter=convert_ignoring_case)
     source, output, fresh = (str(tmp_path / name) for name in ("stored", "regraded", "fresh"))
     red = dict.fromkeys(COLORS, "red")
-    with monkeypatch.context() as older:
-        older.setattr(evaluation, "EVALUATION_EXECUTION_REVISION", "older-driver")
-        await run_evaluation((strict,), source, run_config, ScriptedModel(red), machine_factories={})
-    await run_evaluation((lenient,), fresh, run_config, ScriptedModel(red), machine_factories={})
+    await run_evaluation((strict,), source, run_config, ScriptedModel(red))
+    await run_evaluation((lenient,), fresh, run_config, ScriptedModel(red))
 
-    await run_evaluation((lenient,), output, run_config, no_model, machine_factories={}, reuse_from=source)
+    await run_evaluation((lenient,), output, run_config, no_model, reuse_from=source)
     # A resume that names no source keeps the record.
-    await run_evaluation((lenient,), output, run_config, no_model, machine_factories={})
+    await run_evaluation((lenient,), output, run_config, no_model)
 
     regraded = json.loads(ReadView(output).read_blob(RUN_OBJECT))
     assert regraded[RESPONSE_SOURCES] == [
-        {"root": source, "run": stored_run_identity(source), "driver_revision": "older-driver"}
+        {
+            "root": source,
+            "run": stored_run_identity(source),
+        }
     ]
     assert regraded["driver_revision"] == evaluation.EVALUATION_EXECUTION_REVISION
     assert RESPONSE_SOURCES not in json.loads(ReadView(fresh).read_blob(RUN_OBJECT))
@@ -1819,16 +2441,28 @@ async def test_reuse_records_the_source_run_and_its_driver_revision_outside_the_
 
 
 @pytest.mark.asyncio
+async def test_reuse_rejects_a_source_stored_by_another_execution_revision(tmp_path, run_config, monkeypatch):
+    strict = publish_colors_corpus(tmp_path, "strict")
+    source, output = str(tmp_path / "stored"), str(tmp_path / "regraded")
+    with monkeypatch.context() as older:
+        older.setattr(evaluation, "EVALUATION_EXECUTION_REVISION", "older-driver")
+        await run_evaluation((strict,), source, run_config, ScriptedModel(dict.fromkeys(COLORS, "red")))
+
+    with pytest.raises(ValueError, match="execution revision"):
+        await run_evaluation((strict,), output, run_config, no_model, reuse_from=source)
+
+    assert ReadView(output).read_blob(RUN_OBJECT) is None
+
+
+@pytest.mark.asyncio
 async def test_reuse_rejects_a_source_run_of_another_model(tmp_path, run_config):
     strict = publish_colors_corpus(tmp_path, "strict")
     source, output = str(tmp_path / "stored"), str(tmp_path / "regraded")
-    await run_evaluation(
-        (strict,), source, run_config, ScriptedModel(dict.fromkeys(COLORS, "red")), machine_factories={}
-    )
+    await run_evaluation((strict,), source, run_config, ScriptedModel(dict.fromkeys(COLORS, "red")))
     other = run_config.model_copy(update={"model": run_config.model.model_copy(update={"revision": "other-commit"})})
 
     with pytest.raises(ValueError, match="same model identity"):
-        await run_evaluation((strict,), output, other, no_model, machine_factories={}, reuse_from=source)
+        await run_evaluation((strict,), output, other, no_model, reuse_from=source)
 
     assert ReadView(output).read_blob(RUN_OBJECT) is None
 
@@ -1842,11 +2476,9 @@ async def test_reuse_selects_the_graded_text_with_the_new_corpus_response_policy
     )
     source, output = str(tmp_path / "stored"), str(tmp_path / "regraded")
     message = {"role": "assistant", "content": "red", "reasoning_content": "Maybe blue."}
-    await run_evaluation(
-        (combined,), source, run_config, ScriptedModel(dict.fromkeys(COLORS, message)), machine_factories={}
-    )
+    await run_evaluation((combined,), source, run_config, ScriptedModel(dict.fromkeys(COLORS, message)))
 
-    await run_evaluation((final,), output, run_config, no_model, machine_factories={}, reuse_from=source)
+    await run_evaluation((final,), output, run_config, no_model, reuse_from=source)
 
     assert {raw["grade"]["reward"] for _, raw in terminal_evidence(source).values()} == {0}
     assert {raw["grade"]["reward"] for _, raw in terminal_evidence(output).values()} == {1}
@@ -1857,7 +2489,7 @@ async def test_mixed_reuse_regrades_generations_and_rescores_likelihoods(tmp_pat
     endpoint = MixedEndpoint()
     tokenizer = CharacterTokenizer()
     config = run_config.model_copy(
-        update={"source_limit": None, "concurrency": 3, "verifier_machine": machine_runtime(backend="shellsim")}
+        update={"source_limit": None, "concurrency": 3, "verifier_machine": machine_runtime()}
     )
     source, output = str(tmp_path / "stored"), str(tmp_path / "regraded")
     async with openai.AsyncOpenAI(
@@ -1867,10 +2499,10 @@ async def test_mixed_reuse_regrades_generations_and_rescores_likelihoods(tmp_pat
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(endpoint.handle)),
     ) as client:
         arguments = dict(
-            machine_factories={"shellsim": ShellSimMachineFactory()},
+            factory=ShellSimMachineFactory(),
             tokenizer=tokenizer,
             completion_model=CompletionModel(client, "fixture"),
-            likelihood=VllmLikelihood(client, "fixture", tokenizer, 64, 0),
+            likelihood=VllmLikelihood(client, "fixture", tokenizer, 64, 0, None),
         )
         model = ChatModel(client, "fixture", 16)
         with pytest.raises(EvaluationInfrastructureError, match="raw evidence is saved"):
@@ -1893,7 +2525,7 @@ async def test_mixed_reuse_regrades_generations_and_rescores_likelihoods(tmp_pat
                 stored_raw["grade"]["status"],
                 stored_raw["grade"]["reward"],
             )
-            assert attempt["completion_tokens"] == 0
+            assert attempt["completion_tokens"] == stored_attempt["completion_tokens"]
         else:
             assert raw.get(REUSED_FROM_RUN) is None
 
@@ -1925,23 +2557,19 @@ async def test_judged_reuse_keeps_retried_responses_in_the_source_and_the_regrad
 
     source, output = str(tmp_path / "stored"), str(tmp_path / "regraded")
     with pytest.raises(EvaluationInfrastructureError):
-        await run_evaluation((corpus,), source, config, model, machine_factories={}, judge_connection=connection)
-    await run_evaluation((corpus,), source, config, model, machine_factories={}, judge_connection=connection)
+        await run_evaluation((corpus,), source, config, model, judge_connection=connection)
+    await run_evaluation((corpus,), source, config, model, judge_connection=connection)
     unreachable = JudgeConnection("http://127.0.0.1:9/v1", "unreachable-key")
 
     with pytest.raises(EvaluationInfrastructureError, match="2 evaluation attempts failed"):
-        await run_evaluation(
-            (corpus,), output, config, no_model, machine_factories={}, judge_connection=unreachable, reuse_from=source
-        )
-    await run_evaluation(
-        (corpus,), output, config, no_model, machine_factories={}, judge_connection=connection, reuse_from=source
-    )
+        await run_evaluation((corpus,), output, config, no_model, judge_connection=unreachable, reuse_from=source)
+    await run_evaluation((corpus,), output, config, no_model, judge_connection=connection, reuse_from=source)
 
     assert len(model_requests) == 2
     stored = terminal_evidence(source)
     assert sorted(attempt["retry"] for attempt, _ in stored.values()) == [0, 1]
     for key, (attempt, raw) in terminal_evidence(output).items():
-        assert (attempt["outcome"], attempt["retry"], attempt["completion_tokens"]) == ("graded", 1, 0)
+        assert (attempt["outcome"], attempt["retry"], attempt["completion_tokens"]) == ("graded", 1, 1)
         assert raw["reused_response_from_retry"] == 0
         assert raw[REUSED_FROM_RUN]["result_blob"] == stored[key][0]["result_blob"]
 
@@ -1957,7 +2585,7 @@ async def test_concurrent_attempts_share_commits(tmp_path, run_config):
     corpus = publish_colors_corpus(tmp_path, "many", questions=questions)
     output = str(tmp_path / "run")
 
-    await run_evaluation((corpus,), output, config, ScriptedModel(dict.fromkeys(questions, "red")), machine_factories={})
+    await run_evaluation((corpus,), output, config, ScriptedModel(dict.fromkeys(questions, "red")))
 
     evidence = terminal_evidence(output)
     assert len(evidence) == 3 * len(questions)
@@ -2028,3 +2656,22 @@ async def test_a_write_whose_caller_is_cancelled_is_committed_before_the_store_c
         release()
 
     assert ReadView(root).read_blob("evidence/terminal.json") == b"graded"
+
+
+@pytest.mark.asyncio
+async def test_reuse_reads_a_source_saved_before_attempts_recorded_stop_reasons(tmp_path, run_config):
+    config = run_config.model_copy(update={"source_limit": None})
+    strict = publish_colors_corpus(tmp_path, "strict")
+    lenient = publish_colors_corpus(tmp_path, "lenient", converter=convert_ignoring_case)
+    current, earlier, output = (str(tmp_path / name) for name in ("current", "earlier", "regraded"))
+    await run_evaluation((strict,), current, config, ScriptedModel(dict.fromkeys(COLORS, "Red")))
+    save_before_stop_reasons(current, earlier)
+    refusing = ScriptedModel({})
+
+    await run_evaluation((lenient,), output, config, refusing, reuse_from=earlier)
+
+    assert not refusing.asked
+    evidence = terminal_evidence(output).values()
+    assert {(attempt["outcome"], attempt["stop_reason"], raw["grade"]["reward"]) for attempt, raw in evidence} == {
+        ("graded", "stop", 1)
+    }

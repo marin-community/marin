@@ -32,9 +32,11 @@ import click
 import yaml
 from finestore.rl.rl_progress import Verdict
 from finestore.rl.run_records import AttemptRecord, RunIndexIdentity, read_attempt_metrics
+from fray.types import JobTags
 from iris.cli.connect import open_iris_client
+from iris.cli.tracking import tracking_category_option
 from iris.cluster.client.job_info import get_job_info
-from iris.cluster.types import JobName
+from iris.cluster.types import JobName, gh_issue_url
 from iris.resources.state import JobState, is_job_finished
 from marin.execution.artifact import is_mutable_version, read_artifact
 from marin.execution.fingerprint import fingerprint_hash
@@ -48,6 +50,7 @@ from marin.rl.cli import (
     CACHED_ATTEMPTS_ENV,
     CONTROL_COHORT_ENV,
     RUN_INDEX_ENV,
+    submission_route,
     submit_or_run,
     validate_coordinator_graph,
 )
@@ -71,8 +74,10 @@ from marin.rl.skyrl_records import (
     read_stored_skyrl_attempts,
 )
 from pydantic import BaseModel, TypeAdapter
+from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance, git_output, username_segment
+from rigging.secrets import get_secret
 from skyrlrecipe.documents import MISSING, get_path
 
 from experiments.post_training import rl_compose as recipe
@@ -100,6 +105,9 @@ from experiments.post_training.task_curation.selection import FULL_VALIDATION_FI
 _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60
 _IRIS_DASHBOARD_URL = "https://iris.oa.dev"
+# The repository whose issues --issue names. A run's records hold only the issue number.
+_ISSUE_REPOSITORY = "marin-community/marin"
+_ISSUE_URL_PREFIX = f"https://github.com/{_ISSUE_REPOSITORY}/issues/"
 _FAILED_RUN_STATES = {JobState.FAILED, JobState.KILLED, JobState.WORKER_FAILED, JobState.UNSCHEDULABLE}
 logger = logging.getLogger(__name__)
 _SUBMITTED_INDEX = TypeAdapter(dict[str, RunIndexIdentity])
@@ -126,6 +134,8 @@ class RLExperiment:
     gate: ArtifactStep[rl_gate.GateReport] | None = None
     inputs: RunInputs | None = None
     group_name: str = ""
+    # Nominal preset configuration; set only when build_experiment validates the plan.
+    nominal_config: dict | None = None
 
 
 def _provenance(*, control: bool) -> Provenance:
@@ -157,7 +167,8 @@ def _run_rl(
         if get_path(recipe.override_document(inputs.settings), "trainer.project_name") is not MISSING:
             index = index.model_copy(update={"wandb_project": launch["skyrl"]["trainer"]["project_name"]})
         launch["run"]["index"] = index.model_dump(mode="json")
-        config = replace(config, launch_config_yaml=yaml.safe_dump(launch, sort_keys=False))
+        # JSON quotes version digests that OmegaConf's YAML loader reads as numbers.
+        config = replace(config, launch_config_yaml=json.dumps(launch, indent=2))
     return run_skyrl(config, forward_env=forward_env)
 
 
@@ -196,8 +207,12 @@ def _with_run_options(
     export: presets.CheckpointPolicy | None,
     priority: str | None,
 ) -> presets.Preset:
-    if preset.gated and any(value is not None for value in (checkpoints, checkpoint_every, export)):
-        raise click.BadParameter("gated presets do not accept --checkpoints, --checkpoint-every, or --export")
+    owns_retention = preset.gated or preset.training_holdout is not None
+    if owns_retention and any(value is not None for value in (checkpoints, checkpoint_every, export)):
+        raise click.BadParameter(
+            f"{preset.name} owns its checkpoint policy and does not accept "
+            "--checkpoints, --checkpoint-every, or --export"
+        )
     retention = checkpoints if checkpoints is not None else preset.checkpoints
     export_policy = export if export is not None else preset.export
     cadence = preset.checkpoint_every if checkpoint_every is None else checkpoint_every or None
@@ -275,10 +290,12 @@ def build_experiment(
     spec = recipe.run_spec(
         preset, name="rl-config", tasks=tasks, init=init, resume=resume, settings=settings, model_name=table.model
     )
+    # A training holdout is the evaluated selection; the spec carries the derived step.
+    evaluated = selection if preset.training_holdout is None else spec.validation_data[0].deps()[0]
     evaluation_inputs = [
         (evaluation.name, source.name, source.version)
         for evaluation in preset.evaluations
-        for source in (recipe.evaluation_source(evaluation, selection, default, preset.held_out_tasks),)
+        for source in (recipe.evaluation_source(evaluation, evaluated, default, preset.held_out_tasks),)
     ]
     changes = {
         "tasks": (selection.name, selection.version),
@@ -320,8 +337,11 @@ def build_experiment(
         )
         run = recipe.run_step(preset, replace(spec, name=name), wandb_entity=wandb_entity, forward_env=forward_env)
         runs.append(replace(run, run=partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env)))
-    if validate_plan:
-        rl_gate.validate_plan(preset, replace(spec, name=runs[0].name), runs[0])
+    nominal_config = (
+        rl_gate.validated_preset_config(preset, replace(spec, name=runs[0].name), runs[0], inputs)
+        if validate_plan
+        else None
+    )
     group_name = _run_name(
         preset,
         provenance,
@@ -331,7 +351,7 @@ def build_experiment(
         control=None,
         resume_step=resume.step if resume is not None else None,
     )
-    return RLExperiment(tuple(runs), inputs=inputs, group_name=group_name)
+    return RLExperiment(tuple(runs), inputs=inputs, group_name=group_name, nominal_config=nominal_config)
 
 
 def _evaluation_failed(snapshot: dict, preset: presets.Preset) -> bool:
@@ -793,6 +813,8 @@ def _submit_from_launcher(
     max_concurrent: int,
     context: click.Context,
     preset: presets.Preset,
+    tags: JobTags,
+    description: str | None,
 ) -> tuple[JobName, dict[str, str]]:
     module = _entry_module(module)
     submitted_at = datetime.now(UTC).isoformat()
@@ -827,7 +849,15 @@ def _submit_from_launcher(
         environment["GIT_COMMIT"] = revision
     if preset.output_ttl_days is not None:
         environment["MARIN_PREFIX"] = recipe.run_prefix(preset)
-    job = submit_or_run(module, handles, max_concurrent, environment, argv=argv)
+    job = submit_or_run(
+        module,
+        handles,
+        max_concurrent,
+        environment,
+        argv=argv,
+        tags=tags,
+        description=description,
+    )
     submitted = [
         {
             "name": step.name,
@@ -857,6 +887,42 @@ def _submit_from_launcher(
     return job, cached_attempts
 
 
+def _issue_number(context: click.Context, param: click.Parameter, value: str | None) -> int | None:
+    """``--issue`` as its number, from ``73``, ``marin-community/marin#73`` or that issue's URL."""
+    if value is None:
+        return None
+    try:
+        url = gh_issue_url(f"{_ISSUE_REPOSITORY}#{int(value)}" if value.isdecimal() else value)
+    except ValueError:
+        raise click.BadParameter(
+            f"{value!r} is not an issue: use its number, {_ISSUE_REPOSITORY}#<n> or {_ISSUE_URL_PREFIX}<n>"
+        ) from None
+    if not url.startswith(_ISSUE_URL_PREFIX):
+        raise click.BadParameter(
+            f"{value!r} is not in {_ISSUE_REPOSITORY}; a run's records hold only the issue number, so the "
+            "issue must be in that repository"
+        )
+    return int(url.removeprefix(_ISSUE_URL_PREFIX))
+
+
+def _launch_issue(run: RLExperiment, preset: presets.Preset, issue: int | None) -> int | None:
+    """The issue this launch belongs to: ``issue``, or the one its runs are already stored under.
+
+    A retry or resume passes no issue and keeps the stored one. ``issue`` is refused when a run is stored
+    under another; with no ``issue``, runs stored under different issues give None.
+    """
+    prefix = recipe.run_prefix(preset)
+    stored = set()
+    for step in run.runs:
+        export = str(StoragePath(step.path(prefix)) / EXPORTS_SUBDIRECTORY)
+        try:
+            stored.add(rl_publication.lineage_issue(export, issue))
+        except rl_publication.IssueConflict as error:
+            raise click.BadParameter(str(error), param_hint="--issue") from None
+    stored.discard(None)
+    return stored.pop() if len(stored) == 1 else None
+
+
 def _run_command(
     table: presets.ModelPresets,
     argv: tuple[str, ...],
@@ -869,7 +935,7 @@ def _run_command(
             raise click.BadParameter("--wait requires --run")
         return function(*args, **kwargs)
 
-    def runner(handles: list[ArtifactStep], max_concurrent: int) -> None:
+    def runner(handles: list[ArtifactStep], max_concurrent: int, tags: JobTags, description: str | None) -> None:
         context = click.get_current_context()
         options = context.params
         preset = context.meta["rl_preset"]
@@ -881,8 +947,17 @@ def _run_command(
             if following := handles[count:]:
                 build_artifacts(*following, max_concurrent=max_concurrent)
             return
+        launch_issue = context.meta.get("rl_launch_issue")
         job, cached_attempts = _submit_from_launcher(
-            entry_module, argv, handles, rl_handles, max_concurrent, context, preset
+            entry_module,
+            argv,
+            handles,
+            rl_handles,
+            max_concurrent,
+            context,
+            preset,
+            replace(tags, gh_issue=f"{_ISSUE_URL_PREFIX}{launch_issue}" if launch_issue is not None else None),
+            description,
         )
         if options["wait"]:
             _wait_for_run(
@@ -898,17 +973,22 @@ def _run_command(
 
     return click.command(
         cls=RLCommand, help=__doc__ + "\n\n" + "\n".join(f"{preset.name}: {preset.budget}" for preset in table.presets)
-    )(build_options_with_runner(checked, runner))
+    )(build_options_with_runner(checked, runner, tag_options=tracking_category_option))
 
 
-def _validate_launch_issue(run: RLExperiment, preset: presets.Preset, issue: int) -> None:
-    prefix = recipe.run_prefix(preset)
-    for step in run.runs:
-        export = str(StoragePath(step.path(prefix)) / EXPORTS_SUBDIRECTORY)
-        try:
-            rl_publication.lineage_issue(export, issue)
-        except rl_publication.IssueConflict as error:
-            raise click.BadParameter(str(error), param_hint="--issue") from None
+def _micro210_steps(runs: Sequence[ArtifactStep]) -> tuple[ArtifactStep, ...]:
+    """Score each run's export with Micro210, refusing a route that one coordinator cannot submit."""
+    from experiments.evaluation.micro210 import micro210_policy_step  # noqa: PLC0415 - load only for --micro210
+
+    steps = tuple(micro210_policy_step(run) for run in runs)
+    executions = tuple(execution for step in (*runs, *steps) if (execution := skyrl_execution(step)) is not None)
+    try:
+        submission_route(executions)
+    except ValueError as error:
+        raise click.BadParameter(
+            f"{error}. Micro210's frozen policy fixes its cluster and priority.", param_hint="--micro210"
+        ) from error
+    return steps
 
 
 def command(
@@ -921,7 +1001,15 @@ def command(
     forward_env: tuple[str, ...] = (),
 ) -> click.Command:
     @partial(_run_command, table, argv, entry_module)
-    @click.option("--issue", type=click.IntRange(min=1), help="GitHub experiment issue for this launch.")
+    @click.option(
+        "--issue",
+        "--tracking-gh-issue",
+        "issue",
+        callback=_issue_number,
+        help=f"GitHub experiment issue for this launch, as its number, {_ISSUE_REPOSITORY}#<n> or its URL. "
+        "The run's results are published to it and its Iris jobs are tagged with it; a retry or resume "
+        "without it keeps the run's stored issue. This is copied to Finelog; do not include sensitive content.",
+    )
     @click.option("--plan", is_flag=True, help="Print the plan without submission (the default).")
     @click.option(
         "--checkpoints", type=click.Choice(("none", "latest", "best")), help="Select native checkpoint retention."
@@ -930,6 +1018,7 @@ def command(
         "--checkpoint-every", type=click.IntRange(min=0), help="Save every N updates. Use 0 for no periodic saves."
     )
     @click.option("--export", type=click.Choice(("none", "latest", "best")), help="Select the model export at the end.")
+    @click.option("--micro210", is_flag=True, help="Score the selected export with Micro210 after RL. Needs an export.")
     @click.option(
         "--priority", type=click.Choice(("batch", "interactive", "production")), help="Request an Iris priority band."
     )
@@ -980,9 +1069,9 @@ def command(
         "--init",
         "init_name",
         metavar="NAME@VERSION",
-        help="Initial weights: a published model artifact. "
-        "Only presets that accept initial weights. The initial weights are evaluated too, so the report shows "
-        "the gain.",
+        help="Initial weights: a published model artifact. Defaults to the preset's model, which for Snowball is "
+        "snowball_rl.MODEL_URI. Only presets that accept initial weights. The initial weights are evaluated too, so "
+        "the report shows the gain.",
     )
     @click.option(
         "--replicates",
@@ -1019,6 +1108,7 @@ def command(
         checkpoint_every: int | None,
         export: presets.CheckpointPolicy | None,
         priority: str | None,
+        micro210: bool,
         sft_name: str | None = None,
     ) -> tuple[ArtifactStep, ...]:
         context = click.get_current_context()
@@ -1027,7 +1117,9 @@ def command(
             raise click.UsageError("Choose either --plan or --run")
         if control is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", control):
             raise click.BadParameter("use a 1-48 character control batch identifier", param_hint="--control")
-        if control and any(value is not None for value in (checkpoints, checkpoint_every, export, priority)):
+        if control and (
+            micro210 or any(value is not None for value in (checkpoints, checkpoint_every, export, priority))
+        ):
             raise click.BadParameter("controls use only the preset's default run options")
         preset = _with_run_options(
             table.by_name[preset_name],
@@ -1036,6 +1128,11 @@ def command(
             export=export,
             priority=priority,
         )
+        if micro210 and preset.export == "none":
+            raise click.BadParameter(
+                f"{preset.name} selects no export for Micro210 to score; add --export latest or best",
+                param_hint="--micro210",
+            )
         if init is not None and init_name is not None:
             raise click.UsageError("Python init and --init cannot be used together")
         initializer = init
@@ -1076,7 +1173,7 @@ def command(
         context.meta["rl_preset"] = preset
         if resume_name is not None:
             _check_resume(preset, has_init=init is not None or init_name is not None)
-        missing = [name for name in forward_env if name not in os.environ]
+        missing = [name for name in forward_env if get_secret(name) is None]
         if missing:
             raise click.UsageError(f"missing required environment variables: {', '.join(missing)}")
         provenance = _provenance(control=bool(control))
@@ -1098,13 +1195,14 @@ def command(
             provenance=provenance,
         )
         assert run.inputs is not None
+        scored = _micro210_steps(run.runs) if micro210 else ()
         preset_version = None
-        if from_launcher and (do_run or plan):
-            config = rl_gate.compose_preset(preset, run.inputs)
+        config = run.nominal_config
+        if config is not None and (do_run or plan):
             preset_version = rl_gate.config_version(config)
             if do_run:
-                if issue is not None:
-                    _validate_launch_issue(run, preset, issue)
+                if issue is not None or from_launcher:
+                    context.meta["rl_launch_issue"] = _launch_issue(run, preset, issue)
                 context.meta["rl_training_type"] = config["runtime"]["training_type"]
                 index = run_index_identity(
                     config, preset, table, provenance, user=username_segment(), control=bool(control)
@@ -1151,7 +1249,7 @@ def command(
         following = tuple(after_run(step) for step in run.runs) if after_run is not None else ()
         rl_handles = (*run.runs, *((run.gate,) if run.gate else ()))
         click.get_current_context().meta["rl_handle_count"] = len(rl_handles)
-        return (*rl_handles, *following)
+        return (*rl_handles, *following, *scored)
 
     if sft_presets is not None:
         run_command.params.append(
@@ -1190,6 +1288,7 @@ def _preset_config_command(table: presets.ModelPresets) -> click.Command:
     @click.argument("preset")
     def describe(preset: str) -> None:
         selected = table.by_name.get(preset)
+        configure_coreweave_s3()
         with redirect_stdout(sys.stderr):
             config = rl_gate.compose_preset(selected) if selected is not None else None
         click.echo(json.dumps(config))

@@ -18,8 +18,12 @@ Provide a shared `MARIN_PREFIX` in the same region as the H100 workers, a Huggin
 
 ```bash
 export MARIN_PREFIX=s3://your-bucket/snowball-sft
-export HF_TOKEN=hf_example
 ```
+
+On the submitting machine, put the token in a file named `HF_TOKEN` in your
+Rigging secrets directory. For W&B logging, put the API key in `WANDB_API_KEY`
+in the same directory. Set `RIGGING_SECRETS_DIR` to that directory if it differs
+from `/run/rigging/secrets`. Iris forwards both files by default.
 
 ## Launch
 
@@ -29,8 +33,7 @@ Print the plan by running `python -m experiments.post_training.snowball_sft --pr
 uv run iris --cluster=marin job run --job-name snowball-sft-coord \
   --region us-east5 --cpu 1 --memory 2G --extra cpu \
   --priority interactive --no-wait \
-  -e MARIN_PREFIX "$MARIN_PREFIX" -e HF_TOKEN "$HF_TOKEN" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" \
+  -e MARIN_PREFIX "$MARIN_PREFIX" \
   -- python -m experiments.post_training.snowball_sft --preset openthoughts-32k-4node --run
 ```
 
@@ -46,6 +49,7 @@ Preset names use `<data>-<seq-len>-<nodes>`.
 | --- | --- | --- | --- | --- |
 | `openthoughts-32k-4node` | OpenThoughts Agent SFT with one conversation per sequence. | 4 nodes × 8 H100s | The five-update smoke used 17.0 H100-hours. | Final Levanter HF export. |
 | `mixture-262k-32node` | Snowball SFT with the published [supervised mixture](https://github.com/marin-community/marin/pull/11120) and its packed chat format. | 32 nodes × 8 H100s | The H100 smoke used a five-update override. | Final Levanter HF export with FP32 weights. |
+| `v10-1-262k-32node` | 360 updates on the V10.1 mix, matching Experiment 4's SFT exposure. | 32 nodes × 8 H100s | CPU plan only. | Final Levanter HF export with FP32 weights. |
 
 ### Mochi
 
@@ -53,7 +57,8 @@ Preset names use `<data>-<seq-len>-<nodes>`.
 | --- | --- | --- | --- | --- |
 | `mixture-262k-16node` | Three updates using the production recipe. | 1 rack, 16 nodes × 4 GB200s | Three default updates used 13.27 GB200-hours and saved native step 393494. A CPU job exported the checkpoint. | With `--export`, a schema-3 BF16 HF model. |
 | `mixture-262k-48node` | Three updates using the production recipe. | 3 racks, 48 nodes × 4 GB200s | CPU plan only. | With `--export`, a schema-3 BF16 HF model. |
-| `mixture-262k-176node` | Full production continuation `hero-sft-fullab-step393k-v2` from its pinned native checkpoint. | 11 racks, 176 nodes × 4 GB200s | 58.0 h of recorded training runtime and 1 h 9 min 53 s of CPU export worker time. | With `--export`, a schema-3 BF16 HF export of step `400407`. |
+| `mixture-262k-176node` | The full Mochi SFT recipe: the `hero-sft-fullab-step393k-v2` setup from its pinned native checkpoint, with 10% pretraining replay (11.06% after whole mixture blocks) over 6,188 updates. | 11 racks, 176 nodes × 4 GB200s | CPU plan only. | With `--export`, a schema-3 BF16 HF export of step `399679`. |
+| `v10-1-262k-176node` | 524 updates on the V10.1 mix from the production initializer, about the same positions as Snowball's 360. | 11 racks, 176 nodes × 4 GB200s | CPU plan only. | With `--export`, a schema-3 BF16 HF model in durable storage. |
 
 Run the matching module with `--preset` to print its plan. Add `--run` in the coordinator to execute
 the plan. The preset supplies the training allocation.
@@ -73,6 +78,11 @@ checkpoint and runs a CPU export that writes the weights, pinned tokenizer, and 
 expert bank from the native checkpoint. Short runs use the cluster's `tmp/ttl=3d/` prefix. Set
 `--prefix` to choose another storage root. Set `GIT_COMMIT` to the source commit when exporting from an
 Iris bundle without Git metadata.
+
+The `v10-1` presets train on a published LM data manifest declared in
+`experiments/post_training/sft_mixes.py`. To train on another mix, add it there and declare a preset
+with its update count. `snowball_rl --sft <preset>` and `mochi_rl --sft <preset>` start RL from the
+resulting export.
 
 The 176-node preset uses the original production training artifact and checkpoint schedule. Pass
 `--export` to request its associated export. Use `--steps` to run a bounded variant in scratch storage.
@@ -107,3 +117,9 @@ preset = replace(
 ```
 
 Here `keep` retains a permanent checkpoint every 1,000 steps in addition to the final save; use `keep=None` for final-only retention. `keep_last_temporary_checkpoints` bounds complete rolling recovery checkpoints after a successful save. Native checkpoints contain full training state and can be much larger than HF exports, so size the permanent cadence explicitly. The generic `marin.experiment.train.train_lm` builder also defaults to rolling recovery checkpoints and a final-only permanent save.
+
+## Match the served vLLM forward
+
+Select `--preset vllm-parity-32k-4node` in the commands above to use dropless routing and FP32 router scoring, activations, and expert combine. For Python workflows, import `VLLM_PARITY_SPEC` from `experiments.post_training.snowball_sft`.
+
+See [Serving Numerical Parity](../references/serving-parity.md) for the measured scope and checkpoint conversion settings.

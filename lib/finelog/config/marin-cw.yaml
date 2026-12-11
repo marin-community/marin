@@ -1,0 +1,77 @@
+# Finelog federation hub hosted on CoreWeave (US-EAST-02A control-plane node).
+# Archives to CoreWeave AI Object Storage (s3://marin-us-east-02a/finelog/marin-hub-v2)
+# via LOTA and uses bounded node-local NVMe for hot query/index caches so VAST
+# availability never blocks ingestion or queries. See infra/finelog/README.md.
+name: finelog-marin-hub
+port: 10001
+image: ghcr.io/marin-community/finelog:latest
+remote_log_dir: s3://marin-us-east-02a/finelog/marin-hub-v2
+client_url: cf-access+https://iris.oa.dev/proxy/system.log-server
+query_metadata_cache_mb: 3072
+query_index_cache_mb: 3072
+object_cache_gb: 250
+telemetry_migration_mode: normal
+deployment:
+  k8s:
+    namespace: finelog-hub
+    kubeconfig: ~/.kube/coreweave-iris
+    kube_context: marin-gpu_US-EAST-02A
+    cache_storage: node-local
+    storage_gb: 400
+    cpu_request: "4"
+    cpu_limit: "16"
+    memory_request: 32Gi
+    memory_limit: 64Gi
+    object_storage_endpoint: http://cwlota.com
+    node_selector:
+      marin.oa.dev/control-plane: "true"
+    tolerations:
+      - key: marin.oa.dev/control-plane
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
+    secrets_volume_secret_name: finelog-hub-secrets
+    ingress:
+      host: finelog.oa.dev
+      ingress_class: traefik
+      cluster_issuer: letsencrypt-http01-prod
+      tls_secret: finelog-hub-tls
+      allow_source_ranges: [192.112.160.0/20, 166.19.0.0/16, 10.0.0.0/8]
+# Evaluate Ed25519 JWTs first: iris-hub (cluster "marin") and all regional
+# forwarders authenticate cryptographically with aud="finelog" Ed25519 JWTs.
+# CIDR is restricted to loopback only.
+auth:
+  - type: jwt
+    keys:
+      - cluster: marin
+        public_keys:
+          - |
+              -----BEGIN PUBLIC KEY-----
+              MCowBQYDK2VwAyEAtxK2VafNsjpvY76peE9VQa5Wfg3IzmtJrsq0EMzKHUc=
+              -----END PUBLIC KEY-----
+      - cluster: cw-rno2a
+        public_keys:
+          - |
+              -----BEGIN PUBLIC KEY-----
+              MCowBQYDK2VwAyEAhUuL61SKFD9h98z4rRur/6MmqwM9qqCblmA4HTj46r4=
+              -----END PUBLIC KEY-----
+      - cluster: cw-us-east-02a
+        public_keys:
+          - |
+              -----BEGIN PUBLIC KEY-----
+              MCowBQYDK2VwAyEATlRVNu6yC1bnO2nFc/JRuwghfYkgabw3QXkrHlSx9Wo=
+              -----END PUBLIC KEY-----
+      - cluster: cw-us-east-08a
+        public_keys:
+          - |
+              -----BEGIN PUBLIC KEY-----
+              MCowBQYDK2VwAyEAEzpEtSO+vCz1o0TW86c1lQeE8qy66UYkKRpFyCZboeA=
+              -----END PUBLIC KEY-----
+      - cluster: grafana
+        public_keys:
+          - |
+              -----BEGIN PUBLIC KEY-----
+              MCowBQYDK2VwAyEAEAnDCEXckQ3QStyqesUqSXyLv1pkovHqSm1HnYY00HE=
+              -----END PUBLIC KEY-----
+  - type: cidr
+    cidrs: [127.0.0.1/32, "::1/128"]
