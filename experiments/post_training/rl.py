@@ -101,7 +101,7 @@ from experiments.post_training.rl_measurements import (
     run_inputs,
 )
 from experiments.post_training.task_curation.selection import FULL_VALIDATION_FILENAME, PanelFormat
-from experiments.post_training.task_sets import task_set_ref
+from experiments.post_training.task_sets import task_set_declares_holdout, task_set_ref
 
 _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60
@@ -306,7 +306,9 @@ def build_experiment(
             "Curate against the default task selection or record its full validation file in recipe.exclusions "
             "with a key-based format such as task_spec."
         )
-    if preset.held_out_tasks is not None and (tasks is not None or not preset.evaluations):
+    if preset.held_out_tasks is not None and (
+        tasks is not None or task_set_declares_holdout(preset.tasks, preset.held_out_tasks)
+    ):
         if not _full_validation_exclusions(summary, recipe.selection_artifact(preset.held_out_tasks)):
             raise click.BadParameter(
                 "candidate tasks must record the full held-out selection in recipe.exclusions "
