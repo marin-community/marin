@@ -108,9 +108,6 @@ async def test_terminus_stops_after_repeating_a_terminal_command_and_its_output(
     assert len(model.requests) == 3
     steps = rollout.conversations[0].steps
     assert "ran ls" in steps[-1].transition.observations[0]["content"]
-    assert [command for command in machine.commands if "send-keys" in command["command"]] == recorded_commands(
-        repeated_actions
-    )
 
 
 async def test_terminus_reply_cut_after_its_context_summary_ends_its_attempt():

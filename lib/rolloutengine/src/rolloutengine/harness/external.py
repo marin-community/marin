@@ -88,8 +88,8 @@ async def complete_agent_prompt(
     A prompt that extends the last turn exactly is a reply. Under ``ReplyMatch.NORMALIZED``, so is one whose
     messages match it after normalization, unless that turn was cut by its output limit. ``length_stop``
     decides whether a prompt that extends a cut turn exactly is a reply, which ends the attempt, or a new
-    conversation. If the agent restarts with the same history, the tool stall guard can
-    still see the previous turn's observations.
+    conversation. A restart that extends the normalized history forwards the added messages as
+    observations of the previous turn.
     """
     if last is not None:
         previous, turn = last

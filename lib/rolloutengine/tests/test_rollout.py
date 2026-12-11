@@ -1471,28 +1471,38 @@ async def test_rollout_limits_win_on_the_tool_stall_boundary(limits, reason, mon
     assert (result.rollout.stop_reason, len(model.requests)) == (reason, 3)
 
 
-async def test_agent_tool_stall_keeps_observations_across_reserialized_prompts():
-    messages = [{**shell_call("echo ready", call_id=f"call-{index}"), "annotations": []} for index in range(5)]
+@pytest.mark.parametrize(
+    "malformed_turn,reason,turns",
+    [(None, "repeat_stall", 4), (2, "stop", 6)],
+)
+async def test_agent_tool_stall_uses_confirmed_observations_across_restarts(malformed_turn, reason, turns):
+    messages = [{**shell_call("echo ready", call_id=f"call-{index}"), "annotations": []} for index in range(6)]
+    if malformed_turn is not None:
+        messages[malformed_turn]["tool_calls"][0]["function"]["arguments"] = "{"
     model = ReplayModel(messages)
 
     async def agent(_context, complete):
         history = ({"role": "user", "content": "Check the shell"},)
-        for index in range(5):
+        for index in range(len(messages)):
             turn = await complete(Prompt(history, {}))
             assistant = {key: value for key, value in turn.message.items() if key != "annotations"}
-            result = {"role": "tool", "tool_call_id": f"call-{index}", "content": "ready"}
+            content = "Invalid tool arguments" if index == malformed_turn else "ready"
+            result = {"role": "tool", "tool_call_id": f"call-{index}", "content": content}
             history = (*history, assistant, result)
 
-    runner = engine(model, harnesses={"agent": AgentHarness(agent, reply_match=ReplyMatch.EXACT)})
-    result = await runner.run_task(
-        rollout_spec(arithmetic_task(), harness="agent", max_turns=12, repeat_stall_batches=4)
+    rollout = await harness_rollout(
+        AgentHarness(agent, reply_match=ReplyMatch.EXACT),
+        arithmetic_task(),
+        model.complete,
+        limits=rollout_limits(max_turns=12, repeat_stall_batches=4),
     )
 
-    assert result.rollout.stop_reason == "repeat_stall"
-    assert [record.loss_mask for record in result.rollout.conversations] == [(1,)] * 4
-    assert result.rollout.conversations[-1].steps[-1].transition.observations == (
-        {"role": "tool", "tool_call_id": "call-3", "content": "ready"},
-    )
+    assert rollout.stop_reason == reason
+    assert [record.loss_mask for record in rollout.conversations] == [(1,)] * turns
+    if reason == "repeat_stall":
+        assert rollout.conversations[-1].steps[-1].transition.observations == (
+            {"role": "tool", "tool_call_id": "call-3", "content": "ready"},
+        )
 
 
 async def test_shell_binding_collision_rejects_before_machine_or_model_start():
