@@ -3018,7 +3018,11 @@ class RayPPOTrainer:
             logger.warning(f"Global step mismatch: path={global_step}, saved={saved_global_step}. Using path value.")
 
         # 2. Load rollout state if requested and available
-        if self.resume_mode == ResumeMode.LATEST and not recovering_own_checkpoint:
+        reset_step = not recovering_own_checkpoint and self.cfg.trainer.get("reset_global_step_on_resume", False)
+        current_data = self.cfg.get("runtime", {}).get("rollout_data_identity")
+        source_data = saved_config.get("runtime", {}).get("rollout_data_identity")
+        matching_data = not reset_step and current_data is not None and current_data == source_data
+        if self.resume_mode == ResumeMode.LATEST and not recovering_own_checkpoint and not matching_data:
             logger.info("Starting checkpoint imported; starting the configured dataset from the beginning")
         elif not self.cfg.trainer.restore_dataloader_state:
             logger.info("Rollout state restoration disabled; starting the configured dataset from the beginning")
@@ -3053,7 +3057,7 @@ class RayPPOTrainer:
         logger.info(f"Successfully loaded complete checkpoint state from global_step_{global_step}")
         if recovering_own_checkpoint:
             self._last_saved_step = global_step
-        if not recovering_own_checkpoint and self.cfg.trainer.get("reset_global_step_on_resume", False):
+        if reset_step:
             logger.info("Resetting the trainer step to 0 at the explicit stage boundary")
             global_step = 0
         return global_step, str(checkpoint_path)

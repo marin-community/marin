@@ -46,7 +46,7 @@ from marin.rl.skyrl import (
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME, read_skyrl_launch_config
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.buckets import filesystem_for
-from rigging.filesystem.cluster_config import marin_temp_bucket
+from rigging.filesystem.cluster_config import marin_temp_bucket, s3_data_buckets
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.agents.pi.agent import PI_HARNESS
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
@@ -277,6 +277,19 @@ def artifact_prefix(cluster: str) -> str:
 def run_prefix(preset: Preset) -> str:
     cluster = preset.recipe.layout.cluster
     prefix = artifact_prefix(cluster)
+    if (explicit := preset.output_prefix) is not None:
+        configured, output = StoragePath(prefix), StoragePath(explicit)
+        if configured.scheme != output.scheme:
+            raise click.BadParameter(f"run output for {cluster} must use {configured.scheme} storage")
+        config = yaml.safe_load((REPO_ROOT / cluster_config_path(cluster)).read_text())
+        region = config.get("platform", {}).get("coreweave", {}).get("region")
+        if region is not None:
+            bucket = s3_data_buckets().get(output.bucket)
+            if bucket is None or bucket.signing_region != region:
+                raise click.BadParameter(f"run output for {cluster} must use a bucket in {region}")
+        elif output.bucket != configured.bucket:
+            raise click.BadParameter(f"run output for {cluster} must use the configured bucket {configured.bucket}")
+        return explicit
     if preset.output_ttl_days is None:
         return prefix
     output = os.environ.get("MARIN_PREFIX") or marin_temp_bucket(preset.output_ttl_days, source_prefix=prefix)
@@ -320,10 +333,16 @@ def published_model(value: str, *, preset: Preset) -> SkyRLModelSource:
 
 
 def recovery_checkpoint(value: str, *, preset: Preset) -> presets.StoredResume:
-    """Pin the newest retained recovery checkpoint and starting model from a stopped run."""
-    name, separator, version = value.rpartition("@")
+    """Pin a retained recovery checkpoint and the starting model from a stopped run."""
+    name, separator, version_and_step = value.rpartition("@")
+    version, step_separator, step_text = version_and_step.partition(":")
     if not name or not separator or is_mutable_version(version):
-        raise click.BadParameter("use NAME@VERSION with an immutable run version")
+        raise click.BadParameter("use NAME@VERSION[:STEP] with an immutable run version")
+    requested_step = None
+    if step_separator:
+        if not step_text.isascii() or not step_text.isdecimal() or int(step_text) <= 0:
+            raise click.BadParameter("--resume STEP must be a positive integer")
+        requested_step = int(step_text)
     try:
         validate_path_segment("name", name)
         validate_path_segment("version", version)
@@ -333,14 +352,17 @@ def recovery_checkpoint(value: str, *, preset: Preset) -> presets.StoredResume:
     try:
         config = read_skyrl_launch_config(output)
         root = StoragePath(config["artifacts"]["checkpoint_root"])
-        step = int((root / "latest_ckpt_global_step.txt").read_text().strip())
+        step = requested_step
+        if step is None:
+            step = int((root / "latest_ckpt_global_step.txt").read_text().strip())
         checkpoint = root / f"global_step_{step}"
         committed = step > 0 and (checkpoint / "trainer_state.pt").exists()
     except (FileNotFoundError, KeyError, ValueError):
         committed = False
     if not committed:
+        reference = f"{name}@{version}:{requested_step}" if requested_step is not None else f"{name}@{version}"
         raise click.BadParameter(
-            f"no committed native checkpoint for {name}@{version}. "
+            f"no committed native checkpoint for {reference}. "
             "Checkpoint availability follows the source run's retention period."
         )
     recorded = config.get("inputs", {}).get("model")
@@ -681,6 +703,7 @@ def run_spec(
         config_yaml=yaml.safe_dump(SkyRLRecipe.from_document(config.to_skyrl()).to_skyrl(), sort_keys=False),
         model=model,
         model_name=model_name,
+        restore_matching_data_on_import=preset.restore_matching_data_on_import,
         train_data=workload.training_data(training_selection),
         validation_data=validation_data,
         evaluation_data=tuple(evaluation_data),
@@ -733,7 +756,7 @@ def run_step(
     for name in (*Backend, "evaluation_backend_options"):
         task_sessions.pop(name, None)
     required_env += tuple(_recipe_env(config))
-    return skyrl_step(
+    step = skyrl_step(
         spec,
         IrisSkyRLExecution(
             cluster=layout.cluster,
@@ -754,6 +777,9 @@ def run_step(
         ),
         export_hf=preset.export != "none",
     )
+    if preset.output_prefix is not None:
+        step = replace(step, output_path_prefix=run_prefix(preset))
+    return step
 
 
 def evaluation_source(

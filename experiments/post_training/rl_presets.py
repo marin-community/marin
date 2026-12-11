@@ -487,6 +487,14 @@ class Preset:
         return bool(self.guards)
 
     @property
+    def restore_matching_data_on_import(self) -> bool:
+        return False
+
+    @property
+    def output_prefix(self) -> str | None:
+        return None
+
+    @property
     def output_ttl_days(self) -> int | None:
         return self.retention.temporary_storage_ttl_days if self.temporary_output else None
 
@@ -504,6 +512,29 @@ class Preset:
     @property
     def guarded(self) -> Evaluation | None:
         return (self.held_out or self.evaluations[0]) if self.gated and self.evaluations else None
+
+
+@dataclass(frozen=True)
+class RackScaling:
+    default: int
+    allowed: range
+    layout: Callable[[int], Layout]
+
+
+@dataclass(frozen=True, kw_only=True)
+class RackScaledPreset(Preset):
+    scaling: RackScaling
+    storage_prefix: str
+    racks: int | None = None
+    restore_data_position: bool = False
+
+    @property
+    def restore_matching_data_on_import(self) -> bool:
+        return self.restore_data_position
+
+    @property
+    def output_prefix(self) -> str:
+        return self.storage_prefix
 
 
 def curriculum_preset(preset: Preset, *, name: str, holdout: int, every: int, window: int) -> Preset:

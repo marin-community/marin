@@ -350,7 +350,11 @@ def selection(tmp_path, monkeypatch):
     counts = {"agentic": 256, "nonagentic": 256}
     candidate_summary["training_family_counts"] = counts
     candidate_summary["recipe"]["exclusions"] = [
-        {"uri": str(Path(task_set.path()) / FULL_VALIDATION_FILENAME), "version": task_set.version}
+        {
+            "uri": str(Path(task_set.path()) / FULL_VALIDATION_FILENAME),
+            "version": task_set.version,
+            "format": "task_spec",
+        }
         for binding in sorted(held_out_sets)
         for task_set in (recipe.selection_artifact(binding),)
     ]

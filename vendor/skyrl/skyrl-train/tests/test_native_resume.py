@@ -7,6 +7,7 @@ import pytest
 import ray
 import torch
 import torch.distributed as dist
+from omegaconf import open_dict
 
 from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
 from skyrl_train.config.utils import get_default_config
@@ -87,20 +88,37 @@ def next_prompt_index(trainer) -> int:
     return order.next_index()
 
 
-@pytest.mark.parametrize("reset", [False, True])
-def test_continuation_recovers_own_progress_and_next_update(tmp_path, trainer_factory, reset):
+@pytest.mark.parametrize(
+    ("reset", "source_data", "current_data", "next_imported_prompt"),
+    [
+        (False, "selection@1", "selection@1", 1),
+        (False, "selection@1", "selection@2", 0),
+        (True, "selection@1", "selection@1", 0),
+        (True, None, None, 0),
+    ],
+    ids=["same-set", "relocked-set", "reset-same-set", "reset-from-legacy"],
+)
+def test_continuation_recovers_own_progress_and_next_update(
+    tmp_path, trainer_factory, reset, source_data, current_data, next_imported_prompt
+):
     original = trainer_factory(tmp_path / "seed")
     assert original.load_checkpoints() == (0, None)
     for _ in range(2):
         original.policy_model.update()
-    # The starting run's cursor lies beyond the continuation's smaller dataset.
-    seed = original.policy_model.save(tmp_path / "seed", 2, data_position=3)
+    if source_data is not None:
+        with open_dict(original.cfg):
+            original.cfg.runtime = {"rollout_data_identity": {"sources": [source_data]}}
+    # A mismatching source may have a cursor beyond the continuation's smaller dataset.
+    seed = original.policy_model.save(tmp_path / "seed", 2, data_position=1 if next_imported_prompt else 3)
     output = tmp_path / "continuation"
 
     continuation = trainer_factory(output, seed, reset=reset)
+    if current_data is not None:
+        with open_dict(continuation.cfg):
+            continuation.cfg.runtime = {"rollout_data_identity": {"sources": [current_data]}}
     assert continuation.load_checkpoints() == (0 if reset else 2, str(seed))
     assert continuation.distillation_scored_tokens_total == (0 if reset else 34)
-    assert next_prompt_index(continuation) == 0
+    assert next_prompt_index(continuation) == next_imported_prompt
     for _ in range(3):
         original.policy_model.update()
         continuation.policy_model.update()
