@@ -1011,3 +1011,29 @@ the smoke results to score a deterministic 80% selection. Judgment shards are re
 record compound rollout keys, exact source snapshots, input hashes, criterion flags and
 signal provenance. Whole runs are assigned to validation when the first 16 hexadecimal digits
 of SHA256(run), interpreted as an integer, have remainder zero modulo five; other runs train.
+
+### Distill completed judgments into a reward model
+
+The `reward_data` module freezes completed run receipts, audits their judgment
+contracts and pins each shard by SHA256. Its `prepare` command reconstructs and
+hash-checks the exact judged input before tokenizing it with the pinned reward
+model tokenizer. Inputs above the configured budget are excluded in full and
+counted; they are never truncated. Preparation preserves the run-level split.
+
+Run preparation in regional Iris CPU jobs. Use separate run-hash partitions
+for each primary series, and finish every preparation receipt before fitting.
+The training entrypoint verifies those receipts and all Parquet hashes.
+
+`reward_runtime` adds pinned Accelerate and Flash Linear Attention packages to
+the Iris task's private GPU environment, then launches `reward_train` with
+PyTorch distributed training. Use the `gpu` extra for the base Iris environment.
+The `probe` operation checks a full-budget forward/backward pass before `fit`.
+The fit uses Transformers' Qwen3.5 sequence-classification implementation with
+one regression output; its text backbone and scalar head train while the unused
+vision tower stays frozen. Inputs contain trace text alone.
+
+Checkpoints and their completion receipts are published to the configured S3
+root. `RESULTS.json` reports validation MSE, sign accuracy at zero, Pearson and
+Spearman correlations, per-series metrics, constant and length-only baselines,
+ten sign disagreements when available, and length-exclusion counts. Shared
+series memberships overlap in these per-series summaries.

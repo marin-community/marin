@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import httpx
+import numpy as np
 import pytest
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
@@ -24,6 +25,7 @@ from experiments.post_training.loop_rubric_judge.judge import (
     run_split,
 )
 from experiments.post_training.loop_rubric_judge.reward_data import freeze_completed
+from experiments.post_training.loop_rubric_judge.reward_metrics import regression_metrics
 from experiments.post_training.loop_rubric_judge.score import TraceIdentity
 from experiments.post_training.loop_rubric_judge.trace_input import native_trace, retained_trace
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION
@@ -249,3 +251,13 @@ def test_reward_snapshot_freezes_completed_runs_and_rejects_corrupt_labels(tmp_p
     shard.write_bytes(gzip.compress("\n".join(json.dumps(row) for row in rows).encode(), mtime=0))
     with pytest.raises(AssertionError):
         freeze_completed(str(tmp_path / "results"), str(tmp_path / "corrupt.json"), str(model), 65536)
+
+
+def test_reward_metrics_use_zero_sign_boundary_and_keep_regression_errors():
+    result = regression_metrics(np.array([-0.5, 0.2, 0.3, 0.8]), np.array([-1.0, -1.0, 0.1, 1.0]))
+    assert result["n"] == 4
+    assert result["sign_accuracy"] == 0.75
+    assert result["mse"] == pytest.approx(0.4425)
+    constant = regression_metrics(np.ones(4), np.array([-1.0, -1.0, 0.1, 1.0]))
+    assert constant["sign_accuracy"] == 0.5
+    assert constant["pearson"] is None and constant["spearman"] is None
