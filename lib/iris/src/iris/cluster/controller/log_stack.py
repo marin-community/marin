@@ -61,10 +61,9 @@ class LogStack:
     """A finelog ``LogClient`` plus the tables the controller's components write to.
 
     ``token_provider`` supplies the controller's Finelog bearer token, which
-    ``client`` sends on each RPC. Other controller writers to this server use the
-    same provider. ``server`` holds the in-process ``finelog_server`` when one was
-    started for this stack (tests and local mode); it is ``None`` when connecting
-    to an externally-hosted server.
+    ``client`` sends on each RPC; ``None`` sends no token. ``server`` holds the
+    in-process ``finelog_server`` when one was started for this stack (tests and
+    local mode); it is ``None`` when connecting to an externally-hosted server.
     """
 
     client: LogClient

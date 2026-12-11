@@ -29,7 +29,6 @@ from iris.cluster.controller.auth import (
     TASK_ROLE,
     WORKER_ROLE,
     create_controller_auth,
-    finelog_token_provider,
     mint_worker_token,
     request_auth_policy,
 )
@@ -524,9 +523,8 @@ def test_finelog_token_provider_mints_finelog_audience_jwt() -> None:
         cluster_name="marin",
         signing_key_pem=keypair.private_pem,
     )
-    assert auth.jwt_manager is not None
-    provider = finelog_token_provider(auth.jwt_manager, cluster_name="marin")
-    token = provider.get_token()
+    assert auth.finelog_token_provider is not None
+    token = auth.finelog_token_provider.get_token()
     claims = pyjwt.decode(token, keypair.public_pem, algorithms=["EdDSA"], audience=FINELOG_AUDIENCE, issuer="marin")
     assert claims["sub"] == "marin"
     assert claims["aud"] == FINELOG_AUDIENCE

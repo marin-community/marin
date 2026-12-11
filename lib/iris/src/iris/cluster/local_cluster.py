@@ -34,7 +34,7 @@ from iris.cluster.config import (
     make_local_config,
 )
 from iris.cluster.constraints import worker_attributes_from_resources
-from iris.cluster.controller.auth import SESSION_TOKEN_TTL_SECONDS, create_controller_auth, finelog_token_provider
+from iris.cluster.controller.auth import SESSION_TOKEN_TTL_SECONDS, create_controller_auth
 from iris.cluster.controller.autoscaler import Autoscaler
 from iris.cluster.controller.autoscaler.scaling_group import (
     DEFAULT_SCALE_DOWN_RATE_LIMIT,
@@ -211,14 +211,11 @@ class LocalCluster:
 
             # The log stack is built before the autoscaler so its provisioning table
             # is a constructor arg; the Controller owns it and tears it down at stop().
-            assert auth.jwt_manager is not None  # create_controller_auth always builds one
             log_stack = build_log_stack(
                 log_service_address="",
                 local_log_dir=Path(self._db_dir.name) / "log-server",
                 host="127.0.0.1",
-                token_provider=finelog_token_provider(
-                    auth.jwt_manager, cluster_name=self._config.name or DEFAULT_LOCAL_CLUSTER_NAME
-                ),
+                token_provider=auth.finelog_token_provider,
             )
 
             # Autoscaler creates its own temp dirs for worker resources
