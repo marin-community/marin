@@ -16,7 +16,7 @@ from shellbox.machine import Machine, MachineCapability
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.models import ContextRecovery, EventSink, ModelTurn, Prompt, RolloutLimits
-from rolloutengine.tool_stall import ToolBatch, chat_tool_batch
+from rolloutengine.tool_stall import ToolAction
 
 OUTPUT_LIMIT_OPTION_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 
@@ -69,8 +69,6 @@ class HarnessContext:
     rollout_id: str
     begin_turn_budget: Callable[[], None]
     """Start the total turn deadline after explicit agent setup. By default the first model request starts it."""
-    record_tool_batch: Callable[[ToolBatch], None] | None = None
-    """Supply a completed tool batch when the harness uses a protocol other than chat tool calls."""
 
 
 class ModelSession(Protocol):
@@ -87,12 +85,11 @@ class ModelSession(Protocol):
     raises, so a harness that asks again in a loop does not stop other attempts.
     """
 
-    async def start(self, prompt: Prompt, *, observations: tuple[dict[str, Any], ...] = ()) -> ModelTurn:
+    async def start(self, prompt: Prompt) -> ModelTurn:
         """Start a new conversation with ``prompt`` and return the model's turn.
 
         A later ``start`` replaces the chat, for example after the harness makes its history shorter or
-        changes its tools. The rollout keeps the earlier conversations. Supply the
-        previous turn's observations when the new prompt already includes them.
+        changes its tools. The rollout keeps the earlier conversations.
         """
         ...
 
@@ -102,12 +99,15 @@ class ModelSession(Protocol):
         *,
         token_ids: tuple[int, ...] | None = None,
         options: dict[str, Any] | None = None,
+        tool_actions: tuple[ToolAction, ...] = (),
     ) -> ModelTurn:
         """Send ``observations`` after the model's last message, and return the next turn.
 
         ``token_ids`` pins the exact tokens of the next prompt. They must start with the tokens served so far:
         under ``TraceMode.EXACT_TOKENS``, other tokens break the token contract before the request is sent.
         ``options`` supplies the full options for the request. Only the output limits may change.
+        ``tool_actions`` identifies the completed tool calls in the same order as their results in
+        ``observations``. The optional stall limit compares these calls and result contents.
         """
         ...
 
@@ -148,13 +148,3 @@ class Harness(Protocol):
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
         """Run one attempt. Return when the task is done, and let ``RolloutEnded`` and ``LimitReached`` propagate."""
         ...
-
-    def tool_batch(
-        self, task: TaskSpec, turn: ModelTurn, observations: tuple[dict[str, Any], ...], /
-    ) -> ToolBatch | None:
-        """Recognize the actions and results of a completed tool turn."""
-        return chat_tool_batch(
-            turn.message,
-            observations,
-            shell_arguments={name: binding.command_parameter for name, binding in task.tool_bindings.items()},
-        )

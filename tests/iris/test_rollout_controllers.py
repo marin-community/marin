@@ -12,6 +12,7 @@ from iris.cluster.config import (
     ControllerVmConfig,
     CoreweaveControllerConfig,
     CoreweavePlatformConfig,
+    CoreweaveSyncedSecrets,
     GcpControllerConfig,
     IrisClusterConfig,
     PlatformConfig,
@@ -160,6 +161,17 @@ def test_env_only_signing_key_becomes_an_operator_env_requirement():
     needs = requirements(coreweave_config(signing_key=["env:IRIS_SIGNING_KEY"]))
     assert [n.target for n in needs if n.kind is Need.ENV] == ["IRIS_SIGNING_KEY"]
     assert not [n for n in needs if n.kind is Need.SECRET]
+
+
+def test_synced_secrets_need_no_operator_side_credentials():
+    config = coreweave_config()
+    config.controller.coreweave.synced_secrets = CoreweaveSyncedSecrets(
+        signing_key="iris-test-signing-key",
+        principal_directory="iris-test-principal-directory",
+        storage_credentials="iris-test-storage-credentials",
+    )
+    needs = requirements(config)
+    assert not [n for n in needs if n.kind in (Need.STORAGE_SECRET, Need.SECRET, Need.ENV)]
 
 
 def test_gcs_backed_kubernetes_cluster_needs_no_s3_keys():

@@ -32,6 +32,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
@@ -51,6 +53,8 @@ jobs:
       UV_PROJECT_ENVIRONMENT: /opt/shared-grader-env
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - name: Install native smoke toolchain
         run: apt-get update -qq && apt-get install -y -qq cmake
       - name: Install locked grading dependencies and test tools

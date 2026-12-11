@@ -543,8 +543,8 @@ class RolloutLimits(BaseModel):
     attempt_timeout: float | None = Field(gt=0)
     verifier_timeout: float | None = Field(gt=0)
     cleanup_timeout: float = Field(gt=0)
-    repeat_stall_batches: int | None = Field(default=None, ge=2)
-    """End after this many identical copies of a completed tool action and observation cycle."""
+    repeat_stall_copies: int | None = Field(default=None, ge=2)
+    """End a Shell rollout after this many identical copies of a tool cycle with an action beyond waiting."""
 
 
 class TaskRolloutSpec(BaseModel):

@@ -98,10 +98,12 @@ class RolloutEngine:
         harnesses: Mapping[str, Harness],
         *,
         observer: RolloutObserver | None = None,
+        host_environment: Mapping[str, str] | None = None,
     ):
         self.machines = machines
         self.harnesses = harnesses
         self.observer = observer
+        self.host_environment = host_environment
 
     def check(self, spec: TaskRolloutSpec) -> None:
         """Check the task, harness, and machine requirements before any machine starts."""
@@ -139,7 +141,7 @@ class RolloutEngine:
             spec,
             harness,
             rollout_id,
-            _Recorder(model, spec.limits, spec.trace, events, harness=harness, task=spec.task),
+            _Recorder(model, spec.limits, spec.trace, events, context_recovery=harness.context_recovery),
             _Cleanup(spec.limits.cleanup_timeout),
             events,
             GradeResult(Outcome.UNAVAILABLE, None, "Execution has no final grade"),
@@ -214,6 +216,7 @@ class RolloutEngine:
                 attempt.cleanup,
                 resources,
                 required_capabilities=attempt.harness.required_machine_capabilities | agent_verifier_capabilities(task),
+                host_environment=self.host_environment,
             )
         except Exception as error:
             raise _Interrupted(RolloutOperation.START) from error
@@ -227,14 +230,7 @@ class RolloutEngine:
         cleanup = _CleanupScope(stopped, released, attempt.cleanup)
         recorder = attempt.recorder
         context = HarnessContext(
-            task,
-            spec.limits,
-            machine,
-            events,
-            cleanup,
-            attempt.rollout_id,
-            recorder.begin_turn_budget,
-            recorder.record_tool_batch,
+            task, spec.limits, machine, events, cleanup, attempt.rollout_id, recorder.begin_turn_budget
         )
         failure = await _run_harness(attempt.harness, context, recorder, attempt_deadline=deadline)
         # Stop the agent before it can race output capture or grading. Services it left on the task machine

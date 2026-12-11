@@ -9,7 +9,6 @@ import uuid
 from collections.abc import Callable, Coroutine, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
-from functools import partial
 from typing import Any, NoReturn
 
 from rigging.task_errors import ErrorIdentity, exception_identity
@@ -55,7 +54,7 @@ from rolloutengine.models import (
     Transition,
     TransitionCompleted,
 )
-from rolloutengine.tool_stall import ToolBatch, ToolStallWindow
+from rolloutengine.tool_stall import ToolAction, ToolBatch, ToolStallWindow
 from rolloutengine.trace import _token_trace
 
 ADVANCE_INCOMPLETE = "advance_incomplete"
@@ -188,7 +187,7 @@ class _Request:
     token_ids: tuple[int, ...] | None
     conversation: _Conversation | None
     waited: float
-    tool_batch: ToolBatch | None
+    tool_batch: ToolBatch | None = None
 
 
 class _Recorder:
@@ -208,17 +207,14 @@ class _Recorder:
         mode: TraceMode,
         events: EventSink,
         *,
-        harness: Harness,
-        task: TaskSpec,
+        context_recovery: ContextRecovery,
     ):
         self.model = model
         self.limits = limits
         self.mode = mode
         self.events = events
-        self.context_recovery = harness.context_recovery
-        self.tool_stall = None if limits.repeat_stall_batches is None else ToolStallWindow(limits.repeat_stall_batches)
-        self.tool_batch = None if self.tool_stall is None else partial(harness.tool_batch, task)
-        self.step_tool_batch: ToolBatch | None = None
+        self.context_recovery = context_recovery
+        self.tool_stall = None if limits.repeat_stall_copies is None else ToolStallWindow(limits.repeat_stall_copies)
         self.earlier: list[ConversationRecord] = []
         self.conversation: _Conversation | None = None
         self.request: tuple[_Request, ModelRequest] | None = None
@@ -250,22 +246,18 @@ class _Recorder:
             return conversation.record(self._incomplete())
         return next((record for record in reversed(self.earlier) if record.steps), None)
 
-    async def start(self, prompt: Prompt, *, observations: tuple[dict[str, Any], ...] = ()) -> ModelTurn:
+    async def start(self, prompt: Prompt) -> ModelTurn:
         await self._enter()
         current = self.conversation
-        previous_observations = self.step_observations
-        if self.tool_stall is not None and observations:
-            previous_observations = observations
         if current is not None and (
             self.budget_reached or (self.limits.max_turns is not None and self.turns >= self.limits.max_turns)
         ):
             # The turn and token limits end the attempt before a new conversation. A length stop does not.
-            self._stop_at_limit(previous_observations, None)
-        tool_batch = self._next_tool_batch(previous_observations, None)
+            self._stop_at_limit(self.step_observations, None)
         if current is None:
             self.begin_turn_budget()
         conversation = _Conversation(prompt, self.mode)
-        request = _Request(previous_observations, None, conversation, self._waited(), tool_batch)
+        request = _Request(self.step_observations, None, conversation, self._waited())
         return await self._send(request, conversation.request((), prompt.token_ids))
 
     def begin_turn_budget(self) -> None:
@@ -280,6 +272,7 @@ class _Recorder:
         *,
         token_ids: tuple[int, ...] | None = None,
         options: dict[str, Any] | None = None,
+        tool_actions: tuple[ToolAction, ...] = (),
     ) -> ModelTurn:
         await self._enter()
         conversation = self.conversation
@@ -302,7 +295,11 @@ class _Recorder:
             self._end_step(done=False, observations=observations, token_ids=token_ids, waited=self._waited())
             self.model_error = RolloutContractError("Pinned prompt tokens must start with the tokens served so far")
             raise RolloutEnded("The pinned prompt broke the token contract") from self.model_error
-        tool_batch = self._next_tool_batch(observations, token_ids)
+        tool_batch = None
+        if self.tool_stall is not None and tool_actions:
+            tool_batch = ToolBatch(tool_actions, tuple(observation["content"] for observation in observations))
+            if self.tool_stall.stalls_with(tool_batch):
+                self._stop_at_limit(observations, token_ids, reason=REPEAT_STALL_STOP_REASON)
         request = _Request(observations, token_ids, None, self._waited(), tool_batch)
         model_request = conversation.request(observations, token_ids)
         if options is not None:
@@ -385,26 +382,6 @@ class _Recorder:
     def _ended(self) -> bool:
         deadlines = self.deadlines
         return deadlines is None or deadlines.tool.expired() or deadlines.total.expired() or deadlines.attempt_expired()
-
-    def _next_tool_batch(
-        self, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None
-    ) -> ToolBatch | None:
-        conversation = self.conversation
-        if self.tool_stall is None or self.tool_batch is None or conversation is None or conversation.pending is None:
-            return None
-        batch = self.step_tool_batch
-        if batch is None:
-            batch = self.tool_batch(conversation.pending.turn, observations)
-        if self.tool_stall.stalls_with(batch):
-            self._stop_at_limit(observations, token_ids, reason=REPEAT_STALL_STOP_REASON)
-        return batch
-
-    @property
-    def record_tool_batch(self) -> Callable[[ToolBatch], None] | None:
-        return None if self.tool_stall is None else self._record_tool_batch
-
-    def _record_tool_batch(self, batch: ToolBatch) -> None:
-        self.step_tool_batch = batch
 
     def _stop_at_limit(
         self,
@@ -507,7 +484,6 @@ class _Recorder:
         self.budget_reached = max_total is not None and self.spent_tokens + turn.request_tokens >= max_total
         self.stop_reason = turn.stop_reason
         self.step_observations, self.step_data, self.step_metrics = (), None, {}
-        self.step_tool_batch = None
         self.events.emit(
             ModelTurnCompleted(
                 self.turns,
@@ -676,7 +652,7 @@ async def harness_rollout(
     """
     harness.check(task, limits)
     rollout_id = uuid.uuid4().hex if rollout_id is None else rollout_id
-    recorder = _Recorder(model, limits, trace, events, harness=harness, task=task)
+    recorder = _Recorder(model, limits, trace, events, context_recovery=harness.context_recovery)
     cleanup = _Cleanup(limits.cleanup_timeout)
     async with AsyncExitStack() as released, AsyncExitStack() as stopped:
         context = HarnessContext(
@@ -687,7 +663,6 @@ async def harness_rollout(
             _CleanupScope(stopped, released, cleanup),
             rollout_id,
             recorder.begin_turn_budget,
-            recorder.record_tool_batch,
         )
         failure = await _run_harness(harness, context, recorder, attempt_deadline=None)
     rollout = recorder.rollout(rollout_id, {})

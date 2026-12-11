@@ -731,14 +731,17 @@ With a budget set, a turn that reports neither `usage` nor prompt token IDs, whi
 raises `RolloutContractError` rather than charging nothing.
 Final grading receives the conversation through the last response, without its observations.
 
-`repeat_stall_batches` sets how many identical copies of a completed tool
-cycle end an attempt. Each cycle spans one to eight turns. The engine compares
-the ordered calls and exact results of each turn and ignores per-call IDs.
-Batches that only wait, such as a simple `sleep` or an empty Terminus keystroke,
-can continue polling. Set `repeat_stall_batches=None` to disable the limit.
-When the window matches, the next request raises `LimitReached` with
-`stop_reason="repeat_stall"`. The recorder keeps the last tool results and
-the engine grades the final state.
+`repeat_stall_copies` sets how many identical copies of a completed tool
+cycle end a Shell rollout. A cycle spans one to eight turns. Eight copies
+of an alternating pair take 16 tool turns. The recorder compares the ordered
+calls and exact results and ignores per-call IDs. Wait-only cycles can
+continue polling, including simple `sleep`, `ps -p "$TARGET_PID"`, and
+`jobs` listings. Compound commands, command substitutions, and `jobs -x`
+count as actions.
+
+The limit defaults to `None`. When it fires, the recorder keeps the last
+tool results and refuses the next model request with `repeat_stall`. The
+engine grades the resulting state.
 
 When a model reports `stop_reason="repetition"`, the recorder completes
 the sampled turn and stops the harness before it executes any action from
@@ -791,8 +794,9 @@ The engine grades by grader kind:
 
 A judge grades on the host even when its grader declares a placement, so it uses no verifier machine. It calls
 the service of `TaskRolloutSpec.judge_connection`, or else of `VERIFYIT_JUDGE_BASE_URL` with the key in
-`VERIFYIT_JUDGE_API_KEY`. The judge model is `JudgeSpec.model`, or else `VERIFYIT_JUDGE_MODEL`. The judge reads the
-conversation's answer, or for a `file` answer the captured file's text. Each judge request has `JudgeSpec.request_timeout`, 120 s by default, and for every rubric except
+`VERIFYIT_JUDGE_API_KEY`. The judge model is `JudgeSpec.model`, or else `VERIFYIT_JUDGE_MODEL`. Every judge request
+also carries the connection's `extra_body` fields, or else the JSON object in `VERIFYIT_JUDGE_EXTRA_BODY` (currently restricted to OpenRouter's `provider.only` and `provider.allow_fallbacks`). The judge
+reads the conversation's answer, or for a `file` answer the captured file's text. Each judge request has `JudgeSpec.request_timeout`, 120 s by default, and for every rubric except
 labels the OpenAI client retries a failed request up to two times. The verifier deadline stops only the engine's
 wait: the judge call continues in its worker thread until it ends
 ([#10246](https://github.com/marin-community/marin/issues/10246)). `check` rejects a judge task with a verifier

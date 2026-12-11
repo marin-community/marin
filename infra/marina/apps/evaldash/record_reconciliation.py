@@ -151,6 +151,7 @@ def _read_changed_record(
         kind=ObservationKind.CHANGED,
         run_id=record.run_id,
         record=record.model_copy(update={"step_status": step_status}),
+        record_sha256=hashlib.sha256(found.data).hexdigest(),
     )
 
 
@@ -159,7 +160,7 @@ def _inspect_record(
     state: SourceState | None,
     schedule: VerificationSchedule,
 ) -> RecordObservation:
-    if state is None or state.error is not None:
+    if state is None or state.error is not None or state.record_sha256 is None:
         return _read_changed_record(path, schedule, initial=state is None)
     try:
         version = conditional_object(path).version()
@@ -198,7 +199,9 @@ def inspect_record_paths(
     due = [
         path
         for path in paths
-        if (state := states.get(path)) is None or _utc(state.next_verify_at) <= schedule.checked_at
+        if (state := states.get(path)) is None
+        or state.record_sha256 is None
+        or _utc(state.next_verify_at) <= schedule.checked_at
     ]
 
     def inspect(path: str) -> RecordObservation:

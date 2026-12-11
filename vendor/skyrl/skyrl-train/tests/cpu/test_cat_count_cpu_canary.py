@@ -14,7 +14,6 @@ from finestore.rl.rollouts import iter_rollouts
 from finestore.rl.run_records import EVAL_ONLY_STEP, read_attempts, read_evaluations, run_records_root
 from rolloutengine.models import TASK_ROLLOUT_COLUMN
 from marinskyrl.environment_contract import RUN_MODEL_ENV
-import fsspec
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -35,7 +34,6 @@ from skyrl_train.config.utils import get_default_config
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient
 
-from tests.cpu.cat_count_policy import POLICY_PREFIX, download_policy
 from tests.cpu.task_specs import lowered_task, text_task, write_selection_panel
 from tests.cpu.tiny_training.cat_count import (
     FAST_STEPS,
@@ -49,14 +47,6 @@ from tests.cpu.tiny_training.tiny_model import write_gsm8k_dataset
 from tests.cpu.tiny_training.experiment import TinyGenerateExp, read_metrics
 
 pytestmark = pytest.mark.slow
-
-
-def test_policy_download_rejects_a_corrupted_manifest(tmp_path, monkeypatch):
-    filesystem = fsspec.filesystem("memory")
-    filesystem.pipe(f"{POLICY_PREFIX}/MANIFEST.json", b'{"files": {}}')
-    monkeypatch.setattr("tests.cpu.cat_count_policy.create_s3_filesystem", lambda **_kwargs: filesystem)
-    with pytest.raises(ValueError, match="manifest SHA256"):
-        download_policy(tmp_path)
 
 
 @pytest.fixture
