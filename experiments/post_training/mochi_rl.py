@@ -338,7 +338,9 @@ def _big_mochi_preset() -> Preset:
         RecipePatch(
             generator=sections.Generator(gpu_memory_utilization=0.80),
             trainer=sections.Trainer(
-                rollout_buffer=sections.RolloutBuffer(masked_row_budget=MaskedRowBudget(max_fraction=0.5, window_steps=3))
+                rollout_buffer=sections.RolloutBuffer(
+                    masked_row_budget=MaskedRowBudget(max_fraction=0.5, window_steps=3)
+                )
             ),
         )
     )
