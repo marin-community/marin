@@ -3,25 +3,27 @@
 # The marin-2026-11-30 mini's chat evaluations: the full policy's protocols and judges on fixed item subsets.
 # README.md says how the items were chosen and how to launch them.
 
-# Pinned to Together, with no fallback to OpenRouter's other hosts, so every judgment comes from one deployment.
-together_only: &together_only
-  provider:
-    only: [together]
-    allow_fallbacks: false
-# GPT-OSS-120B through OpenRouter.
+# Each judge is pinned to one OpenRouter host, with no fallback, so all its judgments come from one deployment.
+# GPT-OSS-120B through OpenRouter, on Crusoe's bf16 deployment.
 gpt_oss_judge: &gpt_oss_judge
   deployment: openrouter
   models:
     openai/gpt-oss-120b: provider-managed:openai/gpt-oss-120b
   default_model: openai/gpt-oss-120b
-  extra_body: *together_only
-# GLM-5.3-Flash through OpenRouter, the judge of IMO-ProofBench and PHYSICS-Verified.
+  extra_body:
+    provider:
+      only: [crusoe]
+      allow_fallbacks: false
+# GLM-5.3-Flash through OpenRouter, on Together: the judge of IMO-ProofBench and PHYSICS-Verified.
 glm_judge: &glm_judge
   deployment: openrouter
   models:
     z-ai/glm-5.3-flash: provider-managed:z-ai/glm-5.3-flash
   default_model: z-ai/glm-5.3-flash
-  extra_body: *together_only
+  extra_body:
+    provider:
+      only: [together]
+      allow_fallbacks: false
 # The policy's reply cap, below the 131,072-token window.
 reply_cap: &reply_cap 65536
 openrouter_endpoint: &openrouter_endpoint https://openrouter.ai/api/v1
