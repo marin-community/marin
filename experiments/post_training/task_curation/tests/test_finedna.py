@@ -15,7 +15,8 @@ from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, R
 from taskcompendium.pipeline.sources import conversion_shards, staged_file_rows
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.post_training.task_curation.datasets.finedna import genomeqa, release, seqrecqa_position
+from experiments.post_training.task_curation.datasets.finedna import basic_dna, genomeqa, release, seqrecqa_position
+from experiments.post_training.task_curation.datasets.finedna.basic_grade import score as score_basic
 from experiments.post_training.task_curation.datasets.finedna.position_grade import score as score_position
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.tests.conversion import converted_task, fixture_context
@@ -119,3 +120,72 @@ def test_position_grader_uses_only_the_final_tagged_answer():
         assert score_position(reply, **reference) == 0
     assert score_position("<answer>0 7 A</answer>", **reference) == 0
     assert score_position("<answer>" + "9" * 5000 + " A</answer>", **reference) == 0
+
+
+@pytest.mark.parametrize(
+    ("instruction", "reply", "expected_reward"),
+    [
+        ("Report the GC percentage.", "44.04%", 1),
+        ("Report the GC percentage.", "44.06%", 0),
+        ("Report the GC percentage.", "44% or 49%", 0),
+        ("Show your work. End with Answer: X.", "44%", 0),
+        ("Show your work. End with Answer: X.", "Answer: 44%", 0),
+        ("Show your work. End with Answer: X.", "11 of 25 bases.\nAnswer: 44%", 1),
+        ("Could you show your working?", "44%", 0),
+        ("Could you show your working?", "11 of 25 bases.\n44%", 1),
+        ("Step by step would be great.", "44%", 0),
+        ("Please walk me through it.", "44%", 0),
+        ("Talk me through the steps.", "11 of 25 bases.\n44%", 1),
+        ("Use the format Answer: X.", "44%", 0),
+        ("Use the format Answer: X.", "Answer: 44%", 1),
+    ],
+)
+def test_basic_dna_reward_respects_prompt_format(instruction, reply, expected_reward):
+    recipe = basic_dna.source().config
+    assert recipe is not None
+    task = converted_task(
+        recipe,
+        {
+            "task_group": "basic_dna",
+            "task_type": "gc_content",
+            "prompt": [{"role": "user", "content": instruction}],
+            "answer_text": "44%",
+        },
+    )
+    assert score_basic(reply, **grader_config(task)) == expected_reward
+
+
+@pytest.mark.parametrize(
+    ("kind", "reference", "correct", "incorrect"),
+    [
+        ("first_atg_frame", "Frame +2", ["+2"], ["+1", "Phase +2"]),
+        ("splice_phase", "Phase 1", ["1"], ["2", "Frame 1"]),
+        ("aligned_complement", "TAC", ["TAC", "3\N{PRIME}-TAC-5\N{PRIME}"], ["5'-TAC-3'", "3'-TAC-3'"]),
+        ("reverse_complement", "GTA", ["GTA", "5'-GTA-3'"], ["3'-GTA-5'", "G5'TA"]),
+        ("transcription_template", "GCU", ["5'-GCU-3'"], ["3'-GCU-5'"]),
+        ("trna_anticodon_3to5", "GUA", ["3'-GUA-5'"], ["5'-GUA-3'"]),
+        ("pyrimidine_count", "2", ["2"], ["2%", "2 amino acids", "2.04"]),
+        ("gc_content", "44%", ["44.05%"], ["44 °C", "44.06%"]),
+        ("wallace_tm", "22 °C", ["22", "22 C"], ["22%", "22.1 °C"]),
+        ("orf_amino_acid_count", "2 amino acids", ["2"], ["2%", "2.04 amino acids"]),
+        ("restriction_enzyme_identity", "NotI, PstI", ["NotI and PstI"], ["PstI, NotI"]),
+        (
+            "nr_spacing",
+            "TR/RXR (thyroid hormone receptor; also LXR/RXR) (DR4)",
+            ["TR/RXR (DR4)", "LXR/RXR"],
+            ["TR/RXR (DR2)", "TR/RXR or VDR/RXR (DR4)"],
+        ),
+        (
+            "mutation_effect",
+            "Binding likely retained, since the motif still matches the consensus",
+            ["Binding retained", "Binding likely retained"],
+            ["Binding retained or completely lost"],
+        ),
+    ],
+)
+def test_basic_dna_accepts_complete_answers_in_each_format(kind, reference, correct, incorrect):
+    for prefix in ("", "Answer: ", "My result follows.\nAnswer: "):
+        for answer in correct:
+            assert score_basic(prefix + answer, reference, kind, False, False) == 1
+        for answer in incorrect:
+            assert score_basic(prefix + answer, reference, kind, False, False) == 0
