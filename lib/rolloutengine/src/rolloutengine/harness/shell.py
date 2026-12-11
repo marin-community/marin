@@ -8,6 +8,7 @@ This supplies a single shell tool on the task machine as well as specified host 
 
 import json
 import math
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -50,7 +51,7 @@ from rolloutengine.models import (
     ToolCallCompleted,
     Transition,
 )
-from rolloutengine.tool_stall import ToolAction, is_wait_command
+from rolloutengine.tool_stall import ToolAction
 
 UNKNOWN_TOOL_ERROR = "Unknown tool"
 DEFAULT_SHELL_TOOL = ShellToolConfig()
@@ -58,6 +59,10 @@ WORKSPACE_INSTRUCTION = (
     "Use the {tool_name} tool to inspect and change the workspace. Send a final response when the task is completed."
 )
 SHELL_COMPLETION_INSTRUCTION = "When you are finished, emit a reply with no tool calls."
+_WAIT_COMMANDS = frozenset({"ps", "sleep", "wait"})
+_JOBS_LIST_ARGUMENT = re.compile(r"--|-[lnprs]+|%\S*")
+_SHELL_SYNTAX = re.compile(r"[;&|<>`$()\\\n\r]")
+_QUOTED_SHELL_VARIABLE = re.compile(r'(?<!\S)"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"(?=\s|$)', re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -325,5 +330,18 @@ def _tool_action(call: ConversationToolCall, shell: BoundShellTool | None) -> To
     return ToolAction(
         call.name,
         json.dumps(call.arguments, sort_keys=True),
-        is_wait=isinstance(command, str) and is_wait_command(command),
+        is_wait=isinstance(command, str) and _is_wait_command(command),
     )
+
+
+def _is_wait_command(command: str) -> bool:
+    """Recognize an empty command, a simple wait, or a process poll."""
+    command = command.strip()
+    if not command:
+        return True
+    executable, *arguments = command.split()
+    if executable == "jobs":
+        is_poll = all(_JOBS_LIST_ARGUMENT.fullmatch(argument) for argument in arguments)
+    else:
+        is_poll = executable in _WAIT_COMMANDS
+    return is_poll and _SHELL_SYNTAX.search(_QUOTED_SHELL_VARIABLE.sub("", command)) is None
