@@ -25,7 +25,7 @@ def test_select_and_grade_genomeqa(tmp_path: Path):
     recipe = source.config
     context = fixture_context(recipe)
     reader = source_recipe(recipe, {}, context.grader_environment)
-    prompt = [{"role": "system", "content": "Use the choices."}, {"role": "user", "content": "Choose A or B."}]
+    prompt = [{"role": "system", "content": "Use the choices."}, {"role": "user", "content": "Is K562 chromatin open?"}]
     path = tmp_path / genomeqa.SHARD
     path.parent.mkdir(parents=True)
     pq.write_table(
@@ -39,6 +39,7 @@ def test_select_and_grade_genomeqa(tmp_path: Path):
     assert selected["locator"] == f"{genomeqa.SHARD}:1"
     task = recipe.convert(RawRow("fixture", row_source(reader, selected["locator"]), selected["data"]), context)
     assert isinstance(task, TaskSpec)
+    assert "subtask:k562_chromatin" in task.tags
     assert [event.model_dump(include={"role", "content"}) for event in task.context.events] == prompt
     for resource in task.resources.verifier:
         (tmp_path / resource.path).write_bytes(resource_bytes(resource))
@@ -71,7 +72,7 @@ def test_genomeqa_holdout_follows_the_prompt_in_a_reordered_shard(monkeypatch):
     context = fixture_context(recipe)
     reader = source_recipe(recipe, {}, context.grader_environment)
     held_out = {"prompt": [{"role": "user", "content": "Held-out example."}], "answer_text": "A"}
-    retained = {"prompt": [{"role": "user", "content": "Distinct example."}], "answer_text": "A"}
+    retained = {"prompt": [{"role": "user", "content": "Is this an enhancer or promoter?"}], "answer_text": "A"}
     # A fixed audit key detects changes to prompt serialization.
     held_out_digest = "92cf2aea13c496b0cd263ba4e1ccd9f3fc8b136de8ae8b8fe984bd54e71188af"
     monkeypatch.setitem(genomeqa.BINARY_EVAL_ROWS_BY_PROMPT, held_out_digest, 487)
@@ -83,6 +84,11 @@ def test_genomeqa_holdout_follows_the_prompt_in_a_reordered_shard(monkeypatch):
     assert result.detail.endswith("/binary/train:487")
     other = RawRow("fixture", row_source(reader, f"{genomeqa.SHARD}:3865"), retained)
     assert isinstance(recipe.convert(other, context), TaskSpec)
+
+
+def test_motif_question_with_a_transcription_factor_and_distractors():
+    prompt = "Answer the following question.\nWhich motif matches this transcription factor?\nA) K562\nB) Other"
+    assert genomeqa.subtask_tag(prompt) == "subtask:tf_motif"
 
 
 def test_new_finedna_pin_requires_a_new_holdout_audit(monkeypatch):

@@ -3,6 +3,7 @@
 
 """Convert the GenomeQA group of the pinned FineDNA RL release."""
 
+import re
 import string
 from collections.abc import Mapping
 from pathlib import Path
@@ -39,6 +40,37 @@ BINARY_EVAL_ROWS_BY_PROMPT = {
     "56b3759390304d74764336bb41ceb1c3b65e2ed237bf2cc2250d7887ad2005a2": 135,
 }
 
+# FineDNA leaves task_type empty for GenomeQA. Classify the question stem so choices cannot change its label.
+QUESTION_WRAPPER = re.compile(
+    r"solve the following|answer the following|options\b|[A-D][).:]|sequence\s*:|[ACGTN]{8,}", re.I
+)
+SUBTASK_PATTERNS = {
+    "k562_chromatin": r"K562",
+    "tf_motif": r"motif|consensus|^Choose the short sequence assigned",
+    "tf_binding_site": (
+        r"\bTFBS\b|\bTF\b|transcription factor|ChIP-seq|binding profile|binding region|occupied by|is bound by"
+        r"|experimentally supported target|^Which of these DNA regions is assigned to"
+    ),
+    "enhancer_promoter": r"enhancer|promoter|regulatory (?:annotation|class|element|identity|outlier)",
+    "eukaryote_taxonomy": (
+        r"taxonomic|organism|eukaryot|\bmammal\b|invertebrate|vertebrate|plant|fungi|protist"
+        r"|^Which of the following categories"
+    ),
+}
+
+
+def subtask_tag(prompt: str) -> str:
+    """Identify the reviewed FineDNA question family for training selection."""
+    for line in prompt.splitlines():
+        question = line.strip()
+        if not question or "answer:" in question.lower() or QUESTION_WRAPPER.match(question):
+            continue
+        for family, pattern in SUBTASK_PATTERNS.items():
+            if re.search(pattern, question, re.I):
+                return f"subtask:{family}"
+        break
+    raise ValueError("Unrecognized FineDNA GenomeQA question family")
+
 
 def is_genomeqa(data: Mapping[str, object], _context: ConversionContext) -> bool:
     return data["task_group"] == "genomeqa"
@@ -62,7 +94,8 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         timeout=10.0,
         answer_path=DEFAULT_OUTPUT,
     )
-    return conversation_task(row, events=events, package=package)
+    task = conversation_task(row, events=events, package=package)
+    return task.model_copy(update={"tags": (*task.tags, subtask_tag(events[-1].content))})
 
 
 def golden(task: TaskSpec) -> Reply:
@@ -86,7 +119,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="finedna-genomeqa",
                 source=HfSource("HuggingFaceBio/FineDNA", RELEASE, (SHARD,), SourceFormat.PARQUET, select=is_genomeqa),
                 convert=convert,
-                version="1",
+                version="2",
                 intended_use=IntendedUse.TRAIN,
                 controls=Controls(golden=golden),
                 grader=GRADER_PACKAGES,
