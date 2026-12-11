@@ -93,7 +93,7 @@ HELDOUT_FAMILIES = MappingProxyType(
         "ultra_sft_step3200_stem_mcqa": "stem",
     }
 )
-AAII_CATEGORIES = MappingProxyType(
+FAMILY_CATEGORIES = MappingProxyType(
     {
         "agentic": "coding",
         "calibforge": "coding",
@@ -567,7 +567,7 @@ def _manifest_records(tasks: tuple[TaskSpec, ...], active: set[str]) -> Iterator
             task,
             TaskStrata(
                 family=family,
-                aai_category=AAII_CATEGORIES[family],
+                aai_category=FAMILY_CATEGORIES[family],
                 source=structural_catalog_id if structural else catalog_ids[contract["dataset"]],
             ),
             state=MembershipState.ACTIVE if task.id in active else MembershipState.CANDIDATE,
@@ -664,7 +664,7 @@ def write_training(
                     TASK_SPEC_COLUMN: row.task_json,
                     **TaskStrata(
                         family=family,
-                        aai_category=AAII_CATEGORIES.get(family, "untagged"),
+                        aai_category=FAMILY_CATEGORIES.get(family, "untagged"),
                         source=row.source_id,
                         difficulty="unrated" if row.source_id in releases else "untagged",
                         agentic="agentic" in task.tags,
@@ -915,8 +915,8 @@ def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecip
     missing = recipe.sources.keys() - curated.keys()
     if missing:
         raise ValueError(f"Selection requires curation sources: {', '.join(sorted(missing))}")
-    if uncategorized := sorted({source.family for source in recipe.released} - AAII_CATEGORIES.keys()):
-        raise ValueError(f"Released families require AAII categories: {', '.join(uncategorized)}")
+    if uncategorized := sorted({source.family for source in recipe.released} - FAMILY_CATEGORIES.keys()):
+        raise ValueError(f"Released families require categories: {', '.join(uncategorized)}")
     source_families = {**recipe.sources, **{source.uri: source.family for source in recipe.released}}
     if len(source_families) != len(recipe.sources) + len(recipe.released):
         raise ValueError("Selection sources must have distinct IDs")
