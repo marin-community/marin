@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pyarrow.ipc as ipc
 import server
-from config import BridgeConfig, ClusterTarget
+from config import CLUSTERS, BridgeConfig, ClusterTarget
 from dashboard_stitch import stitch_all
 from finelog.deploy.config import load_finelog_config
 from finelog.deploy.connect import open_client
@@ -112,6 +112,9 @@ def replay_bridge_config() -> BridgeConfig:
         github_app_credentials=None,
         cw_read_token=None,
         loom_alerts=None,
+        clusters=CLUSTERS,
+        cf_access_credentials=None,
+        finelog_auth=None,
     )
 
 

@@ -1,4 +1,4 @@
-export type InfraPanelView = 'status' | 'cluster' | 'nightlies' | 'commits' | 'wandb' | 'sm';
+export type InfraPanelView = 'status' | 'cluster' | 'nightlies' | 'commits' | 'wandb' | 'sm' | 'allocation';
 
 export interface InfraPanelOptions {
   view: InfraPanelView;
@@ -119,4 +119,14 @@ export interface SmUtilizationRasterData {
   devices: SmUtilizationDevice[];
   timestamps: number[];
   values: Float32Array;
+}
+
+/** Mean chips allocated in one bucket to one series (a priority band or a user) on one cluster and chip type. */
+export interface AllocationPoint {
+  bucket: number;
+  cluster: string;
+  generation: string;
+  /** Missing on the bridge's idle-bucket filler rows (``_with_idle_buckets`` in fleet_allocated_observability.py). */
+  series?: string;
+  chips: number;
 }

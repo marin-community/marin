@@ -28,20 +28,20 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import tomlkit
 from harbor_config.models.task.config import EnvironmentConfig
+from shellbox.image import InlineFile, TaskResource
+from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
-    InlineFile,
+    GraderMachine,
     PlainText,
     ResourceGroups,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
     Source,
-    TaskResource,
     TaskSpec,
     TextMessage,
 )
@@ -492,7 +492,7 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
         grader=ScriptGrader(
             argv=("bash", "/tests/test.sh"),
             cwd=workdir,
-            environment=requirements,
+            placement=GraderMachine(environment=requirements),
             reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
         ),
         source=Source(dataset="smartie-calibforge-rebuilt", revision="1", row=task_id, importer_revision="1"),

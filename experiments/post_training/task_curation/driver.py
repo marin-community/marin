@@ -4,7 +4,6 @@
 """Plan RL curation, then run source pipelines locally or on Iris."""
 
 import json
-import os
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from functools import partial
@@ -13,17 +12,18 @@ from typing import cast
 
 import click
 from finestore.rl.curation import SourceDeclaration
+from finestore.rl.source_identity import canonical_source_id
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from fray.types import ResourceConfig
-from iris.cluster.client.job_info import get_job_info
 from marin.execution.lazy import ArtifactStep, run
 from marin.processing.embeddings.harrier import HARRIER_DIM, HARRIER_REPO, HARRIER_REVISION, HarrierConfig, load_harrier
 from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.backends.iris.machine import IrisMachineFactory
-from shellbox.machine import Backend, MachineFactory
+from rigging.secrets import get_secret
+from shellbox.deployment import DAYTONA_API_KEY, ShellboxConfig
+from shellbox.machine import Backend
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.assessment import AssessmentSampling
 from taskcompendium.pipeline.assessment_review import ASSESSMENT_RUBRIC, AssessmentModel
@@ -64,7 +64,7 @@ from experiments.post_training.task_curation.embedding import (
     curation_embedding_pipeline,
 )
 from experiments.post_training.task_curation.local import artifact_prefix, run_local_steps
-from experiments.post_training.task_curation.pipeline import CampaignMachines
+from experiments.post_training.task_curation.pipeline import RlDataArtifact
 from experiments.post_training.task_curation.selection import (
     SELECTION_INPUT_PREFIX,
     EvalLiteRecipe,
@@ -107,24 +107,20 @@ def _selected_sources(sources: tuple[str, ...]) -> dict[str, RlDataSource]:
     }
 
 
-def _image_factory(backend: Backend | None, controller_url: str | None) -> MachineFactory | None:
-    if backend is None:
-        return None
-    if backend == Backend.GVISOR:
-        if controller_url is None:
-            job = get_job_info()
-            controller_url = job.controller_address if job is not None else None
-        if controller_url is None:
-            raise click.UsageError("--image-backend gvisor requires --controller-url outside an Iris job")
-        return IrisMachineFactory(controller_url=controller_url, job_ttl=IRIS_JOB_TTL, secret_env=None)
-    if backend != Backend.DAYTONA:
-        raise ValueError(f"Unsupported image backend: {backend}")
-    # Daytona is an optional Shellbox dependency; local and Iris campaigns do not import its SDK.
-    try:
-        from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
-    except ImportError as error:
-        raise click.UsageError("--image-backend daytona requires the Shellbox daytona extra") from error
-    return DaytonaMachineFactory()
+def _deployment(image_backend: str | None, controller_url: str | None, simulator_catalog: str | None) -> ShellboxConfig:
+    order = [Backend.SHELLSIM]
+    options: dict[Backend, dict] = {
+        Backend.SHELLSIM: {"pypi_catalog": simulator_catalog},
+        Backend.LOCAL: {"image_mode": "host_only"},
+    }
+    if image_backend == Backend.IRIS:
+        order.append(Backend.IRIS)
+        options[Backend.IRIS] = {"controller_url": controller_url, "job_ttl": IRIS_JOB_TTL}
+    elif image_backend == Backend.DAYTONA:
+        order.append(Backend.DAYTONA)
+        options[Backend.DAYTONA] = {"api_key_env": DAYTONA_API_KEY}
+    order.append(Backend.LOCAL)
+    return ShellboxConfig(order=tuple(order), options=options)
 
 
 def _publish_campaign(report_path: str, selected: dict[str, RlDataSource], catalog_root: str) -> None:
@@ -214,6 +210,10 @@ def _quick_conversion(
     return roots
 
 
+def source_key(root: str) -> str:
+    return canonical_sha256(json.loads((StoragePath(root) / "manifest.json").read_text()))
+
+
 def _write_corpus(roots: dict[str, str], inventory: list[SourceDeclaration], report_path: str, population: str) -> None:
     sources = []
     for identifier, root in roots.items():
@@ -240,31 +240,33 @@ def _write_corpus(roots: dict[str, str], inventory: list[SourceDeclaration], rep
 
 
 @dataclass(frozen=True)
-class _CorpusSources:
+class CorpusSources:
     roots: dict[str, str]
     inventory: list[SourceDeclaration]
     population: str
+    source_keys: dict[str, str]
 
 
-def _corpus_sources(corpus: str) -> _CorpusSources:
+def corpus_sources(corpus: str) -> CorpusSources:
+    """Read a corpus and verify the saved source manifest keys."""
     document = json.loads(StoragePath(corpus).read_text())
     inventory = [SourceDeclaration.model_validate(row) for row in document["inventory"]]
-    roots = {}
+    roots, keys = {}, {}
     for row in document["sources"]:
-        manifest = json.loads((StoragePath(row["root"]) / "manifest.json").read_text())
-        if canonical_sha256(manifest) != row["source_key"]:
-            raise ValueError(f"Corpus source manifest changed: {row['source_id']}")
+        if source_key(row["root"]) != row["source_key"]:
+            raise ValueError(f"source {row['source_id']} changed since it was pinned")
         if row["source_id"] in roots:
             raise ValueError(f"Duplicate corpus source: {row['source_id']}")
         roots[row["source_id"]] = row["root"]
-    return _CorpusSources(roots, inventory, document["population"])
+        keys[row["source_id"]] = row["source_key"]
+    return CorpusSources(roots, inventory, document["population"], keys)
 
 
-def _corpus_inputs(corpus: _CorpusSources, population: str, name: str, version: str) -> dict[str, ArtifactStep]:
+def _corpus_inputs(corpus: CorpusSources, population: str, name: str, version: str) -> dict[str, ArtifactStep]:
     if corpus.population != population:
         raise click.UsageError("EvalLite requires a converted corpus; training selection requires an admitted corpus")
     return {
-        source_id: ArtifactStep.adopt(f"{SELECTION_INPUT_PREFIX}/{name}/{source_id}", version, root)
+        canonical_source_id(source_id): ArtifactStep.adopt(f"{SELECTION_INPUT_PREFIX}/{name}/{source_id}", version, root)
         for source_id, root in sorted(corpus.roots.items())
     }
 
@@ -308,8 +310,7 @@ def _embedding_pass(
 ) -> None:
     curated = {}
     for source_id, root in roots.items():
-        manifest = json.loads((StoragePath(root) / "manifest.json").read_text())
-        digest = canonical_sha256(manifest)
+        digest = source_key(root)
         curated[source_id] = ArtifactStep.adopt(f"rl-semantics/source-{digest[:16]}", INPUTS_VERSION, source=root)
     curriculum = TASK_CURRICULUM
     if catalog_root is not None:
@@ -410,12 +411,12 @@ def _embedding_pass(
 )
 @click.option(
     "--image-backend",
-    type=click.Choice([Backend.GVISOR.value, Backend.DAYTONA.value]),
+    type=click.Choice([Backend.IRIS.value, Backend.DAYTONA.value]),
     help="Image controls: gvisor (an Iris SANDBOX job) or daytona. Omit for local and simulator controls only.",
 )
 @click.option(
     "--controller-url",
-    help="Controller for --image-backend gvisor (Iris SANDBOX jobs); defaults to the current Iris job's controller.",
+    help="Controller for --image-backend iris; defaults to the current Iris job's controller.",
 )
 @click.option(
     "--simulator-catalog",
@@ -577,11 +578,11 @@ def main(
     if corpus is not None and embed is None:
         if eval_lite is not None:
             panel = EvalLiteRecipe.model_validate_json(StoragePath(eval_lite).read_text())
-            inputs = _corpus_inputs(_corpus_sources(corpus), "converted", panel.name, panel.version)
+            inputs = _corpus_inputs(corpus_sources(corpus), "converted", panel.name, panel.version)
             step = eval_lite_step(inputs, panel)
         else:
             assert selection_recipe is not None
-            inputs = _corpus_inputs(_corpus_sources(corpus), "admitted", selection_recipe.name, selection_recipe.version)
+            inputs = _corpus_inputs(corpus_sources(corpus), "admitted", selection_recipe.name, selection_recipe.version)
             step = task_selection_step(inputs, selection_recipe)
         _selection_pass(step, cache_dir=cache_dir, do_run=do_run)
         return
@@ -652,10 +653,14 @@ def main(
     declarations = {source.declaration.id: source.declaration for source in {**all_sources(), **selected}.values()}
     inventory = list(declarations.values())
     if corpus is not None:
-        restored = _corpus_sources(corpus)
+        restored = corpus_sources(corpus)
         assert embedding is not None
         # Refresh recorded inventory entries by ID while retaining entries no longer in the catalog.
-        corpus_inventory = {row.id: row for row in restored.inventory}
+        corpus_inventory: dict[str, SourceDeclaration] = {}
+        for row in restored.inventory:
+            key = canonical_source_id(row.id)
+            if key not in corpus_inventory or row.id == key:
+                corpus_inventory[key] = row
         corpus_inventory.update({row.id: row for row in inventory})
         embedding(
             restored.roots,
@@ -736,16 +741,13 @@ def main(
         review=review,
         review_cache=review_cache or (str(cache_dir / "review-cache") if cache_dir else None),
         base_url=base_url,
-        api_key=os.environ.get(GLM_BULK_TOKEN_ENV),
+        api_key=get_secret(GLM_BULK_TOKEN_ENV),
         relay_job=relay_job,
         review_concurrency=review_concurrency,
         normalized_shards=(
             normalized_shards if normalized_shards is not None else (LOCAL_NORMALIZED_SHARDS if cache_dir else None)
         ),
-        machines=CampaignMachines(
-            image_factory=_image_factory(Backend(image_backend) if image_backend is not None else None, controller_url),
-            simulator_catalog=simulator_catalog,
-        ),
+        deployment=_deployment(image_backend, controller_url, simulator_catalog),
         seed=seed,
         quality_sample_size=quality_sample_size,
         verification_sample_size=verification_sample_size,
@@ -831,9 +833,14 @@ def main(
             raise
         else:
             _publish_campaign(report_path, selected, publication_root)
-        if selection_step is not None or embedding is not None:
-            roots = {source.info.id: step.path() for source, step in zip(selected.values(), curation_steps, strict=True)}
-            _write_corpus(roots, inventory, report_path, "admitted")
+        if processing_mode == SourceProcessingMode.FULL or embedding is not None:
+            roots = {
+                source.info.id: step.path()
+                for source, step in zip(selected.values(), curation_steps, strict=True)
+                if embedding is not None or issubclass(step.artifact_type, RlDataArtifact)
+            }
+            if roots:
+                _write_corpus(roots, inventory, report_path, "admitted")
         if selection_step is not None:
             result = run(selection_step, max_concurrent=1)[0]
             click.echo(json.dumps({TASK_SELECTION_KEY: result.path}, indent=2))

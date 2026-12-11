@@ -251,6 +251,22 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
     assert cfg.trainer.algorithm.advantage_estimator in available_advantage_estimators, (
         f"invalid advantage_estimator: {cfg.trainer.algorithm.advantage_estimator}. Must be one of {available_advantage_estimators}"
     )
+    if bool(cfg.trainer.algorithm.rloo_clamp_all_fail_positive_advantage) and str(
+        cfg.trainer.algorithm.advantage_estimator
+    ) not in ("rloo_n", "rloo_n_pbs"):
+        raise ValueError(
+            "trainer.algorithm.rloo_clamp_all_fail_positive_advantage requires the rloo_n or rloo_n_pbs "
+            f"advantage estimator; got {cfg.trainer.algorithm.advantage_estimator}"
+        )
+    if bool(cfg.trainer.algorithm.rloo_clamp_all_fail_positive_advantage):
+        shaping_enabled = bool(cfg.generator.get("trajectory_reward_shaping", {}).get("enabled", False))
+        judge_enabled = bool(cfg.generator.get("loop_judge", {}).get("enabled", False))
+        if not shaping_enabled and not judge_enabled:
+            raise ValueError(
+                "trainer.algorithm.rloo_clamp_all_fail_positive_advantage does nothing without "
+                "generator.trajectory_reward_shaping.enabled or generator.loop_judge.enabled; "
+                "enable one of them or drop the clamp flag"
+            )
     contract = group_contract(cfg.trainer.algorithm.advantage_estimator)
     if uses_trajectory_selector and not isinstance(contract, NoGroupAdvantage):
         raise ValueError("best-of-N selection requires a no-group advantage estimator")
@@ -567,10 +583,6 @@ def validate_driver_config(
 
     normalize_logging_backends(cfg)
     validate_rollout_launch(cfg, operation)
-    if cfg.get("terminal_bench_config") is not None:
-        from skyrl_train.rollouts.harbor_tasks import HarborTaskSettings
-
-        HarborTaskSettings.from_config(cfg.terminal_bench_config)
     validate_cfg(cfg, check_runtime_resources=check_runtime_resources)
     if check_runtime_resources:
         from skyrl_train.utils.progress import configure_progress

@@ -9,15 +9,22 @@ from pathlib import Path
 
 import httpx
 import pytest
+import tomli_w
 from verifyit.grade import GradingInfraError, InvalidTask, Status, grade, run, write_reward
 from verifyit.modes import grade_judge
 from verifyit.spec import (
     Constraint,
     EmptyOutputPolicy,
+    ExtractGroup,
     JudgeCompletionPolicy,
+    JudgeSamplingParams,
     JudgeSpec,
+    StripOuterWhitespace,
+    StripReasoningBlocks,
+    apply_judge_extra_body,
     parse_spec,
     render_spec,
+    spec_to_table,
 )
 
 # The dataset's own reference answer, apostrophe included: the gate must fold case, spacing and
@@ -29,7 +36,7 @@ REFERENCE = (
 BOXED_RESPONSE = f"The victim state may act only in the narrow case described.\n\\boxed{{{REFERENCE}}}"
 SPACED_RESPONSE = REFERENCE.lower().replace("attack and", "attack   and").rstrip(".")
 QUESTION = "Under the narrow interpretation of Article 51 of the UN Charter, when may force be used?"
-ENV_VARS = ("VERIFYIT_JUDGE_BASE_URL", "VERIFYIT_JUDGE_API_KEY", "VERIFYIT_JUDGE_MODEL")
+ENV_VARS = ("VERIFYIT_JUDGE_BASE_URL", "VERIFYIT_JUDGE_API_KEY", "VERIFYIT_JUDGE_MODEL", "VERIFYIT_JUDGE_EXTRA_BODY")
 
 
 class FakeJudgeServer(ThreadingHTTPServer):
@@ -61,7 +68,7 @@ class _Handler(BaseHTTPRequestHandler):
         usage = {}
         if server.usage_tokens:
             index = min(len(server.prompts) - 1, len(server.usage_tokens) - 1)
-            usage = {"usage": {"completion_tokens": server.usage_tokens[index]}}
+            usage = {"usage": {"completion_tokens": server.usage_tokens[index], "prompt_tokens": 123}}
         body = json.dumps(
             {
                 "id": "chatcmpl-fake",
@@ -242,6 +249,17 @@ def test_unparseable_reply_is_retried_once_then_masks_candidate(tmp_path, fake_j
     assert len(fake_judge.prompts) == 2
 
 
+@pytest.mark.parametrize("rubric", ["reference", "checklist"])
+def test_default_transport_recovers_from_transient_failure(tmp_path, fake_judge, rubric):
+    fake_judge.http_statuses = [503, 200]
+    fake_judge.retry_after = "0"
+    fake_judge.replies = ["SCORE: 1"]
+    spec = JudgeSpec(rubric=rubric, references=(REFERENCE,), criteria=("Be correct",), exact_gate=False)
+    reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "candidate"))
+    assert (reward.status, reward.reward) == (Status.SCORED, 1)
+    assert len(fake_judge.requests) == 2
+
+
 def test_second_attempt_is_accepted(tmp_path, fake_judge):
     fake_judge.replies = ["I cannot grade this.", "Matches the reference.\nSCORE: 1"]
     spec = JudgeSpec(references=(REFERENCE,), exact_gate=False)
@@ -276,6 +294,8 @@ def test_reference_retries_truncation_with_budget_and_records_attempts(tmp_path,
         {"finish_reason": "length", "completion_tokens": 1024},
         {"finish_reason": "stop", "completion_tokens": 1600},
     ]
+    assert [reply["usage"]["prompt_tokens"] for reply in reward.detail["judge_responses"]] == [123, 123]
+    assert reward.detail["judge_responses"][-1]["choices"][0]["message"]["content"] == "SCORE: 0.5"
 
 
 def test_reference_exhausted_truncation_is_unscored_with_attempts(tmp_path, fake_judge):
@@ -354,6 +374,11 @@ def test_checklist_records_attempts_per_criterion(tmp_path, fake_judge):
         ],
         [{"finish_reason": "stop", "completion_tokens": 100}],
     ]
+    assert [
+        reply["usage"]["prompt_tokens"]
+        for criterion in reward.detail["criteria"]
+        for reply in criterion["judge_responses"]
+    ] == [123, 123, 123]
 
 
 def test_checklist_truncated_criterion_keeps_partial_diagnostics_without_score(tmp_path, fake_judge):
@@ -373,12 +398,15 @@ def test_checklist_truncated_criterion_keeps_partial_diagnostics_without_score(t
 
 
 def test_checklist_shows_the_context_file_to_the_judge(tmp_path, fake_judge):
-    context = "é" * (grade_judge.CONTEXT_LIMIT - 4) + "TAIL" + "excluded"
+    context_limit = 24
+    context = "é" * (context_limit - 4) + "TAIL" + "excluded"
     (tmp_path / "conversation.txt").write_text(context)
     fake_judge.replies = ["SCORE: 1"]
-    spec = JudgeSpec(rubric="checklist", criteria=(CRITERIA[0],), context="conversation.txt")
+    spec = JudgeSpec(
+        rubric="checklist", criteria=(CRITERIA[0],), context="conversation.txt", context_char_limit=context_limit
+    )
     grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "1. 2. 3."))
-    assert context[: grade_judge.CONTEXT_LIMIT] in fake_judge.prompts[0]
+    assert context[:context_limit] in fake_judge.prompts[0]
     assert "excluded" not in fake_judge.prompts[0]
 
 
@@ -481,6 +509,8 @@ def test_malformed_final_judge_labels_never_award_reward(tmp_path, fake_judge, r
 def _label_spec(**overrides) -> JudgeSpec:
     values = dict(
         rubric="labels",
+        transport_attempts=1,
+        parse_attempts=1,
         references=("reference answer",),
         question="trusted question",
         system_prompt="Compare {reference} against {candidate} for {question}.",
@@ -521,6 +551,53 @@ def test_configured_judge_labels_on_real_http_boundary(tmp_path, fake_judge, rep
     ]
 
 
+@pytest.mark.parametrize(("api", "parse_attempts"), [("chat_completions", 2), ("responses", 1)])
+@pytest.mark.parametrize(
+    ("retry_reply", "expected_status"),
+    [("[[A=B]]", Status.SCORED), ("[[A!=B]]\n[[A=B]]", Status.INFRA_ERROR)],
+)
+def test_malformed_label_judge_gets_one_corrective_request(
+    tmp_path, fake_judge, api, parse_attempts, retry_reply, expected_status
+):
+    fake_judge.replies = ["The answers look equivalent."] * parse_attempts + [retry_reply]
+    spec = _label_spec(api=api, parse_attempts=parse_attempts, system_prompt="")
+    path = tmp_path / "verifier.toml"
+    path.write_text(render_spec(spec))
+    result = run(path, _workspace(tmp_path, "candidate"))
+
+    prompt = "A: reference answer\nB: candidate"
+    assert fake_judge.prompts[:-1] == [prompt] * parse_attempts
+    assert fake_judge.prompts[-1].startswith(prompt)
+    correction = fake_judge.prompts[-1][len(prompt) :]
+    assert "[[A=B]]" in correction and "[[A!=B]]" in correction
+    assert result.status is expected_status
+    assert result.reward == (1.0 if expected_status is Status.SCORED else 0.0)
+    assert result.detail["strict_format_retry"] is True
+
+
+@pytest.mark.parametrize("finish_reason", ["stop", "length"])
+def test_label_parse_retry_preserves_context_and_attempt_diagnostics(fake_judge, finish_reason):
+    fake_judge.replies = ["unclear", "[[A=B]]"]
+    fake_judge.finish_reasons = ["stop", finish_reason]
+    spec = _label_spec(parse_attempts=2, system_prompt="Context: {context}")
+    if finish_reason == "length":
+        with pytest.raises(GradingInfraError) as raised:
+            grade_judge.grade_judge_candidate(spec, "candidate", context="trusted context")
+        detail = raised.value.detail
+    else:
+        result = grade_judge.grade_judge_candidate(spec, "candidate", context="trusted context")
+        assert result.reward == 1
+        detail = result.detail
+    assert detail["parse_attempt"] == 2
+    assert detail["previous_parse_attempts"] == [{"attempt": 1, "completion": "unclear"}]
+    assert [request["messages"] for request in fake_judge.requests] == [
+        [
+            {"role": "system", "content": "Context: trusted context"},
+            {"role": "user", "content": "A: reference answer\nB: candidate"},
+        ]
+    ] * 2
+
+
 @pytest.mark.parametrize(
     ("candidate", "final_answer"),
     [
@@ -530,14 +607,14 @@ def test_configured_judge_labels_on_real_http_boundary(tmp_path, fake_judge, rep
 )
 def test_label_judge_can_exclude_candidate_reasoning(tmp_path, fake_judge, candidate, final_answer):
     fake_judge.replies = ["[[A=B]]"]
-    spec = _label_spec(strip_candidate_reasoning_blocks=True)
+    spec = _label_spec(candidate_steps=(StripReasoningBlocks(),))
     result = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, candidate))
     assert result.reward == 1.0
     assert fake_judge.prompts == [f"A: reference answer\nB: {final_answer}"]
 
 
 def test_unfinished_candidate_reasoning_is_an_empty_answer(tmp_path, fake_judge):
-    spec = _label_spec(strip_candidate_reasoning_blocks=True)
+    spec = _label_spec(candidate_steps=(StripReasoningBlocks(),))
     result = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "<think>unfinished"))
     assert (result.reward, result.detail) == (0.0, {"reason": "no_output"})
     assert fake_judge.requests == []
@@ -555,16 +632,24 @@ def test_configured_judge_incomplete_score_cannot_pass(tmp_path, fake_judge, rea
     assert result.reward == 0.0
 
 
-def test_configured_judge_only_retries_incomplete_completion_budget(tmp_path, fake_judge):
-    fake_judge.replies = ["[[A=B]]", "[[A!=B]]"]
-    fake_judge.finish_reasons = ["length", "stop"]
+@pytest.mark.parametrize(
+    ("completed_reply", "expected_budgets"),
+    [
+        ("[[A!=B]]", [8192, 16384]),
+        ("The answers look different.", [8192, 16384, 16384]),
+    ],
+)
+def test_label_judge_reuses_completed_reply_budget_on_format_retry(
+    tmp_path, fake_judge, completed_reply, expected_budgets
+):
+    fake_judge.replies = ["[[A=B]]", completed_reply, "[[A!=B]]"]
+    fake_judge.finish_reasons = ["length", "stop", "stop"]
     _workspace(tmp_path, "candidate")
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(_label_spec(incomplete_retry_tokens=16384)))
     result = run(spec_path, tmp_path)
-    assert result.status is Status.SCORED
-    assert result.reward == 0.0
-    assert [request["max_completion_tokens"] for request in fake_judge.requests] == [8192, 16384]
+    assert (result.status, result.reward) == (Status.SCORED, 0.0)
+    assert [request["max_completion_tokens"] for request in fake_judge.requests] == expected_budgets
 
 
 @pytest.mark.parametrize(
@@ -769,6 +854,93 @@ def test_direct_candidate_uses_explicit_connection_and_preserves_text(fake_judge
     assert "private-test-key" not in repr(connection)
 
 
+ROUTING = {"provider": {"only": ["together"], "allow_fallbacks": False}}
+
+
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+def test_connection_extra_body_reaches_the_judge_request(fake_judge, api):
+    fake_judge.replies = ["CORRECT"]
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1", "test-key", extra_body=ROUTING
+    )
+    spec = _label_spec(model="explicit-model", api=api, label_scan="whole", label_scores={"CORRECT": 1.0})
+    assert grade_judge.grade_judge_candidate(spec, "candidate", connection=connection).reward == 1.0
+    assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
+
+
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+def test_connection_extra_body_reasoning_effort_overrides_spec(fake_judge, api):
+    fake_judge.replies = ["CORRECT"]
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1",
+        "test-key",
+        extra_body={**ROUTING, "reasoning_effort": "low"},
+    )
+    spec = _label_spec(
+        model="explicit-model", api=api, reasoning_effort="high", label_scan="whole", label_scores={"CORRECT": 1.0}
+    )
+    assert grade_judge.grade_judge_candidate(spec, "candidate", connection=connection).reward == 1.0
+    request = fake_judge.requests[0]
+    assert request["provider"] == ROUTING["provider"]
+    if api == "chat_completions":
+        assert request["reasoning_effort"] == "low"
+        assert "reasoning" not in request
+    else:
+        assert request["reasoning"] == {"effort": "low"}
+        assert "reasoning_effort" not in request
+
+
+@pytest.mark.parametrize(
+    "api,payload,expected",
+    [
+        (
+            "chat_completions",
+            {"model": "m", "reasoning": {"effort": "high", "max_tokens": 2000, "summary": "auto"}},
+            {"model": "m", "reasoning_effort": "low", "reasoning": {"summary": "auto"}, **ROUTING},
+        ),
+        (
+            "chat_completions",
+            {"model": "m", "reasoning": {"max_tokens": 2000}},
+            {"model": "m", "reasoning_effort": "low", **ROUTING},
+        ),
+        (
+            "responses",
+            {"model": "m", "reasoning": {"max_tokens": 2000, "summary": "auto"}, "reasoning_effort": "high"},
+            {"model": "m", "reasoning": {"effort": "low", "summary": "auto"}, **ROUTING},
+        ),
+    ],
+)
+def test_apply_judge_extra_body_clears_conflicting_reasoning_controls(api, payload, expected):
+    assert apply_judge_extra_body(payload, {**ROUTING, "reasoning_effort": "low"}, api=api) == expected
+
+
+def test_environment_extra_body_reaches_the_judge_request(tmp_path, fake_judge, monkeypatch):
+    monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(ROUTING))
+    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False)
+    assert grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "an answer")).reward == 1.0
+    assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
+
+
+@pytest.mark.parametrize(
+    "bad_extra_body",
+    [
+        {"model": "override"},
+        {"provider": {"only": ["together"], "order": ["together"]}},
+        {"provider": {"only": []}},
+        {"provider": {"allow_fallbacks": "false"}},
+        {"reasoning_effort": ""},
+        {"reasoning_effort": "   "},
+        {"reasoning_effort": 3},
+    ],
+)
+def test_unrecognized_or_malformed_extra_body_is_rejected(bad_extra_body, monkeypatch):
+    with pytest.raises(ValueError):
+        grade_judge.JudgeConnection("http://127.0.0.1:1/v1", "test-key", extra_body=bad_extra_body)
+    monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(bad_extra_body))
+    with pytest.raises(InvalidTask):
+        grade_judge.env_extra_body()
+
+
 @pytest.mark.parametrize(
     "statuses,retry_after,budget,expected_status,expected_requests",
     [
@@ -825,68 +997,6 @@ def test_direct_candidate_provider_failure_never_returns_a_score(fake_judge):
         grade_judge.grade_judge_candidate(spec, "wrong")
 
 
-def test_paired_ordinal_matches_source_ties_and_circular_mean():
-    edges = [(0, 1), (1, 2), (2, 0)]
-    ratings = [
-        dict(left=0, right=1, score_left=1, score_right=1, ranking=1),
-        dict(left=1, right=2, score_left=5, score_right=5, ranking=6),
-        dict(left=2, right=0, score_left=4, score_right=2, ranking=3.5),
-    ]
-    # Independent source arithmetic: equal ratings receive +/- (3.5-ranking).
-    expected_raw = [(3.5 + 2) / 2, (-1.5 + 2.5) / 2, (7.5 + 4) / 2]
-    verdicts = grade_judge.grade_paired_ordinal(3, edges, ratings)
-    assert [v.detail["raw_score"] for v in verdicts] == pytest.approx(expected_raw)
-    assert [v.reward for v in verdicts] == pytest.approx([(raw + 1.5) / 9 for raw in expected_raw])
-    assert all(v.status is Status.SCORED for v in verdicts)
-    # Opposite directed edges are distinct, including the source's size-two circle.
-    pair = grade_judge.grade_paired_ordinal(
-        2, [(0, 1), (1, 0)], [ratings[0], dict(left=1, right=0, score_left=1, score_right=1, ranking=3.5)]
-    )
-    assert [v.detail["raw_score"] for v in pair] == pytest.approx([2.25, -0.25])
-    assert [v.reward for v in pair] == pytest.approx([3.75 / 9, 1.25 / 9])
-
-
-@pytest.mark.parametrize("fault", ["missing", "duplicate", "self", "bool", "nonfinite", "range"])
-def test_paired_ordinal_invalidates_whole_provider_cohort(fault):
-    ratings = [
-        dict(left=0, right=1, score_left=5, score_right=4, ranking=1),
-        dict(left=1, right=0, score_left=5, score_right=4, ranking=1),
-    ]
-    if fault == "missing":
-        ratings.pop()
-    elif fault == "duplicate":
-        ratings[1] = dict(ratings[0])
-    elif fault == "self":
-        ratings[1]["right"] = 1
-    elif fault == "bool":
-        ratings[1]["left"] = True
-    elif fault == "nonfinite":
-        ratings[1]["score_left"] = float("nan")
-    else:
-        ratings[1]["ranking"] = 7
-    with pytest.raises(RuntimeError, match="protocol"):
-        grade_judge.grade_paired_ordinal(2, [(0, 1), (1, 0)], ratings)
-
-
-@pytest.mark.parametrize("size,edges", [(1, [(0, 0)]), (2, [(0, 0)]), (2, [(0, 1), (0, 1)]), (3, [(0, 1)])])
-def test_paired_ordinal_rejects_invalid_trusted_graph_before_provider(size, edges):
-    with pytest.raises(InvalidTask):
-        grade_judge.grade_paired_ordinal(size, edges, None)
-
-
-def test_paired_ordinal_rejects_overflowing_derived_bounds():
-    with pytest.raises(InvalidTask, match="derived"):
-        grade_judge.grade_paired_ordinal(2, [(0, 1)], None, ranking_bounds=(-1e308, 1e308))
-
-
-def test_paired_ordinal_json_integer_indices_and_huge_trusted_bounds():
-    ratings = [dict(left=0.0, right=1.0, score_left=3, score_right=3, ranking=3.5)]
-    verdicts = grade_judge.grade_paired_ordinal(2, [(0, 1)], ratings)
-    assert [v.detail["raw_score"] for v in verdicts] == [3, 3]
-    with pytest.raises(InvalidTask, match="bounds"):
-        grade_judge.grade_paired_ordinal(2, [(0, 1)], ratings, rating_bounds=(1, 10**400))
-
-
 @pytest.mark.parametrize(
     "reply,reward,status",
     [
@@ -918,19 +1028,19 @@ def test_responses_whole_labels_preserve_source_request_and_reject_prose(tmp_pat
         label_scores={"CORRECT": 1, "INCORRECT": 0},
         max_completion_tokens=1024,
         reasoning_effort="low",
+        sampling=JudgeSamplingParams(),
+        parse_attempts=1,
     )
     path = tmp_path / "verifier.toml"
     path.write_text(render_spec(spec))
     result = run(path, _workspace(tmp_path, "candidate text"))
     assert (result.reward, result.status) == (reward, status)
-    assert fake_judge.requests == [
-        {
-            "model": "fake/judge-9b",
-            "input": "A: reference answer\nB: candidate text",
-            "max_output_tokens": 1024,
-            "reasoning": {"effort": "low"},
-        }
-    ]
+    assert fake_judge.requests[0] == {
+        "model": "fake/judge-9b",
+        "input": "A: reference answer\nB: candidate text",
+        "max_output_tokens": 1024,
+        "reasoning": {"effort": "low"},
+    }
 
 
 @pytest.mark.parametrize(
@@ -1032,6 +1142,50 @@ def test_label_exact_gate_roundtrip_uses_declared_reward_without_provider(fake_j
     assert "Original Answer" in fake_judge.prompts[-1]
 
 
+@pytest.mark.parametrize(
+    "reply,reward,status",
+    [
+        ('{"judgment": "CORRECT", "explanation": "Same figures."}', 1, Status.SCORED),
+        ('```json\n{"judgment": "incorrect", "explanation": "Not CORRECT."}\n```', 0, Status.SCORED),
+        ('```\n{"explanation": "Matches.", "judgment": "Correct"}', 1, Status.SCORED),
+        ("The answer is CORRECT.", 0, Status.INFRA_ERROR),
+        ('{"judgment": "PARTIALLY CORRECT"}', 0, Status.INFRA_ERROR),
+        ('{"judgment": ["CORRECT"]}', 0, Status.INFRA_ERROR),
+        ('{"judgment": "INCORRECT", "judgment": "CORRECT"}', 0, Status.INFRA_ERROR),
+    ],
+)
+def test_json_labels_read_one_member_of_a_fenced_or_bare_object(tmp_path, fake_judge, reply, reward, status):
+    fake_judge.replies = [reply]
+    spec = _label_spec(
+        api="responses",
+        system_prompt="",
+        strip_reasoning_blocks=False,
+        label_scan="json",
+        label_field="judgment",
+        label_case="upper",
+        label_scores={"CORRECT": 1, "INCORRECT": 0},
+    )
+    path = tmp_path / "verifier.toml"
+    path.write_text(render_spec(spec))
+    result = run(path, _workspace(tmp_path, "candidate"))
+    assert (result.reward, result.status) == (reward, status)
+
+
+def test_stripped_candidate_reaches_the_gate_and_the_prompt_without_outer_whitespace(fake_judge):
+    spec = _label_spec(
+        system_prompt="",
+        label_scores={"A": 1.0, "B": 0.0},
+        exact_gate_answers=("reference answer",),
+        exact_gate_label="A",
+        candidate_steps=(StripOuterWhitespace(),),
+    )
+    assert grade_judge.grade_judge_candidate(spec, "reference answer\n").detail["gate"] == "exact"
+    assert not fake_judge.requests
+    fake_judge.replies = ["B"]
+    assert grade_judge.grade_judge_candidate(spec, " \tother answer\n\n").reward == 0.0
+    assert fake_judge.prompts == ["A: reference answer\nB: other answer"]
+
+
 def test_label_exact_gate_validates_reference_and_table_before_provider_avoidance(fake_judge):
     for changes in ({"references": ("",)}, {"label_scores": {"C": 0.5, "B": float("nan")}}):
         spec = _label_spec(exact_gate_answers=("idk",), exact_gate_label="C", **changes)
@@ -1097,6 +1251,197 @@ def test_missing_runtime_keeps_exact_gate_and_blocks_environment_endpoint(fake_j
     assert fake_judge.prompts == []
 
 
+def _answers_spec() -> JudgeSpec:
+    return JudgeSpec(
+        rubric="answers",
+        question="Find (a) the period and (b) the energy.",
+        references=("label (a): T = 2\\pi\\sqrt{l/g}", "label (b): E = 3 \\text{ J}"),
+        prompt_template="[question]: {question}\n[response]: {candidate}\n[reference_answers]:\n{references}",
+        exact_gate=False,
+    )
+
+
+def _verdicts(*correct: str, confidence: str = "80") -> str:
+    answers = [{"index": i, "label": "x", "extracted_final_answer": "y", "correct": c} for i, c in enumerate(correct)]
+    return json.dumps({"answers": answers, "confidence": confidence})
+
+
+@pytest.mark.parametrize(
+    ("reply", "reward", "partial", "status"),
+    [
+        (_verdicts("yes", "yes"), 1.0, 1.0, Status.SCORED),
+        (_verdicts("yes", "no"), 0.0, 0.5, Status.SCORED),
+        ("```json\n" + _verdicts("YES", "yes", confidence="90%") + "\n```", 1.0, 1.0, Status.SCORED),
+        (_verdicts("yes", "yes", confidence="Infinity"), 1.0, 1.0, Status.SCORED),
+        (_verdicts("yes"), 0.0, None, Status.INFRA_ERROR),
+        (_verdicts("yes", "maybe"), 0.0, None, Status.INFRA_ERROR),
+        ("Both answers are correct.", 0.0, None, Status.INFRA_ERROR),
+    ],
+)
+def test_answers_judge_scores_strictly_with_one_verdict_per_reference(
+    tmp_path, fake_judge, reply, reward, partial, status
+):
+    fake_judge.replies = [reply]
+    spec_path = tmp_path / "verifier.toml"
+    spec_path.write_text(render_spec(_answers_spec()))
+    result = run(spec_path, _workspace(tmp_path, "Answers:\n(a) T = 2\\pi\\sqrt{l/g}\n(b) 3 J"))
+    assert (result.status, result.reward) == (status, reward)
+    if status is Status.SCORED:
+        assert result.detail["partial_credit"] == partial
+        assert [answer["correct"] for answer in result.detail["answers"]] == [True, partial == 1.0]
+    assert "temperature" not in fake_judge.requests[0]
+    assert fake_judge.requests[0]["messages"] == [
+        {
+            "role": "user",
+            "content": (
+                "[question]: Find (a) the period and (b) the energy.\n"
+                "[response]: Answers:\n(a) T = 2\\pi\\sqrt{l/g}\n(b) 3 J\n"
+                "[reference_answers]:\n0. label (a): T = 2\\pi\\sqrt{l/g}\n1. label (b): E = 3 \\text{ J}"
+            ),
+        }
+    ]
+
+
+BOOLEAN_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "Verdict",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {"same": {"type": "boolean"}},
+            "required": ["same"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+def _boolean_spec(**overrides) -> JudgeSpec:
+    return _label_spec(
+        system_prompt='Reply as {{"same": <bool>}}.',
+        system_role="developer",
+        response_format=BOOLEAN_FORMAT,
+        sampling=JudgeSamplingParams(),
+        strip_reasoning_blocks=False,
+        label_scan="json",
+        label_field="same",
+        label_scores={"true": 1.0, "false": 0.0},
+        empty_output=EmptyOutputPolicy.GRADE,
+        **overrides,
+    )
+
+
+@pytest.mark.parametrize(
+    "answer,judged",
+    [
+        ("<answer>0.0002</answer>\n", "0.0002"),
+        ("Done.\n<answer>12</answer>\n", "12"),
+        ("<answer>a</answer> or <answer>b</answer>", "a</answer> or <answer>b"),
+        ("<answer>\n7\n</answer>", "<answer>\n7\n</answer>"),
+        ("7, no tags\n", "7, no tags\n"),
+        ("<answer></answer>", ""),
+    ],
+)
+def test_extract_group_selects_the_judged_answer_of_a_structured_request(tmp_path, fake_judge, answer, judged):
+    fake_judge.replies = ['{"same": true}']
+    spec_path = tmp_path / "verifier.toml"
+    spec_path.write_text(render_spec(_boolean_spec(candidate_steps=(ExtractGroup(r"<answer>(.*)</answer>"),))))
+
+    result = run(spec_path, _workspace(tmp_path, answer))
+
+    assert (result.status, result.reward) == (Status.SCORED, 1.0)
+    [request] = fake_judge.requests
+    assert request == {
+        "model": "fake/judge-9b",
+        "messages": [
+            {"role": "developer", "content": 'Reply as {"same": <bool>}.'},
+            {"role": "user", "content": f"A: reference answer\nB: {judged}"},
+        ],
+        "max_completion_tokens": 8192,
+        "response_format": BOOLEAN_FORMAT,
+    }
+
+
+@pytest.mark.parametrize(
+    "reply,reward,status",
+    [
+        ('{"same": true}', 1.0, Status.SCORED),
+        ('{"same": false}', 0.0, Status.SCORED),
+        ('{"same": 1}', 0.0, Status.INFRA_ERROR),
+        ('{"same": null}', 0.0, Status.INFRA_ERROR),
+        ("true", 0.0, Status.INFRA_ERROR),
+    ],
+)
+def test_json_labels_read_a_boolean_member_as_its_json_literal(tmp_path, fake_judge, reply, reward, status):
+    fake_judge.replies = [reply]
+    spec_path = tmp_path / "verifier.toml"
+    spec_path.write_text(render_spec(_boolean_spec()))
+
+    result = run(spec_path, _workspace(tmp_path, "candidate"))
+
+    assert (result.reward, result.status) == (reward, status)
+
+
+ANSWER_TAG = ExtractGroup(r"<answer>(.*?)</answer>")
+
+
+@pytest.mark.parametrize(
+    "steps,answer,judged",
+    [
+        ((), " <think>draft</think> <answer>final</answer>\n", " <think>draft</think> <answer>final</answer>\n"),
+        ((StripOuterWhitespace(),), " <answer> 7 </answer>\n", "<answer> 7 </answer>"),
+        ((ANSWER_TAG,), " <answer> 7 </answer>\n", " 7 "),
+        ((ANSWER_TAG, StripOuterWhitespace()), " <answer> 7 </answer>\n", "7"),
+        ((ANSWER_TAG,), "7, no tags", "7, no tags"),
+        ((StripReasoningBlocks(), ANSWER_TAG), "<think><answer>draft</answer></think><answer>final</answer>", "final"),
+        ((ANSWER_TAG, StripReasoningBlocks()), "<think><answer>draft</answer></think><answer>final</answer>", "draft"),
+    ],
+)
+def test_candidate_steps_rewrite_the_answer_in_order_before_the_prompt(tmp_path, fake_judge, steps, answer, judged):
+    fake_judge.replies = ["[[A=B]]"]
+    spec_path = tmp_path / "verifier.toml"
+    spec_path.write_text(render_spec(_label_spec(system_prompt="", candidate_steps=steps)))
+
+    result = run(spec_path, _workspace(tmp_path, answer))
+
+    assert (result.status, result.reward) == (Status.SCORED, 1.0)
+    assert fake_judge.prompts == [f"A: reference answer\nB: {judged}"]
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.7, None])
+def test_judge_sampling_round_trips_through_toml_and_sends_only_set_members(tmp_path, fake_judge, temperature):
+    fake_judge.replies = ["[[A=B]]"]
+    spec = _label_spec(sampling=JudgeSamplingParams(temperature=temperature))
+    spec_path = tmp_path / "verifier.toml"
+    spec_path.write_text(render_spec(spec))
+
+    result = run(spec_path, _workspace(tmp_path, "candidate"))
+
+    assert parse_spec(spec_path.read_text()) == spec
+    assert result.status is Status.SCORED
+    [request] = fake_judge.requests
+    if temperature is None:
+        assert "temperature" not in request
+    else:
+        assert request["temperature"] == temperature
+
+
+@pytest.mark.parametrize("strip,temperature,expected", [(True, 0.7, 0.7), (False, "API default", None)])
+def test_legacy_judge_toml_preserves_candidate_preprocessing_and_sampling(strip, temperature, expected):
+    current = _label_spec(
+        candidate_steps=(StripReasoningBlocks(),) if strip else (),
+        sampling=JudgeSamplingParams(temperature=expected),
+    )
+    legacy = spec_to_table(current)
+    del legacy["candidate_steps"]
+    del legacy["sampling"]
+    legacy["strip_candidate_reasoning_blocks"] = strip
+    legacy["temperature"] = temperature
+
+    assert parse_spec(tomli_w.dumps(legacy)) == current
+
+
 ARENA_LABELS = {"A>>B": 1.0, "A>B": 1.0, "A=B": 0.5, "B>A": 0.0, "B>>A": 0.0}
 
 
@@ -1135,26 +1480,21 @@ def test_pairwise_judges_both_orders_and_weights_decisive_verdicts(fake_judge):
 
 
 @pytest.mark.parametrize(
-    "reply,reward",
+    "reply,verdict",
     [
-        # The same verdict in both positions means the judge preferred position A each time.
-        ("[[a>b]]", 0.5),
-        ("mentions [[B>A]] early but concludes [[A>B]]", 0.5),
-        ("[B>A] then the official [[A=B]]", 0.5),
-        ("[[B>>A]]", 0.5),
+        ("[[a>b]]", "A>B"),
+        ("mentions [[B>A]] early but concludes [[A>B]]", "A>B"),
+        ("[B>A] then the official [[A=B]]", "A=B"),
+        # A stray single-bracket "[B>A]" after the double-bracket verdict does not win.
+        ("[[A=B]] footnote [B>A]", "A=B"),
+        ("[[B>>A]]", "B>>A"),
     ],
 )
-def test_pairwise_verdict_takes_last_match_of_first_matching_pattern(fake_judge, reply, reward):
+def test_pairwise_verdict_takes_last_match_of_first_matching_pattern(fake_judge, reply, verdict):
+    # fake_judge reuses the single reply for both games.
     fake_judge.replies = [reply]
     result = grade_judge.grade_judge_candidate(_pairwise_spec(), "candidate")
-    assert (result.status, result.reward) == (Status.SCORED, reward)
-
-
-def test_pairwise_verdict_patterns_prefer_double_brackets(fake_judge):
-    # "[[A=B]]" also contains the single-bracket match "A=B"; a stray "[B>A]" must not win.
-    fake_judge.replies = ["[[A=B]] footnote [B>A]", "[[A=B]]"]
-    result = grade_judge.grade_judge_candidate(_pairwise_spec(), "candidate")
-    assert [game["verdict"] for game in result.detail["games"]] == ["A=B", "A=B"]
+    assert [game["verdict"] for game in result.detail["games"]] == [verdict, verdict]
 
 
 @pytest.mark.parametrize("reply", ["no verdict at all", "[[A>>>B]]"])
@@ -1191,20 +1531,51 @@ def test_pairwise_rejects_invalid_contracts_before_calling_the_judge(unconfigure
         grade_judge.grade_judge_candidate(replace(_pairwise_spec(), **change), "candidate")
 
 
-@pytest.mark.parametrize("change", [{"label_weights": {"PASS": 3.0}}, {"verdict_patterns": (r"\[\[(\w+)\]\]",)}])
-def test_pairwise_only_fields_are_rejected_on_label_judges(unconfigured_judge, change):
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"label_weights": {"PASS": 3.0}},
+        {"verdict_patterns": (r"VERDICT: (PASS)",)},
+        {"label_scan": "pattern"},
+        {"label_scan": "pattern", "verdict_patterns": (r"\[\[A=B\]\]",)},
+        {"label_scan": "pattern", "verdict_patterns": ("(",)},
+    ],
+)
+def test_label_judges_reject_weights_and_mismatched_verdict_patterns(unconfigured_judge, change):
     with pytest.raises(InvalidTask):
         grade_judge.grade_judge_candidate(_label_spec(**change), "candidate")
 
 
+@pytest.mark.parametrize(
+    "reply,reward,status",
+    [
+        ("[[A!=B]] at first, but on reflection VERDICT: [[A=B]]", 1.0, Status.SCORED),
+        ("VERDICT: [[A=B]]\nVERDICT: [[A!=B]]", 0.0, Status.SCORED),
+        ("[[A=B]] with no verdict line", 0.0, Status.INFRA_ERROR),
+        ("VERDICT: [[A?B]]", 0.0, Status.INFRA_ERROR),
+    ],
+)
+def test_label_verdict_patterns_read_the_last_match(fake_judge, reply, reward, status):
+    fake_judge.replies = [reply]
+    spec = _label_spec(label_scan="pattern", verdict_patterns=(r"VERDICT: (\[\[[^\]]*\]\])",))
+    if status is Status.INFRA_ERROR:
+        with pytest.raises(GradingInfraError):
+            grade_judge.grade_judge_candidate(spec, "candidate")
+        return
+    verdict = grade_judge.grade_judge_candidate(spec, "candidate")
+    assert (verdict.status, verdict.reward) == (status, reward)
+
+
 def test_judge_reply_sends_the_conversation_and_retries_transient_failures(fake_judge, monkeypatch):
     fake_judge.http_statuses = [503, 200]
+    fake_judge.message_fields = {"reasoning_content": "Check the trace."}
     fake_judge.replies = ['{"sentence": "A.", "label": "supported"}\nAnything after the verdict.']
     monkeypatch.setattr(grade_judge.random, "uniform", lambda *_: 0)
     monkeypatch.setattr(grade_judge.time, "sleep", lambda _: None)
     spec = JudgeSpec(references=("document",), exact_gate=False, transport_attempts=3, max_completion_tokens=64)
     messages = [{"role": "system", "content": "Be strict."}, {"role": "user", "content": "Check this."}]
     reply = grade_judge.judge_reply(spec, messages)
+    assert reply.detail["response_message"]["reasoning_content"] == "Check the trace."
     assert reply.text == '{"sentence": "A.", "label": "supported"}\nAnything after the verdict.'
     assert [request["messages"] for request in fake_judge.requests] == [messages, messages]
     assert fake_judge.requests[-1]["max_completion_tokens"] == 64
@@ -1233,5 +1604,49 @@ def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fa
     fake_judge.finish_reason = fault.get("finish_reason", "stop")
     fake_judge.message_fields = {key: value for key, value in fault.items() if key == "refusal"}
     spec = JudgeSpec(references=("document",), exact_gate=False)
-    with pytest.raises(GradingInfraError):
+    with pytest.raises(GradingInfraError) as caught:
         grade_judge.judge_reply(spec, [{"role": "user", "content": "Check this."}])
+    detail = caught.value.detail
+    if "refusal" in fault:
+        assert detail["judge_response"]["choices"][0]["message"]["refusal"] == "Cannot judge"
+    else:
+        assert detail["response_message"]["content"]
+
+
+# Two completion budgets and a 45 s call window.
+SLOW_JUDGE = {
+    "max_completion_tokens": 1024,
+    "incomplete_retry_tokens": 2048,
+    "request_timeout": 30.0,
+    "transport_budget": 45.0,
+}
+
+
+@pytest.mark.parametrize(
+    ("spec", "replies"),
+    [
+        pytest.param(
+            JudgeSpec(references=(REFERENCE,), exact_gate=False, **SLOW_JUDGE),
+            ["", "no score", "", "SCORE: 1"],
+            id="reference",
+        ),
+        pytest.param(
+            JudgeSpec(rubric="checklist", criteria=CRITERIA[:2], **SLOW_JUDGE),
+            ["", "no score", "", "SCORE: 1"] * 2,
+            id="checklist",
+        ),
+        pytest.param(
+            _label_spec(parse_attempts=2, **SLOW_JUDGE), ["", "unclear", "", "unclear", "[[A=B]]"], id="labels"
+        ),
+        pytest.param(replace(_pairwise_spec(), **SLOW_JUDGE), ["", "[[A=B]]", "", "[[A=B]]"], id="pairwise"),
+        pytest.param(replace(_answers_spec(), **SLOW_JUDGE), ["", _verdicts("yes", "yes")], id="answers"),
+    ],
+)
+def test_grading_time_covers_every_call_a_grade_can_make(fake_judge, spec, replies):
+    # A request with a larger budget left gets a truncated reply, and only the grade's last reply is usable, so the
+    # grade makes every call its rubric allows.
+    fake_judge.replies = replies
+    fake_judge.finish_reasons = ["length" if reply == "" else "stop" for reply in replies]
+    result = grade_judge.grade_judge_candidate(spec, "candidate")
+    assert result.status is Status.SCORED
+    assert grade_judge.judge_grading_time(spec) == len(fake_judge.requests) * 45.0

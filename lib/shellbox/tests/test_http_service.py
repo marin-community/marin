@@ -15,8 +15,9 @@ import pytest
 import shellbox.http_service as http_service
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.backends.gvisor.machine import GvisorMachineFactory
-from shellbox.http_service import MAX_BODY, HttpRequest, HttpResponse, serve_http
+from shellbox.http_service import MAX_BODY, HttpRequest, HttpResponse, HttpServiceEnded, forward_http_posts, serve_http
 from shellbox.machine import Command, DockerImage, MachineSpec, NetworkPolicy, Result
+from shellbox.machine import ProcessMachine as ShellboxProcessMachine
 from shellbox.process_session import SubprocessSession
 
 GUEST_HTTP_REQUEST = """
@@ -33,7 +34,7 @@ finally:
 """
 
 
-class ProcessMachine:
+class ProcessMachine(ShellboxProcessMachine):
     """Exercise the exec/transfer boundary with local child processes."""
 
     def __init__(self):
@@ -122,6 +123,44 @@ def test_http_capability_serves_concurrent_requests_and_hides_provider_errors(ca
     asyncio.run(check())
 
 
+def test_forwarded_posts_apply_host_body_rewriter_over_the_guest_value():
+    received = []
+
+    async def upstream(request: HttpRequest) -> HttpResponse:
+        received.append((request.path, json.loads(request.body)))
+        return HttpResponse(200, b'{"ok":true}')
+
+    async def check():
+        relay_port = available_port()
+        async with (
+            asyncio.TaskGroup() as service_tasks,
+            serve_http(ProcessMachine(), upstream, task_group=service_tasks, port=available_port()) as upstream_url,
+            forward_http_posts(
+                ProcessMachine(),
+                port=relay_port,
+                upstream=upstream_url + "/v1",
+                routes={"/v1/chat/completions": "/chat/completions"},
+                headers={"Content-Type": "application/json"},
+                timeout=10,
+                rewrite_body=lambda _path, body: {
+                    **body,
+                    "provider": {"only": ["together"], "allow_fallbacks": False},
+                },
+            ),
+            httpx.AsyncClient(trust_env=False) as client,
+        ):
+            response = await client.post(
+                f"http://127.0.0.1:{relay_port}/v1/chat/completions",
+                json={"model": "judge", "provider": {"only": ["guest"]}},
+            )
+            assert (response.status_code, response.json()) == (200, {"ok": True})
+
+    asyncio.run(check())
+    assert received == [
+        ("/v1/chat/completions", {"model": "judge", "provider": {"only": ["together"], "allow_fallbacks": False}})
+    ]
+
+
 @pytest.mark.parametrize("body", ["!!!", False])
 def test_http_capability_rejects_malformed_guest_body_before_host_dispatch(body):
     frame = json.dumps({"type": "request", "id": "a" * 32, "method": "POST", "path": "/score", "body": body})
@@ -163,7 +202,7 @@ def test_http_capability_helper_exit_interrupts_idle_context_and_reaps_process()
         async def handler(request):
             return HttpResponse(200, b"{}")
 
-        with pytest.RaisesGroup(pytest.RaisesExc(RuntimeError, match="process ended")):
+        with pytest.RaisesGroup(pytest.RaisesExc(HttpServiceEnded, match="process ended")):
             async with (
                 asyncio.TaskGroup() as service_tasks,
                 serve_http(machine, handler, task_group=service_tasks, port=available_port()),
@@ -186,7 +225,7 @@ def test_http_capability_late_failure_reaches_group_owner_after_startup_and_spar
             asyncio.TaskGroup() as neighbor_tasks,
             serve_http(neighbor, handler, task_group=neighbor_tasks, port=available_port()) as neighbor_url,
         ):
-            with pytest.RaisesGroup(pytest.RaisesExc(RuntimeError, match="process ended")):
+            with pytest.RaisesGroup(pytest.RaisesExc(HttpServiceEnded, match="process ended")):
                 async with asyncio.TaskGroup() as trial_tasks:
                     async with AsyncExitStack() as resources:
 

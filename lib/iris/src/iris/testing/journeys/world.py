@@ -368,14 +368,14 @@ class JourneyWorld:
         request = controller_pb2.Controller.ListJobsRequest(query=controller_pb2.Controller.JobQuery(state_filter=state))
         return list(self.controller.list_jobs(request).jobs)
 
-    def set_budget(self, user: str, *, limit: int = 10_000) -> None:
+    def set_budget(self, user: str, *, limit: int = 10_000, max_band: int = job_pb2.PRIORITY_BAND_INTERACTIVE) -> None:
         """Create or replace one budget row through the public service."""
         with identity_scope(VerifiedIdentity(user_id="journey-admin", role="admin")):
             self.controller.set_user_budget(
                 controller_pb2.Controller.SetUserBudgetRequest(
                     user_id=user,
                     budget_limit=limit,
-                    max_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
+                    max_band=max_band,
                 )
             )
 

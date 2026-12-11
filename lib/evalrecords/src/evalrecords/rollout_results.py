@@ -7,11 +7,13 @@ import json
 import math
 from collections import defaultdict
 from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
 
 from finestore.eval import ARCHIVE_SAMPLES_TABLE
 from finestore.reader import ReadView
-from taskcompendium.evaluation.selection import SELECTIONS_TABLE
-from taskcompendium.evaluation.spec import EvaluationProtocol, SummaryKind
+from taskcompendium.evaluation.selection import SELECTIONS_TABLE, SelectionStatus
+from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind, TrialAggregation
 from taskcompendium.identity import canonical_sha256
 
 from evalrecords.records import (
@@ -27,7 +29,29 @@ from evalrecords.records import (
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
 
 SCORED_OUTCOMES = frozenset({"graded", "submission_failure"})
+# Bump only when earlier scores stop being comparable; it enters every benchmark's identity.
 SUMMARY_REVISION = "2026.11.08.1"
+# Bump when a stored root's summary changes but stays comparable; Evaldash then rescores every known root.
+SCORE_REVISION = "2026.12.04.1"
+# rolloutengine's stop reason for a rollout that reached a token limit.
+LENGTH_STOP_REASON = "length"
+
+
+def upgraded_protocol(payload: Any) -> Any:
+    """Upgrade a stored schema-3 protocol descriptor to schema 4 before validation.
+
+    Curated runs recorded before the measured population wrote a hand-written
+    ``expected_population`` into their protocol descriptors. It is not a
+    measurement, and schema 4 has no such field, so the upgrade drops it and
+    rebases the version. Published corpora do not go through this upgrade;
+    they are re-published under schema 4.
+    """
+    if isinstance(payload, dict):
+        payload = dict(payload)
+        if payload.get("schema_version") == 3:
+            payload.pop("expected_population", None)
+            payload["schema_version"] = EVALUATION_SCHEMA_VERSION
+    return payload
 
 
 def terminal_attempts(reader: ReadView) -> dict[tuple[str, str, int], dict]:
@@ -61,12 +85,15 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
     attempts = terminal_attempts(reader)
     samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
     selected = defaultdict(set)
+    decided = defaultdict(set)
     for row in reader.iter_rows(SELECTIONS_TABLE):
-        if row["status"] == "selected":
+        if row["status"] == SelectionStatus.SELECTED:
             selected[row["dataset"]].add(row["source_row"])
+        if row["status"] != SelectionStatus.UNINSPECTED:
+            decided[row["dataset"]].add(row["source_row"])
     groups = defaultdict(list)
     for entry in run["datasets"]:
-        protocol = EvaluationProtocol.model_validate(entry["protocol"])
+        protocol = EvaluationProtocol.model_validate(upgraded_protocol(entry["protocol"]))
         groups[protocol.benchmark].append((entry, protocol))
     coverage = {}
     for name, entries in groups.items():
@@ -89,11 +116,13 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
             correct += value == 1
         attempted = sum(len(selected[entry["dataset"]]) * protocol.trials.count for entry, protocol in entries)
         errors["unfinished"] += max(0, attempted - len(rows))
+        undecided = sum(max(0, entry["manifest"]["rows"] - len(decided[entry["dataset"]])) for entry, _ in entries)
         coverage[name] = TaskCoverage(
             n_benchmark=sum(entry["manifest"]["rows"] * protocol.trials.count for entry, protocol in entries),
             n_attempted=attempted,
             n_scored=scored,
             n_correct=correct if primary.kind == "binary" else None,
+            n_undecided=undecided,
             errors={name: count for name, count in errors.items() if count},
         )
     return coverage
@@ -117,6 +146,23 @@ def _reduce(values: list[tuple[str, float, float]], kind: SummaryKind) -> tuple[
     return mean, stderr
 
 
+def _best_trials(observations: list[tuple[str, float, float]], trials: int) -> list[tuple[str, float, float]]:
+    """One observation per item whose trials all scored, at its best trial's value."""
+    items: dict[str, tuple[float, float, int]] = {}
+    for source, value, weight in observations:
+        best, first_weight, scored = items.get(source, (value, weight, 0))
+        items[source] = (max(best, value), first_weight, scored + 1)
+    return [(source, value, weight) for source, (value, weight, scored) in items.items() if scored == trials]
+
+
+def _length_stops(prefix: str, stop_reasons: list[str | None]) -> dict[str, float]:
+    """Count the scored attempts that stopped at a token limit, when every one of them recorded a stop reason."""
+    if not stop_reasons or None in stop_reasons:
+        return {}
+    count = stop_reasons.count(LENGTH_STOP_REASON)
+    return {f"{prefix}length_stop_count": count, f"{prefix}length_stop_fraction": count / len(stop_reasons)}
+
+
 def _benchmark_summary(
     protocol: EvaluationProtocol,
     datasets: list[str],
@@ -124,7 +170,7 @@ def _benchmark_summary(
     samples: dict[tuple[str, str], dict],
     results_path: str,
 ) -> dict[str, float]:
-    """Reduce one benchmark's declared metrics, with standard errors and per-group scores."""
+    """Reduce one benchmark's declared metrics, with standard errors, per-group scores and length stops."""
     log_likelihoods = {metric.name for metric in protocol.likelihood_metrics if metric.scoring == "log_likelihood"}
     if protocol.summary is SummaryKind.PERPLEXITY and not log_likelihoods:
         raise ValueError(f"Perplexity summary requires declared log-likelihood metrics for {protocol.benchmark}")
@@ -138,6 +184,8 @@ def _benchmark_summary(
     }
     values = defaultdict(list)
     group_values = defaultdict(lambda: defaultdict(list))
+    stop_reasons: list[str | None] = []
+    group_stop_reasons: defaultdict[str, list[str | None]] = defaultdict(list)
     for attempt in attempts.values():
         if attempt["dataset"] not in datasets or attempt["outcome"] not in SCORED_OUTCOMES:
             continue
@@ -153,6 +201,11 @@ def _benchmark_summary(
             grade = json.loads(sample["grading"]["detail"])
             weights = grade["detail"].get("metric_weights", {})
         sample_groups = json.loads(sample["doc"] or "{}").get("groups", {})
+        # Result roots written before attempts recorded stop reasons have no such column.
+        stop_reason = attempt.get("stop_reason")
+        stop_reasons.append(stop_reason)
+        for group, label in sample_groups.items():
+            group_stop_reasons[f"{group}={label}"].append(stop_reason)
         for metric in protocol.metrics:
             if metric.name not in observed:
                 continue
@@ -166,6 +219,12 @@ def _benchmark_summary(
             values[metric.name].append(datum)
             for group, label in sample_groups.items():
                 group_values[f"{group}={label}"][metric.name].append(datum)
+    for metric in protocol.metrics:
+        if metric.trial_aggregation is not TrialAggregation.MAX:
+            continue
+        for metrics in (values, *group_values.values()):
+            if metric.name in metrics:
+                metrics[metric.name] = _best_trials(metrics[metric.name], protocol.trials.count)
     summary = {}
     for metric, observations in values.items():
         summary[metric], stderr = _reduce(observations, reductions[metric])
@@ -179,6 +238,9 @@ def _benchmark_summary(
     for group, group_metrics in group_values.items():
         for metric, observations in group_metrics.items():
             summary[f"{group}/{metric}"] = _reduce(observations, reductions[metric])[0]
+    summary.update(_length_stops("", stop_reasons))
+    for group, reasons in group_stop_reasons.items():
+        summary.update(_length_stops(f"{group}/", reasons))
     return summary
 
 
@@ -244,13 +306,60 @@ def _published_selection(
         benchmark=benchmark, protocol=next(iter(presets)), num_fewshot=protocol.num_fewshot, prompt_format=form
     )
     if selection is not None and (
-        selection.benchmark,
-        selection.protocol,
-        selection.num_fewshot,
-        selection.prompt_format,
-    ) != (published.benchmark, published.protocol, published.num_fewshot, published.prompt_format):
+        (selection.benchmark, selection.protocol, selection.num_fewshot, selection.prompt_format)
+        != (published.benchmark, published.protocol, published.num_fewshot, published.prompt_format)
+        or selection.trials not in (None, protocol.trials.count)
+    ):
         raise ValueError("Recorded evaluation selection differs from the published corpus protocol")
     return selection or published
+
+
+@dataclass(frozen=True)
+class BenchmarkScores:
+    """One benchmark's summary protocol, dataset snapshots, reduced metrics and trial coverage in an archive."""
+
+    protocol: EvaluationProtocol
+    datasets: tuple[str, ...]
+    metrics: dict[str, float]
+    coverage: TaskCoverage
+
+
+def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
+    """Reduce each benchmark's declared metrics over the latest finished attempt per logical trial.
+
+    Each metric is reduced with its protocol's summary kind. The archive must hold a run descriptor.
+    """
+    payload = reader.read_blob(RUN_OBJECT)
+    assert payload is not None
+    protocols = {
+        entry["dataset"]: EvaluationProtocol.model_validate(upgraded_protocol(entry["protocol"]))
+        for entry in json.loads(payload)["datasets"]
+    }
+    attempts = terminal_attempts(reader)
+    samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
+    coverage = evaluation_coverage(reader)
+    groups = defaultdict(list)
+    for dataset, protocol in protocols.items():
+        groups[protocol.benchmark].append(dataset)
+    scores = {}
+    for name, datasets in groups.items():
+        protocol = protocols[datasets[0]]
+        for dataset in datasets[1:]:
+            other = protocols[dataset]
+            if other.model_dump() != protocol.model_dump():
+                raise ValueError(f"Inconsistent summary protocols for benchmark {name}")
+        scores[name] = BenchmarkScores(
+            protocol,
+            tuple(datasets),
+            _benchmark_summary(protocol, datasets, attempts, samples, reader.root),
+            coverage[name],
+        )
+    return scores
+
+
+def _archive_context_window(run: dict[str, Any]) -> int | None:
+    raw_window = run.get("config", {}).get("model", {}).get("context_window")
+    return raw_window if isinstance(raw_window, int) and not isinstance(raw_window, bool) and raw_window > 0 else None
 
 
 def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:
@@ -266,33 +375,33 @@ def score_curated_record(record: EvalRunRecord) -> EvalRunRecord:
     if payload is None:
         return record
     run = json.loads(payload)
-    protocols = {entry["dataset"]: EvaluationProtocol.model_validate(entry["protocol"]) for entry in run["datasets"]}
     manifests = {entry["dataset"]: entry["manifest"] for entry in run["datasets"]}
-    attempts = terminal_attempts(reader)
-    samples = {(row["trial_id"], row["doc_id"]): row for row in logical_samples(reader)}
-    coverage = evaluation_coverage(reader)
-    groups = defaultdict(list)
-    for dataset, protocol in protocols.items():
-        groups[protocol.benchmark].append(dataset)
-    metrics, tasks = {}, []
-    for name, datasets in groups.items():
-        protocol = protocols[datasets[0]]
-        for dataset in datasets[1:]:
-            other = protocols[dataset]
-            if other.model_dump(exclude={"expected_population"}) != protocol.model_dump(exclude={"expected_population"}):
-                raise ValueError(f"Inconsistent summary protocols for benchmark {name}")
-        metrics[name] = _benchmark_summary(protocol, datasets, attempts, samples, record.results_path)
-        tasks.append(_task_ref(name, protocol, [manifests[dataset] for dataset in datasets], coverage[name]))
-    selection = _published_selection(record.evaluation.curated.selection, protocols, manifests, groups)
+    scores = benchmark_scores(reader)
+    metrics = {name: score.metrics for name, score in scores.items()}
+    tasks = [
+        _task_ref(name, score.protocol, [manifests[dataset] for dataset in score.datasets], score.coverage)
+        for name, score in scores.items()
+    ]
+    selection = _published_selection(
+        record.evaluation.curated.selection,
+        {dataset: score.protocol for score in scores.values() for dataset in score.datasets},
+        manifests,
+        {name: list(score.datasets) for name, score in scores.items()},
+    )
     return record.model_copy(
         update={
             "metrics": metrics,
             "canonical_metrics": metrics,
-            "coverage": coverage,
+            "coverage": {name: score.coverage for name, score in scores.items()},
             "evaluation": record.evaluation.model_copy(
                 update={
                     "tasks": tuple(tasks),
-                    "curated": record.evaluation.curated.model_copy(update={"selection": selection}),
+                    "curated": record.evaluation.curated.model_copy(
+                        update={
+                            "selection": selection,
+                            "archive_context_window": _archive_context_window(run),
+                        }
+                    ),
                 }
             ),
         }

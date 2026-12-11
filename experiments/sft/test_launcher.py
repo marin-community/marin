@@ -12,7 +12,8 @@ import numpy as np
 import pytest
 from fray.current_client import set_current_client
 from haliax import Axis
-from levanter.data.text.datasets import LmDataConfig, dataset_for_component
+from levanter.data.text.datasets import DatasetComponent, LmDataConfig, dataset_for_component
+from levanter.data.text.formats import PrebuiltLmDatasetFormat, SerializedChatLmDatasetFormat, TextLmDatasetFormat
 from levanter.store.cache import SerialCacheWriter
 from levanter.utils.thread_utils import blocking_wait
 from marin.execution.artifact import Artifact
@@ -24,12 +25,12 @@ from rigging.timing import Duration
 
 from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig
 from experiments.june_tpu_67b_a2b.moe.sft_launch import GrugModel
+from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER, packed_manifest
 from experiments.post_training.snowball_sft import (
     HF_MODEL,
     HF_REVISION,
     MIXTURE_262K_32NODE,
     MIXTURE_SPEC,
-    MIXTURE_TOKENIZER,
     OPENTHOUGHTS_32K_4NODE,
     OPENTHOUGHTS_SPEC,
     SNOWBALL_SFT,
@@ -50,6 +51,7 @@ def invoke_sft(monkeypatch, presets, *args):
     [
         (None, "Build a Hugging Face export for the GrugModel trainer"),
         ({"xla_flags": ("--flag",)}, "xla_flags"),
+        ({"field_dtype_overrides": {"router_bias": "float32"}}, "field_dtype_overrides"),
         ({"per_device_parallelism": 1}, "per_device_parallelism"),
         ({"timeout": Duration.from_minutes(12)}, "timeout"),
     ],
@@ -116,7 +118,12 @@ def test_openthoughts_keeps_one_conversation_per_context_window(tmp_path):
     with SerialCacheWriter(str(tmp_path / "cache"), conversations[0]) as writer:
         writer.write_batch(conversations)
     dataset = dataset_for_component(
-        component, Axis("position", 8), writer.result(), eos_id=None, block_cross_document_attention=True
+        component,
+        Axis("position", 8),
+        writer.result(),
+        eos_id=None,
+        block_cross_document_attention=True,
+        remainder="drop",
     )
     assert blocking_wait(dataset.async_len()) == 3
     long, first_short, second_short = blocking_wait(dataset.get_batch([0, 1, 2]))
@@ -200,10 +207,39 @@ def test_snowball_262k_mixture_binds_the_published_mixture(tmp_path, monkeypatch
     [pod_config] = configs
     config = pod_config.train_config
     assert config.initialize_from_hf == mirror_path
-    assert config.data.tokenizer == MIXTURE_TOKENIZER
+    assert config.data.tokenizer == SFT_MIX_TOKENIZER
     assert model.relative_path == f"{DEFAULT_HF_CHECKPOINTS_PATH}/step-203"
 
     [request] = requests
     assert request.timeout == Duration.from_seconds(72_000)
     flags = request.environment.env_vars["XLA_FLAGS"].split()
     assert "--xla_gpu_shard_autotuning=false" in flags
+
+
+def test_snowball_262k_mixture_trains_on_any_coreweave_coordinator(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    for cluster in ("cw-us-east-02a", "cw-rno2a"):
+        resources = MIXTURE_262K_32NODE.model(coordinator_cluster=cluster).step.runtime_args["train_resources"]
+        # No target cluster or region places the SFT job on the coordinator's own controller.
+        assert (resources.target_cluster, resources.regions) == (None, ())
+    with pytest.raises(ValueError, match="SFT targets cw-us-east-02a"):
+        MIXTURE_262K_32NODE.model(coordinator_cluster="marin")
+
+
+def test_packed_manifest_packs_chat_sources_with_assistant_masks_and_the_rest_as_text():
+    component = DatasetComponent(
+        format=PrebuiltLmDatasetFormat(loss_weights_key="loss_weights"), cache_dir="s3://bucket/cache", flat_cache=True
+    )
+    release = LmDataConfig(
+        components={"sft/a": component, "pretrain/b": component}, tokenizer="tokenizer", auto_build_caches=False
+    )
+
+    manifest = packed_manifest(draccus.encode(release), pack=256, pack_lookahead_window=128)
+    packed = draccus.decode(LmDataConfig, manifest).components
+
+    chat = SerializedChatLmDatasetFormat(message_start_id=128006, assistant_prefix=(128006, 78191, 128007, 198))
+    assert packed["sft/a"] == replace(component, format=chat, pack=256, pack_lookahead_window=128)
+    assert packed["pretrain/b"] == replace(component, format=TextLmDatasetFormat(), pack=256, pack_lookahead_window=128)
+
+    with pytest.raises(ValueError, match="only cached components"):
+        packed_manifest({"components": {"sft/a": {"type": "concat"}}}, pack=256, pack_lookahead_window=128)

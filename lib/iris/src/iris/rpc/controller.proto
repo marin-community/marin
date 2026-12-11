@@ -132,6 +132,16 @@ message Controller {
     // when the job runs under ALLOWLIST; an explicit policy must be ALLOWLIST.
     repeated iris.job.EgressRule egress_allow = 40;
 
+    // What the job is for, for compute accounting. On a child job, each unset
+    // field comes from the parent. Bookkeeping only; not interpreted by the
+    // scheduler.
+    iris.job.JobTags tags = 42;
+
+    // Free-form text on what the job does, at most
+    // iris.cluster.types.MAX_JOB_DESCRIPTION_CHARS characters. It belongs to
+    // this job alone: a child job does not take its parent's. Bookkeeping only.
+    string description = 43;
+
     // Set only when a federation parent hands a whole job off to this cluster as
     // a peer. Its presence marks the job as peer-owned: the receiving controller
     // records the handing-off cluster's ownership (so FederationSync reports the
@@ -460,6 +470,22 @@ message Controller {
     // a cluster-tagged parent URL when a public parent is configured, else the
     // local origin. Empty when the controller has no public origin configured.
     string capability_url = 3;
+  }
+
+  // Mint short-lived CoreWeave S3 credentials via the controller's OpenBao
+  // OIDC -> CoreWeave WIF storage credential broker. Allowed for admin, user,
+  // and task identities only.
+  message MintStorageCredentialsRequest {
+    // Requested lifetime in seconds; 0 selects the broker default and values
+    // above the broker's ttl_seconds are clamped.
+    int32 duration_seconds = 1;
+  }
+
+  message MintStorageCredentialsResponse {
+    string access_key_id = 1;
+    string secret_access_key = 2;
+    string expiration = 3;
+    string session_token = 4;
   }
 
   message RegisterEndpointResponse {
@@ -799,6 +825,7 @@ message Controller {
     string controller_address = 2;
     bool reachable = 4;               // last capability heartbeat succeeded
     int64 last_contact_ms = 5;        // last successful capability heartbeat, ms since epoch
+    int64 last_sync_ms = 9;           // last applied FederationSync round, ms since epoch
     int32 active_federated_jobs = 6;
     int64 aggregate_spend_micros = 7;
     // The peer's backends, forwarded from its ListBackends: the underlying
@@ -922,6 +949,8 @@ service ControllerService {
   rpc ListWorkers(Controller.ListWorkersRequest) returns (Controller.ListWorkersResponse);
   // Mint a scoped bearer token for one endpoint's /proxy path (owner/admin only).
   rpc MintEndpointToken(Controller.MintEndpointTokenRequest) returns (Controller.MintEndpointTokenResponse);
+  // Mint short-lived CoreWeave S3 credentials for the verified caller (admin/user/task only).
+  rpc MintStorageCredentials(Controller.MintStorageCredentialsRequest) returns (Controller.MintStorageCredentialsResponse);
 
   // Autoscaler
   rpc GetAutoscalerStatus(Controller.GetAutoscalerStatusRequest) returns (Controller.GetAutoscalerStatusResponse);

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -10,9 +11,13 @@ from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import finestore.fileset as fileset_module
 import numpy as np
 import pytest
 import rigging.timing as timing
+from finestore.fileset import FileSetFetchLimits, FineStoreDirectory, fetch_file_set
+from finestore.reader import BlobCorruptionError
+from rigging.provenance import LAUNCH_PROVENANCE_ENV, Provenance
 
 pytest.importorskip("jax")
 
@@ -21,14 +26,18 @@ import iris.jax.init as jax_init_module
 import jax
 from iris.actor.resolver import ResolvedEndpoint, ResolveResult
 from iris.cluster.client.job_info import JobInfo
+from iris.cluster.node_agent.cache_reclaim import reclaim_cache
 from iris.cluster.types import JobName
 from iris.env_resources import _read_iris_resource_proto
 from iris.jax.compile_cache import configure_jax_compilation_cache
-from iris.jax.init import initialize_jax, resolve_coordinator_port
+from iris.jax.init import initialize_jax
 
 INITIAL_ATTEMPT_ENDPOINT_NAME = "jax_coordinator-attempt-0"
 RETRY_ATTEMPT_ENDPOINT_NAME = "jax_coordinator-attempt-3"
 COORDINATOR_ATTEMPT_ENDPOINT_NAME = "jax_coordinator-attempt-5"
+_DISABLED_AUTOTUNE_FLAG = "--xla_gpu_autotune_level=0"
+_AUTOTUNE_TEST_NOW = timing.Timestamp.from_ms(1796212800000)  # 2026-12-02 12:00 UTC
+_AUTOTUNE_TEST_DAY = "2026-12-02"
 
 
 @dataclass
@@ -214,7 +223,7 @@ def test_initialize_jax_maps_supervised_global_rank_zero(
     monkeypatch.setenv("IRIS_MULTIGPU_PROCESS_INDEX", "0")
     monkeypatch.setenv("IRIS_MULTIGPU_LOCAL_DEVICE_IDS", "0")
 
-    initialize_jax()
+    initialize_jax(port=9999)
 
     assert fake_ctx.registry.registered == [(RETRY_ATTEMPT_ENDPOINT_NAME, "10.0.0.1:12345")]
     jax_args, jax_options = mock_jax_init.call_args
@@ -291,24 +300,6 @@ def test_initialize_jax_peer_tracks_coordinator_retry(
     assert fake_clock.current > 0
 
 
-@pytest.mark.parametrize("assigned", [{}, {"jax": 0}], ids=["unassigned", "k8s-placeholder"])
-def test_resolve_coordinator_port_uses_kernel_fallback(assigned: dict[str, int]) -> None:
-    info = _make_job_info()
-    info.ports = assigned
-
-    with patch("iris.jax.init.find_free_port", return_value=45678) as find_port:
-        assert resolve_coordinator_port(info) == 45678
-    find_port.assert_called_once_with()
-
-
-def test_resolve_coordinator_port_prefers_assigned_port() -> None:
-    info = _make_job_info()
-    info.ports = {"jax": 12345}
-
-    assert resolve_coordinator_port(info, 9999) == 12345
-    assert resolve_coordinator_port(_make_job_info(), 9999) == 9999
-
-
 @contextmanager
 def _isolated_jax_cache_config():
     """Restore ``jax.config`` and cache-related env vars around a test."""
@@ -323,7 +314,7 @@ def _isolated_jax_cache_config():
             os.environ.pop("IRIS_TASK_RESOURCES", None)
             # Off a real launch by default, so the autotune cache stays node-local
             # and never reaches for object storage.
-            os.environ.pop("MARIN_PROVENANCE", None)
+            os.environ.pop(LAUNCH_PROVENANCE_ENV, None)
             _read_iris_resource_proto.cache_clear()
             yield
     finally:
@@ -458,52 +449,107 @@ def test_remote_cache_skips_the_autotune_flag_when_the_mount_is_unusable(tmp_pat
         assert "XLA_FLAGS" not in os.environ
 
 
-def test_remote_cache_keeps_an_explicit_xla_autotune_dir(tmp_path) -> None:
+@pytest.mark.parametrize(
+    "xla_flags",
+    ["--xla_gpu_per_fusion_autotune_cache_dir=/mnt/elsewhere", "--xla_gpu_per_fusion_autotune_cache_dir /mnt/elsewhere"],
+)
+def test_remote_cache_keeps_an_explicit_xla_autotune_dir(tmp_path, xla_flags) -> None:
     """An operator-chosen autotune directory wins over the node mount."""
     with _isolated_jax_cache_config(), _gpu_task(tmp_path):
-        os.environ["XLA_FLAGS"] = "--xla_gpu_per_fusion_autotune_cache_dir=/mnt/elsewhere"
+        os.environ["XLA_FLAGS"] = f'--xla_dump_hlo_module_re="a  b" {xla_flags}'
         with patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"):
             configure_jax_compilation_cache()
 
-        assert os.environ["XLA_FLAGS"] == "--xla_gpu_per_fusion_autotune_cache_dir=/mnt/elsewhere"
+        assert os.environ["XLA_FLAGS"] == f'--xla_dump_hlo_module_re="a  b" {xla_flags}'
 
 
 def test_launch_provenance_mirrors_the_autotune_cache_to_object_storage(tmp_path) -> None:
     """Task 0 hands its node-local autotune directory to the remote uploader."""
     calls: list[tuple[str, str]] = []
+    root = "gs://cache/worker-day"
 
-    with _isolated_jax_cache_config(), _gpu_task(tmp_path) as scratch_cache_dir:
-        os.environ["MARIN_PROVENANCE"] = "{}"
+    with (
+        _isolated_jax_cache_config(),
+        _gpu_task(tmp_path) as scratch_cache_dir,
+        patch.object(jax_cache_module.Timestamp, "now", return_value=_AUTOTUNE_TEST_NOW),
+    ):
+        os.environ[LAUNCH_PROVENANCE_ENV] = "{}"
         with (
-            patch.object(jax_cache_module, "sync_file_set_cache", lambda prefix, local: calls.append((prefix, local))),
+            patch.object(
+                jax_cache_module,
+                "sync_file_set_cache",
+                lambda selected_root, local: calls.append((selected_root, local)),
+            ),
+            patch.object(jax_cache_module, "_file_set_cache_root", return_value=root),
             patch.object(jax_cache_module, "get_job_info", return_value=_make_job_info(task_index=0, num_tasks=8)),
             patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
         ):
             configure_jax_compilation_cache()
 
-    autotune_dir = f"{scratch_cache_dir}/xla/per-fusion-autotune"
-    assert calls == [(jax_cache_module._XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir)]
+    autotune_dir = f"{scratch_cache_dir}/xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}"
+    assert calls == [(root, autotune_dir)]
+
+
+@pytest.mark.parametrize("xla_flags", [_DISABLED_AUTOTUNE_FLAG, "--xla_gpu_autotune_level 0"])
+def test_disabled_autotuning_fetches_without_publishing_host_leftovers(tmp_path, xla_flags) -> None:
+    root = str(tmp_path / "remote")
+    seed = tmp_path / "seed"
+    writer = FineStoreDirectory(root, str(seed))
+    (seed / "cached.textproto").write_bytes(b"tuned")
+    writer.close()
+
+    with (
+        _isolated_jax_cache_config(),
+        _gpu_task(tmp_path) as scratch_cache_dir,
+        patch.object(jax_cache_module.Timestamp, "now", return_value=_AUTOTUNE_TEST_NOW),
+    ):
+        os.environ[LAUNCH_PROVENANCE_ENV] = "{}"
+        os.environ["XLA_FLAGS"] = xla_flags
+        autotune_dir = scratch_cache_dir / f"xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}"
+        autotune_dir.mkdir(parents=True)
+        (autotune_dir / "leftover.textproto").write_bytes(b"old")
+        with (
+            patch.object(jax_cache_module, "_file_set_cache_root", return_value=root),
+            patch.object(jax_cache_module, "FineStoreDirectory", side_effect=AssertionError("uploader started")),
+            patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
+        ):
+            configure_jax_compilation_cache()
+        assert (autotune_dir / "cached.textproto").read_bytes() == b"tuned"
+
+    assert fetch_file_set(root, str(tmp_path / "reloaded")) == {"cached.textproto"}
 
 
 def test_non_primary_task_fetches_without_uploading_autotune_cache(tmp_path) -> None:
     """Each task warms its node-local cache, while only task 0 uploads changes."""
     fetches: list[tuple[str, str]] = []
     uploads: list[tuple[str, str]] = []
+    root = "gs://cache/worker-day"
 
-    with _isolated_jax_cache_config(), _gpu_task(tmp_path) as scratch_cache_dir:
-        os.environ["MARIN_PROVENANCE"] = "{}"
+    with (
+        _isolated_jax_cache_config(),
+        _gpu_task(tmp_path) as scratch_cache_dir,
+        patch.object(jax_cache_module.Timestamp, "now", return_value=_AUTOTUNE_TEST_NOW),
+    ):
+        os.environ[LAUNCH_PROVENANCE_ENV] = "{}"
         with (
             patch.object(
-                jax_cache_module, "fetch_file_set_cache", lambda prefix, local: fetches.append((prefix, local))
+                jax_cache_module,
+                "fetch_file_set_cache",
+                lambda selected_root, local: fetches.append((selected_root, local)),
             ),
-            patch.object(jax_cache_module, "sync_file_set_cache", lambda prefix, local: uploads.append((prefix, local))),
+            patch.object(
+                jax_cache_module,
+                "sync_file_set_cache",
+                lambda selected_root, local: uploads.append((selected_root, local)),
+            ),
+            patch.object(jax_cache_module, "_file_set_cache_root", return_value=root),
             patch.object(jax_cache_module, "get_job_info", return_value=_make_job_info(task_index=3, num_tasks=8)),
             patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
         ):
             configure_jax_compilation_cache()
 
-    autotune_dir = f"{scratch_cache_dir}/xla/per-fusion-autotune"
-    assert fetches == [(jax_cache_module._XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir)]
+    autotune_dir = f"{scratch_cache_dir}/xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}"
+    assert fetches == [(root, autotune_dir)]
     assert uploads == []
 
 
@@ -516,22 +562,25 @@ def test_multigpu_task_fetches_autotune_cache_once_per_node(tmp_path, process_in
     fetches: list[tuple[str, str]] = []
     uploads: list[tuple[str, str]] = []
 
-    with _isolated_jax_cache_config(), _gpu_task(tmp_path) as scratch_cache_dir:
-        os.environ["MARIN_PROVENANCE"] = "{}"
+    with (
+        _isolated_jax_cache_config(),
+        _gpu_task(tmp_path) as scratch_cache_dir,
+        patch.object(jax_cache_module.Timestamp, "now", return_value=_AUTOTUNE_TEST_NOW),
+    ):
+        os.environ[LAUNCH_PROVENANCE_ENV] = "{}"
         os.environ[jax_cache_module.IRIS_MULTIGPU_PROCESS_COUNT_ENV] = "16"
         os.environ[jax_cache_module.IRIS_MULTIGPU_PROCESS_INDEX_ENV] = str(process_index)
         with (
-            patch.object(
-                jax_cache_module, "fetch_file_set_cache", lambda prefix, local: fetches.append((prefix, local))
-            ),
-            patch.object(jax_cache_module, "sync_file_set_cache", lambda prefix, local: uploads.append((prefix, local))),
+            patch.object(jax_cache_module, "fetch_file_set_cache", lambda root, local: fetches.append((root, local))),
+            patch.object(jax_cache_module, "sync_file_set_cache", lambda root, local: uploads.append((root, local))),
+            patch.object(jax_cache_module, "_file_set_cache_root", return_value="gs://cache/worker-day"),
             patch.object(jax_cache_module, "get_job_info", return_value=_make_job_info(task_index=1, num_tasks=2)),
             patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
         ):
             configure_jax_compilation_cache()
             configured_xla_flags = os.environ["XLA_FLAGS"]
 
-    autotune_dir = f"{scratch_cache_dir}/xla/per-fusion-autotune/process-{process_index}"
+    autotune_dir = f"{scratch_cache_dir}/xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}/process-{process_index}"
     assert f"--xla_gpu_per_fusion_autotune_cache_dir={autotune_dir}" in configured_xla_flags.split()
     assert len(fetches) == expected_fetches
     assert uploads == []
@@ -551,15 +600,141 @@ def test_autotune_cache_stays_node_local_without_a_launch_provenance(tmp_path) -
     assert calls == []
 
 
-def test_autotune_file_set_storage_failure_starts_cold(tmp_path) -> None:
-    """The shared file set is an optimization, so an object-store outage cannot abort JAX startup."""
+@pytest.mark.parametrize("xla_flags", ["", _DISABLED_AUTOTUNE_FLAG])
+@pytest.mark.parametrize("cache_error", [OSError("unavailable"), BlobCorruptionError("corrupt")])
+def test_autotune_file_set_fetch_failure_does_not_block_startup(tmp_path, caplog, xla_flags, cache_error) -> None:
+    root = str(tmp_path / "remote")
+    seed = tmp_path / "seed"
+    writer = FineStoreDirectory(root, str(seed))
+    (seed / "cached.textproto").write_bytes(b"tuned")
+    writer.close()
+
     with (
-        patch.object(jax_cache_module, "_file_set_cache_root", return_value="gs://cache/tree"),
-        patch.object(jax_cache_module, "FineStoreDirectory", side_effect=OSError("unavailable")),
-        patch.object(jax_cache_module, "fetch_file_set", side_effect=OSError("unavailable")),
+        _isolated_jax_cache_config(),
+        _gpu_task(tmp_path) as scratch_cache_dir,
+        patch.object(jax_cache_module.Timestamp, "now", return_value=_AUTOTUNE_TEST_NOW),
     ):
-        assert jax_cache_module.sync_file_set_cache("xla", str(tmp_path)) is None
-        jax_cache_module.fetch_file_set_cache("xla", str(tmp_path))
+        os.environ[LAUNCH_PROVENANCE_ENV] = "{}"
+        os.environ["XLA_FLAGS"] = xla_flags
+        with (
+            patch.object(jax_cache_module, "_file_set_cache_root", return_value=root),
+            patch.object(fileset_module, "ReadView", side_effect=cache_error),
+            patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
+            caplog.at_level("WARNING", logger="iris.jax.compile_cache"),
+        ):
+            configure_jax_compilation_cache()
+        assert "--xla_gpu_per_fusion_autotune_cache_dir=" in os.environ["XLA_FLAGS"]
+        assert (scratch_cache_dir / f"xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}").is_dir()
+        assert any(
+            record.name == "iris.jax.compile_cache" and record.levelno == logging.WARNING for record in caplog.records
+        )
+
+
+@pytest.mark.parametrize("xla_flags", ["", _DISABLED_AUTOTUNE_FLAG])
+def test_oversized_autotune_snapshot_does_not_block_startup(tmp_path, caplog, xla_flags) -> None:
+    root = str(tmp_path / "remote")
+    seed = tmp_path / "seed"
+    writer = FineStoreDirectory(root, str(seed))
+    (seed / "a.textproto").write_bytes(b"one")
+    (seed / "b.textproto").write_bytes(b"two")
+    writer.close()
+
+    with (
+        _isolated_jax_cache_config(),
+        _gpu_task(tmp_path) as scratch_cache_dir,
+        patch.object(jax_cache_module.Timestamp, "now", return_value=_AUTOTUNE_TEST_NOW),
+    ):
+        os.environ[LAUNCH_PROVENANCE_ENV] = "{}"
+        os.environ["XLA_FLAGS"] = xla_flags
+        with (
+            patch.object(jax_cache_module, "_file_set_cache_root", return_value=root),
+            patch.object(
+                jax_cache_module,
+                "_XLA_AUTOTUNE_FETCH_LIMITS",
+                FileSetFetchLimits(max_files=1, max_bytes=100, timeout=60),
+            ),
+            patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
+            caplog.at_level("WARNING", logger="finestore.fileset"),
+        ):
+            configure_jax_compilation_cache()
+
+        local = scratch_cache_dir / f"xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}"
+        assert len(list(local.glob("*.textproto"))) == 1
+        assert any(
+            record.name == "finestore.fileset" and record.levelno == logging.WARNING and root in record.getMessage()
+            for record in caplog.records
+        )
+
+    assert fetch_file_set(root, str(tmp_path / "reloaded")) == {"a.textproto", "b.textproto"}
+
+
+def test_autotune_local_directory_is_shared_by_builds_and_old_days_reclaimed(tmp_path) -> None:
+    with (
+        _isolated_jax_cache_config(),
+        _gpu_task(tmp_path) as scratch_cache_dir,
+        patch.object(jax_cache_module.Timestamp, "now", return_value=_AUTOTUNE_TEST_NOW),
+    ):
+        with (
+            patch.object(jax_cache_module, "_file_set_cache_root", return_value=None),
+            patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
+        ):
+            for tree_hash in ("build-a", "build-b"):
+                os.environ[LAUNCH_PROVENANCE_ENV] = Provenance(
+                    tree_hash=tree_hash, base_commit="base", dirty=False, branch=None, built_by=None
+                ).to_json()
+                os.environ["XLA_FLAGS"] = _DISABLED_AUTOTUNE_FLAG
+                configure_jax_compilation_cache()
+                expected = scratch_cache_dir / f"xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}"
+                assert f"--xla_gpu_per_fusion_autotune_cache_dir={expected}" in os.environ["XLA_FLAGS"].split()
+
+        local = scratch_cache_dir / f"xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}"
+        assert local.is_dir()
+
+        old = scratch_cache_dir / "xla-per-fusion-autotune-2026-11-24"
+        old.mkdir()
+        old_file = old / "stale.textproto"
+        old_file.write_bytes(b"old")
+        active_file = local / "active.textproto"
+        active_file.write_bytes(b"active")
+        os.utime(old_file, (100, 100))
+        os.utime(old, (100, 100))
+        os.utime(active_file, (950, 950))
+
+        assert (
+            reclaim_cache(tmp_path, max_age=timing.Duration.from_seconds(500), now=timing.Timestamp.from_seconds(1_000))
+            == 1
+        )
+        assert not old.exists()
+        assert active_file.read_bytes() == b"active"
+
+
+@pytest.mark.parametrize(
+    ("minutes_from_midnight", "cache_day"),
+    [(-1, "2026-12-01"), (14, "2026-12-01"), (15, _AUTOTUNE_TEST_DAY)],
+)
+def test_autotune_cache_day_rolls_over_after_grace(minutes_from_midnight, cache_day) -> None:
+    midnight = timing.Timestamp.from_ms(1796169600000)
+    now = midnight.add_ms(minutes_from_midnight * 60_000)
+
+    assert jax_cache_module._autotune_cache_day(now) == cache_day
+
+
+def test_autotune_cache_fetches_only_the_worker_day(tmp_path) -> None:
+    remote_parent = tmp_path / "remote"
+    cache_day = _AUTOTUNE_TEST_DAY
+    for day, name in (("2026-12-01", "old.textproto"), (cache_day, "recent.textproto")):
+        seed = tmp_path / f"seed-{day}"
+        writer = FineStoreDirectory(str(remote_parent / day), str(seed))
+        (seed / name).write_bytes(day.encode())
+        writer.close()
+
+    with patch.object(jax_cache_module, "marin_temp_bucket", return_value=str(remote_parent)):
+        root = jax_cache_module._file_set_cache_root(jax_cache_module._XLA_AUTOTUNE_REMOTE_PREFIX, cache_day)
+        assert root is not None
+        jax_cache_module.fetch_file_set_cache(root, str(tmp_path / "local"))
+
+    assert (tmp_path / "local" / "recent.textproto").read_bytes() == cache_day.encode()
+    assert not (tmp_path / "local" / "old.textproto").exists()
 
 
 def test_explicit_remote_cache_dir_still_gets_the_xla_guard(tmp_path) -> None:

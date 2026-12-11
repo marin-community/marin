@@ -8,6 +8,7 @@ import pytest
 from rigging.auth_config import (
     AnonymousLayer,
     AuthStackConfig,
+    CfAccessAssertionLayer,
     CidrLayer,
     IapAssertionLayer,
     JwtLayer,
@@ -17,6 +18,7 @@ from rigging.server_auth import (
     ANONYMOUS_ADMIN,
     AnonymousAuthenticator,
     BestEffortJwtAuthenticator,
+    CfAccessAssertionAuthenticator,
     CidrAuthenticator,
     IapAssertionAuthenticator,
     JwtAuthenticator,
@@ -238,3 +240,22 @@ def test_enforcing_cidrs_alone_has_no_jwt_layer():
     policy = RequestAuthPolicy.enforcing(trusted_cidrs=["10.0.0.0/8"])
     assert [type(a) for a in policy.authenticators] == [CidrAuthenticator, LoopbackAuthenticator]
     assert policy.verifier is None
+
+
+def test_cf_access_assertion_layer_round_trip_and_compilation():
+    stack = AuthStackConfig.from_json([{"type": "jwt"}, {"type": "cf_access_assertion"}, {"type": "loopback"}])
+    assert stack.layers == (JwtLayer(), CfAccessAssertionLayer(), LoopbackLayer())
+    assert AuthStackConfig.from_json(stack.to_json()) == stack
+
+    with pytest.raises(ValueError, match="'cf_access_assertion' auth layer requires"):
+        RequestAuthPolicy.from_config(AuthStackConfig(layers=(CfAccessAssertionLayer(), LoopbackLayer())))
+
+    fake_cf = _FakeAssertionVerifier()
+    policy = RequestAuthPolicy.from_config(
+        stack, jwt_verifier=MockVerifier({"tok": "alice"}), cf_access_assertion_verifier=fake_cf
+    )
+    assert [type(a) for a in policy.authenticators] == [
+        JwtAuthenticator,
+        CfAccessAssertionAuthenticator,
+        LoopbackAuthenticator,
+    ]

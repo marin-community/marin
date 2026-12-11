@@ -10,15 +10,20 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
-from shellbox.machine import NetworkPolicy
+from rigging.task_errors import ErrorIdentity
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import TaskSpec, upgrade_task_payload
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.reasoning_markup import ReasoningViolation
 
+CLEANUP_ERRORS_DIAGNOSTIC = "cleanup_errors"
+
 GRADING_SECONDS_METRIC = "timing/grading"
 SETUP_SECONDS_METRIC = "timing/setup"
+SETUP_COMPLETED_METRIC = "setup_completed"
 TASK_TIMING_KEYS = (GRADING_SECONDS_METRIC, SETUP_SECONDS_METRIC)
+TASK_ROLLOUT_COLUMN = "task_rollout_spec"
 
 LENGTH_STOP_REASON = "length"
 MAX_TURNS_STOP_REASON = "max_turns"
@@ -90,6 +95,21 @@ class ModelResponseError(ValueError):
             self.response = json.loads(self.response_json, parse_constant=lambda _value: None)
 
 
+class ModelRequestError(RuntimeError):
+    """A request failure that can carry the tokens rendered by the transport."""
+
+    prompt_token_ids: tuple[int, ...] | None = None
+
+
+class RenderedRequestFailure(ModelRequestError):
+    """Carry the rendered prompt while preserving the transport's failure identity."""
+
+    def __init__(self, error: Exception, prompt_token_ids: tuple[int, ...]):
+        self.error = error
+        self.prompt_token_ids = prompt_token_ids
+        super().__init__(str(error))
+
+
 @dataclass(frozen=True)
 class ModelTurn:
     """The transport's answer to one ``ModelRequest``: the parsed message and the exact tokens.
@@ -159,21 +179,13 @@ class ContextRejected(Exception):
 class GenerationLimitReached(Exception):
     """The rendered prompt leaves no permitted generation budget.
 
-    ``prompt_token_ids`` are the rendered prompt tokens, or empty when the server rejected the prompt without
-    rendering it. The engine records them only when no turn of the conversation completed.
+    ``prompt_token_ids`` are the rendered prompt tokens, or empty when the server rejected the prompt
+    before rendering it.
     """
 
     def __init__(self, prompt_token_ids: tuple[int, ...]):
         self.prompt_token_ids = prompt_token_ids
         super().__init__("The prompt reached the configured generation limit")
-
-
-@dataclass(frozen=True)
-class RolloutFailure:
-    """Safe failure fields for consumers of a rollout record."""
-
-    exception_type: str
-    diagnostics: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -192,6 +204,8 @@ class ConversationRecord:
     """The sampling log probability of each response token, 0.0 for observation tokens. None if a turn had none."""
     steps: tuple["RolloutStep", ...] = ()
     """One step per model turn of this conversation: the turn, the transition, and where its tokens end."""
+    unanswered_request: ModelRequest | None = None
+    """The last sent model request when the conversation ended without its response."""
 
 
 @dataclass(frozen=True)
@@ -202,7 +216,7 @@ class Rollout:
     each conversation as a sample, or only the last one.
     """
 
-    run_id: str
+    rollout_id: str
     """The ID of the attempt, the same as in its events."""
     conversations: tuple[ConversationRecord, ...]
     """One record for each conversation that the harness started, in order."""
@@ -212,8 +226,18 @@ class Rollout:
     """The last step's metrics, and engine values such as the count of undelivered events."""
     outputs: dict[str, bytes] = field(default_factory=dict)
     """The files under ``TaskSpec.output_paths``, by path. The engine reads them after the harness ends."""
-    failure: RolloutFailure | None = None
-    """For an interrupted attempt: the exception type and the operation that failed."""
+    failure: ErrorIdentity | None = None
+    """For an interrupted attempt: the failure identity with its exception name, category, cause,
+    operation, provider status, and retry disposition."""
+
+    rejected_request: ModelRequest | None = None
+    """The terminal rejected request when the harness could have recovered but ended instead."""
+
+
+class TaskGradeSource(StrEnum):
+    OUTPUT_CAPTURE = "output_capture"
+    SUBMISSION_VALIDATION = "submission_validation"
+    TASK_GRADING = "task_grading"
 
 
 @dataclass(frozen=True)
@@ -222,7 +246,9 @@ class GradedRollout:
 
     rollout: Rollout
     grade: GradeResult
-    """The verdict of the task's grader on the last conversation that has a model turn. Unavailable if none has."""
+    """The result of task grading or the reason the submission could not be graded."""
+    grade_source: TaskGradeSource | None = None
+    """Which part of task grading produced evidence for this attempt."""
 
 
 class RolloutOperation(StrEnum):
@@ -257,12 +283,19 @@ class GradedRolloutInterrupted(RolloutInterrupted):
     unavailable when the attempt stopped before grading.
     """
 
-    def __init__(self, rollout: Rollout, operation: RolloutOperation, grade: GradeResult):
+    def __init__(
+        self,
+        rollout: Rollout,
+        operation: RolloutOperation,
+        grade: GradeResult,
+        grade_source: TaskGradeSource | None = None,
+    ):
         super().__init__(rollout, operation)
         self.grade = grade
+        self.grade_source = grade_source
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return type(self), (self.rollout, self.operation, self.grade)
+        return type(self), (self.rollout, self.operation, self.grade, self.grade_source)
 
 
 class RolloutEnded(Exception):
@@ -279,6 +312,8 @@ class LimitReached(RolloutEnded):
 
 class RolloutContractError(ValueError):
     """Rollout evidence violates the exact-token contract."""
+
+    partial_rollout: GradedRollout | None = None
 
 
 @dataclass(frozen=True)
@@ -303,8 +338,9 @@ class RolloutStep:
     transition: Transition
     response_end: int
     """The index of the turn's last response token in the conversation's ``response_token_ids``."""
-    messages: tuple[dict[str, Any], ...]
-    """The chat at this step, through the turn's message."""
+    message_index: int
+    """The index of the turn's message in the conversation's ``messages``."""
+    request_options: dict[str, Any] = field(default_factory=dict)
 
 
 class RolloutEventType(StrEnum):
@@ -440,16 +476,16 @@ RolloutEventPayload = (
 
 @dataclass(frozen=True)
 class RolloutEvent:
-    """One event of the attempt that ``RolloutEngine.run_task`` started with ``run_id`` for task ``task_id``.
+    """One event of the attempt that ``RolloutEngine.run_task`` started with ``rollout_id`` for task ``task_id``.
 
     ``index`` is the event's position in the attempt, counted when the engine emits it, so a missing index
-    is an event that the observer did not receive. ``(run_id, index)`` identifies the event, because each
-    ``run_task`` call has its own ``run_id``. The last events of an attempt can be lost without a gap,
+    is an event that the observer did not receive. ``(rollout_id, index)`` identifies the event, because each
+    ``run_task`` call has its own ``rollout_id``. The last events of an attempt can be lost without a gap,
     so the events are complete when ``AttemptEnded`` is among them and every lower index is present.
     ``emitted_at`` is the wall-clock time of the emit in seconds since the epoch, because delivery is later.
     """
 
-    run_id: str
+    rollout_id: str
     task_id: str
     index: int
     emitted_at: float
@@ -483,22 +519,6 @@ class TraceMode(StrEnum):
 
 TRACE_METRIC = "trace"
 """``Rollout.metrics`` key that marks every ``TraceMode.MESSAGES`` record with the mode's value."""
-
-
-class MachineRuntimeSpec(BaseModel):
-    """Deployment settings for one Shellbox machine."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-
-    backend: str = Field(min_length=1)
-    network: NetworkPolicy
-    cpus: int | None = Field(gt=0)
-    memory_mb: int | None = Field(gt=0)
-    storage_mb: int | None = Field(gt=0)
-    gpus: int = Field(ge=0)
-    user: str | None
-    startup_timeout: float | None = Field(gt=0)
-    cleanup_timeout: float | None = Field(gt=0)
 
 
 class RolloutLimits(BaseModel):
@@ -542,6 +562,29 @@ class TaskRolloutSpec(BaseModel):
     ``VERIFYIT_JUDGE_API_KEY``."""
     limits: RolloutLimits
     trace: TraceMode = TraceMode.EXACT_TOKENS
+
+    @classmethod
+    def from_artifact(cls, document: str) -> "TaskRolloutSpec":
+        """Read a lowered rollout, including published rows that carry a legacy backend and user."""
+        payload = json.loads(document)
+        for role in ("task_machine", "verifier_machine"):
+            runtime = payload.get(role)
+            if not isinstance(runtime, dict):
+                continue
+            runtime.pop("backend", None)
+            user = runtime.pop("user", None)
+            if user is None:
+                continue
+            task = payload["task"] = upgrade_task_payload(payload["task"])
+            environment = (
+                task.setdefault("environment_requirements", {})
+                if role == "task_machine"
+                else task["grader"]["placement"]["environment"]
+            )
+            if environment.get("execution_user") not in (None, user):
+                raise ValueError(f"{role} user conflicts with its declared execution user")
+            environment["execution_user"] = user
+        return cls.model_validate(payload)
 
     def __getstate__(self) -> dict[Any, Any]:
         # Pickle leaves out the judge connection and its API key, as JSON does. The state holds the live fields.

@@ -72,6 +72,7 @@ from fray.types import (
     GpuConfig,
     JobRequest,
     JobStatus,
+    JobTags,
     ResourceConfig,
     TpuConfig,
 )
@@ -162,6 +163,13 @@ def convert_constraints(resources: ResourceConfig) -> list[Constraint]:
             all_variants = [resources.device.variant, *resources.device_alternatives]
             constraints.append(device_variant_constraint(all_variants))
     return constraints
+
+
+def convert_job_tags(tags: JobTags | None) -> job_pb2.JobTags | None:
+    """Iris job tags for Fray's, both passed as given; None when no tag is set."""
+    if tags is None or (tags.category is None and tags.gh_issue is None):
+        return None
+    return job_pb2.JobTags(category=tags.category, gh_issue=tags.gh_issue)
 
 
 def convert_container_profile(resources: ResourceConfig) -> int:
@@ -714,6 +722,8 @@ class FrayIrisClient:
                 priority_band=request.priority,
                 timeout=request.timeout,
                 termination_grace=request.termination_grace,
+                tags=convert_job_tags(request.tags),
+                description=request.description,
             )
         except IrisJobAlreadyExists as e:
             raise FrayJobAlreadyExists(request.name) from e
@@ -834,6 +844,7 @@ class FrayIrisClient:
             task_image=resources.image,
             container_profile=convert_container_profile(resources),
             priority_band=actor_config.priority,
+            tags=convert_job_tags(actor_config.tags),
             **retry_kwargs,
         )
 

@@ -15,7 +15,6 @@ from levanter.testing.helpers import (
     check_load_config,
     check_model_works_with_seqlen,
     parameterize_with_configs,
-    skip_if_hf_model_not_accessible,
     skip_if_no_torch,
     use_test_mesh,
 )
@@ -40,11 +39,19 @@ from levanter.utils.jax_utils import parameter_count
 # N.B. Gemma uses LLamaAttention directly so we skip tests for attention and rotary embeddings.
 
 
-@skip_if_hf_model_not_accessible("google/gemma-2b")
 @skip_if_no_torch
 def test_gemma_config():
     # load HF config and convert to levanter config
-    hf_config = transformers.GemmaConfig.from_pretrained("google/gemma-2b")
+    hf_config = transformers.GemmaConfig(
+        hidden_activation="gelu_pytorch_tanh",
+        rope_parameters={"rope_type": "default", "rope_theta": 20000.0},
+        hidden_size=2048,
+        intermediate_size=16384,
+        num_hidden_layers=18,
+        num_key_value_heads=1,
+        num_attention_heads=8,
+        architectures=["GemmaForCausalLM"],
+    )
     gemma_config = GemmaConfig.from_hf_config(hf_config)
 
     # convert back to HF config
@@ -350,9 +357,8 @@ def test_gemma2_mlp():
     chex.assert_trees_all_close(hf_out.detach().cpu().numpy(), out.array, rtol=1e-5, atol=1e-5)
 
 
-@skip_if_hf_model_not_accessible("google/gemma-2-2b")
 @skip_if_no_torch
-def test_gemma2_roundtrip():
+def test_gemma2_roundtrip(local_gpt2_tokenizer):
     import torch  # noqa: PLC0415  # optional dep: torch
 
     config = Gemma2Config(
@@ -365,7 +371,6 @@ def test_gemma2_roundtrip():
         query_pre_attn_scalar=4,
         num_layers=2,
     )
-    converter = config.hf_checkpoint_converter()
 
     Vocab = hax.Axis("vocab", 1000)
     hf_config = config.to_hf_config(Vocab.size)
@@ -386,11 +391,12 @@ def test_gemma2_roundtrip():
     torch_out = jax.nn.softmax(torch_out, axis=-1)
 
     with tempfile.TemporaryDirectory() as tmpdir, use_test_mesh():
-        torch_model.save_pretrained(f"{tmpdir}/torch_model")
+        reference = f"{tmpdir}/torch_model"
+        torch_model.save_pretrained(reference)
+        local_gpt2_tokenizer.as_hf_tokenizer().save_pretrained(reference)
+        converter = config.hf_checkpoint_converter(ref_checkpoint=reference)
 
-        model = converter.load_pretrained(
-            converter.default_config.model_type, ref=f"{tmpdir}/torch_model", resize_vocab_to_match_tokenizer=False
-        )
+        model = converter.load_pretrained(config.model_type, ref=reference, resize_vocab_to_match_tokenizer=False)
 
         def compute(input):
             model_output = model(input, attn_mask=attn_mask)
@@ -609,9 +615,8 @@ def test_gemma3_rejects_unsupported_alternating_attention_export():
         cfg.to_hf_config(1000)
 
 
-@skip_if_hf_model_not_accessible("google/gemma-3-1b-pt")
 @skip_if_no_torch
-def test_gemma3_roundtrip():
+def test_gemma3_roundtrip(local_gpt2_tokenizer):
     import torch  # noqa: PLC0415  # optional dep: torch
 
     config = Gemma3Config(
@@ -624,8 +629,6 @@ def test_gemma3_roundtrip():
         query_pre_attn_scalar=4,
         num_layers=2,
     )
-
-    converter = config.hf_checkpoint_converter()
 
     Vocab = hax.Axis("vocab", 1000)
     hf_config = config.to_hf_config(Vocab.size)
@@ -646,11 +649,12 @@ def test_gemma3_roundtrip():
     torch_out = jax.nn.softmax(torch_out, axis=-1)
 
     with tempfile.TemporaryDirectory() as tmpdir, use_test_mesh():
-        torch_model.save_pretrained(f"{tmpdir}/torch_model")
+        reference = f"{tmpdir}/torch_model"
+        torch_model.save_pretrained(reference)
+        local_gpt2_tokenizer.as_hf_tokenizer().save_pretrained(reference)
+        converter = config.hf_checkpoint_converter(ref_checkpoint=reference)
 
-        model = converter.load_pretrained(
-            converter.default_config.model_type, ref=f"{tmpdir}/torch_model", resize_vocab_to_match_tokenizer=False
-        )
+        model = converter.load_pretrained(config.model_type, ref=reference, resize_vocab_to_match_tokenizer=False)
 
         def compute(input):
             model_output = model(input, attn_mask=attn_mask)

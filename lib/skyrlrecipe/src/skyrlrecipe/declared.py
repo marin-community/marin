@@ -6,22 +6,30 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, TypedDict
 
-from pydantic import AfterValidator, Field, PlainSerializer, PositiveInt
+from pydantic import AfterValidator, Field, NonNegativeInt, PlainSerializer, PositiveInt
 
-from .model import FrozenMap, NumberMap, OpenMap, Section, SectionMap, thaw, unset_field
+from .model import FrozenMap, NumberMap, Section, SectionMap, field, thaw, unset_field
 from .sampling import EvalSamplingParams
 
-DEFAULT_RETRY_EXCLUSIONS = frozenset(
-    {
-        "AgentTimeoutError",
-        "VerifierTimeoutError",
-        "RewardFileNotFoundError",
-        "RewardFileEmptyError",
-        "VerifierOutputParseError",
-    }
-)
+_DEFAULT_FACTORY_ORDER = ("shellsim", "docker")
+
+
+class _DeploymentOptions(TypedDict):
+    order: tuple[str, ...]
+    options: dict[str, dict[str, Any]]
+
+
+def shellbox_options(settings: Mapping[str, Any]) -> tuple[_DeploymentOptions, _DeploymentOptions]:
+    """Read training and evaluation Shellbox configuration from task sessions."""
+    configured = settings.get("factory_order")
+    order = _DEFAULT_FACTORY_ORDER if configured is None else tuple(configured)
+    training = {name: settings[name] for name in order if name in settings}
+    evaluation = dict(training)
+    for name, options in (settings.get("evaluation_backend_options") or {}).items():
+        evaluation[name] = {**training.get(name, {}), **options}
+    return {"order": order, "options": training}, {"order": order, "options": evaluation}
 
 
 class TeacherModel(Section):
@@ -118,6 +126,8 @@ class BestCheckpointCallback(Section):
     expected_tasks: int
     minimum_scored_tasks: int
     selection_metric: str = unset_field()
+    selection_window: PositiveInt = unset_field()
+    selection_interval: PositiveInt = unset_field()
     save_after_fraction: int | float = unset_field()
     preservation_max_drop: NumberMap | None = unset_field()
 
@@ -127,12 +137,24 @@ class DistillationTokenBudgetCallback(Section):
     token_budget: PositiveInt
 
 
+class EvaluationCoverage(Section):
+    expected_tasks: PositiveInt
+    minimum_scored_tasks: NonNegativeInt
+
+
+class PooledCheckpointEvaluation(Section):
+    primary: EvaluationCoverage
+    cohorts: SectionMap[EvaluationCoverage]
+    timeout: PositiveInt
+
+
 class EvaluationCallback(Section):
     type: Literal["evaluation"]
     eval_steps: int = unset_field()
     eval_on_train_end: bool = unset_field()
     eval_before_train: bool = unset_field()
     additional_evaluations: SectionMap[EvaluationProfile] | None = unset_field()
+    checkpoint_scores: PooledCheckpointEvaluation | None = unset_field()
     metric_groups: Annotated[Mapping[str, tuple[str, ...]], AfterValidator(FrozenMap), PlainSerializer(thaw)] | None = (
         unset_field()
     )
@@ -144,21 +166,6 @@ class ReferenceLikelihoodCallback(Section):
     reference_paths: tuple[str, ...]
     output_path: str
     batch_size: PositiveInt = unset_field()
-
-
-class HarborEvaluationCohort(Section):
-    name: str
-    job: OpenMap
-    reward_key: str
-
-
-class HarborEvaluationCallback(Section):
-    type: Literal["harbor_evaluation"]
-    cohorts: tuple[HarborEvaluationCohort, ...]
-    timeout: int | float
-    minimum_coverage: int | float
-    minimum_native_coverage: int | float
-    daytona_api_key_env: str
 
 
 class HFModelSaveCallback(Section):
@@ -208,6 +215,13 @@ class InferenceStatsCallback(Section):
     sinks: None = unset_field()
 
 
+class TrainerMemoryProfile(Section):
+    enabled: bool = field(False)
+    max_sequence_length: PositiveInt = unset_field()
+    valid_token_counts: tuple[PositiveInt, ...] = unset_field()
+    minimum_headroom_fraction: float = unset_field()
+
+
 LoggingBackend = Literal["wandb", "mlflow", "swanlab", "tensorboard", "console", "records"]
 
 CorrectionRule = Annotated[TokenRule | SequenceRule, Field(discriminator="kind")]
@@ -218,7 +232,6 @@ Callback = Annotated[
     | DistillationTokenBudgetCallback
     | EvaluationCallback
     | ReferenceLikelihoodCallback
-    | HarborEvaluationCallback
     | HFModelSaveCallback
     | DatabaseRegistrationCallback
     | RefModelUpdateCallback

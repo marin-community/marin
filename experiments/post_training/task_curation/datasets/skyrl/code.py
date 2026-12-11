@@ -17,12 +17,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from finestore.rl.status_taxonomy import DataRestriction
+from shellbox.image import TaskResource
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB, THREAD_ENVIRONMENT, python_reply
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import grader_config
-from taskcompendium.models import TaskResource, TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
@@ -31,7 +33,7 @@ from verifyit.spec import DEFAULT_OUTPUT
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.skyrl.scorers import livecodebench, text_to_sql_scoring
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 HERE = Path(__file__).parent
 SCORERS = HERE / "scorers"
@@ -45,6 +47,19 @@ SQL_INSTRUCTION = (
     "answers the question. Return only the query, inside <solution></solution>."
 )
 GEEKSFORGEEKS_HOST = "geeksforgeeks.org"
+# Statement phrases that mean the judge accepts more than one output: any of several valid answers, a real
+# number within a stated error, or a dialogue with the judge. Eurus-2 stores one expected output per test and
+# no checker, so a correct program for such a problem can score 0.
+CHECKER_PHRASES = (
+    "print any of them",
+    "output any of them",
+    "you can print any",
+    "you may print any",
+    "may output any",
+    "absolute or relative error",
+    "relative or absolute error",
+    "this is an interactive problem",
+)
 
 APPS_RUBRIC = """
 Check the public problem and starter code against every hidden test. Multiple valid outputs and permissive source
@@ -201,6 +216,9 @@ def convert_eurus2_code(row: RawRow, context: ConversionContext) -> TaskSpec | I
     if not isinstance(messages, list) or not messages or not isinstance(ground_truth, str) or not ground_truth:
         return source_defect("missing_prompt_or_tests", "prompt and reward_model ground_truth are required")
     events = tuple(TextMessage(role=message["role"], content=message["content"]) for message in messages)
+    statement = " ".join(" ".join(event.content for event in events).lower().split())
+    if any(phrase in statement for phrase in CHECKER_PHRASES):
+        return source_defect("needs_checker", "The statement accepts more than one output, but the row stores one")
     evidence = {key: row.data[key] for key in ("extra_info", "data_source", "ability") if key in row.data}
     # Eurus-2 publishes no solutions, so these tasks have no golden control.
     return _lcb_task(row, context, events, ground_truth, None, evidence)
@@ -297,9 +315,12 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
         RlDataSource(
             pipeline=process_rows,
             info=SourceInfo(
-                id="MarinSkyRL:apps",
-                title="codeparrot/apps",
-                origin="MarinSkyRL",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="apps",
+                upstream_name="codeparrot/apps",
+                subset=None,
+                build_path="MarinSkyRL",
+                origin=SourceOrigin.CODEPARROT,
                 family="competitive-programming",
                 tags=("rlvr", "single-turn", "benchmark", "license:mit", "gym/lcb"),
             ),
@@ -319,9 +340,12 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
         RlDataSource(
             pipeline=process_rows,
             info=SourceInfo(
-                id="MarinSkyRL:eurus2_code",
-                title="PRIME-RL/Eurus-2-RL-Data · code",
-                origin="MarinSkyRL",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="eurus2_code",
+                upstream_name="PRIME-RL/Eurus-2-RL-Data · code",
+                subset=None,
+                build_path="MarinSkyRL",
+                origin=SourceOrigin.PRIME_RL,
                 family="competitive-programming",
                 tags=("rlvr", "single-turn", "license:mit", "gym/lcb"),
             ),
@@ -335,7 +359,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     select=is_code_row,
                 ),
                 convert=convert_eurus2_code,
-                version="1",
+                version="5",
                 intended_use=IntendedUse.TRAIN,
                 rubric=EURUS2_CODE_RUBRIC,
                 controls=CONTROLS,
@@ -345,9 +369,12 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
         RlDataSource(
             pipeline=process_rows,
             info=SourceInfo(
-                id="MarinSkyRL:verifiable_code",
-                title="open-r1/verifiable-coding-problems-python",
-                origin="MarinSkyRL",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="verifiable_code",
+                upstream_name="open-r1/verifiable-coding-problems-python",
+                subset=None,
+                build_path="MarinSkyRL",
+                origin=SourceOrigin.OPEN_R1,
                 family="competitive-programming",
                 tags=("rlvr", "single-turn", "gym/lcb"),
             ),
@@ -360,7 +387,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.PARQUET,
                 ),
                 convert=convert_verifiable_code,
-                version="2",
+                version="4",
                 intended_use=IntendedUse.TRAIN,
                 rubric=VERIFIABLE_CODE_RUBRIC,
                 controls=CONTROLS,
@@ -370,9 +397,12 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
         RlDataSource(
             pipeline=process_rows,
             info=SourceInfo(
-                id="MarinSkyRL:gretel_text_to_sql",
-                title="gretelai/synthetic_text_to_sql",
-                origin="MarinSkyRL",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="gretel_text_to_sql",
+                upstream_name="gretelai/synthetic_text_to_sql",
+                subset=None,
+                build_path="MarinSkyRL",
+                origin=SourceOrigin.GRETEL,
                 family="text-to-sql",
                 tags=("rlvr", "single-turn", "license:apache-2.0", "gym/text_to_sql"),
             ),

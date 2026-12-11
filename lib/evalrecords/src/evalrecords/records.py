@@ -12,17 +12,19 @@ This module is import-light on purpose -- the filesystem layer plus Pydantic, wi
 marin/levanter/iris imports -- so it can be vendored into the dashboard image that reads records back.
 """
 
+import hashlib
 import json
 import logging
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Annotated, Any, Literal, TypedDict
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.storage_path import prefix_join
+from verifyit.spec import validate_judge_extra_body
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +173,16 @@ class SpeculativeServingRef(BaseModel):
     num_speculative_tokens: int
 
 
+class VllmNightlyRef(BaseModel):
+    """Upstream vLLM nightly commit build a model was served with."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    commit: str
+    torch_backend: str
+    cuda_toolchain_version: str
+
+
 class ModelServeConfig(BaseModel):
     """Normalized model-server configuration preserved in an evaluation record."""
 
@@ -180,6 +192,7 @@ class ModelServeConfig(BaseModel):
     tensor_parallel_size: int | None
     data_parallel_size: int | None
     pipeline_parallel_size: int = 1
+    pipeline_layer_partition: tuple[int, ...] = Field(default=(), exclude_if=lambda value: not value)
     instances: int = 1
     gpu_memory_utilization: float | None = None
     max_model_len: int | None
@@ -198,6 +211,7 @@ class ModelServeConfig(BaseModel):
     hf_hub_disable_xet: bool = False
     vllm_source: str | None = None
     vllm_version: str | None = None
+    vllm_nightly: VllmNightlyRef | None = Field(default=None, exclude_if=lambda value: value is None)
     vllm_plugin_requirements: tuple[str, ...] = ()
     object_store_load_mode: str = "stream"
     vllm_extra_args: tuple[str, ...]
@@ -246,6 +260,7 @@ class ModelConfigRef(BaseModel):
     generation: ModelGenerationConfig
     agent: ModelAgentConfig
     evaluation_num_concurrent: int | None = None
+    evaluation_request_timeout: float | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ModelRef(BaseModel):
@@ -357,6 +372,30 @@ class JudgeIdentity(BaseModel):
     deployment: str = Field(min_length=1)
     models: dict[str, str]
     default_model: str | None = None
+    extra_body: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Allowlisted judge request-body overrides (OpenRouter ``provider`` routing and ``reasoning_effort``)."""
+
+    @field_validator("extra_body")
+    @classmethod
+    def _validate_extra_body(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return validate_judge_extra_body(value)
+
+
+class TaskMachineSettings(BaseModel):
+    """Where agent task machines run, and their resources when a task declares none.
+
+    Unset resources take the backend's defaults. ``startup_timeout`` bounds machine creation,
+    including an online image build. ``image_build`` applies to Daytona machines only.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    backend: str = "daytona"
+    cpus: int | None = Field(default=None, gt=0)
+    memory_mb: int | None = Field(default=None, gt=0)
+    storage_mb: int | None = Field(default=None, gt=0)
+    startup_timeout: float = Field(default=600, gt=0)
+    image_build: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class EvaluationOverrides(BaseModel):
@@ -365,11 +404,22 @@ class EvaluationOverrides(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     limit: int | None = Field(default=None, gt=0)
+    source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """A fixed item subset: the corpus source rows the run selects, in place of every row."""
     max_tokens: int | None = Field(default=None, gt=0)
+    concurrency: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    """The most attempts that run at once; a model's ``evaluation_num_concurrent`` also bounds them.
+
+    Agent benchmarks set it because their attempts each hold a task machine and share the agent's
+    wall-clock budget with the model's latency, which grows with load."""
     seed: int | None = None
     judge: JudgeIdentity | None = None
     judge_endpoint: str | None = None
     judge_api_key: tuple[str, ...] = ()
+    task_machine: TaskMachineSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Task machines for agent episodes; agent benchmarks default to :class:`TaskMachineSettings`."""
+    task_secrets: dict[str, tuple[str, ...]] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Ordered secret references for each host variable that task machines read through ``${NAME}``."""
 
 
 class PromptFormat(StrEnum):
@@ -385,6 +435,8 @@ class ResolvedEvaluationSelection(BaseModel):
     benchmark: str
     protocol: str
     num_fewshot: int | None = Field(default=None, ge=0)
+    trials: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    """The selected trial count; None runs the benchmark's default, which the corpus protocol records."""
     prompt_format: PromptFormat | None = None
     partitions: tuple[str, ...] = ()
 
@@ -398,6 +450,7 @@ class EvaluationSelection(BaseModel):
     label: str | None = None
     protocol: str | None = None
     num_fewshot: int | None = Field(default=None, ge=0)
+    trials: int | None = Field(default=None, gt=0)
     prompt_format: PromptFormat | None = None
     partitions: tuple[str, ...] = ()
     run: EvaluationOverrides = Field(default_factory=EvaluationOverrides)
@@ -411,6 +464,8 @@ class EvaluationSelection(BaseModel):
             parts.append(self.protocol)
         if self.num_fewshot is not None:
             parts.append(f"{self.num_fewshot}shot")
+        if self.trials is not None:
+            parts.append(f"{self.trials}trial")
         if self.prompt_format is not None:
             parts.append(self.prompt_format)
         return "-".join(parts)
@@ -436,19 +491,44 @@ class CuratedSettings(BaseModel):
 
     max_tokens: int | None = Field(default=None, gt=0)
     source_limit: int | None = Field(default=None, gt=0)
+    source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None
     judge: JudgeIdentity | None = None
     concurrency: int = Field(default=DEFAULT_EVALUATION_CONCURRENCY, gt=0)
+    task_machine: TaskMachineSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Required by agent episodes; part of the scoring identity."""
     task_evidence: TaskEvidenceSetting = TaskEvidence.EMBEDDED
 
 
 # Request scheduling and how much of each task an attempt saves; neither changes a score.
 NON_SCORING_SETTINGS = frozenset({"concurrency", "task_evidence"})
+# The launcher's request deadline bounds retryable infrastructure failures, not scored token or turn budgets.
+NON_SCORING_DEADLINES = frozenset({"model_turn_timeout", "total_turn_timeout", "attempt_timeout"})
 
 
 def scoring_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     """Keep settings that affect scores and define a run's identity."""
-    return {key: value for key, value in settings.items() if key not in NON_SCORING_SETTINGS}
+    scoring = {key: value for key, value in settings.items() if key not in NON_SCORING_SETTINGS}
+    if "limits" in scoring:
+        scoring["limits"] = {key: value for key, value in scoring["limits"].items() if key not in NON_SCORING_DEADLINES}
+    return scoring
+
+
+class CuratedAgentRef(BaseModel):
+    """The harness that ran a curated agent-episode benchmark and its per-attempt token budgets.
+
+    ``revision`` is the worker's declared revision of that harness's behavior
+    (``marin.evaluation.task_worker.EPISODE_HARNESS_REVISIONS``), so records separate runs whose
+    prompts, parsing or tools differ. ``max_input_tokens`` is the agent's context limit and
+    ``max_output_tokens`` the limit of each model reply.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    harness: str = Field(min_length=1)
+    revision: str = Field(min_length=1)
+    max_input_tokens: int = Field(gt=0)
+    max_output_tokens: int = Field(gt=0)
 
 
 class CuratedRef(BaseModel):
@@ -459,6 +539,8 @@ class CuratedRef(BaseModel):
     datasets: tuple[str, ...]
     settings: CuratedSettings
     selection: ResolvedEvaluationSelection | None = Field(default=None, exclude_if=lambda value: value is None)
+    agent: CuratedAgentRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    archive_context_window: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
     @model_validator(mode="before")
     @classmethod
@@ -524,6 +606,7 @@ class Provenance(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     git_sha: str
+    git_dirty: bool = Field(default=False, exclude_if=lambda value: not value)
     eval_runtime: str | None = Field(
         default=None,
         validation_alias=AliasChoices("eval_runtime", "eval_image", "evalchemy_image"),
@@ -624,6 +707,7 @@ class TaskCoverage(BaseModel):
     n_scored: int
     n_correct: int | None = None
     n_unanswered: int = 0
+    n_undecided: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     errors: dict[str, int] = Field(default_factory=dict)
 
 
@@ -755,6 +839,7 @@ class RecordParseFailure:
 @dataclass(frozen=True)
 class _RecordRead:
     record: EvalRunRecord | None = None
+    sha256: str | None = None
     failure: RecordParseFailure | None = None
 
 
@@ -765,6 +850,7 @@ class RecordScan:
     records: tuple[EvalRunRecord, ...]
     failures: tuple[RecordParseFailure, ...]
     records_by_path: dict[str, EvalRunRecord]
+    sha256_by_path: dict[str, str] = field(default_factory=dict)
 
 
 def _directory_children(fs, path: str) -> list[str]:
@@ -777,18 +863,70 @@ def _directory_children(fs, path: str) -> list[str]:
     return sorted(child["name"] for child in children if child.get("type") == "directory")
 
 
+_SERVE_THROUGHPUT_FIELDS = frozenset({"max_num_batched_tokens", "max_num_seqs", "gpu_memory_utilization"})
+_EVALCHEMY_THROUGHPUT_FIELDS = frozenset({"num_concurrent"})
+
+
+def model_identity(model: ModelRef) -> dict[str, Any]:
+    """Return the model fields that define a run, excluding throughput-only serving knobs."""
+    return model.model_copy(update={"source_config": model.source_config or model.config}).model_dump(
+        mode="json",
+        exclude={
+            "config_digest": True,
+            "config": {
+                "serve": _SERVE_THROUGHPUT_FIELDS,
+                "evaluation_num_concurrent": True,
+                "evaluation_request_timeout": True,
+            },
+            "source_config": {
+                "serve": _SERVE_THROUGHPUT_FIELDS,
+                "evaluation_num_concurrent": True,
+                "evaluation_request_timeout": True,
+            },
+        },
+    )
+
+
+def evaluation_identity(evaluation: EvalRef) -> dict[str, Any]:
+    """Return the evaluation fields that define a run, excluding throughput-only and archive-derived fields."""
+    excluded: dict[str, Any] = {"tasks": {"__all__": {"benchmark"}}}
+    if evaluation.evalchemy is not None:
+        excluded.update({"source_digest": True, "evalchemy": _EVALCHEMY_THROUGHPUT_FIELDS})
+    identity = evaluation.model_dump(mode="json", exclude=excluded)
+    if evaluation.curated is not None:
+        identity["tasks"] = []
+        identity["curated"].pop("archive_context_window", None)
+        identity["curated"]["settings"] = scoring_settings(evaluation.curated.settings.model_dump(mode="json"))
+    return identity
+
+
+def list_run_dirs(prefix: str) -> list[str]:
+    """Return the immediate run directory names under ``prefix`` without recursing into results."""
+    fs, root = url_to_fs(prefix)
+    return [directory.rstrip("/").rsplit("/", 1)[-1] for directory in _directory_children(fs, root)]
+
+
 def list_record_paths(prefix: str) -> list[str]:
     """List the current ``{prefix}/*/record.json`` candidates without reading their bodies."""
     fs, root = url_to_fs(prefix)
     return [prefix_join(fs.unstrip_protocol(directory), RECORD_FILE) for directory in _directory_children(fs, root)]
 
 
-def _read_candidates(urls: list[str], cached: Mapping[str, EvalRunRecord]) -> list[_RecordRead]:
+def _read_candidates(
+    urls: list[str],
+    cached: Mapping[str, EvalRunRecord],
+    cached_sha256: Mapping[str, str] | None = None,
+) -> list[_RecordRead]:
     def parse(url: str) -> _RecordRead:
-        if url in cached:
-            return _RecordRead(record=cached[url])
+        if url in cached and (cached_sha256 is None or url in cached_sha256):
+            return _RecordRead(record=cached[url], sha256=cached_sha256[url] if cached_sha256 is not None else None)
         try:
-            return _RecordRead(record=read_record(url))
+            with open_url(url, "rb") as handle:
+                raw = handle.read()
+            return _RecordRead(
+                record=EvalRunRecord.model_validate_json(raw),
+                sha256=hashlib.sha256(raw).hexdigest(),
+            )
         except FileNotFoundError:
             return _RecordRead()
         except Exception as exc:
@@ -799,7 +937,11 @@ def _read_candidates(urls: list[str], cached: Mapping[str, EvalRunRecord]) -> li
         return list(executor.map(parse, urls))
 
 
-def scan_records(prefix: str, cached: Mapping[str, EvalRunRecord] | None = None) -> RecordScan:
+def scan_records(
+    prefix: str,
+    cached: Mapping[str, EvalRunRecord] | None = None,
+    cached_sha256: Mapping[str, str] | None = None,
+) -> RecordScan:
     """Return current records under ``prefix`` and a cache for the next scan.
 
     Records use the flat ``{prefix}/{run_id}/record.json`` layout.
@@ -811,16 +953,24 @@ def scan_records(prefix: str, cached: Mapping[str, EvalRunRecord] | None = None)
     records: list[EvalRunRecord] = []
     failures: list[RecordParseFailure] = []
     records_by_path: dict[str, EvalRunRecord] = {}
+    sha256_by_path: dict[str, str] = {}
 
     # Object-store globs recurse into result payloads. List only immediate run directories.
     flat_urls = list_record_paths(prefix)
-    for url, result in zip(flat_urls, _read_candidates(flat_urls, cached), strict=True):
+    for url, result in zip(flat_urls, _read_candidates(flat_urls, cached, cached_sha256), strict=True):
         if result.record is not None:
             records.append(result.record)
             records_by_path[url] = result.record
+            if result.sha256 is not None:
+                sha256_by_path[url] = result.sha256
         if result.failure is not None:
             failures.append(result.failure)
-    return RecordScan(records=tuple(records), failures=tuple(failures), records_by_path=records_by_path)
+    return RecordScan(
+        records=tuple(records),
+        failures=tuple(failures),
+        records_by_path=records_by_path,
+        sha256_by_path=sha256_by_path,
+    )
 
 
 def read_records(prefix: str) -> tuple[list[EvalRunRecord], list[RecordParseFailure]]:

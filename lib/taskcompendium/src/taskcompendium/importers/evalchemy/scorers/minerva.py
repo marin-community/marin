@@ -195,7 +195,7 @@ def _compare_sympy_expressions(candidate: str, reference: str) -> bool:
         # Without antlr4-python3-runtime 4.11 every comparison would quietly
         # score 0, so surface it rather than report a non-match.
         raise
-    except TimeoutError:
+    except (TimeoutError, RecursionError):
         return False
     except (ArithmeticError, NotImplementedError, TypeError, ValueError, sympy.SympifyError):
         # Invalid expressions and unsupported subtraction are non-matches.

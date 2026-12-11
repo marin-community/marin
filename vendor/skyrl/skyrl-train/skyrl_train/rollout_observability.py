@@ -2,20 +2,23 @@
 
 import asyncio
 import contextlib
+import json
 import time
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import Executor
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from typing import Literal
 from uuid import uuid4
 
 from skyrl_train.telemetry import TRAINER_ROLE, record_event, telemetry
+from skyrl_train.rollout_diagnostics import CONSUMED_DISPOSITION, GroupDisposition
 from skyrl_train.timing_observability import PhaseBreakdown
 
-
-RolloutPhase = Literal["collect", "assemble", "finalize", "tokenize", "retain"]
+RolloutPhase = Literal["collect", "assemble", "finalize", "tokenize", "retain", "judge"]
+# rollout_judge is intentionally absent: its span opens after finalize closes, so
+# parenting it there would double-count its time in the root residual.
 _PARENTS = {"rollout_tokenize": "rollout_collect", "rollout_retain": "rollout_finalize"}
 _CURRENT: ContextVar["RolloutObservation | None"] = ContextVar("rollout_observation", default=None)
 wait_seconds = telemetry.histogram("rollout_wait_seconds", unit="s")
@@ -224,10 +227,41 @@ async def run_environment(executor: Executor | None, func: Callable, *args, **kw
             observation.add_wait("env_resume", clock() - stamps[1])
 
 
-def record_group_disposition(*, disposition: str, tokens: int, step: int, dwell_seconds: float | None) -> None:
+def record_group_disposition(outcome: GroupDisposition, *, step: int) -> None:
     """Count a group's fate and, when known, how long it waited in the buffer."""
-    attributes = {"role": TRAINER_ROLE, "step": str(step), "disposition": disposition}
+    attributes = {
+        "role": TRAINER_ROLE,
+        "step": str(step),
+        "disposition": outcome.disposition,
+        "source": outcome.source or "_unknown",
+    }
     groups.add(1, attributes=attributes)
-    group_tokens.add(tokens, attributes=attributes)
-    if dwell_seconds is not None:
-        buffer_dwell.record(dwell_seconds, attributes=attributes)
+    group_tokens.add(outcome.tokens, attributes=attributes)
+    if outcome.dwell_seconds is not None:
+        buffer_dwell.record(outcome.dwell_seconds, attributes=attributes)
+    primary = outcome.primary_rejection.value if outcome.primary_rejection is not None else None
+    identity = {
+        "batch_id": outcome.batch_id,
+        "rollout_policy_step": outcome.policy_step,
+        "primary_rejection": primary,
+    }
+    fields = {
+        **identity,
+        "uid": outcome.uid,
+        "response_tokens": outcome.tokens,
+        "dwell_seconds": outcome.dwell_seconds,
+        "trajectory_count": outcome.trajectory_count,
+        "masked_reasons": json.dumps(dict(outcome.masked_reasons), sort_keys=True, separators=(",", ":")),
+    }
+    record_event("rollout_group_disposition", fields, attributes=attributes)
+    if outcome.disposition == CONSUMED_DISPOSITION:
+        return
+    for summary in outcome.trajectories:
+        record_event(
+            "rollout_rejected_trajectory",
+            {
+                **asdict(summary),
+                **identity,
+            },
+            attributes=attributes,
+        )

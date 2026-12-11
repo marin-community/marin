@@ -17,6 +17,9 @@ import pytest
 from fray.types import ResourceConfig
 from pydantic import JsonValue
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
+from shellbox.requirements import ServiceRequirement
 from verifyit.spec import Constraint, ExactSpec
 
 from taskcompendium.convert.answers import ifeval_task
@@ -24,11 +27,10 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
     ConversationInput,
     ConversationTrace,
-    DockerBuildContext,
     EnvironmentRequirements,
+    GraderMachine,
     GradingAttempt,
     NoGrader,
     PlainText,
@@ -284,17 +286,46 @@ def convert_with_build_contexts(row: RawRow, _context: ConversionContext) -> Tas
     return cast(TaskSpec, svamp_row_task(row)).model_copy(
         update={
             "environment_requirements": actor,
-            "grader": ScriptGrader(environment=grader, argv=("true",)),
+            "grader": ScriptGrader(placement=GraderMachine(environment=grader), argv=("true",)),
             "resources": ResourceGroups(worker=(inline_resource("input", b"data"),)),
         }
     )
 
 
-def test_resource_budget_counts_both_build_contexts_and_workspace_files(apple_row, svamp_recipe):
-    recipe = replace(svamp_recipe, convert=convert_with_build_contexts, resource_budget_bytes=64)
+def convert_with_sidecar_build(row: RawRow, context: ConversionContext) -> TaskSpec:
+    """The build-context task with its payload in a sidecar's build context."""
+    task = convert_with_build_contexts(row, context)
+    payload = DockerBuildContext(
+        files=(
+            inline_resource("Dockerfile", b"FROM scratch\n"),
+            inline_resource("payload", b"x" * row.data["attachment_bytes"]),
+        )
+    )
+    actor = task.environment_requirements.model_copy(
+        update={"services": (ServiceRequirement(name="sidecar", docker_build=payload),)}
+    )
+    grader = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", b"FROM scratch\n"),)),
+    )
+    return task.model_copy(
+        update={
+            "environment_requirements": actor,
+            "grader": ScriptGrader(placement=GraderMachine(environment=grader), argv=("true",)),
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("convert", "largest"),
+    [(convert_with_build_contexts, 34), (convert_with_sidecar_build, 21)],
+    ids=["grader", "sidecar"],
+)
+def test_resource_budget_counts_every_build_context_and_workspace_file(apple_row, svamp_recipe, convert, largest):
+    recipe = replace(svamp_recipe, convert=convert, resource_budget_bytes=64)
     audits = [
         normalize_row({"locator": "fixture:0", "data": {**apple_row, "attachment_bytes": size}}, recipe)["audit"]
-        for size in (34, 35)
+        for size in (largest, largest + 1)
     ]
     assert audits[0]["normalization_rejection"] is None
     assert audits[1]["normalized"] is None
@@ -352,31 +383,31 @@ def test_pipeline_accounts_for_rejects_duplicates_and_conflicting_keys(tmp_path,
 
 def test_audit_deduplicates_across_acquired_shards_on_storage_uri(tmp_path, apple_row, svamp_recipe):
     conflicting = {**apple_row, "Body": "Aya has some apples."}
-    rows = [apple_row] * 1001 + [{**conflicting, "Answer": "1"}, {**conflicting, "Answer": "2"}]
-    snapshot = tmp_path / "sample.jsonl"
-    snapshot.write_text("".join(json.dumps(row) + "\n" for row in rows))
     root = f"memory://curation-{tmp_path.name}"
-    (StoragePath(root) / "staged" / "source.jsonl").write_bytes(snapshot.read_bytes())
+    staged = StoragePath(root) / "staged"
+    for filename, answer in (("a.jsonl", "1"), ("b.jsonl", "2")):
+        rows = [apple_row, {**conflicting, "Answer": answer}]
+        (staged / filename).write_text("".join(json.dumps(row) + "\n" for row in rows))
     service = BatchService()
     reviewer = BatchReviewer(service, "fixture-model", "fixture-deployment")
     review_source(
-        f"{root}/staged",
+        str(staged),
         f"{root}/audited",
         svamp_recipe,
         AuditExecution(max_workers=2, review_batch_size=1, reviewer=reviewer),
-        len(rows),
+        limit=None,
     )
     manifest = filter_source(f"{root}/audited", f"{root}/filtered", FilterPolicy(), max_workers=1)
     audit = []
     for file in (StoragePath(root) / "filtered/audit/*.parquet").glob():
         with file.open("rb") as stream:
             audit.extend(pq.read_table(stream).to_pylist())
-    by_index = {int(row["source_row"].rsplit(":", 1)[1]): row for row in audit}
-    assert manifest["dispositions"] == {"keep": 1, "reject": 1002}
-    assert by_index[1000]["duplicate_of"] == by_index[0]["task_id"]
-    assert all(by_index[index]["filter_reasons"] == ["conflicting_references"] for index in (1001, 1002))
+    by_source_row = {row["source_row"]: row for row in audit}
+    assert manifest["dispositions"] == {"keep": 1, "reject": 3}
+    assert by_source_row["b.jsonl:0"]["duplicate_of"] == by_source_row["a.jsonl:0"]["task_id"]
+    assert all(by_source_row[row]["filter_reasons"] == ["conflicting_references"] for row in ("a.jsonl:1", "b.jsonl:1"))
     assert sum(len(requests) for requests in service.batches.values()) == 1
-    assert len(audit) == len(rows)
+    assert len(audit) == 4
     assert all(row["raw_json"] and row["task_json"] for row in audit)
 
 

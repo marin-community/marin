@@ -11,7 +11,8 @@ from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.qemu.image import QemuAssets
 from shellbox.backends.qemu.machine import Acceleration, QemuMachineFactory
 from shellbox.image import RegistryImage
-from shellbox.machine import Command, MachineFactory, MachineSpec
+from shellbox.machine import Command, MachineSpec
+from shellbox.task import MachineFactory
 
 
 async def check(factory: MachineFactory, spec: MachineSpec) -> bytes:

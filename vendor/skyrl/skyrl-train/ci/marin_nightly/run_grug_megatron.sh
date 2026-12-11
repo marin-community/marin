@@ -2,6 +2,11 @@
 # Validate the softmax kernel, Grug Megatron gates, and a CP2 FlashAttention policy update on the frozen runtime.
 set -euo pipefail
 
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  echo "Run accelerator qualification manually outside GitHub Actions." >&2
+  exit 1
+fi
+
 REPOSITORY_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 NIGHTLY_RL_ENV="${NIGHTLY_RL_ENV:-$REPOSITORY_ROOT/.iris-nightly-env}"
 source "$REPOSITORY_ROOT/skyrl-train/ci/marin_nightly/resolve_runtime.sh" \

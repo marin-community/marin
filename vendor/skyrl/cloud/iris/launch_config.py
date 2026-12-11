@@ -9,6 +9,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Mapping
 
+from finestore.rl.rl_progress import GRADER_REPORTS_DIR
 from omegaconf import MISSING, DictConfig, OmegaConf, open_dict
 from pyarrow import parquet
 
@@ -59,11 +60,12 @@ from marinskyrl.distillation import (
     validate_generation_logprobs,
 )
 from cloud.iris.rl_config_translation import RL_ENTRYPOINTS
-from marinskyrl.hf_model import HuggingFaceModelCache
+from skyrlrecipe.model_staging import HuggingFaceModelCache
 from marinskyrl.remote_io import filesystem_and_path
 from marinskyrl.resource_locator import is_cloud_uri, is_hugging_face_repo_id, join_resource_path
 from marinskyrl.runtime_options import WeightSyncTransport
 from marinskyrl.task_sources import DirectoryDataSource, data_source
+from marinskyrl.agent_harnesses import AgentHarnessSettings
 
 DEFAULT_DRAFT_MODEL_CACHE_TTL_DAYS = 14
 
@@ -86,6 +88,7 @@ class RunConfig:
     id: str = MISSING
     attempt_id: str = MISSING
     coordinator_iris_job_id: str | None = None
+    index: dict[str, Any] | None = None
     seed: int = 42
     mode: str = RunMode.TRAIN.value
     submission: str = SubmissionMode.WAIT.value
@@ -172,10 +175,8 @@ class RayConfig:
     spill_backend: str = RaySpillBackend.LOCAL.value
     spill_dir: str = MISSING
     rendezvous_dir: str = MISSING
-    log_dir: str = MISSING
     rendezvous_timeout: int = 1800
     cluster_join_timeout: int = 1800
-    driver_liveness_timeout: int = 9000
 
 
 @dataclass
@@ -187,6 +188,9 @@ class ArtifactsConfig:
     attempts_root: str = MISSING
     resolved_config_uri: str = MISSING
     terminal_manifest_uri: str = MISSING
+    # Optional so launch documents written before judge traces existed still load;
+    # only judging requires it (the translation layer raises when it is absent).
+    trace_jobs_root: str | None = None
     resume_checkpoint_count: int = 2
     draft_model_cache_ttl_days: int = DEFAULT_DRAFT_MODEL_CACHE_TTL_DAYS
 
@@ -271,8 +275,16 @@ def _compose_source_recipe(config: DictConfig) -> DictConfig:
             "val_data": list(config.inputs.validation_data),
             "checkpoint_root": str(config.artifacts.checkpoint_root),
             "export_root": str(config.artifacts.export_root),
+            "grader_report_dir": join_resource_path(
+                str(config.artifacts.export_root), GRADER_REPORTS_DIR, str(config.run.attempt_id)
+            ),
             "resume_checkpoint_count": int(config.artifacts.resume_checkpoint_count),
             "trajectory_root": join_resource_path(str(config.artifacts.attempts_root), "trajectories"),
+            **(
+                {"trace_jobs_root": str(config.artifacts.trace_jobs_root)}
+                if config.artifacts.trace_jobs_root is not None
+                else {}
+            ),
             "export_hf_artifact": bool(config.run.export_hf),
             "seed": int(config.run.seed),
         },
@@ -346,12 +358,7 @@ def validate_launch_driver_config(config: DictConfig) -> None:
     if entrypoint == RL_ENTRYPOINTS[RLEntrypoint.GENERATE]:
         validate_generation_driver_config(config.skyrl, check_runtime_resources=False)
     else:
-        operation = (
-            EntrypointOperation.GENERATE
-            if entrypoint == RL_ENTRYPOINTS[RLEntrypoint.TERMINAL_BENCH_GENERATE]
-            else EntrypointOperation.TRAIN
-        )
-        validate_driver_config(config.skyrl, operation, check_runtime_resources=False)
+        validate_driver_config(config.skyrl, EntrypointOperation.TRAIN, check_runtime_resources=False)
 
 
 def hugging_face_models(config: DictConfig) -> tuple[TeacherModelSpec, ...]:
@@ -473,11 +480,8 @@ def validate_launch_config(config: DictConfig) -> LaunchTopology:
         raise ValueError("The records backend requires iris.max_retries=0 and a fresh attempt_id per execution")
     validate_evaluation_data(config, source_recipe=_is_source_recipe(config))
     ray = raw["ray"]
-    if ray["rendezvous_timeout"] <= 0 or ray["cluster_join_timeout"] <= 0 or ray["driver_liveness_timeout"] < 0:
-        raise ValueError(
-            "ray rendezvous timeout and cluster join timeout must be positive; "
-            "driver liveness timeout cannot be negative"
-        )
+    if ray["rendezvous_timeout"] <= 0 or ray["cluster_join_timeout"] <= 0:
+        raise ValueError("ray rendezvous timeout and cluster join timeout must be positive")
     resolve_ray_spill_target(
         ray["rendezvous_dir"],
         RaySpillBackend(ray["spill_backend"]),
@@ -490,12 +494,14 @@ def validate_launch_config(config: DictConfig) -> LaunchTopology:
         validate_objective(config.skyrl)
         validate_hf_export_config(config.skyrl)
         validate_groups_per_family(config.skyrl)
+        task_sessions = skyrl.get("environment", {}).get("task_sessions", {})
+        AgentHarnessSettings.model_validate(task_sessions.get("agent_harnesses", {}))
     runtime = raw["runtime"]
     entrypoint = runtime["entrypoint"]
     registered_rl_entrypoint_module(entrypoint)
     checkpoint = raw["inputs"]["starting_checkpoint"]
     if checkpoint is not None:
-        if entrypoint in (RL_ENTRYPOINTS[RLEntrypoint.GENERATE], RL_ENTRYPOINTS[RLEntrypoint.TERMINAL_BENCH_GENERATE]):
+        if entrypoint == RL_ENTRYPOINTS[RLEntrypoint.GENERATE]:
             raise ValueError(
                 "Generation cannot restore inputs.starting_checkpoint; inputs.model requires a Hugging Face model."
             )

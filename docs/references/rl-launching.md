@@ -43,24 +43,45 @@ Outside Iris, `--run` submits a 4-CPU coordinator with 16 GB RAM and 64 GB disk.
 `IrisSkyRLExecution` sets the coordinator deadline for its workload. CoreWeave coordinators route
 through the Marin hub to their target cluster. The coordinator runs the same module and arguments
 inside Iris, where `--run` executes the artifact graph. This preserves one construction and
-validation path. The submitter forwards `DAYTONA_API_KEY`, `DAYTONA_RL_API_KEY`,
-`DAYTONA_EVAL_API_KEY`, and `TOGETHER_API_KEY` when present in its environment.
-The RL and eval keys let rollout and evaluation use separate Daytona credentials.
-Iris forwards available HF/W&B/CoreWeave credentials and the current application-secret
-bundle as read-only files; ordinary child jobs inherit that bundle by default.
+validation path. Use named files for application credentials, including `DAYTONA_RL_API_KEY` for rollouts,
+`DAYTONA_EVAL_API_KEY` for evaluation, and `TOGETHER_API_KEY` for judges that use Together.
+Iris delivers the bundle as read-only files to ordinary jobs and their children.
+The Marin hub issues temporary CoreWeave storage credentials.
 See [secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md).
 
 Use `--sft PRESET` on the RL command to train a starting model and use its export for RL.
-Both stages use the RL layout's storage prefix.
+Both stages run on the RL layout's cluster and use its storage prefix, so the RL preset chooses the
+cluster. CoreWeave clusters read each other's object storage without transfer fees, so an SFT preset
+pinned to one CoreWeave cluster, such as `mixture-262k-32node`, trains on any CoreWeave RL cluster and
+reads its data from the original bucket.
+
+| Cluster | Long loop | Quick loop |
+|---|---|---|
+| cw-us-east-02a | `--preset train-long --sft mixture-262k-32node` | `--preset train-long --sft openthoughts-32k-4node --set trainer.max_steps=10` |
+| cw-rno2a | `--preset train-long-rno2a --sft mixture-262k-32node` | `--preset train-long-rno2a --sft openthoughts-32k-4node --set trainer.max_steps=10` |
 
 ```bash
 MARIN_PREFIX=s3://marin-us-east-02a/marin uv run python -m experiments.post_training.snowball_rl \
   --preset train-long --sft mixture-262k-32node --version 2026.11.19.1 --plan
 ```
 
-The Mochi RL presets default to the completed production Mochi SFT export. The export
-supplies its own tokenizer. Use `--init NAME@VERSION` to start from another published model,
-or select an SFT preset with `--sft`. Mochi writes artifacts under the cluster's
+The Mochi RL presets default to the verified CoreWeave copy of the production Mochi SFT
+step-400407 export. Its SkyRL model manifest binds the weights to the SFT run's tokenizer.
+Use the `train-long` preset to plan the standard one-rack loop with the default initializer.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl \
+  --preset train-long --version YYYY.MM.DD --plan
+```
+
+The one-rack presets use the pinned two-layer DSpark draft with four proposals when
+the resolved initializer matches step 400407. Selecting a different task mix with
+`--tasks` keeps that default. Three-rack presets use plain decoding pending
+measurements with their 262k context and FlashInfer serving configuration.
+
+Use `--init NAME@VERSION`
+to start from another published model or select an SFT preset with `--sft`.
+Mochi writes artifacts under the cluster's
 `tmp/ttl=3d/` prefix. Set `MARIN_PREFIX` to use a durable prefix.
 
 ```bash
@@ -83,23 +104,30 @@ Use the run's resolved launch document to export its best committed native
 checkpoint, including after an early stop.
 
 ```bash
-uv run --project vendor/skyrl --extra cpu python -m cloud.iris.export_hf_checkpoint \
+uv run --isolated --frozen --project vendor/skyrl --extra cpu python -m cloud.iris.export_hf_checkpoint \
   --launch-config ./training-launch.yaml --recover-best
 ```
+
+The `cpu` extra runs on macOS. The `vllm` and `megatron` extras and GPU torch
+builds do not run on macOS; export and training jobs run on Iris.
 
 ## One Hydra launch document
 
 Marin and MarinSkyRL share one `SkyRLLaunchConfig` YAML document. There is no parallel request
 envelope and no internal command-line rendering layer.
 
-The nested runtime uses the checkout's RolloutEngine for task execution and model requests.
-Harbor tasks use Shellbox. This runtime does not support Harbor agent harnesses such as OpenCode and Terminus.
-See [task rollouts](task-rollouts.md) for task execution and backend limits.
+SkyRL runs prepared TaskSpecs through RolloutEngine and Shellbox. It supplies the serving engine's
+sampled token IDs and log probabilities to the same session for shell, Pi, and Terminus-2 tasks.
+The launch recipe binds agent settings, machine resources, and separately scoped training and
+checkpoint evaluation Daytona credentials. See [task rollouts](task-rollouts.md) for execution
+and backend limits.
 
-The launcher runs `uv run --isolated --project vendor/skyrl --frozen --no-group dev
-marinskyrl` in a child process. SkyRL has its own lock and is excluded from Marin's
+The launcher runs the vendored uv version through `uv tool run`, then starts
+SkyRL's frozen CPU environment with `uv run --project vendor/skyrl`. Both uv
+selections prefer a compatible system interpreter over cached managed builds,
+matching Iris task setup. SkyRL has its own lock and is excluded from Marin's
 workspace. The child discards the parent's Python environment selection. SkyRL
-installs Marin libraries and Harbor from editable paths in the checkout.
+installs the Marin libraries from editable paths in the checkout.
 Marin calls SkyRL through the executable.
 
 Iris submits the Marin repository through its standard workspace bundle.
@@ -145,6 +173,18 @@ submission; warm drafts read it without a cache lock. If any listed draft file o
 the completion marker is missing, node preparation repairs the mirror through
 the existing Hub cache path. Local and object-store inputs keep their loading paths.
 
+Coordinated vLLM data-parallel startup uses `trainer.model_load_retry` for both
+staged local weights and S3 streaming. An actor startup failure recreates the
+whole engine gang with fresh rendezvous ports, within the existing
+`generator.engine_init_timeout_seconds` deadline.
+
+Rigging allocates DP rendezvous ports from 20000–23999 on the engine's target
+node. The same RPC and process-group ports are passed to every rank. Iris
+reserves this pool from automatic kernel assignment when GCP hosts run the
+updated bootstrap. On older hosts, an outbound connection can still take a
+port before vLLM binds it. A failed actor startup retries with fresh ports
+within the same deadline.
+
 `prepare` only validates the config. Submitting Hub models requires Iris job
 context; run the [experiment entry point](#experiment-entry-point) with `--run`
 to start its CPU coordinator. A local launcher fails before downloading weights.
@@ -171,6 +211,12 @@ This shape keeps validation mechanical. Adding a launch setting means adding one
 reading it where the behavior lives; it does not require adding matching CLI flags, argv builders, and
 forwarding tests at every process boundary.
 
+Iris invokes SkyRL's checked-in task setup script with the selected runtime
+profile. The GPU node entry point loads the runtime and runs the transport probe
+before starting the controller. The controller prepares Ray spill storage. Training
+and generation include the vLLM transport check. Checkpoint export runs the
+PyTorch transport check with its export profile.
+
 ## Publish a checkpoint export
 
 The checkpoint-export GPU job stops after writing and verifying the object-store
@@ -191,7 +237,7 @@ with the original checkpoint directory, resolved training configuration, and
 export placement in these variables:
 
 ```bash
-uv run --directory vendor/skyrl --frozen --extra cpu --no-group dev \
+uv run --isolated --frozen --project vendor/skyrl --extra cpu --no-group dev \
   python -m cloud.iris.export_hf_checkpoint \
   --request "$CHECKPOINT_PATH" --launch-config "$LAUNCH_CONFIG" \
   --cluster "$CLUSTER" --gpu-variant "$GPU_VARIANT"
@@ -269,11 +315,14 @@ parallelism. An omitted or null ETP inherits the role's TP before these checks.
 Context-parallel ranks participate in the expert grid, so EP need not divide dense
 data parallelism.
 
+A rollout window holds `max_staleness_steps + 1` batches. The training pool needs a distinct
+prompt for each group slot in the window and one spare after dataset preparation.
+
 Set `trainer.rollout_buffer.groups_per_family` for fixed numbers of prompt groups per task family in
 each training batch. Each Parquet training row supplies its `family`. The counts must sum to
 `trainer.train_batch_size`. Use `batch_policy: full_batch` and leave `data.sampling.kind` unset.
-Each family needs its group count times `max_staleness_steps + 1` usable rows so that every batch in
-the rollout window can use distinct prompts. A rejected group releases a slot in its own family.
+Apply the prompt minimum to each family using its group count per batch. A rejected group releases
+a slot in its own family.
 Each family draws prompts from its own seeded passes. Checkpoints retain the position in each
 family’s order. Omit the family counts to use the configured prompt order, including curriculum sampling.
 
@@ -298,10 +347,24 @@ which leaves the Iris default in effect. In-pod sandbox graders need namespace c
 `job_pb2.CONTAINER_PROFILE_PRIVILEGED` and give CPU preflight children the same profile. Iris requires
 admin authorization for this elevated profile. Grader commands still run inside their own sandbox.
 
+On clusters that default to an egress allowlist, SkyRL jobs request access to
+their configured Shellbox backends and remote judge. These destinations are
+added to the [Iris allowlist](https://github.com/marin-community/marin/blob/main/lib/iris/docs/container-profiles.md#allowlist)
+for the job.
+
 Use artifact dependencies for model and data handoffs. A raw checkpoint path hides provenance and
 can point at an incomplete export. Keep resume behavior and terminal export explicit. Use Marin's
 temporary-storage helper for checkpoints and trajectories so paths have a bounded lifetime and do
 not repeat a source bucket prefix.
+
+For a single immutable Parquet task selection, the SkyRL driver caches validated rows and prompt
+lengths for 14 days in the checkpoint storage backend's temporary bucket. The key includes the
+selection's Parquet and manifest bytes, the loaded fast tokenizer and template, task runtime settings,
+and the installed preparation code. Each launch applies its own prompt limit to the cached lengths.
+A cache miss validates the selection, writes batches of prepared rows and lengths to driver-local disk,
+and publishes the Parquet object when complete. A hit decodes the object in batches to driver-local
+disk. The driver memory-maps the prepared rows during training, so its local disk needs space for
+the uncompressed dataset as well as the staged Parquet file.
 
 Shared W&B trackers bound final SDK uploads to 30 seconds per process. The
 training entrypoint first waits up to 30 seconds for remote node loggers, then
@@ -309,8 +372,30 @@ finishes its own uploads using the same SDK deadline. These waits can take up to
 60 seconds, plus other cleanup. Upload timeouts produce warnings and preserve
 the workload's success or original exception. W&B may show the run as Crashed
 or Failed after a primary upload timeout even when training succeeds. Some W&B
-records may remain unuploaded. Other cleanup can still exhaust the existing
-120-second teardown watchdog.
+records may remain unuploaded.
+
+The trainer worker arms a 300-second watchdog before draining checkpoint
+uploads. It stays armed until the worker exits, including while Python joins
+the event loop's executor. The Iris task runtime reclaims the training cluster
+after the driver exits. The trainer still closes external resources and
+flushes reports and trajectory retention before returning.
+
+Each Ray node writes to its own Iris task's stdout and stderr. Use the job
+logs to see output across the gang. Ray's C++ and Python services default to
+warning-level logs. Set `IrisSkyRLExecution.job_timeout_seconds` to bound the
+total runtime in Iris.
+
+Before Ray starts on a multi-node launch, the NCCL preflight prints its JSON
+report to each participating Iris task's log.
+
+SkyRL writes crash receipts and NCCL flight recorder dumps to
+`$IRIS_OUTPUT_DIR/skyrl-debug/` for the
+[Iris attempt archive](https://github.com/marin-community/marin/blob/main/lib/iris/docs/task-outputs.md).
+Check the attempt's archive status when Iris cancels a task.
+Fatal stacks and termination summaries go to the task log. Distributed debug
+mode adds process manifests, on-demand stacks, and collective phase traces.
+Set `trainer.collective_phase_diagnostics: true` to collect the phase traces
+with light debug mode.
 
 Marin sets the run's export root (`trainer.export_path`) to `<run output>/exports`.
 Set `trainer.dump_data_batch: true` to save diagnostic `TrainingInputBatch`

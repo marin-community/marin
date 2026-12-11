@@ -75,13 +75,14 @@ runs the submitted command as given, so callers must add the wrapper themselves.
 Set `termination_grace=Duration.from_seconds(60)` on `IrisClient.submit` or
 Fray's `JobRequest`, or pass `--termination-grace 60` to `iris job run`, to give a
 SIGTERM-aware command time to finish. The controller resolves the default to
-10 seconds, validates a range of 1 to 110 seconds, and persists the effective
-budget across retries and federation. The multi-GPU supervisor waits that long
+10 seconds and persists the effective budget across retries and federation.
+Kubernetes accepts 1 to 600 seconds. The RPC worker backend accepts 1 to 110
+seconds. The multi-GPU supervisor waits that long
 before sending SIGKILL; the Kubernetes task Pod and worker stop path allow five
 more seconds for teardown. Iris delivers the resolved budget to the supervisor
 as internal task metadata; application environment variables do not configure it.
-The GCP worker container permits 120 seconds for its own shutdown. A stalled
-command is still force-terminated at the deadline.
+The GCP worker container permits 120 seconds for its own shutdown. A forced
+eviction or loss of the host can end a task before its grace expires.
 
 ## Architecture
 
@@ -358,20 +359,20 @@ such as a custom config or local experiment. Both flags are global and must appe
 ### Cluster Commands
 
 ```bash
-# Start/stop/restart controller VM
-iris --cluster=marin cluster start
+# Start/stop/restart a CoreWeave spoke controller (never run against the `marin` hub)
+iris --cluster=cw-rno2a cluster start
 iris --cluster=marin cluster start --local   # Local cluster for testing
-iris --cluster=marin cluster stop
-iris --cluster=marin cluster restart
+iris --cluster=cw-rno2a cluster stop
+iris --cluster=cw-rno2a cluster restart
 iris --cluster=marin cluster status
 ```
 
 ### Controller Subcommands
 
 ```bash
-# Controller-specific operations
-iris --cluster=marin cluster controller start       # Boot controller GCE VM
-iris --cluster=marin cluster controller status      # Controller status
+# Controller-specific operations (spokes only; see docs/ops/coreweave-operations.md#hub for `marin`)
+iris --cluster=cw-rno2a cluster controller start    # Deploy spoke controller on CoreWeave
+iris --cluster=cw-rno2a cluster controller status   # Controller status
 ```
 
 ### VM Operations (via controller RPC)
@@ -385,17 +386,17 @@ iris --controller-url=http://localhost:10000 cluster vm logs VM_ID
 ### Image Builds
 
 ```bash
-# Build and push Docker images
-iris build worker-image -t iris-worker:v1 --push --region us-central1
-iris build controller-image -t iris-controller:v1 --push --region us-central1
+# Build and push multi-arch Docker images to GHCR
+iris build controller-image -t ghcr.io/marin-community/iris-controller:v1 --push
+iris build task-image -t ghcr.io/marin-community/iris-task:v1 --push
 ```
 
 ### Dashboard & Debugging
 
 ```bash
-# Remote clusters: opens SSH tunnel to controller dashboard
+# Remote clusters: opens the Cloudflare Access URL or a Kubernetes port-forward
 iris --cluster=marin cluster dashboard
-iris --cluster=marin cluster dashboard --port 8080
+iris --cluster=cw-rno2a cluster dashboard --port 8080
 
 # Local clusters: dashboard is at the URL printed by `cluster start --local`
 ```
@@ -405,7 +406,7 @@ iris --cluster=marin cluster dashboard --port 8080
 ```bash
 # Submit a command to the cluster
 iris --config cluster.yaml job run -- python train.py
-iris --config cluster.yaml job run --tpu v5litepod-16 -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+iris --config cluster.yaml job run --tpu v5litepod-16 -- python train.py
 iris --config cluster.yaml job run --no-wait -- python long_job.py
 # Pin a zone when you need to colocate with data or target a specific pool.
 iris --config cluster.yaml job run --zone us-central2-b -- python train.py
@@ -537,6 +538,6 @@ scale_groups:
 - [Architecture](docs/architecture.md) - source layout, import layers, and the `TaskBackend` contract
 - [Task States](docs/task-states.md) - Task state machine and retry semantics
 - [Temporary Task Outputs](docs/task-outputs.md) - per-attempt diagnostic archives
-- [Priority Bands](docs/priority-bands.md) - production, interactive, and batch scheduling priority
+- [Priority Bands](docs/priority-bands.md) - system, production, interactive, batch, and scavenger scheduling priority
 - [CoreWeave](docs/coreweave.md) - CoreWeave GPU cluster quickstart and operator guide
 - [Federation](docs/federation.md) - how a job is routed to a peer cluster, and what travels with it

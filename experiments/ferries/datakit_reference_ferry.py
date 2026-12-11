@@ -5,9 +5,10 @@
 
 Each datakit ferry supplies its normalized sources and a :class:`PipelineScale`;
 the DAG itself comes from :func:`reference_datakit_steps`, so the canaries test
-the production pipeline. Every step output goes to a one-day temporary prefix
-below ``MARIN_PREFIX``. The quality model and the decontamination eval corpus
-resolve against ``MARIN_PREFIX``, so they must be staged in the ferry's region.
+the production pipeline. Step outputs use a temporary prefix from
+:func:`marin_temp_bucket` with a one-day TTL request. The quality model,
+prepared decontamination item table, and decontamination models resolve
+against ``MARIN_PREFIX``.
 """
 
 import logging

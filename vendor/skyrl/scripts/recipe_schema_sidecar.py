@@ -46,7 +46,6 @@ OPTIMIZER_CHECKPOINT_SHARDING = 'Literal["fully_reshardable", "dp_reshardable"]'
 
 TYPES = MappingProxyType(
     {
-        "terminal_bench": "OpenMap | None",
         "trainer.strategy": 'Literal["megatron"]',
         "trainer.batch_builder": _literal(runtime_options.BatchBuilder),
         "trainer.hf_export_checkpoint": 'Literal["latest", "best"]',
@@ -61,6 +60,7 @@ TYPES = MappingProxyType(
         "trainer.logger": "LoggingBackend | tuple[LoggingBackend, ...]",
         "trainer.policy.optimizer_config.scheduler": 'Literal["constant_with_warmup", "cosine"]',
         "trainer.policy.megatron_config.optimizer_checkpoint_sharding_type": OPTIMIZER_CHECKPOINT_SHARDING,
+        "trainer.policy.megatron_config.checkpoint_max_staged_host_bytes": "PositiveInt",
         "trainer.ref.megatron_config.optimizer_checkpoint_sharding_type": OPTIMIZER_CHECKPOINT_SHARDING,
         "trainer.rollout_buffer.max_staleness_steps": "NonNegativeInt",
         "trainer.rollout_buffer.batch_policy": _literal(BatchPolicy),
@@ -131,6 +131,7 @@ TYPES = MappingProxyType(
         "trainer.max_steps": "NonNegativeInt | None",
         "trainer.resume_path": "str | None",
         "trainer.eval_num_prompts": "PositiveInt | None",
+        "trajectory_runner.max_concurrent_training_machine_tasks": "PositiveInt | None",
         "trainer.callbacks": "tuple[Callback, ...] | None",
         "trainer.rollout_buffer.max_in_flight": "PositiveInt | None",
         "trainer.rollout_buffer.object_store_root": "str | None",
@@ -148,6 +149,9 @@ TYPES = MappingProxyType(
         "generator.eval_sampling_params.stop": "tuple[str, ...] | None",
         "generator.sampling_params.stop_token_ids": "tuple[int, ...] | None",
         "generator.eval_sampling_params.stop_token_ids": "tuple[int, ...] | None",
+        "generator.loop_judge.penalty": "NonNegativeFloat",
+        "generator.loop_judge.reward_floor": "float",
+        "generator.loop_judge.max_concurrent": "PositiveInt",
         "data.sampling.kind": _literal(SamplingKind) + " | None",
         "data.sampling.weighting": _literal(WeightingKind),
         "data.sampling.domain_weights": "NumberMap",
@@ -156,8 +160,6 @@ TYPES = MappingProxyType(
         "generator.error_handling.passthrough_exceptions": "tuple[str, ...]",
         "generator.error_handling.mask_exceptions": "tuple[str, ...]",
         "generator.error_handling.zero_exceptions": "tuple[str, ...]",
-        "generator.trajectory_retention.redact_fields": "tuple[str, ...]",
-        "data.terminal_bench_data": "tuple[str, ...]",
         "trainer.trajectory_selector.type": _literal(TrajectorySelectorKind) + " | None",
         "trainer.policy.grug_query_bias_interpolation_weight": "int | float | None",
         "trainer.policy.grug_query_bias_update_rate": "int | float | None",
@@ -206,6 +208,8 @@ OPEN = frozenset(
 UNDECLARED = MappingProxyType(
     {
         "trainer.policy.megatron_config.optimizer_config_kwargs.store_param_remainders": ("bool", Ellipsis),
+        "trainer.policy.megatron_config.output_projection_chunk_size": ("PositiveInt | None", Ellipsis),
+        "trainer.policy.megatron_config.memory_profile": ("TrainerMemoryProfile", Ellipsis),
         "teachers": ("SectionMap[Teacher]", Ellipsis),
         "teacher_routing": ("SectionMap[TeacherRouting]", Ellipsis),
         "data.kind": ('Literal["tasks", "parquet"]', "tasks"),

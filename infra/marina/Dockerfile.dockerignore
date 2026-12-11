@@ -27,6 +27,21 @@
 !infra/marina/pyproject.toml
 !infra/marina/src
 !infra/marina/runtime.toml
+# Drop hidden files and credential-shaped files from the re-included directories.
+**/.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.kubeconfig
+**/*.tfstate
+**/*.tfstate.*
+**/id_rsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/*credentials*.json
+**/*service-account*.json
 **/node_modules
 **/dist
 **/__pycache__

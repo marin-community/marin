@@ -4,11 +4,12 @@
 """Full-population IFEval and IFBench instruction evaluations.
 
 IFEval protocol 2026.11.22.1 grades through verifyit with corrected repeat and language checks.
-IFBench keeps its source checkers and protocol.
+IFBench uses its source checkers.
 """
 
 from functools import partial
 
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
     Metric,
@@ -31,7 +32,7 @@ from experiments.evaluation.benchmarks.environments import (
 )
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, chat_source, prepare_evaluation
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 IFEVAL_REVISION = "966cd89545d6b6acfd7638bc708b98261ca58e84"
 IFBENCH_REVISION = "2e8a48de45ff3bf41242f927254ca81b59ca3ae2"
@@ -54,19 +55,20 @@ def instruction_following_evaluation(
     name: str,
     benchmark: str,
     source: HfSource,
-    population: int,
     profile: InstructionProfile,
     max_tokens: int | None,
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     names = IFEVAL_METRICS if profile is InstructionProfile.HARNESS else IFBENCH_METRICS
     return RlDataSource(
         info=SourceInfo(
-            id="Evalchemy:" + name,
-            title=benchmark,
-            origin="Evalchemy",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=name,
+            upstream_name=name,
+            subset=None,
+            build_path="Evalchemy",
+            origin=SourceOrigin.EVALCHEMY,
             family="instruction-following",
             tags=("eval", "source:evalchemy", "benchmark", "single-turn", "instruction-following"),
-            count=population,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -79,7 +81,7 @@ def instruction_following_evaluation(
             ),
             EvaluationProtocol(
                 benchmark=benchmark,
-                version="2026.11.22.1" if profile is InstructionProfile.HARNESS else "2026.11.02",
+                version="2026.11.22.1" if profile is InstructionProfile.HARNESS else "2026.11.29",
                 operation=(
                     OperationKind.TEXT_GENERATION
                     if profile is InstructionProfile.HARNESS
@@ -91,7 +93,8 @@ def instruction_following_evaluation(
                     top_k=None,
                     max_tokens=max_tokens,
                     stop=(),
-                    chat_template_kwargs={} if profile is InstructionProfile.HARNESS else {"enable_thinking": False},
+                    # Models differ in how much reasoning they do with thinking disabled.
+                    chat_template_kwargs={} if profile is InstructionProfile.HARNESS else {"enable_thinking": True},
                 ),
                 trials=TrialPolicy(count=1, seed=None),
                 metrics=tuple(
@@ -104,7 +107,6 @@ def instruction_following_evaluation(
                 ),
                 primary_metric=names[0],
                 summary=SummaryKind.WEIGHTED_MEAN,
-                expected_population=population,
             ),
             partial(instruction_item, profile=profile),
         ),
@@ -118,7 +120,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             name="ifeval",
             benchmark="ifeval",
             source=HfSource("google/IFEval", IFEVAL_REVISION, ("ifeval_input_data.jsonl",), SourceFormat.JSONL),
-            population=541,
             profile=InstructionProfile.HARNESS,
             max_tokens=1280,
         ),
@@ -128,7 +129,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             source=HfSource(
                 "allenai/IFBench_test", IFBENCH_REVISION, ("data/train-00000-of-00001.parquet",), SourceFormat.PARQUET
             ),
-            population=300,
             profile=InstructionProfile.IFBENCH,
             max_tokens=None,
         ),
@@ -140,7 +140,7 @@ def benchmarks() -> list[EvaluationBenchmark]:
         [
             *sources(),
             *[
-                chat_source(source, {})
+                chat_source(source, {}, response_selection="final_only")
                 for source in sources()
                 if source.config is not None and source.config.protocol.benchmark == "ifeval"
             ],

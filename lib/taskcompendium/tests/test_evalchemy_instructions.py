@@ -1,21 +1,22 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Publish instruction constraints without exposing private grader inputs, and grade IFBench responses.
+"""Publish instruction constraints without exposing private grader inputs, and grade IFBench responses."""
 
-The IFBench checkers need nltk, emoji, syllapy and NLTK's punkt_tab data, which IFBench's grading environment
-provides, so their cases skip without them.
-"""
-
+import hashlib
+import io
 import json
 import sys
+import urllib.request
+import zipfile
 from functools import partial
 from types import ModuleType, SimpleNamespace
 
+import nltk
 import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
-from shellbox.machine import PackageSpec
+from shellbox.machine import CommandSemantics, PackageSpec
 from verifyit.spec import Constraint
 from zephyr.context import ZephyrContext
 
@@ -24,11 +25,30 @@ from taskcompendium.evaluation.spec import EvaluationProtocol, Metrics, Operatio
 from taskcompendium.importers.evalchemy.instructions import convert_instructions, instruction_item
 from taskcompendium.importers.evalchemy.scorers.instruction_spec import InstructionProfile, InstructionSpec
 from taskcompendium.importers.evalchemy.scorers.instructions import grade_source_instructions
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TextMessage
+from taskcompendium.importers.evalchemy.scorers.nltk_data import PUNKT_TAB_ENGLISH, PUNKT_TAB_SHA256, PUNKT_TAB_URL
+from taskcompendium.models import EnvironmentRequirements, TextMessage
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, SourceRecipe
 from taskcompendium.runtime.resources import resource_bytes
+
+
+@pytest.fixture(scope="session")
+def punkt_tab_root(tmp_path_factory):
+    with urllib.request.urlopen(PUNKT_TAB_URL, timeout=60) as response:
+        archive = response.read()
+    assert hashlib.sha256(archive).hexdigest() == PUNKT_TAB_SHA256
+    root = tmp_path_factory.mktemp("nltk_data")
+    tokenizers = root / "tokenizers"
+    with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
+        zipped.extractall(tokenizers, [name for name in zipped.namelist() if name.startswith(f"{PUNKT_TAB_ENGLISH}/")])
+    return root
+
+
+@pytest.fixture
+def ifbench_nltk_data(punkt_tab_root, monkeypatch):
+    monkeypatch.setattr(nltk.data, "path", [str(punkt_tab_root), *nltk.data.path])
+
 
 EUROPEAN_CAPITALS_NORTH_OF_45 = (
     "Reykjavik",
@@ -62,6 +82,7 @@ EUROPEAN_CAPITALS_NORTH_OF_45 = (
 )
 
 
+@pytest.mark.usefixtures("ifbench_nltk_data")
 @pytest.mark.parametrize(
     ("capitals", "expected"),
     [
@@ -72,9 +93,6 @@ EUROPEAN_CAPITALS_NORTH_OF_45 = (
     ],
 )
 def test_ifbench_european_capitals_requires_complete_latitude_order(capitals, expected):
-    pytest.importorskip("nltk")
-    pytest.importorskip("emoji")
-    pytest.importorskip("syllapy")
     spec = InstructionSpec(
         constraints=(Constraint("custom:european_capitals_sort", {}),),
         profile=InstructionProfile.IFBENCH,
@@ -122,7 +140,6 @@ def test_instruction_publication_preserves_prompt_channel_and_private_constraint
         metrics=(Metrics.ACCURACY,),
         primary_metric="accuracy",
         summary=SummaryKind.WEIGHTED_MEAN,
-        expected_population=1,
     )
     output = str(tmp_path / "published")
     client = LocalClient()
@@ -209,20 +226,15 @@ def test_harness_repeat_prompt_without_request_fails_closed():
 
 
 @pytest.mark.parametrize(
-    ("language", "response", "detected", "expected"),
+    ("language", "response", "expected"),
     [
-        ("de", "This is an English text about the band Die Antwoord.", "en", 0.0),
-        ("it", "Here is the a la carte menu in English.", "en", 0.0),
-        ("fr", "This is a cafe de Paris mention.", "en", 0.0),
-        ("de", "Das ist ein deutscher Satz mit mehreren Wörtern.", "de", 1.0),
+        ("de", "This is an English text about the band Die Antwoord.", 0.0),
+        ("it", "Here is the a la carte menu in English.", 0.0),
+        ("fr", "This is a cafe de Paris mention.", 0.0),
+        ("de", "Das ist ein deutscher Satz mit mehreren Wörtern.", 1.0),
     ],
 )
-def test_harness_response_language_uses_detector(language, response, detected, expected):
-    pytest.importorskip("langdetect")
-    from langdetect import DetectorFactory, detect  # noqa: PLC0415
-
-    DetectorFactory.seed = 0
-    assert detect(response) == detected
+def test_harness_response_language_uses_detector(language, response, expected):
     spec = InstructionSpec(
         (Constraint("language:response_language", {"language": language}),), InstructionProfile.HARNESS, ""
     )
@@ -267,6 +279,38 @@ EMPTY_FIELD_TABLE = (
     '"StudentID"\t"Subject"\t"Grade"\t"Semester"\t"Score"\n"1"\t"Math"\t"A"\t"Fall"\t"95"\n'
     '"2"\t\t"B"\t"Fall"\t"85"\n"3"\t"Art"\t"C"\t"Fall"\t"75"'
 )
+ART_HISTORY_QUESTIONS = (
+    ("Who painted Guernica?", ("Picasso", "Dali", "Miro", "Gris", "Braque")),
+    ("Which movement did Marcel Duchamp help found?", ("Dada", "Pop Art", "Op Art", "Fauvism", "Cubism")),
+    (
+        "Which artist is best known for drip paintings made on the studio floor?",
+        ("Pollock", "Rothko", "Kline", "Still", "Newman"),
+    ),
+    (
+        "Which Bauhaus teacher wrote about the spiritual in art and painted early abstractions?",
+        ("Kandinsky", "Klee", "Itten", "Albers", "Moholy-Nagy"),
+    ),
+)
+
+
+# Question texts of 21, 22, 23 and 25 characters: a label number left in a text breaks the length order.
+CLOSE_LENGTH_QUESTIONS = (
+    ("Who painted Guernica?", ("Picasso", "Dali", "Miro", "Gris", "Braque")),
+    ("Who sculpted The Kiss?", ("Rodin", "Brancusi", "Claudel", "Maillol", "Bourdelle")),
+    ("Who painted The Scream?", ("Munch", "Ensor", "Klimt", "Schiele", "Kokoschka")),
+    ("Who painted Water Lilies?", ("Monet", "Renoir", "Degas", "Pissarro", "Sisley")),
+)
+
+
+def multiple_choice_reply(
+    labels: list[str], questions: tuple[tuple[str, tuple[str, ...]], ...] = ART_HISTORY_QUESTIONS
+) -> str:
+    return "\n\n".join(
+        f"{label} {stem}\n" + "\n".join(f"{letter}) {option}" for letter, option in zip("ABCDE", options, strict=True))
+        for label, (stem, options) in zip(labels, questions, strict=True)
+    )
+
+
 # Each case id starts with its finding id in the marin-community/marin#10060 audit,
 # https://github.com/XiaoyuanWang111/ifbench-audit/blob/a31c6841dae2632dafda740bd51496843d9e5f38/reports/AUDIT.md,
 # and each expected verdict follows the instruction text.
@@ -305,21 +349,66 @@ IFBENCH_CASES = {
     ),
     "F9-opening-quote": ("custom:sentence_alphabet", {}, ALPHABET, True),
     "F15-empty-field": ("custom:csv_quotes", {}, EMPTY_FIELD_TABLE, False),
+    "F4-hyphens-inside-words": ("format:list", {"sep": "-"}, "A well-known and up-to-date answer.", False),
+    "F11-adjacent-curly-quotes": ("format:quote_unquote", {}, "He said “hi”“there”", False),
+    "F13-one-conjunction-three-spellings": (
+        "count:conjunctions",
+        {"small_n": 3},
+        "Cats and dogs. And birds and, sadly, fish.",
+        False,
+    ),
+    "F20-two-blank-lines": ("format:line_indent", {}, "a\n\n\n  b\n    c", True),
+    "F23-unchanged-first-word": (
+        "repeat:repeat_change",
+        {"prompt_to_repeat": "Write a poem about rain."},
+        "Write a poem about rain.\n",
+        False,
+    ),
+    "F22-blank-line-between-sentences": (
+        "format:no_bullets_bullets",
+        {},
+        "One sentence.\n\nTwo sentences.\n* A bullet.\n* Another bullet.",
+        True,
+    ),
+    "F43-numbered-list": ("format:emoji", {}, "1. Plant a tree. \U0001f333\n2. Water it daily. \U0001f4a7", True),
+    "F39-unnumbered-labels": ("custom:mcq_count_length", {}, multiple_choice_reply(["Question:"] * 4), True),
+    "F39-leading-space": (
+        "custom:mcq_count_length",
+        {},
+        " " + multiple_choice_reply([f"Question {number}:" for number in range(1, 5)]),
+        True,
+    ),
+    "F22-one-sentence-before-bullets": (
+        "format:no_bullets_bullets",
+        {},
+        "One sentence.\n\n* A bullet.\n* Another bullet.\n",
+        False,
+    ),
+    "F43-numbered-item-without-emoji": (
+        "format:emoji",
+        {},
+        "1. Plant a tree. \U0001f333\n2. Water it daily.\n3. Rest in the shade. \U0001f331",
+        False,
+    ),
+    "F39-three-unnumbered-questions": (
+        "custom:mcq_count_length",
+        {},
+        multiple_choice_reply(["Question:"] * 4).rsplit("\n\n", 1)[0],
+        False,
+    ),
+    "F39-indented-numbered-label": (
+        "custom:mcq_count_length",
+        {},
+        multiple_choice_reply([f"Question {number}:" for number in range(1, 5)], CLOSE_LENGTH_QUESTIONS).replace(
+            "\n\nQuestion 2:", "\n\n  Question 2:"
+        ),
+        True,
+    ),
+    "F43-number-alone-on-a-line": ("format:emoji", {}, "42.\n", False),
 }
 
 
-@pytest.fixture
-def ifbench_grading_environment():
-    pytest.importorskip("emoji", reason="Requires the IFBench grading environment")
-    pytest.importorskip("syllapy", reason="Requires the IFBench grading environment")
-    nltk = pytest.importorskip("nltk", reason="Requires the IFBench grading environment")
-    try:
-        nltk.data.find("tokenizers/punkt_tab/english/")
-    except LookupError:
-        pytest.skip("Requires the IFBench grading environment's punkt_tab data")
-
-
-@pytest.mark.usefixtures("ifbench_grading_environment")
+@pytest.mark.usefixtures("ifbench_nltk_data")
 @pytest.mark.parametrize(
     ("instruction_id", "kwargs", "response", "expected"), IFBENCH_CASES.values(), ids=IFBENCH_CASES.keys()
 )

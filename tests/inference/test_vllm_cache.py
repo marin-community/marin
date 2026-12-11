@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from marin.inference import vllm_cache
 from marin.inference.config import VllmCompilationCacheMode
 from marin.inference.vllm_cache import (
     ARCHIVE_FILENAME,
@@ -15,6 +16,7 @@ from marin.inference.vllm_cache import (
     LATEST_FILENAME,
     MANIFEST_FILENAME,
     VllmCompilationCache,
+    VllmCompilationCacheReference,
     VllmCompileIdentity,
 )
 
@@ -33,6 +35,8 @@ _REMOTE_CACHE_PREFIX = Path("tmp") / "vllm-compilation-cache"
 def local_marin_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     prefix = tmp_path / "marin"
     monkeypatch.setenv("MARIN_PREFIX", str(prefix))
+    # Parallel test workers would otherwise share one workspace and lock per cache key.
+    monkeypatch.setattr(vllm_cache, "_LOCAL_CACHE_ROOT", tmp_path / "local")
     return prefix
 
 
@@ -46,7 +50,7 @@ def _prepare_cache(
 ) -> VllmCompilationCache:
     return VllmCompilationCache.prepare(
         launcher_identity=launcher_identity,
-        compile_identity=VllmCompileIdentity(
+        compile_identity=VllmCompileIdentity.from_vllm_args(
             model_name_or_path=model,
             extra_cli_args=extra_cli_args,
         ),
@@ -216,6 +220,32 @@ def test_cache_isolated_by_launcher_and_compile_identity(local_marin_prefix: Pat
     other_args.close()
 
 
+def test_distributed_cache_restores_each_rank_after_the_leader_address_changes(local_marin_prefix: Path) -> None:
+    def prepare(rank: int, address_args: tuple[str, ...]) -> VllmCompilationCache:
+        return _prepare_cache(
+            extra_cli_args=(*address_args, "--node-rank", str(rank), "--pipeline-parallel-size", "2"),
+        )
+
+    entry_name = "graph.bin"
+    for rank in range(2):
+        cache = prepare(rank, ("--master-addr", "10.0.0.1", "--data-parallel-address=10.0.0.1"))
+        try:
+            graph = Path(cache.environment()["VLLM_CACHE_ROOT"]) / entry_name
+            graph.parent.mkdir(parents=True, exist_ok=True)
+            graph.write_text(f"stage {rank}")
+            cache.publish()
+        finally:
+            cache.close()
+
+    for rank in range(2):
+        cache = prepare(rank, ("--master_addr", "10.0.0.2", "-dpa=10.0.0.2"))
+        try:
+            graph = Path(cache.environment()["VLLM_CACHE_ROOT"]) / entry_name
+            assert graph.read_text() == f"stage {rank}"
+        finally:
+            cache.close()
+
+
 def test_chat_template_cache_identity_uses_content(
     local_marin_prefix: Path,
     tmp_path: Path,
@@ -266,3 +296,104 @@ def test_invalid_cache_entry_skips_publication(
     cache.close()
 
     assert not list((local_marin_prefix / _REMOTE_CACHE_PREFIX).rglob(LATEST_FILENAME))
+
+
+def test_cache_reference_round_trips_and_is_none_when_caller_managed(local_marin_prefix: Path) -> None:
+    caller_managed = _prepare_cache(mode=VllmCompilationCacheMode.CALLER_MANAGED)
+    assert caller_managed.reference() is None
+    caller_managed.close()
+
+    cache = _prepare_cache()
+    try:
+        reference = cache.reference()
+        assert reference is not None
+        assert reference.local_cache_dir == str(_local_cache_dir(cache))
+        assert VllmCompilationCacheReference.model_validate_json(reference.model_dump_json()) == reference
+    finally:
+        cache.close()
+
+
+def test_follower_restores_reference_without_publishing(local_marin_prefix: Path) -> None:
+    leader = _prepare_cache()
+    expected = _write_compiler_cache_entries(leader)
+    leader.publish()
+    reference = leader.reference()
+    assert reference is not None
+    remote_cache_dir = _only_remote_cache_dir(local_marin_prefix)
+    # Leader and follower are different hosts; free this host's lock for the follower.
+    leader.close()
+
+    follower = VllmCompilationCache.restore_reference(reference)
+    assert follower is not None
+    assert follower.restored
+    follower_dir = _local_cache_dir(follower)
+    assert str(follower_dir) == reference.local_cache_dir
+    _assert_compiler_cache_entries(follower, expected)
+
+    (follower_dir / "xla" / "follower-only.bin").write_bytes(b"new follower entry")
+    follower.publish()
+    assert len(list((remote_cache_dir / GENERATIONS_DIR).iterdir())) == 1
+    follower.close()
+    assert not follower_dir.exists()
+
+
+def test_follower_restore_keeps_files_workers_wrote_after_leader_timeout(
+    local_marin_prefix: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    leader = _prepare_cache()
+    _write_compiler_cache_entries(leader)
+    leader.publish()
+    reference = leader.reference()
+    assert reference is not None
+    leader.close()
+
+    worker_file = Path(reference.local_cache_dir) / "xla" / "worker-entry.bin"
+    real_extract = vllm_cache._extract_archive
+
+    def extract_while_workers_write(archive_path, destination):
+        # The leader timed out and launched vLLM; its Ray workers write here mid-restore.
+        worker_file.parent.mkdir(parents=True)
+        worker_file.write_bytes(b"worker entry")
+        return real_extract(archive_path, destination)
+
+    monkeypatch.setattr(vllm_cache, "_extract_archive", extract_while_workers_write)
+    follower = VllmCompilationCache.restore_reference(reference)
+    assert follower is not None
+    try:
+        assert not follower.restored
+        assert worker_file.read_bytes() == b"worker entry"
+        assert sorted(p.name for p in Path(reference.local_cache_dir).rglob("*")) == ["worker-entry.bin", "xla"]
+    finally:
+        follower.close()
+
+
+def test_follower_restore_skips_a_workspace_workers_already_created(local_marin_prefix: Path) -> None:
+    leader = _prepare_cache()
+    _write_compiler_cache_entries(leader)
+    leader.publish()
+    reference = leader.reference()
+    assert reference is not None
+    leader.close()
+
+    # The leader timed out and launched vLLM before this follower started restoring.
+    worker_file = Path(reference.local_cache_dir) / "xla" / "worker-entry.bin"
+    worker_file.parent.mkdir(parents=True)
+    worker_file.write_bytes(b"worker entry")
+
+    assert VllmCompilationCache.restore_reference(reference) is None
+    assert worker_file.read_bytes() == b"worker entry"
+    assert sorted(p.name for p in Path(reference.local_cache_dir).rglob("*")) == ["worker-entry.bin", "xla"]
+
+
+def test_follower_reference_rejects_mismatched_key_and_path(local_marin_prefix: Path) -> None:
+    leader = _prepare_cache()
+    reference = leader.reference()
+    assert reference is not None
+    leader.close()
+
+    with pytest.raises(ValueError, match="key does not match"):
+        VllmCompilationCache.restore_reference(reference.model_copy(update={"cache_key": "0" * 64}))
+    assert (
+        VllmCompilationCache.restore_reference(reference.model_copy(update={"local_cache_dir": "/elsewhere/cache"}))
+        is None
+    )
