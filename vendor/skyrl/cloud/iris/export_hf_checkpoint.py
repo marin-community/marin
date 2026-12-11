@@ -33,7 +33,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -57,8 +57,6 @@ from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_
 from cloud.iris.submission import submission_client
 from marinskyrl.checkpoint_paths import (
     GLOBAL_STEP_PREFIX,
-    HF_EXPORT_REQUEST_FILENAME,
-    milestone_path,
     policy_export_path,
     selected_export_checkpoint,
 )
@@ -272,7 +270,7 @@ def argument_parser() -> argparse.ArgumentParser:
     )
     selection = ap.add_mutually_exclusive_group()
     selection.add_argument("--recover-best", action="store_true", help="export the best checkpoint using --launch-config")
-    selection.add_argument("--milestone-step", type=int, help="export a retained checkpoint into the training attempt's milestone directory")
+    selection.add_argument("--checkpoint-step", type=int, help="export a retained checkpoint to --export_path")
     ap.add_argument("--model_path", help="base model path, as at training time")
     ap.add_argument("--model-source-uri", help="object-store model source for a task-local --model_path")
     ap.add_argument("--model-source-identity", help="immutable identity for --model-source-uri")
@@ -585,12 +583,12 @@ def main() -> None:
     if args.recover_best:
         export_terminal_policy(Path(args.launch_config), recover_best=True, dry_run=args.dry_run)
         return
-    if args.milestone_step is not None:
-        if args.milestone_step <= 0:
-            parser.error("--milestone-step requires a positive step")
-        if args.export_path is not None:
-            parser.error("--milestone-step derives the export path from the training attempt")
-        export_milestone_policy(Path(args.launch_config), args.milestone_step, dry_run=args.dry_run)
+    if args.checkpoint_step is not None:
+        if args.export_path is None:
+            parser.error("--checkpoint-step requires --export_path")
+        if args.dry_run:
+            parser.error("--dry-run is available for manual and terminal exports")
+        export_checkpoint_step(Path(args.launch_config), args.checkpoint_step, args.export_path)
         return
     if args.gpu_variant is None:
         parser.error("--gpu-variant is required")
@@ -625,17 +623,21 @@ def main() -> None:
         submit_requested_export(spec, cmd)
 
 
-def export_milestone_policy(training_config_path: Path, step: int, *, dry_run: bool = False) -> None:
-    """Export the newest committed checkpoint using its saved training geometry."""
-    from cloud.iris.artifacts import terminal_checkpoint_step  # noqa: PLC0415 - artifact IO belongs to execution
+def export_checkpoint_step(training_config_path: Path, step: int, output: str) -> None:
+    """Export one retained checkpoint using its saved training geometry."""
+    from skyrl_train.hf_export import (  # noqa: PLC0415 - keep launcher imports Torch-free
+        decode_hf_export_request,
+        hf_export_request_path,
+        write_hf_export_request,
+    )
 
     training = load_launch_config(training_config_path)
-    root = milestone_path(str(training.artifacts.export_root), str(training.run.attempt_id))
-    output = str(root / "exports")
+    if _has_completed_hf_model_export(policy_export_path(str(training.artifacts.export_root), step)):
+        return
     request = replace(_training_export_request(training, step), export_path=output, hf_hub_repo_id=None)
     export = policy_export_path(output, step)
     checkpoint = StoragePath(request.checkpoint_path)
-    completed = not dry_run and _has_completed_hf_model_export(export)
+    completed = _has_completed_hf_model_export(export)
     if not (checkpoint / TRAINER_STATE_FILENAME).exists():
         if completed:
             return
@@ -643,34 +645,25 @@ def export_milestone_policy(training_config_path: Path, step: int, *, dry_run: b
     spec = replace(
         _export_job_spec(training, request),
         priority="batch",
-        job_name=f"{training.iris.job_name}-milestone-{step}",
-        attempts_root=str(root / "export-attempts"),
+        job_name=f"{training.iris.job_name}-export-{step}",
+        attempts_root=str(StoragePath(output).parent / "export-attempts"),
     )
     resolved = _with_checkpoint_export_config(training_config_path, spec)
     command = build_command(resolved)
-    if dry_run:
-        _print_export_command(resolved, command)
-        return
-
-    marker = conditional_object(str(checkpoint / HF_EXPORT_REQUEST_FILENAME))
+    marker = conditional_object(hf_export_request_path(request.checkpoint_path))
     previous = marker.read()
     if previous is not None:
-        stored = json.loads(previous.data)
-        if stored["export_path"] != output:
+        stored = decode_hf_export_request(previous.data, marker.path)
+        if stored.export_path != output:
             if completed:
                 return
             raise ValueError(f"Checkpoint {checkpoint} already has an export request for another destination")
-        if stored["status"] == HFExportStatus.IN_PROGRESS and not completed:
-            raise ExportFailed(f"Milestone export for step {step} is already in progress")
+        if stored.status == HFExportStatus.IN_PROGRESS and not completed:
+            raise ExportFailed(f"Checkpoint export for step {step} is already in progress")
     request = request.with_status(HFExportStatus.IN_PROGRESS, timeout=spec.timeout, increment_attempts=True)
-    version = marker.write(
-        json.dumps(asdict(request), sort_keys=True).encode(), expected_version=previous.version if previous else None
-    )
+    version = write_hf_export_request(request, expected_version=previous.version if previous else None)
     try:
         if not completed:
-            # A cleanup that started before the claim still keeps the newest checkpoint.
-            if terminal_checkpoint_step(request.checkpoint_base_path) != step:
-                raise ValueError(f"Step {step} is no longer the newest committed checkpoint")
             if not (checkpoint / TRAINER_STATE_FILENAME).exists():
                 raise ValueError(f"Checkpoint {checkpoint} was pruned before export started")
             _run_export(resolved, command)
@@ -682,7 +675,7 @@ def export_milestone_policy(training_config_path: Path, step: int, *, dry_run: b
         result = request.with_status(HFExportStatus.COMPLETE, last_exit_code=0)
     finally:
         try:
-            marker.write(json.dumps(asdict(result), sort_keys=True).encode(), expected_version=version)
+            write_hf_export_request(result, expected_version=version)
         except ConditionalWriteError:
             # Training can queue its terminal export while this conversion is in flight.
             print(f"[export-hf] retained the newer export request for global_step_{step}")

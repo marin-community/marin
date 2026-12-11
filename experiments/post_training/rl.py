@@ -21,7 +21,7 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import ExitStack, redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import partial, wraps
@@ -69,6 +69,7 @@ from marin.rl.skyrl import (
 from marin.rl.skyrl_records import (
     EXPORTS_SUBDIRECTORY,
     RecordedLaunch,
+    attempt_owned_by,
     attempt_tracking,
     read_stored_skyrl_attempt,
     read_stored_skyrl_attempts,
@@ -866,11 +867,7 @@ def _submit_from_launcher(
         argv=argv,
         tags=tags,
         description=description,
-        required_secrets=(
-            ("OPENROUTER_API_KEY", "DAYTONA_EVAL_API_KEY")
-            if context.params.get("mini") or context.params.get("score_during_run")
-            else ()
-        ),
+        required_secrets=context.meta.get("mini_secrets", ()),
     )
     submitted = [
         {
@@ -958,16 +955,9 @@ def _run_command(
         if (coordinator := get_job_info()) is not None:
             validate_coordinator_graph(handles)
             prefix = recipe.run_prefix(preset)
-            with ExitStack() as stack:
-                if options.get("score_during_run"):
-                    from experiments.post_training.rl_mini_scoring import score_checkpoints_during_run  # noqa: PLC0415
-
-                    cached = _CACHED_ATTEMPTS.validate_json(os.environ.get(CACHED_ATTEMPTS_ENV, "{}"))
-                    active = tuple(step for step in _from_handles(rl_handles).runs if step.path(prefix) not in cached)
-                    stack.enter_context(
-                        score_checkpoints_during_run(active, prefix, table.model, str(coordinator.job_id))
-                    )
-                _run_graph(rl_handles, max_concurrent, prefix, str(coordinator.job_id))
+            _run_graph(
+                rl_handles, max_concurrent, prefix, str(coordinator.job_id), mini_server=context.meta.get("mini_server")
+            )
             if following := handles[count:]:
                 build_artifacts(*following, max_concurrent=max_concurrent)
             return
@@ -1029,9 +1019,9 @@ def command(
     @click.option("--export", type=click.Choice(("none", "latest", "best")), help="Select the model export at the end.")
     @click.option("--mini", type=click.Choice(("full", "lite")), help="Score the terminal export with the mini.")
     @click.option(
-        "--score-during-run",
-        type=click.Choice(("mini-lite",)),
-        help="Score checkpoints during RL and record the best mini-lite export.",
+        "--mini-during-run",
+        is_flag=True,
+        help="Score mini-lite during RL and score the terminal export with the full mini.",
     )
     @click.option(
         "--priority", type=click.Choice(("batch", "interactive", "production")), help="Request an Iris priority band."
@@ -1123,7 +1113,7 @@ def command(
         export: presets.CheckpointPolicy | None,
         priority: str | None,
         mini: Literal["full", "lite"] | None,
-        score_during_run: Literal["mini-lite"] | None,
+        mini_during_run: bool,
         sft_name: str | None = None,
     ) -> tuple[ArtifactStep, ...]:
         context = click.get_current_context()
@@ -1132,8 +1122,9 @@ def command(
             raise click.UsageError("Choose either --plan or --run")
         if control is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", control):
             raise click.BadParameter("use a 1-48 character control batch identifier", param_hint="--control")
-        if control and any(
-            value is not None for value in (checkpoints, checkpoint_every, export, priority, mini, score_during_run)
+        if control and (
+            mini_during_run
+            or any(value is not None for value in (checkpoints, checkpoint_every, export, priority, mini))
         ):
             raise click.BadParameter("controls use only the preset's default run options")
         preset = _with_run_options(
@@ -1143,15 +1134,15 @@ def command(
             export=export,
             priority=priority,
         )
-        if score_during_run:
+        if mini_during_run:
             if preset.checkpoint_every is None or preset.export != "latest":
                 raise click.BadParameter(
                     "Scoring during the run requires periodic checkpoints and --export latest.",
-                    param_hint="--score-during-run",
+                    param_hint="--mini-during-run",
                 )
-            if mini is not None:
+            if mini == "lite":
                 raise click.BadParameter(
-                    "Choose either scoring during the run or terminal-only scoring.", param_hint="--score-during-run"
+                    "Scoring during the run uses the full mini at the end.", param_hint="--mini-during-run"
                 )
         if mini and preset.export == "none":
             raise click.BadParameter(
@@ -1221,17 +1212,30 @@ def command(
         )
         assert run.inputs is not None
         scored: tuple[ArtifactStep, ...] = ()
-        if mini is not None:
-            from experiments.post_training.rl_mini import mini_steps  # noqa: PLC0415 - optional evaluation dependencies
+        mini_size = "full" if mini_during_run else mini
+        if mini_size is not None:
+            from experiments.post_training.rl_mini import (  # noqa: PLC0415 - optional evaluation dependencies
+                mini_secret_names,
+                mini_serving_key,
+                mini_steps,
+            )
 
             try:
-                scored = tuple(
-                    evaluation
-                    for run_step in run.runs
-                    for evaluation in mini_steps(
-                        SkyRLPolicyModel(run_step), table.model, mini, federated_cluster=preset.recipe.layout.cluster
+                serving = mini_serving_key(table.model)
+                context.meta["mini_secrets"] = mini_secret_names(mini_size)
+                if mini_during_run:
+                    context.meta["mini_server"] = serving
+                else:
+                    scored = tuple(
+                        evaluation
+                        for run_step in run.runs
+                        for evaluation in mini_steps(
+                            SkyRLPolicyModel(run_step),
+                            serving,
+                            mini_size,
+                            federated_cluster=preset.recipe.layout.cluster,
+                        )
                     )
-                )
             except ValueError as error:
                 raise click.BadParameter(str(error), param_hint="--mini") from error
         preset_version = None
@@ -1298,10 +1302,22 @@ def command(
     return run_command
 
 
-def _run_graph(handles: list[ArtifactStep], max_concurrent: int, prefix: str, coordinator: str) -> None:
+def _run_graph(
+    handles: list[ArtifactStep], max_concurrent: int, prefix: str, coordinator: str, *, mini_server: str | None = None
+) -> None:
     planned = _from_handles(handles)
-    attempts = build_artifacts(*planned.runs, max_concurrent=max_concurrent)
     cached = _CACHED_ATTEMPTS.validate_json(os.environ.get(CACHED_ATTEMPTS_ENV, "{}"))
+    if mini_server is not None:
+        from experiments.post_training.rl_mini_scoring import score_checkpoints_during_run  # noqa: PLC0415
+
+    with (
+        score_checkpoints_during_run(
+            tuple(path for step in planned.runs if (path := step.path(prefix)) not in cached), mini_server, coordinator
+        )
+        if mini_server is not None
+        else nullcontext()
+    ):
+        attempts = build_artifacts(*planned.runs, max_concurrent=max_concurrent)
     for step, artifact in zip(planned.runs, attempts, strict=True):
         path, attempt_id = step.path(prefix), artifact.attempt_id
         if attempt_id is None:
@@ -1312,7 +1328,7 @@ def _run_graph(handles: list[ArtifactStep], max_concurrent: int, prefix: str, co
             continue
         _, stored = read_stored_skyrl_attempts(path)
         record = stored.get(attempt_id)
-        if record is None or record.native.config["run"].get("coordinator_iris_job_id") != coordinator:
+        if not attempt_owned_by(record, coordinator):
             raise rl_gate.InvalidComparison(
                 f"native attempt changed between submission and execution: {path}/{attempt_id}"
             )

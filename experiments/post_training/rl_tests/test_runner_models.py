@@ -19,7 +19,7 @@ from fray.types import ANY_REGION, JobTags
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, apply, artifact_identity, materialized_config
-from marin.rl.skyrl import IrisSkyRLExecution, skyrl_execution
+from marin.rl.skyrl import IrisSkyRLExecution, SkyRLRun, skyrl_execution
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
 from rigging.filesystem.storage_path import StoragePath
 from skyrlrecipe import RecipePatch
@@ -512,9 +512,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         ("snowball", "learning-medium", ("--export", "none"), "owns its checkpoint policy", None),
         ("mochi", "train-long-agentic-curriculum", ("--checkpoint-every", "6"), "owns its checkpoint policy", None),
         ("snowball", "learning-medium", ("--sft", "unknown"), "uses default-model controls", None),
-        ("snowball", "learning-medium", ("--control", "test-batch", "--mini", "full"), "controls use only", None),
         ("snowball", "train-long", ("--mini", "lite", "--export", "none"), "selects no export", None),
-        ("mochi", "train-long", ("--score-during-run", "mini-lite"), "requires periodic checkpoints", None),
         ("snowball", "speed-short", ("--sft", "unknown"), "does not accept --sft", None),
         (
             "snowball",
@@ -564,7 +562,7 @@ def test_command_refusals(selection, table, name, options, error, mode, request,
     assert result.exit_code == 4 and error in result.output, (result.output, result.exception)
 
 
-@pytest.mark.parametrize("mini", ["full", "lite", "during-run"])
+@pytest.mark.parametrize("mini", [None, "full"])
 def test_mochi_agentic_plan_collects_attempts_and_scores_the_export(selection, tmp_path, monkeypatch, mini):
     model = MOCHI.by_name["train-medium-agentic"].model
     marker = StoragePath(model.step.path()) / MODEL_MANIFEST_FILENAME
@@ -573,18 +571,16 @@ def test_mochi_agentic_plan_collects_attempts_and_scores_the_export(selection, t
     monkeypatch.delenv("MARIN_TEMP_PREFIX", raising=False)
     scratch = tmp_path / "temporary"
     monkeypatch.setattr(rl_compose, "marin_temp_bucket", lambda *_args, **_kwargs: str(scratch))
-    scoring = (
-        ("--score-during-run", "mini-lite", "--checkpoint-every", "1") if mini == "during-run" else ("--mini", mini)
-    )
-    result = plan(MOCHI, "train-medium-agentic", "--checkpoints", "latest", "--export", "latest", *scoring)
+    options = ("--checkpoints", "latest", "--export", "latest", "--mini", "full") if mini else ()
+    result = plan(MOCHI, "train-medium-agentic", *options)
     assert result.exit_code == 0, (result.output, result.exception)
     status = printed_status(result.stdout)
     resolved = result.stdout.partition("\nResolved versions:\n")[2].split()
     (run,) = status["runs"]
     assert status["output"]["root"] == str(scratch)
     assert f"rl-data/task-health/attempts/by-run/{run['name']}@{run['version']}" in resolved
-    evaluations = [target for target in resolved if target.startswith("evals/mochi-rl-")]
-    if mini == "during-run":
+    evaluations = [target for target in resolved if target.startswith("evals/mochi-sft-step400407-rl-")]
+    if mini is None:
         assert evaluations == []
     else:
         chat, agent = evaluations
@@ -607,7 +603,7 @@ def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selec
     (tmp_path / "WANDB_API_KEY").write_text("fixture-wandb")
     monkeypatch.delenv("WANDB_ENTITY", raising=False)
     client, job = fake_iris(monkeypatch, "mini-coordinator")
-    scoring = ("--score-during-run", "mini-lite", "--checkpoint-every", "1") if during_run else ("--mini", "lite")
+    scoring = ("--mini-during-run", "--checkpoint-every", "1") if during_run else ("--mini", "lite")
     argv = (
         "--preset",
         "train-medium-agentic",
@@ -636,10 +632,10 @@ def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selec
     events = []
 
     @contextmanager
-    def watch(active, _prefix, family, coordinator):
-        assert len(active) == 1
-        assert (family, coordinator) == ("mochi", str(job))
-        events.append("watch starts")
+    def watch(outputs, serving, coordinator):
+        (output,) = outputs
+        assert (serving, coordinator) == ("mochi-sft-step400407", str(job))
+        events.append(("watch starts", output))
         yield
         events.append("watch drains")
 
@@ -647,16 +643,28 @@ def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selec
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(rl, "get_job_info", lambda: SimpleNamespace(job_id=job))
     monkeypatch.setattr(rl_mini_scoring, "score_checkpoints_during_run", watch)
-    monkeypatch.setattr(rl, "_run_graph", lambda *_args: events.append("train"))
 
-    def build_following(*handles, **_kwargs):
+    def build(*handles, **_kwargs):
         evaluations = [handle for handle in handles if handle.name.startswith("evals/")]
         if evaluations:
             assert len(evaluations) == 2
             events.append("evaluate terminal")
+            return []
+        runs = [handle for handle in handles if handle.artifact_type is SkyRLRun]
+        if runs:
+            (run,) = runs
+            events.append(("train", run.path(str(tmp_path))))
+            return [SimpleNamespace(attempt_id=None)]
+        return []
 
-    monkeypatch.setattr(rl, "build_artifacts", build_following)
+    monkeypatch.setattr(rl, "build_artifacts", build)
     reentry = CliRunner().invoke(command, argv)
     if reentry.exit_code:
         pytest.fail(reentry.output, pytrace=False)
-    assert events == (["watch starts", "train", "watch drains"] if during_run else ["train", "evaluate terminal"])
+    if during_run:
+        (started, output), (trained, path), drained = events
+        assert (started, trained, drained) == ("watch starts", "train", "watch drains")
+        assert path == output
+    else:
+        (trained, _), terminal = events
+        assert (trained, terminal) == ("train", "evaluate terminal")

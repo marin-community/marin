@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from evalrecords.records import EvalRunRecord, RunStatus, TaskCoverage, read_record, record_path, write_record
+from evalrecords.records import RunStatus, record_path
 from huggingface_hub import constants
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.runner import _record
@@ -23,9 +23,7 @@ import experiments.evaluation.launch as launch_module
 import experiments.evaluation.pipeline as pipeline_module
 from experiments.evaluation.curated import load_evaluations
 from experiments.evaluation.evals import resolve_evaluations
-from experiments.evaluation.pipeline import EvaluationResult
-from experiments.post_training import rl_mini
-from experiments.post_training.rl_mini import MINI_CONFIG_DIR, MINI_LITE_EVALUATIONS, mini_steps
+from experiments.post_training.rl_mini import MINI_CONFIG_DIR, MINI_LITE_EVALUATIONS, mini_serving_key, mini_steps
 from experiments.post_training.rl_tests.fixtures import write_skyrl_run_record
 from experiments.post_training.skyrl_evaluation import evaluate_model
 
@@ -49,63 +47,6 @@ def remove_attempt_ids(path, *, legacy=False):
     if legacy:
         receipt = ArtifactRecord(result_type=receipt.result_type, result=receipt.result)
     path.write_text(receipt.model_dump_json())
-
-
-@pytest.mark.parametrize(("second_scored", "expected"), [(3, 0.25), (2, None), (0, None)])
-def test_mini_lite_pools_declared_trials(tmp_path, monkeypatch, second_scored, expected):
-    monkeypatch.setattr(rl_mini, "MINI_LITE_EVALUATIONS", ("short", "long"))
-    benchmarks = {}
-    results = []
-    for name, value, scored, declared in (("short", 1.0, 1, 1), ("long", 0.0, second_scored, 3)):
-        path = str(tmp_path / name)
-        benchmarks[path] = {
-            name: SimpleNamespace(
-                protocol=SimpleNamespace(primary_metric="accuracy", trials=SimpleNamespace(count=declared)),
-                metrics={"accuracy": value, "secondary": 1 - value} if scored else {},
-                coverage=TaskCoverage(n_scored=scored, n_attempted=scored),
-            ),
-        }
-        record = EvalRunRecord.model_validate(
-            {
-                "run_id": name,
-                "group_id": "mini",
-                "created_at": "2026-12-11T00:00:00Z",
-                "user": "fixture",
-                "model": {"name": "policy", "location": "org/policy", "backend": "vllm"},
-                "eval": {
-                    "name": name,
-                    "mechanism": "curated",
-                    "curated": {"datasets": ["fixture"], "settings": {"source_rows": ["fixture:0"]}},
-                },
-                "hardware": {"platform": "gpu", "accelerator": "GB200", "region_or_cluster": "cw-us-east-08a"},
-                "status": "succeeded",
-                "error": None,
-                "results_path": path,
-                "metrics": {},
-                "jobs": {},
-                "log_tails": {},
-                "provenance": {"git_sha": "a" * 40, "launch_host": "fixture"},
-            }
-        )
-        write_record(record, str(tmp_path))
-        results.append(
-            EvaluationResult(
-                path=path,
-                group_id=name,
-                records_prefix=str(tmp_path),
-                run_ids=(name,),
-                results_paths=(path,),
-            )
-        )
-    monkeypatch.setattr(rl_mini, "ReadView", str)
-    monkeypatch.setattr(rl_mini, "benchmark_scores", benchmarks.__getitem__)
-    scores, pooled = rl_mini.mini_lite_scores(results)
-    assert scores["short"].value == 1.0
-    if second_scored:
-        assert scores["long"].n_scored == second_scored
-    else:
-        assert "long" not in scores
-    assert pooled == expected
 
 
 @pytest.mark.parametrize(
@@ -193,10 +134,6 @@ def test_evaluate_preserves_model_and_attempt_metadata_on_read_and_reuse(tmp_pat
             assert config["tokenizer_revision"] == tokenizer_revision
         if source_kind == "rl":
             assert record_json["rl_attempt"] == {**ids, "step": 100}
-            del record_json["rl_attempt"]["step"]
-            legacy = json.dumps(record_json, indent=2, ensure_ascii=False)
-            path.write_text(legacy)
-            assert read_record(str(path)).model_dump_json(indent=2, by_alias=True) == legacy
         else:
             assert "rl_attempt" not in record_json
 
@@ -205,8 +142,8 @@ def test_evaluate_preserves_model_and_attempt_metadata_on_read_and_reuse(tmp_pat
         assert evaluation.run(materialized_config(evaluation, str(tmp_path))).run_ids == result.run_ids
 
 
-@pytest.mark.parametrize(("family", "gpu", "chat_lanes"), [("mochi", "GB200", 10), ("snowball", "H100", 4)])
-def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, gpu, chat_lanes):
+@pytest.mark.parametrize("family", ["mochi", "snowball"])
+def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family):
     run = ArtifactStep.adopt("tests/rl", "2026.12.11", str(tmp_path), kind=SkyRLRun)
     export = tmp_path / "policy"
     write_skyrl_run_record(
@@ -221,10 +158,11 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, gpu
         tokenizer_uri="org/training-tokenizer",
         tokenizer_revision="training-revision",
     )
-    chat, agent = mini_steps(SkyRLPolicyModel(run), family, "lite")
+    serving = mini_serving_key(family)
+    chat, agent = mini_steps(SkyRLPolicyModel(run), serving, "lite", federated_cluster="cw-us-east-08a")
     chat_launch = materialized_config(chat, str(tmp_path))
     agent_launch = materialized_config(agent, str(tmp_path))
-    full_chat, full_agent = mini_steps(SkyRLPolicyModel(run), family, "full")
+    full_chat, full_agent = mini_steps(SkyRLPolicyModel(run), serving, "full", federated_cluster="cw-us-east-08a")
     chat_document = {entry.name: entry for entry in load_evaluations(MINI_CONFIG_DIR / "chat.yaml")}
     assert all(entry == chat_document[entry.name] for entry in chat_launch.evals)
     assert materialized_config(full_chat, str(tmp_path)).evals == tuple(chat_document.values())
@@ -235,8 +173,4 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, gpu
     assert chat_launch.model.location == agent_launch.model.location == str(export)
     assert chat_launch.model.tokenizer == "org/training-tokenizer"
     assert agent_launch.model.tokenizer_revision == "training-revision"
-    assert dict(chat_launch.model.resource_hint.gpu) == {gpu: 4}
-    assert chat_launch.model.serve.max_model_len == 131072
-    assert chat_launch.max_concurrent == chat_lanes
     assert agent_launch.max_concurrent == len(agent_launch.evals)
-    assert chat_launch.rl_attempt.step == agent_launch.rl_attempt.step == 12

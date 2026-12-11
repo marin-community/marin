@@ -80,6 +80,7 @@ from experiments.post_training.task_curation.selection import (
     curriculum_holdout_step,
 )
 from experiments.post_training.task_curation.swesmith_training import SWESMITH_DATASET, native_swesmith_selection
+from vendor.skyrl.marinskyrl.checkpoint_paths import read_latest_checkpoint_step
 
 REPO_ROOT = find_project_root(Path(__file__))
 SELECTION_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX)
@@ -322,7 +323,7 @@ def recovery_checkpoint(value: str, *, preset: Preset) -> presets.StoredResume:
     try:
         config = read_skyrl_launch_config(output)
         root = StoragePath(config["artifacts"]["checkpoint_root"])
-        step = int((root / "latest_ckpt_global_step.txt").read_text().strip())
+        step = read_latest_checkpoint_step(root)
         checkpoint = root / f"global_step_{step}"
         committed = step > 0 and (checkpoint / "trainer_state.pt").exists()
     except (FileNotFoundError, KeyError, ValueError):

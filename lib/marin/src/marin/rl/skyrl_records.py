@@ -3,7 +3,7 @@
 
 """Readers for native launch files and FineStore attempt records."""
 
-from typing import Any, TypedDict, cast
+from typing import Any, TypedDict, TypeGuard, cast
 
 import yaml
 from finestore.rl.run_records import (
@@ -168,6 +168,11 @@ def read_stored_skyrl_attempt(run_output: str) -> AttemptRecord | None:
     if index is None and (raw_index := config["run"].get("index")) is not None:
         index = RunIndexIdentity.model_validate(raw_index)
     return record.model_copy(update={"config": config, "index": index})
+
+
+def attempt_owned_by(attempt: AttemptRecord | None, coordinator: str) -> TypeGuard[AttemptRecord]:
+    """Check the coordinator that owns a stored native attempt."""
+    return attempt is not None and attempt.native.config["run"].get("coordinator_iris_job_id") == coordinator
 
 
 def read_skyrl_attempt_config(run_output: str, record: AttemptRecord | None) -> dict | None:
