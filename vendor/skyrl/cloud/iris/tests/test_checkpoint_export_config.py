@@ -29,7 +29,7 @@ from skyrl_train.config.utils import get_default_config
 from skyrl_train.hf_export import read_hf_export_request, write_hf_export_request
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.hf_export_schema import HFExportRequest, HFExportStatus
-from marinskyrl.checkpoint_paths import milestone_path, policy_export_path, selected_export_checkpoint
+from marinskyrl.checkpoint_paths import policy_export_path, selected_export_checkpoint
 from skyrlrecipe import RecipePatch
 from skyrlrecipe.sections import Trainer
 
@@ -287,9 +287,14 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
     path = tmp_path / "training.yaml"
     OmegaConf.save(OmegaConf.create(document), path)
 
+    milestone_root = tmp_path / "mini-milestones" / document["run"]["attempt_id"]
+
     def child_export(command, *, stdout):
         args = launch.create_parser().parse_args(command[3:])
         config = load_launch_config(args.config)
+        if mode == "milestone":
+            assert Path(config.artifacts.terminal_manifest_uri).is_relative_to(milestone_root / "export-attempts")
+            assert config.skyrl.checkpoint_export.step == 17
         policy = Path(policy_export_path(config.artifacts.export_root, config.skyrl.checkpoint_export.step))
         policy.mkdir(parents=True)
         (policy / "model.safetensors").write_bytes(save({"weight": np.ones(1, dtype=np.float32)}))
@@ -300,9 +305,12 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
 
     monkeypatch.setattr(export_hf_checkpoint.subprocess, "call", child_export)
     argv = ["export_hf_checkpoint", "--launch-config", str(path), "--recover-best"]
-    milestone_exports = milestone_path(str(exports), document["run"]["attempt_id"]) / "exports"
     if mode == "milestone":
         argv[-1:] = ["--milestone-step", "17"]
+        monkeypatch.setattr("sys.argv", [*argv, "--export_path", str(exports)])
+        with pytest.raises(SystemExit) as error:
+            export_hf_checkpoint.main()
+        assert error.value.code == 2
     if mode == "dry-run":
         argv.append("--dry-run")
     monkeypatch.setattr("sys.argv", argv)
@@ -321,7 +329,7 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
             export_hf_checkpoint.main()
         assert read_hf_export_request(str(checkpoints / "global_step_15")) == request
     elif mode == "milestone":
-        assert Path(policy_export_path(str(milestone_exports), 17), "model.safetensors").is_file()
+        assert (milestone_root / "exports/global_step_17/policy/model.safetensors").is_file()
         assert not exports.exists()
         assert request is None
     else:

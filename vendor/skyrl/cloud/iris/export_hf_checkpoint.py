@@ -580,6 +580,8 @@ def main() -> None:
     if args.milestone_step is not None:
         if args.milestone_step <= 0:
             parser.error("--milestone-step requires a positive step")
+        if args.export_path is not None:
+            parser.error("--milestone-step derives the export path from the training attempt")
         export_milestone_policy(Path(args.launch_config), args.milestone_step, dry_run=args.dry_run)
         return
     if args.gpu_variant is None:
