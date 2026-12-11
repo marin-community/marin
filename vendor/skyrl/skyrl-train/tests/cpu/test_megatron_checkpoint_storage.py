@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import timedelta
 from pathlib import Path
 import pickle
@@ -16,7 +17,7 @@ from torch.distributed.checkpoint.metadata import MetadataIndex
 from torch.distributed._shard.sharded_tensor import Shard, init_from_local_shards
 import torch.multiprocessing as mp
 
-from skyrl_train.io.checkpoint_reader import RecordCheckpointReader
+from skyrl_train.io.checkpoint_reader import RecordCheckpointReader, ReusableCheckpointShardStreams
 from skyrl_train.distributed.megatron.checkpoint_metadata import remote_checkpoint_metadata
 from skyrl_train.distributed.megatron.checkpoint_writer import StagedMasterWeightsWriter
 
@@ -41,6 +42,37 @@ def load_checkpoint(path: Path, state: dict) -> None:
         planner=DefaultLoadPlanner(flatten_state_dict=False, flatten_sharded_tensors=False),
         no_dist=True,
     )
+
+
+def test_model_only_load_reuses_native_shard_stream(tmp_path: Path):
+    class OneOpenPerShard(LocalFileSystem):
+        def __init__(self):
+            super().__init__(skip_instance_cache=True)
+            self.opened_shards = set()
+
+        def _open(self, path, mode="rb", **kwargs):
+            if Path(path).suffix == ".distcp":
+                if path in self.opened_shards:
+                    raise OSError("Checkpoint shard was opened again during the same restore")
+                self.opened_shards.add(path)
+            return super()._open(path, mode, **kwargs)
+
+    expected = {"first": torch.arange(16), "second": torch.arange(32) + 100}
+    save_checkpoint(tmp_path, expected)
+    restored = {name: torch.empty_like(tensor) for name, tensor in expected.items()}
+    reader = RecordCheckpointReader(str(tmp_path))
+    with ExitStack() as streams:
+        filesystem = ReusableCheckpointShardStreams(streams)
+        filesystem.fs = OneOpenPerShard()
+        reader.fs = filesystem
+        checkpoint.load(
+            restored,
+            storage_reader=reader,
+            planner=DefaultLoadPlanner(flatten_state_dict=False, flatten_sharded_tensors=False),
+            no_dist=True,
+        )
+    for name, tensor in expected.items():
+        torch.testing.assert_close(restored[name], tensor, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("fits_in_buffer", [False, True])

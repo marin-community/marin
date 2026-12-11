@@ -506,7 +506,7 @@ class MegatronStrategy(DistributedStrategy):
         load_module_strict: bool = True,
         load_training_state: bool = True,
     ):
-        load_strategy = DirectS3TorchDistLoadShardedStrategy(ckpt_dir)
+        load_strategy = DirectS3TorchDistLoadShardedStrategy(ckpt_dir, reuse_shard_streams=not load_training_state)
         if not io.exists(ckpt_dir):
             raise FileNotFoundError(f"Checkpoint directory not found: {ckpt_dir}")
 

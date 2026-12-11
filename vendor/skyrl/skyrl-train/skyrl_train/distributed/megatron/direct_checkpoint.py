@@ -1,4 +1,5 @@
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -24,7 +25,7 @@ from torch.distributed.checkpoint.metadata import Metadata
 
 from marinskyrl.remote_io import create_s3_filesystem
 from skyrl_train.distributed.megatron.checkpoint_writer import StagedMasterWeightsWriter
-from skyrl_train.io.checkpoint_reader import RecordCheckpointReader
+from skyrl_train.io.checkpoint_reader import RecordCheckpointReader, ReusableCheckpointShardStreams
 
 
 def finish_checkpoint_write(write: Future[Metadata]) -> None:
@@ -94,7 +95,7 @@ class DirectS3TorchDistSaveShardedStrategy(TorchDistSaveShardedStrategy):
 class DirectS3TorchDistLoadShardedStrategy(TorchDistLoadShardedStrategy):
     """Read the DCP records needed by this rank directly from S3."""
 
-    def __init__(self, checkpoint_dir: str) -> None:
+    def __init__(self, checkpoint_dir: str, *, reuse_shard_streams: bool = False) -> None:
         super().__init__()
         source = urlparse(checkpoint_dir)
         if source.scheme != "s3" or not source.netloc or not source.path.strip("/") or source.query or source.fragment:
@@ -112,6 +113,7 @@ class DirectS3TorchDistLoadShardedStrategy(TorchDistLoadShardedStrategy):
         ):
             raise ValueError("Megatron restore requires a resolved cwobject.com or cwlota.com storage endpoint")
         self.checkpoint_dir = checkpoint_dir
+        self.reuse_shard_streams = reuse_shard_streams
 
     def load(self, sharded_state_dict: ShardedStateDict, _checkpoint_dir: Path, async_strategy: str = "mcore"):
         del async_strategy  # Required by the Megatron sharded-load strategy interface.
@@ -121,22 +123,23 @@ class DirectS3TorchDistLoadShardedStrategy(TorchDistLoadShardedStrategy):
         pytorch_state_dict = mcore_to_pyt_state_dict(converted, True)
 
         reader = RecordCheckpointReader(self.checkpoint_dir)
-        reader.fs = FsspecFileSystem()
-        reader.fs.fs = self.filesystem
         reader.path = self.checkpoint_dir
-        checkpoint.load(
-            pytorch_state_dict,
-            storage_reader=reader,
-            planner=MCoreLoadPlanner(
-                shapes_validation_sharded_tensors=[value for value in tensors if not value.allow_shape_mismatch],
-                allow_shape_mismatch_sharded_tensors={
-                    value.key: value for value in tensors if value.allow_shape_mismatch
-                },
-                flatten_state_dict=False,
-                flatten_sharded_tensors=False,
-            ),
-            no_dist=True,
-        )
+        with ExitStack() as streams:
+            reader.fs = ReusableCheckpointShardStreams(streams) if self.reuse_shard_streams else FsspecFileSystem()
+            reader.fs.fs = self.filesystem
+            checkpoint.load(
+                pytorch_state_dict,
+                storage_reader=reader,
+                planner=MCoreLoadPlanner(
+                    shapes_validation_sharded_tensors=[value for value in tensors if not value.allow_shape_mismatch],
+                    allow_shape_mismatch_sharded_tensors={
+                        value.key: value for value in tensors if value.allow_shape_mismatch
+                    },
+                    flatten_state_dict=False,
+                    flatten_sharded_tensors=False,
+                ),
+                no_dist=True,
+            )
         restored = {name: _unwrap_pyt_sharded_tensor(value) for name, value in pytorch_state_dict.items()}
         restored = _replace_sharded_keys_with_state_dict_keys(restored, flat_mapping, rename_mapping)
         _restore_dict_types(restored, original)
