@@ -19,6 +19,7 @@ from finestore.rl.run_records import CheckpointReference
 import torch
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
+from skyrlrecipe.rules import static_preference_pairs_requested
 from ray.util.placement_group import PlacementGroup, placement_group
 from skyrl_train.utils.progress import tqdm
 from transformers import AutoTokenizer
@@ -253,7 +254,10 @@ def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None
         return "no provenance"
     if pinned != previous:
         return "data.train_data"
-    for key in (
+    pairs = static_preference_pairs_requested(current)
+    if pairs != static_preference_pairs_requested(saved):
+        return "environment.env_class"
+    keys = (
         "trainer.seed",
         "data.shuffle",
         "data.sampling",
@@ -267,7 +271,10 @@ def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None
         "generator.chat_template",
         "generator.chat_template_kwargs",
         "environment.task_sessions.task_spec",
-    ):
+    )
+    if pairs:
+        keys += ("data.preference_pair_format", "generator.sampling_params.max_generate_length")
+    for key in keys:
         value, earlier = OmegaConf.select(current, key), OmegaConf.select(saved, key)
         if key == "runtime.tokenizer_source" and (not value or not earlier):
             return "no provenance"

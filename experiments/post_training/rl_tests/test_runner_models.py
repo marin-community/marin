@@ -26,7 +26,7 @@ from rigging.filesystem.storage_path import StoragePath
 from skyrlrecipe import RecipePatch
 from skyrlrecipe.documents import set_path
 
-from experiments.post_training import rl, rl_compose, rl_gate
+from experiments.post_training import rl, rl_compose, rl_gate, task_sets
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_measurements import read_run_inputs
 from experiments.post_training.rl_presets import BatchMix
@@ -400,8 +400,10 @@ def test_resume_selects_a_committed_checkpoint_by_step(stored_checkpoint, tmp_pa
 
 def write_big_mochi_selections(preset, *bindings):
     held_out = rl_compose.selection_artifact(preset.held_out_tasks)
-    counts = dict.fromkeys(preset.batch_mix.shares, 256)
     for binding in bindings:
+        name = binding.partition("@")[0]
+        definition = json.loads((task_sets.TASK_SETS_DIRECTORY / f"{name}.json").read_text())
+        counts = definition["family_limits"]
         target = StoragePath(rl_compose.selection_artifact(binding).path())
         target.mkdirs()
         summary = selection_summary(sum(counts.values()))
@@ -415,7 +417,7 @@ def write_big_mochi_selections(preset, *bindings):
         ]
         (target / "summary.json").write_text(json.dumps(summary))
         write_training_families(target, counts)
-        write_fixture_selection_manifest(binding.partition("@")[0], target)
+        write_fixture_selection_manifest(name, target)
 
 
 def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, tmp_path, monkeypatch):

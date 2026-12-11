@@ -100,6 +100,13 @@ uv run python -m experiments.post_training.mochi_rl \
 The pilot has 2,000 training tasks and the full selection has 69,786. Both exclude the version-3 IFEval
 paragraph-count and repeat-prompt tasks until an admitted version-4 conversion is available.
 
+The pinned `big-mochi-drops-ifeval-v3` parquet was built by a one-time extractor in an Iris CPU job. The
+extractor joined source rows at revision `47c03c73621c4aab2b824b7818681117d662770e` to the normalized
+TaskSpecs of the IFEval corpus pinned in the lock. It selected 614 rows with `verify_paragraph_count`
+and 604 with `validate_repeat_prompt` and wrote their TaskSpec JSON in source-row order into the
+`task_spec` column. The published parquet has SHA-256
+`baf1d6d615273263d091207180478bfc59546c00ab14be4580035187332fe289`.
+
 | Family | Pilot tasks | Full tasks |
 | --- | ---: | ---: |
 | CalibForge | 375 | 1,283 |
@@ -123,8 +130,9 @@ After approval, replace `--plan` with `--run`. Check that the first save at step
 that run’s output. For the full run, omit `--tasks big-mochi-pilot`.
 
 After a crash or the five-day job limit, repeat the identical launch command from the same checkout with
-the same login. It resumes the run’s latest checkpoint and its saved rollout position. Use the source
-artifact name and immutable version from the plan for a new run segment.
+the same login. The run loads its latest recovery checkpoint when one exists, including the saved
+rollout position when present. Use the source artifact name and immutable version from the plan for a new
+run segment.
 
 ```bash
 uv run python -m experiments.post_training.mochi_rl --preset big-mochi --resume "$SOURCE_RUN:$STEP" \
@@ -137,9 +145,9 @@ uv run python -m experiments.post_training.mochi_rl --preset big-mochi --racks 1
 
 Keep `--tasks big-mochi-pilot` when continuing the pilot in a new segment. For a planned data refresh,
 re-lock `big-mochi`, use the updated checkout, and plan with `--resume "$SOURCE_RUN"`. The new segment
-starts the new task set at its beginning. When the source checkpoint has the same task set and loader settings, the
-new segment resumes the saved rollout position. Switching from three racks to ten changes the batch size and
-starts a fresh rollout cursor. The trainer runs with evaluation disabled.
+starts the new task set at its beginning. By default, a new segment restores a saved rollout position when
+the immutable training inputs and loader settings match. Switching from three racks to ten changes the batch
+size and starts a fresh rollout cursor. The trainer runs with evaluation disabled.
 
 The run output is under `s3://marin-us-east-08a/marin/users/<login>/checkpoints/mochi-rl/<run>/<version>/`.
 It contains the native `checkpoints/`, HF `exports/`, resolved launch, and terminal receipt. The attempt
@@ -160,8 +168,10 @@ uv run --isolated --frozen --project vendor/skyrl --extra cpu --no-group dev \
 With GPU approval, omit `--dry-run` and share
 `$RUN_OUTPUT/exports/global_step_$STEP/policy` after the export completes.
 
-For `task_health rollout-families RUN_OUTPUT ATTEMPT_ID CONSUMED_UIDS`, export a JSON array of `uid` values from
-that attempt's `rollout_group_disposition` events whose `disposition` is `consumed`.
+`task_health rollout-families RUN_OUTPUT ATTEMPT_ID CONSUMED_UIDS` reports rows archived in one attempt.
+Export a JSON array of `uid` values from `rollout_group_disposition` events whose `disposition` is `consumed`.
+A restart can train on buffered groups archived by its parent attempt. Include those consumed UIDs when
+reporting the parent attempt's rows.
 
 ### Compose SFT and RL
 

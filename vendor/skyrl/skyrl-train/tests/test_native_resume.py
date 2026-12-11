@@ -21,6 +21,7 @@ from skyrl_train.rollouts.context import TrainingContextState
 from skyrl_train.rollouts.loader import PromptLoaderState, SeededPasses
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.utils.trainer_utils import ResumeMode
+from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 from tests.cpu.tiny_training.cpu_backend import CPUStrategy
 
 
@@ -66,7 +67,10 @@ def trainer_factory(tmp_path, monkeypatch):
     # Keep the RPC boundary local; checkpoint serialization and restoration are real.
     monkeypatch.setattr(ray, "get", lambda result: result)
 
-    def make(output: Path, seed: Path | None = None, mode: str = "latest", *, reset: bool = False, selection=None):
+    def make(
+        output: Path, seed: Path | None = None, mode: str = "latest", *, reset: bool = False, selection=None,
+        preference_pairs: bool = False,
+    ):
         trainer = RayPPOTrainer.__new__(RayPPOTrainer)
         trainer.cfg = get_default_config()
         if selection is not None:
@@ -117,6 +121,8 @@ def trainer_factory(tmp_path, monkeypatch):
         trainer.cfg.trainer.ckpt_interval = 1
         trainer.cfg.trainer.reset_global_step_on_resume = reset
         trainer.cfg.trainer.reset_distillation_token_count_on_resume = reset
+        if preference_pairs:
+            trainer.cfg.environment.env_class = PREFERENCE_PAIR_ENV_CLASS
         trainer.resume_mode = ResumeMode(mode)
         trainer.colocate_all = True
         trainer.policy_model = LocalPolicyGroup(trainer.cfg)
@@ -143,25 +149,28 @@ def next_prompt_index(trainer) -> int:
         (False, "selection@1", "selection@1", "trainer.max_prompt_length", 0),
         (False, "selection@1", "selection@1", "runtime.tokenizer_source.revision", 0),
         (False, "selection@1", "selection@1", "trainer.train_batch_size", 0),
+        (False, "selection@1", "selection@1", "generator.sampling_params.max_generate_length", 0),
         (False, "selection@1", "selection@2", None, 0),
         (True, "selection@1", "selection@1", None, 0),
         (False, None, None, None, 0),
     ],
     ids=[
-        "same-set", "changed-filter", "changed-tokenizer", "changed-batch", "relocked-set", "reset-same-set", "legacy",
+        "same-set", "changed-filter", "changed-tokenizer", "changed-batch", "changed-pair-budget", "relocked-set",
+        "reset-same-set", "legacy",
     ],
 )
 def test_continuation_recovers_own_progress_and_next_update(
     tmp_path, trainer_factory, reset, source_data, current_data, changed_setting, next_imported_prompt
 ):
-    original = trainer_factory(tmp_path / "seed", selection=source_data)
+    preference_pairs = changed_setting == "generator.sampling_params.max_generate_length"
+    original = trainer_factory(tmp_path / "seed", selection=source_data, preference_pairs=preference_pairs)
     assert original.load_checkpoints() == (0, None)
     for _ in range(2):
         original.policy_model.update()
     seed = original.policy_model.save(tmp_path / "seed", 2)
     output = tmp_path / "continuation"
 
-    continuation = trainer_factory(output, seed, reset=reset, selection=current_data)
+    continuation = trainer_factory(output, seed, reset=reset, selection=current_data, preference_pairs=preference_pairs)
     if changed_setting is not None:
         value = OmegaConf.select(continuation.cfg, changed_setting)
         OmegaConf.update(continuation.cfg, changed_setting, value + 1 if isinstance(value, int) else "b" * 40)
