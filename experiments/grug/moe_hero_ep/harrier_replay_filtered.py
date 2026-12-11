@@ -6,6 +6,7 @@
 import argparse
 import asyncio
 import itertools
+import json
 import math
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +28,12 @@ from tokenizers import Tokenizer
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
 
-from experiments.grug.moe_hero_ep.harrier_length_stats import harrier_length_statistics, length_statistics_step
+from experiments.grug.moe_hero_ep.harrier_length_stats import (
+    LengthStatsConfig,
+    harrier_length_statistics,
+    length_statistics_step,
+    run_length_stats,
+)
 from experiments.grug.moe_hero_ep.harrier_long_context_mix import (
     _COOLDOWN_WEIGHTS,
     LONG_CONTEXT_SKEW,
@@ -36,10 +42,10 @@ from experiments.grug.moe_hero_ep.harrier_long_context_mix import (
 from experiments.grug.moe_hero_ep.harrier_mix_2026_08_18 import HARRIER_MIX_2026_08_18_STORE
 from experiments.marin_tokenizer import marin_tokenizer
 
-# Replay tokens the slice serves before any long document repeats: two Mochi SFT epochs of 34B replay tokens.
+# Replay tokens requested for two Mochi SFT epochs of 34B replay tokens.
 REPLAY_DRAW_TOKENS = 68_000_000_000
 DOCUMENT_MARKERS = ("<|begin_of_text|>", "<|end_of_text|>")
-_VERSION = "2026.12.10"
+_VERSION = "2026.12.11"
 # Each cell is sampled as this many runs of adjacent documents, spread evenly over its rows.
 _BLOCKS_PER_CELL = 4096
 _PART_TOKENS = 250_000_000
@@ -55,7 +61,7 @@ def _cell_cache_dir(store: str, cell: str) -> str:
 
 
 def cell_slice_tokens(short: int, long: int, weight: float, draw_tokens: int, skew: int) -> int:
-    """Tokens to slice from a cell so ``draw_tokens`` of replay read each long document at most once on average.
+    """Estimate the pre-filter slice at the source length proportions.
 
     The cell supplies ``weight * draw_tokens``. Length skew takes ``skew * long / (short + skew * long)`` of
     that from long documents, so the long partition, not the cell total, sets the size.
@@ -74,7 +80,7 @@ def slice_blocks(rows: int, tokens: int, slice_tokens: int, blocks: int) -> list
         return []
     run = min(math.ceil(rows / blocks), math.ceil(rows * slice_tokens / tokens / blocks))
     starts = [index * rows // blocks for index in range(blocks)]
-    return [(start, min(start + run, rows)) for start in starts]
+    return [(start, min(start + run, end)) for start, end in itertools.pairwise([*starts, rows])]
 
 
 @dataclass(frozen=True)
@@ -195,6 +201,32 @@ def harrier_replay_filtered() -> ArtifactStep[Artifact]:
     )
 
 
+def retained_capacity(counts: dict[str, tuple[int, int]], weights: dict[str, float], skew: int) -> dict[str, int]:
+    """Maximum global replay draws before the most-sampled partition of each cell repeats on average."""
+    total_weight = sum(weights.values())
+    capacities = {}
+    for cell, weight in weights.items():
+        short, long = counts[cell]
+        # A long token draws skew times as often as a short token within this cell.
+        max_frequency = skew if long else 1
+        capacities[cell] = math.floor((short + skew * long) * total_weight / (max_frequency * weight))
+    return capacities
+
+
+def _run_filtered_length_stats(config: LengthStatsConfig) -> Artifact:
+    artifact = run_length_stats(config)
+    capacities = retained_capacity(read_length_tokens(config.output_path), _COOLDOWN_WEIGHTS, LONG_CONTEXT_SKEW)
+    achievable = min(capacities.values())
+    report = {
+        "requested_draw_tokens": REPLAY_DRAW_TOKENS,
+        "achievable_draw_tokens": achievable,
+        "meets_requested_budget": achievable >= REPLAY_DRAW_TOKENS,
+        "capacity_by_cell": capacities,
+    }
+    StoragePath(prefix_join(config.output_path, "replay-capacity.json")).write_text(json.dumps(report, indent=2))
+    return artifact
+
+
 def harrier_replay_filtered_length_statistics() -> ArtifactStep[Artifact]:
     """Length statistics of the filtered slice, for the long-context skew over it."""
     return length_statistics_step(
@@ -202,6 +234,7 @@ def harrier_replay_filtered_length_statistics() -> ArtifactStep[Artifact]:
         _VERSION,
         harrier_replay_filtered(),
         tuple(_COOLDOWN_WEIGHTS),
+        run=_run_filtered_length_stats,
     )
 
 

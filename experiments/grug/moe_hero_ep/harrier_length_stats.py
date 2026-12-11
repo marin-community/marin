@@ -5,6 +5,7 @@
 
 import argparse
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -71,7 +72,7 @@ def write_length_stats(
     return stats
 
 
-def _run_length_stats(config: LengthStatsConfig) -> Artifact:
+def run_length_stats(config: LengthStatsConfig) -> Artifact:
     context = ZephyrContext(
         resources=ResourceConfig(cpu=1, ram="2g"),
         coordinator_resources=ResourceConfig(cpu=1, ram="4g", preemptible=False),
@@ -91,7 +92,12 @@ def _run_length_stats(config: LengthStatsConfig) -> Artifact:
 
 
 def length_statistics_step(
-    name: str, version: str, store: ArtifactStep, cells: tuple[str, ...]
+    name: str,
+    version: str,
+    store: ArtifactStep,
+    cells: tuple[str, ...],
+    *,
+    run: Callable[[LengthStatsConfig], Artifact] = run_length_stats,
 ) -> ArtifactStep[Artifact]:
     """Scan the document offsets of ``cells`` in a store of Harrier cell caches."""
 
@@ -109,7 +115,7 @@ def length_statistics_step(
         version=version,
         artifact_type=Artifact,
         run=remote(
-            _run_length_stats,
+            run,
             resources=ResourceConfig(cpu=1, ram="4g", disk="8g"),
         ),
         build_config=build_config,
