@@ -585,7 +585,8 @@ def run_spec(
         assert isinstance(workload, presets.Training)
         try:
             groups = preset.batch_mix.groups(
-                workload.plan.train_batch_size, set(summary.get("training_family_counts", {}))
+                workload.plan.train_batch_size,
+                {family for family, rows in summary.get("training_family_counts", {}).items() if rows > 0},
             )
         except ValueError as error:
             raise click.BadParameter(str(error)) from error

@@ -90,8 +90,9 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
     mocks = _RecordingMocks()
     pulumi.runtime.set_mocks(mocks, preview=False)
 
+    args = _load_checked_in_args()
     provider = vault.Provider("openbao-test", address=OPENBAO_PUBLIC_URL, skip_child_token=True)
-    stack = OpenBaoConfigStack("openbao-config", _load_checked_in_args(), vault_provider=provider)
+    stack = OpenBaoConfigStack("openbao-config", args, vault_provider=provider)
 
     def _assert_auth_bindings(_ids: list[str]) -> None:
         # Never manage auth/oidc/config or KV secret values in Pulumi state.
@@ -108,18 +109,13 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
             assert len(names) == 1 and "*" not in names[0]
             assert len(namespaces) == 1 and "*" not in namespaces[0]
 
+        jwt_backends = {r.inputs["path"] for r in mocks.resources if r.typ == "vault:jwt/authBackend:AuthBackend"}
+        assert jwt_backends == {spoke.auth_path for spoke in args.spokes}
+
         jwt_roles = {
             (r.inputs["backend"], r.inputs["roleName"]): r.inputs
             for r in mocks.resources
             if r.typ == "vault:jwt/authBackendRole:AuthBackendRole"
-        }
-        assert jwt_roles[("github", "ci-main")]["boundClaims"] == {
-            "repository": "marin-community/marin",
-            "ref": "refs/heads/main",
-        }
-        assert jwt_roles[("github", "ci-production")]["boundClaims"] == {
-            "repository": "marin-community/marin",
-            "environment": "production",
         }
         operator_oidc = jwt_roles[("oidc", "operator")]
         assert "email" in operator_oidc["boundClaims"]
@@ -139,8 +135,8 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
                 assert "*" not in inputs["boundSubject"]
 
     return pulumi.Output.all(
-        stack.github_auth_backend.id,
         *(_r.id for _r in stack.primary_k8s_roles.values()),
+        *(_r.id for _r in stack.spoke_jwt_roles.values()),
         *(_r.id for _r in stack.human_oidc_roles.values()),
     ).apply(_assert_auth_bindings)
 

@@ -22,7 +22,7 @@ def main() -> None:
     openbao_public_url = cfg.get("openbaoAddress") or OPENBAO_PUBLIC_URL
     # Admin endpoints (`/v1/sys/*`, `/v1/auth/*/role/*`, `/v1/identity/oidc/key/*`) are
     # blocked on `https://openbao.oa.dev`, so operators must port-forward `svc/openbao-active`
-    # and set VAULT_ADDR explicitly (keeping `openbaoAddress` for the public OIDC issuer / CI aud).
+    # and set VAULT_ADDR explicitly (keeping `openbaoAddress` for the public OIDC issuer).
     provider_address = os.environ.get("VAULT_ADDR")
     if not provider_address:
         raise ValueError(

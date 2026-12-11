@@ -235,11 +235,12 @@ def test_declarations_with_the_same_pinned_files_share_one_download():
     assert download_step(selected, CampaignRuntime()).name == download_step(pipeline.source, CampaignRuntime()).name
 
 
-def test_download_hosts_grant_web_sources_only():
+def test_download_hosts_grant_web_sources_and_declared_hosts_only():
     pipeline = math500()
     web = UrlSource("https://example.org/data/rows.jsonl", "0" * 64, "rows.jsonl", SourceFormat.JSONL)
     mirrored = UrlSource("mirror://evaluation/datasets/rows.jsonl", "0" * 64, "rows.jsonl", SourceFormat.JSONL)
-    assert download_hosts(replace(pipeline, source=mirrored, inputs={"web": web})) == ("example.org",)
+    recipe = replace(pipeline, source=mirrored, inputs={"web": web}, web_hosts=("vocabulary.example.net",))
+    assert download_hosts(recipe) == ("example.org", "vocabulary.example.net")
 
 
 def convert_fixture(row, _context):

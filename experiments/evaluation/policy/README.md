@@ -10,7 +10,10 @@ An eval policy declares which baseline models run which curated benchmarks, with
 | [`plan.py`](plan.py) | compatibility checks, single-listing run discovery, launch decisions, and batch building |
 | [`verify.py`](verify.py) | compliance checks against scored run records |
 | [`release.py`](release.py) | release manifests, Git tags, and patch carry-over |
-| [`cli.py`](cli.py) | the `policy` command (`show`, `launch`, `status`, `verify`, `release`) |
+| [`docs.py`](docs.py) | code-backed renderer and verifier for public docs under `docs/evaluations/` |
+| [`doc_anchors.py`](doc_anchors.py) | Python symbol/file anchor resolution, hashing, and GitHub permalink formatting |
+| [`doc_lint.py`](doc_lint.py) | evidence citation, private-link, and frozen-ref linting for `docs/evaluations/` |
+| [`cli.py`](cli.py) | the `policy` command (`show`, `launch`, `status`, `verify`, `release`, `docs`) |
 
 ## Declaring a policy
 
@@ -38,6 +41,7 @@ uv run python -m experiments.evaluation.policy.cli launch --policy marin-2026-11
 uv run python -m experiments.evaluation.policy.cli status --policy marin-2026-11-20-trial
 uv run python -m experiments.evaluation.policy.cli verify --policy marin-2026-11-20-trial RUN_ID...
 uv run python -m experiments.evaluation.policy.cli release --policy marin-2026-11-20-trial [--dry-run]
+uv run python -m experiments.evaluation.policy.cli docs [--policy marin-2026-11-20-trial] [--write] [--update-anchors]
 ```
 
 `show`, `launch`, and `status` accept `--model KEY` (repeatable), `--baselines`, or `--model-config FILE`. `show` and `status` default to `--baselines`.
@@ -53,7 +57,7 @@ A run complies when it was launched from a clean checkout, succeeded with its st
 
 ## Releasing and patches
 
-`policy release` runs from a clean commit on `origin/main` and pins one compliant full run per baseline and evaluation. It accepts runs from ancestor commits and from other commits on `origin` named by `--runs-from`. It prints evaluation-code changes for each pinned run commit that differs from `HEAD`.
+`policy release` runs from a clean commit on `origin/main` and pins one compliant full run per baseline and evaluation. It accepts runs from ancestor commits and from other commits on `origin` named by `--runs-from`. It prints evaluation-code changes for each pinned run commit that differs from `HEAD`, and verifies that `docs/evaluations/` is frozen to `eval-policy-<version>` with full baseline, benchmark, and policy-page coverage before publishing (refresh first with `policy docs --policy <version> --write --update-anchors`).
 
 The command pushes the annotated tag `eval-policy-<version>` with the manifest SHA-256 before writing the immutable `policy-releases/<version>.json`. The manifest stores the pinned runs and the frozen specs for verifying runs at the release commit. A released version launches only from its tagged commit.
 
