@@ -43,15 +43,22 @@ Outside Iris, `--run` submits a 4-CPU coordinator with 16 GB RAM and 64 GB disk.
 `IrisSkyRLExecution` sets the coordinator deadline for its workload. CoreWeave coordinators route
 through the Marin hub to their target cluster. The coordinator runs the same module and arguments
 inside Iris, where `--run` executes the artifact graph. This preserves one construction and
-validation path. The submitter forwards `DAYTONA_API_KEY`, `DAYTONA_RL_API_KEY`,
-`DAYTONA_EVAL_API_KEY`, and `TOGETHER_API_KEY` when present in its environment.
-The RL and eval keys let rollout and evaluation use separate Daytona credentials.
-Iris forwards available HF/W&B/CoreWeave credentials and the current application-secret
-bundle as read-only files; ordinary child jobs inherit that bundle by default.
+validation path. Use named files for application credentials, including `DAYTONA_RL_API_KEY` for rollouts,
+`DAYTONA_EVAL_API_KEY` for evaluation, and `TOGETHER_API_KEY` for judges that use Together.
+Iris delivers the bundle as read-only files to ordinary jobs and their children.
+The Marin hub issues temporary CoreWeave storage credentials.
 See [secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md).
 
 Use `--sft PRESET` on the RL command to train a starting model and use its export for RL.
-Both stages use the RL layout's storage prefix.
+Both stages run on the RL layout's cluster and use its storage prefix, so the RL preset chooses the
+cluster. CoreWeave clusters read each other's object storage without transfer fees, so an SFT preset
+pinned to one CoreWeave cluster, such as `mixture-262k-32node`, trains on any CoreWeave RL cluster and
+reads its data from the original bucket.
+
+| Cluster | Long loop | Quick loop |
+|---|---|---|
+| cw-us-east-02a | `--preset train-long --sft mixture-262k-32node` | `--preset train-long --sft openthoughts-32k-4node --set trainer.max_steps=10` |
+| cw-rno2a | `--preset train-long-rno2a --sft mixture-262k-32node` | `--preset train-long-rno2a --sft openthoughts-32k-4node --set trainer.max_steps=10` |
 
 ```bash
 MARIN_PREFIX=s3://marin-us-east-02a/marin uv run python -m experiments.post_training.snowball_rl \
@@ -340,6 +347,11 @@ which leaves the Iris default in effect. In-pod sandbox graders need namespace c
 `job_pb2.CONTAINER_PROFILE_PRIVILEGED` and give CPU preflight children the same profile. Iris requires
 admin authorization for this elevated profile. Grader commands still run inside their own sandbox.
 
+On clusters that default to an egress allowlist, SkyRL jobs request access to
+their configured Shellbox backends and remote judge. These destinations are
+added to the [Iris allowlist](https://github.com/marin-community/marin/blob/main/lib/iris/docs/container-profiles.md#allowlist)
+for the job.
+
 Use artifact dependencies for model and data handoffs. A raw checkpoint path hides provenance and
 can point at an incomplete export. Keep resume behavior and terminal export explicit. Use Marin's
 temporary-storage helper for checkpoints and trajectories so paths have a bounded lifetime and do
@@ -360,8 +372,30 @@ finishes its own uploads using the same SDK deadline. These waits can take up to
 60 seconds, plus other cleanup. Upload timeouts produce warnings and preserve
 the workload's success or original exception. W&B may show the run as Crashed
 or Failed after a primary upload timeout even when training succeeds. Some W&B
-records may remain unuploaded. Other cleanup can still exhaust the existing
-120-second teardown watchdog.
+records may remain unuploaded.
+
+The trainer worker arms a 300-second watchdog before draining checkpoint
+uploads. It stays armed until the worker exits, including while Python joins
+the event loop's executor. The Iris task runtime reclaims the training cluster
+after the driver exits. The trainer still closes external resources and
+flushes reports and trajectory retention before returning.
+
+Each Ray node writes to its own Iris task's stdout and stderr. Use the job
+logs to see output across the gang. Ray's C++ and Python services default to
+warning-level logs. Set `IrisSkyRLExecution.job_timeout_seconds` to bound the
+total runtime in Iris.
+
+Before Ray starts on a multi-node launch, the NCCL preflight prints its JSON
+report to each participating Iris task's log.
+
+SkyRL writes crash receipts and NCCL flight recorder dumps to
+`$IRIS_OUTPUT_DIR/skyrl-debug/` for the
+[Iris attempt archive](https://github.com/marin-community/marin/blob/main/lib/iris/docs/task-outputs.md).
+Check the attempt's archive status when Iris cancels a task.
+Fatal stacks and termination summaries go to the task log. Distributed debug
+mode adds process manifests, on-demand stacks, and collective phase traces.
+Set `trainer.collective_phase_diagnostics: true` to collect the phase traces
+with light debug mode.
 
 Marin sets the run's export root (`trainer.export_path`) to `<run output>/exports`.
 Set `trainer.dump_data_batch: true` to save diagnostic `TrainingInputBatch`

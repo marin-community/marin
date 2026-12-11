@@ -13,8 +13,10 @@ import httpx
 import pytest
 from experiments.taskforge import run_taskforge
 from iris.cluster.types import JobName
+from rigging.secrets import resolve_secret_spec
 from rolloutengine.test_support import arithmetic_task
-from shellbox.backends.iris.machine import IrisMachineFactory
+from shellbox.image import RegistryImage
+from shellbox.machine import HostImage, MachineSpec, PackageSpec, UnsupportedMachineSpec
 from taskcompendium.models import GraderMachine, ScriptGrader, StdoutReward
 
 from taskforge import wiring
@@ -23,7 +25,6 @@ from taskforge.lowering import requirements
 from taskforge.model.proposal import Environment, TaskProposal, Verification
 from taskforge.policy import GRADER_BASE_IMAGE, load_policy
 from taskforge.policy.defaults import DEFAULTS_DIR
-from taskforge.resources.sandbox.factories import SANDBOX_SCHEDULING_TIMEOUT
 
 
 @pytest.mark.parametrize("verification", list(Verification))
@@ -81,10 +82,13 @@ def test_empty_prefix_fails_instead_of_reporting_a_successful_empty_run(tmp_path
         inputs(str(tmp_path))
 
 
-def test_launcher_passes_secrets_by_reference_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    values = {key: f"value-of-{key}-0123456789" for key in run_taskforge.SECRETS}
-    for key, value in {**values, "GLM_RELAY_JOB": "/me/relay"}.items():
-        monkeypatch.setenv(key, value)
+def test_launcher_passes_secrets_by_reference_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    values = {key: f"value-of-{key}-0123456789" for key in ("GLM_API_KEY", "PARALLEL_API_KEY")}
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    for key, value in values.items():
+        (tmp_path / key).write_text(value)
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GLM_RELAY_JOB", "/me/relay")
     monkeypatch.delenv("GLM_BASE_URL", raising=False)
     commands: list[list[str]] = []
     monkeypatch.setattr(run_taskforge.subprocess, "run", lambda command, **_: commands.append(command))
@@ -96,13 +100,13 @@ def test_launcher_passes_secrets_by_reference_only(monkeypatch: pytest.MonkeyPat
     for command in commands:
         assert not [arg for arg in command for value in values.values() if value in arg]
         secrets = {command[i + 1]: command[i + 2] for i, arg in enumerate(command) if arg == "--secret"}
-        assert secrets == {key: f"env:{key}" for key in values}
+        assert {key: resolve_secret_spec(ref).value for key, ref in secrets.items()} == values
         assert command[command.index("GLM_RELAY_JOB") + 1] == "/me/relay"
 
 
 @pytest.mark.parametrize("drivers,span", [(7, None), (32, "24:32"), (64, "48:64")])
 def test_launcher_bucket_coverage(monkeypatch: pytest.MonkeyPatch, drivers: int, span: str | None) -> None:
-    for key in ("CW_KEY_ID", "CW_KEY_SECRET", "GLM_API_KEY", "GLM_BASE_URL"):
+    for key in ("GLM_API_KEY", "GLM_BASE_URL"):
         monkeypatch.setenv(key, "fake")
     monkeypatch.delenv("GLM_RELAY_JOB", raising=False)
     commands: list[list[str]] = []
@@ -123,7 +127,7 @@ def test_launcher_bucket_coverage(monkeypatch: pytest.MonkeyPatch, drivers: int,
     )
 
 
-async def test_iris_runtime_on_linux_never_constructs_local_backend_or_probes_host(
+async def test_iris_runtime_checks_its_deployment_without_probing_host(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def unexpected(*_args: object, **_kwargs: object) -> Never:
@@ -131,18 +135,15 @@ async def test_iris_runtime_on_linux_never_constructs_local_backend_or_probes_ho
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("IRIS_CONTROLLER_URL", raising=False)
-    monkeypatch.setattr(wiring, "get_job_info", lambda: SimpleNamespace(controller_address="http://controller"))
     monkeypatch.setattr(subprocess, "Popen", unexpected)
     monkeypatch.setattr(httpx.AsyncClient, "send", unexpected)
     policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
     source = wiring.endpoint_source("http://fake/v1", None, "fake", "glm-5.3", policy.setting("provider.pool", str))
     async with wiring.runtime(policy, "S", source, "fake") as (_, resources):
-        assert set(resources.factories) == {"gvisor", "shellsim"}
-        factory = resources.factories["gvisor"]
-        assert isinstance(factory, IrisMachineFactory)
-        assert factory.controller_url == "http://controller"
-        assert factory.cluster is None
-        assert factory.scheduling_timeout == SANDBOX_SCHEDULING_TIMEOUT
+        resources.machines.check(MachineSpec(RegistryImage(GRADER_BASE_IMAGE)))
+        resources.machines.check(MachineSpec(PackageSpec()))
+        with pytest.raises(UnsupportedMachineSpec):
+            resources.machines.check(MachineSpec(HostImage()))
 
 
 @pytest.mark.parametrize("pool", ["high", "bulk"])

@@ -4,7 +4,6 @@
 """Canonical task and curriculum embedding graph over existing curation outputs."""
 
 import json
-import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
@@ -18,6 +17,7 @@ from marin.execution.lazy import OUT, ArtifactStep, apply
 from marin.inference.openai_chat import OpenAIChatClient
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import require_secret
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.chat_requests import chat_output
 from taskcompendium.pipeline.curriculum.alignment import (
@@ -144,7 +144,7 @@ def _describe(
     # Resolve credentials during execution so they never enter the artifact identity.
     submit = partial(
         chat_output,
-        OpenAIChatClient(base_url, os.environ[GLM_BULK_TOKEN_ENV], timeout=GLM_REQUEST_TIMEOUT),
+        OpenAIChatClient(base_url, require_secret(GLM_BULK_TOKEN_ENV), timeout=GLM_REQUEST_TIMEOUT),
         max_concurrent=endpoint.concurrency,
     )
     paths = describe_tasks(
@@ -335,22 +335,6 @@ def _publish(
                 }
             )
         )
-    # Inventory-only pointers are carried at their pinned declared count so the Atlas
-    # lists them; they have no embedded tasks, so no placement statistics exist for them.
-    sources.extend(
-        AlignmentSource(
-            source_id=row.id,
-            source_key=canonical_sha256(row.model_dump(mode="json")),
-            population=population,
-            intended_use=None,
-            task_count=row.task_count,
-            ready_count=0,
-            insufficient_context_count=0,
-            basis="declared",
-        )
-        for row in inventory
-        if row.id not in curated_roots and row.task_count is not None
-    )
     curriculum_root = alignment.curriculum_vectors_root
     lineage = {
         key: alignment.model_dump()[key]
@@ -369,9 +353,9 @@ def _publish(
         curriculum_key=alignment.curriculum_key,
         population=population,
         sample_size=sample_size,
-        # Release totals stay the curriculum-processed population; declared counts live
-        # per source so coverage statistics and the release total agree.
-        task_count=sum(row.task_count for row in sources if row.basis == "matched"),
+        # Release totals stay the curriculum-processed population, which the coverage
+        # statistics and the release total report.
+        task_count=sum(row.task_count for row in sources),
         ready_count=sum(row.ready_count for row in sources),
         insufficient_context_count=sum(row.insufficient_context_count for row in sources),
         sources=sources,

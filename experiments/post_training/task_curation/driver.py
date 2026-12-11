@@ -4,7 +4,6 @@
 """Plan RL curation, then run source pipelines locally or on Iris."""
 
 import json
-import os
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from functools import partial
@@ -17,14 +16,14 @@ from finestore.rl.source_identity import canonical_source_id
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from fray.types import ResourceConfig
-from iris.cluster.client.job_info import get_job_info
 from marin.execution.lazy import ArtifactStep, run
 from marin.processing.embeddings.harrier import HARRIER_DIM, HARRIER_REPO, HARRIER_REVISION, HarrierConfig, load_harrier
 from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.backends.iris.machine import IrisMachineFactory
-from shellbox.machine import Backend, MachineFactory
+from rigging.secrets import get_secret
+from shellbox.deployment import DAYTONA_API_KEY, ShellboxConfig
+from shellbox.machine import Backend
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.assessment import AssessmentSampling
 from taskcompendium.pipeline.assessment_review import ASSESSMENT_RUBRIC, AssessmentModel
@@ -65,7 +64,6 @@ from experiments.post_training.task_curation.embedding import (
     curation_embedding_pipeline,
 )
 from experiments.post_training.task_curation.local import artifact_prefix, run_local_steps
-from experiments.post_training.task_curation.pipeline import CampaignMachines
 from experiments.post_training.task_curation.selection import (
     SELECTION_INPUT_PREFIX,
     EvalLiteRecipe,
@@ -108,24 +106,20 @@ def _selected_sources(sources: tuple[str, ...]) -> dict[str, RlDataSource]:
     }
 
 
-def _image_factory(backend: Backend | None, controller_url: str | None) -> MachineFactory | None:
-    if backend is None:
-        return None
-    if backend == Backend.GVISOR:
-        if controller_url is None:
-            job = get_job_info()
-            controller_url = job.controller_address if job is not None else None
-        if controller_url is None:
-            raise click.UsageError("--image-backend gvisor requires --controller-url outside an Iris job")
-        return IrisMachineFactory(controller_url=controller_url, job_ttl=IRIS_JOB_TTL, secret_env=None)
-    if backend != Backend.DAYTONA:
-        raise ValueError(f"Unsupported image backend: {backend}")
-    # Daytona is an optional Shellbox dependency; local and Iris campaigns do not import its SDK.
-    try:
-        from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
-    except ImportError as error:
-        raise click.UsageError("--image-backend daytona requires the Shellbox daytona extra") from error
-    return DaytonaMachineFactory()
+def _deployment(image_backend: str | None, controller_url: str | None, simulator_catalog: str | None) -> ShellboxConfig:
+    order = [Backend.SHELLSIM]
+    options: dict[Backend, dict] = {
+        Backend.SHELLSIM: {"pypi_catalog": simulator_catalog},
+        Backend.LOCAL: {"image_mode": "host_only"},
+    }
+    if image_backend == Backend.IRIS:
+        order.append(Backend.IRIS)
+        options[Backend.IRIS] = {"controller_url": controller_url, "job_ttl": IRIS_JOB_TTL}
+    elif image_backend == Backend.DAYTONA:
+        order.append(Backend.DAYTONA)
+        options[Backend.DAYTONA] = {"api_key_env": DAYTONA_API_KEY}
+    order.append(Backend.LOCAL)
+    return ShellboxConfig(order=tuple(order), options=options)
 
 
 def _publish_campaign(report_path: str, selected: dict[str, RlDataSource], catalog_root: str) -> None:
@@ -411,12 +405,12 @@ def _embedding_pass(
 )
 @click.option(
     "--image-backend",
-    type=click.Choice([Backend.GVISOR.value, Backend.DAYTONA.value]),
+    type=click.Choice([Backend.IRIS.value, Backend.DAYTONA.value]),
     help="Image controls: gvisor (an Iris SANDBOX job) or daytona. Omit for local and simulator controls only.",
 )
 @click.option(
     "--controller-url",
-    help="Controller for --image-backend gvisor (Iris SANDBOX jobs); defaults to the current Iris job's controller.",
+    help="Controller for --image-backend iris; defaults to the current Iris job's controller.",
 )
 @click.option(
     "--simulator-catalog",
@@ -741,16 +735,13 @@ def main(
         review=review,
         review_cache=review_cache or (str(cache_dir / "review-cache") if cache_dir else None),
         base_url=base_url,
-        api_key=os.environ.get(GLM_BULK_TOKEN_ENV),
+        api_key=get_secret(GLM_BULK_TOKEN_ENV),
         relay_job=relay_job,
         review_concurrency=review_concurrency,
         normalized_shards=(
             normalized_shards if normalized_shards is not None else (LOCAL_NORMALIZED_SHARDS if cache_dir else None)
         ),
-        machines=CampaignMachines(
-            image_factory=_image_factory(Backend(image_backend) if image_backend is not None else None, controller_url),
-            simulator_catalog=simulator_catalog,
-        ),
+        deployment=_deployment(image_backend, controller_url, simulator_catalog),
         seed=seed,
         quality_sample_size=quality_sample_size,
         verification_sample_size=verification_sample_size,

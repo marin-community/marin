@@ -15,7 +15,7 @@ import re
 import shlex
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -25,11 +25,11 @@ from typing import NamedTuple
 from finelog.client.log_client import Table
 from google.protobuf import json_format
 from rigging.secrets import (
+    AWS_CREDENTIAL_PROCESS_FILENAME,
     AWS_CREDENTIALS_FILENAME,
     COREWEAVE_SECRET_NAMES,
     SECRETS_DIR,
     SECRETS_DIR_ENV,
-    secret_file_contents,
     secret_file_environment,
     validate_secret_name,
 )
@@ -141,7 +141,7 @@ from iris.cluster.runtime.profile import (
 )
 from iris.cluster.runtime.sandbox import TaskNetwork, task_isolation
 from iris.cluster.runtime.types import ACCELERATOR_SHM_FALLBACK_BYTES, MountKind, MountSpec
-from iris.cluster.secrets import task_secret_values
+from iris.cluster.secrets import AWS_STORAGE_CREDENTIALS_FILENAME, task_secret_files, task_secret_values
 from iris.cluster.stats.emitter import PeriodicEmitter
 from iris.cluster.stats.tables import (
     IrisProfile,
@@ -160,7 +160,7 @@ from iris.time_proto import timestamp_to_proto
 
 logger = logging.getLogger(__name__)
 
-COREWEAVE_ACCESS_KEYS_URL = "https://console.coreweave.com/object-storage/access-keys"
+# Submitter credentials are provisioned automatically via OpenBao OIDC -> CoreWeave WIF.
 
 _ARM64_ARCHITECTURES = frozenset({b"aarch64", b"arm64"})
 
@@ -204,18 +204,6 @@ _PRIVILEGED_GPU_SETUP = r"""iris_set_cuda_devices() {
 }"""
 
 
-def validate_coreweave_credentials(env: Mapping[str, str]) -> str | None:
-    """Check the submitted storage keys and explain how to supply missing credentials."""
-    missing = [name for name in COREWEAVE_SECRET_NAMES if not env.get(name)]
-    if not missing:
-        return None
-    return (
-        f"CoreWeave jobs require your own object-storage credentials. Missing: {', '.join(missing)}. "
-        f"Create an access key at {COREWEAVE_ACCESS_KEYS_URL}, "
-        "then export CW_KEY_ID and CW_KEY_SECRET before submitting, or supply both in EnvironmentSpec.secrets."
-    )
-
-
 class PodManifestError(ValueError):
     """A RunTaskRequest cannot produce a valid Pod manifest.
 
@@ -242,6 +230,7 @@ _SANDBOX_STORAGE_LIMIT_ANNOTATION = "iris.sandbox_storage_limit_bytes"
 
 # Runtime identifier for pods created by K8sTaskProvider.
 _RUNTIME_LABEL_VALUE = IRIS_KUBERNETES_RUNTIME
+_POD_PHASE_RUNNING = "Running"
 _JOB_SECRET_VOLUME_NAME = "job-secrets"
 _JOB_STORAGE_VOLUME_NAME = "job-storage-secrets"
 
@@ -650,9 +639,9 @@ class PodConfig:
     sandbox_runtime_class: str = DEFAULT_SANDBOX_RUNTIME_CLASS
     host_network: bool = False
     controller_address: str | None = None
+    log_server_address: str | None = None
     managed_label: str = ""
     task_env: dict[str, str] = field(default_factory=dict)
-    require_coreweave_credentials: bool = False
     task_outputs: TaskOutputPolicy | None = None
     # Kueue LocalQueue for coscheduled gang admission. Coscheduled jobs REQUIRE
     # this: dispatching one with no LocalQueue configured raises (Kueue or
@@ -780,6 +769,8 @@ def _build_logship_sidecar(
     task_id_wire: str,
     controller_address: str | None,
     logship_image: str,
+    *,
+    log_server_address: str | None = None,
 ) -> dict:
     """Build the native log-shipping sidecar container spec.
 
@@ -788,9 +779,9 @@ def _build_logship_sidecar(
     the pod still reaches Succeeded/Failed when only the task container exits,
     and the kubelet terminates the sidecar after it. The sidecar tails the task
     container's CRI log file from the node (mounted read-only via the
-    ``varlogpods`` hostPath) and pushes lines to finelog. It resolves the log
-    server via the controller and pushes unauthenticated — the finelog log
-    service performs no auth, matching the controller's own writes.
+    ``varlogpods`` hostPath) and pushes lines to finelog. When
+    ``log_server_address`` is set, the sidecar connects directly to finelog
+    without querying the controller's authenticated EndpointService.
 
     Runs ``logship_image`` (the iris controller image) rather than the task
     image, which lacks the iris package until the task's own dependency sync.
@@ -802,6 +793,8 @@ def _build_logship_sidecar(
     ]
     if controller_address:
         env.append({"name": "IRIS_CONTROLLER_ADDRESS", "value": controller_address})
+    if log_server_address:
+        env.append({"name": "IRIS_LOG_SERVER_URL", "value": log_server_address})
     return {
         "name": _LOGSHIP_CONTAINER_NAME,
         "image": logship_image,
@@ -1055,10 +1048,6 @@ def _build_pod_manifest(
     )
     cluster_env = config.task_env if isolation.include_cluster_env else {}
     job_secrets = task_secret_values(run_req.environment)
-    if config.require_coreweave_credentials and isolation.include_cluster_env:
-        storage_error = validate_coreweave_credentials(job_secrets)
-        if storage_error:
-            raise PodManifestError(storage_error)
     job_env = dict(run_req.environment.env_vars)
     combined = {**cluster_env, **job_env, **iris_env}
     # Location comes from the dispatch backend, never from inherited or user env.
@@ -1279,7 +1268,12 @@ def _build_pod_manifest(
     init_containers: list[dict] = []
     if sidecars:
         init_containers.append(
-            _build_logship_sidecar(iris_env["IRIS_TASK_ID"], config.controller_address, config.logship_image)
+            _build_logship_sidecar(
+                iris_env["IRIS_TASK_ID"],
+                config.controller_address,
+                config.logship_image,
+                log_server_address=config.log_server_address,
+            )
         )
         volumes.append(
             {
@@ -1300,7 +1294,10 @@ def _build_pod_manifest(
                     "secret": {
                         "secretName": _task_secret_name(pod_name),
                         "defaultMode": SECRET_FILE_MODE,
-                        "items": [{"key": AWS_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME}],
+                        "items": [
+                            {"key": AWS_STORAGE_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME},
+                            {"key": AWS_CREDENTIAL_PROCESS_FILENAME, "path": AWS_CREDENTIAL_PROCESS_FILENAME},
+                        ],
                     },
                 }
             )
@@ -1564,7 +1561,7 @@ def _task_update_from_pod(
             **identity,
         )
 
-    if phase == "Running":
+    if phase == _POD_PHASE_RUNNING:
         return TaskUpdate(
             attempt_uid=AttemptUid(entry.attempt_uid),
             task_id=task_id,
@@ -2771,9 +2768,7 @@ class K8sTaskProvider:
                 )
             except ValueError as error:
                 return str(error)
-        if not self.pods.require_coreweave_credentials or request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
-            return None
-        return validate_coreweave_credentials(task_secret_values(request.environment))
+        return None
 
     def egress_allowlist_mode(self, request: controller_pb2.Controller.LaunchJobRequest) -> EgressAllowlistMode:
         allowlist = self.pods.egress_allowlist
@@ -2978,9 +2973,18 @@ class K8sTaskProvider:
     ) -> worker_pb2.Worker.ExecInContainerResponse:
         """Execute a command in a running task pod via kubectl exec."""
         command = list(request.command)
-        pod_name = self._live_pod_name(target)
         effective_timeout: float | None = timeout_seconds if timeout_seconds >= 0 else None
         try:
+            pod_name = self._live_pod_name(target)
+            pod = self.kubectl.get_json(K8sResource.PODS, pod_name)
+            phase = pod.get("status", {}).get("phase", "unknown") if pod is not None else "missing"
+            if phase != _POD_PHASE_RUNNING:
+                return worker_pb2.Worker.ExecInContainerResponse(
+                    error=(
+                        f"Task {target.task_id} attempt {target.attempt_id} has no live container "
+                        f"(pod {pod_name}: {phase})"
+                    )
+                )
             result = self.kubectl.exec(pod_name, command, container="task", timeout=effective_timeout)
             return worker_pb2.Worker.ExecInContainerResponse(
                 exit_code=result.returncode,
@@ -3136,7 +3140,9 @@ class K8sTaskProvider:
                 "type": "Opaque",
                 "data": {
                     name: base64.b64encode(value.encode()).decode()
-                    for name, value in secret_file_contents(job_secrets).items()
+                    for name, value in task_secret_files(
+                        job_secrets, storage_directory=Path(STORAGE_SECRETS_DIR)
+                    ).items()
                 },
             }
         )
@@ -3579,7 +3585,7 @@ class K8sTaskProvider:
             )
             updates.append(update)
             phase = pod.get("status", {}).get("phase", "")
-            if phase == "Running":
+            if phase == _POD_PHASE_RUNNING:
                 profile_targets[task_key] = _ProfileTarget(
                     task_id=entry.task_id.to_wire(),
                     attempt_id=entry.attempt_id,

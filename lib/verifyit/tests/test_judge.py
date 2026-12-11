@@ -35,7 +35,7 @@ REFERENCE = (
 BOXED_RESPONSE = f"The victim state may act only in the narrow case described.\n\\boxed{{{REFERENCE}}}"
 SPACED_RESPONSE = REFERENCE.lower().replace("attack and", "attack   and").rstrip(".")
 QUESTION = "Under the narrow interpretation of Article 51 of the UN Charter, when may force be used?"
-ENV_VARS = ("VERIFYIT_JUDGE_BASE_URL", "VERIFYIT_JUDGE_API_KEY", "VERIFYIT_JUDGE_MODEL")
+ENV_VARS = ("VERIFYIT_JUDGE_BASE_URL", "VERIFYIT_JUDGE_API_KEY", "VERIFYIT_JUDGE_MODEL", "VERIFYIT_JUDGE_EXTRA_BODY")
 
 
 class FakeJudgeServer(ThreadingHTTPServer):
@@ -853,6 +853,44 @@ def test_direct_candidate_uses_explicit_connection_and_preserves_text(fake_judge
     assert "private-test-key" not in repr(connection)
 
 
+ROUTING = {"provider": {"only": ["together"], "allow_fallbacks": False}}
+
+
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+def test_connection_extra_body_reaches_the_judge_request(fake_judge, api):
+    fake_judge.replies = ["CORRECT"]
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1", "test-key", extra_body=ROUTING
+    )
+    spec = _label_spec(model="explicit-model", api=api, label_scan="whole", label_scores={"CORRECT": 1.0})
+    assert grade_judge.grade_judge_candidate(spec, "candidate", connection=connection).reward == 1.0
+    assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
+
+
+def test_environment_extra_body_reaches_the_judge_request(tmp_path, fake_judge, monkeypatch):
+    monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(ROUTING))
+    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False)
+    assert grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "an answer")).reward == 1.0
+    assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
+
+
+@pytest.mark.parametrize(
+    "bad_extra_body",
+    [
+        {"model": "override"},
+        {"provider": {"only": ["together"], "order": ["together"]}},
+        {"provider": {"only": []}},
+        {"provider": {"allow_fallbacks": "false"}},
+    ],
+)
+def test_unrecognized_or_malformed_extra_body_is_rejected(bad_extra_body, monkeypatch):
+    with pytest.raises(ValueError):
+        grade_judge.JudgeConnection("http://127.0.0.1:1/v1", "test-key", extra_body=bad_extra_body)
+    monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(bad_extra_body))
+    with pytest.raises(InvalidTask):
+        grade_judge.env_extra_body()
+
+
 @pytest.mark.parametrize(
     "statuses,retry_after,budget,expected_status,expected_requests",
     [
@@ -1480,12 +1518,14 @@ def test_label_verdict_patterns_read_the_last_match(fake_judge, reply, reward, s
 
 def test_judge_reply_sends_the_conversation_and_retries_transient_failures(fake_judge, monkeypatch):
     fake_judge.http_statuses = [503, 200]
+    fake_judge.message_fields = {"reasoning_content": "Check the trace."}
     fake_judge.replies = ['{"sentence": "A.", "label": "supported"}\nAnything after the verdict.']
     monkeypatch.setattr(grade_judge.random, "uniform", lambda *_: 0)
     monkeypatch.setattr(grade_judge.time, "sleep", lambda _: None)
     spec = JudgeSpec(references=("document",), exact_gate=False, transport_attempts=3, max_completion_tokens=64)
     messages = [{"role": "system", "content": "Be strict."}, {"role": "user", "content": "Check this."}]
     reply = grade_judge.judge_reply(spec, messages)
+    assert reply.detail["response_message"]["reasoning_content"] == "Check the trace."
     assert reply.text == '{"sentence": "A.", "label": "supported"}\nAnything after the verdict.'
     assert [request["messages"] for request in fake_judge.requests] == [messages, messages]
     assert fake_judge.requests[-1]["max_completion_tokens"] == 64
@@ -1514,5 +1554,10 @@ def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fa
     fake_judge.finish_reason = fault.get("finish_reason", "stop")
     fake_judge.message_fields = {key: value for key, value in fault.items() if key == "refusal"}
     spec = JudgeSpec(references=("document",), exact_gate=False)
-    with pytest.raises(GradingInfraError):
+    with pytest.raises(GradingInfraError) as caught:
         grade_judge.judge_reply(spec, [{"role": "user", "content": "Check this."}])
+    detail = caught.value.detail
+    if "refusal" in fault:
+        assert detail["judge_response"]["choices"][0]["message"]["refusal"] == "Cannot judge"
+    else:
+        assert detail["response_message"]["content"]

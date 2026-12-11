@@ -8,17 +8,18 @@ from pathlib import Path, PurePosixPath
 import pytest
 from rolloutengine.models import ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutStep, Transition
 from rolloutengine.test_support import arithmetic_task
+from shellbox.context import ShellboxContext
 from taskcompendium.grading_result import GradeResult, Outcome
 
 from taskforge.effects.events import Event, Resolved, ScopeEntered, ScopeExited, StageCompleted
 from taskforge.effects.log import JsonlSink, Record
 from taskforge.llm.policy import LLMPolicy
-from taskforge.lowering import lower_with_settings, lowering_settings
+from taskforge.lowering import lower, lowering_settings
 from taskforge.model.llm import Completion, Usage
 from taskforge.model.proposal import TaskProposal
 from taskforge.model.review import Abandon, Incomplete
 from taskforge.model.stage import Stage
-from taskforge.model.workpiece import WORKPIECE, Terminal, Workpiece
+from taskforge.model.workpiece import WORKPIECE, Generated, Terminal, Workpiece
 from taskforge.policy import load_policy
 from taskforge.policy.defaults import DEFAULTS_DIR
 from taskforge.report import reason_class, report
@@ -54,9 +55,9 @@ async def test_report_reads_parts_counts_usage_once_and_uses_decision_time(
     turn = ModelTurn(
         {}, (), (), None, "stop", metadata={"usage": {"prompt_tokens": 40, "cached_tokens": 15, "completion_tokens": 7}}
     )
-    conversation = ConversationRecord((), (), (), (), None, (RolloutStep(turn, Transition(True), 0, ()),))
+    conversation = ConversationRecord((), (), (), (), None, (RolloutStep(turn, Transition(True), 0, 0),))
     result = GradedRollout(Rollout("r", (conversation,), "stop"), GradeResult(Outcome.GRADED, 1.0))
-    spec = lower_with_settings(arithmetic_task(), lowering_settings(load_policy(DEFAULTS_DIR)), {})
+    spec = lower(arithmetic_task(), lowering_settings(load_policy(DEFAULTS_DIR)), ShellboxContext())
     events: list[tuple[float, Event[object]]] = [
         (-2, ScopeEntered("judge")),  # An interrupted previous process left this scope open.
         (-1, ScopeEntered("workpiece")),
@@ -83,7 +84,7 @@ async def test_report_reads_parts_counts_usage_once_and_uses_decision_time(
         directory.mkdir()
         decisions = (Abandon(reasons),) if terminal is Terminal.ABANDONED else (Incomplete(reasons),)
         (directory / "workpiece.json").write_bytes(
-            WORKPIECE.dump_json(Workpiece(name, proposal, terminal=terminal, decisions=decisions))
+            WORKPIECE.dump_json(Workpiece(name, Generated(proposal), terminal=terminal, decisions=decisions))
         )
         (directory / "status.json").write_text(json.dumps({"terminal": terminal}))
         data = events if name == "accepted" else [(0, StageCompleted(Stage.REVIEW, "", "Done", terminal=terminal))]

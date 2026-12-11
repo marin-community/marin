@@ -14,8 +14,9 @@ JSON verdict per reference, and the task scores 1 only when every one is correct
 All rubrics can sit behind ``constraints``, deterministic IFEval checks that must all pass first.
 
 The judge is any OpenAI-compatible chat endpoint, configured through ``VERIFYIT_JUDGE_BASE_URL``,
-``VERIFYIT_JUDGE_API_KEY`` and ``VERIFYIT_JUDGE_MODEL`` (``spec.model`` wins when set). A runner
-without a configured endpoint returns an infrastructure failure.
+``VERIFYIT_JUDGE_API_KEY`` and ``VERIFYIT_JUDGE_MODEL`` (``spec.model`` wins when set), plus optional
+request-body fields in ``VERIFYIT_JUDGE_EXTRA_BODY``. A runner without a configured endpoint returns an
+infrastructure failure.
 """
 
 import json
@@ -65,11 +66,14 @@ from verifyit.spec import (
     JudgeRuntimeSource,
     JudgeSpec,
     Spec,
+    validate_judge_extra_body,
 )
 
 BASE_URL_ENV = "VERIFYIT_JUDGE_BASE_URL"
 API_KEY_ENV = "VERIFYIT_JUDGE_API_KEY"
 MODEL_ENV = "VERIFYIT_JUDGE_MODEL"
+EXTRA_BODY_ENV = "VERIFYIT_JUDGE_EXTRA_BODY"
+"""A JSON object of fields added to every judge request body, for environment-configured callers."""
 
 REASONING_LIMIT = 400
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
@@ -139,8 +143,30 @@ class JudgeConnection:
     base_url: str
     api_key: str = field(repr=False)
     default_model: str | None = field(default=None, kw_only=True)
+    extra_body: dict[str, Any] = field(default_factory=dict, kw_only=True)
+    """Fields added to every judge request body, such as OpenRouter's provider routing."""
     transport: Any = field(default=None, kw_only=True, repr=False, compare=False)
     """Optional in-process HTTP transport; runtime-only, like the endpoint credentials."""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "extra_body", validate_judge_extra_body(self.extra_body))
+
+
+def env_extra_body() -> dict[str, Any]:
+    """The judge request-body fields that ``VERIFYIT_JUDGE_EXTRA_BODY`` names, or none."""
+    try:
+        extra_body = json.loads(os.environ.get(EXTRA_BODY_ENV) or "{}")
+        return validate_judge_extra_body(extra_body)
+    except ValueError as error:
+        raise InvalidTask(f"{EXTRA_BODY_ENV}: {error}") from error
+
+
+@dataclass(frozen=True)
+class _JudgeClient:
+    """An OpenAI client and the fields added to each of its request bodies."""
+
+    api: openai.OpenAI
+    extra_body: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -184,6 +210,7 @@ class _LabelCompletion:
     request: dict[str, Any] = field(default_factory=dict)
     prompt_tokens: int | None = None
     usage: dict[str, Any] | None = None
+    response_message: dict[str, Any] | None = None
 
 
 def grade(
@@ -209,21 +236,24 @@ class JudgeReply:
     detail: dict[str, Any]
 
 
-def judge_reply(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> JudgeReply:
+def judge_reply(
+    spec: JudgeSpec, messages: list[ChatCompletionMessageParam], connection: JudgeConnection | None = None
+) -> JudgeReply:
     """Return the judge's reply to ``messages``, retrying transient transport failures.
 
     Only the chat completions API with the completed-text policy is supported. An incomplete, empty or
-    refused reply raises ``GradingInfraError``.
+    refused reply raises ``GradingInfraError``. A supplied ``connection`` names the endpoint and
+    credentials explicitly; without one the ``VERIFYIT_JUDGE_*`` environment supplies them.
     """
     validated_judge_spec(spec)
     if spec.api != "chat_completions" or spec.completion_policy is not JudgeCompletionPolicy.COMPLETED_TEXT:
         raise InvalidTask("judge_reply needs the chat_completions API and the completed_text policy")
-    client, model = _client(spec, None)
+    client, model = _client(spec, connection)
     try:
-        with client:
+        with client.api:
             completion = _label_completion(
                 spec,
-                client.with_options(max_retries=0),
+                client,
                 model,
                 messages,
                 spec.max_completion_tokens,
@@ -240,6 +270,7 @@ def judge_reply(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> 
         "finish_reason": completion.finish_reason,
         "transport_attempts": completion.transport_attempts,
         "usage": completion.usage,
+        "response_message": completion.response_message,
     }
     if completion.incomplete:
         raise GradingInfraError("judge completion is incomplete", **detail)
@@ -298,7 +329,7 @@ def grade_judge_candidate(
     if connection is None and runtime is None:
         raise RuntimeError("remote judge grading requires an explicit endpoint selection")
     client, model = _client(spec, connection)
-    with client:
+    with client.api:
         if spec.rubric == RUBRIC_REFERENCE:
             return _judge_reference(spec, validated.references, candidate, client, model)
         if spec.rubric == RUBRIC_LABELS:
@@ -311,7 +342,7 @@ def grade_judge_candidate(
 
 
 def _judge_labels(
-    spec: JudgeSpec, reference: str, context: str, candidate: str, client: openai.OpenAI, model: str
+    spec: JudgeSpec, reference: str, context: str, candidate: str, client: _JudgeClient, model: str
 ) -> Reward:
     fields = {"question": spec.question, "reference": reference, "candidate": candidate, "context": context}
     messages = _judge_messages(spec, fields)
@@ -346,7 +377,7 @@ def _judge_labels(
 
 def _strict_label_answer(
     spec: JudgeSpec,
-    client: openai.OpenAI,
+    client: _JudgeClient,
     model: str,
     messages: list[ChatCompletionMessageParam],
     parse_history: list[dict[str, int | str]],
@@ -406,7 +437,7 @@ def _judge_messages(spec: JudgeSpec, fields: dict[str, str]) -> list[ChatComplet
 
 def _judged_answer(
     spec: JudgeSpec,
-    client: openai.OpenAI,
+    client: _JudgeClient,
     model: str,
     messages: list[ChatCompletionMessageParam],
     *,
@@ -479,7 +510,7 @@ def _json_member(reply: str, field: str) -> str | None:
     return member if isinstance(member, str) else None
 
 
-def _judge_pairwise(spec: JudgeSpec, baseline: str, candidate: str, client: openai.OpenAI, model: str) -> Reward:
+def _judge_pairwise(spec: JudgeSpec, baseline: str, candidate: str, client: _JudgeClient, model: str) -> Reward:
     """Judge both orders; the reward is the candidate's weighted share of games won, ties counting half."""
     labels = _case_normalized(spec, spec.label_scores)
     weights = _case_normalized(spec, spec.label_weights)
@@ -519,7 +550,7 @@ def _judge_pairwise(spec: JudgeSpec, baseline: str, candidate: str, client: open
 
 
 def _judge_answers(
-    spec: JudgeSpec, references: tuple[str, ...], candidate: str, client: openai.OpenAI, model: str
+    spec: JudgeSpec, references: tuple[str, ...], candidate: str, client: _JudgeClient, model: str
 ) -> Reward:
     listed = "\n".join(f"{index}. {reference}" for index, reference in enumerate(references))
     messages = _judge_messages(spec, {"question": spec.question, "references": listed, "candidate": candidate})
@@ -580,7 +611,7 @@ def _last_verdict(reply: str, patterns: tuple[str, ...]) -> str | None:
 
 
 def _label_completion(
-    spec: JudgeSpec, client: openai.OpenAI, model: str, messages: list, budget: int, temperature: float | None
+    spec: JudgeSpec, client: _JudgeClient, model: str, messages: list, budget: int, temperature: float | None
 ) -> _LabelCompletion:
     if spec.api == "chat_completions":
         result = _chat_result(spec, client, model, messages, budget, temperature)
@@ -605,23 +636,22 @@ def _label_completion(
                 request,
                 response.usage.prompt_tokens if response.usage else None,
                 usage=response.usage.model_dump(mode="json") if response.usage else None,
+                response_message=choice.message.model_dump(mode="json"),
             )
-        choice = _completion_choice(response)
-        if choice.finish_reason == "length":
-            return _LabelCompletion(
-                choice.message.content or "",
-                True,
-                response.model,
-                response.id,
-                choice.finish_reason,
-                attempts,
-                request,
-                response.usage.prompt_tokens if response.usage else None,
-                usage=response.usage.model_dump(mode="json") if response.usage else None,
-            )
+        try:
+            choice = _completion_choice(response)
+            incomplete = choice.finish_reason == "length"
+            text = (choice.message.content or "") if incomplete else _completed_text(choice)
+        except RuntimeError as error:
+            raise GradingInfraError(
+                str(error),
+                judge_request=request,
+                judge_response=response.model_dump(mode="json"),
+                transport_attempts=attempts,
+            ) from error
         return _LabelCompletion(
-            _completed_text(choice),
-            False,
+            text,
+            incomplete,
             response.model,
             response.id,
             choice.finish_reason,
@@ -629,6 +659,7 @@ def _label_completion(
             request,
             response.usage.prompt_tokens if response.usage else None,
             usage=response.usage.model_dump(mode="json") if response.usage else None,
+            response_message=choice.message.model_dump(mode="json"),
         )
     options: dict[str, Any] = {"reasoning": {"effort": spec.reasoning_effort}} if spec.reasoning_effort else {}
     if temperature is not None:
@@ -638,10 +669,11 @@ def _label_completion(
         "input": messages if spec.system_prompt else messages[0]["content"],
         "max_output_tokens": budget,
         **options,
+        **({"extra_body": client.extra_body} if client.extra_body else {}),
     }
     response, attempts = _judge_transport(
         spec,
-        lambda timeout: client.responses.with_raw_response.create(timeout=timeout, **request),
+        lambda timeout: client.api.responses.with_raw_response.create(timeout=timeout, **request),
         request,
     )
     payload = json.loads(response.http_response.text, object_pairs_hook=unique_object)
@@ -788,7 +820,7 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _client(spec: JudgeSpec, connection: JudgeConnection | None) -> tuple[openai.OpenAI, str]:
+def _client(spec: JudgeSpec, connection: JudgeConnection | None) -> tuple[_JudgeClient, str]:
     base_url = connection.base_url.strip() if connection else os.environ.get(BASE_URL_ENV, "").strip()
     fallback = (
         connection.default_model
@@ -807,15 +839,13 @@ def _client(spec: JudgeSpec, connection: JudgeConnection | None) -> tuple[openai
 
         http_client = httpx.Client(transport=connection.transport)
     # Local OpenAI-compatible servers ignore the key, but the client insists on a non-empty one.
-    return (
-        openai.OpenAI(
-            base_url=base_url,
-            api_key=(connection.api_key if connection else os.environ.get(API_KEY_ENV) or "unused"),
-            max_retries=0,
-            http_client=http_client,
-        ),
-        model,
+    client = openai.OpenAI(
+        base_url=base_url,
+        api_key=(connection.api_key if connection else os.environ.get(API_KEY_ENV) or "unused"),
+        max_retries=0,
+        http_client=http_client,
     )
+    return _JudgeClient(client, connection.extra_body if connection else env_extra_body()), model
 
 
 def _question(spec: JudgeSpec) -> str:
@@ -823,7 +853,7 @@ def _question(spec: JudgeSpec) -> str:
 
 
 def _judge_reference(
-    spec: JudgeSpec, references: tuple[str, ...], candidate: str, client: openai.OpenAI, model: str
+    spec: JudgeSpec, references: tuple[str, ...], candidate: str, client: _JudgeClient, model: str
 ) -> Reward:
     prompt = REFERENCE_PROMPT.format(
         question=_question(spec),
@@ -835,7 +865,7 @@ def _judge_reference(
 
 
 def _judge_checklist(
-    spec: JudgeSpec, criteria: tuple[str, ...], context: str, candidate: str, client: openai.OpenAI, model: str
+    spec: JudgeSpec, criteria: tuple[str, ...], context: str, candidate: str, client: _JudgeClient, model: str
 ) -> Reward:
     context_block = f"\nReference context (not the candidate):\n{context.strip()}\n" if context.strip() else ""
     results = []
@@ -862,7 +892,7 @@ def _judge_checklist(
 
 
 def _ask(
-    spec: JudgeSpec, client: openai.OpenAI, model: str, prompt: str, *, allowed_scores: tuple[float, ...]
+    spec: JudgeSpec, client: _JudgeClient, model: str, prompt: str, *, allowed_scores: tuple[float, ...]
 ) -> _ScoreResult:
     """Parse a final SCORE, retrying truncated replies with the larger budget."""
     attempts: list[_CompletionAttempt] = []
@@ -913,20 +943,23 @@ def _completion_budgets(spec: JudgeSpec) -> tuple[int, ...]:
     return (spec.max_completion_tokens,)
 
 
-def _complete(spec: JudgeSpec, client: openai.OpenAI, model: str, prompt: str, budget: int) -> ChatCompletion:
+def _complete(spec: JudgeSpec, client: _JudgeClient, model: str, prompt: str, budget: int) -> ChatCompletion:
     return _chat_result(
         spec, client, model, [{"role": "user", "content": prompt}], budget, temperature=spec.sampling.temperature
     ).response
 
 
 def _chat_result(
-    spec: JudgeSpec, client: openai.OpenAI, model: str, messages: list, budget: int, temperature: float | None
+    spec: JudgeSpec, client: _JudgeClient, model: str, messages: list, budget: int, temperature: float | None
 ) -> _ChatResult:
     options: dict[str, Any] = {"reasoning_effort": spec.reasoning_effort} if spec.reasoning_effort else {}
     if spec.response_format:
         options["response_format"] = spec.response_format
+    extra_body = {**client.extra_body}
     if spec.chat_template_kwargs:
-        options["extra_body"] = {"chat_template_kwargs": spec.chat_template_kwargs}
+        extra_body["chat_template_kwargs"] = spec.chat_template_kwargs
+    if extra_body:
+        options["extra_body"] = extra_body
     if temperature is not None:
         options["temperature"] = temperature
     request = {"model": model, "messages": messages, "max_completion_tokens": budget, **options}
@@ -936,8 +969,8 @@ def _chat_result(
     return _ChatResult(response, attempts, request)
 
 
-def _chat_completion(client: openai.OpenAI, **options: Any) -> ChatCompletion:
-    response = client.chat.completions.with_raw_response.create(**options)
+def _chat_completion(client: _JudgeClient, **options: Any) -> ChatCompletion:
+    response = client.api.chat.completions.with_raw_response.create(**options)
     transport = json.loads(response.http_response.text, object_pairs_hook=unique_object)
     json.dumps(transport, allow_nan=False)
     if not isinstance(transport, dict) or transport.get("error") is not None:

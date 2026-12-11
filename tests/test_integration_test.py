@@ -24,7 +24,10 @@ _CONTROLLER_URL_RE = re.compile(r"Controller started at (\S+)")
 
 
 @pytest.mark.integration
-def test_integration_test_run(tmp_path):
+def test_integration_test_run(tmp_path, monkeypatch):
+    if not os.environ.get("MARIN_CI_S3_PREFIX"):
+        # Local checkpoint export uses a vendored tokenizer and can skip the Hub metadata lookup.
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     with _iris_controller_url(tmp_path) as url:
         result = subprocess.run(
             ["uv", "run", "python", "tests/integration_test.py", "--controller-url", url],
