@@ -46,6 +46,48 @@ class RecordedRows:
         pass
 
 
+@pytest.mark.parametrize("estimator, expected", [("grpo", 0.7071063), ("rloo", 2.0)])
+def test_group_advantage_excludes_ungraded_rows(estimator, expected):
+    rewards = torch.tensor([[0.0], [2.0], [10.0], [3.0], [10.0], [10.0], [1.0]])
+    advantages, returns = compute_advantages_and_returns(
+        token_level_rewards=rewards,
+        response_mask=torch.ones_like(rewards),
+        index=np.array(["mixed", "mixed", "mixed", "one", "one", "none", "single"]),
+        adv_estimator=estimator,
+        config=get_default_config().trainer.algorithm,
+        exclude_from_baseline=np.array([False, False, True, False, True, True, False]),
+    )
+    single = 1.0 if estimator == "grpo" else 0.0
+    assert advantages.flatten().tolist() == pytest.approx([-expected, expected, 0, 0, 0, 0, single], abs=1e-6)
+    torch.testing.assert_close(returns, advantages)
+
+
+def test_step_wise_advantage_passes_final_step_exclusions():
+    cfg = get_default_config()
+    cfg.trainer.step_wise_training = True
+    algorithm = cfg.trainer.algorithm
+    algorithm.advantage_estimator = "rloo_n"
+    invariant = resolve_group_advantage_invariant(
+        advantage_estimator="rloo_n", physical_group_size=3, minimum_group_size=2
+    )
+    batch = {
+        "prompt_token_ids": [[1], [1, 2], [1], [1]],
+        "response_ids": [[2], [3], [4], [5]],
+        "loss_masks": [[1], [1], [1], [0]],
+        "rewards": [[0.0], [2.0], [0.0], [10.0]],
+        "is_last_step": [False, True, True, True],
+        "exclude_from_baseline": [False, False, False, True],
+    }
+    facts = RowFacts.from_batch(batch)
+    plan = BatchPlan(
+        global_step=1, uids=("g",) * 4, facts=(facts,), fields=facts.fields, rollout_staleness=None, num_experts=None
+    )
+    data = assemble_slice(plan, range(4), batch, pad_token_id=0, algorithm=algorithm)
+    trainer = RayPPOTrainer.__new__(RayPPOTrainer)
+    trainer.cfg, trainer.group_advantage_invariant, trainer.all_metrics = cfg, invariant, {}
+    assert trainer.compute_advantages(data)["advantages"].flatten().tolist() == pytest.approx([2, 2, -2, 0])
+
+
 @pytest.fixture
 def config():
     directory = str(Path(__file__).resolve().parents[2] / "skyrl_train/config")
