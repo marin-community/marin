@@ -239,15 +239,31 @@ The [training recipes][recipes] declare quotas, heldout inputs and exclusions.
 See the [release records][experiment-readme] for published selections. Snowball
 selections require tasks that grade without a container or judge service.
 
-To rebuild a selection, use an admitted `--corpus`, `--selection RECIPE.json`
-and `--run` as shown above. Use a new recipe version when inputs change and
-a separate `--artifact-root` for an independent rebuild.
+Use a new recipe version when inputs change and a separate `--artifact-root`
+for an independent rebuild. When preparing a selection for an RL preset, pass
+`--for-preset MODEL/PRESET` with the recipe and an admitted corpus.
+
+```bash
+uv run --package marin-core --extra cpu python -m experiments.post_training.task_curation.driver \
+  --corpus "$CORPUS_URI" --selection RECIPE.json \
+  --for-preset snowball/train-long-agentic --run
+```
+
+The builder inherits the default training selection's development holdout and
+excludes the full pool of the preset's pinned EvalLite release. Check
+`recipe.heldout` and `recipe.exclusions` in the published `summary.json`.
+
+For an ungated preset that evaluates EvalLite, `--allow-train-on-test` allows
+overlap with that release. The builder still applies the development holdout.
+The selection and run record the release as `allowed_eval_overlap`. EvalLite
+scores from those runs are excluded from held-out comparisons.
 
 ### Train on a Snowball selection
 
-Build from a saved corpus or run a FULL [campaign](#run-a-campaign) with
-`--selection` and one `--source` per recipe source. Use the invocation names
-from [`runnable_sources()`][sources], for example `--source eurus2_code` for
+Build with `--for-preset snowball/data-medium` from a saved corpus or run a
+FULL [campaign](#run-a-campaign) with `--selection` and one `--source` per recipe
+source. Use the invocation names from [`runnable_sources()`][sources], for
+example `--source eurus2_code` for
 recipe ID `MarinSkyRL:eurus2_code`. Check source and family counts in
 `summary.json` before training.
 

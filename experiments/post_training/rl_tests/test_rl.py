@@ -624,6 +624,28 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
     assert snowball.build_experiment(training_only, tasks=selection, table=snowball_model.SNOWBALL).runs
 
 
+def test_train_on_test_applies_to_the_recorded_eval_release(selection):
+    table = snowball_model.SNOWBALL
+    ungated = table.by_name["data-medium"]
+    summary_path = Path(selection.path()) / "summary.json"
+    summary = json.loads(summary_path.read_text())
+    summary["recipe"].update(exclusions=[], allowed_eval_overlap=ungated.held_out_tasks)
+    summary_path.write_text(json.dumps(summary))
+
+    built = snowball.build_experiment(ungated, tasks=selection, table=table)
+    assert built.inputs.allowed_eval_overlap == ungated.held_out_tasks
+
+    newer = replace(ungated, held_out_tasks="eval-lite@2026.12.01")
+    with pytest.raises(click.BadParameter, match="full held-out selection"):
+        snowball.build_experiment(newer, tasks=selection, table=table)
+    with pytest.raises(click.BadParameter, match="gated preset requires"):
+        snowball.build_experiment(MOCHI.by_name["learning-medium"], tasks=selection, table=MOCHI)
+    summary["recipe"]["heldout"] = [{"version": "different-development-input"}]
+    summary_path.write_text(json.dumps(summary))
+    with pytest.raises(click.BadParameter, match="different development panel"):
+        snowball.build_experiment(ungated, tasks=selection, table=table)
+
+
 @pytest.mark.parametrize(
     "model,outcome,pr_number",
     [

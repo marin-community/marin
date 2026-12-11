@@ -51,7 +51,9 @@ from zephyr.context import ZephyrContext
 
 from experiments.evaluation.benchmarks.code import sources as code_sources
 from experiments.evaluation.benchmarks.reasoning import sources as reasoning_sources
+from experiments.post_training import rl_compose
 from experiments.post_training.rl_compose import sampled_tasks_step
+from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.task_curation import selection as selection_module
 from experiments.post_training.task_curation.campaign import error_chain
 from experiments.post_training.task_curation.datasets.nemo_tool_calls import sources as tool_call_sources
@@ -1143,6 +1145,59 @@ def test_full_cli_appends_selection_and_saved_corpus_can_reselect(tmp_path, monk
     )
     assert resumed.exit_code == 0, resumed.output
     assert tasks == read_tasks(cache / "rl-data/task-selection/fixture/2026.10.23.2" / TRAIN_FILENAME)
+
+    preset = SNOWBALL.by_name["train-long-agentic"]
+    monkeypatch.setattr(rl_compose, "SELECTION_ROOT", str(tmp_path / "published"))
+    default_root = Path(rl_compose.selection_artifact(preset.tasks).path())
+    default_root.mkdir(parents=True)
+    (default_root / "summary.json").write_text(json.dumps({"recipe": {"heldout": summary["recipe"]["heldout"]}}))
+    release_root = Path(rl_compose.selection_artifact(preset.held_out_tasks).path())
+    release_root.mkdir(parents=True)
+    panel = task_file(release_root / FULL_VALIDATION_FILENAME, [excluded])
+    (release_root / "summary.json").write_text(json.dumps({"full_validation_rows": panel.rows}))
+    old_exclusion = settings.exclusions[0].model_copy(
+        update={"uri": str(release_root.parent / "2026.11.17.1" / FULL_VALIDATION_FILENAME), "version": "2026.11.17.1"}
+    )
+    for allow_overlap in (False, True):
+        version = "2026.10.23.4" if allow_overlap else "2026.10.23.3"
+        candidate = settings.model_copy(
+            update={
+                "version": version,
+                "heldout": (),
+                "exclusions": (old_exclusion,),
+                "family_limits": {"math": 2 if allow_overlap else 1},
+            }
+        )
+        selection_file.write_text(candidate.model_dump_json())
+        rebuilt = runner.invoke(
+            main,
+            [
+                "--corpus",
+                str(cache / "campaigns/corpus.json"),
+                "--selection",
+                str(selection_file),
+                "--for-preset",
+                "snowball/train-long-agentic",
+                "--cache-dir",
+                str(cache),
+                "--run",
+                *(["--allow-train-on-test"] if allow_overlap else []),
+            ],
+        )
+        assert rebuilt.exit_code == 0, rebuilt.output
+        output = cache / "rl-data/task-selection/fixture" / version
+        prompts = {task.context.events[-1].content for task in read_tasks(output / TRAIN_FILENAME)}
+        assert prompts == ({"Two plus two?", "Two plus three?"} if allow_overlap else {"Two plus three?"})
+        built_recipe = json.loads((output / "summary.json").read_text())["recipe"]
+        assert built_recipe["heldout"] == summary["recipe"]["heldout"]
+        if allow_overlap:
+            assert built_recipe["allowed_eval_overlap"] == preset.held_out_tasks
+            assert built_recipe["exclusions"] == []
+        else:
+            assert "allowed_eval_overlap" not in built_recipe
+            assert [(row["uri"], row["version"]) for row in built_recipe["exclusions"]] == [
+                (panel.uri, release_root.name)
+            ]
 
 
 NEMO_FIXTURE = Path(__file__).parents[4] / "lib/taskcompendium/tests/fixtures/nemo/predicted-action.json"

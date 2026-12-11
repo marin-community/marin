@@ -23,7 +23,10 @@ membership and reference-model measurements.
 The [training recipes](recipes/) declare quotas and heldout inputs. Use the
 published manifest for the exact composition of any version. The mixed
 selection's [release record](https://github.com/marin-community/marin/pull/11728)
-includes its run evidence.
+includes its run evidence. The historical `snowball-100k-agentic@2026.11.19.2`
+release excludes `eval-lite@2026.11.17.1`.
+[Rebuild the mixed selection for the target preset](../../../docs/references/task-curation.md#rebuild-a-snowball-training-selection)
+to match its current EvalLite pin.
 
 ## Local conversion loop
 
