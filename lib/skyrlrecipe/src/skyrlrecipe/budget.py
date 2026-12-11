@@ -20,11 +20,9 @@ class ContextBudget(Section):
     response_reserve_tokens: PositiveInt = unset_field()
     """Minimum response space required after the prompt.
 
-    Set when single-turn reasoning must use the whole window: the response cap
-    becomes the serving window minus this reserve instead of the per-turn
-    budget. The runtime clamps every request to the window left after its
-    prompt, so multi-turn conversations still fit; the driver rejects a prompt
-    that leaves less than this response reserve.
+    The driver rejects a prompt that leaves less than this reserve. The
+    authored max_new_tokens_per_turn remains the response cap; the reserve
+    determines available context space and trajectory accounting.
     """
     generated_budget_fraction: Annotated[int | float, Field(gt=0, le=1)] = 0.5
     overlong_cache_fraction: Annotated[int | float, Field(ge=0, le=1)] = 0.25
@@ -51,7 +49,7 @@ class ContextBudget(Section):
 
     @property
     def single_turn_response_tokens(self) -> int | None:
-        """The derived single-turn response cap, or None when the per-turn budget is the cap."""
+        """Available single-turn response space, or None when no reserve is authored."""
         if not self.response_reserve_set:
             return None
         return self.effective_serving_window_tokens - self.response_reserve_tokens
@@ -78,9 +76,7 @@ class ContextBudget(Section):
             "generator.response_reserve_tokens": (
                 self.response_reserve_tokens if self.response_reserve_set else self.max_new_tokens_per_turn
             ),
-            "generator.sampling_params.max_generate_length": (
-                self.single_turn_response_tokens or self.max_new_tokens_per_turn
-            ),
+            "generator.sampling_params.max_generate_length": self.max_new_tokens_per_turn,
             "generator.engine_init_kwargs.max_model_len": self.effective_serving_window_tokens,
             "generator.trajectory_reward_shaping.overlong.l_max": self.generated_tokens_per_trajectory,
             "generator.trajectory_reward_shaping.overlong.l_cache": self.overlong_cache_tokens,
