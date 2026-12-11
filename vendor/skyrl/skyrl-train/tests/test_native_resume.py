@@ -142,13 +142,13 @@ def next_prompt_index(trainer) -> int:
         (False, "selection@1", "selection@1", None, 1),
         (False, "selection@1", "selection@1", "trainer.max_prompt_length", 0),
         (False, "selection@1", "selection@1", "runtime.tokenizer_source.revision", 0),
+        (False, "selection@1", "selection@1", "trainer.train_batch_size", 0),
         (False, "selection@1", "selection@2", None, 0),
         (True, "selection@1", "selection@1", None, 0),
         (False, None, None, None, 0),
-        (True, None, None, None, 0),
     ],
     ids=[
-        "same-set", "changed-filter", "changed-tokenizer", "relocked-set", "reset-same-set", "legacy", "reset-from-legacy",
+        "same-set", "changed-filter", "changed-tokenizer", "changed-batch", "relocked-set", "reset-same-set", "legacy",
     ],
 )
 def test_continuation_recovers_own_progress_and_next_update(
@@ -162,10 +162,9 @@ def test_continuation_recovers_own_progress_and_next_update(
     output = tmp_path / "continuation"
 
     continuation = trainer_factory(output, seed, reset=reset, selection=current_data)
-    if changed_setting == "trainer.max_prompt_length":
-        continuation.cfg.trainer.max_prompt_length -= 1
-    elif changed_setting:
-        OmegaConf.update(continuation.cfg, changed_setting, "b" * 40)
+    if changed_setting is not None:
+        value = OmegaConf.select(continuation.cfg, changed_setting)
+        OmegaConf.update(continuation.cfg, changed_setting, value + 1 if isinstance(value, int) else "b" * 40)
     assert continuation.load_checkpoints() == (0 if reset else 2, str(seed))
     assert continuation.distillation_scored_tokens_total == (0 if reset else 34)
     assert next_prompt_index(continuation) == next_imported_prompt

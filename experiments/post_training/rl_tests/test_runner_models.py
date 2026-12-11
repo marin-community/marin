@@ -5,7 +5,7 @@ import json
 import runpy
 import sys
 from copy import deepcopy
-from dataclasses import astuple, replace
+from dataclasses import asdict, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -85,7 +85,13 @@ def test_big_mochi_compatibility_pins():
     assert set(preset.rack_recipes) == {3, 10}
     for racks, engines, batch in ((3, 8, 32), (10, 36, 128)):
         recipe = preset.rack_recipes[racks]
-        assert astuple(recipe.layout.megatron) == (1, 16, 4, 4, 1)
+        assert asdict(recipe.layout.megatron) == {
+            "tensor_model_parallel_size": 1,
+            "pipeline_model_parallel_size": 16,
+            "context_parallel_size": 4,
+            "expert_model_parallel_size": 4,
+            "expert_tensor_parallel_size": 1,
+        }
         plan = recipe.layout.workload.plan
         assert (plan.policy_num_nodes, plan.policy_num_gpus_per_node) == (16, 4)
         assert (plan.num_inference_engines, plan.inference_engine_data_parallel_size) == (engines, 16)
