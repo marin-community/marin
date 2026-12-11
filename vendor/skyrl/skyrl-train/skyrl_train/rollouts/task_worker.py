@@ -93,6 +93,7 @@ from skyrl_train.rollouts.task_projections import (
     with_timeout_failure,
 )
 from skyrl_train.rollouts.training_record import (
+    MASKABLE_TASK_HOOK_ERRORS,
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
     reject_malformed_reasoning,
@@ -305,7 +306,7 @@ def _failed_rollout(
     assert isinstance(error, Exception)
     if isinstance(error, (ImportError, InferenceFleetUnavailable)):
         raise error
-    if isinstance(error, (TypeError, AttributeError, AssertionError)) or (
+    if isinstance(error, MASKABLE_TASK_HOOK_ERRORS) or (
         interruption.operation == RolloutOperation.MODEL
         and not isinstance(error, (ModelServerError, TimeoutError, ConnectionError, TemplateError))
     ):
@@ -563,7 +564,7 @@ class TaskRolloutWorker:
         for index, (engine, lowered) in enumerate(zip(engines, lowered_tasks, strict=True)):
             try:
                 engine.check(lowered)
-            except (TypeError, AttributeError, AssertionError) as error:
+            except (RolloutContractError, *MASKABLE_TASK_HOOK_ERRORS) as error:
                 preflight_failures[index] = error
         tasks = [item.task for item in lowered_tasks]
         evidence: list[tuple[int, AttemptReceipt]] = []
@@ -618,6 +619,9 @@ class TaskRolloutWorker:
                             )
                             operation = result.failure.operation if result.failure is not None else None
                             result = mask_rollout_error(result, error, operation=operation or RolloutOperation.MODEL.value)
+                        except MASKABLE_TASK_HOOK_ERRORS as error:
+                            failed = _failed_attempt(task.id, rollout_id, error)
+                            result = mask_rollout_error(failed, error, operation=RolloutOperation.PREPARE.value)
                         except GradedRolloutInterrupted as interruption:
                             graded = GradedRollout(
                                 interruption.rollout, interruption.grade, interruption.grade_source
@@ -762,17 +766,25 @@ class TaskRolloutWorker:
             for index, item in group.rollouts.items():
                 group.rollouts[index] = replace(item, rollout=projected.attempts[index])
         if group.archive_failure is not None:
-            group.mask_archive_failure(outputs)
-            projected = self.projection.project_attempts(outputs, request)
-        batch = projected.batch
+            group.mask_archive_failure(projected.attempts)
+            projected = self.projection.project_attempts(projected.attempts, request)
+        batch = await self._finalize_training_batch(request, projected.batch)
+        if self.archive is not None:
+            batch["rollout_ids"] = group.rollout_ids(batch)
+        return batch
+
+    async def training_batch(self, request: TaskRequestBatch, outputs: Sequence[TrainingRollout]) -> TrajectoryBatch:
+        with rollout_phase("assemble"):
+            batch = self.projection.project(outputs, request)
+        return await self._finalize_training_batch(request, batch)
+
+    async def _finalize_training_batch(self, request: TaskRequestBatch, batch: TrajectoryBatch) -> TrajectoryBatch:
         with rollout_phase("assemble"):
             propagate_data_sources(request, batch)
         batch = finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg)
         if self.loop_judge is not None:
             with rollout_phase("judge"):
                 await judge_trajectory_batch(request, batch, self.loop_judge)
-        if self.archive is not None:
-            batch["rollout_ids"] = group.rollout_ids(batch)
         return batch
 
     async def startup(self) -> None:

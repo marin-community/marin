@@ -335,6 +335,17 @@ async def test_evidence_write_retries_preserve_or_mask_the_affected_row(tmp_path
 
     if location == "archive":
         monkeypatch.setattr(archive, "write_group", fail_write)
+        if permanent:
+            from skyrl_train.rollouts import task_projections
+
+            row_logprobs = task_projections._row_logprobs
+
+            def invalid_evidence(rollout, decision, required):
+                if rollout.masking_disposition is None:
+                    raise RolloutContractError("fixture invalid logprobs")
+                return row_logprobs(rollout, decision, required)
+
+            monkeypatch.setattr(task_projections, "_row_logprobs", invalid_evidence)
     else:
         monkeypatch.setattr(task_worker, "write_attempt_receipts", fail_write)
 
@@ -351,6 +362,7 @@ async def test_evidence_write_retries_preserve_or_mask_the_affected_row(tmp_path
     finally:
         await worker.shutdown()
 
+    assert attempts == 3
     if permanent:
         (failure,) = batch[ERROR_IDENTITIES_KEY]
         assert (failure.exception_type, failure.operation) == ("OSError", location)
@@ -359,6 +371,7 @@ async def test_evidence_write_retries_preserve_or_mask_the_affected_row(tmp_path
         assert not any(batch["loss_masks"][0])
         if location == "archive":
             assert batch["rollout_ids"] == [None]
+            assert dict(GeneratedWork.from_batch(batch).errors) == {"OSError": 1, "RolloutContractError": 1}
     else:
         assert not batch.get(ERROR_IDENTITIES_KEY)
         assert batch["exclude_from_baseline"] == [False]

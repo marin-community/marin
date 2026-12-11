@@ -1686,12 +1686,23 @@ class RayPPOTrainer:
             await self._sync_policy_for_rollouts(reason="evaluation")
 
     async def _collect_evaluation_metrics(self, state: TrainerState, pool: EvaluationPool) -> Dict[str, float]:
+        skipped_sources = 0
+
+        def count_skipped_source() -> None:
+            nonlocal skipped_sources
+            skipped_sources += 1
+
         async with asyncio.TaskGroup() as tasks:
             native = tasks.create_task(self.eval(evaluation_pool=pool))
             additional = [
                 tasks.create_task(
                     self.callback_handler.collect_evaluation(
-                        callback, state, trainer=self, pool=pool, is_fatal=_is_fatal_evaluation_error
+                        callback,
+                        state,
+                        trainer=self,
+                        pool=pool,
+                        is_fatal=_is_fatal_evaluation_error,
+                        on_skip=count_skipped_source,
                     )
                 )
                 for callback in self.callback_handler.callbacks
@@ -1699,6 +1710,8 @@ class RayPPOTrainer:
         metrics = native.result()
         for task in additional:
             metrics.update(task.result())
+        if skipped_sources:
+            metrics["eval/optional_source_failures"] = float(skipped_sources)
         return metrics
 
     def _handle_evaluation_failure(self, error: Exception) -> None:
@@ -1737,14 +1750,25 @@ class RayPPOTrainer:
                 except EvaluationMetricError as error:
                     self._handle_evaluation_failure(error)
                     eval_metrics = None
+            skipped = eval_metrics is None
             if eval_metrics is None:
                 attempt_id = self.cfg.get("runtime", {}).get("attempt_id")
                 export_root = self.cfg.trainer.get("export_path")
                 if attempt_id and export_root:
-                    await asyncio.to_thread(record_evaluation_failure, export_root, attempt_id, self.global_step)
+                    try:
+                        await asyncio.to_thread(record_evaluation_failure, export_root, attempt_id, self.global_step)
+                    except Exception as error:
+                        logger.opt(exception=error).warning(
+                            "Could not record the skipped evaluation at step {}", self.global_step
+                        )
                 eval_metrics = {EVALUATION_FAILURE_METRIC: 1.0}
             self._log_metrics_stdout(eval_metrics, step=self.global_step, kind="eval")
-            self.tracker.log(eval_metrics, step=self.global_step, commit=commit)
+            try:
+                self.tracker.log(eval_metrics, step=self.global_step, commit=commit)
+            except Exception as error:
+                if not skipped:
+                    raise
+                logger.opt(exception=error).warning("Could not track the skipped evaluation at step {}", self.global_step)
             self._last_evaluated_step = self.global_step
         self.evaluation_wall_time += timer.duration
 

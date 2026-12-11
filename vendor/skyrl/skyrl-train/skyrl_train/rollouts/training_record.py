@@ -17,6 +17,7 @@ REASONING_VIOLATIONS_DIAGNOSTIC = "reasoning_violations"
 REASONING_VIOLATION_TOKEN_METADATA_KEY = "reasoning_violation_token"
 MASKED_ROW_TRACEBACK = "masked_row_traceback"
 PREVIOUS_ROW_ERRORS = "previous_row_errors"
+MASKABLE_TASK_HOOK_ERRORS = (TypeError, AttributeError, AssertionError)
 
 
 @dataclass(frozen=True)

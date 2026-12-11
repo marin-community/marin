@@ -26,7 +26,7 @@ from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
 
 from skyrl_train.batch_sampling import filter_trajectory_batch
 from skyrl_train.callbacks.base import TrainerCallback, TrainerState
-from skyrl_train.callbacks.builtin import BestCheckpointCallback, EvaluationCallback
+from skyrl_train.callbacks.builtin import BestCheckpointCallback, EvaluationCallback, create_callback_from_config
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient, InferenceFleetUnavailable
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.config.utils import get_default_config
@@ -59,10 +59,10 @@ from tests.cpu.tiny_training.tiny_model import build_tiny_policy
     "failure",
     [
         "drain", "setup", "native", "cohort", "optional", "aggregation", "teardown", "masked", "fleet", "group",
-        "sync", "checkpoint",
+        "group-type", "sync", "checkpoint", "skip-storage",
     ],
 )
-async def test_step_end_evaluation_failure_policy(tmp_path, failure):
+async def test_step_end_evaluation_failure_policy(tmp_path, monkeypatch, failure):
     assert Path(getfile(RayPPOTrainer)).resolve().is_relative_to(Path(__file__).resolve().parents[2])
     cfg = get_default_config()
     cfg.trainer.epochs = 3
@@ -126,17 +126,17 @@ async def test_step_end_evaluation_failure_policy(tmp_path, failure):
             native = evaluation_key == evaluation_metric_prefix(None)
             result = rollout
             if self.step == 1:
-                if failure == "native" and native:
+                if failure in {"native", "skip-storage"} and native:
                     raise OSError("evaluation worker request failed")
                 if failure == "cohort" and evaluation_key == evaluation_metric_prefix("cohort"):
                     await asyncio.Event().wait()
-                if failure == "group" and native:
+                if failure in {"group", "group-type"} and native:
                     await grade_groups(
                         [task],
                         [GroupGraderSpec(name=GENRM_GROUP_GRADER, parameters_json="{}")],
                         [rollout],
                         [task.id],
-                        {GENRM_GROUP_GRADER: lambda *_: []},
+                        {GENRM_GROUP_GRADER: lambda *_: [] if failure == "group" else None},
                         "eval",
                         DEFAULT_ERROR_HANDLING_CONFIG,
                         logprobs_required=True,
@@ -160,12 +160,14 @@ async def test_step_end_evaluation_failure_policy(tmp_path, failure):
             return {}
 
     coverage = EvaluationCoverage(expected_tasks=1, minimum_scored_tasks=1)
-    evaluation = EvaluationCallback(
-        eval_steps=1,
-        metric_groups={"eval/aggregate": ["eval/missing"]} if failure == "aggregation" else None,
-        additional_evaluations={"cohort": EvaluationProfile(n_samples_per_prompt=1)},
-        checkpoint_scores=PooledCheckpointEvaluation(primary=coverage, cohorts={"cohort": coverage}, timeout=1),
-    )
+    evaluation = create_callback_from_config({
+        "type": "evaluation",
+        "eval_steps": 1,
+        "metric_groups": {"eval/aggregate": ["eval/missing"]} if failure == "aggregation" else None,
+        "additional_evaluations": {"cohort": EvaluationProfile(n_samples_per_prompt=1)},
+        "checkpoint_scores": PooledCheckpointEvaluation(primary=coverage, cohorts={"cohort": coverage}, timeout=1),
+    })
+    assert isinstance(evaluation, EvaluationCallback)
     callbacks: list[TrainerCallback] = [evaluation]
     if failure in {"fleet", "optional"}:
         callbacks.append(OptionalEvaluation())
@@ -182,10 +184,22 @@ async def test_step_end_evaluation_failure_policy(tmp_path, failure):
         )
     scheduler, runner = Scheduler(), Runner()
     observations = []
+
+    def log_metrics(metrics, **_):
+        observations.append(metrics)
+        if failure == "skip-storage" and "eval/failures" in metrics:
+            raise OSError("metrics storage is unavailable")
+
+    if failure == "skip-storage":
+        def fail_skip_write(*_):
+            raise OSError("evaluation storage is unavailable")
+
+        monkeypatch.setattr("skyrl_train.trainer.record_evaluation_failure", fail_skip_write)
+
     dataset = Dataset([{"input": row}])
     trainer = RayPPOTrainer(
         cfg=cfg,
-        tracker=SimpleNamespace(log=lambda metrics, **_: observations.append(metrics)),
+        tracker=SimpleNamespace(log=log_metrics),
         tokenizer=tokenizer,
         train_dataset=dataset,
         eval_dataset=dataset,
@@ -200,6 +214,7 @@ async def test_step_end_evaluation_failure_policy(tmp_path, failure):
     fatal = {
         "fleet": pytest.RaisesGroup(InferenceFleetUnavailable, flatten_subgroups=True),
         "group": pytest.RaisesGroup(GroupGradingInvariantError, flatten_subgroups=True),
+        "group-type": pytest.RaisesGroup(GroupGradingInvariantError, flatten_subgroups=True),
         "sync": pytest.raises(OSError, match="failed to pause for weight sync"),
         "checkpoint": pytest.raises(FileExistsError),
     }
@@ -213,9 +228,11 @@ async def test_step_end_evaluation_failure_policy(tmp_path, failure):
     await trainer._run_step_end_callbacks(first)
     if failure == "optional":
         assert observations[-1]["eval/selection_eligible"] == 1.0
+        assert observations[-1]["eval/optional_source_failures"] == 1.0
     else:
         assert observations == [{"eval/failures": 1.0}]
-        assert read_evaluations(cfg.trainer.export_path, attempt_id="eval-attempt", step=1) == []
+        if failure != "skip-storage":
+            assert read_evaluations(cfg.trainer.export_path, attempt_id="eval-attempt", step=1) == []
     assert scheduler.dispatch_open and not runner.active
     evaluation.metric_groups.clear()
     trainer.global_step = 2

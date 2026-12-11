@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
 
-from skyrl_train.rollouts.training_record import TrainingRollout, mask_rollout_error
+from skyrl_train.rollouts.training_record import MASKABLE_TASK_HOOK_ERRORS, TrainingRollout, mask_rollout_error
 from taskcompendium.models import TaskSpec
 
 from skyrl_train.rollouts.genrm_grading import grade_genrm_rollouts
@@ -62,11 +62,13 @@ async def grade_groups(
         eligible = [rollout_loss_eligible(record, error_handling, logprobs_required=logprobs_required) for record in records]
         try:
             graded = await asyncio.to_thread(grader, task, specification, records, eligible, phase)
-        except (TypeError, AttributeError, AssertionError) as error:
+        except MASKABLE_TASK_HOOK_ERRORS as error:
             graded = [mask_rollout_error(record, error, operation="grade") for record in records]
-        if len(graded) != len(indices):
+        if not isinstance(graded, Sequence) or len(graded) != len(indices):
             raise GroupGradingInvariantError("Group grader must return one rollout per input")
         for index, record in zip(indices, graded, strict=True):
+            if not isinstance(record, TrainingRollout):
+                raise GroupGradingInvariantError("Group grader returned a result that is not a rollout")
             if record.task_id != task.id:
                 raise GroupGradingInvariantError("Group grader changed a rollout task ID")
             result[index] = record
