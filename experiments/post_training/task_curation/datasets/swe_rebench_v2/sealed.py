@@ -13,8 +13,7 @@ a task Marin runs and grades: the package's setup files go to the agent's machin
 # datasets/repair_releases.py and ingest_stages/configs/swe-rebench-sealed-receipt-binding.json. The
 # 2026-12-07 release rewrites each package's setup to an explicit `bash -c` command on that branch,
 # which is unmerged, so no in-repo producer revision can be pinned here. The 2026-12-11 release is
-# the 2026-12-07 release with each task's base image on cr.hf.co at the same digest; rehost_release.py
-# builds it.
+# the 2026-12-07 release with each task's base image on cr.hf.co at the same digest.
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
