@@ -129,9 +129,10 @@ RUNTIME_CONFIGURATION = (
     "/etc/ssl/certs",
 )
 MOUNTINFO = Path("/proc/self/mountinfo")
-# A prepared image runs in a user namespace that maps only uid 0. APT drops
-# privileges to ``_apt`` for downloads, and that uid does not exist there.
-APT_SANDBOX_SCRIPT = "if [ -d /etc/apt/apt.conf.d ]; then cat > /etc/apt/apt.conf.d/00shellbox-sandbox-user; fi"
+# A prepared image's commands run as uid 0 without capabilities, so they cannot change user.
+# APT drops privileges to ``_apt`` for downloads unless this setting keeps it as root. APT reads
+# apt.conf.d in name order and the last value wins, so this file sorts after the image's own files.
+APT_SANDBOX_SCRIPT = "if [ -d /etc/apt/apt.conf.d ]; then cat > /etc/apt/apt.conf.d/99shellbox-sandbox-user; fi"
 APT_SANDBOX_CONFIG = b'APT::Sandbox::User "root";\n'
 # A prepared image gets the host resolver, as in a container runtime. The image's
 # own file can be a symlink or name a resolver that the host cannot reach.
@@ -1198,13 +1199,14 @@ def _check_task(spec: TaskSpec) -> None:
 async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> None:
     """Write the files that a container runtime supplies at start, then create the image workdir."""
     root = PurePosixPath("/")
-    steps = [
-        ("the task resolver", RESOLVER_SCRIPT, root, HOST_RESOLVER.read_bytes()),
-        ("the APT sandbox user", APT_SANDBOX_SCRIPT, root, APT_SANDBOX_CONFIG),
-        ("the image workdir", 'mkdir -p -- "$1"', _absolute_path(machine.spec.workdir), b""),
-    ]
+    steps: list[tuple[str, str, PurePosixPath, bytes]] = []
     if aliases is not None:
-        steps.insert(0, ("task aliases", "mkdir -p /etc && cat > /etc/hosts", root, aliases.encode()))
+        steps.append(("task aliases", "mkdir -p /etc && cat > /etc/hosts", root, aliases.encode()))
+    # On a host without a resolver the image keeps its own, as host-program machines do.
+    if HOST_RESOLVER.exists():
+        steps.append(("the task resolver", RESOLVER_SCRIPT, root, HOST_RESOLVER.read_bytes()))
+    steps.append(("the APT sandbox user", APT_SANDBOX_SCRIPT, root, APT_SANDBOX_CONFIG))
+    steps.append(("the image workdir", 'mkdir -p -- "$1"', _absolute_path(machine.spec.workdir), b""))
     for purpose, script, path, stdin in steps:
         result = await machine._control(script, path, stdin=stdin)
         if result.exit_code != 0:
