@@ -32,7 +32,10 @@ from marin.experiment.cli import build_options
 
 from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
 from experiments.grug.moe_hero_ep.launch_h100_ladder_lce import (
-    LCE_PHASES,
+    LCE_16K,
+    LCE_65K,
+    LCE_262K,
+    LCEPhase,
     build_h100_ladder_lce_run,
 )
 from experiments.grug.moe_hero_ep.launch_h100_ladder_sft import build_h100_ladder_sft_run
@@ -53,71 +56,63 @@ class Layout:
 
 @dataclasses.dataclass(frozen=True)
 class RungLayouts:
-    lce: tuple[Layout, ...]
-    """One layout per LCE phase."""
+    ctx16k: Layout
+    ctx65k: Layout
+    ctx262k: Layout
     sft: Layout
 
 
 MOCHIKO_LAYOUTS = {
-    "d512": RungLayouts((Layout(1, 1), Layout(1, 1), Layout(1, 4)), Layout(1, 4)),
-    "d768": RungLayouts((Layout(2, 1), Layout(1, 1), Layout(2, 8)), Layout(2, 8)),
-    "d1024": RungLayouts((Layout(4, 1), Layout(1, 1), Layout(2, 8)), Layout(2, 8)),
-    "d1536": RungLayouts((Layout(8, 1), Layout(4, 4), Layout(4, 4)), Layout(4, 4)),
+    "d512": RungLayouts(ctx16k=Layout(1, 1), ctx65k=Layout(1, 1), ctx262k=Layout(1, 4), sft=Layout(1, 4)),
+    "d768": RungLayouts(ctx16k=Layout(2, 1), ctx65k=Layout(1, 1), ctx262k=Layout(2, 8), sft=Layout(2, 8)),
+    "d1024": RungLayouts(ctx16k=Layout(4, 1), ctx65k=Layout(1, 1), ctx262k=Layout(2, 8), sft=Layout(2, 8)),
+    "d1536": RungLayouts(ctx16k=Layout(8, 1), ctx65k=Layout(4, 4), ctx262k=Layout(4, 4), sft=Layout(4, 4)),
 }
 
-
-CONTEXT_STAGES = ("ctx4k", *(f"ctx{phase.seq_len // 1000}k" for phase in LCE_PHASES))
-STAGES = (*CONTEXT_STAGES, "sft")
+STAGES = ("ctx4k", "ctx16k", "ctx65k", "ctx262k", "sft")
 # The pretraining and context stages' version. Seed 0's artifacts at this version are the Mix25 ladder's runs.
 CONTEXT_STAGE_VERSION = "2026.12.11"
 
 
-def _run_tag(size: str, seed: int) -> str:
-    return f"mochiko-{size}" if seed == 0 else f"mochiko-{size}-seed{seed}"
-
-
-def _context_stages(size: str, seed: int) -> list[ArtifactStep[HeroThroughputResult]]:
-    """``size``'s pretraining and context stages, in ``CONTEXT_STAGES`` order."""
+def mochiko_stages(size: str, *, seed: int = 0, stop_after: str = "sft") -> list[ArtifactStep[HeroThroughputResult]]:
+    """One Mochiko rung's stages through ``stop_after``, in ``STAGES`` order."""
     layouts = MOCHIKO_LAYOUTS[size]
-    tag = _run_tag(size, seed)
-    stage = build_h100_ladder_run(
-        run_id=f"{tag}-{CONTEXT_STAGES[0]}",
-        size=size,
-        seed=seed,
-        mixture_switch_fraction=MOCHIKO_MIXTURE_SWITCH_FRACTION,
-        version=CONTEXT_STAGE_VERSION,
-    )
-    stages = [stage]
-    for name, phase, layout in zip(CONTEXT_STAGES[1:], LCE_PHASES, layouts.lce, strict=True):
-        stage = build_h100_ladder_lce_run(
-            run_id=f"{tag}-{name}",
+    tag = f"mochiko-{size}" if seed == 0 else f"mochiko-{size}-seed{seed}"
+
+    def context_phase(
+        stage: str, phase: LCEPhase, previous: ArtifactStep[HeroThroughputResult], layout: Layout
+    ) -> ArtifactStep[HeroThroughputResult]:
+        return build_h100_ladder_lce_run(
+            run_id=f"{tag}-{stage}",
             size=size,
             phase=phase,
-            initialize_from=stage,
+            initialize_from=previous,
             seed=seed,
             mixture_switch_fraction=MOCHIKO_MIXTURE_SWITCH_FRACTION,
             nodes=layout.nodes,
             context_axis_size=layout.context_axis_size,
             version=CONTEXT_STAGE_VERSION,
         )
-        stages.append(stage)
-    return stages
 
-
-def mochiko_stages(
-    size: str, *, seed: int = 0, stop_after: str = STAGES[-1]
-) -> list[ArtifactStep[HeroThroughputResult]]:
-    """One Mochiko rung's stages through ``stop_after``, in ``STAGES`` order."""
-    stages = _context_stages(size, seed)
-    if stop_after in CONTEXT_STAGES:
-        return stages[: CONTEXT_STAGES.index(stop_after) + 1]
-    layout = MOCHIKO_LAYOUTS[size].sft
-    sft = build_h100_ladder_sft_run(
-        run_id=f"{_run_tag(size, seed)}-sft",
+    ctx4k = build_h100_ladder_run(
+        run_id=f"{tag}-ctx4k",
         size=size,
-        initialize_from=stages[-1],
-        nodes=layout.nodes,
-        context_axis_size=layout.context_axis_size,
+        seed=seed,
+        mixture_switch_fraction=MOCHIKO_MIXTURE_SWITCH_FRACTION,
+        version=CONTEXT_STAGE_VERSION,
+    )
+    ctx16k = context_phase("ctx16k", LCE_16K, ctx4k, layouts.ctx16k)
+    ctx65k = context_phase("ctx65k", LCE_65K, ctx16k, layouts.ctx65k)
+    ctx262k = context_phase("ctx262k", LCE_262K, ctx65k, layouts.ctx262k)
+    stages = [ctx4k, ctx16k, ctx65k, ctx262k]
+    if stop_after != "sft":
+        return stages[: STAGES.index(stop_after) + 1]
+    sft = build_h100_ladder_sft_run(
+        run_id=f"{tag}-sft",
+        size=size,
+        initialize_from=ctx262k,
+        nodes=layouts.sft.nodes,
+        context_axis_size=layouts.sft.context_axis_size,
     )
     return [*stages, sft]
 
@@ -132,9 +127,7 @@ def mochiko_stages(
     help="Rung to build; repeatable. Each rung's stages run in order.",
 )
 @click.option("--seed", type=int, default=0, show_default=True, help="Trainer seed for pretraining and LCE.")
-@click.option(
-    "--stop-after", type=click.Choice(STAGES), default=STAGES[-1], show_default=True, help="Last stage to build."
-)
+@click.option("--stop-after", type=click.Choice(STAGES), default="sft", show_default=True, help="Last stage to build.")
 @build_options
 def main(sizes: tuple[str, ...], seed: int, stop_after: str) -> list[ArtifactStep[HeroThroughputResult]]:
     return [stage for size in sizes for stage in mochiko_stages(size, seed=seed, stop_after=stop_after)]
