@@ -277,6 +277,13 @@ class ControllerServiceImpl:
         del ctx
         return storage_creds.mint_storage_credentials(self._storage_creds, request)
 
+    def mint_open_bao_token(
+        self,
+        request: controller_pb2.Controller.MintOpenBaoTokenRequest,
+        ctx: RequestContext,
+    ) -> controller_pb2.Controller.MintOpenBaoTokenResponse:
+        return jobs.mint_openbao_token(self._jobs, request, ctx)
+
     def get_current_user(
         self,
         request: job_pb2.GetCurrentUserRequest,

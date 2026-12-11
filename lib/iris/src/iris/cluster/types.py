@@ -25,6 +25,7 @@ from typing import Any, NewType
 
 import cloudpickle
 import humanfriendly
+from rigging.openbao_secrets import validate_secret_ref
 from rigging.provenance import LAUNCH_PROVENANCE_ENV, launch_provenance
 from rigging.secrets import SecretBehavior, validate_secret_name
 from rigging.telemetry.probes.nccl_client import NCCL_RAS_ENABLE_ENV
@@ -837,6 +838,7 @@ class EnvironmentSpec:
     env_vars: dict[str, str] | None = None
     secrets: dict[str, str] = field(default_factory=dict, repr=False)
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT
+    secret_refs: Sequence[str] = ()
     extras: Sequence[str] | None = None
     setup_scripts: Sequence[str] | None = None
     sync_packages: Sequence[str] | None = None
@@ -894,10 +896,18 @@ class EnvironmentSpec:
 
         for name in self.secrets:
             validate_secret_name(name)
+        validated_refs = [validate_secret_ref(ref) for ref in self.secret_refs]
+        proto_secret_behavior = (
+            job_pb2.SECRET_BEHAVIOR_ISOLATE
+            if self.secret_behavior == SecretBehavior.ISOLATE
+            else job_pb2.SECRET_BEHAVIOR_INHERIT
+        )
         return job_pb2.EnvironmentConfig(
             env_vars=merged_env_vars,
             secrets=self.secrets,
             setup_scripts=setup_scripts,
+            secret_refs=validated_refs,
+            secret_behavior=proto_secret_behavior,
         )
 
     def to_sandbox_proto(self) -> job_pb2.EnvironmentConfig:
@@ -912,10 +922,13 @@ class EnvironmentSpec:
             raise ValueError("A sandbox job has no workspace to sync; extras, pip_packages and sync_packages need one")
         for name in self.secrets:
             validate_secret_name(name)
+        validated_refs = [validate_secret_ref(ref) for ref in self.secret_refs]
         return job_pb2.EnvironmentConfig(
             env_vars=dict(self.env_vars or {}),
             secrets=self.secrets,
             setup_scripts=[s for s in self.setup_scripts or [] if s.strip()],
+            secret_refs=validated_refs,
+            secret_behavior=job_pb2.SECRET_BEHAVIOR_ISOLATE,
         )
 
 

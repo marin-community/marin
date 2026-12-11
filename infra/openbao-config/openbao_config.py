@@ -7,6 +7,8 @@ Manages OpenBao configuration that Pulumi can safely preview, reconcile, and pru
 - Static and per-cluster ACL policies (`policies/*.hcl`).
 - Primary-cluster Kubernetes auth roles (`auth/kubernetes/role/*`).
 - Spoke CKS stateless OIDC JWT auth backends and roles (`auth/k8s-<cluster>/*`).
+- Per-cluster Iris workload-identity EdDSA JWT auth backends, entity-templated
+  task policies, and short-lived task roles (`auth/iris-jwt-<cluster>/*`).
 - Human OIDC login roles (`auth/oidc/role/{operator,human-s3}`; `auth/oidc/config`
   remains out-of-band so `oidc_client_secret` never enters Pulumi state).
 - OpenBao Identity OIDC provider, signing key, and CoreWeave WIF roles.
@@ -35,6 +37,18 @@ PKI_PG_CLIENT_BACKEND = "pki_pg_client"
 
 OPERATOR_ADMIN_POLICY = "operator-admin"
 CW_HUMAN_S3_POLICY = "cw-human-s3"
+USER_SELF_POLICY = "user-self"
+TASK_TEAM_RESEARCH_POLICY = "task-team-research"
+IRIS_TASK_USER_POLICY_TEMPLATE = "iris-task-user"
+IRIS_JWT_TASK_ROLE = "iris-task"
+IRIS_JWT_GROUPS_CLAIM = "secret_groups"
+IRIS_TASK_TEAM_GROUPS: tuple[tuple[str, str], ...] = (("research", TASK_TEAM_RESEARCH_POLICY),)
+IRIS_TASK_TOKEN_TTL = 300
+IRIS_TASK_TOKEN_MAX_TTL = 300
+IRIS_TASK_TOKEN_TYPE = "service"
+IRIS_TASK_JWT_AUDIENCE = "openbao"
+IRIS_TASK_JWT_ROLE_CLAIM = "task-secrets"
+IRIS_JWT_SUPPORTED_ALGS: tuple[str, ...] = ("EdDSA",)
 BOUND_CLAIMS_TYPE_STRING = "string"
 BOUND_CLAIMS_TYPE_GLOB = "glob"
 DEFAULT_HUMAN_EMAIL_DOMAIN = "openathena.ai"
@@ -122,6 +136,15 @@ class _CwWifOidcResources:
     roles: dict[str, vault.identity.OidcRole]
 
 
+@dataclass(frozen=True)
+class _IrisJwtAuthResources:
+    backends: dict[str, vault.jwt.AuthBackend]
+    policies: dict[str, vault.Policy]
+    roles: dict[str, vault.jwt.AuthBackendRole]
+    groups: dict[str, vault.identity.Group]
+    group_aliases: dict[str, vault.identity.GroupAlias]
+
+
 STATIC_POLICY_NAMES: tuple[str, ...] = (
     OPERATOR_ADMIN_POLICY,
     "iris-hub",
@@ -131,6 +154,7 @@ STATIC_POLICY_NAMES: tuple[str, ...] = (
     "cert-manager-pg-grafana",
     "snapshot-backup",
     CW_HUMAN_S3_POLICY,
+    TASK_TEAM_RESEARCH_POLICY,
 )
 
 STATIC_PRIMARY_K8S_ROLES: tuple[K8sAuthRoleSpec, ...] = (
@@ -184,6 +208,28 @@ class OpenBaoConfigStackArgs:
             )
 
 
+def iris_jwt_auth_path(cluster: str) -> str:
+    """Return the OpenBao JWT auth mount path for Iris task workload identity."""
+    return f"iris-jwt-{cluster}"
+
+
+def iris_task_user_policy_name(cluster: str) -> str:
+    """Return the per-cluster entity-templated user task secret policy name."""
+    return f"{IRIS_TASK_USER_POLICY_TEMPLATE}-{cluster}"
+
+
+def iris_jwks_url(cluster: str) -> str:
+    """Return the default Iris controller JWKS endpoint URL for a cluster."""
+    return f"https://iris-{cluster}.oa.dev/.well-known/jwks.json"
+
+
+def _validate_auth_accessor(accessor: str, *, label: str) -> str:
+    cleaned = accessor.strip()
+    if not cleaned or any(ch in cleaned for ch in (" ", "\t", "\n", "{", "}", "/")):
+        raise ValueError(f"invalid OpenBao {label} auth mount accessor: {accessor!r}")
+    return cleaned
+
+
 def read_static_policy(name: str, *, policies_dir: Path = POLICIES_DIR) -> str:
     return (policies_dir / f"{name}.hcl").read_text(encoding="utf-8")
 
@@ -192,6 +238,20 @@ def render_spoke_policy(template_name: str, cluster: str, *, policies_dir: Path 
     """Render a per-cluster spoke HCL policy template (`{{cluster}}` -> `cluster`)."""
     template = (policies_dir / f"{template_name}.hcl").read_text(encoding="utf-8")
     return template.replace("{{cluster}}", cluster)
+
+
+def render_user_self_policy(oidc_accessor: str, *, policies_dir: Path = POLICIES_DIR) -> str:
+    """Render the entity-templated `user-self` policy with the `oidc` auth mount accessor."""
+    cleaned = _validate_auth_accessor(oidc_accessor, label="OIDC")
+    template = (policies_dir / f"{USER_SELF_POLICY}.hcl").read_text(encoding="utf-8")
+    return template.replace("{{oidc_accessor}}", cleaned)
+
+
+def render_iris_task_user_policy(iris_jwt_accessor: str, *, policies_dir: Path = POLICIES_DIR) -> str:
+    """Render the entity-templated `iris-task-user` policy with a cluster's Iris JWT accessor."""
+    cleaned = _validate_auth_accessor(iris_jwt_accessor, label="Iris JWT")
+    template = (policies_dir / f"{IRIS_TASK_USER_POLICY_TEMPLATE}.hcl").read_text(encoding="utf-8")
+    return template.replace("{{iris_jwt_accessor}}", cleaned)
 
 
 def build_primary_k8s_roles(primary_cluster: str) -> tuple[K8sAuthRoleSpec, ...]:
@@ -254,6 +314,12 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
         self.policies = self._create_policies(args)
         self.primary_k8s_roles = self._create_primary_k8s_roles(args.primary_cluster)
         self.spoke_auth_backends, self.spoke_jwt_roles = self._create_spoke_jwt_auth(args)
+        iris_jwt = self._create_iris_jwt_auth(args)
+        self.iris_jwt_backends = iris_jwt.backends
+        self.iris_jwt_roles = iris_jwt.roles
+        self.iris_jwt_groups = iris_jwt.groups
+        self.iris_jwt_group_aliases = iris_jwt.group_aliases
+        self.policies.update(iris_jwt.policies)
         self.human_oidc_roles = self._create_human_oidc_roles(args)
         cw_wif = self._create_cw_wif_oidc(args)
         self.identity_oidc = cw_wif.identity_oidc
@@ -266,6 +332,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
                 "policies": sorted(self.policies.keys()),
                 "primaryK8sRoles": sorted(self.primary_k8s_roles.keys()),
                 "spokeAuthPaths": sorted(self.spoke_auth_backends.keys()),
+                "irisJwtAuthPaths": sorted(self.iris_jwt_backends.keys()),
                 "cwOidcRoles": sorted(self.cw_oidc_roles.keys()),
                 "pkiRoles": sorted(self.pki_roles.keys()),
             }
@@ -307,6 +374,17 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
                     policy=render_spoke_policy(template_name, spoke.name),
                     opts=self._child_opts(),
                 )
+
+        oidc_accessor = vault.get_auth_backend_output(
+            path=OIDC_AUTH_BACKEND,
+            opts=pulumi.InvokeOutputOptions(provider=self._provider),
+        ).accessor
+        created[USER_SELF_POLICY] = vault.Policy(
+            f"policy-{USER_SELF_POLICY}",
+            name=USER_SELF_POLICY,
+            policy=oidc_accessor.apply(render_user_self_policy),
+            opts=self._child_opts(),
+        )
         return created
 
     def _create_primary_k8s_roles(self, primary_cluster: str) -> dict[str, vault.kubernetes.AuthBackendRole]:
@@ -364,8 +442,92 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
                 )
         return backends, roles
 
+    def _create_iris_jwt_auth(self, args: OpenBaoConfigStackArgs) -> _IrisJwtAuthResources:
+        """Provision per-cluster Iris workload-identity JWT mounts, policies, task role, and external team groups."""
+        clusters = (args.primary_cluster, *(spoke.name for spoke in args.spokes))
+        backends: dict[str, vault.jwt.AuthBackend] = {}
+        policies: dict[str, vault.Policy] = {}
+        roles: dict[str, vault.jwt.AuthBackendRole] = {}
+        groups: dict[str, vault.identity.Group] = {}
+        group_aliases: dict[str, vault.identity.GroupAlias] = {}
+
+        for cluster in clusters:
+            auth_path = iris_jwt_auth_path(cluster)
+            backend = vault.jwt.AuthBackend(
+                f"jwt-backend-{auth_path}",
+                path=auth_path,
+                type="jwt",
+                jwks_url=iris_jwks_url(cluster),
+                bound_issuer=cluster,
+                jwt_supported_algs=list(IRIS_JWT_SUPPORTED_ALGS),
+                opts=self._child_opts(),
+            )
+            backends[auth_path] = backend
+
+            user_policy_name = iris_task_user_policy_name(cluster)
+            user_policy = vault.Policy(
+                f"policy-{user_policy_name}",
+                name=user_policy_name,
+                policy=backend.accessor.apply(render_iris_task_user_policy),
+                opts=self._child_opts(depends_on=[backend]),
+            )
+            policies[user_policy_name] = user_policy
+
+            task_role_key = f"{auth_path}/{IRIS_JWT_TASK_ROLE}"
+            roles[task_role_key] = vault.jwt.AuthBackendRole(
+                f"jwt-role-{auth_path}-{IRIS_JWT_TASK_ROLE}",
+                backend=backend.path,
+                role_name=IRIS_JWT_TASK_ROLE,
+                role_type="jwt",
+                user_claim="sub",
+                groups_claim=IRIS_JWT_GROUPS_CLAIM,
+                bound_audiences=[IRIS_TASK_JWT_AUDIENCE],
+                bound_claims_type=BOUND_CLAIMS_TYPE_STRING,
+                bound_claims={"role": IRIS_TASK_JWT_ROLE_CLAIM},
+                token_policies=[user_policy_name],
+                token_ttl=IRIS_TASK_TOKEN_TTL,
+                token_max_ttl=IRIS_TASK_TOKEN_MAX_TTL,
+                token_type=IRIS_TASK_TOKEN_TYPE,
+                opts=self._child_opts(depends_on=[backend, user_policy]),
+            )
+
+            # OpenBao external identity groups accept at most one GroupAlias, so each
+            # cluster JWT mount gets its own external group carrying the team policy.
+            for group_name, policy_name in IRIS_TASK_TEAM_GROUPS:
+                group_resource_name = f"{policy_name}-{cluster}"
+                group = vault.identity.Group(
+                    f"identity-group-{group_resource_name}",
+                    name=group_resource_name,
+                    type="external",
+                    policies=[policy_name],
+                    opts=self._child_opts(depends_on=[self.policies[policy_name]]),
+                )
+                groups[group_resource_name] = group
+                alias_key = f"{auth_path}/{group_name}"
+                group_aliases[alias_key] = vault.identity.GroupAlias(
+                    f"identity-group-alias-{auth_path}-{group_name}",
+                    name=group_name,
+                    mount_accessor=backend.accessor,
+                    canonical_id=group.id,
+                    opts=self._child_opts(depends_on=[backend, group]),
+                )
+
+        return _IrisJwtAuthResources(
+            backends=backends,
+            policies=policies,
+            roles=roles,
+            groups=groups,
+            group_aliases=group_aliases,
+        )
+
     def _create_human_oidc_roles(self, args: OpenBaoConfigStackArgs) -> dict[str, vault.jwt.AuthBackendRole]:
         operator_redirect_uris = [OIDC_LOCAL_CALLBACK_URI, *OIDC_LOCAL_UI_CALLBACK_URIS]
+        operator_policies = [
+            OPERATOR_ADMIN_POLICY,
+            CW_HUMAN_S3_POLICY,
+            USER_SELF_POLICY,
+            TASK_TEAM_RESEARCH_POLICY,
+        ]
         operator_role = vault.jwt.AuthBackendRole(
             "oidc-role-operator",
             backend=OIDC_AUTH_BACKEND,
@@ -377,11 +539,12 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             bound_claims_type=BOUND_CLAIMS_TYPE_STRING,
             # pulumi-vault encodes multi-value string claims as comma-separated entries.
             bound_claims={"email": ",".join(args.operator_emails)},
-            token_policies=[OPERATOR_ADMIN_POLICY, CW_HUMAN_S3_POLICY],
+            token_policies=operator_policies,
             token_ttl=HUMAN_TOKEN_TTL,
             token_max_ttl=HUMAN_TOKEN_MAX_TTL,
-            opts=self._child_opts(depends_on=[self.policies[OPERATOR_ADMIN_POLICY], self.policies[CW_HUMAN_S3_POLICY]]),
+            opts=self._child_opts(depends_on=[self.policies[p] for p in operator_policies]),
         )
+        human_s3_policies = [CW_HUMAN_S3_POLICY, USER_SELF_POLICY, TASK_TEAM_RESEARCH_POLICY]
         human_s3_role = vault.jwt.AuthBackendRole(
             "oidc-role-human-s3",
             backend=OIDC_AUTH_BACKEND,
@@ -392,10 +555,10 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             oidc_scopes=list(OIDC_SCOPES),
             bound_claims_type=BOUND_CLAIMS_TYPE_GLOB,
             bound_claims={"email": f"*@{args.human_allowed_email_domain}"},
-            token_policies=[CW_HUMAN_S3_POLICY],
+            token_policies=human_s3_policies,
             token_ttl=HUMAN_TOKEN_TTL,
             token_max_ttl=HUMAN_TOKEN_MAX_TTL,
-            opts=self._child_opts(depends_on=[self.policies[CW_HUMAN_S3_POLICY]]),
+            opts=self._child_opts(depends_on=[self.policies[p] for p in human_s3_policies]),
         )
         return {"operator": operator_role, "human-s3": human_s3_role}
 

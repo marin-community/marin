@@ -607,6 +607,7 @@ def run_iris_job(
     extra_bundle_includes: Sequence[str] = (),
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
+    secret_refs: Sequence[str] = (),
     tags: job_pb2.JobTags | None = None,
     description: str | None = None,
 ) -> int:
@@ -716,6 +717,7 @@ def run_iris_job(
         env_vars=env_vars,
         secrets=secrets,
         secret_behavior=secret_behavior,
+        secret_refs=secret_refs,
         replicas=replicas,
         max_retries=max_retries,
         timeout=timeout,
@@ -773,6 +775,7 @@ def _submit_and_wait_job(
     extra_bundle_includes: Sequence[str] = (),
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
+    secret_refs: Sequence[str] = (),
     tags: job_pb2.JobTags | None = None,
     description: str | None = None,
 ) -> int:
@@ -798,6 +801,7 @@ def _submit_and_wait_job(
             env_vars=env_vars,
             secrets=dict(secrets or {}),
             secret_behavior=secret_behavior,
+            secret_refs=tuple(secret_refs),
             extras=extras or [],
             setup_scripts=setup_scripts,
             sync_packages=sync_packages or [],
@@ -917,6 +921,15 @@ Examples:
     default="inherit",
     show_default=True,
     help="Forward the current secrets bundle or use only explicit secrets. Sandboxes always isolate.",
+)
+@click.option(
+    "--secret-ref",
+    "secret_refs",
+    multiple=True,
+    help=(
+        "OpenBao KV v2 secret reference to fetch at task startup "
+        "(e.g. --secret-ref secret/tasks/users/me/hf or secret/tasks/teams/research/wandb). Repeatable."
+    ),
 )
 @click.option(
     "--tpu",
@@ -1105,6 +1118,7 @@ def run(
     env_vars: tuple[tuple[str, str], ...],
     secret_sources: tuple[tuple[str, str], ...],
     secret_behavior: str,
+    secret_refs: tuple[str, ...],
     tpu: str | None,
     gpu: str | None,
     cpu: float,
@@ -1177,6 +1191,7 @@ def run(
             env_vars=env_vars_dict,
             secrets=secrets,
             secret_behavior=SecretBehavior[secret_behavior.upper()],
+            secret_refs=secret_refs,
             controller_url=controller_url,
             tpu=tpu,
             gpu=gpu,

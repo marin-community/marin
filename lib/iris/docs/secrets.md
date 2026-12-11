@@ -87,6 +87,50 @@ inherit neither parent `env_vars` nor secrets. A sandbox always receives only
 its own explicit secrets, even with `INHERIT`, and no cluster credentials. See
 [container profiles](container-profiles.md).
 
+## OpenBao secret references
+
+On Kubernetes clusters configured with OpenBao workload identity, tasks can fetch
+secrets directly from OpenBao at startup without storing plaintext secret values
+in Iris job state.
+
+Store personal credentials under `secret/tasks/users/<email>/<name>` using the
+OpenBao CLI:
+
+```bash
+export BAO_ADDR=https://openbao.oa.dev
+bao login -method=oidc -role=human-s3
+bao kv put secret/tasks/users/<your-email>/hf HF_TOKEN=hf_...
+```
+
+Reference personal or shared team secrets when submitting a job:
+
+```bash
+iris job run \
+  --secret-ref secret/tasks/users/me/hf \
+  --secret-ref secret/tasks/teams/research/wandb \
+  -- python app.py
+```
+
+In Python, pass `EnvironmentSpec(secret_refs=("secret/tasks/users/me/hf",))`.
+The controller expands `secret/tasks/users/me/...` to the submitting user's
+namespace, checks ownership and team membership, and inherits parent references
+onto non-sandbox children unless `SecretBehavior.ISOLATE` is set. Fetched keys
+are merged with any inline or brokered storage credentials and delivered as
+read-only files under `/run/rigging/secrets`. OpenBao secret references require
+the Kubernetes backend, a non-sandbox profile, and `CLUSTER` or `ALLOWLIST`
+egress.
+
+To enable OpenBao task secrets on a Kubernetes cluster, set `auth.openbao_api_addr`
+and explicit team membership patterns in `auth.secret_group_members`:
+
+```yaml
+auth:
+  openbao_api_addr: https://openbao.oa.dev
+  secret_group_members:
+    research:
+      - "*@openathena.ai"
+```
+
 ## Source references
 
 OpenBao on the CoreWeave control plane (`openbao.oa.dev`) is Marin's canonical

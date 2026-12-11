@@ -53,6 +53,10 @@ FEDERATION_SCOPED_RPCS: frozenset[str] = frozenset({"ProfileTask", "ExecInContai
 MINT_STORAGE_CREDENTIALS_RPC = "MintStorageCredentials"
 STORAGE_CREDENTIALS_ALLOWED_ROLES: frozenset[str] = frozenset({"admin", "user", "task"})
 
+# OpenBao task JWT minting RPC: restricted strictly to running tasks carrying a
+# controller-minted task token bound to a concrete job_id.
+MINT_OPENBAO_TOKEN_RPC = "MintOpenBaoToken"
+
 
 class AuthzAction(StrEnum):
     """Actions requiring authorization. Add new actions here; policy is in POLICY."""
@@ -144,6 +148,11 @@ def authorize_method(identity: VerifiedIdentity, method_name: str) -> None:
         raise ConnectError(
             Code.PERMISSION_DENIED,
             f"Role '{identity.role}' cannot call {MINT_STORAGE_CREDENTIALS_RPC}",
+        )
+    if method_name == MINT_OPENBAO_TOKEN_RPC and (identity.role != "task" or not identity.job_id):
+        raise ConnectError(
+            Code.PERMISSION_DENIED,
+            f"Role '{identity.role}' cannot call {MINT_OPENBAO_TOKEN_RPC}; only task tokens are permitted",
         )
 
 

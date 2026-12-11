@@ -15,7 +15,7 @@ import re
 import shlex
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -116,7 +116,9 @@ from iris.cluster.platforms.k8s.types import (
 )
 from iris.cluster.procfs import stat_fields_after_comm
 from iris.cluster.runtime.env import (
+    IRIS_CONTROLLER_ADDRESS_ENV,
     IRIS_NODE_NAME_ENV,
+    IRIS_TASK_TOKEN_ENV,
     IRIS_WORKER_REGION_ENV,
     OUTPUT_MOUNT,
     TASK_OUTPUT_FINALIZING_STATUS,
@@ -233,6 +235,11 @@ _RUNTIME_LABEL_VALUE = IRIS_KUBERNETES_RUNTIME
 _POD_PHASE_RUNNING = "Running"
 _JOB_SECRET_VOLUME_NAME = "job-secrets"
 _JOB_STORAGE_VOLUME_NAME = "job-storage-secrets"
+_OPENBAO_INLINE_SECRETS_VOLUME_NAME = "job-inline-secrets"
+_OPENBAO_INLINE_SECRETS_MOUNT_PATH = "/run/rigging/inline-secrets"
+_OPENBAO_SECRETS_TMPFS_SIZE_LIMIT = "16Mi"
+_OPENBAO_FETCH_CONTAINER_NAME = "fetch-secrets"
+_CONTROLLER_IMAGE_PYTHON = ".venv/bin/python"
 
 # Native log-shipping sidecar (initContainer + restartPolicy: Always). It reads
 # the task container's CRI log file from the node and pushes to finelog, so the
@@ -659,9 +666,136 @@ class PodConfig:
     egress_allowlist: EgressAllowlistConfig | None = None
 
 
+def _build_openbao_fetch_init_container(
+    *,
+    fetch_image: str,
+    controller_address: str,
+    task_token: str,
+    has_inline_secrets: bool,
+    mount_policy_secret: bool,
+) -> dict:
+    """Build the init container that mints a fresh OpenBao JWT on demand and populates memory tmpfs."""
+    command = [
+        _CONTROLLER_IMAGE_PYTHON,
+        "-m",
+        "iris.cluster.runtime.fetch_secrets",
+        "--output-dir",
+        str(SECRETS_DIR),
+        "--file-mode",
+        f"{SECRET_FILE_MODE:04o}",
+    ]
+    if has_inline_secrets:
+        command.extend(["--merge-dir", _OPENBAO_INLINE_SECRETS_MOUNT_PATH])
+
+    mounts: list[dict[str, object]] = [{"name": _JOB_SECRET_VOLUME_NAME, "mountPath": str(SECRETS_DIR)}]
+    if has_inline_secrets or mount_policy_secret:
+        mounts.append(
+            {
+                "name": _OPENBAO_INLINE_SECRETS_VOLUME_NAME,
+                "mountPath": _OPENBAO_INLINE_SECRETS_MOUNT_PATH,
+                "readOnly": True,
+            }
+        )
+    return {
+        "name": _OPENBAO_FETCH_CONTAINER_NAME,
+        "image": fetch_image,
+        "imagePullPolicy": "IfNotPresent",
+        "command": command,
+        "env": [
+            {"name": IRIS_CONTROLLER_ADDRESS_ENV, "value": controller_address},
+            {"name": IRIS_TASK_TOKEN_ENV, "value": task_token},
+        ],
+        "volumeMounts": mounts,
+        "terminationMessagePolicy": "FallbackToLogsOnError",
+        "securityContext": {
+            "allowPrivilegeEscalation": False,
+            "readOnlyRootFilesystem": True,
+            "capabilities": {"drop": ["ALL"]},
+            "seccompProfile": {"type": "RuntimeDefault"},
+        },
+        "resources": {
+            "requests": {"cpu": "100m", "memory": "64Mi"},
+            "limits": {"cpu": "500m", "memory": "128Mi"},
+        },
+    }
+
+
+def _build_task_secret_volumes(
+    pod_name: str,
+    run_req: job_pb2.RunTaskRequest,
+    *,
+    job_secrets: Mapping[str, str],
+    has_openbao: bool,
+    network: TaskNetwork,
+) -> tuple[list[dict], list[dict]]:
+    """Build secret volumes and main-container volumeMounts for a task pod."""
+    needs_policy_gate = _needs_task_policy(run_req, network)
+    if not has_openbao and not job_secrets and not needs_policy_gate:
+        return [], []
+
+    for name in job_secrets:
+        validate_secret_name(name)
+
+    if has_openbao:
+        # OpenBao secret payloads live strictly in memory-backed emptyDir (tmpfs)
+        # populated by fetch-secrets. No OpenBao JWT is ever stored in etcd;
+        # the Pod-owned Secret is only mounted when inline/broker secrets exist
+        # or when a required Secret volume is needed to gate pod startup on the
+        # Cilium egress policy.
+        secret_volumes: list[dict] = [
+            {
+                "name": _JOB_SECRET_VOLUME_NAME,
+                "emptyDir": {"medium": "Memory", "sizeLimit": _OPENBAO_SECRETS_TMPFS_SIZE_LIMIT},
+            }
+        ]
+        if job_secrets:
+            secret_volumes.append(
+                {
+                    "name": _OPENBAO_INLINE_SECRETS_VOLUME_NAME,
+                    "secret": {
+                        "secretName": _task_secret_name(pod_name),
+                        "defaultMode": SECRET_FILE_MODE,
+                        "items": [{"key": name, "path": name} for name in sorted(job_secrets)],
+                    },
+                }
+            )
+        elif needs_policy_gate:
+            secret_volumes.append(
+                {
+                    "name": _OPENBAO_INLINE_SECRETS_VOLUME_NAME,
+                    "secret": {"secretName": _task_secret_name(pod_name), "defaultMode": SECRET_FILE_MODE},
+                }
+            )
+        secret_mounts: list[dict] = [{"name": _JOB_SECRET_VOLUME_NAME, "mountPath": str(SECRETS_DIR), "readOnly": True}]
+        return secret_volumes, secret_mounts
+
+    # The required volume also holds task startup until the pod's egress
+    # policy exists: the provider writes the Secret after the policy.
+    return (
+        [
+            {
+                "name": _JOB_SECRET_VOLUME_NAME,
+                "secret": {"secretName": _task_secret_name(pod_name), "defaultMode": SECRET_FILE_MODE},
+            }
+        ],
+        [{"name": _JOB_SECRET_VOLUME_NAME, "mountPath": str(SECRETS_DIR), "readOnly": True}],
+    )
+
+
 def _build_task_script(run_req: job_pb2.RunTaskRequest, privileged_gpu_count: int) -> str:
     """Build a shell script that runs the setup steps then the run_command."""
     lines = ["set -e", "ulimit -c 0"]
+    if run_req.environment.secret_refs:
+        lines.extend(
+            [
+                f'[ -f "{SECRETS_DIR}/HF_TOKEN" ] && [ -z "${{HF_TOKEN_PATH:-}}" ] && '
+                f'export HF_TOKEN_PATH="{SECRETS_DIR}/HF_TOKEN"',
+                f'[ -f "{SECRETS_DIR}/{AWS_CREDENTIALS_FILENAME}" ] && [ -z "${{AWS_SHARED_CREDENTIALS_FILE:-}}" ] && '
+                f'export AWS_SHARED_CREDENTIALS_FILE="{SECRETS_DIR}/{AWS_CREDENTIALS_FILENAME}"',
+                f'[ -f "{SECRETS_DIR}/{AWS_CREDENTIALS_FILENAME}" ] && [ -z "${{AWS_CONFIG_FILE:-}}" ] && '
+                f'export AWS_CONFIG_FILE="{SECRETS_DIR}/{AWS_CREDENTIALS_FILENAME}"',
+            ]
+        )
     if privileged_gpu_count:
         lines.extend(
             [
@@ -792,7 +926,7 @@ def _build_logship_sidecar(
         {"name": "IRIS_POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
     ]
     if controller_address:
-        env.append({"name": "IRIS_CONTROLLER_ADDRESS", "value": controller_address})
+        env.append({"name": IRIS_CONTROLLER_ADDRESS_ENV, "value": controller_address})
     if log_server_address:
         env.append({"name": "IRIS_LOG_SERVER_URL", "value": log_server_address})
     return {
@@ -802,7 +936,7 @@ def _build_logship_sidecar(
         "restartPolicy": "Always",
         # iris is installed in the image's .venv (resolved relative to the image
         # WORKDIR), so launch the same interpreter the controller container does.
-        "command": [".venv/bin/python", "-m", "iris.cluster.backends.k8s.logship"],
+        "command": [_CONTROLLER_IMAGE_PYTHON, "-m", "iris.cluster.backends.k8s.logship"],
         "env": env,
         "volumeMounts": [{"name": _LOGSHIP_VOLUME_NAME, "mountPath": _NODE_POD_LOG_DIR, "readOnly": True}],
         "resources": {"requests": {"cpu": LOGSHIP_CPU_REQUEST, "memory": "64Mi"}},
@@ -822,7 +956,7 @@ def _build_output_uploader(
         "name": OUTPUT_CONTAINER_NAME,
         "image": image,
         "imagePullPolicy": "IfNotPresent",
-        "command": [".venv/bin/python", "-m", "iris.cluster.backends.k8s.outputship"],
+        "command": [_CONTROLLER_IMAGE_PYTHON, "-m", "iris.cluster.backends.k8s.outputship"],
         "env": [
             *[{"name": name, "value": value} for name, value in task_env.items()],
             *output_uploader_environment(task_id_wire, attempt_uid, policy, source_prefix),
@@ -1064,13 +1198,16 @@ def _build_pod_manifest(
     )
     cluster_env = config.task_env if isolation.include_cluster_env else {}
     job_secrets = task_secret_values(run_req.environment)
+    has_openbao = bool(run_req.environment.secret_refs)
+    if has_openbao and not isolation.supports_openbao_secrets:
+        raise PodManifestError("OpenBao secret_refs require a non-SANDBOX profile with CLUSTER or ALLOWLIST egress")
     job_env = dict(run_req.environment.env_vars)
     combined = {**cluster_env, **job_env, **iris_env}
     # Location comes from the dispatch backend, never from inherited or user env.
     combined.pop(IRIS_WORKER_REGION_ENV, None)
     if worker_region is not None:
         combined[IRIS_WORKER_REGION_ENV] = worker_region
-    if job_secrets:
+    if job_secrets or has_openbao:
         combined[SECRETS_DIR_ENV] = str(SECRETS_DIR)
         for name, value in secret_file_environment(job_secrets).items():
             combined.setdefault(name, value)
@@ -1161,20 +1298,15 @@ def _build_pod_manifest(
         # message with the container's own tail log output instead.
         "terminationMessagePolicy": "FallbackToLogsOnError",
     }
-    if job_secrets or _needs_task_policy(run_req, network):
-        # The required volume also holds task startup until the pod's egress
-        # policy exists: the provider writes the Secret after the policy.
-        for name in job_secrets:
-            validate_secret_name(name)
-        volumes.append(
-            {
-                "name": _JOB_SECRET_VOLUME_NAME,
-                "secret": {"secretName": _task_secret_name(pod_name), "defaultMode": SECRET_FILE_MODE},
-            }
-        )
-        container["volumeMounts"].append(
-            {"name": _JOB_SECRET_VOLUME_NAME, "mountPath": str(SECRETS_DIR), "readOnly": True}
-        )
+    secret_volumes, secret_mounts = _build_task_secret_volumes(
+        pod_name,
+        run_req,
+        job_secrets=job_secrets,
+        has_openbao=has_openbao,
+        network=network,
+    )
+    volumes.extend(secret_volumes)
+    container["volumeMounts"].extend(secret_mounts)
 
     # Raises for DOCKER_ACCESS, which this backend rejects (see _security_context).
     container["securityContext"] = _security_context(run_req.container_profile, has_tpu)
@@ -1282,6 +1414,25 @@ def _build_pod_manifest(
     # Secret's object-store keys and a route to the object store.
     sidecars = isolation.network in (TaskNetwork.CLUSTER, TaskNetwork.ALLOWLIST)
     init_containers: list[dict] = []
+    if has_openbao:
+        if not config.logship_image:
+            raise PodManifestError(
+                "OpenBao secret_refs require kubernetes_provider.logship_image (the iris controller image) "
+                "to run the fetch-secrets init container"
+            )
+        if not config.controller_address:
+            raise PodManifestError("OpenBao secret_refs require controller_address to mint a task OpenBao JWT")
+        if not run_req.task_token:
+            raise PodManifestError("OpenBao secret_refs require a controller-minted task_token to call MintOpenBaoToken")
+        init_containers.append(
+            _build_openbao_fetch_init_container(
+                fetch_image=config.logship_image,
+                controller_address=config.controller_address,
+                task_token=run_req.task_token,
+                has_inline_secrets=bool(job_secrets),
+                mount_policy_secret=_needs_task_policy(run_req, network),
+            )
+        )
     if sidecars:
         init_containers.append(
             _build_logship_sidecar(
@@ -1335,7 +1486,7 @@ def _build_pod_manifest(
         "containers": containers,
         "initContainers": init_containers,
         "volumes": volumes,
-        **({"securityContext": {"fsGroup": SECRET_GROUP}} if job_secrets else {}),
+        **({"securityContext": {"fsGroup": SECRET_GROUP}} if (job_secrets or has_openbao) else {}),
     }
 
     # The RuntimeClass isolates the pod; the container keeps the DEFAULT
@@ -3131,7 +3282,12 @@ class K8sTaskProvider:
             run_req.attempt_id,
         )
 
-    def _apply_pod_owned_resources(self, pod_name: str, task_policy: dict | None, job_secrets: dict[str, str]) -> None:
+    def _apply_pod_owned_resources(
+        self,
+        pod_name: str,
+        task_policy: dict | None,
+        job_secrets: dict[str, str],
+    ) -> None:
         """Apply the Pod's egress policy, if any, and then its Secret, both owned by the Pod.
 
         Kubernetes deletes them with the Pod however it is removed. The Pod's
