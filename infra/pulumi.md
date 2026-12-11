@@ -21,7 +21,7 @@ stacks share `infra/pulumi`, while the shared control plane lives in
   federation ingress and Cloudflare CNAMEs). Each cluster has a stack with
   configuration in `Pulumi.<cluster>.yaml` (`cw-us-east-02a`, `cw-rno2a`,
   `cw-us-east-08a`, `cw-us-west-04a`).
-- **`infra/control-plane` (`marin-control-plane`)** provisions the shared
+- **[`infra/control-plane`](control-plane/README.md) (`marin-control-plane`)** provisions the shared
   control-plane substrate on `cw-us-east-02a`: tainted Genoa NodePool,
   isolated namespaces and NetworkPolicies, 3-node OpenBao HA + VSO, Raft S3
   snapshots, Iris Hub (`iris.oa.dev`), cert-manager ClusterIssuers, and
@@ -80,10 +80,15 @@ for copy-paste environment setup):
   `backend.url` in `Pulumi.yaml`. Export `AWS_ENDPOINT_URL_S3=https://cwobject.com`,
   `AWS_REGION=us-east-02a`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY`.
   The CLI reads `backend.url` directly; do not run `pulumi login` overrides.
-- **Secrets provider.** Active stacks use Pulumi's `passphrase` secrets provider
-  backed by OpenBao (`secret/marin/pulumi`, key `passphrase`), exported via
-  `PULUMI_CONFIG_PASSPHRASE` and configured per stack with
-  `--secrets-provider=passphrase`.
+- **Canonical secret store and secrets provider.** OpenBao on the CoreWeave
+  control plane is Marin's canonical secret store (see
+  [infra/control-plane/README.md](control-plane/README.md)). Store and read
+  secrets with `bao kv put secret/<path> key=value` and
+  `bao kv get -field=key secret/<path>`. Active stacks use Pulumi's
+  `passphrase` secrets provider backed by OpenBao (`secret/marin/pulumi`, key
+  `passphrase`), exported via
+  `export PULUMI_CONFIG_PASSPHRASE="$(bao kv get -field=passphrase secret/marin/pulumi)"`
+  and configured per stack with `--secrets-provider=passphrase`.
 - **Shared virtualenv.** Leaf projects pin `runtime.options.virtualenv` to the
   repository `.venv` so Pulumi reuses the repository dependency closure.
   `infra/pulumi` uses the plain `python` runtime with

@@ -721,23 +721,20 @@ The Clusters dashboard lists the current counts per level under "Finelog hub tab
 segments".
 
 Federation peer reachability comes from `ListPeers` on the Marin controller.
-The controller heartbeat traverses production DNS, TLS, Traefik, the source-IP
-allowlist, and the Iris RPC path from Marin's static egress address. Grafana
-reads the resulting state over its existing VPC path to Marin, so Grafana's
-Cloud Run egress does not need admission to the CoreWeave federation ingress.
+In the CoreWeave manifest (`k8s/cw-us-east-02a.yaml`), Grafana runs on the
+control-plane NodePool, connects to `finelog-marin-hub` in-cluster and
+`https://iris.oa.dev`, and receives its credentials from OpenBao via VSO
+(`secret/grafana/iris-cf-access`, `secret/grafana/finelog`). The Cloud Run,
+`marin-metadata` Postgres, Secret Manager SMTP (`marin-grafana-smtp-credentials`),
+and Google metadata-server notes below describe the retired GCP deployment kept
+here only as historical reference until alerting is re-enabled on CoreWeave.
 
-Alert state — pending (`for`) timers, notification dedup, silences — lives in the
-shared `marin-metadata` Postgres with the rest of Grafana's state (see Deploy), so it
-survives redeploys. `min=max=1` keeps a single alert evaluator.
-
-Email is optional. SMTP is plain Gmail submission (`smtp.gmail.com:587`, STARTTLS),
-sending as grafana@openathena.ai with an app password from Secret Manager; the app
-sends mail itself, so deliverability (SPF, spam filtering) rests on the sending
-account. The deploy enables SMTP only when the `marin-grafana-smtp-credentials`
-secret exists — without it the service still deploys, the email receiver fails
-silently, and critical alerts still reach Slack and Loom. After changing contact
-points or their credentials, send a test notification to all receivers (Alerting
-→ Contact points → Test) rather than trusting config presence.
+Email is optional. In the retired Cloud Run deployment, SMTP used plain Gmail
+submission (`smtp.gmail.com:587`, STARTTLS), sending as grafana@openathena.ai;
+when re-enabling alerting on CoreWeave, store SMTP credentials in OpenBao and
+sync them via VSO. After changing contact points or their credentials, send a
+test notification to all receivers (Alerting → Contact points → Test) rather
+than trusting config presence.
 
 Slack is deliberately *not* a Grafana receiver at all. A Slack incoming webhook
 answers with a bare `ok` and never reveals the message timestamp, so an alert
