@@ -326,16 +326,17 @@ def mint_cw_s3_via_openbao(
 ) -> TemporaryS3Credentials:
     """Mint temporary CoreWeave S3 credentials through OpenBao OIDC.
 
-    Resolves an OpenBao client token in order: explicit ``bao_token``,
-    Kubernetes auth when ``k8s_role`` is provided, ``BAO_TOKEN``, and
-    ``~/.vault-token`` / ``~/.bao-token``.
+    Resolves an OpenBao client token in order: explicit ``bao_token``, a
+    service account login when ``k8s_role`` is provided, ``BAO_TOKEN``, and
+    ``~/.vault-token`` / ``~/.bao-token``. The login works with an OpenBao
+    ``kubernetes`` or ``jwt`` auth mount.
 
     Args:
         oidc_role: OpenBao identity OIDC role name.
         bao_addr: Base URL of the OpenBao server.
         bao_token: Explicit OpenBao client token, if already available.
-        k8s_role: OpenBao Kubernetes auth role for in-cluster login fallback.
-        k8s_mount: Kubernetes auth mount path in OpenBao.
+        k8s_role: OpenBao role for the service account login.
+        k8s_mount: OpenBao auth mount path for the service account login.
         cw_endpoint: CoreWeave API base URL.
         cw_org_id: CoreWeave organization ID.
         duration_seconds: Requested credential lifetime in seconds.
