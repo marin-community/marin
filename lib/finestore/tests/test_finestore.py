@@ -62,7 +62,7 @@ from rigging.filesystem.conditional_object import ConditionalWriteError
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import LAUNCH_PROVENANCE_ENV
 
-_MANUAL_FLUSH_INTERVAL = 3600
+_BACKGROUND_FLUSH_INTERVAL = 3600
 
 
 def _parquet_metadata(path: str) -> pq.FileMetaData:
@@ -156,7 +156,7 @@ def test_iter_rows_streams_latest_values_in_primary_key_order(archive_root):
 
 
 def test_scan_reduced_keeps_latest_projected_values_across_compaction(archive_root):
-    with DataStore.open(archive_root, writer_id="w1", flush_interval=_MANUAL_FLUSH_INTERVAL) as store:
+    with DataStore.open(archive_root, writer_id="w1", flush_interval=_BACKGROUND_FLUSH_INTERVAL) as store:
         table = store.table("samples", primary_key=("doc_id",), on_conflict=OnConflict.SUPERSEDE)
         table.extend(
             [{"doc_id": key, "payload": [{"score": score, "text": "detail"}]} for key, score in [("a", 10), ("b", 20)]]
@@ -168,7 +168,7 @@ def test_scan_reduced_keeps_latest_projected_values_across_compaction(archive_ro
         assert len(before.list_shards("samples")) == 2
 
     compact_table(archive_root, "samples")
-    with DataStore.open(archive_root, writer_id="w2", flush_interval=_MANUAL_FLUSH_INTERVAL) as store:
+    with DataStore.open(archive_root, writer_id="w2", flush_interval=_BACKGROUND_FLUSH_INTERVAL) as store:
         table = store.table("samples", primary_key=("doc_id",), on_conflict=OnConflict.SUPERSEDE)
         table.append({"doc_id": "a", "payload": [{"score": 40, "text": "latest"}]})
         store.flush()
@@ -180,15 +180,16 @@ def test_scan_reduced_keeps_latest_projected_values_across_compaction(archive_ro
         assert payload.type.value_type.names == ["score"]
         return pa.record_batch({"score": payload.values.field("score")})
 
-    pinned = before.scan_reduced("samples", columns=["payload.list.element.score"], reduce=score)
-    current = after.scan_reduced("samples", columns=["payload.list.element.score"], reduce=score)
+    columns = ["payload.list.element.score"]
+    pinned = before.scan_reduced("samples", columns=columns, reduce=score)
+    current = after.scan_reduced("samples", columns=columns, reduce=score)
     assert pinned is not None and current is not None
-    assert {row["doc_id"]: row["score"] for row in pinned.to_pylist()} == {"a": 30, "b": 20}
-    assert {row["doc_id"]: row["score"] for row in current.to_pylist()} == {"a": 40, "b": 20}
+    assert sorted((row["doc_id"], row["score"]) for row in pinned.to_pylist()) == [("a", 30), ("b", 20)]
+    assert sorted((row["doc_id"], row["score"]) for row in current.to_pylist()) == [("a", 40), ("b", 20)]
 
 
 def test_scan_reduced_rejects_output_schema_changes_across_shards(archive_root):
-    with DataStore.open(archive_root, flush_interval=_MANUAL_FLUSH_INTERVAL) as store:
+    with DataStore.open(archive_root, flush_interval=_BACKGROUND_FLUSH_INTERVAL) as store:
         table = store.table("samples", primary_key=("id",), on_conflict=OnConflict.SUPERSEDE)
         table.append({"id": "a", "label": ""})
         store.flush()
