@@ -4,10 +4,9 @@
 """Grade in-process verifyit answers in long-lived processes that the engine can kill.
 
 verifyit bounds each math-verify parse and comparison with ``signal.alarm``, which only a main thread can arm, so a
-grade on an executor thread runs without that deadline. A comparison that evaluates a huge integer then holds the
-GIL inside one C call, and the rollout process's event loop stops with it. A grader process grades on its main
-thread, so verifyit's deadline applies there; a grade that outlives the engine's verifier deadline, or whose caller
-is cancelled, ends with the process, which the pool kills and replaces.
+math grade requested from an executor thread runs in a child that verifyit forks for that grade. A grader process
+grades on its main thread, so verifyit's deadline applies there without a fork per grade; a grade that outlives the
+engine's verifier deadline, or whose caller is cancelled, ends with the process, which the pool kills and replaces.
 
 Grader processes start from a fork server: a fresh interpreter that imports the graders once and forks each grader
 from its own single thread, so no grader inherits the threads, locks, or sockets of the rollout process.

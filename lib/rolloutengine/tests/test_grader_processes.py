@@ -71,8 +71,8 @@ async def test_grader_process_grades_as_grade_answer(task, reply):
 async def test_grader_process_arms_math_verify_deadline():
     with GraderPool(1) as graders:
         graded = await rollout(grading_engine(graders), huge_task(), WRONG_REPLY, verifier_timeout=30)
-    assert graded.grade.status is Outcome.INFRA_ERROR
-    assert graded.grade.detail["code"] == MATH_VERIFIER_DEADLINE
+    assert (graded.grade.status, graded.grade.reward) == (Outcome.GRADED, 0.0)
+    assert graded.grade.detail["reason"] == MATH_VERIFIER_DEADLINE
     assert graded.grade.detail["phase"] == MATH_DEADLINE_COMPARISON
 
 

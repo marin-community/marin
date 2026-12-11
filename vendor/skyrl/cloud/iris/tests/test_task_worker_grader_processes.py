@@ -6,7 +6,7 @@
 import multiprocessing
 
 import pytest
-from rigging.task_errors import VERIFIER_RUNTIME_ERROR, RetrySettings
+from rigging.task_errors import RetrySettings
 from rolloutengine.grader_processes import GraderPool
 from rolloutengine.test_support import arithmetic_task
 from shellbox.context import ShellboxContext
@@ -14,7 +14,7 @@ from taskcompendium.convert.answers import math_type
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import ConversationInput, TextMessage
-from verifyit.modes.grade_math import MATH_VERIFIER_DEADLINE
+from verifyit.modes.grade_math import MATH_DEADLINE_COMPARISON, MATH_VERIFIER_DEADLINE
 from verifyit.spec import MathSpec
 
 from cloud.iris.tests.task_worker_fixtures import WorkerTokenizer, sampled_reply
@@ -24,7 +24,7 @@ from skyrl_train.trajectory_runners.types import TaskRequestBatch
 from tests.cpu.task_specs import lowered_task, task_input
 
 # A NuminaMath-CoT reference. A reply written differently makes math-verify's numeric comparison evaluate
-# 2 ** (2 ** 50), one C-level integer power that holds the GIL; on an executor thread it stops the worker's loop.
+# 2 ** (2 ** 50), one C-level integer power that holds the GIL until math-verify's comparison deadline ends it.
 HUGE_PROMPT = "What is two to the power two to the fifty?"
 HUGE_REFERENCE = "2^{2^{50}}"
 
@@ -42,7 +42,7 @@ class ReplyByPrompt:
 
 
 @pytest.mark.asyncio
-async def test_frozen_grade_is_masked_while_the_rest_of_the_request_trains(worker_config):
+async def test_slow_comparison_scores_zero_while_the_rest_of_the_request_trains(worker_config):
     huge = arithmetic_task(
         id="huge",
         context=ConversationInput(events=(TextMessage(role="user", content=HUGE_PROMPT),)),
@@ -63,17 +63,17 @@ async def test_frozen_grade_is_masked_while_the_rest_of_the_request_trains(worke
     )
     await worker.startup()
     try:
-        frozen, graded = await worker.generate(request)
-        batch = worker.projection.project([frozen, graded], request)
+        slow, graded = await worker.generate(request)
+        batch = worker.projection.project([slow, graded], request)
     finally:
         await worker.shutdown()
 
-    assert frozen.grade.status is Outcome.INFRA_ERROR
-    assert frozen.grade.detail["code"] == MATH_VERIFIER_DEADLINE
-    assert frozen.failure.exception_type == VERIFIER_RUNTIME_ERROR
+    assert (slow.grade.status, slow.grade.reward) == (Outcome.GRADED, 0.0)
+    assert slow.grade.detail["reason"] == MATH_VERIFIER_DEADLINE
+    assert slow.grade.detail["phase"] == MATH_DEADLINE_COMPARISON
     assert graded.grade.status is Outcome.GRADED
     assert graded.grade.reward == 1.0
-    assert not any(batch["loss_masks"][0])
+    assert any(batch["loss_masks"][0])
     assert any(batch["loss_masks"][1])
-    assert batch["exclude_from_baseline"] == [True, False]
+    assert batch["exclude_from_baseline"] == [False, False]
     assert not [child for child in multiprocessing.active_children() if child.name == "grader"]
