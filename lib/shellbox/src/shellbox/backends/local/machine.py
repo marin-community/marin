@@ -133,9 +133,8 @@ MOUNTINFO = Path("/proc/self/mountinfo")
 # privileges to ``_apt`` for downloads, and that uid does not exist there.
 APT_SANDBOX_SCRIPT = "if [ -d /etc/apt/apt.conf.d ]; then cat > /etc/apt/apt.conf.d/00shellbox-sandbox-user; fi"
 APT_SANDBOX_CONFIG = b'APT::Sandbox::User "root";\n'
-# A prepared image shares the host network, so it uses the host resolver, as a
-# container runtime does. The image's own file can be a symlink or name a
-# resolver that the host cannot reach.
+# A prepared image gets the host resolver, as in a container runtime. The image's
+# own file can be a symlink or name a resolver that the host cannot reach.
 HOST_RESOLVER = Path("/etc/resolv.conf")
 RESOLVER_SCRIPT = "mkdir -p /etc && rm -f /etc/resolv.conf && cat > /etc/resolv.conf"
 # Transfers that reach an overlaid directory pass through the sandbox as a tar stream, so they see the machine's
@@ -1196,6 +1195,22 @@ def _check_task(spec: TaskSpec) -> None:
         raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
 
 
+async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> None:
+    """Write the files that a container runtime supplies at start, then create the image workdir."""
+    root = PurePosixPath("/")
+    steps = [
+        ("the task resolver", RESOLVER_SCRIPT, root, HOST_RESOLVER.read_bytes()),
+        ("the APT sandbox user", APT_SANDBOX_SCRIPT, root, APT_SANDBOX_CONFIG),
+        ("the image workdir", 'mkdir -p -- "$1"', _absolute_path(machine.spec.workdir), b""),
+    ]
+    if aliases is not None:
+        steps.insert(0, ("task aliases", "mkdir -p /etc && cat > /etc/hosts", root, aliases.encode()))
+    for purpose, script, path, stdin in steps:
+        result = await machine._control(script, path, stdin=stdin)
+        if result.exit_code != 0:
+            raise RuntimeError(f"Cannot prepare {purpose}: {result.stderr.decode(errors='replace')}")
+
+
 class LocalMachineFactory(MachineFactory):
     """Run trusted commands on this host in bubblewrap sandboxes, any number of machines at a time.
 
@@ -1508,21 +1523,7 @@ class LocalMachineFactory(MachineFactory):
                 cgroup_pool=self._cgroup_pool,
             )
             await _start_and_enter(machine, peer)
-            if aliases is not None:
-                hosts = await machine._control(
-                    "mkdir -p /etc && cat > /etc/hosts", PurePosixPath("/"), stdin=aliases.encode()
-                )
-                if hosts.exit_code != 0:
-                    raise RuntimeError(f"Cannot prepare task aliases: {hosts.stderr.decode(errors='replace')}")
-            resolver = await machine._control(RESOLVER_SCRIPT, PurePosixPath("/"), stdin=HOST_RESOLVER.read_bytes())
-            if resolver.exit_code != 0:
-                raise RuntimeError(f"Cannot prepare the task resolver: {resolver.stderr.decode(errors='replace')}")
-            apt = await machine._control(APT_SANDBOX_SCRIPT, PurePosixPath("/"), stdin=APT_SANDBOX_CONFIG)
-            if apt.exit_code != 0:
-                raise RuntimeError(f"Cannot configure the APT sandbox user: {apt.stderr.decode(errors='replace')}")
-            result = await machine._control('mkdir -p -- "$1"', _absolute_path(effective.workdir))
-            if result.exit_code != 0:
-                raise RuntimeError(f"Cannot create image workdir: {result.stderr.decode(errors='replace')}")
+            await _prepare_image_guest(machine, aliases)
             return machine
         except BaseException as error:
             # A cancelled to_thread still writes its bundle. Reclaim it only
