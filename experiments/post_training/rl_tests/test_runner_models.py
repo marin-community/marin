@@ -391,6 +391,25 @@ def test_resume_selects_a_committed_checkpoint_by_step(stored_checkpoint, tmp_pa
         rl_compose.recovery_checkpoint(f"{source}:2.5", preset=preset)
 
 
+def write_big_mochi_selections(preset, *bindings):
+    held_out = rl_compose.selection_artifact(preset.held_out_tasks)
+    counts = dict.fromkeys(preset.batch_mix.shares, 256)
+    for binding in bindings:
+        target = StoragePath(rl_compose.selection_artifact(binding).path())
+        target.mkdirs()
+        summary = selection_summary(sum(counts.values()))
+        summary["training_family_counts"] = counts
+        summary["recipe"]["exclusions"] = [
+            {
+                "uri": str(StoragePath(held_out.path()) / "full_validation.parquet"),
+                "version": held_out.version,
+                "format": "task_spec",
+            }
+        ]
+        (target / "summary.json").write_text(json.dumps(summary))
+        write_training_families(target, counts)
+
+
 def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, tmp_path, monkeypatch):
     preset = MOCHI.by_name["big-mochi"]
     # Exercise the real storage URIs against a local object store.
@@ -411,22 +430,7 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     monkeypatch.setattr("rigging.filesystem.buckets._s3_filesystem", lambda *_: objects)
     marker = StoragePath(preset.model.step.path()) / MODEL_MANIFEST_FILENAME
     objects.pipe_file(str(marker).removeprefix("s3://"), b"{}")
-    held_out = rl_compose.selection_artifact(preset.held_out_tasks)
-    counts = dict.fromkeys(preset.batch_mix.shares, 256)
-    for binding in (preset.tasks, "big-mochi-pilot@2026.12.11.15136373"):
-        target = StoragePath(rl_compose.selection_artifact(binding).path())
-        target.mkdirs()
-        summary = selection_summary(sum(counts.values()))
-        summary["training_family_counts"] = counts
-        summary["recipe"]["exclusions"] = [
-            {
-                "uri": str(StoragePath(held_out.path()) / "full_validation.parquet"),
-                "version": held_out.version,
-                "format": "task_spec",
-            }
-        ]
-        (target / "summary.json").write_text(json.dumps(summary))
-        write_training_families(target, counts)
+    write_big_mochi_selections(preset, preset.tasks, "big-mochi-pilot@2026.12.11.15136373")
 
     steps = []
     table = replace(MOCHI, presets=(replace(preset, then=lambda step: steps.append(step) or step),))
@@ -554,6 +558,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         monkeypatch.setattr(rl, "git_output", checkout_output)
     if preset.output_prefix:
         monkeypatch.setenv("MARIN_PREFIX", f"{durable}/launcher-default")
+        write_big_mochi_selections(preset, preset.tasks)
     elif override:
         monkeypatch.setenv("MARIN_PREFIX", durable)
     else:
@@ -579,7 +584,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         assert entry_module == module
         assert tags == JobTags() and description is None
         assert env["MARIN_PREFIX"] == prefix
-        (run,) = handles
+        (run,) = (handle for handle in handles if skyrl_execution(handle) is not None)
         execution = skyrl_execution(run)
         assert execution is not None
         layout = preset.recipe.layout
