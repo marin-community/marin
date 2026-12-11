@@ -38,7 +38,8 @@
     "polaris": 48145,
     "reasoning_gym": 1838,
     "stem_mcqa_rima": 2061,
-    "taco": 5047
+    "taco": 5047,
+    "taskforge": 3706
   },
   "heldout": [],
   "name": "big-mochi",
@@ -97,6 +98,9 @@
   "seed": 20261207,
   "sources": {
     "AllenAI:rlvr_ifeval": "ifeval",
+    "Marin:forge-main-20261117": "taskforge",
+    "Marin:forge-main-remainder-20261207": "taskforge",
+    "Marin:taskforge-kimi-rich-20261207": "taskforge",
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new": "stem_mcqa_rima",
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },

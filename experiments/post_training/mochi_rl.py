@@ -284,10 +284,11 @@ _BIG_MOCHI_GROUPS = {
     "goedel": 4,
     "if_calendar": 4,
     "ifeval": 4,
-    "polaris": 4,
+    "polaris": 2,
     "reasoning_gym": 3,
     "stem_mcqa_rima": 3,
     "taco": 4,
+    "taskforge": 2,
 }
 _BIG_MOCHI_BATCH_MIX = BatchMix(
     {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
