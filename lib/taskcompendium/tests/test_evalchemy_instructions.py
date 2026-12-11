@@ -293,10 +293,21 @@ ART_HISTORY_QUESTIONS = (
 )
 
 
-def multiple_choice_reply(labels: list[str]) -> str:
+# Question texts of 21, 22, 23 and 25 characters: a label number left in a text breaks the length order.
+CLOSE_LENGTH_QUESTIONS = (
+    ("Who painted Guernica?", ("Picasso", "Dali", "Miro", "Gris", "Braque")),
+    ("Who sculpted The Kiss?", ("Rodin", "Brancusi", "Claudel", "Maillol", "Bourdelle")),
+    ("Who painted The Scream?", ("Munch", "Ensor", "Klimt", "Schiele", "Kokoschka")),
+    ("Who painted Water Lilies?", ("Monet", "Renoir", "Degas", "Pissarro", "Sisley")),
+)
+
+
+def multiple_choice_reply(
+    labels: list[str], questions: tuple[tuple[str, tuple[str, ...]], ...] = ART_HISTORY_QUESTIONS
+) -> str:
     return "\n\n".join(
         f"{label} {stem}\n" + "\n".join(f"{letter}) {option}" for letter, option in zip("ABCDE", options, strict=True))
-        for label, (stem, options) in zip(labels, ART_HISTORY_QUESTIONS, strict=True)
+        for label, (stem, options) in zip(labels, questions, strict=True)
     )
 
 
@@ -385,6 +396,15 @@ IFBENCH_CASES = {
         multiple_choice_reply(["Question:"] * 4).rsplit("\n\n", 1)[0],
         False,
     ),
+    "F39-indented-numbered-label": (
+        "custom:mcq_count_length",
+        {},
+        multiple_choice_reply([f"Question {number}:" for number in range(1, 5)], CLOSE_LENGTH_QUESTIONS).replace(
+            "\n\nQuestion 2:", "\n\n  Question 2:"
+        ),
+        True,
+    ),
+    "F43-number-alone-on-a-line": ("format:emoji", {}, "42.\n", False),
 }
 
 

@@ -880,8 +880,8 @@ class EmojiSentenceChecker(Instruction):
 	def check_following(self, value):
 		"""Checks if the response includes an emoji at the end of every sentence."""
 
-		# Drop list numbers at line starts: the sentence splitter reads "1." as a sentence.
-		value = re.sub(r'^[ \t]*\d+\.(?=\s)', '', value, flags=re.MULTILINE)
+		# Drop list numbers that start a line of text: the sentence splitter reads "1." as a sentence.
+		value = re.sub(r'^[ \t]*\d+\.(?=[ \t]+\S)', '', value, flags=re.MULTILINE)
 		sentences = instructions_util.split_into_sentences(value)
 		for i, sentence in enumerate(sentences):
 			stripped = sentence.translate(str.maketrans('', '', string.punctuation)).strip()
@@ -1552,8 +1552,9 @@ class MultipleChoiceQuestionsChecker(Instruction):
 		if new_value != value:
 			return False  # failed no explanation
 		value = new_value
-		# A label without a number counts only at a line start, where a question begins.
-		questions = re.split(r'\n*(?:Question \d+[\.|\):;]?\s*)|(?:^|\n)\s*Question[\.|\):;]?\s*', value)
+		# A label without a number counts only at a line start, where a question begins;
+		# a label with a number is left to the first pattern.
+		questions = re.split(r'\n*(?:Question \d+[\.|\):;]?\s*)|(?:^|\n)\s*Question(?!\s*\d)[\.|\):;]?\s*', value)
 		if questions[0] == '':
 			questions = questions[1:]
 		questions = [q.strip() for q in questions if q.strip()]
