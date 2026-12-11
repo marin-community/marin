@@ -191,7 +191,9 @@ uv run marin-serve iris s3://my-bucket/export --gpu H100x8 \
   --tokenizer 'org/tokenizer@<commit-sha>'
 ```
 
-The tokenizer supplies the tool chat template unless `--chat-template` overrides it.
+The tokenizer supplies the tool chat template unless `--chat-template` overrides it. Both backends
+accept it: `--backend levanter` converts the weights with the named tokenizer instead of expecting
+tokenizer files beside the checkpoint.
 
 ## Session routing for native vLLM DP
 
