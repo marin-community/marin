@@ -3,14 +3,14 @@
 
 """SFT an H100 ladder rung after its 262K LCE phase, scaled down from Mochi's production SFT.
 
-Mochi's SFT (``hero-sft-fullab-step393k-v2``) trained one epoch of the 2026.09.29 SFT stores with 20.35%
-long-context replay: 318.8B tokens, 1.77% of its 18.0T pretraining tokens. A rung trains the same share
-of its own pretraining tokens (4K schedule plus all three LCE phases), so it sees a uniform sample of the SFT
-stores rather than a full epoch. Everything else follows Mochi's run:
+Mochi's SFT (``hero-sft-fullab-step393k-v2``) trained one epoch of the 10.05 SFT mix (the stores built
+2026.09.29) with 20.35% long-context replay: 318.8B tokens, 1.77% of its 18.0T pretraining tokens. A rung
+trains the same share of its own pretraining tokens (4K schedule plus all three LCE phases), so it sees a
+uniform sample of the SFT stores rather than a full epoch. Everything else follows Mochi's run:
 
 - learning rate 1% of the rung's peak Muon rate for both Muon and Adam, constant, then a linear decay to
   0.1x over the final tenth, no warmup, no weight decay;
-- global gradient-norm clip 1.0, frozen router bias, routed capacity factor 1.5;
+- global gradient-norm clip 1.0, frozen router bias, routed capacity factor 1.625;
 - the seven chat special-token LM-head columns reseeded from their anchors, at sqrt(32)x learning rate;
 - replay from the first stage of the Harrier long-context mix;
 - the SFT tokenizer.
@@ -66,7 +66,6 @@ from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
 )
 from experiments.grug.moe_hero_ep.launch_hero_sft import (
     REPLAY_COMPONENT_PREFIX,
-    SFT_CAPACITY_FACTOR,
     SFT_DECAY_FRACTION,
     SFT_MIN_LR_RATIO,
     SFT_POOLED_COMPONENT,
@@ -94,6 +93,9 @@ SFT_REPLAY_FRACTION = 0.2035
 MOCHI_SFT_TOKENS = 968_596 * 262_144 / (1 - SFT_REPLAY_FRACTION)
 MOCHI_PRETRAINING_TOKENS = 18_005_144_633_344
 SFT_TOKEN_SHARE = MOCHI_SFT_TOKENS / MOCHI_PRETRAINING_TOKENS
+# Mochi's SFT ran at capacity factor 1.625 without shadow experts. ``launch_hero_sft.SFT_CAPACITY_FACTOR`` is
+# the lower factor that later runs pair with shadow experts.
+MOCHI_SFT_CAPACITY_FACTOR = 1.625
 # Mochi's SFT rate, 3.2905e-5 for Muon and Adam, was 1% of its peak Muon rate.
 SFT_LR_RATIO = 0.01
 SFT_SEQ_LEN = LCE_262K.seq_len
@@ -139,8 +141,8 @@ def build_h100_ladder_sft_run(
         raise ValueError(f"batch {plan.batch_size} must divide {batch_shards} batch shards")
     model = dataclasses.replace(
         lce_model(schedule.model, LCE_262K),
-        capacity_factor=SFT_CAPACITY_FACTOR,
-        pooled_transport_capacity_factor=SFT_CAPACITY_FACTOR,
+        capacity_factor=MOCHI_SFT_CAPACITY_FACTOR,
+        pooled_transport_capacity_factor=MOCHI_SFT_CAPACITY_FACTOR,
     )
     validate_model_split(model, context_axis_size=context_axis_size, expert_axis_size=expert_axis_size)
     sft_lr = SFT_LR_RATIO * schedule.optimizer.learning_rate
