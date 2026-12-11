@@ -13,6 +13,7 @@ import torch
 import torch.distributed as dist
 from torch.distributed import checkpoint
 from torch.distributed.checkpoint import DefaultLoadPlanner, DefaultSavePlanner, FileSystemReader, FileSystemWriter
+from torch.distributed.checkpoint.filesystem import DEFAULT_SUFFIX
 from torch.distributed.checkpoint.metadata import MetadataIndex
 from torch.distributed._shard.sharded_tensor import Shard, init_from_local_shards
 import torch.multiprocessing as mp
@@ -44,35 +45,17 @@ def load_checkpoint(path: Path, state: dict) -> None:
     )
 
 
-def test_model_only_load_reuses_native_shard_stream(tmp_path: Path):
-    class OneOpenPerShard(LocalFileSystem):
-        def __init__(self):
-            super().__init__(skip_instance_cache=True)
-            self.opened_shards = set()
+class OneOpenPerShard(LocalFileSystem):
+    def __init__(self):
+        super().__init__(skip_instance_cache=True)
+        self.opened_shards = set()
 
-        def _open(self, path, mode="rb", **kwargs):
-            if Path(path).suffix == ".distcp":
-                if path in self.opened_shards:
-                    raise OSError("Checkpoint shard was opened again during the same restore")
-                self.opened_shards.add(path)
-            return super()._open(path, mode, **kwargs)
-
-    expected = {"first": torch.arange(16), "second": torch.arange(32) + 100}
-    save_checkpoint(tmp_path, expected)
-    restored = {name: torch.empty_like(tensor) for name, tensor in expected.items()}
-    reader = RecordCheckpointReader(str(tmp_path))
-    with ExitStack() as streams:
-        filesystem = ReusableCheckpointShardStreams(streams)
-        filesystem.fs = OneOpenPerShard()
-        reader.fs = filesystem
-        checkpoint.load(
-            restored,
-            storage_reader=reader,
-            planner=DefaultLoadPlanner(flatten_state_dict=False, flatten_sharded_tensors=False),
-            no_dist=True,
-        )
-    for name, tensor in expected.items():
-        torch.testing.assert_close(restored[name], tensor, rtol=0, atol=0)
+    def _open(self, path, mode="rb", **kwargs):
+        if Path(path).suffix == DEFAULT_SUFFIX:
+            if path in self.opened_shards:
+                raise OSError("Checkpoint shard was opened again during the same restore")
+            self.opened_shards.add(path)
+        return super()._open(path, mode, **kwargs)
 
 
 @pytest.mark.parametrize("fits_in_buffer", [False, True])
@@ -187,7 +170,17 @@ def test_checkpoint_shares_master_records_and_restores_training_and_model_only(t
     model_only = {
         key: torch.empty_like(state[key]) for key in (MODEL_KEY, "decoder.layers.mlp.router.bias", "frozen.weight")
     }
-    load_checkpoint(compact_path, model_only)
+    reader = RecordCheckpointReader(str(compact_path))
+    with ExitStack() as streams:
+        filesystem = ReusableCheckpointShardStreams(streams)
+        filesystem.fs = OneOpenPerShard()
+        reader.fs = filesystem
+        checkpoint.load(
+            model_only,
+            storage_reader=reader,
+            planner=DefaultLoadPlanner(flatten_state_dict=False, flatten_sharded_tensors=False),
+            no_dist=True,
+        )
     for key, expected in model_only.items():
         torch.testing.assert_close(expected, state[key], rtol=0, atol=0)
 
