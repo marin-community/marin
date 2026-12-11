@@ -241,11 +241,7 @@ def apply_settings(config: RecipePatch, settings: tuple[str, ...], preset: Prese
         "evaluation requests are fixed by the preset": any(key.startswith("eval_") for key in (*trainer, *generator)),
         "select a registered draft with --draft; --draft none decodes plain": (
             has("generator.speculative_decoding")
-            and (
-                config.generator.speculative_decoding is None
-                or not isinstance(decoding, dict)
-                or bool(decoding.keys() - {"num_speculative_tokens"})
-            )
+            and (not isinstance(decoding, dict) or bool(decoding.keys() - {"num_speculative_tokens"}))
         ),
         "select curated data with --tasks": has("data") and bool(values["data"].keys() - preset.data_settings),
         "use the preset's permitted setting sections": (
@@ -432,14 +428,19 @@ def _served_draft(
     drafts = {draft.name: draft for draft in (preset.default_draft, *preset.optional_drafts) if draft}
     if requested not in (None, presets.NO_DRAFT, *drafts):
         raise click.BadParameter(f"choose from {[*drafts, presets.NO_DRAFT]}", param_hint="--draft")
+    draft = preset.default_draft if requested is None else drafts.get(requested)
+    if draft is None:
+        return None
+    workload = preset.recipe.layout.workload
+    colocated = isinstance(workload, presets.Training) and workload.plan.colocate_all
     identity = model.identity if isinstance(model, ResolvedModelLocator) else artifact_identity(model.step)
     if requested is None:
-        workload = preset.recipe.layout.workload
-        colocated = isinstance(workload, presets.Training) and workload.plan.colocate_all
-        draft = None if colocated else preset.default_draft
-        return draft if draft is not None and identity == artifact_identity(draft.target) else None
-    draft = drafts.get(requested)
-    if draft is not None and identity != artifact_identity(draft.target):
+        return draft if not colocated and identity == artifact_identity(draft.target) else None
+    if colocated:
+        raise click.BadParameter(
+            "drafts need separate inference engines; this layout is colocated", param_hint="--draft"
+        )
+    if identity != artifact_identity(draft.target):
         raise click.BadParameter(f"draft {requested!r} was trained for other initial weights", param_hint="--draft")
     return draft
 

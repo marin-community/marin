@@ -299,8 +299,9 @@ DSpark uses probabilistic drafting and standard verification. Use `--draft none`
 A `--draft` value that changes the served draft is a recorded input, like `--init`.
 Snowball uses four proposals. The `speed-short` burst preset uses a 0.80 vLLM GPU memory
 fraction. The other presets use 0.75.
-To serve another draft, add a `Draft` with the initializer it was trained for to the preset's
-`optional_drafts`, then pass `--draft NAME`. For `hf://` sources, use the full Hub commit SHA.
+To serve another draft, add a `Draft` to the preset's `optional_drafts` whose `target` is the
+step of the initializer it was trained for, such as the preset's `model.step`, then pass
+`--draft NAME`. For `hf://` sources, use the full Hub commit SHA.
 While a draft is served, `--set generator.speculative_decoding.num_speculative_tokens=N` sweeps
 proposal count; other `generator.speculative_decoding` settings are refused.
 Online draft training remains EAGLE3-only.

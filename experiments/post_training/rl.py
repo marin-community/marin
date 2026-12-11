@@ -317,6 +317,8 @@ def build_experiment(
     if sft_preset is not None:
         changes["sft_preset"] = sft_preset
     if (recorded := recipe.recorded_draft(preset, spec.model, draft)) is not None:
+        if not preset.accepts_settings:
+            raise click.BadParameter("this preset accepts no --draft")
         changes["draft"] = recorded
     options = RunOptions.from_preset(preset)
     if options != RunOptions.from_preset(table.by_name[preset.name]):
@@ -333,7 +335,7 @@ def build_experiment(
         options=options,
         sft_preset=sft_preset,
         preset=preset,
-        draft=changes.get("draft"),
+        draft=recorded,
     )
     runs = []
     for replicate in range(replicates):
