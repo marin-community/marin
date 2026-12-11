@@ -166,6 +166,7 @@ def build_h100_ladder_sft_run(
     data_seed: int | None = None,
     lr_multiplier: float = 1.0,
     adam_muon_ratio: float = 1.0,
+    replay_fraction: float = SFT_REPLAY_FRACTION,
     wandb_project: str = SFT_WANDB_PROJECT,
 ) -> ArtifactStep[HeroThroughputResult]:
     """SFT ``size`` from ``initialize_from``, its 65K phase's final checkpoint.
@@ -203,6 +204,8 @@ def build_h100_ladder_sft_run(
         hidden_dim=model.hidden_dim,
         seq_len=SEQ_LEN,
     )
+    if not 0 <= replay_fraction < 1:
+        raise ValueError(f"replay_fraction must be in [0, 1), got {replay_fraction}")
     if lr_multiplier <= 0:
         raise ValueError(f"lr_multiplier must be positive, got {lr_multiplier}")
     if adam_muon_ratio <= 0:
@@ -315,12 +318,12 @@ def build_h100_ladder_sft_run(
                 children={n: _store_component(s) for n, s in sorted(stores.items())}
             )
         }
-        weights = {SFT_POOLED_COMPONENT: 1.0 - SFT_REPLAY_FRACTION}
+        weights = {SFT_POOLED_COMPONENT: 1.0 - replay_fraction}
         for name_, weight in replay_stage.items():
             if weight <= 0:
                 continue
             components[REPLAY_COMPONENT_PREFIX + name_] = replay.components[name_]
-            weights[REPLAY_COMPONENT_PREFIX + name_] = SFT_REPLAY_FRACTION * weight / replay_total
+            weights[REPLAY_COMPONENT_PREFIX + name_] = replay_fraction * weight / replay_total
         number_corruption = None
         leak = contamination is not None and contamination.leak_url is not None
         if contamination is not None and contamination.number_corruption is not None:
@@ -413,6 +416,13 @@ def build_h100_ladder_sft_run(
     show_default=True,
     help="Adam learning rate as a multiple of the Muon learning rate.",
 )
+@click.option(
+    "--replay-fraction",
+    type=click.FloatRange(min=0, max=1, max_open=True),
+    default=SFT_REPLAY_FRACTION,
+    show_default=True,
+    help="Share of the mixture drawn from long-context replay.",
+)
 @click.option("--wandb-project", default=SFT_WANDB_PROJECT, show_default=True, help="W&B project for the run.")
 @build_options
 def main(
@@ -428,6 +438,7 @@ def main(
     data_seed: int | None,
     lr_multiplier: float,
     adam_muon_ratio: float,
+    replay_fraction: float,
     wandb_project: str,
 ) -> ArtifactStep[HeroThroughputResult]:
     contamination = None
@@ -444,6 +455,7 @@ def main(
         data_seed=data_seed,
         lr_multiplier=lr_multiplier,
         adam_muon_ratio=adam_muon_ratio,
+        replay_fraction=replay_fraction,
         wandb_project=wandb_project,
     )
 

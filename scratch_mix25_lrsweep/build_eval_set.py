@@ -199,9 +199,20 @@ def train_mixture(config: LmDataConfig) -> MixtureDataset:
 BATCH_SCHEDULE = BatchSchedule(64)
 
 
-def run_config(size: str) -> tuple[LmDataConfig, RunPlan]:
+# Every sweep recipe whose reads the held-out set must avoid: (label, replay fraction, steps per rung or None).
+FULL_RECIPE = ("full", SFT_REPLAY_FRACTION, None)
+TENTH_STEPS = {"d512": 9, "d768": 27, "d1024": 73, "d1536": 215}
+TENTH_RECIPE = ("tenth", 0.10, TENTH_STEPS)
+
+
+def run_config(size: str, replay_fraction: float, steps: int | None) -> tuple[LmDataConfig, RunPlan]:
     handle = build_h100_ladder_sft_run(
-        run_id=f"heldout-{size}", size=size, initialize_from=CHECKPOINTS[size], version="heldout-dev"
+        run_id=f"heldout-{size}",
+        size=size,
+        initialize_from=CHECKPOINTS[size],
+        version="heldout-dev",
+        replay_fraction=replay_fraction,
+        steps=steps,
     )
     config = materialized_config(handle, PREFIX)
     trainer = config.trainer.trainer
@@ -295,13 +306,18 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
     parser.add_argument("--workers", type=int, default=16)
+    parser.add_argument("--replay-fraction", type=float, default=SFT_REPLAY_FRACTION, help="Replay share of the weights.")
     args = parser.parse_args()
     configure_coreweave_s3()
     tokenizer = load_tokenizer(SFT_TOKENIZER)
     bos, eos = tokenizer.bos_token_id, tokenizer.eos_token_id
 
-    configs = {size: run_config(size) for size in CHECKPOINTS}
-    reference = configs["d1536"][0]
+    configs = {
+        f"{size}-{label}": run_config(size, fraction, steps[size] if steps else None)
+        for label, fraction, steps in (FULL_RECIPE, TENTH_RECIPE)
+        for size in CHECKPOINTS
+    }
+    reference = configs["d1536-full"][0]
     for size, (config, plan) in configs.items():
         assert set(config.components) == set(reference.components), size
         logger.info("%s: %d sequences from global index %d", size, plan.sequences, plan.first_index)
@@ -345,7 +361,7 @@ def main() -> None:
             store = sft[key]
             used_docs[key].update(range(int(store.pack_starts[index]), int(store.pack_starts[index + 1])))
 
-    verified = verify(configs["d512"][0], configs["d512"][1], streams["d512"], sft, replay)
+    verified = verify(configs["d512-tenth"][0], configs["d512-tenth"][1], streams["d512-tenth"], sft, replay)
 
     out = fsspec.open(args.out, "w").open()
     rows = []
@@ -386,7 +402,7 @@ def main() -> None:
         cache = TreeCache.load(store.path, exemplar={"input_ids": np.zeros((0,), dtype=np.int32)})
         for doc, record in zip(picked, cache.get_batch_sync(picked), strict=True):
             ids = np.asarray(record["input_ids"])
-            weight = (1 - SFT_REPLAY_FRACTION) * sft_weights[key] / len(picked)
+            weight = (1 - args.replay_fraction) * sft_weights[key] / len(picked)
             emit({"set": f"sft/{name}", "id": f"{name}/{doc}", "tokens": len(ids), "weight": weight}, ids)
 
     replay_weights = collections.defaultdict(float)
@@ -419,7 +435,7 @@ def main() -> None:
             shortfalls[f"replay/{name}"] = (len(picked), quota)
         for doc, record in zip(picked, cache.get_batch_sync(picked), strict=True):
             ids = np.asarray(record["input_ids"])
-            weight = SFT_REPLAY_FRACTION * replay_weights[name] / replay_total / len(picked)
+            weight = args.replay_fraction * replay_weights[name] / replay_total / len(picked)
             emit(
                 {
                     "set": f"replay/{name.removeprefix(REPLAY_COMPONENT_PREFIX)}",
