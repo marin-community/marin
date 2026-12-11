@@ -1,7 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
+import hashlib
+import http.server
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from threading import Event
@@ -9,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import fsspec
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, FlexibleChecksumError
 from rigging.filesystem.conditional_object import (
     ConditionalWriteError,
     GcsConditionalObject,
@@ -244,3 +248,61 @@ def test_s3_conditional_object_reconciles_accepted_put_after_transport_failure(m
     assert version == '"v2"'
     client.put_object.assert_called_once()
     client.get_object.assert_called_once_with(Bucket="bucket", Key="HEAD")
+
+
+@pytest.mark.parametrize(
+    ("error_status", "corrupt_response", "expected_error"),
+    [(503, None, None), (503, 200, FlexibleChecksumError), (503, 503, FlexibleChecksumError), (403, None, ClientError)],
+)
+def test_s3_conditional_read_recovers_from_checksum_bearing_service_error(
+    monkeypatch, tmp_path, error_status, corrupt_response, expected_error
+):
+    statuses = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            status = error_status if not statuses else 200
+            statuses.append(status)
+            body = b"<Error><Code>ServiceUnavailable</Code></Error>" if status == 503 else b"committed-head"
+            checksum = hashlib.sha256(body).digest()
+            if status == corrupt_response:
+                checksum = hashlib.sha256(b"different-object").digest()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("x-amz-checksum-sha256", base64.b64encode(checksum).decode())
+            self.send_header("ETag", '"head-version"')
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "synthetic-key")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "synthetic-secret")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "absent"))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "absent-config"))
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "absent-secrets"))
+    monkeypatch.setitem(fsspec.config.conf, "s3", {})
+    for name in ("AWS_SESSION_TOKEN", "CW_KEY_ID", "CW_KEY_SECRET", "AWS_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    S3ConditionalObject._client.cache_clear()
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            obj = S3ConditionalObject("s3://bucket/HEAD", endpoint_url=f"http://127.0.0.1:{server.server_port}")
+            if expected_error:
+                with pytest.raises(expected_error) as caught:
+                    obj.read()
+                if expected_error is ClientError:
+                    assert caught.value.response["ResponseMetadata"]["HTTPStatusCode"] == error_status
+            else:
+                result = obj.read()
+                assert result.data == b"committed-head"
+                assert result.version == '"head-version"'
+            assert statuses == ([503, 200] if error_status == 503 and corrupt_response != 503 else [error_status])
+        finally:
+            server.shutdown()
+            thread.join()
+            S3ConditionalObject._client.cache_clear()
