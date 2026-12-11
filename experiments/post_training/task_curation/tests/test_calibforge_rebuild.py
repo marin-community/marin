@@ -405,7 +405,7 @@ def test_rebuild_cohort_excludes_defects_and_records_dep_repairs(tmp_path):
     assert manifest["pre_solved_count"] == 1
     assert manifest["deferred_count"] == 1
 
-    rebuilt = rebuild_task(payload)
+    rebuilt = rebuild_task(payload, bake_dependencies=True)
     repaired_spec = lowered_task_spec(dep_repaired, rebuilt.task_binary, rebuilt.dependency_commands)
     requirements = repaired_spec.task.environment_requirements
     build = requirements.docker_build
@@ -420,7 +420,7 @@ def test_rebuild_cohort_excludes_defects_and_records_dep_repairs(tmp_path):
 
 def test_every_verifier_dependency_bakes_into_an_image_build():
     """The eight dep tasks ship pinned packages in a Docker build, with no start-time install."""
-    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"), bake_dependencies=True)
     for task_id in sorted(VERIFIER_DEP_BUILD_RECIPES):
         requirements = lowered_task_spec(
             task_id, rebuilt.task_binary, rebuilt.dependency_commands
@@ -443,7 +443,7 @@ def test_the_bake_also_carries_the_recipes_own_dependency_installs():
     """A dep task whose native recipe installs at build time bakes those RUNs too, out of setup."""
     recipe = "FROM ubuntu:24.04\nWORKDIR /app\nRUN apt-get update && apt-get install -y python3 python3-pip\n"
     recipe += "RUN pip3 install pybind11 numpy\nCOPY files/ /app/files/\n"
-    rebuilt = rebuild_task(native_task(recipe, {"files/stage.py": b"print('hi')\n"}))
+    rebuilt = rebuild_task(native_task(recipe, {"files/stage.py": b"print('hi')\n"}), bake_dependencies=True)
     assert rebuilt.dependency_commands == (
         "DEBIAN_FRONTEND=noninteractive apt-get update",
         "DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip",
@@ -465,3 +465,14 @@ def test_the_bake_also_carries_the_recipes_own_dependency_installs():
     initialize = staged["setup_files/calibforge-initialize.sh"].decode()
     assert "apt-get" not in initialize and "pip3 install" not in initialize
     assert "cp -a" in initialize
+
+
+def test_tasks_that_do_not_bake_keep_the_recipe_dependency_runs_in_setup():
+    """Only verifier-dependency tasks move their recipe's dependency installs into the bake."""
+    recipe = "FROM ubuntu:24.04\nWORKDIR /app\nRUN apt-get update && apt-get install -y jq\nCOPY files/ /app/files/\n"
+    rebuilt = rebuild_task(native_task(recipe, {"files/x.txt": b"x\n"}))
+    assert rebuilt.dependency_commands == ()
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(rebuilt.task_binary))) as archive:
+        initialize = archive.extractfile("setup_files/calibforge-initialize.sh").read().decode()
+    assert "(cd /app && DEBIAN_FRONTEND=noninteractive apt-get update)" in initialize
+    assert "(cd /app && DEBIAN_FRONTEND=noninteractive apt-get install -y jq)" in initialize

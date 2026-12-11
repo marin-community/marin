@@ -390,19 +390,23 @@ def _pack_tar(files: dict[str, bytes], modes: dict[str, int]) -> bytes:
     return gzip.compress(payload.getvalue(), mtime=0)
 
 
-def compile_recipe(instructions: list[Instruction], files: dict[str, bytes], modes: dict[str, int]) -> CompiledRecipe:
+def compile_recipe(
+    instructions: list[Instruction], files: dict[str, bytes], modes: dict[str, int], *, bake_dependencies: bool = False
+) -> CompiledRecipe:
     """Compile a native recipe into a base, workdir, setup script and fixture archive.
 
     Dependency installs run verbatim, copies come from the fixture payload,
     and ENV assignments persist in the setup script. Task execution supersedes
     container startup directives and metadata. Unsupported build steps defer
-    with the reason admission records.
+    with the reason admission records. A task that bakes its verifier
+    dependencies moves the recipe's own dependency installs into its image
+    build instead of its start-time setup; everything else keeps them there.
     """
     bases = [item for item in instructions if item.command == "from"]
     if len(bases) != 1:
         raise DeferredRebuild("requires_multistage_support")
     base_ref = _resolved_base(bases[0])
-    workdir, steps = _recipe_body(instructions, files)
+    workdir, steps = _recipe_body(instructions, files, bake_dependencies=bake_dependencies)
     steps.commands.extend(teardown_commands())
     if steps.env_exports:
         steps.commands[2:2] = steps.env_exports
@@ -438,7 +442,9 @@ class _RecipeSteps:
     copied_files: set[str] = field(default_factory=set)
 
 
-def _recipe_body(instructions: list[Instruction], files: dict[str, bytes]) -> tuple[str, _RecipeSteps]:
+def _recipe_body(
+    instructions: list[Instruction], files: dict[str, bytes], *, bake_dependencies: bool = False
+) -> tuple[str, _RecipeSteps]:
     """Lower the recipe's steps, returning the final workdir and accumulated steps."""
     steps = _RecipeSteps(commands=list(SETUP_SCRIPT_PREAMBLE))
     workdir = "/"
@@ -452,11 +458,11 @@ def _recipe_body(instructions: list[Instruction], files: dict[str, bytes]) -> tu
         elif item.command == "workdir":
             workdir = _enter_workdir(item, workdir, steps)
         elif item.command == "run":
-            for is_dependency, command in _run_commands(item, workdir, steps.copied_files):
-                if is_dependency:
-                    steps.dependency_commands.append(command)
+            for is_dependency, setup_command, build_command in _run_commands(item, workdir, steps.copied_files):
+                if is_dependency and bake_dependencies:
+                    steps.dependency_commands.append(build_command)
                 else:
-                    steps.commands.append(command)
+                    steps.commands.append(setup_command)
         elif item.command == "copy":
             _stage_copy(item, workdir, files, steps)
         else:
@@ -481,11 +487,12 @@ def _enter_workdir(item: Instruction, workdir: str, steps: _RecipeSteps) -> str:
     return workdir
 
 
-def _run_commands(item: Instruction, workdir: str, copied_files: set[str]) -> list[tuple[bool, str]]:
-    """The setup commands one RUN's segments become, or a deferral when one cannot be expressed.
+def _run_commands(item: Instruction, workdir: str, copied_files: set[str]) -> list[tuple[bool, str, str]]:
+    """The commands one RUN's segments become, or a deferral when one cannot be expressed.
 
-    Each segment carries whether it is a network dependency install; the lowering
-    keeps those out of the start-time setup when a task bakes them into its image.
+    Each result carries whether the segment is a network dependency install, its
+    start-time setup form and its bare build form. The lowering keeps dependency
+    installs out of the start-time setup when a task bakes them into its image.
     """
     if item.flags:
         raise DeferredRebuild("requires_run_flags_support")
@@ -523,7 +530,11 @@ def _run_commands(item: Instruction, workdir: str, copied_files: set[str]) -> li
             continue
         raise DeferredRebuild("requires_unsupported_run:" + arguments[0])
     return [
-        (is_dependency, command if is_dependency else f"(cd {shlex.quote(workdir)} && {command})")
+        (
+            is_dependency,
+            f"(cd {shlex.quote(workdir)} && {command})",
+            command,
+        )
         for is_dependency, command in lowered
     ]
 
@@ -568,8 +579,12 @@ def _stage_copy(item: Instruction, workdir: str, files: dict[str, bytes], steps:
         steps.commands.extend(copy_commands('"$stage"/' + shlex.quote(name), file_target, into_directory=False))
 
 
-def rebuild_task(task_binary: bytes) -> RebuiltTask:
-    """Lower one native task tar onto the fixed base set."""
+def rebuild_task(task_binary: bytes, bake_dependencies: bool = False) -> RebuiltTask:
+    """Lower one native task tar onto the fixed base set.
+
+    A task that bakes its verifier dependencies moves its recipe's dependency
+    installs into the image build; every other task keeps them in its setup.
+    """
     with open_task_tar(task_binary) as archive:
         files: dict[str, bytes] = {}
         modes: dict[str, int] = {}
@@ -592,7 +607,7 @@ def rebuild_task(task_binary: bytes) -> RebuiltTask:
         for name, content in files.items()
         if name.startswith(ENVIRONMENT_PREFIX)
     }
-    recipe = compile_recipe(instructions, context_files, environment_modes)
+    recipe = compile_recipe(instructions, context_files, environment_modes, bake_dependencies=bake_dependencies)
     base_ref, workdir = recipe.base_ref, recipe.workdir
     setup_script, payload = recipe.setup_script, recipe.payload
     output_files = {name: content for name, content in files.items() if not name.startswith(ENVIRONMENT_PREFIX)}
@@ -829,7 +844,7 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             continue
         source_sha256 = hashlib.sha256(raw).hexdigest()
         try:
-            rebuilt = rebuild_task(raw)
+            rebuilt = rebuild_task(raw, bake_dependencies=path in VERIFIER_DEP_BUILD_RECIPES)
             spec = lowered_task_spec(path, rebuilt.task_binary, rebuilt.dependency_commands)
         except DeferredRebuild as error:
             evidence.append(TaskEvidence(task_id=path, status=DEFERRED, reason=str(error)))
