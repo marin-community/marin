@@ -37,6 +37,7 @@ from marin.execution.lazy import ArtifactStep, StepContext
 from packaging.requirements import Requirement
 from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.storage_path import StoragePath
+from rigging.image_scan import scan_image_layout
 from taskcompendium.runtime.local import (
     ENVIRONMENT_MANIFEST,
     EXECUTABLE_MODE,
@@ -55,6 +56,7 @@ from taskcompendium.runtime.local import (
 from experiments.post_training.task_curation.environment import Archive, Environment, Placement, placement
 
 DEFAULT_REPOSITORY = "ghcr.io/marin-community/rollout-images"
+IMAGE_SOURCE_LABEL = "org.opencontainers.image.source=https://github.com/marin-community/marin"
 BASE_IMAGE = "ghcr.io/marin-community/iris-task@sha256:c646ef8b571571edfc96c75fd9c8cc712ad286b61b33781070bdc29ab9f9a6ab"
 """The image built environments start from: iris-task as of 2026-10-07, python:3.12-slim with uv."""
 PLATFORM = "linux/amd64"
@@ -323,26 +325,36 @@ def _reject_executable_runtime_files() -> None:
             raise ValueError(f"{package} has executable files {executable}")
 
 
-def _push_image(context: Path, tag: str) -> str:
-    """Build ``context`` for linux/amd64, push it as ``tag``, and return the pushed manifest digest."""
+def _buildx_command(context: Path, output: str, *, tag: str | None = None, labels: tuple[str, ...] = ()) -> list[str]:
     package_contexts = [f"--build-context={package.name}={package}" for package in RUNTIME_PACKAGES]
-    # Without provenance the pushed reference is one platform manifest rather than an attestation index.
-    subprocess.run(
-        [
-            "docker",
-            "buildx",
-            "build",
-            f"--platform={PLATFORM}",
-            "--provenance=false",
-            # Export inherited layers with the selected compression too, so OCI
-            # consumers can convert the image to Docker's schema2 format.
-            f"--output=type=registry,compression={IMAGE_COMPRESSION},force-compression=true",
-            f"--tag={tag}",
-            *package_contexts,
-            str(context),
-        ],
-        check=True,
-    )
+    # Without provenance the built image is one platform manifest rather than an attestation index.
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        f"--platform={PLATFORM}",
+        "--provenance=false",
+        f"--output={output}",
+    ]
+    if tag is not None:
+        command.append(f"--tag={tag}")
+    command.extend(f"--label={label}" for label in labels)
+    command.extend(package_contexts)
+    command.append(str(context))
+    return command
+
+
+def _push_image(context: Path, tag: str, *, labels: tuple[str, ...] = ()) -> str:
+    """Build ``context`` for linux/amd64, secret-scan every layer, push ``tag``, and return its manifest digest."""
+    with TemporaryDirectory() as scan_dir:
+        layout = Path(scan_dir) / "oci"
+        # Export inherited layers with the selected compression too, so OCI
+        # consumers can convert the image to Docker's schema2 format.
+        oci_output = f"type=oci,tar=false,dest={layout},compression={IMAGE_COMPRESSION},force-compression=true"
+        subprocess.run(_buildx_command(context, oci_output, labels=labels), check=True)
+        scan_image_layout(layout)
+    registry_output = f"type=registry,compression={IMAGE_COMPRESSION},force-compression=true"
+    subprocess.run(_buildx_command(context, registry_output, tag=tag, labels=labels), check=True)
     inspected = subprocess.run(
         ["docker", "buildx", "imagetools", "inspect", tag, "--format", "{{json .Manifest}}"],
         check=True,
@@ -350,6 +362,17 @@ def _push_image(context: Path, tag: str) -> str:
         text=True,
     ).stdout
     return json.loads(inspected)["digest"]
+
+
+def publish_image(environment: Environment, *, tag: str, repository: str = DEFAULT_REPOSITORY) -> str:
+    """Build, secret-scan, and push ``environment`` as ``repository:tag`` and return its digest reference."""
+    _require_docker(repository)
+    _reject_executable_runtime_files()
+    with TemporaryDirectory() as directory:
+        context = Path(directory)
+        write_context(environment, context)
+        digest = _push_image(context, f"{repository}:{tag}", labels=(IMAGE_SOURCE_LABEL,))
+    return f"{repository}@{digest}"
 
 
 def build_environment(environment: Environment, build: EnvironmentBuild) -> EnvironmentArtifact:

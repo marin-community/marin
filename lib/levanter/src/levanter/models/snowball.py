@@ -49,7 +49,6 @@ from levanter.grug.attention import (
     align_kv_heads,
     apply_rotary_embedding,
     attention,
-    ragged_paged_attention,
     token_validity_from_attention_mask,
 )
 from levanter.grug.grug_moe import MoEExpertMlpPspecs, MoeImplementation, MoEExpertMlp
@@ -64,6 +63,7 @@ from levanter.grug.sharding import (
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.layers.attention import AttentionMask as LmHeadAttentionMask
 from levanter.layers.kv_cache import KvPageCache, ListCache
+from levanter.layers.paged_attention import ragged_paged_attention_append
 from levanter.metrics import Metric, ReductionType
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
 from levanter.sharding import partition_spec_of
@@ -557,24 +557,21 @@ class SnowballAttention(eqx.Module):
         cfg = self.cfg
         head_dim = cfg.inferred_head_dim
         q, k, v = self._project_qkv(x, disable_rope=mode == "long", position_ids=pos_ids[:, None])
-        token_axis = batch_info.new_token_dests.axes[0]
-        kv_axes = (token_axis, Axis("kv_head", cfg.num_kv_heads), Axis("head_size", head_dim))
         cache_k = reshard(k[:, 0], P(None, "model", None))
         cache_v = reshard(v[:, 0], P(None, "model", None))
-        cache = cache.update(batch_info, hax.named(cache_k, kv_axes), hax.named(cache_v, kv_axes))
         q = q.reshape(x.shape[0], cfg.num_kv_heads, cfg.num_heads // cfg.num_kv_heads, head_dim)
         q = reshard(q, P(None, "model", None, None))
-        out = ragged_paged_attention(
+        out, pages = ragged_paged_attention_append(
             q,
             cache.kv_pages.array,
-            batch_info.seq_lens.array,
-            batch_info.page_indices.array,
-            batch_info.cu_q_lens.array,
-            batch_info.num_seqs,
+            batch_info,
+            k=cache_k,
+            v=cache_v,
             sm_scale=head_dim**-0.5,
             sliding_window=cfg.sliding_window if mode == "short" else None,
-        ).reshape(x.shape[0], 1, cfg.num_heads, head_dim)
-        return self._project_output(x, out, v), cache
+        )
+        out = out.reshape(x.shape[0], 1, cfg.num_heads, head_dim)
+        return self._project_output(x, out, v), KvPageCache(hax.named(pages, cache.kv_pages.axes))
 
 
 def _partition_match(aligned_v: jax.Array, attn_out: jax.Array) -> jax.Array:
@@ -1143,11 +1140,13 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         kv_cache: ListCache[KvPageCache],
         batch_info: PageBatchInfo,
         pos_ids: NamedArray,
+        *,
+        logit_positions: NamedArray | None = None,
     ) -> tuple[NamedArray, ListCache[KvPageCache]]:
-        """Prefill or decode packed sequences using absolute positions and paged KV state.
+        """Update paged KV state and return logits for the requested input rows.
 
-        Tokens occupy a flat position axis, with a valid prefix described by batch_info.
-        Expert assignments are independent of other requests and padding.
+        When supplied, logit_positions indexes the flat input array. Its axes
+        replace the input position axis in the returned logits.
         """
         if input_ids.ndim != 1 or pos_ids.axes != input_ids.axes:
             raise ValueError("Snowball decode requires matching flat token and position arrays")
@@ -1170,10 +1169,15 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
         hidden, cache_pages = jax.lax.scan(layer_step, hidden, (stacked, cache_pages, long_schedule))
         hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
+        caches = ListCache(tuple(KvPageCache(hax.named(cache_pages[i], cache_axes)) for i in range(len(kv_cache))))
+        if logit_positions is not None:
+            rows = hidden[:, 0].at[logit_positions.array].get(out_sharding=P())
+            logits = jnp.einsum("...d,dv->...v", rows, self.transformer.output_proj, out_sharding=P())
+            return hax.named(logits, (*logit_positions.axes, self.Vocab)), caches
+
         logits = jnp.einsum(
             "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
         )
-        caches = ListCache(tuple(KvPageCache(hax.named(cache_pages[i], cache_axes)) for i in range(len(kv_cache))))
         return hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), caches
 
     def _stacked_inference_blocks(self) -> SnowballBlock:

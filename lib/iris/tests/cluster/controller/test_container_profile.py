@@ -17,6 +17,7 @@ import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.cluster.backends.k8s.tasks import K8sTaskProvider
+from iris.cluster.backends.rpc.backend import RpcTaskBackend, RpcWorkerStubFactory
 from iris.cluster.bundle import BundleStore
 from iris.cluster.config import EgressAllowlistConfig
 from iris.cluster.controller import reads
@@ -41,6 +42,7 @@ DOCKER_ACCESS = job_pb2.CONTAINER_PROFILE_DOCKER_ACCESS
 RESTRICTED = job_pb2.CONTAINER_PROFILE_RESTRICTED
 DEFAULT = job_pb2.CONTAINER_PROFILE_DEFAULT
 SANDBOX = job_pb2.CONTAINER_PROFILE_SANDBOX
+USERNS = job_pb2.CONTAINER_PROFILE_USERNS
 
 
 @pytest.fixture
@@ -110,26 +112,49 @@ def test_admin_can_use_elevated_profile(service, profile):
     assert resp.job_id == "/admin/job"
 
 
-@pytest.mark.parametrize("profile", [RESTRICTED, DEFAULT, SANDBOX, job_pb2.CONTAINER_PROFILE_UNSPECIFIED])
+@pytest.mark.parametrize("profile", [RESTRICTED, DEFAULT, SANDBOX, USERNS, job_pb2.CONTAINER_PROFILE_UNSPECIFIED])
 def test_non_admin_can_use_unprivileged_profile(service, profile):
-    """RESTRICTED/DEFAULT/SANDBOX/UNSPECIFIED need no authorization.
+    """RESTRICTED/DEFAULT/SANDBOX/USERNS/UNSPECIFIED need no authorization.
 
-    SANDBOX is un-gated on purpose: the sandbox runtime gives in-guest capabilities while
-    isolating the host, so it is safe to hand out without the admin role.
+    SANDBOX isolates the host through the sandbox runtime and USERNS confines
+    container UID 0 and capabilities to an unprivileged pod user namespace, so
+    neither is host-root-equivalent.
     """
     resp = _as("user", "alice", service.launch_job, _launch("/alice/job", profile), None)
     assert resp.job_id == "/alice/job"
 
 
-@pytest.mark.parametrize("profile", [job_pb2.CONTAINER_PROFILE_GVISOR, SANDBOX])
-def test_gvisor_profiles_rejected_on_accelerator_task(service, profile):
-    """The sandbox runtime gets no GPU/TPU, so an accelerator task is rejected."""
+@pytest.mark.parametrize("profile", [job_pb2.CONTAINER_PROFILE_GVISOR, SANDBOX, USERNS])
+def test_cpu_only_profiles_rejected_on_accelerator_task(service, profile):
+    """SANDBOX, USERNS, and legacy GVISOR get no GPU/TPU, so accelerator tasks are rejected."""
     req = _launch("/alice/job", profile)
     req.resources.device.gpu.count = 1
     with pytest.raises(ConnectError) as exc:
         _as("user", "alice", service.launch_job, req, None)
     assert exc.value.code == Code.INVALID_ARGUMENT
     assert "cpu-only" in str(exc.value.message).lower()
+
+
+def test_userns_rejected_on_worker_backend_and_accepted_on_k8s(service):
+    """USERNS needs Kubernetes pod user namespaces; worker-fleet controllers reject local submission."""
+    req = _launch("/alice/job", USERNS)
+    worker_backend = RpcTaskBackend(
+        descriptor=service._controller.backend.descriptor,
+        stub_factory=RpcWorkerStubFactory(),
+    )
+    previous = service._controller.backend.validate_job.side_effect
+    service._controller.backend.validate_job.side_effect = worker_backend.validate_job
+    try:
+        with pytest.raises(ConnectError) as exc:
+            _as("user", "alice", service.launch_job, req, None)
+        assert exc.value.code == Code.INVALID_ARGUMENT
+        assert "kubernetes" in str(exc.value.message).lower()
+    finally:
+        service._controller.backend.validate_job.side_effect = previous
+
+    with _k8s_backend(service, None):
+        resp = _as("user", "alice", service.launch_job, req, None)
+    assert resp.job_id == "/alice/job"
 
 
 def test_legacy_gvisor_submission_preserves_bundle_environment_and_profile(service):

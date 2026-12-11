@@ -73,13 +73,8 @@ from iris.cluster.platforms.k8s.nodepool_manifests import (
     nodepool_node_labels,
 )
 from iris.cluster.platforms.k8s.rbac_manifests import (
-    cluster_role_binding_manifest,
-    cluster_role_manifest,
-    cluster_role_name,
+    iris_rbac_manifests,
     namespace_manifest,
-    service_account_manifest,
-    task_secret_binding_manifest,
-    task_secret_role_manifest,
 )
 from iris.cluster.platforms.k8s.service import CloudK8sService
 from iris.cluster.platforms.k8s.types import parse_k8s_cpu
@@ -240,15 +235,7 @@ class ControllerTarget:
         port = cfg.controller.coreweave.port or 10000
         svc = cfg.controller.coreweave.service_name or "iris-controller-svc"
 
-        role_name = cluster_role_name(self.namespace)
-        for manifest in (
-            namespace_manifest(self.namespace),
-            service_account_manifest(self.namespace, "iris-controller"),
-            cluster_role_manifest(role_name),
-            cluster_role_binding_manifest(role_name, self.namespace, "iris-controller"),
-            task_secret_role_manifest(self.namespace),
-            task_secret_binding_manifest(self.namespace, "iris-controller"),
-        ):
+        for manifest in (namespace_manifest(self.namespace), *iris_rbac_manifests(self.namespace)):
             self.kubectl.apply_json(manifest)
         cm = c._config_json_for_configmap(cfg)
         self.kubectl.apply_json(
@@ -439,14 +426,7 @@ class CoreweaveTarget(ControllerTarget):
         The Kueue ClusterQueue/ResourceFlavor are admin-provisioned on the shared CKS
         cluster already, so nothing to seed there.
         """
-        role_name = cluster_role_name(self.namespace)
-        for manifest in (
-            service_account_manifest(self.namespace, "iris-controller"),
-            cluster_role_manifest(role_name),
-            cluster_role_binding_manifest(role_name, self.namespace, "iris-controller"),
-            task_secret_role_manifest(self.namespace),
-            task_secret_binding_manifest(self.namespace, "iris-controller"),
-        ):
+        for manifest in iris_rbac_manifests(self.namespace):
             self.kubectl.apply_json(manifest)
 
         for name, sg in self.cfg.scale_groups.items():

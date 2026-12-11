@@ -110,22 +110,17 @@ class _CatalogRunner(_FakeRunner):
 
 
 def test_api_catalog_advertises_only_created_views():
-    config = dataclasses.replace(
-        _CONFIG, finelog_root="gs://marin-us-central2/finelog/marin", datakit_root="gs://marin-us-east5/normalized"
-    )
-    # runner created the log + iris.task finelog views, but NOT iris.worker (e.g. absent dataset)
-    created = frozenset({'finelog."log"', 'finelog."iris.task"'})
+    config = dataclasses.replace(_CONFIG, datakit_root="gs://marin-us-east5/normalized")
+    # runner created two datakit views; the rest were skipped (e.g. absent datasets)
+    created = frozenset({'datakit."finetranslations"', 'datakit."finepdfs"'})
     app = create_app(_CatalogRunner(created), config, executor=_InlineExecutor())
     payload = TestClient(app).get("/api/catalog").json()
 
     idents = {v["qualified_name"] for v in payload["views"]}
-    assert idents == created  # only created views advertised — not the skipped iris.worker
-    task_view = next(v for v in payload["views"] if v["qualified_name"] == 'finelog."iris.task"')
-    assert task_view["insert_sql"] == 'SELECT * FROM finelog."iris.task" LIMIT 100'
-    # an example referencing the skipped iris.worker view is dropped; ones over created views stay
-    example_sql = " ".join(e["sql"] for e in payload["examples"])
-    assert 'finelog."iris.worker"' not in example_sql
-    assert 'finelog."log"' in example_sql
+    assert idents == created  # only created views advertised
+    view = next(v for v in payload["views"] if v["qualified_name"] == 'datakit."finepdfs"')
+    assert view["insert_sql"] == 'SELECT * FROM datakit."finepdfs" LIMIT 100'
+    assert payload["examples"]
 
 
 def test_api_catalog_empty_without_roots():

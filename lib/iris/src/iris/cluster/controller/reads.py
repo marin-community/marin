@@ -1403,7 +1403,10 @@ def list_active_tasks(
     if backend_id is not None:
         stmt = stmt.where(local_tasks.c.backend_id == backend_id)
 
-    stmt = stmt.where(local_tasks.c.state.in_(bindparam("active_states", expanding=True)))
+    state_pred = local_tasks.c.state.in_(bindparam("active_states", expanding=True))
+    if scope.null_worker:
+        state_pred = hint_rare_state(state_pred)
+    stmt = stmt.where(state_pred)
     params["active_states"] = list(states_tuple)
     if order_by_task_id:
         stmt = stmt.order_by(local_tasks.c.task_id.asc())
@@ -1458,7 +1461,7 @@ def count_active_tasks_for_budget_user(tx: Tx, user_id: str) -> int:
             select(func.count())
             .select_from(local_tasks.join(jobs_table, jobs_table.c.job_id == local_tasks.c.job_id))
             .where(jobs_table.c.user_id == bindparam("user_id"))
-            .where(local_tasks.c.state.in_(bindparam("states", expanding=True))),
+            .where(hint_rare_state(local_tasks.c.state.in_(bindparam("states", expanding=True)))),
             {"user_id": user_id, "states": list(NON_TERMINAL_TASK_STATES)},
         ).scalar()
         or 0

@@ -30,9 +30,14 @@ prompt: |-
   - **Is tautological / mirrors the implementation** — re-asserts a literal or
     constant, or recomputes the same expression the code does so it passes by
     construction.
-  - **Projects static configuration back onto itself** — loads checked-in YAML
-    or TOML and asserts the same selected values or membership written there,
-    without exercising the configured behavior or a cross-field invariant.
+  - **Projects static configuration or test inputs back onto itself** — loads
+    checked-in YAML/TOML and asserts the same values written there, or replaces
+    a boundary with a stub that merely records inputs and asserts those exact
+    inputs came back without exercising real validation, translation, or
+    downstream behavior.
+  - **Tests third-party library mechanics** — checks only that a CLI parser
+    parses options, a serialization library round-trips a field, or a dataclass
+    assigns its attributes.
   - **Tests an obvious validation guard in isolation** — checks that a
     constructor rejects one missing or invalid scalar solely because a matching
     `if` / `raise` branch exists, with no reported regression or public contract

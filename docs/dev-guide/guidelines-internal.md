@@ -29,20 +29,20 @@ Ask a Marin infrastructure maintainer for the access your work requires:
 
 - Write access to `marin-community/marin` on GitHub.
 - The `Marin Dev` role in the `hai-gcp-models` GCP project.
-- Iris IAP access to the shared clusters.
+- Access to the Marin Iris hub through Cloudflare Access.
 - Access to the `marin-community` Weights & Biases entity.
-- CoreWeave object-storage credentials if you need to inspect GPU job outputs.
+- Access to temporary CoreWeave S3 credentials if you inspect GPU job outputs.
   Iris authorizes and schedules the GPU job separately.
 
 Create a Hugging Face account and accept the licenses for any gated models or
-datasets you need. Keep API keys and tokens in environment variables or a
-gitignored `.env` file. Do not commit them.
+datasets you need. Follow [Credentials for Iris jobs](../tutorials/installation.md#credentials-for-iris-jobs)
+to set up the named W&B and Hugging Face files and keep workstation logins separate.
 
-GCP project access, Iris IAP access, GitHub access, and external-service access
+GCP project access, Iris access, GitHub access, and external-service access
 are separate grants. The onboarding agent can identify a missing grant. Ask
 your manager or a Marin infrastructure maintainer to route the request.
 
-For CoreWeave jobs, IAP login and federation admission are separate checks.
+For CoreWeave jobs, hub login and federation admission are separate checks.
 The submitting identity must also match `auth.allowed_submitters` in each
 target peer's `lib/iris/config/<cluster>.yaml`. A maintainer must roll out that
 peer's controller after changing the allowlist; a successful hub login or

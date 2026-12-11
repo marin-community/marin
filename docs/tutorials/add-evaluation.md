@@ -298,11 +298,9 @@ For likelihood benchmarks, `case.item.operation.requests` holds each choice's
 ## 8. Smoke test on a served model
 
 Check the launch plan, then run a bounded evaluation. Qwen3-0.6B is small
-enough for a quick, cheap run. GPU launches run on CoreWeave and require your
-object-storage keys exported as `CW_KEY_ID` and `CW_KEY_SECRET` (see
-[secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md));
-the launcher refuses a CoreWeave launch without them. Without the keys, omit
-the GPU options to run on the model's default GCP TPU.
+enough for a quick, cheap run. Submit the GPU launch through the Marin hub, which issues temporary CoreWeave
+storage credentials. For gated models and judges, set up the relevant
+[application credentials](installation.md#credentials-for-iris-jobs).
 
 ```bash
 uv run python -m experiments.evaluation.cli launch \

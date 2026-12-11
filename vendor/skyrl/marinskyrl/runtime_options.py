@@ -1,12 +1,19 @@
 """Typed choices shared by the launcher and training runtime."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
 from shellbox.deployment import ShellboxConfig
 from skyrlrecipe.declared import shellbox_options
 from skyrlrecipe.rules import static_preference_pairs_requested
+
+
+@dataclass(frozen=True)
+class RemoteJudgeSettings:
+    base_url: str
+    api_key_env: str
 
 
 def shellbox_configs(settings: Mapping[str, Any]) -> tuple[ShellboxConfig, ShellboxConfig]:

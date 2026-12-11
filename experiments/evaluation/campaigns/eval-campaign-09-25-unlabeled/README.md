@@ -92,7 +92,7 @@ The launcher writes generated effective configs beneath
 `experiments/evaluation/campaigns/.launch-snapshots/`. Both paths are ignored by Git. Durable
 `record.json` files contain the effective model and evaluator configuration and repository revision.
 
-Credentials are operational inputs. Export `HF_TOKEN`, `TOGETHER_API_KEY`, and CoreWeave object-store
-credentials, or use the configured Google Secret Manager access. Set `EVAL_CAMPAIGN_SECRETS_ENV` only
-when reading Hugging Face or Together credentials from a local environment file.
+Place `HF_TOKEN` and `TOGETHER_API_KEY` in the submitter's [Rigging secrets directory](../../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
+The Marin hub issues job storage credentials.
+For reading campaign outputs locally, use [temporary CoreWeave S3 access](../../../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
 The agentic suites run their task machines on Daytona.

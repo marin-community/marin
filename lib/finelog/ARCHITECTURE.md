@@ -226,12 +226,12 @@ A process claims each table's fence at recovery (or at first commit for a runtim
 Recovery is metadata-only: load each table's durable state, claim the fence, rebuild the SQLite projection when it is behind HEAD, and seed the sequence allocator past the published high-water mark — no data objects are downloaded, and cache contents never create visibility. Two states need recognition rather than rebuild:
 
 - A durable state whose active and desired versions are both the legacy version 0 (an aborted first migration) selects the legacy path as authority. Recovery keeps the claimed fence, rebuilds nothing, and the retained HEAD neither blocks the boot nor prevents re-registering the table.
-- A version-0 segment entry whose source points into the legacy archive rather than the object layout (an archive-only row retained until retirement) is rollback bookkeeping; cold recovery skips it, because its bytes are not in the object layout.
+- A version-0 segment entry whose source points into the legacy archive rather than the object layout (an archive-only row retained until retirement) is rollback bookkeeping; cold recovery skips it, because its bytes are not in the object layout. Retirement does not release its archive key, because the table never deletes archive files; collection prunes an archive key that an older state released, without deleting the file.
 - A remote root holding catalog documents but no HEAD marks the table degraded (see "Durable state" above): serving and local accumulation continue, publication is refused until an operator restores HEAD and restarts.
 
 ## Migration: legacy table → object-native
 
-The only trigger is a `RegisterTable` RPC carrying a `TableSpec` (`server/stats_service.rs`). There is no migration service, no activation RPC, and no startup automation. A table opts in via `operating_policy.l0_mode = L0_MODE_OBJECT_STORE`; the default remains `LEGACY_LOCAL`.
+A table opts in via a `RegisterTable` RPC carrying a `TableSpec` with `operating_policy.l0_mode = L0_MODE_OBJECT_STORE` (`server/stats_service.rs`). There is no migration service and no activation RPC. Under object-store acknowledgement, a new table registered without a `TableSpec` gets a version-1 object-backed one, and startup gives one to each version-0 table that was never written and has no forwarding cursor (`Store::convert_unwritten_legacy_tables`). Otherwise the default remains `LEGACY_LOCAL`, and a version-0 table with rows needs the migration below.
 
 Registration classifies the change (`store/table_spec.rs::definition_requires_rewrite`):
 

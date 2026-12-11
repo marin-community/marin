@@ -80,6 +80,7 @@ from experiments.post_training.task_curation.pipeline import (
     RowDecoder,
     process_rows,
 )
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 ULTRA_REPO = "nvidia/Nemotron-RL-Ultra-Training-Blends"
@@ -475,7 +476,7 @@ BASE_RECIPE_VERSION = "4"
 REPAIRED_RECIPE_VERSION = "5"
 TOOLCALL_SCHEMA_RECIPE_VERSION = "7"
 EXECUTABLE_GRADER_RECIPE_VERSION = "7"
-REASONING_GYM_RECIPE_VERSION = "10"
+REASONING_GYM_RECIPE_VERSION = "11"
 REASONING_MARKUP_RECIPE_VERSION = "8"
 PARENT_COMPARISON_RECIPE_VERSION = "10"
 RECIPE_VERSIONS = {
@@ -937,6 +938,12 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="reasoning-gym",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            notes=(
+                "The 2026-12-04 canonical release is minted by "
+                "experiments/post_training/task_curation/scripts/release_mint.py @ "
+                "71f91c2cd0a184350d1686f5ef4efd130ad60a5f on the atlas-env-audit branch from this "
+                "module's converter."
+            ),
         ),
         "ultra_sft_step3200_stem_mcqa": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1258,7 +1265,30 @@ def pipeline_name(blend: str, path: str) -> str:
     return NAME_PREFIX + blend + "_" + re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_")
 
 
-def _source(blend: str, path: str) -> RlDataSource[CurationRecipe]:
+PREBUILT_COHORTS: dict[tuple[str, str], PrebuiltCohort] = {
+    ("rlvr1", "ultra_sft_step3200_reasoning_gym"): PrebuiltCohort(
+        name=pipeline_name("rlvr1", "ultra_sft_step3200_reasoning_gym"),
+        version="2026.12.09.1",
+        repo="open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261209-v1",
+        revision="e30b2811d1e6f0a3a1a83bce45476d485f802612",
+        expected_rows=2064,
+    ),
+}
+
+
+def _source(blend: str, path: str) -> RlDataSource:
+    cohort = PREBUILT_COHORTS.get((blend, path))
+    if cohort is not None:
+        return RlDataSource(
+            pipeline=import_canonical_prebuilt,
+            info=replace(
+                BLENDS[blend][path],
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                upstream_url=f"https://huggingface.co/datasets/{ULTRA_REPO}/tree/{ULTRA_REVISION}",
+                dataset=cohort.dataset,
+            ),
+            config=cohort,
+        )
     component = COMPONENTS[path]
     name, _, split = path.partition("/")
     select = SweRows(name, SweSplit(split)) if split else ComponentRows(name)
@@ -1289,5 +1319,5 @@ def _source(blend: str, path: str) -> RlDataSource[CurationRecipe]:
     )
 
 
-def sources() -> list[RlDataSource[CurationRecipe]]:
+def sources() -> list[RlDataSource]:
     return [_source(blend, path) for blend, paths in BLENDS.items() for path in paths]

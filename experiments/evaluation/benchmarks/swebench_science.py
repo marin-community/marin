@@ -25,7 +25,6 @@ from taskcompendium.importers.harbor.package import (
     INSTRUCTION,
     LOG_DIRECTORIES,
     TEST_SCRIPT,
-    harbor_shell,
 )
 from taskcompendium.importers.harbor.sources import LoweredSource, extend_source
 from taskcompendium.models import (
@@ -47,6 +46,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import IntendedUse, RawRow
+from taskcompendium.runtime.environment import task_shell
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.harbor import (
@@ -146,7 +146,7 @@ def lower_package(directory: Path, row: RawRow) -> TaskSpec:
                     working_directory=verifier_env["workdir"],
                     environment_variables={**verifier_env.get("env", {}), **verifier.get("env", {})},
                 ),
-                collect=(VerifierCommand(argv=harbor_shell(command), timeout=300),),
+                collect=(VerifierCommand(argv=task_shell(command), timeout=300),),
                 artifacts=(VerifierArtifact(source=PATCH, target=PATCH, kind=ArtifactKind.FILE),),
             ),
         ),

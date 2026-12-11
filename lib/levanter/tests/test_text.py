@@ -299,12 +299,8 @@ def test_batch_tokenizer_mixed_lengths_matches_individual_encoding(local_gpt2_ma
 
 
 @pytest.fixture(scope="module")
-def marin_tokenizer_with_bos():
-    """Real marin-tokenizer (Llama-3 BPE, BOS-only TemplateProcessing post-processor)."""
-    try:
-        return load_tokenizer("marin-community/marin-tokenizer")
-    except Exception as e:
-        pytest.skip(f"Cannot load marin-community/marin-tokenizer: {e}")
+def marin_tokenizer_with_bos(public_marin_tokenizer_path):
+    return load_tokenizer(public_marin_tokenizer_path)
 
 
 def test_batch_tokenizer_prepends_bos(marin_tokenizer_with_bos):
@@ -774,11 +770,11 @@ def assert_loss_weight_matches_all_assistants(example, tokenizer):
     assert np.array_equal(loss_weight, expected), "loss_weight does not match assistant spans"
 
 
-def test_chat_dataset_build_and_pack(dummy_chat_data):
+def test_chat_dataset_build_and_pack(dummy_chat_data, public_marin_tokenizer_path):
     with tempfile.TemporaryDirectory() as tmpdir:
         cache_dir = tmpdir
 
-        tokenizer = load_tokenizer("marin-community/marin-tokenizer")
+        tokenizer = load_tokenizer(public_marin_tokenizer_path)
 
         component = DatasetComponent(
             source=UrlDatasetSourceConfig(train_urls=[dummy_chat_data]),
@@ -804,7 +800,8 @@ def test_chat_dataset_build_and_pack(dummy_chat_data):
 
         # these are ProcessedChatDicts
         assert sample["assistant_masks"].shape == sample["input_ids"].shape
-        assert 8 < sample["assistant_masks"].sum() <= 10
+        assistant_ids = tokenizer.encode("Hi there, how can I help?<|eot_id|>", add_special_tokens=False)
+        np.testing.assert_array_equal(sample["input_ids"][sample["assistant_masks"].astype(bool)], assistant_ids)
         # assert sample["input_ids"].shape[0] > 20
         expected_rendered = tokenizer.apply_chat_template(
             [
@@ -876,9 +873,9 @@ def assert_padding_never_contributes_loss(example):
 
 @pytest.mark.parametrize("pack", [False, 1])
 def test_dataset_for_component_chat_unpacked_yields_one_padded_example_per_conversation(
-    dummy_chat_data, tmp_path, pack
+    dummy_chat_data, tmp_path, pack, public_marin_tokenizer_path
 ):
-    tokenizer = load_tokenizer("marin-community/marin-tokenizer")
+    tokenizer = load_tokenizer(public_marin_tokenizer_path)
     component = DatasetComponent(
         source=UrlDatasetSourceConfig(train_urls=[dummy_chat_data]),
         format=ChatLmDatasetFormat(messages_field="messages"),
@@ -906,7 +903,7 @@ def test_dataset_for_component_chat_unpacked_yields_one_padded_example_per_conve
         assert_loss_weight_matches_all_assistants(ex, tokenizer)
 
 
-def test_dataset_for_component_text_unpacked_masks_padding(tmp_path):
+def test_dataset_for_component_text_unpacked_masks_padding(tmp_path, public_marin_tokenizer_path):
     """Regression: one-document-per-example raw text must not train on padding.
 
     PackedTokenDataset supplies loss_weight=1 everywhere for raw text, so without the
@@ -925,7 +922,7 @@ def test_dataset_for_component_text_unpacked_masks_padding(tmp_path):
         cache_dir=str(tmp_path),
         pack=1,
     )
-    tokenizer = load_tokenizer("marin-community/marin-tokenizer")
+    tokenizer = load_tokenizer(public_marin_tokenizer_path)
     cache = _build_train_cache(component, tokenizer)
     Pos = hax.Axis("position", 16)
     ds = dataset_for_component(

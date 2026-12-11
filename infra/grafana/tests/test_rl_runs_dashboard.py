@@ -433,6 +433,16 @@ def _request_rows(store, path, params):
         return response.json()
 
 
+def _picker_params(query: dict, values: dict[str, str]) -> dict[str, str]:
+    """Substitute the dashboard's Grafana variable tokens in a picker's infinity query."""
+    params = {param["key"]: param["value"] for param in query["url_options"]["params"]}
+    for key, value in params.items():
+        for token, replacement in values.items():
+            value = value.replace(token, replacement)
+        params[key] = value
+    return params
+
+
 def _overview_rows(store, view, endpoint="/v1/rl/overview"):
     return _request_rows(
         store,
@@ -864,6 +874,26 @@ def test_a_listed_run_opens_the_dashboard_whose_picker_offers_it(store, home_min
                 training_type=kind,
             )
         )
+    if home_minutes > 120:
+        # A long run must open over its last hour to stay within the engine query deadline.
+        rows.extend(
+            _row(
+                service="marinskyrl",
+                name=name,
+                value=step,
+                moment=WINDOW_START + timedelta(minutes=minutes),
+                seq=minutes,
+                run_id="long-run",
+                job_id=JOB_ID,
+                node_name=NODES[0],
+                role="trainer",
+                training_type=kind,
+            )
+            for kind, minutes, step, name in [
+                ("sync", home_minutes - 180, 0, "lifecycle"),
+                (None, home_minutes - 0.5, 2, "policy_step"),
+            ]
+        )
     store.executemany(f'INSERT INTO "telemetry_v1.marinskyrl" VALUES ({", ".join("?" for _ in _COLUMNS)})', rows)
     expected = [
         {
@@ -883,8 +913,10 @@ def test_a_listed_run_opens_the_dashboard_whose_picker_offers_it(store, home_min
             (UNSTAMPED_RUN_ID, 0, 0, 0, 1, "sync"),
             ("mixed-run", 0, 0, 0, 2, "async"),
             ("early-stamp-run", 0, 5, 0, 6, "async"),
-            ("end-boundary-run", 0, home_minutes - 0.5, 0, home_minutes, "sync"),
-        ]
+            ("end-boundary-run", 0, home_minutes - 0.5, max(0, home_minutes - 60), home_minutes, "sync"),
+        ] + (
+            [("long-run", 2, home_minutes - 0.5, home_minutes - 60, home_minutes, "sync")] if home_minutes > 120 else []
+        )
     ]
     actual = _request_rows(store, "/v1/rl/recent", {"from": _WINDOW_START_MS, "to": home_end_ms, "view": "recent"})
     assert sorted(actual, key=lambda row: row["run"]) == sorted(expected, key=lambda row: row["run"])
@@ -906,6 +938,10 @@ def test_a_listed_run_opens_the_dashboard_whose_picker_offers_it(store, home_min
         "early-stamp-run": [ASYNC_RUN_ID, "early-stamp-run", "mixed-run"],
         "end-boundary-run": [RUN_ID, UNSTAMPED_RUN_ID, "end-boundary-run"],
     }
+    if home_minutes > 120:
+        # The opened picker must offer the linked run within the clamped window.
+        linked_options["end-boundary-run"] = ["end-boundary-run", "long-run"]
+        linked_options["long-run"] = ["end-boundary-run", "long-run"]
     for row in actual:
         concrete = re.sub(r"\$\{__data.fields.([^}]+)\}", lambda match, row=row: str(row[match[1]]), template)
         url = urlparse(concrete)
@@ -918,16 +954,15 @@ def test_a_listed_run_opens_the_dashboard_whose_picker_offers_it(store, home_min
             "to": [str(row["window_to_ms"])],
         }
         linked = parse_qs(url.query)
-        params = {
-            param["key"]: (
-                param["value"]
-                .replace("${cluster:sqlstring}", f"'{linked['var-cluster'][0]}'")
-                .replace("${training_type:sqlstring}", f"'{linked['var-training_type'][0]}'")
-                .replace("${__from}", linked["from"][0])
-                .replace("${__to}", linked["to"][0])
-            )
-            for param in query["url_options"]["params"]
-        }
+        params = _picker_params(
+            query,
+            {
+                "${cluster:sqlstring}": f"'{linked['var-cluster'][0]}'",
+                "${training_type:sqlstring}": f"'{linked['var-training_type'][0]}'",
+                "${__from}": linked["from"][0],
+                "${__to}": linked["to"][0],
+            },
+        )
         offered = _request_rows(store, query["url"], params)
         assert sorted(offered, key=lambda item: item["value"]) == [
             {"value": run} for run in sorted(linked_options[row["run"]])
@@ -949,18 +984,161 @@ def test_a_listed_run_opens_the_dashboard_whose_picker_offers_it(store, home_min
                 == []
             )
     for kind, wanted in (
-        ("sync", [RUN_ID, UNSTAMPED_RUN_ID, "end-boundary-run"]),
+        (
+            "sync",
+            [RUN_ID, UNSTAMPED_RUN_ID, "end-boundary-run"] + (["long-run"] if home_minutes > 120 else []),
+        ),
         ("async", [ASYNC_RUN_ID, "early-stamp-run", "mixed-run"]),
     ):
-        params = {
-            param["key"]: (
-                param["value"]
-                .replace("${cluster:sqlstring}", f"'{CLUSTER}'")
-                .replace("${training_type:sqlstring}", f"'{kind}'")
-                .replace("${__from}", str(_WINDOW_START_MS))
-                .replace("${__to}", str(home_end_ms))
-            )
-            for param in query["url_options"]["params"]
-        }
+        params = _picker_params(
+            query,
+            {
+                "${cluster:sqlstring}": f"'{CLUSTER}'",
+                "${training_type:sqlstring}": f"'{kind}'",
+                "${__from}": str(_WINDOW_START_MS),
+                "${__to}": str(home_end_ms),
+            },
+        )
         offered = _request_rows(store, query["url"], params)
         assert sorted(offered, key=lambda row: row["value"]) == [{"value": run} for run in sorted(wanted)]
+
+
+@pytest.mark.parametrize(
+    ("values", "growth"),
+    [
+        ((1000.0, 1010.0, 0.0, 10.0), 20),
+        ((0.0, 100.0, 0.0, 200.0), 300),
+        ((100.0, 200.0, 0.0, 300.0), 400),
+        ((10.0, 100.0, 20.0, 30.0), 100),
+        ((0.0, 100.0, 0.0, 50.0, 0.0, 200.0), 350),
+    ],
+)
+def test_engine_growth_counts_resets_inside_its_bucket(store, values, growth) -> None:
+    store.execute('DELETE FROM "telemetry_v1.vllm"')
+    store.execute('DELETE FROM "telemetry_v1.marinskyrl"')
+    store.executemany(
+        f'INSERT INTO "telemetry_v1.vllm" VALUES ({", ".join("?" for _ in _COLUMNS)})',
+        [
+            _row(
+                service="vllm",
+                name="generation_tokens_total",
+                value=value,
+                moment=WINDOW_START + timedelta(seconds=10 * index),
+                seq=index,
+                run_id=RUN_ID,
+                node_name=NODES[0],
+                role="inference",
+                attributes={"metric_source": "vllm", "engine": "0"},
+            )
+            for index, value in enumerate(values)
+        ],
+    )
+
+    (row,) = _overview_rows(store, "engine_tokens")
+
+    assert row["t"] == _WINDOW_START_MS
+    assert row["generation"] == pytest.approx(growth / 300)
+
+
+def test_engine_rates_keep_identical_series_in_different_clusters_apart(store) -> None:
+    store.execute('DELETE FROM "telemetry_v1.vllm"')
+    store.execute('DELETE FROM "telemetry_v1.marinskyrl"')
+    rows = []
+    for cluster in (CLUSTER, "other-cluster"):
+        for index, value in enumerate((0.0, 100.0)):
+            row = _row(
+                service="vllm",
+                name="generation_tokens_total",
+                value=value,
+                moment=WINDOW_START + timedelta(seconds=10 * index),
+                seq=index,
+                run_id=RUN_ID,
+                node_name=NODES[0],
+                role="inference",
+                attributes={"engine": "0"},
+            )
+            rows.append((cluster, *row[1:]))
+    store.executemany(f'INSERT INTO "telemetry_v1.vllm" VALUES ({", ".join("?" for _ in _COLUMNS)})', rows)
+    (row,) = _request_rows(
+        store,
+        "/v1/rl/overview",
+        {
+            "clusters": f"{CLUSTER},other-cluster",
+            "run": RUN_ID,
+            "from": _WINDOW_START_MS,
+            "to": _NOW_MS,
+            "bucket_ms": 300000,
+            "view": "engine_tokens",
+        },
+    )
+    assert row["generation"] == pytest.approx(200 / 300)
+
+
+def test_engine_rates_keep_two_actors_that_differ_only_by_resource(store) -> None:
+    store.execute('DELETE FROM "telemetry_v1.vllm"')
+    store.execute('DELETE FROM "telemetry_v1.marinskyrl"')
+    store.executemany(
+        f'INSERT INTO "telemetry_v1.vllm" VALUES ({", ".join("?" for _ in _COLUMNS)})',
+        [
+            (
+                CLUSTER,
+                "vllm",
+                RUN_ID,
+                None,
+                "iris:two-actors",
+                NODES[0],
+                None,
+                "generation_tokens_total",
+                base + 1024.0 * (bucket + 1),
+                _millis(WINDOW_START + timedelta(minutes=5 * bucket)),
+                bucket,
+                json.dumps({"role": "inference", "training_type": "sync", "actor_uid": actor}),
+                json.dumps({"metric_source": "vllm", "engine": "0"}),
+            )
+            for actor, base in (("a", 0.0), ("b", 50_000.0))
+            for bucket in range(6)
+        ],
+    )
+
+    rates = [round(row["generation"], 4) for row in _overview_rows(store, "engine_tokens")]
+
+    assert rates == [round(2 * 1024.0 / 300.0, 4)] * len(rates)
+    assert len(rates) == 5
+
+
+def test_the_job_and_execution_pickers_offer_what_the_producers_report(store) -> None:
+    other_job = "/atqamar/snowball-e6-muonh-0-attempt-1"
+    quiet_execution = "iris:/atqamar/snowball-e6-muonh-0-attempt-0/9:attempt:9"
+    rows = [
+        _row(
+            service="marinskyrl",
+            name="phase_duration_seconds",
+            value=1.0,
+            moment=WINDOW_START + timedelta(minutes=5 * bucket),
+            seq=bucket,
+            run_id=RUN_ID,
+            job_id=job_id,
+            execution_uid=execution,
+            attributes={"phase": "train_step", "clock_domain": "critical_path", "outcome": "success"},
+        )
+        for bucket in range(2)
+        for job_id, execution in ((other_job, f"iris:{other_job}/0:attempt:0"), (JOB_ID, quiet_execution))
+    ]
+    store.executemany(f'INSERT INTO "telemetry_v1.marinskyrl" VALUES ({", ".join("?" for _ in _COLUMNS)})', rows)
+
+    variables = {variable["name"]: variable for variable in _dashboard()["templating"]["list"]}
+    substitutions = (
+        ("${cluster:sqlstring}", f"'{CLUSTER}'"),
+        ("${run:sqlstring}", f"'{RUN_ID}'"),
+        ("${job:sqlstring}", f"'{JOB_ID}'"),
+        ("${__from}", str(_WINDOW_START_MS)),
+        ("${__to}", str(_NOW_MS)),
+    )
+
+    def picker_rows(name: str) -> list[dict]:
+        query = variables[name]["query"]["infinityQuery"]
+        params = _picker_params(query, dict(substitutions))
+        return _request_rows(store, query["url"], params)
+
+    assert picker_rows("job") == [{"value": JOB_ID}]
+    assert picker_rows("execution") == [{"value": "iris:/atqamar/snowball-e6-muonh-0-attempt-0/0:attempt:0"}]
