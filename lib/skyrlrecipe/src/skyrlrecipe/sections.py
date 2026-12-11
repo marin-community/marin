@@ -873,6 +873,8 @@ class RolloutWorkers(Section):
     cpus_per_worker: int = field(8)
     executor_threads: int = field(256)
     "Default thread pool for blocking task operations."
+    grader_processes: int = field(4)
+    "Processes that grade in-process verifyit answers; the verifier deadline can stop them."
     progress_timeout_seconds: int = field(21600)
     "fail a worker's requests when none of them completes for this long"
     start_interval_seconds: int | float = field(0.0)
