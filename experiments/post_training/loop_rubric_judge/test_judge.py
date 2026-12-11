@@ -1,0 +1,147 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+
+import httpx
+import pytest
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from verifyit.modes.grade_judge import JudgeConnection
+
+from experiments.post_training.loop_rubric_judge.judge import (
+    ADDED_CATEGORIES,
+    BASE_CATEGORIES,
+    Category,
+    SignalSource,
+    judge_trace,
+)
+from experiments.post_training.loop_rubric_judge.trace_input import native_trace, retained_trace
+
+
+def connection(verdict: dict, finish_reason: str = "stop") -> JudgeConnection:
+    return JudgeConnection(
+        "https://judge.test/v1",
+        "test",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                json={
+                    "id": "response",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "test",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": finish_reason,
+                            "message": {"role": "assistant", "content": json.dumps(verdict)},
+                        }
+                    ],
+                },
+            )
+        ),
+    )
+
+
+def verdict(names: tuple[str, ...]) -> dict:
+    return {name: {"flag": False, "confidence": 0.9, "evidence_span": ""} for name in names} | {"verdict": "clean"}
+
+
+def test_judged_rewards_respect_length_and_preserve_archived_loop_signal():
+    clean = connection(verdict(BASE_CATEGORIES + ADDED_CATEGORIES))
+    short = judge_trace("short trace", generated_tokens=128, input_tokens=100, input_complete=True, connection=clean)
+    long = judge_trace("long trace", generated_tokens=32768, input_tokens=40000, input_complete=True, connection=clean)
+    assert short.reward is not None and long.reward is not None
+    assert 0 < short.reward < long.reward == 1.0
+    archived = {
+        name: Category(
+            name == "looping", 0.9, "repeats the same derivation" if name == "looping" else "", SignalSource.ARCHIVED_105
+        )
+        for name in BASE_CATEGORIES
+    }
+    reused = judge_trace(
+        "loop trace",
+        generated_tokens=32768,
+        input_tokens=40000,
+        input_complete=True,
+        connection=connection(verdict(ADDED_CATEGORIES)),
+        archived=archived,
+    )
+    assert reused.reward == -1.0
+    assert reused.categories["looping"] == archived["looping"]
+    assert reused.categories["long_stall"].source == SignalSource.NEW_JUDGE
+
+
+@pytest.mark.parametrize("failure", ["missing_verdict", "missing_category", "truncated_reply", "truncated_input"])
+def test_failed_judgments_never_produce_a_score(failure: str):
+    response = verdict(BASE_CATEGORIES + ADDED_CATEGORIES)
+    if failure == "missing_verdict":
+        del response["verdict"]
+    if failure == "missing_category":
+        del response["looping"]
+    result = judge_trace(
+        "a recorded trace",
+        generated_tokens=32768,
+        input_tokens=100,
+        input_complete=failure != "truncated_input",
+        connection=connection(response, "length" if failure == "truncated_reply" else "stop"),
+    )
+    assert result.reward is None
+    assert result.error is not None
+
+
+def test_native_trace_restores_each_reasoning_turn_and_preserves_observations():
+    tokenizer = Tokenizer(WordLevel({"task": 0, "first_reasoning": 1, "second_reasoning": 2}))
+    trace = native_trace(
+        [
+            {
+                "conversation_index": 0,
+                "messages": [
+                    {"message": {"role": "user", "content": "task"}, "generation": None},
+                    {
+                        "message": {"role": "assistant", "content": "stripped answer"},
+                        "generation": {"prompt_token_ids": [0], "response_token_ids": [1]},
+                    },
+                    {"message": {"role": "tool", "content": "new evidence"}, "generation": None},
+                    {
+                        "message": {"role": "assistant", "content": "another stripped answer"},
+                        "generation": {"prompt_token_ids": [0, 1], "response_token_ids": [2]},
+                    },
+                ],
+                "unanswered_request": None,
+            }
+        ],
+        tokenizer,
+        stop_reason="stop",
+    )
+    assert trace.complete
+    assert trace.generated_tokens == 2
+    assert trace.text.count("first_reasoning") == 1
+    assert trace.text.count("second_reasoning") == 1
+    assert "new evidence" in trace.text
+    assert "stripped answer" not in trace.text
+
+
+def test_retained_trace_keeps_tool_feedback_between_distinct_sampled_turns():
+    tokenizer = Tokenizer(WordLevel({"task": 0, "first_reasoning": 1, "second_reasoning": 2}))
+    trace = retained_trace(
+        {
+            "prompt": {"token_ids": [0]},
+            "response": {
+                "token_ids": [1, 2],
+                "stop_reason": "stop",
+                "step_boundaries": [{"token_start": 0, "token_end": 1}, {"token_start": 1, "token_end": 2}],
+                "messages": [
+                    {"role": "assistant", "content": "stripped"},
+                    {"role": "tool", "content": "new evidence"},
+                    {"role": "assistant", "content": "stripped"},
+                ],
+            },
+        },
+        tokenizer,
+    )
+    assert trace.complete
+    assert trace.generated_tokens == 2
+    assert trace.text.index("first_reasoning") < trace.text.index("new evidence") < trace.text.index("second_reasoning")
+    assert trace.text.count("first_reasoning") == trace.text.count("second_reasoning") == 1

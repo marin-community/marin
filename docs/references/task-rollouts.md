@@ -973,3 +973,32 @@ images or test inference transport. The host must permit bubblewrap namespaces a
 agent/grader user separation. It runs locally until that requirement is established in CI.
 
 [rollout-models]: https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/models.py
+
+## Score retained traces for unproductive behavior
+
+`experiments.post_training.loop_rubric_judge` grades native rollout archives and retained
+SkyRL episodes through VerifyIt's `JudgeSpec`. It extends the frozen Mochi loop rubric with
+repeated tool cycles and sustained stalls. Assistant reasoning comes from each turn's sampled
+token IDs, with tool observations kept in order. Existing loop-judge verdicts are reused only
+when the run, task, repetition, step, and sampled assistant text match.
+
+A trace with any flagged criterion receives -1. Otherwise its reward is
+`0.1 + 0.9 * min(generated_tokens / 32768, 1)`, where `generated_tokens` counts sampled
+assistant tokens across the episode. Episode termination at a generation limit remains
+observable evidence. Missing trace content, an input exceeding the judge's budget, an
+incomplete judge reply, or a malformed verdict receives no score.
+
+Run scoring as an Iris job in the judge server's cluster, using its registered in-cluster endpoint. For example, inside a regional job:
+
+```bash
+python -m experiments.post_training.loop_rubric_judge.score \
+  --source native --endpoint /serve/loop-rubric-judge-glm \
+  --output s3://REGIONAL-BUCKET/RESULT-PREFIX/smoke \
+  --concurrency 8 --smoke-per-run 4
+```
+
+Use `--source retained` for legacy retained episodes. Omit `--smoke-per-run` after inspecting
+the smoke results to score a deterministic 80% selection. Judgment shards are resumable and
+record compound rollout keys, exact source snapshots, input hashes, criterion flags and
+signal provenance. Whole runs are assigned to validation when the first 16 hexadecimal digits
+of SHA256(run), interpreted as an integer, have remainder zero modulo five; other runs train.
