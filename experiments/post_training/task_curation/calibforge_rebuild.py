@@ -7,8 +7,10 @@ The native cohort bakes per-task data and dependencies into 2,181 distinct
 build contexts. The rebuild lowers every decontaminated task onto a small
 fixed set of base images, moving the task's files and dependency installs
 into a setup script that runs at sandbox start — so a whole cohort needs a
-handful of snapshots instead of one per task. Anything the fixed bases
-cannot serve is deferred with an explicit reason, never silently altered.
+handful of snapshots instead of one per task. Tasks whose archived verifier
+installs packages at grade time instead bake those packages into their image
+build, because the controls deny machine network at start. Anything the fixed
+bases cannot serve is deferred with an explicit reason, never silently altered.
 """
 
 import argparse
@@ -30,7 +32,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import tomlkit
 from harbor_config.models.task.config import EnvironmentConfig
-from shellbox.image import InlineFile, TaskResource
+from shellbox.image import DockerBuildContext, InlineFile, TaskResource
 from shellbox.machine import CommandSemantics
 from taskcompendium.importers.harbor.package import PACKAGE_REWARD
 from taskcompendium.models import (
@@ -154,39 +156,55 @@ VERIFIER_STDOUT_LOG = f"{VERIFIER_LOG_DIR}/test-stdout.txt"
 VERIFIER_STDOUT_TAIL_BYTES = 12288
 
 
-def _tb2_uv_install(*packages: str) -> str:
+def _tb2_verifier_install(*packages: str) -> str:
     return f"uv pip install --python {TB2_VERIFIER_PYTHON} {' '.join(packages)}"
 
 
-def _ubuntu_pip_install(*packages: str) -> str:
+def _ubuntu_verifier_install(*packages: str) -> str:
     return (
         "apt-get update && apt-get install -y python3-pip"
         f" && pip3 install --no-cache-dir --break-system-packages {' '.join(packages)}"
     )
 
 
-_UBUNTU_PYTEST_NUMPY = _ubuntu_pip_install("pytest==8.4.1", "pytest-json-ctrf==0.3.5", "numpy")
+_BAKE_NUMPY = "numpy==2.2.6"
+_UBUNTU_PYTEST_NUMPY = _ubuntu_verifier_install("pytest==8.4.1", "pytest-json-ctrf==0.3.5", _BAKE_NUMPY)
 
-# Pre-installs for tasks whose archived test.sh already declares these installs at grade
-# time (failing silently when pip is absent in tb2-verifier-base-v1 or when grading runs
-# offline). By contrast, VERIFIER_FAILURES excludes tasks whose test.sh never declared
+# Builds for tasks whose archived test.sh declares these installs at grade time (failing
+# silently when pip is absent in tb2-verifier-base-v1 or when grading runs offline). The
+# producer bakes each task's packages into its image build (VERIFIER_DEP_BUILD_RECIPES,
+# versions pinned) and ships no network install in setup_commands, because qualification
+# and the Stage 6 controls deny machine network and a start-time install would fail on a
+# cold machine. By contrast, VERIFIER_FAILURES excludes tasks whose test.sh never declared
 # the missing package (e.g. model-training_20260604_144210_001), whose base ships no
 # Python interpreter at all (the two system-administration tasks), or whose verifier
 # writes no CTRF receipt / exceeds its 600 s timeout.
-VERIFIER_DEP_SETUP_COMMANDS: Mapping[str, tuple[str, ...]] = MappingProxyType(
+VERIFIER_DEP_BUILD_RECIPES: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
-        "contrastive_solver/optimization_20260617_051646_001": (_tb2_uv_install("numpy"),),
-        "contrastive_solver/model-training_20260605_015435_004": (_tb2_uv_install("pandas", "scikit-learn", "joblib"),),
-        "contrastive_solver/model-training_20260611_205750_001": (_tb2_uv_install("torch==2.5.1"),),
-        "contrastive_solver/machine-learning_20260601_053159_002": (_tb2_uv_install("numpy"),),
-        "contrastive_solver/data-querying_20260604_194036_001": (_tb2_uv_install("duckdb", "pyarrow"),),
+        "contrastive_solver/optimization_20260617_051646_001": (_tb2_verifier_install(_BAKE_NUMPY),),
+        "contrastive_solver/model-training_20260605_015435_004": (
+            _tb2_verifier_install("pandas==2.2.3", "scikit-learn==1.6.1", "joblib==1.4.2"),
+        ),
+        "contrastive_solver/model-training_20260611_205750_001": (_tb2_verifier_install("torch==2.5.1"),),
+        "contrastive_solver/machine-learning_20260601_053159_002": (_tb2_verifier_install(_BAKE_NUMPY),),
+        "contrastive_solver/data-querying_20260604_194036_001": (
+            _tb2_verifier_install("duckdb==1.2.1", "pyarrow==19.0.1"),
+        ),
         "contrastive_solver/mathematics_20260514_134238_003": (_UBUNTU_PYTEST_NUMPY,),
         "multi_solver/debugging_20260416_020953_001": (_UBUNTU_PYTEST_NUMPY,),
         "contrastive_solver/security_20260507_093408_001": (
-            _ubuntu_pip_install("pytest", "pytest-json-ctrf", "pyyaml"),
+            _ubuntu_verifier_install("pytest==8.4.1", "pytest-json-ctrf==0.3.5", "pyyaml==6.0.2"),
         ),
     }
 )
+
+VERIFIER_DEP_DOCKERFILE = "Dockerfile"
+"""The build-context path where a verifier-dependency bake declares its recipe."""
+
+
+def bake_recipe_dockerfile(base_ref: str, installs: tuple[str, ...]) -> str:
+    """The task image build recipe: its pinned base plus the verifier's packages."""
+    return "FROM " + base_ref + "\n" + "".join(f"RUN {install}\n" for install in installs)
 
 
 def agent_machine_test_wrapper(workdir: str) -> str:
@@ -615,14 +633,28 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
     def script_mode(content: bytes) -> str | None:
         return EXECUTABLE_MODE if content.startswith(b"#!") else None
 
-    extra_setup = VERIFIER_DEP_SETUP_COMMANDS.get(task_id, ())
-    requirements = EnvironmentRequirements(
-        capabilities=("shell", "filesystem"),
-        command_semantics=CommandSemantics.LINUX_PROCESS,
-        docker_image=base_ref,
-        working_directory=workdir,
-        setup_commands=(f"sh {SETUP_ROOT}/{setup_script}", *extra_setup),
-    )
+    dep_installs = VERIFIER_DEP_BUILD_RECIPES.get(task_id, ())
+    if dep_installs:
+        # The verifier's packages are baked into the task image build so the machine
+        # works under the controls' denied network; setup keeps only the fixture hook.
+        requirements = EnvironmentRequirements(
+            capabilities=("shell", "filesystem"),
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_build=DockerBuildContext(
+                files=(resource(VERIFIER_DEP_DOCKERFILE, bake_recipe_dockerfile(base_ref, dep_installs).encode()),)
+            ),
+            working_directory=workdir,
+            setup_commands=(f"sh {SETUP_ROOT}/{setup_script}",),
+        )
+    else:
+        requirements = EnvironmentRequirements(
+            capabilities=("shell", "filesystem"),
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_image=base_ref,
+            working_directory=workdir,
+            setup_commands=(f"sh {SETUP_ROOT}/{setup_script}",),
+        )
+
     # Verifier resources stage under /tests, so strip the archive's tests/ prefix and
     # stage the original test.sh as test.source.sh behind the in-place receipt wrapper.
     verifier: list[TaskResource] = []
@@ -744,7 +776,7 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
                 payload_sha256=rebuilt.payload_sha256,
                 setup_sha256=rebuilt.setup_sha256,
                 archive_sha256=hashlib.sha256(rebuilt.task_binary).hexdigest(),
-                verifier_dep_repaired=path in VERIFIER_DEP_SETUP_COMMANDS,
+                verifier_dep_repaired=path in VERIFIER_DEP_BUILD_RECIPES,
             )
         )
         records.append({"path": path, "source": path, "task_binary": rebuilt.task_binary})

@@ -7,6 +7,7 @@ import gzip
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -32,20 +33,27 @@ from experiments.post_training.task_curation.calibforge_rebuild import (
     EXCLUDED_SETUP_FAILURE,
     EXCLUDED_VERIFIER_FAILURE,
     REBUILT,
+    TB2_VERIFIER_PYTHON,
     TEST_SOURCE_PATH,
     TEST_WRAPPER_PATH,
-    VERIFIER_DEP_SETUP_COMMANDS,
+    VERIFIER_DEP_BUILD_RECIPES,
     VERIFIER_FAILURES,
     VERIFIER_LOG_DIR,
     VERIFIER_STDOUT_TAIL_BYTES,
     DeferredRebuild,
     _evidence_manifest,
     _rebuild_cohort,
+    bake_recipe_dockerfile,
     lowered_task_spec,
     parse_instructions,
     rebuild_task,
 )
 from experiments.post_training.task_curation.tests.task_tar_fixtures import pack_tar as native_task_bytes
+
+_INSTALL_TOOLING = frozenset(
+    {"pip3", "pip", "uv", "install", "--python", TB2_VERIFIER_PYTHON, "apt-get", "apt", "update", "&&"}
+)
+"""Tokens of a verifier-dependency install that are tooling or apt plumbing, not a pinned package."""
 
 
 def native_task(dockerfile: str, files: dict[str, bytes] | None = None, task_toml: bytes | None = None) -> bytes:
@@ -361,14 +369,39 @@ def test_rebuild_cohort_excludes_defects_and_records_dep_repairs(tmp_path):
     assert statuses[nonnumeric_timeout].status == DEFERRED
     assert statuses[nonnumeric_timeout].reason == "requires_numeric_verifier_timeout"
     assert [row["path"] for row in outcome.lowered] == [dep_repaired, healthy]
-
     manifest = _evidence_manifest(cohort, excluded_file, outcome.records, outcome.evidence, outcome.base_refs)
     assert manifest["verifier_dep_repaired_count"] == 1
     assert manifest["verifier_failure_count"] == 3
     assert manifest["pre_solved_count"] == 1
     assert manifest["deferred_count"] == 1
 
-    repaired_spec = lowered_task_spec(dep_repaired, rebuild_task(payload).task_binary)
-    assert VERIFIER_DEP_SETUP_COMMANDS[dep_repaired][0] in repaired_spec.task.environment_requirements.setup_commands
+    rebuilt = rebuild_task(payload)
+    repaired_spec = lowered_task_spec(dep_repaired, rebuilt.task_binary)
+    requirements = repaired_spec.task.environment_requirements
+    build = requirements.docker_build
+    assert build is not None and requirements.docker_image is None
+    assert requirements.setup_commands == ("sh /setup_files/calibforge-initialize.sh",)
+    baked = {file.path: file.data for file in resource_files(build.files, "")}
+    expected = bake_recipe_dockerfile(rebuilt.base_ref, VERIFIER_DEP_BUILD_RECIPES[dep_repaired])
+    assert baked["/Dockerfile"] == expected.encode()
     staged_repaired = {f.path: f.data for f in resource_files(repaired_spec.task.resources.verifier, "/tests")}
     assert staged_repaired[f"/tests/{TEST_SOURCE_PATH}"] == b"#!/bin/bash\necho 0 > /logs/verifier/reward.txt\n"
+
+
+def test_every_verifier_dependency_bakes_into_an_image_build():
+    """The eight dep tasks ship pinned packages in a Docker build, with no start-time install."""
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    for task_id in sorted(VERIFIER_DEP_BUILD_RECIPES):
+        requirements = lowered_task_spec(task_id, rebuilt.task_binary).task.environment_requirements
+        assert requirements.docker_image is None and requirements.docker_build is not None
+        recipe = {file.path: file.data for file in resource_files(requirements.docker_build.files, "")}
+        lines = recipe["/Dockerfile"].decode().splitlines()
+        assert lines[0] == f"FROM {rebuilt.base_ref}"
+        assert re.fullmatch(r"FROM \S+@sha256:[0-9a-f]{64}", lines[0])
+        for install in VERIFIER_DEP_BUILD_RECIPES[task_id]:
+            assert f"RUN {install}" in lines
+            for token in install.split():
+                unpinned = token not in _INSTALL_TOOLING and token != "python3-pip" and not token.startswith("-")
+                assert (not unpinned) or "==" in token, f"{task_id}: unpinned {token}"
+        assert all("pip install" not in command for command in requirements.setup_commands)
+        assert all("apt-get" not in command for command in requirements.setup_commands)

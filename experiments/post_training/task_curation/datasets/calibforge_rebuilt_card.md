@@ -47,7 +47,7 @@ rebuild changes the environment and the staging mechanism, not the task.
 
 | Outcome | Count |
 | --- | --- |
-| Rebuilt and admitted (including 8 verifier-dependency pre-installs) | 1,346 |
+| Rebuilt and admitted (including 8 verifier-dependency image bakes) | 1,346 |
 | Deferred | 732 |
 | Excluded by the decontamination list | 115 |
 | Excluded because its own setup fails | 1 |
@@ -103,10 +103,13 @@ The cohort ships no oracle solutions, so execution is qualified without one:
 - **Setup execution** — each task's own setup command runs in its declared base image
   and reproduces the native recipe's files at their native destinations.
 - **Verifier liveness** — `verify_empty_submissions` provisions each sampled task's
-  `AgentMachine`, stages its resources, runs `setup_commands` (including any
-  verifier-dependency pre-installs), and grades the untouched machine in place via
-  `grade_empty_in_agent_machine`, requiring exit code 0, reward below 1.0, and a positive
-  CTRF executed-test count. The TaskCompendium pipeline controls grade the same way. In
+  `AgentMachine`, stages its resources, runs `setup_commands`, and grades the untouched
+  machine in place via `grade_empty_in_agent_machine`, requiring exit code 0, reward
+  below 1.0, and a positive CTRF executed-test count. The eight tasks whose archived
+  verifier installs packages at grade time carry those packages pinned in their
+  `environment_requirements.docker_build` image build instead, so grading works under
+  the denied machine network the qualification and Stage 6 controls use. The
+  TaskCompendium pipeline controls grade the same way. In
   the stratified `US-EAST-02A` sample across all 7 bases, 43 of 43 retained tasks returned
   `negative_verdict` with reward 0.0 and 389 executed tests recorded via CTRF receipts
   (0 infrastructure errors, 0 verifier errors, 0 pre-solved; the 1 no-CTRF task found in
