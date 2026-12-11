@@ -10,12 +10,14 @@ from typing import Callable, Protocol, Sequence
 
 import ray
 import torch
+from loguru import logger
 from omegaconf import DictConfig
 from ray.util.placement_group import PlacementGroup, placement_group, remove_placement_group
 from transformers import PreTrainedTokenizerBase
 
 from marinskyrl.checkpoint_paths import POLICY_CHECKPOINT_SUBDIRECTORY, policy_export_path
 from marinskyrl.resource_locator import join_resource_path
+from rigging.filesystem.conditional_object import conditional_object
 from skyrl_train import hf_model_io
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
 from skyrl_train.tokenizer import tokenizer_from_config
@@ -39,6 +41,7 @@ class CheckpointExportPlan:
     model_path: str
     policy_hosts: int
     policy_gpus_per_host: int
+    writer_options: hf_model_io.HfExportOptions = hf_model_io.HfExportOptions()
 
     @property
     def policy_checkpoint_path(self) -> str:
@@ -75,10 +78,12 @@ class RayPolicyExportWorkers:
         actor_group: PPORayActorGroup,
         placement: PlacementGroup | None = None,
         resolve: Callable[[Sequence[object]], Sequence[object]] = ray.get,
+        writer_options: hf_model_io.HfExportOptions = hf_model_io.HfExportOptions(),
     ):
         self._actor_group = actor_group
         self._placement = placement
         self._resolve = resolve
+        self._writer_options = writer_options
 
     def _run(self, method_name: str, *args, **kwargs) -> Sequence[object]:
         refs = self._actor_group.async_run_ray_method("pass_through", method_name, *args, **kwargs)
@@ -95,9 +100,12 @@ class RayPolicyExportWorkers:
         )
 
     def save_hf_model(self, export_path: str, tokenizer: PreTrainedTokenizerBase) -> hf_model_io.HfExportTiming:
-        results = self._run("save_hf_model", export_path, tokenizer)
-        fragments = [result for result in results if isinstance(result, hf_model_io.HfExportFragment)]
-        if fragments:
+        results = self._run("save_hf_model", export_path, tokenizer, writer_options=self._writer_options)
+        if self._writer_options.parallel_writers or self._writer_options.stream_weights:
+            fragments = [result for result in results if isinstance(result, hf_model_io.HfExportFragment)]
+            expected = len(results) if self._writer_options.parallel_writers else 1
+            if not fragments or len(fragments) != expected:
+                raise RuntimeError(f"Expected {expected} export fragments, received {len(fragments)}")
             return hf_model_io.finish_hf_export_fragments(fragments, export_path)
         (timing,) = (result for result in results if isinstance(result, hf_model_io.HfExportTiming))
         return timing
@@ -138,6 +146,11 @@ class CheckpointExporter:
     def run(self) -> CheckpointExportResult:
         try:
             self._validate_checkpoint()
+            step_root = os.path.dirname(self._plan.policy_export_path)
+            options = self._plan.writer_options
+            if options.parallel_writers or options.stream_weights:
+                claim = join_resource_path(step_root, "export-writer-claim")
+                conditional_object(claim).write(self._plan.checkpoint_path.encode(), expected_version=None)
             started = monotonic()
             self._workers.initialize(self._plan.model_path)
             ready = monotonic()
@@ -159,10 +172,11 @@ class CheckpointExporter:
                 "policy_gpu_hours": wall_seconds * policy_gpus / 3600,
                 **asdict(timing),
             }
-            timings_path = join_resource_path(
-                os.path.dirname(self._plan.policy_export_path), hf_model_io.EXPORT_TIMINGS_FILENAME
-            )
-            io.write_bytes_atomic(timings_path, (json.dumps(record, indent=2, sort_keys=True) + "\n").encode())
+            timings_path = join_resource_path(step_root, hf_model_io.EXPORT_TIMINGS_FILENAME)
+            try:
+                io.write_bytes_atomic(timings_path, (json.dumps(record, indent=2, sort_keys=True) + "\n").encode())
+            except Exception:
+                logger.exception("Failed to publish timing record for completed HF export at {}", timings_path)
             return CheckpointExportResult(step=self._plan.step, export_path=self._plan.policy_export_path)
         finally:
             self._workers.close()
@@ -187,6 +201,8 @@ def checkpoint_export_plan(cfg: DictConfig) -> CheckpointExportPlan:
         raise ValueError("The streaming writer uses sequential parts per file")
     if concurrency is not None and (type(concurrency) is not int or concurrency < 1):
         raise ValueError("checkpoint_export.upload_max_concurrency must be a positive integer")
+    if concurrency is not None and not export_root.startswith("s3://"):
+        raise ValueError("Multipart concurrency requires an S3 export root")
     if stream_weights or parallel_writers:
         path = policy_export_path(export_root, step)
         if not path.startswith("s3://") or io.exists(path):
@@ -198,10 +214,13 @@ def checkpoint_export_plan(cfg: DictConfig) -> CheckpointExportPlan:
         model_path=str(cfg.trainer.policy.model.path),
         policy_hosts=int(cfg.trainer.placement.policy_num_nodes),
         policy_gpus_per_host=int(cfg.trainer.placement.policy_num_gpus_per_node),
+        writer_options=hf_model_io.HfExportOptions(
+            upload_max_concurrency=concurrency, parallel_writers=parallel_writers, stream_weights=stream_weights
+        ),
     )
 
 
-def policy_export_workers(cfg: DictConfig) -> RayPolicyExportWorkers:
+def policy_export_workers(cfg: DictConfig, writer_options: hf_model_io.HfExportOptions) -> RayPolicyExportWorkers:
     """Create exactly one policy worker per saved policy rank."""
     if cfg.trainer.strategy == "megatron":
         from skyrl_train.workers.megatron.megatron_worker import PolicyWorker
@@ -233,13 +252,14 @@ def policy_export_workers(cfg: DictConfig) -> RayPolicyExportWorkers:
     except Exception:
         remove_placement_group(policy_placement)
         raise
-    return RayPolicyExportWorkers(actor_group, placement=policy_placement)
+    return RayPolicyExportWorkers(actor_group, placement=policy_placement, writer_options=writer_options)
 
 
 def checkpoint_exporter(cfg: DictConfig) -> CheckpointExporter:
     """Construct the standalone exporter from a resolved Hydra configuration."""
+    plan = checkpoint_export_plan(cfg)
     return CheckpointExporter(
-        checkpoint_export_plan(cfg),
-        policy_export_workers(cfg),
+        plan,
+        policy_export_workers(cfg, plan.writer_options),
         tokenizer_from_config(cfg),
     )

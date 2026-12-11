@@ -403,17 +403,14 @@ class MegatronWorker:
             recompute_enabled=recompute_router,
         )
 
-    def save_hf_model(self, export_dir: str, tokenizer):
+    def save_hf_model(self, export_dir: str, tokenizer, *, writer_options=None):
         # Save model in HuggingFace safetensors format
-        export_config = self.cfg.get("checkpoint_export") or {}
         return self.strategy.save_hf_model(
             self.bridge,
             self.model,
             export_dir,
             tokenizer=tokenizer,
-            upload_max_concurrency=export_config.get("upload_max_concurrency"),
-            parallel_writers=export_config.get("parallel_writers", False),
-            stream_weights=export_config.get("stream_weights", False),
+            writer_options=writer_options,
         )
 
 

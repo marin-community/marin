@@ -74,7 +74,11 @@ def test_experimental_writers_preserve_tensors_and_config(tmp_path, monkeypatch,
             if path.name in {"config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json"}:
                 copyfile(path, Path(root) / path.name)
 
+    local_shards = []
+
     def upload_file(source, destination, *, max_concurrency=None):
+        if Path(source).suffix == ".safetensors":
+            local_shards.append(source)
         copyfile(source, destination)
 
     monkeypatch.setattr("skyrl_train.hf_model_io.io.upload_file", upload_file)
@@ -93,3 +97,4 @@ def test_experimental_writers_preserve_tensors_and_config(tmp_path, monkeypatch,
     finish_hf_export_fragments(fragments, str(candidate))
 
     assert verify_export(str(baseline), str(candidate)) == 2
+    assert len(local_shards) == (0 if stream else writers)

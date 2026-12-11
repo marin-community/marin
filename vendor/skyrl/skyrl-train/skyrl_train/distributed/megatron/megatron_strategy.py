@@ -612,7 +612,7 @@ class MegatronStrategy(DistributedStrategy):
         return ckpt_dir, states
 
     def save_hf_model(
-        self, bridge, model: MegatronModelWrapper, output_dir: str, tokenizer=None, **kwargs
+        self, bridge, model: MegatronModelWrapper, output_dir: str, tokenizer=None, *, writer_options=None, **kwargs
     ) -> hf_model_io.HfExportTiming | hf_model_io.HfExportFragment | None:
         materialize_megatron_params(model.actor_module)
         # Create checkpoint directory if it doesn't exist.
@@ -622,12 +622,10 @@ class MegatronStrategy(DistributedStrategy):
         dist.barrier()
 
         save_configs = partial(self.save_hf_configs, self.hf_config, tokenizer=tokenizer)
-        parallel_writers = kwargs.get("parallel_writers", False)
-        stream_weights = kwargs.get("stream_weights", False)
-        upload_max_concurrency = kwargs.get("upload_max_concurrency")
-        if parallel_writers or stream_weights:
+        options = writer_options or hf_model_io.HfExportOptions()
+        if options.parallel_writers or options.stream_weights:
             weights = bridge.export_hf_weights(model.actor_module, cpu=True)
-            if not parallel_writers and not rank_zero:
+            if not options.parallel_writers and not rank_zero:
                 for _ in weights:
                     pass
                 return None
@@ -635,10 +633,10 @@ class MegatronStrategy(DistributedStrategy):
                 weights,
                 output_dir,
                 rank=dist.get_rank(),
-                writer_count=dist.get_world_size() if parallel_writers else 1,
-                stream_weights=stream_weights,
+                writer_count=dist.get_world_size() if options.parallel_writers else 1,
+                stream_weights=options.stream_weights,
                 save_configs=save_configs,
-                upload_max_concurrency=upload_max_concurrency,
+                upload_max_concurrency=options.upload_max_concurrency,
             )
         timing = hf_model_io.save_megatron_hf_model(
             bridge,
@@ -647,7 +645,7 @@ class MegatronStrategy(DistributedStrategy):
             rank_zero=rank_zero,
             local_state_source_type=SafeTensorsStateSource,
             save_configs=save_configs,
-            upload_max_concurrency=upload_max_concurrency,
+            upload_max_concurrency=options.upload_max_concurrency,
         )
         if rank_zero:
             self.log(f"Successfully saved HF model and tokenizer to {output_dir}")

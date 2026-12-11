@@ -32,9 +32,6 @@ checkpoint_export:
   step: null
   checkpoint_path: null
   export_root: null
-  upload_max_concurrency: null
-  parallel_writers: false
-  stream_weights: false
   # Keep these defaults for rl_gate comparisons against sealed controls.
   hf_hub_repo_id: null
   hf_hub_private: false

@@ -43,6 +43,15 @@ HF_WEIGHT_FILENAME = "model.safetensors"
 EXPORT_TIMINGS_FILENAME = "export-timings.json"
 
 
+@dataclass(frozen=True)
+class HfExportOptions:
+    """Optional writer variants for standalone checkpoint export."""
+
+    upload_max_concurrency: int | None = None
+    parallel_writers: bool = False
+    stream_weights: bool = False
+
+
 @dataclass
 class HfExportTiming:
     """Timing and size reported by the export writer."""
@@ -172,16 +181,18 @@ def save_hf_export_fragment(
 
     def stream_shard(shard, path, *, metadata):
         payload = save(shard, metadata=metadata)
+        started = time.monotonic()
         with BytesIO(payload) as source:
             _, keys = read_safetensors_header(source, path.name)
+        files.append(ModelManifestFile(path=path.name, size=len(payload), sha256=hashlib.sha256(payload).hexdigest()))
+        shards[path.name] = (len(payload), keys)
+        timings.index_and_config_seconds += time.monotonic() - started
         started = time.monotonic()
         with io.open_file(join_resource_path(output_dir, path.name), "wb") as destination:
             content = memoryview(payload)
             for offset in range(0, len(content), 8 * 1024 * 1024):
                 destination.write(content[offset : offset + 8 * 1024 * 1024])
         timings.upload_seconds += time.monotonic() - started
-        files.append(ModelManifestFile(path=path.name, size=len(payload), sha256=hashlib.sha256(payload).hexdigest()))
-        shards[path.name] = (len(payload), keys)
 
     with TemporaryDirectory() as work_dir:
         started = time.monotonic()
@@ -194,17 +205,22 @@ def save_hf_export_fragment(
         )
         assert timings.convert_and_gather_seconds is not None
         timings.safetensors_write_seconds = (
-            time.monotonic() - started - timings.convert_and_gather_seconds - timings.upload_seconds
+            time.monotonic()
+            - started
+            - timings.convert_and_gather_seconds
+            - timings.upload_seconds
+            - timings.index_and_config_seconds
         )
         directory = Path(work_dir)
         if rank == 0:
             started = time.monotonic()
             save_configs(work_dir)
             normalize_fast_tokenizer_metadata(directory)
-            timings.index_and_config_seconds = time.monotonic() - started
+            timings.index_and_config_seconds += time.monotonic() - started
         for path in sorted(directory.rglob("*")):
             if not path.is_file():
                 continue
+            started = time.monotonic()
             name = path.relative_to(directory).as_posix()
             size = path.stat().st_size
             files.append(ModelManifestFile(path=name, size=size, sha256=sha256_file(path)))
@@ -214,6 +230,7 @@ def save_hf_export_fragment(
                     _, keys = read_safetensors_header(source, str(path))
                 shards[name] = (size, keys)
                 concurrency = upload_max_concurrency
+            timings.index_and_config_seconds += time.monotonic() - started
             started = time.monotonic()
             io.upload_file(str(path), join_resource_path(output_dir, name), max_concurrency=concurrency)
             timings.upload_seconds += time.monotonic() - started
@@ -241,7 +258,7 @@ def finish_hf_export_fragments(fragments: list[HfExportFragment], output_dir: st
     return HfExportTiming(
         convert_and_gather_seconds=max(part.timings.convert_and_gather_seconds or 0.0 for part in fragments),
         safetensors_write_seconds=max(part.timings.safetensors_write_seconds or 0.0 for part in fragments),
-        index_and_config_seconds=fragments[0].timings.index_and_config_seconds + finalize_seconds,
+        index_and_config_seconds=max(part.timings.index_and_config_seconds for part in fragments) + finalize_seconds,
         upload_seconds=max(part.timings.upload_seconds for part in fragments) + time.monotonic() - started,
         bytes_written=sum(entry.size for entry in manifest.files),
         upload_max_concurrency=fragments[0].timings.upload_max_concurrency,

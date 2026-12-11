@@ -14,7 +14,13 @@ from marinskyrl.model_manifest import MODEL_MANIFEST_FILENAME, write_local_model
 from skyrl_train.checkpoint_exporter import CheckpointExportPlan, CheckpointExporter, RayPolicyExportWorkers
 from skyrl_train.hf_export_schema import HFExportRequest, HFUploadMode
 from skyrl_train.hf_publisher import publish_verified_hf_export
-from skyrl_train.hf_model_io import EXPORT_TIMINGS_FILENAME, HfExportTiming, verify_hf_model_export
+from skyrl_train.hf_model_io import (
+    EXPORT_TIMINGS_FILENAME,
+    HfExportFragment,
+    HfExportOptions,
+    HfExportTiming,
+    verify_hf_model_export,
+)
 
 
 class FakePolicyExportWorkers:
@@ -159,6 +165,20 @@ def test_checkpoint_exporter_converts_only_the_policy_model(tmp_path, monkeypatc
     assert timings["policy_gpu_hours"] == timings["wall_seconds"] * 8 / 3600
 
 
+def test_timing_write_failure_preserves_the_verified_export(tmp_path, monkeypatch):
+    workers = FakePolicyExportWorkers()
+
+    def unavailable(path, _payload):
+        assert Path(path).name == EXPORT_TIMINGS_FILENAME
+        raise OSError("Timing storage unavailable")
+
+    monkeypatch.setattr("skyrl_train.checkpoint_exporter.io.write_bytes_atomic", unavailable)
+    result = CheckpointExporter(_plan(tmp_path), workers, object()).run()
+
+    assert Path(result.export_path, "model.safetensors").read_bytes() == b"weights"
+    assert workers.closed
+
+
 def test_checkpoint_exporter_rejects_a_mismatched_checkpoint_marker(tmp_path):
     plan = _plan(tmp_path)
     torch.save({"global_step": 11}, Path(plan.checkpoint_path) / "trainer_state.pt")
@@ -209,7 +229,8 @@ def test_ray_policy_export_workers_loads_model_state_without_training_state():
         resolved_refs.append(refs)
         return [timing, None] if refs == ["save_hf_model-ref"] else [None]
 
-    workers = RayPolicyExportWorkers(group, resolve=resolve)
+    options = HfExportOptions(upload_max_concurrency=16)
+    workers = RayPolicyExportWorkers(group, resolve=resolve, writer_options=options)
 
     workers.initialize("org/model")
     workers.load_model_checkpoint("/checkpoints/global_step_12/policy")
@@ -231,7 +252,7 @@ def test_ray_policy_export_workers_loads_model_state_without_training_state():
             "pass_through",
             "save_hf_model",
             ("/exports/global_step_12/policy", "tokenizer"),
-            {},
+            {"writer_options": options},
         ),
     ]
     assert resolved_refs == [
@@ -240,6 +261,16 @@ def test_ray_policy_export_workers_loads_model_state_without_training_state():
         ["save_hf_model-ref"],
     ]
     assert group.killed
+
+
+def test_parallel_export_rejects_a_missing_writer_result(tmp_path):
+    group = FakeRayActorGroup()
+    fragment = HfExportFragment(files=(), shards={}, timings=HfExportTiming())
+    workers = RayPolicyExportWorkers(
+        group, resolve=lambda _refs: [fragment, None], writer_options=HfExportOptions(parallel_writers=True)
+    )
+    with pytest.raises(RuntimeError, match="Expected 2 export fragments, received 1"):
+        workers.save_hf_model(str(tmp_path), tokenizer="tokenizer")
 
 
 @pytest.mark.parametrize(

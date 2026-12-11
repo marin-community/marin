@@ -5,7 +5,7 @@ import hashlib
 import json
 import posixpath
 import tempfile
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from cloud.iris.export_hf_checkpoint import (
@@ -27,12 +27,19 @@ from marinskyrl.model_manifest import (
 )
 from marinskyrl.resource_locator import join_resource_path
 from omegaconf import DictConfig, OmegaConf
+from rigging.filesystem.conditional_object import conditional_object
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
-from skyrl_train.hf_model_io import EXPORT_TIMINGS_FILENAME
+from skyrl_train.hf_model_io import EXPORT_TIMINGS_FILENAME, HfExportOptions
 from skyrl_train.io import io
 
 _READ_BYTES = 8 * 1024 * 1024
 _CONFIG_FILES = ("config.json", "generation_config.json")
+_WRITERS = {
+    "parallel": HfExportOptions(parallel_writers=True),
+    "stream": HfExportOptions(stream_weights=True),
+    "parallel-multipart": HfExportOptions(parallel_writers=True, upload_max_concurrency=16),
+    "parallel-stream": HfExportOptions(parallel_writers=True, stream_weights=True),
+}
 
 
 @dataclass(frozen=True)
@@ -120,9 +127,18 @@ def run_benchmark(
     job_name: str,
     upload_concurrencies: list[int],
     writers: list[str],
+    model_source_uri: str | None = None,
+    model_source_identity: str | None = None,
 ) -> None:
     training = load_benchmark_training(training_path)
     request = _training_export_request(training, step)
+    if model_source_uri is not None:
+        request = replace(
+            request,
+            model_path=model_source_uri,
+            model_source_uri=model_source_uri,
+            model_source_identity=model_source_identity,
+        )
     spec = _export_job_spec(training, request)
     if spec.gpu_variant != "H100":
         raise ValueError("Use an H100 training launch for this benchmark")
@@ -130,14 +146,19 @@ def run_benchmark(
         raise ValueError("Choose a fresh S3 output root for the benchmark")
     if not io.exists(join_resource_path(request.checkpoint_path, TRAINER_STATE_FILENAME)):
         raise ValueError(f"Checkpoint is not committed: {request.checkpoint_path}")
+    claim = join_resource_path(output_root, "benchmark-claim")
+    conditional_object(claim).write(request.checkpoint_path.encode(), expected_version=None)
     reference = None
     variants = [
-        ("baseline", None),
-        *((f"multipart-{concurrency}", concurrency) for concurrency in upload_concurrencies),
-        *((writer, 16 if writer == "parallel-multipart" else None) for writer in writers),
+        ("baseline", HfExportOptions()),
+        *(
+            (f"multipart-{concurrency}", HfExportOptions(upload_max_concurrency=concurrency))
+            for concurrency in upload_concurrencies
+        ),
+        *((writer, _WRITERS[writer]) for writer in writers),
     ]
     rejected = []
-    for name, concurrency in variants:
+    for name, options in variants:
         root = join_resource_path(output_root, name)
         variant_request = replace(request, export_path=join_resource_path(root, "exports"), hf_hub_repo_id=None)
         variant_spec = replace(spec, request=variant_request, job_name=f"{job_name}-{name}")
@@ -146,9 +167,7 @@ def run_benchmark(
         config.artifacts.resolved_config_uri = join_resource_path(root, "resolved.yaml")
         config.artifacts.terminal_manifest_uri = join_resource_path(root, "terminal.json")
         config.ray.rendezvous_dir = join_resource_path(root, "ray-rendezvous")
-        config.skyrl.checkpoint_export.upload_max_concurrency = concurrency
-        config.skyrl.checkpoint_export.parallel_writers = name.startswith("parallel")
-        config.skyrl.checkpoint_export.stream_weights = name.endswith("stream")
+        config.skyrl.checkpoint_export.update(asdict(options))
         with tempfile.TemporaryDirectory() as temporary:
             config_path = Path(temporary) / "export.yaml"
             OmegaConf.save(config, config_path, resolve=True)
@@ -184,10 +203,10 @@ def main() -> None:
     run.add_argument("--step", required=True, type=int)
     run.add_argument("--output-root", required=True)
     run.add_argument("--job-name", required=True)
+    run.add_argument("--model-source-uri", help="Use an immutable object-store mirror of the input model")
+    run.add_argument("--model-source-identity", help="Manifest identity of the input model mirror")
     run.add_argument("--upload-concurrency", action="append", type=int, default=[])
-    run.add_argument(
-        "--writer", action="append", choices=("parallel", "stream", "parallel-multipart", "parallel-stream"), default=[]
-    )
+    run.add_argument("--writer", action="append", choices=tuple(_WRITERS), default=[])
     args = parser.parse_args()
     if args.action == "verify":
         count = verify_export(args.baseline, args.candidate)
@@ -199,8 +218,17 @@ def main() -> None:
             parser.error("--upload-concurrency values must be unique")
         if len(set(args.writer)) != len(args.writer):
             parser.error("--writer values must be unique")
+        if bool(args.model_source_uri) != bool(args.model_source_identity):
+            parser.error("--model-source-uri and --model-source-identity must be supplied together")
         run_benchmark(
-            args.launch_config, args.step, args.output_root, args.job_name, args.upload_concurrency, args.writer
+            args.launch_config,
+            args.step,
+            args.output_root,
+            args.job_name,
+            args.upload_concurrency,
+            args.writer,
+            model_source_uri=args.model_source_uri,
+            model_source_identity=args.model_source_identity,
         )
 
 
