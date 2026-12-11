@@ -15,19 +15,20 @@ from statistics import mean
 from threading import Event, Thread
 from time import monotonic
 
+from connectrpc.errors import ConnectError
 from evalrecords.records import RLAttemptRef, RunStatus, read_record, record_path
 from evalrecords.rollout_results import benchmark_scores
 from finestore.reader import ReadView
 from finestore.rl.run_records import AttemptRecord, LaunchState
-from iris.client.client import IrisContext, get_iris_ctx, iris_ctx_scope
+from iris.client.client import iris_ctx
 from marin.execution.lazy import ArtifactStep, run
-from marin.rl.skyrl import ArtifactHfModel, run_skyrl_cpu, skyrl_cpu_command
+from marin.rl.skyrl import ArtifactHfModel, SkyRLRun, run_skyrl_cpu, skyrl_cpu_command
 from marin.rl.skyrl_records import attempt_owned_by, read_stored_skyrl_attempt
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.evaluation.pipeline import EvaluationResult
 from experiments.post_training.rl_mini import MINI_LITE_EVALUATIONS, MINI_VERSION, mini_steps
-from vendor.skyrl.marinskyrl.checkpoint_paths import read_latest_checkpoint_step
+from vendor.skyrl.marinskyrl.checkpoint_paths import checkpoint_scores_path, read_latest_checkpoint_step
 
 _POLL_SECONDS = 60
 _DRAIN_SECONDS = 3 * 60 * 60
@@ -42,26 +43,24 @@ def mini_lite_scores(results: Sequence[EvaluationResult]) -> tuple[dict[str, dic
             record = read_record(record_path(result.records_prefix, run_id))
             if record.status is not RunStatus.SUCCEEDED:
                 continue
+            name = record.evaluation.name
+            if name not in MINI_LITE_EVALUATIONS:
+                continue
             curated = record.evaluation.curated
             if curated is None:
                 raise ValueError(f"Mini evaluation {run_id} has no curated record")
-            name = record.evaluation.name
             (benchmark,) = benchmark_scores(ReadView(record.results_path)).values()
             metric = benchmark.protocol.primary_metric
             value = benchmark.metrics.get(metric)
             if value is None or not math.isfinite(value):
                 continue
-            if name in scores:
-                raise ValueError(f"Duplicate mini evaluation {name}")
             scored, attempted = benchmark.coverage.n_scored, benchmark.coverage.n_attempted
             expected = len(curated.settings.source_rows) * benchmark.protocol.trials.count
             counts = benchmark.coverage.model_dump(include={"n_scored", "n_attempted"})
             scores[name] = dict(run_id=run_id, metric=metric, value=value, n_expected=expected, **counts)
             if scored == attempted == expected > 0:
                 complete[name] = value
-    pooled = (
-        mean(complete[name] for name in MINI_LITE_EVALUATIONS) if complete.keys() >= set(MINI_LITE_EVALUATIONS) else None
-    )
+    pooled = mean(complete.values()) if len(complete) == len(MINI_LITE_EVALUATIONS) else None
     return scores, pooled
 
 
@@ -71,29 +70,32 @@ def score_checkpoints_during_run(outputs: Sequence[str], serving_key: str, coord
     finished = Event()
     cancelled = Event()
     threads = []
+    client = iris_ctx().client
     try:
-        context = replace(get_iris_ctx() or IrisContext(None), cancel_waits=cancelled)
-        with iris_ctx_scope(context):
-            for output in outputs:
-                thread = Thread(
-                    target=copy_context().run,
-                    args=(watch_checkpoints, output, serving_key, coordinator, finished, cancelled),
-                )
-                thread.start()
-                threads.append(thread)
+        for output in outputs:
+            thread = Thread(
+                target=copy_context().run,
+                args=(watch_checkpoints, output, serving_key, coordinator, finished, cancelled),
+            )
+            thread.start()
+            threads.append(thread)
         yield
-    except BaseException:
-        cancelled.set()
-        raise
-    finally:
         finished.set()
         deadline = monotonic() + _DRAIN_SECONDS
         for thread in threads:
-            thread.join(0 if cancelled.is_set() else max(0, deadline - monotonic()))
-            if thread.is_alive():
-                cancelled.set()
-        for thread in threads:
-            thread.join()
+            thread.join(max(0, deadline - monotonic()))
+    finally:
+        cancelled.set()
+        finished.set()
+        while active := [thread for thread in threads if thread.is_alive()]:
+            try:
+                client.cancel_jobs_with_prefix(f"{coordinator}/")
+            except (ConnectError, OSError):
+                logger.exception("Could not cancel checkpoint scoring jobs for %s", coordinator)
+            for thread in active:
+                thread.join(1)
+        for output in outputs:
+            _prune_after_scoring(output, coordinator)
 
 
 def _read_score(path: StoragePath) -> dict:
@@ -126,15 +128,43 @@ def _record_step(root: StoragePath, candidate: dict) -> None:
     _write_best(root, _read_scores(root))
 
 
-def _export_checkpoint(attempt: AttemptRecord, step: int, output: str, cancelled: Event) -> str:
+def _run_native(attempt: AttemptRecord, module: str, *args: str, config_flag: str = "--launch-config") -> str:
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8") as training:
         json.dump(attempt.native.config, training)
         training.flush()
-        options = ("--launch-config", training.name, "--checkpoint-step", str(step), "--export_path", output)
-        command = skyrl_cpu_command("python", "-m", "cloud.iris.export_hf_checkpoint", *options)
-        result = run_skyrl_cpu(command, stream_stderr=True, cancelled=cancelled)
+        command = skyrl_cpu_command("python", "-m", f"cloud.iris.{module}", *args, config_flag, training.name)
+        result = run_skyrl_cpu(command, stream_stderr=True)
         result.check_returncode()
         return result.stdout.strip()
+
+
+def _prune_after_scoring(output: str, coordinator: str) -> None:
+    try:
+        attempt = read_stored_skyrl_attempt(output)
+        if attempt_owned_by(attempt, coordinator) and attempt.result and attempt.result.state is LaunchState.SUCCEEDED:
+            _run_native(attempt, "launch", "iris", "retain-checkpoints", config_flag="--config")
+    except Exception:
+        logger.exception("Could not reconcile scored checkpoints in %s", output)
+
+
+def record_terminal_score(
+    export_root: str, artifact: SkyRLRun, results: Sequence[EvaluationResult], seconds: float
+) -> None:
+    """Record the lite subset of the full evaluation on the final export."""
+    if not results or artifact.hf_model_uri is None or artifact.global_step is None or artifact.attempt_id is None:
+        return
+    scores, pooled = mini_lite_scores(results)
+    _record_step(
+        checkpoint_scores_path(export_root),
+        dict(
+            attempt_id=artifact.attempt_id,
+            step=artifact.global_step,
+            export_path=artifact.hf_model_uri,
+            pooled_score=pooled,
+            scores=scores,
+            seconds=seconds,
+        ),
+    )
 
 
 def _score_checkpoint(
@@ -142,19 +172,18 @@ def _score_checkpoint(
 ) -> dict:
     started = monotonic()
     config = attempt.native.config
-    completed_policy = attempt.result.model if attempt.result else None
-    if completed_policy is None:
-        export_path = _export_checkpoint(attempt, step, str(score_dir / "exports"), cancelled)
-        model = config["inputs"]["model"]
-        tokenizer_uri, tokenizer_revision = model.get("tokenizer_uri"), model.get("tokenizer_revision")
-    else:
-        export_path = completed_policy.policy_export_uri
-        tokenizer_uri, tokenizer_revision = completed_policy.tokenizer_uri, completed_policy.tokenizer_revision
-    policy = ArtifactStep.adopt(
-        f"checkpoint-scores/{attempt.attempt_id}/{step}", MINI_VERSION, export_path, read_only=True
+    export_path = _run_native(
+        attempt, "export_hf_checkpoint", "--checkpoint-step", str(step), "--export_path", str(score_dir / "exports")
     )
+    policy = ArtifactStep.adopt(
+        f"{score_dir.parent.name}/{attempt.attempt_id}/{step}", MINI_VERSION, export_path, read_only=True
+    )
+    model = config["inputs"]["model"]
     source = ArtifactHfModel(
-        policy, tokenizer_uri=tokenizer_uri, tokenizer_revision=tokenizer_revision, relative_path=""
+        policy,
+        tokenizer_uri=model.get("tokenizer_uri"),
+        tokenizer_revision=model.get("tokenizer_revision"),
+        relative_path="",
     )
     reference = RLAttemptRef(run_id=attempt.run_id, attempt_id=attempt.attempt_id, step=step)
     steps = mini_steps(source, serving_key, "lite", federated_cluster=config["iris"]["cluster"], rl_attempt=reference)
@@ -168,20 +197,20 @@ def _score_checkpoint(
 
 
 def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished: Event, cancelled: Event) -> None:
-    """Score new committed checkpoints and the terminal export for an owned attempt."""
+    """Score new committed checkpoints while training runs."""
     attempt_id = None
     latest_attempted = 0
     while not cancelled.is_set():
-        training_finished = finished.is_set()
         try:
             attempt = read_stored_skyrl_attempt(output)
+            if finished.is_set():
+                return
             if attempt_owned_by(attempt, coordinator):
                 config = attempt.native.config
                 outcome = attempt.result
-                completed_policy = outcome.model if outcome and outcome.state is LaunchState.SUCCEEDED else None
-                if outcome is not None and outcome.state.is_terminal and completed_policy is None:
+                if outcome is not None and outcome.state.is_terminal:
                     return
-                root = StoragePath(config["artifacts"]["export_root"]).parent / "checkpoint-scores"
+                root = checkpoint_scores_path(config["artifacts"]["export_root"])
                 score_dir = root / attempt.attempt_id
                 if attempt_id != attempt.attempt_id:
                     scores = _read_scores(root)
@@ -190,14 +219,12 @@ def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished:
                         (row["step"] for row in scores if row.get("attempt_id") == attempt.attempt_id), default=0
                     )
                     attempt_id = attempt.attempt_id
-                step = completed_policy.global_step if completed_policy else 0
-                if completed_policy is None and not finished.is_set():
-                    with suppress(FileNotFoundError):
-                        step = read_latest_checkpoint_step(config["artifacts"]["checkpoint_root"])
-                    if step == config["skyrl"]["trainer"].get("max_steps"):
-                        step = 0
-                fresh = not finished.is_set() and step > max(latest_attempted, attempt.resumed_step or 0)
-                if completed_policy is not None or fresh:
+                step = 0
+                with suppress(FileNotFoundError):
+                    step = read_latest_checkpoint_step(config["artifacts"]["checkpoint_root"])
+                if step != config["skyrl"]["trainer"].get("max_steps") and step > max(
+                    latest_attempted, attempt.resumed_step or 0
+                ):
                     latest_attempted = step
                     candidate = {"step": step, "attempt_id": attempt_id}
                     try:
@@ -207,12 +234,11 @@ def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished:
                             return
                         candidate["error"] = type(error).__name__
                         logger.exception("Checkpoint evaluation failed at step %s", step)
-                    _record_step(root, candidate)
-                    if completed_policy is not None:
+                    if cancelled.is_set():
                         return
+                    _record_step(root, candidate)
                     continue
         except Exception:
             logger.exception("Checkpoint scoring could not read or write %s", output)
-        if training_finished:
+        if finished.wait(_POLL_SECONDS):
             return
-        finished.wait(_POLL_SECONDS)

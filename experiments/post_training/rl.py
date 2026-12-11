@@ -955,11 +955,25 @@ def _run_command(
         if (coordinator := get_job_info()) is not None:
             validate_coordinator_graph(handles)
             prefix = recipe.run_prefix(preset)
-            _run_graph(
-                rl_handles, max_concurrent, prefix, str(coordinator.job_id), serving_key=context.meta.get("serving_key")
-            )
+            serving_key = context.meta.get("serving_key")
+            attempts = _run_graph(rl_handles, max_concurrent, prefix, str(coordinator.job_id), serving_key=serving_key)
             if following := handles[count:]:
-                build_artifacts(*following, max_concurrent=max_concurrent)
+                started = time.monotonic()
+                results = build_artifacts(*following, max_concurrent=max_concurrent)
+                if serving_key is not None and results:
+                    from experiments.post_training.rl_mini_scoring import record_terminal_score  # noqa: PLC0415
+
+                    elapsed = time.monotonic() - started
+                    pairs = tuple(zip(following, results, strict=True))
+                    minis = pairs[len(attempts) :] if preset.then is not None else pairs
+                    for step, attempt in zip(_from_handles(rl_handles).runs, attempts, strict=True):
+                        export_root = str(StoragePath(step.path(prefix)) / EXPORTS_SUBDIRECTORY)
+                        record_terminal_score(
+                            export_root,
+                            attempt,
+                            [result for evaluation, result in minis if step in evaluation.deps],
+                            elapsed,
+                        )
             return
         launch_issue = context.meta.get("rl_launch_issue")
         job, cached_attempts = _submit_from_launcher(
@@ -1216,7 +1230,7 @@ def command(
         if mini_size is not None:
             from experiments.post_training import rl_mini  # noqa: PLC0415 - optional evaluation dependencies
 
-            serving_key = rl_mini._SERVING.get(table.model)
+            serving_key = rl_mini.MINI_SERVING.get(table.model)
             if serving_key is None:
                 raise click.BadParameter(f"No mini serving profile for {table.model}", param_hint="--mini")
             context.meta["mini_secrets"] = rl_mini.mini_secret_names(mini_size)
@@ -1295,7 +1309,7 @@ def command(
 
 def _run_graph(
     handles: list[ArtifactStep], max_concurrent: int, prefix: str, coordinator: str, *, serving_key: str | None = None
-) -> None:
+) -> list[SkyRLRun]:
     planned = _from_handles(handles)
     cached = _CACHED_ATTEMPTS.validate_json(os.environ.get(CACHED_ATTEMPTS_ENV, "{}"))
     watch = nullcontext()
@@ -1324,6 +1338,7 @@ def _run_graph(
     gate = rl_gate.completed_gate(planned.gate, [artifact.attempt_id for artifact in attempts])
     if gate is not None:
         build_artifacts(gate, max_concurrent=max_concurrent)
+    return attempts
 
 
 def _preset_config_command(table: presets.ModelPresets) -> click.Command:

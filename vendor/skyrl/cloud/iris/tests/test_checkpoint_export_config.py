@@ -29,7 +29,7 @@ from skyrl_train.config.utils import get_default_config
 from skyrl_train.hf_export import protected_hf_export_steps, read_hf_export_request, write_hf_export_request
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.hf_export_schema import HFExportRequest, HFExportStatus
-from marinskyrl.checkpoint_paths import policy_export_path, selected_export_checkpoint
+from marinskyrl.checkpoint_paths import checkpoint_scores_path, policy_export_path, selected_export_checkpoint
 from skyrlrecipe import RecipePatch
 from skyrlrecipe.sections import Trainer
 
@@ -276,7 +276,7 @@ def test_export_selection_requires_the_best_initializer_uri(tmp_path: Path) -> N
         selected_export_checkpoint(str(tmp_path), "best", 20)
 
 
-@pytest.mark.parametrize("mode", ["export", "dry-run", "missing", "initializer"])
+@pytest.mark.parametrize("mode", ["export", "dry-run", "missing", "initializer", "complete", "failed"])
 def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_path, monkeypatch, capsys, mode):
     checkpoints, exports = tmp_path / "checkpoints", tmp_path / "exports"
     for step in (15, 20):
@@ -294,6 +294,14 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
     document["artifacts"].update(checkpoint_root=str(checkpoints), export_root=str(exports))
     path = tmp_path / "training.yaml"
     OmegaConf.save(OmegaConf.create(document), path)
+    if mode in ("complete", "failed"):
+        foreign = str(checkpoint_scores_path(str(exports)) / "old-attempt" / "exports")
+        request = HFExportRequest.from_trainer(
+            load_launch_config(path).skyrl.trainer, step=15, checkpoint_root=str(checkpoints), export_root=foreign
+        ).with_status(HFExportStatus(mode))
+        write_hf_export_request(request)
+        if mode == "complete":
+            _write_verified_policy(Path(policy_export_path(foreign, 15)))
 
     def child_export(command, *, stdout):
         args = launch.create_parser().parse_args(command[3:])
@@ -313,8 +321,9 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
     else:
         export_hf_checkpoint.main()
     request = read_hf_export_request(str(checkpoints / "global_step_15"))
-    if mode == "export":
+    if mode in ("export", "complete", "failed"):
         assert request.status is HFExportStatus.COMPLETE
+        assert request.export_path == str(exports)
         assert not (exports / "global_step_20").exists()
         policy = Path(policy_export_path(str(exports), 15))
         (policy / "model.safetensors").unlink()
@@ -338,7 +347,7 @@ def _write_verified_policy(export: Path) -> None:
     write_local_model_manifest(export)
 
 
-@pytest.mark.parametrize("outcome", ["success", "failure", "terminal-request", "terminal-export"])
+@pytest.mark.parametrize("outcome", ["success", "failure", "terminal-request", "terminal-export", "dry-run"])
 def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, capsys, outcome):
     checkpoints, stock = tmp_path / "checkpoints", tmp_path / "exports"
     for step in (17, 20):
@@ -383,6 +392,13 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     monkeypatch.setattr(export_hf_checkpoint.subprocess, "call", child_export)
     argv = ["export_hf_checkpoint", "--launch-config", str(training), "--checkpoint-step", "17", "--export_path", output]
     monkeypatch.setattr("sys.argv", argv)
+    if outcome == "dry-run":
+        argv.append("--dry-run")
+        with pytest.raises(SystemExit) as error:
+            export_hf_checkpoint.main()
+        assert error.value.code == 2
+        assert not policy.exists() and read_hf_export_request(checkpoint) is None
+        return
     if outcome == "failure":
         with pytest.raises(subprocess.CalledProcessError):
             export_hf_checkpoint.main()

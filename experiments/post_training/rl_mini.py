@@ -13,6 +13,7 @@ from marin.evaluation.hardware import default_platform
 from marin.execution.fingerprint import fingerprint_hash
 from marin.execution.lazy import ArtifactStep, artifact_identity
 from marin.rl.skyrl import SkyRLModelSource
+from rigging.secrets import NAMED_SCHEME
 
 from experiments.evaluation.curated import load_evaluations
 from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
@@ -41,7 +42,7 @@ MINI_LITE_EVALUATIONS = (
     "swebench-pro-hard",
     "swebench-science",
 )
-_SERVING = {
+MINI_SERVING = {
     "mochi": "mochi-sft-step400407",
     "snowball": "marin-snowball-67b-a2b-v0.1",
 }
@@ -64,7 +65,7 @@ def mini_evaluations(
 def mini_secret_names(size: Literal["full", "lite"]) -> tuple[str, ...]:
     """Return the coordinator secrets required by the selected mini."""
     chat, agent = mini_evaluations(size)
-    names = {ref.removeprefix("secret:") for evaluation in (*chat, *agent) for ref in evaluation.run.judge_api_key}
+    names = {ref.removeprefix(NAMED_SCHEME) for evaluation in (*chat, *agent) for ref in evaluation.run.judge_api_key}
     return tuple(sorted(names | {DAYTONA_EVAL_API_KEY_ENV}))
 
 

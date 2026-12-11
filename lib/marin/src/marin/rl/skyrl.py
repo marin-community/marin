@@ -19,7 +19,6 @@ from dataclasses import asdict, dataclass, fields, replace
 from enum import StrEnum
 from functools import partial
 from pathlib import Path, PurePosixPath
-from threading import Event
 from time import monotonic, sleep
 from typing import Literal, cast
 
@@ -937,7 +936,6 @@ def run_skyrl_cpu(
     env_vars: Mapping[str, str] | None = None,
     timeout: float | None = None,
     stream_stderr: bool = False,
-    cancelled: Event | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run a SkyRL CPU process in its own group and preserve diagnostic output."""
     environment = skyrl_cpu_environment(env_vars)
@@ -978,15 +976,13 @@ def run_skyrl_cpu(
 
         try:
             while process.poll() is None:
-                if cancelled is not None and cancelled.is_set():
-                    raise InterruptedError("Cancelled SkyRL CPU process")
                 remaining = 0.25 if deadline is None else min(0.25, deadline - monotonic())
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(command, timeout)
                 read_diagnostics(remaining)
         except BaseException as error:
             try:
-                if stream_stderr and isinstance(error, (KeyboardInterrupt, InterruptedError)):
+                if stream_stderr and isinstance(error, KeyboardInterrupt):
                     # Give the launcher time to cancel its Iris wait.
                     with suppress(ProcessLookupError):
                         os.killpg(process.pid, signal.SIGINT)

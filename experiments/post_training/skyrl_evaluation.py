@@ -33,8 +33,6 @@ def evaluate_model(
         for value in (serving.revision, serving.identity, serving.tokenizer, serving.tokenizer_revision)
     ):
         raise ValueError("Evaluation location, revision, identity, tokenizer and tokenizer_revision come from the model")
-    if rl_attempt is not None and isinstance(model, SkyRLPolicyModel):
-        raise ValueError("The RL policy already supplies its attempt reference")
 
     def resolve_model(ctx: StepContext) -> ModelConfig:
         resolved = model.resolve(ctx)

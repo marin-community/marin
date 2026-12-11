@@ -5,7 +5,6 @@
 
 import hashlib
 import json
-from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, dataclass, fields, replace
 
@@ -21,7 +20,6 @@ from marin.rl.skyrl import (
     ArtifactHfModel,
     IrisSkyRLExecution,
     SkyRLGenerationPlan,
-    SkyRLModelSource,
     SkyRLRetentionPolicy,
     SkyRLRun,
     SkyRLRunConfig,
@@ -126,16 +124,6 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
         f"{name}/model", version, model.uri, kind=LevanterCheckpoint, config=asdict(model)
     )
     source = ArtifactHfModel(model_artifact, model.tokenizer_uri, model.tokenizer_revision, relative_path="")
-    return _micro210_step(source, lambda _: model, name=name, version=version)
-
-
-def _micro210_step(
-    source: SkyRLModelSource,
-    resolve_model: Callable[[StepContext], Micro210Model],
-    *,
-    name: str,
-    version: str,
-) -> ArtifactStep[SkyRLRun]:
     binding = micro210_evaluation(_PLACEHOLDER_MODEL, run_id=f"{name}@{version}", output_uri="<resolved-at-build>")
     frozen = binding.policy()
     evaluation_policy = frozen["evaluation"]
@@ -180,7 +168,7 @@ def _micro210_step(
         rendered = yaml.safe_dump(document)
         return Micro210Run(
             replace(run, launch_config_yaml=rendered),
-            replace(binding, model=resolve_model(context), output_uri=context.output_path),
+            replace(binding, model=model, output_uri=context.output_path),
             hashlib.sha256(rendered.encode()).hexdigest(),
         )
 

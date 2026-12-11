@@ -24,9 +24,9 @@ import experiments.evaluation.pipeline as pipeline_module
 from experiments.evaluation.curated import load_evaluations
 from experiments.evaluation.evals import resolve_evaluations
 from experiments.post_training.rl_mini import (
-    _SERVING,
     MINI_CONFIG_DIR,
     MINI_LITE_EVALUATIONS,
+    MINI_SERVING,
     mini_secret_names,
     mini_steps,
 )
@@ -152,7 +152,7 @@ def test_evaluate_preserves_model_and_attempt_metadata_on_read_and_reuse(tmp_pat
 def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, monkeypatch):
     (tmp_path / "config.json").write_text("{}")
     model = ArtifactHfModel(ArtifactStep.adopt("tests/rl", "2026.12.11", str(tmp_path)), relative_path="")
-    serving = _SERVING[family]
+    serving = MINI_SERVING[family]
     chat, agent = mini_steps(model, serving, "lite", federated_cluster="cw-us-east-08a")
     chat_launch = materialized_config(chat, str(tmp_path))
     agent_launch = materialized_config(agent, str(tmp_path))

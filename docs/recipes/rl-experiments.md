@@ -546,10 +546,12 @@ Add `--mini full` or `--mini lite` to score a Snowball or Mochi RL export using 
 [mini's evaluation documents](https://github.com/marin-community/marin/blob/main/experiments/evaluation/configs/mini_2026_11_30/README.md).
 Lite keeps the original rows and settings for its selected evaluations. Both use the OpenRouter and Daytona evaluation keys.
 
-With periodic checkpointing and `--export latest`, `--mini-during-run` runs mini-lite during training
-and uses the completed export for the final checkpoint's lite score. The full mini runs on the completed
-export and retries on relaunch if it fails. Scores go to `checkpoint-scores/<attempt>/<step>.json`.
-`checkpoint-scores/best.json` names the export with the highest unweighted mean of the mini-lite primary metrics.
+`--mini-during-run` requires periodic checkpoints and `--export latest`. It runs mini-lite during training
+and derives the final checkpoint's lite score from the full mini on the completed export. A failed full mini
+runs again when you relaunch. Scores go beside the run's export directory at
+`checkpoint-scores/<attempt>/<step>.json`. Among checkpoints where every lite evaluation completed,
+`checkpoint-scores/best.json` names the export with the highest unweighted mean of the lite primary metrics.
+If the coordinator is killed during a scoring export, the checkpoint can stay protected until another attempt starts.
 
 Use `experiments.post_training.skyrl_evaluation.evaluate_model` to score a model in a separate evaluation
 job. Pass a `SkyRLPolicyModel` for an exported RL policy or an `ArtifactHfModel` for an SFT export,

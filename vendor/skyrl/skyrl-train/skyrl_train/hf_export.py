@@ -8,7 +8,7 @@ from contextlib import suppress
 from dataclasses import asdict
 
 from loguru import logger
-from marinskyrl.checkpoint_paths import HF_EXPORT_REQUEST_FILENAME
+from marinskyrl.checkpoint_paths import HF_EXPORT_REQUEST_FILENAME, checkpoint_scores_path
 from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
 from rigging.filesystem.storage_path import StoragePath
 
@@ -60,24 +60,21 @@ def read_hf_export_request(checkpoint_path: str) -> HFExportRequest | None:
         return decode_hf_export_request(source.read(), path)
 
 
-def scoring_export_attempt(export_root: str, destination: str) -> str | None:
-    """Identify the attempt that requested an export for checkpoint scoring."""
-    path = StoragePath(destination)
-    if path.name == "exports" and path.parent.parent == StoragePath(export_root).parent / "checkpoint-scores":
-        return path.parent.name
-    return None
-
-
-def release_abandoned_checkpoint_exports(checkpoint_root: str, export_root: str, attempt_id: str) -> None:
-    """Release scoring requests left in progress by earlier attempts."""
+def release_checkpoint_score_exports(checkpoint_root: str, export_root: str, attempt_id: str, *, abandoned: bool) -> None:
+    """Release in-progress scoring requests of the chosen group of attempts."""
+    scores = checkpoint_scores_path(export_root)
     for directory in list_checkpoint_dirs(checkpoint_root):
         marker = conditional_object(hf_export_request_path(os.path.join(checkpoint_root, directory)))
         try:
             if (stored := marker.read()) is None:
                 continue
             request = decode_hf_export_request(stored.data, marker.path)
-            owner = scoring_export_attempt(export_root, request.export_path)
-            if request.status == HFExportStatus.IN_PROGRESS and owner is not None and owner != attempt_id:
+            attempt_dir = StoragePath(request.export_path).parent
+            if (
+                request.status == HFExportStatus.IN_PROGRESS
+                and attempt_dir.parent == scores
+                and (attempt_dir == scores / attempt_id) != abandoned
+            ):
                 failed = request.with_status(HFExportStatus.FAILED, last_exit_code=1)
                 with suppress(ConditionalWriteError):
                     marker.write(encode_hf_export_request(failed), expected_version=stored.version)

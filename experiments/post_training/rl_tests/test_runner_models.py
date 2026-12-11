@@ -620,6 +620,13 @@ def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selec
         events.append("drain")
 
     monkeypatch.setattr(rl_mini_scoring, "score_checkpoints_during_run", watch)
+    mini_results = [object(), object()]
+
+    def record_score(export_root, _attempt, results, _seconds):
+        assert results == mini_results
+        events.append(("score", export_root))
+
+    monkeypatch.setattr(rl_mini_scoring, "record_terminal_score", record_score)
 
     def build(*handles, **_kwargs):
         if handles[0].artifact_type is SkyRLRun:
@@ -629,14 +636,15 @@ def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selec
         size = scoring[1] if scoring[0] == "--mini" else "full"
         assert f"/mini-{size}-chat-" in chat.name and "/mini-agent-" in agent.name
         events.append("eval")
-        return []
+        return [None] * (len(handles) - len(mini_results)) + mini_results
 
     monkeypatch.setattr(rl, "build_artifacts", build)
     replay = runner.invoke(command, argv)
     assert replay.exit_code == 0, replay.output
     if scoring[0] == "--mini-during-run":
-        (started, output), (trained, path), drained, terminal = events
+        (started, output), (trained, path), drained, terminal, score = events
         assert (started, trained, drained, terminal, output) == ("watch", "train", "drain", "eval", path)
+        assert score == ("score", str(StoragePath(path[0]) / rl.EXPORTS_SUBDIRECTORY))
     else:
         (trained, _), terminal = events
         assert (trained, terminal) == ("train", "eval")

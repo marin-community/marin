@@ -48,7 +48,7 @@ from skyrl_train.checkpoint_listing import (
     committed_checkpoint_steps,
     periodic_checkpoint_steps,
 )
-from skyrl_train.hf_export import protected_hf_export_steps, release_abandoned_checkpoint_exports
+from skyrl_train.hf_export import protected_hf_export_steps, release_checkpoint_score_exports
 from skyrl_train.io import io as checkpoint_io
 
 
@@ -282,7 +282,9 @@ def _record_prepared_attempt(config: DictConfig) -> None:
         return
     if config.run.mode == RunMode.TRAIN:
         try:
-            release_abandoned_checkpoint_exports(str(config.artifacts.checkpoint_root), export_root, attempt_id)
+            release_checkpoint_score_exports(
+                str(config.artifacts.checkpoint_root), export_root, attempt_id, abandoned=True
+            )
         except OSError:
             logger.exception("Could not reconcile checkpoint exports for {}", config.run.id)
     write_attempt(
@@ -382,11 +384,24 @@ def create_parser() -> argparse.ArgumentParser:
     launch = iris_commands.add_parser("launch")
     launch.add_argument("--config", required=True, type=Path)
     launch.add_argument("--forward-env", action="append", default=[], metavar="NAME")
+    retain = iris_commands.add_parser("retain-checkpoints")
+    retain.add_argument("--config", required=True, type=Path)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = create_parser().parse_args(argv)
+    if args.action == "retain-checkpoints":
+        config = load_launch_config(args.config)
+        export_root, attempt_id = str(config.artifacts.export_root), str(config.run.attempt_id)
+        attempt = read_attempt(export_root, attempt_id)
+        if config.run.mode != RunMode.TRAIN or not attempt or not attempt.result or attempt.result.state != LaunchState.SUCCEEDED:
+            raise ValueError("Terminal checkpoint retention requires a successful training attempt")
+        release_checkpoint_score_exports(
+            str(config.artifacts.checkpoint_root), export_root, attempt_id, abandoned=False
+        )
+        _retain_terminal_checkpoints(config)
+        return 0
     with contextlib.redirect_stdout(sys.stderr):
         result = execute_launch(args.config, forward_env=tuple(args.forward_env))
     json.dump(result.model_dump(mode="json"), sys.stdout, sort_keys=True)
