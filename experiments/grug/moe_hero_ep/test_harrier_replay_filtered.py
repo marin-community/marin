@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import random
 import string
 from pathlib import Path
@@ -14,10 +15,11 @@ from tokenizers import Tokenizer
 from zephyr.context import ZephyrContext
 
 from experiments.grug.moe_hero_ep import harrier_replay_filtered
-from experiments.grug.moe_hero_ep.harrier_length_stats import write_length_stats
+from experiments.grug.moe_hero_ep.harrier_length_stats import LengthStatsConfig, write_length_stats
 from experiments.grug.moe_hero_ep.harrier_replay_filtered import (
     ReplayFilterConfig,
     cell_slice_tokens,
+    retained_capacity,
     slice_blocks,
     write_filtered_replay,
 )
@@ -54,7 +56,18 @@ def test_blocks_are_spread_over_the_cell_without_overlap():
     blocks = slice_blocks(rows=1000, tokens=8000, slice_tokens=800, blocks=10)
     assert blocks == [(start, start + 10) for start in range(0, 1000, 100)]
     assert slice_blocks(rows=3, tokens=30, slice_tokens=30, blocks=10) == [(0, 1), (1, 2), (2, 3)]
+    assert [i for a, b in slice_blocks(10, 100, 100, 4) for i in range(a, b)] == list(range(10))
     assert slice_blocks(rows=0, tokens=0, slice_tokens=0, blocks=10) == []
+
+
+def test_capacity_uses_remaining_tokens_and_length_skew():
+    # Half the long tokens were filtered from a cell originally containing 4M.
+    counts = {"long-only": (0, 2_000_000), "mixed": (400_000, 100_000), "short-only": (500_000, 0)}
+    assert retained_capacity(counts, {"long-only": 2, "mixed": 1, "short-only": 1}, 4) == {
+        "long-only": 4_000_000,
+        "mixed": 800_000,
+        "short-only": 2_000_000,
+    }
 
 
 def test_writes_a_filtered_slice_of_each_cell(tmp_path, monkeypatch, zephyr_context):
@@ -106,3 +119,22 @@ def test_writes_a_filtered_slice_of_each_cell(tmp_path, monkeypatch, zephyr_cont
     assert {row.tobytes() for row in sliced} <= {row.tobytes() for row in prose}
     # Parts interleave the blocks, so the documents come back in a different order.
     assert sorted(row.tobytes() for row in read("c02q3")) == sorted(row.tobytes() for row in prose[::2])
+
+    # Publish statistics from the retained rows, using the local worker pool.
+    from_stats = tmp_path / "filtered-stats"
+    monkeypatch.setattr("experiments.grug.moe_hero_ep.harrier_length_stats.ZephyrContext", lambda **_: zephyr_context)
+    monkeypatch.setattr("experiments.grug.moe_hero_ep.harrier_length_stats.marin_temp_bucket", lambda **_: str(tmp_path))
+    monkeypatch.setattr(harrier_replay_filtered, "_COOLDOWN_WEIGHTS", dict(config.weights))
+    monkeypatch.setattr(harrier_replay_filtered, "REPLAY_DRAW_TOKENS", config.draw_tokens)
+    harrier_replay_filtered._run_filtered_length_stats(
+        LengthStatsConfig(str(from_stats), config.output_path, tuple(documents), (65_536,), 8)
+    )
+    report = json.loads((from_stats / "replay-capacity.json").read_text())
+    weight_sum = sum(dict(config.weights).values())
+    expected = {cell: int(sum(map(len, read(cell))) * weight_sum / weight) for cell, weight in config.weights}
+    assert report == {
+        "requested_draw_tokens": config.draw_tokens,
+        "achievable_draw_tokens": min(expected.values()),
+        "meets_requested_budget": False,
+        "capacity_by_cell": expected,
+    }
