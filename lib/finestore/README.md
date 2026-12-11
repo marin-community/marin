@@ -154,6 +154,12 @@ user commit for each primary key before applying filters on non-key columns. Com
 preserves each row's original commit sequence, so reorganizing files never makes an
 older value outrank a concurrent write.
 
+`ReadView.scan_reduced(table, columns=..., reduce=...)` projects Parquet fields,
+including nested fields. The reducer maps each row to a compact result. FineStore
+keeps the latest visible result for each primary key. Return the same schema
+for every batch and keep the rows in input order. The batches contain the
+requested fields present in each shard.
+
 Each shard records the range of primary keys it holds when the key columns are
 strings and integers. A lookup with `==` on a prefix of the primary key, or `in` on its
 first column, skips shards whose range excludes the value.

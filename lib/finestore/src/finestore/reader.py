@@ -12,7 +12,7 @@ import json
 import threading
 import time
 from collections import OrderedDict, defaultdict, deque
-from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
@@ -55,6 +55,10 @@ _MERGE_BATCH_BYTES = 1024 * 1024
 # groups of a narrow projection, whose small reads would otherwise wait on each other.
 _ROW_GROUP_PREFETCH_BYTES = 4 * 1024 * 1024
 _ROW_GROUP_PREFETCH_WORKERS = 32
+# Fetching a small shard in one request avoids a round trip per projected row group.
+_REDUCED_SCAN_BUFFER_BYTES = 32 * 1024 * 1024
+_REDUCED_SCAN_BATCH_ROWS = 64
+_REDUCED_SCAN_WORKERS = 4
 
 
 @dataclass
@@ -532,6 +536,17 @@ def _byte_slices(rows: pa.Table, max_bytes: int) -> Iterator[pa.Table]:
         yield rows.slice(start, step)
 
 
+def _projected_batches(
+    shard: Shard, filesystem: PyFileSystem, columns: Sequence[str]
+) -> Generator[pa.RecordBatch, None, None]:
+    with ExitStack() as stack:
+        source = stack.enter_context(filesystem.open_input_file(shard.path))
+        if shard.size_bytes <= _REDUCED_SCAN_BUFFER_BYTES:
+            source = stack.enter_context(pa.BufferReader(source.read_buffer(shard.size_bytes)))
+        parquet = stack.enter_context(pq.ParquetFile(source))
+        yield from parquet.iter_batches(columns=columns, batch_size=_REDUCED_SCAN_BATCH_ROWS, use_threads=False)
+
+
 def _read_plan(
     filesystem: PyFileSystem,
     shards: tuple[_ReadableShard, ...],
@@ -575,6 +590,13 @@ def _read_plan(
     )
 
 
+def _merge_visible_rows(parts: Sequence[pa.Table], primary_key: tuple[str, ...], history_floor: int) -> pa.Table:
+    rows = parts[0] if len(parts) == 1 else pa.concat_tables(parts, promote_options="permissive")
+    if history_floor:
+        rows = rows.filter(pc.greater(rows[SystemColumns.COMMIT], history_floor))
+    return _deduplicate(rows, primary_key)
+
+
 def _scan_plan(
     plan: _ReadPlan,
     columns: Sequence[str] | None,
@@ -605,10 +627,7 @@ def _scan_plan(
             ).to_table()
         parts.append(_resolved_version_columns(part, commit_sequence, generation))
 
-    combined = parts[0] if len(parts) == 1 else pa.concat_tables(parts, promote_options="permissive")
-    if history_floor:
-        combined = combined.filter(pc.greater(combined[SystemColumns.COMMIT], history_floor))
-    combined = _deduplicate(combined, plan.primary_key)
+    combined = _merge_visible_rows(parts, plan.primary_key, history_floor)
     if plan.post_dedup_where:
         combined = pds.dataset(combined).to_table(filter=_build_filter(plan.post_dedup_where))
     if columns is not None:
@@ -960,6 +979,63 @@ class ReadView(_ReadOperations):
         self._read_filesystem: PyFileSystem | None = None
         self._cache_bytes = cache_bytes
         self._filesystem_lock = threading.Lock()
+
+    def scan_reduced(
+        self,
+        table: str,
+        *,
+        columns: Sequence[str],
+        reduce: Callable[[pa.RecordBatch], pa.RecordBatch],
+    ) -> pa.Table | None:
+        """Transform projected batches, then return the latest result for each key.
+
+        ``columns`` accepts Parquet paths, including nested fields. Each batch
+        contains the requested fields present in its shard.
+
+        ``reduce`` runs concurrently on stored rows, including superseded versions.
+        Map each row independently, keep input order, and return one compact row
+        per input row. Use the same output schema for every batch, with names
+        distinct from keys and version columns.
+
+        Returns:
+            A table of keys and reduced values, or ``None`` if no batches are read.
+        """
+        shards = self.list_shards(table)
+        if not shards:
+            return None
+        primary_key = self.primary_key(table)
+        version_columns = (SystemColumns.SEQUENCE, SystemColumns.COMMIT, SystemColumns.GENERATION)
+        identity_columns = (*primary_key, *version_columns)
+        read_columns = list(dict.fromkeys((*identity_columns, *columns)))
+        implicit_columns = set(identity_columns).difference(columns)
+        filesystem = self._filesystem(table)
+
+        def read_shard(shard: Shard) -> pa.Table | None:
+            parts = []
+            with closing(_projected_batches(shard, filesystem, read_columns)) as batches:
+                for rows in batches:
+                    values = reduce(rows.select([name for name in rows.column_names if name not in implicit_columns]))
+                    if values.num_rows != rows.num_rows or set(identity_columns).intersection(values.column_names):
+                        raise ValueError("Reduced values must preserve row count and use distinct columns.")
+                    keys = rows.select([name for name in identity_columns if name in rows.column_names])
+                    keys = _resolved_version_columns(keys, shard.commit_sequence, shard.generation)
+                    parts.append(
+                        pa.record_batch(
+                            [*keys.columns, *values.columns], names=[*keys.column_names, *values.column_names]
+                        )
+                    )
+            return pa.Table.from_batches(parts) if parts else None
+
+        with ThreadPoolExecutor(max_workers=min(len(shards), _REDUCED_SCAN_WORKERS)) as prefetch:
+            parts = [part for part in prefetch.map(read_shard, shards) if part is not None]
+        if not parts:
+            return None
+        schemas = (pa.schema([field for field in part.schema if field.name not in identity_columns]) for part in parts)
+        output_schema = next(schemas)
+        if any(not output_schema.equals(schema) for schema in schemas):
+            raise ValueError("Reduced values must have the same schema across batches.")
+        rows = _merge_visible_rows(parts, primary_key, self._history_floor)
+        return rows.drop_columns([name for name in version_columns if name in rows.column_names])
 
     def _shard_sizes(self, table: str) -> Mapping[str, int]:
         return {shard.path: shard.size_bytes for shard in self.list_shards(table)}

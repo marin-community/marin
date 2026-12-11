@@ -62,6 +62,8 @@ from rigging.filesystem.conditional_object import ConditionalWriteError
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import LAUNCH_PROVENANCE_ENV
 
+_MANUAL_FLUSH_INTERVAL = 3600
+
 
 def _parquet_metadata(path: str) -> pq.FileMetaData:
     with StoragePath(path).open("rb") as handle:
@@ -151,6 +153,54 @@ def test_iter_rows_streams_latest_values_in_primary_key_order(archive_root):
         {"doc_id": "a", "score": 3},
         {"doc_id": "b", "score": 1},
     ]
+
+
+def test_scan_reduced_keeps_latest_projected_values_across_compaction(archive_root):
+    with DataStore.open(archive_root, writer_id="w1", flush_interval=_MANUAL_FLUSH_INTERVAL) as store:
+        table = store.table("samples", primary_key=("doc_id",), on_conflict=OnConflict.SUPERSEDE)
+        table.extend(
+            [{"doc_id": key, "payload": [{"score": score, "text": "detail"}]} for key, score in [("a", 10), ("b", 20)]]
+        )
+        store.flush()
+        table.append({"doc_id": "a", "payload": [{"score": 30, "text": "updated"}]})
+        store.flush()
+        before = ReadView(archive_root)
+        assert len(before.list_shards("samples")) == 2
+
+    compact_table(archive_root, "samples")
+    with DataStore.open(archive_root, writer_id="w2", flush_interval=_MANUAL_FLUSH_INTERVAL) as store:
+        table = store.table("samples", primary_key=("doc_id",), on_conflict=OnConflict.SUPERSEDE)
+        table.append({"doc_id": "a", "payload": [{"score": 40, "text": "latest"}]})
+        store.flush()
+        after = ReadView(archive_root)
+
+    def score(batch: pa.RecordBatch) -> pa.RecordBatch:
+        payload = batch["payload"]
+        assert batch.column_names == ["payload"]
+        assert payload.type.value_type.names == ["score"]
+        return pa.record_batch({"score": payload.values.field("score")})
+
+    pinned = before.scan_reduced("samples", columns=["payload.list.element.score"], reduce=score)
+    current = after.scan_reduced("samples", columns=["payload.list.element.score"], reduce=score)
+    assert pinned is not None and current is not None
+    assert {row["doc_id"]: row["score"] for row in pinned.to_pylist()} == {"a": 30, "b": 20}
+    assert {row["doc_id"]: row["score"] for row in current.to_pylist()} == {"a": 40, "b": 20}
+
+
+def test_scan_reduced_rejects_output_schema_changes_across_shards(archive_root):
+    with DataStore.open(archive_root, flush_interval=_MANUAL_FLUSH_INTERVAL) as store:
+        table = store.table("samples", primary_key=("id",), on_conflict=OnConflict.SUPERSEDE)
+        table.append({"id": "a", "label": ""})
+        store.flush()
+        table.append({"id": "b", "label": "tag"})
+        store.flush()
+        view = ReadView(archive_root)
+
+        def inferred_labels(batch: pa.RecordBatch) -> pa.RecordBatch:
+            return pa.record_batch({"label": pa.array([label or None for label in batch["label"].to_pylist()])})
+
+        with pytest.raises(ValueError):
+            view.scan_reduced("samples", columns=["label"], reduce=inferred_labels)
 
 
 def test_supersede_keeps_latest_seq(archive_root):
