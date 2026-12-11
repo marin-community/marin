@@ -734,8 +734,10 @@ Final grading receives the conversation through the last response, without its o
 `repeat_stall_batches` sets how many identical copies of a completed tool
 cycle end an attempt. Each cycle spans one to eight turns. The engine compares
 the ordered calls and exact results of each turn and ignores per-call IDs.
-Batches that only wait, such as a simple `sleep` or an empty Terminus keystroke,
-can continue polling. Set `repeat_stall_batches=None` to disable the limit.
+Cycles made entirely of waits can continue polling. Examples include a simple
+`sleep`, `ps -p "$TARGET_PID"`, and an empty Terminus keystroke. Compound
+shell commands and command substitutions count as actions.
+Set `repeat_stall_batches=None` to disable the limit.
 When the window matches, the next request raises `LimitReached` with
 `stop_reason="repeat_stall"`. The recorder keeps the last tool results and
 the engine grades the final state.

@@ -1396,6 +1396,9 @@ async def test_shell_calls_keep_private_files_hidden_and_mask_tool_observations(
         (["echo a", "echo b"] * 5, 4, "repeat_stall", 9),
         (["echo a", "echo b"] * 5, None, "stop", 12),
         (["ps"] * 8, 4, "stop", 10),
+        (['sleep "$POLL_SECONDS"', 'sleep "${POLL_SECONDS}"'] * 5, 4, "stop", 12),
+        (['sleep "$(printf 0)"'] * 8, 4, "repeat_stall", 5),
+        (['sleep "$POLL_SECONDS"; printf done'] * 8, 4, "repeat_stall", 5),
         (["echo a >> /workspace/progress; cat /workspace/progress"] * 8, 4, "stop", 10),
     ],
 )
@@ -1405,9 +1408,11 @@ async def test_shell_stalls_stop_only_repeated_completed_tool_cycles(commands, c
         action["tool_calls"][0]["id"] = str(index)
     model = ReplayModel([*actions, {"role": "assistant", "content": "Done."}])
 
+    task = file_task()
+    environment = task.environment_requirements.model_copy(update={"environment_variables": {"POLL_SECONDS": "0"}})
     result = await engine(model, {"local": FixtureImageFactory()}, harnesses=shell_harnesses()).run_task(
         rollout_spec(
-            file_task(),
+            task.model_copy(update={"environment_requirements": environment}),
             machine=machine_runtime(),
             verifier_machine=machine_runtime(),
             max_turns=16,
@@ -1421,6 +1426,49 @@ async def test_shell_stalls_stop_only_repeated_completed_tool_cycles(commands, c
     if reason == "repeat_stall":
         assert conversation.steps[-1].transition.observations[0]["tool_call_id"] == str(turns - 1)
         assert conversation.logprobs[-1] == -0.5
+
+
+@pytest.mark.parametrize(
+    "limits,reason",
+    [
+        ({}, "repeat_stall"),
+        ({"max_total_tokens": 8}, "budget_reached"),
+        ({"total_turn_timeout": 1}, "total_turn_timeout"),
+    ],
+)
+async def test_rollout_limits_win_on_the_tool_stall_boundary(limits, reason, monkeypatch):
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+
+    class RepeatedTool(Harness):
+        context_recovery = ContextRecovery.NEVER
+
+        async def run(self, _context, session):
+            nonlocal now
+            turn = await session.start(Prompt(({"role": "user", "content": "Check a file."},), {}))
+            for index in range(3):
+                call_id = turn.message["tool_calls"][0]["id"]
+                observations = ({"role": "tool", "tool_call_id": call_id, "content": "unchanged output"},)
+                if index == 2 and "total_turn_timeout" in limits:
+                    # The third result is available when the deadline cancels its delivery.
+                    now += 2
+                    with pytest.raises(asyncio.CancelledError):
+                        await asyncio.Future()
+                turn = await session.reply(observations)
+
+    class Model(ReplayModel):
+        async def complete(self, request):
+            return replace(await super().complete(request), usage=TokenUsage(prompt_tokens=1, completion_tokens=1))
+
+    model = Model([shell_call("cat notes.txt", call_id=str(index)) for index in range(4)])
+    runner = engine(model, harnesses={"fixture": RepeatedTool()})
+    with monkeypatch.context() as clock:
+        clock.setattr(loop, "time", lambda: now)
+        result = await runner.run_task(
+            rollout_spec(arithmetic_task(), harness="fixture", max_turns=5, repeat_stall_batches=3, **limits)
+        )
+
+    assert (result.rollout.stop_reason, len(model.requests)) == (reason, 3)
 
 
 async def test_agent_tool_stall_keeps_observations_across_reserialized_prompts():

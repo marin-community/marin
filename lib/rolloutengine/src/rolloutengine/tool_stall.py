@@ -18,12 +18,17 @@ logger = logging.getLogger(__name__)
 MAX_TOOL_PERIOD = 8
 SHELL_WAIT_COMMANDS = frozenset({"jobs", "ps", "sleep", "wait"})
 _SHELL_SYNTAX = re.compile(r"[;&|<>`$()\\\n\r]")
+_QUOTED_SHELL_VARIABLE = re.compile(r'(?<!\S)"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"(?=\s|$)', re.ASCII)
 
 
 def is_wait_command(command: str) -> bool:
     """Recognize a simple shell wait or process poll."""
     command = command.strip()
-    return not command or (command.split(maxsplit=1)[0] in SHELL_WAIT_COMMANDS and _SHELL_SYNTAX.search(command) is None)
+    if not command:
+        return True
+    if command.split(maxsplit=1)[0] not in SHELL_WAIT_COMMANDS:
+        return False
+    return _SHELL_SYNTAX.search(_QUOTED_SHELL_VARIABLE.sub("", command)) is None
 
 
 @dataclass(frozen=True)
