@@ -4,6 +4,9 @@
 """Nemotron Ultra blend components become tasks with their NeMo Gym agent's grader, or none."""
 
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -29,10 +32,11 @@ from taskcompendium.pipeline.fingerprints import deduplication_key, semantic_dig
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection, NormalizedTask, Reply
 from taskcompendium.pipeline.sources import SourceShard, prepared_component_path, staged_raw_file_rows
+from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
 from verifyit.modes.extract import extract_markdown_answer
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
-from verifyit.spec import JudgeSpec
+from verifyit.spec import DEFAULT_OUTPUT, JudgeSpec
 from zephyr.context import ZephyrContext
 from zephyr.readers import load_parquet
 
@@ -340,6 +344,69 @@ def test_multiple_choice_golden_follows_the_grading_mode(staged, changes, golden
     assert MCQA_CONTROLS.golden is not None
     reply = MCQA_CONTROLS.golden(task_for("ultra_sft_step3200_stem_mcqa", staged, **changes))
     assert (reply_text(reply) if reply is not None else None) == golden
+
+
+def grade_script_reward(task: TaskSpec, answer: str, root: Path) -> float:
+    """Run the task's grade script on ``answer``, with the grader machine's ``/tests`` and ``/app`` under ``root``."""
+    for resource in task.resources.verifier:
+        path = root / "tests" / resource.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(resource_bytes(resource))
+    answer_path = root / DEFAULT_OUTPUT.lstrip("/")
+    answer_path.parent.mkdir(parents=True)
+    answer_path.write_text(answer)
+    script = (root / "tests/grade.py").read_text().replace('"/tests', f'"{root}/tests').replace('"/app', f'"{root}/app')
+    result = subprocess.run((sys.executable, "-I", "-c", script), capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return float(result.stdout.splitlines()[-1])
+
+
+def braced_letter_task(path: str, instruction: str, output_regex: str) -> TaskSpec:
+    question = "What is 2 + 2?\nA. 3\nB. 4\nC. 5\nD. 6"
+    row = ultra_row(
+        path,
+        "mcqa_simple_agent",
+        f"{instruction}\n\n{question}",
+        options=[{"A": "3"}, {"B": "4"}, {"C": "5"}, {"D": "6"}],
+        expected_answer="B",
+        template_metadata={"output_regex": output_regex},
+    )
+    return converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+
+
+# The source fills these prompts from str.format templates such as "... as '{{answer_letter}}' ...", and the
+# rows' regexes keep the template's doubled braces.
+@pytest.mark.parametrize(
+    ("path", "instruction", "output_regex"),
+    [
+        (
+            "ultra_sft_step3200_stem_mcqa_cot_rima_new",
+            "Place your final answer as '{answer_letter}' at the end of your response. "
+            "Consider the question and select the best answer.",
+            r"\{\{([A-Za-z])\}\}",
+        ),
+        (
+            "ultra_sft_step3200_stem_mcqa",
+            "Place your final answer as {X} at the end of your response. "
+            "Consider the question and select the best answer.",
+            r"\{\{\s*([A-Za-z0-9])\s*\}\}",
+        ),
+    ],
+    ids=["rima", "stem_mcqa"],
+)
+@pytest.mark.parametrize(("answer", "reward"), [("{B}", 1.0), ("'{B}'", 1.0), ("{{B}}", 1.0), ("{C}", 0.0)])
+def test_mcqa_template_regex_accepts_the_single_braces_the_prompt_shows(
+    path, instruction, output_regex, answer, reward, tmp_path
+):
+    task = braced_letter_task(path, instruction, output_regex)
+    assert grade_script_reward(task, f"I compared each option with the question.\n\n{answer}", tmp_path) == reward
+
+
+@pytest.mark.parametrize(("answer", "reward"), [("{B}", 0.0), ("{{B}}", 1.0)])
+def test_mcqa_regex_keeps_the_double_braces_a_prompt_shows(answer, reward, tmp_path):
+    instruction = "Place your final answer as {{X}} at the end of your response."
+    task = braced_letter_task("ultra_sft_step3200_stem_mcqa", instruction, r"\{\{([A-Za-z])\}\}")
+    assert grade_script_reward(task, answer, tmp_path) == reward
 
 
 @pytest.mark.parametrize(("box", "golden"), [(False, "((1))"), (True, "\\boxed{1}")])
