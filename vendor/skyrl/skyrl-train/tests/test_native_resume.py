@@ -94,9 +94,10 @@ def next_prompt_index(trainer) -> int:
         (False, "selection@1", "selection@1", 1),
         (False, "selection@1", "selection@2", 0),
         (True, "selection@1", "selection@1", 0),
+        (False, None, None, 0),
         (True, None, None, 0),
     ],
-    ids=["same-set", "relocked-set", "reset-same-set", "reset-from-legacy"],
+    ids=["same-set", "relocked-set", "reset-same-set", "legacy", "reset-from-legacy"],
 )
 def test_continuation_recovers_own_progress_and_next_update(
     tmp_path, trainer_factory, reset, source_data, current_data, next_imported_prompt

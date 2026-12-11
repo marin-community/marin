@@ -77,18 +77,6 @@ def run_config(config_path: Path) -> None:
             "coordinator_iris_job_id": config.run.coordinator_iris_job_id,
             "iris_job_id": str(job_info.job_id) if job_info is not None else None,
         }
-        trainer = config.skyrl.trainer
-        if config.run.get("restore_matching_data_on_import") and config.inputs.train_data:
-            config.skyrl.runtime.rollout_data_identity = {
-                "sources": [[source.identity, source.get("relative_path")] for source in config.inputs.train_data],
-                "seed": trainer.seed,
-                "shuffle": config.skyrl.data.shuffle,
-                "sampling": config.skyrl.data.sampling,
-                "batch_size": trainer.train_batch_size,
-                "group_size": config.skyrl.generator.n_samples_per_prompt,
-                "groups_per_family": trainer.rollout_buffer.get("groups_per_family"),
-                "step_wise_training": trainer.step_wise_training,
-            }
         if (checkpoint := config.inputs.starting_checkpoint) is not None:
             config.skyrl.runtime.model_source_identity = str(config.inputs.model.identity)
             config.skyrl.runtime.starting_checkpoint_identity = str(checkpoint.identity)

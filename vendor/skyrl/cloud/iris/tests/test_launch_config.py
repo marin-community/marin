@@ -536,10 +536,12 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
     document["run"]["coordinator_iris_job_id"] = "/tests/coordinator"
     document["run"]["model"] = "test-policy"
     row_budget = {"max_fraction": 0.5, "window_steps": 3}
+    restore_data_position = entrypoint == "standard" and not own_tokenizer
+    if restore_data_position:
+        document["run"]["restore_matching_data_on_import"] = True
     if own_tokenizer:
         document["inputs"]["model"].update(tokenizer_uri=None, tokenizer_revision=None)
     if resume:
-        document["run"]["restore_matching_data_on_import"] = True
         document["skyrl"]["trainer"]["rollout_buffer"] = {"masked_row_budget": row_budget}
         document["inputs"]["starting_checkpoint"] = {
             "uri": "s3://seed/checkpoints/global_step_2",
@@ -601,11 +603,14 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
         assert read_attempt(export_root, "attempt-1") is not None
         assert config.runtime.iris_job_id == "/tests/bootstrap-trainer"
         assert "masked_row_budget" not in config.runtime
-        if resume:
+        if restore_data_position:
             assert config.runtime.rollout_data_identity.sources == [[selection_identity, "train.parquet"]]
-            assert config.trainer.rollout_buffer.masked_row_budget == row_budget
+            assert config.runtime.rollout_data_identity.object_store_payloads is False
         else:
             assert "rollout_data_identity" not in config.runtime
+        if resume:
+            assert config.trainer.rollout_buffer.masked_row_budget == row_budget
+        else:
             assert "masked_row_budget" not in config.trainer.rollout_buffer
         if entrypoint == "standard":
             assert config.runtime.prepared_task_cache.identity == selection_identity

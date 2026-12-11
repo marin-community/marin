@@ -330,12 +330,15 @@ _BIG_MOCHI_GROUPS = {
 _BIG_MOCHI_BATCH_MIX = BatchMix(
     {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
 )
+_BIG_MOCHI_ADMITTED_BATCH_MIX = BatchMix(
+    {"if_calendar": Fraction(11, 32), "ifeval": Fraction(12, 32), "stem_mcqa_rima": Fraction(9, 32)}
+)
 
 _big_mochi_agentic = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
 _big_mochi_agentic = replace(
     _big_mochi_agentic,
     tasks_input="optional",
-    batch_mix=_BIG_MOCHI_BATCH_MIX,
+    batch_mix=_BIG_MOCHI_ADMITTED_BATCH_MIX,
     recipe=replace(
         _big_mochi_agentic.recipe,
         config=_big_mochi_agentic.recipe.config.merge(
