@@ -16,7 +16,6 @@ import hashlib
 import itertools
 import json
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -27,6 +26,7 @@ from finestore.rl.curation import huggingface_dataset_url
 from huggingface_hub import hf_hub_download
 from marin.execution.lazy import ArtifactStep
 from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.transfer import copy
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
@@ -126,10 +126,20 @@ def import_cohort(config: PrebuiltCohort) -> str:
 
 @dataclass(frozen=True)
 class PrebuiltImport:
+    """An import's fingerprinted settings.
+
+    ``reader`` names the function that reads each row, so switching a source's reader changes the
+    fingerprint. A change inside a reader needs a source version bump.
+    """
+
     output_path: str
     cohort: PrebuiltCohort
     mode: SourceProcessingMode
-    read_rows: Callable[[Path], Iterator[tuple[TaskSpec, str | None]]]
+    reader: str
+
+
+def _qualified_name(function: Callable) -> str:
+    return f"{function.__module__}.{function.__qualname__}"
 
 
 def _lowered_rows(local: Path) -> Iterator[tuple[TaskSpec, str | None]]:
@@ -154,7 +164,7 @@ def _table_rows(local: Path) -> Iterator[dict]:
 
 def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
     """Read a published lowered cohort back and admit its tasks."""
-    return _prebuilt_artifact(source, options, import_cohort, _lowered_rows)
+    return _prebuilt_artifact(source, options, import_cohort, _lowered_rows, _qualified_name(_lowered_rows))
 
 
 def import_canonical_prebuilt(
@@ -168,6 +178,7 @@ def import_canonical_prebuilt(
         options,
         partial(canonical_cohort, read_task=read_task),
         partial(_canonical_rows, read_task=read_task),
+        _qualified_name(read_task),
     )
 
 
@@ -176,6 +187,7 @@ def _prebuilt_artifact(
     options: PipelineOptions,
     import_cohort_rows: Callable[[PrebuiltCohort], str],
     read_rows: Callable[[Path], Iterator[tuple[TaskSpec, str | None]]],
+    reader: str,
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the published cohort back and admit its tasks."""
     if EXCLUDED_TAG in source.info.tags:
@@ -186,7 +198,7 @@ def _prebuilt_artifact(
         raise ValueError(f"A published cohort is imported for admission, not for a quick pass: {source.name}")
 
     def build_config(context) -> PrebuiltImport:
-        return PrebuiltImport(context.output_path, config, options.mode, read_rows)
+        return PrebuiltImport(context.output_path, config, options.mode, reader)
 
     def run(invocation: PrebuiltImport) -> CampaignArtifact:
         local = Path(import_cohort_rows(invocation.cohort))
@@ -195,19 +207,15 @@ def _prebuilt_artifact(
         tasks_path = destination / TASKS_FILENAME
         tasks_path.upload_from(str(local))
         admitted = 0
-        with ExitStack() as stack:
-            writers = []
-            for view in ("normalize", "final"):
-                folder = destination / view
-                folder.mkdirs(exist_ok=True)
-                handle = stack.enter_context((folder / "part-00000.parquet").open("wb"))
-                writers.append(stack.enter_context(pq.ParquetWriter(handle, NORMALIZED_SCHEMA)))
-            for batch in itertools.batched(invocation.read_rows(local), ROW_BATCH):
+        normalized, final = (destination / view / "part-00000.parquet" for view in ("normalize", "final"))
+        for path in (normalized, final):
+            path.parent.mkdirs(exist_ok=True)
+        with normalized.open("wb") as handle, pq.ParquetWriter(handle, NORMALIZED_SCHEMA) as writer:
+            for batch in itertools.batched(read_rows(local), ROW_BATCH):
                 rows = [normalization_columns(task.id, task.source, task, None, (), path) for task, path in batch]
-                table = pa.Table.from_pylist(rows, schema=NORMALIZED_SCHEMA)
-                for writer in writers:
-                    writer.write_table(table)
+                writer.write_table(pa.Table.from_pylist(rows, schema=NORMALIZED_SCHEMA))
                 admitted += len(rows)
+        copy(str(normalized), str(final))
         manifest = {
             "mode": invocation.mode.value,
             "intended_use": "train",
