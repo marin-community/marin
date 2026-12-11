@@ -202,6 +202,9 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
     if uses_trajectory_selector:
         if cfg.trainer.step_wise_training:
             raise ValueError("best-of-N selection does not support step-wise training")
+    if cfg.trainer.step_wise_training and cfg.trainer.algorithm.advantage_estimator == AdvantageEstimator.REINFORCE_PP:
+        # Step-wise training gives every step its trajectory's single advantage; reinforce++ credits each token.
+        raise ValueError("step-wise training does not support the reinforce++ advantage estimator")
     resolve_dynamic_sampling_criteria(
         cfg.trainer.algorithm.dynamic_sampling.informative_on,
         float(cfg.trainer.algorithm.dynamic_sampling.min_reward_std),

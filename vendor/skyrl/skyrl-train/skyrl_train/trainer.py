@@ -2455,10 +2455,11 @@ class RayPPOTrainer:
                 if unshaped_outcomes is not None
                 else None
             )
-            # compatible with any advantage estimator
+            # The estimator sees an all-ones mask, so it returns each trajectory's advantage at every position.
+            # Each step's own response mask is applied after the broadcast below.
             last_step_advantages, _ = compute_advantages_and_returns(
                 token_level_rewards=last_step_rewards,
-                response_mask=response_mask[is_last_step],
+                response_mask=torch.ones_like(last_step_rewards),
                 index=index[is_last_step.cpu().numpy()],
                 adv_estimator=adv_estimator,
                 config=config,
@@ -2474,7 +2475,7 @@ class RayPPOTrainer:
             assert num_groups == len(last_step_advantages), (
                 f"number of groups {num_groups} doesn't match the number of trajectories as given by `is_last_step` {len(last_step_advantages)}. The `is_last_step` tensor is likely malformed"
             )
-            advantages = last_step_advantages[traj_ids]
+            advantages = last_step_advantages[traj_ids] * response_mask.to(last_step_advantages.dtype)
         else:
             advantages, _ = batch_advantages(
                 data, self.cfg.trainer.algorithm, invariant=self.group_advantage_invariant
