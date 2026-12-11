@@ -778,7 +778,7 @@ The engine grades by grader kind:
 A judge grades on the host even when its grader declares a placement, so it uses no verifier machine. It calls
 the service of `TaskRolloutSpec.judge_connection`, or else of `VERIFYIT_JUDGE_BASE_URL` with the key in
 `VERIFYIT_JUDGE_API_KEY`. The judge model is `JudgeSpec.model`, or else `VERIFYIT_JUDGE_MODEL`. Every judge request
-also carries the connection's `extra_body` fields, or else the JSON object in `VERIFYIT_JUDGE_EXTRA_BODY` (currently restricted to OpenRouter's `provider.only` and `provider.allow_fallbacks`). The judge
+also applies the connection's `extra_body` overrides, or else the JSON object in `VERIFYIT_JUDGE_EXTRA_BODY` (OpenRouter's `provider.only`, `provider.allow_fallbacks`, and `reasoning_effort`, which takes precedence over `JudgeSpec.reasoning_effort`). The judge
 reads the conversation's answer, or for a `file` answer the captured file's text. Each judge call has a window of
 `max(JudgeSpec.transport_budget, JudgeSpec.request_timeout)`, 180 s by default, which its retries of transient
 failures share. `verifyit.modes.grade_judge.judge_grading_time` gives the time a grade takes when every call its

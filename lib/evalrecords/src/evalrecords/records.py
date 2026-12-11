@@ -373,7 +373,7 @@ class JudgeIdentity(BaseModel):
     models: dict[str, str]
     default_model: str | None = None
     extra_body: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
-    """Allowlisted fields added to every judge request body, currently OpenRouter's ``provider`` routing."""
+    """Allowlisted judge request-body overrides (OpenRouter ``provider`` routing and ``reasoning_effort``)."""
 
     @field_validator("extra_body")
     @classmethod
