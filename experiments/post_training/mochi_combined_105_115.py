@@ -21,6 +21,7 @@ from dataclasses import replace
 from fractions import Fraction
 
 from skyrlrecipe import RecipePatch, sections
+from skyrlrecipe.locality import RoleTopologyMode
 
 from experiments.post_training import rl
 from experiments.post_training.mochi_closure_compiler import CLOSURE_COMPILER_PATCH
@@ -113,6 +114,7 @@ def _combined(preset: Preset, name: str, recipe) -> Preset:
                 recipe.layout,
                 coordinator_timeout_hours=0,
                 job_timeout_seconds=0,
+                role_topology=RoleTopologyMode.NVLINK_DOMAIN,
                 workload=replace(
                     workload,
                     plan=replace(

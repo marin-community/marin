@@ -1,4 +1,4 @@
-"""Assign each model to an Iris group confined to one NVLink domain."""
+"""Reserve role hosts and confine inference replicas to NVLink domains."""
 
 import uuid
 from collections.abc import Mapping, Sequence
@@ -16,6 +16,7 @@ LOCALITY_GROUP_LABEL = "iris.locality_group"
 RANK_LABEL = "iris.task_rank"
 HOST_LABEL = "iris.physical_host"
 FABRIC_LABEL = "iris.nvlink_fabric"
+ROLE_LABEL_PREFIX = "iris.model_role_"
 
 
 @dataclass(frozen=True)
@@ -28,10 +29,17 @@ class RoleTopology:
         return self.locality.num_nodes
 
     def selector(self, role: str) -> dict[str, str]:
-        return {LOCALITY_GROUP_LABEL: str(self.locality.role_groups[self.roles.index(role)])}
+        return {f"{ROLE_LABEL_PREFIX}{self.roles.index(role)}": "1"}
 
     def node_labels(self, rank: int) -> dict[str, str]:
-        return {LOCALITY_GROUP_LABEL: str(self.locality.group_for_rank(rank))}
+        return {
+            LOCALITY_GROUP_LABEL: str(self.locality.group_for_rank(rank)),
+            **{
+                f"{ROLE_LABEL_PREFIX}{index}": "1"
+                for index, ranks in enumerate(self.locality.role_ranks)
+                if rank in ranks
+            },
+        }
 
 
 def derive_role_topology(config: Mapping[str, Any], plan: SkyRLRolePlan) -> RoleTopology | None:

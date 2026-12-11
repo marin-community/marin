@@ -71,13 +71,14 @@ def test_launch_plan_keeps_whole_models_local_and_counts_host_padding(tmp_path):
     config = load_launch_config(launch_config(tmp_path, nodes=34, policy_nodes=1, engines=7, dp=18))
     topology = derive_launch_topology(OmegaConf.to_container(config, resolve=True)).role_topology
     assert topology.locality.group_sizes == (15, 14, 5)
-    assert topology.locality.role_groups == (0, 0, 0, 0, 1, 1, 1, 2)
+    assert topology.locality.role_groups == ((0,), (0,), (0,), (0,), (1,), (1,), (1,), (2,))
 
 
-def test_single_domain_mode_rejects_a_trainer_that_needs_multiple_racks(tmp_path):
+def test_distributed_trainer_reserves_hosts_outside_the_inference_replica(tmp_path):
     path = launch_config(tmp_path, nodes=34, policy_nodes=18, engines=1)
-    with pytest.raises(ValueError, match="72 GPUs; one domain holds 64"):
-        load_launch_config(path)
+    topology = derive_launch_topology(OmegaConf.to_container(load_launch_config(path), resolve=True)).role_topology
+    assert topology.locality.group_sizes == (16, 2, 16)
+    assert topology.locality.role_ranks == (tuple(range(18)), tuple(range(18, 34)))
 
 
 @pytest.mark.parametrize("mode", ["preference_pair", "checkpoint_export"])
