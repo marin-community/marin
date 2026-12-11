@@ -105,23 +105,29 @@ See [shared budgets](federation.md#shared-budgets) for federation configuration.
 
 ### Max-band caps and unlisted users
 
-Each user who is listed in the cluster config's `user_budgets` tier list has a
-`budget_limit` and `max_band` recorded in the `user_budgets` table.
-**Unlisted** users don't get a row; they inherit `UserBudgetDefaults` at read
-time — a small INTERACTIVE budget that silently falls through to BATCH once
-exceeded. Submissions at a higher band than `max_band` are **rejected** (not
-downgraded) with `PERMISSION_DENIED`. The tiers reconciled from the cluster
-config at startup are:
+At startup, Iris records a `budget_limit` and `max_band` for each owner in
+the cluster config's `user_budgets` list. The Marin cluster uses these tiers:
 
-- Admins — `SYSTEM`, `PRODUCTION`, and everything below; large budget.
-- Listed researchers — `INTERACTIVE` (plus `BATCH` and `SCAVENGER`), large budget.
-- Everyone else (including new/unlisted users) — `INTERACTIVE` with a small
-  default budget; jobs run INTERACTIVE while within budget and degrade to
-  BATCH once exceeded. SYSTEM and PRODUCTION submissions are rejected.
+| Tier | Highest band | Per-owner budget |
+| --- | --- | ---: |
+| Production | `PRODUCTION` | 250,000 |
+| Loom service jobs | `INTERACTIVE` | 75,000 |
+| Collaborator Scavenger | `SCAVENGER` | Unlimited |
+
+Owners without a saved budget row use the small default INTERACTIVE budget.
+For the listed Scavenger owners, explicit INTERACTIVE and BATCH requests fail
+with `PERMISSION_DENIED`. Use `--priority scavenger` or omit `--priority` when
+starting a root job. SYSTEM and PRODUCTION access is controlled by authorization.
 
 A top-level job submitted with no band runs at INTERACTIVE, or at the owner's
 `max_band` when that band is lower, so a capped user does not need
-`--priority`. A child job with no band inherits its parent's band.
+`--priority`. A child job with no band inherits its parent's band and must
+still pass the submission check.
+
+Before rolling out a lower ceiling, let affected parent jobs running above
+the new ceiling finish, or resubmit them at an allowed band. Running parents
+keep their submitted band across the rollout, so new children can otherwise
+fail when they inherit it.
 
 Budget rows are keyed by the job owner stored in `jobs.user_id`: `/power/train`
 uses the `power` budget. Spend, priority limits, scheduling fairness, task caps,

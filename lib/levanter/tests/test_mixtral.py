@@ -16,7 +16,6 @@ from levanter.testing.helpers import (  # , check_model_works_with_seqlen
     moe_gate_grad_row_norms,
     parameterize_with_configs,
     single_token_moe_block_grad,
-    skip_if_hf_model_not_accessible,
     skip_if_no_torch,
     use_test_mesh,
 )
@@ -39,10 +38,11 @@ from levanter.utils.tree_utils import inference_mode
 
 
 @skip_if_no_torch
-@skip_if_hf_model_not_accessible("mistralai/Mixtral-8x7B-v0.1")
 def test_mixtral_config():
     # load HF config and convert to levanter config
-    hf_config = transformers.MixtralConfig.from_pretrained("mistralai/Mixtral-8x7B-v0.1")
+    hf_config = transformers.MixtralConfig.from_pretrained(
+        "mistralai/Mixtral-8x7B-v0.1", revision="fc7ac94680e38d7348cfa806e51218e6273104b0", token=False
+    )
     mixtral_config = MixtralConfig.from_hf_config(hf_config)
 
     # convert back to HF config

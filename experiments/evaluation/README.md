@@ -112,7 +112,7 @@ evaluations:
     num_fewshot: 5
 ```
 
-`prompt_format: chat` or `completion` selects an explicit supported format. Otherwise planning selects the benchmark's supported format for the model and records it. `partitions` selects named dataset-owned partitions, such as MMLU subjects. Each `run` can override `limit`, `max_tokens`, `seed`, judge deployment bindings and, for agent benchmarks, `task_machine` (see [curated agent benchmarks](../../docs/tutorials/run-lm-evals.md#curated-agent-benchmarks)). Protocol sampling, stopping, grading, metrics and population remain in curation. Output caps also respect the model budget and actual server context. `standard-local` excludes external-judge protocols. GraphWalks needs at least 8,192 output tokens even in a bounded smoke.
+`prompt_format: chat` or `completion` selects an explicit supported format. Otherwise planning selects the benchmark's supported format for the model and records it. `trials` selects a trial count the benchmark declares, such as `trials: 1` for GPQA Diamond, PDBThink and the IMO sets; without it a benchmark runs its default count. `partitions` selects named dataset-owned partitions, such as MMLU subjects. Each `run` can override `limit`, `source_rows` (a fixed item subset: the corpus source rows it runs, every other row excluded), `max_tokens`, `seed`, judge deployment bindings and, for agent benchmarks, `task_machine` (see [curated agent benchmarks](../../docs/tutorials/run-lm-evals.md#curated-agent-benchmarks)). Protocol sampling, stopping, grading, metrics and population remain in curation. Output caps also respect the model budget and actual server context. `standard-local` excludes external-judge protocols. GraphWalks needs at least 8,192 output tokens even in a bounded smoke.
 
 The driver writes raw attempts, samples, selection decisions and evidence. Evaldash
 computes metadata-driven summaries and selects the latest terminal retry for both
@@ -134,10 +134,6 @@ for git-ignored task files, add include globs under `[tool.iris.bundle]` in the 
 Agent arguments in the Harbor file override the model's agent arguments. Marin supplies the
 endpoint, served model name, output path, local dataset path, and explicit
 `--limit`. Those values cannot be overridden in the Harbor file.
-
-Daytona runs use the Daytona eval org only: `DAYTONA_EVAL_API_KEY` from the launch
-environment, then the `DAYTONA_EVAL_API_KEY` secret in the `hai-gcp-models` GCP project.
-An exported `DAYTONA_API_KEY`, such as an RL or data org key, is ignored.
 
 ## Results
 
@@ -272,7 +268,8 @@ source files. Read each command's `--help` before writing to production storage.
 Micro210 uses a [Together serverless judge](judge_config.py) and a
 [content-pinned policy](micro210_policy.py). Scores are not directly comparable
 to the 2026.11.18 MiniMax policy; see [#11818](https://github.com/marin-community/marin/pull/11818)
-for the proposed paired re-score.
+for the proposed paired re-score. To launch a run, save `TOGETHER_API_KEY` in
+the submitter's [job secrets directory](../../docs/tutorials/installation.md#credentials-for-iris-jobs).
 
 To read a past run's policy, pass the `policy_reference` from its
 `canonical-evaluation.json` to `read_micro210_policy` in the policy module.

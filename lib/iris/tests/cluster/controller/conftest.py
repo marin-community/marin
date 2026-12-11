@@ -47,7 +47,7 @@ def coreweave_service(controller_service, mock_controller):
     backend = K8sTaskProvider(
         descriptor=k8s_backend_descriptor(),
         kubectl=InMemoryK8sService(namespace="iris"),
-        pods=pod_config(require_coreweave_credentials=True),
+        pods=pod_config(),
     )
     mock_controller.backend = backend
     try:

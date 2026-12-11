@@ -32,7 +32,7 @@ from taskcompendium.models import TextMessage
 
 from rolloutengine.agents.environment import EXEC_OUTPUT_LIMIT_BYTES
 from rolloutengine.agents.model_relay import PromptTokenizer
-from rolloutengine.harness.core import HarnessContext
+from rolloutengine.harness.core import HarnessContext, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import ContextWindowExceeded, ModelTurn, Prompt
 
@@ -137,11 +137,12 @@ async def run_mini_swe(
     """Run mini-swe-agent on the task's instruction until it submits or its context is full.
 
     Raises:
-        ValueError: The task is not one user instruction, or it has no machine.
+        UnsupportedTask: The task is not one user instruction.
+        ValueError: The attempt has no task machine.
     """
     events = context.task.context.events
     if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
-        raise ValueError("mini-swe-agent requires one user instruction as the task context")
+        raise UnsupportedTask("mini-swe-agent requires one user instruction as the task context")
     machine = context.machine
     if machine is None:
         raise ValueError("mini-swe-agent requires a task machine")
