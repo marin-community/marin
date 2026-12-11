@@ -35,7 +35,6 @@ from skyrlrecipe.declared import (
     EvaluationCoverage,
     EvaluationProfile,
     HFModelSaveCallback,
-    MaskedRowBudget,
     PooledCheckpointEvaluation,
 )
 from skyrlrecipe.locality import RoleTopologyMode
@@ -488,10 +487,6 @@ class Preset:
         return bool(self.guards)
 
     @property
-    def masked_row_budget(self) -> MaskedRowBudget | None:
-        return None
-
-    @property
     def restore_matching_data_on_import(self) -> bool:
         return False
 
@@ -532,11 +527,6 @@ class RackScaledPreset(Preset):
     storage_prefix: str
     racks: int | None = None
     restore_data_position: bool = False
-    row_failure_budget: MaskedRowBudget | None = None
-
-    @property
-    def masked_row_budget(self) -> MaskedRowBudget | None:
-        return self.row_failure_budget
 
     @property
     def restore_matching_data_on_import(self) -> bool:

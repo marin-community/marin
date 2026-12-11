@@ -9,7 +9,15 @@ from typing import Annotated, Literal
 
 from pydantic import Field, NonNegativeFloat, NonNegativeInt, PositiveInt
 
-from .declared import Callback, CorrectionRule, LoggingBackend, Teacher, TeacherRouting, TrainerMemoryProfile
+from .declared import (
+    Callback,
+    CorrectionRule,
+    LoggingBackend,
+    MaskedRowBudget,
+    Teacher,
+    TeacherRouting,
+    TrainerMemoryProfile,
+)
 from .model import CountMap, NumberMap, OpenMap, Section, SectionMap, field, unset_field
 from .sampling import EvalSamplingParams
 
@@ -461,6 +469,7 @@ class RolloutBuffer(Section):
     URIs instead of copying groups. Nothing deletes the objects, so use an expiring prefix. null keeps payloads
     only in Ray's object store."""
     groups_per_family: CountMap = unset_field()
+    masked_row_budget: MaskedRowBudget | None = unset_field()
 
 
 class TeacherScoring(Section):

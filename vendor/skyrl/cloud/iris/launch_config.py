@@ -95,7 +95,6 @@ class RunConfig:
     export_hf: bool = False
     model: str | None = None
     restore_matching_data_on_import: bool = False
-    masked_row_budget: dict[str, Any] | None = None
 
 
 @dataclass
@@ -237,9 +236,6 @@ def compose_launch_config(raw: Mapping[str, Any] | DictConfig) -> DictConfig:
             del composed.run.model
     elif not model or model != model.strip():
         raise ValueError("run.model must be a non-empty name without surrounding whitespace")
-    if composed.run.masked_row_budget is None:
-        with open_dict(composed.run):
-            del composed.run.masked_row_budget
     if not composed.run.restore_matching_data_on_import:
         with open_dict(composed.run):
             del composed.run.restore_matching_data_on_import

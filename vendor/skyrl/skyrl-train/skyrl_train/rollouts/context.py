@@ -12,7 +12,7 @@ from typing import Any, TypeVar
 
 import ray
 from loguru import logger
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from ray.actor import ActorHandle
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
@@ -56,7 +56,7 @@ from skyrl_train.rollouts.payloads import MemoryPayloads, ObjectStorePayloads, P
 from skyrl_train.rollouts.payloads import RolloutReader, PAYLOAD_IO_THREADS
 from skyrl_train.rollout_observability import dispatch_wait, observe_rollout_call, record_group_disposition
 from skyrl_train.rollouts.workers import RolloutWorkers
-from skyrl_train.telemetry import record_generated_work, record_rollout_buffer
+from skyrl_train.telemetry import GeneratedWork, record_generated_work, record_rollout_buffer
 from skyrlrecipe.declared import MaskedRowBudget
 from skyrl_train.trajectory_runners.trajectory_processing import prepare_trajectory_request
 from skyrl_train.trajectory_runners.types import TrajectoryRequestBatch
@@ -93,12 +93,15 @@ class TrainingContextState:
 
     Each ready rollout's ``payload`` holds the durable form its payload store checkpoints: the ``RolloutGroup``
     for payloads in memory, or the URI of its object under ``object_store_root``.
+    The masked-row history covers completed batches. Pending work includes every commit awaiting reporting,
+    including rejected groups. Checkpoints without these fields read their empty defaults.
     """
 
     loader: PromptLoaderState
     ready: list[ReadyRollout]
     object_store_root: str | None
     masked_row_counts: tuple[tuple[int, int], ...] = ()
+    pending_generated_work: tuple[tuple[int, GeneratedWork], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -238,7 +241,10 @@ class TrainingContext:
         )
         object_store_root = config.trainer.rollout_buffer.object_store_root
         report_graders = bool(config.trainer.get("dump_grader_report", False))
-        budget = config.get("runtime", {}).get("masked_row_budget")
+        budget = config.trainer.rollout_buffer.get("masked_row_budget")
+        masked_row_budget = (
+            MaskedRowBudget.model_validate(OmegaConf.to_container(budget, resolve=True)) if budget is not None else None
+        )
         return cls(
             PromptLoader(
                 dataset,
@@ -262,7 +268,7 @@ class TrainingContext:
             workers,
             ObjectStorePayloads(object_store_root) if object_store_root is not None else MemoryPayloads(),
             rollout_spans=config.trainer.rollout_spans,
-            masked_row_budget=MaskedRowBudget.model_validate(budget) if budget is not None else None,
+            masked_row_budget=masked_row_budget,
             grader_report=(
                 _GraderReportTarget(str(config.trainer.grader_report_dir), str(config.runtime.attempt_id))
                 if report_graders
@@ -424,8 +430,11 @@ class TrainingContext:
         ]
         retries = [*loader.retries, *snapshot.retries, *uncommitted]
         return TrainingContextState(
-            dataclasses.replace(loader, retries=retries), ready, self._payloads.object_store_root,
-            tuple(self._masked_row_counts),
+            loader=dataclasses.replace(loader, retries=retries),
+            ready=ready,
+            object_store_root=self._payloads.object_store_root,
+            masked_row_counts=tuple(self._masked_row_counts),
+            pending_generated_work=snapshot.pending_generated_work,
         )
 
     async def load_state_dict(self, state: TrainingContextState) -> None:
@@ -441,7 +450,6 @@ class TrainingContext:
                 "trainer.rollout_buffer.object_store_root to match"
             )
         self.loader.load_state_dict(state.loader)
-        self._masked_row_counts.extend(state.masked_row_counts)
         ready = [
             dataclasses.replace(rollout, payload=self._payloads.restore(rollout.payload)) for rollout in state.ready
         ]
@@ -457,7 +465,13 @@ class TrainingContext:
                     ready[index].verdict, row_facts=RowFacts.from_batch(group.trajectory_batch)
                 )
                 ready[index] = dataclasses.replace(ready[index], verdict=verdict)
-        await self._buffer.restore.remote(BufferSnapshot(ready=ready, retries=[], leases=frozenset()))
+        await self._buffer.restore.remote(
+            BufferSnapshot(
+                ready=ready, retries=[], leases=frozenset(), pending_generated_work=state.pending_generated_work
+            )
+        )
+        self._masked_row_counts.clear()
+        self._masked_row_counts.extend(state.masked_row_counts)
         self._live_uids.update(rollout.verdict.uid for rollout in ready)
         logger.info(
             "Restored rollout state: {} committed groups and {} prompts to regenerate",

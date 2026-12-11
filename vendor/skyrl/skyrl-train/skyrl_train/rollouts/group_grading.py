@@ -34,6 +34,8 @@ async def grade_groups(
     They return one record per input, in the same order. Private task data stays
     outside model requests.
     """
+    if len(specifications) != len(tasks):
+        raise ValueError("Group grader specifications must align with their tasks")
     groups: dict[str, list[int]] = {}
     for index, (task, rollout, group_id) in enumerate(zip(tasks, rollouts, group_ids, strict=True)):
         if rollout.task_id != task.id:

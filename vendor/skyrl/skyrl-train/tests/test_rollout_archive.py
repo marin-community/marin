@@ -42,9 +42,10 @@ from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
-from skyrl_train.rollouts.task_projections import WholeTaskProjection
+from skyrl_train.rollouts.task_projections import StepTaskProjection, WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
 from skyrl_train.rollouts.training_record import MASKED_ROW_TRACEBACK, TrainingRollout
+from skyrl_train.telemetry import GeneratedWork
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient, REASONING_VIOLATIONS_KEY
 from skyrl_train.trajectory_runners.types import (
     BatchMetadata,
@@ -339,6 +340,8 @@ async def test_evidence_write_retries_preserve_or_mask_the_affected_row(tmp_path
         assert failure.diagnostics[MASKED_ROW_TRACEBACK]
         assert batch["exclude_from_baseline"] == [True]
         assert not any(batch["loss_masks"][0])
+        if location == "archive":
+            assert batch["rollout_ids"] == [None]
     else:
         assert not batch.get(ERROR_IDENTITIES_KEY)
         assert batch["exclude_from_baseline"] == [False]
@@ -346,6 +349,66 @@ async def test_evidence_write_retries_preserve_or_mask_the_affected_row(tmp_path
             assert len(list(iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt"))) == 1
         else:
             assert len(list((tmp_path / ATTEMPT_RECEIPTS_DIRECTORY).glob("*.jsonl"))) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("projection", "keyed"),
+    [
+        pytest.param(WholeTaskProjection, False, id="unkeyed"),
+        pytest.param(WholeTaskProjection, True, id="keyed"),
+        pytest.param(StepTaskProjection, True, id="per-step"),
+    ],
+)
+async def test_retry_archive_failure_keeps_rollout_ids_aligned(tmp_path, projection, keyed):
+    disconnected_prompt = "Disconnected"
+
+    class UnreliableModel(Model):
+        async def generate(self, request):
+            if any(
+                message["role"] == "user" and message["content"] == disconnected_prompt
+                for message in request["prompts"][0]
+            ):
+                raise ConnectionError("Serving connection closed")
+            return await super().generate(request)
+
+    class UnreliableArchive(RolloutArchive):
+        def write_group(self, completed, metadata, sampling):
+            if any(item.rollout.task_id == "disconnected" for item in completed):
+                raise OSError("Archive write failed after disconnect")
+            super().write_group(completed, metadata, sampling)
+
+    cfg = get_default_config().generator
+    worker = TaskRolloutWorker(
+        cfg,
+        projection(cfg, SimpleNamespace(eos_token_id=99)),
+        UnreliableModel(),
+        ShellboxContext(),
+        RetrySettings(max_retries=1),
+        archive=UnreliableArchive(str(tmp_path), "attempt", "run"),
+        shutdown_timeout=5,
+    )
+    verifier = verifyit_package(ExactSpec(expected=("sample response",)))
+    rows = tuple(
+        task_input(lowered_task(text_task(name, prompt=prompt).model_copy(update={"grader": verifier.grader})))
+        for name, prompt in (("first", "First"), ("disconnected", disconnected_prompt), ("last", "Last"))
+    )
+    ids = tuple(TrajectoryID(row.spec.task.id, 0) for row in rows) if keyed else None
+    try:
+        batch = await worker.run(TaskRequestBatch(rows=rows, trajectory_ids=ids))
+    finally:
+        await worker.shutdown()
+
+    records = {
+        row.attempt.task_id: row.attempt.rollout_id
+        for row in iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
+    }
+    assert set(records) == {"first", "last"}
+    assert batch["rollout_ids"] == [records["first"], None, records["last"]]
+    assert batch["loss_masks"] == [[1], [0], [1]]
+    assert batch["exclude_from_baseline"] == [False, True, False]
+    assert batch[ERROR_IDENTITIES_KEY][1].operation == "archive"
+    assert dict(GeneratedWork.from_batch(batch).errors) == {"ConnectionError": 1, "OSError": 1}
 
 
 @pytest.mark.asyncio

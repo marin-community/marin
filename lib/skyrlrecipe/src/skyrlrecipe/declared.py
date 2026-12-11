@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal, TypedDict
 
-from pydantic import AfterValidator, BaseModel, Field, NonNegativeInt, PlainSerializer, PositiveInt
+from pydantic import AfterValidator, Field, NonNegativeInt, PlainSerializer, PositiveInt
 
 from .model import FrozenMap, NumberMap, Section, SectionMap, field, thaw, unset_field
 from .sampling import EvalSamplingParams
@@ -32,7 +32,9 @@ def shellbox_options(settings: Mapping[str, Any]) -> tuple[_DeploymentOptions, _
     return {"order": order, "options": training}, {"order": order, "options": evaluation}
 
 
-class MaskedRowBudget(BaseModel, frozen=True, extra="forbid"):
+class MaskedRowBudget(Section):
+    """Maximum masked fraction across the completed training steps in the window."""
+
     max_fraction: Annotated[float, Field(ge=0, le=1)]
     window_steps: PositiveInt
 

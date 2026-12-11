@@ -41,7 +41,6 @@ from rigging.config_discovery import find_project_root
 from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from skyrlrecipe import RLEntrypoint
-from skyrlrecipe.declared import MaskedRowBudget
 from skyrlrecipe.locality import RoleTopologyMode, plan_nvlink_roles
 from skyrlrecipe.rules import sampled_trajectory_storage_requested
 
@@ -576,7 +575,6 @@ class SkyRLSpec:
     starting_checkpoint: ArtifactStep[Artifact] | None = None
     model_name: str | None = None
     restore_matching_data_on_import: bool = False
-    masked_row_budget: MaskedRowBudget | None = None
 
     def __post_init__(self) -> None:
         _validate_skyrl_recipe(self.config_yaml, self.topology)
@@ -1075,7 +1073,6 @@ def _launch_config_yaml(
             "export_hf": export_hf,
             **({"model": spec.model_name} if spec.model_name is not None else {}),
             **({"restore_matching_data_on_import": True} if spec.restore_matching_data_on_import else {}),
-            **({"masked_row_budget": spec.masked_row_budget.model_dump()} if spec.masked_row_budget else {}),
             **({"coordinator_iris_job_id": coordinator_iris_job_id} if coordinator_iris_job_id is not None else {}),
         },
         "runtime": {

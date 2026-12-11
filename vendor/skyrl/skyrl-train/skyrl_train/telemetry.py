@@ -13,7 +13,7 @@ from loguru import logger
 
 from marinskyrl.environment_contract import RUN_MODEL_ENV, TRAINING_TYPE_ENV, TrainingType
 from skyrl_train.metric_names import ENVIRONMENT_METRIC_PREFIX
-from skyrl_train.rollouts.training_record import MASKED_ROW_TRACEBACK
+from skyrl_train.rollouts.training_record import MASKED_ROW_TRACEBACK, PREVIOUS_ROW_ERRORS
 from skyrl_train.trajectory_runners.types import ERROR_IDENTITIES_KEY, TrajectoryBatch
 
 from rigging import telemetry
@@ -312,10 +312,14 @@ class GeneratedWork:
         for failure in batch.get(ERROR_IDENTITIES_KEY) or ():
             if failure is None:
                 continue
-            error_type = failure.exception_type
-            errors[error_type] += 1
-            if trace := failure.diagnostics.get(MASKED_ROW_TRACEBACK):
-                tracebacks.setdefault(error_type, str(trace))
+            row_errors = {
+                **failure.diagnostics.get(PREVIOUS_ROW_ERRORS, {}),
+                failure.exception_type: failure.diagnostics.get(MASKED_ROW_TRACEBACK),
+            }
+            errors.update(row_errors.keys())
+            for error_type, trace in row_errors.items():
+                if trace:
+                    tracebacks.setdefault(error_type, str(trace))
         return cls(
             rollout_count=len(responses) if last is None else sum(last),
             sample_count=len(responses),

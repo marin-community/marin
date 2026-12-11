@@ -93,6 +93,7 @@ from skyrl_train.draft_trainer import (
 )
 from skyrl_train.group_admission import (
     GroupAdvantageInvariant,
+    TrainingGroupInvariantError,
     admission_stall_timeout,
     assert_training_groups_eligible,
 )
@@ -130,7 +131,6 @@ from skyrl_train.evaluation_profiles import (
     evaluation_profile_config,
 )
 from skyrl_train.evaluate import evaluate, evaluate_step_wise, evaluation_session
-from skyrl_train.group_admission import TrainingGroupInvariantError
 from skyrl_train.inference_engines.inference_engine_client import InferenceFleetUnavailable
 from skyrl_train.grader_reporting import write_grader_report
 from skyrl_train.evaluation_pool import EvaluationPool
@@ -240,6 +240,13 @@ def batch_summary(plan: BatchPlan) -> BatchSummary:
 
 
 EVALUATION_TIMER_KEY = "eval"
+FATAL_EVALUATION_ERRORS = (InferenceFleetUnavailable, TrainingGroupInvariantError)
+
+
+def _is_fatal_evaluation_error(error: Exception) -> bool:
+    if isinstance(error, BaseExceptionGroup):
+        return error.subgroup(FATAL_EVALUATION_ERRORS) is not None
+    return isinstance(error, FATAL_EVALUATION_ERRORS)
 
 
 class RayPPOTrainer:
@@ -445,6 +452,8 @@ class RayPPOTrainer:
         evaluator = evaluate_step_wise if cfg.trainer.step_wise_training else evaluate
         session = nullcontext(evaluation_pool) if evaluation_pool is not None else self._evaluation_session()
         async with session as pool:
+            if evaluation_pool is None:
+                await self._sync_evaluation_policy_if_stale()
             return await evaluator(
                 eval_dataloader=dataloader,
                 trajectory_runner=self.eval_trajectory_runner,
@@ -1661,9 +1670,6 @@ class RayPPOTrainer:
             with Timer("eval_drain", self.all_timings if self.global_step else None):
                 await self.context.pause_and_drain()
             async with evaluation_session(self.eval_trajectory_runner, self.cfg, self.global_step) as pool:
-                if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
-                    # A partial broadcast can leave the engines serving different policy versions.
-                    await self._sync_policy_for_rollouts(reason="evaluation")
                 yield pool
         finally:
             self.context.resume()
@@ -1674,36 +1680,56 @@ class RayPPOTrainer:
                 {"evaluation_duration_seconds": time.perf_counter() - started},
             )
 
+    async def _sync_evaluation_policy_if_stale(self) -> None:
+        if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
+            await self._sync_policy_for_rollouts(reason="evaluation")
+
+    async def _collect_evaluation_metrics(self, state: TrainerState, pool: EvaluationPool) -> Dict[str, float]:
+        async with asyncio.TaskGroup() as tasks:
+            native = tasks.create_task(self.eval(evaluation_pool=pool))
+            additional = [
+                tasks.create_task(callback.collect_evaluation(state, trainer=self, pool=pool))
+                for callback in self.callback_handler.callbacks
+            ]
+        metrics = native.result()
+        for task in additional:
+            metrics.update(task.result())
+        return metrics
+
+    def _handle_evaluation_failure(self, error: Exception) -> None:
+        if _is_fatal_evaluation_error(error):
+            raise error
+        logger.opt(exception=error).warning("Skipping evaluation at step {}", self.global_step)
+
     async def _evaluate_and_log(self, state: TrainerState, timer: Timer, *, commit: bool) -> None:
         with timer:
-            async with self._evaluation_session() as pool:
+            eval_metrics = None
+            session = AsyncExitStack()
+            try:
                 try:
-                    async with asyncio.TaskGroup() as tasks:
-                        native = tasks.create_task(self.eval(evaluation_pool=pool))
-                        additional = [
-                            tasks.create_task(
-                                self.callback_handler.collect_evaluation(callback, state, trainer=self, pool=pool)
-                            )
-                            for callback in self.callback_handler.callbacks
-                        ]
-                    eval_metrics = native.result()
-                    for task in additional:
-                        eval_metrics.update(task.result())
-                except* (InferenceFleetUnavailable, TrainingGroupInvariantError):
-                    raise
-                except* Exception:
-                    logger.opt(exception=True).warning("Skipping evaluation at step {}", self.global_step)
-                    eval_metrics = {"eval/failures": 1.0}
-            if "eval/failures" not in eval_metrics:
+                    pool = await session.enter_async_context(self._evaluation_session())
+                except Exception as error:
+                    self._handle_evaluation_failure(error)
+                else:
+                    # A partial broadcast can leave the engines serving different policy versions.
+                    await self._sync_evaluation_policy_if_stale()
+                    try:
+                        eval_metrics = await self._collect_evaluation_metrics(state, pool)
+                    except Exception as error:
+                        self._handle_evaluation_failure(error)
+            finally:
+                # Close independently to preserve errors from synchronization and collection.
                 try:
-                    self._control = await self.callback_handler.call_event_async(
-                        "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
-                    )
-                except (InferenceFleetUnavailable, TrainingGroupInvariantError):
-                    raise
-                except Exception:
-                    logger.opt(exception=True).warning("Skipping evaluation result processing at step {}", self.global_step)
-                    eval_metrics = {"eval/failures": 1.0}
+                    await session.aclose()
+                except Exception as error:
+                    self._handle_evaluation_failure(error)
+                    eval_metrics = None
+            if eval_metrics is None:
+                eval_metrics = {"eval/failures": 1.0}
+            else:
+                self._control = await self.callback_handler.call_event_async(
+                    "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
+                )
             self._log_metrics_stdout(eval_metrics, step=self.global_step, kind="eval")
             self.tracker.log(eval_metrics, step=self.global_step, commit=commit)
             self._last_evaluated_step = self.global_step

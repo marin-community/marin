@@ -19,7 +19,6 @@ from taskcompendium.grading_result import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
 from rolloutengine.models import RolloutContractError, TOTAL_TURN_TIMEOUT_STOP_REASON
 from skyrl_train.rollouts.training_record import (
-    MASKED_ROW_TRACEBACK,
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
     mask_rollout_error,
@@ -96,6 +95,8 @@ def rollout_loss_eligible(
     logprobs_required: bool,
 ) -> bool:
     """Return execution eligibility before the final grade is available."""
+    if rollout.masking_disposition is not None:
+        return False
     if rollout.failure is None:
         return True
     treatment, missing_logprobs = _failure_policy(rollout, error_handling, logprobs_required)
@@ -114,8 +115,6 @@ def _failure_policy(
     logprobs_required: bool,
 ) -> tuple[ErrorTreatment, str | None]:
     assert rollout.failure is not None
-    if MASKED_ROW_TRACEBACK in rollout.failure.diagnostics:
-        return ErrorTreatment.MASK, None
     treatment = (
         classify_failure(rollout.failure, error_handling)
         if error_handling.enable_error_classification
@@ -175,25 +174,32 @@ def _student_topk(rollout: TrainingRollout) -> AlignedStudentTopK | None:
         return None
     if any(value is None for value in (*candidates, *scores)):
         raise RolloutContractError("Student top-K evidence must be present on every model turn")
+    if len(rollout.response_token_ids) != len(rollout.loss_mask):
+        raise RolloutContractError("Student top-K evidence requires aligned response IDs and loss mask")
     generated = []
     admitted_candidates = []
     admitted_scores = []
     for step, step_candidates, step_scores in zip(rollout.steps, candidates, scores, strict=True):
-        start = step.response_end + 1 - len(step.turn.response_token_ids)
-        for offset, (token, ids, values) in enumerate(
-            zip(step.turn.response_token_ids, step_candidates, step_scores, strict=True)
-        ):
+        tokens = step.turn.response_token_ids
+        if len(tokens) != len(step_candidates) or len(tokens) != len(step_scores):
+            raise RolloutContractError("Student top-K evidence must align with each turn's generated tokens")
+        start = step.response_end + 1 - len(tokens)
+        if start < 0 or step.response_end >= len(rollout.response_token_ids):
+            raise RolloutContractError("Student top-K evidence must fall within the rollout response")
+        for offset, (token, ids, values) in enumerate(zip(tokens, step_candidates, step_scores, strict=True)):
             if rollout.loss_mask[start + offset]:
                 generated.append(token)
                 admitted_candidates.append(ids)
                 admitted_scores.append(values)
-    return align_student_topk(
-        rollout.response_token_ids,
-        rollout.loss_mask,
-        generated,
-        admitted_candidates,
-        admitted_scores,
-    )
+    try:
+        aligned = align_student_topk(
+            rollout.response_token_ids, rollout.loss_mask, generated, admitted_candidates, admitted_scores
+        )
+    except ValueError as error:
+        raise RolloutContractError(str(error)) from error
+    if aligned is None and any(rollout.loss_mask):
+        raise RolloutContractError("Student top-K evidence must align with admitted response tokens")
+    return aligned
 
 
 def with_timeout_failure(rollout: TrainingRollout, error_handling: ErrorHandlingConfig) -> TrainingRollout:
@@ -234,6 +240,15 @@ def _training_decision(
     *,
     logprobs_required: bool,
 ) -> _TrainingDecision:
+    if disposition := rollout.masking_disposition:
+        assert rollout.failure is not None
+        diagnostics = {**rollout.grade.diagnostics, **rollout.failure.diagnostics}
+        return _TrainingDecision(
+            VerificationResult.error(rollout.grade.error or disposition.reason, diagnostics=diagnostics),
+            RewardResult(unshaped_reward=None, optimization_reward=0.0),
+            disposition,
+            ErrorTreatment.MASK.value,
+        )
     graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
     verification = verification_result(rollout.grade)
     if graded:
@@ -307,7 +322,7 @@ class WholeTaskProjection:
             else dict(rollout.metrics)
             for rollout, environment in zip(rollouts, classes, strict=True)
         ]
-        batch = _training_batch(
+        batch, projected = _training_batch(
             rollouts,
             decisions,
             required,
@@ -317,8 +332,8 @@ class WholeTaskProjection:
             metrics,
             self.error_handling,
         )
-        _attach_reasoning_violations(batch, rollouts, ends_attempt=[True] * len(rollouts))
-        _merge_task_metrics(batch, rollouts, request)
+        _attach_reasoning_violations(batch, projected, ends_attempt=[True] * len(rollouts))
+        _merge_task_metrics(batch, projected, projected, request)
         return batch
 
 
@@ -336,11 +351,14 @@ class StepTaskProjection:
             raise ValueError("Per-turn training samples require trajectory_ids")
         required = logprobs_requested(request, self.runner_config)
         samples = []
+        sample_attempts = []
         decisions = []
         projected_ids = []
         final_steps = []
         classes = []
-        for rollout, trajectory_id, row in zip(rollouts, trajectory_ids, request.rows, strict=True):
+        for attempt, (rollout, trajectory_id, row) in enumerate(
+            zip(rollouts, trajectory_ids, request.rows, strict=True)
+        ):
             turns = _step_rollouts(rollout)
             for index, sample in enumerate(turns):
                 last = index == len(turns) - 1
@@ -355,6 +373,7 @@ class StepTaskProjection:
                 ):
                     decision = replace(decision, disposition=TrainingDisposition.train())
                 samples.append(sample)
+                sample_attempts.append(attempt)
                 decisions.append(decision)
                 projected_id = copy.copy(trajectory_id)
                 projected_id.step = index
@@ -364,13 +383,19 @@ class StepTaskProjection:
         metrics = [
             {key: value for key, value in sample.metrics.items() if key in TASK_TIMING_KEYS} for sample in samples
         ]
-        batch = _training_batch(
+        batch, projected = _training_batch(
             samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics, self.error_handling
         )
         batch["trajectory_ids"] = projected_ids
         batch["is_last_step"] = final_steps
-        _attach_reasoning_violations(batch, samples, ends_attempt=final_steps)
-        _merge_task_metrics(batch, rollouts, request)
+        _attach_reasoning_violations(batch, projected, ends_attempt=final_steps)
+        attempts = list(rollouts)
+        for index, sample, projected_sample in zip(sample_attempts, samples, projected, strict=True):
+            if sample is not projected_sample:
+                attempts[index] = replace(
+                    attempts[index], grade=projected_sample.grade, failure=projected_sample.failure
+                )
+        _merge_task_metrics(batch, attempts, projected, request)
         return batch
 
 
@@ -390,7 +415,7 @@ def _training_batch(
     env_metric_classes: Sequence[str],
     metrics: list[dict[str, Any]],
     error_handling: ErrorHandlingConfig,
-) -> TrajectoryBatch:
+) -> tuple[TrajectoryBatch, list[TrainingRollout]]:
     rollouts = list(rollouts)
     decisions = list(decisions)
     logprobs = []
@@ -398,13 +423,11 @@ def _training_batch(
     for index, (rollout, decision) in enumerate(zip(rollouts, decisions, strict=True)):
         try:
             row_logprobs = _row_logprobs(rollout, decision, logprobs_required)
-            evidence = _student_topk(rollout)
+            evidence = _student_topk(rollout) if rollout.masking_disposition is None else None
         except RolloutContractError as error:
             masked = mask_rollout_error(rollout, error, operation="projection")
             rollouts[index] = replace(masked, steps=(), response_token_ids=(), loss_mask=())
-            decisions[index] = _training_decision(
-                rollouts[index], error_handling, logprobs_required=logprobs_required
-            )
+            decisions[index] = _training_decision(rollouts[index], error_handling, logprobs_required=logprobs_required)
             row_logprobs, evidence = np.zeros(1, dtype=np.float32), None
         logprobs.append(row_logprobs)
         topk.append(evidence)
@@ -449,12 +472,14 @@ def _training_batch(
         batch["env_metrics"] = metrics
         batch["env_classes"] = list(env_metric_classes)
     batch["rollout_metrics"] = get_rollout_metrics(responses, rewards, metrics, env_metric_classes, verification)
-    return batch
+    return batch, rollouts
 
 
 def _row_logprobs(rollout: TrainingRollout, decision: _TrainingDecision, required: bool) -> np.ndarray | None:
     if not rollout.response_token_ids:
         return np.zeros(1, dtype=np.float32)
+    if rollout.masking_disposition is not None:
+        return np.zeros(len(rollout.response_token_ids), dtype=np.float32)
     if rollout.logprobs is not None:
         values = np.asarray(rollout.logprobs, dtype=np.float32)
         if values.shape != (len(rollout.response_token_ids),) or not np.isfinite(values).all():
@@ -678,8 +703,13 @@ def _merge_timeout_audit(
     metrics[TIMEOUTS_METRIC] = float(sum(failed_timeouts))
 
 
-def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> None:
-    """Count task evidence and preserve environment-specific metrics."""
+def _merge_task_metrics(
+    batch: TrajectoryBatch,
+    rollouts: Sequence[TrainingRollout],
+    projected: Sequence[TrainingRollout],
+    request: TaskRequestBatch,
+) -> None:
+    """Count outcomes per attempt and token evidence per projected sample."""
     metrics = batch.get("rollout_metrics") or {}
     outcomes = Counter(rollout.grade.status for rollout in rollouts)
     metrics.update(
@@ -715,8 +745,8 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
         "turns": sum(len(rollout.steps) for rollout in rollouts),
         "multi_turn_tasks": sum(len(rollout.steps) > 1 for rollout in rollouts),
         "tool_tasks": sum(any(step.turn.message.get("tool_calls") for step in rollout.steps) for rollout in rollouts),
-        "generated_tokens": sum(sum(rollout.loss_mask) for rollout in rollouts),
-        "missing_logprob_tokens": sum(sum(rollout.loss_mask) for rollout in rollouts if rollout.logprobs is None),
+        "generated_tokens": sum(sum(row.loss_mask) for row in projected),
+        "missing_logprob_tokens": sum(sum(row.loss_mask) for row in projected if row.logprobs is None),
     }
     metrics.update({f"{TASK_ROLLOUT_METRIC_PREFIX}{name}": float(value) for name, value in counters.items()})
     _merge_timeout_audit(metrics, batch, excluded, final_steps)

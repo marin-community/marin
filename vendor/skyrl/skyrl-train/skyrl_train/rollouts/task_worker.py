@@ -419,12 +419,15 @@ class _CompletedGroup:
 
     def rollout_ids(self, batch: TrajectoryBatch) -> list[str | None]:
         """Return the archive IDs in the batch's row order."""
-        completed = self.finished()
+        count = len(batch["response_ids"])
+        if self.archive_failure is not None:
+            return [None] * count
         row_ids = batch.get("trajectory_ids")
         if row_ids is None:
-            return [item.rollout.rollout_id for item in completed]
-        by_trajectory = {item.trajectory_id.to_string(): item.rollout.rollout_id for item in completed}
-        return [by_trajectory[item.to_string()] for item in row_ids]
+            by_index = {index: item.rollout.rollout_id for index, item in self.rollouts.items()}
+            return [by_index.get(index) for index in range(count)]
+        by_trajectory = {item.trajectory_id.to_string(): item.rollout.rollout_id for item in self.rollouts.values()}
+        return [by_trajectory.get(item.to_string()) for item in row_ids]
 
 
 def _unkeyed_trajectory_ids(task_ids: Sequence[str]) -> tuple[TrajectoryID, ...]:
@@ -706,7 +709,8 @@ class TaskRolloutWorker:
         async with self._record_group(request, group_id) as group:
             outputs = await self._generate(request, group)
         if group.archive_failure is not None:
-            outputs = [mask_rollout_error(output, group.archive_failure, operation="archive") for output in outputs]
+            for index in group.rollouts:
+                outputs[index] = mask_rollout_error(outputs[index], group.archive_failure, operation="archive")
         return outputs, group
 
     @asynccontextmanager
@@ -733,7 +737,7 @@ class TaskRolloutWorker:
                 group.archive_failure = error
 
     async def _write_group(self, group: _CompletedGroup) -> None:
-        if self.archive is not None:
+        if self.archive is not None and group.rollouts:
             await _write_with_backoff(
                 self.archive.write_group,
                 group.finished(),
@@ -744,7 +748,7 @@ class TaskRolloutWorker:
     async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
         outputs, group = await self._generate_recorded(request, group_id)
         batch = await self.training_batch(request, outputs)
-        if self.archive is not None and group.archive_failure is None:
+        if self.archive is not None:
             batch["rollout_ids"] = group.rollout_ids(batch)
         return batch
 

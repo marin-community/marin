@@ -8,6 +8,7 @@ from rigging.redaction import redact_string
 from rigging.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition, exception_identity
 from rolloutengine.models import ConversationRecord, GradedRollout, ModelRequest, ModelTurn, TaskGradeSource, TaskRolloutSpec
 from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, fold_grades, step_reward
+from skyrl_gym.verification import TrainingDisposition
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, grading_failure_identity
 from taskcompendium.models import NoGrader
 from verifyit.reasoning_markup import ReasoningViolation
@@ -15,6 +16,7 @@ from verifyit.reasoning_markup import ReasoningViolation
 REASONING_VIOLATIONS_DIAGNOSTIC = "reasoning_violations"
 REASONING_VIOLATION_TOKEN_METADATA_KEY = "reasoning_violation_token"
 MASKED_ROW_TRACEBACK = "masked_row_traceback"
+PREVIOUS_ROW_ERRORS = "previous_row_errors"
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,7 @@ class TrainingRollout:
     grade_from_group: bool = False
     """Whether the cohort grader supplied the effective grade."""
     rejected_request: ModelRequest | None = None
+    masking_disposition: TrainingDisposition | None = None
 
 
 def mask_rollout_error(rollout: TrainingRollout, error: Exception, *, operation: str) -> TrainingRollout:
@@ -76,6 +79,11 @@ def mask_rollout_error(rollout: TrainingRollout, error: Exception, *, operation:
     diagnostics = {**failure.diagnostics, "error": redact_string(str(error))[-1024:], MASKED_ROW_TRACEBACK: traceback}
     if notes := getattr(error, "__notes__", None):
         diagnostics["notes"] = [redact_string(note)[-1024:] for note in notes]
+    if previous := rollout.failure:
+        diagnostics[PREVIOUS_ROW_ERRORS] = {
+            **previous.diagnostics.get(PREVIOUS_ROW_ERRORS, {}),
+            previous.exception_type: previous.diagnostics.get(MASKED_ROW_TRACEBACK),
+        }
     failure = failure.model_copy(
         update={
             "category": ErrorCategory.INFRASTRUCTURE,
@@ -83,8 +91,13 @@ def mask_rollout_error(rollout: TrainingRollout, error: Exception, *, operation:
             "diagnostics": diagnostics,
         }
     )
-    grade = replace(rollout.grade, status=Outcome.INFRA_ERROR, reward=None, passed=None, failure=GradingFailure.EXECUTION)
-    return replace(rollout, failure=failure, grade=grade, stop_reason="error", logprobs=None)
+    grade = replace(
+        rollout.grade, status=Outcome.INFRA_ERROR, reward=None, passed=None, failure=GradingFailure.EXECUTION
+    )
+    disposition = TrainingDisposition.mask("Rollout execution failed", exception_type=failure.exception_type)
+    return replace(
+        rollout, failure=failure, grade=grade, stop_reason="error", logprobs=None, masking_disposition=disposition
+    )
 
 
 def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRollout:
@@ -154,6 +167,8 @@ def reject_malformed_reasoning(rollout: TrainingRollout) -> TrainingRollout:
 
     Step rewards are cleared so the zero grade is the whole reward.
     """
+    if rollout.masking_disposition is not None:
+        return rollout
     violations = reasoning_violations(rollout)
     if not violations:
         return rollout

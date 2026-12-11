@@ -138,6 +138,7 @@ def test_mixed_candidate_derives_family_batches_and_required_credentials(selecti
     config = rl_gate.compose_preset(preset, run.inputs)["skyrl"]
     buffer = config["trainer"]["rollout_buffer"]
     assert buffer["groups_per_family"] == {"agentic": 64, "nonagentic": 64}
+    assert "masked_row_budget" not in buffer
     (step,) = run.runs
     execution = next(value for value in step.runtime_args.values() if isinstance(value, IrisSkyRLExecution))
     assert set(execution.required_env_vars) == {
@@ -155,6 +156,11 @@ def test_mixed_candidate_derives_family_batches_and_required_credentials(selecti
         ("trainer.placement.policy_num_nodes", 10, "recipe settings are derived by the runner"),
         ("trainer.hf_export_checkpoint", "best", "recipe settings are derived by the runner"),
         ("trainer.rollout_buffer.groups_per_family", {"agentic": 32}, "recipe settings are derived by the runner"),
+        (
+            "trainer.rollout_buffer.masked_row_budget",
+            {"max_fraction": 1.1, "window_steps": 3},
+            r"masked_row_budget\.max_fraction",
+        ),
     ],
 )
 def test_recipe_refuses_invalid_authored_settings(selection, path, value, error):
@@ -453,7 +459,8 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     assert source_launch["inputs"]["validation_data"] == []
     assert source_launch["iris"]["timeout"] == 120 * 3600
     assert source_launch["run"]["export_hf"]
-    assert source_launch["run"]["masked_row_budget"] == {"max_fraction": 0.5, "window_steps": 3}
+    assert "masked_row_budget" not in source_launch["run"]
+    assert trainer["rollout_buffer"]["masked_row_budget"] == {"max_fraction": 0.5, "window_steps": 3}
     root = Path(source_config.output.resolved_config_uri).parent
     checkpoint = write_native_checkpoint(root, source_launch)
     earlier = checkpoint.parent / "global_step_2"
