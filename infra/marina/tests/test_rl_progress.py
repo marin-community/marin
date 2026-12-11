@@ -101,6 +101,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     for comparison in main_publication["gate_result"]["comparisons"]:
         comparison.pop("evaluation_score", None)
     assert publish(main_publication | {"evaldash_run_ids": None}) == main_publication
+    allocation = {"num_nodes": 5, "gpus_per_node": 8, "gpu_variant": "H100"}
     failed = record | {
         "attempt_id": "native-second",
         "started_at": "2026-11-03T00:00:00+00:00",
@@ -108,6 +109,10 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         "status": "failed",
         "optimizer_steps": 0,
         "failed_facts": ["native_attempt"],
+        "launch_config": {"iris": {"allocation": allocation}},
+        "timing_scope": "checkpoint_lineage_native_jobs",
+        "elapsed_seconds": 7200,
+        "elapsed_excluding_eval_seconds": 1800,
     }
     assert publish(failed) == failed
     delayed = failed | {"status": "running", "completed_at": None, "elapsed_seconds": None, "failed_facts": []}
@@ -119,7 +124,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         model="snowball",
         launch_config={
             "skyrl": {"trainer": {"max_steps": 25}},
-            "iris": {"allocation": {"num_nodes": 5, "gpus_per_node": 8, "gpu_variant": "H100"}},
+            "iris": {"allocation": allocation},
         },
         elapsed_excluding_eval_seconds=1800,
         branch="main",
@@ -170,6 +175,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     )
     for run_id, invalid in (
         ("test/bad-status", record | {"run_id": "test/bad-status", "attempt_id": "bad", "status": "unknown"}),
+        ("test/bad-start", record | {"run_id": "test/bad-start", "attempt_id": "bad", "started_at": "bad-date"}),
         ("test/wrong-sql-key", record | {"attempt_id": "bad"}),
         ("test/bad-shape", ["unexpected"]),
         ("test/bad-scalar", "unexpected"),
@@ -265,7 +271,13 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         "reserved_gpu_hours": 40,
         "training_gpu_hours": 20,
     }
-    assert initial_rows["native-second"]["compute"] is None
+    assert initial_rows["unknown"]["compute"] is None
+    assert initial_rows["native-second"]["compute"] == {
+        "accelerator": "H100",
+        "devices": 40,
+        "reserved_gpu_hours": 40,
+        "training_gpu_hours": None,
+    }
     etag = initial.headers["etag"]
     hit = client.get(api_path, params=params, headers={"If-None-Match": f'"older", {etag}'})
     assert hit.status_code == 304 and hit.headers["etag"] == etag and hit.content == b""
@@ -276,6 +288,8 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         "training_gpu_hours": 10,
         "step_gpu_hours": {"25": 10},
     }
+    invalid_compute = measured_compute | {"step_gpu_hours": {"1": 10, "2": 9}}
+    assert client.post(api_path, json=rich | {"compute": invalid_compute}).status_code == 422
     assert publish(rich | {"label": "Tracker update", "compute": measured_compute})["label"] == "Tracker update"
     updated = client.get(api_path, params=params, headers={"If-None-Match": etag})
     assert updated.status_code == 200 and updated.headers["etag"] != etag

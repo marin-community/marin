@@ -5,14 +5,19 @@
 
 import gzip
 import json
-import math
 import re
 from collections.abc import Iterable, Iterator
 from threading import Lock
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from finestore.rl.rl_progress import AttemptCompute, AttemptSummary, completed_controls, iris_window_seconds
+from finestore.rl.rl_progress import (
+    AttemptCompute,
+    AttemptSummary,
+    completed_controls,
+    iris_allocation,
+    iris_window_seconds,
+)
 from marina.http_encoding import API_GZIP_MIN_BYTES, accepts_encoding
 from pydantic import ValidationError
 from sqlalchemy import text
@@ -163,10 +168,9 @@ def _tracker_record(record: dict, summary: AttemptSummary, allocation: object) -
     if compute is None:
         iris_seconds = iris_window_seconds(summary.started_at, summary.completed_at)
         training_seconds = None
-        if (
-            iris_seconds is not None
-            and summary.elapsed_seconds is not None
-            and math.isclose(summary.elapsed_seconds, iris_seconds, rel_tol=0, abs_tol=0.001)
+        if iris_seconds is not None and (
+            summary.timing_scope == "native_job_start_to_finish"
+            or (summary.timing_scope == "checkpoint_lineage_native_jobs" and summary.elapsed_seconds == iris_seconds)
         ):
             training_seconds = summary.elapsed_excluding_eval_seconds
         compute = AttemptCompute.from_allocation(
@@ -284,9 +288,7 @@ def create_api(services):
                 normalized = summary.model_dump(mode="json")
                 if "commit" not in stored:
                     del normalized["commit"]
-                iris = (summary.launch_config or {}).get("iris")
-                allocation = iris.get("allocation") if isinstance(iris, dict) else None
-                tracker = _tracker_record(normalized, summary, allocation)
+                tracker = _tracker_record(normalized, summary, iris_allocation(summary.launch_config))
                 tracker["has_grader_report"] = summary.grader_report is not None
                 tracker["has_launch_config"] = summary.launch_config is not None
                 connection.execute(

@@ -6,7 +6,7 @@ const isControl = (run) => run.is_control === true && run.dirty === false
   && run.status === 'succeeded' && Number.isFinite(time(run));
 
 // NVIDIA peak dense BF16 per GPU: 2,500 TFLOP/s on GB200 and 989 TFLOP/s on H100.
-const GB200_H100_EQUIVALENT = 2.5;
+export const GB200_H100_EQUIVALENT = 2.5;
 
 export function h100Hours(compute, hours) {
   if (!Number.isFinite(hours)) return null;
@@ -154,7 +154,8 @@ function plot(metric, controls, branches, route, computeAxis) {
   return chart;
 }
 
-export function showProgress(container, runs, controls, showBranches, route, computeAxis) {
+export function showProgress(container, runs, controls, showBranches, route, axis) {
+  const computeAxis = axis === 'compute';
   const branches = showBranches
     ? runs.filter((run) => run.branch && run.branch !== 'main' && run.is_control !== true && Number.isFinite(time(run))) : [];
   const rows = [...controls, ...branches];

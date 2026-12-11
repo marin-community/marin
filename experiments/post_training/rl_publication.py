@@ -24,6 +24,7 @@ from finestore.rl.rl_progress import (
     ComparisonRole,
     GateResult,
     GraderReport,
+    iris_allocation,
     iris_window_seconds,
 )
 from finestore.rl.run_records import (
@@ -108,32 +109,31 @@ class _TerminalMeasurements:
 def _attempt_compute(attempt: AttemptRecord, metrics: Mapping[int, Mapping[str, object]]) -> AttemptCompute | None:
     native = attempt.native
     compute = AttemptCompute.from_allocation(
-        native.config["iris"]["allocation"],
+        iris_allocation(native.config),
         reserved_seconds=iris_window_seconds(native.result.started_at, native.result.finished_at),
         training_seconds=attempt.elapsed_excluding_eval_seconds,
     )
     if compute is None:
         return None
     metric = "async/performance/cycle_seconds"
-    next_step = (attempt.resumed_step or 0) + 1
+    resumed_step = attempt.resumed_step or 0
     seconds = 0.0
-    for step, values in metrics.items():
-        if step < next_step:
+    for step in sorted(metrics):
+        if step <= resumed_step:
             continue
+        values = metrics[step]
         sources = values.get(METRIC_ATTEMPT_IDS)
         cycle = values.get(metric)
         if (
-            step != next_step
-            or not isinstance(sources, dict)
+            not isinstance(sources, dict)
             or sources.get(metric) != attempt.attempt_id
             or not isinstance(cycle, (int, float))
             or not math.isfinite(cycle)
             or cycle < 0
         ):
-            break
+            continue
         seconds += cycle
         compute.step_gpu_hours[step] = seconds * compute.devices / 3600
-        next_step += 1
     return compute
 
 

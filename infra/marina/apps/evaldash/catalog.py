@@ -43,6 +43,7 @@ class RunRow(RunSummary):
     error: str | None
     tasks: list[str]
     jobs: dict[str, str]
+    rl_attempt_id: NotRequired[str | None]
     rl_step: NotRequired[int | None]
     score: NotRequired[float | None]
 
@@ -304,7 +305,12 @@ class RunCatalog:
             row = run.row()
             if filters.rl_run is not None:
                 headline = record_headline(run.record)
-                row.update(rl_step=run.rl_step, score=headline["value"] if headline else None)
+                attempt = run.record.rl_attempt
+                row.update(
+                    rl_attempt_id=attempt.attempt_id if attempt else None,
+                    rl_step=run.rl_step,
+                    score=headline["value"] if headline else None,
+                )
             rows.append(row)
         return CatalogPage(rows, len(candidates), limit)
 

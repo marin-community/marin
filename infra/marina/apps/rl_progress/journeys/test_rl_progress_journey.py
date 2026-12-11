@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+import pytest
 from finestore.rl.rl_progress import Comparison, EvaluationScore
 from marina.journeys import Journey
 from playwright.sync_api import expect
@@ -35,7 +36,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
             "devices": 60,
             "reserved_gpu_hours": 178,
             "training_gpu_hours": 98,
-            "step_gpu_hours": {"25": 98},
+            "step_gpu_hours": {"25": 60},
         },
         "grafana_url": "https://grafana.oa.dev/d/marin-rl-runs/rl-post-training?from=1&to=now&var-run=journey%2Frun",
         "evaluations": [
@@ -91,8 +92,13 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
         route.fulfill(
             json=[
                 {"eval_name": "math", "rl_step": 0, "score": 0.25},
-                {"eval_name": "math", "rl_step": 25, "score": 0.5},
-                {"eval_name": "code", "rl_step": 25, "score": 0.75},
+                {
+                    "eval_name": "math",
+                    "rl_step": 25,
+                    "score": 0.5,
+                    "rl_attempt_id": record["attempt_id"],
+                },
+                {"eval_name": "code", "rl_step": 25, "score": 0.75, "rl_attempt_id": "older-attempt"},
                 {"eval_name": "legacy", "rl_step": None, "score": 0.4},
             ]
         )
@@ -104,12 +110,11 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(dialog).to_be_visible()
     mini = dialog.get_by_role("combobox", name="Mini-eval series")
     expect(dialog.locator("svg[aria-label^='Pooled mean'] title")).to_have_text(
-        ["Step 0 · 0.2500 · 1 evaluation", "Step 25 · 245.0 H100-h · 0.5000 · 1 evaluation"]
+        ["Step 0 · 0.2500 · 1 evaluation", "Step 25 · 150.0 H100-h · 0.5000 · 1 evaluation"]
     )
+    expect(dialog.locator("svg[aria-label^='Pooled mean'] tspan")).to_have_text("150.0 H100-h")
     mini.select_option("code")
-    expect(dialog.locator("svg[aria-label='code by training step'] title")).to_have_text(
-        ["Step 25 · 245.0 H100-h · 0.7500"]
-    )
+    expect(dialog.locator("svg[aria-label='code by training step'] title")).to_have_text(["Step 25 · 0.7500"])
     expect(dialog.get_by_text("legacy · Unknown step · 0.4000", exact=True)).to_be_visible()
     expect(dialog.get_by_role("link", name="Grafana")).to_have_attribute("href", record["grafana_url"])
     expect(dialog.get_by_role("link", name=f"Experiment #{record['issue']}")).to_have_attribute(
@@ -127,7 +132,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(row.get_by_role("cell", name="snowball", exact=True)).to_be_visible()
     expect(journey.page.get_by_role("columnheader", name="Compute")).to_be_visible()
     expect(row.get_by_role("cell", name=re.compile(r"98 GB200-h \(245 H100-h\) training"))).to_contain_text(
-        "178 GB200-h (445 H100-h) reserved"
+        "178 GB200-h (445 H100-h) reserved · 60×GB200"
     )
     for metric, value in (("family/small", "0.2500"), ("aai_category/coding", "0.3750"), ("difficulty/hard", "0.5000")):
         expect(dialog.get_by_text(f"eval_lite_100@25/{metric}/mean: {value}", exact=False)).to_be_visible()
@@ -301,7 +306,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         "grafana_url": "https://grafana.oa.dev/d/marin-rl-runs/rl-post-training?var-run=fixture",
         "gate_result": progress_record()["gate_result"],
     }
-    for row, training in ((controls[0], 10), (branch, 30)):
+    for row, training in ((controls[0], 10), (controls[1], 37), (branch, 30)):
         row["compute"] = {
             "accelerator": "H100",
             "devices": 40,
@@ -442,10 +447,20 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(axis).to_have_value("compute")
     journey.page.get_by_role("combobox", name="Preset", exact=True).select_option(label="snowball · learning-medium")
     expect(chart.locator("text").filter(has_text="Training H100-hours")).to_be_visible()
-    expect(journey.page.get_by_text("1 GB200-hour = 2.5 H100-hours", exact=False)).to_be_visible()
-    expect(journey.page.get_by_text("3 attempts without recorded training H100-hours.", exact=True)).to_be_visible()
-    control_x = chart.get_by_role("link", name="control-0 · 50.0%").locator("circle").get_attribute("cx")
-    branch_x = chart.get_by_role("link", name="branch-at-first-preset · 55.0%").locator("circle").get_attribute("cx")
-    assert float(control_x) < float(branch_x)
+    expect(journey.page.locator("#compute-caption")).to_contain_text(
+        "1 GB200-hour = 2.5 H100-hours (peak BF16 ratio). Training time excludes evaluation"
+    )
+    expect(journey.page.get_by_text("2 attempts without recorded training H100-hours.", exact=True)).to_be_visible()
+    first = chart.get_by_role("link", name="control-0 · 50.0%")
+    second = chart.get_by_role("link", name="control-1 · 40.0%")
+    candidate = chart.get_by_role("link", name="branch-at-first-preset · 55.0%")
+    left, right, middle = [
+        float(link.locator("circle").get_attribute("cx") or "nan") for link in (first, second, candidate)
+    ]
+    assert (middle - left) / (right - left) == pytest.approx(20 / 27)
+    candidate.click()
+    expect(dialog).to_be_visible()
+    assert parse_qs(urlsplit(journey.page.url).fragment)["axis"] == ["compute"]
+    journey.page.keyboard.press("Escape")
     axis.select_option("time")
     expect(chart.locator("text").filter(has_text="Attempts by recorded time (UTC)")).to_be_visible()

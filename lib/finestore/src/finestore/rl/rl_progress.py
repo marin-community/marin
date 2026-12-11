@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from enum import StrEnum
+from itertools import pairwise
 from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt, field_validator, model_validator
@@ -142,8 +143,20 @@ def iris_window_seconds(started_at: str | None, completed_at: str | None) -> flo
     """Return the elapsed time of one native Iris launch."""
     if started_at is None or completed_at is None:
         return None
-    seconds = (datetime.fromisoformat(completed_at) - datetime.fromisoformat(started_at)).total_seconds()
-    return seconds if seconds >= 0 else None
+    try:
+        start, finish = datetime.fromisoformat(started_at), datetime.fromisoformat(completed_at)
+    except ValueError:
+        return None
+    if start.utcoffset() != timedelta(0) or finish.utcoffset() != timedelta(0):
+        return None
+    millis = int(finish.timestamp() * 1000) - int(start.timestamp() * 1000)
+    return millis / 1000 if millis >= 0 else None
+
+
+def iris_allocation(config: dict | None) -> object:
+    """Read the Iris allocation from a composed launch."""
+    iris = (config or {}).get("iris")
+    return iris.get("allocation") if isinstance(iris, dict) else None
 
 
 class AttemptCompute(BaseModel):
@@ -153,7 +166,14 @@ class AttemptCompute(BaseModel):
     devices: Annotated[StrictInt, Field(gt=0)]
     reserved_gpu_hours: Annotated[FiniteFloat, Field(ge=0)] | None = None
     training_gpu_hours: Annotated[FiniteFloat, Field(ge=0)] | None = None
-    step_gpu_hours: dict[int, Annotated[FiniteFloat, Field(ge=0)]] = Field(default_factory=dict)
+    step_gpu_hours: dict[Count, Annotated[FiniteFloat, Field(ge=0)]] = Field(default_factory=dict)
+
+    @field_validator("step_gpu_hours")
+    @classmethod
+    def cumulative_hours(cls, values: dict[int, float]) -> dict[int, float]:
+        if any(after < before for before, after in pairwise(values[step] for step in sorted(values))):
+            raise ValueError("Cumulative GPU-hours must be non-decreasing")
+        return values
 
     @classmethod
     def from_allocation(

@@ -66,7 +66,8 @@ pytestmark = pytest.mark.usefixtures("source_provenance")
         ("composed", 2, 3600, 40, []),
         ("control-archive-provenance", 2, 3600, 40, []),
         ("missing-evaluation", None, 3600, 40, ["evaluation_records_available"]),
-        ("lineage", 3, 7200, 60, []),
+        ("unknown-accelerator", 2, 3600, 40, []),
+        ("lineage", 4, 7200, 60, []),
         ("unknown-grandparent", None, None, None, []),
         ("unknown-allocation", 2, None, None, []),
         ("untracked", None, 3600, 40, ["eval_lite/grader_error_fraction", "eval_lite/initial/grader_error_fraction"]),
@@ -75,7 +76,7 @@ pytestmark = pytest.mark.usefixtures("source_provenance")
 def test_publish_cli_rebuilds_stored_measurements(
     preset_table, recorded_runs, monkeypatch, case, steps, elapsed, gpu_hours, failed
 ):
-    updates = 3 if case == "lineage" else 2
+    updates = 4 if case == "lineage" else 2
     preset = replace(snowball_model.SNOWBALL.by_name["learning-medium"], updates=updates, measured=range(1, updates + 1))
     table = preset_table(preset)
     untracked = case in {"missing-evaluation", "untracked"}
@@ -140,9 +141,13 @@ def test_publish_cli_rebuilds_stored_measurements(
         metrics = read_skyrl_metrics(str(path))
         metrics[1]["attempt_id"] = ancestor.attempt_id
         if case == "lineage":
-            for step, seconds in enumerate((1800, 360, 720), start=1):
+            for step, seconds in ((1, 1800), (2, 360), (4, 720)):
                 metrics[step]["async/performance/cycle_seconds"] = seconds
         write_metrics(path, metrics)
+    if case == "unknown-accelerator":
+        config = deepcopy(record.native.config)
+        del config["iris"]["allocation"]["gpu_variant"]
+        write_attempt(export, record.model_copy(update={"config": config}))
     if untracked:
         write_metrics(path, {})
         write_attempt(export, record.model_copy(update={"metrics_started_at": None}))
@@ -168,7 +173,9 @@ def test_publish_cli_rebuilds_stored_measurements(
         assert (row.compute.accelerator, row.compute.devices) == ("H100", 40)
         assert row.compute.reserved_gpu_hours == 40
         assert row.compute.training_gpu_hours == pytest.approx(321 * 40 / 3600)
-        assert row.compute.step_gpu_hours == {2: 4, 3: 12}
+        assert row.compute.step_gpu_hours == {2: 4, 4: 12}
+    if case == "unknown-accelerator":
+        assert row.compute is None
     if case == "composed":
         assert (
             row.engine["vllm_version"] == "fixture-vllm" and row.grader_report.model_dump(mode="json") == grader_report()

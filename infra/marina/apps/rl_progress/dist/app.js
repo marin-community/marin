@@ -1,4 +1,4 @@
-import { computeLabel, controlHistory, showProgress } from './progress.js';
+import { GB200_H100_EQUIVALENT, computeLabel, controlHistory, showProgress } from './progress.js';
 import { loadMiniEval } from './mini_eval.js';
 
 const $ = (id) => document.getElementById(id);
@@ -168,13 +168,14 @@ async function showDetails(run) {
     if (!response.ok) throw new Error(`Could not load details (${response.status}).`);
     return response.json();
   });
-  if (run.native_run_id) loadMiniEval(run.native_run_id, miniEval, request.signal, attempt);
+  const stepCompute = attempt.then(({ attempt_id, compute }) => ({ attempt_id, compute }), () => null);
+  if (run.native_run_id) loadMiniEval(run.native_run_id, miniEval, request.signal, stepCompute);
   try {
     const record = await attempt;
     if (!request.signal.aborted) {
       renderDetails(record, details);
       if (record.native_run_id && record.native_run_id === run.native_run_id) details.append(miniEval);
-      else if (record.native_run_id) loadMiniEval(record.native_run_id, details, request.signal, attempt);
+      else if (record.native_run_id) loadMiniEval(record.native_run_id, details, request.signal, stepCompute);
     }
   } catch (error) {
     if (!request.signal.aborted) details.replaceChildren(element('p', error.message, { role: 'alert' }));
@@ -229,9 +230,10 @@ function render() {
   branch.replaceChildren(...availableBranches.map((value) => element('option', value, { value })));
   if (availableBranches.includes(selectedBranch)) branch.value = selectedBranch;
   $('control-branch-label').hidden = availableBranches.length === 1;
-  const computeAxis = $('progress-axis').value === 'compute';
+  const axis = $('progress-axis').value;
+  const computeAxis = axis === 'compute';
   const { hasMeasurements, missing } = showProgress($('progress-charts'), history, controls.get(branch.value) ?? [],
-    $('show-branches').checked, route, computeAxis);
+    $('show-branches').checked, route, axis);
   $('compute-caption').hidden = !computeAxis;
   $('control-legend').textContent = computeAxis ? 'Controls' : 'Comparable controls';
   $('global-legend').hidden = computeAxis;
@@ -347,4 +349,6 @@ $('run-detail').addEventListener('click', (event) => {
   if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeDetails();
 });
 window.addEventListener('hashchange', followHash);
+$('compute-caption').textContent = `H100-equivalent hours. 1 GB200-hour = ${GB200_H100_EQUIVALENT} H100-hours (peak BF16 ratio). `
+  + 'Training time excludes evaluation and the Iris startup and teardown outside the trainer.';
 refresh();
