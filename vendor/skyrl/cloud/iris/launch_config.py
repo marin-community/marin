@@ -224,10 +224,6 @@ class SkyRLLaunchConfig:
 
 def compose_launch_config(raw: Mapping[str, Any] | DictConfig) -> DictConfig:
     """Compose a raw mapping into the strict structured launch schema."""
-    run = raw.get("run", {})
-    if "restore_matching_data_on_import" in run:
-        # Published launch documents may carry the field from the initial Big Mochi runs.
-        raw = {**raw, "run": {key: value for key, value in run.items() if key != "restore_matching_data_on_import"}}
     composed = OmegaConf.merge(OmegaConf.structured(SkyRLLaunchConfig), raw)
     OmegaConf.to_container(composed, resolve=True, throw_on_missing=True)
     if not composed.inputs.evaluation_data:

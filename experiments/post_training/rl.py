@@ -227,9 +227,7 @@ def _with_run_options(
         if selected is None:
             choices = ", ".join(map(str, sorted(preset.rack_recipes)))
             raise click.BadParameter(f"--racks for {preset.name} must be one of {choices}")
-        if selected != recipe:
-            preset = replace(preset, racks=racks)
-            recipe = selected
+        recipe = selected
     layout = recipe.layout
     try:
         return replace(
@@ -306,7 +304,7 @@ def build_experiment(
             "Curate against the default task selection or record its full validation file in recipe.exclusions "
             "with a key-based format such as task_spec."
         )
-    if preset.held_out_tasks is not None and tasks is not None:
+    if tasks is not None and preset.held_out_tasks is not None:
         if not _full_validation_exclusions(summary, recipe.selection_artifact(preset.held_out_tasks)):
             raise click.BadParameter(
                 "candidate tasks must record the full held-out selection in recipe.exclusions "
@@ -1183,10 +1181,11 @@ def command(
             from experiments.sft.launcher import HFModel, SFTSpec  # noqa: PLC0415 - load only for --sft
 
             sft = by_name[sft_name]
+            explicit_prefix = preset.temporary_output or preset.output_prefix is not None
             try:
                 initializer = sft.model(
                     coordinator_cluster=preset.recipe.layout.cluster,
-                    coordinator_prefix=recipe.run_prefix(preset) if preset.temporary_output else None,
+                    coordinator_prefix=recipe.run_prefix(preset) if explicit_prefix else None,
                 )
             except ValueError as error:
                 raise click.BadParameter(str(error), param_hint="--sft") from error

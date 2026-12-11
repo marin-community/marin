@@ -440,7 +440,6 @@ class Preset:
     training_holdout: TrainingHoldout | None = None
     output_prefix: str | None = None
     rack_recipes: Mapping[int, Recipe] = field(default_factory=dict)
-    racks: int | None = None
 
     def __post_init__(self) -> None:
         if not set(self.measured).issubset(self.recipe.layout.workload.planned_steps(self.updates)):

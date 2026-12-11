@@ -3,7 +3,7 @@
 
 """Run reinforcement learning from the production Mochi SFT export."""
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -90,15 +90,7 @@ _BIG_MOCHI_JOB_HOURS = 120
 _BIG_MOCHI_COORDINATOR_HOURS = _BIG_MOCHI_JOB_HOURS + 24
 
 
-@dataclass(frozen=True)
-class RackSettings:
-    train_batch_size: int
-
-
-_BIG_MOCHI_RACKS = {
-    3: RackSettings(train_batch_size=32),
-    10: RackSettings(train_batch_size=128),
-}
+_BIG_MOCHI_BATCH_BY_RACKS = {3: 32, 10: 128}
 
 
 def _big_mochi_layout(racks: int, train_batch_size: int = _ONE_RACK_PLAN.train_batch_size) -> Layout:
@@ -348,12 +340,12 @@ def _big_mochi_preset() -> Preset:
             base.recipe,
             config=config,
             layout=replace(
-                _big_mochi_layout(racks, settings.train_batch_size),
+                _big_mochi_layout(racks, batch_size),
                 job_timeout_seconds=_BIG_MOCHI_JOB_HOURS * 3600,
                 coordinator_timeout_hours=_BIG_MOCHI_COORDINATOR_HOURS,
             ),
         )
-        for racks, settings in _BIG_MOCHI_RACKS.items()
+        for racks, batch_size in _BIG_MOCHI_BATCH_BY_RACKS.items()
     }
     return replace(
         base,
