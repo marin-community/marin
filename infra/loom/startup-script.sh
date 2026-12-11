@@ -89,6 +89,18 @@ install -o root -g root -m 0644 "${RUNTIME_DIR}/${SESSION_SLICE}" "/etc/systemd/
 systemctl daemon-reload
 systemctl start "$SESSION_SLICE"
 
+# An active slice can retain device limits after systemd reloads its unit.
+slice_iops="$(systemctl show --property=IOReadIOPSMax --property=IOWriteIOPSMax --value "$SESSION_SLICE")"
+slice_cgroup="$(systemctl show --property=ControlGroup --value "$SESSION_SLICE")"
+slice_io_max="/sys/fs/cgroup${slice_cgroup}/io.max"
+if [[ -z "$slice_iops" && -n "$slice_cgroup" && -f "$slice_io_max" ]]; then
+  while read -r device limits; do
+    if [[ "$limits" =~ (riops|wiops)=[0-9]+ ]]; then
+      printf '%s riops=max wiops=max\n' "$device" >"$slice_io_max"
+    fi
+  done <<<"$(cat "$slice_io_max")"
+fi
+
 ENV_FILE="${RUNTIME_DIR}/.env"
 umask 077
 gcloud secrets versions access "$DOTENV_SECRET_VERSION" \
