@@ -15,8 +15,8 @@ work=$(mktemp -d)
 uv run --no-sync fsutil cp "$bundle" "$work/mochi-agentx.tar.gz"
 tar -xzf "$work/mochi-agentx.tar.gz" -C "$work"
 mkdir -p artifacts/mochi-agentx
-AIPERF_DATASET_WEKA_TOOL_SHAPED_MESSAGES=true \
-  uv run --script experiments/evaluation/serve/mochi_agentx/prepare.py \
+uv run --no-project --python 3.12 --with agentx-harness==1.0.12 --with transformers==5.20.2 \
+  python -m experiments.evaluation.serve.mochi_agentx.prepare \
   "$work/mochi-agentx/synthetic/mixed" artifacts/mochi-agentx/cohort.json.gz
 ```
 

@@ -15,7 +15,8 @@ import httpx
 from rigging.filesystem.storage_path import StoragePath
 
 logger = logging.getLogger(__name__)
-_RETRYABLE_STATUS = {408, 429, 502, 503, 504}
+_MAX_ATTEMPTS = 3
+_RETRYABLE_STATUS = frozenset({408, 429, 502, 503, 504})
 _RETRYABLE_TRANSPORT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadError)
 
 
@@ -88,7 +89,7 @@ class ReplayResult:
         return max((request.completed_seconds for request in self.requests), default=0.0)
 
     def validate(self) -> None:
-        """Reject measurements that served less than the frozen workload."""
+        """Require exact turn and output-token totals with no failed requests."""
         completed_tokens = sum(request.output_tokens for request in self.requests)
         if self.failed_requests or len(self.requests) != self.expected_turns:
             raise RuntimeError(f"Mochi replay completed {len(self.requests)}/{self.expected_turns} turns")
@@ -100,6 +101,7 @@ class RequestFailure(Exception):
     def __init__(self, message: str, *, retryable: bool = False):
         super().__init__(message)
         self.retryable = retryable
+        self.retried: list[str] = []
 
 
 async def _completion(
@@ -109,6 +111,7 @@ async def _completion(
     body: bytes,
     turn: Turn,
 ) -> float | None:
+    """Return elapsed seconds to the first text chunk, if the stream emitted text."""
     started = time.monotonic()
     first_token = None
     usage = None
@@ -127,7 +130,10 @@ async def _completion(
                 if payload == "[DONE]":
                     done = True
                     break
-                event = json.loads(payload)
+                try:
+                    event = json.loads(payload)
+                except json.JSONDecodeError as exc:
+                    raise RequestFailure("Invalid completion event JSON") from exc
                 if "error" in event:
                     raise RequestFailure(str(event["error"])[:400])
                 if event.get("usage"):
@@ -145,6 +151,21 @@ async def _completion(
     if actual != expected:
         raise RequestFailure(f"Token counts {actual} differ from the requested {expected}")
     return first_token
+
+
+async def _completion_with_retries(
+    client: httpx.AsyncClient, url: str, headers: dict[str, str], body: bytes, turn: Turn
+) -> tuple[float | None, list[str]]:
+    errors = []
+    while True:
+        try:
+            return await _completion(client, url, headers, body, turn), errors
+        except RequestFailure as exc:
+            if not exc.retryable or len(errors) + 1 == _MAX_ATTEMPTS:
+                exc.retried = errors
+                raise
+            errors.append(str(exc))
+            await asyncio.sleep(0.25 * (2 ** (len(errors) - 1)))
 
 
 async def replay(
@@ -184,9 +205,7 @@ async def replay(
     ]
     started = time.monotonic()
 
-    async def run_session(session: Session, ordinal: int, prepared: list[bytes]) -> None:
-        rank, replica = divmod(ordinal, len(endpoints))
-        rank %= ranks_per_replica
+    async def run_session(session: Session, prepared: list[bytes], replica: int, rank: int) -> None:
         url = f"{endpoints[replica]}/v1/completions"
         headers = {"X-Session-ID": session.name, "X-Data-Parallel-Rank": str(rank), "Content-Type": "application/json"}
         for step, (turn, body) in enumerate(zip(session.turns, prepared, strict=True)):
@@ -194,19 +213,12 @@ async def replay(
                 await asyncio.sleep(turn.delay_ms / 1000)
             request_headers = headers | {"X-Request-ID": f"mochi-{session.name}-{step}"}
             sent = time.monotonic() - started
-            errors = []
-            ttft = None
-            for attempt in range(3):
-                try:
-                    ttft = await _completion(client, url, request_headers, body, turn)
-                    break
-                except RequestFailure as exc:
-                    if not exc.retryable or attempt == 2:
-                        result.failed_requests.append(FailedRequest(session.name, step, str(exc), errors))
-                        logger.error("Mochi request %s/%d failed: %s", session.name, step, exc)
-                        return
-                    errors.append(str(exc))
-                    await asyncio.sleep(0.25 * (2**attempt))
+            try:
+                ttft, errors = await _completion_with_retries(client, url, request_headers, body, turn)
+            except RequestFailure as exc:
+                result.failed_requests.append(FailedRequest(session.name, step, str(exc), exc.retried))
+                logger.error("Mochi request %s/%d failed: %s", session.name, step, exc)
+                return
             result.requests.append(
                 RequestResult(
                     session.name,
@@ -226,5 +238,6 @@ async def replay(
 
     async with asyncio.TaskGroup() as group:
         for ordinal, (session, prepared) in enumerate(prepared_sessions):
-            group.create_task(run_session(session, ordinal, prepared))
+            rank, replica = divmod(ordinal, len(endpoints))
+            group.create_task(run_session(session, prepared, replica, rank % ranks_per_replica))
     return result

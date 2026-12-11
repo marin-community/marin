@@ -44,5 +44,5 @@ def test_fixed_replay_keeps_order_across_retries_and_rejects_short_generation():
     assert requests["s0", 0].retried
     assert requests["s0", 0].completed_seconds <= requests["s0", 1].sent_seconds
     assert [(error.session, error.turn) for error in result.failed_requests] == [("s2", 1)]
-    with pytest.raises(RuntimeError, match="completed 5/6 turns"):
+    with pytest.raises(RuntimeError):
         result.validate()

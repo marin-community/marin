@@ -130,6 +130,7 @@ class IrisVllmLaunch:
     coordinator_name: str
     tensor_parallel_size: int
     data_parallel_size: int
+    replica_index: int = 0
 
     @property
     def is_leader(self) -> bool:
@@ -157,18 +158,20 @@ def iris_vllm_launch(geometry: ServingGeometry, *, replicas: int = 1) -> Iterato
 
     endpoint_namespace = str(job_info.job_id).strip("/").replace("/", "-")
     coordinator_name = f"{endpoint_namespace}-vllm-coordinator"
+    replica = 0
     if replicas > 1:
         replica, rank = divmod(job_info.task_index, task_count)
         coordinator_name = f"{coordinator_name}-{replica}"
         job_info = replace(job_info, task_id=job_info.job_id.task(rank), num_tasks=task_count)
     identity = IrisGangCoordinator(coordinator_name, job_info.task_index, job_info.num_tasks)
     with iris_gang_coordinator(identity, job_info.advertise_host, job_info.advertise_host) as master_addr:
-        yield _build_task_launch(
+        launch = _build_task_launch(
             job_info,
             geometry=geometry,
             master_addr=master_addr,
             coordinator_name=coordinator_name,
         )
+        yield replace(launch, replica_index=replica)
 
 
 @contextlib.contextmanager

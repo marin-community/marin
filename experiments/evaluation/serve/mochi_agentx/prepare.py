@@ -1,9 +1,5 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
-# /// script
-# requires-python = ">=3.12"
-# dependencies = ["agentx-harness==1.0.12", "transformers==5.20.2"]
-# ///
 
 """Freeze the supplied synthetic Weka mixed profile into token-input completions."""
 
@@ -18,6 +14,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
+import yaml
 from agentx_cli import app
 from aiperf.common import random_generator
 from aiperf.common.environment import Environment
@@ -29,9 +26,9 @@ from aiperf.dataset import mmap_cache
 from aiperf.dataset.dataset_manager import DatasetManager
 from transformers import AutoTokenizer
 
+from experiments.evaluation.serve.mochi_agentx.inputs import COHORT_SHA256, CONTEXT_WINDOW, MODEL_CATALOG
+
 logger = logging.getLogger(__name__)
-_TOKENIZER = "marin-community/marin-tokenizer-tools"
-_TOKENIZER_REVISION = "3f6879acdaf3dae7874b2d48c7d11b9d8c6faf09"
 
 
 class _PreparationManager(DatasetManager):
@@ -45,14 +42,24 @@ class _PreparationManager(DatasetManager):
         pass
 
 
-async def _native_cache(profile: Path, working: Path) -> Path:
+async def _native_cache(profile: Path, working: Path, model: dict) -> Path:
     arguments = shlex.split(
         "profile --scenario agentx --unsafe-override --url http://127.0.0.1:38197 "
-        "--model mochi-sft-step400407 --custom-dataset-type weka_trace "
-        "--max-context-length 65536 --concurrency 48 --benchmark-duration 1200 "
+        "--custom-dataset-type weka_trace --concurrency 48 --benchmark-duration 1200 "
         "--trajectory-start-min-ratio 0 --trajectory-start-max-ratio 0 --random-seed 42 --ui none"
     )
-    arguments.extend(["--tokenizer", _TOKENIZER, "--tokenizer-revision", _TOKENIZER_REVISION])
+    arguments.extend(
+        [
+            "--model",
+            model["name"],
+            "--tokenizer",
+            model["tokenizer"],
+            "--tokenizer-revision",
+            model["tokenizer_revision"],
+            "--max-context-length",
+            str(CONTEXT_WINDOW),
+        ]
+    )
     arguments.extend(["--input-file", str(profile), "--artifact-dir", str(working)])
     _, bound, _ = app.parse_args(arguments)
     config = resolve_config(bound.arguments["cli_config"], None)
@@ -65,7 +72,9 @@ async def _native_cache(profile: Path, working: Path) -> Path:
         random_seed=config.random_seed,
         variables=dict(config.variables),
     )
-    with Environment.defaults(get_scenario("agentx").environment_defaults):
+    defaults = dict(get_scenario("agentx").environment_defaults)
+    defaults["DATASET"] = defaults.get("DATASET", {}) | {"WEKA_TOOL_SHAPED_MESSAGES": True}
+    with Environment.defaults(defaults):
         key = mmap_cache.compute_cache_key_from_run(run)
         if key is None:
             raise RuntimeError("AgentX did not assign a conversation cache key")
@@ -79,14 +88,14 @@ async def _native_cache(profile: Path, working: Path) -> Path:
         return cache.entry_dir
 
 
-def _freeze(cache: Path, output: Path) -> None:
+def _freeze(cache: Path, output: Path, model: dict) -> None:
     index_bytes = (cache / "index.dat").read_bytes()
     index = json.loads(index_bytes)
     payload = (cache / "dataset.dat").read_bytes()
     if index["format"] != "conversation" or index["total_size"] != len(payload):
         raise ValueError("Expected the AgentX conversation mmap format")
 
-    tokenizer = AutoTokenizer.from_pretrained(_TOKENIZER, revision=_TOKENIZER_REVISION)
+    tokenizer = AutoTokenizer.from_pretrained(model["tokenizer"], revision=model["tokenizer_revision"])
     sessions = []
     for name in index["conversation_ids"]:
         entry = index["offsets"][name]
@@ -109,15 +118,18 @@ def _freeze(cache: Path, output: Path) -> None:
                 return_dict=False,
             )
             count = turn["max_tokens"]
-            if count <= 0 or len(prompt) + count > 65536:
+            if count <= 0 or len(prompt) + count > CONTEXT_WINDOW:
                 raise ValueError(f"{name} turn {len(turns)} exceeds the cohort context budget")
             turns.append({"ids": prompt, "output_tokens": count, "delay_ms": turn["delay"] or 0})
         sessions.append({"id": name, "turns": turns})
 
     native_digest = hashlib.sha256(index_bytes + payload).hexdigest()
     data = json.dumps({"native_sha256": native_digest, "sessions": sessions}, separators=(",", ":")).encode()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != COHORT_SHA256:
+        raise ValueError(f"Prepared cohort digest {digest} differs from {COHORT_SHA256}")
     output.write_bytes(gzip.compress(data, compresslevel=5, mtime=0))
-    logger.info("Wrote %s with SHA256 %s", output, hashlib.sha256(data).hexdigest())
+    logger.info("Wrote %s with SHA256 %s", output, digest)
 
 
 def main() -> None:
@@ -127,12 +139,11 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    if not Environment.DATASET.WEKA_TOOL_SHAPED_MESSAGES:
-        parser.error("Set AIPERF_DATASET_WEKA_TOOL_SHAPED_MESSAGES=true to reproduce the frozen prompts")
+    model = yaml.safe_load(MODEL_CATALOG.read_text())
 
     with tempfile.TemporaryDirectory(prefix="mochi-agentx-") as working:
-        cache = asyncio.run(_native_cache(args.profile.resolve(), Path(working)))
-        _freeze(cache, args.output)
+        cache = asyncio.run(_native_cache(args.profile.resolve(), Path(working), model))
+        _freeze(cache, args.output, model)
 
 
 if __name__ == "__main__":

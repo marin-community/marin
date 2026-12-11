@@ -11,7 +11,6 @@ import logging
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
-from pathlib import Path
 from urllib.parse import quote
 
 import httpx
@@ -30,27 +29,27 @@ from marin.inference.iris_vllm import (
 )
 from marin.inference.vllm_backend import VllmBackend
 from marin.inference.vllm_release_schema import VllmGpuRelease, VllmGpuWheel, gpu_release_url_prefix
+from marin.inference.vllm_server import VllmEnvironment
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import Duration, ExponentialBackoff
 
+from experiments.evaluation.serve.mochi_agentx.inputs import COHORT_SHA256, CONTEXT_WINDOW, MODEL_CATALOG
 from experiments.evaluation.serve.mochi_agentx.replay import Cohort, ReplayResult, replay
 
 logger = logging.getLogger(__name__)
 
-_CATALOG = Path(__file__).parent.parent / "models/open-athena/Mochi-SFT-step400407.yaml"
 _RACK_GPUS = 64
 _GPUS_PER_TRAY = 4
 _MAX_BATCHED_TOKENS = 2048
 _STARTUP_TIMEOUT = 4200
-_COHORT_SHA256 = "df9210a110a1ab123478dc33e7e3e2af722f4a825e09d33b46b48fdaf0e6b6c4"
 _DRAFT_URI = "s3://marin-us-east-08a/marin/checkpoints/dspark/mochi/ablation-interleaved-two-layer/2026.11.25-skyrl"
 _DRAFT_IDENTITY = "sha256:e163ef4fb50cbdfd578f1d26a27adf35b7c22e5a597a8da63b4591a2190aa468"
 
-# The checkpoint's native Run:ai loader uses the CoreWeave object endpoint.
+_COREWEAVE_S3_ENDPOINT = "https://cwobject.com"
 _VLLM_ENV = {
     "VLLM_USE_NCCL_SYMM_MEM": "1",
-    "AWS_ENDPOINT_URL": "https://cwobject.com",
-    "AWS_ENDPOINT_URL_S3": "https://cwobject.com",
+    "AWS_ENDPOINT_URL": _COREWEAVE_S3_ENDPOINT,
+    "AWS_ENDPOINT_URL_S3": _COREWEAVE_S3_ENDPOINT,
     "AWS_EC2_METADATA_DISABLED": "true",
     "RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING": "1",
     "RUNAI_STREAMER_NO_BOTO3_SESSION": "0",
@@ -100,11 +99,11 @@ _PRESETS = {
 
 
 def _serving_configs(geometry: ServingGeometry, preset: Preset) -> tuple[ModelSpec, VllmEngineConfig]:
-    model = load_model_config(_CATALOG)
+    model = load_model_config(MODEL_CATALOG)
     serve = replace(
         model.serve,
         data_parallel_size=geometry.data_parallel_size,
-        max_model_len=65536,
+        max_model_len=CONTEXT_WINDOW,
         gpu_memory_utilization=preset.gpu_memory_utilization,
     )
     spec = ModelSpec(
@@ -143,22 +142,26 @@ def _serving_configs(geometry: ServingGeometry, preset: Preset) -> tuple[ModelSp
     return spec, engine
 
 
+def _replica_endpoint_name(index: int) -> str:
+    return f"mochi-replica-{index}"
+
+
 def _replica_endpoints(replicas: int, check_alive: Callable[[], None]) -> list[str]:
     resolver = iris_ctx().resolver
     endpoints: dict[int, str] = {}
 
-    def discover() -> bool:
+    def all_replicas_registered() -> bool:
         check_alive()
         for replica in range(replicas):
             if replica in endpoints:
                 continue
-            result = resolver.resolve(f"mochi-replica-{replica}")
+            result = resolver.resolve(_replica_endpoint_name(replica))
             if not result.is_empty:
                 endpoints[replica] = result.first().url.rstrip("/")
         return len(endpoints) == replicas
 
     ExponentialBackoff(initial=1.0, maximum=5.0).wait_until_or_raise(
-        discover,
+        all_replicas_registered,
         timeout=Duration.from_seconds(_STARTUP_TIMEOUT),
         error_message="Timed out discovering the Mochi replicas",
     )
@@ -190,16 +193,32 @@ async def _snapshot_metrics(client: httpx.AsyncClient, endpoints: list[str], out
         (output / f"{moment}-r{replica}.prom.gz").write_bytes(gzip.compress(response.content))
 
 
-def main() -> None:
-    """Run one measured preset and publish the request timings and server metrics."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--preset", choices=tuple(_PRESETS), required=True)
-    parser.add_argument("--cohort", required=True, help="Location of the pinned cohort")
-    parser.add_argument("--output", required=True, help="Unique output directory for the trial")
-    args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO)
+def _publish_replay(
+    cohort: Cohort,
+    metadata: dict,
+    replicas: int,
+    ranks_per_replica: int,
+    model: str,
+    server: VllmEnvironment,
+    output: StoragePath,
+) -> ReplayResult:
+    endpoints = _replica_endpoints(replicas, server.check_alive)
+    output.mkdirs()
+    (output / "run.json").write_text(json.dumps(metadata, indent=2))
+    result = asyncio.run(_run_replay(cohort, endpoints, ranks_per_replica, model, output))
+    summary = {
+        "makespan_seconds": result.makespan_seconds,
+        "completed_turns": len(result.requests),
+        "completed_output_tokens": sum(request.output_tokens for request in result.requests),
+        "transient_request_errors": sum(len(request.retried) for request in (*result.requests, *result.failed_requests)),
+    }
+    logger.info("Mochi replay result %s", summary)
+    (output / "cohort_result.json").write_text(json.dumps(asdict(result) | summary, indent=2))
+    return result
 
-    preset = _PRESETS[args.preset]
+
+def _serve_rack(preset_name: str, cohort_path: StoragePath, output: StoragePath) -> None:
+    preset = _PRESETS[preset_name]
     replicas = _RACK_GPUS // preset.expert_parallel
     geometry = ServingGeometry(
         tensor_parallel_size=1,
@@ -212,11 +231,9 @@ def main() -> None:
         raise ValueError("Launch the benchmark as one 16-task single-rack Iris gang")
 
     rack = IrisGangCoordinator("mochi-benchmark", info.task_index, info.num_tasks)
-    replica = info.task_index // geometry.task_count
     spec, engine = _serving_configs(geometry, preset)
     backend = VllmBackend(engine, host=info.advertise_host)
-    output = StoragePath(args.output)
-    cohort = Cohort.load(StoragePath(args.cohort), _COHORT_SHA256) if rack.task_index == 0 else None
+    cohort = Cohort.load(cohort_path, COHORT_SHA256) if rack.task_index == 0 else None
 
     with (
         iris_gang_coordinator(rack, info.advertise_host, info.advertise_host),
@@ -235,7 +252,7 @@ def main() -> None:
             if server.model_id != spec.api_model:
                 raise RuntimeError(f"Unexpected Mochi model identity: {server.model_id}")
             endpoint = server.server_url.removesuffix("/v1")
-            stack.enter_context(iris_ctx().registry.registered(f"mochi-replica-{replica}", endpoint))
+            stack.enter_context(iris_ctx().registry.registered(_replica_endpoint_name(launch.replica_index), endpoint))
         if rack.task_index != 0:
             wait_for_iris_vllm_shutdown(rack, server.check_alive)
             server.publish_compilation_cache()
@@ -245,10 +262,8 @@ def main() -> None:
 
         with iris_vllm_followers(rack):
             assert cohort is not None
-            output.mkdirs()
-            endpoints = _replica_endpoints(replicas, server.check_alive)
             metadata = {
-                "preset": args.preset,
+                "preset": preset_name,
                 "job": str(info.job_id),
                 "gpu_count": _RACK_GPUS,
                 "replicas": replicas,
@@ -256,26 +271,26 @@ def main() -> None:
                 "checkpoint": spec.weights,
                 "model": spec.api_model,
                 "tokenizer_revision": spec.tokenizer_revision,
-                "cohort": args.cohort,
+                "cohort": str(cohort_path),
                 "cohort_sha256": cohort.sha256,
                 "draft_identity": _DRAFT_IDENTITY if preset.proposals else None,
                 "vllm_release": engine.release.release_tag if engine.release else None,
                 "command": server.command,
             }
-            (output / "run.json").write_text(json.dumps(metadata, indent=2))
-            result = asyncio.run(_run_replay(cohort, endpoints, preset.expert_parallel, spec.api_model, output))
-            summary = {
-                "makespan_seconds": result.makespan_seconds,
-                "completed_turns": len(result.requests),
-                "completed_output_tokens": sum(request.output_tokens for request in result.requests),
-                "transient_request_errors": sum(
-                    len(request.retried) for request in (*result.requests, *result.failed_requests)
-                ),
-            }
-            logger.info("Mochi replay result %s", summary)
-            (output / "cohort_result.json").write_text(json.dumps(asdict(result) | summary, indent=2))
+            result = _publish_replay(cohort, metadata, replicas, preset.expert_parallel, spec.api_model, server, output)
 
     result.validate()
+
+
+def main() -> None:
+    """Run one measured preset and publish the request timings and server metrics."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--preset", choices=tuple(_PRESETS), required=True)
+    parser.add_argument("--cohort", required=True, help="Location of the pinned cohort")
+    parser.add_argument("--output", required=True, help="Unique output directory for the trial")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO)
+    _serve_rack(args.preset, StoragePath(args.cohort), StoragePath(args.output))
 
 
 if __name__ == "__main__":
