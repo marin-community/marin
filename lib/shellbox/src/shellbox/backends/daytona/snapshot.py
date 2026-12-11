@@ -337,7 +337,7 @@ async def delete_failed_snapshots(client: AsyncDaytona, names: Iterable[str]) ->
     """
     referenced = await referenced_snapshots(client)
     failed: list[Snapshot] = []
-    for name in names:
+    for name in dict.fromkeys(names):
         try:
             snapshot = await retry_transient(partial(client.snapshot.get, name))
         except DaytonaNotFoundError:

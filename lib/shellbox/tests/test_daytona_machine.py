@@ -2403,6 +2403,8 @@ class RemovingSnapshotAccount(SnapshotAccount):
         return self.snapshots[params.name]
 
     async def delete(self, snapshot):
+        if snapshot.name not in self.snapshots:
+            raise DaytonaNotFoundError("Snapshot does not exist", status_code=404)
         snapshot.state = SnapshotState.REMOVING
 
     async def get(self, name):
@@ -2434,7 +2436,7 @@ def test_snapshot_ensure_rebuilds_failed_required_snapshots_only_when_asked(tmp_
     monkeypatch.setattr(DaytonaConnection, "client_factory", lambda self: lambda: client)
     monkeypatch.setenv("TEST_DAYTONA_KEY", "test-key")
     specs = tmp_path / "specs.json"
-    specs.write_text(json.dumps([request.as_dict() for request in requests]))
+    specs.write_text(json.dumps([request.as_dict() for request in [*requests, requests[0]]]))
     command = ["shellbox-daytona-snapshots", "--api-key-env", "TEST_DAYTONA_KEY", "ensure", "--specs", str(specs)]
 
     monkeypatch.setattr(sys, "argv", command)
