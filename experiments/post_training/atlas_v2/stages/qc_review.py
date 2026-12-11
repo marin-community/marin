@@ -1,0 +1,154 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Stage 7: qc_review (LLM content QC over SAMPLE or FULL panel; never excludes a source)."""
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+from uuid import UUID
+
+from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.task_key import format_task_key
+
+from experiments.post_training.atlas_v2.db import AtlasDb
+from experiments.post_training.atlas_v2.models import (
+    DEFAULT_STORAGE_ROOT,
+    ExecutionMode,
+    PrerequisiteMissingError,
+    QcTier,
+    StageName,
+    StageReceipt,
+    TaskSpec,
+    normalize_qc_result,
+    seeded_sample,
+    slug,
+)
+from experiments.post_training.atlas_v2.storage import ObjectStore
+
+QC_LEASE_TTL = 1800
+DEFAULT_QC_SAMPLE_SIZE = 100
+
+
+@dataclass(frozen=True)
+class QcPanelJudgment:
+    verdict: str  # "Good" | "Some issues" | "Bad"
+    defective_task_ids: list[str] = field(default_factory=list)
+    defect_counts: dict[str, int] = field(default_factory=dict)
+    rows: list[dict[str, Any]] = field(default_factory=list)
+
+
+class QcJudgeClient(Protocol):
+    """LLM content quality judge over a SAMPLE or FULL panel."""
+
+    @property
+    def model_id(self) -> str: ...
+
+    def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment: ...
+
+
+def run_qc_review(
+    *,
+    db: AtlasDb,
+    store: ObjectStore,
+    judge: QcJudgeClient,
+    source_id: str,
+    run_id: UUID,
+    iris_job_id: str | None,
+    stage_commit_sha: str,
+    qc_tier: QcTier = QcTier.SAMPLE,
+    qc_mode: ExecutionMode = ExecutionMode.PERMISSIVE,
+    sample_size: int = DEFAULT_QC_SAMPLE_SIZE,
+    storage_root: str = DEFAULT_STORAGE_ROOT,
+) -> StageReceipt:
+    """Execute Stage 7 (qc_review) atomically. Hard rule: QC never excludes a source."""
+    with db.stage_lease(
+        source_id=source_id,
+        stage=StageName.QC_REVIEW,
+        run_id=run_id,
+        iris_job_id=iris_job_id,
+        ttl=QC_LEASE_TTL,
+    ) as lock:
+        existing = db.get_valid_receipt(source_id, StageName.QC_REVIEW)
+        if existing is not None and (
+            existing.output_ref.get("qc_tier") == QcTier.FULL.value or qc_tier == QcTier.SAMPLE
+        ):
+            return existing
+
+        rt = db.get_valid_receipt(source_id, StageName.RUNTIME_CHECK)
+        dedup = db.get_valid_receipt(source_id, StageName.DEDUP)
+        env = db.get_valid_receipt(source_id, StageName.BUILD_ENV)
+        if rt is None or dedup is None or env is None or rt.output_ref.get("disposition") != "pass":
+            raise PrerequisiteMissingError("valid runtime_check, dedup, and build_env receipts required")
+
+        raw_rows = store.read_parquet_verified(
+            dedup.output_ref["tasks_uri"],
+            expected_sha256=dedup.output_ref["tasks_sha256"],
+        )
+        prior_dropped = set(env.output_ref.get("dropped_task_ids") or ()) | set(
+            rt.output_ref.get("dropped_task_ids") or ()
+        )
+        retained = [TaskSpec.from_row(r) for r in raw_rows if str(r["task_id"]) not in prior_dropped]
+        panel = (
+            retained if qc_tier == QcTier.FULL else seeded_sample(retained, n=min(sample_size, len(retained)), seed=0)
+        )
+        if not panel:
+            raise ValueError(f"qc_review for {source_id!r} requires a non-empty retained task panel")
+        if not judge.model_id or not judge.model_id.strip():
+            raise ValueError(f"qc_review for {source_id!r} requires a non-empty judge.model_id")
+
+        judgment = judge.review_panel(panel)
+        qc_result = normalize_qc_result(judgment.verdict)
+        defective_unique = sorted(set(judgment.defective_task_ids))
+        issue_rate = round(len(defective_unique) / len(panel), 6)
+        raw_evidence_rows = judgment.rows or [
+            {"task_id": t.task_id, "defective": t.task_id in defective_unique} for t in panel
+        ]
+        evidence_rows = [
+            {
+                **row,
+                "task_key": format_task_key(source_id, str(row["task_id"])),
+            }
+            for row in raw_evidence_rows
+        ]
+        panel_path = str(
+            StoragePath.parse(storage_root) / "qc" / slug(source_id) / qc_tier.value.lower() / f"{run_id}.parquet"
+        )
+        panel_uri, panel_sha256 = store.write_parquet_immutable(panel_path, evidence_rows)
+
+        dropped_ids = defective_unique if qc_mode == ExecutionMode.STRICT else []
+
+        with db.transaction() as tx:
+            if existing is not None:
+                tx.revoke_stages(
+                    source_id=source_id,
+                    stages=[StageName.QC_REVIEW],
+                    revoked_by_stage=StageName.QC_REVIEW.value,
+                    revoked_reason=f"upgraded qc_tier {existing.output_ref.get('qc_tier')} -> {qc_tier.value}",
+                )
+            receipt = tx.insert_stage_receipt(
+                source_id=source_id,
+                stage=StageName.QC_REVIEW,
+                stage_commit_sha=stage_commit_sha,
+                input_pin={
+                    "dedup_receipt_id": str(dedup.receipt_id),
+                    "qc_tier": qc_tier.value,
+                    "qc_mode": qc_mode.value,
+                    "judge_model": judge.model_id,
+                },
+                output_ref={
+                    "disposition": "pass",
+                    "qc_tier": qc_tier.value,
+                    "qc_mode": qc_mode.value,
+                    "verdict": judgment.verdict,
+                    "qc_result": qc_result,
+                    "issue_rate": issue_rate,
+                    "judge_model": judge.model_id,
+                    "panel_size": len(panel),
+                    "defect_counts": judgment.defect_counts,
+                    "dropped_task_ids": dropped_ids,
+                    "panel_uri": panel_uri,
+                    "panel_sha256": panel_sha256,
+                },
+            )
+            tx.release_source_lock(lock)
+        return receipt

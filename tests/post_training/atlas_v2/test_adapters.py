@@ -1,0 +1,690 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for Atlas v2 production adapters (origin/main RLSource, S3, LLM judges, Daytona, Marina)."""
+
+import json
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+from taskcompendium.task_key import TaskKey, parse_task_key
+
+from experiments.post_training.atlas_v2.adapters.daytona_env import (
+    ConcurrentRuntimeControlExecutor,
+    DaytonaBuildOutcome,
+    DaytonaEnvBuilder,
+    DaytonaSdkBuildBackend,
+    GradeExecutionResult,
+)
+from experiments.post_training.atlas_v2.adapters.hf_archive import HuggingFaceUpstreamFetcher
+from experiments.post_training.atlas_v2.adapters.llm_judges import (
+    OpenAICompatibleLlmClient,
+    QcPanelJudge,
+    RuntimeFailureTriageJudge,
+)
+from experiments.post_training.atlas_v2.adapters.main_converter import (
+    MainTaskGraderBackend,
+    TaskCompendiumControlExecutor,
+    convert_raw_rows_with_main_recipe,
+)
+from experiments.post_training.atlas_v2.adapters.marina_release import (
+    DistMeasurementAssetValidator,
+    HttpApiProber,
+)
+from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
+from experiments.post_training.atlas_v2.adapters.source_specs import (
+    convert_rl_data_source,
+    extract_spdx_licenses_from_tags,
+    extract_upstream_provenance_pins,
+)
+from experiments.post_training.atlas_v2.db import LocalAtlasDb
+from experiments.post_training.atlas_v2.models import (
+    ControlMode,
+    GraderType,
+    IntegrityError,
+    SourceStatus,
+    StageName,
+    TaskSpec,
+    TriageClassification,
+    UpstreamHost,
+    UpstreamPin,
+    sha256_bytes,
+)
+from experiments.post_training.atlas_v2.projection import project_api_sources
+from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
+from experiments.post_training.atlas_v2.stages.build_env import (
+    UniqueEnvSpec,
+    static_check_dockerfile,
+)
+from experiments.post_training.atlas_v2.stages.runtime_check import (
+    ControlFailure,
+    run_runtime_check,
+)
+from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
+from experiments.post_training.atlas_v2.storage import LocalObjectStore
+from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
+from experiments.post_training.task_curation.sources import all_sources
+from tests.post_training.atlas_v2.support import make_source
+
+
+class _FakeCompletionClient:
+    def __init__(self, response: str | Exception) -> None:
+        self._response = response
+
+    def complete(self, *, system_prompt: str, user_prompt: str, model: str) -> str:
+        if isinstance(self._response, Exception):
+            raise self._response
+        return self._response
+
+
+class _FakeDaytonaBackend:
+    def __init__(self, outcome: DaytonaBuildOutcome) -> None:
+        self._outcome = outcome
+
+    def build_and_start(
+        self,
+        *,
+        env_digest: str,
+        dockerfile: str,
+        declared_startup_timeout: float,
+        push_ghcr: bool,
+    ) -> DaytonaBuildOutcome:
+        return self._outcome
+
+
+class _FakeGraderBackend:
+    def __init__(self, rewards_by_submission: dict[str, GradeExecutionResult]) -> None:
+        self._rewards = rewards_by_submission
+
+    def grade(self, *, task: TaskSpec, submission: str, backend: str) -> GradeExecutionResult:
+        return self._rewards[submission]
+
+
+def test_real_origin_main_source_conversion_and_spec_sync_idempotency(
+    atlas_db: LocalAtlasDb,
+) -> None:
+    raw_sources = skyrl_math.sources()
+    assert len(raw_sources) > 0
+    sha = "a" * 40
+    specs = [convert_rl_data_source(s, spec_commit_sha=sha) for s in raw_sources[:5]]
+
+    # Digests must be deterministic across repeated conversions.
+    specs_again = [convert_rl_data_source(s, spec_commit_sha=sha) for s in raw_sources[:5]]
+    assert [s.component_digests() for s in specs] == [s.component_digests() for s in specs_again]
+
+    # Seed registry rows with their current digests and verify spec_sync is a zero-revocation no-op.
+    for spec in specs:
+        with atlas_db.transaction() as tx:
+            tx.upsert_registry_status(
+                source_id=spec.source_id,
+                status=SourceStatus.PENDING,
+                upstream=spec.upstream,
+                digests=spec.component_digests(),
+                spec_commit_sha=sha,
+                on_main=True,
+            )
+
+    assert run_spec_sync(atlas_db, specs, git_commit_sha=sha, on_main=True) == []
+    assert run_spec_sync(atlas_db, specs, git_commit_sha=sha, on_main=True) == []
+
+
+def test_s3_object_store_immutability_and_verified_roundtrip(tmp_path: Path) -> None:
+    store = S3ObjectStore()
+    json_uri = f"file://{tmp_path}/manifest.json"
+    uri, digest = store.write_json_immutable(json_uri, {"files": 2, "ok": True})
+    assert store.exists_with_sha256(uri, digest)
+    assert store.read_json_verified(uri, digest) == {"files": 2, "ok": True}
+
+    # Identical content is idempotent; conflicting content raises IntegrityError.
+    assert store.write_json_immutable(json_uri, {"files": 2, "ok": True}) == (uri, digest)
+    with pytest.raises(IntegrityError):
+        store.write_json_immutable(json_uri, {"files": 99, "ok": False})
+
+    pq_uri = f"file://{tmp_path}/tasks.parquet"
+    pq_out, pq_sha = store.write_parquet_immutable(pq_uri, [{"task_id": "t1", "prompt": "2+2"}])
+    assert store.read_parquet_verified(pq_out, pq_sha) == [{"task_id": "t1", "prompt": "2+2"}]
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "expect_ok"),
+    [
+        ("FROM python:3.12-slim\nRUN echo ok", True),
+        ("FROM python@sha256:" + "a" * 64 + "\nRUN echo ok", True),
+        ("FROM scratch\nCOPY bin /bin", True),
+        ("FROM python:latest\nRUN echo bad", False),
+        ("FROM ubuntu\nRUN echo unpinned", False),
+        ("FROM python:3.12-slim\nRUN --privileged echo nope", False),
+        ("# only comments\n", False),
+    ],
+)
+def test_static_dockerfile_linter_edge_cases(dockerfile: str, expect_ok: bool) -> None:
+    env = UniqueEnvSpec(env_digest="d" * 64, dockerfile=dockerfile, declared_startup_timeout=30.0)
+    err = static_check_dockerfile(env)
+    assert (err is None) is expect_ok
+
+
+def test_daytona_env_builder_and_concurrent_runtime_executor() -> None:
+    builder = DaytonaEnvBuilder(
+        _FakeDaytonaBackend(DaytonaBuildOutcome(ok=True, build_seconds=14.5, startup_seconds=4.2))
+    )
+    env = UniqueEnvSpec(env_digest="e" * 64, dockerfile="FROM python:3.12-slim", declared_startup_timeout=30.0)
+    res = builder.build_and_time(env, push_ghcr=False)
+    assert res.status == "ready"
+    assert res.build_seconds == 14.5
+    assert res.startup_seconds == 4.2
+
+    tasks = [
+        TaskSpec(task_id="t1", prompt="2+2?", grader_type=GraderType.RULE_BASED, reference_solution="4"),
+        TaskSpec(task_id="t2", prompt="3+3?", grader_type=GraderType.RULE_BASED, reference_solution="6"),
+    ]
+    executor = ConcurrentRuntimeControlExecutor(
+        _FakeGraderBackend(
+            {
+                "": GradeExecutionResult(reward=0.0, exit_code=0),
+                "4": GradeExecutionResult(reward=1.0, exit_code=0),
+                "6": GradeExecutionResult(reward=0.0, exit_code=0, stderr="wrong answer"),
+            }
+        )
+    )
+    ctrl = executor.run_controls(
+        tasks=tasks,
+        env_output={},
+        backend="local",
+        control_mode=ControlMode.NOOP_AND_ORACLE,
+        max_concurrency=16,
+    )
+    assert ctrl.controls_tested == 2
+    assert ctrl.noop_false_positives == 0
+    assert ctrl.oracle_tested == 2
+    assert ctrl.oracle_pass_rate == 0.5
+    assert len(ctrl.failures) == 1
+    assert ctrl.failures[0].task_id == "t2"
+    assert ctrl.failures[0].control_kind == "oracle"
+
+
+@pytest.mark.parametrize(
+    "bad_response",
+    [
+        "not valid json at all",
+        json.dumps({"unexpected_key": []}),
+        RuntimeError("LLM API 503 overloaded"),
+    ],
+)
+def test_runtime_triage_judge_fails_safe_to_infra_and_holds_pending(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+    bad_response: str | Exception,
+) -> None:
+    judge = RuntimeFailureTriageJudge(_FakeCompletionClient(bad_response), model_pin="triage-test-v1")
+    failure = ControlFailure(task_id="t1", control_kind="noop", reward=1.0, exit_code=0, stderr="unexpected")
+
+    summary = judge.judge(failures=[failure], backend="local")
+    assert summary.source_causal_task_ids == set()
+    assert len(summary.infra_action_items) == 1
+
+    # Wire into Stage 6: malformed judge output must hold Pending + record action item (never Exclude).
+    tasks_uri, tasks_sha = object_store.write_parquet_immutable(
+        "s3://bucket/tasks.parquet",
+        [TaskSpec(task_id="t1", prompt="p1", grader_type=GraderType.RULE_BASED).to_row()],
+    )
+    source = make_source(source_id="demo/triage-failsafe", repo="demo/triage-failsafe")
+    with atlas_db.transaction() as tx:
+        tx.upsert_registry_status(source_id=source.source_id, status=SourceStatus.PENDING)
+        tx.insert_stage_receipt(
+            source_id=source.source_id,
+            stage=StageName.DEDUP,
+            stage_commit_sha="1" * 40,
+            input_pin={},
+            output_ref={
+                "disposition": "pass",
+                "tasks_uri": tasks_uri,
+                "tasks_sha256": tasks_sha,
+                "has_oracle": False,
+                "assigned_backend": "local",
+            },
+        )
+        tx.insert_stage_receipt(
+            source_id=source.source_id,
+            stage=StageName.BUILD_ENV,
+            stage_commit_sha="1" * 40,
+            input_pin={},
+            output_ref={"disposition": "pass", "dropped_task_ids": []},
+        )
+
+    executor = ConcurrentRuntimeControlExecutor(_FakeGraderBackend({"": GradeExecutionResult(reward=1.0, exit_code=0)}))
+    run_id = uuid4()
+    outcome = run_runtime_check(
+        db=atlas_db,
+        store=object_store,
+        runner=executor,
+        triage_judge=judge,
+        source=source,
+        run_id=run_id,
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+    )
+    assert not isinstance(outcome, type(None))
+    row = atlas_db.get_registry_row(source.source_id)
+    assert row is not None and row.status == SourceStatus.PENDING
+    assert atlas_db.get_valid_receipt(source.source_id, StageName.RUNTIME_CHECK) is None
+    assert len(atlas_db.list_ingest_action_items(run_id)) == 1
+
+
+def _assess_task_response(
+    *,
+    task_id: str,
+    verdict: str,
+    explanation: str = "Checked evidence.",
+    evidence_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    args = {
+        "task_id": task_id,
+        "verdict": verdict,
+        "explanation": explanation,
+        "evidence_ids": evidence_ids or ["task"],
+    }
+    return {
+        "choices": [
+            {
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": f"call_{task_id}",
+                            "type": "function",
+                            "function": {
+                                "name": "assess_task",
+                                "arguments": json.dumps(args),
+                            },
+                        }
+                    ],
+                },
+            }
+        ]
+    }
+
+
+class _PerTaskChatTransport:
+    def __init__(self, responses_by_task: dict[str, dict[str, Any]]) -> None:
+        self._responses = responses_by_task
+        self.seen_bodies: list[Mapping[str, Any]] = []
+
+    def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        self.seen_bodies.append(body)
+        user_payload = json.loads(body["messages"][1]["content"])
+        return self._responses[str(user_payload["task_id"])]
+
+
+def test_qc_panel_judge_delegates_to_taskcompendium_assessment_review() -> None:
+    # 1 issue out of 4 reviewed tasks => 10 * 1 > 4 and 2 * 1 < 4 => SOME_ISSUES via SourceQualityResult.
+    transport = _PerTaskChatTransport(
+        {
+            "t1": _assess_task_response(task_id="t1", verdict="some_issues", explanation="ambiguous wording"),
+            "t2": _assess_task_response(task_id="t2", verdict="good"),
+            "t3": _assess_task_response(task_id="t3", verdict="good"),
+            "t4": _assess_task_response(task_id="t4", verdict="good"),
+        }
+    )
+    judge = QcPanelJudge(transport, model_id="qc-test-v1", max_concurrent=2)
+    tasks = [
+        TaskSpec(
+            task_id=f"t{i}",
+            prompt=f"Task {i}?",
+            grader_type=GraderType.RULE_BASED,
+            metadata={"source_id": "AI-MO:numina_math"},
+        )
+        for i in range(1, 5)
+    ]
+    judgment = judge.review_panel(tasks)
+    assert judgment.verdict == "SOME_ISSUES"
+    assert judgment.defective_task_ids == ["t1"]
+    assert judgment.defect_counts == {"some_issues": 1}
+    assert all(
+        parse_task_key(str(row["task_key"])) == TaskKey("AI-MO:numina_math", str(row["task_id"]))
+        for row in judgment.rows
+    )
+    assert len(transport.seen_bodies) == 4
+    assert transport.seen_bodies[0]["tool_choice"] == {"type": "function", "function": {"name": "assess_task"}}
+
+
+def test_dist_measurement_asset_validator_blocks_html_401_and_missing_keys(tmp_path: Path) -> None:
+    meas = tmp_path / "measurements"
+    meas.mkdir()
+    (meas / "summary.json").write_text(json.dumps({"version": 1, "sources": []}), encoding="utf-8")
+
+    validator = DistMeasurementAssetValidator(tmp_path, required_keys_by_file={"summary.json": ("version", "sources")})
+    assert validator.validate().ok is True
+
+    # Simulate an accidental 401 HTML page written as a JSON asset.
+    (meas / "corrupt.json").write_text("<!DOCTYPE html><html><body>401 Unauthorized</body></html>", encoding="utf-8")
+    report = validator.validate()
+    assert report.ok is False
+    assert any("corrupt.json" in e and "HTML" in e for e in report.errors)
+
+    (meas / "corrupt.json").unlink()
+    (meas / "summary.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+    missing_key_report = validator.validate()
+    assert missing_key_report.ok is False
+    assert any("sources" in e for e in missing_key_report.errors)
+
+
+def test_http_api_prober_validates_routes_and_counts() -> None:
+    def _fake_get(url: str) -> tuple[int, bytes]:
+        if url.endswith("/api/sources"):
+            return 200, json.dumps({"sources": [{"id": "s1"}, {"id": "s2"}]}).encode("utf-8")
+        return 200, b"{}"
+
+    prober = HttpApiProber(http_get=_fake_get)
+    report = prober.probe(base_url="http://127.0.0.1:8080", live_counts={"available_sources": 2})
+    assert report.ok is True
+    assert report.available_sources == 2
+
+
+@dataclass(frozen=True)
+class _FakeSibling:
+    rfilename: str
+    size: int | None = None
+    lfs: dict[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class _FakeDatasetInfo:
+    sha: str
+    siblings: list[_FakeSibling]
+
+
+class _FakeHfApi:
+    def __init__(self, info: _FakeDatasetInfo) -> None:
+        self._info = info
+
+    def dataset_info(
+        self, repo_id: str, *, revision: str | None = None, files_metadata: bool = True
+    ) -> _FakeDatasetInfo:
+        return self._info
+
+
+def test_hf_upstream_fetcher_resolves_sha_filters_subpath_and_bounds_files() -> None:
+    sha = "a" * 40
+    payloads = {
+        "data/part-000.parquet": b"parquet-0",
+        "data/part-001.parquet": b"parquet-1",
+    }
+    info = _FakeDatasetInfo(
+        sha=sha,
+        siblings=[
+            _FakeSibling(rfilename=".gitattributes", size=10),
+            _FakeSibling(rfilename="README.md", size=20),
+            _FakeSibling(
+                rfilename="data/part-000.parquet",
+                size=len(payloads["data/part-000.parquet"]),
+                lfs={"sha256": sha256_bytes(payloads["data/part-000.parquet"])},
+            ),
+            _FakeSibling(
+                rfilename="data/part-001.parquet",
+                size=len(payloads["data/part-001.parquet"]),
+            ),
+        ],
+    )
+    fetcher = HuggingFaceUpstreamFetcher(
+        api=_FakeHfApi(info),
+        downloader=lambda repo, fname, rev: payloads[fname],
+        max_files=1,
+        allowed_extensions=(".parquet",),
+    )
+    pin = UpstreamPin(host=UpstreamHost.HF, repo="org/ds", revision="main", subpath="data")
+    resolved_sha, files = fetcher.resolve_and_list(pin)
+    assert resolved_sha == sha
+    assert len(files) == 1
+    assert files[0].relpath == "part-000.parquet"
+    assert files[0].expected_sha256 == sha256_bytes(b"parquet-0")
+
+    bad_fetcher = HuggingFaceUpstreamFetcher(api=_FakeHfApi(_FakeDatasetInfo(sha="not-a-sha", siblings=[])))
+    with pytest.raises(IntegrityError):
+        bad_fetcher.resolve_and_list(pin)
+
+
+def test_main_converter_and_verifyit_grader_roundtrip() -> None:
+    numina_source = next(s for s in skyrl_math.sources() if s.info.id == "AI-MO:numina_math")
+    rows = [
+        {
+            "problem": "What is 6 * 7?",
+            "answer": "42",
+            "solution": r"\boxed{42}",
+            "problem_type": "Algebra",
+            "question_type": "math-word-problem",
+            "source": "amc",
+        },
+        {
+            "problem": "Prove that sqrt(2) is irrational.",
+            "answer": "proof",
+            "solution": "Assume rational...",
+            "problem_type": "Number Theory",
+            "question_type": "proof",
+            "source": "olympiads",
+        },
+    ]
+    converted = convert_raw_rows_with_main_recipe(
+        source=numina_source,
+        rows=rows,
+        revision="b" * 40,
+        importer_revision="test-rev",
+    )
+    assert converted.raw_rows == 2
+    assert len(converted.tasks) == 1
+    assert converted.rejected_rows == 1
+    assert converted.tasks[0].reference_solution is not None
+
+    executor = ConcurrentRuntimeControlExecutor(MainTaskGraderBackend())
+    ctrl = executor.run_controls(
+        tasks=converted.tasks,
+        env_output={},
+        backend="local",
+        control_mode=ControlMode.NOOP_AND_ORACLE,
+        max_concurrency=2,
+    )
+    assert ctrl.controls_tested == 1
+    assert ctrl.noop_false_positives == 0
+    assert ctrl.oracle_tested == 1
+    assert ctrl.oracle_pass_rate == 1.0
+    assert ctrl.failures == []
+
+    # Verify TaskCompendiumControlExecutor delegates directly to taskcompendium.pipeline.controls.run_controls.
+    tc_executor = TaskCompendiumControlExecutor(
+        controls_by_source=(
+            {numina_source.info.id: numina_source.config.controls} if numina_source.config.controls is not None else None
+        ),
+    )
+    tc_ctrl = tc_executor.run_controls(
+        tasks=converted.tasks,
+        env_output={},
+        backend="local",
+        control_mode=ControlMode.NOOP_AND_ORACLE,
+        max_concurrency=2,
+    )
+    assert tc_ctrl.controls_tested == 1
+    assert tc_ctrl.noop_false_positives == 0
+    assert tc_ctrl.oracle_tested == 1
+    assert tc_ctrl.oracle_pass_rate == 1.0
+    assert tc_ctrl.failures == []
+
+
+class _FakeDaytonaClient:
+    def __init__(self, *, fail_create: bool = False) -> None:
+        self.created: list[str] = []
+        self.deleted: list[str] = []
+        self._fail_create = fail_create
+
+    async def create(self, params: Any) -> str:
+        if self._fail_create:
+            raise RuntimeError("daytona sandbox launch failed")
+        snap = str(params.snapshot)
+        self.created.append(snap)
+        return f"sbx-{snap}"
+
+    async def delete(self, sandbox: Any) -> None:
+        self.deleted.append(str(sandbox))
+
+
+def test_daytona_sdk_build_backend_times_build_startup_and_cleans_up_sandbox() -> None:
+    ticks = iter([100.0, 112.5, 112.5, 115.5])
+    fake_client = _FakeDaytonaClient()
+
+    @asynccontextmanager
+    async def _factory() -> AsyncIterator[_FakeDaytonaClient]:
+        yield fake_client
+
+    async def _fake_ensurer(client: Any, source: Any) -> str:
+        assert source.dockerfile.is_file()
+        return "shellbox-test-snap"
+
+    backend = DaytonaSdkBuildBackend(
+        client_factory=_factory,
+        snapshot_ensurer=_fake_ensurer,
+        params_factory=lambda snap: type("_P", (), {"snapshot": snap})(),
+        clock=lambda: next(ticks),
+    )
+    outcome = backend.build_and_start(
+        env_digest="d" * 64,
+        dockerfile="FROM python:3.12-slim\nRUN echo ok\n",
+        declared_startup_timeout=60.0,
+        push_ghcr=False,
+    )
+    assert outcome.ok is True
+    assert outcome.build_seconds == 12.5
+    assert outcome.startup_seconds == 3.0
+    assert outcome.snapshot_name == "shellbox-test-snap"
+    assert outcome.ghcr_uri is None
+    assert fake_client.created == ["shellbox-test-snap"]
+    assert fake_client.deleted == ["sbx-shellbox-test-snap"]
+
+    failing_client = _FakeDaytonaClient(fail_create=True)
+
+    @asynccontextmanager
+    async def _failing_factory() -> AsyncIterator[_FakeDaytonaClient]:
+        yield failing_client
+
+    failing_backend = DaytonaSdkBuildBackend(
+        client_factory=_failing_factory,
+        snapshot_ensurer=_fake_ensurer,
+        params_factory=lambda snap: type("_P", (), {"snapshot": snap})(),
+        clock=lambda: 10.0,
+    )
+    err_outcome = failing_backend.build_and_start(
+        env_digest="e" * 64,
+        dockerfile="FROM python:3.12-slim\n",
+        declared_startup_timeout=60.0,
+        push_ghcr=False,
+    )
+    assert err_outcome.ok is False
+    assert err_outcome.error is not None and "launch failed" in err_outcome.error
+
+
+class _FakeChatTransport:
+    def __init__(self, response: dict[str, Any] | Exception) -> None:
+        self._response = response
+        self.seen_bodies: list[Mapping[str, Any]] = []
+
+    def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        self.seen_bodies.append(body)
+        if isinstance(self._response, Exception):
+            raise self._response
+        return self._response
+
+
+def test_openai_compatible_llm_client_with_triage_failsafe_and_qc_panel() -> None:
+    ok_transport = _FakeChatTransport(_assess_task_response(task_id="t1", verdict="good"))
+    qc_judge = QcPanelJudge(ok_transport, model_id="gpt-5-mini", max_concurrent=1)
+    judgment = qc_judge.review_panel([TaskSpec(task_id="t1", prompt="2+2?", grader_type=GraderType.RULE_BASED)])
+    assert judgment.verdict == "GOOD"
+    assert ok_transport.seen_bodies[0]["model"] == "gpt-5-mini"
+
+    err_client = OpenAICompatibleLlmClient(
+        base_url="https://ortet.example/v1",
+        api_key="test-key",
+        timeout=30.0,
+        transport=_FakeChatTransport(ConnectionError("Chat request returned HTTP 500")),
+    )
+    triage = RuntimeFailureTriageJudge(err_client, model_pin="gpt-5-mini")
+    summary = triage.judge(
+        failures=[ControlFailure(task_id="t1", control_kind="infra", reward=None, exit_code=1, stderr="500")],
+        backend="daytona",
+    )
+    assert len(summary.decisions) == 1
+    assert summary.decisions[0].classification == TriageClassification.INFRA_OR_NON_SOURCE
+
+
+def test_projection_api_sources_matches_rl_data_catalog_frontend_contract(atlas_db: LocalAtlasDb) -> None:
+    sha = "c" * 40
+    src = make_source(source_id="org/frontend-contract", spec_commit_sha=sha)
+    with atlas_db.transaction() as tx:
+        tx.upsert_registry_status(
+            source_id=src.source_id,
+            status=SourceStatus.AVAILABLE,
+            upstream=src.upstream,
+            digests=src.component_digests(),
+            spec_commit_sha=sha,
+            on_main=True,
+        )
+        tx.insert_stage_receipt(
+            source_id=src.source_id,
+            stage=StageName.DEDUP,
+            stage_commit_sha=sha,
+            input_pin={},
+            output_ref={
+                "disposition": "pass",
+                "grader_type": "rule_based",
+                "shared_vs_separate_grader": "shared",
+            },
+        )
+        tx.insert_stage_receipt(
+            source_id=src.source_id,
+            stage=StageName.QC_REVIEW,
+            stage_commit_sha=sha,
+            input_pin={},
+            output_ref={
+                "disposition": "pass",
+                "qc_tier": "SAMPLE",
+                "verdict": "Good",
+                "qc_result": "GOOD",
+                "issue_rate": 0.0,
+                "panel_uri": "s3://bucket/qc/frontend-contract/sample/panel.parquet",
+                "panel_sha256": "a" * 64,
+            },
+        )
+    snap = run_snapshot_db(
+        db=atlas_db,
+        specs=[src],
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha=sha,
+        main_commit_sha=sha,
+    )
+    load_id = str(snap.output_ref["load_id"])
+    payload = project_api_sources(atlas_db, load_id)
+    assert payload["load_id"] == load_id
+    assert payload["snapshot_id"] == load_id
+    assert payload["created_at"] is not None
+    assert payload["synced_at"] == payload["created_at"]
+    assert payload["daytona_snapshot_limit"] == DAYTONA_SAFE_SNAPSHOT_LIMIT
+    assert payload["count"] == 1
+    assert payload["sources"][0]["id"] == "org/frontend-contract"
+    assert payload["sources"][0]["result"] == "GOOD"
+    assert payload["sources"][0]["issue_rate"] == 0.0
+    assert payload["sources"][0]["assessment"]["status"] == "complete"
+
+
+def test_license_check_subset_tag_and_upstream_url_provenance() -> None:
+    assert extract_spdx_licenses_from_tags(["lean", "license:check-subset", "license:other", "license:unknown"]) == ()
+    assert extract_spdx_licenses_from_tags(["license:check-subset", "license:apache-2.0"]) == ("apache-2.0",)
+
+    raw = all_sources()
+    if "TaskTrove:tasktrove-taco-built-image" in raw:
+        pins = extract_upstream_provenance_pins(raw["TaskTrove:tasktrove-taco-built-image"], raw)
+        assert any(p.repo == "open-thoughts/TaskTrove" for p in pins)

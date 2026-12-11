@@ -8,7 +8,8 @@ reviewed SAMPLE/FULL campaigns and artifact outputs.
 ## Final task selection
 
 Build a versioned [task selection](../../../docs/references/task-curation.md#final-task-selection)
-from a FULL campaign or a saved admitted corpus. See the
+from a FULL campaign or a saved admitted corpus. Cross-source task identity uses
+[`taskcompendium.task_key`](../../../lib/taskcompendium/README.md). See the
 [Snowball handoff](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
 to use it in training.
 
