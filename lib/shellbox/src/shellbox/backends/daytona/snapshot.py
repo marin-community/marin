@@ -40,10 +40,7 @@ from shellbox.machine import MachineSpec, UnsupportedMachineSpec
 SNAPSHOT_PREFIX = "shellbox-"
 SNAPSHOT_STALE_AFTER = timedelta(hours=1)
 SNAPSHOT_PAGE_SIZE = 100
-# Terminal build failures that can never provision a sandbox, and so can never
-# earn last-use evidence. INACTIVE is deliberately excluded from the build-failure
-# set: Daytona deactivates idle snapshots and reactivates them on demand, so an
-# inactive snapshot is a usable image, not a failed build.
+# Daytona reactivates INACTIVE snapshots on demand, so only these states are failed builds.
 FAILED_BUILD_SNAPSHOT_STATES = frozenset({SnapshotState.ERROR, SnapshotState.BUILD_FAILED})
 FAILED_SNAPSHOT_STATES = FAILED_BUILD_SNAPSHOT_STATES | {SnapshotState.INACTIVE}
 
@@ -226,8 +223,6 @@ class SnapshotClassification(StrEnum):
     UNCLASSIFIED = "unclassified"
 
 
-# Classifications the purge deletes: idle past the threshold, or a build that
-# failed. Kept in one place so candidate selection and revalidation cannot drift.
 DELETABLE_SNAPSHOT_CLASSIFICATIONS = frozenset({SnapshotClassification.STALE, SnapshotClassification.FAILED})
 
 
@@ -241,9 +236,7 @@ def classify_snapshot(
 
     Provider-owned general snapshots are outside account cleanup scope, and a
     snapshot without usable last-use evidence stays unclassified rather than
-    being treated as fresh or stale. A snapshot whose build failed is deletable
-    regardless of last use: it can never provision a sandbox, so it can never
-    earn last-use evidence and would otherwise be kept forever.
+    being treated as fresh or stale. A failed build is classified as failed.
     """
     if snapshot.general:
         return SnapshotClassification.GENERAL
@@ -289,18 +282,15 @@ async def purge_stale_snapshots(
 
     Every non-general account snapshot is a candidate, including names Shellbox
     did not create; provider-owned general snapshots are outside cleanup scope.
-    Failed-build snapshots are deletable without last-use evidence, because a
-    build that failed can never provision a sandbox. Sandbox references are
-    enumerated before any deletion, so reference evidence
+    Sandbox references are enumerated before any deletion, so reference evidence
     that cannot be obtained aborts the purge entirely, and a deletable snapshot
     that an existing sandbox still references is preserved and reported as
-    ``referenced``. Revalidating each target preserves an idle snapshot that
-    was used after the inventory was taken, and a target whose last-use
-    evidence disappears between the inventory and the revalidation is recorded
-    as unclassified without blocking the remaining deletions; a failed-build
-    target stays deletable regardless of what revalidation shows, since its
-    build failure is terminal. Removal is asynchronous, so the report lists
-    deleted names that a follow-up inventory still observes.
+    ``referenced``. Revalidating each target preserves a snapshot that was used
+    after the inventory was taken, and a target whose last-use evidence
+    disappears between the inventory and the revalidation is recorded as
+    unclassified without blocking the remaining deletions. Removal is
+    asynchronous, so the report lists deleted names that a follow-up inventory
+    still observes.
     """
     observed_at = now or datetime.now(UTC)
     referenced = await referenced_snapshots(client)
