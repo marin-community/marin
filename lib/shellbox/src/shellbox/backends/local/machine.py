@@ -129,6 +129,15 @@ RUNTIME_CONFIGURATION = (
     "/etc/ssl/certs",
 )
 MOUNTINFO = Path("/proc/self/mountinfo")
+# A prepared image runs in a user namespace that maps only uid 0. APT drops
+# privileges to ``_apt`` for downloads, and that uid does not exist there.
+APT_SANDBOX_SCRIPT = "if [ -d /etc/apt/apt.conf.d ]; then cat > /etc/apt/apt.conf.d/00shellbox-sandbox-user; fi"
+APT_SANDBOX_CONFIG = b'APT::Sandbox::User "root";\n'
+# A prepared image shares the host network, so it uses the host resolver, as a
+# container runtime does. The image's own file can be a symlink or name a
+# resolver that the host cannot reach.
+HOST_RESOLVER = Path("/etc/resolv.conf")
+RESOLVER_SCRIPT = "mkdir -p /etc && rm -f /etc/resolv.conf && cat > /etc/resolv.conf"
 # Transfers that reach an overlaid directory pass through the sandbox as a tar stream, so they see the machine's
 # layer. A file that is a symlink is archived as the file it leads to inside the sandbox, not as the link.
 EXTRACT_SCRIPT = 'mkdir -p -- "$1" && exec tar -xof - -C "$1"'
@@ -1505,6 +1514,12 @@ class LocalMachineFactory(MachineFactory):
                 )
                 if hosts.exit_code != 0:
                     raise RuntimeError(f"Cannot prepare task aliases: {hosts.stderr.decode(errors='replace')}")
+            resolver = await machine._control(RESOLVER_SCRIPT, PurePosixPath("/"), stdin=HOST_RESOLVER.read_bytes())
+            if resolver.exit_code != 0:
+                raise RuntimeError(f"Cannot prepare the task resolver: {resolver.stderr.decode(errors='replace')}")
+            apt = await machine._control(APT_SANDBOX_SCRIPT, PurePosixPath("/"), stdin=APT_SANDBOX_CONFIG)
+            if apt.exit_code != 0:
+                raise RuntimeError(f"Cannot configure the APT sandbox user: {apt.stderr.decode(errors='replace')}")
             result = await machine._control('mkdir -p -- "$1"', _absolute_path(effective.workdir))
             if result.exit_code != 0:
                 raise RuntimeError(f"Cannot create image workdir: {result.stderr.decode(errors='replace')}")
