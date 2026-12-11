@@ -316,7 +316,8 @@ class CurationRecipe:
     Converters record each task's agent requirements. ``grader`` is what the source's grader
     scripts need; the pipeline builds it and passes the requirements to the
     converter as ``context.grader_environment``. A task whose decoded resources exceed
-    ``resource_budget_bytes`` is deferred as ``resources_over_budget``.
+    ``resource_budget_bytes`` is deferred as ``resources_over_budget``. ``web_hosts`` are hosts the source
+    callables and converter fetch from while they run, such as a tokenizer vocabulary's host.
     """
 
     name: str
@@ -329,6 +330,7 @@ class CurationRecipe:
     inputs: Mapping[str, RecipeSource] = field(default_factory=dict)
     grader: Environment | None = None
     resource_budget_bytes: int = RESOURCE_BUDGET_BYTES
+    web_hosts: tuple[str, ...] = ()
 
     @property
     def dataset(self) -> RecipeSource:
@@ -635,7 +637,7 @@ def download_identity(source: RecipeSource) -> dict[str, Any]:
 
 def download_hosts(recipe: CurationRecipe) -> tuple[str, ...]:
     """Web hosts to grant in addition to Iris's default Hugging Face access; object storage needs no egress rule."""
-    hosts: set[str] = set()
+    hosts: set[str] = set(recipe.web_hosts)
     for source in (recipe.source, *recipe.inputs.values()):
         if isinstance(source, HarborHubSource):
             hosts.add(REGISTRY_HOST)
