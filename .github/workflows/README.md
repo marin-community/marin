@@ -226,8 +226,9 @@ GitHub Actions uses `IRIS_CF_ACCESS_CLIENT_ID` and `IRIS_CF_ACCESS_CLIENT_SECRET
 for the `iris-github-nightly` principal with the Iris `user` role. The jobs
 receive their scoped storage credentials from `CW_ACCESS_KEY_ID` and
 `CW_SECRET_ACCESS_KEY`. They need read access to training inputs and access to
-read and write the shared control handoffs. Marina publication uses the
-main-only deployment identity.
+read and write the shared control handoffs. The main-only `ci-main` environment
+supplies a valid `MARINA_IAP_TOKEN` from the deployment identity for publication
+and release.
 
 `marin-release-rl-progress.yaml` checks the recorded Git provenance and releases
 changed EvalDash and RL Progress packages from main in that order. Dispatch

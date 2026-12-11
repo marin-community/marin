@@ -14,6 +14,7 @@ from rigging.auth import (
     IapCredentialsUnavailable,
     IapLoginRequired,
     IapServiceAccountTokenProvider,
+    StaticTokenProvider,
     TokenProvider,
 )
 from rigging.credential_store import credentials_dir
@@ -44,13 +45,15 @@ def _cached_login_provider() -> TokenProvider | None:
 
 def marina_token_provider() -> TokenProvider:
     """Resolve an expiring-token provider for reuse across a sequence of requests."""
+    if token := os.environ.get("MARINA_IAP_TOKEN"):
+        return StaticTokenProvider(token)
     if credentials_file := os.environ.get("MARINA_GOOGLE_APPLICATION_CREDENTIALS"):
         return IapServiceAccountTokenProvider(MARIN_DESKTOP_OAUTH_CLIENT.client_id, credentials_file=credentials_file)
     return _cached_login_provider() or IapServiceAccountTokenProvider(MARIN_DESKTOP_OAUTH_CLIENT.client_id)
 
 
 def bearer_token(provider: TokenProvider | None = None) -> str:
-    """Return an IAP token from a cached Marin login or ambient service account."""
+    """Return a supplied IAP token or resolve one from the configured provider."""
     provider = provider if provider is not None else marina_token_provider()
     try:
         token = provider.get_token()

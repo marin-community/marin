@@ -2,6 +2,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
+: "${MARINA_IAP_TOKEN:?Missing Marina IAP token}"
 
 for name in evaldash rl_progress; do
   app="infra/marina/apps/$name"

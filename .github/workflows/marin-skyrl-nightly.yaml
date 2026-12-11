@@ -122,6 +122,8 @@ jobs:
           CW_KEY_SECRET: ${{ secrets.CW_SECRET_ACCESS_KEY }}
         run: |
           set -o pipefail
+          : "${CF_ACCESS_CLIENT_ID:?Missing Iris client ID}" "${CF_ACCESS_CLIENT_SECRET:?Missing Iris client secret}"
+          : "${CW_KEY_ID:?Missing CoreWeave access key}" "${CW_KEY_SECRET:?Missing CoreWeave secret key}"
           if [[ "${{ matrix.submit }}" == "runner" ]]; then
             bash "${{ matrix.task_script }}" 2>&1 | tee "${{ matrix.log }}"
             exit
@@ -153,6 +155,7 @@ jobs:
           CW_KEY_ID: ${{ secrets.CW_ACCESS_KEY_ID }}
           CW_KEY_SECRET: ${{ secrets.CW_SECRET_ACCESS_KEY }}
         run: |
+          if [[ -z "$CF_ACCESS_CLIENT_ID" || -z "$CF_ACCESS_CLIENT_SECRET" ]]; then exit 0; fi
           uv run --frozen --package marin-core --extra cpu --no-default-groups iris --cluster marin job cancel --prefix "/$IRIS_USER/$JOB_NAME" || true
 
       # The report reaches the runner only through the streamed log, so a missing report means the
@@ -171,22 +174,16 @@ jobs:
           if-no-files-found: ignore
 
   rl-controls:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.controls)
+    if: >-
+      github.repository == 'marin-community/marin' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.controls))
+    environment: ci-main
     runs-on: ubuntu-latest
     timeout-minutes: 360
-    permissions:
-      contents: read
-      id-token: write
     env:
       CONTROL_BATCH: ${{ github.run_id }}-${{ github.run_attempt }}
       CONTROL_PRESETS: ${{ inputs.presets }}
     steps:
-      - name: Require main for RL controls
-        run: |
-          if [ "$GITHUB_REPOSITORY" != "marin-community/marin" ] || [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "RL controls require marin-community/marin main."
-            exit 1
-          fi
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -201,14 +198,6 @@ jobs:
             python -m experiments.post_training.rl_nightly_controls --check-presets="$CONTROL_PRESETS"
       - name: Install the CPU launcher
         run: uv sync --frozen --all-packages --extra cpu --no-default-groups
-      - name: Authenticate Marina with the main-only deployment identity
-        id: marina-auth
-        uses: google-github-actions/auth@v3
-        with:
-          project_id: hai-gcp-models
-          workload_identity_provider: projects/748532799086/locations/global/workloadIdentityPools/github-pool/providers/github-oidc
-          service_account: marin-cd-cloud-run-deploy@hai-gcp-models.iam.gserviceaccount.com
-          export_environment_variables: false
       - name: Submit and publish RL controls
         env:
           CF_ACCESS_CLIENT_ID: ${{ secrets.IRIS_CF_ACCESS_CLIENT_ID }}
@@ -216,9 +205,12 @@ jobs:
           CW_KEY_ID: ${{ secrets.CW_ACCESS_KEY_ID }}
           CW_KEY_SECRET: ${{ secrets.CW_SECRET_ACCESS_KEY }}
           WANDB_API_KEY: ${{ secrets.WANDB_API_KEY }}
-          MARINA_GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.marina-auth.outputs.credentials_file_path }}
+          MARINA_IAP_TOKEN: ${{ secrets.MARINA_IAP_TOKEN }}
         run: |
           set -eo pipefail
+          : "${CF_ACCESS_CLIENT_ID:?Missing Iris client ID}" "${CF_ACCESS_CLIENT_SECRET:?Missing Iris client secret}"
+          : "${CW_KEY_ID:?Missing CoreWeave access key}" "${CW_KEY_SECRET:?Missing CoreWeave secret key}"
+          : "${MARINA_IAP_TOKEN:?Missing Marina IAP token}"
           uv run --frozen --all-packages --extra cpu --no-default-groups \
             python -m experiments.post_training.rl_nightly_controls --batch "$CONTROL_BATCH" \
             --presets="$CONTROL_PRESETS" ${{ github.event_name == 'schedule' && '--nightly' || '' }} \
@@ -252,6 +244,8 @@ jobs:
           CW_KEY_ID: ${{ secrets.CW_ACCESS_KEY_ID }}
           CW_KEY_SECRET: ${{ secrets.CW_SECRET_ACCESS_KEY }}
         run: |
+          : "${CF_ACCESS_CLIENT_ID:?Missing Iris client ID}" "${CF_ACCESS_CLIENT_SECRET:?Missing Iris client secret}"
+          : "${CW_KEY_ID:?Missing CoreWeave access key}" "${CW_KEY_SECRET:?Missing CoreWeave secret key}"
           uv run --no-sync iris --cluster marin job run --target-cluster cw-rno2a \
             --job-name "skyrl-nightly-probe-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --priority batch --tracking-category ci-testing --cpu 1 --memory 1GB \

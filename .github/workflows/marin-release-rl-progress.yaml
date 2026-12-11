@@ -14,7 +14,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: rl-progress-release
@@ -23,6 +22,7 @@ concurrency:
 jobs:
   release:
     if: github.repository == 'marin-community/marin' && github.ref == 'refs/heads/main'
+    environment: ci-main
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -39,13 +39,9 @@ jobs:
           enable-cache: true
       - name: Install Marina
         run: uv sync --frozen --package marin-marina --no-default-groups
-      - uses: google-github-actions/auth@v3
-        with:
-          project_id: hai-gcp-models
-          workload_identity_provider: projects/748532799086/locations/global/workloadIdentityPools/github-pool/providers/github-oidc
-          service_account: marin-cd-cloud-run-deploy@hai-gcp-models.iam.gserviceaccount.com
       - name: Inspect and release changed source
         env:
+          MARINA_IAP_TOKEN: ${{ secrets.MARINA_IAP_TOKEN }}
           DRY_RUN: ${{ inputs.dry_run }}
           BOOTSTRAP_UNRECORDED: ${{ inputs.bootstrap_unrecorded }}
         run: bash scripts/ci/release_rl_progress.sh
