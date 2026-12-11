@@ -16,8 +16,4 @@ config:
       oidcIssuer: https://oidc.cks.coreweave.com/id/e3639ad8-580e-49d1-bdca-f4b310d958c7
       irisNamespace: iris
       enableFinelog: true
-    - name: cw-us-west-04a
-      oidcIssuer: https://oidc.cks.coreweave.com/id/2ebcea23-fcc8-4ea5-a282-ac8ea6045496
-      irisNamespace: iris-ci
-      enableFinelog: false
 encryptionsalt: v1:X1ek26jW+L8=:v1:Xb/EzOjzePwkbJVY:okSgSUxXag5IVV5hNh6F89ZeKj/XoA==
