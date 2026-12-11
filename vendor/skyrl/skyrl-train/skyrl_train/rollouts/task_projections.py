@@ -1,9 +1,10 @@
 """Convert common rollout records into whole-trajectory or per-step training data."""
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 import copy
 from dataclasses import dataclass, replace
+from itertools import accumulate
 from typing import Any
 
 import numpy as np
@@ -97,7 +98,7 @@ def rollout_loss_eligible(
     logprobs_required: bool,
 ) -> bool:
     """Return execution eligibility before the final grade is available."""
-    if rollout.masking_disposition is not None:
+    if rollout.force_mask:
         return False
     if rollout.failure is None:
         return True
@@ -237,8 +238,8 @@ def with_timeout_failure(rollout: TrainingRollout, error_handling: ErrorHandling
 
 
 def _masked_decision(rollout: TrainingRollout) -> _TrainingDecision:
-    assert rollout.masking_disposition is not None and rollout.failure is not None
-    disposition = rollout.masking_disposition
+    assert rollout.failure is not None
+    disposition = TrainingDisposition.mask("Rollout execution failed", exception_type=rollout.failure.exception_type)
     diagnostics = {**rollout.grade.diagnostics, **rollout.failure.diagnostics}
     return _TrainingDecision(
         VerificationResult.error(rollout.grade.error or disposition.reason, diagnostics=diagnostics),
@@ -254,7 +255,7 @@ def _training_decision(
     *,
     logprobs_required: bool,
 ) -> _TrainingDecision:
-    if rollout.masking_disposition is not None:
+    if rollout.force_mask:
         return _masked_decision(rollout)
     graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
     verification = verification_result(rollout.grade)
@@ -309,19 +310,22 @@ def _training_decision(
     return _TrainingDecision(verification, reward, disposition, error_treatment)
 
 
+def projected_attempt_indices(batch: TrajectoryBatch) -> Iterable[int]:
+    """Map each training sample to its input attempt in projection order."""
+    if ends := batch.get("is_last_step"):
+        return accumulate(ends[:-1], initial=0)
+    return range(len(batch["response_ids"]))
+
+
 def projected_row_failures(batch: TrajectoryBatch) -> dict[int, ErrorIdentity]:
-    """Map a masked training row back to its input attempt."""
     failures = batch.get(ERROR_IDENTITIES_KEY)
     if failures is None:
         return {}
-    ends = batch.get("is_last_step", [True] * len(failures))
-    result = {}
-    index = 0
-    for failure, last in zip(failures, ends, strict=True):
-        if failure is not None and is_masked_row_failure(failure):
-            result[index] = failure
-        index += last
-    return result
+    return {
+        index: failure
+        for index, failure in zip(projected_attempt_indices(batch), failures, strict=True)
+        if failure is not None and is_masked_row_failure(failure)
+    }
 
 
 @dataclass(frozen=True)
@@ -426,7 +430,7 @@ def _training_batch(
     for index, (rollout, decision) in enumerate(zip(rollouts, decisions, strict=True)):
         try:
             row_logprobs = _row_logprobs(rollout, decision, logprobs_required)
-            evidence = _student_topk(rollout) if rollout.masking_disposition is None else None
+            evidence = None if rollout.force_mask else _student_topk(rollout)
         except RolloutContractError as error:
             masked = mask_rollout_error(rollout, error, operation="projection")
             rollouts[index] = masked.without_training_response()
@@ -481,8 +485,6 @@ def _training_batch(
 def _row_logprobs(rollout: TrainingRollout, decision: _TrainingDecision, required: bool) -> np.ndarray | None:
     if not rollout.response_token_ids:
         return np.zeros(1, dtype=np.float32)
-    if rollout.masking_disposition is not None:
-        return np.zeros(len(rollout.response_token_ids), dtype=np.float32)
     if rollout.logprobs is not None:
         values = np.asarray(rollout.logprobs, dtype=np.float32)
         if values.shape != (len(rollout.response_token_ids),) or not np.isfinite(values).all():
@@ -787,7 +789,7 @@ def _step_rollouts(rollout: TrainingRollout) -> list[TrainingRollout]:
             prompt_token_ids=turn.prompt_token_ids,
             response_token_ids=turn.response_token_ids,
             loss_mask=(1,) * len(turn.response_token_ids),
-            logprobs=turn.logprobs,
+            logprobs=None if rollout.force_mask else turn.logprobs,
             grade=grade,
             stop_reason=rollout.stop_reason if last else turn.stop_reason,
             steps=(replace(step, response_end=len(turn.response_token_ids) - 1, transition=transition),),

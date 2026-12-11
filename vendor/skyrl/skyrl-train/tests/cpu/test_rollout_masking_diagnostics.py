@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import ray
 import torch
-from rigging.task_errors import ENVIRONMENT_START_TIMEOUT_ERROR, ErrorIdentity
+from rigging.task_errors import ErrorIdentity
 from skyrl_gym.verification import VerificationResult
 from skyrl_train.dynamic_sampling import GroupSelectionPolicy, GroupSelectionResult
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
@@ -71,10 +71,7 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     fully_masked = rejection == AdmissionRejection.FULLY_MASKED.value
     # Non-ASCII verifier output exercises the exporter's byte limit, not a character limit.
     grade_reason = "Grader did not write a reward file: " + "\u6f22" * 2000
-    errors = [
-        ErrorIdentity(exception_type="UnexpectedTaskFailure"),
-        ErrorIdentity(exception_type=ENVIRONMENT_START_TIMEOUT_ERROR) if fully_masked else None,
-    ]
+    exceptions = ["VerifierRuntimeError", "EnvironmentStartTimeout" if fully_masked else None]
     batch = TrajectoryBatch(
         prompt_token_ids=[[1], [1]],
         response_ids=[[2], [3]],
@@ -83,8 +80,8 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
         exclude_from_baseline=[True, fully_masked],
         is_last_step=[True, True],
         task_ids=["contrastive-task", "contrastive-task"],
-        error_identities=errors,
-        exception_types=[error.exception_type if error is not None else None for error in errors],
+        error_identities=[ErrorIdentity(exception_type=kind) if kind else None for kind in exceptions],
+        exception_types=exceptions,
         verification_results=[
             VerificationResult.error(grade_reason),
             (
@@ -116,9 +113,7 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     )
     metadata = await context.next_batch_metadata(stall_timeout=1)
     assert [group.uid for group in metadata.groups] == ["accepted-uid"]
-    assert (
-        sum(delivered_telemetry.values("task_rollout_errors", role="trainer", error_type="UnexpectedTaskFailure")) == 1
-    )
+    assert sum(delivered_telemetry.values("task_rollout_errors", role="trainer", error_type="VerifierRuntimeError")) == 1
     if not record_diagnostics:
         assert committed_verdicts[0].trajectory_summaries == ()
         assert not delivered_telemetry.select("rollout_group_disposition")
@@ -134,9 +129,7 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     assert event["body"]["primary_rejection"] == rejection
     assert event["body"]["trajectory_count"] == 2
     assert json.loads(event["body"]["masked_reasons"]) == (
-        {"UnexpectedTaskFailure": 1, ENVIRONMENT_START_TIMEOUT_ERROR: 1}
-        if fully_masked
-        else {"UnexpectedTaskFailure": 1}
+        {"VerifierRuntimeError": 1, "EnvironmentStartTimeout": 1} if fully_masked else {"VerifierRuntimeError": 1}
     )
     summaries = sorted(
         delivered_telemetry.select("rollout_rejected_trajectory"), key=lambda row: row["body"]["row_index"]
@@ -146,7 +139,7 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     assert [body["uid"] for body in bodies] == ["rejected-uid"] * 2
     assert [body["task_id"] for body in bodies] == ["contrastive-task"] * 2
     assert [body["source"] for body in bodies] == ["calibforge-fixture"] * 2
-    assert bodies[0]["exception_type"] == "UnexpectedTaskFailure"
+    assert bodies[0]["exception_type"] == "VerifierRuntimeError"
     assert bodies[0]["grade_reason_truncated"] is True
     assert 4090 <= len(bodies[0]["grade_reason"].encode()) <= 4096
     assert grade_reason.startswith(bodies[0]["grade_reason"])

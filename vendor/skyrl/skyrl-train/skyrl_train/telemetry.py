@@ -3,9 +3,8 @@ import math
 import os
 import socket
 import time
-from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 import ray
@@ -13,7 +12,7 @@ from loguru import logger
 
 from marinskyrl.environment_contract import RUN_MODEL_ENV, TRAINING_TYPE_ENV, TrainingType
 from skyrl_train.metric_names import ENVIRONMENT_METRIC_PREFIX
-from skyrl_train.rollouts.training_record import row_errors
+from skyrl_train.rollouts.training_record import count_row_errors
 from skyrl_train.trajectory_runners.types import ERROR_IDENTITIES_KEY, TrajectoryBatch
 
 from rigging import telemetry
@@ -300,27 +299,18 @@ class GeneratedWork:
     sample_count: int
     generated_token_count: int
     masked_rows: int = 0
-    errors: tuple[tuple[str, int], ...] = ()
-    error_tracebacks: tuple[tuple[str, str], ...] = ()
+    errors: dict[str, tuple[int, str | None]] = field(default_factory=dict)
 
     @classmethod
     def from_batch(cls, batch: TrajectoryBatch) -> "GeneratedWork":
         responses = batch["response_ids"]
         last = batch.get("is_last_step")
-        errors: Counter[str] = Counter()
-        tracebacks: dict[str, str] = {}
-        for failure in batch.get(ERROR_IDENTITIES_KEY) or ():
-            for error_type, trace in row_errors(failure).items():
-                errors[error_type] += 1
-                if trace:
-                    tracebacks.setdefault(error_type, trace)
         return cls(
             rollout_count=len(responses) if last is None else sum(last),
             sample_count=len(responses),
             generated_token_count=sum(len(response) for response in responses),
             masked_rows=sum(not any(mask) for mask in batch["loss_masks"]),
-            errors=tuple(errors.items()),
-            error_tracebacks=tuple(tracebacks.items()),
+            errors=count_row_errors(batch.get(ERROR_IDENTITIES_KEY) or ()),
         )
 
 
@@ -331,10 +321,9 @@ def record_generated_work(work: GeneratedWork, weights_step: int, logged_errors:
     the producer cannot know which step will consume it. Staleness is recorded by
     `record_rollout_staleness` where the trainer measures it.
     """
-    for error_type, count in work.errors:
+    for error_type, (count, trace) in work.errors.items():
         task_rollout_errors.add(count, attributes={"role": TRAINER_ROLE, "error_type": error_type})
-    for error_type, trace in work.error_tracebacks:
-        if error_type not in logged_errors:
+        if trace and error_type not in logged_errors:
             logger.warning("Masked rollout from a {} at policy version {}\n{}", error_type, weights_step, trace)
             logged_errors.add(error_type)
     rollout_count = work.rollout_count

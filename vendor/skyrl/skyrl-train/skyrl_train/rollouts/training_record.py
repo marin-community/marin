@@ -1,9 +1,11 @@
 """SkyRL training signals projected from Marin's graded attempt records."""
 
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
 from traceback import format_exception
 from typing import Any
 
+from jinja2 import TemplateError
 from rigging.redaction import redact_string
 from rigging.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition, exception_identity
 from rolloutengine.models import (
@@ -12,19 +14,35 @@ from rolloutengine.models import (
     ModelRequest,
     ModelTurn,
     RolloutContractError,
+    RolloutOperation,
     TaskGradeSource,
     TaskRolloutSpec,
 )
 from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, fold_grades, step_reward
-from skyrl_gym.verification import TrainingDisposition
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, grading_failure_identity
 from taskcompendium.models import NoGrader
 from verifyit.reasoning_markup import ReasoningViolation
 
+from skyrl_train.inference_engines.inference_engine_client import InferenceFleetUnavailable
+
 REASONING_VIOLATIONS_DIAGNOSTIC = "reasoning_violations"
 REASONING_VIOLATION_TOKEN_METADATA_KEY = "reasoning_violation_token"
 _MASKED_ROW_ERRORS = "masked_row_errors"
-MASKABLE_TASK_ERRORS = (RolloutContractError, TypeError, AttributeError, AssertionError)
+
+
+def maskable_row_error(error: Exception, operation: RolloutOperation) -> bool:
+    """Identify task errors that should make the affected row ineligible for training."""
+    if isinstance(error, (ImportError, InferenceFleetUnavailable)):
+        raise error
+    if isinstance(error, (RolloutContractError, TypeError, AttributeError, AssertionError)):
+        return True
+    if operation != RolloutOperation.MODEL:
+        return False
+
+    # The serving transport imports generated-work telemetry.
+    from skyrl_train.trajectory_runners.model_clients import ModelServerError
+
+    return not isinstance(error, (ModelServerError, TimeoutError, ConnectionError, TemplateError))
 
 
 @dataclass(frozen=True)
@@ -77,7 +95,7 @@ class TrainingRollout:
     grade_from_group: bool = False
     """Whether the cohort grader supplied the effective grade."""
     rejected_request: ModelRequest | None = None
-    masking_disposition: TrainingDisposition | None = None
+    force_mask: bool = False
 
     def without_training_response(self) -> "TrainingRollout":
         """Discard malformed training tokens while retaining the archived conversations."""
@@ -88,21 +106,27 @@ def is_masked_row_failure(failure: ErrorIdentity | None) -> bool:
     return failure is not None and _MASKED_ROW_ERRORS in failure.diagnostics
 
 
-def row_errors(failure: ErrorIdentity | None) -> dict[str, str | None]:
-    """Return one entry per error type recorded for the row."""
+def _row_errors(failure: ErrorIdentity | None) -> dict[str, str | None]:
     if failure is None:
         return {}
     return failure.diagnostics.get(_MASKED_ROW_ERRORS, {failure.exception_type: None})
+
+
+def count_row_errors(failures: Iterable[ErrorIdentity | None]) -> dict[str, tuple[int, str | None]]:
+    """Tally each error type once per row and retain its first redacted trace."""
+    counts: dict[str, tuple[int, str | None]] = {}
+    for failure in failures:
+        for kind, trace in _row_errors(failure).items():
+            count, first_trace = counts.get(kind, (0, None))
+            counts[kind] = (count + 1, first_trace or trace)
+    return counts
 
 
 def with_masked_row_failure(rollout: TrainingRollout, failure: ErrorIdentity) -> TrainingRollout:
     grade = replace(
         rollout.grade, status=Outcome.INFRA_ERROR, reward=None, passed=None, failure=GradingFailure.EXECUTION
     )
-    disposition = TrainingDisposition.mask("Rollout execution failed", exception_type=failure.exception_type)
-    return replace(
-        rollout, failure=failure, grade=grade, stop_reason="error", logprobs=None, masking_disposition=disposition
-    )
+    return replace(rollout, failure=failure, grade=grade, stop_reason="error", logprobs=None, force_mask=True)
 
 
 def mask_rollout_error(rollout: TrainingRollout, error: Exception, *, operation: str) -> TrainingRollout:
@@ -112,7 +136,7 @@ def mask_rollout_error(rollout: TrainingRollout, error: Exception, *, operation:
     diagnostics = {
         **failure.diagnostics,
         "error": redact_string(str(error))[-1024:],
-        _MASKED_ROW_ERRORS: {**row_errors(rollout.failure), failure.exception_type: traceback},
+        _MASKED_ROW_ERRORS: {**_row_errors(rollout.failure), failure.exception_type: traceback},
     }
     failure = failure.model_copy(
         update={
@@ -191,7 +215,7 @@ def reject_malformed_reasoning(rollout: TrainingRollout) -> TrainingRollout:
 
     Step rewards are cleared so the zero grade is the whole reward.
     """
-    if rollout.masking_disposition is not None:
+    if rollout.force_mask:
         return rollout
     violations = reasoning_violations(rollout)
     if not violations:

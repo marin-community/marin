@@ -535,12 +535,10 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
     document = raw_launch_config()
     document["run"]["coordinator_iris_job_id"] = "/tests/coordinator"
     document["run"]["model"] = "test-policy"
-    row_budget = {"max_fraction": 0.5, "window_steps": 3}
     if own_tokenizer:
         document["inputs"]["model"].update(tokenizer_uri=None, tokenizer_revision=None)
     if resume:
         document["run"]["restore_matching_data_on_import"] = True  # A published launch can carry this legacy field.
-        document["skyrl"]["trainer"]["rollout_buffer"] = {"masked_row_budget": row_budget}
         document["inputs"]["starting_checkpoint"] = {
             "uri": "s3://seed/checkpoints/global_step_2",
             "identity": "checkpoints/seed/resume/step-2@2026.11.13:abc",
@@ -600,8 +598,6 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
     def workload(config):
         assert read_attempt(export_root, "attempt-1") is not None
         assert config.runtime.iris_job_id == "/tests/bootstrap-trainer"
-        if resume:
-            assert config.trainer.rollout_buffer.masked_row_budget == row_budget
         if entrypoint == "standard":
             assert config.runtime.prepared_task_cache.identity == selection_identity
             assert config.runtime.prepared_task_cache.path == str(selection_path / "train.parquet")

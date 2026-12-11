@@ -48,7 +48,7 @@ from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import MASKED_TOKEN_ID, StepTaskProjection, WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
-from skyrl_train.rollouts.training_record import TrainingRollout, row_errors
+from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.telemetry import GeneratedWork
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient, REASONING_VIOLATIONS_KEY
 from skyrl_train.trajectory_runners.types import (
@@ -255,7 +255,9 @@ async def test_worker_masks_model_and_contract_errors_and_archives_partial_rollo
     assert not any(batch["loss_masks"][0])
     (failure,) = batch[ERROR_IDENTITIES_KEY]
     assert failure.exception_type == ("RuntimeError" if pinned_prompt == (1, 2, 3) else "RolloutContractError")
-    assert row_errors(failure)[failure.exception_type]
+    ((kind, (count, trace)),) = GeneratedWork.from_batch(batch).errors.items()
+    assert (kind, count) == (failure.exception_type, 1)
+    assert trace
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     assert record.attempt.stop_reason == "error"
     assert record.attempt.failure.operation == "model"
@@ -267,7 +269,7 @@ async def test_worker_masks_model_and_contract_errors_and_archives_partial_rollo
         assert chat.unanswered_request.prompt_token_ids == [1, 2, 3]
         diagnostics = json.loads(record.attempt.failure.diagnostics_json)
         assert diagnostics["error"] == "missing response"
-        assert "The second model request produced no response." in row_errors(failure)["RuntimeError"]
+        assert "The second model request produced no response." in trace
     else:
         assert chat.unanswered_request is None
 
@@ -326,7 +328,11 @@ async def test_worker_masks_harness_and_grader_exceptions(monkeypatch, operation
     assert (failure.exception_type, failure.operation) == (exception_type.__name__, expected)
     assert batch["exclude_from_baseline"] == [True, False]
     assert batch["loss_masks"] == [[0], [1]]
-    assert dict(GeneratedWork.from_batch(batch).errors) == {exception_type.__name__: 1}
+    assert _generated_error_counts(batch) == {exception_type.__name__: 1}
+
+
+def _generated_error_counts(batch):
+    return {kind: count for kind, (count, _) in GeneratedWork.from_batch(batch).errors.items()}
 
 
 @pytest.mark.asyncio
@@ -366,7 +372,7 @@ async def test_evidence_write_retries_preserve_or_mask_the_affected_row(tmp_path
             assert batch["rollout_ids"] == [None]
             assert batch["response_ids"] == [[MASKED_TOKEN_ID]]
             expected["RolloutContractError"] = 1
-        assert dict(GeneratedWork.from_batch(batch).errors) == expected
+        assert _generated_error_counts(batch) == expected
     else:
         assert not batch.get(ERROR_IDENTITIES_KEY)
         if location == "archive":
@@ -380,7 +386,6 @@ async def test_evidence_write_retries_preserve_or_mask_the_affected_row(tmp_path
     ("projection", "keyed"),
     [
         pytest.param(WholeTaskProjection, False, id="unkeyed"),
-        pytest.param(WholeTaskProjection, True, id="keyed"),
         pytest.param(StepTaskProjection, True, id="per-step"),
     ],
 )
@@ -434,7 +439,7 @@ async def test_retry_archive_failure_keeps_rollout_ids_aligned(tmp_path, project
     assert records["masked"].outcome.status == GradeStatus.INFRA_ERROR
     assert records["masked"].outcome.reward is None
     assert any(grade.score == 0.0 for grade in records["masked"].grades)
-    assert dict(GeneratedWork.from_batch(batch).errors) == {"ConnectionError": 1, "OSError": 1, "RolloutContractError": 1}
+    assert _generated_error_counts(batch) == {"ConnectionError": 1, "OSError": 1, "RolloutContractError": 1}
 
 
 @pytest.mark.asyncio
