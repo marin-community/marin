@@ -48,7 +48,7 @@ def converted(row: dict) -> TaskSpec | ImportRejection:
     return convert_row(dataset.recipe, row)
 
 
-def grade(task: TaskSpec, program: str, tmp_path: Path, **config: object) -> tuple[float, dict | None]:
+def grade(task: TaskSpec, reply: str, tmp_path: Path, **config: object) -> tuple[float, dict | None]:
     """Run the task's grade script on a reply, as the grader machine does; return the reward and any failure."""
     for module in ("numba", "numpy", "pandas"):
         pytest.importorskip(module)
@@ -57,7 +57,7 @@ def grade(task: TaskSpec, program: str, tmp_path: Path, **config: object) -> tup
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(resource_bytes(resource))
     answer = tmp_path / "answer.txt"
-    answer.write_text(program)
+    answer.write_text(reply)
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps({**json.loads(config_path.read_text()), "answer_path": str(answer), **config}))
     result = subprocess.run((sys.executable, tmp_path / "grade.py"), capture_output=True, text=True)

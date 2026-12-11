@@ -89,7 +89,7 @@ class Failure:
     test: int | None = None
     """Index of the failing test; ``None`` when the failure belongs to no single test."""
     error: str | None = None
-    """The exception's ``repr``, truncated."""
+    """The exception's ``repr``, the scorer's message or the process exit code, truncated."""
 
 
 def extract_code(model_output: str) -> str:
