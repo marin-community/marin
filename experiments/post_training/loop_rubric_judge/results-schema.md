@@ -8,8 +8,11 @@ distributions by series, run and arm, with length bins and coverage. Each run's
 `series_memberships`; do not sum the series totals to count distinct records.
 
 The new judge is `zai-org/GLM-5.3-Flash` at revision
-`46a050bec13002ad29ee795c16e61cf4fa3c4a9c`, served by vLLM 0.34.0 with compilation
-and CUDA graphs enabled, FP8 weights/KV, tensor parallelism 8, and context 262144.
+`46a050bec13002ad29ee795c16e61cf4fa3c4a9c`, served by vLLM 0.34.0 with upstream
+JIT kernel warmup and CUDA-graph defaults, FP8 weights/KV, tensor parallelism 8,
+and context 262144. Upstream enables breakable FULL_AND_PIECEWISE CUDA graphs
+and selects torch compilation mode NONE in that mode. No eager, compile-disable
+or graph opt-out flags are added.
 The VerifyIt request uses low reasoning effort and an 8192-token completion
 budget. `judge_model` and `judge_model_revision` identify the new judgments;
 archived criteria retain their original per-row source provenance.
