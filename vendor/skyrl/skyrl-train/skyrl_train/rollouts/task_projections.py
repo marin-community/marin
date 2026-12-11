@@ -21,7 +21,9 @@ from rolloutengine.models import RolloutContractError, TOTAL_TURN_TIMEOUT_STOP_R
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
+    is_masked_row_failure,
     mask_rollout_error,
+    with_masked_row_failure,
 )
 
 from skyrl_train.error_treatment import ErrorTreatment
@@ -234,21 +236,26 @@ def with_timeout_failure(rollout: TrainingRollout, error_handling: ErrorHandling
     )
 
 
+def _masked_decision(rollout: TrainingRollout) -> _TrainingDecision:
+    assert rollout.masking_disposition is not None and rollout.failure is not None
+    disposition = rollout.masking_disposition
+    diagnostics = {**rollout.grade.diagnostics, **rollout.failure.diagnostics}
+    return _TrainingDecision(
+        VerificationResult.error(rollout.grade.error or disposition.reason, diagnostics=diagnostics),
+        RewardResult(unshaped_reward=None, optimization_reward=0.0),
+        disposition,
+        ErrorTreatment.MASK.value,
+    )
+
+
 def _training_decision(
     rollout: TrainingRollout,
     error_handling: ErrorHandlingConfig,
     *,
     logprobs_required: bool,
 ) -> _TrainingDecision:
-    if disposition := rollout.masking_disposition:
-        assert rollout.failure is not None
-        diagnostics = {**rollout.grade.diagnostics, **rollout.failure.diagnostics}
-        return _TrainingDecision(
-            VerificationResult.error(rollout.grade.error or disposition.reason, diagnostics=diagnostics),
-            RewardResult(unshaped_reward=None, optimization_reward=0.0),
-            disposition,
-            ErrorTreatment.MASK.value,
-        )
+    if rollout.masking_disposition is not None:
+        return _masked_decision(rollout)
     graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
     verification = verification_result(rollout.grade)
     if graded:
@@ -302,10 +309,19 @@ def _training_decision(
     return _TrainingDecision(verification, reward, disposition, error_treatment)
 
 
-@dataclass(frozen=True)
-class TaskProjectionResult:
-    batch: TrajectoryBatch
-    attempts: list[TrainingRollout]
+def projected_row_failures(batch: TrajectoryBatch) -> dict[int, ErrorIdentity]:
+    """Map a masked training row back to its input attempt."""
+    failures = batch.get(ERROR_IDENTITIES_KEY)
+    if failures is None:
+        return {}
+    ends = batch.get("is_last_step", [True] * len(failures))
+    result = {}
+    index = 0
+    for failure, last in zip(failures, ends, strict=True):
+        if failure is not None and is_masked_row_failure(failure):
+            result[index] = failure
+        index += last
+    return result
 
 
 @dataclass(frozen=True)
@@ -317,10 +333,8 @@ class WholeTaskProjection:
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
-        return self.project_attempts(rollouts, request).batch
-
-    def project_attempts(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TaskProjectionResult:
         required = logprobs_requested(request, self.runner_config)
+        samples = list(rollouts)
         decisions = [
             _training_decision(rollout, self.error_handling, logprobs_required=required) for rollout in rollouts
         ]
@@ -331,19 +345,10 @@ class WholeTaskProjection:
             else dict(rollout.metrics)
             for rollout, environment in zip(rollouts, classes, strict=True)
         ]
-        batch, projected = _training_batch(
-            rollouts,
-            decisions,
-            required,
-            self.runner_config,
-            self.tokenizer,
-            classes,
-            metrics,
-            self.error_handling,
-        )
-        _attach_reasoning_violations(batch, projected, ends_attempt=[True] * len(rollouts))
-        _merge_task_metrics(batch, projected, projected, request)
-        return TaskProjectionResult(batch, projected)
+        batch = _training_batch(samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics)
+        _attach_reasoning_violations(batch, samples, ends_attempt=[True] * len(samples))
+        _merge_task_metrics(batch, samples, samples, request)
+        return batch
 
 
 @dataclass(frozen=True)
@@ -355,22 +360,16 @@ class StepTaskProjection:
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
-        return self.project_attempts(rollouts, request).batch
-
-    def project_attempts(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TaskProjectionResult:
         trajectory_ids = request.trajectory_ids
         if trajectory_ids is None:
             raise ValueError("Per-turn training samples require trajectory_ids")
         required = logprobs_requested(request, self.runner_config)
         samples = []
-        sample_attempts = []
         decisions = []
         projected_ids = []
         final_steps = []
         classes = []
-        for attempt, (rollout, trajectory_id, row) in enumerate(
-            zip(rollouts, trajectory_ids, request.rows, strict=True)
-        ):
+        for rollout, trajectory_id, row in zip(rollouts, trajectory_ids, request.rows, strict=True):
             turns = _step_rollouts(rollout)
             for index, sample in enumerate(turns):
                 last = index == len(turns) - 1
@@ -385,7 +384,6 @@ class StepTaskProjection:
                 ):
                     decision = replace(decision, disposition=TrainingDisposition.train())
                 samples.append(sample)
-                sample_attempts.append(attempt)
                 decisions.append(decision)
                 projected_id = copy.copy(trajectory_id)
                 projected_id.step = index
@@ -395,24 +393,15 @@ class StepTaskProjection:
         metrics = [
             {key: value for key, value in sample.metrics.items() if key in TASK_TIMING_KEYS} for sample in samples
         ]
-        batch, projected = _training_batch(
-            samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics, self.error_handling
-        )
+        batch = _training_batch(samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics)
         batch["trajectory_ids"] = projected_ids
         batch["is_last_step"] = final_steps
-        _attach_reasoning_violations(batch, projected, ends_attempt=final_steps)
+        _attach_reasoning_violations(batch, samples, ends_attempt=final_steps)
         attempts = list(rollouts)
-        for index, sample, projected_sample in zip(sample_attempts, samples, projected, strict=True):
-            if sample is not projected_sample:
-                attempts[index] = replace(
-                    attempts[index],
-                    grade=projected_sample.grade,
-                    failure=projected_sample.failure,
-                    stop_reason=projected_sample.stop_reason,
-                    masking_disposition=projected_sample.masking_disposition,
-                )
-        _merge_task_metrics(batch, attempts, projected, request)
-        return TaskProjectionResult(batch, attempts)
+        for index, failure in projected_row_failures(batch).items():
+            attempts[index] = with_masked_row_failure(attempts[index], failure)
+        _merge_task_metrics(batch, attempts, samples, request)
+        return batch
 
 
 def logprobs_requested(request: TaskRequestBatch, runner_config: DictConfig) -> bool:
@@ -423,17 +412,15 @@ def logprobs_requested(request: TaskRequestBatch, runner_config: DictConfig) -> 
 
 
 def _training_batch(
-    rollouts: Sequence[TrainingRollout],
-    decisions: Sequence[_TrainingDecision],
+    rollouts: list[TrainingRollout],
+    decisions: list[_TrainingDecision],
     logprobs_required: bool,
     runner_config: DictConfig,
     tokenizer: PreTrainedTokenizerBase,
     env_metric_classes: Sequence[str],
     metrics: list[dict[str, Any]],
-    error_handling: ErrorHandlingConfig,
-) -> tuple[TrajectoryBatch, list[TrainingRollout]]:
-    rollouts = list(rollouts)
-    decisions = list(decisions)
+) -> TrajectoryBatch:
+    """Project samples, updating malformed rows and their decisions in place."""
     logprobs = []
     topk = []
     for index, (rollout, decision) in enumerate(zip(rollouts, decisions, strict=True)):
@@ -443,7 +430,7 @@ def _training_batch(
         except RolloutContractError as error:
             masked = mask_rollout_error(rollout, error, operation="projection")
             rollouts[index] = replace(masked, steps=(), response_token_ids=(), loss_mask=())
-            decisions[index] = _training_decision(rollouts[index], error_handling, logprobs_required=logprobs_required)
+            decisions[index] = _masked_decision(masked)
             row_logprobs, evidence = np.zeros(1, dtype=np.float32), None
         logprobs.append(row_logprobs)
         topk.append(evidence)
@@ -488,7 +475,7 @@ def _training_batch(
         batch["env_metrics"] = metrics
         batch["env_classes"] = list(env_metric_classes)
     batch["rollout_metrics"] = get_rollout_metrics(responses, rewards, metrics, env_metric_classes, verification)
-    return batch, rollouts
+    return batch
 
 
 def _row_logprobs(rollout: TrainingRollout, decision: _TrainingDecision, required: bool) -> np.ndarray | None:

@@ -91,15 +91,17 @@ from skyrl_train.rollouts.task_projections import (
     WholeTaskProjection,
     logprobs_requested,
     with_timeout_failure,
+    projected_row_failures,
 )
 from skyrl_train.rollouts.training_record import (
-    MASKABLE_TASK_HOOK_ERRORS,
+    MASKABLE_TASK_ERRORS,
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
     reject_malformed_reasoning,
     rollout_with_verifier_failure,
     mask_rollout_error,
     training_rollout,
+    with_masked_row_failure,
 )
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
@@ -306,7 +308,7 @@ def _failed_rollout(
     assert isinstance(error, Exception)
     if isinstance(error, (ImportError, InferenceFleetUnavailable)):
         raise error
-    if isinstance(error, MASKABLE_TASK_HOOK_ERRORS) or (
+    if isinstance(error, MASKABLE_TASK_ERRORS) or (
         interruption.operation == RolloutOperation.MODEL
         and not isinstance(error, (ModelServerError, TimeoutError, ConnectionError, TemplateError))
     ):
@@ -559,13 +561,6 @@ class TaskRolloutWorker:
         max_context_length = generation_context_limit(self.trajectory_runner_cfg)
         agents = {} if self.agents is None else self.agents.bind(max_context_length, int(sampling["max_tokens"]))
         machines = self.training_machines if phase == "train" else self.evaluation_machines
-        engines = [RolloutEngine(machines, self._harnesses(spec, agents)) for spec in lowered_tasks]
-        preflight_failures = {}
-        for index, (engine, lowered) in enumerate(zip(engines, lowered_tasks, strict=True)):
-            try:
-                engine.check(lowered)
-            except (RolloutContractError, *MASKABLE_TASK_HOOK_ERRORS) as error:
-                preflight_failures[index] = error
         tasks = [item.task for item in lowered_tasks]
         evidence: list[tuple[int, AttemptReceipt]] = []
 
@@ -595,7 +590,6 @@ class TaskRolloutWorker:
                         "Compact the conversation and retry.",
                     ) from error
 
-            engine = engines[index]
             retries = 0
             machine_slots = (
                 self.training_machine_slots if phase == "train" and lowered.task_machine is not None else nullcontext()
@@ -604,24 +598,20 @@ class TaskRolloutWorker:
                 rollout_id = uuid4().hex
                 result = None
                 try:
-                    if error := preflight_failures.get(index):
-                        failed = _failed_attempt(task.id, rollout_id, error)
-                        result = mask_rollout_error(failed, error, operation=RolloutOperation.PREPARE.value)
-                        return result
                     async with machine_slots, self.task_slots:
                         try:
+                            engine = RolloutEngine(machines, self._harnesses(lowered, agents))
                             graded = await engine.run_task(lowered, model, rollout_id=rollout_id)
-                        except RolloutContractError as error:
+                        except MASKABLE_TASK_ERRORS as error:
+                            partial = error.partial_rollout if isinstance(error, RolloutContractError) else None
                             result = (
-                                training_rollout(error.partial_rollout, lowered)
-                                if error.partial_rollout is not None
+                                training_rollout(partial, lowered)
+                                if partial is not None
                                 else _failed_attempt(task.id, rollout_id, error)
                             )
-                            operation = result.failure.operation if result.failure is not None else None
-                            result = mask_rollout_error(result, error, operation=operation or RolloutOperation.MODEL.value)
-                        except MASKABLE_TASK_HOOK_ERRORS as error:
-                            failed = _failed_attempt(task.id, rollout_id, error)
-                            result = mask_rollout_error(failed, error, operation=RolloutOperation.PREPARE.value)
+                            operation = result.failure.operation if partial is not None and result.failure else None
+                            default = RolloutOperation.MODEL if partial is not None else RolloutOperation.PREPARE
+                            result = mask_rollout_error(result, error, operation=operation or default.value)
                         except GradedRolloutInterrupted as interruption:
                             graded = GradedRollout(
                                 interruption.rollout, interruption.grade, interruption.grade_source
@@ -762,13 +752,15 @@ class TaskRolloutWorker:
         async with self._record_group(request, group_id) as group:
             outputs = await self._generate(request, group)
             with rollout_phase("assemble"):
-                projected = self.projection.project_attempts(outputs, request)
-            for index, item in group.rollouts.items():
-                group.rollouts[index] = replace(item, rollout=projected.attempts[index])
+                batch = self.projection.project(outputs, request)
+            for index, failure in projected_row_failures(batch).items():
+                outputs[index] = with_masked_row_failure(outputs[index], failure)
+                if item := group.rollouts.get(index):
+                    group.rollouts[index] = replace(item, rollout=outputs[index])
         if group.archive_failure is not None:
-            group.mask_archive_failure(projected.attempts)
-            projected = self.projection.project_attempts(projected.attempts, request)
-        batch = await self._finalize_training_batch(request, projected.batch)
+            group.mask_archive_failure(outputs)
+            batch = self.projection.project(outputs, request)
+        batch = await self._finalize_training_batch(request, batch)
         if self.archive is not None:
             batch["rollout_ids"] = group.rollout_ids(batch)
         return batch

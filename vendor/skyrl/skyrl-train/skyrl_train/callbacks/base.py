@@ -597,19 +597,16 @@ class CallbackHandler:
         *,
         trainer,
         pool,
-        is_fatal: Callable[[Exception], bool] | None = None,
-        on_skip: Callable[[], None] | None = None,
-    ) -> Dict[str, float]:
+        is_fatal: Callable[[Exception], bool],
+    ) -> Dict[str, float] | None:
         """Collect a callback's evaluation metrics using its error policy for recoverable errors."""
         try:
             return await callback.collect_evaluation(state, trainer=trainer, pool=pool)
         except Exception as e:
-            if is_fatal is not None and is_fatal(e):
+            if is_fatal(e):
                 raise
             self._handle_error(callback, "collect_evaluation", e)
-            if on_skip is not None:
-                on_skip()
-            return {}
+            return None
 
     def _handle_error(self, callback: TrainerCallback, event: str, error: Exception) -> None:
         """Handle an error from a callback based on its error_behavior setting."""

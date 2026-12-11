@@ -244,10 +244,14 @@ EVALUATION_TIMER_KEY = "eval"
 FATAL_EVALUATION_ERRORS = (InferenceFleetUnavailable, GroupGradingInvariantError, TrainingGroupInvariantError)
 
 
-def _is_fatal_evaluation_error(error: Exception) -> bool:
-    if isinstance(error, BaseExceptionGroup):
-        return error.subgroup(FATAL_EVALUATION_ERRORS) is not None
-    return isinstance(error, FATAL_EVALUATION_ERRORS)
+def _fatal_evaluation_error(error: BaseException | None) -> BaseException | None:
+    while error is not None:
+        if isinstance(error, FATAL_EVALUATION_ERRORS) or (
+            isinstance(error, BaseExceptionGroup) and error.subgroup(FATAL_EVALUATION_ERRORS) is not None
+        ):
+            return error
+        error = error.__context__
+    return None
 
 
 class RayPPOTrainer:
@@ -1686,12 +1690,6 @@ class RayPPOTrainer:
             await self._sync_policy_for_rollouts(reason="evaluation")
 
     async def _collect_evaluation_metrics(self, state: TrainerState, pool: EvaluationPool) -> Dict[str, float]:
-        skipped_sources = 0
-
-        def count_skipped_source() -> None:
-            nonlocal skipped_sources
-            skipped_sources += 1
-
         async with asyncio.TaskGroup() as tasks:
             native = tasks.create_task(self.eval(evaluation_pool=pool))
             additional = [
@@ -1701,57 +1699,47 @@ class RayPPOTrainer:
                         state,
                         trainer=self,
                         pool=pool,
-                        is_fatal=_is_fatal_evaluation_error,
-                        on_skip=count_skipped_source,
+                        is_fatal=lambda error: _fatal_evaluation_error(error) is not None,
                     )
                 )
                 for callback in self.callback_handler.callbacks
             ]
         metrics = native.result()
+        skipped_sources = 0
         for task in additional:
-            metrics.update(task.result())
+            if (result := task.result()) is None:
+                skipped_sources += 1
+            else:
+                metrics.update(result)
         if skipped_sources:
             metrics["eval/optional_source_failures"] = float(skipped_sources)
         return metrics
 
-    def _handle_evaluation_failure(self, error: Exception) -> None:
-        if _is_fatal_evaluation_error(error):
-            raise error
-        logger.opt(exception=error).warning("Skipping evaluation at step {}", self.global_step)
-
     async def _evaluate_and_log(self, state: TrainerState, timer: Timer, *, commit: bool) -> None:
         with timer:
-            eval_metrics = None
-            session = AsyncExitStack()
+            failure = sync_error = None
             try:
-                try:
-                    pool = await session.enter_async_context(self._evaluation_session())
-                except Exception as error:
-                    self._handle_evaluation_failure(error)
-                else:
+                async with self._evaluation_session() as pool:
                     # A partial broadcast can leave the engines serving different policy versions.
-                    await self._sync_evaluation_policy_if_stale()
                     try:
-                        eval_metrics = await self._collect_evaluation_metrics(state, pool)
+                        await self._sync_evaluation_policy_if_stale()
                     except Exception as error:
-                        self._handle_evaluation_failure(error)
-            finally:
-                # Close independently to preserve errors from synchronization and collection.
-                try:
-                    await session.aclose()
-                except Exception as error:
-                    self._handle_evaluation_failure(error)
-                    eval_metrics = None
-            if eval_metrics is not None:
+                        sync_error = error
+                        raise
+                    eval_metrics = await self._collect_evaluation_metrics(state, pool)
+            except Exception as error:
+                if fatal := sync_error or _fatal_evaluation_error(error):
+                    raise fatal from None
+                failure = error
+            else:
                 try:
                     self._control = await self.callback_handler.call_event_async(
                         "on_evaluate", state, self._control, metrics=eval_metrics, trainer=self
                     )
                 except EvaluationMetricError as error:
-                    self._handle_evaluation_failure(error)
-                    eval_metrics = None
-            skipped = eval_metrics is None
-            if eval_metrics is None:
+                    failure = error
+            if failure is not None:
+                logger.opt(exception=failure).warning("Skipping evaluation at step {}", self.global_step)
                 attempt_id = self.cfg.get("runtime", {}).get("attempt_id")
                 export_root = self.cfg.trainer.get("export_path")
                 if attempt_id and export_root:
@@ -1766,7 +1754,7 @@ class RayPPOTrainer:
             try:
                 self.tracker.log(eval_metrics, step=self.global_step, commit=commit)
             except Exception as error:
-                if not skipped:
+                if failure is None:
                     raise
                 logger.opt(exception=error).warning("Could not track the skipped evaluation at step {}", self.global_step)
             self._last_evaluated_step = self.global_step
