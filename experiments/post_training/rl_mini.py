@@ -1,0 +1,116 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Bind the shared mini to an exported RL policy."""
+
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+from typing import Literal
+
+from evalrecords.records import EvaluationSelection, RLAttemptRef
+from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
+from marin.evaluation.hardware import default_platform
+from marin.execution.fingerprint import fingerprint_hash
+from marin.execution.lazy import ArtifactStep, artifact_identity
+from marin.rl.skyrl import SkyRLModelSource
+from rigging.secrets import NAMED_SCHEME
+
+from experiments.evaluation.curated import load_evaluations
+from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
+from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER
+from experiments.evaluation.models import models
+from experiments.evaluation.pipeline import EvaluationResult, run_eval_pipeline_step
+from experiments.post_training.skyrl_evaluation import evaluate_model
+
+MINI_VERSION = "2026.11.30"
+MINI_TIMEOUT_SECONDS = 5 * 3600 + 1800
+MINI_CONFIG_DIR = Path(__file__).resolve().parents[1] / "evaluation/configs/mini_2026_11_30"
+MINI_LITE_EVALUATIONS = (
+    "gpqa-diamond",
+    "supergpqa-2500",
+    "ifbench",
+    "longbench-v2",
+    "genomeqa",
+    "livecodebench-sample",
+    "simpleqa-verified",
+    "facts-grounding-v2",
+    "multichallenge",
+    "physics-verified",
+    "tb2",
+    "ot-tblite",
+    "ds-1000",
+    "swebench-multilingual",
+    "swebench-pro-hard",
+    "swebench-science",
+)
+MINI_SERVING = {
+    "mochi": "mochi-sft-step400407",
+    "snowball": "marin-snowball-67b-a2b-v0.1",
+}
+
+
+def mini_evaluations(
+    size: Literal["full", "lite"],
+) -> tuple[tuple[EvaluationSelection, ...], tuple[EvaluationSelection, ...]]:
+    """Select chat and agent evaluations in their source document order."""
+    chat = load_evaluations(MINI_CONFIG_DIR / "chat.yaml")
+    agent = load_evaluations(MINI_CONFIG_DIR / "agent.yaml")
+    if size == "full":
+        return chat, agent
+    return (
+        tuple(entry for entry in chat if entry.name in MINI_LITE_EVALUATIONS),
+        tuple(entry for entry in agent if entry.name in MINI_LITE_EVALUATIONS),
+    )
+
+
+def mini_secret_names(size: Literal["full", "lite"]) -> tuple[str, ...]:
+    """Return the coordinator secrets required by the selected mini."""
+    chat, agent = mini_evaluations(size)
+    names = {ref.removeprefix(NAMED_SCHEME) for evaluation in (*chat, *agent) for ref in evaluation.run.judge_api_key}
+    return tuple(sorted(names | {DAYTONA_EVAL_API_KEY_ENV}))
+
+
+def mini_steps(
+    model: SkyRLModelSource,
+    serving_key: str,
+    size: Literal["full", "lite"],
+    *,
+    federated_cluster: str,
+    rl_attempt: RLAttemptRef | None = None,
+) -> tuple[ArtifactStep[EvaluationResult], ...]:
+    """Build chat and agent mini evaluations for one exported policy."""
+    export_key = fingerprint_hash(artifact_identity(model.step))[:12]
+    serving = replace(
+        models()[serving_key],
+        name=f"{serving_key}-rl-{export_key}",
+        location="",
+        revision=None,
+        identity=None,
+        tokenizer=None,
+        tokenizer_revision=None,
+    )
+    chat, agent = mini_evaluations(size)
+    accelerator = MARIN_EVAL_HARDWARE.select(serving, default_platform(serving), override=None)
+    chat_lanes = len(chat) if accelerator.task_count(1) > 1 else min(4, len(chat))
+    steps = []
+    for group, evaluations, lanes in ((f"{size}-chat", chat, chat_lanes), ("agent", agent, len(agent))):
+        step = evaluate_model(
+            model,
+            serving,
+            evaluations,
+            version=MINI_VERSION,
+            accelerator=None,
+            submission_cluster=EVALUATION_CONTROLLER_CLUSTER,
+            federated_cluster=federated_cluster,
+            max_concurrent=lanes,
+            rl_attempt=rl_attempt,
+        )
+        steps.append(
+            replace(
+                step,
+                name=f"evals/{serving.name}/mini-{group}-{step.fingerprint()[:12]}",
+                run=partial(run_eval_pipeline_step, timeout=MINI_TIMEOUT_SECONDS),
+            )
+        )
+    return tuple(steps)

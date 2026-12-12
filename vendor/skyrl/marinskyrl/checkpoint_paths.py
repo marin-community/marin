@@ -4,7 +4,8 @@ import json
 from dataclasses import dataclass
 
 from rigging.filesystem.storage_path import StoragePath
-from marinskyrl.resource_locator import join_resource_path
+
+from .resource_locator import join_resource_path
 
 GLOBAL_STEP_PREFIX = "global_step_"
 LATEST_CHECKPOINT_FILE = "latest_ckpt_global_step.txt"
@@ -13,9 +14,19 @@ BEST_CHECKPOINT_FILENAME = "best_checkpoint.json"
 POLICY_CHECKPOINT_SUBDIRECTORY = "policy"
 
 
+def read_latest_checkpoint_step(checkpoint_root: str | StoragePath) -> int:
+    """Read the step named by the native checkpoint marker."""
+    return int((StoragePath(checkpoint_root) / LATEST_CHECKPOINT_FILE).read_text().strip())
+
+
 def policy_export_path(export_root: str, global_step: int) -> str:
     """Return the durable policy export path for one trainer step."""
     return join_resource_path(export_root, f"{GLOBAL_STEP_PREFIX}{global_step}", POLICY_CHECKPOINT_SUBDIRECTORY)
+
+
+def checkpoint_scores_path(export_root: str) -> StoragePath:
+    """Return the checkpoint scoring directory beside the training exports."""
+    return StoragePath(export_root).parent / "checkpoint-scores"
 
 
 @dataclass(frozen=True)

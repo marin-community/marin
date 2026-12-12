@@ -33,6 +33,7 @@ from marin.evaluation.model_config import ModelConfig
 from marin.execution.artifact import Artifact, is_mutable_version
 from marin.execution.lazy import ArtifactStep, StepContext, artifact_identity
 from marin.execution.step_runner import StepRunner
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.evaluation.evals import EvaluationDefinition, resolve_evaluations
 from experiments.evaluation.launch import (
@@ -48,6 +49,7 @@ _ACCELERATOR_RUNTIME_ARG = "accelerator"
 _SUBMISSION_CLUSTER_RUNTIME_ARG = "submission_cluster"
 _FEDERATED_CLUSTER_RUNTIME_ARG = "federated_cluster"
 _INSTANCES_RUNTIME_ARG = "instances"
+EVALUATION_SUBMISSION_FILE = "evaluation-submission.json"
 
 
 @dataclass(frozen=True)
@@ -87,7 +89,7 @@ class EvaluationResult(Artifact):
     results_paths: tuple[str, ...]
 
 
-def run_eval_pipeline_step(config: EvalStepConfig) -> EvaluationResult:
+def run_eval_pipeline_step(config: EvalStepConfig, *, timeout: float | None = None) -> EvaluationResult:
     spec = LaunchSpec(
         model=config.model,
         evals=config.evals,
@@ -105,16 +107,27 @@ def run_eval_pipeline_step(config: EvalStepConfig) -> EvaluationResult:
         cache_key=None if is_mutable_version(config.version) else config.artifact_path,
     )
     submitted = launch_group(prepare_evaluation_batch(spec), iris_ctx().client)
-    submitted.job.wait(timeout=float("inf"))
     run_ids = tuple(evaluation.run_id for evaluation in submitted.evaluations)
-    return EvaluationResult(
+    result = EvaluationResult(
         path=config.artifact_path,
         group_id=submitted.group_id,
         records_prefix=submitted.records_prefix,
         run_ids=run_ids,
-        results_paths=tuple(
-            read_record(record_path(submitted.records_prefix, run_id)).results_path for run_id in run_ids
-        ),
+        results_paths=(),
+    )
+    if timeout is not None:
+        (StoragePath(config.artifact_path) / EVALUATION_SUBMISSION_FILE).write_text(result.model_dump_json())
+    try:
+        submitted.job.wait(timeout=timeout if timeout is not None else float("inf"))
+    except TimeoutError:
+        submitted.job.cancel()
+        raise
+    return result.model_copy(
+        update={
+            "results_paths": tuple(
+                read_record(record_path(submitted.records_prefix, run_id)).results_path for run_id in run_ids
+            ),
+        }
     )
 
 

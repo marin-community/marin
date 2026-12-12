@@ -33,6 +33,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stdout, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -47,6 +48,7 @@ from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from rigging.config_discovery import find_project_root, resolve_cluster_config
 from rigging.filesystem.cluster_config import get_bucket_location
+from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
 from rigging.timing import Duration
 
 from cloud.iris.launch_config import RunMode, SubmissionMode, load_launch_config, validate_launch_config
@@ -54,7 +56,12 @@ from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, IRIS_TASK_IMAGE
 from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_profile_for_strategy, task_setup_command
 from cloud.iris.submission import submission_client
-from marinskyrl.checkpoint_paths import GLOBAL_STEP_PREFIX, policy_export_path, selected_export_checkpoint
+from marinskyrl.checkpoint_paths import (
+    GLOBAL_STEP_PREFIX,
+    checkpoint_scores_path,
+    policy_export_path,
+    selected_export_checkpoint,
+)
 from marinskyrl.resource_locator import ModelLocatorError
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.model_files import MODEL_MANIFEST_FILENAME
@@ -116,6 +123,7 @@ class ExportJobSpec:
     disk: str | None = None
     allocation_gpus_per_node: int | None = None
     launch_config_path: str | None = None
+    attempts_root: str | None = None
 
     @property
     def allocated_gpus_per_node(self) -> int:
@@ -164,10 +172,11 @@ def checkpoint_export_launch_config(
         config.iris.allocation.disk = spec.disk
     config.artifacts.checkpoint_root = request.checkpoint_base_path
     config.artifacts.export_root = request.export_path
-    export_attempt_root = join_resource_path(str(config.artifacts.attempts_root), f"export-{request.step}")
+    export_attempt_root = join_resource_path(spec.attempts_root or str(config.artifacts.attempts_root), f"export-{request.step}")
     config.artifacts.attempts_root = export_attempt_root
     config.artifacts.resolved_config_uri = join_resource_path(export_attempt_root, "resolved.yaml")
     config.artifacts.terminal_manifest_uri = join_resource_path(export_attempt_root, "terminal.json")
+    config.ray.rendezvous_dir = join_resource_path(export_attempt_root, "rendezvous")
 
     # Export is policy-only. Keep the role-plan inputs internally consistent so
     # launch validation derives exactly the saved policy gang, without reserving
@@ -217,10 +226,10 @@ def write_checkpoint_export_config(
     """Write one temporary config-only export document for the Iris CLI boundary."""
     training_config = load_launch_config(training_config_path)
     config = checkpoint_export_launch_config(training_config, request, spec)
-    digest = hashlib.sha256(training_config_path.read_bytes()).hexdigest()[:16]
+    content = OmegaConf.to_yaml(config, resolve=True).encode()
+    digest = hashlib.sha256(content).hexdigest()[:16]
     destination = Path(tempfile.gettempdir()) / "marinskyrl" / f"checkpoint-export-{request.step}-{digest}.yaml"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    OmegaConf.save(config, destination, resolve=True)
+    io.write_bytes_atomic(str(destination), content)
     return destination
 
 
@@ -261,7 +270,9 @@ def argument_parser() -> argparse.ArgumentParser:
         required=True,
         help="the complete resolved launch document for the training run",
     )
-    ap.add_argument("--recover-best", action="store_true", help="export the best checkpoint using only --launch-config")
+    selection = ap.add_mutually_exclusive_group()
+    selection.add_argument("--recover-best", action="store_true", help="export the best checkpoint using --launch-config")
+    selection.add_argument("--checkpoint-step", type=int, help="export a retained checkpoint to --export_path")
     ap.add_argument("--model_path", help="base model path, as at training time")
     ap.add_argument("--model-source-uri", help="object-store model source for a task-local --model_path")
     ap.add_argument("--model-source-identity", help="immutable identity for --model-source-uri")
@@ -549,6 +560,8 @@ def export_terminal_policy(
         return
     checkpoint_path = join_resource_path(checkpoint_root, f"{GLOBAL_STEP_PREFIX}{selected.step}")
     request = _read_hf_export_request(checkpoint_path)
+    if request is not None and StoragePath(request.export_path) != StoragePath(training_config.artifacts.export_root):
+        request = None
     if request is None and recover_best and (StoragePath(checkpoint_path) / TRAINER_STATE_FILENAME).exists():
         request = _training_export_request(training_config, selected.step)
     if request is None:
@@ -568,11 +581,79 @@ def export_terminal_policy(
     submit_requested_export(resolved_spec, command)
 
 
+def export_checkpoint_step(training_config_path: Path, step: int, output: str) -> str:
+    """Export one retained checkpoint using its saved training geometry."""
+    from skyrl_train.hf_export import (  # noqa: PLC0415 - keep launcher imports Torch-free
+        decode_hf_export_request,
+        encode_hf_export_request,
+        hf_export_request_path,
+    )
+
+    training = load_launch_config(training_config_path)
+    stock_root = str(training.artifacts.export_root)
+    stock = policy_export_path(stock_root, step)
+    if _has_completed_hf_model_export(stock):
+        return stock
+    request = replace(_training_export_request(training, step), export_path=output, hf_hub_repo_id=None)
+    export = policy_export_path(output, step)
+    committed = StoragePath(request.checkpoint_path) / TRAINER_STATE_FILENAME
+    completed = _has_completed_hf_model_export(export)
+    if not committed.exists():
+        if not completed:
+            raise ValueError(f"No committed checkpoint at {request.checkpoint_path}")
+        return export
+    spec = replace(
+        _export_job_spec(training, request),
+        priority="batch",
+        job_name=f"{training.iris.job_name}-score-export-{step}",
+        attempts_root=str(StoragePath(output).parent / "export-attempts"),
+    )
+    resolved = _with_checkpoint_export_config(training_config_path, spec)
+    command = build_command(resolved)
+    marker = conditional_object(hf_export_request_path(request.checkpoint_path))
+    previous = marker.read()
+    if previous is not None:
+        stored = decode_hf_export_request(previous.data, marker.path)
+        abandoned = (
+            stored.status == HFExportStatus.FAILED
+            and StoragePath(stored.export_path).parent.parent == checkpoint_scores_path(stock_root)
+        )
+        if stored.export_path != output and not abandoned:
+            if completed:
+                return export
+            raise ExportFailed(f"Checkpoint export at step {step} already has another destination")
+        if stored.status == HFExportStatus.IN_PROGRESS and not completed:
+            raise ExportFailed(f"Checkpoint export for step {step} is already in progress")
+    request = request.with_status(HFExportStatus.IN_PROGRESS, timeout=spec.timeout, increment_attempts=True)
+    version = marker.write(encode_hf_export_request(request), expected_version=previous.version if previous else None)
+    result = request.with_status(HFExportStatus.FAILED, last_exit_code=1)
+    try:
+        if not completed:
+            if not committed.exists():
+                raise ValueError(f"Checkpoint {request.checkpoint_path} was pruned before export started")
+            _run_export(resolved, command)
+            _verify_hf_model_export(export)
+        result = request.with_status(HFExportStatus.COMPLETE, last_exit_code=0)
+    finally:
+        with suppress(ConditionalWriteError):
+            marker.write(encode_hf_export_request(result), expected_version=version)
+    return export
+
+
 def main() -> None:
     parser = argument_parser()
     args = parser.parse_args()
     if args.recover_best:
         export_terminal_policy(Path(args.launch_config), recover_best=True, dry_run=args.dry_run)
+        return
+    if args.checkpoint_step is not None:
+        if args.dry_run:
+            parser.error("--checkpoint-step cannot be used with --dry-run")
+        if args.export_path is None:
+            parser.error("--checkpoint-step requires --export_path")
+        with redirect_stdout(sys.stderr):
+            export = export_checkpoint_step(Path(args.launch_config), args.checkpoint_step, args.export_path)
+        print(export)
         return
     if args.gpu_variant is None:
         parser.error("--gpu-variant is required")

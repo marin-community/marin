@@ -741,6 +741,7 @@ class RLAttemptRef(BaseModel):
 
     run_id: str
     attempt_id: str
+    step: int | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class EvalRunRecord(BaseModel):

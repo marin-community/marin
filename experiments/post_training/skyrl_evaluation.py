@@ -11,6 +11,7 @@ from marin.execution.lazy import ArtifactStep, StepContext
 from marin.rl.skyrl import SkyRLModelSource, SkyRLPolicyModel
 
 from experiments.evaluation.evals import EvaluationDefinition
+from experiments.evaluation.launch import DEFAULT_EVAL_CONCURRENCY
 from experiments.evaluation.pipeline import EvaluationResult, eval_step
 
 
@@ -23,6 +24,8 @@ def evaluate_model(
     accelerator: str | None,
     submission_cluster: str,
     federated_cluster: str | None,
+    max_concurrent: int = DEFAULT_EVAL_CONCURRENCY,
+    rl_attempt: RLAttemptRef | None = None,
 ) -> ArtifactStep[EvaluationResult]:
     """Evaluate an artifact using a serving config with an empty location."""
     if serving.location or any(
@@ -43,11 +46,11 @@ def evaluate_model(
 
     def resolve_rl_attempt(ctx: StepContext) -> RLAttemptRef | None:
         if not isinstance(model, SkyRLPolicyModel):
-            return None
+            return rl_attempt
         run = ctx.resolved(model.step)
         if run.run_id is None or run.attempt_id is None:
             return None
-        return RLAttemptRef(run_id=run.run_id, attempt_id=run.attempt_id)
+        return RLAttemptRef(run_id=run.run_id, attempt_id=run.attempt_id, step=run.global_step)
 
     return eval_step(
         serving,
@@ -59,4 +62,5 @@ def evaluate_model(
         accelerator=accelerator,
         submission_cluster=submission_cluster,
         federated_cluster=federated_cluster,
+        max_concurrent=max_concurrent,
     )

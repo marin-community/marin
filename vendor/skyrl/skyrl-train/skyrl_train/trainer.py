@@ -3085,7 +3085,7 @@ class RayPPOTrainer:
             export_root=self.cfg.trainer.export_path,
         )
         existing = read_hf_export_request(checkpoint_path)
-        if existing is not None:
+        if existing is not None and existing.export_path == request.export_path:
             if existing.status is HFExportStatus.COMPLETE:
                 logger.info(f"HF export for global_step_{export_step} is already complete")
                 return

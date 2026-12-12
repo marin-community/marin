@@ -549,6 +549,18 @@ names only. A layout's coordinator deadline can be changed with `dataclasses.rep
 
 ## Evaluate and publish a checkpoint
 
+Add `--mini full` or `--mini lite` to score a Snowball or Mochi RL export using the
+[mini's evaluation documents](https://github.com/marin-community/marin/blob/main/experiments/evaluation/configs/mini_2026_11_30/README.md).
+Lite keeps the original rows and settings for its selected evaluations. Both use the OpenRouter and Daytona evaluation keys.
+
+`--mini-during-run` requires periodic checkpoints and `--export latest`. It runs mini-lite during training
+and derives the final checkpoint's lite score from the full mini on the completed export. A failed full mini
+runs again when you relaunch. Scores go beside the run's export directory at
+`checkpoint-scores/<attempt>/<step>.json`. Among checkpoints with complete lite results under the current settings key,
+`checkpoint-scores/best.json` names the export with the highest unweighted mean of the lite primary metrics.
+The key covers the Marin revision, judge identities, and the export's sampling defaults.
+If the coordinator is killed during a scoring export, the checkpoint can stay protected until another attempt starts.
+
 Use `experiments.post_training.skyrl_evaluation.evaluate_model` to score a model in a separate evaluation
 job. Pass a `SkyRLPolicyModel` for an exported RL policy or an `ArtifactHfModel` for an SFT export,
 a serving `ModelConfig` with `location=""`, evaluation definitions, a version, and the accelerator
@@ -559,7 +571,7 @@ and generation settings.
 `resolve_evaluations` accepts registered suites such as `standard-local` or comma-separated evaluation
 names such as `mmlu-smoke,gsm8k-smoke`. The result gives the evaluation group ID, per-evaluation run IDs,
 records prefix, and result paths. Each run writes a record and an archive with per-question results.
-An RL policy record includes `rl_attempt` when both the training run ID and attempt ID are available.
+An RL policy record includes the training run ID, attempt ID, and the export's global step when available.
 
 Use Snowball's `eval-short` to score published weights with the same EvalLite protocol as the
 trainer, in a generation-only job. Use trainer evaluation to track policy scores at the run's

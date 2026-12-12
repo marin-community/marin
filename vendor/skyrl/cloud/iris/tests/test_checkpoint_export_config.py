@@ -1,7 +1,7 @@
 """Behavior tests for config-native checkpoint export derivation."""
 
 import json
-import sys
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -26,10 +26,10 @@ from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, Runtime
 from skyrl_train.callbacks.base import CallbackHandler, TrainerControl, TrainerState
 from skyrl_train.callbacks.builtin import HFModelSaveCallback
 from skyrl_train.config.utils import get_default_config
-from skyrl_train.hf_export import read_hf_export_request, write_hf_export_request
+from skyrl_train.hf_export import protected_hf_export_steps, read_hf_export_request, write_hf_export_request
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.hf_export_schema import HFExportRequest, HFExportStatus
-from marinskyrl.checkpoint_paths import policy_export_path, selected_export_checkpoint
+from marinskyrl.checkpoint_paths import checkpoint_scores_path, policy_export_path, selected_export_checkpoint
 from skyrlrecipe import RecipePatch
 from skyrlrecipe.sections import Trainer
 
@@ -43,6 +43,7 @@ def _training_config():
                 "job_name": "run",
                 "allocation": {"num_nodes": 2, "gpus_per_node": 8, "gpu_variant": "H100"},
             },
+            "ray": {"rendezvous_dir": "s3://run/training/rendezvous"},
             "artifacts": {
                 "checkpoint_root": "s3://run/checkpoints",
                 "export_root": "s3://run/exports",
@@ -132,6 +133,7 @@ def test_checkpoint_export_config_carries_request_fields_as_data(tmp_path: Path,
     assert config.runtime.profile == "megatron-export"
     assert config.iris.timeout == 7200
     assert config.iris.allocation.gpu_variant == "H100"
+    assert config.ray.rendezvous_dir == "s3://runs/smoke/attempts/export-7/rendezvous"
     assert config.skyrl.trainer.placement.policy_num_nodes == 1
     assert config.skyrl.trainer.placement.policy_num_gpus_per_node == 4
     assert (request.hf_hub_repo_id, request.hf_hub_private, request.hf_hub_revision) == ("org/model", private, "release")
@@ -140,6 +142,12 @@ def test_checkpoint_export_config_carries_request_fields_as_data(tmp_path: Path,
         "checkpoint_path": request.checkpoint_path,
         "export_root": request.export_path,
     }
+    alternate = export_hf_checkpoint.manual_spec(
+        parser.parse_args([*args, "--export_path", "s3://run/alternate-exports"]), parser
+    )
+    assert alternate.launch_config_path != spec.launch_config_path
+    assert load_launch_config(spec.launch_config_path).artifacts.export_root == request.export_path
+    assert load_launch_config(alternate.launch_config_path).artifacts.export_root == "s3://run/alternate-exports"
 
 
 def test_checkpoint_export_config_preserves_saved_policy_geometry_on_whole_nodes() -> None:
@@ -201,7 +209,7 @@ def test_nested_export_keeps_parent_response_stream_clean(capfd) -> None:
     request = _request()
     spec = replace(_spec(request), no_wait=True)
 
-    _run_export(spec, [sys.executable, "-c", "print('nested export response')"])
+    _run_export(spec, ["echo", "nested export response"])
 
     captured = capfd.readouterr()
     assert "nested export response" not in captured.out
@@ -268,7 +276,7 @@ def test_export_selection_requires_the_best_initializer_uri(tmp_path: Path) -> N
         selected_export_checkpoint(str(tmp_path), "best", 20)
 
 
-@pytest.mark.parametrize("mode", ["export", "dry-run", "missing", "initializer"])
+@pytest.mark.parametrize("mode", ["export", "dry-run", "missing", "initializer", "complete", "failed"])
 def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_path, monkeypatch, capsys, mode):
     checkpoints, exports = tmp_path / "checkpoints", tmp_path / "exports"
     for step in (15, 20):
@@ -286,16 +294,20 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
     document["artifacts"].update(checkpoint_root=str(checkpoints), export_root=str(exports))
     path = tmp_path / "training.yaml"
     OmegaConf.save(OmegaConf.create(document), path)
+    if mode in ("complete", "failed"):
+        foreign = str(checkpoint_scores_path(str(exports)) / "old-attempt" / "exports")
+        request = HFExportRequest.from_trainer(
+            load_launch_config(path).skyrl.trainer, step=15, checkpoint_root=str(checkpoints), export_root=foreign
+        ).with_status(HFExportStatus(mode))
+        write_hf_export_request(request)
+        if mode == "complete":
+            _write_verified_policy(Path(policy_export_path(foreign, 15)))
 
     def child_export(command, *, stdout):
         args = launch.create_parser().parse_args(command[3:])
         config = load_launch_config(args.config)
         policy = Path(policy_export_path(config.artifacts.export_root, config.skyrl.checkpoint_export.step))
-        policy.mkdir(parents=True)
-        (policy / "model.safetensors").write_bytes(save({"weight": np.ones(1, dtype=np.float32)}))
-        for name in ("config.json", "tokenizer.json", "tokenizer_config.json"):
-            (policy / name).write_text("{}")
-        write_local_model_manifest(policy)
+        _write_verified_policy(policy)
         return 0
 
     monkeypatch.setattr(export_hf_checkpoint.subprocess, "call", child_export)
@@ -309,8 +321,9 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
     else:
         export_hf_checkpoint.main()
     request = read_hf_export_request(str(checkpoints / "global_step_15"))
-    if mode == "export":
+    if mode in ("export", "complete", "failed"):
         assert request.status is HFExportStatus.COMPLETE
+        assert request.export_path == str(exports)
         assert not (exports / "global_step_20").exists()
         policy = Path(policy_export_path(str(exports), 15))
         (policy / "model.safetensors").unlink()
@@ -324,6 +337,84 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
             assert "cloud.iris.launch" in capsys.readouterr().out
         elif mode == "initializer":
             assert initial_model in capsys.readouterr().out
+
+
+def _write_verified_policy(export: Path) -> None:
+    export.mkdir(parents=True)
+    (export / "model.safetensors").write_bytes(save({"weight": np.ones(1, dtype=np.float32)}))
+    for name in ("config.json", "tokenizer.json", "tokenizer_config.json"):
+        (export / name).write_text("{}")
+    write_local_model_manifest(export)
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "terminal-request", "terminal-export", "dry-run"])
+def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, capsys, outcome):
+    checkpoints, stock = tmp_path / "checkpoints", tmp_path / "exports"
+    for step in (17, 20):
+        checkpoint = checkpoints / f"global_step_{step}"
+        checkpoint.mkdir(parents=True)
+        (checkpoint / "trainer_state.pt").write_bytes(b"complete")
+    (checkpoints / CHECKPOINT_MARKER_FILENAME).write_text("20")
+    checkpoint = str(checkpoints / "global_step_17")
+    document = raw_launch_config()
+    document["artifacts"].update(checkpoint_root=str(checkpoints), export_root=str(stock))
+    training = tmp_path / "training.json"
+    training.write_text(json.dumps(document))
+    root = tmp_path / "checkpoint-scores" / document["run"]["attempt_id"]
+    output = str(root / "exports")
+    policy = Path(policy_export_path(output, 17))
+    if outcome == "terminal-export":
+        _write_verified_policy(Path(policy_export_path(str(stock), 17)))
+    stock_request = export_hf_checkpoint._training_export_request(load_launch_config(training), 17)
+    if outcome == "success":
+        previous = str(root.parent / "abandoned-attempt" / "exports")
+        write_hf_export_request(replace(stock_request, export_path=previous, status=HFExportStatus.FAILED))
+
+    def child_export(command, *, stdout):
+        assert outcome != "terminal-export"
+        config = load_launch_config(launch.create_parser().parse_args(command[3:]).config)
+        assert config.skyrl.checkpoint_export.step == 17
+        assert config.artifacts.export_root == output
+        assert Path(config.ray.rendezvous_dir) == root / "export-attempts/export-17/rendezvous"
+        assert protected_hf_export_steps(str(checkpoints)) == {17}
+        if outcome == "success":
+            with pytest.raises(export_hf_checkpoint.ExportFailed, match="already in progress"):
+                export_hf_checkpoint.export_checkpoint_step(training, 17, output)
+        if outcome == "failure":
+            return 2
+        if outcome == "terminal-request":
+            terminal_job = export_hf_checkpoint._export_job_spec(load_launch_config(training), stock_request)
+            assert config.iris.job_name != terminal_job.job_name
+            write_hf_export_request(stock_request)
+        _write_verified_policy(policy)
+        return 0
+
+    monkeypatch.setattr(export_hf_checkpoint.subprocess, "call", child_export)
+    argv = ["export_hf_checkpoint", "--launch-config", str(training), "--checkpoint-step", "17", "--export_path", output]
+    monkeypatch.setattr("sys.argv", argv)
+    if outcome == "dry-run":
+        argv.append("--dry-run")
+        with pytest.raises(SystemExit) as error:
+            export_hf_checkpoint.main()
+        assert error.value.code == 2
+        assert not policy.exists() and read_hf_export_request(checkpoint) is None
+        return
+    if outcome == "failure":
+        with pytest.raises(subprocess.CalledProcessError):
+            export_hf_checkpoint.main()
+    else:
+        export_hf_checkpoint.main()
+        expected = policy_export_path(str(stock), 17) if outcome == "terminal-export" else str(policy)
+        assert capsys.readouterr().out.strip() == expected
+    request = read_hf_export_request(checkpoint)
+    if outcome == "terminal-export":
+        assert request is None and not policy.exists()
+    elif outcome == "terminal-request":
+        assert request.export_path == str(stock) and request.status is HFExportStatus.PENDING
+    else:
+        assert request.status is (HFExportStatus.COMPLETE if outcome == "success" else HFExportStatus.FAILED)
+        assert policy.exists() is (outcome == "success")
+        assert not protected_hf_export_steps(str(checkpoints))
 
 
 @pytest.mark.parametrize(("selection", "expected_step", "private"), [("best", 15, False), ("latest", 20, True)])
@@ -349,12 +440,18 @@ def test_trainer_records_export_request_for_selected_checkpoint(tmp_path: Path, 
     trainer.cfg = config
     trainer.global_step = 20
     trainer.all_timings = {}
-    trainer.handle_hf_export()
     selected = root / f"global_step_{expected_step}"
+    if selection == "latest":
+        write_hf_export_request(HFExportRequest.from_trainer(
+            config.trainer, step=expected_step, checkpoint_root=str(root), export_root=str(tmp_path / "scoring-exports")
+        ).with_status(HFExportStatus.COMPLETE))
+    trainer.handle_hf_export()
     request = read_hf_export_request(str(selected))
     assert request is not None
     assert request.step == expected_step
     assert request.checkpoint_path == str(selected)
+    assert request.export_path == config.trainer.export_path
+    assert request.status is HFExportStatus.PENDING
     assert request.model_path == "org/policy"
     assert request.hf_hub_repo_id == "org/model"
     assert request.hf_hub_private is private
