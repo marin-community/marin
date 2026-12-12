@@ -105,6 +105,31 @@ def test_log_scaling_context_parallel_logits_match_unsharded_sequence():
 
 
 @pytest.mark.multidevice
+def test_embedding_lookup_and_gradient_match_dense_table_across_fsdp_shards():
+    # The table is stored in four row blocks over expert x context, and every device looks up every
+    # row. The values need the whole table in storage order on each device, and each row's gradient
+    # needs the sum over all devices returned to the block that stores the row.
+    with use_test_devices(4) as devices:
+        mesh = _mesh(devices, context=2, expert=2)
+        rng = np.random.default_rng(0)
+        table = rng.normal(size=(16, 8)).astype(np.float32)
+        # Each context shard of each row is a permutation of the vocabulary.
+        token_ids = np.stack([np.concatenate([rng.permutation(16), rng.permutation(16)]) for _ in range(4)])
+        # Integer cotangents keep the float32 sums exact in any order.
+        cotangent = rng.integers(-4, 5, size=(*token_ids.shape, 8)).astype(np.float32)
+        expected_grad = np.zeros_like(table)
+        np.add.at(expected_grad, token_ids, cotangent)
+        with jax.set_mesh(mesh):
+            stored = jax.device_put(table, NamedSharding(mesh, P(("data", "expert", "context"), None)))
+            hidden, pullback = jax.vjp(lambda t: model._embedding_gather(t, jnp.asarray(token_ids)), stored)
+            (grad,) = pullback(jax.device_put(cotangent, hidden.sharding))
+        hidden, grad = np.asarray(hidden), np.asarray(grad)
+
+    np.testing.assert_array_equal(hidden, table[token_ids])
+    np.testing.assert_array_equal(grad, expected_grad)
+
+
+@pytest.mark.multidevice
 @pytest.mark.parametrize(
     "spec",
     [P(None, ("data", "expert", "context"), "model"), P(None, "model", ("data", "expert", "context"))],

@@ -89,12 +89,13 @@ _ROUTING_RENORM_SUM = 2.5
 # one GEMM per vocab block. Measured: forward 171.3 ms -> 81.9 ms, peak HBM +0.04 GiB.
 _CE_TOKENS_PER_RANK = 65_536
 _CE_BLOCK_SIZES = BlockSizes(b_block_size=_CE_TOKENS_PER_RANK, v_block_size=4096)
-# The embedding is fully replicated for a local lookup. The language-model head
-# is sharded across the data, expert, context, and model axes.
-_EMBED_PARTITION_SPEC = P(None, None)
 # Shard parameters and their master/optimizer state across context to keep EP16 x CP4
 # within memory limits. Replicating that state needs about 1072 GB per node.
 _FSDP_AXES: tuple[str, ...] = ("data", "expert", "context")
+# The embedding is stored across the in-rack FSDP axes and replicated across racks. The
+# lookup gathers the table within the rack and indexes it locally. The language-model
+# head is sharded across the data, expert, context, and model axes.
+_EMBED_PARTITION_SPEC = P(_FSDP_AXES, None)
 # The expert bank is stored across expert and context, then gathered over context
 # for each layer's expert-parallel computation.
 _EXPERT_WEIGHT_AXES: tuple[str, ...] = ("expert", "context")
@@ -215,19 +216,20 @@ def _router_top_k(logits: Float[Array, "T E"], k: int) -> Int[Array, "T K"]:
 
 
 def _embedding_gather(token_embed: jax.Array, token_ids: Int[Array, "B S"]) -> Float[Array, "B S D"]:
-    """Look up tokens locally and establish the context-sharded residual layout."""
+    """Gather the table, look up tokens locally, and establish the context-sharded residual layout."""
 
     def _local(table: jax.Array, ids: jax.Array) -> jax.Array:
         return table[ids]
 
     seq_axis = _seq_axis(get_abstract_mesh())
     token_ids = reshard(token_ids, P(_BATCH_AXES, seq_axis))
+    table = reshard(token_embed, P(None, None))
     return shard_map(
         _local,
         mesh=get_abstract_mesh(),
         in_specs=(P(None, None), P(_BATCH_AXES, seq_axis)),
         out_specs=P(_BATCH_AXES, seq_axis, None),
-    )(token_embed, token_ids)
+    )(table, token_ids)
 
 
 def _partition_spec_of(x: jax.Array) -> P | None:
