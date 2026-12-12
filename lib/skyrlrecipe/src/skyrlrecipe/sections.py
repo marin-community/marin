@@ -187,6 +187,9 @@ class PolicyMegatronConfig(Section):
     check_train_eval_parity: bool = field(False)
     """Re-run the eval-mode and train-mode forwards inside ppo_train and log how far each is from the old log-probs,
     separating eval repeatability from train/eval drift."""
+    request_deterministic_kernels: bool = field(False)
+    """Request deterministic kernels on policy actors for matched replays. Unsupported PyTorch operations warn. This
+    does not guarantee reproducibility."""
     moe_router_replay: bool = field(False)
     "Replay expert choices captured during rollout."
     check_dp_weight_consistency: bool = field(False)
@@ -264,6 +267,9 @@ class RefMegatronConfig(Section):
     check_train_eval_parity: bool = unset_field()
     """Re-run the eval-mode and train-mode forwards inside ppo_train and log how far each is from the old log-probs,
     separating eval repeatability from train/eval drift."""
+    request_deterministic_kernels: bool = unset_field()
+    """Request deterministic kernels on policy actors for matched replays. Unsupported PyTorch operations warn. This
+    does not guarantee reproducibility."""
     check_dp_weight_consistency: bool = unset_field()
 
 
@@ -576,6 +582,8 @@ class Trainer(Section):
     micro_forward_batch_size_per_gpu: PositiveInt = unset_field()
     update_ref_every_epoch: bool = field(False)
     use_sample_packing: bool = field(True)
+    single_pass_ppo: bool = field(False)
+    "With one Grug PPO update, score the policy during the training forward and detach the targets."
     offload_optimizer_during_rollouts: bool = field(False)
     """Disaggregated only: keep the policy's optimizer state and gradient buffers on CPU from the end of each policy
     update until the next one, covering the weight export, rollouts, and the log-probability forwards. Frees that
@@ -805,7 +813,8 @@ class Generator(Section):
     expert_block_sync.verify=true."""
     expert_block_sync: ExpertBlockSync = Field(default_factory=ExpertBlockSync)
     fuse_weights: bool = field(False)
-    r3_transport: Literal["by_value", "resident", "decentral"] = field("decentral")
+    r3_transport: Literal["by_value", "resident", "decentral", "pipeline"] = field("decentral")
+    "With single_pass_ppo, pipeline sends each stage just its local expert targets."
     r3_dispatch_put_timeout_seconds: int = field(600)
     weight_transfer_threshold_cuda_ipc_GB: int | float = field(1.0)
     inference_engine_tensor_parallel_size: PositiveInt = field(4)

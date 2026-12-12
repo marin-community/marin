@@ -958,7 +958,7 @@ class PolicyWorkerBase(Worker):
         return causal_lm if isinstance(causal_lm, GrugMoeForCausalLM) else None
 
     def _drain_r3_decentral_stagger(self, train_data: TrainingInputBatch) -> None:
-        """Co-arrival barrier for the staggered R3-decentral dispatch path.
+        """Wait for all routed batches before the first shard collective.
 
         Under ``r3_transport=decentral`` the mesh dispatch relocates each
         dp-group's multi-gigabyte routed-experts chunk to its consumer node
@@ -971,10 +971,13 @@ class PolicyWorkerBase(Worker):
         over the DEFAULT/WORLD process group — whose timeout must exceed the
         shard subgroups' — absorbs the arrival spread before any compute.
 
-        Timing-only (no tensor is touched) and gated to the R3-decentral path
-        with routes present, so every other configuration is unchanged.
+        Pipeline transport has the same constraint because stages receive
+        their local route objects in sequence. Both paths skip the barrier
+        when the batch has no routes.
         """
-        staggered = self.cfg.generator.r3_transport == R3Transport.DECENTRAL and train_data.routed_experts is not None
+        staggered = self.cfg.generator.r3_transport in (R3Transport.DECENTRAL, R3Transport.PIPELINE) and (
+            train_data.routed_experts is not None
+        )
         if staggered and self._world_size > 1 and torch.distributed.is_initialized():
             # Ungated per-rank marker: the timestamp cluster at release proves
             # co-arrival; the first shard collective must not time out after it.

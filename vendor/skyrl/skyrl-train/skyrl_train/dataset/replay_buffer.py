@@ -50,7 +50,7 @@ class Experience:
     """
 
     sequences: Integer[torch.Tensor, "batch seq_len"]
-    action_log_probs: Float[torch.Tensor, "batch response_len"]
+    action_log_probs: Optional[Float[torch.Tensor, "batch response_len"]]
     base_action_log_probs: Optional[Float[torch.Tensor, "batch response_len"]]
     advantages: Optional[Float[torch.Tensor, "batch response_len"]]
     attention_mask: Optional[Integer[torch.LongTensor, "batch seq_len"]]

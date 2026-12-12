@@ -31,6 +31,7 @@ class R3Transport(StrEnum):
     BY_VALUE = "by_value"
     RESIDENT = "resident"
     DECENTRAL = "decentral"
+    PIPELINE = "pipeline"
 
 
 class WeightSyncTransport(StrEnum):

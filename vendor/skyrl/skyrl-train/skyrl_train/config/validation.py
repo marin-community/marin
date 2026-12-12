@@ -161,8 +161,10 @@ def validate_training_settings(cfg: DictConfig) -> None:
         raise ValueError(f"trainer.progress.mode must be one of auto, tqdm, logging; got {cfg.trainer.progress.mode!r}")
     if cfg.generator.r3_transport not in set(R3Transport):
         raise ValueError(
-            f"generator.r3_transport must be one of by_value, resident, decentral; got {cfg.generator.r3_transport!r}"
+            f"generator.r3_transport must be one of {', '.join(R3Transport)}; got {cfg.generator.r3_transport!r}"
         )
+    if cfg.generator.r3_transport == R3Transport.PIPELINE and not cfg.trainer.get("single_pass_ppo", False):
+        raise ValueError("generator.r3_transport=pipeline requires trainer.single_pass_ppo")
     use_ref_model = reference_model_required(cfg.trainer.algorithm)
     if cfg.trainer.policy.model.lora.rank > 0:
         raise ValueError("Megatron training does not support LoRA")

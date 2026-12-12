@@ -1714,15 +1714,26 @@ class RayPPOTrainer:
         # The drain after the last weight sync can go stale while the rollout buffer fills, so align the
         # policy actor loops immediately before every forward.
         await self._drain_policy_event_loops()
-        with Timer("fwd_logprobs_values_reward", self.all_timings):
-            training_input = await asyncio.to_thread(self.fwd_logprobs_values_reward, training_input)
+        single_pass = self.cfg.trainer.get("single_pass_ppo", False)
+        if single_pass:
+            if self.ref_model is not None or self.distillation_plan is not None:
+                raise ValueError("single_pass_ppo cannot run a reference or teacher objective")
+            if training_input.get("rollout_logprobs") is None or training_input.routed_experts is None:
+                raise ValueError("single_pass_ppo requires rollout log probabilities and expert routes")
+            training_input["action_log_probs"] = None
+            training_input["base_action_log_probs"] = None
+            self.all_timings["fwd_logprobs_values_reward"] = 0.0
+        else:
+            with Timer("fwd_logprobs_values_reward", self.all_timings):
+                training_input = await asyncio.to_thread(self.fwd_logprobs_values_reward, training_input)
 
         if self.distillation_plan is not None and self.distillation_plan.reward_mode is DistillationRewardMode.REPLACE:
             if training_input.get("teacher_valid_mask") is None:
                 raise ValueError("distillation reward_mode=replace requires teacher evidence on every training batch")
             training_input["loss_mask"] = training_input["loss_mask"] * training_input["teacher_valid_mask"]
 
-        self.all_metrics.update(install_correction(training_input, self.cfg.trainer.algorithm))
+        if not single_pass:
+            self.all_metrics.update(install_correction(training_input, self.cfg.trainer.algorithm))
 
         if self.cfg.trainer.algorithm.use_kl_in_reward:
             with Timer("apply_reward_kl_penalty", self.all_timings):
@@ -1863,6 +1874,13 @@ class RayPPOTrainer:
         policy_actor_env_vars = None
         if cfg.trainer.strategy == "megatron" and cfg.trainer.policy.nccl_buffer_size_bytes is not None:
             policy_actor_env_vars = {NCCL_BUFFER_SIZE_ENV_VAR: str(cfg.trainer.policy.nccl_buffer_size_bytes)}
+        if cfg.trainer.strategy == "megatron" and cfg.trainer.policy.megatron_config.get("request_deterministic_kernels", False):
+            # Set these before the actor imports Transformer Engine and creates its CUDA context.
+            policy_actor_env_vars = {
+                **(policy_actor_env_vars or {}),
+                "NVTE_ALLOW_NONDETERMINISTIC_ALGO": "0",
+                "CUBLAS_WORKSPACE_CONFIG": ":4096:8",
+            }
         ref_actor_env_vars = None
         if use_ref_model and cfg.trainer.strategy == "megatron" and cfg.trainer.ref.nccl_buffer_size_bytes is not None:
             ref_actor_env_vars = {NCCL_BUFFER_SIZE_ENV_VAR: str(cfg.trainer.ref.nccl_buffer_size_bytes)}
@@ -2578,6 +2596,17 @@ class RayPPOTrainer:
         return new_training_input
 
     @torch.no_grad()
+    def _record_forward_metrics(self, data: TrainingInputBatch) -> None:
+        metrics = forward_metrics(
+            data,
+            staleness=data.pop("rollout_staleness"),
+            algorithm=self.cfg.trainer.algorithm,
+            training_metrics_enabled=self._training_metrics_enabled,
+            rollout_logprobs_enabled=self.cfg.generator.sampling_params.logprobs is not None,
+        )
+        self.all_metrics.update(metrics)
+
+    @torch.no_grad()
     def fwd_logprobs_values_reward(
         self,
         training_input: TrainingInputBatch,
@@ -2683,14 +2712,7 @@ class RayPPOTrainer:
         training_input["base_action_log_probs"] = base_log_probs
         training_input["action_log_probs"] = action_log_probs
 
-        metrics = forward_metrics(
-            training_input,
-            staleness=training_input.pop("rollout_staleness"),
-            algorithm=self.cfg.trainer.algorithm,
-            training_metrics_enabled=self._training_metrics_enabled,
-            rollout_logprobs_enabled=self.cfg.generator.sampling_params.logprobs is not None,
-        )
-        self.all_metrics.update(metrics)
+        self._record_forward_metrics(training_input)
         # Always log KL divergence as a diagnostic, even when not used as penalty
         if base_log_probs is not None:
             _kl = compute_approx_kl(
@@ -2791,6 +2813,16 @@ class RayPPOTrainer:
                     policy_refs,
                     operation="policy ppo_train",
                 )
+
+        if self.cfg.trainer.get("single_pass_ppo", False):
+            scores = concatenate_outputs_after_mesh_dispatch(self.policy_model.actor_infos, policy_statuses)
+            data["action_log_probs"] = scores["action_log_probs"]
+            self._record_forward_metrics(data)
+            # Reuse the full-batch reductions for diagnostics. Keep the exact weights used by the loss.
+            self.all_metrics.update(install_correction(data, self.cfg.trainer.algorithm))
+            diff = (data["correction_weights"] - scores["correction_weights"]).abs()
+            self.all_metrics["policy/single_pass_tis_max_error"] = diff.max().item()
+            data["correction_weights"] = scores["correction_weights"]
 
         policy_status = policy_statuses[0].metadata["train_status"]
         for k, v in policy_status.items():

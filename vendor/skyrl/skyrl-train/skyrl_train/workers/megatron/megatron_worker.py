@@ -44,10 +44,12 @@ from skyrl_train.distributed.megatron.remote_model import install_remote_hf_stat
 from skyrl_train.distributed.utils import init_worker_process_group_with_device
 from skyrl_train.mismatch_probe.modes import TRAINER_MODES
 from skyrl_train.models.grug_moe import GRUG_MOE_MODEL_TYPE, validate_grug_training_strategy
+from skyrl_train.objective.single_pass import SinglePassScores
 from skyrl_train.timing_observability import PhaseBreakdown
 from marinskyrl.runtime_options import PolicyLossType
 from skyrl_train.training_batch import (
     TrainingBatchIterator,
+    TrainingInputBatch,
     TrainingOutputBatch,
     gradient_accumulation_steps,
 )
@@ -78,7 +80,7 @@ from transformers import AutoConfig, AutoTokenizer
 
 from marinskyrl.hugging_face_retry import load_hugging_face_with_retry
 from marinskyrl.runtime_options import WeightSyncTransport
-from skyrl_train.training_batch import TrainingInputBatch
+from skyrl_train.dataset.routed_expert_batch import RoutedExpertRows
 
 
 class _MegatronInitMode(StrEnum):
@@ -553,6 +555,12 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
 
     def init_model(self, model_path, num_training_steps: int = 1e9):
         """Initialize the model, optimizer, and scheduler for the policy worker."""
+        if self.cfg.trainer.policy.megatron_config.get("request_deterministic_kernels", False):
+            torch.backends.cudnn.deterministic = True
+            torch.backends.cudnn.benchmark = False
+            torch.use_deterministic_algorithms(True, warn_only=True)
+            # Avoid adding a fill kernel to every torch.empty() in the training schedule.
+            torch.utils.deterministic.fill_uninitialized_memory = False
         self._initialize_policy_modules(model_path, mode=_MegatronInitMode.TRAINING)
 
         # create profiler
@@ -750,6 +758,29 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                 chunk.zero_grad_buffer()
         return publish()
 
+    def train_stage(
+        self, data: TrainingInputBatch, shard: tuple[tuple[int, ...], RoutedExpertRows]
+    ) -> TrainingOutputBatch:
+        """Receive a common training batch and this rank's local route targets."""
+        layers, rows = shard
+        controller = self.model.router_replay
+        if (
+            not self.cfg.trainer.single_pass_ppo
+            or data.routed_experts is not None
+            or controller is None
+            or len(self.actor_module) != 1
+            or tuple(controller.local_layer_indices) != layers
+            or len(layers) * self.mesh_rank.pp_size != controller.num_moe_layers_total
+        ):
+            raise ValueError("route shard does not match this pipeline stage")
+        batch = TrainingInputBatch(dict(data.items()), routed_expert_rows=rows)
+        batch.metadata = data.metadata
+        self.model.pipeline_route_layers = layers
+        try:
+            return self.ppo_train(batch)
+        finally:
+            self.model.pipeline_route_layers = None
+
     def _ppo_train_impl(self, train_data, timing: PhaseBreakdown) -> "TrainingOutputBatch":
         """Train through Megatron Core's pipeline scheduler."""
         self._drain_r3_decentral_stagger(train_data)
@@ -761,6 +792,17 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
             self.policy_mini_batch_size_per_gpu,
             self.cfg.trainer.micro_train_batch_size_per_gpu,
         )
+
+        single_pass = None
+        if self.cfg.trainer.get("single_pass_ppo", False):
+            if self.cfg.trainer.update_epochs_per_batch != 1 or train_data.batch_size != self.policy_mini_batch_size_per_gpu:
+                raise ValueError("single_pass_ppo needs exactly one optimizer window on each worker")
+            if self.strategy.hf_config.model_type != GRUG_MOE_MODEL_TYPE or self.model.router_replay is None:
+                raise ValueError("single_pass_ppo requires Grug and expert route replay")
+            for chunk in self.actor_module:
+                if chunk.config.hidden_dropout or chunk.config.attention_dropout:
+                    raise ValueError("single_pass_ppo requires dropout disabled")
+            single_pass = SinglePassScores(self.cfg.trainer.algorithm)
 
         status_list = []
         all_metrics = defaultdict(list)
@@ -836,6 +878,7 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                         temperature=self.scoring_temperature,
                         timings=timing,
                         profiler=profiler,
+                        single_pass=single_pass,
                     )
 
                     if self.empty_cuda_cache:
@@ -879,7 +922,14 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                         status["response_length"] = micro_buffer[i].num_actions
 
                         with timing.span("megatron_world_metric_reduction"):
-                            status = self.strategy.all_reduce(status)
+                            if single_pass is None:
+                                status = self.strategy.all_reduce(status)
+                            else:
+                                # Strategy.all_reduce(dict) performs one collective per scalar.
+                                # Send one FP32 vector per microbatch in the same metric order.
+                                values = torch.tensor(list(status.values()), dtype=torch.float32)
+                                reduced = self.strategy.all_reduce(values).tolist()
+                                status = dict(zip(status, reduced, strict=True))
                         status_list.append(status)
                         for k, v in status.items():
                             all_metrics[k].append(v)
@@ -901,7 +951,10 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
         if "ftpo/active_examples" in all_metrics:
             examples = sum(all_metrics["ftpo/active_examples"])
             status_mean["ftpo/chosen_win"] = sum(all_metrics["ftpo/chosen_win_sum"]) / max(examples, 1e-12)
-        if status_mean.get("ppo_ratio_exact_unit_fraction") == 1.0 and not self._warned_exact_unit_policy_ratio:
+        if single_pass is not None:
+            # A unit PPO ratio is now true by construction, so it cannot measure train/eval parity.
+            status_mean["single_pass_ppo"] = 1.0
+        elif status_mean.get("ppo_ratio_exact_unit_fraction") == 1.0 and not self._warned_exact_unit_policy_ratio:
             logger.warning(
                 "Megatron's recomputed old log probabilities exactly match the training forward for every policy "
                 "token. PPO clip bounds cannot activate until the mini-batch contains a forward after an optimizer "
@@ -909,7 +962,8 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
             )
             self._warned_exact_unit_policy_ratio = True
 
-        output = TrainingOutputBatch()
+        scores = single_pass.collect() if single_pass is not None and self.mesh_rank.is_collection_dp_rank() else {}
+        output = TrainingOutputBatch(scores)
         output.metadata = {"train_status": status_mean}
         return output
 

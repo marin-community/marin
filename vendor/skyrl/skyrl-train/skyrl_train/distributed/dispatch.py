@@ -314,6 +314,30 @@ class Dispatch(ABC):
         pass
 
 
+def _dispatch_pipeline_train(
+    actors: List[ActorInfo], data: TrainingInputBatch, timeout_seconds: float
+) -> List[ObjectRef]:
+    """Put common tensors once and share each route shard within its pipeline stage."""
+    size = actors[0].rank.pp_size
+    if any(actor.rank.dp_size != 1 or actor.rank.pp_size != size for actor in actors):
+        raise ValueError("pipeline route transport requires a single policy DP replica")
+    if {actor.rank.pp for actor in actors} != set(range(size)) or data.routed_expert_rows is None:
+        raise ValueError("pipeline route transport requires all stages and compact expert targets")
+
+    common = data.slice(0, len(data))
+    common.routed_expert_rows = None
+    batch_ref = _ray_put_bounded(common, timeout_seconds, "common policy tensors")
+    parts = data.routed_expert_rows.split_by_pipeline_stage(size)
+    results = {}
+    for stage, part in enumerate(parts):
+        # Start fetching this stage while the driver publishes the next one.
+        ref = _ray_put_bounded(part, timeout_seconds, f"routes on stage {stage}")
+        for index, actor in enumerate(actors):
+            if actor.rank.pp == stage:
+                results[index] = actor.handle.train_stage.remote(batch_ref, ref)
+    return [results[i] for i in range(len(actors))]
+
+
 class MeshDispatch(Dispatch):
     """Mesh dispatch type to dispatch data to a group of actors along the device mesh.
 
@@ -350,6 +374,8 @@ class MeshDispatch(Dispatch):
         settings: DispatchSettings,
     ) -> List[ObjectRef]:
         assert len(actor_infos) > 0, "actor_infos must be a non-empty list"
+        if settings.r3_transport is R3Transport.PIPELINE and method == "ppo_train":
+            return _dispatch_pipeline_train(actor_infos, data, settings.r3_dispatch_put_timeout_seconds)
         object_refs = []
         dp_size = actor_infos[0].rank.dp_size
         assert len(data) % dp_size == 0, "data batch size must be divisible by dp_size, got {} and {}".format(

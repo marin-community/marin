@@ -49,6 +49,40 @@ def moe_router_replay_requested(cfg: DictConfig, role: str = "policy") -> bool:
     return bool(cfg.trainer[role].megatron_config.get("moe_router_replay", False))
 
 
+def _validate_single_pass_ppo(cfg: DictConfig, policy_dp_size: int) -> None:
+    """All PPO ratios must compare a policy with itself before the one optimizer step."""
+    trainer = cfg.trainer
+    if not trainer.use_sample_packing or trainer.batch_builder != BatchBuilder.DRIVER or policy_dp_size != 1:
+        raise ValueError("single_pass_ppo requires driver-side packing and one policy DP replica")
+    if trainer.train_batch_size != trainer.policy_mini_batch_size or trainer.update_epochs_per_batch != 1:
+        raise ValueError("single_pass_ppo requires one optimizer update per batch")
+    if (
+        trainer.step_wise_training
+        or trainer.algorithm.policy_loss_type != PolicyLossType.REGULAR
+        or trainer.algorithm.advantage_estimator not in OUTCOME_ADVANTAGE_ESTIMATORS
+        or trainer.algorithm.get("distillation") is not None
+    ):
+        raise ValueError("single_pass_ppo requires single-row trajectories and outcome-based PPO")
+    if trainer.micro_train_batch_size_per_gpu != trainer.micro_forward_batch_size_per_gpu:
+        raise ValueError("single_pass_ppo requires matching scoring and training microbatch sizes")
+    if (
+        trainer.strategy != "megatron"
+        or not moe_router_replay_requested(cfg)
+        or trainer.policy.megatron_config.check_train_eval_parity
+        or trainer.mismatch_probe.enabled
+        or trainer.policy.grug_query_bias_update_mode != "frozen"
+        or trainer.policy.model.lora.rank
+    ):
+        raise ValueError("single_pass_ppo requires Megatron router replay, frozen query bias and no LoRA or parity probes")
+    if (
+        reference_model_required(trainer.algorithm)
+        or trainer.algorithm.off_policy_correction != "tis"
+        or trainer.dump_data_batch
+        or trainer.placement.colocate_all
+    ):
+        raise ValueError("single_pass_ppo requires disaggregated TIS without a reference model or batch dump")
+
+
 def validate_batch_sizes(cfg: DictConfig):
     """
     Validate configured batch sizes.
@@ -76,6 +110,8 @@ def validate_batch_sizes(cfg: DictConfig):
         "This ensures that the data parallel size is an integer."
     )
     policy_dp_size = policy_world_size // (pp * cp * tp)
+    if cfg.trainer.get("single_pass_ppo", False):
+        _validate_single_pass_ppo(cfg, policy_dp_size)
 
     assert cfg.trainer.train_batch_size % cfg.trainer.policy_mini_batch_size == 0, (
         f"train_batch_size {cfg.trainer.train_batch_size} should be divisible by policy_mini_batch_size {cfg.trainer.policy_mini_batch_size}"

@@ -51,3 +51,30 @@ def test_chunked_sizing_accepts_ppo_and_rejects_incompatible_execution():
     config.trainer.policy.optimizer_config.optimizer = "muonh"
     config.trainer.policy.optimizer_config.weight_decay = 0.0
     assert validate_cfg(config) is None
+
+
+def test_deterministic_kernel_request_is_local_to_the_policy_actor(monkeypatch):
+    from skyrl_train import trainer
+
+    cfg = get_default_config()
+    cfg.trainer.strategy = "megatron"
+    cfg.trainer.algorithm.use_kl_loss = True
+    cfg.trainer.placement.colocate_all = False
+    cfg.trainer.placement.colocate_policy_ref = False
+    cfg.trainer.policy.nccl_buffer_size_bytes = 4194304
+    cfg.trainer.ref.nccl_buffer_size_bytes = 8388608
+    assert not cfg.trainer.policy.megatron_config.request_deterministic_kernels
+    cfg.trainer.policy.megatron_config.request_deterministic_kernels = True
+    learner = trainer.RayPPOTrainer.__new__(trainer.RayPPOTrainer)
+    learner.cfg = cfg
+    monkeypatch.setattr(trainer, "PPORayActorGroup", lambda *args, **kwargs: kwargs["actor_env_vars"])
+    monkeypatch.setattr(learner, "_initialize_model_actors", lambda *_args: None)
+
+    learner.build_models("policy", "ref", policy_pg=object())
+
+    assert learner.policy_model == {
+        "NCCL_BUFFSIZE": "4194304",
+        "NVTE_ALLOW_NONDETERMINISTIC_ALGO": "0",
+        "CUBLAS_WORKSPACE_CONFIG": ":4096:8",
+    }
+    assert learner.ref_model == {"NCCL_BUFFSIZE": "8388608"}

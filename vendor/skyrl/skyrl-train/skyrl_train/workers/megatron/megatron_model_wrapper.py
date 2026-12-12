@@ -33,6 +33,7 @@ from skyrl_train.objective.objective import (
     megatron_loss_scale,
 )
 from skyrl_train.objective.reduction import policy_data_weights, step_counts
+from skyrl_train.objective.single_pass import SinglePassScores
 from skyrl_train.utils.profiler import Profiler
 from skyrl_train.timing_observability import PhaseBreakdown
 from skyrl_train.projected_softmax import projected_token_statistics
@@ -92,7 +93,7 @@ class MegatronPolicyMicroBatch:
     attention_mask: torch.Tensor
     position_ids: torch.Tensor
     num_actions: int
-    old_action_log_probs: torch.Tensor
+    old_action_log_probs: torch.Tensor | None
     base_action_log_probs: Optional[torch.Tensor]
     advantages: torch.Tensor
     loss_mask: torch.Tensor
@@ -109,6 +110,7 @@ class MegatronModelWrapper:
     # MoE router replay (R3); set as an instance attribute by the worker after
     # install. Class-level None keeps flag-off behavior for every wrapper.
     router_replay: Optional[MegatronRouterReplay] = None
+    pipeline_route_layers: tuple[int, ...] | None = None
 
     def __init__(
         self,
@@ -286,9 +288,12 @@ class MegatronModelWrapper:
         config = get_model_config(self.actor_module[0])
         batch_size, seq_len = sequences.shape
         _, response_len, _, _ = rollout_routed_experts.shape
+        shard = self.pipeline_route_layers
+        if shard is not None and tuple(layer_indices) != shard:
+            raise ValueError("Layer mismatch between the model and the route shard")
         validate_replay_geometry(
             num_layers_captured=rollout_routed_experts.shape[2],
-            expected_moe_layers=controller.num_moe_layers_total,
+            expected_moe_layers=len(shard) if shard is not None else controller.num_moe_layers_total,
             topk_captured=rollout_routed_experts.shape[3],
             expected_topk=controller.topk,
             num_experts=config.num_moe_experts,
@@ -354,7 +359,10 @@ class MegatronModelWrapper:
                 probe_positions = slice_sequence_parallel(probe_positions, **slice_kwargs)
         # Backward replay retains these targets; do not keep the all-layer canvas alive through views.
         copy_local_targets = len(layer_indices) < flat.shape[1] or tp_size > 1
-        per_layer = {idx: flat[:, idx, :].to(device=device, copy=copy_local_targets) for idx in layer_indices}
+        per_layer = {
+            idx: flat[:, pos if shard is not None else idx, :].to(device=device, copy=copy_local_targets)
+            for pos, idx in enumerate(layer_indices)
+        }
         return RouterReplayTargets(per_layer, mask.to(device), prediction_mask.to(device), probe_positions)
 
     def _forward_micro_batch(
@@ -558,6 +566,7 @@ class MegatronModelWrapper:
         temperature: float = 1.0,
         timings: PhaseBreakdown | None = None,
         profiler: Profiler | None = None,
+        single_pass: SinglePassScores | None = None,
     ) -> List[dict]:
         """
         Run forward-backward over a full mini-batch consisting of multiple micro-batches.
@@ -570,6 +579,7 @@ class MegatronModelWrapper:
             temperature: Optional temperature for logits scaling.
             timings: Optional recorder for the forward-backward scheduler and pipeline metric broadcast.
             profiler: Optional profiler for the first forward micro-batch.
+            single_pass: Optional collector for the pre-update scores used in this update.
 
         Returns:
             List[dict]: one metrics dict per micro-batch in order.
@@ -674,6 +684,15 @@ class MegatronModelWrapper:
                     topk_loss_params(self.cfg.trainer.algorithm),
                     logits.shape[-1],
                 )
+            correction_weights = data.correction_weights
+            if single_pass is not None:
+                if old_action_log_probs is not None or correction_weights is not None or rollout_action_logprobs is None:
+                    raise ValueError("single_pass_ppo requires unscored policy inputs with rollout log probabilities")
+                old_action_log_probs, correction_weights = single_pass.add(
+                    action_log_probs, rollout_action_logprobs, loss_mask
+                )
+            if old_action_log_probs is None:
+                raise ValueError("Missing pre-update policy scores")
             batch = build_objective_micro_batch(
                 action_log_probs=action_log_probs,
                 old_action_log_probs=old_action_log_probs,
@@ -681,7 +700,7 @@ class MegatronModelWrapper:
                 advantages=advantages,
                 loss_mask=loss_mask,
                 rollout_logprobs=rollout_action_logprobs,
-                correction_weights=data.correction_weights,
+                correction_weights=correction_weights,
                 response_span_tags=response_span_tags,
                 token_entropy=token_entropies[:, -num_actions - 1 : -1],
                 think_token_weight=self.cfg.trainer.algorithm.think_token_weight,

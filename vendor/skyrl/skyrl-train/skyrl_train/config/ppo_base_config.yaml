@@ -301,6 +301,8 @@ trainer:
   micro_forward_batch_size_per_gpu: ${trainer.micro_train_batch_size_per_gpu}
   update_ref_every_epoch: false
   use_sample_packing: true
+  # With one Grug PPO update, score the policy during the training forward and detach the targets.
+  single_pass_ppo: false
   # Disaggregated only: keep the policy's optimizer state and gradient buffers on
   # CPU from the end of each policy update until the next one, covering the
   # weight export, rollouts, and the log-probability forwards. Frees that memory
@@ -366,6 +368,7 @@ generator:
     timeout_seconds: 600  # For creating the sync groups and for the broadcasts of each sync.
     verify: false  # If set, replay synchronization and verify it against the trainer values.
   fuse_weights: false
+  # With single_pass_ppo, pipeline sends each stage just its local expert targets.
   r3_transport: "decentral"
   r3_dispatch_put_timeout_seconds: 600
   weight_transfer_threshold_cuda_ipc_GB: 1.0

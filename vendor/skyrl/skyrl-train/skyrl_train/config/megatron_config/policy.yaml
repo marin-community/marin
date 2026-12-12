@@ -48,6 +48,10 @@ checkpoint_max_staged_host_bytes: 17179869184
 # from the old log-probs, separating eval repeatability from train/eval drift.
 check_train_eval_parity: false
 
+# Request deterministic kernels on policy actors for matched replays.
+# Unsupported PyTorch operations warn. This does not guarantee reproducibility.
+request_deterministic_kernels: false
+
 # Replay expert choices captured during rollout.
 moe_router_replay: false
 

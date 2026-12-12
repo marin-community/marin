@@ -94,6 +94,40 @@ class RoutedExpertRows:
     def nbytes(self) -> int:
         return sum(row.nbytes for row in self.rows)
 
+    def split_by_pipeline_stage(self, size: int) -> list[tuple[tuple[int, ...], "RoutedExpertRows"]]:
+        """Partition compact routes across equal contiguous layer ranges.
+
+        A token missing even one layer uses native routing everywhere. Preserve
+        this cross-layer condition before any stage loses sight of its peers.
+        """
+        _, _, layers, top_k = self.shape
+        if size < 1 or layers < size or layers % size or top_k < 2:
+            raise ValueError("pipeline route transport requires equal nonempty stages and top-k >= 2")
+        assert self.num_experts is not None
+        width = layers // size
+        parts: list[list[np.ndarray]] = [[] for _ in range(size)]
+        for row in self.rows:
+            if row.shape[1:] != (layers, top_k) or row.dtype.kind not in "ui":
+                raise ValueError("all route rows must have the same layer and top-k layout")
+            raw = np.ascontiguousarray(row)
+            # Compare whole integer vectors to the all-zero sentinel in one pass.
+            # Individual zero expert IDs are valid.
+            vector = np.dtype(("V", raw.dtype.itemsize * top_k))
+            missing = (raw.view(vector).reshape(len(row), layers) == np.zeros((), dtype=vector)).any(axis=1)
+            # Reject invalid input before narrowing the dtype or clearing a partial capture.
+            if raw.size and (raw.min() < 0 or raw.max() >= self.num_experts):
+                raise ValueError("invalid expert ID in pipeline routes")
+            if missing.any():
+                raw = raw.copy()
+                raw[missing] = 0
+            split = raw.reshape(len(row), size, width, top_k).swapaxes(0, 1).copy(order="C")
+            for local_rows, block in zip(parts, split, strict=True):
+                local_rows.append(block)
+        return [
+            (tuple(range(i * width, (i + 1) * width)), RoutedExpertRows(tuple(rows), self.response_len, self.num_experts))
+            for i, rows in enumerate(parts)
+        ]
+
     def materialize(self, device: torch.device | int | str = "cpu") -> torch.Tensor:
         local_response_len = max((len(row) for row in self.rows), default=0)
         assert self.num_experts is not None
