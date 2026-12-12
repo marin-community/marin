@@ -2,30 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 # Full evaluations for the marin-2026-12-10 policy: the same 23 benchmarks (17 chat, 6 agent) as
 # configs/mini_2026_11_30/, run on complete item sets with full trial counts, 131k chat caps,
-# full-context agent protocols, and OpenRouter Muse/GLM judges.
+# full-context agent protocols, and OpenRouter DeepSeek-V4.1-Flash-1017 judge.
 
-# Muse Spark Open through OpenRouter, pinned to Fireworks at low reasoning effort.
-muse_judge: &muse_judge
+# DeepSeek-V4.1-Flash-1017 through OpenRouter, pinned to DeepInfra FP8 at low reasoning effort.
+deepseek_judge: &deepseek_judge
   deployment: openrouter
   models:
-    meta/muse-spark-open: provider-managed:meta/muse-spark-open
-  default_model: meta/muse-spark-open
+    deepseek/deepseek-v4.1-flash-1017: provider-managed:deepseek/deepseek-v4.1-flash-1017
+  default_model: deepseek/deepseek-v4.1-flash-1017
   extra_body:
     provider:
-      only: [fireworks]
+      only: [deepinfra/fp8]
       allow_fallbacks: false
     reasoning_effort: low
-
-# GLM-5.3-Flash through OpenRouter, pinned to Together, for IMO-ProofBench and PHYSICS-Verified.
-glm_judge: &glm_judge
-  deployment: openrouter
-  models:
-    z-ai/glm-5.3-flash: provider-managed:z-ai/glm-5.3-flash
-  default_model: z-ai/glm-5.3-flash
-  extra_body:
-    provider:
-      only: [together]
-      allow_fallbacks: false
 
 # Reasoning chat cap; OutputFit.SHRINK benchmarks clamp per item to the served context window.
 reply_cap: &reply_cap 131072
@@ -46,27 +35,27 @@ evaluations:
   simpleqa-verified:
     benchmark: simpleqa-verified
     run:
-      judge: *muse_judge
+      judge: *deepseek_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
   facts-grounding-v2:
     benchmark: facts-grounding-v2
     run:
-      judge: *muse_judge
+      judge: *deepseek_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
   imo-answerbench:
     benchmark: imo-answerbench
     run:
       max_tokens: *reply_cap
-      judge: *muse_judge
+      judge: *deepseek_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
   imo-proofbench:
     benchmark: imo-proofbench
     run:
       max_tokens: *reply_cap
-      judge: *glm_judge
+      judge: *deepseek_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
   genomeqa:
@@ -78,7 +67,7 @@ evaluations:
     benchmark: physics-verified
     run:
       max_tokens: *reply_cap
-      judge: *glm_judge
+      judge: *deepseek_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
   pdbthink:
@@ -87,18 +76,18 @@ evaluations:
       max_tokens: *reply_cap
   frontierscience-olympiad:
     benchmark: frontierscience-olympiad
-    # Overrides the benchmark's default high judge effort to low via muse_judge.extra_body.
+    # Overrides the benchmark's default high judge effort to low via deepseek_judge.extra_body.
     run:
       max_tokens: *reply_cap
-      judge: *muse_judge
+      judge: *deepseek_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
   frontierscience-research:
     benchmark: frontierscience-research
-    # Overrides the benchmark's default high judge effort to low via muse_judge.extra_body.
+    # Overrides the benchmark's default high judge effort to low via deepseek_judge.extra_body.
     run:
       max_tokens: *reply_cap
-      judge: *muse_judge
+      judge: *deepseek_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
   ifbench:
@@ -118,7 +107,7 @@ evaluations:
     benchmark: multichallenge
     run:
       max_tokens: *reply_cap
-      judge: *muse_judge
+      judge: *deepseek_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
   supergpqa-2500:
